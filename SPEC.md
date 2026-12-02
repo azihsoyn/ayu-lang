@@ -17,7 +17,12 @@ Sections marked *(later)* are planned but not part of the first implementation m
    statically by an SMT solver. Lean-style theorems and tactics later.
 6. **Expressiveness over raw speed.** Performance is delegated to the runtime and host.
 7. **AI-native.** Easy for both humans and language models to read, write and repair (see §2).
+   Typed holes let an AI fill in code that the compiler then verifies (§7.3).
 8. **Interop.** Call into and be called from C, Rust and other Wasm code (see §10).
+9. **Capabilities.** Every effect a function may perform appears in its type, and the compiled
+   module imports only the host functions those effects need (§6).
+10. **Reproducible concurrency.** Thread interleavings can be recorded, replayed and
+    systematically explored (§8.5).
 
 ## 2. Design principles ("AI-native")
 
@@ -138,13 +143,50 @@ fn name[T: Bound](a: A, b: B) -> R {
 fn short(x: Int) -> Int = x * 2   // expression-bodied form
 ```
 
-There are two kinds of function:
+### 6.1 Effects are capabilities
 
-- **`fn`** may perform effects: I/O, `spawn`, channel operations, mutation of `Mutex` or
-  `Atomic`, `panic`, and non-terminating loops.
-- **`pure fn`** is checked to be free of effects and to terminate. Recursion must be
-  structural, or come with a `decreases` clause. Only `pure fn` can be used inside
-  contracts and theorems.
+A function's signature lists the effects it may perform after `with`. A function without a
+`with` clause is **pure**: it has no effects and must terminate.
+
+```
+fn area(s: Shape) -> Float = ...                       // pure
+fn read_config(path: String) -> Result[Config, IoError] with Fs
+fn fetch(url: String) -> Result[Bytes, NetError] with Net
+fn main() with Fs, Net, Clock, Spawn { ... }
+```
+
+Built-in effects:
+
+| Effect | Allows | Wasm imports it unlocks |
+| --- | --- | --- |
+| `Fs` | Files and directories | `wasi:filesystem` functions |
+| `Net` | Sockets and HTTP | `wasi:sockets` / HTTP functions |
+| `Clock` | Wall clock, monotonic clock, `sleep` | `wasi:clocks` functions |
+| `Random` | Randomness | `wasi:random` functions |
+| `Env` | Arguments and environment variables | `args_get`, `environ_get` |
+| `Stdio` | Standard input, output and error | `fd_read` / `fd_write` on fds 0 to 2 |
+| `Spawn` | `spawn`, `scope` and channels | `wasi.thread-spawn` |
+| `Ffi` | Calling `extern` functions (§10) | the declared imports |
+| `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
+| `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
+
+Rules:
+
+- **Checking.** The compiler infers the effects of a function body. The inferred set must be
+  a subset of the declared set. Undeclared effects are an error, and the error suggests the
+  `with` clause to add.
+- **Higher-order functions.** They are effect-polymorphic: `fn map[T, U, e](xs: List[T], f:
+  fn(T) -> U with e) -> List[U] with e`.
+- **Restricting a call.** `restrict Net { call_plugin(x) }` runs code with the effect taken
+  away. This is how untrusted or AI-generated code is sandboxed in a single process.
+- **Minimal imports.** The compiler emits only the WASI imports needed by the effects that
+  remain after inference. Reading a `.wasm` file's import section is therefore an exact list
+  of what the program can touch. A host such as greent can enforce that list.
+- **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
+  contracts, `decreases` clauses and theorems (§7). Purity includes termination.
+- **Custom effects** *(later)*. Users can declare their own effects with handlers, in the
+  style of algebraic effects in Koka or OCaml 5. This is also how mocking for tests would
+  work.
 
 `pub` makes an item visible outside its module. A `pub` function in the root module is also
 exported from the Wasm module (§9).
@@ -152,11 +194,11 @@ exported from the Wasm module (§9).
 ## 7. Contracts and proofs
 
 ```
-pure fn div(a: Int, b: Int) -> Int
+fn div(a: Int, b: Int) -> Int
   requires b != 0
 = a / b
 
-fn binary_search(xs: Array[Int], target: Int) -> Option[Int]
+fn binary_search(xs: Array[Int], target: Int) -> Option[Int]   // pure: no `with` clause
   requires is_sorted(xs)
   ensures match result { Some(i) => xs[i] == target, None => !contains(xs, target) }
 {
@@ -169,18 +211,58 @@ fn binary_search(xs: Array[Int], target: Int) -> Option[Int]
 }
 ```
 
+### 7.1 Contracts
+
 - `requires`, `ensures`, `invariant` and `decreases` take `Bool` expressions built only from
-  `pure fn` calls. Inside `ensures`, `result` names the return value.
+  calls to pure functions (§6.1). Inside `ensures`, `result` names the return value.
 - The compiler turns each contract into verification conditions and discharges them with
   an SMT solver (Z3 or cvc5). It checks each one locally, assuming the contracts of the
   functions it calls.
 - `wasm-lang check --verify` runs the verifier. A plain build skips it. Contracts are erased
   from the generated Wasm. *(later)* `--runtime-checks` keeps them as assertions instead.
-- *(later)* Lean-style theorems:
+- A pure function's contract may also be used to prove that a `Panic` effect cannot happen.
+  For example, with `requires b != 0`, the division above cannot trap, so `div` does not
+  need `with Panic`.
+
+### 7.2 Theorems *(later)*
+
+- Lean-style theorems:
 
   ```
   theorem rev_rev[T](xs: List[T]) : xs.rev().rev() == xs := by induction xs <;> simp
   ```
+
+### 7.3 Typed holes (the "AI writes, compiler proves" loop)
+
+`?name` marks a missing expression. A program with holes still type-checks, and `build`
+compiles each hole to a trap.
+
+```
+fn sort(xs: Array[Int]) -> Array[Int]
+  ensures is_sorted(result) && is_permutation(result, xs)
+= ?impl
+```
+
+`check --json` reports, for every hole:
+
+- the expected type and the allowed effects
+- the bindings and functions in scope, with their signatures and contracts
+- the contracts the filled-in code must satisfy (the `ensures` clauses that mention it)
+- if the user requests it, candidate fills from type-directed search
+
+The intended workflow:
+
+1. A human or an AI writes the signature, the effects and the contract.
+2. An AI fills in the holes.
+3. `check --verify` either proves the contract or returns a counterexample, as structured
+   JSON, which the AI uses to try again.
+4. This repeats until there are no holes and every contract is proved.
+
+Because effects are part of the signature, a filled-in implementation can never acquire
+capabilities beyond those the human declared.
+
+`wasm-lang fill` *(later)* drives this loop with a configured model. Its prompts are built
+with the prompt features in §11.
 
 ## 8. Concurrency
 
@@ -234,6 +316,31 @@ task.
   parks the fiber, not the OS thread.
 - Thread creation goes through a single internal interface, so the backend can move to the
   shared-everything-threads `thread.spawn` once it is standardized.
+
+### 8.5 Deterministic testing
+
+Every point where a guest thread can block or interleave passes through the standard
+library: spawn, channel operations, `Mutex`, `Atomic`, `join`, and the atomic wait/notify
+underneath them. That makes a whole-program schedule observable and controllable.
+
+- **Test mode.** `wasm-lang test` links a deterministic scheduler shim. Only one guest
+  thread runs at a time, and the shim chooses which thread runs next at each
+  synchronization point.
+- **Record and replay.** A failing run prints a schedule seed and trace. Running
+  `wasm-lang test --replay <trace>` reproduces the same interleaving exactly, including
+  `select` choices and `Clock` and `Random` results, because those effects are routed
+  through the shim.
+- **Exploration.** `wasm-lang test --explore N` runs N schedules. It uses randomized
+  priority scheduling (PCT) to find bugs that only occur at shallow interleaving depth,
+  with a bounded systematic mode for small tests.
+- **Built-in checks.** It detects deadlocks (every thread blocked), tasks left running when
+  a `scope` exits (which should be impossible by construction), and contract violations
+  reached on any explored schedule.
+- **Host integration** *(later)*. A host protocol lets an M:N runtime such as greent run in
+  the same deterministic mode, so that a trace recorded in production can be replayed
+  locally.
+
+Ordinary builds do not include the shim and pay nothing for it.
 
 ## 9. Memory model and compilation target
 
@@ -306,7 +413,11 @@ Generating WIT bindings is a natural fit for AI-friendly interop, but components
 support threads yet. This is revisited once shared-everything-threads lands in the
 component model.
 
-## 11. Tooling
+## 11. Prompts *(draft, see note)*
+
+Reserved for native, injection-safe LLM prompting. The design is under discussion.
+
+## 12. Tooling
 
 | Command | Purpose |
 | --- | --- |
@@ -314,9 +425,10 @@ component model.
 | `wasm-lang run` | Build and run with the bundled runner |
 | `wasm-lang check [--verify] [--json]` | Type check, and optionally run the contract verifier |
 | `wasm-lang fmt` | Canonical formatter |
-| `wasm-lang test` | Run `test "name" { ... }` blocks |
+| `wasm-lang test [--explore N] [--replay T]` | Run `test "name" { ... }` blocks, optionally with schedule exploration or replay (§8.5) |
+| `wasm-lang fill` *(later)* | Fill in typed holes with a model and verify the result (§7.3) |
 
-## 12. Roadmap
+## 13. Roadmap
 
 1. **Core language.**
    - expression-based syntax with newline-terminated statements
@@ -324,20 +436,23 @@ component model.
    - closures
    - `Int`, `Float`, `Bool`, `Char` and `String`
    - all of this on linear memory with reference counting (single thread)
-2. **Threads.**
+2. **Effects.** `with` clauses, effect inference, and import minimization. Pure functions
+   only at this stage.
+3. **Threads.**
    - shared memory and the wasi-threads module layout
    - `spawn`, `Task`, `scope`, `Chan`, `select`, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
-3. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
-4. **Traits.** Traits, `impl`, and the standard library (`List`, `Map`, `Option`, `Result`,
+   - the deterministic test shim, with record, replay and exploration (§8.5)
+4. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
+5. **Traits.** Traits, `impl`, and the standard library (`List`, `Map`, `Option`, `Result`,
    iterators).
-5. **Contracts.** `pure fn`, `requires` / `ensures` / `invariant` / `decreases`, and an SMT
-   backend.
-6. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
-7. **Proofs.** Theorems and tactics *(later)*.
+6. **Contracts and holes.** `requires` / `ensures` / `invariant` / `decreases`, an SMT
+   backend, typed holes, and the `check --json` hole report.
+7. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
+8. **Proofs.** Theorems and tactics *(later)*.
 
-## 13. Open questions
+## 14. Open questions
 
 - Integer overflow: trap (current choice) or wrap?
 - Should `Int` be arbitrary precision, like Lean's `Nat` and `Int`, for easier proofs, with

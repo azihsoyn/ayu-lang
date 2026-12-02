@@ -75,10 +75,9 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 cargo test
 ```
 
-## Ideas for next steps
+## Design
 
-- Expression-oriented `if` / blocks
-- `float` (f64), strings and arrays backed by linear memory
-- Structs, then a GC strategy (Wasm GC proposal or a simple allocator)
-- Better diagnostics (source snippets, multiple errors)
-- WASI target so programs run under `wasmtime` without a custom host
+The target design lives in [SPEC.md](SPEC.md): an expression-based, functional language with ADTs and
+pattern matching, Go-style `spawn`/channels compiled to wasi-threads (M:N scheduling is left to the host),
+reference-counted shared memory, SMT-checked contracts, and C/Rust interop. The code in `src/` is the
+first vertical slice and will be reworked toward it.

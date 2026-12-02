@@ -29,6 +29,8 @@ toolchain command is `ayu`.
     systematically explored (§8.5).
 11. **Fast, explainable builds.** A content-addressed build cache with early cutoff, and
     tools that show what depends on what (§13).
+12. **Tracing out of the box.** Every program can be traced with OpenTelemetry without
+    changing its source, and traces follow work across tasks and threads (§12.7).
 
 ## 2. Design principles ("AI-native")
 
@@ -192,11 +194,12 @@ Rules:
 - **Minimal imports.** The compiler emits only the host imports needed by the calls that are
   actually made. Each import lives in a module named after its capability (`ayu:stdio`,
   `ayu:net`, ...). Reading a `.wasm` file's import section is therefore an exact list of what
-  the program can touch. A host such as greent can enforce that list. `ayu caps` prints the
+  the program can touch. A host such as greent can enforce that list. The one other import
+  module is `ayu:trace` (§12.7), which only observes and cannot affect the program. `ayu caps` prints the
   capabilities of every function and the resulting imports.
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
   `Env`, `Spawn`, `Ffi`) are checked. `Panic` and `Diverge` are reserved. They will be
-  tracked once the verifier can rule out traps and non-termination (roadmap step 9). Until
+  tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
   contracts, `decreases` clauses and theorems (§7). Purity includes termination.
@@ -473,7 +476,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | Command | Purpose |
 | --- | --- |
 | `ayu build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
-| `ayu run` | Build and run with the bundled runner |
+| `ayu run [--trace[=file]] [--profile]` | Build and run with the bundled runner, optionally traced (§12.7) |
 | `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` *(later)* runs the contract verifier |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
@@ -592,6 +595,66 @@ so it reports exactly the same diagnostics as `check` and `lint`.
 
 For AI agents, the same queries are also available without an editor through
 `check --json` and `ayu query` *(later)*.
+
+### 12.7 Tracing and profiling
+
+Tracing is part of the toolchain, not a library to set up. Any program can be traced
+without changing its source, and the output is OpenTelemetry.
+
+```
+ayu run app.ayu --trace                     # writes trace.json; open it in Perfetto
+ayu run app.ayu --profile                   # time per function, as a flame graph
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a collector
+```
+
+**Trace points.**
+
+- The compiler places a trace point at the entry and exit of every function, and
+  around every `spawn`. A function span is named after the function (with type arguments,
+  such as `length[Int]`) and carries `code.function`, `code.filepath` and `code.lineno`.
+  Argument values are not recorded, so traces do not leak data by default.
+- Names and source locations are stored in the module, like contract sites (§7.1), with
+  kind `fn`. At run time a trace point passes only a small integer.
+- A trace point first reads the exported global `ayu_trace`, and calls the host only if it
+  is non-zero. Tracing is off unless the host turns it on, so an untraced run pays one load
+  and one branch per call. `ayu build --no-trace` removes the trace points entirely.
+- *(later, once strings exist)* `trace "load users" { ... }` is an expression that opens a
+  span around a block, with optional attributes. Very small functions can opt out with an
+  attribute, and a lint rule suggests it when their spans dominate a profile.
+
+**Not a capability.** Trace points only observe. The host functions they call take
+integers and return nothing, and cannot change the program's results. That is why pure
+functions can be traced and no `with` clause is needed. They are imported from the module
+`ayu:trace`, which `ayu caps` lists apart from capabilities, as observability. Under the
+deterministic scheduler (§8.5), timestamps are virtual, so a replayed run produces the
+same trace.
+
+**Following work across tasks.**
+
+- A spawned task's first span is a child of the span that spawned it, and `Task.join` and
+  `scope` exits are recorded. One request can therefore be followed through every task it
+  starts.
+- On an M:N host such as greent, the host adds what only it knows: the OS thread each span
+  ran on, and how long the task was parked (waiting on a channel, a lock or I/O).
+- *(later)* Standard library calls that cross a process boundary under `Net` propagate the
+  W3C `traceparent` header. A host that invokes an exported function can pass in a parent
+  context.
+
+**Outputs.**
+
+- `--trace` writes the Chrome trace event format, which Perfetto and `chrome://tracing`
+  open directly. `--trace=out.json` chooses the file.
+- With the standard OpenTelemetry environment variables (`OTEL_EXPORTER_OTLP_ENDPOINT`,
+  `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, ...), the runner exports spans over OTLP.
+- `--profile` aggregates spans into time per function. It prints the slowest call paths
+  and writes a flame graph (folded stacks, which most profilers import).
+- `ayu test --trace` records one trace per test.
+- *(later)* Metrics: allocated bytes, reference count traffic, contract checks per site, and
+  time spent parked. *(later)* A sampling profiler driven by the host's epoch interrupts,
+  for code where per-call spans cost too much.
+
+**Hosts.** The bundled runner and greent implement `ayu:trace`. Any other host can supply
+functions that do nothing, or the module can be built with `--no-trace`.
 
 ## 13. Packages, builds and caching
 
@@ -714,29 +777,33 @@ shows what makes the language different. The features are then deepened afterwar
    capabilities, and `ayu caps` (done). Later: `restrict`, and capability polymorphism once
    closures exist.
 3. **Contracts and holes.**
-   - `requires` / `ensures` checked at run time first
-   - typed holes (`?name`) and the `check --json` hole report
-   - SMT verification comes later (step 9)
+   - done: `requires` / `ensures` and `where` clauses, checked at run time
+   - done: typed holes (`?name`) and the `check --json` hole report
+   - SMT verification comes later (step 10)
 4. **Tests.** `test` blocks, `ayu test`, and property-based tests.
-5. **Threads.**
+5. **Tracing.** Function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace
+   format), `--profile`, and OTLP export (§12.7). It comes before threads so that spans
+   follow `spawn` from the start.
+6. **Threads.**
    - shared memory and the wasi-threads module layout
    - `spawn`, `Task`, `scope`, `Chan`, `select`, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
    - the deterministic test shim, with record, replay and exploration (§8.5)
-6. **Packages and incremental builds.**
+   - spans that follow `spawn`, `join` and `scope`, and park times reported by greent
+7. **Packages and incremental builds.**
    - directories as packages, `import`, and `ayu.toml` / `ayu.lock` with MVS
    - the query-based compiler with a content-addressed cache
    - `ayu deps` / `ayu why` / `ayu impact` (§13)
    - capability budgets for dependencies (§13.2)
-7. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
-8. **Traits and the standard library.** `List`, `Map`, `Option`, `Result`, iterators,
+8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
+9. **Traits and the standard library.** `List`, `Map`, `Option`, `Result`, iterators,
    `fmt`, and `lint`.
-9. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
+10. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
    tracked effects.
-10. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
-11. **Language server.** `ayu lsp`.
-12. **Proofs.** Theorems and tactics *(later)*.
+11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
+12. **Language server.** `ayu lsp`.
+13. **Proofs.** Theorems and tactics *(later)*.
 
 ## 15. Open questions
 

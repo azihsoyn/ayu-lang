@@ -686,3 +686,44 @@ pub fn main() -> Int { id(1) + id(2) }";
         compile_err("fn f() -> Int { let y = ?what; 1 }").contains("cannot infer the type of 'y'")
     );
 }
+
+#[test]
+fn where_clauses_on_parameters_and_results() {
+    let src = "
+pub fn fact(n: Int where n >= 0) -> Int where result >= 1 {
+  if n == 0 { 1 } else { n * fact(n - 1) }
+}
+pub fn clamp(x: Int, lo: Int, hi: Int where lo <= hi) -> Int =
+  if x < lo { lo } else if x > hi { hi } else { x }
+pub fn half(n: Int where n % 2 == 0) -> Int where result * 2 == n = n / 2
+pub fn bad(n: Int) -> Int where result > n = n";
+    assert_eq!(call(src, "fact", &[5]), Some(120));
+    assert!(run_err(src, "fact", &[-1]).contains("'fact' requires n >= 0"));
+    assert_eq!(call(src, "clamp", &[50, 0, 10]), Some(10));
+    assert!(run_err(src, "clamp", &[5, 10, 0]).contains("'clamp' requires lo <= hi"));
+    assert_eq!(call(src, "half", &[8]), Some(4));
+    assert!(run_err(src, "half", &[7]).contains("precondition failed"));
+    assert!(run_err(src, "bad", &[1]).contains("'bad' ensures result > n"));
+}
+
+#[test]
+fn where_clauses_see_only_earlier_parameters() {
+    let err = compile_err("fn f(lo: Int where lo <= hi, hi: Int) -> Int = lo");
+    assert!(
+        err.contains("'hi' is declared after this parameter"),
+        "{err}"
+    );
+    assert!(
+        compile_err("fn f(x: Int where result > 0) -> Int = x")
+            .contains("unknown variable 'result'")
+    );
+    assert!(compile_err("fn f(x: Int where x) -> Int = x").contains("expected Bool"));
+    // Hole reports and signatures show them as ordinary clauses.
+    let program = ayu::check("fn f(x: Int, b: Bool where b) -> Int { ?h }").unwrap();
+    let report = ayu::holes::report(&program, "x.ayu");
+    assert!(report.contains("requires:     b"), "{report}");
+    assert!(
+        report.contains("fn f(x: Int, b: Bool) -> Int requires b"),
+        "{report}"
+    );
+}

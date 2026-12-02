@@ -844,7 +844,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             };
             let id = self.sites.id(kind, &self.decl.name, &c.text, c.span);
             self.in_contract = true;
-            let cond = if c.kind == ContractKind::Requires {
+            let cond = if let Some(n) = c.visible_params {
+                // Hide the parameters declared after this one.
+                let later: Vec<String> = self.decl.params[n..]
+                    .iter()
+                    .map(|p| p.name.clone())
+                    .collect();
+                let hidden: Vec<(String, LocalVar)> = later
+                    .iter()
+                    .filter_map(|name| self.scopes[0].remove_entry(name))
+                    .collect();
+                let cond = self.expr(&c.expr);
+                self.scopes[0].extend(hidden);
+                cond.map_err(|mut e| {
+                    if let Some(name) = later.iter().find(|n| e.message == format!("unknown variable '{n}'")) {
+                        e.message = format!(
+                            "'{name}' is declared after this parameter; a `where` clause may only use its own and earlier parameters (or state the condition with `requires`)"
+                        );
+                    }
+                    e
+                })
+            } else if c.kind == ContractKind::Requires {
                 self.expr(&c.expr)
             } else {
                 if self.decl.params.iter().any(|p| p.name == "result") {

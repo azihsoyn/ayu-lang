@@ -114,7 +114,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Patterns | `_`, bindings, integer and boolean literals, nested constructors, guards (`if cond`). Matches must be exhaustive |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
-| Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value). They are checked at run time, and contracts may call only pure functions |
+| Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. They are checked at run time, and contracts may call only pure functions |
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | Builtins | `print(Int)` (needs `Stdio`), imported from the host as `ayu:stdio.print` only when used |
 | Comments | `// ...` |

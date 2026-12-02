@@ -250,10 +250,17 @@ impl Parser<'_> {
         let generics = self.generics()?;
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
+        // `where` clauses on parameters and on the return type come first.
+        let mut param_contracts = Vec::new();
         while self.peek() != &Tok::RParen {
             let (pname, pspan) = self.lower("a parameter name")?;
             self.expect(Tok::Colon, "':'")?;
             let ty = self.ty()?;
+            if self.peek() == &Tok::Where {
+                let span = self.bump().span;
+                let c = self.contract(ContractKind::Requires, span, Some(params.len() + 1))?;
+                param_contracts.push(c);
+            }
             params.push(Param {
                 name: pname,
                 ty,
@@ -269,10 +276,14 @@ impl Parser<'_> {
         } else {
             None
         };
+        if ret.is_some() && self.peek() == &Tok::Where {
+            let span = self.bump().span;
+            param_contracts.push(self.contract(ContractKind::Ensures, span, None)?);
+        }
         // The rest of the header: `with ...`, then `requires` / `ensures` clauses. Each may
         // start on a new line, and so may the body (`= ...`, or `{` after clauses).
         let mut effects = Vec::new();
-        let mut contracts = Vec::new();
+        let mut contracts = param_contracts;
         loop {
             if self.peek() == &Tok::Semi {
                 let next = self.peek_past_semis();
@@ -302,19 +313,7 @@ impl Parser<'_> {
                         ContractKind::Ensures
                     };
                     let span = self.bump().span;
-                    let start = self.tokens[self.pos].start;
-                    // Not `expr`: in `requires x = x`, the `=` starts the body.
-                    let saved = std::mem::replace(&mut self.no_struct, true);
-                    let expr = self.binary(0);
-                    self.no_struct = saved;
-                    let expr = expr?;
-                    let end = self.tokens[self.pos - 1].end;
-                    contracts.push(Contract {
-                        kind,
-                        expr,
-                        text: self.src[start..end].to_string(),
-                        span,
-                    });
+                    contracts.push(self.contract(kind, span, None)?);
                 }
                 _ => break,
             }
@@ -394,6 +393,29 @@ impl Parser<'_> {
             ty,
             value,
             span,
+        })
+    }
+
+    /// The condition of a contract clause, after its keyword.
+    fn contract(
+        &mut self,
+        kind: ContractKind,
+        span: Span,
+        visible_params: Option<usize>,
+    ) -> PResult<Contract> {
+        let start = self.tokens[self.pos].start;
+        // Not `expr`: in `requires x = x`, the `=` starts the body.
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        let expr = self.binary(0);
+        self.no_struct = saved;
+        let expr = expr?;
+        let end = self.tokens[self.pos - 1].end;
+        Ok(Contract {
+            kind,
+            expr,
+            text: self.src[start..end].to_string(),
+            span,
+            visible_params,
         })
     }
 

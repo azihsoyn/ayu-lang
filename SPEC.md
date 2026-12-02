@@ -229,6 +229,26 @@ fn binary_search(xs: Array[Int], target: Int) -> Option[Int]   // pure: no `with
 
 ### 7.1 Contracts
 
+A condition on a single parameter, or on the result, can be written on the parameter or
+the return type itself. It means exactly the same as the `requires` / `ensures` clause:
+
+```
+fn fact(n: Int where n >= 0) -> Int where result >= 1     // same as below
+fn fact(n: Int) -> Int requires n >= 0 ensures result >= 1
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi              // a relation between parameters: use `requires`
+```
+
+- A parameter's `where` clause may use that parameter and the ones before it, never later
+  ones. A clause on the return type uses `result`.
+- The rule of thumb: a fact about one value goes on that value. A relation between several
+  goes in `requires` / `ensures`. If the same relation keeps appearing, the values probably
+  form a type of their own *(later)*: `struct Range { lo: Int, hi: Int } where lo <= hi`,
+  checked whenever a `Range` is built. Named refinements, such as
+  `type Nat = Int where self >= 0`, are also planned *(later)*. They are checked at
+  function boundaries, and inside a body they are plain `Int`.
+
 - `requires`, `ensures`, `invariant` and `decreases` take `Bool` expressions built only from
   calls to pure functions (§6.1). Inside `ensures`, `result` names the return value.
 - The compiler turns each contract into verification conditions and discharges them with

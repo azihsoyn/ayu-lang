@@ -89,6 +89,10 @@ pub struct Contract {
     /// The clause's source text, for diagnostics.
     pub text: String,
     pub span: Span,
+    /// For `x: T where cond` on the parameter with index `i`: `Some(i + 1)`,
+    /// the number of parameters the condition may refer to. A `where` clause
+    /// sees only its own parameter and the ones before it.
+    pub visible_params: Option<usize>,
 }
 
 #[derive(Debug, Clone)]

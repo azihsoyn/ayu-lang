@@ -26,6 +26,7 @@ pub enum Tok {
     With,
     Requires,
     Ensures,
+    Where,
     /// `?name`: a typed hole.
     Hole(String),
     True,
@@ -174,6 +175,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
                 "with" => Tok::With,
                 "requires" => Tok::Requires,
                 "ensures" => Tok::Ensures,
+                "where" => Tok::Where,
                 "true" => Tok::True,
                 "false" => Tok::False,
                 "struct" => Tok::Struct,

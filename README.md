@@ -46,6 +46,7 @@ cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
 cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.perfetto.dev
 cargo run -- run examples/fib.ayu fib 25 --profile   # time per function, and folded stacks
+samply record ./target/debug/ayu run examples/fib.ayu fib 30 --perf-map   # or `perf record`; samples get Ayu names
 cargo run -- caps examples/generics.ayu     # what each function may touch
 cargo run -- check --json examples/fib.ayu  # type-check; report typed holes as JSON
 cargo run -- build examples/fib.ayu -o fib.wasm

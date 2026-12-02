@@ -476,7 +476,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | Command | Purpose |
 | --- | --- |
 | `ayu build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
-| `ayu run [--trace[=file]] [--profile]` | Build and run with the bundled runner, optionally traced (§12.7) |
+| `ayu run [--trace[=file]] [--profile] [--perf-map]` | Build and run with the bundled runner, optionally traced (§12.7) |
 | `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` *(later)* runs the contract verifier |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
@@ -680,10 +680,26 @@ same trace.
   `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, ...), the runner exports spans over OTLP.
 - `--profile` aggregates spans into time per function. It prints the slowest call paths
   and writes a flame graph (folded stacks, which most profilers import).
-- `ayu test --trace` records one trace per test.
+- *(later)* `ayu test --trace` records one trace per test.
 - *(later)* Metrics: allocated bytes, reference count traffic, contract checks per site, and
-  time spent parked. *(later)* A sampling profiler driven by the host's epoch interrupts,
-  for code where per-call spans cost too much.
+  time spent parked.
+
+**Sampling profilers and eBPF.** Trace points are for spans: they know Ayu's semantics
+(which call spawned which task, which contract failed). For finding where time goes,
+sampling costs nothing until it is used, so Ayu also works with external profilers:
+
+- Every module has a name section, so any tool that reads it (Wasmtime backtraces, browser
+  devtools, debuggers) shows Ayu names such as `length[Int]`. Imports are named
+  `ayu:stdio.print`, and helper functions `ayu.alloc` and `<name>.body`. Trap messages use
+  these names too: `integer divide by zero in pos <- go <- main`.
+- `ayu run --perf-map` makes Wasmtime write `/tmp/perf-<pid>.map`, which maps compiled code
+  to those names. `perf` on Linux, samply on macOS and Linux, and eBPF-based continuous
+  profilers (Parca, Pyroscope) read it, so samples are attributed to Ayu functions
+  without rebuilding.
+- *(later, in greent)* The M:N host exposes USDT probes for fiber events: spawn, park and
+  unpark (with the reason), and migration between OS threads. bpftrace and other eBPF tools
+  can then observe scheduling in production with no cost while nothing is attached. The
+  probes carry the same span ids as the trace points, so the two views can be joined.
 
 **Hosts.** The bundled runner and greent implement `ayu:trace`. Any other host can supply
 functions that do nothing, or the module can be built with `--no-trace`.
@@ -817,7 +833,8 @@ shows what makes the language different. The features are then deepened afterwar
    - remaining: property-based tests (`for x: T`), doc tests, and test caching (§13.5)
 5. **Tracing.** It comes before threads so that spans follow `spawn` from the start.
    - done: function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace format),
-     `--profile` (table and folded stacks), OTLP/HTTP JSON export, `ayu build --no-trace`
+     `--profile` (table and folded stacks), OTLP/HTTP JSON export, `ayu build --no-trace`,
+     the name section, named trap paths, and `ayu run --perf-map`
    - remaining: `trace "name" { ... }` blocks, `ayu test --trace`, metrics, OTLP over
      https / protobuf, and skipping trace points in tiny leaf functions
 6. **Threads.**

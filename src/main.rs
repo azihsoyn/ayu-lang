@@ -1,11 +1,13 @@
 use anyhow::{Context, Result, bail};
+use ayu::codegen;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage:
-  ayu build <file.ayu> [-o <out.wasm>]
-  ayu run <file.ayu> [function] [int args...]   (function defaults to `main`)
+  ayu build <file.ayu> [-o <out.wasm>] [--no-trace]
+  ayu run <file.ayu> [function] [int args...] [--trace[=file]] [--profile[=file]]
+                                                (function defaults to `main`)
   ayu test <file.ayu> [--json] [filter]         (run the file's `test` blocks)
   ayu check <file.ayu> [--json]                 (type-check, and report typed holes)
   ayu caps <file.ayu>                           (capabilities of every function)";
@@ -24,13 +26,21 @@ fn real_main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("build") => {
-            let (input, rest) = args[1..].split_first().context(USAGE)?;
+            let (flags, rest) = split_flags(&args[1..]);
+            let mut trace = true;
+            for f in flags {
+                match f.as_str() {
+                    "--no-trace" => trace = false,
+                    _ => bail!("unknown flag {f}\n{USAGE}"),
+                }
+            }
+            let (input, rest) = rest.split_first().context(USAGE)?;
             let output = match rest {
                 [] => Path::new(input).with_extension("wasm"),
                 [flag, out] if flag == "-o" => PathBuf::from(out),
                 _ => bail!("{USAGE}"),
             };
-            let wasm = compile_file(input)?;
+            let wasm = compile_file(input, codegen::Options { trace })?;
             std::fs::write(&output, wasm)
                 .with_context(|| format!("writing {}", output.display()))?;
             Ok(())
@@ -127,7 +137,21 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         Some("run") => {
-            let (input, rest) = args[1..].split_first().context(USAGE)?;
+            let (flags, rest) = split_flags(&args[1..]);
+            let mut trace_file = None;
+            let mut profile_file = None;
+            for f in flags {
+                match f.split_once('=') {
+                    None if f == "--trace" => trace_file = Some("trace.json".to_string()),
+                    Some(("--trace", file)) => trace_file = Some(file.to_string()),
+                    None if f == "--profile" => profile_file = Some("profile.folded".to_string()),
+                    Some(("--profile", file)) => profile_file = Some(file.to_string()),
+                    _ => bail!("unknown flag {f}\n{USAGE}"),
+                }
+            }
+            let otlp = ayu::trace::otlp_endpoint();
+            let tracing = trace_file.is_some() || profile_file.is_some() || otlp.is_some();
+            let (input, rest) = rest.split_first().context(USAGE)?;
             let (name, int_args) = match rest.split_first() {
                 Some((name, rest)) => (name.as_str(), rest),
                 None => ("main", rest),
@@ -139,10 +163,54 @@ fn real_main() -> Result<()> {
                         .with_context(|| format!("not an integer: {a}"))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let wasm = compile_file(input)?;
-            let (result, _) = ayu::runtime::run(&wasm, name, &int_args, true)?;
+            let wasm = compile_file(input, codegen::Options::default())?;
+            let options = ayu::runtime::RunOptions {
+                echo: true,
+                trace: tracing,
+            };
+            let (result, host, failure) =
+                match ayu::runtime::run_with(&wasm, name, &int_args, options) {
+                    Ok((result, host)) => (result, host, None),
+                    Err(e) => {
+                        // A failure still has a trace worth writing out.
+                        let f = e.downcast::<ayu::runtime::Failure>()?;
+                        (None, f.host, Some(f.message))
+                    }
+                };
             if let Some(v) = result {
                 println!("=> {v}");
+            }
+            if let Some(rec) = &host.trace {
+                let sites = ayu::runtime::sites(&wasm);
+                let spans = ayu::trace::spans(&rec.events, &sites, rec.now(), failure.as_deref());
+                if let Some(file) = &trace_file {
+                    std::fs::write(file, ayu::trace::chrome_json(&spans, input))
+                        .with_context(|| format!("writing {file}"))?;
+                    eprintln!(
+                        "trace: {} spans written to {file} (open it at https://ui.perfetto.dev)",
+                        spans.len()
+                    );
+                }
+                if let Some(file) = &profile_file {
+                    let profile = ayu::trace::profile(&spans);
+                    eprint!("{}", profile.table);
+                    std::fs::write(file, profile.folded)
+                        .with_context(|| format!("writing {file}"))?;
+                    eprintln!("folded stacks written to {file} (for flame graph tools)");
+                }
+                if let Some(url) = &otlp {
+                    let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| {
+                        Path::new(input)
+                            .file_stem()
+                            .map_or("ayu".into(), |s| s.to_string_lossy().into_owned())
+                    });
+                    let body = ayu::trace::otlp_json(&spans, &service, input, rec.start_unix_nanos);
+                    ayu::trace::export_otlp(url, &body)?;
+                    eprintln!("trace: {} spans exported to {url}", spans.len());
+                }
+            }
+            if let Some(msg) = failure {
+                bail!("{msg}");
             }
             Ok(())
         }
@@ -150,7 +218,12 @@ fn real_main() -> Result<()> {
     }
 }
 
-fn compile_file(path: &str) -> Result<Vec<u8>> {
+/// Separates `--flags` from positional arguments.
+fn split_flags(args: &[String]) -> (Vec<String>, Vec<String>) {
+    args.iter().cloned().partition(|a| a.starts_with("--"))
+}
+
+fn compile_file(path: &str, options: codegen::Options) -> Result<Vec<u8>> {
     let src = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
     let program = ayu::check(&src).map_err(|e| anyhow::anyhow!("{path}:{e}"))?;
     for h in &program.holes {
@@ -159,5 +232,5 @@ fn compile_file(path: &str) -> Result<Vec<u8>> {
             h.span.line, h.span.col, h.name
         );
     }
-    Ok(ayu::generate(&program))
+    Ok(ayu::generate_with(&program, options))
 }

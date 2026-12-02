@@ -12,6 +12,7 @@ pub mod json;
 pub mod lexer;
 pub mod parser;
 pub mod runtime;
+pub mod trace;
 pub mod typeck;
 pub mod types;
 
@@ -68,9 +69,14 @@ pub fn compile_tests(src: &str) -> Result<Vec<u8>, CompileError> {
     Ok(generate(&check_mode(src, Mode::Test)?))
 }
 
-/// Emits the WebAssembly module for a checked program.
+/// Emits the WebAssembly module for a checked program, with trace points.
 pub fn generate(typed: &typeck::TProgram) -> Vec<u8> {
-    let wasm = codegen::generate(typed);
+    generate_with(typed, codegen::Options::default())
+}
+
+/// Emits the WebAssembly module for a checked program.
+pub fn generate_with(typed: &typeck::TProgram, options: codegen::Options) -> Vec<u8> {
+    let wasm = codegen::generate(typed, options);
     debug_assert!(
         wasmparser::validate(&wasm).is_ok(),
         "generated module failed validation"

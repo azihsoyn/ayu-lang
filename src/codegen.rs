@@ -38,6 +38,24 @@ const FAIL_SITE: u32 = 1;
 /// Globals 2 and 3 hold the values reported with a failure (both sides of
 /// `assert_eq`), as i64. Exported as `ayu_fail_left` / `ayu_fail_right`.
 const FAIL_VALUES: [u32; 2] = [2, 3];
+/// Global 4, exported as `ayu_trace`: trace points call the host only while it
+/// is non-zero. The host sets it.
+const TRACE_ON: u32 = 4;
+/// The import module of the trace points. It is not a capability: trace points
+/// only observe (SPEC §12.7).
+pub const TRACE_MODULE: &str = "ayu:trace";
+
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Put a trace point at the entry and exit of every function.
+    pub trace: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { trace: true }
+    }
+}
 
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
@@ -64,7 +82,7 @@ fn mem(offset: u32, align: u32) -> MemArg {
     }
 }
 
-pub fn generate(program: &TProgram) -> Vec<u8> {
+pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     let used_builtins: Vec<Builtin> = Builtin::ALL
         .into_iter()
         .filter(|b| program.funcs.iter().any(|f| uses_builtin(&f.body, *b)))
@@ -97,7 +115,18 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
         );
     }
 
-    let import_count = used_builtins.len() as u32;
+    // Trace points call `ayu:trace.enter(site)` / `exit(site)`, with one site
+    // per function instance.
+    let mut sites = program.sites.clone();
+    let trace = options.trace.then(|| {
+        // Bool is an i32, so this is the type (i32) -> ().
+        let ty = add_type(&mut types, &[Types::BOOL], Types::UNIT);
+        imports.import(TRACE_MODULE, "enter", EntityType::Function(ty));
+        imports.import(TRACE_MODULE, "exit", EntityType::Function(ty));
+        let enter = used_builtins.len() as u32;
+        (enter, enter + 1)
+    });
+    let import_count = used_builtins.len() as u32 + if trace.is_some() { 2 } else { 0 };
     let alloc_index = import_count + program.funcs.len() as u32;
     let base = Ctx {
         types: &program.types,
@@ -105,6 +134,8 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
         alloc_index,
         used_builtins: &used_builtins,
         params: &[],
+        trace,
+        fn_site: 0,
     };
     // Bodies of functions with `ensures` clauses, emitted after `alloc`.
     let mut inner_bodies: Vec<(u32, Function)> = Vec::new();
@@ -129,13 +160,26 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
             // Locals of type () (e.g. a pattern binding of a `T = ()` field) get an unused slot.
             .map(|t| (1, val_type(tys, *t).unwrap_or(ValType::I32)))
             .collect();
+        let fn_site = if trace.is_some() {
+            sites.push(Site {
+                kind: SiteKind::Function,
+                func: f.name.clone(),
+                text: f.name.clone(),
+                span: f.span,
+            });
+            sites.len() as u32
+        } else {
+            0
+        };
         let ctx = Ctx {
             params: &f.params,
+            fn_site,
             ..base
         };
         let mut func = Function::new(locals.clone());
         {
             let mut sink = func.instructions();
+            ctx.trace_point(&mut sink, true);
             for (site, cond) in &f.requires {
                 ctx.check(&mut sink, *site, cond);
             }
@@ -163,11 +207,14 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
                 let mut inner = Function::new(locals);
                 {
                     let mut s = inner.instructions();
+                    // The outer function traces the call; returns in the body must not.
+                    let ctx = Ctx { fn_site: 0, ..ctx };
                     ctx.expr(&mut s, &f.body);
                     s.end();
                 }
                 inner_bodies.push((ty, inner));
             }
+            ctx.trace_point(&mut sink, false);
             sink.end();
         }
         codes.function(&func);
@@ -217,13 +264,24 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
             &ConstExpr::i64_const(0),
         );
     }
+    if trace.is_some() {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+        exports.export("ayu_trace", ExportKind::Global, TRACE_ON);
+    }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
     exports.export("ayu_fail_right", ExportKind::Global, FAIL_VALUES[1]);
 
     let mut module = Module::new();
     module.section(&types);
-    if !used_builtins.is_empty() {
+    if import_count > 0 {
         module.section(&imports);
     }
     module.section(&functions);
@@ -231,10 +289,10 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
     module.section(&globals);
     module.section(&exports);
     module.section(&codes);
-    if !program.sites.is_empty() {
+    if !sites.is_empty() {
         module.section(&CustomSection {
             name: SITES_SECTION.into(),
-            data: sites_data(&program.sites).into_bytes().into(),
+            data: sites_data(&sites).into_bytes().into(),
         });
     }
     module.finish()
@@ -255,6 +313,7 @@ fn sites_data(sites: &[Site]) -> String {
                 SiteKind::Hole => "hole",
                 SiteKind::Assert => "assert",
                 SiteKind::AssertEq => "assert_eq",
+                SiteKind::Function => "fn",
             };
             format!(
                 "{kind}\t{}\t{}\t{}\t{}\n",
@@ -315,6 +374,10 @@ struct Ctx<'a> {
     used_builtins: &'a [Builtin],
     /// Parameter types of the function being emitted.
     params: &'a [Ty],
+    /// Indices of the `enter` / `exit` trace imports, when tracing is compiled in.
+    trace: Option<(u32, u32)>,
+    /// The function's trace site, or 0 for no trace points.
+    fn_site: u32,
 }
 
 impl Ctx<'_> {
@@ -337,6 +400,22 @@ impl Ctx<'_> {
             .filter(|t| self.vt(**t).is_none())
             .count();
         i - units as u32
+    }
+
+    /// Calls `ayu:trace.enter` (or `exit`) if the host turned tracing on.
+    /// Leaves the operand stack as it was, so it can follow a return value.
+    fn trace_point(&self, s: &mut InstructionSink<'_>, enter: bool) {
+        let Some((enter_fn, exit_fn)) = self.trace else {
+            return;
+        };
+        if self.fn_site == 0 {
+            return;
+        }
+        s.global_get(TRACE_ON);
+        s.if_(BlockType::Empty);
+        s.i32_const(self.fn_site as i32);
+        s.call(if enter { enter_fn } else { exit_fn });
+        s.end();
     }
 
     /// Records `site` as the failure and traps.
@@ -542,6 +621,7 @@ impl Ctx<'_> {
                 if let Some(v) = v {
                     self.expr(s, v);
                 }
+                self.trace_point(s, false);
                 s.return_();
             }
         }

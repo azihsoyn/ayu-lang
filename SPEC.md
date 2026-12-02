@@ -645,8 +645,11 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
 - Names and source locations are stored in the module, like contract sites (§7.1), with
   kind `fn`. At run time a trace point passes only a small integer.
 - A trace point first reads the exported global `ayu_trace`, and calls the host only if it
-  is non-zero. Tracing is off unless the host turns it on, so an untraced run pays one load
-  and one branch per call. `ayu build --no-trace` removes the trace points entirely.
+  is non-zero. Tracing is off unless the host turns it on, so an untraced run pays one global
+  read and one branch at each entry and exit. Measured in V8 with optimized code, that is
+  about 1 ns per call. Only very small functions notice it: a recursive `fib`, whose body is
+  a few instructions, runs about 2-3 times slower, partly because the checks stop V8 from
+  inlining it. `ayu build --no-trace` removes the trace points entirely.
 - *(later, once strings exist)* `trace "load users" { ... }` is an expression that opens a
   span around a block, with optional attributes. Very small functions can opt out with an
   attribute, and a lint rule suggests it when their spans dominate a profile.
@@ -812,9 +815,11 @@ shows what makes the language different. The features are then deepened afterwar
 4. **Tests.**
    - done: `test` blocks, `assert` / `assert_eq`, `ayu test [--json]`
    - remaining: property-based tests (`for x: T`), doc tests, and test caching (§13.5)
-5. **Tracing.** Function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace
-   format), `--profile`, and OTLP export (§12.7). It comes before threads so that spans
-   follow `spawn` from the start.
+5. **Tracing.** It comes before threads so that spans follow `spawn` from the start.
+   - done: function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace format),
+     `--profile` (table and folded stacks), OTLP/HTTP JSON export, `ayu build --no-trace`
+   - remaining: `trace "name" { ... }` blocks, `ayu test --trace`, metrics, OTLP over
+     https / protobuf, and skipping trace points in tiny leaf functions
 6. **Threads.**
    - shared memory and the wasi-threads module layout
    - `spawn`, `Task`, `scope`, `Chan`, `select`, `Mutex` and `Atomic`

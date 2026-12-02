@@ -120,6 +120,8 @@ pub enum SiteKind {
     Assert,
     /// `assert_eq(left, right)`; the text names the compared type (`Int` or `Bool`).
     AssertEq,
+    /// A function's trace point (SPEC §12.7). Added by codegen, one per function instance.
+    Function,
 }
 
 /// A place in the source that can stop the program at run time on purpose:
@@ -196,6 +198,8 @@ pub struct TFunc {
     pub result_local: Option<u32>,
     /// The name of a `test` block.
     pub test: Option<String>,
+    /// Where the function is declared.
+    pub span: Span,
 }
 
 #[derive(Debug)]
@@ -973,6 +977,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ensures,
             result_local,
             test: self.decl.test.clone(),
+            span: self.decl.span,
         };
         Ok((func, pending))
     }

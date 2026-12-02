@@ -1,25 +1,47 @@
 //! Runs compiled modules with the `wasmi` interpreter and provides the host builtins.
 
+use crate::trace::Recording;
 use anyhow::{Context, Result, anyhow, bail};
 use wasmi::{Caller, Engine, Linker, Module, Store, Val};
 
-/// Host state: everything the program printed, in order.
+/// Host state: everything the program printed, in order, and the trace.
 #[derive(Debug, Default)]
 pub struct Host {
     pub output: Vec<i64>,
     pub echo: bool,
+    /// Trace events, when tracing was requested.
+    pub trace: Option<Recording>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RunOptions {
+    /// Print what the program prints as it runs.
+    pub echo: bool,
+    /// Turn on the module's trace points and record them (SPEC §12.7).
+    pub trace: bool,
 }
 
 /// Instantiates `wasm` and calls the exported function `name` with `args`.
 /// Returns the function's result (if any) and the host state.
 pub fn run(wasm: &[u8], name: &str, args: &[i64], echo: bool) -> Result<(Option<i64>, Host)> {
+    run_with(wasm, name, args, RunOptions { echo, trace: false })
+}
+
+/// Like [`run`], with options.
+pub fn run_with(
+    wasm: &[u8],
+    name: &str,
+    args: &[i64],
+    options: RunOptions,
+) -> Result<(Option<i64>, Host)> {
     let engine = Engine::default();
     let module = Module::new(&engine, wasm).map_err(|e| anyhow!("invalid module: {e}"))?;
     let mut store = Store::new(
         &engine,
         Host {
             output: Vec::new(),
-            echo,
+            echo: options.echo,
+            trace: options.trace.then(Recording::start),
         },
     );
     let mut linker = <Linker<Host>>::new(&engine);
@@ -36,9 +58,27 @@ pub fn run(wasm: &[u8], name: &str, args: &[i64], echo: bool) -> Result<(Option<
             },
         )
         .map_err(|e| anyhow!("{e}"))?;
+    for (name, enter) in [("enter", true), ("exit", false)] {
+        linker
+            .func_wrap(
+                crate::codegen::TRACE_MODULE,
+                name,
+                move |mut caller: Caller<'_, Host>, site: i32| {
+                    if let Some(t) = &mut caller.data_mut().trace {
+                        t.record(site as u32, enter);
+                    }
+                },
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+    }
     let instance = linker
         .instantiate_and_start(&mut store, &module)
         .map_err(|e| anyhow!("{e}"))?;
+    if options.trace
+        && let Some(g) = instance.get_global(&store, "ayu_trace")
+    {
+        g.set(&mut store, Val::I32(1)).map_err(|e| anyhow!("{e}"))?;
+    }
     let func = instance
         .get_func(&store, name)
         .with_context(|| format!("no exported function named '{name}' (did you mark it `pub`?)"))?;
@@ -73,11 +113,10 @@ pub fn run(wasm: &[u8], name: &str, args: &[i64], echo: bool) -> Result<(Option<
             global("ayu_fail_left").and_then(|v| v.i64()).unwrap_or(0),
             global("ayu_fail_right").and_then(|v| v.i64()).unwrap_or(0),
         ];
-        let output = store.into_data().output;
         let msg = failed_site(wasm, site, values).unwrap_or_else(|| format!("runtime error: {e}"));
         return Err(Failure {
             message: msg,
-            output,
+            host: store.into_data(),
         }
         .into());
     }
@@ -95,8 +134,8 @@ pub fn run(wasm: &[u8], name: &str, args: &[i64], echo: bool) -> Result<(Option<
 #[derive(Debug)]
 pub struct Failure {
     pub message: String,
-    /// What the program printed before it stopped.
-    pub output: Vec<i64>,
+    /// The host state when it stopped: what the program printed, and the trace.
+    pub host: Host,
 }
 
 impl std::fmt::Display for Failure {
@@ -164,7 +203,7 @@ pub fn run_tests(wasm: &[u8], filter: &str) -> Vec<TestResult> {
             let (failure, output) = match run(wasm, &export, &[], false) {
                 Ok((_, host)) => (None, host.output),
                 Err(e) => match e.downcast::<Failure>() {
-                    Ok(f) => (Some(f.message), f.output),
+                    Ok(f) => (Some(f.message), f.host.output),
                     Err(e) => (Some(e.to_string()), Vec::new()),
                 },
             };

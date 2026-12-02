@@ -316,13 +316,39 @@ fn private_functions_are_not_exported() {
     assert!(run(&wasm, "hidden", &[], false).is_err());
 }
 
+fn imports(wasm: &[u8]) -> Vec<(String, String)> {
+    wasmparser::Parser::new(0)
+        .parse_all(wasm)
+        .filter_map(|p| match p {
+            Ok(wasmparser::Payload::ImportSection(r)) => Some(r),
+            _ => None,
+        })
+        .flat_map(|r| r.into_imports().map(|i| i.unwrap()))
+        .map(|i| (i.module.to_string(), i.name.to_string()))
+        .collect()
+}
+
+fn pair(a: &str, b: &str) -> (String, String) {
+    (a.to_string(), b.to_string())
+}
+
+/// Compiles without trace points.
+fn wasm_no_trace(src: &str) -> Vec<u8> {
+    let program = ayu::check(src).unwrap();
+    let wasm = ayu::generate_with(&program, ayu::codegen::Options { trace: false });
+    wasmparser::validate(&wasm).expect("generated module must validate");
+    wasm
+}
+
 #[test]
 fn print_import_only_when_used() {
-    let wasm = wasm("pub fn f() -> Int = 1");
-    let has_import = wasmparser::Parser::new(0)
-        .parse_all(&wasm)
-        .any(|p| matches!(p, Ok(wasmparser::Payload::ImportSection(_))));
-    assert!(!has_import);
+    let src = "pub fn f() -> Int = 1";
+    // Only the trace points, which are not a capability.
+    assert_eq!(
+        imports(&wasm(src)),
+        [pair("ayu:trace", "enter"), pair("ayu:trace", "exit")]
+    );
+    assert!(imports(&wasm_no_trace(src)).is_empty());
 }
 
 #[test]
@@ -459,20 +485,8 @@ fn with_clause_can_start_on_the_next_line() {
 
 #[test]
 fn imports_are_named_after_capabilities() {
-    let wasm = wasm("pub fn main() with Stdio { print(1) }");
-    let imports: Vec<(String, String)> = wasmparser::Parser::new(0)
-        .parse_all(&wasm)
-        .filter_map(|p| match p {
-            Ok(wasmparser::Payload::ImportSection(r)) => Some(r),
-            _ => None,
-        })
-        .flat_map(|r| r.into_imports().map(|i| i.unwrap()))
-        .map(|i| (i.module.to_string(), i.name.to_string()))
-        .collect();
-    assert_eq!(
-        imports,
-        vec![("ayu:stdio".to_string(), "print".to_string())]
-    );
+    let src = "pub fn main() with Stdio { print(1) }";
+    assert_eq!(imports(&wasm_no_trace(src)), [pair("ayu:stdio", "print")]);
 }
 
 #[test]
@@ -612,11 +626,12 @@ pub fn main() -> Int { f((), 41) }";
 fn sites_section_describes_contracts() {
     let sites = ayu::runtime::sites(&wasm(FACT));
     let kinds: Vec<&str> = sites.iter().map(|s| s.kind.as_str()).collect();
-    assert_eq!(kinds, ["requires", "ensures"]);
+    // Function sites for tracing come after the contract sites.
+    assert_eq!(kinds, ["requires", "ensures", "fn"]);
     assert_eq!(sites[0].text, "n >= 0");
     assert_eq!((sites[1].line, sites[1].col), (4, 3));
-    // No contracts and no holes: no section, and no extra imports either way.
-    assert!(ayu::runtime::sites(&wasm("pub fn f() -> Int = 1")).is_empty());
+    // No contracts, no holes and no trace points: no section.
+    assert!(ayu::runtime::sites(&wasm_no_trace("pub fn f() -> Int = 1")).is_empty());
 }
 
 // ----------------------------------------------------------------- holes
@@ -878,5 +893,231 @@ fn test_errors() {
     assert!(
         compile_err("fn f(x: Int) -> Int requires assert(x > 0) = x")
             .contains("not allowed in contracts")
+    );
+}
+
+// --------------------------------------------------------------- tracing
+
+use ayu::runtime::{RunOptions, run_with};
+use ayu::trace::Span;
+
+/// Runs `name` with tracing on and returns the spans as (name, parent name, error?).
+fn traced(src: &str, name: &str, args: &[i64]) -> Vec<Span> {
+    let wasm = wasm(src);
+    let options = RunOptions {
+        echo: false,
+        trace: true,
+    };
+    let (host, failure) = match run_with(&wasm, name, args, options) {
+        Ok((_, host)) => (host, None),
+        Err(e) => {
+            let f = e.downcast::<ayu::runtime::Failure>().unwrap();
+            (f.host, Some(f.message))
+        }
+    };
+    let rec = host.trace.unwrap();
+    ayu::trace::spans(
+        &rec.events,
+        &ayu::runtime::sites(&wasm),
+        rec.now(),
+        failure.as_deref(),
+    )
+}
+
+fn tree(spans: &[Span]) -> Vec<String> {
+    spans
+        .iter()
+        .map(|s| {
+            let parent = s.parent.map_or("-", |p| spans[p].name.as_str());
+            let error = if s.error.is_some() { " !" } else { "" };
+            format!("{} <- {parent}{error}", s.name)
+        })
+        .collect()
+}
+
+#[test]
+fn every_call_is_a_span() {
+    let spans = traced(&example("fib"), "fib", &[3]);
+    assert_eq!(
+        tree(&spans),
+        [
+            "fib <- -",
+            "fib <- fib",
+            "fib <- fib",
+            "fib <- fib",
+            "fib <- fib"
+        ]
+    );
+    assert!(spans.iter().all(|s| s.start <= s.end && s.line == 3));
+    // Generic instances are named after their type arguments.
+    let spans = traced(&example("generics"), "main", &[]);
+    assert!(
+        spans.iter().any(|s| s.name == "length[Int]"),
+        "{:?}",
+        tree(&spans)
+    );
+}
+
+#[test]
+fn early_returns_and_ensures_close_their_spans() {
+    let src = "
+fn first_neg(a: Int, b: Int) -> Int {
+  if a < 0 {
+    return a
+  }
+  b
+}
+fn checked(x: Int) -> Int ensures result >= x = first_neg(x, x + 1)
+pub fn main() -> Int = checked(1) + checked(2)";
+    let spans = traced(src, "main", &[]);
+    assert_eq!(
+        tree(&spans),
+        [
+            "main <- -",
+            "checked <- main",
+            "first_neg <- checked",
+            "checked <- main",
+            "first_neg <- checked",
+        ]
+    );
+    let src =
+        "fn f(x: Int) -> Int { if x > 0 { return x }; 0 }\npub fn main() -> Int = f(1) + f(-1)";
+    assert_eq!(
+        tree(&traced(src, "main", &[])),
+        ["main <- -", "f <- main", "f <- main"]
+    );
+}
+
+#[test]
+fn a_failure_marks_the_open_spans() {
+    let src = "
+fn pos(n: Int where n > 0) -> Int = n
+fn go(x: Int) -> Int = pos(x - 5)
+pub fn main() -> Int = go(3)";
+    let spans = traced(src, "main", &[]);
+    assert_eq!(tree(&spans), ["main <- - !", "go <- main !", "pos <- go !"]);
+    assert!(
+        spans[2]
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("'pos' requires n > 0")
+    );
+    assert!(
+        spans[0]
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("in a call made from here")
+    );
+}
+
+#[test]
+fn tracing_is_off_unless_the_host_enables_it() {
+    let (_, host) = run(&wasm(&example("fib")), "fib", &[10], false).unwrap();
+    assert!(host.trace.is_none());
+    // A module built without trace points still runs, and records nothing.
+    let wasm = wasm_no_trace(&example("fib"));
+    let options = RunOptions {
+        echo: false,
+        trace: true,
+    };
+    let (result, host) = run_with(&wasm, "fib", &[10], options).unwrap();
+    assert_eq!(result, Some(55));
+    assert!(host.trace.unwrap().events.is_empty());
+}
+
+fn span(name: &str, start: u64, end: u64, parent: Option<usize>) -> Span {
+    Span {
+        name: name.into(),
+        line: 1,
+        col: 1,
+        start,
+        end,
+        parent,
+        error: None,
+    }
+}
+
+#[test]
+fn profile_counts_self_and_total_time() {
+    // main [0, 100) calls f [10, 60), which calls f [20, 40) recursively, then g [70, 90).
+    let spans = [
+        span("main", 0, 100_000, None),
+        span("f", 10_000, 60_000, Some(0)),
+        span("f", 20_000, 40_000, Some(1)),
+        span("g", 70_000, 90_000, Some(0)),
+    ];
+    let p = ayu::trace::profile(&spans);
+    // f: self 30 + 20 = 50us; total counts only the outermost call: 50us.
+    assert!(
+        p.table.contains("     0.050ms      0.050ms          2  f"),
+        "{}",
+        p.table
+    );
+    assert!(
+        p.table
+            .contains("     0.030ms      0.100ms          1  main"),
+        "{}",
+        p.table
+    );
+    assert_eq!(p.folded, "main 30\nmain;f 30\nmain;f;f 20\nmain;g 20\n");
+}
+
+#[test]
+fn trace_outputs() {
+    let mut spans = vec![
+        span("main", 0, 2_000, None),
+        span("f \"x\"", 500, 1_500, Some(0)),
+    ];
+    spans[1].error = Some("boom".into());
+    let chrome = ayu::trace::chrome_json(&spans, "a.ayu");
+    assert!(chrome.starts_with(r#"{"displayTimeUnit":"ms","traceEvents":[{"name":"main","ph":"X","pid":1,"tid":1,"ts":0.000,"dur":2.000,"#), "{chrome}");
+    assert!(
+        chrome.contains(r#""name":"f \"x\"""#) && chrome.contains(r#""error":"boom""#),
+        "{chrome}"
+    );
+
+    let otlp = ayu::trace::otlp_json(&spans, "svc", "a.ayu", 1_000_000_000);
+    assert!(
+        otlp.contains(r#"{"key":"service.name","value":{"stringValue":"svc"}}"#),
+        "{otlp}"
+    );
+    assert!(
+        otlp.contains(r#""startTimeUnixNano":"1000000500","endTimeUnixNano":"1000001500""#),
+        "{otlp}"
+    );
+    assert!(
+        otlp.contains(r#"{"key":"code.lineno","value":{"intValue":"1"}}"#),
+        "{otlp}"
+    );
+    assert!(
+        otlp.contains(r#""status":{"code":2,"message":"boom"}"#),
+        "{otlp}"
+    );
+    // Both spans share the trace id; the child points at the parent.
+    let field = |name: &str| -> Vec<String> {
+        otlp.split(&format!("\"{name}\":\""))
+            .skip(1)
+            .map(|s| s[..s.find('"').unwrap()].to_string())
+            .collect()
+    };
+    let (traces, ids, parents) = (field("traceId"), field("spanId"), field("parentSpanId"));
+    assert_eq!(traces.len(), 2);
+    assert_eq!(traces[0], traces[1]);
+    assert_eq!(traces[0].len(), 32);
+    assert_eq!(parents, [ids[0].clone()]);
+}
+
+#[test]
+fn caps_lists_trace_imports_apart_from_capabilities() {
+    let report = ayu::caps::report(&ayu::check("pub fn f() -> Int = 1").unwrap());
+    assert!(
+        report.contains("imports: none (the module cannot touch the outside world)"),
+        "{report}"
+    );
+    assert!(
+        report.contains("observability (not a capability; only observes)"),
+        "{report}"
     );
 }

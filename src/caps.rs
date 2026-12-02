@@ -28,8 +28,11 @@ pub fn report(program: &TProgram) -> String {
     for f in &program.funcs {
         collect_builtins(&f.body, &mut imports);
     }
+    let observe = "\nobservability (not a capability; only observes):\n  ayu:trace.enter, ayu:trace.exit  (off until the host enables tracing; `ayu build --no-trace` removes them)\n";
     if imports.is_empty() {
         out.push_str("\nimports: none (the module cannot touch the outside world)\n");
+        out.push_str(observe);
+        return out;
     } else {
         out.push_str("\nimports:\n");
         for b in imports {
@@ -43,6 +46,7 @@ pub fn report(program: &TProgram) -> String {
             .unwrap();
         }
     }
+    out.push_str(observe);
     out
 }
 

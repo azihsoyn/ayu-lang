@@ -31,3 +31,15 @@ pub fn main() with Stdio {
   print(clamp(50, 0, 10))
   print(fact(10))
 }
+
+test "clamp stays in range" {
+  assert_eq(clamp(-5, 0, 10), 0)
+  assert_eq(clamp(5, 0, 10), 5)
+  assert_eq(clamp(50, 0, 10), 10)
+}
+
+test "fact" {
+  assert_eq(fact(0), 1)
+  assert_eq(fact(5), 120)
+  assert(fact(20) > fact(19))
+}

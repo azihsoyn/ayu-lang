@@ -116,6 +116,10 @@ pub enum SiteKind {
     Requires,
     Ensures,
     Hole,
+    /// `assert(cond)`
+    Assert,
+    /// `assert_eq(left, right)`; the text names the compared type (`Int` or `Bool`).
+    AssertEq,
 }
 
 /// A place in the source that can stop the program at run time on purpose:
@@ -190,6 +194,8 @@ pub struct TFunc {
     pub ensures: Vec<(u32, TExpr)>,
     /// The local that holds the return value while `ensures` clauses run.
     pub result_local: Option<u32>,
+    /// The name of a `test` block.
+    pub test: Option<String>,
 }
 
 #[derive(Debug)]
@@ -231,6 +237,13 @@ pub enum TExprKind {
     Return(Option<Box<TExpr>>),
     /// An unfinished part of the program. Traps with the given site id if reached.
     Hole(u32),
+    /// Fails with `site` unless `cond` holds. `values` are reported with the
+    /// failure (the two sides of `assert_eq`).
+    Assert {
+        site: u32,
+        cond: Box<TExpr>,
+        values: Vec<TExpr>,
+    },
 }
 
 #[derive(Debug)]
@@ -457,7 +470,10 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 g.adts[idx].kind = AdtKind::Enum { variants };
             }
             Item::Fn(f) => {
-                if Builtin::ALL.iter().any(|b| b.name() == f.name) {
+                if Builtin::ALL.iter().any(|b| b.name() == f.name)
+                    || f.name == "assert"
+                    || f.name == "assert_eq"
+                {
                     return Err(CompileError::new(
                         f.span,
                         format!("'{}' is a builtin function", f.name),
@@ -694,6 +710,10 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
                 f(v);
             }
         }
+        TExprKind::Assert { cond, values, .. } => {
+            f(cond);
+            values.iter_mut().for_each(f);
+        }
     }
 }
 
@@ -737,6 +757,10 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             if let Some(v) = v {
                 f(v);
             }
+        }
+        TExprKind::Assert { cond, values, .. } => {
+            f(cond);
+            values.iter().for_each(f);
         }
     }
 }
@@ -903,6 +927,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
 
         let mut body = self.expr(&self.decl.body)?;
+        if self.decl.test.is_some()
+            && self
+                .known(body.ty, body.span)
+                .is_ok_and(|t| t != Types::UNIT && t != Types::NEVER)
+        {
+            let n = self.name(body.ty);
+            return self.err(
+                body.span,
+                format!("a test block must not produce a value, but this one ends with a value of type {n}; use `let _ = ...` or `assert(...)`"),
+            );
+        }
         self.expect(self.ret, &body, self.decl.body.span)?;
         self.finish(&mut body)?;
         for (_, c) in requires.iter_mut().chain(ensures.iter_mut()) {
@@ -937,6 +972,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             requires,
             ensures,
             result_local,
+            test: self.decl.test.clone(),
         };
         Ok((func, pending))
     }
@@ -1322,6 +1358,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 };
                 (TExprKind::Binary(*op, Box::new(lhs), Box::new(rhs)), ty)
             }
+            ExprKind::Call(name, args) if name == "assert" || name == "assert_eq" => {
+                if self.in_contract {
+                    return self.err(span, format!("'{name}' is not allowed in contracts; a contract is already a condition"));
+                }
+                self.assert(name, args, span)?
+            }
             ExprKind::Call(name, args) => {
                 if let Some(&fi) = self.g.fn_names.get(name) {
                     let sig = &self.g.sigs[fi];
@@ -1502,7 +1544,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let mut visible: Vec<(&String, &LocalVar)> = Vec::new();
                 for scope in self.scopes.iter().rev() {
                     for (n, v) in scope {
-                        if !visible.iter().any(|(b, _)| *b == n) {
+                        if n != "_" && !visible.iter().any(|(b, _)| *b == n) {
                             visible.push((n, v));
                         }
                     }
@@ -1563,6 +1605,81 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             span,
             format!("calling '{callee}' needs the capability {missing}, which '{fname}' does not declare; {fix}"),
         )
+    }
+
+    /// `assert(cond)` and `assert_eq(left, right)`. Neither needs a capability:
+    /// like a failed contract, a failed assertion stops the program.
+    fn assert(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<(TExprKind, Ty), CompileError> {
+        let local = |l: u32, ty: Ty| TExpr {
+            kind: TExprKind::Local(l),
+            ty,
+            span,
+        };
+        if name == "assert" {
+            let mut args = self.args(name, &[Types::BOOL], args, span)?;
+            let site = self
+                .sites
+                .id(SiteKind::Assert, &self.decl.name, "assert", span);
+            let cond = Box::new(args.remove(0));
+            return Ok((
+                TExprKind::Assert {
+                    site,
+                    cond,
+                    values: Vec::new(),
+                },
+                Types::UNIT,
+            ));
+        }
+        let t = self.fresh();
+        let args = self.args(name, &[t, t], args, span)?;
+        let t = self.known(t, span)?;
+        if t != Types::INT && t != Types::BOOL {
+            let n = self.name(t);
+            return self.err(
+                span,
+                format!("assert_eq does not support type {n} yet (only Int and Bool)"),
+            );
+        }
+        let ty_name = self.name(t);
+        let site = self
+            .sites
+            .id(SiteKind::AssertEq, &self.decl.name, &ty_name, span);
+        // Evaluate each side once, into a temporary.
+        let mut stmts = Vec::new();
+        let mut temps = Vec::new();
+        for a in args {
+            let l = self.new_local(t, None, span);
+            stmts.push(TExpr {
+                kind: TExprKind::SetLocal(l, Box::new(a)),
+                ty: Types::UNIT,
+                span,
+            });
+            temps.push(l);
+        }
+        let cond = TExpr {
+            kind: TExprKind::Binary(
+                BinOp::Eq,
+                Box::new(local(temps[0], t)),
+                Box::new(local(temps[1], t)),
+            ),
+            ty: Types::BOOL,
+            span,
+        };
+        let check = TExpr {
+            kind: TExprKind::Assert {
+                site,
+                cond: Box::new(cond),
+                values: temps.iter().map(|l| local(*l, t)).collect(),
+            },
+            ty: Types::UNIT,
+            span,
+        };
+        Ok((TExprKind::Block(stmts, Some(Box::new(check))), Types::UNIT))
     }
 
     fn args(

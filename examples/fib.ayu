@@ -23,3 +23,19 @@ pub fn main() with Stdio {
     i = i + 1
   }
 }
+
+// `ayu test examples/fib.ayu` runs these. A normal build leaves them out.
+
+test "fib of small numbers" {
+  assert_eq(fib(0), 0)
+  assert_eq(fib(1), 1)
+  assert_eq(fib(10), 55)
+}
+
+test "both versions agree" {
+  var n = 0
+  while n <= 20 {
+    assert_eq(fib(n), fib_iter(n))
+    n = n + 1
+  }
+}

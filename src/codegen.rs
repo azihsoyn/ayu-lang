@@ -35,6 +35,9 @@ const HEAP_PTR: u32 = 0;
 const HEAP_START: i32 = 8;
 /// Global 1 holds the id of the failed site (0 while nothing has failed).
 const FAIL_SITE: u32 = 1;
+/// Globals 2 and 3 hold the values reported with a failure (both sides of
+/// `assert_eq`), as i64. Exported as `ayu_fail_left` / `ayu_fail_right`.
+const FAIL_VALUES: [u32; 2] = [2, 3];
 
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
@@ -111,6 +114,13 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
         functions.function(ty);
         if f.export {
             exports.export(&f.name, ExportKind::Func, import_count + i as u32);
+        }
+        if let Some(test) = &f.test {
+            exports.export(
+                &format!("{TEST_PREFIX}{test}"),
+                ExportKind::Func,
+                import_count + i as u32,
+            );
         }
         // The type checker only creates locals for value-carrying types.
         let locals: Vec<(u32, ValType)> = f
@@ -197,7 +207,19 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
         &ConstExpr::i32_const(0),
     );
     exports.export("memory", ExportKind::Memory, 0);
+    for _ in FAIL_VALUES {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I64,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i64_const(0),
+        );
+    }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
+    exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
+    exports.export("ayu_fail_right", ExportKind::Global, FAIL_VALUES[1]);
 
     let mut module = Module::new();
     module.section(&types);
@@ -219,6 +241,8 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
 }
 
 pub const SITES_SECTION: &str = "ayu:sites";
+/// Test blocks are exported as `test:<name>` when compiling for `ayu test`.
+pub const TEST_PREFIX: &str = "test:";
 
 fn sites_data(sites: &[Site]) -> String {
     let clean = |t: &str| t.replace(['\t', '\n', '\r'], " ");
@@ -229,6 +253,8 @@ fn sites_data(sites: &[Site]) -> String {
                 SiteKind::Requires => "requires",
                 SiteKind::Ensures => "ensures",
                 SiteKind::Hole => "hole",
+                SiteKind::Assert => "assert",
+                SiteKind::AssertEq => "assert_eq",
             };
             format!(
                 "{kind}\t{}\t{}\t{}\t{}\n",
@@ -498,6 +524,20 @@ impl Ctx<'_> {
                 s.end();
             }
             TExprKind::Hole(site) => self.fail(s, *site),
+            TExprKind::Assert { site, cond, values } => {
+                self.expr(s, cond);
+                s.i32_eqz();
+                s.if_(BlockType::Empty);
+                for (v, global) in values.iter().zip(FAIL_VALUES) {
+                    self.expr(s, v);
+                    if self.vt(v.ty) == Some(ValType::I32) {
+                        s.i64_extend_i32_u();
+                    }
+                    s.global_set(global);
+                }
+                self.fail(s, *site);
+                s.end();
+            }
             TExprKind::Return(v) => {
                 if let Some(v) = v {
                     self.expr(s, v);
@@ -632,5 +672,6 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
                 })
         }
         TExprKind::Return(v) => v.as_ref().is_some_and(|x| uses_builtin(x, b)),
+        TExprKind::Assert { cond, values, .. } => uses_builtin(cond, b) || any(values),
     }
 }

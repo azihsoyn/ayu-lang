@@ -526,9 +526,19 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 }
 ```
 
-- Inputs for `for` tests are generated from their types. Failing inputs are shrunk to a
+- **Implemented so far:** `test "name" [with Caps] { ... }`, `assert(cond)` and
+  `assert_eq(left, right)` (for `Int` and `Bool`), and `ayu test <file> [--json] [filter]`.
+  A normal build leaves tests out entirely. Under `ayu test` each one is exported as
+  `test:<name>` and runs in a fresh instance. A test body must not produce a value.
+- Assertions fail like contracts (§7.1), through a site, with no import needed.
+  `assert_eq` also stores both sides in the exported globals `ayu_fail_left` and
+  `ayu_fail_right`. A failure therefore reads
+  `assertion failed at 4:14 in test "add": left = 5, right = 4`, followed by whatever the
+  test printed. `assert` and `assert_eq` need no capability and work in any function, but
+  not in contracts.
+- *(later)* Inputs for `for` tests are generated from their types. Failing inputs are shrunk to a
   minimal case, and the seed is printed.
-- Code blocks in doc comments (`///`) are run as tests too.
+- *(later)* Code blocks in doc comments (`///`) are run as tests too.
 - A test gets only the capabilities in its `with` clause. Everything else is denied by the
   test host.
 - Tests that use `Spawn` run under the deterministic scheduler and support `--explore` and
@@ -780,7 +790,9 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `requires` / `ensures` and `where` clauses, checked at run time
    - done: typed holes (`?name`) and the `check --json` hole report
    - SMT verification comes later (step 10)
-4. **Tests.** `test` blocks, `ayu test`, and property-based tests.
+4. **Tests.**
+   - done: `test` blocks, `assert` / `assert_eq`, `ayu test [--json]`
+   - remaining: property-based tests (`for x: T`), doc tests, and test caching (§13.5)
 5. **Tracing.** Function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace
    format), `--profile`, and OTLP export (§12.7). It comes before threads so that spans
    follow `spawn` from the start.

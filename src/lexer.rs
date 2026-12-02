@@ -29,6 +29,8 @@ pub enum Tok {
     Where,
     /// `?name`: a typed hole.
     Hole(String),
+    /// `"..."`. Only test names use strings so far.
+    Str(String),
     True,
     False,
     Struct,
@@ -87,6 +89,7 @@ fn ends_statement(tok: &Tok) -> bool {
             | Tok::Underscore
             | Tok::Return
             | Tok::Hole(_)
+            | Tok::Str(_)
             | Tok::RParen
             | Tok::RBracket
             | Tok::RBrace
@@ -186,6 +189,50 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
             };
             out.push(Token {
                 tok,
+                span,
+                start,
+                end: i,
+            });
+            continue;
+        }
+
+        if c == b'"' {
+            let start = i;
+            let mut text = String::new();
+            i += 1;
+            loop {
+                match bytes.get(i) {
+                    None | Some(b'\n') => {
+                        return Err(CompileError::new(span, "unterminated string literal"));
+                    }
+                    Some(b'"') => break,
+                    Some(b'\\') => {
+                        let esc = match bytes.get(i + 1) {
+                            Some(b'"') => '"',
+                            Some(b'\\') => '\\',
+                            Some(b'n') => '\n',
+                            Some(b't') => '\t',
+                            _ => {
+                                return Err(CompileError::new(
+                                    span,
+                                    "unknown escape in string literal; use \\\", \\\\, \\n or \\t",
+                                ));
+                            }
+                        };
+                        text.push(esc);
+                        i += 2;
+                    }
+                    Some(_) => {
+                        let ch = src[i..].chars().next().unwrap();
+                        text.push(ch);
+                        i += ch.len_utf8();
+                    }
+                }
+            }
+            i += 1;
+            col += src[start..i].chars().count();
+            out.push(Token {
+                tok: Tok::Str(text),
                 span,
                 start,
                 end: i,

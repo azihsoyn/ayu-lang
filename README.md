@@ -43,6 +43,7 @@ cargo run -- run examples/fib.ayu fib 30    # => 832040
 cargo run -- run examples/shapes.ayu        # structs, enums and pattern matching
 cargo run -- run examples/generics.ayu      # generic types and functions
 cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run time
+cargo run -- test examples/fib.ayu          # run the file's `test` blocks
 cargo run -- caps examples/generics.ayu     # what each function may touch
 cargo run -- check --json examples/fib.ayu  # type-check; report typed holes as JSON
 cargo run -- build examples/fib.ayu -o fib.wasm
@@ -107,7 +108,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Functions | `fn name(a: Int, b: Bool) -> Int { ... }` or `fn name(a: Int) -> Int = expr`. The return type defaults to `()` |
 | Exports | `pub fn` functions are exported from the Wasm module |
 | Statements | One per line. `;` is optional. `else` must follow `}` on the same line |
-| Bindings | `let x = 1` (immutable), `var n = 0` (mutable), `n = n + 1`, block scoping and shadowing |
+| Bindings | `let x = 1` (immutable), `var n = 0` (mutable), `n = n + 1`, `let _ = f()` (discard), block scoping and shadowing |
 | Expressions | Everything is an expression: blocks evaluate to their last expression, plus `if` / `else`, `match`, `while` and `return` |
 | Structs | `struct Point { x: Int, y: Int }`, `Point { x: 1, y }`, `p.x` |
 | Enums | `enum List { Nil, Cons(Int, List) }`, `Cons(1, Nil)` |
@@ -116,6 +117,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
 | Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. They are checked at run time, and contracts may call only pure functions |
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
+| Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
 | Builtins | `print(Int)` (needs `Stdio`), imported from the host as `ayu:stdio.print` only when used |
 | Comments | `// ...` |
 

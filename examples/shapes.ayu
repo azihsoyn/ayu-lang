@@ -1,0 +1,48 @@
+// Structs, enums and pattern matching.
+
+struct Point {
+  x: Int
+  y: Int
+}
+
+enum Shape {
+  Circle(center: Point, r: Int)
+  Rect(top_left: Point, w: Int, h: Int)
+  Empty
+}
+
+// Integer approximation of pi * r^2.
+fn area(s: Shape) -> Int =
+  match s {
+    Circle(_, r) => 314 * r * r / 100
+    Rect(_, w, h) if w == h => w * w
+    Rect(_, w, h) => w * h
+    Empty => 0
+  }
+
+fn describe(s: Shape) -> Int =
+  match s {
+    Circle(p, _) if p.x == 0 && p.y == 0 => 1  // centered circle
+    Circle(_, _) => 2
+    Rect(_, _, _) => 3
+    Empty => 0
+  }
+
+pub fn main() {
+  let origin = Point { x: 0, y: 0 }
+  let shapes = Cons(Circle(origin, 10), Cons(Rect(Point { x: 1, y: 2 }, 3, 4), Cons(Empty, Nil)))
+  print(total_area(shapes))
+  print(describe(Circle(origin, 1)))
+}
+
+// A linked list of shapes, until generics arrive.
+enum Shapes {
+  Nil
+  Cons(head: Shape, tail: Shapes)
+}
+
+fn total_area(xs: Shapes) -> Int =
+  match xs {
+    Nil => 0
+    Cons(s, rest) => area(s) + total_area(rest)
+  }

@@ -1,26 +1,25 @@
-// Prints every prime below `limit`.
+// Prints every prime below 50.
 
-fn is_prime(n: int) -> bool {
-    if n < 2 {
-        return false;
+fn is_prime(n: Int) -> Bool {
+  if n < 2 {
+    return false
+  }
+  var d = 2
+  while d * d <= n {
+    if n % d == 0 {
+      return false
     }
-    let d = 2;
-    while d * d <= n {
-        if n % d == 0 {
-            return false;
-        }
-        d = d + 1;
-    }
-    return true;
+    d = d + 1
+  }
+  true
 }
 
 pub fn main() {
-    let limit = 50;
-    let n = 0;
-    while n < limit {
-        if is_prime(n) {
-            print(n);
-        }
-        n = n + 1;
+  var n = 0
+  while n < 50 {
+    if is_prime(n) {
+      print(n)
     }
+    n = n + 1
+  }
 }

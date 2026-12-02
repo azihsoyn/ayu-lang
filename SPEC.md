@@ -234,8 +234,17 @@ fn binary_search(xs: Array[Int], target: Int) -> Option[Int]   // pure: no `with
 - The compiler turns each contract into verification conditions and discharges them with
   an SMT solver (Z3 or cvc5). It checks each one locally, assuming the contracts of the
   functions it calls.
-- `ayu check --verify` runs the verifier. A plain build skips it. Contracts are erased
-  from the generated Wasm. *(later)* `--runtime-checks` keeps them as assertions instead.
+- **Run-time checks come first.** Until the verifier exists, every `requires` clause is
+  checked when the function is called, and every `ensures` clause when it returns (an early
+  `return` included). A failure stops the program with a message that names the clause and
+  who broke it: the caller for `requires`, the function for `ensures`.
+- *(later)* `ayu check --verify` runs the verifier. A clause it proves is no longer checked
+  at run time. Clauses it cannot prove keep their checks, unless the build asks to erase them.
+- **How failures are reported.** Contract clauses and holes are *sites*. A failing site
+  stores its id in the exported global `ayu_fail` and traps. The custom section `ayu:sites`
+  describes every site, one per line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`,
+  and site `n` is line `n`. Any host can therefore explain a failure, and failing needs no
+  import, so the import section still lists only capabilities (§6.1).
 - A pure function's contract may also be used to prove that a `Panic` effect cannot happen.
   For example, with `requires b != 0`, the division above cannot trap, so `div` does not
   need `with Panic`.
@@ -251,7 +260,8 @@ fn binary_search(xs: Array[Int], target: Int) -> Option[Int]   // pure: no `with
 ### 7.3 Typed holes (the "AI writes, compiler proves" loop)
 
 `?name` marks a missing expression. A program with holes still type-checks, and `build`
-compiles each hole to a trap.
+compiles each hole to a trap that reports the hole (§7.1). `build` and `run` warn about every
+hole. A hole takes its type from its context, so `let x = ?y` needs a type annotation.
 
 ```
 fn sort(xs: Array[Int]) -> Array[Int]
@@ -259,11 +269,12 @@ fn sort(xs: Array[Int]) -> Array[Int]
 = ?impl
 ```
 
-`check --json` reports, for every hole:
+`check --json` reports, for every hole *(the first three are implemented)*:
 
 - the expected type and the allowed effects
-- the bindings and functions in scope, with their signatures and contracts
-- the contracts the filled-in code must satisfy (the `ensures` clauses that mention it)
+- the bindings in scope, and the functions it may call (those whose capabilities fit),
+  with their signatures and contracts
+- the contracts of the enclosing function that the filled-in code must satisfy
 - if the user requests it, candidate fills from type-directed search
 
 The intended workflow:
@@ -443,7 +454,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | --- | --- |
 | `ayu build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
 | `ayu run` | Build and run with the bundled runner |
-| `ayu check [--verify] [--json]` | Type check, and optionally run the contract verifier |
+| `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` *(later)* runs the contract verifier |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |

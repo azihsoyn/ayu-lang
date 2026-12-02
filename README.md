@@ -42,7 +42,9 @@ cargo run -- run examples/fib.ayu           # runs `main`, prints 0 1 1 2 3 ... 
 cargo run -- run examples/fib.ayu fib 30    # => 832040
 cargo run -- run examples/shapes.ayu        # structs, enums and pattern matching
 cargo run -- run examples/generics.ayu      # generic types and functions
+cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run time
 cargo run -- caps examples/generics.ayu     # what each function may touch
+cargo run -- check --json examples/fib.ayu  # type-check; report typed holes as JSON
 cargo run -- build examples/fib.ayu -o fib.wasm
 ```
 
@@ -59,6 +61,32 @@ length[Bool]     pure
 imports:
   ayu:stdio.print  (Stdio)
 ```
+
+Functions can state contracts, and unfinished code can be left as a typed hole. The
+program still compiles, and `ayu check` says what each hole needs:
+
+```
+fn abs(x: Int) -> Int
+  ensures result >= 0
+{
+  if x < 0 { ?negate } else { x }
+}
+```
+
+```
+$ cargo run -q -- check abs.ayu
+abs.ayu:4:14: hole ?negate in 'abs' needs a value of type Int
+  capabilities: none (pure)
+  in scope:     x: Int
+  ensures:      result >= 0
+  can call:     fn abs(x: Int) -> Int ensures result >= 0
+abs.ayu: ok, with 1 unfinished hole(s)
+```
+
+`abs(3)` runs normally. `abs(-3)` stops with
+`reached the unfinished hole ?negate in 'abs' at 4:14`. A broken contract stops the program
+the same way, for example `postcondition failed at 2:3: 'abs' ensures result >= 0, but its
+result breaks it`. The verifier that proves contracts before the program runs comes later.
 
 The output is a plain Wasm module, so it runs anywhere. For example, in Node.js:
 
@@ -86,6 +114,8 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Patterns | `_`, bindings, integer and boolean literals, nested constructors, guards (`if cond`). Matches must be exhaustive |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
+| Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value). They are checked at run time, and contracts may call only pure functions |
+| Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | Builtins | `print(Int)` (needs `Stdio`), imported from the host as `ayu:stdio.print` only when used |
 | Comments | `// ...` |
 

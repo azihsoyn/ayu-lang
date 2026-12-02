@@ -21,6 +21,9 @@ const MAX_INSTANCES: usize = 10_000;
 const MAX_TYPE_DEPTH: usize = 32;
 
 /// A function together with the type arguments it is instantiated with.
+/// A hole found while checking a body: (name, span, type, bindings in scope).
+type PendingHole = (String, Span, Ty, Vec<(String, Ty)>);
+
 type Instance = (usize, Vec<Ty>);
 
 // ------------------------------------------------------------ definitions
@@ -100,6 +103,74 @@ pub struct TProgram {
     pub adts: Vec<AdtDef>,
     /// Function instances. Non-generic functions come first, in source order.
     pub funcs: Vec<TFunc>,
+    /// Contract clauses and holes. Site `i` has id `i + 1`; id 0 means "none".
+    pub sites: Vec<Site>,
+    /// Every typed hole, with what is needed to fill it in.
+    pub holes: Vec<HoleInfo>,
+    /// Signatures of all user functions, for hole reports.
+    pub signatures: Vec<SigInfo>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteKind {
+    Requires,
+    Ensures,
+    Hole,
+}
+
+/// A place in the source that can stop the program at run time on purpose:
+/// a contract clause, or a hole.
+#[derive(Debug, Clone)]
+pub struct Site {
+    pub kind: SiteKind,
+    pub func: String,
+    pub text: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct HoleInfo {
+    pub name: String,
+    pub func: String,
+    pub span: Span,
+    pub expected: String,
+    /// Capabilities the filled-in code may use (those of the enclosing function).
+    pub effects: Effects,
+    /// Variables in scope, innermost first: (name, type).
+    pub bindings: Vec<(String, String)>,
+    pub requires: Vec<String>,
+    pub ensures: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SigInfo {
+    pub name: String,
+    pub signature: String,
+    pub effects: Effects,
+}
+
+#[derive(Default)]
+struct Sites {
+    list: Vec<Site>,
+    by_pos: HashMap<(usize, usize), u32>,
+}
+
+impl Sites {
+    /// Returns the id of the site at `span`, registering it on first use.
+    fn id(&mut self, kind: SiteKind, func: &str, text: &str, span: Span) -> u32 {
+        if let Some(&id) = self.by_pos.get(&(span.line, span.col)) {
+            return id;
+        }
+        self.list.push(Site {
+            kind,
+            func: func.to_string(),
+            text: text.to_string(),
+            span,
+        });
+        let id = self.list.len() as u32;
+        self.by_pos.insert((span.line, span.col), id);
+        id
+    }
 }
 
 #[derive(Debug)]
@@ -114,6 +185,11 @@ pub struct TFunc {
     /// Locals beyond the parameters, in index order.
     pub locals: Vec<Ty>,
     pub body: TExpr,
+    /// Contract checks: (site id, condition). Checked at run time.
+    pub requires: Vec<(u32, TExpr)>,
+    pub ensures: Vec<(u32, TExpr)>,
+    /// The local that holds the return value while `ensures` clauses run.
+    pub result_local: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -153,6 +229,8 @@ pub enum TExprKind {
         arms: Vec<TArm>,
     },
     Return(Option<Box<TExpr>>),
+    /// An unfinished part of the program. Traps with the given site id if reached.
+    Hole(u32),
 }
 
 #[derive(Debug)]
@@ -278,6 +356,8 @@ fn param_tys(types: &mut Types, n: usize) -> Vec<Ty> {
 
 pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     let mut types = Types::new();
+    let mut sites = Sites::default();
+    let mut holes = Vec::new();
     let mut g = Globals {
         adts: Vec::new(),
         type_names: HashMap::new(),
@@ -454,7 +534,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     for (i, sig) in g.sigs.iter().enumerate() {
         if !sig.decl.generics.is_empty() {
             let args = param_tys(&mut types, sig.decl.generics.len());
-            FnChecker::new(&g, &mut types, i, args, false).check()?;
+            FnChecker::new(&g, &mut types, &mut sites, &mut holes, i, args, false).check()?;
         }
     }
 
@@ -470,7 +550,15 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     let mut funcs = Vec::new();
     while funcs.len() < queue.len() {
         let (fi, args) = queue[funcs.len()].clone();
-        let checker = FnChecker::new(&g, &mut types, fi, args.clone(), true);
+        let checker = FnChecker::new(
+            &g,
+            &mut types,
+            &mut sites,
+            &mut holes,
+            fi,
+            args.clone(),
+            true,
+        );
         let (mut func, pending) = checker.check()?;
         let mut targets = Vec::with_capacity(pending.len());
         for key in pending {
@@ -493,6 +581,9 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             targets.push(idx);
         }
         patch_calls(&mut func.body, &targets);
+        for (_, c) in func.requires.iter_mut().chain(func.ensures.iter_mut()) {
+            patch_calls(c, &targets);
+        }
         if !args.is_empty() {
             let shown: Vec<String> = args
                 .iter()
@@ -503,11 +594,53 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         funcs.push(func);
     }
 
+    let signatures = g
+        .sigs
+        .iter()
+        .map(|sig| SigInfo {
+            name: sig.decl.name.clone(),
+            signature: signature_text(&types, &g.adts, sig),
+            effects: sig.effects,
+        })
+        .collect();
     Ok(TProgram {
         types,
         adts: g.adts,
         funcs,
+        sites: sites.list,
+        holes,
+        signatures,
     })
+}
+
+fn signature_text(types: &Types, adts: &[AdtDef], sig: &FnSig) -> String {
+    let d = sig.decl;
+    let generics = if d.generics.is_empty() {
+        String::new()
+    } else {
+        format!("[{}]", d.generics.join(", "))
+    };
+    let params: Vec<String> = d
+        .params
+        .iter()
+        .zip(&sig.params)
+        .map(|(p, t)| format!("{}: {}", p.name, show(types, adts, &d.generics, *t)))
+        .collect();
+    let mut text = format!("fn {}{generics}({})", d.name, params.join(", "));
+    if sig.ret != Types::UNIT {
+        text += &format!(" -> {}", show(types, adts, &d.generics, sig.ret));
+    }
+    if !sig.effects.is_empty() {
+        text += &format!(" with {}", sig.effects);
+    }
+    for c in &d.contracts {
+        let kw = match c.kind {
+            ContractKind::Requires => "requires",
+            ContractKind::Ensures => "ensures",
+        };
+        text += &format!(" {kw} {}", c.text);
+    }
+    text
 }
 
 fn patch_calls(e: &mut TExpr, targets: &[usize]) {
@@ -523,7 +656,11 @@ fn patch_calls(e: &mut TExpr, targets: &[usize]) {
 /// Calls `f` on every direct sub-expression of `e` (including match arms).
 pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     match &mut e.kind {
-        TExprKind::Int(_) | TExprKind::Bool(_) | TExprKind::Unit | TExprKind::Local(_) => {}
+        TExprKind::Int(_)
+        | TExprKind::Bool(_)
+        | TExprKind::Unit
+        | TExprKind::Local(_)
+        | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x) | TExprKind::Unary(_, x) | TExprKind::Load { obj: x, .. } => f(x),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             f(l);
@@ -563,7 +700,11 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
 /// Like [`for_each_child`], but read-only. Calls `f` on every direct sub-expression of `e` (including match arms).
 pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
     match &e.kind {
-        TExprKind::Int(_) | TExprKind::Bool(_) | TExprKind::Unit | TExprKind::Local(_) => {}
+        TExprKind::Int(_)
+        | TExprKind::Bool(_)
+        | TExprKind::Unit
+        | TExprKind::Local(_)
+        | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x) | TExprKind::Unary(_, x) | TExprKind::Load { obj: x, .. } => f(x),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             f(l);
@@ -611,6 +752,12 @@ struct LocalVar {
 struct FnChecker<'g, 'a> {
     g: &'g Globals<'a>,
     types: &'g mut Types,
+    sites: &'g mut Sites,
+    holes: &'g mut Vec<HoleInfo>,
+    /// True while checking a `requires` / `ensures` clause.
+    in_contract: bool,
+    /// Holes seen in this body: (name, span, type, bindings in scope). Reported after inference.
+    hole_list: Vec<PendingHole>,
     decl: &'a FnDecl,
     /// Substitution for the function's own type parameters.
     type_args: Vec<Ty>,
@@ -635,6 +782,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     fn new(
         g: &'g Globals<'a>,
         types: &'g mut Types,
+        sites: &'g mut Sites,
+        holes: &'g mut Vec<HoleInfo>,
         fi: usize,
         type_args: Vec<Ty>,
         concrete: bool,
@@ -649,6 +798,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         Self {
             g,
             types,
+            sites,
+            holes,
+            in_contract: false,
+            hole_list: Vec::new(),
             decl: sig.decl,
             type_args,
             concrete,
@@ -679,9 +832,63 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             self.declare(&p.name, ty, false, p.span);
         }
+
+        // Contracts see only the parameters (and `result`, in `ensures`).
+        let mut requires = Vec::new();
+        let mut ensures = Vec::new();
+        let mut result_local = None;
+        for c in &self.decl.contracts {
+            let kind = match c.kind {
+                ContractKind::Requires => SiteKind::Requires,
+                ContractKind::Ensures => SiteKind::Ensures,
+            };
+            let id = self.sites.id(kind, &self.decl.name, &c.text, c.span);
+            self.in_contract = true;
+            let cond = if c.kind == ContractKind::Requires {
+                self.expr(&c.expr)
+            } else {
+                if self.decl.params.iter().any(|p| p.name == "result") {
+                    return self.err(
+                        c.span,
+                        "a parameter named 'result' hides the return value in `ensures`; rename it",
+                    );
+                }
+                self.scopes.push(HashMap::new());
+                let idx = match result_local {
+                    Some(i) => i,
+                    None => {
+                        let i = self.new_local(self.ret, Some("result"), c.span);
+                        result_local = Some(i);
+                        i
+                    }
+                };
+                self.scopes.last_mut().unwrap().insert(
+                    "result".into(),
+                    LocalVar {
+                        index: idx,
+                        ty: self.ret,
+                        mutable: false,
+                    },
+                );
+                let cond = self.expr(&c.expr);
+                self.scopes.pop();
+                cond
+            }?;
+            self.in_contract = false;
+            self.expect(Types::BOOL, &cond, c.expr.span)?;
+            match c.kind {
+                ContractKind::Requires => requires.push((id, cond)),
+                ContractKind::Ensures => ensures.push((id, cond)),
+            }
+        }
+
         let mut body = self.expr(&self.decl.body)?;
         self.expect(self.ret, &body, self.decl.body.span)?;
         self.finish(&mut body)?;
+        for (_, c) in requires.iter_mut().chain(ensures.iter_mut()) {
+            self.zonk_expr(c)?;
+        }
+        self.report_holes();
 
         let mut pending = Vec::new();
         for (fi, args, span) in std::mem::take(&mut self.pending) {
@@ -707,8 +914,47 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             effects: self.effects,
             locals,
             body,
+            requires,
+            ensures,
+            result_local,
         };
         Ok((func, pending))
+    }
+
+    /// Records the holes of this body. Generic functions report them once, from
+    /// the abstract check, so instances do not repeat them.
+    fn report_holes(&mut self) {
+        if self.concrete && !self.decl.generics.is_empty() {
+            return;
+        }
+        let requires = self.contract_texts(ContractKind::Requires);
+        let ensures = self.contract_texts(ContractKind::Ensures);
+        for (name, span, ty, bindings) in std::mem::take(&mut self.hole_list) {
+            let expected = self.name(ty);
+            let bindings = bindings
+                .into_iter()
+                .map(|(n, t)| (n, self.name(t)))
+                .collect();
+            self.holes.push(HoleInfo {
+                name,
+                func: self.decl.name.clone(),
+                span,
+                expected,
+                effects: self.effects,
+                bindings,
+                requires: requires.clone(),
+                ensures: ensures.clone(),
+            });
+        }
+    }
+
+    fn contract_texts(&self, kind: ContractKind) -> Vec<String> {
+        self.decl
+            .contracts
+            .iter()
+            .filter(|c| c.kind == kind)
+            .map(|c| c.text.clone())
+            .collect()
     }
 
     /// Replaces solved inference variables in every type, and reports any that remain.
@@ -752,6 +998,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     fn zonk_expr(&mut self, e: &mut TExpr) -> Result<(), CompileError> {
         e.ty = self.zonk(e.ty);
+        if !self.fully_inferred(e.ty) && matches!(e.kind, TExprKind::Hole(_)) {
+            return self.err(
+                e.span,
+                "cannot infer the type this hole should have; add a type annotation",
+            );
+        }
         if !self.fully_inferred(e.ty) {
             return self.err(
                 e.span,
@@ -1217,6 +1469,35 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     Types::UNIT,
                 )
             }
+            ExprKind::Hole(name) => {
+                if self.in_contract {
+                    return self.err(span, "holes are not allowed in contracts");
+                }
+                let id = self
+                    .sites
+                    .id(SiteKind::Hole, &self.decl.name, &format!("?{name}"), span);
+                let ty = self.fresh();
+                // The visible bindings in declaration order. A shadowed name appears once,
+                // with its innermost binding.
+                let mut visible: Vec<(&String, &LocalVar)> = Vec::new();
+                for scope in self.scopes.iter().rev() {
+                    for (n, v) in scope {
+                        if !visible.iter().any(|(b, _)| *b == n) {
+                            visible.push((n, v));
+                        }
+                    }
+                }
+                visible.sort_by_key(|(_, v)| v.index);
+                let bindings: Vec<(String, Ty)> = visible
+                    .into_iter()
+                    .map(|(n, v)| (n.clone(), v.ty))
+                    .collect();
+                self.hole_list.push((name.clone(), span, ty, bindings));
+                (TExprKind::Hole(id), ty)
+            }
+            ExprKind::Return(_) if self.in_contract => {
+                return self.err(span, "`return` is not allowed in contracts");
+            }
             ExprKind::Return(value) => {
                 let value = match value {
                     Some(v) => {
@@ -1239,6 +1520,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// Checks that this function declares every capability in `needed`.
     fn require(&self, needed: Effects, callee: &str, span: Span) -> Result<(), CompileError> {
+        if self.in_contract && !needed.is_empty() {
+            return self.err(
+                span,
+                format!("contracts may only call pure functions, but '{callee}' needs {needed}"),
+            );
+        }
         let missing = needed.minus(self.effects);
         if missing.is_empty() {
             return Ok(());

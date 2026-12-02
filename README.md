@@ -1,3 +1,84 @@
 # wasm-lang
 
 A small programming language that compiles to WebAssembly.
+
+The compiler is written in Rust and emits Wasm binaries directly (no LLVM, no WAT step).
+The language name and syntax are provisional.
+
+## Example
+
+```
+// examples/fib.wl
+pub fn fib(n: int) -> int {
+    if n < 2 {
+        return n;
+    }
+    return fib(n - 1) + fib(n - 2);
+}
+
+pub fn main() {
+    let i = 0;
+    while i <= 10 {
+        print(fib(i));
+        i = i + 1;
+    }
+}
+```
+
+```sh
+cargo run -- run examples/fib.wl            # runs `main`, prints 0 1 1 2 3 ... 55
+cargo run -- run examples/fib.wl fib 30     # => 832040
+cargo run -- build examples/fib.wl -o fib.wasm
+```
+
+The output is a plain Wasm module, so it runs anywhere. For example, in Node.js:
+
+```js
+const bytes = require("fs").readFileSync("fib.wasm");
+const { instance } = await WebAssembly.instantiate(bytes, {
+  env: { print: (v) => console.log(v) },
+});
+instance.exports.fib(20n); // 6765n (int is i64, which maps to BigInt in JS)
+```
+
+## Language (current state)
+
+| Feature | Syntax |
+| --- | --- |
+| Types | `int` (64-bit signed), `bool`, `()` |
+| Functions | `fn name(a: int, b: bool) -> int { ... }`, return type defaults to `()` |
+| Exports | `pub fn` functions are exported from the Wasm module |
+| Variables | `let x = 1;`, `let x: int = 1;`, `x = x + 1;`, block scoping and shadowing |
+| Control flow | `if` / `else if` / `else`, `while`, `return` |
+| Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
+| Builtins | `print(int)`, imported from the host as `env.print` (only when used) |
+| Comments | `// ...` |
+
+Functions with a non-`()` return type must return on every path; the compiler rejects ones that might not.
+
+## How it works
+
+```
+source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
+          tokens    AST       typed IR   wasm-encoder
+```
+
+- `src/lexer.rs` — hand-written lexer with line/column positions
+- `src/parser.rs` — recursive descent parser with precedence climbing for binary operators
+- `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices
+- `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
+- `src/runtime.rs` — runs modules with [`wasmi`](https://crates.io/crates/wasmi) for the `run` command and tests
+
+## Development
+
+```sh
+cargo test
+```
+
+## Ideas for next steps
+
+- Expression-oriented `if` / blocks
+- `float` (f64), strings and arrays backed by linear memory
+- Structs, then a GC strategy (Wasm GC proposal or a simple allocator)
+- Better diagnostics (source snippets, multiple errors)
+- WASI target so programs run under `wasmtime` without a custom host

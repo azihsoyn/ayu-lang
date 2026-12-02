@@ -419,14 +419,111 @@ Reserved for native, injection-safe LLM prompting. The design is under discussio
 
 ## 12. Tooling
 
+A single binary contains the whole toolchain, as with Go. The built-in commands cover the
+common case with no setup, and `lint` and `test` can be extended with sandboxed Wasm plugins
+(§12.5).
+
 | Command | Purpose |
 | --- | --- |
 | `wasm-lang build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
 | `wasm-lang run` | Build and run with the bundled runner |
 | `wasm-lang check [--verify] [--json]` | Type check, and optionally run the contract verifier |
-| `wasm-lang fmt` | Canonical formatter |
-| `wasm-lang test [--explore N] [--replay T]` | Run `test "name" { ... }` blocks, optionally with schedule exploration or replay (§8.5) |
+| `wasm-lang fmt [--check]` | Canonical formatter (§12.2) |
+| `wasm-lang test [--explore N] [--replay T] [--json]` | Run tests (§12.3, §8.5) |
+| `wasm-lang lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.4) |
 | `wasm-lang fill` *(later)* | Fill in typed holes with a model and verify the result (§7.3) |
+
+Every command that reports problems accepts `--json`. Diagnostics from `check`, `lint` and
+`test` share one schema:
+
+- a stable code, such as `E0042` for errors or `L0007` for lints
+- a severity and a source span
+- a message
+- optional fixes, each given as a list of text edits
+
+### 12.2 `fmt`
+
+- **One canonical style with no configuration**, as with `gofmt`. There is no config file and
+  there are no flags that change the output.
+- The formatter works on a lossless concrete syntax tree, so it keeps comments and blank
+  lines. Formatting is idempotent.
+- `fmt --check` exits non-zero if any file would change. Use it in CI.
+- The formatter is also exposed as a library function. `fill` and the language server
+  format every edit they make, so AI-written code always reaches a human already in
+  canonical form.
+- The formatter is deliberately **not extensible**. A single style is the point.
+
+### 12.3 `test`
+
+Tests live next to the code, in the same file:
+
+```
+test "fib of small numbers" {
+  assert_eq(fib(10), 55)
+}
+
+test "reads config" with Fs {          // tests declare their capabilities too
+  let c = read_config("testdata/a.toml")?
+  assert(c.port == 8080)
+}
+
+test "reverse is an involution" for xs: List[Int] {   // property-based test
+  assert_eq(xs.rev().rev(), xs)
+}
+```
+
+- Inputs for `for` tests are generated from their types. Failing inputs are shrunk to a
+  minimal case, and the seed is printed.
+- Code blocks in doc comments (`///`) are run as tests too.
+- A test gets only the capabilities in its `with` clause. Everything else is denied by the
+  test host.
+- Tests that use `Spawn` run under the deterministic scheduler and support `--explore` and
+  `--replay` (§8.5). `Clock`, `Random` and `Llm` (§11) are recorded and can be replayed.
+- `--json` emits an event stream, like `go test -json`: tests starting, passing, failing
+  and printing output.
+
+### 12.4 `lint`
+
+- Built-in rules have stable codes and short names, such as `L0007 unused-binding`. Each
+  rule has a default severity, and many come with an automatic fix (`lint --fix`).
+- A finding can be suppressed at the item it applies to with `@allow(unused_binding)`.
+  The suppression must name the rule.
+- Rules, severities and plugins are configured in the project manifest (§12.6).
+
+### 12.5 Plugins (extending `lint` and `test`)
+
+- A plugin is a Wasm module run by the toolchain inside a sandbox. Plugins are usually
+  written in this language, but any language that compiles to Wasm works.
+- The toolchain calls plugins through a versioned plugin API:
+  - **Lint plugins** receive the typed syntax tree and symbol table of one module, through
+    a read-only query interface. They return diagnostics in the shared schema.
+  - **Test plugins** can register custom assertions and input generators. They can also
+    act as reporters that consume the `--json` event stream, for example to produce JUnit
+    XML or coverage output.
+- **Plugins get capabilities through the effect system (§6.1).** A lint plugin is a pure
+  function, so it cannot touch the filesystem, the network or the clock. A plugin that
+  needs a capability must declare it, and the user must grant it in the manifest. Running a
+  third-party lint plugin is therefore safe by construction.
+- This plays the same role as Go's `go/analysis` analyzers, Clippy lints or ESLint plugins,
+  but plugins are sandboxed and their capabilities are visible.
+
+### 12.6 Project manifest
+
+`project.toml` (the file name follows the language name once it is chosen):
+
+```toml
+[package]
+name = "example"
+version = "0.1.0"
+
+[lint]
+unused_binding = "deny"
+long_function = { level = "warn", max_lines = 80 }
+
+[plugins]
+team_rules = { path = "tools/team_rules.wasm" }
+http_mock  = { path = "tools/http_mock.wasm", grant = ["Net"] }
+```
 
 ## 13. Roadmap
 
@@ -435,6 +532,7 @@ Reserved for native, injection-safe LLM prompting. The design is under discussio
    - `struct`, `enum`, generics (monomorphized) and exhaustive `match`
    - closures
    - `Int`, `Float`, `Bool`, `Char` and `String`
+   - a lossless syntax tree, `fmt`, and `test` blocks
    - all of this on linear memory with reference counting (single thread)
 2. **Effects.** `with` clauses, effect inference, and import minimization. Pure functions
    only at this stage.
@@ -449,6 +547,7 @@ Reserved for native, injection-safe LLM prompting. The design is under discussio
    iterators).
 6. **Contracts and holes.** `requires` / `ensures` / `invariant` / `decreases`, an SMT
    backend, typed holes, and the `check --json` hole report.
+   `lint` with its built-in rules, and the plugin API.
 7. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 8. **Proofs.** Theorems and tactics *(later)*.
 

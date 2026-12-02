@@ -330,3 +330,80 @@ fn division_by_zero_traps() {
     let wasm = wasm("pub fn f(x: Int) -> Int = 1 / x");
     assert!(run(&wasm, "f", &[0], false).is_err());
 }
+
+// ------------------------------------------------------------- generics
+
+#[test]
+fn example_generics() {
+    assert_eq!(printed(&example("generics")), vec![3, 2, 3, -1, 42, 1]);
+}
+
+#[test]
+fn generic_instances_are_independent() {
+    // `id` is instantiated for Int, Bool and Box[Int]; each needs different Wasm types.
+    let src = r#"
+struct Box[T] { value: T }
+fn id[T](x: T) -> T = x
+pub fn f(n: Int) -> Int {
+  let b = id(true)
+  let bx = id(Box { value: n })
+  if b { id(bx.value) * 2 } else { 0 }
+}
+"#;
+    assert_eq!(call(src, "f", &[21]), Some(42));
+}
+
+#[test]
+fn inference_flows_through_mutation() {
+    // `acc` starts as `List[_]` and is resolved by the later assignment.
+    let src = r#"
+enum List[T] { Nil, Cons(T, List[T]) }
+pub fn f() -> Int {
+  var acc = Nil
+  acc = Cons(5, acc)
+  match acc {
+    Cons(x, _) => x
+    Nil => 0
+  }
+}
+"#;
+    assert_eq!(call(src, "f", &[]), Some(5));
+}
+
+#[test]
+fn unit_type_arguments() {
+    let src = r#"
+enum Option[T] { None, Some(T) }
+fn is_some[T](o: Option[T]) -> Bool = match o { Some(_) => true, None => false }
+pub fn f() -> Bool {
+  let o: Option[()] = Some(())
+  match o {
+    Some(u) => is_some(o)
+    None => false
+  }
+}
+"#;
+    assert_eq!(call(src, "f", &[]), Some(1));
+}
+
+#[test]
+fn generic_errors() {
+    let opt = "enum Option[T] { None, Some(T) }\n";
+    let err = compile_err(&format!("{opt}fn f() {{ let x = None }}"));
+    assert!(err.contains("cannot infer the type of 'x'"), "{err}");
+    let err = compile_err("enum L[T] { N, C(T, L[T]) }\nfn f() -> L[Int] = C(1, C(true, N))");
+    assert!(err.contains("expected L[Int], found L[Bool]"), "{err}");
+    let err = compile_err("fn bad[T](x: T) -> Int = x + 1");
+    assert!(err.contains("expected Int, found T"), "{err}");
+    let err = compile_err(&format!("{opt}fn f(o: Option) -> Int = 0"));
+    assert!(
+        err.contains("takes 1 type argument(s), but 0 were given"),
+        "{err}"
+    );
+    let err = compile_err("pub fn id[T](x: T) -> T = x");
+    assert!(err.contains("cannot be both `pub` and generic"), "{err}");
+    let err = compile_err(
+        "struct W[T] { v: T }\nfn grow[T](x: T) -> Int = grow(W { v: x })\npub fn main() -> Int = grow(1)",
+    );
+    assert!(err.contains("too many generic instantiations"), "{err}");
+}

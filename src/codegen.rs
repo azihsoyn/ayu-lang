@@ -11,6 +11,7 @@
 
 use crate::ast::{BinOp, UnOp};
 use crate::typeck::*;
+use crate::types::{Ty, TyKind, Types};
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, EntityType, ExportKind, ExportSection, Function,
     FunctionSection, GlobalSection, GlobalType, ImportSection, InstructionSink, MemArg,
@@ -23,16 +24,17 @@ pub const IMPORT_MODULE: &str = "env";
 const HEAP_PTR: u32 = 0;
 const HEAP_START: i32 = 8;
 
-fn val_type(ty: Type) -> Option<ValType> {
-    match ty {
-        Type::Int => Some(ValType::I64),
-        Type::Bool | Type::Adt(_) => Some(ValType::I32),
-        Type::Unit | Type::Never => None,
+fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
+    match types.kind(ty) {
+        TyKind::Int => Some(ValType::I64),
+        TyKind::Bool | TyKind::Adt(..) => Some(ValType::I32),
+        TyKind::Unit | TyKind::Never => None,
+        TyKind::Param(_) | TyKind::Var(_) => panic!("codegen reached an uninstantiated type"),
     }
 }
 
-fn block_type(ty: Type) -> BlockType {
-    match val_type(ty) {
+fn block_type(types: &Types, ty: Ty) -> BlockType {
+    match val_type(types, ty) {
         Some(v) => BlockType::Result(v),
         None => BlockType::Empty,
     }
@@ -63,20 +65,22 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
 
     // One type entry per function for simplicity; deduplication can come later.
     let mut next_type = 0u32;
-    let mut add_type = |types: &mut TypeSection, params: &[Type], ret: Type| {
-        let params: Vec<ValType> = params.iter().filter_map(|t| val_type(*t)).collect();
-        types.ty().function(params, val_type(ret));
+    let tys = &program.types;
+    let mut add_type = |types: &mut TypeSection, params: &[Ty], ret: Ty| {
+        let params: Vec<ValType> = params.iter().filter_map(|t| val_type(tys, *t)).collect();
+        types.ty().function(params, val_type(tys, ret));
         next_type += 1;
         next_type - 1
     };
 
     for b in &used_builtins {
-        let ty = add_type(&mut types, b.params(), b.ret());
+        let ty = add_type(&mut types, &b.params(), b.ret());
         imports.import(IMPORT_MODULE, b.name(), EntityType::Function(ty));
     }
 
     let import_count = used_builtins.len() as u32;
     let ctx = Ctx {
+        types: &program.types,
         import_count,
         alloc_index: import_count + program.funcs.len() as u32,
         used_builtins: &used_builtins,
@@ -85,14 +89,15 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
     for (i, f) in program.funcs.iter().enumerate() {
         let ty = add_type(&mut types, &f.params, f.ret);
         functions.function(ty);
-        if f.public {
+        if f.export {
             exports.export(&f.name, ExportKind::Func, import_count + i as u32);
         }
         // The type checker only creates locals for value-carrying types.
         let locals: Vec<(u32, ValType)> = f
             .locals
             .iter()
-            .map(|t| (1, val_type(*t).expect("local of type () or Never")))
+            // Locals of type () (e.g. a pattern binding of a `T = ()` field) get an unused slot.
+            .map(|t| (1, val_type(tys, *t).unwrap_or(ValType::I32)))
             .collect();
         let mut func = Function::new(locals);
         {
@@ -180,6 +185,7 @@ fn alloc_function() -> Function {
 }
 
 struct Ctx<'a> {
+    types: &'a Types,
     import_count: u32,
     alloc_index: u32,
     used_builtins: &'a [Builtin],
@@ -188,29 +194,37 @@ struct Ctx<'a> {
 impl Ctx<'_> {
     fn func_index(&self, callee: Callee) -> u32 {
         match callee {
-            Callee::User(i) => self.import_count + i as u32,
+            Callee::Func(i) => self.import_count + i as u32,
+            Callee::Pending(_) => unreachable!("unresolved call"),
             Callee::Builtin(b) => self.used_builtins.iter().position(|u| *u == b).unwrap() as u32,
         }
     }
 
-    fn load(&self, s: &mut InstructionSink<'_>, ty: Type, offset: u32) {
-        match ty {
-            Type::Int => s.i64_load(mem(offset, 3)),
-            _ => s.i32_load(mem(offset, 2)),
+    fn vt(&self, ty: Ty) -> Option<ValType> {
+        val_type(self.types, ty)
+    }
+
+    /// Loads a field from the address on the stack. Fields of type () have no value.
+    fn load(&self, s: &mut InstructionSink<'_>, ty: Ty, offset: u32) {
+        match self.vt(ty) {
+            Some(ValType::I64) => s.i64_load(mem(offset, 3)),
+            Some(_) => s.i32_load(mem(offset, 2)),
+            None => s.drop(),
         };
     }
 
-    fn store(&self, s: &mut InstructionSink<'_>, ty: Type, offset: u32) {
-        match ty {
-            Type::Int => s.i64_store(mem(offset, 3)),
-            _ => s.i32_store(mem(offset, 2)),
+    fn store(&self, s: &mut InstructionSink<'_>, ty: Ty, offset: u32) {
+        match self.vt(ty) {
+            Some(ValType::I64) => s.i64_store(mem(offset, 3)),
+            Some(_) => s.i32_store(mem(offset, 2)),
+            None => s.drop(), // only the address is on the stack
         };
     }
 
     /// Emits `e` and drops its value, if it has one.
     fn stmt(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         self.expr(s, e);
-        if val_type(e.ty).is_some() {
+        if self.vt(e.ty).is_some() {
             s.drop();
         }
     }
@@ -225,11 +239,13 @@ impl Ctx<'_> {
             }
             TExprKind::Unit => {}
             TExprKind::Local(i) => {
-                s.local_get(*i);
+                if self.vt(e.ty).is_some() {
+                    s.local_get(*i);
+                }
             }
             TExprKind::SetLocal(i, v) => {
                 self.expr(s, v);
-                if val_type(v.ty).is_some() {
+                if self.vt(v.ty).is_some() {
                     s.local_set(*i);
                 }
             }
@@ -264,7 +280,7 @@ impl Ctx<'_> {
             TExprKind::Binary(op, l, r) => {
                 self.expr(s, l);
                 self.expr(s, r);
-                let is_bool = l.ty == Type::Bool;
+                let is_bool = l.ty == Types::BOOL;
                 match (op, is_bool) {
                     (BinOp::Add, _) => s.i64_add(),
                     (BinOp::Sub, _) => s.i64_sub(),
@@ -312,7 +328,7 @@ impl Ctx<'_> {
             }
             TExprKind::If(cond, then, els) => {
                 self.expr(s, cond);
-                s.if_(block_type(e.ty));
+                s.if_(block_type(self.types, e.ty));
                 self.branch(s, then, e.ty);
                 if let Some(els) = els {
                     s.else_();
@@ -330,7 +346,7 @@ impl Ctx<'_> {
             TExprKind::Match { scrut, local, arms } => {
                 self.expr(s, scrut);
                 s.local_set(*local);
-                s.block(block_type(e.ty)); // $done
+                s.block(block_type(self.types, e.ty)); // $done
                 for arm in arms {
                     s.block(BlockType::Empty); // $next
                     if !arm.pat.is_irrefutable() {
@@ -357,15 +373,15 @@ impl Ctx<'_> {
                 s.return_();
             }
         }
-        if e.ty == Type::Never {
+        if e.ty == Types::NEVER {
             // Makes the operand stack polymorphic after diverging code.
             s.unreachable();
         }
     }
 
     /// Emits a branch body whose result must have the Wasm shape of `ty`.
-    fn branch(&self, s: &mut InstructionSink<'_>, body: &TExpr, ty: Type) {
-        if val_type(ty).is_none() {
+    fn branch(&self, s: &mut InstructionSink<'_>, body: &TExpr, ty: Ty) {
+        if self.vt(ty).is_none() {
             self.stmt(s, body);
         } else {
             self.expr(s, body);
@@ -374,7 +390,7 @@ impl Ctx<'_> {
 
     /// Pushes the value at `path` below the scrutinee in `local`. Every step of
     /// the path except the last loads a pointer.
-    fn value(&self, s: &mut InstructionSink<'_>, local: u32, path: &[u32], ty: Type) {
+    fn value(&self, s: &mut InstructionSink<'_>, local: u32, path: &[u32], ty: Ty) {
         s.local_get(local);
         if let Some((last, init)) = path.split_last() {
             for off in init {
@@ -391,7 +407,7 @@ impl Ctx<'_> {
         pat: &TPat,
         local: u32,
         path: &mut Vec<u32>,
-        ty: Type,
+        ty: Ty,
     ) {
         match pat {
             TPat::Wild | TPat::Bind(_) => {
@@ -432,12 +448,14 @@ impl Ctx<'_> {
         pat: &TPat,
         local: u32,
         path: &mut Vec<u32>,
-        ty: Type,
+        ty: Ty,
     ) {
         match pat {
             TPat::Bind(l) => {
-                self.value(s, local, path, ty);
-                s.local_set(*l);
+                if self.vt(ty).is_some() {
+                    self.value(s, local, path, ty);
+                    s.local_set(*l);
+                }
             }
             TPat::Ctor { fields, .. } => {
                 for (i, (sub, fty)) in fields.iter().enumerate() {

@@ -9,6 +9,7 @@ pub mod lexer;
 pub mod parser;
 pub mod runtime;
 pub mod typeck;
+pub mod types;
 
 pub use error::CompileError;
 

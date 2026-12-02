@@ -108,7 +108,39 @@ impl Parser {
             return Ok(TypeExpr::Unit(span));
         }
         let (name, span) = self.upper("a type name")?;
-        Ok(TypeExpr::Named(name, span))
+        let mut args = Vec::new();
+        if self.eat(&Tok::LBracket) {
+            loop {
+                args.push(self.ty()?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RBracket, "']'")?;
+        }
+        Ok(TypeExpr::Named(name, args, span))
+    }
+
+    /// Optional type parameter list: `[A, B]`.
+    fn generics(&mut self) -> PResult<Vec<String>> {
+        let mut names = Vec::new();
+        if self.eat(&Tok::LBracket) {
+            loop {
+                let (name, span) = self.upper("a type parameter name")?;
+                if names.contains(&name) {
+                    return Err(CompileError::new(
+                        span,
+                        format!("duplicate type parameter '{name}'"),
+                    ));
+                }
+                names.push(name);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RBracket, "']'")?;
+        }
+        Ok(names)
     }
 
     // ---------------------------------------------------------------- items
@@ -125,6 +157,7 @@ impl Parser {
     fn struct_decl(&mut self) -> PResult<StructDecl> {
         let span = self.expect(Tok::Struct, "'struct'")?;
         let (name, _) = self.upper("a struct name")?;
+        let generics = self.generics()?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut fields = Vec::new();
         self.skip_separators();
@@ -143,12 +176,18 @@ impl Parser {
             self.skip_separators();
         }
         self.bump();
-        Ok(StructDecl { name, fields, span })
+        Ok(StructDecl {
+            name,
+            generics,
+            fields,
+            span,
+        })
     }
 
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
         let span = self.expect(Tok::Enum, "'enum'")?;
         let (name, _) = self.upper("an enum name")?;
+        let generics = self.generics()?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut variants = Vec::new();
         self.skip_separators();
@@ -186,6 +225,7 @@ impl Parser {
         self.bump();
         Ok(EnumDecl {
             name,
+            generics,
             variants,
             span,
         })
@@ -196,6 +236,7 @@ impl Parser {
         let public = self.eat(&Tok::Pub);
         self.expect(Tok::Fn, "'fn'")?;
         let (name, _) = self.lower("a function name")?;
+        let generics = self.generics()?;
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
         while self.peek() != &Tok::RParen {
@@ -229,6 +270,7 @@ impl Parser {
         };
         Ok(FnDecl {
             name,
+            generics,
             public,
             params,
             ret,

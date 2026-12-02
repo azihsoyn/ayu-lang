@@ -1,49 +1,53 @@
-//! Type checking and name resolution.
+//! Type checking, type inference and monomorphization.
 //!
-//! Turns the AST into a typed IR in which every expression carries its type,
-//! every variable is a Wasm local index and every field access is an offset.
+//! The result is a typed IR in which every expression carries a concrete type,
+//! every variable is a Wasm local index, every field access is a byte offset,
+//! and every generic function has been instantiated for the type arguments it
+//! is used with.
+//!
+//! Inference is local to a function body: each use of a generic function or
+//! constructor gets fresh inference variables, which are solved by
+//! unification. Signatures of top-level items are always written out.
 
 use crate::ast::*;
 use crate::error::{CompileError, Span};
+use crate::types::{Ty, TyKind, Types};
 use std::collections::HashMap;
 
-// ----------------------------------------------------------------- types
+/// Guards against unbounded instantiation (e.g. polymorphic recursion).
+const MAX_INSTANCES: usize = 10_000;
+/// Guards against types that grow with every instantiation, like `f[T]` calling `f[Box[T]]`.
+const MAX_TYPE_DEPTH: usize = 32;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Type {
-    Int,
-    Bool,
-    Unit,
-    /// The type of expressions that never produce a value (`return`, ...).
-    Never,
-    /// A user-defined struct or enum, by index into [`TProgram::adts`].
-    Adt(usize),
-}
+/// A function together with the type arguments it is instantiated with.
+type Instance = (usize, Vec<Ty>);
+
+// ------------------------------------------------------------ definitions
 
 #[derive(Debug)]
 pub struct AdtDef {
     pub name: String,
+    pub params: Vec<String>,
     pub kind: AdtKind,
 }
 
+/// Field types may mention `Param(i)`, the ADT's own type parameters.
 #[derive(Debug)]
 pub enum AdtKind {
-    Struct { fields: Vec<(String, Type)> },
+    Struct { fields: Vec<(String, Ty)> },
     Enum { variants: Vec<VariantDef> },
 }
 
 #[derive(Debug)]
 pub struct VariantDef {
     pub name: String,
-    pub fields: Vec<Type>,
+    pub fields: Vec<Ty>,
 }
 
 /// Heap layout. Every field occupies an 8-byte slot. Enum objects start
 /// with an 8-byte header holding the variant tag.
 pub const ENUM_HEADER: u32 = 8;
 pub const SLOT: u32 = 8;
-
-// ------------------------------------------------------------- typed IR
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
@@ -59,46 +63,54 @@ impl Builtin {
         }
     }
 
-    pub fn params(self) -> &'static [Type] {
+    pub fn params(self) -> Vec<Ty> {
         match self {
-            Builtin::Print => &[Type::Int],
+            Builtin::Print => vec![Types::INT],
         }
     }
 
-    pub fn ret(self) -> Type {
+    pub fn ret(self) -> Ty {
         match self {
-            Builtin::Print => Type::Unit,
+            Builtin::Print => Types::UNIT,
         }
     }
 }
+
+// ---------------------------------------------------------------- typed IR
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Callee {
-    User(usize),
+    /// Index into [`TProgram::funcs`].
+    Func(usize),
     Builtin(Builtin),
+    /// Placeholder used during checking: index into the checker's pending calls.
+    Pending(usize),
 }
 
-#[derive(Debug)]
 pub struct TProgram {
+    pub types: Types,
     pub adts: Vec<AdtDef>,
+    /// Function instances. Non-generic functions come first, in source order.
     pub funcs: Vec<TFunc>,
 }
 
 #[derive(Debug)]
 pub struct TFunc {
+    /// Source name; instances of generic functions carry their type arguments, e.g. `id[Int]`.
     pub name: String,
-    pub public: bool,
-    pub params: Vec<Type>,
-    pub ret: Type,
+    pub export: bool,
+    pub params: Vec<Ty>,
+    pub ret: Ty,
     /// Locals beyond the parameters, in index order.
-    pub locals: Vec<Type>,
+    pub locals: Vec<Ty>,
     pub body: TExpr,
 }
 
 #[derive(Debug)]
 pub struct TExpr {
     pub kind: TExprKind,
-    pub ty: Type,
+    pub ty: Ty,
+    pub span: Span,
 }
 
 #[derive(Debug)]
@@ -146,10 +158,10 @@ pub enum TPat {
     Bind(u32),
     Int(i64),
     Bool(bool),
-    /// An enum variant. Each field pattern comes with its type.
+    /// An enum variant. Each field pattern comes with the field's type.
     Ctor {
         tag: i32,
-        fields: Vec<(TPat, Type)>,
+        fields: Vec<(TPat, Ty)>,
     },
 }
 
@@ -159,69 +171,122 @@ impl TPat {
     }
 }
 
-// ------------------------------------------------------------- checking
+// ----------------------------------------------------------------- globals
 
-struct Globals {
-    adts: Vec<AdtDef>,
-    types: HashMap<String, usize>,
-    /// Constructor name -> (enum index, variant index).
-    ctors: HashMap<String, (usize, usize)>,
-    /// Function name -> (index, parameter types, return type).
-    fns: HashMap<String, (usize, Vec<Type>, Type)>,
+struct FnSig<'a> {
+    decl: &'a FnDecl,
+    /// May mention `Param(i)` for the function's type parameters.
+    params: Vec<Ty>,
+    ret: Ty,
 }
 
-impl Globals {
-    fn type_name(&self, ty: Type) -> String {
-        match ty {
-            Type::Int => "Int".into(),
-            Type::Bool => "Bool".into(),
-            Type::Unit => "()".into(),
-            Type::Never => "Never".into(),
-            Type::Adt(i) => self.adts[i].name.clone(),
-        }
-    }
+struct Globals<'a> {
+    adts: Vec<AdtDef>,
+    type_names: HashMap<String, usize>,
+    /// Constructor name -> (enum index, variant index).
+    ctors: HashMap<String, (usize, usize)>,
+    fn_names: HashMap<String, usize>,
+    sigs: Vec<FnSig<'a>>,
+}
 
-    fn resolve(&self, t: &TypeExpr) -> Result<Type, CompileError> {
-        match t {
-            TypeExpr::Unit(_) => Ok(Type::Unit),
-            TypeExpr::Named(name, span) => match name.as_str() {
-                "Int" => Ok(Type::Int),
-                "Bool" => Ok(Type::Bool),
-                _ => self
-                    .types
-                    .get(name)
-                    .map(|i| Type::Adt(*i))
-                    .ok_or_else(|| CompileError::new(*span, format!("unknown type '{name}'"))),
-            },
+/// Formats a type for error messages. `params` names the type parameters in scope.
+fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
+    match types.kind(ty) {
+        TyKind::Int => "Int".into(),
+        TyKind::Bool => "Bool".into(),
+        TyKind::Unit => "()".into(),
+        TyKind::Never => "Never".into(),
+        TyKind::Var(_) => "_".into(),
+        TyKind::Param(i) => params
+            .get(*i as usize)
+            .cloned()
+            .unwrap_or_else(|| format!("T{i}")),
+        TyKind::Adt(a, args) if args.is_empty() => adts[*a].name.clone(),
+        TyKind::Adt(a, args) => {
+            let args: Vec<String> = args.iter().map(|x| show(types, adts, params, *x)).collect();
+            format!("{}[{}]", adts[*a].name, args.join(", "))
         }
     }
+}
 
-    fn field_type(&self, t: &TypeExpr) -> Result<Type, CompileError> {
-        let ty = self.resolve(t)?;
-        if ty == Type::Unit {
-            return Err(CompileError::new(
-                t.span(),
-                "fields of type () are not allowed",
-            ));
+/// Resolves a written type. `params` are the type parameter names in scope;
+/// they map to `param_tys[i]`.
+fn resolve_type(
+    types: &mut Types,
+    adts: &[AdtDef],
+    type_names: &HashMap<String, usize>,
+    params: &[String],
+    param_tys: &[Ty],
+    t: &TypeExpr,
+) -> Result<Ty, CompileError> {
+    match t {
+        TypeExpr::Unit(_) => Ok(Types::UNIT),
+        TypeExpr::Named(name, args, span) => {
+            let arity_err = |n: usize| {
+                CompileError::new(
+                    *span,
+                    format!(
+                        "type '{name}' takes {n} type argument(s), but {} were given",
+                        args.len()
+                    ),
+                )
+            };
+            if let Some(i) = params.iter().position(|p| p == name) {
+                if !args.is_empty() {
+                    return Err(arity_err(0));
+                }
+                return Ok(param_tys[i]);
+            }
+            match name.as_str() {
+                "Int" | "Bool" if !args.is_empty() => Err(arity_err(0)),
+                "Int" => Ok(Types::INT),
+                "Bool" => Ok(Types::BOOL),
+                _ => {
+                    let Some(&idx) = type_names.get(name) else {
+                        return Err(CompileError::new(*span, format!("unknown type '{name}'")));
+                    };
+                    if adts[idx].params.len() != args.len() {
+                        return Err(arity_err(adts[idx].params.len()));
+                    }
+                    let args = args
+                        .iter()
+                        .map(|a| resolve_type(types, adts, type_names, params, param_tys, a))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(types.intern(TyKind::Adt(idx, args)))
+                }
+            }
         }
-        Ok(ty)
     }
+}
+
+fn param_tys(types: &mut Types, n: usize) -> Vec<Ty> {
+    (0..n as u32)
+        .map(|i| types.intern(TyKind::Param(i)))
+        .collect()
 }
 
 pub fn check(program: &Program) -> Result<TProgram, CompileError> {
+    let mut types = Types::new();
     let mut g = Globals {
         adts: Vec::new(),
-        types: HashMap::new(),
+        type_names: HashMap::new(),
         ctors: HashMap::new(),
-        fns: HashMap::new(),
+        fn_names: HashMap::new(),
+        sigs: Vec::new(),
     };
 
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
-        let (name, span, kind) = match item {
-            Item::Struct(s) => (&s.name, s.span, AdtKind::Struct { fields: Vec::new() }),
+        let (name, generics, span, kind) = match item {
+            Item::Struct(s) => (
+                &s.name,
+                &s.generics,
+                s.span,
+                AdtKind::Struct { fields: Vec::new() },
+            ),
             Item::Enum(e) => (
                 &e.name,
+                &e.generics,
                 e.span,
                 AdtKind::Enum {
                     variants: Vec::new(),
@@ -229,25 +294,26 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             ),
             Item::Fn(_) => continue,
         };
-        if matches!(name.as_str(), "Int" | "Bool") || g.types.contains_key(name) {
+        if matches!(name.as_str(), "Int" | "Bool") || g.type_names.contains_key(name) {
             return Err(CompileError::new(
                 span,
                 format!("type '{name}' is defined twice"),
             ));
         }
-        g.types.insert(name.clone(), g.adts.len());
+        g.type_names.insert(name.clone(), g.adts.len());
         g.adts.push(AdtDef {
             name: name.clone(),
+            params: generics.clone(),
             kind,
         });
     }
 
     // Pass 2: fill in fields and variants, and collect function signatures.
-    let mut fn_decls = Vec::new();
     for item in &program.items {
         match item {
             Item::Struct(s) => {
-                let mut fields: Vec<(String, Type)> = Vec::new();
+                let ptys = param_tys(&mut types, s.generics.len());
+                let mut fields: Vec<(String, Ty)> = Vec::new();
                 for f in &s.fields {
                     if fields.iter().any(|(n, _)| n == &f.name) {
                         return Err(CompileError::new(
@@ -255,13 +321,22 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                             format!("duplicate field '{}'", f.name),
                         ));
                     }
-                    fields.push((f.name.clone(), g.field_type(&f.ty)?));
+                    let ty = resolve_type(
+                        &mut types,
+                        &g.adts,
+                        &g.type_names,
+                        &s.generics,
+                        &ptys,
+                        &f.ty,
+                    )?;
+                    fields.push((f.name.clone(), ty));
                 }
-                let idx = g.types[&s.name];
+                let idx = g.type_names[&s.name];
                 g.adts[idx].kind = AdtKind::Struct { fields };
             }
             Item::Enum(e) => {
-                let idx = g.types[&e.name];
+                let ptys = param_tys(&mut types, e.generics.len());
+                let idx = g.type_names[&e.name];
                 let mut variants = Vec::new();
                 for (vi, v) in e.variants.iter().enumerate() {
                     if g.ctors.insert(v.name.clone(), (idx, vi)).is_some() {
@@ -273,7 +348,9 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                     let fields = v
                         .fields
                         .iter()
-                        .map(|(_, t)| g.field_type(t))
+                        .map(|(_, t)| {
+                            resolve_type(&mut types, &g.adts, &g.type_names, &e.generics, &ptys, t)
+                        })
                         .collect::<Result<_, _>>()?;
                     variants.push(VariantDef {
                         name: v.name.clone(),
@@ -295,62 +372,220 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                         format!("'{}' is a builtin function", f.name),
                     ));
                 }
+                if f.public && !f.generics.is_empty() {
+                    return Err(CompileError::new(
+                        f.span,
+                        format!(
+                            "'{}' cannot be both `pub` and generic: exported functions need concrete types",
+                            f.name
+                        ),
+                    ));
+                }
+                let ptys = param_tys(&mut types, f.generics.len());
                 let params = f
                     .params
                     .iter()
-                    .map(|p| g.resolve(&p.ty))
+                    .map(|p| {
+                        resolve_type(
+                            &mut types,
+                            &g.adts,
+                            &g.type_names,
+                            &f.generics,
+                            &ptys,
+                            &p.ty,
+                        )
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 let ret = match &f.ret {
-                    Some(t) => g.resolve(t)?,
-                    None => Type::Unit,
+                    Some(t) => {
+                        resolve_type(&mut types, &g.adts, &g.type_names, &f.generics, &ptys, t)?
+                    }
+                    None => Types::UNIT,
                 };
-                if g.fns
-                    .insert(f.name.clone(), (fn_decls.len(), params, ret))
-                    .is_some()
-                {
+                if g.fn_names.insert(f.name.clone(), g.sigs.len()).is_some() {
                     return Err(CompileError::new(
                         f.span,
                         format!("function '{}' is defined twice", f.name),
                     ));
                 }
-                fn_decls.push(f);
+                g.sigs.push(FnSig {
+                    decl: f,
+                    params,
+                    ret,
+                });
             }
         }
     }
 
-    let funcs = fn_decls
-        .iter()
-        .map(|f| FnChecker::new(&g, f).check())
-        .collect::<Result<_, _>>()?;
+    // Check generic functions once with abstract type parameters, so errors are
+    // reported even for functions that are never instantiated.
+    for (i, sig) in g.sigs.iter().enumerate() {
+        if !sig.decl.generics.is_empty() {
+            let args = param_tys(&mut types, sig.decl.generics.len());
+            FnChecker::new(&g, &mut types, i, args, false).check()?;
+        }
+    }
+
+    // Instantiate: start from the non-generic functions and follow calls.
+    let mut instances: HashMap<Instance, usize> = HashMap::new();
+    let mut queue: Vec<Instance> = Vec::new();
+    for (i, sig) in g.sigs.iter().enumerate() {
+        if sig.decl.generics.is_empty() {
+            instances.insert((i, Vec::new()), queue.len());
+            queue.push((i, Vec::new()));
+        }
+    }
+    let mut funcs = Vec::new();
+    while funcs.len() < queue.len() {
+        let (fi, args) = queue[funcs.len()].clone();
+        let checker = FnChecker::new(&g, &mut types, fi, args.clone(), true);
+        let (mut func, pending) = checker.check()?;
+        let mut targets = Vec::with_capacity(pending.len());
+        for key in pending {
+            let next = queue.len();
+            let idx = *instances.entry(key.clone()).or_insert_with(|| {
+                queue.push(key);
+                next
+            });
+            if queue.len() > MAX_INSTANCES
+                || queue[idx]
+                    .1
+                    .iter()
+                    .any(|t| types.depth(*t) > MAX_TYPE_DEPTH)
+            {
+                return Err(CompileError::new(
+                    g.sigs[fi].decl.span,
+                    "too many generic instantiations (is a generic function calling itself with ever larger types?)",
+                ));
+            }
+            targets.push(idx);
+        }
+        patch_calls(&mut func.body, &targets);
+        if !args.is_empty() {
+            let shown: Vec<String> = args
+                .iter()
+                .map(|a| show(&types, &g.adts, &[], *a))
+                .collect();
+            func.name = format!("{}[{}]", func.name, shown.join(", "));
+        }
+        funcs.push(func);
+    }
+
     Ok(TProgram {
+        types,
         adts: g.adts,
         funcs,
     })
 }
 
+fn patch_calls(e: &mut TExpr, targets: &[usize]) {
+    for_each_child(e, &mut |c| patch_calls(c, targets));
+    if let TExprKind::Call(callee @ Callee::Pending(_), _) = &mut e.kind {
+        let Callee::Pending(slot) = *callee else {
+            unreachable!()
+        };
+        *callee = Callee::Func(targets[slot]);
+    }
+}
+
+/// Calls `f` on every direct sub-expression of `e` (including match arms).
+pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
+    match &mut e.kind {
+        TExprKind::Int(_) | TExprKind::Bool(_) | TExprKind::Unit | TExprKind::Local(_) => {}
+        TExprKind::SetLocal(_, x) | TExprKind::Unary(_, x) | TExprKind::Load { obj: x, .. } => f(x),
+        TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
+            f(l);
+            f(r);
+        }
+        TExprKind::Call(_, xs) | TExprKind::Alloc { fields: xs, .. } => xs.iter_mut().for_each(f),
+        TExprKind::Block(xs, tail) => {
+            xs.iter_mut().for_each(&mut *f);
+            if let Some(t) = tail {
+                f(t);
+            }
+        }
+        TExprKind::If(c, t, e) => {
+            f(c);
+            f(t);
+            if let Some(e) = e {
+                f(e);
+            }
+        }
+        TExprKind::Match { scrut, arms, .. } => {
+            f(scrut);
+            for a in arms {
+                if let Some(g) = &mut a.guard {
+                    f(g);
+                }
+                f(&mut a.body);
+            }
+        }
+        TExprKind::Return(v) => {
+            if let Some(v) = v {
+                f(v);
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------- function checker
+
 struct LocalVar {
     index: u32,
-    ty: Type,
+    ty: Ty,
     mutable: bool,
 }
 
-struct FnChecker<'a> {
-    g: &'a Globals,
+struct FnChecker<'g, 'a> {
+    g: &'g Globals<'a>,
+    types: &'g mut Types,
     decl: &'a FnDecl,
-    ret: Type,
+    /// Substitution for the function's own type parameters.
+    type_args: Vec<Ty>,
+    /// When false, the function is checked with abstract type parameters and
+    /// the calls it makes are not instantiated.
+    concrete: bool,
+    params: Vec<Ty>,
+    ret: Ty,
     scopes: Vec<HashMap<String, LocalVar>>,
-    local_types: Vec<Type>,
+    local_types: Vec<Ty>,
+    /// Name (None for compiler temporaries) and declaration site of each local,
+    /// for "cannot infer" errors.
+    local_info: Vec<(Option<String>, Span)>,
+    /// Solutions of inference variables.
+    vars: Vec<Option<Ty>>,
+    /// Calls to user functions: (function index, type arguments).
+    pending: Vec<(usize, Vec<Ty>, Span)>,
 }
 
-impl<'a> FnChecker<'a> {
-    fn new(g: &'a Globals, decl: &'a FnDecl) -> Self {
-        let ret = g.fns[&decl.name].2;
+impl<'g, 'a> FnChecker<'g, 'a> {
+    fn new(
+        g: &'g Globals<'a>,
+        types: &'g mut Types,
+        fi: usize,
+        type_args: Vec<Ty>,
+        concrete: bool,
+    ) -> Self {
+        let sig = &g.sigs[fi];
+        let params = sig
+            .params
+            .iter()
+            .map(|p| types.subst(*p, &type_args))
+            .collect();
+        let ret = types.subst(sig.ret, &type_args);
         Self {
             g,
-            decl,
+            types,
+            decl: sig.decl,
+            type_args,
+            concrete,
+            params,
             ret,
             scopes: vec![HashMap::new()],
             local_types: Vec::new(),
+            local_info: Vec::new(),
+            vars: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -358,41 +593,243 @@ impl<'a> FnChecker<'a> {
         Err(CompileError::new(span, msg))
     }
 
-    fn name(&self, ty: Type) -> String {
-        self.g.type_name(ty)
+    fn name(&mut self, ty: Ty) -> String {
+        let ty = self.zonk(ty);
+        show(self.types, &self.g.adts, &self.decl.generics, ty)
     }
 
-    fn check(mut self) -> Result<TFunc, CompileError> {
-        let params = self.g.fns[&self.decl.name].1.clone();
-        for (p, ty) in self.decl.params.iter().zip(&params) {
+    fn check(mut self) -> Result<(TFunc, Vec<Instance>), CompileError> {
+        for (p, ty) in self.decl.params.iter().zip(self.params.clone()) {
             if self.scopes[0].contains_key(&p.name) {
                 return self.err(p.span, format!("duplicate parameter '{}'", p.name));
             }
-            if *ty == Type::Unit {
-                return self.err(p.span, "parameters of type () are not allowed");
-            }
-            self.declare(&p.name, *ty, false);
+            self.declare(&p.name, ty, false, p.span);
         }
-        let body = self.expr(&self.decl.body)?;
+        let mut body = self.expr(&self.decl.body)?;
         self.expect(self.ret, &body, self.decl.body.span)?;
-        let n_params = params.len();
-        Ok(TFunc {
+        self.finish(&mut body)?;
+
+        let mut pending = Vec::new();
+        for (fi, args, span) in std::mem::take(&mut self.pending) {
+            let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
+            if self.concrete && !args.iter().all(|a| self.types.is_concrete(*a)) {
+                return self.err(
+                    span,
+                    format!(
+                        "cannot infer the type arguments of '{}'",
+                        self.g.sigs[fi].decl.name
+                    ),
+                );
+            }
+            pending.push((fi, args));
+        }
+        let n_params = self.params.len();
+        let locals = self.local_types[n_params..].to_vec();
+        let func = TFunc {
             name: self.decl.name.clone(),
-            public: self.decl.public,
-            params,
+            export: self.decl.public,
+            params: self.params,
             ret: self.ret,
-            locals: self.local_types[n_params..].to_vec(),
+            locals,
             body,
-        })
+        };
+        Ok((func, pending))
     }
 
-    fn new_local(&mut self, ty: Type) -> u32 {
+    /// Replaces solved inference variables in every type, and reports any that remain.
+    fn finish(&mut self, body: &mut TExpr) -> Result<(), CompileError> {
+        let mut first_temp = None;
+        for i in 0..self.local_types.len() {
+            let t = self.zonk(self.local_types[i]);
+            self.local_types[i] = t;
+            if !self.fully_inferred(t) {
+                match self.local_info[i].clone() {
+                    // Named variables give the most useful message, so report them first.
+                    (Some(name), span) => {
+                        return self.err(
+                            span,
+                            format!("cannot infer the type of '{name}'; add a type annotation"),
+                        );
+                    }
+                    (None, span) => {
+                        first_temp.get_or_insert(span);
+                    }
+                }
+            }
+        }
+        if let Some(span) = first_temp {
+            return self.err(
+                span,
+                "cannot infer the type of this value; add a type annotation",
+            );
+        }
+        self.zonk_expr(body)
+    }
+
+    fn fully_inferred(&self, ty: Ty) -> bool {
+        match self.types.kind(ty) {
+            TyKind::Var(_) => false,
+            TyKind::Param(_) => !self.concrete,
+            TyKind::Adt(_, xs) => xs.clone().iter().all(|x| self.fully_inferred(*x)),
+            _ => true,
+        }
+    }
+
+    fn zonk_expr(&mut self, e: &mut TExpr) -> Result<(), CompileError> {
+        e.ty = self.zonk(e.ty);
+        if !self.fully_inferred(e.ty) {
+            return self.err(
+                e.span,
+                "cannot infer the type of this expression; add a type annotation",
+            );
+        }
+        if let TExprKind::Match { arms, .. } = &mut e.kind {
+            for arm in arms.iter_mut() {
+                self.zonk_pat(&mut arm.pat);
+            }
+        }
+        let mut result = Ok(());
+        for_each_child(e, &mut |c| {
+            if result.is_ok() {
+                result = self.zonk_expr(c);
+            }
+        });
+        result
+    }
+
+    fn zonk_pat(&mut self, p: &mut TPat) {
+        if let TPat::Ctor { fields, .. } = p {
+            for (sub, ty) in fields.iter_mut() {
+                *ty = self.zonk(*ty);
+                self.zonk_pat(sub);
+            }
+        }
+    }
+
+    // ------------------------------------------------------ inference
+
+    fn fresh(&mut self) -> Ty {
+        self.vars.push(None);
+        self.types.intern(TyKind::Var(self.vars.len() as u32 - 1))
+    }
+
+    /// Follows solved variables at the top level only.
+    fn shallow(&self, mut ty: Ty) -> Ty {
+        while let TyKind::Var(v) = self.types.kind(ty) {
+            match self.vars[*v as usize] {
+                Some(t) => ty = t,
+                None => break,
+            }
+        }
+        ty
+    }
+
+    /// Fully applies the current solution.
+    fn zonk(&mut self, ty: Ty) -> Ty {
+        let ty = self.shallow(ty);
+        match self.types.kind(ty).clone() {
+            TyKind::Adt(a, xs) => {
+                let xs = xs.iter().map(|x| self.zonk(*x)).collect();
+                self.types.intern(TyKind::Adt(a, xs))
+            }
+            _ => ty,
+        }
+    }
+
+    fn occurs(&self, v: u32, ty: Ty) -> bool {
+        let ty = self.shallow(ty);
+        match self.types.kind(ty) {
+            TyKind::Var(w) => *w == v,
+            TyKind::Adt(_, xs) => xs.iter().any(|x| self.occurs(v, *x)),
+            _ => false,
+        }
+    }
+
+    fn unify(&mut self, a: Ty, b: Ty) -> bool {
+        let (a, b) = (self.shallow(a), self.shallow(b));
+        if a == b {
+            return true;
+        }
+        match (self.types.kind(a).clone(), self.types.kind(b).clone()) {
+            (TyKind::Var(v), _) if !self.occurs(v, b) => {
+                self.vars[v as usize] = Some(b);
+                true
+            }
+            (_, TyKind::Var(v)) if !self.occurs(v, a) => {
+                self.vars[v as usize] = Some(a);
+                true
+            }
+            (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) if x == y => {
+                xs.iter().zip(&ys).all(|(p, q)| self.unify(*p, *q))
+            }
+            _ => false,
+        }
+    }
+
+    /// Checks that `expr` has type `expected`. `Never` is compatible with every type.
+    fn expect(&mut self, expected: Ty, expr: &TExpr, span: Span) -> Result<(), CompileError> {
+        if self.shallow(expr.ty) == Types::NEVER || self.unify(expected, expr.ty) {
+            Ok(())
+        } else {
+            let (e, f) = (self.name(expected), self.name(expr.ty));
+            self.err(span, format!("type mismatch: expected {e}, found {f}"))
+        }
+    }
+
+    /// The common type of two branches, where `Never` defers to the other side.
+    fn join(&mut self, a: Ty, b: Ty, span: Span) -> Result<Ty, CompileError> {
+        if self.shallow(a) == Types::NEVER {
+            return Ok(b);
+        }
+        if self.shallow(b) == Types::NEVER || self.unify(a, b) {
+            return Ok(a);
+        }
+        let (x, y) = (self.name(a), self.name(b));
+        self.err(span, format!("branches have different types: {x} and {y}"))
+    }
+
+    /// The type of `ty` must be known at this point (e.g. for field access).
+    fn known(&mut self, ty: Ty, span: Span) -> Result<Ty, CompileError> {
+        let ty = self.shallow(ty);
+        if matches!(self.types.kind(ty), TyKind::Var(_)) {
+            return self.err(
+                span,
+                "the type of this value must be known here; add a type annotation",
+            );
+        }
+        Ok(ty)
+    }
+
+    fn resolve(&mut self, t: &TypeExpr) -> Result<Ty, CompileError> {
+        resolve_type(
+            self.types,
+            &self.g.adts,
+            &self.g.type_names,
+            &self.decl.generics,
+            &self.type_args,
+            t,
+        )
+    }
+
+    /// Fresh type arguments for ADT `adt`, plus its type applied to them.
+    fn instantiate_adt(&mut self, adt: usize) -> (Vec<Ty>, Ty) {
+        let args: Vec<Ty> = (0..self.g.adts[adt].params.len())
+            .map(|_| self.fresh())
+            .collect();
+        let ty = self.types.intern(TyKind::Adt(adt, args.clone()));
+        (args, ty)
+    }
+
+    // ------------------------------------------------------ scopes
+
+    fn new_local(&mut self, ty: Ty, name: Option<&str>, span: Span) -> u32 {
         self.local_types.push(ty);
+        self.local_info.push((name.map(str::to_string), span));
         (self.local_types.len() - 1) as u32
     }
 
-    fn declare(&mut self, name: &str, ty: Type, mutable: bool) -> u32 {
-        let index = self.new_local(ty);
+    fn declare(&mut self, name: &str, ty: Ty, mutable: bool, span: Span) -> u32 {
+        let index = self.new_local(ty, Some(name), span);
         self.scopes
             .last_mut()
             .unwrap()
@@ -408,37 +845,7 @@ impl<'a> FnChecker<'a> {
             .ok_or_else(|| CompileError::new(span, format!("unknown variable '{name}'")))
     }
 
-    /// Checks that `expr` has type `expected`. `Never` is compatible with every type.
-    fn expect(&self, expected: Type, expr: &TExpr, span: Span) -> Result<(), CompileError> {
-        if expr.ty == expected || expr.ty == Type::Never {
-            Ok(())
-        } else {
-            self.err(
-                span,
-                format!(
-                    "type mismatch: expected {}, found {}",
-                    self.name(expected),
-                    self.name(expr.ty)
-                ),
-            )
-        }
-    }
-
-    /// The common type of two branches, where `Never` defers to the other side.
-    fn join(&self, a: Type, b: Type, span: Span) -> Result<Type, CompileError> {
-        match (a, b) {
-            (Type::Never, t) | (t, Type::Never) => Ok(t),
-            (a, b) if a == b => Ok(a),
-            (a, b) => self.err(
-                span,
-                format!(
-                    "branches have different types: {} and {}",
-                    self.name(a),
-                    self.name(b)
-                ),
-            ),
-        }
-    }
+    // ------------------------------------------------------ expressions
 
     fn block(&mut self, b: &Block) -> Result<TExpr, CompileError> {
         self.scopes.push(HashMap::new());
@@ -462,28 +869,28 @@ impl<'a> FnChecker<'a> {
                     let value = self.expr(value)?;
                     let ty = match ty {
                         Some(t) => {
-                            let t = self.g.resolve(t)?;
+                            let t = self.resolve(t)?;
                             self.expect(t, &value, *span)?;
                             t
                         }
                         None => value.ty,
                     };
-                    if matches!(ty, Type::Unit | Type::Never) {
-                        return self.err(
-                            *span,
-                            format!("cannot bind a value of type {}", self.name(ty)),
-                        );
+                    let shallow = self.shallow(ty);
+                    if shallow == Types::UNIT || shallow == Types::NEVER {
+                        let n = self.name(ty);
+                        return self.err(*span, format!("cannot bind a value of type {n}"));
                     }
                     // Declared after the initializer, so `let x = x + 1` refers to the outer x.
-                    let idx = self.declare(name, ty, *mutable);
+                    let idx = self.declare(name, ty, *mutable, *span);
                     TExpr {
                         kind: TExprKind::SetLocal(idx, Box::new(value)),
-                        ty: Type::Unit,
+                        ty: Types::UNIT,
+                        span: *span,
                     }
                 }
                 Stmt::Expr(e) => self.expr(e)?,
             };
-            diverges |= t.ty == Type::Never;
+            diverges |= self.shallow(t.ty) == Types::NEVER;
             stmts.push(t);
         }
         let tail = match &b.tail {
@@ -491,22 +898,23 @@ impl<'a> FnChecker<'a> {
             None => None,
         };
         let ty = match &tail {
-            _ if diverges => Type::Never,
+            _ if diverges => Types::NEVER,
             Some(t) => t.ty,
-            None => Type::Unit,
+            None => Types::UNIT,
         };
         Ok(TExpr {
             kind: TExprKind::Block(stmts, tail),
             ty,
+            span: b.span,
         })
     }
 
     fn expr(&mut self, e: &Expr) -> Result<TExpr, CompileError> {
         let span = e.span;
         let (kind, ty) = match &e.kind {
-            ExprKind::Int(n) => (TExprKind::Int(*n), Type::Int),
-            ExprKind::Bool(b) => (TExprKind::Bool(*b), Type::Bool),
-            ExprKind::Unit => (TExprKind::Unit, Type::Unit),
+            ExprKind::Int(n) => (TExprKind::Int(*n), Types::INT),
+            ExprKind::Bool(b) => (TExprKind::Bool(*b), Types::BOOL),
+            ExprKind::Unit => (TExprKind::Unit, Types::UNIT),
             ExprKind::Var(name) => {
                 let v = self.lookup(name, span)?;
                 (TExprKind::Local(v.index), v.ty)
@@ -522,13 +930,13 @@ impl<'a> FnChecker<'a> {
                 }
                 let (index, ty) = (v.index, v.ty);
                 self.expect(ty, &value, span)?;
-                (TExprKind::SetLocal(index, Box::new(value)), Type::Unit)
+                (TExprKind::SetLocal(index, Box::new(value)), Types::UNIT)
             }
             ExprKind::Unary(op, operand) => {
                 let operand = self.expr(operand)?;
                 let ty = match op {
-                    UnOp::Neg => Type::Int,
-                    UnOp::Not => Type::Bool,
+                    UnOp::Neg => Types::INT,
+                    UnOp::Not => Types::BOOL,
                 };
                 self.expect(ty, &operand, span)?;
                 (TExprKind::Unary(*op, Box::new(operand)), ty)
@@ -538,77 +946,100 @@ impl<'a> FnChecker<'a> {
                 let rhs = self.expr(rhs)?;
                 let ty = match op {
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
-                        self.expect(Type::Int, &lhs, span)?;
-                        self.expect(Type::Int, &rhs, span)?;
-                        Type::Int
+                        self.expect(Types::INT, &lhs, span)?;
+                        self.expect(Types::INT, &rhs, span)?;
+                        Types::INT
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        self.expect(Type::Int, &lhs, span)?;
-                        self.expect(Type::Int, &rhs, span)?;
-                        Type::Bool
+                        self.expect(Types::INT, &lhs, span)?;
+                        self.expect(Types::INT, &rhs, span)?;
+                        Types::BOOL
                     }
                     BinOp::Eq | BinOp::Ne => {
-                        if !matches!(lhs.ty, Type::Int | Type::Bool) {
+                        self.expect(lhs.ty, &rhs, span)?;
+                        let t = self.known(lhs.ty, span)?;
+                        if t != Types::INT && t != Types::BOOL {
+                            let n = self.name(t);
                             return self.err(
                                 span,
-                                format!(
-                                    "`==` and `!=` are not supported for type {} yet",
-                                    self.name(lhs.ty)
-                                ),
+                                format!("`==` and `!=` are not supported for type {n} yet"),
                             );
                         }
-                        self.expect(lhs.ty, &rhs, span)?;
-                        Type::Bool
+                        Types::BOOL
                     }
                     BinOp::And | BinOp::Or => {
-                        self.expect(Type::Bool, &lhs, span)?;
-                        self.expect(Type::Bool, &rhs, span)?;
-                        Type::Bool
+                        self.expect(Types::BOOL, &lhs, span)?;
+                        self.expect(Types::BOOL, &rhs, span)?;
+                        Types::BOOL
                     }
                 };
                 (TExprKind::Binary(*op, Box::new(lhs), Box::new(rhs)), ty)
             }
             ExprKind::Call(name, args) => {
-                let (callee, params, ret) = if let Some((idx, params, ret)) = self.g.fns.get(name) {
-                    (Callee::User(*idx), params.clone(), *ret)
+                if let Some(&fi) = self.g.fn_names.get(name) {
+                    let sig = &self.g.sigs[fi];
+                    let targs: Vec<Ty> =
+                        (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
+                    let (sparams, sret) = (sig.params.clone(), sig.ret);
+                    let params: Vec<Ty> = sparams
+                        .iter()
+                        .map(|p| self.types.subst(*p, &targs))
+                        .collect();
+                    let ret = self.types.subst(sret, &targs);
+                    let args = self.args(name, &params, args, span)?;
+                    self.pending.push((fi, targs, span));
+                    (
+                        TExprKind::Call(Callee::Pending(self.pending.len() - 1), args),
+                        ret,
+                    )
                 } else if let Some(b) = Builtin::ALL.iter().find(|b| b.name() == name) {
-                    (Callee::Builtin(*b), b.params().to_vec(), b.ret())
+                    let args = self.args(name, &b.params(), args, span)?;
+                    (TExprKind::Call(Callee::Builtin(*b), args), b.ret())
                 } else {
                     return self.err(span, format!("unknown function '{name}'"));
-                };
-                let args = self.args(name, &params, args, span)?;
-                (TExprKind::Call(callee, args), ret)
+                }
             }
             ExprKind::Ctor(name, args) => {
                 let Some(&(adt, vi)) = self.g.ctors.get(name) else {
-                    if self.g.types.contains_key(name) {
+                    if self.g.type_names.contains_key(name) {
                         return self.err(span, format!("'{name}' is a struct; create it with `{name} {{ field: value, ... }}`"));
                     }
                     return self.err(span, format!("unknown constructor '{name}'"));
                 };
+                let (targs, ty) = self.instantiate_adt(adt);
                 let AdtKind::Enum { variants } = &self.g.adts[adt].kind else {
                     unreachable!()
                 };
-                let params = variants[vi].fields.clone();
+                let fields = variants[vi].fields.clone();
+                let params: Vec<Ty> = fields
+                    .iter()
+                    .map(|f| self.types.subst(*f, &targs))
+                    .collect();
                 let fields = self.args(name, &params, args, span)?;
-                let tmp = self.new_local(Type::Adt(adt));
+                let tmp = self.new_local(ty, None, span);
                 (
                     TExprKind::Alloc {
                         tmp,
                         tag: Some(vi as i32),
                         fields,
                     },
-                    Type::Adt(adt),
+                    ty,
                 )
             }
             ExprKind::StructLit(name, inits) => {
-                let adt = match self.g.types.get(name) {
+                let adt = match self.g.type_names.get(name) {
                     Some(&i) if matches!(self.g.adts[i].kind, AdtKind::Struct { .. }) => i,
                     _ => return self.err(span, format!("unknown struct '{name}'")),
                 };
+                let (targs, ty) = self.instantiate_adt(adt);
                 let AdtKind::Struct { fields } = &self.g.adts[adt].kind else {
                     unreachable!()
                 };
+                let fields: Vec<(String, Ty)> = fields
+                    .clone()
+                    .into_iter()
+                    .map(|(n, t)| (n, self.types.subst(t, &targs)))
+                    .collect();
                 let mut values: Vec<Option<TExpr>> = (0..fields.len()).map(|_| None).collect();
                 for (fname, value, fspan) in inits {
                     let Some(i) = fields.iter().position(|(n, _)| n == fname) else {
@@ -624,7 +1055,7 @@ impl<'a> FnChecker<'a> {
                 if let Some(i) = values.iter().position(Option::is_none) {
                     return self.err(span, format!("missing field '{}' in '{name}'", fields[i].0));
                 }
-                let tmp = self.new_local(Type::Adt(adt));
+                let tmp = self.new_local(ty, None, span);
                 let fields = values.into_iter().map(Option::unwrap).collect();
                 (
                     TExprKind::Alloc {
@@ -632,33 +1063,35 @@ impl<'a> FnChecker<'a> {
                         tag: None,
                         fields,
                     },
-                    Type::Adt(adt),
+                    ty,
                 )
             }
             ExprKind::Field(obj, fname) => {
                 let obj = self.expr(obj)?;
-                let fields = match obj.ty {
-                    Type::Adt(i) => match &self.g.adts[i].kind {
-                        AdtKind::Struct { fields } => fields,
-                        AdtKind::Enum { .. } => {
-                            return self.err(
-                                span,
-                                format!(
-                                    "'{}' is an enum; use `match` to read its fields",
-                                    self.name(obj.ty)
-                                ),
-                            );
-                        }
-                    },
-                    t => return self.err(span, format!("type {} has no fields", self.name(t))),
+                let oty = self.known(obj.ty, span)?;
+                let (adt, targs) = match self.types.kind(oty) {
+                    TyKind::Adt(a, xs) => (*a, xs.clone()),
+                    _ => {
+                        let n = self.name(oty);
+                        return self.err(span, format!("type {n} has no fields"));
+                    }
+                };
+                let fields = match &self.g.adts[adt].kind {
+                    AdtKind::Struct { fields } => fields,
+                    AdtKind::Enum { .. } => {
+                        let n = self.name(oty);
+                        return self.err(
+                            span,
+                            format!("'{n}' is an enum; use `match` to read its fields"),
+                        );
+                    }
                 };
                 let Some(i) = fields.iter().position(|(n, _)| n == fname) else {
-                    return self.err(
-                        span,
-                        format!("struct '{}' has no field '{fname}'", self.name(obj.ty)),
-                    );
+                    let n = self.name(oty);
+                    return self.err(span, format!("struct '{n}' has no field '{fname}'"));
                 };
-                let ty = fields[i].1;
+                let fty = fields[i].1;
+                let ty = self.types.subst(fty, &targs);
                 (
                     TExprKind::Load {
                         obj: Box::new(obj),
@@ -667,13 +1100,10 @@ impl<'a> FnChecker<'a> {
                     ty,
                 )
             }
-            ExprKind::Block(b) => {
-                let t = self.block(b)?;
-                return Ok(t);
-            }
+            ExprKind::Block(b) => return self.block(b),
             ExprKind::If(cond, then, els) => {
                 let cond = self.expr(cond)?;
-                self.expect(Type::Bool, &cond, span)?;
+                self.expect(Types::BOOL, &cond, span)?;
                 let then = self.block(then)?;
                 match els {
                     Some(els) => {
@@ -685,24 +1115,29 @@ impl<'a> FnChecker<'a> {
                         )
                     }
                     None => {
-                        if !matches!(then.ty, Type::Unit | Type::Never) {
+                        let t = self.shallow(then.ty);
+                        if t != Types::UNIT && t != Types::NEVER && !self.unify(t, Types::UNIT) {
+                            let n = self.name(t);
                             return self.err(
                                 span,
-                                format!("`if` without `else` must have type (), but this one has type {}; add an `else` branch", self.name(then.ty)),
+                                format!("`if` without `else` must have type (), but this one has type {n}; add an `else` branch"),
                             );
                         }
                         (
                             TExprKind::If(Box::new(cond), Box::new(then), None),
-                            Type::Unit,
+                            Types::UNIT,
                         )
                     }
                 }
             }
             ExprKind::While(cond, body) => {
                 let cond = self.expr(cond)?;
-                self.expect(Type::Bool, &cond, span)?;
+                self.expect(Types::BOOL, &cond, span)?;
                 let body = self.block(body)?;
-                (TExprKind::While(Box::new(cond), Box::new(body)), Type::Unit)
+                (
+                    TExprKind::While(Box::new(cond), Box::new(body)),
+                    Types::UNIT,
+                )
             }
             ExprKind::Return(value) => {
                 let value = match value {
@@ -711,25 +1146,23 @@ impl<'a> FnChecker<'a> {
                         self.expect(self.ret, &tv, v.span)?;
                         Some(Box::new(tv))
                     }
-                    None if self.ret == Type::Unit => None,
+                    None if self.ret == Types::UNIT => None,
                     None => {
-                        return self.err(
-                            span,
-                            format!("expected a return value of type {}", self.name(self.ret)),
-                        );
+                        let n = self.name(self.ret);
+                        return self.err(span, format!("expected a return value of type {n}"));
                     }
                 };
-                (TExprKind::Return(value), Type::Never)
+                (TExprKind::Return(value), Types::NEVER)
             }
             ExprKind::Match(scrut, arms) => return self.match_expr(scrut, arms, span),
         };
-        Ok(TExpr { kind, ty })
+        Ok(TExpr { kind, ty, span })
     }
 
     fn args(
         &mut self,
         name: &str,
-        params: &[Type],
+        params: &[Ty],
         args: &[Expr],
         span: Span,
     ) -> Result<Vec<TExpr>, CompileError> {
@@ -759,30 +1192,17 @@ impl<'a> FnChecker<'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let scrut = self.expr(scrut)?;
-        if matches!(scrut.ty, Type::Unit | Type::Never) {
-            return self.err(
-                span,
-                format!("cannot match on a value of type {}", self.name(scrut.ty)),
-            );
+        let st = self.shallow(scrut.ty);
+        if st == Types::UNIT || st == Types::NEVER {
+            let n = self.name(st);
+            return self.err(span, format!("cannot match on a value of type {n}"));
         }
-        let local = self.new_local(scrut.ty);
+        let local = self.new_local(scrut.ty, None, span);
         let mut tarms = Vec::new();
-        let mut ty = Type::Never;
+        let mut ty = Types::NEVER;
         for arm in arms {
             self.scopes.push(HashMap::new());
-            let result = (|| {
-                let pat = self.pattern(&arm.pat, scrut.ty)?;
-                let guard = match &arm.guard {
-                    Some(g) => {
-                        let tg = self.expr(g)?;
-                        self.expect(Type::Bool, &tg, g.span)?;
-                        Some(tg)
-                    }
-                    None => None,
-                };
-                let body = self.expr(&arm.body)?;
-                Ok::<_, CompileError>(TArm { pat, guard, body })
-            })();
+            let result = self.arm(arm, scrut.ty);
             self.scopes.pop();
             let tarm = result?;
             ty = self.join(ty, tarm.body.ty, arm.body.span)?;
@@ -796,10 +1216,25 @@ impl<'a> FnChecker<'a> {
                 arms: tarms,
             },
             ty,
+            span,
         })
     }
 
-    fn pattern(&mut self, p: &Pattern, ty: Type) -> Result<TPat, CompileError> {
+    fn arm(&mut self, arm: &Arm, scrut_ty: Ty) -> Result<TArm, CompileError> {
+        let pat = self.pattern(&arm.pat, scrut_ty)?;
+        let guard = match &arm.guard {
+            Some(g) => {
+                let tg = self.expr(g)?;
+                self.expect(Types::BOOL, &tg, g.span)?;
+                Some(tg)
+            }
+            None => None,
+        };
+        let body = self.expr(&arm.body)?;
+        Ok(TArm { pat, guard, body })
+    }
+
+    fn pattern(&mut self, p: &Pattern, ty: Ty) -> Result<TPat, CompileError> {
         let span = p.span;
         Ok(match &p.kind {
             PatternKind::Wild => TPat::Wild,
@@ -807,28 +1242,24 @@ impl<'a> FnChecker<'a> {
                 if self.scopes.last().unwrap().contains_key(name) {
                     return self.err(span, format!("'{name}' is bound twice in this pattern"));
                 }
-                TPat::Bind(self.declare(name, ty, false))
+                TPat::Bind(self.declare(name, ty, false, span))
             }
             PatternKind::Int(n) => {
-                if ty != Type::Int {
+                if !self.unify(ty, Types::INT) {
+                    let t = self.name(ty);
                     return self.err(
                         span,
-                        format!(
-                            "expected a pattern of type {}, found an integer",
-                            self.name(ty)
-                        ),
+                        format!("expected a pattern of type {t}, found an integer"),
                     );
                 }
                 TPat::Int(*n)
             }
             PatternKind::Bool(b) => {
-                if ty != Type::Bool {
+                if !self.unify(ty, Types::BOOL) {
+                    let t = self.name(ty);
                     return self.err(
                         span,
-                        format!(
-                            "expected a pattern of type {}, found a boolean",
-                            self.name(ty)
-                        ),
+                        format!("expected a pattern of type {t}, found a boolean"),
                     );
                 }
                 TPat::Bool(*b)
@@ -837,13 +1268,14 @@ impl<'a> FnChecker<'a> {
                 let Some(&(adt, vi)) = self.g.ctors.get(name) else {
                     return self.err(span, format!("unknown constructor '{name}'"));
                 };
-                if ty != Type::Adt(adt) {
+                let (targs, cty) = self.instantiate_adt(adt);
+                if !self.unify(ty, cty) {
+                    let t = self.name(ty);
+                    let owner = self.g.adts[adt].name.clone();
                     return self.err(
                         span,
                         format!(
-                            "constructor '{name}' belongs to {}, but the value has type {}",
-                            self.g.adts[adt].name,
-                            self.name(ty)
+                            "constructor '{name}' belongs to {owner}, but the value has type {t}"
                         ),
                     );
                 }
@@ -863,6 +1295,7 @@ impl<'a> FnChecker<'a> {
                 }
                 let mut fields = Vec::new();
                 for (sub, fty) in subs.iter().zip(ftys) {
+                    let fty = self.types.subst(fty, &targs);
                     fields.push((self.pattern(sub, fty)?, fty));
                 }
                 TPat::Ctor {
@@ -876,40 +1309,46 @@ impl<'a> FnChecker<'a> {
     /// Conservative exhaustiveness check. An arm counts towards coverage only if it
     /// has no guard; a variant is covered by an arm whose field patterns are all
     /// irrefutable. Nested refutable patterns need a fallback arm.
-    fn check_exhaustive(&self, ty: Type, arms: &[TArm], span: Span) -> Result<(), CompileError> {
-        let unguarded = || arms.iter().filter(|a| a.guard.is_none());
-        if unguarded().any(|a| a.pat.is_irrefutable()) {
+    fn check_exhaustive(&mut self, ty: Ty, arms: &[TArm], span: Span) -> Result<(), CompileError> {
+        let unguarded: Vec<&TArm> = arms.iter().filter(|a| a.guard.is_none()).collect();
+        if unguarded.iter().any(|a| a.pat.is_irrefutable()) {
             return Ok(());
         }
-        let missing: Vec<String> = match ty {
-            Type::Bool => [true, false]
+        let ty = self.shallow(ty);
+        let missing: Vec<String> = if ty == Types::BOOL {
+            [true, false]
                 .into_iter()
-                .filter(|b| !unguarded().any(|a| matches!(a.pat, TPat::Bool(x) if x == *b)))
+                .filter(|b| {
+                    !unguarded
+                        .iter()
+                        .any(|a| matches!(a.pat, TPat::Bool(x) if x == *b))
+                })
                 .map(|b| b.to_string())
-                .collect(),
-            Type::Adt(i) => match &self.g.adts[i].kind {
-                AdtKind::Enum { variants } => variants
-                    .iter()
-                    .enumerate()
-                    .filter(|(vi, _)| {
-                        !unguarded().any(|a| match &a.pat {
-                            TPat::Ctor { tag, fields } => {
-                                *tag == *vi as i32 && fields.iter().all(|(p, _)| p.is_irrefutable())
-                            }
-                            _ => false,
-                        })
-                    })
-                    .map(|(_, v)| {
-                        if v.fields.is_empty() {
-                            v.name.clone()
-                        } else {
-                            format!("{}(..)", v.name)
+                .collect()
+        } else if let TyKind::Adt(i, _) = self.types.kind(ty)
+            && let AdtKind::Enum { variants } = &self.g.adts[*i].kind
+        {
+            variants
+                .iter()
+                .enumerate()
+                .filter(|(vi, _)| {
+                    !unguarded.iter().any(|a| match &a.pat {
+                        TPat::Ctor { tag, fields } => {
+                            *tag == *vi as i32 && fields.iter().all(|(p, _)| p.is_irrefutable())
                         }
+                        _ => false,
                     })
-                    .collect(),
-                AdtKind::Struct { .. } => vec!["_".into()],
-            },
-            _ => vec!["_".into()],
+                })
+                .map(|(_, v)| {
+                    if v.fields.is_empty() {
+                        v.name.clone()
+                    } else {
+                        format!("{}(..)", v.name)
+                    }
+                })
+                .collect()
+        } else {
+            vec!["_".into()]
         };
         if missing.is_empty() {
             Ok(())

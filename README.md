@@ -41,6 +41,7 @@ fn area(s: Shape) -> Int =
 cargo run -- run examples/fib.ayu           # runs `main`, prints 0 1 1 2 3 ... 55
 cargo run -- run examples/fib.ayu fib 30    # => 832040
 cargo run -- run examples/shapes.ayu        # structs, enums and pattern matching
+cargo run -- run examples/generics.ayu      # generic types and functions
 cargo run -- build examples/fib.ayu -o fib.wasm
 ```
 
@@ -59,6 +60,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Feature | Syntax |
 | --- | --- |
 | Types | `Int` (64-bit signed), `Bool`, `()`, user-defined `struct` and `enum` |
+| Generics | `enum Option[T] { None, Some(T) }`, `fn map_or[T](o: Option[T], d: T) -> T`. Type arguments are inferred inside function bodies, and generics are monomorphized |
 | Functions | `fn name(a: Int, b: Bool) -> Int { ... }` or `fn name(a: Int) -> Int = expr`. The return type defaults to `()` |
 | Exports | `pub fn` functions are exported from the Wasm module |
 | Statements | One per line. `;` is optional. `else` must follow `}` on the same line |
@@ -76,7 +78,8 @@ Current limitations:
 - Heap objects are bump-allocated and never freed. Reference counting is next.
 - The exhaustiveness check is conservative. A variant counts as covered only by an arm whose
   field patterns are all wildcards or bindings, so nested refutable patterns need a fallback arm.
-- There are no generics, closures, strings or floats yet.
+- There are no closures, strings or floats yet. `==` works only on `Int` and `Bool`.
+- `pub` (exported) functions cannot be generic.
 
 ## How it works
 

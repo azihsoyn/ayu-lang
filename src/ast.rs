@@ -16,14 +16,15 @@ pub enum Item {
 
 #[derive(Debug, Clone)]
 pub enum TypeExpr {
-    Named(String, Span),
+    /// `Name` or `Name[Arg, ...]`
+    Named(String, Vec<TypeExpr>, Span),
     Unit(Span),
 }
 
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Named(_, s) | TypeExpr::Unit(s) => *s,
+            TypeExpr::Named(_, _, s) | TypeExpr::Unit(s) => *s,
         }
     }
 }
@@ -31,6 +32,8 @@ impl TypeExpr {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
+    /// Type parameter names, e.g. `[A, B]`.
+    pub generics: Vec<String>,
     pub fields: Vec<Field>,
     pub span: Span,
 }
@@ -45,6 +48,7 @@ pub struct Field {
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub name: String,
+    pub generics: Vec<String>,
     pub variants: Vec<Variant>,
     pub span: Span,
 }
@@ -60,6 +64,7 @@ pub struct Variant {
 #[derive(Debug, Clone)]
 pub struct FnDecl {
     pub name: String,
+    pub generics: Vec<String>,
     pub public: bool,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,

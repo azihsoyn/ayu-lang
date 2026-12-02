@@ -436,6 +436,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
 | `ayu fill` *(later)* | Fill in typed holes with a model and verify the result (§7.3) |
+| `ayu lsp` *(later)* | Language server over stdio (§12.6) |
 
 Every command that reports problems accepts `--json`. Diagnostics from `check`, `lint` and
 `test` share one schema:
@@ -529,6 +530,23 @@ team_rules = { path = "tools/team_rules.wasm" }
 http_mock  = { path = "tools/http_mock.wasm", grant = ["Net"] }
 ```
 
+### 12.6 Language server *(later)*
+
+`ayu lsp` speaks the Language Server Protocol over stdio. It reuses the compiler's front end,
+so it reports exactly the same diagnostics as `check` and `lint`.
+
+- Diagnostics as you type, with quick fixes taken from the `fixes` field of the shared schema
+- Hover showing types, effects and contracts
+- Go to definition, find references and rename
+- Completion that respects capabilities: only functions callable under the current `with`
+  clause are offered
+- Formatting via `fmt`
+- Typed holes (§7.3): hovering `?name` shows the expected type, the allowed effects and the
+  bindings in scope. A code action can ask `fill` to fill it in.
+
+For AI agents, the same queries are also available without an editor through
+`check --json` and `ayu query` *(later)*.
+
 ## 13. Roadmap
 
 1. **Core language.**
@@ -553,7 +571,9 @@ http_mock  = { path = "tools/http_mock.wasm", grant = ["Net"] }
    backend, typed holes, and the `check --json` hole report.
    `lint` with its built-in rules, and the plugin API.
 7. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
-8. **Proofs.** Theorems and tactics *(later)*.
+8. **Language server.** `ayu lsp`. Basic diagnostics and hover can start as soon as step 1
+   is done.
+9. **Proofs.** Theorems and tactics *(later)*.
 
 ## 14. Open questions
 

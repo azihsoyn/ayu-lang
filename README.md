@@ -42,7 +42,22 @@ cargo run -- run examples/fib.ayu           # runs `main`, prints 0 1 1 2 3 ... 
 cargo run -- run examples/fib.ayu fib 30    # => 832040
 cargo run -- run examples/shapes.ayu        # structs, enums and pattern matching
 cargo run -- run examples/generics.ayu      # generic types and functions
+cargo run -- caps examples/generics.ayu     # what each function may touch
 cargo run -- build examples/fib.ayu -o fib.wasm
+```
+
+Every function declares the capabilities it needs, and `ayu caps` shows them along with the
+host imports of the compiled module:
+
+```
+$ cargo run -q -- caps examples/generics.ayu
+main             with Stdio  (exported)
+length[Int]      pure
+length[Bool]     pure
+...
+
+imports:
+  ayu:stdio.print  (Stdio)
 ```
 
 The output is a plain Wasm module, so it runs anywhere. For example, in Node.js:
@@ -50,7 +65,7 @@ The output is a plain Wasm module, so it runs anywhere. For example, in Node.js:
 ```js
 const bytes = require("fs").readFileSync("fib.wasm");
 const { instance } = await WebAssembly.instantiate(bytes, {
-  env: { print: (v) => console.log(v) },
+  "ayu:stdio": { print: (v) => console.log(v) },
 });
 instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 ```
@@ -70,7 +85,8 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Enums | `enum List { Nil, Cons(Int, List) }`, `Cons(1, Nil)` |
 | Patterns | `_`, bindings, integer and boolean literals, nested constructors, guards (`if cond`). Matches must be exhaustive |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
-| Builtins | `print(Int)`, imported from the host as `env.print` (only when used) |
+| Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
+| Builtins | `print(Int)` (needs `Stdio`), imported from the host as `ayu:stdio.print` only when used |
 | Comments | `// ...` |
 
 Current limitations:

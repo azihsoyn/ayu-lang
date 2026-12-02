@@ -68,6 +68,8 @@ pub struct FnDecl {
     pub public: bool,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
+    /// Capabilities declared with `with`, e.g. `with Stdio, Net`.
+    pub effects: Vec<(String, Span)>,
     pub body: Expr,
     pub span: Span,
 }

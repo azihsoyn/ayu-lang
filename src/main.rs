@@ -5,7 +5,8 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage:
   ayu build <file.ayu> [-o <out.wasm>]
-  ayu run <file.ayu> [function] [int args...]   (function defaults to `main`)";
+  ayu run <file.ayu> [function] [int args...]   (function defaults to `main`)
+  ayu caps <file.ayu>                           (capabilities of every function)";
 
 fn main() -> ExitCode {
     match real_main() {
@@ -30,6 +31,15 @@ fn real_main() -> Result<()> {
             let wasm = compile_file(input)?;
             std::fs::write(&output, wasm)
                 .with_context(|| format!("writing {}", output.display()))?;
+            Ok(())
+        }
+        Some("caps") => {
+            let [_, input] = args.as_slice() else {
+                bail!("{USAGE}")
+            };
+            let src = std::fs::read_to_string(input).with_context(|| format!("reading {input}"))?;
+            let program = ayu::check(&src).map_err(|e| anyhow::anyhow!("{input}:{e}"))?;
+            print!("{}", ayu::caps::report(&program));
             Ok(())
         }
         Some("run") => {

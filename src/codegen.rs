@@ -7,7 +7,8 @@
 //! - `()` / `Never`  -> no value
 //!
 //! Heap objects are allocated with a bump allocator and are never freed yet
-//! (reference counting comes next). Builtins are imported from `env` when used.
+//! (reference counting comes next). Builtins are imported only when used, from the module of the capability
+//! they need (e.g. `ayu:stdio`).
 
 use crate::ast::{BinOp, UnOp};
 use crate::typeck::*;
@@ -17,8 +18,6 @@ use wasm_encoder::{
     FunctionSection, GlobalSection, GlobalType, ImportSection, InstructionSink, MemArg,
     MemArgTarget, MemorySection, MemoryType, Module, TypeSection, ValType,
 };
-
-pub const IMPORT_MODULE: &str = "env";
 
 /// Global 0 holds the next free heap address. Address 0 is never handed out.
 const HEAP_PTR: u32 = 0;
@@ -75,7 +74,11 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
 
     for b in &used_builtins {
         let ty = add_type(&mut types, &b.params(), b.ret());
-        imports.import(IMPORT_MODULE, b.name(), EntityType::Function(ty));
+        imports.import(
+            b.effect().import_module(),
+            b.name(),
+            EntityType::Function(ty),
+        );
     }
 
     let import_count = used_builtins.len() as u32;

@@ -421,16 +421,16 @@ Reserved for native, injection-safe LLM prompting. The design is under discussio
 
 A single binary contains the whole toolchain, as with Go. The built-in commands cover the
 common case with no setup, and `lint` and `test` can be extended with sandboxed Wasm plugins
-(§12.5).
+(§12.4).
 
 | Command | Purpose |
 | --- | --- |
 | `wasm-lang build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
 | `wasm-lang run` | Build and run with the bundled runner |
 | `wasm-lang check [--verify] [--json]` | Type check, and optionally run the contract verifier |
-| `wasm-lang fmt [--check]` | Canonical formatter (§12.2) |
-| `wasm-lang test [--explore N] [--replay T] [--json]` | Run tests (§12.3, §8.5) |
-| `wasm-lang lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.4) |
+| `wasm-lang fmt [--check]` | Canonical formatter (§12.1) |
+| `wasm-lang test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
+| `wasm-lang lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
 | `wasm-lang fill` *(later)* | Fill in typed holes with a model and verify the result (§7.3) |
 
 Every command that reports problems accepts `--json`. Diagnostics from `check`, `lint` and
@@ -441,7 +441,7 @@ Every command that reports problems accepts `--json`. Diagnostics from `check`, 
 - a message
 - optional fixes, each given as a list of text edits
 
-### 12.2 `fmt`
+### 12.1 `fmt`
 
 - **One canonical style with no configuration**, as with `gofmt`. There is no config file and
   there are no flags that change the output.
@@ -453,7 +453,7 @@ Every command that reports problems accepts `--json`. Diagnostics from `check`, 
   canonical form.
 - The formatter is deliberately **not extensible**. A single style is the point.
 
-### 12.3 `test`
+### 12.2 `test`
 
 Tests live next to the code, in the same file:
 
@@ -482,15 +482,15 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 - `--json` emits an event stream, like `go test -json`: tests starting, passing, failing
   and printing output.
 
-### 12.4 `lint`
+### 12.3 `lint`
 
 - Built-in rules have stable codes and short names, such as `L0007 unused-binding`. Each
   rule has a default severity, and many come with an automatic fix (`lint --fix`).
 - A finding can be suppressed at the item it applies to with `@allow(unused_binding)`.
   The suppression must name the rule.
-- Rules, severities and plugins are configured in the project manifest (§12.6).
+- Rules, severities and plugins are configured in the project manifest (§12.5).
 
-### 12.5 Plugins (extending `lint` and `test`)
+### 12.4 Plugins (extending `lint` and `test`)
 
 - A plugin is a Wasm module run by the toolchain inside a sandbox. Plugins are usually
   written in this language, but any language that compiles to Wasm works.
@@ -507,7 +507,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 - This plays the same role as Go's `go/analysis` analyzers, Clippy lints or ESLint plugins,
   but plugins are sandboxed and their capabilities are visible.
 
-### 12.6 Project manifest
+### 12.5 Project manifest
 
 `project.toml` (the file name follows the language name once it is chosen):
 

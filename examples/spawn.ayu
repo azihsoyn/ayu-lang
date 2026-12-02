@@ -1,0 +1,30 @@
+// Threads: `spawn f(x)` runs the call on a new thread and returns a Task.
+// `join(task)` waits for its result. Values on the heap are immutable, so
+// tasks cannot race on shared data.
+
+fn fib(n: Int) -> Int =
+  if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+enum Range { Empty, Span(Int, Int) }
+
+fn sum_fibs(r: Range) -> Int =
+  match r {
+    Empty => 0
+    Span(lo, hi) => if lo > hi { 0 } else { fib(lo) + sum_fibs(Span(lo + 1, hi)) }
+  }
+
+fn parallel_sum(lo: Int, hi: Int) -> Int with Spawn {
+  let mid = (lo + hi) / 2
+  let left = spawn sum_fibs(Span(lo, mid))
+  let right = spawn sum_fibs(Span(mid + 1, hi))
+  join(left) + join(right)
+}
+
+pub fn main() with Stdio, Spawn {
+  let a = spawn fib(25)
+  let b = spawn fib(24)
+  print(join(a))
+  print(join(b))
+  print(join(a) + join(b) - fib(26))   // 0: joining twice gives the same result
+  print(parallel_sum(1, 20))
+}

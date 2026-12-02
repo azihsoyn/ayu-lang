@@ -1185,3 +1185,122 @@ pub fn generic() -> Int = id(1) / 0";
         .to_string();
     assert!(err.ends_with("in generic"), "{err}");
 }
+
+// -------------------------------------------------------------- threads
+
+#[test]
+fn example_spawn() {
+    assert_eq!(printed(&example("spawn")), vec![75025, 46368, 0, 17710]);
+}
+
+const THREADS: &str = "
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+fn pos(n: Int where n > 0) -> Int = n
+fn bad(x: Int) -> Int = pos(x)
+fn slow(n: Int) -> Int { var i = 0; while i < n { i = i + 1 }; i }
+fn id[T](x: T) -> T = x
+fn inner(n: Int) -> Int with Spawn { join(spawn fib(n)) + 1 }
+fn flag(b: Bool, u: (), n: Int) -> Bool = b && n > 0
+struct Point { x: Int, y: Int }
+fn norm(p: Point) -> Int = p.x * p.x + p.y * p.y
+
+pub fn par(n: Int) -> Int with Spawn {
+  let a = spawn fib(n)
+  let b = spawn fib(n - 1)
+  join(a) + join(b)
+}
+pub fn nested(n: Int) -> Int with Spawn = join(spawn inner(n))
+pub fn generic() -> Int with Spawn = join(spawn id(41)) + 1
+pub fn values() -> Bool with Spawn = join(spawn flag(true, (), 3))
+pub fn heap() -> Int with Spawn = join(spawn norm(Point { x: 3, y: 4 }))
+pub fn many() -> Int with Spawn {
+  var i = 0
+  var total = 0
+  while i < 40 {
+    total = total + join(spawn slow(i))
+    i = i + 1
+  }
+  total
+}
+pub fn child_fails() -> Int with Spawn = join(spawn bad(0))
+pub fn unjoined() -> Int with Spawn {
+  let t = spawn slow(1000000000000)
+  7
+}
+";
+
+#[test]
+fn spawn_runs_calls_on_threads() {
+    assert_eq!(call(THREADS, "par", &[20]), Some(6765 + 4181));
+    assert_eq!(call(THREADS, "nested", &[10]), Some(56));
+    assert_eq!(call(THREADS, "generic", &[]), Some(42));
+    assert_eq!(call(THREADS, "values", &[]), Some(1));
+    assert_eq!(call(THREADS, "heap", &[]), Some(25));
+    assert_eq!(call(THREADS, "many", &[]), Some(39 * 40 / 2));
+}
+
+#[test]
+fn a_failing_task_fails_the_run() {
+    let err = run_err(THREADS, "child_fails", &[]);
+    assert!(
+        err.starts_with("a spawned task failed: precondition failed at 3:"),
+        "{err}"
+    );
+}
+
+#[test]
+fn tasks_still_running_stop_when_the_call_returns() {
+    let start = std::time::Instant::now();
+    assert_eq!(call(THREADS, "unjoined", &[]), Some(7));
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+}
+
+#[test]
+fn threaded_modules_use_wasi_threads() {
+    let wasm = wasm_no_trace(THREADS);
+    assert_eq!(
+        imports(&wasm),
+        [pair("wasi", "thread-spawn"), pair("env", "memory")]
+    );
+    let exports: Vec<String> = wasmparser::Parser::new(0)
+        .parse_all(&wasm)
+        .filter_map(|p| match p {
+            Ok(wasmparser::Payload::ExportSection(r)) => Some(r),
+            _ => None,
+        })
+        .flat_map(|r| r.into_iter().map(|e| e.unwrap().name.to_string()))
+        .collect();
+    assert!(
+        exports.contains(&"wasi_thread_start".to_string()),
+        "{exports:?}"
+    );
+    assert!(exports.contains(&"memory".to_string()), "{exports:?}");
+    // Modules without `spawn` keep their own, unshared memory.
+    assert!(imports(&wasm_no_trace("pub fn f() -> Int = 1")).is_empty());
+}
+
+#[test]
+fn spawn_errors() {
+    assert!(
+        compile_err("fn f() -> Int = 1\npub fn g() -> Int = join(spawn f())").contains("Spawn"),
+    );
+    assert_eq!(
+        compile_err("pub fn g() with Spawn { spawn 1 }"),
+        "1:31: `spawn` takes a function call, as in `spawn work(x)`"
+    );
+    assert!(
+        compile_err("pub fn g() with Spawn, Stdio { join(spawn print(1)) }")
+            .contains("'print' is a builtin"),
+    );
+    // The spawned call needs its own capabilities too.
+    assert!(
+        compile_err("fn p() with Stdio { print(1) }\npub fn g() with Spawn { join(spawn p()) }")
+            .contains("Stdio"),
+    );
+    assert!(compile_err("pub fn g(x: Int) -> Int = join(x)").contains("Task"));
+    assert!(compile_err("fn join(x: Int) -> Int = x").contains("join"));
+    assert!(
+        compile_err("fn f() -> Int = 1\npub fn g() -> Int with Spawn { let t = spawn f(); t.x }")
+            .contains("a Task has no fields"),
+    );
+}

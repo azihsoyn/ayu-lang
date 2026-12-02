@@ -17,6 +17,15 @@
 //! Failing therefore needs no import, and the import section still lists only
 //! capabilities.
 //!
+//! Modules that `spawn` follow wasi-threads (SPEC §8.4): they import a shared
+//! memory as `env.memory` and `wasi.thread-spawn`, and export
+//! `wasi_thread_start`. Every thread is a separate instance, so per-instance
+//! globals cannot hold shared state: the heap's bump offset lives at address 0
+//! and is advanced with an atomic add. A task is a heap object:
+//! `[0] state (0 running, 1 done) | [8] which function | [16] result | [24..] arguments`.
+//! `wasi_thread_start` calls the function, stores the result, sets the state
+//! and wakes any `join` waiting on it.
+//!
 //! A function with `ensures` clauses is split in two: the exported/called
 //! function checks `requires`, calls the body as a separate function (so an
 //! early `return` still reaches the checks), then checks `ensures`.
@@ -33,6 +42,18 @@ use wasm_encoder::{
 /// Global 0 holds the next free heap address. Address 0 is never handed out.
 const HEAP_PTR: u32 = 0;
 const HEAP_START: i32 = 8;
+/// In modules with threads, address 0 holds the number of heap bytes handed out.
+const HEAP_CELL: u32 = 0;
+/// The largest shared memory, in 64 KiB pages (1 GiB). Shared memories need a maximum.
+const MAX_SHARED_PAGES: u64 = 16384;
+const TASK_STATE: u32 = 0;
+const TASK_CASE: u32 = 8;
+const TASK_RESULT: u32 = 16;
+const TASK_ARGS: u32 = 24;
+/// How long `join` sleeps between checks, in nanoseconds. Waking is by
+/// `notify`; the timeout only lets the host stop a waiting thread.
+const JOIN_WAIT_NS: i64 = 10_000_000;
+
 /// Global 1 holds the id of the failed site (0 while nothing has failed).
 const FAIL_SITE: u32 = 1;
 /// Globals 2 and 3 hold the values reported with a failure (both sides of
@@ -97,13 +118,12 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     let mut codes = CodeSection::new();
 
     // One type entry per function for simplicity; deduplication can come later.
-    let mut next_type = 0u32;
     let tys = &program.types;
-    let mut add_type = |types: &mut TypeSection, params: &[Ty], ret: Ty| {
+    let add_type = |types: &mut TypeSection, params: &[Ty], ret: Ty| {
         let params: Vec<ValType> = params.iter().filter_map(|t| val_type(tys, *t)).collect();
+        let index = types.len();
         types.ty().function(params, val_type(tys, ret));
-        next_type += 1;
-        next_type - 1
+        index
     };
 
     for b in &used_builtins {
@@ -115,6 +135,31 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         );
     }
 
+    // Threads: one `wasi_thread_start` case per spawned function.
+    let mut spawn_targets: Vec<usize> = Vec::new();
+    for f in &program.funcs {
+        collect_spawns(&f.body, &mut spawn_targets);
+    }
+    let threaded = !spawn_targets.is_empty();
+    let thread_spawn = threaded.then(|| {
+        // Bool is an i32, so this is the type (i32) -> i32.
+        let ty = add_type(&mut types, &[Types::BOOL], Types::BOOL);
+        imports.import("wasi", "thread-spawn", EntityType::Function(ty));
+        imports.import(
+            "env",
+            "memory",
+            EntityType::Memory(MemoryType {
+                minimum: 1,
+                maximum: Some(MAX_SHARED_PAGES),
+                memory64: false,
+                shared: true,
+                page_size_log2: None,
+            }),
+        );
+        used_builtins.len() as u32
+    });
+    let mut import_count = used_builtins.len() as u32 + u32::from(threaded);
+
     // Trace points call `ayu:trace.enter(site)` / `exit(site)`, with one site
     // per function instance.
     let mut sites = program.sites.clone();
@@ -123,10 +168,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         let ty = add_type(&mut types, &[Types::BOOL], Types::UNIT);
         imports.import(TRACE_MODULE, "enter", EntityType::Function(ty));
         imports.import(TRACE_MODULE, "exit", EntityType::Function(ty));
-        let enter = used_builtins.len() as u32;
-        (enter, enter + 1)
+        (import_count, import_count + 1)
     });
-    let import_count = used_builtins.len() as u32 + if trace.is_some() { 2 } else { 0 };
+    if trace.is_some() {
+        import_count += 2;
+    }
     let alloc_index = import_count + program.funcs.len() as u32;
     let base = Ctx {
         types: &program.types,
@@ -136,6 +182,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         params: &[],
         trace,
         fn_site: 0,
+        thread_spawn,
+        spawn_targets: &spawn_targets,
     };
     // Bodies of functions with `ensures` clauses, emitted after `alloc`:
     // (type, code, name).
@@ -225,10 +273,21 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     let alloc_ty = types.len();
     types.ty().function([ValType::I32], [ValType::I32]);
     functions.function(alloc_ty);
-    codes.function(&alloc_function());
+    codes.function(&if threaded {
+        shared_alloc_function()
+    } else {
+        alloc_function()
+    });
     for (ty, body, _) in &inner_bodies {
         functions.function(*ty);
         codes.function(body);
+    }
+    if threaded {
+        let index = alloc_index + 1 + inner_bodies.len() as u32;
+        let ty = add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::UNIT);
+        functions.function(ty);
+        codes.function(&base.thread_start(&program.funcs));
+        exports.export("wasi_thread_start", ExportKind::Func, index);
     }
 
     // The name section: debuggers, profilers (perf maps, browser devtools) and
@@ -242,6 +301,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     for b in &used_builtins {
         name(&format!("{}.{}", b.effect().import_module(), b.name()));
     }
+    if threaded {
+        name("wasi.thread-spawn");
+    }
     if trace.is_some() {
         name(&format!("{TRACE_MODULE}.enter"));
         name(&format!("{TRACE_MODULE}.exit"));
@@ -253,16 +315,21 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     for (_, _, n) in &inner_bodies {
         name(n);
     }
+    if threaded {
+        name("wasi_thread_start");
+    }
     let mut name_section = NameSection::new();
     name_section.functions(&names);
 
-    memories.memory(MemoryType {
-        minimum: 1,
-        maximum: None,
-        memory64: false,
-        shared: false,
-        page_size_log2: None,
-    });
+    if !threaded {
+        memories.memory(MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+    }
     globals.global(
         GlobalType {
             val_type: ValType::I32,
@@ -307,11 +374,13 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
 
     let mut module = Module::new();
     module.section(&types);
-    if import_count > 0 {
+    if !imports.is_empty() {
         module.section(&imports);
     }
     module.section(&functions);
-    module.section(&memories);
+    if !threaded {
+        module.section(&memories);
+    }
     module.section(&globals);
     module.section(&exports);
     module.section(&codes);
@@ -351,6 +420,74 @@ fn sites_data(sites: &[Site]) -> String {
             )
         })
         .collect()
+}
+
+/// Bump allocator for modules with threads: the offset lives in shared memory
+/// and is advanced atomically. Racing threads may both grow memory; that only
+/// wastes a page.
+fn shared_alloc_function() -> Function {
+    // param 0: size, local 1: result pointer, local 2: size rounded up, then the end
+    let mut f = Function::new([(2, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0)
+        .i32_const(7)
+        .i32_add()
+        .i32_const(-8)
+        .i32_and()
+        .local_set(2);
+    s.i32_const(0)
+        .local_get(2)
+        .i32_atomic_rmw_add(mem(HEAP_CELL, 2))
+        .i32_const(HEAP_START)
+        .i32_add()
+        .local_set(1);
+    s.local_get(1).local_get(2).i32_add().local_set(2);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    // while end > memory.size * 64KiB
+    s.local_get(2)
+        .memory_size(0)
+        .i32_const(16)
+        .i32_shl()
+        .i32_le_u()
+        .br_if(1);
+    s.local_get(2)
+        .memory_size(0)
+        .i32_const(16)
+        .i32_shl()
+        .i32_sub()
+        .i32_const(16)
+        .i32_shr_u()
+        .i32_const(1)
+        .i32_add()
+        .memory_grow(0)
+        .i32_const(-1)
+        .i32_eq();
+    // Growing failed: out of memory, unless another thread grew it meanwhile.
+    s.if_(BlockType::Empty);
+    s.local_get(2)
+        .memory_size(0)
+        .i32_const(16)
+        .i32_shl()
+        .i32_gt_u();
+    s.if_(BlockType::Empty).unreachable().end();
+    s.end();
+    s.br(0).end().end();
+    s.local_get(1);
+    s.end();
+    f
+}
+
+/// The distinct functions that `spawn` runs, in order of first appearance.
+fn collect_spawns(e: &TExpr, out: &mut Vec<usize>) {
+    if let TExprKind::Spawn {
+        callee: Callee::Func(i),
+        ..
+    } = &e.kind
+        && !out.contains(i)
+    {
+        out.push(*i);
+    }
+    for_each_child_ref(e, &mut |c| collect_spawns(c, out));
 }
 
 /// Bump allocator: rounds `size` up to 8 bytes and grows memory as needed.
@@ -405,6 +542,10 @@ struct Ctx<'a> {
     trace: Option<(u32, u32)>,
     /// The function's trace site, or 0 for no trace points.
     fn_site: u32,
+    /// The `wasi.thread-spawn` import, in modules with threads.
+    thread_spawn: Option<u32>,
+    /// The functions `spawn` runs; a task records its callee's position here.
+    spawn_targets: &'a [usize],
 }
 
 impl Ctx<'_> {
@@ -427,6 +568,41 @@ impl Ctx<'_> {
             .filter(|t| self.vt(**t).is_none())
             .count();
         i - units as u32
+    }
+
+    /// `wasi_thread_start(tid, task)`: runs the task's function with its
+    /// arguments, stores the result, marks the task done and wakes joiners.
+    fn thread_start(&self, funcs: &[TFunc]) -> Function {
+        let mut f = Function::new([]);
+        let mut s = f.instructions();
+        let task = 1;
+        for (case, &fi) in self.spawn_targets.iter().enumerate() {
+            let func = &funcs[fi];
+            s.local_get(task)
+                .i32_load(mem(TASK_CASE, 2))
+                .i32_const(case as i32)
+                .i32_eq();
+            s.if_(BlockType::Empty);
+            s.local_get(task); // the address of the result
+            for (i, ty) in func.params.iter().enumerate() {
+                if self.vt(*ty).is_some() {
+                    s.local_get(task);
+                    self.load(&mut s, *ty, TASK_ARGS + SLOT * i as u32);
+                }
+            }
+            s.call(self.func_index(Callee::Func(fi)));
+            self.store(&mut s, func.ret, TASK_RESULT);
+            s.end();
+        }
+        s.local_get(task)
+            .i32_const(1)
+            .i32_atomic_store(mem(TASK_STATE, 2));
+        s.local_get(task)
+            .i32_const(-1) // wake every waiter
+            .memory_atomic_notify(mem(TASK_STATE, 2))
+            .drop();
+        s.end();
+        f
     }
 
     /// Calls `ayu:trace.enter` (or `exit`) if the host turned tracing on.
@@ -630,6 +806,49 @@ impl Ctx<'_> {
                 s.end();
             }
             TExprKind::Hole(site) => self.fail(s, *site),
+            TExprKind::Spawn { callee, args, tmp } => {
+                let tmp = self.local(*tmp);
+                let Callee::Func(fi) = callee else {
+                    unreachable!("spawn of a builtin")
+                };
+                let case = self.spawn_targets.iter().position(|t| t == fi).unwrap();
+                s.i32_const((TASK_ARGS + SLOT * args.len() as u32) as i32)
+                    .call(self.alloc_index)
+                    .local_set(tmp);
+                s.local_get(tmp)
+                    .i32_const(case as i32)
+                    .i32_store(mem(TASK_CASE, 2));
+                for (i, a) in args.iter().enumerate() {
+                    s.local_get(tmp);
+                    self.expr(s, a);
+                    self.store(s, a.ty, TASK_ARGS + SLOT * i as u32);
+                }
+                let spawn = self
+                    .thread_spawn
+                    .expect("spawn in a module without threads");
+                // A negative thread id means the host could not start a thread.
+                s.local_get(tmp).call(spawn).i32_const(0).i32_lt_s();
+                s.if_(BlockType::Empty).unreachable().end();
+                s.local_get(tmp);
+            }
+            TExprKind::Join { task, tmp } => {
+                let tmp = self.local(*tmp);
+                self.expr(s, task);
+                s.local_set(tmp);
+                s.block(BlockType::Empty).loop_(BlockType::Empty);
+                s.local_get(tmp)
+                    .i32_atomic_load(mem(TASK_STATE, 2))
+                    .br_if(1);
+                s.local_get(tmp)
+                    .i32_const(0)
+                    .i64_const(JOIN_WAIT_NS)
+                    .memory_atomic_wait32(mem(TASK_STATE, 2))
+                    .drop()
+                    .br(0);
+                s.end().end();
+                s.local_get(tmp);
+                self.load(s, e.ty, TASK_RESULT);
+            }
             TExprKind::Assert { site, cond, values } => {
                 self.expr(s, cond);
                 s.i32_eqz();
@@ -780,5 +999,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         }
         TExprKind::Return(v) => v.as_ref().is_some_and(|x| uses_builtin(x, b)),
         TExprKind::Assert { cond, values, .. } => uses_builtin(cond, b) || any(values),
+        TExprKind::Spawn { args, .. } => any(args),
+        TExprKind::Join { task, .. } => uses_builtin(task, b),
     }
 }

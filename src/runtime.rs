@@ -3,8 +3,12 @@
 use crate::trace::Recording;
 use anyhow::{Context, Result, anyhow, bail};
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use wasmtime::{
-    Caller, Config, Engine, Instance, Linker, Module, ProfilingStrategy, Store, Val, ValType,
+    Caller, Config, Engine, Instance, Linker, MemoryType, Module, ProfilingStrategy, SharedMemory,
+    Store, Val, ValType,
 };
 
 /// How many frames a trap's call path may record. Capturing happens only on a
@@ -18,6 +22,8 @@ pub struct Host {
     pub echo: bool,
     /// Trace events, when tracing was requested.
     pub trace: Option<Recording>,
+    /// Shared with the other threads of a run, in modules with threads.
+    threads: Option<Arc<Threads>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -57,10 +63,124 @@ pub fn run_with(
 /// A compiled module. Compiling is the expensive part, so one runner serves
 /// many calls, each in a fresh instance.
 pub struct Runner {
+    core: Arc<Core>,
+}
+
+/// What every thread of a run shares: the compiled module and its host functions.
+struct Core {
     engine: Engine,
     module: Module,
     linker: Linker<Host>,
     wasm: Vec<u8>,
+    /// The module's shared memory import, if it uses threads (wasi-threads).
+    shared_memory: Option<MemoryType>,
+}
+
+/// State shared by the threads of one call.
+struct Threads {
+    core: Arc<Core>,
+    /// The core linker plus this call's shared memory.
+    linker: Linker<Host>,
+    echo: bool,
+    output: Mutex<Vec<i64>>,
+    /// The first failure in a spawned task.
+    failure: Mutex<Option<String>>,
+    /// Set when the run is ending: no new threads start.
+    stopping: AtomicBool,
+    handles: Mutex<Vec<JoinHandle<()>>>,
+    next_tid: AtomicI32,
+}
+
+impl std::fmt::Debug for Threads {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Threads").finish_non_exhaustive()
+    }
+}
+
+impl Threads {
+    /// Runs `wasi_thread_start(tid, arg)` in a new instance on this OS thread.
+    fn run_thread(self: Arc<Self>, tid: i32, arg: i32) {
+        let mut store = Store::new(
+            &self.core.engine,
+            Host {
+                echo: self.echo,
+                threads: Some(self.clone()),
+                ..Host::default()
+            },
+        );
+        store.set_epoch_deadline(1);
+        store.epoch_deadline_trap();
+        // `stop` sets the flag before it advances the epoch. If the deadline
+        // above was computed after that advance, the flag is already visible
+        // here; otherwise the advance will interrupt this thread.
+        if self.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        let instance = match self.linker.instantiate(&mut store, &self.core.module) {
+            Ok(i) => i,
+            Err(e) => return self.fail(format!("could not start a thread: {e}")),
+        };
+        let result = instance
+            .get_typed_func::<(i32, i32), ()>(&mut store, "wasi_thread_start")
+            .and_then(|start| start.call(&mut store, (tid, arg)));
+        if let Err(e) = result {
+            if self.stopping.load(Ordering::SeqCst) && is_interrupt(&e) {
+                return; // stopped because the run is ending
+            }
+            let msg = explain(&self.core.wasm, &instance, &mut store, &e);
+            self.fail(format!("a spawned task failed: {msg}"));
+        }
+    }
+
+    /// Records the first failure and stops every thread.
+    fn fail(&self, message: String) {
+        self.failure.lock().unwrap().get_or_insert(message);
+        self.stop();
+    }
+
+    /// Stops new threads from starting and interrupts running ones at their
+    /// next function entry or loop iteration.
+    fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.core.engine.increment_epoch();
+    }
+
+    /// Stops all threads and waits for them to exit.
+    fn finish(&self) {
+        self.stop();
+        loop {
+            let handles = std::mem::take(&mut *self.handles.lock().unwrap());
+            if handles.is_empty() {
+                break;
+            }
+            for h in handles {
+                let _ = h.join();
+            }
+        }
+    }
+}
+
+fn is_interrupt(e: &wasmtime::Error) -> bool {
+    e.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::Interrupt)
+}
+
+/// The type of the module's `env.memory` import, if it imports a shared memory.
+fn shared_memory_import(module: &Module) -> Option<MemoryType> {
+    module.imports().find_map(|i| match i.ty() {
+        wasmtime::ExternType::Memory(m) if m.is_shared() => Some(m),
+        _ => None,
+    })
+}
+
+/// True if the module imports `wasi.thread-spawn`.
+fn uses_threads(wasm: &[u8]) -> bool {
+    wasmparser::Parser::new(0).parse_all(wasm).any(|p| match p {
+        Ok(wasmparser::Payload::ImportSection(r)) => r
+            .into_imports()
+            .flatten()
+            .any(|i| i.module == "wasi" && i.name == "thread-spawn"),
+        _ => false,
+    })
 }
 
 impl Runner {
@@ -72,10 +192,17 @@ impl Runner {
     /// compiled code after the module's functions. `perf` (Linux), samply and
     /// eBPF-based profilers read it, so samples show Ayu function names.
     pub fn with_perf_map(wasm: &[u8], perf_map: bool) -> Result<Runner> {
+        let threaded = uses_threads(wasm);
         let mut config = Config::new();
         config.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
         if perf_map {
             config.profiler(ProfilingStrategy::PerfMap);
+        }
+        if threaded {
+            // Shared memory is a tier 2 feature in Wasmtime, so it is opt-in.
+            config.wasm_threads(true).shared_memory(true);
+            // Lets the runner stop every thread when one fails or main returns.
+            config.epoch_interruption(true);
         }
         let engine = Engine::new(&config).map_err(|e| anyhow!("{e}"))?;
         let module = Module::new(&engine, wasm).map_err(|e| anyhow!("invalid module: {e}"))?;
@@ -86,10 +213,21 @@ impl Runner {
                 "print",
                 |mut caller: Caller<'_, Host>, v: i64| {
                     let host = caller.data_mut();
-                    if host.echo {
-                        println!("{v}");
+                    match &host.threads {
+                        Some(t) => {
+                            let mut out = t.output.lock().unwrap();
+                            if t.echo {
+                                println!("{v}");
+                            }
+                            out.push(v);
+                        }
+                        None => {
+                            if host.echo {
+                                println!("{v}");
+                            }
+                            host.output.push(v);
+                        }
                     }
-                    host.output.push(v);
                 },
             )
             .map_err(|e| anyhow!("{e}"))?;
@@ -106,32 +244,86 @@ impl Runner {
                 )
                 .map_err(|e| anyhow!("{e}"))?;
         }
+        if threaded {
+            linker
+                .func_wrap(
+                    "wasi",
+                    "thread-spawn",
+                    |caller: Caller<'_, Host>, arg: i32| -> i32 {
+                        let Some(threads) = caller.data().threads.clone() else {
+                            return -1;
+                        };
+                        if threads.stopping.load(Ordering::SeqCst) {
+                            return -1;
+                        }
+                        // Thread ids are positive (wasi-threads); the main thread is 0.
+                        let tid = threads.next_tid.fetch_add(1, Ordering::SeqCst);
+                        let t = threads.clone();
+                        let handle = std::thread::spawn(move || t.run_thread(tid, arg));
+                        threads.handles.lock().unwrap().push(handle);
+                        tid
+                    },
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+        let shared_memory = shared_memory_import(&module);
         Ok(Runner {
-            engine,
-            module,
-            linker,
-            wasm: wasm.to_vec(),
+            core: Arc::new(Core {
+                engine,
+                module,
+                linker,
+                wasm: wasm.to_vec(),
+                shared_memory,
+            }),
         })
     }
 
-    /// Calls the exported function `name` in a fresh instance.
+    /// Calls the exported function `name` in a fresh instance. In a module with
+    /// threads, the call ends when `name` returns: tasks still running are
+    /// stopped, as when a Go program's `main` returns. A failure in any task
+    /// fails the whole call.
     pub fn call(
         &self,
         name: &str,
         args: &[i64],
         options: RunOptions,
     ) -> Result<(Option<i64>, Host)> {
+        let core = &self.core;
         let mut store = Store::new(
-            &self.engine,
+            &core.engine,
             Host {
-                output: Vec::new(),
                 echo: options.echo,
                 trace: options.trace.then(Recording::start),
+                ..Host::default()
             },
         );
-        let instance = self
-            .linker
-            .instantiate(&mut store, &self.module)
+        let threads = match &core.shared_memory {
+            None => None,
+            Some(ty) => {
+                let memory =
+                    SharedMemory::new(&core.engine, ty.clone()).map_err(|e| anyhow!("{e}"))?;
+                let mut linker = core.linker.clone();
+                linker
+                    .define(&store, "env", "memory", memory)
+                    .map_err(|e| anyhow!("{e}"))?;
+                store.set_epoch_deadline(1);
+                store.epoch_deadline_trap();
+                Some(Arc::new(Threads {
+                    core: core.clone(),
+                    linker,
+                    echo: options.echo,
+                    output: Mutex::new(Vec::new()),
+                    failure: Mutex::new(None),
+                    stopping: AtomicBool::new(false),
+                    handles: Mutex::new(Vec::new()),
+                    next_tid: AtomicI32::new(1),
+                }))
+            }
+        };
+        store.data_mut().threads = threads.clone();
+        let linker = threads.as_ref().map_or(&core.linker, |t| &t.linker);
+        let instance = linker
+            .instantiate(&mut store, &core.module)
             .map_err(|e| anyhow!("{e}"))?;
         if options.trace
             && let Some(g) = instance.get_global(&mut store, "ayu_trace")
@@ -160,41 +352,54 @@ impl Runner {
             })
             .collect();
         let mut outputs: Vec<Val> = ty.results().map(|_| Val::I64(0)).collect();
-        if let Err(e) = func.call(&mut store, &inputs, &mut outputs) {
-            let message = self.explain(&instance, &mut store, &e);
-            return Err(Failure {
-                message,
-                host: store.into_data(),
-            }
-            .into());
+        let result = func.call(&mut store, &inputs, &mut outputs);
+
+        let mut failure = None;
+        if let Some(t) = &threads {
+            t.finish();
+            failure = t.failure.lock().unwrap().take();
+            store.data_mut().output = std::mem::take(&mut *t.output.lock().unwrap());
+        }
+        if let Err(e) = &result
+            && failure.is_none()
+        {
+            failure = Some(explain(&core.wasm, &instance, &mut store, e));
+        }
+        let mut host = store.into_data();
+        host.threads = None;
+        if let Some(message) = failure {
+            return Err(Failure { message, host }.into());
         }
         let result = outputs.first().map(|v| match v {
             Val::I32(x) => *x as i64,
             Val::I64(x) => *x,
             other => panic!("unexpected result value {other:?}"),
         });
-        Ok((result, store.into_data()))
+        Ok((result, host))
     }
+}
 
-    /// Explains why a call trapped: a failed site, or a plain Wasm trap.
-    fn explain(&self, instance: &Instance, store: &mut Store<Host>, e: &wasmtime::Error) -> String {
-        let mut global = |name: &str| {
-            instance
-                .get_global(&mut *store, name)
-                .map(|g| g.get(&mut *store))
-        };
-        let site = global("ayu_fail").and_then(|v| v.i32()).unwrap_or(0);
-        let values = [
-            global("ayu_fail_left").and_then(|v| v.i64()).unwrap_or(0),
-            global("ayu_fail_right").and_then(|v| v.i64()).unwrap_or(0),
-        ];
-        failed_site(&self.wasm, site, values).unwrap_or_else(|| {
-            match e.downcast_ref::<wasmtime::Trap>() {
-                Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
-                None => format!("runtime error: {e}"),
-            }
-        })
-    }
+/// Explains why a call trapped: a failed site, or a plain Wasm trap.
+fn explain(
+    wasm: &[u8],
+    instance: &Instance,
+    store: &mut Store<Host>,
+    e: &wasmtime::Error,
+) -> String {
+    let mut global = |name: &str| {
+        instance
+            .get_global(&mut *store, name)
+            .map(|g| g.get(&mut *store))
+    };
+    let site = global("ayu_fail").and_then(|v| v.i32()).unwrap_or(0);
+    let values = [
+        global("ayu_fail_left").and_then(|v| v.i64()).unwrap_or(0),
+        global("ayu_fail_right").and_then(|v| v.i64()).unwrap_or(0),
+    ];
+    failed_site(wasm, site, values).unwrap_or_else(|| match e.downcast_ref::<wasmtime::Trap>() {
+        Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
+        None => format!("runtime error: {e}"),
+    })
 }
 
 /// ` in fib <- main`: where a trap happened, innermost function first.

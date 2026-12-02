@@ -507,6 +507,20 @@ impl Parser<'_> {
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
+            Tok::Spawn => {
+                self.bump();
+                let call = self.postfix()?;
+                let ExprKind::Call(name, args) = call.kind else {
+                    return Err(CompileError::new(
+                        call.span,
+                        "`spawn` takes a function call, as in `spawn work(x)`",
+                    ));
+                };
+                return Ok(Expr {
+                    kind: ExprKind::Spawn(name, args),
+                    span,
+                });
+            }
             _ => return self.postfix(),
         };
         self.bump();

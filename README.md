@@ -43,6 +43,7 @@ cargo run -- run examples/fib.ayu fib 30    # => 832040
 cargo run -- run examples/shapes.ayu        # structs, enums and pattern matching
 cargo run -- run examples/generics.ayu      # generic types and functions
 cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run time
+cargo run -- run examples/spawn.ayu         # `spawn f(x)` runs on a thread; `join(task)` waits for it
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
 cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.perfetto.dev
 cargo run -- run examples/fib.ayu fib 25 --profile   # time per function, and folded stacks

@@ -1,14 +1,22 @@
-# wasm-lang
+# Ayu
 
-A small programming language that compiles to WebAssembly.
+A functional, verification-oriented programming language that compiles to WebAssembly, with
+Go-style concurrency on Wasm threads.
+
+**About the name.** *Ayu* (鮎) is the sweetfish, a favorite of Japanese river anglers. Its
+kanji combines 魚 ("fish") and 占 ("divination"). Legend says Empress Jingū cast a line and
+read the outcome of a coming campaign from whether an ayu took the hook. Ayu aims to do the
+same for programs: tell you how they will behave before you run them, by proving contracts,
+checking capabilities and exploring thread interleavings. Ayu are also fiercely territorial,
+like code that may only touch what its declared capabilities allow.
 
 The compiler is written in Rust and emits Wasm binaries directly (no LLVM, no WAT step).
-The language name and syntax are provisional.
+The syntax is provisional.
 
 ## Example
 
 ```
-// examples/fib.wl
+// examples/fib.ayu
 pub fn fib(n: int) -> int {
     if n < 2 {
         return n;
@@ -26,9 +34,9 @@ pub fn main() {
 ```
 
 ```sh
-cargo run -- run examples/fib.wl            # runs `main`, prints 0 1 1 2 3 ... 55
-cargo run -- run examples/fib.wl fib 30     # => 832040
-cargo run -- build examples/fib.wl -o fib.wasm
+cargo run -- run examples/fib.ayu           # runs `main`, prints 0 1 1 2 3 ... 55
+cargo run -- run examples/fib.ayu fib 30    # => 832040
+cargo run -- build examples/fib.ayu -o fib.wasm
 ```
 
 The output is a plain Wasm module, so it runs anywhere. For example, in Node.js:

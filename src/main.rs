@@ -4,8 +4,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage:
-  wasm-lang build <file.wl> [-o <out.wasm>]
-  wasm-lang run <file.wl> [function] [int args...]   (function defaults to `main`)";
+  ayu build <file.ayu> [-o <out.wasm>]
+  ayu run <file.ayu> [function] [int args...]   (function defaults to `main`)";
 
 fn main() -> ExitCode {
     match real_main() {
@@ -46,7 +46,7 @@ fn real_main() -> Result<()> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             let wasm = compile_file(input)?;
-            let (result, _) = wasm_lang::runtime::run(&wasm, name, &int_args, true)?;
+            let (result, _) = ayu::runtime::run(&wasm, name, &int_args, true)?;
             if let Some(v) = result {
                 println!("=> {v}");
             }
@@ -58,5 +58,5 @@ fn real_main() -> Result<()> {
 
 fn compile_file(path: &str) -> Result<Vec<u8>> {
     let src = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
-    wasm_lang::compile(&src).map_err(|e| anyhow::anyhow!("{path}:{e}"))
+    ayu::compile(&src).map_err(|e| anyhow::anyhow!("{path}:{e}"))
 }

@@ -1,4 +1,4 @@
-use wasm_lang::{compile, runtime::run};
+use ayu::{compile, runtime::run};
 
 fn call(src: &str, name: &str, args: &[i64]) -> Option<i64> {
     let wasm = compile(src).unwrap_or_else(|e| panic!("compile error: {e}"));
@@ -53,14 +53,14 @@ fn short_circuit_skips_rhs() {
 
 #[test]
 fn recursion() {
-    let src = std::fs::read_to_string("examples/fib.wl").unwrap();
+    let src = std::fs::read_to_string("examples/fib.ayu").unwrap();
     assert_eq!(call(&src, "fib", &[20]), Some(6765));
     assert_eq!(call(&src, "fib_iter", &[90]), Some(2880067194370816120));
 }
 
 #[test]
 fn print_builtin_and_unit_main() {
-    let src = std::fs::read_to_string("examples/primes.wl").unwrap();
+    let src = std::fs::read_to_string("examples/primes.ayu").unwrap();
     assert_eq!(
         printed(&src),
         vec![2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]

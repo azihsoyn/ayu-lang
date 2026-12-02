@@ -1,7 +1,11 @@
-# wasm-lang specification (draft)
+# Ayu language specification (draft)
 
-Status: **draft v0.1**. The language name and surface syntax are provisional.
+Status: **draft v0.1**. The surface syntax is provisional.
 Sections marked *(later)* are planned but not part of the first implementation milestones.
+
+Name: *Ayu* (鮎), the sweetfish. Its kanji is 魚 "fish" + 占 "divination": a language that
+tells you the outcome before you run it. Source files use the `.ayu` extension, and the
+toolchain command is `ayu`.
 
 ## 1. Goals
 
@@ -32,7 +36,7 @@ Sections marked *(later)* are planned but not part of the first implementation m
   is local only, inside function bodies.
 - **Small, regular grammar.** It can be parsed by recursive descent with a single token of
   lookahead in nearly every case. Generics use `[T]`, not `<T>`, so `a < b` is never ambiguous.
-- **One canonical formatter.** `wasm-lang fmt` has no options.
+- **One canonical formatter.** `ayu fmt` has no options.
 - **Machine-readable diagnostics.** `--json` emits errors with spans, an error code and
   suggested fixes.
 - **Single-file spec.** This document is meant to fit in a model's context window.
@@ -218,7 +222,7 @@ fn binary_search(xs: Array[Int], target: Int) -> Option[Int]   // pure: no `with
 - The compiler turns each contract into verification conditions and discharges them with
   an SMT solver (Z3 or cvc5). It checks each one locally, assuming the contracts of the
   functions it calls.
-- `wasm-lang check --verify` runs the verifier. A plain build skips it. Contracts are erased
+- `ayu check --verify` runs the verifier. A plain build skips it. Contracts are erased
   from the generated Wasm. *(later)* `--runtime-checks` keeps them as assertions instead.
 - A pure function's contract may also be used to prove that a `Panic` effect cannot happen.
   For example, with `requires b != 0`, the division above cannot trap, so `div` does not
@@ -261,7 +265,7 @@ The intended workflow:
 Because effects are part of the signature, a filled-in implementation can never acquire
 capabilities beyond those the human declared.
 
-`wasm-lang fill` *(later)* drives this loop with a configured model. Its prompts are built
+`ayu fill` *(later)* drives this loop with a configured model. Its prompts are built
 with the prompt features in §11.
 
 ## 8. Concurrency
@@ -323,14 +327,14 @@ Every point where a guest thread can block or interleave passes through the stan
 library: spawn, channel operations, `Mutex`, `Atomic`, `join`, and the atomic wait/notify
 underneath them. That makes a whole-program schedule observable and controllable.
 
-- **Test mode.** `wasm-lang test` links a deterministic scheduler shim. Only one guest
+- **Test mode.** `ayu test` links a deterministic scheduler shim. Only one guest
   thread runs at a time, and the shim chooses which thread runs next at each
   synchronization point.
 - **Record and replay.** A failing run prints a schedule seed and trace. Running
-  `wasm-lang test --replay <trace>` reproduces the same interleaving exactly, including
+  `ayu test --replay <trace>` reproduces the same interleaving exactly, including
   `select` choices and `Clock` and `Random` results, because those effects are routed
   through the shim.
-- **Exploration.** `wasm-lang test --explore N` runs N schedules. It uses randomized
+- **Exploration.** `ayu test --explore N` runs N schedules. It uses randomized
   priority scheduling (PCT) to find bugs that only occur at shallow interleaving depth,
   with a bounded systematic mode for small tests.
 - **Built-in checks.** It detects deadlocks (every thread blocked), tasks left running when
@@ -397,7 +401,7 @@ Wasm module that is linked at instantiation time.
   thread-local storage instead of duplicating them.
 - The calling convention is the C ABI for wasm32 (the "BasicCABI"). `extern "C" fn` declares
   a C or Rust function. `@export_c("name")` makes a function callable from C or Rust.
-- `wasm-lang bindgen` *(later)* generates a C header and a Rust `extern "C"` block from a
+- `ayu bindgen` *(later)* generates a C header and a Rust `extern "C"` block from a
   module's exports.
 
 ### 10.3 Go
@@ -425,13 +429,13 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 
 | Command | Purpose |
 | --- | --- |
-| `wasm-lang build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
-| `wasm-lang run` | Build and run with the bundled runner |
-| `wasm-lang check [--verify] [--json]` | Type check, and optionally run the contract verifier |
-| `wasm-lang fmt [--check]` | Canonical formatter (§12.1) |
-| `wasm-lang test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
-| `wasm-lang lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
-| `wasm-lang fill` *(later)* | Fill in typed holes with a model and verify the result (§7.3) |
+| `ayu build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
+| `ayu run` | Build and run with the bundled runner |
+| `ayu check [--verify] [--json]` | Type check, and optionally run the contract verifier |
+| `ayu fmt [--check]` | Canonical formatter (§12.1) |
+| `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
+| `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
+| `ayu fill` *(later)* | Fill in typed holes with a model and verify the result (§7.3) |
 
 Every command that reports problems accepts `--json`. Diagnostics from `check`, `lint` and
 `test` share one schema:
@@ -509,7 +513,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 
 ### 12.5 Project manifest
 
-`project.toml` (the file name follows the language name once it is chosen):
+`ayu.toml`:
 
 ```toml
 [package]

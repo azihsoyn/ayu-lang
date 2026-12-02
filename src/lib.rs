@@ -1,4 +1,4 @@
-//! wasm-lang: a small statically typed language that compiles to WebAssembly.
+//! Ayu: a statically typed, functional language that compiles to WebAssembly.
 //!
 //! Pipeline: source -> [`lexer`] -> [`parser`] -> [`typeck`] -> [`codegen`] -> `.wasm`
 

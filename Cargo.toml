@@ -1,5 +1,5 @@
 [package]
-name = "wasm-lang"
+name = "ayu-lang"
 version = "0.1.0"
 edition = "2024"
 
@@ -8,3 +8,11 @@ anyhow = "1.0.105"
 wasm-encoder = "0.263.0"
 wasmi = "2.0.5"
 wasmparser = "0.263.0"
+
+[lib]
+name = "ayu"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ayu"
+path = "src/main.rs"

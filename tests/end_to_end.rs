@@ -486,3 +486,244 @@ fn caps_report() {
     assert!(report.contains("length[Int]      pure"), "{report}");
     assert!(report.contains("ayu:stdio.print  (Stdio)"), "{report}");
 }
+
+// ------------------------------------------------------------- contracts
+
+fn run_err(src: &str, name: &str, args: &[i64]) -> String {
+    run(&wasm(src), name, args, false)
+        .expect_err("expected a runtime failure")
+        .to_string()
+}
+
+#[test]
+fn example_contracts() {
+    assert_eq!(printed(&example("contracts")), vec![7, 0, 10, 3628800]);
+}
+
+const FACT: &str = "
+pub fn fact(n: Int) -> Int
+  requires n >= 0
+  ensures result >= 1
+{
+  if n == 0 { 1 } else { n * fact(n - 1) }
+}
+";
+
+#[test]
+fn requires_is_checked_on_call() {
+    assert_eq!(call(FACT, "fact", &[5]), Some(120));
+    let err = run_err(FACT, "fact", &[-1]);
+    assert!(err.contains("precondition failed at 3:3"), "{err}");
+    assert!(err.contains("'fact' requires n >= 0"), "{err}");
+}
+
+#[test]
+fn ensures_is_checked_on_return() {
+    let src = "pub fn inc(x: Int) -> Int ensures result > x = x - 1";
+    let err = run_err(src, "inc", &[4]);
+    assert!(
+        err.contains("postcondition failed at 1:27: 'inc' ensures result > x"),
+        "{err}"
+    );
+}
+
+#[test]
+fn ensures_sees_early_returns() {
+    let src = "
+pub fn f(x: Int) -> Int
+  ensures result >= 0
+{
+  if x < 0 {
+    return x
+  }
+  x
+}";
+    assert_eq!(call(src, "f", &[3]), Some(3));
+    assert!(run_err(src, "f", &[-3]).contains("postcondition failed"));
+}
+
+#[test]
+fn contracts_can_call_pure_functions_and_match() {
+    let src = "
+enum Opt { None, Some(Int) }
+fn is_some(o: Opt) -> Bool = match o { Some(_) => true, None => false }
+pub fn get(flag: Bool, d: Int) -> Int
+  ensures result >= d
+{
+  let o = if flag { Some(d + 1) } else { None }
+  get_or(o, d)
+}
+fn get_or(o: Opt, d: Int) -> Int
+  ensures match o { Some(v) => result == v, None => result == d }
+  ensures is_some(o) || result == d
+{
+  match o { Some(v) => v, None => d }
+}";
+    assert_eq!(call(src, "get", &[1, 5]), Some(6));
+    assert_eq!(call(src, "get", &[0, 5]), Some(5));
+}
+
+#[test]
+fn contract_syntax() {
+    // A contract may end in a variable before `= body`.
+    let src = "pub fn f(x: Int, ok: Bool) -> Int requires ok = x";
+    assert_eq!(call(src, "f", &[3, 1]), Some(3));
+    // Clauses on separate lines, with the body on its own line.
+    let src = "pub fn f(x: Int) -> Int
+  requires x > 0
+  requires x < 100
+  = x * 2";
+    assert_eq!(call(src, "f", &[3]), Some(6));
+    assert!(run_err(src, "f", &[100]).contains("requires x < 100"));
+}
+
+#[test]
+fn contract_errors() {
+    assert!(compile_err("fn f(x: Int) -> Int requires x + 1 = x").contains("expected Bool"));
+    assert!(
+        compile_err("fn f(x: Int) -> Int requires result > 0 = x")
+            .contains("unknown variable 'result'")
+    );
+    assert!(
+        compile_err(
+            "fn g() -> Bool with Stdio { print(1); true }
+fn f(x: Int) -> Int with Stdio requires g() = x"
+        )
+        .contains("contracts may only call pure functions, but 'g' needs Stdio")
+    );
+    assert!(
+        compile_err("fn f(result: Int) -> Int ensures result > 0 = result")
+            .contains("hides the return value")
+    );
+    assert!(
+        compile_err("fn f(x: Int) -> Int requires ?p = x").contains("not allowed in contracts")
+    );
+}
+
+#[test]
+fn unit_parameters_do_not_shift_locals() {
+    let src = "
+fn f(u: (), x: Int) -> Int ensures result > x = x + 1
+pub fn main() -> Int { f((), 41) }";
+    assert_eq!(call(src, "main", &[]), Some(42));
+}
+
+#[test]
+fn sites_section_describes_contracts() {
+    let sites = ayu::runtime::sites(&wasm(FACT));
+    let kinds: Vec<&str> = sites.iter().map(|s| s.kind.as_str()).collect();
+    assert_eq!(kinds, ["requires", "ensures"]);
+    assert_eq!(sites[0].text, "n >= 0");
+    assert_eq!((sites[1].line, sites[1].col), (4, 3));
+    // No contracts and no holes: no section, and no extra imports either way.
+    assert!(ayu::runtime::sites(&wasm("pub fn f() -> Int = 1")).is_empty());
+}
+
+// ----------------------------------------------------------------- holes
+
+const HOLE: &str = "
+fn abs(x: Int) -> Int
+  ensures result >= 0
+{
+  if x < 0 { ?negate } else { x }
+}
+fn double(x: Int) -> Int = x * 2
+fn shout(x: Int) with Stdio { print(x) }
+pub fn f(x: Int) -> Int = abs(x)
+";
+
+#[test]
+fn holes_type_check_and_trap_when_reached() {
+    assert_eq!(call(HOLE, "f", &[3]), Some(3));
+    let err = run_err(HOLE, "f", &[-3]);
+    assert!(
+        err.contains("reached the unfinished hole ?negate in 'abs' at 5:14"),
+        "{err}"
+    );
+}
+
+#[test]
+fn hole_report() {
+    let program = ayu::check(HOLE).unwrap();
+    let report = ayu::holes::report(&program, "x.ayu");
+    assert!(
+        report.contains("x.ayu:5:14: hole ?negate in 'abs' needs a value of type Int"),
+        "{report}"
+    );
+    assert!(report.contains("in scope:     x: Int"), "{report}");
+    assert!(report.contains("ensures:      result >= 0"), "{report}");
+    assert!(
+        report.contains("can call:     fn double(x: Int) -> Int"),
+        "{report}"
+    );
+    // `abs` is pure, so code in its hole cannot call `shout`.
+    assert!(!report.contains("shout"), "{report}");
+}
+
+#[test]
+fn hole_report_json() {
+    let json = ayu::holes::json("x.ayu", &ayu::check(HOLE));
+    assert!(json.starts_with(r#"{"file":"x.ayu","ok":true,"holes":[{"name":"negate","function":"abs","line":5,"col":14,"expected":"Int","capabilities":[],"in_scope":[{"name":"x","type":"Int"}],"requires":[],"ensures":["result >= 0"]"#), "{json}");
+    let json = ayu::holes::json("x.ayu", &ayu::check("fn f() -> Int = \"x\""));
+    assert!(json.contains(r#""ok":false"#), "{json}");
+}
+
+#[test]
+fn hole_types_come_from_context() {
+    let src = "
+fn id[T](x: T) -> T { ?body }
+fn pick(b: Bool) -> Bool { let y: Bool = ?y; b && y }
+pub fn main() -> Int { id(1) + id(2) }";
+    let program = ayu::check(src).unwrap();
+    let holes: Vec<(&str, &str)> = program
+        .holes
+        .iter()
+        .map(|h| (h.name.as_str(), h.expected.as_str()))
+        .collect();
+    // Generic functions report their holes once, with the type parameter.
+    assert_eq!(holes, [("body", "T"), ("y", "Bool")]);
+    assert!(
+        compile_err("fn f() -> Int { let y = ?what; 1 }").contains("cannot infer the type of 'y'")
+    );
+}
+
+#[test]
+fn where_clauses_on_parameters_and_results() {
+    let src = "
+pub fn fact(n: Int where n >= 0) -> Int where result >= 1 {
+  if n == 0 { 1 } else { n * fact(n - 1) }
+}
+pub fn clamp(x: Int, lo: Int, hi: Int where lo <= hi) -> Int =
+  if x < lo { lo } else if x > hi { hi } else { x }
+pub fn half(n: Int where n % 2 == 0) -> Int where result * 2 == n = n / 2
+pub fn bad(n: Int) -> Int where result > n = n";
+    assert_eq!(call(src, "fact", &[5]), Some(120));
+    assert!(run_err(src, "fact", &[-1]).contains("'fact' requires n >= 0"));
+    assert_eq!(call(src, "clamp", &[50, 0, 10]), Some(10));
+    assert!(run_err(src, "clamp", &[5, 10, 0]).contains("'clamp' requires lo <= hi"));
+    assert_eq!(call(src, "half", &[8]), Some(4));
+    assert!(run_err(src, "half", &[7]).contains("precondition failed"));
+    assert!(run_err(src, "bad", &[1]).contains("'bad' ensures result > n"));
+}
+
+#[test]
+fn where_clauses_see_only_earlier_parameters() {
+    let err = compile_err("fn f(lo: Int where lo <= hi, hi: Int) -> Int = lo");
+    assert!(
+        err.contains("'hi' is declared after this parameter"),
+        "{err}"
+    );
+    assert!(
+        compile_err("fn f(x: Int where result > 0) -> Int = x")
+            .contains("unknown variable 'result'")
+    );
+    assert!(compile_err("fn f(x: Int where x) -> Int = x").contains("expected Bool"));
+    // Hole reports and signatures show them as ordinary clauses.
+    let program = ayu::check("fn f(x: Int, b: Bool where b) -> Int { ?h }").unwrap();
+    let report = ayu::holes::report(&program, "x.ayu");
+    assert!(report.contains("requires:     b"), "{report}");
+    assert!(
+        report.contains("fn f(x: Int, b: Bool) -> Int requires b"),
+        "{report}"
+    );
+}

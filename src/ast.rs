@@ -70,8 +70,29 @@ pub struct FnDecl {
     pub ret: Option<TypeExpr>,
     /// Capabilities declared with `with`, e.g. `with Stdio, Net`.
     pub effects: Vec<(String, Span)>,
+    /// `requires` and `ensures` clauses, in source order.
+    pub contracts: Vec<Contract>,
     pub body: Expr,
     pub span: Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContractKind {
+    Requires,
+    Ensures,
+}
+
+#[derive(Debug, Clone)]
+pub struct Contract {
+    pub kind: ContractKind,
+    pub expr: Expr,
+    /// The clause's source text, for diagnostics.
+    pub text: String,
+    pub span: Span,
+    /// For `x: T where cond` on the parameter with index `i`: `Some(i + 1)`,
+    /// the number of parameters the condition may refer to. A `where` clause
+    /// sees only its own parameter and the ones before it.
+    pub visible_params: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +172,8 @@ pub enum ExprKind {
     While(Box<Expr>, Block),
     Return(Option<Box<Expr>>),
     Assign(String, Box<Expr>),
+    /// `?name`: a typed hole, an expression still to be written.
+    Hole(String),
 }
 
 #[derive(Debug, Clone)]

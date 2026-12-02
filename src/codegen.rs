@@ -9,19 +9,32 @@
 //! Heap objects are allocated with a bump allocator and are never freed yet
 //! (reference counting comes next). Builtins are imported only when used, from the module of the capability
 //! they need (e.g. `ayu:stdio`).
+//!
+//! Contract clauses and holes are *sites*. When one fails at run time, the
+//! module stores the site's id in the exported global `ayu_fail` and traps.
+//! The custom section `ayu:sites` describes every site, one per line:
+//! `kind<TAB>function<TAB>line<TAB>col<TAB>source text`. Site `n` is line `n`.
+//! Failing therefore needs no import, and the import section still lists only
+//! capabilities.
+//!
+//! A function with `ensures` clauses is split in two: the exported/called
+//! function checks `requires`, calls the body as a separate function (so an
+//! early `return` still reaches the checks), then checks `ensures`.
 
 use crate::ast::{BinOp, UnOp};
 use crate::typeck::*;
 use crate::types::{Ty, TyKind, Types};
 use wasm_encoder::{
-    BlockType, CodeSection, ConstExpr, EntityType, ExportKind, ExportSection, Function,
-    FunctionSection, GlobalSection, GlobalType, ImportSection, InstructionSink, MemArg,
+    BlockType, CodeSection, ConstExpr, CustomSection, EntityType, ExportKind, ExportSection,
+    Function, FunctionSection, GlobalSection, GlobalType, ImportSection, InstructionSink, MemArg,
     MemArgTarget, MemorySection, MemoryType, Module, TypeSection, ValType,
 };
 
 /// Global 0 holds the next free heap address. Address 0 is never handed out.
 const HEAP_PTR: u32 = 0;
 const HEAP_START: i32 = 8;
+/// Global 1 holds the id of the failed site (0 while nothing has failed).
+const FAIL_SITE: u32 = 1;
 
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
@@ -82,12 +95,16 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
     }
 
     let import_count = used_builtins.len() as u32;
-    let ctx = Ctx {
+    let alloc_index = import_count + program.funcs.len() as u32;
+    let base = Ctx {
         types: &program.types,
         import_count,
-        alloc_index: import_count + program.funcs.len() as u32,
+        alloc_index,
         used_builtins: &used_builtins,
+        params: &[],
     };
+    // Bodies of functions with `ensures` clauses, emitted after `alloc`.
+    let mut inner_bodies: Vec<(u32, Function)> = Vec::new();
 
     for (i, f) in program.funcs.iter().enumerate() {
         let ty = add_type(&mut types, &f.params, f.ret);
@@ -102,10 +119,45 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
             // Locals of type () (e.g. a pattern binding of a `T = ()` field) get an unused slot.
             .map(|t| (1, val_type(tys, *t).unwrap_or(ValType::I32)))
             .collect();
-        let mut func = Function::new(locals);
+        let ctx = Ctx {
+            params: &f.params,
+            ..base
+        };
+        let mut func = Function::new(locals.clone());
         {
             let mut sink = func.instructions();
-            ctx.expr(&mut sink, &f.body);
+            for (site, cond) in &f.requires {
+                ctx.check(&mut sink, *site, cond);
+            }
+            if f.ensures.is_empty() {
+                ctx.expr(&mut sink, &f.body);
+            } else {
+                let inner_index = alloc_index + 1 + inner_bodies.len() as u32;
+                for (p, ty) in f.params.iter().enumerate() {
+                    if val_type(tys, *ty).is_some() {
+                        sink.local_get(ctx.local(p as u32));
+                    }
+                }
+                sink.call(inner_index);
+                let result = ctx.local(f.result_local.expect("ensures without a result local"));
+                let has_value = val_type(tys, f.ret).is_some();
+                if has_value {
+                    sink.local_set(result);
+                }
+                for (site, cond) in &f.ensures {
+                    ctx.check(&mut sink, *site, cond);
+                }
+                if has_value {
+                    sink.local_get(result);
+                }
+                let mut inner = Function::new(locals);
+                {
+                    let mut s = inner.instructions();
+                    ctx.expr(&mut s, &f.body);
+                    s.end();
+                }
+                inner_bodies.push((ty, inner));
+            }
             sink.end();
         }
         codes.function(&func);
@@ -116,6 +168,10 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
     types.ty().function([ValType::I32], [ValType::I32]);
     functions.function(alloc_ty);
     codes.function(&alloc_function());
+    for (ty, body) in &inner_bodies {
+        functions.function(*ty);
+        codes.function(body);
+    }
 
     memories.memory(MemoryType {
         minimum: 1,
@@ -132,7 +188,16 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
         },
         &ConstExpr::i32_const(HEAP_START),
     );
+    globals.global(
+        GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        },
+        &ConstExpr::i32_const(0),
+    );
     exports.export("memory", ExportKind::Memory, 0);
+    exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
 
     let mut module = Module::new();
     module.section(&types);
@@ -144,7 +209,36 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
     module.section(&globals);
     module.section(&exports);
     module.section(&codes);
+    if !program.sites.is_empty() {
+        module.section(&CustomSection {
+            name: SITES_SECTION.into(),
+            data: sites_data(&program.sites).into_bytes().into(),
+        });
+    }
     module.finish()
+}
+
+pub const SITES_SECTION: &str = "ayu:sites";
+
+fn sites_data(sites: &[Site]) -> String {
+    let clean = |t: &str| t.replace(['\t', '\n', '\r'], " ");
+    sites
+        .iter()
+        .map(|site| {
+            let kind = match site.kind {
+                SiteKind::Requires => "requires",
+                SiteKind::Ensures => "ensures",
+                SiteKind::Hole => "hole",
+            };
+            format!(
+                "{kind}\t{}\t{}\t{}\t{}\n",
+                clean(&site.func),
+                site.span.line,
+                site.span.col,
+                clean(&site.text)
+            )
+        })
+        .collect()
 }
 
 /// Bump allocator: rounds `size` up to 8 bytes and grows memory as needed.
@@ -187,11 +281,14 @@ fn alloc_function() -> Function {
     f
 }
 
+#[derive(Clone, Copy)]
 struct Ctx<'a> {
     types: &'a Types,
     import_count: u32,
     alloc_index: u32,
     used_builtins: &'a [Builtin],
+    /// Parameter types of the function being emitted.
+    params: &'a [Ty],
 }
 
 impl Ctx<'_> {
@@ -201,6 +298,35 @@ impl Ctx<'_> {
             Callee::Pending(_) => unreachable!("unresolved call"),
             Callee::Builtin(b) => self.used_builtins.iter().position(|u| *u == b).unwrap() as u32,
         }
+    }
+
+    /// The Wasm local index of the type checker's local `i`. Parameters of type
+    /// `()` have no Wasm parameter, so later indices shift down. (Other locals
+    /// of type `()` keep an unused slot.)
+    fn local(&self, i: u32) -> u32 {
+        let units = self
+            .params
+            .iter()
+            .take(i as usize)
+            .filter(|t| self.vt(**t).is_none())
+            .count();
+        i - units as u32
+    }
+
+    /// Records `site` as the failure and traps.
+    fn fail(&self, s: &mut InstructionSink<'_>, site: u32) {
+        s.i32_const(site as i32);
+        s.global_set(FAIL_SITE);
+        s.unreachable();
+    }
+
+    /// Fails with `site` unless `cond` holds.
+    fn check(&self, s: &mut InstructionSink<'_>, site: u32, cond: &TExpr) {
+        self.expr(s, cond);
+        s.i32_eqz();
+        s.if_(BlockType::Empty);
+        self.fail(s, site);
+        s.end();
     }
 
     fn vt(&self, ty: Ty) -> Option<ValType> {
@@ -243,13 +369,13 @@ impl Ctx<'_> {
             TExprKind::Unit => {}
             TExprKind::Local(i) => {
                 if self.vt(e.ty).is_some() {
-                    s.local_get(*i);
+                    s.local_get(self.local(*i));
                 }
             }
             TExprKind::SetLocal(i, v) => {
                 self.expr(s, v);
                 if self.vt(v.ty).is_some() {
-                    s.local_set(*i);
+                    s.local_set(self.local(*i));
                 }
             }
             TExprKind::Call(callee, args) => {
@@ -306,16 +432,18 @@ impl Ctx<'_> {
                 let size = header + SLOT * fields.len() as u32;
                 s.i32_const(size.max(1) as i32)
                     .call(self.alloc_index)
-                    .local_set(*tmp);
+                    .local_set(self.local(*tmp));
                 if let Some(tag) = tag {
-                    s.local_get(*tmp).i32_const(*tag).i32_store(mem(0, 2));
+                    s.local_get(self.local(*tmp))
+                        .i32_const(*tag)
+                        .i32_store(mem(0, 2));
                 }
                 for (i, f) in fields.iter().enumerate() {
-                    s.local_get(*tmp);
+                    s.local_get(self.local(*tmp));
                     self.expr(s, f);
                     self.store(s, f.ty, header + SLOT * i as u32);
                 }
-                s.local_get(*tmp);
+                s.local_get(self.local(*tmp));
             }
             TExprKind::Load { obj, offset } => {
                 self.expr(s, obj);
@@ -348,7 +476,7 @@ impl Ctx<'_> {
             }
             TExprKind::Match { scrut, local, arms } => {
                 self.expr(s, scrut);
-                s.local_set(*local);
+                s.local_set(self.local(*local));
                 s.block(block_type(self.types, e.ty)); // $done
                 for arm in arms {
                     s.block(BlockType::Empty); // $next
@@ -369,6 +497,7 @@ impl Ctx<'_> {
                 s.unreachable();
                 s.end();
             }
+            TExprKind::Hole(site) => self.fail(s, *site),
             TExprKind::Return(v) => {
                 if let Some(v) = v {
                     self.expr(s, v);
@@ -394,7 +523,7 @@ impl Ctx<'_> {
     /// Pushes the value at `path` below the scrutinee in `local`. Every step of
     /// the path except the last loads a pointer.
     fn value(&self, s: &mut InstructionSink<'_>, local: u32, path: &[u32], ty: Ty) {
-        s.local_get(local);
+        s.local_get(self.local(local));
         if let Some((last, init)) = path.split_last() {
             for off in init {
                 s.i32_load(mem(*off, 2));
@@ -457,7 +586,7 @@ impl Ctx<'_> {
             TPat::Bind(l) => {
                 if self.vt(ty).is_some() {
                     self.value(s, local, path, ty);
-                    s.local_set(*l);
+                    s.local_set(self.local(*l));
                 }
             }
             TPat::Ctor { fields, .. } => {
@@ -475,7 +604,11 @@ impl Ctx<'_> {
 fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
     let any = |xs: &[TExpr]| xs.iter().any(|x| uses_builtin(x, b));
     match &e.kind {
-        TExprKind::Int(_) | TExprKind::Bool(_) | TExprKind::Unit | TExprKind::Local(_) => false,
+        TExprKind::Int(_)
+        | TExprKind::Bool(_)
+        | TExprKind::Unit
+        | TExprKind::Local(_)
+        | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x) | TExprKind::Unary(_, x) | TExprKind::Load { obj: x, .. } => {
             uses_builtin(x, b)
         }

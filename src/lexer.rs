@@ -24,6 +24,11 @@ pub enum Tok {
     While,
     Return,
     With,
+    Requires,
+    Ensures,
+    Where,
+    /// `?name`: a typed hole.
+    Hole(String),
     True,
     False,
     Struct,
@@ -66,6 +71,9 @@ pub enum Tok {
 pub struct Token {
     pub tok: Tok,
     pub span: Span,
+    /// Byte range in the source.
+    pub start: usize,
+    pub end: usize,
 }
 
 fn ends_statement(tok: &Tok) -> bool {
@@ -78,6 +86,7 @@ fn ends_statement(tok: &Tok) -> bool {
             | Tok::False
             | Tok::Underscore
             | Tok::Return
+            | Tok::Hole(_)
             | Tok::RParen
             | Tok::RBracket
             | Tok::RBrace
@@ -106,6 +115,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
                 out.push(Token {
                     tok: Tok::Semi,
                     span,
+                    start: i,
+                    end: i,
                 });
             }
             i += 1;
@@ -138,6 +149,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
             out.push(Token {
                 tok: Tok::Int(n),
                 span,
+                start,
+                end: i,
             });
             continue;
         }
@@ -160,6 +173,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
                 "while" => Tok::While,
                 "return" => Tok::Return,
                 "with" => Tok::With,
+                "requires" => Tok::Requires,
+                "ensures" => Tok::Ensures,
+                "where" => Tok::Where,
                 "true" => Tok::True,
                 "false" => Tok::False,
                 "struct" => Tok::Struct,
@@ -168,7 +184,33 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
                 w if w.as_bytes()[0].is_ascii_uppercase() => Tok::Upper(w.to_string()),
                 w => Tok::Lower(w.to_string()),
             };
-            out.push(Token { tok, span });
+            out.push(Token {
+                tok,
+                span,
+                start,
+                end: i,
+            });
+            continue;
+        }
+
+        // Typed hole: `?name`
+        if c == b'?'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|b| b.is_ascii_lowercase() || *b == b'_')
+        {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            col += i - start;
+            out.push(Token {
+                tok: Tok::Hole(src[start + 1..i].to_string()),
+                span,
+                start,
+                end: i,
+            });
             continue;
         }
 
@@ -229,9 +271,14 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
             }
             _ => {}
         }
+        out.push(Token {
+            tok,
+            span,
+            start: i,
+            end: i + len,
+        });
         i += len;
         col += len;
-        out.push(Token { tok, span });
     }
 
     let span = Span { line, col };
@@ -239,11 +286,15 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
         out.push(Token {
             tok: Tok::Semi,
             span,
+            start: src.len(),
+            end: src.len(),
         });
     }
     out.push(Token {
         tok: Tok::Eof,
         span,
+        start: src.len(),
+        end: src.len(),
     });
     Ok(out)
 }

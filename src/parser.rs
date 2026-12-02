@@ -6,8 +6,9 @@ use crate::lexer::{Tok, Token};
 
 type PResult<T> = Result<T, CompileError>;
 
-pub fn parse(tokens: Vec<Token>) -> PResult<Program> {
+pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
     let mut p = Parser {
+        src,
         tokens,
         pos: 0,
         no_struct: false,
@@ -21,7 +22,8 @@ pub fn parse(tokens: Vec<Token>) -> PResult<Program> {
     Ok(Program { items })
 }
 
-struct Parser {
+struct Parser<'s> {
+    src: &'s str,
     tokens: Vec<Token>,
     pos: usize,
     /// Set while parsing `if`/`while` conditions and `match` scrutinees, where
@@ -29,7 +31,7 @@ struct Parser {
     no_struct: bool,
 }
 
-impl Parser {
+impl Parser<'_> {
     fn peek(&self) -> &Tok {
         &self.tokens[self.pos].tok
     }
@@ -248,10 +250,17 @@ impl Parser {
         let generics = self.generics()?;
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
+        // `where` clauses on parameters and on the return type come first.
+        let mut param_contracts = Vec::new();
         while self.peek() != &Tok::RParen {
             let (pname, pspan) = self.lower("a parameter name")?;
             self.expect(Tok::Colon, "':'")?;
             let ty = self.ty()?;
+            if self.peek() == &Tok::Where {
+                let span = self.bump().span;
+                let c = self.contract(ContractKind::Requires, span, Some(params.len() + 1))?;
+                param_contracts.push(c);
+            }
             params.push(Param {
                 name: pname,
                 ty,
@@ -267,21 +276,46 @@ impl Parser {
         } else {
             None
         };
-        // The header may continue on the next line with `with ...` or `= ...`.
-        if self.peek() == &Tok::Semi && matches!(self.peek_past_semis(), Tok::With | Tok::Assign) {
-            self.skip_semis();
+        if ret.is_some() && self.peek() == &Tok::Where {
+            let span = self.bump().span;
+            param_contracts.push(self.contract(ContractKind::Ensures, span, None)?);
         }
+        // The rest of the header: `with ...`, then `requires` / `ensures` clauses. Each may
+        // start on a new line, and so may the body (`= ...`, or `{` after clauses).
         let mut effects = Vec::new();
-        if self.eat(&Tok::With) {
-            loop {
-                let (name, span) = self.upper("a capability name such as Stdio")?;
-                effects.push((name, span));
-                if !self.eat(&Tok::Comma) {
+        let mut contracts = param_contracts;
+        loop {
+            if self.peek() == &Tok::Semi {
+                let next = self.peek_past_semis();
+                let continues =
+                    matches!(next, Tok::With | Tok::Requires | Tok::Ensures | Tok::Assign)
+                        || (next == &Tok::LBrace && !contracts.is_empty());
+                if !continues {
                     break;
                 }
-            }
-            if self.peek() == &Tok::Semi && self.peek_past_semis() == &Tok::Assign {
                 self.skip_semis();
+            }
+            match self.peek() {
+                Tok::With if effects.is_empty() && contracts.is_empty() => {
+                    self.bump();
+                    loop {
+                        let (name, span) = self.upper("a capability name such as Stdio")?;
+                        effects.push((name, span));
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                }
+                Tok::Requires | Tok::Ensures => {
+                    let kind = if self.peek() == &Tok::Requires {
+                        ContractKind::Requires
+                    } else {
+                        ContractKind::Ensures
+                    };
+                    let span = self.bump().span;
+                    contracts.push(self.contract(kind, span, None)?);
+                }
+                _ => break,
             }
         }
         let body = if self.eat(&Tok::Assign) {
@@ -301,6 +335,7 @@ impl Parser {
             params,
             ret,
             effects,
+            contracts,
             body,
             span,
         })
@@ -358,6 +393,29 @@ impl Parser {
             ty,
             value,
             span,
+        })
+    }
+
+    /// The condition of a contract clause, after its keyword.
+    fn contract(
+        &mut self,
+        kind: ContractKind,
+        span: Span,
+        visible_params: Option<usize>,
+    ) -> PResult<Contract> {
+        let start = self.tokens[self.pos].start;
+        // Not `expr`: in `requires x = x`, the `=` starts the body.
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        let expr = self.binary(0);
+        self.no_struct = saved;
+        let expr = expr?;
+        let end = self.tokens[self.pos - 1].end;
+        Ok(Contract {
+            kind,
+            expr,
+            text: self.src[start..end].to_string(),
+            span,
+            visible_params,
         })
     }
 
@@ -500,6 +558,10 @@ impl Parser {
                 self.bump();
                 let cond = self.expr_no_struct()?;
                 ExprKind::While(Box::new(cond), self.block()?)
+            }
+            Tok::Hole(name) => {
+                self.bump();
+                ExprKind::Hole(name)
             }
             Tok::Return => {
                 self.bump();

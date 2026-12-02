@@ -16,26 +16,31 @@ The syntax is provisional.
 ## Example
 
 ```
-// examples/fib.ayu
-pub fn fib(n: int) -> int {
-    if n < 2 {
-        return n;
-    }
-    return fib(n - 1) + fib(n - 2);
+// examples/shapes.ayu (excerpt)
+struct Point {
+  x: Int
+  y: Int
 }
 
-pub fn main() {
-    let i = 0;
-    while i <= 10 {
-        print(fib(i));
-        i = i + 1;
-    }
+enum Shape {
+  Circle(center: Point, r: Int)
+  Rect(top_left: Point, w: Int, h: Int)
+  Empty
 }
+
+fn area(s: Shape) -> Int =
+  match s {
+    Circle(_, r) => 314 * r * r / 100
+    Rect(_, w, h) if w == h => w * w
+    Rect(_, w, h) => w * h
+    Empty => 0
+  }
 ```
 
 ```sh
 cargo run -- run examples/fib.ayu           # runs `main`, prints 0 1 1 2 3 ... 55
 cargo run -- run examples/fib.ayu fib 30    # => 832040
+cargo run -- run examples/shapes.ayu        # structs, enums and pattern matching
 cargo run -- build examples/fib.ayu -o fib.wasm
 ```
 
@@ -46,23 +51,32 @@ const bytes = require("fs").readFileSync("fib.wasm");
 const { instance } = await WebAssembly.instantiate(bytes, {
   env: { print: (v) => console.log(v) },
 });
-instance.exports.fib(20n); // 6765n (int is i64, which maps to BigInt in JS)
+instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 ```
 
 ## Language (current state)
 
 | Feature | Syntax |
 | --- | --- |
-| Types | `int` (64-bit signed), `bool`, `()` |
-| Functions | `fn name(a: int, b: bool) -> int { ... }`, return type defaults to `()` |
+| Types | `Int` (64-bit signed), `Bool`, `()`, user-defined `struct` and `enum` |
+| Functions | `fn name(a: Int, b: Bool) -> Int { ... }` or `fn name(a: Int) -> Int = expr`. The return type defaults to `()` |
 | Exports | `pub fn` functions are exported from the Wasm module |
-| Variables | `let x = 1;`, `let x: int = 1;`, `x = x + 1;`, block scoping and shadowing |
-| Control flow | `if` / `else if` / `else`, `while`, `return` |
+| Statements | One per line. `;` is optional. `else` must follow `}` on the same line |
+| Bindings | `let x = 1` (immutable), `var n = 0` (mutable), `n = n + 1`, block scoping and shadowing |
+| Expressions | Everything is an expression: blocks evaluate to their last expression, plus `if` / `else`, `match`, `while` and `return` |
+| Structs | `struct Point { x: Int, y: Int }`, `Point { x: 1, y }`, `p.x` |
+| Enums | `enum List { Nil, Cons(Int, List) }`, `Cons(1, Nil)` |
+| Patterns | `_`, bindings, integer and boolean literals, nested constructors, guards (`if cond`). Matches must be exhaustive |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
-| Builtins | `print(int)`, imported from the host as `env.print` (only when used) |
+| Builtins | `print(Int)`, imported from the host as `env.print` (only when used) |
 | Comments | `// ...` |
 
-Functions with a non-`()` return type must return on every path; the compiler rejects ones that might not.
+Current limitations:
+
+- Heap objects are bump-allocated and never freed. Reference counting is next.
+- The exhaustiveness check is conservative. A variant counts as covered only by an arm whose
+  field patterns are all wildcards or bindings, so nested refutable patterns need a fallback arm.
+- There are no generics, closures, strings or floats yet.
 
 ## How it works
 
@@ -87,5 +101,5 @@ cargo test
 
 The target design lives in [SPEC.md](SPEC.md): an expression-based, functional language with ADTs and
 pattern matching, Go-style `spawn`/channels compiled to wasi-threads (M:N scheduling is left to the host),
-reference-counted shared memory, SMT-checked contracts, and C/Rust interop. The code in `src/` is the
-first vertical slice and will be reworked toward it.
+reference-counted shared memory, SMT-checked contracts, and C/Rust interop. The code in `src/` implements the
+first part of roadmap step 1 and grows toward it.

@@ -1,14 +1,17 @@
 use ayu::{compile, runtime::run};
 
-fn call(src: &str, name: &str, args: &[i64]) -> Option<i64> {
+fn wasm(src: &str) -> Vec<u8> {
     let wasm = compile(src).unwrap_or_else(|e| panic!("compile error: {e}"));
     wasmparser::validate(&wasm).expect("generated module must validate");
-    run(&wasm, name, args, false).unwrap().0
+    wasm
+}
+
+fn call(src: &str, name: &str, args: &[i64]) -> Option<i64> {
+    run(&wasm(src), name, args, false).unwrap().0
 }
 
 fn printed(src: &str) -> Vec<i64> {
-    let wasm = compile(src).unwrap_or_else(|e| panic!("compile error: {e}"));
-    run(&wasm, "main", &[], false).unwrap().1.output
+    run(&wasm(src), "main", &[], false).unwrap().1.output
 }
 
 fn compile_err(src: &str) -> String {
@@ -17,86 +20,305 @@ fn compile_err(src: &str) -> String {
         .to_string()
 }
 
-#[test]
-fn arithmetic_and_precedence() {
-    let src = "pub fn f(a: int, b: int) -> int { return a + b * 2 - (a - b) / 2 % 4; }";
-    assert_eq!(
-        call(src, "f", &[10, 4]),
-        Some(15) // 10 + 8 - (3 % 4)
-    );
-    assert_eq!(
-        call("pub fn f(x: int) -> int { return -x - -3; }", "f", &[5]),
-        Some(-2)
-    );
+fn example(name: &str) -> String {
+    std::fs::read_to_string(format!("examples/{name}.ayu")).unwrap()
 }
 
-#[test]
-fn comparisons_and_logic() {
-    let src = r#"
-        pub fn f(a: int, b: int) -> bool {
-            return (a < b && !(a == 0)) || (a >= 100 && b != a);
-        }
-    "#;
-    assert_eq!(call(src, "f", &[1, 2]), Some(1));
-    assert_eq!(call(src, "f", &[0, 2]), Some(0));
-    assert_eq!(call(src, "f", &[100, 5]), Some(1));
-    assert_eq!(call(src, "f", &[100, 100]), Some(0));
-}
+// ------------------------------------------------------------- examples
 
 #[test]
-fn short_circuit_skips_rhs() {
-    // If `&&` evaluated its right side, this would trap on division by zero.
-    let src = "pub fn f(d: int) -> bool { return d != 0 && 10 / d > 1; }";
-    assert_eq!(call(src, "f", &[0]), Some(0));
-    assert_eq!(call(src, "f", &[2]), Some(1));
-}
-
-#[test]
-fn recursion() {
-    let src = std::fs::read_to_string("examples/fib.ayu").unwrap();
+fn example_fib() {
+    let src = example("fib");
     assert_eq!(call(&src, "fib", &[20]), Some(6765));
     assert_eq!(call(&src, "fib_iter", &[90]), Some(2880067194370816120));
+    assert_eq!(printed(&src), vec![0, 1, 1, 2, 3, 5, 8, 13, 21, 34, 55]);
 }
 
 #[test]
-fn print_builtin_and_unit_main() {
-    let src = std::fs::read_to_string("examples/primes.ayu").unwrap();
+fn example_primes() {
     assert_eq!(
-        printed(&src),
+        printed(&example("primes")),
         vec![2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47]
     );
 }
 
 #[test]
-fn else_if_chains_and_shadowing() {
-    let src = r#"
-        pub fn sign(x: int) -> int {
-            if x < 0 { return -1; } else if x == 0 { return 0; } else { return 1; }
-        }
-        pub fn shadow(x: int) -> int {
-            let y = x;
-            if true {
-                let y = y * 10;
-                x = y;
-            }
-            return x + y;
-        }
-    "#;
-    assert_eq!(call(src, "sign", &[-7]), Some(-1));
-    assert_eq!(call(src, "sign", &[0]), Some(0));
-    assert_eq!(call(src, "sign", &[3]), Some(1));
-    assert_eq!(call(src, "shadow", &[2]), Some(22));
+fn example_shapes() {
+    assert_eq!(printed(&example("shapes")), vec![314 + 12, 1]);
+}
+
+// ---------------------------------------------------------- expressions
+
+#[test]
+fn arithmetic_and_precedence() {
+    let src = "pub fn f(a: Int, b: Int) -> Int = a + b * 2 - (a - b) / 2 % 4";
+    assert_eq!(call(src, "f", &[10, 4]), Some(15)); // 10 + 8 - (3 % 4)
+    assert_eq!(
+        call("pub fn f(x: Int) -> Int = -x - -3", "f", &[5]),
+        Some(-2)
+    );
 }
 
 #[test]
+fn short_circuit_skips_rhs() {
+    // If `&&` evaluated its right side, this would trap on division by zero.
+    let src = "pub fn f(d: Int) -> Bool = d != 0 && 10 / d > 1";
+    assert_eq!(call(src, "f", &[0]), Some(0));
+    assert_eq!(call(src, "f", &[2]), Some(1));
+}
+
+#[test]
+fn if_and_blocks_are_expressions() {
+    let src = r#"
+pub fn sign(x: Int) -> Int =
+  if x < 0 { -1 } else if x == 0 { 0 } else { 1 }
+
+pub fn f(x: Int) -> Int {
+  let y = {
+    let t = x * 2
+    t + 1
+  }
+  y * 10
+}
+"#;
+    assert_eq!(call(src, "sign", &[-7]), Some(-1));
+    assert_eq!(call(src, "sign", &[0]), Some(0));
+    assert_eq!(call(src, "sign", &[3]), Some(1));
+    assert_eq!(call(src, "f", &[2]), Some(50));
+}
+
+#[test]
+fn return_works_inside_expressions() {
+    let src = r#"
+pub fn f(x: Int) -> Int {
+  let y = if x > 100 { return 0 } else { x + 1 }
+  y * 2
+}
+"#;
+    assert_eq!(call(src, "f", &[1000]), Some(0));
+    assert_eq!(call(src, "f", &[4]), Some(10));
+}
+
+#[test]
+fn shadowing_and_scopes() {
+    let src = r#"
+pub fn f(x: Int) -> Int {
+  let y = x
+  var z = 0
+  if true {
+    let y = y * 10
+    z = y
+  }
+  z + y
+}
+"#;
+    assert_eq!(call(src, "f", &[2]), Some(22));
+}
+
+#[test]
+fn semicolons_are_optional() {
+    let src = "pub fn f() -> Int { let a = 1; let b = 2; a + b }";
+    assert_eq!(call(src, "f", &[]), Some(3));
+}
+
+#[test]
+fn newlines_inside_parentheses_are_ignored() {
+    let src = r#"
+fn add3(a: Int, b: Int, c: Int) -> Int = a + b + c
+pub fn f() -> Int = add3(
+  1,
+  2,
+  3
+)
+"#;
+    assert_eq!(call(src, "f", &[]), Some(6));
+}
+
+// ----------------------------------------------------- data and matching
+
+#[test]
+fn structs() {
+    let src = r#"
+struct Point { x: Int, y: Int }
+struct Line {
+  from: Point
+  to: Point
+}
+fn len2(l: Line) -> Int {
+  let dx = l.to.x - l.from.x
+  let dy = l.to.y - l.from.y
+  dx * dx + dy * dy
+}
+pub fn f(x: Int) -> Int {
+  let y = 4
+  len2(Line { from: Point { x: 0, y: 0 }, to: Point { x, y } })
+}
+"#;
+    assert_eq!(call(src, "f", &[3]), Some(25));
+}
+
+#[test]
+fn nested_patterns_literals_and_guards() {
+    let src = r#"
+enum Opt { None, Some(Int) }
+enum Pair { P(Opt, Opt) }
+
+pub fn f(a: Int, b: Int) -> Int {
+  let x = if a < 0 { None } else { Some(a) }
+  let y = if b < 0 { None } else { Some(b) }
+  match P(x, y) {
+    P(Some(0), _) => 100
+    P(Some(n), Some(m)) if n == m => 200
+    P(Some(n), Some(m)) => n + m
+    P(None, Some(m)) => m
+    _ => -1
+  }
+}
+"#;
+    assert_eq!(call(src, "f", &[0, 5]), Some(100));
+    assert_eq!(call(src, "f", &[7, 7]), Some(200));
+    assert_eq!(call(src, "f", &[3, 4]), Some(7));
+    assert_eq!(call(src, "f", &[-1, 9]), Some(9));
+    assert_eq!(call(src, "f", &[-1, -1]), Some(-1));
+    assert_eq!(call(src, "f", &[5, -1]), Some(-1));
+}
+
+#[test]
+fn match_on_ints_and_bools() {
+    let src = r#"
+pub fn f(n: Int) -> Int =
+  match n {
+    0 => 10
+    -1 => 20
+    k => k * 2
+  }
+pub fn g(b: Bool) -> Int =
+  match b {
+    true => 1
+    false => 0
+  }
+"#;
+    assert_eq!(call(src, "f", &[0]), Some(10));
+    assert_eq!(call(src, "f", &[-1]), Some(20));
+    assert_eq!(call(src, "f", &[21]), Some(42));
+    assert_eq!(call(src, "g", &[1]), Some(1));
+}
+
+#[test]
+fn recursive_data_and_heap_growth() {
+    // Builds a 100k-element list, which needs many memory pages.
+    let src = r#"
+enum List { Nil, Cons(Int, List) }
+fn range(n: Int) -> List {
+  var acc = Nil
+  var i = n
+  while i > 0 {
+    acc = Cons(i, acc)
+    i = i - 1
+  }
+  acc
+}
+// Iterative, because 100k-deep recursion would exhaust the call stack.
+fn sum(xs: List) -> Int {
+  var acc = 0
+  var cur = xs
+  var done = false
+  while !done {
+    match cur {
+      Nil => { done = true }
+      Cons(x, rest) => {
+        acc = acc + x
+        cur = rest
+      }
+    }
+  }
+  acc
+}
+pub fn f(n: Int) -> Int = sum(range(n))
+"#;
+    assert_eq!(call(src, "f", &[10]), Some(55));
+    assert_eq!(call(src, "f", &[100_000]), Some(5_000_050_000));
+}
+
+// -------------------------------------------------------------- errors
+
+#[test]
+fn non_exhaustive_match_is_rejected() {
+    let src = "enum C { R, G, B(Int) }\nfn f(c: C) -> Int = match c {\n R => 1\n}";
+    assert!(compile_err(src).contains("non-exhaustive match: not covered: G, B(..)"));
+    let src = "fn f(b: Bool) -> Int = match b { true => 1 }";
+    assert!(compile_err(src).contains("not covered: false"));
+    let src = "fn f(n: Int) -> Int = match n { 0 => 1 }";
+    assert!(compile_err(src).contains("not covered: _"));
+    // A guarded arm does not count towards coverage.
+    let src = "enum O { N, S(Int) }\nfn f(o: O) -> Int = match o { N => 0, S(x) if x > 0 => x }";
+    assert!(compile_err(src).contains("not covered: S(..)"));
+}
+
+#[test]
+fn let_bindings_are_immutable() {
+    let err = compile_err("fn f() { let x = 1\n x = 2 }");
+    assert!(err.contains("declared with `let`; use `var`"), "{err}");
+}
+
+#[test]
+fn type_errors() {
+    assert!(compile_err("fn f() -> Int = true").contains("expected Int, found Bool"));
+    assert!(compile_err("fn f() { if 1 { } }").contains("expected Bool, found Int"));
+    assert!(
+        compile_err("fn f() -> Int = if true { 1 } else { false }")
+            .contains("different types: Int and Bool")
+    );
+    assert!(compile_err("fn f() -> Int = if true { 1 }").contains("add an `else` branch"));
+    assert!(compile_err("fn f() { print(true) }").contains("expected Int, found Bool"));
+    assert!(
+        compile_err("struct P { x: Int }\nfn f() -> Int = P { y: 1 }.x").contains("no field 'y'")
+    );
+    assert!(
+        compile_err("struct P { x: Int, y: Int }\nfn f() -> P = P { x: 1 }")
+            .contains("missing field 'y'")
+    );
+    assert!(
+        compile_err("enum E { A(Int) }\nfn f() -> E = A(true)")
+            .contains("expected Int, found Bool")
+    );
+    assert!(
+        compile_err("enum E { A }\nenum F { B }\nfn f(e: E) -> Int = match e { B => 1 }")
+            .contains("belongs to F")
+    );
+}
+
+#[test]
+fn name_errors() {
+    assert!(compile_err("fn f() -> Int = y").contains("unknown variable 'y'"));
+    assert!(compile_err("fn f() { g() }").contains("unknown function 'g'"));
+    assert!(compile_err("fn f() -> Thing = f()").contains("unknown type 'Thing'"));
+    assert!(compile_err("fn f() {}\nfn f() {}").contains("defined twice"));
+    assert!(compile_err("enum A { X }\nenum B { X }").contains("constructor 'X' is defined twice"));
+}
+
+#[test]
+fn syntax_errors_have_positions() {
+    let err = compile("fn f() {\n  let = 1\n}").unwrap_err();
+    assert_eq!((err.span.line, err.span.col), (2, 7));
+    assert!(err.message.contains("expected a variable name"));
+    let err = compile_err("fn f(x: Int) -> Int {\n  if x > 0 { 1 }\n  else { 2 }\n}");
+    assert!(err.contains("`else` must be on the same line"), "{err}");
+    assert!(compile_err("fn f() { @ }").contains("unexpected character '@'"));
+    assert!(compile_err("fn f() { let x = 1 let y = 2 }").contains("expected a new line or ';'"));
+}
+
+// ------------------------------------------------------------- runtime
+
+#[test]
 fn private_functions_are_not_exported() {
-    let wasm = compile("fn hidden() -> int { return 1; } pub fn main() {}").unwrap();
+    let wasm = wasm("fn hidden() -> Int = 1\npub fn main() {}");
     assert!(run(&wasm, "hidden", &[], false).is_err());
 }
 
 #[test]
 fn print_import_only_when_used() {
-    let wasm = compile("pub fn f() -> int { return 1; }").unwrap();
+    let wasm = wasm("pub fn f() -> Int = 1");
     let has_import = wasmparser::Parser::new(0)
         .parse_all(&wasm)
         .any(|p| matches!(p, Ok(wasmparser::Payload::ImportSection(_))));
@@ -104,44 +326,7 @@ fn print_import_only_when_used() {
 }
 
 #[test]
-fn type_errors() {
-    assert!(compile_err("fn f() -> int { return true; }").contains("expected int, found bool"));
-    assert!(compile_err("fn f() { if 1 { } }").contains("expected bool, found int"));
-    assert!(compile_err("fn f() { let x = 1; x = false; }").contains("expected int, found bool"));
-    assert!(compile_err("fn f() { print(true); }").contains("expected int, found bool"));
-    assert!(compile_err("fn f() { let x = print(1); }").contains("cannot bind"));
-}
-
-#[test]
-fn name_errors() {
-    assert!(compile_err("fn f() -> int { return y; }").contains("unknown variable 'y'"));
-    assert!(compile_err("fn f() { g(); }").contains("unknown function 'g'"));
-    assert!(compile_err("fn f() {} fn f() {}").contains("defined twice"));
-    assert!(compile_err("fn f(a: int) {} fn g() { f(); }").contains("takes 1 argument(s), but 0"));
-    assert!(
-        compile_err("fn f() { if true { let x = 1; } x = 2; }").contains("unknown variable 'x'")
-    );
-}
-
-#[test]
-fn missing_return_is_rejected() {
-    assert!(
-        compile_err("fn f(x: int) -> int { if x > 0 { return 1; } }")
-            .contains("may finish without returning")
-    );
-}
-
-#[test]
-fn syntax_errors_have_positions() {
-    let err = compile("fn f() {\n  let = 1;\n}").unwrap_err();
-    assert_eq!((err.span.line, err.span.col), (2, 7));
-    assert!(err.message.contains("expected identifier"));
-    assert!(compile_err("fn f() { let x = 1 }").contains("expected ';'"));
-    assert!(compile_err("fn f() { @ }").contains("unexpected character '@'"));
-}
-
-#[test]
 fn division_by_zero_traps() {
-    let wasm = compile("pub fn f(x: int) -> int { return 1 / x; }").unwrap();
+    let wasm = wasm("pub fn f(x: Int) -> Int = 1 / x");
     assert!(run(&wasm, "f", &[0], false).is_err());
 }

@@ -1,3 +1,5 @@
+//! Recursive descent parser.
+
 use crate::ast::*;
 use crate::error::{CompileError, Span};
 use crate::lexer::{Tok, Token};
@@ -5,22 +7,35 @@ use crate::lexer::{Tok, Token};
 type PResult<T> = Result<T, CompileError>;
 
 pub fn parse(tokens: Vec<Token>) -> PResult<Program> {
-    let mut p = Parser { tokens, pos: 0 };
-    let mut funcs = Vec::new();
+    let mut p = Parser {
+        tokens,
+        pos: 0,
+        no_struct: false,
+    };
+    let mut items = Vec::new();
+    p.skip_semis();
     while p.peek() != &Tok::Eof {
-        funcs.push(p.fn_decl()?);
+        items.push(p.item()?);
+        p.skip_semis();
     }
-    Ok(Program { funcs })
+    Ok(Program { items })
 }
 
 struct Parser {
     tokens: Vec<Token>,
     pos: usize,
+    /// Set while parsing `if`/`while` conditions and `match` scrutinees, where
+    /// `Name {` must start the body, not a struct literal (same rule as Rust).
+    no_struct: bool,
 }
 
 impl Parser {
     fn peek(&self) -> &Tok {
         &self.tokens[self.pos].tok
+    }
+
+    fn peek_at(&self, n: usize) -> &Tok {
+        &self.tokens[(self.pos + n).min(self.tokens.len() - 1)].tok
     }
 
     fn span(&self) -> Span {
@@ -52,6 +67,19 @@ impl Parser {
         }
     }
 
+    fn skip_semis(&mut self) {
+        while self.peek() == &Tok::Semi {
+            self.bump();
+        }
+    }
+
+    /// Skips separators (newlines, `;` and `,`) between list elements in braces.
+    fn skip_separators(&mut self) {
+        while matches!(self.peek(), Tok::Semi | Tok::Comma) {
+            self.bump();
+        }
+    }
+
     fn unexpected(&self, what: &str) -> CompileError {
         CompileError::new(
             self.span(),
@@ -59,39 +87,119 @@ impl Parser {
         )
     }
 
-    fn ident(&mut self) -> PResult<(String, Span)> {
+    fn lower(&mut self, what: &str) -> PResult<(String, Span)> {
         match self.peek().clone() {
-            Tok::Ident(name) => {
-                let span = self.bump().span;
-                Ok((name, span))
-            }
-            _ => Err(self.unexpected("identifier")),
+            Tok::Lower(name) => Ok((name, self.bump().span)),
+            _ => Err(self.unexpected(what)),
         }
     }
 
-    fn ty(&mut self) -> PResult<Type> {
+    fn upper(&mut self, what: &str) -> PResult<(String, Span)> {
+        match self.peek().clone() {
+            Tok::Upper(name) => Ok((name, self.bump().span)),
+            _ => Err(self.unexpected(what)),
+        }
+    }
+
+    fn ty(&mut self) -> PResult<TypeExpr> {
         let span = self.span();
         if self.eat(&Tok::LParen) {
             self.expect(Tok::RParen, "')'")?;
-            return Ok(Type::Unit);
+            return Ok(TypeExpr::Unit(span));
         }
-        let (name, _) = self.ident()?;
-        match name.as_str() {
-            "int" => Ok(Type::Int),
-            "bool" => Ok(Type::Bool),
-            _ => Err(CompileError::new(span, format!("unknown type '{name}'"))),
+        let (name, span) = self.upper("a type name")?;
+        Ok(TypeExpr::Named(name, span))
+    }
+
+    // ---------------------------------------------------------------- items
+
+    fn item(&mut self) -> PResult<Item> {
+        match self.peek() {
+            Tok::Struct => self.struct_decl().map(Item::Struct),
+            Tok::Enum => self.enum_decl().map(Item::Enum),
+            Tok::Pub | Tok::Fn => self.fn_decl().map(Item::Fn),
+            _ => Err(self.unexpected("'fn', 'struct' or 'enum'")),
         }
+    }
+
+    fn struct_decl(&mut self) -> PResult<StructDecl> {
+        let span = self.expect(Tok::Struct, "'struct'")?;
+        let (name, _) = self.upper("a struct name")?;
+        self.expect(Tok::LBrace, "'{'")?;
+        let mut fields = Vec::new();
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let (fname, fspan) = self.lower("a field name")?;
+            self.expect(Tok::Colon, "':'")?;
+            let ty = self.ty()?;
+            fields.push(Field {
+                name: fname,
+                ty,
+                span: fspan,
+            });
+            if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
+                return Err(self.unexpected("',' or a new line"));
+            }
+            self.skip_separators();
+        }
+        self.bump();
+        Ok(StructDecl { name, fields, span })
+    }
+
+    fn enum_decl(&mut self) -> PResult<EnumDecl> {
+        let span = self.expect(Tok::Enum, "'enum'")?;
+        let (name, _) = self.upper("an enum name")?;
+        self.expect(Tok::LBrace, "'{'")?;
+        let mut variants = Vec::new();
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let (vname, vspan) = self.upper("a variant name")?;
+            let mut fields = Vec::new();
+            if self.eat(&Tok::LParen) {
+                while self.peek() != &Tok::RParen {
+                    // Either `name: Type` or just `Type`.
+                    let fname =
+                        if matches!(self.peek(), Tok::Lower(_)) && self.peek_at(1) == &Tok::Colon {
+                            let (n, _) = self.lower("a field name")?;
+                            self.bump();
+                            Some(n)
+                        } else {
+                            None
+                        };
+                    fields.push((fname, self.ty()?));
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen, "')'")?;
+            }
+            variants.push(Variant {
+                name: vname,
+                fields,
+                span: vspan,
+            });
+            if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
+                return Err(self.unexpected("',' or a new line"));
+            }
+            self.skip_separators();
+        }
+        self.bump();
+        Ok(EnumDecl {
+            name,
+            variants,
+            span,
+        })
     }
 
     fn fn_decl(&mut self) -> PResult<FnDecl> {
         let span = self.span();
         let public = self.eat(&Tok::Pub);
         self.expect(Tok::Fn, "'fn'")?;
-        let (name, _) = self.ident()?;
+        let (name, _) = self.lower("a function name")?;
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
         while self.peek() != &Tok::RParen {
-            let (pname, pspan) = self.ident()?;
+            let (pname, pspan) = self.lower("a parameter name")?;
             self.expect(Tok::Colon, "':'")?;
             let ty = self.ty()?;
             params.push(Param {
@@ -105,11 +213,20 @@ impl Parser {
         }
         self.expect(Tok::RParen, "')'")?;
         let ret = if self.eat(&Tok::Arrow) {
-            self.ty()?
+            Some(self.ty()?)
         } else {
-            Type::Unit
+            None
         };
-        let body = self.block()?;
+        let body = if self.eat(&Tok::Assign) {
+            self.skip_semis();
+            self.expr()?
+        } else {
+            let block = self.block()?;
+            Expr {
+                span: block.span,
+                kind: ExprKind::Block(block),
+            }
+        };
         Ok(FnDecl {
             name,
             public,
@@ -120,95 +237,82 @@ impl Parser {
         })
     }
 
+    // ----------------------------------------------------------- statements
+
     fn block(&mut self) -> PResult<Block> {
-        self.expect(Tok::LBrace, "'{'")?;
+        let span = self.expect(Tok::LBrace, "'{'")?;
+        // Inside braces, struct literals are allowed again.
+        let saved = std::mem::replace(&mut self.no_struct, false);
         let mut stmts = Vec::new();
+        self.skip_semis();
         while self.peek() != &Tok::RBrace {
             if self.peek() == &Tok::Eof {
                 return Err(self.unexpected("'}'"));
             }
             stmts.push(self.stmt()?);
+            if !matches!(self.peek(), Tok::Semi | Tok::RBrace) {
+                return Err(self.unexpected("a new line or ';'"));
+            }
+            self.skip_semis();
         }
         self.bump();
-        Ok(stmts)
+        self.no_struct = saved;
+        let tail = match stmts.last() {
+            Some(Stmt::Expr(_)) => match stmts.pop() {
+                Some(Stmt::Expr(e)) => Some(Box::new(e)),
+                _ => unreachable!(),
+            },
+            _ => None,
+        };
+        Ok(Block { stmts, tail, span })
     }
 
     fn stmt(&mut self) -> PResult<Stmt> {
         let span = self.span();
-        match self.peek() {
-            Tok::Let => {
-                self.bump();
-                let (name, _) = self.ident()?;
-                let ty = if self.eat(&Tok::Colon) {
-                    Some(self.ty()?)
-                } else {
-                    None
-                };
-                self.expect(Tok::Assign, "'='")?;
-                let value = self.expr()?;
-                self.expect(Tok::Semi, "';'")?;
-                Ok(Stmt::Let {
-                    name,
-                    ty,
-                    value,
-                    span,
-                })
-            }
-            Tok::If => self.if_stmt(),
-            Tok::While => {
-                self.bump();
-                let cond = self.expr()?;
-                let body = self.block()?;
-                Ok(Stmt::While { cond, body, span })
-            }
-            Tok::Return => {
-                self.bump();
-                let value = if self.peek() == &Tok::Semi {
-                    None
-                } else {
-                    Some(self.expr()?)
-                };
-                self.expect(Tok::Semi, "';'")?;
-                Ok(Stmt::Return { value, span })
-            }
-            Tok::Ident(_) if self.tokens[self.pos + 1].tok == Tok::Assign => {
-                let (name, _) = self.ident()?;
-                self.bump(); // '='
-                let value = self.expr()?;
-                self.expect(Tok::Semi, "';'")?;
-                Ok(Stmt::Assign { name, value, span })
-            }
-            _ => {
-                let e = self.expr()?;
-                self.expect(Tok::Semi, "';'")?;
-                Ok(Stmt::Expr(e))
-            }
-        }
-    }
-
-    fn if_stmt(&mut self) -> PResult<Stmt> {
-        let span = self.expect(Tok::If, "'if'")?;
-        let cond = self.expr()?;
-        let then = self.block()?;
-        let els = if self.eat(&Tok::Else) {
-            if self.peek() == &Tok::If {
-                Some(vec![self.if_stmt()?])
-            } else {
-                Some(self.block()?)
-            }
+        let mutable = match self.peek() {
+            Tok::Let => false,
+            Tok::Var => true,
+            _ => return Ok(Stmt::Expr(self.expr()?)),
+        };
+        self.bump();
+        let (name, _) = self.lower("a variable name")?;
+        let ty = if self.eat(&Tok::Colon) {
+            Some(self.ty()?)
         } else {
             None
         };
-        Ok(Stmt::If {
-            cond,
-            then,
-            els,
+        self.expect(Tok::Assign, "'='")?;
+        let value = self.expr()?;
+        Ok(Stmt::Let {
+            name,
+            mutable,
+            ty,
+            value,
             span,
         })
     }
 
+    // ---------------------------------------------------------- expressions
+
     fn expr(&mut self) -> PResult<Expr> {
+        // Assignment: `name = expr`
+        if let (Tok::Lower(name), Tok::Assign) = (self.peek().clone(), self.peek_at(1)) {
+            let span = self.bump().span;
+            self.bump();
+            let value = self.expr()?;
+            return Ok(Expr {
+                kind: ExprKind::Assign(name, Box::new(value)),
+                span,
+            });
+        }
         self.binary(0)
+    }
+
+    fn expr_no_struct(&mut self) -> PResult<Expr> {
+        let saved = std::mem::replace(&mut self.no_struct, true);
+        let e = self.expr();
+        self.no_struct = saved;
+        e
     }
 
     /// Precedence climbing. Higher level binds tighter.
@@ -233,7 +337,7 @@ impl Parser {
         let op = match self.peek() {
             Tok::Minus => UnOp::Neg,
             Tok::Bang => UnOp::Not,
-            _ => return self.primary(),
+            _ => return self.postfix(),
         };
         self.bump();
         let operand = self.unary()?;
@@ -241,6 +345,34 @@ impl Parser {
             kind: ExprKind::Unary(op, Box::new(operand)),
             span,
         })
+    }
+
+    fn postfix(&mut self) -> PResult<Expr> {
+        let mut e = self.primary()?;
+        while self.peek() == &Tok::Dot {
+            let span = self.bump().span;
+            let (field, _) = self.lower("a field name")?;
+            e = Expr {
+                kind: ExprKind::Field(Box::new(e), field),
+                span,
+            };
+        }
+        Ok(e)
+    }
+
+    fn args(&mut self) -> PResult<Vec<Expr>> {
+        self.expect(Tok::LParen, "'('")?;
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        let mut args = Vec::new();
+        while self.peek() != &Tok::RParen {
+            args.push(self.expr()?);
+            if !self.eat(&Tok::Comma) {
+                break;
+            }
+        }
+        self.no_struct = saved;
+        self.expect(Tok::RParen, "')'")?;
+        Ok(args)
     }
 
     fn primary(&mut self) -> PResult<Expr> {
@@ -258,31 +390,197 @@ impl Parser {
                 self.bump();
                 ExprKind::Bool(false)
             }
-            Tok::Ident(name) => {
+            Tok::Lower(name) => {
                 self.bump();
+                if self.peek() == &Tok::LParen {
+                    ExprKind::Call(name, self.args()?)
+                } else {
+                    ExprKind::Var(name)
+                }
+            }
+            Tok::Upper(name) => {
+                self.bump();
+                if self.peek() == &Tok::LParen {
+                    ExprKind::Ctor(name, self.args()?)
+                } else if self.peek() == &Tok::LBrace && !self.no_struct {
+                    self.struct_lit(name)?
+                } else {
+                    ExprKind::Ctor(name, Vec::new())
+                }
+            }
+            Tok::LParen => {
+                self.bump();
+                if self.eat(&Tok::RParen) {
+                    ExprKind::Unit
+                } else {
+                    let saved = std::mem::replace(&mut self.no_struct, false);
+                    let e = self.expr()?;
+                    self.no_struct = saved;
+                    self.expect(Tok::RParen, "')'")?;
+                    return Ok(e);
+                }
+            }
+            Tok::LBrace => ExprKind::Block(self.block()?),
+            Tok::If => return self.if_expr(),
+            Tok::Match => {
+                self.bump();
+                let scrutinee = self.expr_no_struct()?;
+                ExprKind::Match(Box::new(scrutinee), self.arms()?)
+            }
+            Tok::While => {
+                self.bump();
+                let cond = self.expr_no_struct()?;
+                ExprKind::While(Box::new(cond), self.block()?)
+            }
+            Tok::Return => {
+                self.bump();
+                let value = if matches!(self.peek(), Tok::Semi | Tok::RBrace | Tok::Comma) {
+                    None
+                } else {
+                    Some(Box::new(self.expr()?))
+                };
+                ExprKind::Return(value)
+            }
+            _ => return Err(self.unexpected("an expression")),
+        };
+        Ok(Expr { kind, span })
+    }
+
+    fn struct_lit(&mut self, name: String) -> PResult<ExprKind> {
+        self.expect(Tok::LBrace, "'{'")?;
+        let mut fields = Vec::new();
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let (fname, fspan) = self.lower("a field name")?;
+            let value = if self.eat(&Tok::Colon) {
+                self.expr()?
+            } else {
+                // Shorthand `Point { x, y }`
+                Expr {
+                    kind: ExprKind::Var(fname.clone()),
+                    span: fspan,
+                }
+            };
+            fields.push((fname, value, fspan));
+            if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
+                return Err(self.unexpected("',' or '}'"));
+            }
+            self.skip_separators();
+        }
+        self.bump();
+        Ok(ExprKind::StructLit(name, fields))
+    }
+
+    fn if_expr(&mut self) -> PResult<Expr> {
+        let span = self.expect(Tok::If, "'if'")?;
+        let cond = self.expr_no_struct()?;
+        let then = self.block()?;
+        let els = if self.peek() == &Tok::Else {
+            self.bump();
+            if self.peek() == &Tok::If {
+                Some(Box::new(self.if_expr()?))
+            } else {
+                let b = self.block()?;
+                Some(Box::new(Expr {
+                    span: b.span,
+                    kind: ExprKind::Block(b),
+                }))
+            }
+        } else if self.peek() == &Tok::Semi && self.peek_at(1) == &Tok::Else {
+            return Err(CompileError::new(
+                self.tokens[self.pos + 1].span,
+                "`else` must be on the same line as the closing `}` of the `if` block",
+            ));
+        } else {
+            None
+        };
+        Ok(Expr {
+            kind: ExprKind::If(Box::new(cond), then, els),
+            span,
+        })
+    }
+
+    fn arms(&mut self) -> PResult<Vec<Arm>> {
+        self.expect(Tok::LBrace, "'{'")?;
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        let mut arms = Vec::new();
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let span = self.span();
+            let pat = self.pattern()?;
+            let guard = if self.eat(&Tok::If) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.expect(Tok::FatArrow, "'=>'")?;
+            let body = self.expr()?;
+            arms.push(Arm {
+                pat,
+                guard,
+                body,
+                span,
+            });
+            if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
+                return Err(self.unexpected("',' or a new line"));
+            }
+            self.skip_separators();
+        }
+        self.bump();
+        self.no_struct = saved;
+        Ok(arms)
+    }
+
+    fn pattern(&mut self) -> PResult<Pattern> {
+        let span = self.span();
+        let kind = match self.peek().clone() {
+            Tok::Underscore => {
+                self.bump();
+                PatternKind::Wild
+            }
+            Tok::Lower(name) => {
+                self.bump();
+                PatternKind::Bind(name)
+            }
+            Tok::Int(n) => {
+                self.bump();
+                PatternKind::Int(n)
+            }
+            Tok::Minus => {
+                self.bump();
+                match self.peek().clone() {
+                    Tok::Int(n) => {
+                        self.bump();
+                        PatternKind::Int(-n)
+                    }
+                    _ => return Err(self.unexpected("an integer")),
+                }
+            }
+            Tok::True => {
+                self.bump();
+                PatternKind::Bool(true)
+            }
+            Tok::False => {
+                self.bump();
+                PatternKind::Bool(false)
+            }
+            Tok::Upper(name) => {
+                self.bump();
+                let mut subs = Vec::new();
                 if self.eat(&Tok::LParen) {
-                    let mut args = Vec::new();
                     while self.peek() != &Tok::RParen {
-                        args.push(self.expr()?);
+                        subs.push(self.pattern()?);
                         if !self.eat(&Tok::Comma) {
                             break;
                         }
                     }
                     self.expect(Tok::RParen, "')'")?;
-                    ExprKind::Call(name, args)
-                } else {
-                    ExprKind::Var(name)
                 }
+                PatternKind::Ctor(name, subs)
             }
-            Tok::LParen => {
-                self.bump();
-                let e = self.expr()?;
-                self.expect(Tok::RParen, "')'")?;
-                return Ok(e);
-            }
-            _ => return Err(self.unexpected("expression")),
+            _ => return Err(self.unexpected("a pattern")),
         };
-        Ok(Expr { kind, span })
+        Ok(Pattern { kind, span })
     }
 }
 
@@ -308,7 +606,8 @@ fn binop(tok: &Tok) -> Option<(BinOp, u8)> {
 fn describe(tok: &Tok) -> String {
     match tok {
         Tok::Int(n) => format!("integer {n}"),
-        Tok::Ident(s) => format!("identifier '{s}'"),
+        Tok::Lower(s) | Tok::Upper(s) => format!("'{s}'"),
+        Tok::Semi => "end of line (or ';')".to_string(),
         Tok::Eof => "end of file".to_string(),
         other => format!("{other:?}"),
     }

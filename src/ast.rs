@@ -1,26 +1,60 @@
-use crate::error::Span;
-use std::fmt;
+//! Untyped syntax tree produced by the parser.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Type {
-    Int,
-    Bool,
-    Unit,
+use crate::error::Span;
+
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub items: Vec<Item>,
 }
 
-impl fmt::Display for Type {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Type::Int => "int",
-            Type::Bool => "bool",
-            Type::Unit => "()",
-        })
+#[derive(Debug, Clone)]
+pub enum Item {
+    Fn(FnDecl),
+    Struct(StructDecl),
+    Enum(EnumDecl),
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeExpr {
+    Named(String, Span),
+    Unit(Span),
+}
+
+impl TypeExpr {
+    pub fn span(&self) -> Span {
+        match self {
+            TypeExpr::Named(_, s) | TypeExpr::Unit(s) => *s,
+        }
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct Program {
-    pub funcs: Vec<FnDecl>,
+pub struct StructDecl {
+    pub name: String,
+    pub fields: Vec<Field>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub name: String,
+    pub ty: TypeExpr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumDecl {
+    pub name: String,
+    pub variants: Vec<Variant>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Variant {
+    pub name: String,
+    /// Payload fields. Names are optional and currently documentation only.
+    pub fields: Vec<(Option<String>, TypeExpr)>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -28,46 +62,33 @@ pub struct FnDecl {
     pub name: String,
     pub public: bool,
     pub params: Vec<Param>,
-    pub ret: Type,
-    pub body: Block,
+    pub ret: Option<TypeExpr>,
+    pub body: Expr,
     pub span: Span,
 }
 
 #[derive(Debug, Clone)]
 pub struct Param {
     pub name: String,
-    pub ty: Type,
+    pub ty: TypeExpr,
     pub span: Span,
 }
 
-pub type Block = Vec<Stmt>;
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    /// The final expression, which is the value of the block.
+    pub tail: Option<Box<Expr>>,
+    pub span: Span,
+}
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
     Let {
         name: String,
-        ty: Option<Type>,
+        mutable: bool,
+        ty: Option<TypeExpr>,
         value: Expr,
-        span: Span,
-    },
-    Assign {
-        name: String,
-        value: Expr,
-        span: Span,
-    },
-    If {
-        cond: Expr,
-        then: Block,
-        els: Option<Block>,
-        span: Span,
-    },
-    While {
-        cond: Expr,
-        body: Block,
-        span: Span,
-    },
-    Return {
-        value: Option<Expr>,
         span: Span,
     },
     Expr(Expr),
@@ -106,8 +127,44 @@ pub struct Expr {
 pub enum ExprKind {
     Int(i64),
     Bool(bool),
+    Unit,
     Var(String),
+    /// `Name` or `Name(args)`: an enum constructor.
+    Ctor(String, Vec<Expr>),
+    /// `Name { field: value, ... }`
+    StructLit(String, Vec<(String, Expr, Span)>),
+    Field(Box<Expr>, String),
+    Call(String, Vec<Expr>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
-    Call(String, Vec<Expr>),
+    Block(Block),
+    /// `else` is either a block expression or another `if`.
+    If(Box<Expr>, Block, Option<Box<Expr>>),
+    Match(Box<Expr>, Vec<Arm>),
+    While(Box<Expr>, Block),
+    Return(Option<Box<Expr>>),
+    Assign(String, Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Arm {
+    pub pat: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum PatternKind {
+    Wild,
+    Bind(String),
+    Int(i64),
+    Bool(bool),
+    Ctor(String, Vec<Pattern>),
 }

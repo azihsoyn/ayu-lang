@@ -1,26 +1,49 @@
 //! Emits a WebAssembly binary module from the typed IR.
 //!
 //! Value representation:
-//! - `int`  -> i64
-//! - `bool` -> i32 (0 or 1)
-//! - `()`   -> no value
+//! - `Int`           -> i64
+//! - `Bool`          -> i32 (0 or 1)
+//! - struct / enum   -> i32 pointer into linear memory
+//! - `()` / `Never`  -> no value
 //!
-//! Builtins are imported from the `env` module, and only when used.
+//! Heap objects are allocated with a bump allocator and are never freed yet
+//! (reference counting comes next). Builtins are imported from `env` when used.
 
-use crate::ast::{BinOp, Type, UnOp};
+use crate::ast::{BinOp, UnOp};
 use crate::typeck::*;
 use wasm_encoder::{
-    BlockType, CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection,
-    ImportSection, InstructionSink, Module, TypeSection, ValType,
+    BlockType, CodeSection, ConstExpr, EntityType, ExportKind, ExportSection, Function,
+    FunctionSection, GlobalSection, GlobalType, ImportSection, InstructionSink, MemArg,
+    MemArgTarget, MemorySection, MemoryType, Module, TypeSection, ValType,
 };
 
 pub const IMPORT_MODULE: &str = "env";
 
+/// Global 0 holds the next free heap address. Address 0 is never handed out.
+const HEAP_PTR: u32 = 0;
+const HEAP_START: i32 = 8;
+
 fn val_type(ty: Type) -> Option<ValType> {
     match ty {
         Type::Int => Some(ValType::I64),
-        Type::Bool => Some(ValType::I32),
-        Type::Unit => None,
+        Type::Bool | Type::Adt(_) => Some(ValType::I32),
+        Type::Unit | Type::Never => None,
+    }
+}
+
+fn block_type(ty: Type) -> BlockType {
+    match val_type(ty) {
+        Some(v) => BlockType::Result(v),
+        None => BlockType::Empty,
+    }
+}
+
+fn mem(offset: u32, align: u32) -> MemArg {
+    MemArg {
+        offset: offset as u64,
+        align,
+        target: MemArgTarget::Memory(0),
+        ordering: None,
     }
 }
 
@@ -33,6 +56,8 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
     let mut types = TypeSection::new();
     let mut imports = ImportSection::new();
     let mut functions = FunctionSection::new();
+    let mut memories = MemorySection::new();
+    let mut globals = GlobalSection::new();
     let mut exports = ExportSection::new();
     let mut codes = CodeSection::new();
 
@@ -50,8 +75,10 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
         imports.import(IMPORT_MODULE, b.name(), EntityType::Function(ty));
     }
 
+    let import_count = used_builtins.len() as u32;
     let ctx = Ctx {
-        import_count: used_builtins.len() as u32,
+        import_count,
+        alloc_index: import_count + program.funcs.len() as u32,
         used_builtins: &used_builtins,
     };
 
@@ -59,29 +86,45 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
         let ty = add_type(&mut types, &f.params, f.ret);
         functions.function(ty);
         if f.public {
-            exports.export(&f.name, ExportKind::Func, ctx.import_count + i as u32);
+            exports.export(&f.name, ExportKind::Func, import_count + i as u32);
         }
-
+        // The type checker only creates locals for value-carrying types.
         let locals: Vec<(u32, ValType)> = f
             .locals
             .iter()
-            .filter_map(|t| val_type(*t))
-            .map(|v| (1, v))
+            .map(|t| (1, val_type(*t).expect("local of type () or Never")))
             .collect();
         let mut func = Function::new(locals);
         {
             let mut sink = func.instructions();
-            for s in &f.body {
-                ctx.stmt(&mut sink, s);
-            }
-            if f.ret != Type::Unit {
-                // The type checker guarantees every path returns; this keeps the validator happy.
-                sink.unreachable();
-            }
+            ctx.expr(&mut sink, &f.body);
             sink.end();
         }
         codes.function(&func);
     }
+
+    // fn alloc(size: i32) -> i32
+    let alloc_ty = types.len();
+    types.ty().function([ValType::I32], [ValType::I32]);
+    functions.function(alloc_ty);
+    codes.function(&alloc_function());
+
+    memories.memory(MemoryType {
+        minimum: 1,
+        maximum: None,
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    globals.global(
+        GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        },
+        &ConstExpr::i32_const(HEAP_START),
+    );
+    exports.export("memory", ExportKind::Memory, 0);
 
     let mut module = Module::new();
     module.section(&types);
@@ -89,13 +132,56 @@ pub fn generate(program: &TProgram) -> Vec<u8> {
         module.section(&imports);
     }
     module.section(&functions);
+    module.section(&memories);
+    module.section(&globals);
     module.section(&exports);
     module.section(&codes);
     module.finish()
 }
 
+/// Bump allocator: rounds `size` up to 8 bytes and grows memory as needed.
+fn alloc_function() -> Function {
+    // param 0: size, local 1: result pointer, local 2: new heap end
+    let mut f = Function::new([(2, ValType::I32)]);
+    let mut s = f.instructions();
+    s.global_get(HEAP_PTR).local_set(1);
+    // end = ptr + ((size + 7) & ~7)
+    s.local_get(1)
+        .local_get(0)
+        .i32_const(7)
+        .i32_add()
+        .i32_const(-8)
+        .i32_and()
+        .i32_add()
+        .local_set(2);
+    // if end > memory.size * 64KiB: grow by enough pages
+    s.local_get(2)
+        .memory_size(0)
+        .i32_const(16)
+        .i32_shl()
+        .i32_gt_u();
+    s.if_(BlockType::Empty);
+    s.local_get(2)
+        .memory_size(0)
+        .i32_const(16)
+        .i32_shl()
+        .i32_sub()
+        .i32_const(16)
+        .i32_shr_u()
+        .i32_const(1)
+        .i32_add();
+    s.memory_grow(0).i32_const(-1).i32_eq();
+    s.if_(BlockType::Empty).unreachable().end();
+    s.end();
+    s.local_get(2).global_set(HEAP_PTR);
+    s.local_get(1);
+    s.end();
+    f
+}
+
 struct Ctx<'a> {
     import_count: u32,
+    alloc_index: u32,
     used_builtins: &'a [Builtin],
 }
 
@@ -107,143 +193,290 @@ impl Ctx<'_> {
         }
     }
 
-    fn stmt(&self, sink: &mut InstructionSink<'_>, stmt: &TStmt) {
-        match stmt {
-            TStmt::SetLocal(idx, value) => {
-                self.expr(sink, value);
-                sink.local_set(*idx);
+    fn load(&self, s: &mut InstructionSink<'_>, ty: Type, offset: u32) {
+        match ty {
+            Type::Int => s.i64_load(mem(offset, 3)),
+            _ => s.i32_load(mem(offset, 2)),
+        };
+    }
+
+    fn store(&self, s: &mut InstructionSink<'_>, ty: Type, offset: u32) {
+        match ty {
+            Type::Int => s.i64_store(mem(offset, 3)),
+            _ => s.i32_store(mem(offset, 2)),
+        };
+    }
+
+    /// Emits `e` and drops its value, if it has one.
+    fn stmt(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        self.expr(s, e);
+        if val_type(e.ty).is_some() {
+            s.drop();
+        }
+    }
+
+    fn expr(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::Int(n) => {
+                s.i64_const(*n);
             }
-            TStmt::If(cond, then, els) => {
-                self.expr(sink, cond);
-                sink.if_(BlockType::Empty);
-                for s in then {
-                    self.stmt(sink, s);
+            TExprKind::Bool(b) => {
+                s.i32_const(*b as i32);
+            }
+            TExprKind::Unit => {}
+            TExprKind::Local(i) => {
+                s.local_get(*i);
+            }
+            TExprKind::SetLocal(i, v) => {
+                self.expr(s, v);
+                if val_type(v.ty).is_some() {
+                    s.local_set(*i);
                 }
-                if !els.is_empty() {
-                    sink.else_();
-                    for s in els {
-                        self.stmt(sink, s);
+            }
+            TExprKind::Call(callee, args) => {
+                for a in args {
+                    self.expr(s, a);
+                }
+                s.call(self.func_index(*callee));
+            }
+            TExprKind::Unary(UnOp::Neg, x) => {
+                s.i64_const(0);
+                self.expr(s, x);
+                s.i64_sub();
+            }
+            TExprKind::Unary(UnOp::Not, x) => {
+                self.expr(s, x);
+                s.i32_eqz();
+            }
+            TExprKind::Binary(BinOp::And, l, r) => {
+                self.expr(s, l);
+                s.if_(BlockType::Result(ValType::I32));
+                self.expr(s, r);
+                s.else_().i32_const(0).end();
+            }
+            TExprKind::Binary(BinOp::Or, l, r) => {
+                self.expr(s, l);
+                s.if_(BlockType::Result(ValType::I32));
+                s.i32_const(1).else_();
+                self.expr(s, r);
+                s.end();
+            }
+            TExprKind::Binary(op, l, r) => {
+                self.expr(s, l);
+                self.expr(s, r);
+                let is_bool = l.ty == Type::Bool;
+                match (op, is_bool) {
+                    (BinOp::Add, _) => s.i64_add(),
+                    (BinOp::Sub, _) => s.i64_sub(),
+                    (BinOp::Mul, _) => s.i64_mul(),
+                    (BinOp::Div, _) => s.i64_div_s(),
+                    (BinOp::Rem, _) => s.i64_rem_s(),
+                    (BinOp::Lt, _) => s.i64_lt_s(),
+                    (BinOp::Le, _) => s.i64_le_s(),
+                    (BinOp::Gt, _) => s.i64_gt_s(),
+                    (BinOp::Ge, _) => s.i64_ge_s(),
+                    (BinOp::Eq, false) => s.i64_eq(),
+                    (BinOp::Ne, false) => s.i64_ne(),
+                    (BinOp::Eq, true) => s.i32_eq(),
+                    (BinOp::Ne, true) => s.i32_ne(),
+                    (BinOp::And | BinOp::Or, _) => unreachable!(),
+                };
+            }
+            TExprKind::Alloc { tmp, tag, fields } => {
+                let header = if tag.is_some() { ENUM_HEADER } else { 0 };
+                let size = header + SLOT * fields.len() as u32;
+                s.i32_const(size.max(1) as i32)
+                    .call(self.alloc_index)
+                    .local_set(*tmp);
+                if let Some(tag) = tag {
+                    s.local_get(*tmp).i32_const(*tag).i32_store(mem(0, 2));
+                }
+                for (i, f) in fields.iter().enumerate() {
+                    s.local_get(*tmp);
+                    self.expr(s, f);
+                    self.store(s, f.ty, header + SLOT * i as u32);
+                }
+                s.local_get(*tmp);
+            }
+            TExprKind::Load { obj, offset } => {
+                self.expr(s, obj);
+                self.load(s, e.ty, *offset);
+            }
+            TExprKind::Block(stmts, tail) => {
+                for st in stmts {
+                    self.stmt(s, st);
+                }
+                if let Some(t) = tail {
+                    self.expr(s, t);
+                }
+            }
+            TExprKind::If(cond, then, els) => {
+                self.expr(s, cond);
+                s.if_(block_type(e.ty));
+                self.branch(s, then, e.ty);
+                if let Some(els) = els {
+                    s.else_();
+                    self.branch(s, els, e.ty);
+                }
+                s.end();
+            }
+            TExprKind::While(cond, body) => {
+                s.block(BlockType::Empty).loop_(BlockType::Empty);
+                self.expr(s, cond);
+                s.i32_eqz().br_if(1);
+                self.stmt(s, body);
+                s.br(0).end().end();
+            }
+            TExprKind::Match { scrut, local, arms } => {
+                self.expr(s, scrut);
+                s.local_set(*local);
+                s.block(block_type(e.ty)); // $done
+                for arm in arms {
+                    s.block(BlockType::Empty); // $next
+                    if !arm.pat.is_irrefutable() {
+                        self.test(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
+                        s.i32_eqz().br_if(0);
                     }
+                    self.bind(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
+                    if let Some(g) = &arm.guard {
+                        self.expr(s, g);
+                        s.i32_eqz().br_if(0);
+                    }
+                    self.branch(s, &arm.body, e.ty);
+                    s.br(1);
+                    s.end();
                 }
-                sink.end();
+                // The type checker proved the match exhaustive.
+                s.unreachable();
+                s.end();
             }
-            TStmt::While(cond, body) => {
-                // block $exit
-                //   loop $continue
-                //     br_if $exit (!cond)
-                //     body
-                //     br $continue
-                sink.block(BlockType::Empty);
-                sink.loop_(BlockType::Empty);
-                self.expr(sink, cond);
-                sink.i32_eqz();
-                sink.br_if(1);
-                for s in body {
-                    self.stmt(sink, s);
+            TExprKind::Return(v) => {
+                if let Some(v) = v {
+                    self.expr(s, v);
                 }
-                sink.br(0);
-                sink.end();
-                sink.end();
+                s.return_();
             }
-            TStmt::Return(value) => {
-                if let Some(v) = value {
-                    self.expr(sink, v);
+        }
+        if e.ty == Type::Never {
+            // Makes the operand stack polymorphic after diverging code.
+            s.unreachable();
+        }
+    }
+
+    /// Emits a branch body whose result must have the Wasm shape of `ty`.
+    fn branch(&self, s: &mut InstructionSink<'_>, body: &TExpr, ty: Type) {
+        if val_type(ty).is_none() {
+            self.stmt(s, body);
+        } else {
+            self.expr(s, body);
+        }
+    }
+
+    /// Pushes the value at `path` below the scrutinee in `local`. Every step of
+    /// the path except the last loads a pointer.
+    fn value(&self, s: &mut InstructionSink<'_>, local: u32, path: &[u32], ty: Type) {
+        s.local_get(local);
+        if let Some((last, init)) = path.split_last() {
+            for off in init {
+                s.i32_load(mem(*off, 2));
+            }
+            self.load(s, ty, *last);
+        }
+    }
+
+    /// Pushes an i32 that is 1 if the value at `path` matches `pat`.
+    fn test(
+        &self,
+        s: &mut InstructionSink<'_>,
+        pat: &TPat,
+        local: u32,
+        path: &mut Vec<u32>,
+        ty: Type,
+    ) {
+        match pat {
+            TPat::Wild | TPat::Bind(_) => {
+                s.i32_const(1);
+            }
+            TPat::Int(n) => {
+                self.value(s, local, path, ty);
+                s.i64_const(*n).i64_eq();
+            }
+            TPat::Bool(b) => {
+                self.value(s, local, path, ty);
+                if !b {
+                    s.i32_eqz();
                 }
-                sink.return_();
             }
-            TStmt::Expr(e) => {
-                self.expr(sink, e);
-                if e.ty != Type::Unit {
-                    sink.drop();
+            TPat::Ctor { tag, fields } => {
+                self.value(s, local, path, ty);
+                s.i32_load(mem(0, 2)).i32_const(*tag).i32_eq();
+                for (i, (sub, fty)) in fields.iter().enumerate() {
+                    if sub.is_irrefutable() {
+                        continue;
+                    }
+                    // Only look inside the fields once the tag is known to match.
+                    s.if_(BlockType::Result(ValType::I32));
+                    path.push(ENUM_HEADER + SLOT * i as u32);
+                    self.test(s, sub, local, path, *fty);
+                    path.pop();
+                    s.else_().i32_const(0).end();
                 }
             }
         }
     }
 
-    fn expr(&self, sink: &mut InstructionSink<'_>, expr: &TExpr) {
-        match &expr.kind {
-            TExprKind::Int(n) => {
-                sink.i64_const(*n);
+    /// Stores the values bound by `pat` (which is known to match) into their locals.
+    fn bind(
+        &self,
+        s: &mut InstructionSink<'_>,
+        pat: &TPat,
+        local: u32,
+        path: &mut Vec<u32>,
+        ty: Type,
+    ) {
+        match pat {
+            TPat::Bind(l) => {
+                self.value(s, local, path, ty);
+                s.local_set(*l);
             }
-            TExprKind::Bool(b) => {
-                sink.i32_const(*b as i32);
-            }
-            TExprKind::Local(idx) => {
-                sink.local_get(*idx);
-            }
-            TExprKind::Unary(UnOp::Neg, operand) => {
-                sink.i64_const(0);
-                self.expr(sink, operand);
-                sink.i64_sub();
-            }
-            TExprKind::Unary(UnOp::Not, operand) => {
-                self.expr(sink, operand);
-                sink.i32_eqz();
-            }
-            TExprKind::Binary(BinOp::And, lhs, rhs) => {
-                // Short-circuit: lhs ? rhs : false
-                self.expr(sink, lhs);
-                sink.if_(BlockType::Result(ValType::I32));
-                self.expr(sink, rhs);
-                sink.else_();
-                sink.i32_const(0);
-                sink.end();
-            }
-            TExprKind::Binary(BinOp::Or, lhs, rhs) => {
-                // Short-circuit: lhs ? true : rhs
-                self.expr(sink, lhs);
-                sink.if_(BlockType::Result(ValType::I32));
-                sink.i32_const(1);
-                sink.else_();
-                self.expr(sink, rhs);
-                sink.end();
-            }
-            TExprKind::Binary(op, lhs, rhs) => {
-                self.expr(sink, lhs);
-                self.expr(sink, rhs);
-                let is_bool = lhs.ty == Type::Bool;
-                match (op, is_bool) {
-                    (BinOp::Add, _) => sink.i64_add(),
-                    (BinOp::Sub, _) => sink.i64_sub(),
-                    (BinOp::Mul, _) => sink.i64_mul(),
-                    (BinOp::Div, _) => sink.i64_div_s(),
-                    (BinOp::Rem, _) => sink.i64_rem_s(),
-                    (BinOp::Lt, _) => sink.i64_lt_s(),
-                    (BinOp::Le, _) => sink.i64_le_s(),
-                    (BinOp::Gt, _) => sink.i64_gt_s(),
-                    (BinOp::Ge, _) => sink.i64_ge_s(),
-                    (BinOp::Eq, false) => sink.i64_eq(),
-                    (BinOp::Ne, false) => sink.i64_ne(),
-                    (BinOp::Eq, true) => sink.i32_eq(),
-                    (BinOp::Ne, true) => sink.i32_ne(),
-                    (BinOp::And | BinOp::Or, _) => unreachable!(),
-                };
-            }
-            TExprKind::Call(callee, args) => {
-                for a in args {
-                    self.expr(sink, a);
+            TPat::Ctor { fields, .. } => {
+                for (i, (sub, fty)) in fields.iter().enumerate() {
+                    path.push(ENUM_HEADER + SLOT * i as u32);
+                    self.bind(s, sub, local, path, *fty);
+                    path.pop();
                 }
-                sink.call(self.func_index(*callee));
             }
+            TPat::Wild | TPat::Int(_) | TPat::Bool(_) => {}
         }
     }
 }
 
-fn uses_builtin(stmts: &[TStmt], b: Builtin) -> bool {
-    fn in_expr(e: &TExpr, b: Builtin) -> bool {
-        match &e.kind {
-            TExprKind::Int(_) | TExprKind::Bool(_) | TExprKind::Local(_) => false,
-            TExprKind::Unary(_, x) => in_expr(x, b),
-            TExprKind::Binary(_, l, r) => in_expr(l, b) || in_expr(r, b),
-            TExprKind::Call(c, args) => {
-                *c == Callee::Builtin(b) || args.iter().any(|a| in_expr(a, b))
-            }
+fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
+    let any = |xs: &[TExpr]| xs.iter().any(|x| uses_builtin(x, b));
+    match &e.kind {
+        TExprKind::Int(_) | TExprKind::Bool(_) | TExprKind::Unit | TExprKind::Local(_) => false,
+        TExprKind::SetLocal(_, x) | TExprKind::Unary(_, x) | TExprKind::Load { obj: x, .. } => {
+            uses_builtin(x, b)
         }
+        TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
+            uses_builtin(l, b) || uses_builtin(r, b)
+        }
+        TExprKind::Call(c, args) => *c == Callee::Builtin(b) || any(args),
+        TExprKind::Alloc { fields, .. } => any(fields),
+        TExprKind::Block(stmts, tail) => {
+            any(stmts) || tail.as_ref().is_some_and(|t| uses_builtin(t, b))
+        }
+        TExprKind::If(c, t, e) => {
+            uses_builtin(c, b)
+                || uses_builtin(t, b)
+                || e.as_ref().is_some_and(|x| uses_builtin(x, b))
+        }
+        TExprKind::Match { scrut, arms, .. } => {
+            uses_builtin(scrut, b)
+                || arms.iter().any(|a| {
+                    uses_builtin(&a.body, b) || a.guard.as_ref().is_some_and(|g| uses_builtin(g, b))
+                })
+        }
+        TExprKind::Return(v) => v.as_ref().is_some_and(|x| uses_builtin(x, b)),
     }
-    stmts.iter().any(|s| match s {
-        TStmt::SetLocal(_, e) | TStmt::Expr(e) | TStmt::Return(Some(e)) => in_expr(e, b),
-        TStmt::Return(None) => false,
-        TStmt::If(c, t, e) => in_expr(c, b) || uses_builtin(t, b) || uses_builtin(e, b),
-        TStmt::While(c, body) => in_expr(c, b) || uses_builtin(body, b),
-    })
 }

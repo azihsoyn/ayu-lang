@@ -1,28 +1,47 @@
+//! Lexer with Go-style automatic statement termination.
+//!
+//! A newline ends a statement when the last token on the line could end an
+//! expression (an identifier, a literal, `)`, `]`, `}`, `return`, ...).
+//! Newlines inside `(...)` and `[...]` are ignored.
+
 use crate::error::{CompileError, Span};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Int(i64),
-    Ident(String),
+    /// `snake_case` name: values, functions, fields.
+    Lower(String),
+    /// `UpperCamel` name: types and constructors.
+    Upper(String),
     // keywords
     Fn,
     Pub,
     Let,
+    Var,
     If,
     Else,
+    Match,
     While,
     Return,
     True,
     False,
+    Struct,
+    Enum,
+    Underscore,
     // punctuation
     LParen,
     RParen,
     LBrace,
     RBrace,
+    LBracket,
+    RBracket,
     Comma,
     Colon,
+    /// An explicit `;` or an automatically inserted statement terminator.
     Semi,
+    Dot,
     Arrow,
+    FatArrow,
     // operators
     Plus,
     Minus,
@@ -48,19 +67,46 @@ pub struct Token {
     pub span: Span,
 }
 
+fn ends_statement(tok: &Tok) -> bool {
+    matches!(
+        tok,
+        Tok::Int(_)
+            | Tok::Lower(_)
+            | Tok::Upper(_)
+            | Tok::True
+            | Tok::False
+            | Tok::Underscore
+            | Tok::Return
+            | Tok::RParen
+            | Tok::RBracket
+            | Tok::RBrace
+    )
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
     let bytes = src.as_bytes();
-    let mut out = Vec::new();
+    let mut out: Vec<Token> = Vec::new();
+    // Stack of open brackets: b'(' , b'[' or b'{'.
+    let mut brackets: Vec<u8> = Vec::new();
     let mut i = 0;
     let mut line = 1;
     let mut col = 1;
+
+    let newline_significant =
+        |brackets: &Vec<u8>| !matches!(brackets.last(), Some(b'(') | Some(b'['));
 
     while i < bytes.len() {
         let c = bytes[i];
         let span = Span { line, col };
 
-        // whitespace
         if c == b'\n' {
+            if newline_significant(&brackets) && out.last().is_some_and(|t| ends_statement(&t.tok))
+            {
+                out.push(Token {
+                    tok: Tok::Semi,
+                    span,
+                });
+            }
             i += 1;
             line += 1;
             col = 1;
@@ -71,7 +117,6 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
             col += 1;
             continue;
         }
-        // line comment
         if c == b'/' && bytes.get(i + 1) == Some(&b'/') {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
@@ -107,13 +152,19 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
                 "fn" => Tok::Fn,
                 "pub" => Tok::Pub,
                 "let" => Tok::Let,
+                "var" => Tok::Var,
                 "if" => Tok::If,
                 "else" => Tok::Else,
+                "match" => Tok::Match,
                 "while" => Tok::While,
                 "return" => Tok::Return,
                 "true" => Tok::True,
                 "false" => Tok::False,
-                _ => Tok::Ident(word.to_string()),
+                "struct" => Tok::Struct,
+                "enum" => Tok::Enum,
+                "_" => Tok::Underscore,
+                w if w.as_bytes()[0].is_ascii_uppercase() => Tok::Upper(w.to_string()),
+                w => Tok::Lower(w.to_string()),
             };
             out.push(Token { tok, span });
             continue;
@@ -122,6 +173,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
         let two = |a: u8, b: u8| c == a && bytes.get(i + 1) == Some(&b);
         let (tok, len) = if two(b'-', b'>') {
             (Tok::Arrow, 2)
+        } else if two(b'=', b'>') {
+            (Tok::FatArrow, 2)
         } else if two(b'=', b'=') {
             (Tok::EqEq, 2)
         } else if two(b'!', b'=') {
@@ -140,9 +193,12 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
                 b')' => Tok::RParen,
                 b'{' => Tok::LBrace,
                 b'}' => Tok::RBrace,
+                b'[' => Tok::LBracket,
+                b']' => Tok::RBracket,
                 b',' => Tok::Comma,
                 b':' => Tok::Colon,
                 b';' => Tok::Semi,
+                b'.' => Tok::Dot,
                 b'+' => Tok::Plus,
                 b'-' => Tok::Minus,
                 b'*' => Tok::Star,
@@ -162,14 +218,30 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
             };
             (t, 1)
         };
+        match tok {
+            Tok::LParen => brackets.push(b'('),
+            Tok::LBracket => brackets.push(b'['),
+            Tok::LBrace => brackets.push(b'{'),
+            Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                brackets.pop();
+            }
+            _ => {}
+        }
         i += len;
         col += len;
         out.push(Token { tok, span });
     }
 
+    let span = Span { line, col };
+    if out.last().is_some_and(|t| ends_statement(&t.tok)) {
+        out.push(Token {
+            tok: Tok::Semi,
+            span,
+        });
+    }
     out.push(Token {
         tok: Tok::Eof,
-        span: Span { line, col },
+        span,
     });
     Ok(out)
 }

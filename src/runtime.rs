@@ -2,7 +2,14 @@
 
 use crate::trace::Recording;
 use anyhow::{Context, Result, anyhow, bail};
-use wasmtime::{Caller, Engine, Instance, Linker, Module, Store, Val, ValType};
+use std::num::NonZeroUsize;
+use wasmtime::{
+    Caller, Config, Engine, Instance, Linker, Module, ProfilingStrategy, Store, Val, ValType,
+};
+
+/// How many frames a trap's call path may record. Capturing happens only on a
+/// trap, so a large limit costs nothing on normal runs.
+const MAX_FRAMES: usize = 100_000;
 
 /// Host state: everything the program printed, in order, and the trace.
 #[derive(Debug, Default)]
@@ -19,12 +26,22 @@ pub struct RunOptions {
     pub echo: bool,
     /// Turn on the module's trace points and record them (SPEC §12.7).
     pub trace: bool,
+    /// Write a perf map for external profilers (see [`Runner::with_perf_map`]).
+    pub perf_map: bool,
 }
 
 /// Instantiates `wasm` and calls the exported function `name` with `args`.
 /// Returns the function's result (if any) and the host state.
 pub fn run(wasm: &[u8], name: &str, args: &[i64], echo: bool) -> Result<(Option<i64>, Host)> {
-    run_with(wasm, name, args, RunOptions { echo, trace: false })
+    run_with(
+        wasm,
+        name,
+        args,
+        RunOptions {
+            echo,
+            ..RunOptions::default()
+        },
+    )
 }
 
 /// Like [`run`], with options.
@@ -34,7 +51,7 @@ pub fn run_with(
     args: &[i64],
     options: RunOptions,
 ) -> Result<(Option<i64>, Host)> {
-    Runner::new(wasm)?.call(name, args, options)
+    Runner::with_perf_map(wasm, options.perf_map)?.call(name, args, options)
 }
 
 /// A compiled module. Compiling is the expensive part, so one runner serves
@@ -48,7 +65,19 @@ pub struct Runner {
 
 impl Runner {
     pub fn new(wasm: &[u8]) -> Result<Runner> {
-        let engine = Engine::default();
+        Self::with_perf_map(wasm, false)
+    }
+
+    /// With `perf_map`, Wasmtime writes `/tmp/perf-<pid>.map`, which names the
+    /// compiled code after the module's functions. `perf` (Linux), samply and
+    /// eBPF-based profilers read it, so samples show Ayu function names.
+    pub fn with_perf_map(wasm: &[u8], perf_map: bool) -> Result<Runner> {
+        let mut config = Config::new();
+        config.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
+        if perf_map {
+            config.profiler(ProfilingStrategy::PerfMap);
+        }
+        let engine = Engine::new(&config).map_err(|e| anyhow!("{e}"))?;
         let module = Module::new(&engine, wasm).map_err(|e| anyhow!("invalid module: {e}"))?;
         let mut linker = Linker::<Host>::new(&engine);
         linker
@@ -161,11 +190,56 @@ impl Runner {
         ];
         failed_site(&self.wasm, site, values).unwrap_or_else(|| {
             match e.downcast_ref::<wasmtime::Trap>() {
-                Some(trap) => format!("runtime error: {trap}"),
+                Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
                 None => format!("runtime error: {e}"),
             }
         })
     }
+}
+
+/// ` in fib <- main`: where a trap happened, innermost function first.
+fn call_path(e: &wasmtime::Error) -> String {
+    let Some(bt) = e.downcast_ref::<wasmtime::WasmBacktrace>() else {
+        return String::new();
+    };
+    let names = bt.frames().iter().filter_map(|f| f.func_name());
+    let path = format_path(names);
+    if bt.frames().len() >= MAX_FRAMES {
+        format!("{path} (only the innermost {MAX_FRAMES} calls were recorded)")
+    } else {
+        path
+    }
+}
+
+/// Joins function names, innermost first, collapsing repeats (`deep x9999`)
+/// and keeping at most a few groups.
+fn format_path<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    const MAX_GROUPS: usize = 8;
+    let mut groups: Vec<(&str, usize)> = Vec::new();
+    for n in names {
+        match groups.last_mut() {
+            Some((last, count)) if *last == n => *count += 1,
+            _ => groups.push((n, 1)),
+        }
+    }
+    if groups.is_empty() {
+        return String::new();
+    }
+    let mut parts: Vec<String> = groups
+        .iter()
+        .take(MAX_GROUPS)
+        .map(|(n, c)| {
+            if *c == 1 {
+                n.to_string()
+            } else {
+                format!("{n} x{c}")
+            }
+        })
+        .collect();
+    if groups.len() > MAX_GROUPS {
+        parts.push(format!("... {} more", groups.len() - MAX_GROUPS));
+    }
+    format!(" in {}", parts.join(" <- "))
 }
 
 /// A run that stopped on a trap: a failed contract or assertion, a hole, or a

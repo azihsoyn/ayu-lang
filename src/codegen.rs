@@ -27,7 +27,7 @@ use crate::types::{Ty, TyKind, Types};
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, CustomSection, EntityType, ExportKind, ExportSection,
     Function, FunctionSection, GlobalSection, GlobalType, ImportSection, InstructionSink, MemArg,
-    MemArgTarget, MemorySection, MemoryType, Module, TypeSection, ValType,
+    MemArgTarget, MemorySection, MemoryType, Module, NameMap, NameSection, TypeSection, ValType,
 };
 
 /// Global 0 holds the next free heap address. Address 0 is never handed out.
@@ -137,8 +137,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         trace,
         fn_site: 0,
     };
-    // Bodies of functions with `ensures` clauses, emitted after `alloc`.
-    let mut inner_bodies: Vec<(u32, Function)> = Vec::new();
+    // Bodies of functions with `ensures` clauses, emitted after `alloc`:
+    // (type, code, name).
+    let mut inner_bodies: Vec<(u32, Function, String)> = Vec::new();
 
     for (i, f) in program.funcs.iter().enumerate() {
         let ty = add_type(&mut types, &f.params, f.ret);
@@ -212,7 +213,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                     ctx.expr(&mut s, &f.body);
                     s.end();
                 }
-                inner_bodies.push((ty, inner));
+                inner_bodies.push((ty, inner, format!("{}.body", f.name)));
             }
             ctx.trace_point(&mut sink, false);
             sink.end();
@@ -225,10 +226,35 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     types.ty().function([ValType::I32], [ValType::I32]);
     functions.function(alloc_ty);
     codes.function(&alloc_function());
-    for (ty, body) in &inner_bodies {
+    for (ty, body, _) in &inner_bodies {
         functions.function(*ty);
         codes.function(body);
     }
+
+    // The name section: debuggers, profilers (perf maps, browser devtools) and
+    // Wasm backtraces show these names instead of function indices.
+    let mut names = NameMap::new();
+    let mut index = 0;
+    let mut name = |n: &str| {
+        names.append(index, n);
+        index += 1;
+    };
+    for b in &used_builtins {
+        name(&format!("{}.{}", b.effect().import_module(), b.name()));
+    }
+    if trace.is_some() {
+        name(&format!("{TRACE_MODULE}.enter"));
+        name(&format!("{TRACE_MODULE}.exit"));
+    }
+    for f in &program.funcs {
+        name(&f.name);
+    }
+    name("ayu.alloc");
+    for (_, _, n) in &inner_bodies {
+        name(n);
+    }
+    let mut name_section = NameSection::new();
+    name_section.functions(&names);
 
     memories.memory(MemoryType {
         minimum: 1,
@@ -289,6 +315,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     module.section(&globals);
     module.section(&exports);
     module.section(&codes);
+    module.section(&name_section);
     if !sites.is_empty() {
         module.section(&CustomSection {
             name: SITES_SECTION.into(),

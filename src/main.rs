@@ -6,7 +6,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage:
   ayu build <file.ayu> [-o <out.wasm>] [--no-trace]
-  ayu run <file.ayu> [function] [int args...] [--trace[=file]] [--profile[=file]]
+  ayu run <file.ayu> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map]
                                                 (function defaults to `main`)
   ayu test <file.ayu> [--json] [filter]         (run the file's `test` blocks)
   ayu check <file.ayu> [--json]                 (type-check, and report typed holes)
@@ -140,8 +140,10 @@ fn real_main() -> Result<()> {
             let (flags, rest) = split_flags(&args[1..]);
             let mut trace_file = None;
             let mut profile_file = None;
+            let mut perf_map = false;
             for f in flags {
                 match f.split_once('=') {
+                    None if f == "--perf-map" => perf_map = true,
                     None if f == "--trace" => trace_file = Some("trace.json".to_string()),
                     Some(("--trace", file)) => trace_file = Some(file.to_string()),
                     None if f == "--profile" => profile_file = Some("profile.folded".to_string()),
@@ -167,7 +169,14 @@ fn real_main() -> Result<()> {
             let options = ayu::runtime::RunOptions {
                 echo: true,
                 trace: tracing,
+                perf_map,
             };
+            if perf_map {
+                eprintln!(
+                    "perf map: /tmp/perf-{}.map names the compiled Ayu functions for perf, samply and eBPF profilers",
+                    std::process::id()
+                );
+            }
             let (result, host, failure) =
                 match ayu::runtime::run_with(&wasm, name, &int_args, options) {
                     Ok((result, host)) => (result, host, None),

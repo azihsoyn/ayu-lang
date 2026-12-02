@@ -905,8 +905,8 @@ use ayu::trace::Span;
 fn traced(src: &str, name: &str, args: &[i64]) -> Vec<Span> {
     let wasm = wasm(src);
     let options = RunOptions {
-        echo: false,
         trace: true,
+        ..RunOptions::default()
     };
     let (host, failure) = match run_with(&wasm, name, args, options) {
         Ok((_, host)) => (host, None),
@@ -1019,8 +1019,8 @@ fn tracing_is_off_unless_the_host_enables_it() {
     // A module built without trace points still runs, and records nothing.
     let wasm = wasm_no_trace(&example("fib"));
     let options = RunOptions {
-        echo: false,
         trace: true,
+        ..RunOptions::default()
     };
     let (result, host) = run_with(&wasm, "fib", &[10], options).unwrap();
     assert_eq!(result, Some(55));
@@ -1120,4 +1120,68 @@ fn caps_lists_trace_imports_apart_from_capabilities() {
         report.contains("observability (not a capability; only observes)"),
         "{report}"
     );
+}
+
+// ---------------------------------------------------------------- names
+
+#[test]
+fn functions_are_named_in_the_module() {
+    let wasm = wasm(&example("contracts"));
+    let mut names = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+        if let Ok(wasmparser::Payload::CustomSection(c)) = payload
+            && let wasmparser::KnownCustom::Name(reader) = c.as_known()
+        {
+            for sub in reader {
+                if let Ok(wasmparser::Name::Function(map)) = sub {
+                    for n in map {
+                        names.push(n.unwrap().name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(
+        names,
+        [
+            "ayu:stdio.print",
+            "ayu:trace.enter",
+            "ayu:trace.exit",
+            "max",
+            "clamp",
+            "fact",
+            "main",
+            "ayu.alloc",
+            "max.body",
+            "clamp.body",
+            "fact.body",
+        ]
+    );
+}
+
+#[test]
+fn traps_say_where_they_happened() {
+    let src = "
+fn a(n: Int) -> Int = b(n) + 1
+fn b(n: Int) -> Int = if n == 0 { 1 / n } else { a(n - 1) }
+pub fn main() -> Int = a(1)
+pub fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }
+fn id[T](x: T) -> T = x
+pub fn generic() -> Int = id(1) / 0";
+    let err = run(&wasm(src), "main", &[], false).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "runtime error: wasm trap: integer divide by zero in b <- a <- b <- a <- main"
+    );
+    let err = run(&wasm(src), "deep", &[100_000_000], false)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.starts_with("runtime error: wasm trap: call stack exhausted in deep x"),
+        "{err}"
+    );
+    let err = run(&wasm(src), "generic", &[], false)
+        .unwrap_err()
+        .to_string();
+    assert!(err.ends_with("in generic"), "{err}");
 }

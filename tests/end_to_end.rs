@@ -727,3 +727,156 @@ fn where_clauses_see_only_earlier_parameters() {
         "{report}"
     );
 }
+
+// ----------------------------------------------------------------- tests
+
+use ayu::runtime::{TestResult, run_tests, test_names};
+
+fn tests(src: &str) -> Vec<TestResult> {
+    let wasm = ayu::compile_tests(src).unwrap_or_else(|e| panic!("compile error: {e}"));
+    wasmparser::validate(&wasm).expect("generated module must validate");
+    run_tests(&wasm, "")
+}
+
+fn check_err(src: &str) -> String {
+    match ayu::check_mode(src, ayu::Mode::Test) {
+        Ok(_) => panic!("expected a compile error"),
+        Err(e) => e.to_string(),
+    }
+}
+
+fn failures(src: &str) -> Vec<(String, String)> {
+    tests(src)
+        .into_iter()
+        .filter_map(|r| r.failure.map(|f| (r.name, f)))
+        .collect()
+}
+
+#[test]
+fn example_tests_pass() {
+    for name in ["fib", "contracts"] {
+        let results = tests(&example(name));
+        assert!(!results.is_empty(), "{name} has tests");
+        assert!(results.iter().all(|r| r.failure.is_none()), "{results:?}");
+    }
+}
+
+#[test]
+fn tests_are_left_out_of_normal_builds() {
+    let src = "pub fn one() -> Int = 1\ntest \"one\" { assert_eq(one(), 1) }";
+    assert!(test_names(&wasm(src)).is_empty());
+    let wasm = ayu::compile_tests(src).unwrap();
+    assert_eq!(test_names(&wasm), ["one"]);
+    // A function named `test` is still allowed.
+    assert_eq!(
+        call("pub fn test(x: Int) -> Int = x", "test", &[3]),
+        Some(3)
+    );
+}
+
+#[test]
+fn assertion_failures_explain_themselves() {
+    let src = "
+fn add(a: Int, b: Int) -> Int = a + b + 1
+fn even(n: Int) -> Bool = n % 2 == 0
+test \"add\" { assert_eq(add(2, 2), 4) }
+test \"even\" { assert_eq(even(3), true) }
+test \"plain\" { assert(add(1, 1) == 2) }
+test \"passes\" { assert(even(2)) }";
+    assert_eq!(
+        failures(src),
+        [
+            (
+                "add".to_string(),
+                "assertion failed at 4:14 in test \"add\": left = 5, right = 4".to_string()
+            ),
+            (
+                "even".to_string(),
+                "assertion failed at 5:15 in test \"even\": left = false, right = true".to_string()
+            ),
+            (
+                "plain".to_string(),
+                "assertion failed at 6:16 in test \"plain\"".to_string()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn each_side_of_assert_eq_is_evaluated_once() {
+    let src = "
+fn show(x: Int) -> Int with Stdio { print(x); x }
+test \"once\" with Stdio { assert_eq(show(1), show(2)) }";
+    let results = tests(src);
+    assert_eq!(results[0].output, [1, 2]);
+    assert!(
+        results[0]
+            .failure
+            .as_ref()
+            .unwrap()
+            .contains("left = 1, right = 2")
+    );
+}
+
+#[test]
+fn tests_report_contracts_holes_and_traps() {
+    let src = "
+fn pos(n: Int where n > 0) -> Int = n
+test \"contract\" { let _ = pos(0) }
+test \"hole\" { let x: Int = ?todo; assert(x > 0) }
+test \"trap\" { let _ = 1 / 0 }";
+    let f = failures(src);
+    assert!(
+        f[0].1
+            .contains("precondition failed at 2:15: 'pos' requires n > 0"),
+        "{f:?}"
+    );
+    assert!(
+        f[1].1.contains("unfinished hole ?todo in test \"hole\""),
+        "{f:?}"
+    );
+    assert!(f[2].1.starts_with("runtime error"), "{f:?}");
+}
+
+#[test]
+fn tests_run_in_fresh_instances_and_keep_output() {
+    let src = "
+fn show(x: Int) with Stdio { print(x) }
+test \"a\" with Stdio { show(1); assert(false) }
+test \"b\" with Stdio { show(2) }";
+    let results = tests(src);
+    assert_eq!(results[0].output, [1]);
+    assert_eq!(results[1].output, [2]);
+    assert!(results[1].failure.is_none());
+    let line = results[0].to_json();
+    assert!(
+        line.starts_with(r#"{"test":"a","result":"fail","#),
+        "{line}"
+    );
+    assert!(line.contains(r#""output":[1]"#), "{line}");
+}
+
+#[test]
+fn test_errors() {
+    let err = check_err("test \"x\" { 1 }");
+    assert!(
+        err.contains("a test block must not produce a value"),
+        "{err}"
+    );
+    let err = check_err("test \"x\" { }\ntest \"x\" { }");
+    assert!(
+        err.contains("there is already a test named \"x\" (line 1)"),
+        "{err}"
+    );
+    let err = check_err("fn f() with Stdio { print(1) }\ntest \"x\" { f() }");
+    assert!(err.contains("which 'test \"x\"' does not declare"), "{err}");
+    assert!(
+        compile_err("fn f() -> Int { assert_eq(Nil, Nil); 1 }\nenum L { Nil }")
+            .contains("assert_eq does not support type L")
+    );
+    assert!(compile_err("fn assert(x: Bool) { }").contains("builtin"));
+    assert!(
+        compile_err("fn f(x: Int) -> Int requires assert(x > 0) = x")
+            .contains("not allowed in contracts")
+    );
+}

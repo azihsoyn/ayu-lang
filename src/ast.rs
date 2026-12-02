@@ -7,6 +7,9 @@ pub struct Program {
     pub items: Vec<Item>,
 }
 
+// Items are built once per program and never moved in bulk, so boxing the
+// large `Fn` variant would not pay for itself.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Item {
     Fn(FnDecl),
@@ -72,6 +75,8 @@ pub struct FnDecl {
     pub effects: Vec<(String, Span)>,
     /// `requires` and `ensures` clauses, in source order.
     pub contracts: Vec<Contract>,
+    /// For `test "name" { ... }`: the test's name. Tests are compiled only by `ayu test`.
+    pub test: Option<String>,
     pub body: Expr,
     pub span: Span,
 }

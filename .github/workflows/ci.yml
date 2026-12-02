@@ -40,3 +40,8 @@ jobs:
             echo "== $f"
             cargo run --quiet --locked -- run "$f"
           done
+      - name: Run the examples' test blocks
+        run: |
+          for f in examples/*.ayu; do
+            cargo run --quiet --locked -- test "$f"
+          done

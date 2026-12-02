@@ -509,9 +509,11 @@ Every command that reports problems accepts `--json`. Diagnostics from `check`, 
 
 ### 12.2 `test`
 
-Tests live next to the code, in the same file:
+Tests live in their own files, next to the code they test, as in Go: the tests for
+`fib.ayu` go in `fib_test.ayu`.
 
 ```
+// fib_test.ayu
 test "fib of small numbers" {
   assert_eq(fib(10), 55)
 }
@@ -526,9 +528,36 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 }
 ```
 
-- Inputs for `for` tests are generated from their types. Failing inputs are shrunk to a
+- **Test files.** A file whose name ends in `_test.ayu` belongs to the same package as the
+  files next to it (§13.1), so its tests can call private functions. Only test files may
+  contain `test` blocks, and they may also define helper functions used by the tests.
+  `ayu build`, `ayu caps` and every non-test command ignore test files completely.
+- **Running.** `ayu test fib.ayu` runs the tests in `fib_test.ayu`. `ayu test` on a
+  package runs the tests in all of its test files. Fixtures go in a `testdata/` directory,
+  which the build ignores.
+- **Why separate files.** The code stays short to read, for people and for models. A change
+  to tests never changes what the build depends on, so it does not invalidate the build
+  cache or show up in `ayu impact` for production code (§13.4). The capability report
+  (`ayu caps`) describes only what ships.
+- *(later)* External tests, like Go's `package foo_test`, that see only `pub` items, for
+  checking a package's public API the way its users will.
+- **Transition.** The compiler currently works on a single file, so for now `test` blocks
+  are accepted in ordinary files, and the examples keep their tests inline. Once test
+  files are implemented, a `test` block in an ordinary file becomes an error, with a fix
+  that moves it into the test file.
+- **Implemented so far:** `test "name" [with Caps] { ... }`, `assert(cond)` and
+  `assert_eq(left, right)` (for `Int` and `Bool`), and `ayu test <file> [--json] [filter]`.
+  A normal build leaves tests out entirely. Under `ayu test` each one is exported as
+  `test:<name>` and runs in a fresh instance. A test body must not produce a value.
+- Assertions fail like contracts (§7.1), through a site, with no import needed.
+  `assert_eq` also stores both sides in the exported globals `ayu_fail_left` and
+  `ayu_fail_right`. A failure therefore reads
+  `assertion failed at 4:14 in test "add": left = 5, right = 4`, followed by whatever the
+  test printed. `assert` and `assert_eq` need no capability and work in any function, but
+  not in contracts.
+- *(later)* Inputs for `for` tests are generated from their types. Failing inputs are shrunk to a
   minimal case, and the seed is printed.
-- Code blocks in doc comments (`///`) are run as tests too.
+- *(later)* Code blocks in doc comments (`///`) are run as tests too.
 - A test gets only the capabilities in its `with` clause. Everything else is denied by the
   test host.
 - Tests that use `Spawn` run under the deterministic scheduler and support `--explore` and
@@ -780,7 +809,9 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `requires` / `ensures` and `where` clauses, checked at run time
    - done: typed holes (`?name`) and the `check --json` hole report
    - SMT verification comes later (step 10)
-4. **Tests.** `test` blocks, `ayu test`, and property-based tests.
+4. **Tests.**
+   - done: `test` blocks, `assert` / `assert_eq`, `ayu test [--json]`
+   - remaining: property-based tests (`for x: T`), doc tests, and test caching (§13.5)
 5. **Tracing.** Function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace
    format), `--profile`, and OTLP export (§12.7). It comes before threads so that spans
    follow `spawn` from the start.

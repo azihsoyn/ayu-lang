@@ -161,8 +161,45 @@ impl Parser<'_> {
             Tok::Struct => self.struct_decl().map(Item::Struct),
             Tok::Enum => self.enum_decl().map(Item::Enum),
             Tok::Pub | Tok::Fn => self.fn_decl().map(Item::Fn),
-            _ => Err(self.unexpected("'fn', 'struct' or 'enum'")),
+            Tok::Lower(w) if w == "test" && matches!(self.peek_at(1), Tok::Str(_)) => {
+                self.test_decl().map(Item::Fn)
+            }
+            _ => Err(self.unexpected("'fn', 'struct', 'enum' or 'test'")),
         }
+    }
+
+    /// `test "name" [with Caps] { ... }`: a function with no parameters that
+    /// returns `()`.
+    fn test_decl(&mut self) -> PResult<FnDecl> {
+        let span = self.bump().span;
+        let Tok::Str(name) = self.bump().tok else {
+            unreachable!("checked by the caller")
+        };
+        let mut effects = Vec::new();
+        if self.eat(&Tok::With) {
+            loop {
+                effects.push(self.upper("a capability name such as Stdio")?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        let block = self.block()?;
+        Ok(FnDecl {
+            name: format!("test {name:?}"),
+            generics: Vec::new(),
+            public: false,
+            params: Vec::new(),
+            ret: None,
+            effects,
+            contracts: Vec::new(),
+            test: Some(name),
+            body: Expr {
+                span: block.span,
+                kind: ExprKind::Block(block),
+            },
+            span,
+        })
     }
 
     fn struct_decl(&mut self) -> PResult<StructDecl> {
@@ -336,6 +373,7 @@ impl Parser<'_> {
             ret,
             effects,
             contracts,
+            test: None,
             body,
             span,
         })
@@ -379,7 +417,12 @@ impl Parser<'_> {
             _ => return Ok(Stmt::Expr(self.expr()?)),
         };
         self.bump();
-        let (name, _) = self.lower("a variable name")?;
+        // `let _ = e` evaluates `e` and discards it. `_` can never be read back.
+        let name = if self.eat(&Tok::Underscore) {
+            "_".to_string()
+        } else {
+            self.lower("a variable name")?.0
+        };
         let ty = if self.eat(&Tok::Colon) {
             Some(self.ty()?)
         } else {

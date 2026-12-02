@@ -6,6 +6,7 @@ const USAGE: &str = "\
 usage:
   ayu build <file.ayu> [-o <out.wasm>]
   ayu run <file.ayu> [function] [int args...]   (function defaults to `main`)
+  ayu test <file.ayu> [--json] [filter]         (run the file's `test` blocks)
   ayu check <file.ayu> [--json]                 (type-check, and report typed holes)
   ayu caps <file.ayu>                           (capabilities of every function)";
 
@@ -42,7 +43,7 @@ fn real_main() -> Result<()> {
                 _ => bail!("{USAGE}"),
             };
             let src = std::fs::read_to_string(input).with_context(|| format!("reading {input}"))?;
-            let result = ayu::check(&src);
+            let result = ayu::check_mode(&src, ayu::Mode::Test);
             if json {
                 print!("{}", ayu::holes::json(input, &result));
                 if result.is_err() {
@@ -59,6 +60,60 @@ fn real_main() -> Result<()> {
                     "{input}: ok, with {} unfinished hole(s)",
                     program.holes.len()
                 );
+            }
+            Ok(())
+        }
+        Some("test") => {
+            let mut json = false;
+            let mut rest = Vec::new();
+            for a in &args[1..] {
+                if a == "--json" {
+                    json = true;
+                } else {
+                    rest.push(a.as_str());
+                }
+            }
+            let (input, filter) = match rest.as_slice() {
+                [input] => (*input, ""),
+                [input, filter] => (*input, *filter),
+                _ => bail!("{USAGE}"),
+            };
+            let src = std::fs::read_to_string(input).with_context(|| format!("reading {input}"))?;
+            let program = ayu::check_mode(&src, ayu::Mode::Test)
+                .map_err(|e| anyhow::anyhow!("{input}:{e}"))?;
+            let results = ayu::runtime::run_tests(&ayu::generate(&program), filter);
+            let failed = results.iter().filter(|r| r.failure.is_some()).count();
+            if json {
+                for r in &results {
+                    println!("{}", r.to_json());
+                }
+            } else {
+                for r in &results {
+                    let ms = r.elapsed.as_secs_f64() * 1000.0;
+                    match &r.failure {
+                        None => println!("ok    {} ({ms:.1}ms)", r.name),
+                        Some(msg) => {
+                            println!("FAIL  {} ({ms:.1}ms)", r.name);
+                            println!("      {msg}");
+                            if !r.output.is_empty() {
+                                let out: Vec<String> =
+                                    r.output.iter().map(i64::to_string).collect();
+                                println!("      printed: {}", out.join(" "));
+                            }
+                        }
+                    }
+                }
+                if results.is_empty() {
+                    println!("{input}: no tests");
+                } else {
+                    println!(
+                        "{input}: {} passed, {failed} failed",
+                        results.len() - failed
+                    );
+                }
+            }
+            if failed > 0 {
+                std::process::exit(1);
             }
             Ok(())
         }

@@ -407,3 +407,82 @@ fn generic_errors() {
     );
     assert!(err.contains("too many generic instantiations"), "{err}");
 }
+
+// ---------------------------------------------------------- capabilities
+
+#[test]
+fn capabilities_must_be_declared() {
+    let err = compile_err("fn helper() { print(1) }");
+    assert!(
+        err.contains("calling 'print' needs the capability Stdio, which 'helper' does not declare; add `with Stdio` to the signature of 'helper'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn capabilities_propagate_through_calls() {
+    let src =
+        "fn log(x: Int) with Stdio { print(x) }\nfn compute(x: Int) -> Int {\n  log(x)\n  x * 2\n}";
+    let err = compile_err(src);
+    assert!(
+        err.contains("calling 'log' needs the capability Stdio, which 'compute' does not declare"),
+        "{err}"
+    );
+    // Declaring it fixes the error, and extra capabilities are allowed.
+    let ok = "fn log(x: Int) with Stdio { print(x) }\npub fn compute(x: Int) -> Int with Stdio, Clock {\n  log(x)\n  x * 2\n}";
+    assert_eq!(call(ok, "compute", &[21]), Some(42));
+}
+
+#[test]
+fn capability_hint_extends_existing_clause() {
+    let err = compile_err("fn f() with Clock { print(1) }");
+    assert!(
+        err.contains("change its clause to `with Stdio, Clock`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn capability_names_are_checked() {
+    assert!(
+        compile_err("fn f() with Network {}")
+            .contains("unknown capability 'Network'; expected one of: Stdio, Fs, Net")
+    );
+    assert!(compile_err("fn f() with Net, Net {}").contains("capability 'Net' is listed twice"));
+}
+
+#[test]
+fn with_clause_can_start_on_the_next_line() {
+    let src = "pub fn f(x: Int) -> Int\n  with Stdio\n= {\n  print(x)\n  x + 1\n}";
+    assert_eq!(call(src, "f", &[1]), Some(2));
+}
+
+#[test]
+fn imports_are_named_after_capabilities() {
+    let wasm = wasm("pub fn main() with Stdio { print(1) }");
+    let imports: Vec<(String, String)> = wasmparser::Parser::new(0)
+        .parse_all(&wasm)
+        .filter_map(|p| match p {
+            Ok(wasmparser::Payload::ImportSection(r)) => Some(r),
+            _ => None,
+        })
+        .flat_map(|r| r.into_imports().map(|i| i.unwrap()))
+        .map(|i| (i.module.to_string(), i.name.to_string()))
+        .collect();
+    assert_eq!(
+        imports,
+        vec![("ayu:stdio".to_string(), "print".to_string())]
+    );
+}
+
+#[test]
+fn caps_report() {
+    let program = ayu::check(&example("generics")).unwrap();
+    let report = ayu::caps::report(&program);
+    assert!(
+        report.contains("main             with Stdio  (exported)"),
+        "{report}"
+    );
+    assert!(report.contains("length[Int]      pure"), "{report}");
+    assert!(report.contains("ayu:stdio.print  (Stdio)"), "{report}");
+}

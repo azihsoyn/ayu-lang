@@ -38,6 +38,15 @@ impl Parser {
         &self.tokens[(self.pos + n).min(self.tokens.len() - 1)].tok
     }
 
+    /// The first token after any statement terminators at the current position.
+    fn peek_past_semis(&self) -> &Tok {
+        let mut i = self.pos;
+        while self.tokens[i].tok == Tok::Semi {
+            i += 1;
+        }
+        &self.tokens[i].tok
+    }
+
     fn span(&self) -> Span {
         self.tokens[self.pos].span
     }
@@ -258,6 +267,23 @@ impl Parser {
         } else {
             None
         };
+        // The header may continue on the next line with `with ...` or `= ...`.
+        if self.peek() == &Tok::Semi && matches!(self.peek_past_semis(), Tok::With | Tok::Assign) {
+            self.skip_semis();
+        }
+        let mut effects = Vec::new();
+        if self.eat(&Tok::With) {
+            loop {
+                let (name, span) = self.upper("a capability name such as Stdio")?;
+                effects.push((name, span));
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            if self.peek() == &Tok::Semi && self.peek_past_semis() == &Tok::Assign {
+                self.skip_semis();
+            }
+        }
         let body = if self.eat(&Tok::Assign) {
             self.skip_semis();
             self.expr()?
@@ -274,6 +300,7 @@ impl Parser {
             public,
             params,
             ret,
+            effects,
             body,
             span,
         })

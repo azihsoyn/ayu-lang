@@ -16,7 +16,7 @@ pub fn fib_iter(n: Int) -> Int {
   a
 }
 
-pub fn main() {
+pub fn main() with Stdio {
   var i = 0
   while i <= 10 {
     print(fib(i))

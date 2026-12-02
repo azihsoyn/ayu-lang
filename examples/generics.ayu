@@ -51,7 +51,7 @@ fn head[T](xs: List[T]) -> Option[T] =
 
 fn swap[A, B](p: Pair[A, B]) -> Pair[B, A] = Pair { first: p.second, second: p.first }
 
-pub fn main() {
+pub fn main() with Stdio {
   let nums = Cons(1, Cons(2, Cons(3, Nil)))
   let flags = Cons(true, Cons(false, Nil))
 

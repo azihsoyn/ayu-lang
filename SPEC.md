@@ -32,6 +32,10 @@ toolchain command is `ayu`.
 
 ## 2. Design principles ("AI-native")
 
+- **Familiar surface, distinctive semantics.** The syntax deliberately looks like Rust,
+  MoonBit and Go, because models (and people) write familiar syntax correctly. What sets
+  Ayu apart is in the types and the toolchain, not in novel notation: capabilities,
+  contracts and holes, verified concurrency, and explainable builds.
 - **One obvious way.** No implicit conversions, no user-defined macros, and only a small,
   fixed set of operators that can be overloaded through traits.
 - **Signatures are documentation.** Top-level items need full type annotations. Inference
@@ -185,9 +189,15 @@ Rules:
   fn(T) -> U with e) -> List[U] with e`.
 - **Restricting a call.** `restrict Net { call_plugin(x) }` runs code with the effect taken
   away. This is how untrusted or AI-generated code is sandboxed in a single process.
-- **Minimal imports.** The compiler emits only the WASI imports needed by the effects that
-  remain after inference. Reading a `.wasm` file's import section is therefore an exact list
-  of what the program can touch. A host such as greent can enforce that list.
+- **Minimal imports.** The compiler emits only the host imports needed by the calls that are
+  actually made. Each import lives in a module named after its capability (`ayu:stdio`,
+  `ayu:net`, ...). Reading a `.wasm` file's import section is therefore an exact list of what
+  the program can touch. A host such as greent can enforce that list. `ayu caps` prints the
+  capabilities of every function and the resulting imports.
+- **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
+  `Env`, `Spawn`, `Ffi`) are checked. `Panic` and `Diverge` are reserved. They will be
+  tracked once the verifier can rule out traps and non-termination (roadmap step 9). Until
+  then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
   contracts, `decreases` clauses and theorems (§7). Purity includes termination.
 - **Custom effects** *(later)*. Users can declare their own effects with handlers, in the
@@ -434,6 +444,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
 | `ayu run` | Build and run with the bundled runner |
 | `ayu check [--verify] [--json]` | Type check, and optionally run the contract verifier |
+| `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
@@ -662,37 +673,39 @@ construction (compare `go test` caching, which relies on heuristics):
 
 ## 14. Roadmap
 
+The order puts each distinguishing feature in early, in a small form, so that real Ayu code
+shows what makes the language different. The features are then deepened afterwards.
+
 1. **Core language.**
-   - expression-based syntax with newline-terminated statements
-   - `struct`, `enum`, generics (monomorphized) and exhaustive `match`
-   - closures
-   - `Int`, `Float`, `Bool`, `Char` and `String`
-   - a lossless syntax tree, `fmt`, and `test` blocks
-   - all of this on linear memory with reference counting (single thread)
-2. **Packages and incremental builds.**
-   - directories as packages, `import`, and `ayu.toml` / `ayu.lock` with MVS
-   - the query-based compiler with a content-addressed cache
-   - `ayu deps` / `ayu why` / `ayu impact` (§13)
-   The compiler is restructured around queries early, while it is still small.
-3. **Effects.** `with` clauses, effect inference, and import minimization. Pure functions
-   only at this stage.
-4. **Threads.**
+   - done: expression-based syntax, `struct` / `enum`, exhaustive `match`, and generics
+   - remaining: closures, `Float` / `Char` / `String`, and reference counting
+2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
+   capabilities, and `ayu caps` (done). Later: `restrict`, and capability polymorphism once
+   closures exist.
+3. **Contracts and holes.**
+   - `requires` / `ensures` checked at run time first
+   - typed holes (`?name`) and the `check --json` hole report
+   - SMT verification comes later (step 9)
+4. **Tests.** `test` blocks, `ayu test`, and property-based tests.
+5. **Threads.**
    - shared memory and the wasi-threads module layout
    - `spawn`, `Task`, `scope`, `Chan`, `select`, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
    - the deterministic test shim, with record, replay and exploration (§8.5)
-   - capability budgets for dependencies (§13.2), and capability changes in `ayu impact`
-5. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
-6. **Traits.** Traits, `impl`, and the standard library (`List`, `Map`, `Option`, `Result`,
-   iterators).
-7. **Contracts and holes.** `requires` / `ensures` / `invariant` / `decreases`, an SMT
-   backend, typed holes, and the `check --json` hole report.
-   `lint` with its built-in rules, and the plugin API.
-8. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
-9. **Language server.** `ayu lsp`. Basic diagnostics and hover can start as soon as step 1
-   is done.
-10. **Proofs.** Theorems and tactics *(later)*.
+6. **Packages and incremental builds.**
+   - directories as packages, `import`, and `ayu.toml` / `ayu.lock` with MVS
+   - the query-based compiler with a content-addressed cache
+   - `ayu deps` / `ayu why` / `ayu impact` (§13)
+   - capability budgets for dependencies (§13.2)
+7. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
+8. **Traits and the standard library.** `List`, `Map`, `Option`, `Result`, iterators,
+   `fmt`, and `lint`.
+9. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
+   tracked effects.
+10. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
+11. **Language server.** `ayu lsp`.
+12. **Proofs.** Theorems and tactics *(later)*.
 
 ## 15. Open questions
 

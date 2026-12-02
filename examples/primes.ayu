@@ -14,7 +14,7 @@ fn is_prime(n: Int) -> Bool {
   true
 }
 
-pub fn main() {
+pub fn main() with Stdio {
   var n = 0
   while n < 50 {
     if is_prime(n) {

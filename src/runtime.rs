@@ -24,13 +24,17 @@ pub fn run(wasm: &[u8], name: &str, args: &[i64], echo: bool) -> Result<(Option<
     );
     let mut linker = <Linker<Host>>::new(&engine);
     linker
-        .func_wrap("env", "print", |mut caller: Caller<'_, Host>, v: i64| {
-            let host = caller.data_mut();
-            if host.echo {
-                println!("{v}");
-            }
-            host.output.push(v);
-        })
+        .func_wrap(
+            "ayu:stdio",
+            "print",
+            |mut caller: Caller<'_, Host>, v: i64| {
+                let host = caller.data_mut();
+                if host.echo {
+                    println!("{v}");
+                }
+                host.output.push(v);
+            },
+        )
         .map_err(|e| anyhow!("{e}"))?;
     let instance = linker
         .instantiate_and_start(&mut store, &module)

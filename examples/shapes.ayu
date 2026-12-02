@@ -28,7 +28,7 @@ fn describe(s: Shape) -> Int =
     Empty => 0
   }
 
-pub fn main() {
+pub fn main() with Stdio {
   let origin = Point { x: 0, y: 0 }
   let shapes = Cons(Circle(origin, 10), Cons(Rect(Point { x: 1, y: 2 }, 3, 4), Cons(Empty, Nil)))
   print(total_area(shapes))

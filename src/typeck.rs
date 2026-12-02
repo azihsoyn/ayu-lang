@@ -10,6 +10,7 @@
 //! unification. Signatures of top-level items are always written out.
 
 use crate::ast::*;
+use crate::effects::{Effect, Effects};
 use crate::error::{CompileError, Span};
 use crate::types::{Ty, TyKind, Types};
 use std::collections::HashMap;
@@ -49,7 +50,7 @@ pub struct VariantDef {
 pub const ENUM_HEADER: u32 = 8;
 pub const SLOT: u32 = 8;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Builtin {
     Print,
 }
@@ -72,6 +73,13 @@ impl Builtin {
     pub fn ret(self) -> Ty {
         match self {
             Builtin::Print => Types::UNIT,
+        }
+    }
+
+    /// The capability a call to this builtin needs. It also decides the Wasm import module.
+    pub fn effect(self) -> Effect {
+        match self {
+            Builtin::Print => Effect::Stdio,
         }
     }
 }
@@ -101,6 +109,8 @@ pub struct TFunc {
     pub export: bool,
     pub params: Vec<Ty>,
     pub ret: Ty,
+    /// Capabilities declared with `with`.
+    pub effects: Effects,
     /// Locals beyond the parameters, in index order.
     pub locals: Vec<Ty>,
     pub body: TExpr,
@@ -178,6 +188,7 @@ struct FnSig<'a> {
     /// May mention `Param(i)` for the function's type parameters.
     params: Vec<Ty>,
     ret: Ty,
+    effects: Effects,
 }
 
 struct Globals<'a> {
@@ -402,6 +413,26 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                     }
                     None => Types::UNIT,
                 };
+                let mut effects = Effects::NONE;
+                for (name, span) in &f.effects {
+                    let Some(e) = Effect::from_name(name) else {
+                        let all: Vec<&str> = Effect::ALL.iter().map(|e| e.name()).collect();
+                        return Err(CompileError::new(
+                            *span,
+                            format!(
+                                "unknown capability '{name}'; expected one of: {}",
+                                all.join(", ")
+                            ),
+                        ));
+                    };
+                    if effects.contains(e) {
+                        return Err(CompileError::new(
+                            *span,
+                            format!("capability '{name}' is listed twice"),
+                        ));
+                    }
+                    effects.insert(e);
+                }
                 if g.fn_names.insert(f.name.clone(), g.sigs.len()).is_some() {
                     return Err(CompileError::new(
                         f.span,
@@ -412,6 +443,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                     decl: f,
                     params,
                     ret,
+                    effects,
                 });
             }
         }
@@ -528,6 +560,46 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     }
 }
 
+/// Like [`for_each_child`], but read-only. Calls `f` on every direct sub-expression of `e` (including match arms).
+pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
+    match &e.kind {
+        TExprKind::Int(_) | TExprKind::Bool(_) | TExprKind::Unit | TExprKind::Local(_) => {}
+        TExprKind::SetLocal(_, x) | TExprKind::Unary(_, x) | TExprKind::Load { obj: x, .. } => f(x),
+        TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
+            f(l);
+            f(r);
+        }
+        TExprKind::Call(_, xs) | TExprKind::Alloc { fields: xs, .. } => xs.iter().for_each(f),
+        TExprKind::Block(xs, tail) => {
+            xs.iter().for_each(&mut *f);
+            if let Some(t) = tail {
+                f(t);
+            }
+        }
+        TExprKind::If(c, t, e) => {
+            f(c);
+            f(t);
+            if let Some(e) = e {
+                f(e);
+            }
+        }
+        TExprKind::Match { scrut, arms, .. } => {
+            f(scrut);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    f(g);
+                }
+                f(&a.body);
+            }
+        }
+        TExprKind::Return(v) => {
+            if let Some(v) = v {
+                f(v);
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------- function checker
 
 struct LocalVar {
@@ -547,6 +619,7 @@ struct FnChecker<'g, 'a> {
     concrete: bool,
     params: Vec<Ty>,
     ret: Ty,
+    effects: Effects,
     scopes: Vec<HashMap<String, LocalVar>>,
     local_types: Vec<Ty>,
     /// Name (None for compiler temporaries) and declaration site of each local,
@@ -581,6 +654,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             concrete,
             params,
             ret,
+            effects: sig.effects,
             scopes: vec![HashMap::new()],
             local_types: Vec::new(),
             local_info: Vec::new(),
@@ -630,6 +704,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             export: self.decl.public,
             params: self.params,
             ret: self.ret,
+            effects: self.effects,
             locals,
             body,
         };
@@ -986,7 +1061,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         .map(|p| self.types.subst(*p, &targs))
                         .collect();
                     let ret = self.types.subst(sret, &targs);
+                    let needed = sig.effects;
                     let args = self.args(name, &params, args, span)?;
+                    self.require(needed, name, span)?;
                     self.pending.push((fi, targs, span));
                     (
                         TExprKind::Call(Callee::Pending(self.pending.len() - 1), args),
@@ -994,6 +1071,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     )
                 } else if let Some(b) = Builtin::ALL.iter().find(|b| b.name() == name) {
                     let args = self.args(name, &b.params(), args, span)?;
+                    self.require(Effects::one(b.effect()), name, span)?;
                     (TExprKind::Call(Callee::Builtin(*b), args), b.ret())
                 } else {
                     return self.err(span, format!("unknown function '{name}'"));
@@ -1157,6 +1235,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Match(scrut, arms) => return self.match_expr(scrut, arms, span),
         };
         Ok(TExpr { kind, ty, span })
+    }
+
+    /// Checks that this function declares every capability in `needed`.
+    fn require(&self, needed: Effects, callee: &str, span: Span) -> Result<(), CompileError> {
+        let missing = needed.minus(self.effects);
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let fname = &self.decl.name;
+        let fix = if self.effects.is_empty() {
+            format!("add `with {missing}` to the signature of '{fname}'")
+        } else {
+            format!(
+                "change its clause to `with {}`",
+                self.effects.union(missing)
+            )
+        };
+        self.err(
+            span,
+            format!("calling '{callee}' needs the capability {missing}, which '{fname}' does not declare; {fix}"),
+        )
     }
 
     fn args(

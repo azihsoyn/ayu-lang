@@ -509,9 +509,11 @@ Every command that reports problems accepts `--json`. Diagnostics from `check`, 
 
 ### 12.2 `test`
 
-Tests live next to the code, in the same file:
+Tests live in their own files, next to the code they test, as in Go: the tests for
+`fib.ayu` go in `fib_test.ayu`.
 
 ```
+// fib_test.ayu
 test "fib of small numbers" {
   assert_eq(fib(10), 55)
 }
@@ -526,6 +528,23 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 }
 ```
 
+- **Test files.** A file whose name ends in `_test.ayu` belongs to the same package as the
+  files next to it (§13.1), so its tests can call private functions. Only test files may
+  contain `test` blocks, and they may also define helper functions used by the tests.
+  `ayu build`, `ayu caps` and every non-test command ignore test files completely.
+- **Running.** `ayu test fib.ayu` runs the tests in `fib_test.ayu`. `ayu test` on a
+  package runs the tests in all of its test files. Fixtures go in a `testdata/` directory,
+  which the build ignores.
+- **Why separate files.** The code stays short to read, for people and for models. A change
+  to tests never changes what the build depends on, so it does not invalidate the build
+  cache or show up in `ayu impact` for production code (§13.4). The capability report
+  (`ayu caps`) describes only what ships.
+- *(later)* External tests, like Go's `package foo_test`, that see only `pub` items, for
+  checking a package's public API the way its users will.
+- **Transition.** The compiler currently works on a single file, so for now `test` blocks
+  are accepted in ordinary files, and the examples keep their tests inline. Once test
+  files are implemented, a `test` block in an ordinary file becomes an error, with a fix
+  that moves it into the test file.
 - **Implemented so far:** `test "name" [with Caps] { ... }`, `assert(cond)` and
   `assert_eq(left, right)` (for `Int` and `Bool`), and `ayu test <file> [--json] [filter]`.
   A normal build leaves tests out entirely. Under `ayu test` each one is exported as

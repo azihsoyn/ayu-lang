@@ -44,6 +44,8 @@ cargo run -- run examples/shapes.ayu        # structs, enums and pattern matchin
 cargo run -- run examples/generics.ayu      # generic types and functions
 cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run time
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
+cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.perfetto.dev
+cargo run -- run examples/fib.ayu fib 25 --profile   # time per function, and folded stacks
 cargo run -- caps examples/generics.ayu     # what each function may touch
 cargo run -- check --json examples/fib.ayu  # type-check; report typed holes as JSON
 cargo run -- build examples/fib.ayu -o fib.wasm
@@ -89,12 +91,32 @@ abs.ayu: ok, with 1 unfinished hole(s)
 the same way, for example `postcondition failed at 2:3: 'abs' ensures result >= 0, but its
 result breaks it`. The verifier that proves contracts before the program runs comes later.
 
+Every program can be traced without changing its source. The compiler puts a trace point at
+the entry and exit of each function. They stay off until the host turns them on:
+
+```
+$ cargo run -q -- run examples/fib.ayu fib 25 --profile
+=> 75025
+profile: 14.801ms in 242785 calls
+        self        total      calls  function
+    14.801ms     14.801ms     242785  fib
+folded stacks written to profile.folded (for flame graph tools)
+
+$ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 cargo run -q -- run app.ayu
+trace: 3 spans exported to http://localhost:4318/v1/traces
+```
+
+If the program stops on a failed contract, assertion or hole, the spans it stopped in are
+marked as errors, and the innermost one carries the message.
+
 The output is a plain Wasm module, so it runs anywhere. For example, in Node.js:
 
 ```js
 const bytes = require("fs").readFileSync("fib.wasm");
 const { instance } = await WebAssembly.instantiate(bytes, {
   "ayu:stdio": { print: (v) => console.log(v) },
+  // Trace points; build with `--no-trace` to leave them out instead.
+  "ayu:trace": { enter() {}, exit() {} },
 });
 instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 ```

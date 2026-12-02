@@ -1,0 +1,66 @@
+// Generic data types and functions (monomorphized at compile time).
+
+enum Option[T] {
+  None
+  Some(T)
+}
+
+enum List[T] {
+  Nil
+  Cons(T, List[T])
+}
+
+struct Pair[A, B] {
+  first: A
+  second: B
+}
+
+fn unwrap_or[T](o: Option[T], default: T) -> T =
+  match o {
+    Some(x) => x
+    None => default
+  }
+
+fn length[T](xs: List[T]) -> Int =
+  match xs {
+    Nil => 0
+    Cons(_, rest) => 1 + length(rest)
+  }
+
+fn reverse[T](xs: List[T]) -> List[T] {
+  var acc = Nil
+  var cur = xs
+  var done = false
+  while !done {
+    match cur {
+      Nil => { done = true }
+      Cons(x, rest) => {
+        acc = Cons(x, acc)
+        cur = rest
+      }
+    }
+  }
+  acc
+}
+
+fn head[T](xs: List[T]) -> Option[T] =
+  match xs {
+    Nil => None
+    Cons(x, _) => Some(x)
+  }
+
+fn swap[A, B](p: Pair[A, B]) -> Pair[B, A] = Pair { first: p.second, second: p.first }
+
+pub fn main() {
+  let nums = Cons(1, Cons(2, Cons(3, Nil)))
+  let flags = Cons(true, Cons(false, Nil))
+
+  print(length(nums))                          // 3
+  print(length(flags))                         // 2
+  print(unwrap_or(head(reverse(nums)), -1))    // 3
+  print(unwrap_or(head(Nil), -1))              // -1
+
+  let p = swap(Pair { first: true, second: 42 })
+  print(p.first)                               // 42
+  print(if p.second { 1 } else { 0 })          // 1
+}

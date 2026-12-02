@@ -1,0 +1,96 @@
+//! Interned types.
+//!
+//! Every distinct type is stored once and referred to by a small copyable
+//! [`Ty`] handle, so types can be compared with `==` and hashed cheaply.
+
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Ty(u32);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TyKind {
+    Int,
+    Bool,
+    Unit,
+    /// The type of expressions that never produce a value (`return`, ...).
+    Never,
+    /// A struct or enum (index into the ADT table) applied to type arguments.
+    Adt(usize, Vec<Ty>),
+    /// The `n`-th type parameter of the enclosing generic item.
+    Param(u32),
+    /// An inference variable, local to one function body.
+    Var(u32),
+}
+
+pub struct Types {
+    kinds: Vec<TyKind>,
+    ids: HashMap<TyKind, Ty>,
+}
+
+impl Types {
+    pub const INT: Ty = Ty(0);
+    pub const BOOL: Ty = Ty(1);
+    pub const UNIT: Ty = Ty(2);
+    pub const NEVER: Ty = Ty(3);
+
+    pub fn new() -> Self {
+        let mut t = Types {
+            kinds: Vec::new(),
+            ids: HashMap::new(),
+        };
+        for k in [TyKind::Int, TyKind::Bool, TyKind::Unit, TyKind::Never] {
+            t.intern(k);
+        }
+        t
+    }
+
+    pub fn intern(&mut self, kind: TyKind) -> Ty {
+        if let Some(&ty) = self.ids.get(&kind) {
+            return ty;
+        }
+        let ty = Ty(self.kinds.len() as u32);
+        self.kinds.push(kind.clone());
+        self.ids.insert(kind, ty);
+        ty
+    }
+
+    pub fn kind(&self, ty: Ty) -> &TyKind {
+        &self.kinds[ty.0 as usize]
+    }
+
+    /// Replaces `Param(i)` with `args[i]` everywhere in `ty`.
+    pub fn subst(&mut self, ty: Ty, args: &[Ty]) -> Ty {
+        match self.kind(ty).clone() {
+            TyKind::Param(i) => args[i as usize],
+            TyKind::Adt(a, xs) => {
+                let xs = xs.iter().map(|x| self.subst(*x, args)).collect();
+                self.intern(TyKind::Adt(a, xs))
+            }
+            _ => ty,
+        }
+    }
+
+    /// How deeply type constructors are nested in `ty` (`Int` is 0, `List[Int]` is 1).
+    pub fn depth(&self, ty: Ty) -> usize {
+        match self.kind(ty) {
+            TyKind::Adt(_, xs) => 1 + xs.iter().map(|x| self.depth(*x)).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+
+    /// True if `ty` mentions an inference variable or a type parameter.
+    pub fn is_concrete(&self, ty: Ty) -> bool {
+        match self.kind(ty) {
+            TyKind::Param(_) | TyKind::Var(_) => false,
+            TyKind::Adt(_, xs) => xs.iter().all(|x| self.is_concrete(*x)),
+            _ => true,
+        }
+    }
+}
+
+impl Default for Types {
+    fn default() -> Self {
+        Self::new()
+    }
+}

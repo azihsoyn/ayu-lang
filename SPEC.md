@@ -11,7 +11,7 @@ toolchain command is `ayu`.
 
 1. **Compiles to WebAssembly with real multithreading.** Output is a standard
    [wasi-threads](https://github.com/WebAssembly/wasi-threads) module, so it runs 1:1 on any
-   wasi-threads host and M:N on a host that schedules guest threads as fibers (e.g. greent).
+   wasi-threads host and M:N on a host that schedules guest threads as fibers (e.g. [greent](https://github.com/azihsoyn/greent-wasmtime)).
 2. **Go-like simple concurrency.** `spawn`, channels and `select`, without `async`/`await` or
    function coloring.
 3. **Expressive types.** Algebraic data types, generics, traits, exhaustive pattern matching.

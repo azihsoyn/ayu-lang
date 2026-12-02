@@ -27,6 +27,8 @@ toolchain command is `ayu`.
    module imports only the host functions those effects need (§6).
 10. **Reproducible concurrency.** Thread interleavings can be recorded, replayed and
     systematically explored (§8.5).
+11. **Fast, explainable builds.** A content-addressed build cache with early cutoff, and
+    tools that show what depends on what (§13).
 
 ## 2. Design principles ("AI-native")
 
@@ -437,6 +439,8 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
 | `ayu fill` *(later)* | Fill in typed holes with a model and verify the result (§7.3) |
 | `ayu lsp` *(later)* | Language server over stdio (§12.6) |
+| `ayu deps` / `why` / `impact` | Dependency graph and impact of changes (§13.4) |
+| `ayu mod verify` / `vendor` | Dependency integrity and vendoring (§13.2) |
 
 Every command that reports problems accepts `--json`. Diagnostics from `check`, `lint` and
 `test` share one schema:
@@ -547,7 +551,116 @@ so it reports exactly the same diagnostics as `check` and `lint`.
 For AI agents, the same queries are also available without an editor through
 `check --json` and `ayu query` *(later)*.
 
-## 13. Roadmap
+## 13. Packages, builds and caching
+
+Goals:
+
+- Builds should feel instant, as in Go.
+- Every artifact is cached by content.
+- The toolchain always knows what depends on what, so it can say exactly what a change
+  affects.
+
+### 13.1 Packages and imports
+
+- **A package is a directory.** All `.ayu` files in a directory form one namespace, as in
+  Go. A project (one `ayu.toml`) contains one or more packages.
+- Imports name a package by path, and the last path segment is the default name:
+
+  ```
+  import "std/json"
+  import "github.com/azihsoyn/ayu-http" as http
+  ```
+
+- **Import cycles between packages are an error.** The package graph is a DAG. That is what
+  makes parallel and incremental builds simple.
+- Only `pub` items are visible to other packages.
+
+### 13.2 Dependencies
+
+```toml
+# ayu.toml
+[dependencies]
+http = { git = "https://github.com/azihsoyn/ayu-http", version = "1.4.0", caps = ["Net"] }
+json = { git = "https://github.com/example/ayu-json", version = "0.3.1" }    # caps = [] (pure)
+```
+
+- **Version resolution uses Minimal Version Selection**, as Go modules do. Builds are
+  reproducible without a solver, and the result is easy for humans and AIs to predict.
+- `ayu.lock` records the exact revision and a content hash of every dependency.
+  `ayu mod verify` re-checks the hashes. `ayu mod vendor` copies dependencies into the
+  project.
+- **Capability budgets.** `caps` lists the effects (§6.1) a dependency may use. The type
+  checker enforces this for every public function of the dependency. If an update makes a
+  dependency need a capability it was not granted, for example a JSON library that starts
+  using `Net`, the build fails and shows the call path that requires it.
+
+### 13.3 Build cache
+
+The compiler is organized as a graph of memoized queries, in the style of salsa or
+rust-analyzer: "parse this file", "type of this item", "interface of this package",
+"verify this function", "code for this function". Every query result is keyed by a hash of
+its inputs. Results are stored in a content-addressed cache (`$AYU_CACHE`, by default under
+the user cache directory), so they are reused across builds, branches and projects, like
+`GOCACHE`.
+
+What is cached:
+
+| Artifact | Key includes |
+| --- | --- |
+| Parsed and resolved package | compiler version, file contents |
+| **Package interface**: public types, signatures, effects, contracts, and generic bodies | the package itself, and the interfaces of its imports |
+| Type-checked IR, per item | the item's source, and the interface hashes it uses |
+| Verification result, per function | its body and contract, and the contracts of its callees |
+| Generic instantiation | the generic item's hash, and its type arguments |
+| Code, per package | the IR hashes, and the code generation flags |
+| Test result | the test's IR hash and its transitive dependencies, for cacheable tests only (§13.5) |
+
+**Early cutoff.** When a change to a package leaves its interface hash unchanged, the
+packages that import it are not checked again. They are only relinked. Editing a function
+body therefore rebuilds that function and repeats the link step, and nothing else. Because
+contracts are part of the interface, changing a contract correctly invalidates the
+verification of every caller.
+
+The same query graph runs inside `ayu lsp` (§12.6), so the editor and the command-line
+build share one incremental engine and one cache.
+
+### 13.4 Impact analysis
+
+The query graph is exposed as a tool, so humans and AI agents can ask what a change touches.
+
+| Command | Answers |
+| --- | --- |
+| `ayu deps [pkg]` | The package graph, or the item-level graph of one package |
+| `ayu why <a> <b>` | One shortest dependency path from item or package `a` to `b` |
+| `ayu impact [<rev>]` | What the working-tree changes (or changes since `<rev>`) affect |
+| `ayu test --affected [<rev>]` | Runs only the tests that the changes can affect |
+
+`ayu impact` classifies each changed item:
+
+- **body only**: the change stays inside the item. Only the item itself, and the tests
+  that reach it, are affected.
+- **interface**: the signature, effects or contract changed. Every direct user is listed,
+  together with whether it still type-checks and still verifies.
+- **capability change**: the set of effects an item needs grew or shrank. The change is
+  traced along the call graph up to `main`, the exported functions and the dependency
+  budgets. A pull request that quietly gives a function network access shows up here.
+
+All of these commands accept `--json`, in the same diagnostic and graph schema the rest of
+the toolchain uses.
+
+### 13.5 Cacheable tests
+
+Effects make it decidable which tests are deterministic, so test caching is safe by
+construction (compare `go test` caching, which relies on heuristics):
+
+- A test with no effects, or one whose `Clock` / `Random` effects are recorded by the
+  deterministic shim (§8.5), is cached by its inputs.
+- A test that uses `Fs`, `Net` or `Env` is never cached, unless it is replayed from a
+  recording.
+- Tests that use `Spawn` and run with `--explore N` are cached together with the seeds
+  they explored.
+
+## 14. Roadmap
 
 1. **Core language.**
    - expression-based syntax with newline-terminated statements
@@ -556,26 +669,32 @@ For AI agents, the same queries are also available without an editor through
    - `Int`, `Float`, `Bool`, `Char` and `String`
    - a lossless syntax tree, `fmt`, and `test` blocks
    - all of this on linear memory with reference counting (single thread)
-2. **Effects.** `with` clauses, effect inference, and import minimization. Pure functions
+2. **Packages and incremental builds.**
+   - directories as packages, `import`, and `ayu.toml` / `ayu.lock` with MVS
+   - the query-based compiler with a content-addressed cache
+   - `ayu deps` / `ayu why` / `ayu impact` (§13)
+   The compiler is restructured around queries early, while it is still small.
+3. **Effects.** `with` clauses, effect inference, and import minimization. Pure functions
    only at this stage.
-3. **Threads.**
+4. **Threads.**
    - shared memory and the wasi-threads module layout
    - `spawn`, `Task`, `scope`, `Chan`, `select`, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
    - the deterministic test shim, with record, replay and exploration (§8.5)
-4. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
-5. **Traits.** Traits, `impl`, and the standard library (`List`, `Map`, `Option`, `Result`,
+   - capability budgets for dependencies (§13.2), and capability changes in `ayu impact`
+5. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
+6. **Traits.** Traits, `impl`, and the standard library (`List`, `Map`, `Option`, `Result`,
    iterators).
-6. **Contracts and holes.** `requires` / `ensures` / `invariant` / `decreases`, an SMT
+7. **Contracts and holes.** `requires` / `ensures` / `invariant` / `decreases`, an SMT
    backend, typed holes, and the `check --json` hole report.
    `lint` with its built-in rules, and the plugin API.
-7. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
-8. **Language server.** `ayu lsp`. Basic diagnostics and hover can start as soon as step 1
+8. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
+9. **Language server.** `ayu lsp`. Basic diagnostics and hover can start as soon as step 1
    is done.
-9. **Proofs.** Theorems and tactics *(later)*.
+10. **Proofs.** Theorems and tactics *(later)*.
 
-## 14. Open questions
+## 15. Open questions
 
 - Integer overflow: trap (current choice) or wrap?
 - Should `Int` be arbitrary precision, like Lean's `Nat` and `Int`, for easier proofs, with

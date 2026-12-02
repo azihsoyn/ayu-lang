@@ -6,8 +6,18 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 wasm-encoder = "0.263.0"
-wasmi = "2.0.5"
 wasmparser = "0.263.0"
+# The runner. Only what it needs: compiling with Cranelift and running. Threads
+# and profiling are for wasi-threads and perf maps.
+wasmtime = { version = "51.0.0", default-features = false, features = [
+    "anyhow",
+    "cranelift",
+    "parallel-compilation",
+    "profiling",
+    "runtime",
+    "std",
+    "threads",
+] }
 
 [lib]
 name = "ayu"

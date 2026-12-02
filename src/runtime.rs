@@ -1,8 +1,8 @@
-//! Runs compiled modules with the `wasmi` interpreter and provides the host builtins.
+//! Runs compiled modules with Wasmtime and provides the host builtins.
 
 use crate::trace::Recording;
 use anyhow::{Context, Result, anyhow, bail};
-use wasmi::{Caller, Engine, Linker, Module, Store, Val};
+use wasmtime::{Caller, Engine, Instance, Linker, Module, Store, Val, ValType};
 
 /// Host state: everything the program printed, in order, and the trace.
 #[derive(Debug, Default)]
@@ -34,99 +34,138 @@ pub fn run_with(
     args: &[i64],
     options: RunOptions,
 ) -> Result<(Option<i64>, Host)> {
-    let engine = Engine::default();
-    let module = Module::new(&engine, wasm).map_err(|e| anyhow!("invalid module: {e}"))?;
-    let mut store = Store::new(
-        &engine,
-        Host {
-            output: Vec::new(),
-            echo: options.echo,
-            trace: options.trace.then(Recording::start),
-        },
-    );
-    let mut linker = <Linker<Host>>::new(&engine);
-    linker
-        .func_wrap(
-            "ayu:stdio",
-            "print",
-            |mut caller: Caller<'_, Host>, v: i64| {
-                let host = caller.data_mut();
-                if host.echo {
-                    println!("{v}");
-                }
-                host.output.push(v);
-            },
-        )
-        .map_err(|e| anyhow!("{e}"))?;
-    for (name, enter) in [("enter", true), ("exit", false)] {
+    Runner::new(wasm)?.call(name, args, options)
+}
+
+/// A compiled module. Compiling is the expensive part, so one runner serves
+/// many calls, each in a fresh instance.
+pub struct Runner {
+    engine: Engine,
+    module: Module,
+    linker: Linker<Host>,
+    wasm: Vec<u8>,
+}
+
+impl Runner {
+    pub fn new(wasm: &[u8]) -> Result<Runner> {
+        let engine = Engine::default();
+        let module = Module::new(&engine, wasm).map_err(|e| anyhow!("invalid module: {e}"))?;
+        let mut linker = Linker::<Host>::new(&engine);
         linker
             .func_wrap(
-                crate::codegen::TRACE_MODULE,
-                name,
-                move |mut caller: Caller<'_, Host>, site: i32| {
-                    if let Some(t) = &mut caller.data_mut().trace {
-                        t.record(site as u32, enter);
+                "ayu:stdio",
+                "print",
+                |mut caller: Caller<'_, Host>, v: i64| {
+                    let host = caller.data_mut();
+                    if host.echo {
+                        println!("{v}");
                     }
+                    host.output.push(v);
                 },
             )
             .map_err(|e| anyhow!("{e}"))?;
-    }
-    let instance = linker
-        .instantiate_and_start(&mut store, &module)
-        .map_err(|e| anyhow!("{e}"))?;
-    if options.trace
-        && let Some(g) = instance.get_global(&store, "ayu_trace")
-    {
-        g.set(&mut store, Val::I32(1)).map_err(|e| anyhow!("{e}"))?;
-    }
-    let func = instance
-        .get_func(&store, name)
-        .with_context(|| format!("no exported function named '{name}' (did you mark it `pub`?)"))?;
-
-    let ty = func.ty(&store);
-    if ty.params().len() != args.len() {
-        bail!(
-            "'{name}' takes {} argument(s), but {} were given",
-            ty.params().len(),
-            args.len()
-        );
-    }
-    // Every parameter is either int (i64) or bool (i32).
-    let inputs: Vec<Val> = ty
-        .params()
-        .iter()
-        .zip(args)
-        .map(|(t, a)| match t {
-            wasmi::ValType::I32 => Val::I32(*a as i32),
-            _ => Val::I64(*a),
+        for (name, enter) in [("enter", true), ("exit", false)] {
+            linker
+                .func_wrap(
+                    crate::codegen::TRACE_MODULE,
+                    name,
+                    move |mut caller: Caller<'_, Host>, site: i32| {
+                        if let Some(t) = &mut caller.data_mut().trace {
+                            t.record(site as u32, enter);
+                        }
+                    },
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+        Ok(Runner {
+            engine,
+            module,
+            linker,
+            wasm: wasm.to_vec(),
         })
-        .collect();
-    let mut outputs: Vec<Val> = ty
-        .results()
-        .iter()
-        .map(|t| Val::default_for_ty(*t))
-        .collect();
-    if let Err(e) = func.call(&mut store, &inputs, &mut outputs) {
-        let global = |name: &str| instance.get_global(&store, name).map(|g| g.get(&store));
+    }
+
+    /// Calls the exported function `name` in a fresh instance.
+    pub fn call(
+        &self,
+        name: &str,
+        args: &[i64],
+        options: RunOptions,
+    ) -> Result<(Option<i64>, Host)> {
+        let mut store = Store::new(
+            &self.engine,
+            Host {
+                output: Vec::new(),
+                echo: options.echo,
+                trace: options.trace.then(Recording::start),
+            },
+        );
+        let instance = self
+            .linker
+            .instantiate(&mut store, &self.module)
+            .map_err(|e| anyhow!("{e}"))?;
+        if options.trace
+            && let Some(g) = instance.get_global(&mut store, "ayu_trace")
+        {
+            g.set(&mut store, Val::I32(1)).map_err(|e| anyhow!("{e}"))?;
+        }
+        let func = instance.get_func(&mut store, name).with_context(|| {
+            format!("no exported function named '{name}' (did you mark it `pub`?)")
+        })?;
+
+        let ty = func.ty(&store);
+        if ty.params().len() != args.len() {
+            bail!(
+                "'{name}' takes {} argument(s), but {} were given",
+                ty.params().len(),
+                args.len()
+            );
+        }
+        // Every parameter is either int (i64) or bool (i32).
+        let inputs: Vec<Val> = ty
+            .params()
+            .zip(args)
+            .map(|(t, a)| match t {
+                ValType::I32 => Val::I32(*a as i32),
+                _ => Val::I64(*a),
+            })
+            .collect();
+        let mut outputs: Vec<Val> = ty.results().map(|_| Val::I64(0)).collect();
+        if let Err(e) = func.call(&mut store, &inputs, &mut outputs) {
+            let message = self.explain(&instance, &mut store, &e);
+            return Err(Failure {
+                message,
+                host: store.into_data(),
+            }
+            .into());
+        }
+        let result = outputs.first().map(|v| match v {
+            Val::I32(x) => *x as i64,
+            Val::I64(x) => *x,
+            other => panic!("unexpected result value {other:?}"),
+        });
+        Ok((result, store.into_data()))
+    }
+
+    /// Explains why a call trapped: a failed site, or a plain Wasm trap.
+    fn explain(&self, instance: &Instance, store: &mut Store<Host>, e: &wasmtime::Error) -> String {
+        let mut global = |name: &str| {
+            instance
+                .get_global(&mut *store, name)
+                .map(|g| g.get(&mut *store))
+        };
         let site = global("ayu_fail").and_then(|v| v.i32()).unwrap_or(0);
         let values = [
             global("ayu_fail_left").and_then(|v| v.i64()).unwrap_or(0),
             global("ayu_fail_right").and_then(|v| v.i64()).unwrap_or(0),
         ];
-        let msg = failed_site(wasm, site, values).unwrap_or_else(|| format!("runtime error: {e}"));
-        return Err(Failure {
-            message: msg,
-            host: store.into_data(),
-        }
-        .into());
+        failed_site(&self.wasm, site, values).unwrap_or_else(|| {
+            match e.downcast_ref::<wasmtime::Trap>() {
+                Some(trap) => format!("runtime error: {trap}"),
+                None => format!("runtime error: {e}"),
+            }
+        })
     }
-
-    let result = outputs.first().map(|v| match v {
-        Val::I32(x) => *x as i64,
-        Val::I64(x) => *x,
-        other => panic!("unexpected result value {other:?}"),
-    });
-    Ok((result, store.into_data()))
 }
 
 /// A run that stopped on a trap: a failed contract or assertion, a hole, or a
@@ -194,13 +233,18 @@ pub fn test_names(wasm: &[u8]) -> Vec<String> {
 
 /// Runs every test whose name contains `filter`, each in a fresh instance.
 pub fn run_tests(wasm: &[u8], filter: &str) -> Vec<TestResult> {
+    let runner = Runner::new(wasm);
     test_names(wasm)
         .into_iter()
         .filter(|n| n.contains(filter))
         .map(|name| {
             let start = std::time::Instant::now();
             let export = format!("{}{name}", crate::codegen::TEST_PREFIX);
-            let (failure, output) = match run(wasm, &export, &[], false) {
+            let result = match &runner {
+                Ok(r) => r.call(&export, &[], RunOptions::default()),
+                Err(e) => Err(anyhow!("{e}")),
+            };
+            let (failure, output) = match result {
                 Ok((_, host)) => (None, host.output),
                 Err(e) => match e.downcast::<Failure>() {
                     Ok(f) => (Some(f.message), f.host.output),

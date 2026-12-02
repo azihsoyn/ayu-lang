@@ -162,7 +162,10 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 - `src/parser.rs` — recursive descent parser with precedence climbing for binary operators
 - `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices
 - `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
-- `src/runtime.rs` — runs modules with [`wasmi`](https://crates.io/crates/wasmi) for the `run` command and tests
+- `src/effects.rs` — capability sets; `src/caps.rs` — the `ayu caps` report
+- `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers
+- `src/runtime.rs` — runs modules with [Wasmtime](https://wasmtime.dev) for `run` and `test` (the same engine greent builds on, and one that supports wasi-threads)
+- `src/trace.rs` — spans from trace points, the profile, and Chrome trace / OTLP output
 
 ## Development
 

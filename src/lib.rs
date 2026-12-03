@@ -121,6 +121,8 @@ fn item_names(item: &ast::Item) -> Vec<&str> {
         ast::Item::Enum(e) => std::iter::once(e.name.as_str())
             .chain(e.variants.iter().map(|v| v.name.as_str()))
             .collect(),
+        ast::Item::Trait(t) => vec![t.name.as_str()],
+        ast::Item::Impl(_) => Vec::new(),
     }
 }
 

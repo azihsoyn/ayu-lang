@@ -54,7 +54,8 @@ cargo run -- run examples/spawn.ayu         # `spawn f(x)` runs on a thread; fun
 cargo run -- run examples/chan.ayu          # channels: a pipeline, ping-pong, `for v in ch` and a worker stopped with `select`
 cargo run -- run examples/echo.ayu          # TCP echo server on localhost:8080, one task per connection (try `nc localhost 8080`)
 cargo run -- run examples/http.ayu          # HTTP server: parsing, routing with string patterns (try `curl localhost:8080/square/12`)
-cargo run -- run examples/wc.ayu -- README.md  # files and arguments (`Fs`, `Env`); counts like `wc`
+cargo run -- run examples/traits.ayu        # traits: `impl Ord` makes `<` and sorting work
+cargo run -- run examples/wc.ayu -- README.md   # files and arguments (`Fs`, `Env`); counts like `wc`
 cargo run -- run examples/packages/main.ayu # packages: `import "geometry"` loads the directory geometry/
 cargo run -- get github.com/owner/repo      # add a dependency (a git repo with v1.2.3 tags) to ayu.toml / ayu.lock
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks

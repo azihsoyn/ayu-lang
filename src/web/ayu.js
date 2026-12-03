@@ -329,8 +329,13 @@ function explain(module, instance) {
     case "assert":
       return `assertion failed at ${at} in ${who}`;
     case "assert_eq": {
+      if (text === "unshown") {
+        return `assertion failed at ${at} in ${who}: the two sides differ (implement Show for their type to see them)`;
+      }
       const show = (v) => {
         switch (text) {
+          case "shown":
+            return readString(instance.exports.memory, Number(v));
           case "Bool":
             return String(v !== 0n);
           case "Float":

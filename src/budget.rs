@@ -29,6 +29,8 @@ pub fn check(items: &[Item], deps: &[Dependency]) -> Result<(), CompileError> {
             Item::Fn(f) => (&f.package, f.span, &f.name),
             Item::Struct(s) => (&s.package, s.span, &s.name),
             Item::Enum(e) => (&e.package, e.span, &e.name),
+            Item::Trait(t) => (&t.package, t.span, &t.name),
+            Item::Impl(_) => continue,
         };
         let Some(dep) = module_of(package).and_then(|m| deps.iter().find(|d| d.path == m)) else {
             continue;
@@ -118,7 +120,8 @@ pub fn module_caps(dir: &Path, module: &str) -> Effects {
 fn public_caps(item: &Item) -> Effects {
     let mut caps = Effects::NONE;
     match item {
-        Item::Fn(f) if f.public && f.test.is_none() => {
+        // A method is reachable wherever its type is.
+        Item::Fn(f) if (f.public || f.owner.is_some()) && f.test.is_none() => {
             caps = names(f.effects.iter().map(|(n, _)| n.as_str()));
             if let Some(t) = &f.ret {
                 type_caps(t, &mut caps);
@@ -128,6 +131,11 @@ fn public_caps(item: &Item) -> Effects {
         Item::Enum(e) if e.public => {
             for v in &e.variants {
                 v.fields.iter().for_each(|(_, t)| type_caps(t, &mut caps));
+            }
+        }
+        Item::Trait(t) if t.public => {
+            for f in &t.methods {
+                caps = caps.union(names(f.effects.iter().map(|(n, _)| n.as_str())));
             }
         }
         _ => {}

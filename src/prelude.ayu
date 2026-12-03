@@ -435,3 +435,156 @@ fn random_int(lo: Int, hi: Int) -> Int with Random
 // A random Float from 0 up to, but not including, 1.
 fn random_float() -> Float with Random =
   random_int(0, 9007199254740992).to_float() / 9007199254740992.0
+
+// ---------------------------------------------------------------- traits
+//
+// `a == b` on a type other than a number, Char, Bool or String calls `a.eq(b)`;
+// `a < b` (and `<=`, `>`, `>=`) on a type other than a number or Char calls
+// `a.compare(b) < 0`; and `"${x}"` calls `x.to_string()`.
+
+trait Eq {
+  fn eq(self, other: Self) -> Bool
+  fn ne(self, other: Self) -> Bool = !self.eq(other)
+}
+
+// A total order: `compare` is negative, zero or positive.
+trait Ord {
+  fn compare(self, other: Self) -> Int
+  fn min(self, other: Self) -> Self = if self.compare(other) <= 0 { self } else { other }
+  fn max(self, other: Self) -> Self = if self.compare(other) >= 0 { self } else { other }
+}
+
+trait Show {
+  fn to_string(self) -> String
+}
+
+impl Eq for Int { fn eq(self, other: Int) -> Bool = self == other }
+impl Eq for Float { fn eq(self, other: Float) -> Bool = self == other }
+impl Eq for Char { fn eq(self, other: Char) -> Bool = self == other }
+impl Eq for Bool { fn eq(self, other: Bool) -> Bool = self == other }
+impl Eq for String { fn eq(self, other: String) -> Bool = self == other }
+
+impl Ord for Int {
+  fn compare(self, other: Int) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+}
+impl Ord for Float {
+  fn compare(self, other: Float) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+}
+impl Ord for Char {
+  fn compare(self, other: Char) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+}
+// By bytes, which for UTF-8 is by code points.
+impl Ord for String {
+  fn compare(self, other: String) -> Int {
+    let n = self.len()
+    let m = other.len()
+    var i = 0
+    var out = 0
+    while out == 0 && i < n && i < m {
+      out = self.byte_at(i) - other.byte_at(i)
+      i = i + 1
+    }
+    if out != 0 { out } else { n - m }
+  }
+}
+
+impl Show for Int { fn to_string(self) -> String = "${self}" }
+impl Show for Float { fn to_string(self) -> String = "${self}" }
+impl Show for Char { fn to_string(self) -> String = "${self}" }
+impl Show for Bool { fn to_string(self) -> String = "${self}" }
+impl Show for String { fn to_string(self) -> String = self }
+
+impl[T: Eq] Eq for Option[T] {
+  fn eq(self, other: Option[T]) -> Bool = match self {
+    Some(a) => match other { Some(b) => a.eq(b), None => false }
+    None => match other { Some(_) => false, None => true }
+  }
+}
+
+impl[T: Show] Show for Option[T] {
+  fn to_string(self) -> String = match self {
+    Some(x) => "Some(${x.to_string()})"
+    None => "None"
+  }
+}
+
+impl[T: Eq, E: Eq] Eq for Result[T, E] {
+  fn eq(self, other: Result[T, E]) -> Bool = match self {
+    Ok(a) => match other { Ok(b) => a.eq(b), Err(_) => false }
+    Err(a) => match other { Ok(_) => false, Err(b) => a.eq(b) }
+  }
+}
+
+impl[T: Show, E: Show] Show for Result[T, E] {
+  fn to_string(self) -> String = match self {
+    Ok(x) => "Ok(${x.to_string()})"
+    Err(e) => "Err(${e.to_string()})"
+  }
+}
+
+impl[T: Eq] Eq for List[T] {
+  fn eq(self, other: List[T]) -> Bool {
+    var a = self
+    var b = other
+    var same = true
+    var going = true
+    while going {
+      match a {
+        Nil => {
+          same = match b { Nil => true, Cons(_, _) => false }
+          going = false
+        }
+        Cons(x, xs) => match b {
+          Nil => {
+            same = false
+            going = false
+          }
+          Cons(y, ys) => if x.eq(y) {
+            a = xs
+            b = ys
+          } else {
+            same = false
+            going = false
+          }
+        }
+      }
+    }
+    same
+  }
+}
+
+// Lexicographic: by the first elements that differ, else by length.
+impl[T: Ord] Ord for List[T] {
+  fn compare(self, other: List[T]) -> Int {
+    var a = self
+    var b = other
+    var out = 0
+    var going = true
+    while going {
+      match a {
+        Nil => {
+          out = match b { Nil => 0, Cons(_, _) => -1 }
+          going = false
+        }
+        Cons(x, xs) => match b {
+          Nil => {
+            out = 1
+            going = false
+          }
+          Cons(y, ys) => {
+            out = x.compare(y)
+            going = out == 0
+            a = xs
+            b = ys
+          }
+        }
+      }
+    }
+    out
+  }
+}
+
+// `[1, 2, 3]`
+impl[T: Show] Show for List[T] {
+  fn to_string(self) -> String = "[" + self.map(fn(x: T) -> String { x.to_string() }).join(", ") + "]"
+}

@@ -1694,8 +1694,13 @@ fn failed_site(
             s.text
         ),
         "assert" => format!("assertion failed at {at} in {}", quoted(&s.func)),
+        "assert_eq" if s.text == "unshown" => format!(
+            "assertion failed at {at} in {}: the two sides differ (implement Show for their type to see them)",
+            quoted(&s.func)
+        ),
         "assert_eq" => {
             let mut show = |v: i64| match s.text.as_str() {
+                "shown" => read(v).unwrap_or_else(|| v.to_string()),
                 "Bool" => (v != 0).to_string(),
                 "Float" => format!("{:?}", f64::from_bits(v as u64)),
                 "Char" => format!("{:?}", char::from_u32(v as u32).unwrap_or('?')),

@@ -23,9 +23,58 @@ pub struct Import {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Item {
+    /// A function; also each method of an `impl` block (see [`Owner`]).
     Fn(FnDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
+    Trait(TraitDecl),
+    /// The header of an `impl` block. Its methods follow it as `Fn` items.
+    Impl(ImplDecl),
+}
+
+/// `impl[T: Show] Show for Box[T]`: what the block's methods share.
+#[derive(Debug, Clone)]
+pub struct ImplDecl {
+    pub generics: Vec<String>,
+    pub bounds: Vec<Vec<(String, Span)>>,
+    pub trait_name: Option<(String, Span)>,
+    pub self_ty: TypeExpr,
+    pub package: String,
+    /// Also each method's [`Owner::impl_span`].
+    pub span: Span,
+}
+
+/// `trait Show { fn to_string(self) -> String }`. Each method is a function
+/// whose first type parameter is `Self`, bounded by the trait; a method with
+/// a body is a default that impls may leave out.
+#[derive(Debug, Clone)]
+pub struct TraitDecl {
+    pub name: String,
+    pub public: bool,
+    pub package: String,
+    pub methods: Vec<FnDecl>,
+    pub span: Span,
+}
+
+/// What a method belongs to. The parser turns `impl[T] Show for Box[T] {
+/// fn to_string(self) -> String = ... }` into a function named
+/// `Box.to_string` with the type parameters `[T]`, whose `self` parameter
+/// has the type `Box[T]`.
+#[derive(Debug, Clone)]
+pub struct Owner {
+    /// The type the methods are for (`Self` in a trait).
+    pub self_ty: TypeExpr,
+    /// The trait implemented, for `impl Trait for Type`; the trait itself,
+    /// for a trait's own methods.
+    pub trait_name: Option<(String, Span)>,
+    pub method: String,
+    /// Whether the first parameter is `self`: else it is an associated
+    /// function, called as `Type.name(...)`.
+    pub has_self: bool,
+    /// A trait's method without a default body.
+    pub required: bool,
+    /// The first statement of its `impl` block: methods of one block share it.
+    pub impl_span: Span,
 }
 
 #[derive(Debug, Clone)]
@@ -46,6 +95,30 @@ impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
             TypeExpr::Named(_, _, s) | TypeExpr::Unit(s) | TypeExpr::Fn { span: s, .. } => *s,
+        }
+    }
+
+    /// The type with `Self` replaced by `with`.
+    pub fn replace_self(&self, with: &TypeExpr) -> TypeExpr {
+        match self {
+            TypeExpr::Named(n, args, _) if n == "Self" && args.is_empty() => with.clone(),
+            TypeExpr::Named(n, args, s) => TypeExpr::Named(
+                n.clone(),
+                args.iter().map(|a| a.replace_self(with)).collect(),
+                *s,
+            ),
+            TypeExpr::Unit(s) => TypeExpr::Unit(*s),
+            TypeExpr::Fn {
+                params,
+                ret,
+                effects,
+                span,
+            } => TypeExpr::Fn {
+                params: params.iter().map(|a| a.replace_self(with)).collect(),
+                ret: ret.as_ref().map(|r| Box::new(r.replace_self(with))),
+                effects: effects.clone(),
+                span: *span,
+            },
         }
     }
 }
@@ -92,6 +165,10 @@ pub struct Variant {
 pub struct FnDecl {
     pub name: String,
     pub generics: Vec<String>,
+    /// The traits each type parameter must implement: `[T: Show + Eq]`.
+    pub bounds: Vec<Vec<(String, Span)>>,
+    /// For a method: what it belongs to.
+    pub owner: Option<Owner>,
     /// Capability variables among the generics, lower-case: `fn map[T, U, e](...)`.
     pub effect_params: Vec<String>,
     pub public: bool,
@@ -172,6 +249,27 @@ pub enum BinOp {
     Ge,
     And,
     Or,
+}
+
+impl BinOp {
+    /// How the operator is written.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            BinOp::Add => "+",
+            BinOp::Sub => "-",
+            BinOp::Mul => "*",
+            BinOp::Div => "/",
+            BinOp::Rem => "%",
+            BinOp::Eq => "==",
+            BinOp::Ne => "!=",
+            BinOp::Lt => "<",
+            BinOp::Le => "<=",
+            BinOp::Gt => ">",
+            BinOp::Ge => ">=",
+            BinOp::And => "&&",
+            BinOp::Or => "||",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

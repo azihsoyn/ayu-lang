@@ -182,6 +182,10 @@ pub struct Options {
     /// imports, so the host's deterministic scheduler decides who runs
     /// (SPEC §8.5). Used by `ayu test`.
     pub sched: bool,
+    /// Report channel creation and every channel lock to `ayu:replay`
+    /// imports, so a run with threads can be recorded and replayed
+    /// (`crate::replay`). Used by `ayu run --record`.
+    pub record: bool,
 }
 
 impl Default for Options {
@@ -189,8 +193,21 @@ impl Default for Options {
         Options {
             trace: true,
             sched: false,
+            record: false,
         }
     }
+}
+
+/// The module of the record and replay hooks.
+pub const REPLAY_MODULE: &str = "ayu:replay";
+
+/// The `ayu:replay` imports, each taking a channel's address: `chan` when it
+/// is made, `lock` before taking its lock and `locked` once it holds it.
+#[derive(Clone, Copy)]
+struct ReplayImports {
+    chan: u32,
+    lock: u32,
+    locked: u32,
 }
 
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
@@ -303,6 +320,21 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     if sched.is_some() {
         import_count += 3;
     }
+    let replay = (threaded && options.record).then(|| {
+        let hook = add_type(&mut types, &[Types::BOOL], Types::UNIT);
+        for n in ["chan", "lock", "locked"] {
+            imports.import(REPLAY_MODULE, n, EntityType::Function(hook));
+        }
+        let first = import_count;
+        ReplayImports {
+            chan: first,
+            lock: first + 1,
+            locked: first + 2,
+        }
+    });
+    if replay.is_some() {
+        import_count += 3;
+    }
 
     // Trace points call `ayu:trace.enter(site)` / `exit(site)`, with one site
     // per function instance.
@@ -366,6 +398,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         scratch: 0,
         ret: Types::UNIT,
         sched,
+        replay,
         types: &program.types,
         import_count,
         alloc_index,
@@ -628,6 +661,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     if sched.is_some() {
         for n in ["wait", "notify", "yield"] {
             name(&format!("{SCHED_MODULE}.{n}"));
+        }
+    }
+    if replay.is_some() {
+        for n in ["chan", "lock", "locked"] {
+            name(&format!("{REPLAY_MODULE}.{n}"));
         }
     }
     if trace.is_some() {
@@ -1348,6 +1386,8 @@ struct Ctx<'a> {
     ret: Ty,
     /// The deterministic scheduler's imports, in test builds with threads.
     sched: Option<SchedImports>,
+    /// The record and replay hooks, in recording builds with threads.
+    replay: Option<ReplayImports>,
     /// Inside a `match` arm that may reuse its scrutinee: the reuse local and
     /// the number of fields of a constructor that fits in its memory.
     reuse: Option<(u32, usize)>,
@@ -1379,6 +1419,9 @@ impl Ctx<'_> {
 
     /// Takes the lock of the channel in local `ch`.
     fn lock(&self, s: &mut InstructionSink<'_>, ch: u32) {
+        if let Some(r) = self.replay {
+            s.local_get(ch).call(r.lock);
+        }
         s.block(BlockType::Empty).loop_(BlockType::Empty);
         s.local_get(ch)
             .i32_const(0)
@@ -1390,6 +1433,9 @@ impl Ctx<'_> {
         emit_wait(s, self.sched, CHAN_LOCK, false, WaitFor::Lock);
         s.drop().br(0);
         s.end().end();
+        if let Some(r) = self.replay {
+            s.local_get(ch).call(r.locked);
+        }
     }
 
     fn unlock(&self, s: &mut InstructionSink<'_>, ch: u32) {
@@ -2292,6 +2338,9 @@ impl Ctx<'_> {
                 s.local_get(tmp)
                     .i32_const(0)
                     .i32_store(mem(CHAN_CHANGES, 2));
+                if let Some(r) = self.replay {
+                    s.local_get(tmp).call(r.chan);
+                }
                 s.local_get(tmp);
             }
             TExprKind::Send {

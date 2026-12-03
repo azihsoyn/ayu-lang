@@ -897,7 +897,8 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     let mut instances: HashMap<Instance, usize> = HashMap::new();
     let mut queue: Vec<Instance> = Vec::new();
     for (i, sig) in g.sigs.iter().enumerate() {
-        if sig.decl.generics.is_empty() {
+        // Prelude functions are instantiated only when called.
+        if sig.decl.generics.is_empty() && !sig.decl.prelude {
             instances.insert((i, Vec::new()), queue.len());
             queue.push((i, Vec::new()));
         }
@@ -973,6 +974,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     let signatures = g
         .sigs
         .iter()
+        .filter(|sig| !sig.decl.prelude)
         .map(|sig| SigInfo {
             name: sig.decl.name.clone(),
             signature: signature_text(&types, &g.adts, sig),
@@ -1901,6 +1903,45 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         e(TExprKind::Block(vec![set], Some(Box::new(pick))), ty)
     }
 
+    /// The prelude function `name`, if the program has the prelude.
+    fn prelude_fn(&self, name: &str) -> Option<usize> {
+        self.g
+            .fn_names
+            .get(name)
+            .copied()
+            .filter(|&fi| self.g.sigs[fi].decl.prelude)
+    }
+
+    /// `obj.method(args)` as a call of the prelude function `name(obj, args)`.
+    fn prelude_method(
+        &mut self,
+        name: &str,
+        obj: TExpr,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let fi = self.prelude_fn(name).expect("a prelude function");
+        let sig = &self.g.sigs[fi];
+        let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
+        let (sparams, sret, effects) = (sig.params.clone(), sig.ret, sig.effects);
+        let params: Vec<Ty> = sparams
+            .iter()
+            .map(|p| self.types.subst(*p, &targs))
+            .collect();
+        let ret = self.types.subst(sret, &targs);
+        self.expect(params[0], &obj, span)?;
+        let mut all = vec![obj];
+        all.extend(self.args(method, &params[1..], args, span)?);
+        self.require(effects, method, span)?;
+        self.pending.push((fi, targs, span));
+        Ok(TExpr {
+            kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
+            ty: ret,
+            span,
+        })
+    }
+
     /// `Some(value)` or `None` of type `Option[inner]`.
     fn option(&mut self, inner: Ty, value: Option<TExpr>, span: Span) -> TExpr {
         let ty = self.types.intern(TyKind::Adt(OPTION, vec![inner]));
@@ -2303,10 +2344,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     {
                         return self.string_method(obj, method, args, span);
                     }
+                    _ if oty == Types::STRING
+                        && self.prelude_fn(&format!("string_{method}")).is_some() =>
+                    {
+                        return self.prelude_method(
+                            &format!("string_{method}"),
+                            obj,
+                            method,
+                            args,
+                            span,
+                        );
+                    }
                     _ if primitive => {
                         let n = self.name(oty);
                         let has = if oty == Types::STRING {
-                            "len(), find(s), contains(s), starts_with(s), ends_with(s), slice(from, to), trim(), to_int() and to_string()"
+                            "len(), find(s), contains(s), starts_with(s), ends_with(s), slice(from, to), split(sep), trim(), to_int() and to_string()"
                         } else {
                             "to_string()"
                         };
@@ -2346,6 +2398,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         span,
                     };
                     return Ok(self.net_result(b, call, span));
+                }
+                if let TyKind::Adt(a, _) = self.types.kind(oty)
+                    && self.g.adts[*a].name == "List"
+                    && self.prelude_fn("list_len").is_some()
+                {
+                    let name = format!("list_{method}");
+                    if self.prelude_fn(&name).is_some() {
+                        return self.prelude_method(&name, obj, method, args, span);
+                    }
+                    let n = self.name(oty);
+                    return self.err(
+                        span,
+                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), map(f), filter(f), fold(init, f) and join(sep)"),
+                    );
                 }
                 let (adt, targs) = match self.types.kind(oty) {
                     TyKind::Adt(a, xs) if *a == TASK || *a == CHAN => (*a, xs.clone()),

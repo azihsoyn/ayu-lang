@@ -2306,3 +2306,101 @@ fn question_mark_errors() {
         assert!(err.contains(want), "{src}\n=> {err}");
     }
 }
+
+// ------------------------------------------------------ prelude and List
+
+#[test]
+fn list_methods_and_split() {
+    let src = std::fs::read_to_string("tests/data/lists.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "4",
+            "[4, 3, 2, 1]",
+            "[10, 20, 30, 40]",
+            "[2, 4]",
+            "10",
+            "3",
+            "-1",
+            "-1",
+            "4",
+            "[a|b||c]",
+            "[no separator]",
+            "[]",
+            "[abc]",
+            "Host,Accept,User-Agent",
+        ]
+    );
+    let wasm = wasm(&src);
+    // A million elements: the prelude loops, so the stack does not overflow.
+    assert_eq!(
+        run(&wasm, "long", &[1_000_000], false).unwrap().0,
+        Some(500_000)
+    );
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 10);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 10_000);
+    assert_eq!(small, 80);
+    assert_eq!(
+        large,
+        (0..10_000i64)
+            .map(|i| 3 + i.to_string().len() as i64 + 4)
+            .sum::<i64>()
+    );
+    assert_eq!(pages_small, pages_large);
+}
+
+#[test]
+fn the_prelude_is_compiled_only_when_used() {
+    let names = |src: &str| -> Vec<String> {
+        ayu::check(src)
+            .unwrap()
+            .funcs
+            .iter()
+            .map(|f| f.name.clone())
+            .collect()
+    };
+    assert_eq!(names("pub fn f() -> Int = 1"), ["f"]);
+    assert_eq!(
+        names("pub fn f() -> Int = \"a b\".split(\" \").len()"),
+        [
+            "f",
+            "string_split",
+            "list_len[String]",
+            "list_reverse[String]"
+        ]
+    );
+}
+
+#[test]
+fn programs_may_define_prelude_names() {
+    // A program's own List (here not generic) replaces the prelude's.
+    let src = "enum List { Nil, Cons(Int, List) }\nfn len(xs: List) -> Int = match xs { Nil => 0, Cons(_, t) => 1 + len(t) }\npub fn f() -> Int = len(Cons(1, Cons(2, Nil)))";
+    assert_eq!(call(src, "f", &[]), Some(2));
+    // So does a function with a prelude function's name; then the prelude
+    // (and its methods) is left out.
+    let src = "fn list_len(n: Int) -> Int = n\npub fn f() -> Int = list_len(7)";
+    assert_eq!(call(src, "f", &[]), Some(7));
+    let err =
+        compile_err("fn list_len(n: Int) -> Int = n\npub fn f() -> Int = \"a\".split(\",\").len()");
+    assert!(err.contains("has no method 'split'"), "{err}");
+}
+
+#[test]
+fn list_method_errors() {
+    let err = compile_err("pub fn f() -> Int = Cons(1, Nil).size()");
+    assert!(
+        err.contains("type List[Int] has no method 'size'; it has len(), reverse()"),
+        "{err}"
+    );
+    let err = compile_err("pub fn f() -> String = Cons(1, Nil).join(\",\")");
+    assert!(
+        err.contains("expected List[String], found List[Int]"),
+        "{err}"
+    );
+    let err = compile_err("pub fn f() -> Int = Cons(1, Nil).map(fn(x: Int) -> Int { x }).get()");
+    assert!(err.contains("'get' takes 1 argument"), "{err}");
+    // Typed holes do not list prelude functions as callable.
+    let report = ayu::holes::report(&ayu::check("fn f() -> Int { ?todo }").unwrap(), "t.ayu");
+    assert!(!report.contains("list_"), "{report}");
+}

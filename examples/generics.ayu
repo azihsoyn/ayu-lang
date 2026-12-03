@@ -1,10 +1,7 @@
 // Generic data types and functions (monomorphized at compile time).
-// `enum Option[T] { None, Some(T) }` is built in.
-
-enum List[T] {
-  Nil
-  Cons(T, List[T])
-}
+// `enum Option[T] { None, Some(T) }` and `enum List[T] { Nil, Cons(T, List[T]) }`
+// are built in (the prelude also gives List methods such as `xs.len()`); the
+// functions below show how such functions are written.
 
 struct Pair[A, B] {
   first: A

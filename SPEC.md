@@ -89,11 +89,26 @@ values; `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on 
 as quoted text. Methods for parsing text: `find(p) -> Option[Int]`, `contains(p)`,
 `starts_with(p)`, `ends_with(p)`, `slice(from, to)` (byte offsets, clamped to the string,
 so it never fails), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (an optional
-sign and decimal digits, within `Int`). Byte offsets can split a UTF-8 character; `Char`
+sign and decimal digits, within `Int`), and `split(sep) -> List[String]`. Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
-are never freed. Next: `split` (with a built-in `List`), iteration by `Char`, and `Char` and `Float`
-themselves.
+are never freed. Next: iteration by `Char`, and `Char` and `Float` themselves.
+
+**The prelude (implemented).** Part of the standard library is written in Ayu, in
+`src/prelude.ayu`, and added to every program: `enum List[T] { Nil, Cons(T, List[T]) }` and
+the functions behind methods of built-in types. `xs.m(args)` on a `List` calls the prelude
+function `list_m(xs, args)`, and `s.m(args)` on a `String` that the compiler does not
+implement itself calls `string_m(s, args)`. So far: `xs.len()`, `reverse()`, `get(i) ->
+Option[T]`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`) and
+`s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
+stack.
+- Prelude functions are instantiated only when called, so a program pays only for what it
+  uses, and typed holes do not list them.
+- A program that defines one of the prelude's names (a `List` of its own, `Nil`, or a
+  function `list_len`) keeps its own definitions, and the prelude is left out.
+- Until capability polymorphism (§5), `map`, `filter` and `fold` take pure functions.
+- With traits (step 9) these become trait methods, and the prelude grows into the
+  standard library.
 
 User-defined types:
 

@@ -1915,3 +1915,48 @@ fn reference_counting_on_explored_schedules() {
     assert_eq!(r[0].failure, None);
     assert_eq!(r[0].schedules, 50);
 }
+
+#[test]
+fn reused_memory_is_zeroed_for_new_tasks() {
+    // A task allocated in the memory of a freed string of the same size must
+    // not see the string's bytes as its state or result.
+    let wasm = wasm(&std::fs::read_to_string("tests/data/reuse_task.ayu").unwrap());
+    for _ in 0..5 {
+        let (result, _) = run(&wasm, "reuse", &[], false).unwrap();
+        assert_eq!(result, Some(50 * (44 + 610)));
+    }
+}
+
+#[test]
+fn tasks_and_channels_are_freed() {
+    // A finished task is freed once the spawn's value, the school and the
+    // thread have all let go of it; it must not be reused before then.
+    let src = r#"
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+fn pair(n: Int) -> Int with Spawn {
+  let a = spawn fib(n)
+  let b = school { spawn fib(n + 1) }
+  a.join() + b.join()
+}
+fn relay(n: Int) -> Int with Spawn {
+  let c = chan(1)
+  spawn send_twice(c, n)
+  (c.recv() + c.recv()).len()
+}
+fn send_twice(c: Chan[String], n: Int) with Spawn { c.send("${n}"); c.send("ab") }
+pub fn many(rounds: Int) -> Int with Spawn {
+  var total = 0
+  var i = 0
+  while i < rounds { total = total + pair(10) + relay(i % 10); i = i + 1 }
+  total
+}
+"#;
+    let wasm = wasm(src);
+    let pages = |rounds: i64| {
+        let (result, host) = run(&wasm, "many", &[rounds], false).unwrap();
+        assert_eq!(result, Some(rounds * (55 + 89 + 3)));
+        host.memory_pages
+    };
+    let small = pages(20);
+    assert_eq!(pages(2_000), small, "tasks or channels were not freed");
+}

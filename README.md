@@ -151,7 +151,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 
 Current limitations:
 
-- Heap objects are reference counted and freed, except in programs that use threads, which do not free yet (SPEC §9).
+- Heap objects are reference counted and freed (atomically in programs with threads). `Task` and `Chan` objects are not freed yet (SPEC §9).
 - The exhaustiveness check is conservative. A variant counts as covered only by an arm whose
   field patterns are all wildcards or bindings, so nested refutable patterns need a fallback arm.
 - There are no closures, strings or floats yet. `==` works only on `Int` and `Bool`.

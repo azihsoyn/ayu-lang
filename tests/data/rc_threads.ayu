@@ -1,0 +1,54 @@
+enum List[T] { Nil, Cons(T, List[T]) }
+
+fn build(n: Int, tag: String) -> List[String] {
+  var acc = Nil
+  var i = 0
+  while i < n { acc = Cons("${tag}-${i}", acc); i = i + 1 }
+  acc
+}
+
+fn total_len(xs: List[String]) -> Int {
+  var t = 0
+  var cur = xs
+  var go = true
+  while go {
+    match cur {
+      Nil => go = false,
+      Cons(s, rest) => { t = t + s.len(); cur = rest },
+    }
+  }
+  t
+}
+
+// Each worker builds strings, sends a shared list through a channel and
+// keeps using its own reference while the receiver uses another.
+fn worker(id: Int, rounds: Int, out: Chan[List[String]], done: Chan[Int]) with Spawn {
+  var r = 0
+  var sum = 0
+  while r < rounds {
+    let xs = build(10, "w${id}")
+    out.send(xs)
+    sum = sum + total_len(xs)
+    r = r + 1
+  }
+  done.send(sum)
+}
+
+pub fn stress(rounds: Int) -> Int with Spawn {
+  let out = chan(4)
+  let done = chan(4)
+  spawn worker(1, rounds, out, done)
+  spawn worker(2, rounds, out, done)
+  spawn worker(3, rounds, out, done)
+  var got = 0
+  var i = 0
+  while i < 3 * rounds {
+    got = got + total_len(out.recv())
+    i = i + 1
+  }
+  got + done.recv() + done.recv() + done.recv()
+}
+
+test "shared lists stay intact on every schedule" with Spawn {
+  assert_eq(stress(20), 4800)
+}

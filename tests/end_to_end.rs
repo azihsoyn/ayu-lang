@@ -1881,3 +1881,37 @@ fn reference_counting_edge_cases() {
     assert_eq!((small, large), (expected(100), expected(10_000)));
     assert_eq!(pages_small, pages_large);
 }
+
+#[test]
+fn reference_counting_across_threads() {
+    // Lists of strings go through a channel while the sender keeps using
+    // them, on three threads at once. Counts change atomically, and the
+    // free lists are shared under a lock.
+    let wasm = wasm(&std::fs::read_to_string("tests/data/rc_threads.ayu").unwrap());
+    let pages = |rounds: i64| {
+        let (result, host) = run(&wasm, "stress", &[rounds], false).unwrap();
+        assert_eq!(result, Some(240 * rounds));
+        host.memory_pages
+    };
+    let small = pages(100);
+    for _ in 0..10 {
+        assert_eq!(pages(3_000), small, "memory grew with the number of rounds");
+    }
+}
+
+#[test]
+fn reference_counting_on_explored_schedules() {
+    let src = std::fs::read_to_string("tests/data/rc_threads.ayu").unwrap();
+    let wasm = ayu::compile_tests(&src).unwrap();
+    let r = ayu::runtime::run_tests_with(
+        &wasm,
+        "",
+        ayu::runtime::TestOptions {
+            seed: 1,
+            explore: 50,
+        },
+    );
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].failure, None);
+    assert_eq!(r[0].schedules, 50);
+}

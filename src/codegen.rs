@@ -6,8 +6,8 @@
 //! - struct / enum   -> i32 pointer into linear memory
 //! - `()` / `Never`  -> no value
 //!
-//! Heap objects are reference counted (see `RcPlan` and SPEC §9) in modules
-//! without threads; modules with threads do not free yet. Builtins are imported only when used, from the module of the capability
+//! Heap objects are reference counted (see `RcPlan` and SPEC §9), atomically
+//! in modules with threads. Builtins are imported only when used, from the module of the capability
 //! they need (e.g. `ayu:stdio`).
 //!
 //! Contract clauses and holes are *sites*. When one fails at run time, the
@@ -72,6 +72,8 @@ const HDR_RC: u32 = 4;
 /// of size `8 * k` is at `FREE_LISTS + 4 * k` (k = 1..=128). Slot 0 heads
 /// the list of larger objects, which is searched first-fit.
 const FREE_LISTS: u32 = 8;
+/// In modules with threads: the spin lock that guards the free lists.
+const FREE_LOCK: u32 = 4;
 const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
 const STATIC_START: u32 = FREE_LISTS + 4 * 130;
@@ -282,11 +284,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     } else {
         0
     };
-    // Reference counting, in modules without threads (SPEC §9).
+    // Reference counting (SPEC §9). With threads, counts change atomically.
     let rc_base = str_base + str_count;
-    let rc = (!threaded)
-        .then(|| RcPlan::new(program, rc_base))
-        .filter(|r| !r.order.is_empty());
+    let rc = Some(RcPlan::new(program, rc_base, threaded)).filter(|r| !r.order.is_empty());
     let rc_count = rc.as_ref().map_or(0, |r| r.function_count());
     let first_inner = rc_base + rc_count;
     // Closures: their bodies are the last functions, and table slot `i` holds
@@ -368,6 +368,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             // The school list, an i32 scratch value, then an i64 one.
             locals.push((1 + SCRATCH_I32 - 1, ValType::I32));
             locals.push((1, ValType::I64));
+            // A scratch object pointer for reference counting.
+            locals.push((1, ValType::I32));
         } else {
             // A scratch object pointer for reference counting.
             locals.push((1, ValType::I32));
@@ -388,7 +390,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             params: &f.params,
             locals: &f.locals,
             owners: &owners,
-            rc_scratch: scratch,
+            rc_scratch: if threaded {
+                scratch + SCRATCH_I32 + 1
+            } else {
+                scratch
+            },
             fn_site,
             school: threaded.then_some(scratch),
             scratch,
@@ -499,9 +505,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         let ptr = add_type(&mut types, &[Types::BOOL], Types::UNIT);
         let dup = add_type(&mut types, &[Types::BOOL], Types::BOOL);
         functions.function(ptr);
-        codes.function(&free_function());
+        codes.function(&free_function(threaded));
         functions.function(dup);
-        codes.function(&dup_function());
+        codes.function(&dup_function(threaded));
         for ty in &rc.order {
             functions.function(ptr);
             codes.function(&rc.drop_function(program, *ty, ptr));
@@ -729,12 +735,20 @@ fn shared_alloc_function(heap_start: i32) -> Function {
     // param 0: size, local 1: result pointer, local 2: size rounded up, then the end
     let mut f = Function::new([(2, ValType::I32)]);
     let mut s = f.instructions();
+    // size = max(8, (size + 7) & ~7)
     s.local_get(0)
         .i32_const(7)
         .i32_add()
         .i32_const(-8)
         .i32_and()
+        .local_tee(0)
+        .i32_const(8)
+        .local_get(0)
+        .i32_const(8)
+        .i32_gt_u()
+        .select()
         .local_set(0);
+    pop_free_list(&mut s, true);
     s.local_get(0)
         .i32_const(HEADER as i32)
         .i32_add()
@@ -776,7 +790,7 @@ fn shared_alloc_function(heap_start: i32) -> Function {
     s.if_(BlockType::Empty).unreachable().end();
     s.end();
     s.br(0).end().end();
-    // The header. Reference counts are not used with threads yet.
+    // The header.
     s.local_get(1).local_get(0).i32_store(mem(HDR_SIZE, 2));
     s.local_get(1).i32_const(1).i32_store(mem(HDR_RC, 2));
     s.local_get(1).i32_const(HEADER as i32).i32_add();
@@ -1000,23 +1014,13 @@ fn collect_spawns(e: &TExpr, out: &mut Vec<usize>) {
 }
 
 /// Bump allocator: rounds `size` up to 8 bytes and grows memory as needed.
-fn alloc_function() -> Function {
-    // param 0: size; locals 1: object, 2: link cell / new heap end
-    let mut f = Function::new([(2, ValType::I32)]);
-    let mut s = f.instructions();
-    // size = max(8, (size + 7) & ~7)
-    s.local_get(0)
-        .i32_const(7)
-        .i32_add()
-        .i32_const(-8)
-        .i32_and()
-        .local_tee(0)
-        .i32_const(8)
-        .local_get(0)
-        .i32_const(8)
-        .i32_gt_u()
-        .select()
-        .local_set(0);
+/// Pops a free object of the size in local 0 (already rounded) and returns it
+/// from the enclosing function. Locals 1 and 2 are scratch. With `lock`, the
+/// lists are shared between threads and guarded by a spin lock.
+fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool) {
+    if lock {
+        spin_lock(s);
+    }
     s.local_get(0).i32_const(SMALL_MAX).i32_le_u();
     s.if_(BlockType::Empty);
     {
@@ -1039,6 +1043,9 @@ fn alloc_function() -> Function {
             .i32_sub()
             .i32_const(1)
             .i32_store(mem(HDR_RC, 2));
+        if lock {
+            unlock(s);
+        }
         s.local_get(1).return_();
         s.end();
     }
@@ -1069,12 +1076,57 @@ fn alloc_function() -> Function {
             .i32_sub()
             .i32_const(1)
             .i32_store(mem(HDR_RC, 2));
+        if lock {
+            unlock(s);
+        }
         s.local_get(1).return_();
         s.end();
         s.local_get(1).local_set(2);
         s.br(0).end().end();
     }
     s.end();
+    if lock {
+        unlock(s);
+    }
+}
+
+/// Takes the allocator lock at [`FREE_LOCK`]. It is held only inside the
+/// allocator, which never blocks or yields, so the wait is short (and under
+/// the deterministic scheduler, never happens).
+fn spin_lock(s: &mut InstructionSink<'_>) {
+    s.loop_(BlockType::Empty);
+    s.i32_const(FREE_LOCK as i32)
+        .i32_const(0)
+        .i32_const(1)
+        .i32_atomic_rmw_cmpxchg(mem(0, 2))
+        .br_if(0);
+    s.end();
+}
+
+fn unlock(s: &mut InstructionSink<'_>) {
+    s.i32_const(FREE_LOCK as i32)
+        .i32_const(0)
+        .i32_atomic_store(mem(0, 2));
+}
+
+fn alloc_function() -> Function {
+    // param 0: size; locals 1: object, 2: link cell / new heap end
+    let mut f = Function::new([(2, ValType::I32)]);
+    let mut s = f.instructions();
+    // size = max(8, (size + 7) & ~7)
+    s.local_get(0)
+        .i32_const(7)
+        .i32_add()
+        .i32_const(-8)
+        .i32_and()
+        .local_tee(0)
+        .i32_const(8)
+        .local_get(0)
+        .i32_const(8)
+        .i32_gt_u()
+        .select()
+        .local_set(0);
+    pop_free_list(&mut s, false);
     // Bump: object = heap + 8, end = object + size.
     s.global_get(HEAP_PTR)
         .i32_const(HEADER as i32)
@@ -1119,10 +1171,13 @@ fn alloc_function() -> Function {
 }
 
 /// `ayu.free(object)`: puts it on the free list of its size.
-fn free_function() -> Function {
+fn free_function(lock: bool) -> Function {
     // param 0: object; local 1: size, then the list head cell
     let mut f = Function::new([(1, ValType::I32)]);
     let mut s = f.instructions();
+    if lock {
+        spin_lock(&mut s);
+    }
     s.local_get(0)
         .i32_const(HEADER as i32)
         .i32_sub()
@@ -1143,6 +1198,9 @@ fn free_function() -> Function {
         .i32_load(mem(0, 2))
         .i32_store(mem(0, 2));
     s.local_get(1).local_get(0).i32_store(mem(0, 2));
+    if lock {
+        unlock(&mut s);
+    }
     s.end();
     f
 }
@@ -1940,6 +1998,8 @@ impl Ctx<'_> {
                 s.local_tee(tmp).call(self.helper(TASK_WAIT));
                 s.local_get(tmp);
                 self.load(s, e.ty, TASK_RESULT);
+                // The task keeps its result, so `join` may be called again.
+                self.dup(s, e.ty);
                 if self.is_task(e.ty) {
                     self.adopt(s);
                 }
@@ -2401,12 +2461,14 @@ struct RcPlan {
     base: u32,
     /// Number of closures.
     closures: usize,
+    /// Counts change atomically (modules with threads).
+    atomic: bool,
     /// Types of each closure's captured values, by closure number.
     captures: Vec<Vec<Ty>>,
 }
 
 impl RcPlan {
-    fn new(program: &TProgram, base: u32) -> RcPlan {
+    fn new(program: &TProgram, base: u32, atomic: bool) -> RcPlan {
         let mut types = program.types.clone();
         let mut order = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -2459,6 +2521,7 @@ impl RcPlan {
             drops,
             base,
             closures,
+            atomic,
             captures,
         }
     }
@@ -2511,25 +2574,42 @@ impl RcPlan {
             .if_(BlockType::Empty)
             .return_()
             .end();
-        s.local_get(0)
-            .i32_const(HEADER as i32)
-            .i32_sub()
-            .i32_load(mem(HDR_RC, 2))
-            .local_tee(1)
+        s.local_get(0).i32_const(HEADER as i32).i32_sub();
+        if self.atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.local_tee(1)
             .i32_const(0)
             .i32_lt_s()
             .if_(BlockType::Empty)
             .return_()
             .end();
-        s.local_get(1).i32_const(1).i32_gt_s().if_(BlockType::Empty);
-        s.local_get(0)
-            .i32_const(HEADER as i32)
-            .i32_sub()
-            .local_get(1)
-            .i32_const(1)
-            .i32_sub()
-            .i32_store(mem(HDR_RC, 2));
-        s.return_().end();
+        if self.atomic {
+            // Another thread may drop its reference at the same time: only
+            // the one that takes the count from 1 to 0 frees.
+            s.local_get(0)
+                .i32_const(HEADER as i32)
+                .i32_sub()
+                .i32_const(1)
+                .i32_atomic_rmw_sub(mem(HDR_RC, 2))
+                .i32_const(1)
+                .i32_gt_s()
+                .if_(BlockType::Empty)
+                .return_()
+                .end();
+        } else {
+            s.local_get(1).i32_const(1).i32_gt_s().if_(BlockType::Empty);
+            s.local_get(0)
+                .i32_const(HEADER as i32)
+                .i32_sub()
+                .local_get(1)
+                .i32_const(1)
+                .i32_sub()
+                .i32_store(mem(HDR_RC, 2));
+            s.return_().end();
+        }
         s.i32_const(0).local_set(2);
         let mut types = self.types.clone();
         match types.kind(ty).clone() {
@@ -2629,11 +2709,31 @@ fn fields_of(types: &mut Types, adts: &[AdtDef], ty: Ty) -> Vec<(Option<i32>, Ve
 }
 
 /// `ayu.dup(object) -> object`: adds a reference, unless the object is static.
-fn dup_function() -> Function {
+fn dup_function(atomic: bool) -> Function {
     // param 0: object; local 1: count
     let mut f = Function::new([(1, ValType::I32)]);
     let mut s = f.instructions();
     s.local_get(0).if_(BlockType::Empty);
+    if atomic {
+        // Static objects keep a negative count forever, so checking first is safe.
+        s.local_get(0)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_atomic_load(mem(HDR_RC, 2))
+            .i32_const(0)
+            .i32_ge_s();
+        s.if_(BlockType::Empty);
+        s.local_get(0)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_const(1)
+            .i32_atomic_rmw_add(mem(HDR_RC, 2))
+            .drop();
+        s.end();
+        s.end();
+        s.local_get(0).end();
+        return f;
+    }
     s.local_get(0)
         .i32_const(HEADER as i32)
         .i32_sub()

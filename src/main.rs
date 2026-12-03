@@ -191,7 +191,7 @@ fn real_main() -> Result<()> {
             }
             if let Some(rec) = &host.trace {
                 let sites = ayu::runtime::sites(&wasm);
-                let spans = ayu::trace::spans(&rec.events, &sites, rec.now(), failure.as_deref());
+                let spans = ayu::trace::all_spans(rec, &sites, rec.now(), failure.as_deref());
                 if let Some(file) = &trace_file {
                     std::fs::write(file, ayu::trace::chrome_json(&spans, input))
                         .with_context(|| format!("writing {file}"))?;

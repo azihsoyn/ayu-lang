@@ -25,13 +25,27 @@ pub struct Event {
     pub at: u64,
 }
 
-/// Trace events of one run.
+/// Trace events of one thread of a run. The recording of the thread that made
+/// the call also holds those of the tasks it spawned, in `threads`.
 #[derive(Debug, Clone)]
 pub struct Recording {
     started: Instant,
     /// Wall-clock start, for OpenTelemetry timestamps.
     pub start_unix_nanos: u64,
     pub events: Vec<Event>,
+    /// 0 for the thread that made the call; spawned tasks have their wasi-threads id.
+    pub tid: u32,
+    /// For a spawned task: the thread that spawned it, and the span that was
+    /// open there (its index among that thread's spans), if any.
+    pub parent: Option<(u32, Option<usize>)>,
+    /// The recordings of spawned tasks, collected when the run ends.
+    pub threads: Vec<Recording>,
+    /// For a spawned task: when its thread ended, and why it failed, if it did.
+    pub ended: Option<u64>,
+    pub failure: Option<String>,
+    /// Indices of the spans open now, innermost last.
+    open: Vec<usize>,
+    entered: usize,
 }
 
 impl Recording {
@@ -42,12 +56,41 @@ impl Recording {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64),
             events: Vec::new(),
+            tid: 0,
+            parent: None,
+            threads: Vec::new(),
+            ended: None,
+            failure: None,
+            open: Vec::new(),
+            entered: 0,
+        }
+    }
+
+    /// A recording for task `tid`, spawned from the span open in this one now.
+    /// It shares this recording's clock.
+    pub fn spawned(&self, tid: u32) -> Recording {
+        Recording {
+            events: Vec::new(),
+            tid,
+            parent: Some((self.tid, self.open.last().copied())),
+            threads: Vec::new(),
+            ended: None,
+            failure: None,
+            open: Vec::new(),
+            entered: 0,
+            ..*self
         }
     }
 
     pub fn record(&mut self, site: u32, enter: bool) {
         let at = self.started.elapsed().as_nanos() as u64;
         self.events.push(Event { site, enter, at });
+        if enter {
+            self.open.push(self.entered);
+            self.entered += 1;
+        } else {
+            self.open.pop();
+        }
     }
 
     pub fn now(&self) -> u64 {
@@ -64,6 +107,9 @@ pub struct Span {
     pub start: u64,
     pub end: u64,
     pub parent: Option<usize>,
+    /// The thread the span ran on: 0 for the thread that made the call. A
+    /// task's first span has its parent on the thread that spawned it.
+    pub tid: u32,
     /// Set if the span never exited because the program stopped inside it.
     pub error: Option<String>,
 }
@@ -84,6 +130,7 @@ pub fn spans(events: &[Event], sites: &[SiteRecord], end: u64, failure: Option<&
                 start: e.at,
                 end: e.at,
                 parent: open.last().copied(),
+                tid: 0,
                 error: None,
             });
             open.push(out.len() - 1);
@@ -105,17 +152,79 @@ pub fn spans(events: &[Event], sites: &[SiteRecord], end: u64, failure: Option<&
     out
 }
 
+/// The spans of a whole run: the calling thread's, then each spawned task's,
+/// with a task's first spans parented to the span that spawned it.
+pub fn all_spans(
+    rec: &Recording,
+    sites: &[SiteRecord],
+    end: u64,
+    failure: Option<&str>,
+) -> Vec<Span> {
+    let mut out = spans(&rec.events, sites, end, failure);
+    let mut offsets: HashMap<u32, usize> = HashMap::from([(rec.tid, 0)]);
+    let mut threads: Vec<&Recording> = rec.threads.iter().collect();
+    // A task's id is larger than the id of the thread that spawned it.
+    threads.sort_by_key(|t| t.tid);
+    for t in threads {
+        let base = out.len();
+        offsets.insert(t.tid, base);
+        let parent = t
+            .parent
+            .and_then(|(ptid, span)| Some(offsets.get(&ptid)? + span?));
+        let t_end = t.ended.unwrap_or(end);
+        for mut s in spans(&t.events, sites, t_end, t.failure.as_deref()) {
+            s.tid = t.tid;
+            s.parent = s.parent.map(|p| p + base).or(parent);
+            out.push(s);
+        }
+    }
+    out
+}
+
 /// The Chrome trace event format, which Perfetto and `chrome://tracing` open.
+/// Each thread is a track, and an arrow leads from a span to each task it spawned.
 pub fn chrome_json(spans: &[Span], file: &str) -> String {
     let mut out = String::from("{\"displayTimeUnit\":\"ms\",\"traceEvents\":[");
+    let mut tids: Vec<u32> = spans.iter().map(|s| s.tid).collect();
+    tids.sort_unstable();
+    tids.dedup();
+    for tid in &tids {
+        let name = if *tid == 0 {
+            "main".to_string()
+        } else {
+            format!("task {tid}")
+        };
+        write!(
+            out,
+            "{{\"name\":\"thread_name\",\"ph\":\"M\",\"pid\":1,\"tid\":{tid},\"args\":{{\"name\":{}}}}},",
+            quote(&name)
+        )
+        .unwrap();
+    }
+    for (i, s) in spans.iter().enumerate() {
+        if let Some(p) = s.parent
+            && spans[p].tid != s.tid
+        {
+            write!(
+                out,
+                "{{\"name\":\"spawn\",\"cat\":\"spawn\",\"ph\":\"s\",\"id\":{i},\"pid\":1,\"tid\":{},\"ts\":{:.3}}},{{\"name\":\"spawn\",\"cat\":\"spawn\",\"ph\":\"f\",\"bp\":\"e\",\"id\":{i},\"pid\":1,\"tid\":{},\"ts\":{:.3}}},",
+                spans[p].tid,
+                s.start as f64 / 1000.0,
+                s.tid,
+                s.start as f64 / 1000.0,
+            )
+            .unwrap();
+        }
+    }
     for (i, s) in spans.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
         write!(
             out,
-            "{{\"name\":{},\"ph\":\"X\",\"pid\":1,\"tid\":1,\"ts\":{:.3},\"dur\":{:.3},\"args\":{{\"code.filepath\":{},\"code.lineno\":{},\"code.column\":{}{}}}}}",
+            "{{\"name\":{},\"ph\":\"X\",\"pid\":1,\"tid\":{},\"ts\":{:.3},\"dur\":{:.3},\"args\":{{\"code.filepath\":{},\"code.lineno\":{},\"code.column\":{}{}}}}}",
             quote(&s.name),
+            s.tid,
             s.start as f64 / 1000.0,
             (s.end - s.start) as f64 / 1000.0,
             quote(file),
@@ -140,9 +249,13 @@ pub struct Profile {
 
 pub fn profile(spans: &[Span]) -> Profile {
     let dur = |s: &Span| s.end - s.start;
+    // Self time subtracts only children on the same thread: a spawned task
+    // runs alongside the span that spawned it.
     let mut child_time = vec![0u64; spans.len()];
     for s in spans {
-        if let Some(p) = s.parent {
+        if let Some(p) = s.parent
+            && spans[p].tid == s.tid
+        {
             child_time[p] += dur(s);
         }
     }
@@ -185,8 +298,19 @@ pub fn profile(spans: &[Span]) -> Profile {
     rows.sort_by(|a, b| b.1.self_ns.cmp(&a.1.self_ns).then(a.0.cmp(b.0)));
     let total: u64 = spans.iter().filter(|s| s.parent.is_none()).map(dur).sum();
     let ms = |ns: u64| format!("{:.3}ms", ns as f64 / 1e6);
+    let mut threads: Vec<u32> = spans.iter().map(|s| s.tid).collect();
+    threads.sort_unstable();
+    threads.dedup();
+    let on_threads = if threads.len() > 1 {
+        format!(
+            " on {} threads (times add up across threads, so they can exceed the run)",
+            threads.len()
+        )
+    } else {
+        String::new()
+    };
     let mut table = format!(
-        "profile: {} in {} calls\n{:>12} {:>12} {:>10}  function\n",
+        "profile: {} in {} calls{on_threads}\n{:>12} {:>12} {:>10}  function\n",
         ms(total),
         spans.len(),
         "self",
@@ -236,7 +360,7 @@ pub fn otlp_json(spans: &[Span], service: &str, file: &str, start_unix_nanos: u6
         });
         write!(
             out,
-            "{{\"traceId\":\"{trace_id}\",\"spanId\":\"{}\"{parent},\"name\":{},\"kind\":1,\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":[{},{},{}]{status}}}",
+            "{{\"traceId\":\"{trace_id}\",\"spanId\":\"{}\"{parent},\"name\":{},\"kind\":1,\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":[{},{},{},{}]{status}}}",
             span_id(i),
             quote(&s.name),
             start_unix_nanos + s.start,
@@ -244,6 +368,7 @@ pub fn otlp_json(spans: &[Span], service: &str, file: &str, start_unix_nanos: u6
             attr_str("code.function", &s.name),
             attr_str("code.filepath", file),
             attr_int("code.lineno", s.line as i64),
+            attr_int("thread.id", s.tid as i64),
         )
         .unwrap();
     }

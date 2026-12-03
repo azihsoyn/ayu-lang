@@ -464,8 +464,8 @@ goroutine.
   behind by a failure that unwound their school are stopped when the call ends, and a trap
   in any thread stops every thread. `ayu run` stops threads with Wasmtime's epoch
   interruption.
-- For now, tracing records only the thread that made the call. Spans in spawned tasks come
-  with the next step of §12.7.
+- Tracing follows tasks (§12.7): every thread records its own spans, and a task's first
+  span is a child of the span that spawned it.
 
 ### 8.5 Deterministic testing
 
@@ -766,6 +766,13 @@ same trace.
 - A spawned task's first span is a child of the span that spawned it, and `Task.join` and
   the ends of schools are recorded. One request can therefore be followed through every task it
   starts.
+- **Implemented so far:** spans in spawned tasks, with the thread id on every span. The
+  Chrome trace has one track per thread (`main`, `task 1`, ...) and an arrow from each
+  `spawn` to the task's first span. OTLP spans carry a `thread.id` attribute and the
+  cross-thread parent. In `--profile`, self time subtracts only children on the same
+  thread, and folded stacks run through the spawning stack (`main;fan;work;leaf`). A task
+  that fails ends its spans when it fails, with the failure. Recording `join` and the ends
+  of schools comes later.
 - On an M:N host such as greent, the host adds what only it knows: the OS thread each span
   ran on, and how long the task was parked (waiting on a channel, a lock or I/O).
 - *(later)* Standard library calls that cross a process boundary under `Net` propagate the
@@ -947,7 +954,8 @@ shows what makes the language different. The features are then deepened afterwar
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
    - the deterministic test shim, with record, replay and exploration (§8.5)
-   - spans that follow `spawn`, `join` and schools, and park times reported by greent
+   - done: spans that follow `spawn`, one trace track per thread
+   - spans for `join` and the ends of schools, and park times reported by greent
 7. **Packages and incremental builds.**
    - directories as packages, `import`, and `ayu.toml` / `ayu.lock` with MVS
    - the query-based compiler with a content-addressed cache

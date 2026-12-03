@@ -1,0 +1,33 @@
+// A function generic over capabilities: it needs what `f` needs.
+fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e = f(f(x))
+
+fn each[T, e](xs: List[T], f: fn(T) with e) with e {
+  let _ = xs.map(f)
+}
+
+// Pure callers stay pure.
+fn pure_use() -> Int = twice(fn(x: Int) -> Int { x + 1 }, 1)
+
+// Passing `e` on: `apply_all` needs what its argument needs.
+fn apply_all[e](f: fn(Int) -> Int with e) -> Int with e = twice(f, 10) + twice(f, 20)
+
+pub fn main() with Stdio {
+  print(pure_use())
+  let loud = fn(x: Int) -> Int {
+    print("got ${x}")
+    x * 2
+  }
+  print(twice(loud, 3))
+  print(apply_all(fn(x: Int) -> Int { x - 1 }))
+  let xs = Cons(1, Cons(2, Cons(3, Nil)))
+  each(xs, fn(x: Int) { print("item ${x}") })
+  let total = xs.fold(0, fn(acc: Int, x: Int) -> Int {
+    print("adding ${x}")
+    acc + x
+  })
+  print(total)
+  print(xs.filter(fn(x: Int) -> Bool {
+    print("checking ${x}")
+    x != 2
+  }).len())
+}

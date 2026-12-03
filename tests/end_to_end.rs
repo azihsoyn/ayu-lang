@@ -2444,3 +2444,66 @@ fn pipe_operator() {
         Some(12)
     );
 }
+
+// ------------------------------------------------- capability variables
+
+#[test]
+fn capability_variables() {
+    let src = std::fs::read_to_string("tests/data/effect_poly.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "3",
+            "got 3",
+            "got 6",
+            "12",
+            "26",
+            "item 1",
+            "item 2",
+            "item 3",
+            "adding 1",
+            "adding 2",
+            "adding 3",
+            "6",
+            "checking 1",
+            "checking 2",
+            "checking 3",
+            "2",
+        ]
+    );
+    // A capability variable is followed by another parameter.
+    let src = "fn call[e](f: fn() -> Int with e, x: Int) -> Int with e = f() + x\npub fn g() -> Int = call(fn() -> Int { 1 }, 2)";
+    assert_eq!(call(src, "g", &[]), Some(3));
+}
+
+#[test]
+fn capability_variable_errors() {
+    let twice = "fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e = f(f(x))\n";
+    let cases = [
+        (
+            format!("{twice}fn g() -> Int = twice(fn(x: Int) -> Int {{ print(x); x }}, 1)"),
+            "calling 'twice' needs the capability Stdio, which 'g' does not declare",
+        ),
+        (
+            "fn bad[e](f: fn(Int) -> Int with e) -> Int = f(1)".to_string(),
+            "calling 'f' needs the capability e, which 'bad' does not declare; add `with e`",
+        ),
+        (
+            "fn pure_only(f: fn(Int) -> Int) -> Int = f(1)\nfn bad[e](f: fn(Int) -> Int with e) -> Int with e = pure_only(f)".to_string(),
+            "expected fn(Int) -> Int, found fn(Int) -> Int with e",
+        ),
+        (
+            "fn bad(f: fn(Int) -> Int with e) -> Int = f(1)".to_string(),
+            "or a capability variable declared with the function's type parameters, as in `fn f[e](...)`",
+        ),
+        (
+            "fn h() -> Int = Cons(1, Nil).map(fn(x: Int) -> Int { print(x); x }).len()".to_string(),
+            "calling 'map' needs the capability Stdio, which 'h' does not declare",
+        ),
+    ];
+    for (src, want) in cases {
+        let err = compile_err(&src);
+        assert!(err.contains(want), "{src}\n=> {err}");
+    }
+}

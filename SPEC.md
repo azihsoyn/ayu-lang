@@ -106,7 +106,8 @@ stack.
   uses, and typed holes do not list them.
 - A program that defines one of the prelude's names (a `List` of its own, `Nil`, or a
   function `list_len`) keeps its own definitions, and the prelude is left out.
-- Until capability polymorphism (§5), `map`, `filter` and `fold` take pure functions.
+- `map`, `filter` and `fold` are generic over capabilities (§5): they need what their
+  function argument needs.
 - With traits (step 9) these become trait methods, and the prelude grows into the
   standard library.
 
@@ -186,8 +187,15 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     or are inferred from the body. A closure is a heap object `[0] table index | [8..]
     captured values`. Its body is a Wasm function taking the object first, called with
     `call_indirect` through a function table. `[4]` holds the table slot of a function
-    that drops the captured values. Not yet: capability polymorphism
-    (`fn map[T, U, e](xs: List[T], f: fn(T) -> U with e) with e`).
+    that drops the captured values.
+  - Capability variables (implemented): `fn map[T, U, e](xs: List[T], f: fn(T) -> U with e)
+    -> List[U] with e` needs whatever `f` needs. Lower-case names among a function's type
+    parameters are capability variables (at most 7). At a call, each variable is bound to
+    the capabilities of the functions passed for it, and the caller needs the result: a
+    pure closure keeps the call pure, a printing one makes it need `Stdio`. Variables only
+    affect checking, so instances are not duplicated per capability set. The prelude's
+    `map`, `filter` and `fold` are generic this way. Not yet: variables inside other types
+    (`List[fn() with e]`).
 - `x |> f(a)` is `f(x, a)`; `x |> f` is `f(x)`; `x |> Some` is `Some(x)`; any other right
   side is a function value applied to `x`. It is resolved by the parser and has the lowest
   precedence (`a + b |> f` is `f(a + b)`). A line that starts with `|>` or `.name`

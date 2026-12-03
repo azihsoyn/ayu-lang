@@ -139,12 +139,17 @@ impl Parser<'_> {
                 None
             };
             // `with A, B`: a comma continues the list only before another
-            // capability name, so `f: fn() with Stdio, x: Int` still parses.
+            // capability name, so `f: fn() with Stdio, x: Int` still parses
+            // (a capability variable is not followed by `:`).
             let mut effects = Vec::new();
             if self.eat(&Tok::With) {
                 loop {
-                    effects.push(self.upper("a capability name such as Stdio")?);
-                    if self.peek() == &Tok::Comma && matches!(self.peek_at(1), Tok::Upper(_)) {
+                    effects.push(self.capability()?);
+                    if self.peek() == &Tok::Comma
+                        && (matches!(self.peek_at(1), Tok::Upper(_))
+                            || matches!(self.peek_at(1), Tok::Lower(_))
+                                && self.peek_at(2) != &Tok::Colon)
+                    {
                         self.bump();
                     } else {
                         break;
@@ -173,6 +178,57 @@ impl Parser<'_> {
     }
 
     /// Optional type parameter list: `[A, B]`.
+    /// A capability (`Stdio`) or a capability variable (`e`).
+    fn capability(&mut self) -> PResult<(String, Span)> {
+        if let Tok::Lower(name) = self.peek().clone() {
+            let span = self.bump().span;
+            return Ok((name, span));
+        }
+        self.upper("a capability name such as Stdio")
+    }
+
+    /// `[T, U, e]`: type parameters, then capability variables (lower-case).
+    fn fn_generics(&mut self) -> PResult<(Vec<String>, Vec<String>)> {
+        let mut types = Vec::new();
+        let mut effects: Vec<String> = Vec::new();
+        if self.eat(&Tok::LBracket) {
+            loop {
+                let span = self.span();
+                let (name, list) = match self.peek().clone() {
+                    Tok::Lower(n) => {
+                        self.bump();
+                        (n, &mut effects)
+                    }
+                    _ => (
+                        self.upper("a type parameter or capability variable")?.0,
+                        &mut types,
+                    ),
+                };
+                if list.contains(&name) {
+                    return Err(CompileError::new(
+                        span,
+                        format!("duplicate parameter '{name}'"),
+                    ));
+                }
+                list.push(name);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RBracket, "']'")?;
+        }
+        if effects.len() > crate::effects::MAX_VARS {
+            return Err(CompileError::new(
+                self.span(),
+                format!(
+                    "a function may have at most {} capability variables",
+                    crate::effects::MAX_VARS
+                ),
+            ));
+        }
+        Ok((types, effects))
+    }
+
     fn generics(&mut self) -> PResult<Vec<String>> {
         let mut names = Vec::new();
         if self.eat(&Tok::LBracket) {
@@ -218,7 +274,7 @@ impl Parser<'_> {
         let mut effects = Vec::new();
         if self.eat(&Tok::With) {
             loop {
-                effects.push(self.upper("a capability name such as Stdio")?);
+                effects.push(self.capability()?);
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
@@ -229,6 +285,7 @@ impl Parser<'_> {
             prelude: false,
             name: format!("test {name:?}"),
             generics: Vec::new(),
+            effect_params: Vec::new(),
             public: false,
             params: Vec::new(),
             ret: None,
@@ -325,7 +382,7 @@ impl Parser<'_> {
         let public = self.eat(&Tok::Pub);
         self.expect(Tok::Fn, "'fn'")?;
         let (name, _) = self.lower("a function name")?;
-        let generics = self.generics()?;
+        let (generics, effect_params) = self.fn_generics()?;
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
         // `where` clauses on parameters and on the return type come first.
@@ -377,7 +434,7 @@ impl Parser<'_> {
                 Tok::With if effects.is_empty() && contracts.is_empty() => {
                     self.bump();
                     loop {
-                        let (name, span) = self.upper("a capability name such as Stdio")?;
+                        let (name, span) = self.capability()?;
                         effects.push((name, span));
                         if !self.eat(&Tok::Comma) {
                             break;
@@ -410,6 +467,7 @@ impl Parser<'_> {
             prelude: false,
             name,
             generics,
+            effect_params,
             public,
             params,
             ret,

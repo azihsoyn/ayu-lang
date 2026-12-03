@@ -1,4 +1,4 @@
-//! The Ayu logo (assets/logo/ayu.svg) as text art for the terminal.
+//! The Ayu logo as text art for the terminal: the fish of assets/logo/ayu.svg, swimming level.
 
 use std::io::IsTerminal;
 
@@ -105,10 +105,6 @@ impl Color {
 
     pub fn stdout() -> Color {
         Color::detect(std::io::stdout().is_terminal())
-    }
-
-    pub fn stderr() -> Color {
-        Color::detect(std::io::stderr().is_terminal())
     }
 }
 

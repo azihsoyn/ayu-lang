@@ -175,10 +175,31 @@ fn real_main() -> Result<()> {
             } else {
                 cwd
             };
-            let list = ayu::module::get(&ayu::module::Fetcher::from_env(), &root, &args[1..])
+            let fetcher = ayu::module::Fetcher::from_env();
+            let (list, deps) = ayu::module::get(&fetcher, &root, &args[1..])
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             for m in &list {
-                println!("{} {}", m.path, m.version);
+                // A dependency of the project shows its grant; others run under one.
+                match deps.iter().find(|d| d.path == m.path) {
+                    Some(d) if d.caps.is_empty() => println!("{} {}  (pure)", m.path, m.version),
+                    Some(d) => println!("{} {}  (with {})", m.path, m.version, d.caps),
+                    None => println!("{} {}", m.path, m.version),
+                }
+            }
+            // Say now what the build will refuse: a module that declares more
+            // than it was granted (after an update, typically).
+            for d in &deps {
+                let Some(m) = list.iter().find(|m| m.path == d.path) else {
+                    continue;
+                };
+                let used = ayu::budget::module_caps(&fetcher.dir(&m.path, m.version), &m.path);
+                let extra = used.minus(d.caps);
+                if !extra.is_empty() {
+                    eprintln!(
+                        "warning: {} {} uses {extra}, which ayu.toml does not grant it; builds fail until it is granted (caps = [...]) or the update is undone",
+                        m.path, m.version
+                    );
+                }
             }
             Ok(())
         }

@@ -11,7 +11,7 @@
 
 use crate::ast::{Item, Program};
 use crate::error::{CompileError, Span};
-use crate::module::{self, Fetcher, Locked};
+use crate::module::{self, Dependency, Fetcher, Locked};
 use crate::{lexer, parser};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -27,10 +27,11 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
         (dir, vec![path.to_path_buf()])
     };
     let root = project_root(&dir);
-    let modules = locked_modules(&root)?;
+    let (modules, deps) = locked_modules(&root)?;
     let mut loader = Loader {
         root,
         modules,
+        deps,
         fetcher: Fetcher::from_env(),
         files,
         done: HashSet::new(),
@@ -38,6 +39,7 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
         items: Vec::new(),
     };
     loader.package("", "", &sources, Span::default())?;
+    crate::budget::check(&loader.items, &loader.deps)?;
     Ok(Program {
         imports: Vec::new(),
         items: loader.items,
@@ -46,7 +48,7 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
 
 /// The build list in the project's `ayu.lock`, after checking that it has
 /// every module `ayu.toml` requires, at the version required or later.
-fn locked_modules(root: &Path) -> Result<Vec<Locked>, CompileError> {
+fn locked_modules(root: &Path) -> Result<(Vec<Locked>, Vec<Dependency>), CompileError> {
     let fail = |m: String| CompileError::new(Span::default(), m);
     let toml = std::fs::read_to_string(root.join("ayu.toml")).unwrap_or_default();
     let required = module::dependencies(&toml).map_err(|e| fail(format!("ayu.toml: {e}")))?;
@@ -54,7 +56,7 @@ fn locked_modules(root: &Path) -> Result<Vec<Locked>, CompileError> {
         Ok(text) => module::read_lock(&text).map_err(|e| fail(format!("ayu.lock: {e}")))?,
         Err(_) => Vec::new(),
     };
-    for (path, version) in &required {
+    for Dependency { path, version, .. } in &required {
         if !lock
             .iter()
             .any(|m| &m.path == path && m.version >= *version)
@@ -64,7 +66,7 @@ fn locked_modules(root: &Path) -> Result<Vec<Locked>, CompileError> {
             )));
         }
     }
-    Ok(lock)
+    Ok((lock, required))
 }
 
 /// The project root for a program in `dir`: the nearest directory with an
@@ -93,6 +95,8 @@ struct Loader<'a> {
     root: PathBuf,
     /// The build list from `ayu.lock`.
     modules: Vec<Locked>,
+    /// The project's own dependencies, from `ayu.toml`.
+    deps: Vec<Dependency>,
     fetcher: Fetcher,
     files: &'a mut Vec<PathBuf>,
     /// Packages already loaded, by import path.
@@ -123,7 +127,7 @@ impl Loader<'_> {
             self.files.push(source.clone());
             let program = parser::parse_in(lexer::lex_file(&text, file)?, &text, module)?;
             for import in &program.imports {
-                self.import(&import.path, import.span)?;
+                self.import(&import.path, module, import.span)?;
             }
             items.extend(program.items);
         }
@@ -140,7 +144,9 @@ impl Loader<'_> {
         Ok(())
     }
 
-    fn import(&mut self, path: &str, at: Span) -> Result<(), CompileError> {
+    /// Loads the package `path`, imported from a package of the module
+    /// `from` (empty for the project).
+    fn import(&mut self, path: &str, from: &str, at: Span) -> Result<(), CompileError> {
         if let Some(start) = self.stack.iter().position(|p| p == path) {
             let mut chain: Vec<String> = self.stack[start..]
                 .iter()
@@ -169,6 +175,17 @@ impl Loader<'_> {
             }
             None => (self.root.join(path), ""),
             Some(module) => {
+                // The project imports only the modules it lists itself, each
+                // with its capability budget; a module imports those in its
+                // own ayu.toml, which are in the build list too.
+                if from.is_empty() && !self.deps.iter().any(|d| d.path == module) {
+                    return Err(CompileError::new(
+                        at,
+                        format!(
+                            "{module} is not a dependency of this project: run `ayu get {module}`"
+                        ),
+                    ));
+                }
                 let Some(m) = self.modules.iter().find(|m| m.path == module) else {
                     return Err(CompileError::new(
                         at,

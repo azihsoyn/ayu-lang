@@ -18,6 +18,7 @@
 //!   defaults to `~/.ayu`). `AYU_GIT_MIRROR`, if set, replaces `https://` in
 //!   front of module paths when cloning (for mirrors and tests).
 
+use crate::effects::{Effect, Effects};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -200,7 +201,7 @@ impl Fetcher {
             if let Ok(text) = std::fs::read_to_string(&toml) {
                 let reqs =
                     dependencies(&text).map_err(|e| format!("{path}@{version}: ayu.toml: {e}"))?;
-                queue.extend(reqs);
+                queue.extend(reqs.into_iter().map(|d| (d.path, d.version)));
             }
         }
         selected
@@ -314,8 +315,109 @@ fn key_value(line: &str) -> Option<(String, String)> {
     Some((k.to_string(), v.to_string()))
 }
 
-/// The `[dependencies]` of an `ayu.toml`: module path and minimum version.
-pub fn dependencies(toml: &str) -> Result<Vec<(String, Version)>, String> {
+/// A module a project requires: at least `version`, and allowed to use only
+/// the capabilities in `caps` (SPEC §13.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependency {
+    pub path: String,
+    pub version: Version,
+    pub caps: Effects,
+}
+
+impl Dependency {
+    /// The line for `ayu.toml`: `"path" = "v1.2.3"` when the module may use
+    /// no capabilities, else `"path" = { version = "v1.2.3", caps = ["Net"] }`.
+    pub fn entry(&self) -> String {
+        if self.caps.is_empty() {
+            return format!("\"{}\" = \"{}\"", self.path, self.version);
+        }
+        let caps: Vec<String> = self
+            .caps
+            .iter()
+            .map(|e| format!("\"{}\"", e.name()))
+            .collect();
+        format!(
+            "\"{}\" = {{ version = \"{}\", caps = [{}] }}",
+            self.path,
+            self.version,
+            caps.join(", ")
+        )
+    }
+}
+
+/// `key = value` -> (key, value as written).
+fn raw_key_value(line: &str) -> Option<(String, &str)> {
+    let (k, v) = line.split_once('=')?;
+    let k = k.trim();
+    let k = k
+        .strip_prefix('"')
+        .and_then(|k| k.strip_suffix('"'))
+        .unwrap_or(k);
+    Some((k.to_string(), v.trim()))
+}
+
+/// A dependency's value: `"v1.2.3"`, or `{ version = "v1.2.3", caps = [...] }`.
+fn dependency_value(v: &str) -> Result<(String, Effects), String> {
+    if let Some(s) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+        return Ok((s.to_string(), Effects::NONE));
+    }
+    let inner = v
+        .strip_prefix('{')
+        .and_then(|v| v.strip_suffix('}'))
+        .ok_or("expected \"v1.2.3\" or { version = \"v1.2.3\", caps = [...] }")?;
+    let (mut version, mut caps) = (None, Effects::NONE);
+    // Split at the commas outside the caps list.
+    let mut fields = Vec::new();
+    let (mut depth, mut start) = (0, 0);
+    for (i, c) in inner.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => depth -= 1,
+            ',' if depth == 0 => {
+                fields.push(&inner[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    fields.push(&inner[start..]);
+    for field in fields.iter().map(|f| f.trim()).filter(|f| !f.is_empty()) {
+        let (k, v) =
+            raw_key_value(field).ok_or(format!("expected `key = value`, found {field:?}"))?;
+        match k.as_str() {
+            "version" => {
+                let s = v.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+                version = Some(s.ok_or("version must be a string")?.to_string());
+            }
+            "caps" => {
+                let list = v
+                    .strip_prefix('[')
+                    .and_then(|v| v.strip_suffix(']'))
+                    .ok_or("caps must be a list, as in caps = [\"Net\"]")?;
+                for name in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                    let name = name.trim_matches('"');
+                    let e = Effect::from_name(name).ok_or_else(|| {
+                        let all: Vec<&str> = Effect::ALL.iter().map(|e| e.name()).collect();
+                        format!(
+                            "unknown capability {name:?} (capabilities are {})",
+                            all.join(", ")
+                        )
+                    })?;
+                    caps.insert(e);
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "unknown key {k:?} (a dependency has version and caps)"
+                ));
+            }
+        }
+    }
+    Ok((version.ok_or("a dependency needs a version")?, caps))
+}
+
+/// The `[dependencies]` of an `ayu.toml`.
+pub fn dependencies(toml: &str) -> Result<Vec<Dependency>, String> {
     let mut out = Vec::new();
     let mut section = String::new();
     for (n, line) in toml.lines().enumerate() {
@@ -333,30 +435,35 @@ pub fn dependencies(toml: &str) -> Result<Vec<(String, Version)>, String> {
         if section != "dependencies" {
             continue;
         }
-        let bad = || {
+        let (path, value) = raw_key_value(line).ok_or_else(|| {
             format!(
                 "line {}: expected `\"host/owner/repo\" = \"v1.2.3\"`",
                 n + 1
             )
-        };
-        let (path, v) = key_value(line).ok_or_else(bad)?;
+        })?;
         if module_of(&path) != Some(path.as_str()) {
             return Err(format!(
                 "line {}: {path:?} is not a module path (host/owner/repo)",
                 n + 1
             ));
         }
+        let (v, caps) = dependency_value(value).map_err(|e| format!("line {}: {e}", n + 1))?;
         let version = Version::parse(&v)
             .ok_or_else(|| format!("line {}: {v:?} is not a version like \"v1.2.3\"", n + 1))?;
-        out.push((path, version));
+        out.push(Dependency {
+            path,
+            version,
+            caps,
+        });
     }
     Ok(out)
 }
 
-/// Sets `path = version` in the `[dependencies]` of an `ayu.toml`, keeping
-/// the rest of the file as it is.
-pub fn set_dependency(toml: &str, path: &str, version: Version) -> String {
-    let entry = format!("\"{path}\" = \"{version}\"");
+/// Sets a dependency in the `[dependencies]` of an `ayu.toml`, keeping the
+/// rest of the file as it is.
+pub fn set_dependency(toml: &str, dep: &Dependency) -> String {
+    let path = dep.path.as_str();
+    let entry = dep.entry();
     let mut lines: Vec<String> = toml.lines().map(str::to_string).collect();
     let mut section = String::new();
     let mut last_in_deps = None;
@@ -373,7 +480,7 @@ pub fn set_dependency(toml: &str, path: &str, version: Version) -> String {
             continue;
         }
         if section == "dependencies" {
-            if let Some((k, _)) = key_value(&line)
+            if let Some((k, _)) = raw_key_value(&line)
                 && k == path
             {
                 lines[i] = entry;
@@ -449,8 +556,14 @@ pub fn write_lock(modules: &[Locked]) -> String {
 
 /// `ayu get [path[@version]]...` in the project at `root`: records each
 /// module in `ayu.toml` (at the given version, or its latest), then writes the
-/// build list to `ayu.lock`. Returns the build list.
-pub fn get(fetcher: &Fetcher, root: &Path, args: &[String]) -> Result<Vec<Locked>, String> {
+/// build list to `ayu.lock`. A module new to `ayu.toml` is granted the
+/// capabilities its public functions declare; one already there keeps its
+/// grant. Returns the build list and the project's dependencies.
+pub fn get(
+    fetcher: &Fetcher,
+    root: &Path,
+    args: &[String],
+) -> Result<(Vec<Locked>, Vec<Dependency>), String> {
     let toml_path = root.join("ayu.toml");
     let mut toml = std::fs::read_to_string(&toml_path).unwrap_or_default();
     for arg in args {
@@ -473,16 +586,31 @@ pub fn get(fetcher: &Fetcher, root: &Path, args: &[String]) -> Result<Vec<Locked
                 .last()
                 .ok_or(format!("{module} has no version tags (like v0.1.0)"))?,
         };
-        toml = set_dependency(&toml, module, version);
+        let current = dependencies(&toml).map_err(|e| format!("ayu.toml: {e}"))?;
+        let caps = match current.iter().find(|d| d.path == module) {
+            Some(d) => d.caps,
+            None => {
+                fetcher.fetch(module, version)?;
+                crate::budget::module_caps(&fetcher.dir(module, version), module)
+            }
+        };
+        let dep = Dependency {
+            path: module.to_string(),
+            version,
+            caps,
+        };
+        toml = set_dependency(&toml, &dep);
     }
-    let requirements = dependencies(&toml).map_err(|e| format!("ayu.toml: {e}"))?;
+    let deps = dependencies(&toml).map_err(|e| format!("ayu.toml: {e}"))?;
+    let requirements: Vec<(String, Version)> =
+        deps.iter().map(|d| (d.path.clone(), d.version)).collect();
     let list = fetcher.resolve(&requirements)?;
     if !args.is_empty() {
         std::fs::write(&toml_path, &toml).map_err(|e| format!("cannot write ayu.toml: {e}"))?;
     }
     std::fs::write(root.join("ayu.lock"), write_lock(&list))
         .map_err(|e| format!("cannot write ayu.lock: {e}"))?;
-    Ok(list)
+    Ok((list, deps))
 }
 
 #[cfg(test)]
@@ -512,20 +640,42 @@ mod tests {
     #[test]
     fn toml_dependencies_are_edited_in_place() {
         let toml = "[package]\nname = \"x\" # the name\n\n[lint]\nlong_function = \"warn\"\n";
-        let t = set_dependency(toml, "github.com/a/b", Version(1, 0, 0));
+        let dep = |path: &str, v: Version, caps: &[Effect]| Dependency {
+            path: path.into(),
+            version: v,
+            caps: caps
+                .iter()
+                .fold(Effects::NONE, |a, e| a.union(Effects::one(*e))),
+        };
+        let t = set_dependency(toml, &dep("github.com/a/b", Version(1, 0, 0), &[]));
         assert!(t.starts_with(toml), "{t}");
         assert!(
             t.ends_with("\n[dependencies]\n\"github.com/a/b\" = \"v1.0.0\"\n"),
             "{t}"
         );
-        let t = set_dependency(&t, "github.com/c/d", Version(0, 2, 0));
-        let t = set_dependency(&t, "github.com/a/b", Version(1, 1, 0));
+        let net = dep(
+            "github.com/c/d",
+            Version(0, 2, 0),
+            &[Effect::Net, Effect::Stdio],
+        );
+        let t = set_dependency(&t, &net);
+        assert!(
+            t.contains(
+                "\"github.com/c/d\" = { version = \"v0.2.0\", caps = [\"Stdio\", \"Net\"] }"
+            ),
+            "{t}"
+        );
+        let t = set_dependency(&t, &dep("github.com/a/b", Version(1, 1, 0), &[]));
         assert_eq!(
             dependencies(&t).unwrap(),
-            [
-                ("github.com/a/b".to_string(), Version(1, 1, 0)),
-                ("github.com/c/d".to_string(), Version(0, 2, 0))
-            ]
+            [dep("github.com/a/b", Version(1, 1, 0), &[]), net]
+        );
+        let unknown =
+            "[dependencies]\n\"github.com/a/b\" = { version = \"v1.0.0\", caps = [\"Disk\"] }";
+        assert!(
+            dependencies(unknown)
+                .unwrap_err()
+                .contains("unknown capability \"Disk\"")
         );
         assert!(dependencies("[dependencies]\nfoo = \"v1.0.0\"").is_err());
         assert!(dependencies("[dependencies]\n\"github.com/a/b\" = \"1.0\"").is_err());

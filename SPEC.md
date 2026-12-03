@@ -1092,12 +1092,37 @@ Implemented (`src/module.rs`), as `go get` does it but without a proxy:
 - Not yet: `ayu mod verify` (re-check the cache against the lock), `ayu mod vendor` (copy
   dependencies into the project), pre-release versions, and major versions as separate
   modules (`/v2`).
-- **Capability budgets** *(next)*. A dependency may be written
-  `"github.com/x/y" = { version = "v1.4.0", caps = ["Net"] }`: `caps` lists the effects
-  (§6.1) it may use. The type
-  checker enforces this for every public function of the dependency. If an update makes a
-  dependency need a capability it was not granted, for example a JSON library that starts
-  using `Net`, the build fails and shows the call path that requires it.
+- **Capability budgets** (`src/budget.rs`). A dependency of the project may use only the
+  capabilities (§6.1) its entry grants:
+
+  ```toml
+  "github.com/example/ayu-json" = "v0.3.1"                                   # no capabilities
+  "github.com/azihsoyn/ayu-http" = { version = "v1.4.0", caps = ["Net"] }
+  ```
+
+  - **What is checked.** A module's code reaches the program only through its public items,
+    and the type checker already holds every function to the capabilities it declares. So
+    the check covers, for every package of the module:
+    - each public function's `with` list
+    - the function types in its result
+    - the function types in the fields of its public types
+
+    Capability variables (`with e`) are the caller's and do not count. Modules the project
+    does not list itself run inside the budget of the modules that use them. The project
+    may import only modules it lists.
+  - **When a module exceeds its grant**, the build fails at the function and shows the
+    call path down to the function that uses the capability directly:
+
+    ```
+    greet.ayu:1:1: github.com/someone/ayu-greet v0.2.0 is granted no capabilities in ayu.toml,
+    but its function github.com/someone/ayu-greet.hello uses Stdio: hello → report → leak,
+    which uses Stdio directly. If that is expected, grant it there:
+    "github.com/someone/ayu-greet" = { version = "v0.2.0", caps = ["Stdio"] }
+    ```
+  - **`ayu get`** grants a module new to the project what its public items declare. The
+    grant shows up in the diff of `ayu.toml`. Updating a module keeps its grant, so a
+    dependency that starts using `Net` in a patch release is stopped, and `ayu get` warns
+    about it right away.
 
 ### 13.3 Build cache
 
@@ -1236,7 +1261,7 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `import "github.com/..."`, `ayu get`, `ayu.toml` / `ayu.lock` and MVS
    - the query-based compiler with a content-addressed cache
    - `ayu deps` / `ayu why` / `ayu impact` (§13)
-   - capability budgets for dependencies (§13.2)
+   - done: capability budgets for dependencies (§13.2)
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
 9. **Traits and the standard library.** `List`, `Map`, `Option`, `Result`, iterators,
    `fmt`, and `lint`.
@@ -1244,7 +1269,13 @@ shows what makes the language different. The features are then deepened afterwar
    tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.
-13. **Proofs.** Theorems and tactics *(later)*.
+13. **The browser** *(later)*:
+     - a JS host for the imports;
+     - `Dom` / `Js` capabilities;
+     - callbacks into Ayu closures;
+     - a model of waiting that suits the main thread;
+     - an Elm-style UI framework (`model → view → update`). Reuse in place (§9) makes an immutable update cheap, and `view` can be made pure by its type.
+14. **Proofs.** Theorems and tactics *(later)*.
 
 ## 15. Open questions
 

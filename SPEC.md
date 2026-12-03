@@ -429,7 +429,8 @@ fn handle(conn: http.Conn) with Net { // no Spawn: leaves nothing running
 ```
 
 Today's built-in TCP layer runs the same shape without the `http` package
-(`examples/echo.ayu`): `listen(port)`, `server.accept()`, `conn.read()`, `conn.write(text)`
+(`examples/echo.ayu`, and `examples/http.ayu`, which parses requests and routes them with
+string patterns): `listen(port)`, `server.accept()`, `conn.read()`, `conn.write(text)`
 and `close()`, imported from `ayu:net`. A failed `listen` or `accept` stops the program; a
 connection error reads as the end of input and a failed write is ignored, so one client
 cannot stop a server. They become `Result`s with step 9.
@@ -544,6 +545,9 @@ Ordinary builds do not include the shim and pay nothing for it.
 - Deadlocks: when no thread can run, the test fails with what each thread waits for and
   where, e.g. `deadlock: every task is waiting (main waits to receive from an empty
   channel in test "t"; task 1 waits for a receiver to take its value in send_one)`.
+  Tasks that failed are listed too (`task 1 failed: assertion failed at 3:3 in 'bad'`),
+  since the others were probably waiting for them. A run stopped by a failure is not a
+  deadlock.
 - Later: PCT priorities instead of a uniform random choice, a bounded systematic mode,
   and `--replay` of a recorded trace (needed once `Clock` and `Random` exist).
 

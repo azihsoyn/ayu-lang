@@ -1,0 +1,97 @@
+// A small HTTP/1.1 server: one task per connection, routing with string patterns.
+//   cargo run -- run examples/http.ayu    then, in another terminal:
+//   curl localhost:8080/square/12
+
+struct Request {
+  method: String
+  path: String
+}
+
+// Reads up to the blank line that ends the request head.
+fn read_head(conn: Conn) -> String with Net {
+  var head = ""
+  var done = false
+  while !done {
+    let chunk = conn.read()
+    head = head + chunk
+    done = chunk == "" || head.contains("\r\n\r\n") || head.len() > 16384
+  }
+  head
+}
+
+// "GET /path HTTP/1.1\r\n..." -> Request { method: "GET", path: "/path" }
+fn parse(head: String) -> Option[Request] {
+  let line = match head.find("\r\n") {
+    Some(end) => head.slice(0, end)
+    None => head
+  }
+  match line.find(" ") {
+    None => None
+    Some(a) => {
+      let rest = line.slice(a + 1, line.len())
+      match rest.find(" ") {
+        None => None
+        Some(b) => Some(Request { method: line.slice(0, a), path: rest.slice(0, b) })
+      }
+    }
+  }
+}
+
+fn response(status: String, body: String) -> String =
+  "HTTP/1.1 ${status}\r\nContent-Type: text/plain\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n${body}"
+
+fn square(arg: String) -> String =
+  match arg.to_int() {
+    Some(n) => response("200 OK", "${n * n}\n")
+    None => response("400 Bad Request", "not a number: ${arg}\n")
+  }
+
+fn route(req: Request) -> String =
+  match req.method {
+    "GET" => match req.path {
+      "/" => response("200 OK", "hello from Ayu\n")
+      "/health" => response("200 OK", "ok\n")
+      p if p.starts_with("/square/") => square(p.slice(8, p.len()))
+      p => response("404 Not Found", "not found: ${p}\n")
+    }
+    m => response("405 Method Not Allowed", "method ${m} not allowed\n")
+  }
+
+// Pure: no capabilities, so it can be tested without a network.
+fn answer(head: String) -> String =
+  match parse(head) {
+    Some(req) => route(req)
+    None => response("400 Bad Request", "bad request\n")
+  }
+
+fn handle(conn: Conn) with Net {
+  conn.write(answer(read_head(conn)))
+  conn.close()
+}
+
+// Serves `n` connections; a function's tasks end before it returns.
+pub fn serve(port: Int, n: Int) -> Int with Net, Spawn {
+  let server = listen(port)
+  var served = 0
+  while served < n {
+    spawn handle(server.accept())
+    served = served + 1
+  }
+  server.close()
+  served
+}
+
+pub fn main() with Net, Spawn, Stdio {
+  print("listening on http://localhost:8080")
+  let _ = serve(8080, 1000000)
+}
+
+test "routing" {
+  let get = fn(path: String) -> String { answer("GET ${path} HTTP/1.1\r\nHost: x\r\n\r\n") }
+  assert(get("/").ends_with("\r\n\r\nhello from Ayu\n"))
+  assert(get("/square/12").ends_with("\r\n\r\n144\n"))
+  assert(get("/square/x").starts_with("HTTP/1.1 400 "))
+  assert(get("/nope").starts_with("HTTP/1.1 404 "))
+  assert(answer("POST / HTTP/1.1\r\n\r\n").starts_with("HTTP/1.1 405 "))
+  assert(answer("garbage").starts_with("HTTP/1.1 400 "))
+}

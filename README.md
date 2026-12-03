@@ -46,6 +46,7 @@ cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run
 cargo run -- run examples/spawn.ayu         # `spawn f(x)` runs on a thread; functions and `school { }` wait for their tasks
 cargo run -- run examples/chan.ayu          # channels: a pipeline and ping-pong
 cargo run -- run examples/echo.ayu          # TCP echo server on localhost:8080, one task per connection (try `nc localhost 8080`)
+cargo run -- run examples/http.ayu          # HTTP server: parsing, routing with string patterns (try `curl localhost:8080/square/12`)
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
 cargo run -- test examples/chan.ayu --explore 100   # threads run deterministically; try 100 schedules
 cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.perfetto.dev

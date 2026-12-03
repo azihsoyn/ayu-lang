@@ -2115,3 +2115,102 @@ fn string_methods() {
     let err = compile_err(r#"fn f() -> Int = "a".size()"#);
     assert!(err.contains("it has len(), find(s)"), "{err}");
 }
+
+#[test]
+fn http_example_serves_requests() {
+    use std::io::{Read, Write};
+    let wasm = wasm(&std::fs::read_to_string("examples/http.ayu").unwrap());
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let requests = [
+        (
+            "GET /square/12 HTTP/1.1\r\nHost: x\r\n\r\n",
+            "200 OK",
+            "144\n",
+        ),
+        ("GET / HTTP/1.1\r\n\r\n", "200 OK", "hello from Ayu\n"),
+        (
+            "GET /nope HTTP/1.1\r\n\r\n",
+            "404 Not Found",
+            "not found: /nope\n",
+        ),
+        (
+            "DELETE / HTTP/1.1\r\n\r\n",
+            "405 Method Not Allowed",
+            "method DELETE not allowed\n",
+        ),
+        ("nonsense\r\n\r\n", "400 Bad Request", "bad request\n"),
+    ];
+    let n = requests.len() as i64;
+    let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64, n], false));
+    let clients: Vec<_> = requests
+        .into_iter()
+        .map(|(req, status, body)| {
+            std::thread::spawn(move || {
+                let mut c = loop {
+                    match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                        Ok(c) => break c,
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    }
+                };
+                // The head arrives in two pieces, as it may over a network.
+                let (a, b) = req.split_at(req.len() / 2);
+                c.write_all(a.as_bytes()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                c.write_all(b.as_bytes()).unwrap();
+                let mut reply = String::new();
+                c.read_to_string(&mut reply).unwrap();
+                assert!(
+                    reply.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+                    "{reply}"
+                );
+                assert!(
+                    reply.contains(&format!("Content-Length: {}\r\n", body.len())),
+                    "{reply}"
+                );
+                assert!(reply.ends_with(&format!("\r\n\r\n{body}")), "{reply}");
+            })
+        })
+        .collect();
+    for c in clients {
+        c.join().unwrap();
+    }
+    let (result, _) = server.join().unwrap().unwrap();
+    assert_eq!(result, Some(n));
+}
+
+#[test]
+fn deadlock_reports_name_failed_tasks() {
+    // The task that main waits for failed: the report says so, instead of
+    // leaving only "main waits".
+    let src = r#"
+fn bad(c: Chan[Int]) with Spawn {
+  assert(1 == 2)
+  c.send(1)
+}
+test "waits for a failed task" with Spawn {
+  let c = chan(0)
+  spawn bad(c)
+  assert_eq(c.recv(), 1)
+}
+"#;
+    let wasm = ayu::compile_tests(src).unwrap();
+    let r = ayu::runtime::run_tests_with(
+        &wasm,
+        "",
+        ayu::runtime::TestOptions {
+            seed: 1,
+            explore: 10,
+        },
+    )
+    .remove(0);
+    assert_eq!(
+        r.failure.as_deref(),
+        Some(
+            "deadlock: every task is waiting (main waits to receive from an empty channel in test \"waits for a failed task\"; task 1 failed: assertion failed at 3:3 in 'bad')"
+        )
+    );
+}

@@ -201,7 +201,7 @@ impl Threads {
         );
         let failure = self.run_in(&mut store, tid, arg);
         if let Some(s) = &self.sched {
-            s.finish(tid as u32);
+            s.finish(tid as u32, failure.as_deref());
         }
         if let Some(mut rec) = store.data_mut().trace.take() {
             rec.ended = Some(rec.now());

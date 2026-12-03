@@ -25,14 +25,13 @@ pub fn report(program: &TProgram) -> String {
         writeln!(out, "{:width$}  {caps}{export}", f.name).unwrap();
     }
     let mut imports = BTreeSet::new();
+    let mut spawns = false;
     for f in &program.funcs {
         collect_builtins(&f.body, &mut imports);
+        spawns |= uses_spawn(&f.body);
     }
-    let observe = "\nobservability (not a capability; only observes):\n  ayu:trace.enter, ayu:trace.exit  (off until the host enables tracing; `ayu build --no-trace` removes them)\n";
-    if imports.is_empty() {
+    if imports.is_empty() && !spawns {
         out.push_str("\nimports: none (the module cannot touch the outside world)\n");
-        out.push_str(observe);
-        return out;
     } else {
         out.push_str("\nimports:\n");
         for b in imports {
@@ -45,9 +44,20 @@ pub fn report(program: &TProgram) -> String {
             )
             .unwrap();
         }
+        if spawns {
+            // wasi-threads fixes these names, so any wasi-threads host can run the module.
+            out.push_str("  wasi.thread-spawn  (Spawn)\n");
+            out.push_str("  env.memory  (shared memory, one per run)\n");
+        }
     }
-    out.push_str(observe);
+    out.push_str("\nobservability (not a capability; only observes):\n  ayu:trace.enter, ayu:trace.exit  (off until the host enables tracing; `ayu build --no-trace` removes them)\n");
     out
+}
+
+fn uses_spawn(e: &TExpr) -> bool {
+    let mut found = matches!(e.kind, TExprKind::Spawn { .. });
+    crate::typeck::for_each_child_ref(e, &mut |c| found |= uses_spawn(c));
+    found
 }
 
 fn collect_builtins(e: &TExpr, out: &mut BTreeSet<Builtin>) {

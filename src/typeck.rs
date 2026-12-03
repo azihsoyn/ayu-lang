@@ -38,9 +38,18 @@ pub struct AdtDef {
 /// Field types may mention `Param(i)`, the ADT's own type parameters.
 #[derive(Debug)]
 pub enum AdtKind {
-    Struct { fields: Vec<(String, Ty)> },
-    Enum { variants: Vec<VariantDef> },
+    Struct {
+        fields: Vec<(String, Ty)>,
+    },
+    Enum {
+        variants: Vec<VariantDef>,
+    },
+    /// The builtin `Task[T]`: a running `spawn`, whose result `join` waits for.
+    Task,
 }
+
+/// The index of `Task` in the ADT table. It is always the first ADT.
+pub const TASK: usize = 0;
 
 #[derive(Debug)]
 pub struct VariantDef {
@@ -241,6 +250,19 @@ pub enum TExprKind {
     Return(Option<Box<TExpr>>),
     /// An unfinished part of the program. Traps with the given site id if reached.
     Hole(u32),
+    /// `spawn f(args)`: stores the arguments in a new task object (held in
+    /// local `tmp` while it is filled in) and starts a thread that calls `f`.
+    /// Its value is the task.
+    Spawn {
+        callee: Callee,
+        args: Vec<TExpr>,
+        tmp: u32,
+    },
+    /// `join(task)`: waits until the task has finished and yields its result.
+    Join {
+        task: Box<TExpr>,
+        tmp: u32,
+    },
     /// Fails with `site` unless `cond` holds. `values` are reported with the
     /// failure (the two sides of `assert_eq`).
     Assert {
@@ -382,6 +404,12 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         fn_names: HashMap::new(),
         sigs: Vec::new(),
     };
+    g.type_names.insert("Task".to_string(), TASK);
+    g.adts.push(AdtDef {
+        name: "Task".to_string(),
+        params: vec!["T".to_string()],
+        kind: AdtKind::Task,
+    });
 
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
@@ -477,6 +505,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 if Builtin::ALL.iter().any(|b| b.name() == f.name)
                     || f.name == "assert"
                     || f.name == "assert_eq"
+                    || f.name == "join"
                 {
                     return Err(CompileError::new(
                         f.span,
@@ -665,7 +694,12 @@ fn signature_text(types: &Types, adts: &[AdtDef], sig: &FnSig) -> String {
 
 fn patch_calls(e: &mut TExpr, targets: &[usize]) {
     for_each_child(e, &mut |c| patch_calls(c, targets));
-    if let TExprKind::Call(callee @ Callee::Pending(_), _) = &mut e.kind {
+    if let TExprKind::Call(callee @ Callee::Pending(_), _)
+    | TExprKind::Spawn {
+        callee: callee @ Callee::Pending(_),
+        ..
+    } = &mut e.kind
+    {
         let Callee::Pending(slot) = *callee else {
             unreachable!()
         };
@@ -718,6 +752,8 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             f(cond);
             values.iter_mut().for_each(f);
         }
+        TExprKind::Spawn { args, .. } => args.iter_mut().for_each(f),
+        TExprKind::Join { task, .. } => f(task),
     }
 }
 
@@ -766,6 +802,8 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             f(cond);
             values.iter().for_each(f);
         }
+        TExprKind::Spawn { args, .. } => args.iter().for_each(f),
+        TExprKind::Join { task, .. } => f(task),
     }
 }
 
@@ -1363,6 +1401,42 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 };
                 (TExprKind::Binary(*op, Box::new(lhs), Box::new(rhs)), ty)
             }
+            ExprKind::Spawn(name, args) => {
+                if self.in_contract {
+                    return self.err(span, "`spawn` is not allowed in contracts");
+                }
+                self.require(Effects::one(Effect::Spawn), "spawn", span)?;
+                // Type it as the call it runs; that also checks the callee's capabilities.
+                let call = Expr {
+                    kind: ExprKind::Call(name.clone(), args.clone()),
+                    span,
+                };
+                let call = self.expr(&call)?;
+                let TExprKind::Call(callee @ (Callee::Pending(_) | Callee::Func(_)), args) =
+                    call.kind
+                else {
+                    return self.err(
+                        span,
+                        format!("`spawn` runs functions defined in this program, and '{name}' is a builtin; wrap it in a function"),
+                    );
+                };
+                let task = self.types.intern(TyKind::Adt(TASK, vec![call.ty]));
+                let tmp = self.new_local(task, None, span);
+                (TExprKind::Spawn { callee, args, tmp }, task)
+            }
+            ExprKind::Call(name, args) if name == "join" => {
+                let result = self.fresh();
+                let task = self.types.intern(TyKind::Adt(TASK, vec![result]));
+                let mut args = self.args(name, &[task], args, span)?;
+                let tmp = self.new_local(task, None, span);
+                (
+                    TExprKind::Join {
+                        task: Box::new(args.remove(0)),
+                        tmp,
+                    },
+                    result,
+                )
+            }
             ExprKind::Call(name, args) if name == "assert" || name == "assert_eq" => {
                 if self.in_contract {
                     return self.err(span, format!("'{name}' is not allowed in contracts; a contract is already a condition"));
@@ -1480,6 +1554,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(
                             span,
                             format!("'{n}' is an enum; use `match` to read its fields"),
+                        );
+                    }
+                    AdtKind::Task => {
+                        return self.err(
+                            span,
+                            "a Task has no fields; `join(task)` waits for its result",
                         );
                     }
                 };

@@ -366,6 +366,25 @@ task.
   parks the fiber, not the OS thread.
 - Thread creation goes through a single internal interface, so the backend can move to the
   shared-everything-threads `thread.spawn` once it is standardized.
+- **Implemented so far:** `spawn f(args)` on a call to a function of the program, giving a
+  `Task[T]`, and `join(task)`, the function form of `task.join()` until methods exist
+  (step 9). Joining a task again returns the same result. `spawn` needs `Spawn`; `join`
+  needs no capability. Blocks after `spawn`, `scope`, `Chan` and the rest of §8.1 come next.
+- **Module layout.** Only modules that use `spawn` take the wasi-threads form, so other
+  modules are unchanged. They import a shared memory as `env.memory` (and still export it
+  as `memory`), import `wasi.thread-spawn` and export `wasi_thread_start`. These names come
+  from wasi-threads rather than the `ayu:<capability>` scheme, so any wasi-threads host can
+  run the module. The heap's bump offset moves from a global, which is per instance and so
+  per thread, to address 0, and allocation takes it with an atomic add. A task is a heap
+  object: `[0] state | [8] function | [16] result | [24..] arguments`. `wasi_thread_start`
+  calls the function, stores the result, sets the state and wakes `join` with
+  `memory.atomic.notify`. `join` waits with `memory.atomic.wait32`.
+- **Ending a run.** When the called function returns, tasks still running are stopped, as
+  in Go when `main` returns. When a task fails (a trap, a contract or a hole), the whole
+  run fails with `a spawned task failed: ...` and every other thread is stopped. `ayu run`
+  stops threads with Wasmtime's epoch interruption.
+- For now, tracing records only the thread that made the call. Spans in spawned tasks come
+  with the next step of §12.7.
 
 ### 8.5 Deterministic testing
 
@@ -838,8 +857,9 @@ shows what makes the language different. The features are then deepened afterwar
    - remaining: `trace "name" { ... }` blocks, `ayu test --trace`, metrics, OTLP over
      https / protobuf, and skipping trace points in tiny leaf functions
 6. **Threads.**
-   - shared memory and the wasi-threads module layout
-   - `spawn`, `Task`, `scope`, `Chan`, `select`, `Mutex` and `Atomic`
+   - done: shared memory and the wasi-threads module layout, `spawn f(x)`, `Task` and
+     `join`, failures in tasks, and running threads under Wasmtime
+   - `scope`, `Chan`, `select`, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
    - the deterministic test shim, with record, replay and exploration (§8.5)

@@ -82,12 +82,21 @@ impl Parser<'_> {
         self.tokens[self.pos].span
     }
 
+    /// Consumes the current token and returns it. The parser never goes
+    /// back, so the token's payload is moved out rather than copied; its span
+    /// and byte range stay for later look-ups.
     fn bump(&mut self) -> Token {
-        let t = self.tokens[self.pos].clone();
-        if t.tok != Tok::Eof {
-            self.pos += 1;
+        let t = &mut self.tokens[self.pos];
+        if t.tok == Tok::Eof {
+            return t.clone();
         }
-        t
+        self.pos += 1;
+        Token {
+            tok: std::mem::replace(&mut t.tok, Tok::Semi),
+            span: t.span,
+            start: t.start,
+            end: t.end,
+        }
     }
 
     fn eat(&mut self, tok: &Tok) -> bool {

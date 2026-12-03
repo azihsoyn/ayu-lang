@@ -57,6 +57,7 @@ samply record ./target/debug/ayu run examples/fib.ayu fib 30 --perf-map   # or `
 cargo run -- caps examples/generics.ayu     # what each function may touch
 cargo run -- check --json examples/fib.ayu  # type-check; report typed holes as JSON
 cargo run -- build examples/fib.ayu -o fib.wasm
+AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase
 ```
 
 Every function declares the capabilities it needs, and `ayu caps` shows them along with the

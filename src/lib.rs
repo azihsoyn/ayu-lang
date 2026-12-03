@@ -58,8 +58,25 @@ pub fn check_path(
     mode: Mode,
     files: &mut Vec<std::path::PathBuf>,
 ) -> Result<typeck::TProgram, CompileError> {
-    let program = package::load(path, files)?;
+    let program = phase("load and parse", || package::load(path, files))?;
     check_program(program, mode)
+}
+
+/// Runs one phase of the compiler; with `AYU_TIMINGS` set, prints how long
+/// it took to stderr.
+pub fn phase<T>(name: &str, f: impl FnOnce() -> T) -> T {
+    static ON: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| std::env::var_os("AYU_TIMINGS").is_some());
+    if !*ON {
+        return f();
+    }
+    let start = std::time::Instant::now();
+    let out = f();
+    eprintln!(
+        "timing: {name:<16} {:>8.1}ms",
+        start.elapsed().as_secs_f64() * 1000.0
+    );
+    out
 }
 
 /// Type-checks a loaded program.
@@ -85,8 +102,8 @@ fn check_program(mut program: ast::Program, mode: Mode) -> Result<typeck::TProgr
             .items
             .retain(|item| !matches!(item, ast::Item::Fn(f) if f.test.is_some()));
     }
-    let mut typed = typeck::check(&program)?;
-    perceus::optimize(&mut typed);
+    let mut typed = phase("type check", || typeck::check(&program))?;
+    phase("perceus", || perceus::optimize(&mut typed));
     Ok(typed)
 }
 
@@ -154,7 +171,7 @@ pub fn generate(typed: &typeck::TProgram) -> Vec<u8> {
 
 /// Emits the WebAssembly module for a checked program.
 pub fn generate_with(typed: &typeck::TProgram, options: codegen::Options) -> Vec<u8> {
-    let wasm = codegen::generate(typed, options);
+    let wasm = phase("codegen", || codegen::generate(typed, options));
     debug_assert!(
         wasmparser::validate(&wasm).is_ok(),
         "generated module failed validation"

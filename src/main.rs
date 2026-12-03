@@ -18,7 +18,9 @@ usage:
 <program> is a .ayu file, or a directory: its .ayu files form one package.";
 
 fn main() -> ExitCode {
-    match real_main() {
+    let result = real_main();
+    ayu::runtime::finish_compile_cache();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("error: {e:#}");
@@ -29,6 +31,11 @@ fn main() -> ExitCode {
 
 fn real_main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // Compiled machine code is kept between runs (see `runtime::load_module`).
+    if std::env::var_os("AYU_NO_CACHE").is_none() {
+        let home = ayu::module::Fetcher::from_env().home;
+        ayu::runtime::enable_compile_cache(home.join("cache").join("compiled"));
+    }
     match args.first().map(String::as_str) {
         Some("build") => {
             let (flags, rest) = split_flags(&args[1..]);
@@ -68,6 +75,7 @@ fn real_main() -> Result<()> {
             if json {
                 print!("{}", ayu::holes::json(input, &result));
                 if result.is_err() {
+                    ayu::runtime::finish_compile_cache();
                     std::process::exit(1);
                 }
                 return Ok(());
@@ -154,6 +162,7 @@ fn real_main() -> Result<()> {
                 }
             }
             if failed > 0 {
+                ayu::runtime::finish_compile_cache();
                 std::process::exit(1);
             }
             Ok(())

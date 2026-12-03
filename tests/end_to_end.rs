@@ -3175,3 +3175,15 @@ fn modules_are_fetched_with_ayu_get() {
     );
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn large_programs_compile() {
+    // The instantiation limit is for generic code, not for the program's own
+    // functions: 12,000 of them used to hit it.
+    let mut src = String::new();
+    for i in 0..12_000 {
+        src += &format!("fn f{i}(x: Int) -> Int = x + {i}\n");
+    }
+    src += "pub fn main() -> Int = f11999(1)\n";
+    assert_eq!(call(&src, "main", &[]), Some(12_000));
+}

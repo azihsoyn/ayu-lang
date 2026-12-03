@@ -718,6 +718,10 @@ impl Parser<'_> {
                 self.bump();
                 ExprKind::Float(x)
             }
+            Tok::Char(c) => {
+                self.bump();
+                ExprKind::Char(c)
+            }
             Tok::True => {
                 self.bump();
                 ExprKind::Bool(true)
@@ -1040,6 +1044,10 @@ impl Parser<'_> {
                 self.bump();
                 PatternKind::Str(text)
             }
+            Tok::Char(c) => {
+                self.bump();
+                PatternKind::Char(c)
+            }
             Tok::Minus => {
                 self.bump();
                 match self.peek().clone() {
@@ -1101,6 +1109,7 @@ fn describe(tok: &Tok) -> String {
     match tok {
         Tok::Int(n) => format!("integer {n}"),
         Tok::Float(x) => format!("float {x:?}"),
+        Tok::Char(c) => format!("character {:?}", char::from_u32(*c).unwrap_or('?')),
         Tok::Lower(s) | Tok::Upper(s) => format!("'{s}'"),
         Tok::Semi => "end of line (or ';')".to_string(),
         Tok::Eof => "end of file".to_string(),

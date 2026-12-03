@@ -92,7 +92,18 @@ so it never fails), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (a
 sign and decimal digits, within `Int`), and `split(sep) -> List[String]`. Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
-are never freed. Next: iteration by `Char`, and `Char` itself.
+are never freed.
+
+**`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,
+`'\n'`, `'\''`, `'\u{1F41F}'`. Comparisons (`<` and friends by code point) and `==`; no
+arithmetic: `c.to_int()` gives the code point and `n.to_char()` an `Option[Char]` (`None`
+outside 0..=0x10FFFF or for a surrogate). `to_string()`, interpolation and `print` give
+its UTF-8 text. ASCII-only helpers: `is_digit()`, `is_alpha()`, `is_whitespace()`,
+`to_upper()`, `to_lower()` (other characters answer `false` / stay as they are; Unicode
+tables would make every program that uses them larger). Character patterns in `match`
+(`'a' => ...`). `s.chars()` decodes a string into a `List[Char]`; it is prelude code over
+an internal byte accessor, so a string cut inside a character by `slice` decodes its
+stray bytes as single characters rather than failing.
 
 **`Float` implemented:** literals `1.5`, `2.0`, `6.02e23`, `1e9` (a point needs digits on
 both sides, so `5.to_string()` stays an `Int` call); `+ - * /`, comparisons, `==`, unary
@@ -1085,7 +1096,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: closures and function types with capabilities
    - done: reference counting, atomic in modules with threads (§9)
    - done: `Float`
-   - remaining: `Char`, the rest of `String`, and the Perceus optimizations
+   - done: `Char`
+   - remaining: the rest of `String`, and the Perceus optimizations
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
    `restrict`, and capability polymorphism.

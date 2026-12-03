@@ -13,6 +13,8 @@ pub enum TyKind {
     Int,
     /// A 64-bit IEEE 754 float.
     Float,
+    /// A Unicode scalar value.
+    Char,
     Bool,
     Unit,
     /// Immutable UTF-8 text.
@@ -45,6 +47,7 @@ impl Types {
     pub const LISTENER: Ty = Ty(5);
     pub const CONN: Ty = Ty(6);
     pub const FLOAT: Ty = Ty(7);
+    pub const CHAR: Ty = Ty(8);
 
     pub fn new() -> Self {
         let mut t = Types {
@@ -60,6 +63,7 @@ impl Types {
             TyKind::Adt(3, Vec::new()),
             TyKind::Adt(4, Vec::new()),
             TyKind::Float,
+            TyKind::Char,
         ] {
             t.intern(k);
         }

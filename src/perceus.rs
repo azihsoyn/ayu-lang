@@ -62,6 +62,7 @@ pub fn optimize(prog: &mut TProgram) {
             exit: &exit,
             params: &params,
             types,
+            loops: Default::default(),
         };
         pass.walk(&mut f.body, &exit, true);
         let mut next = (f.params.len() + f.locals.len()) as u32;
@@ -384,6 +385,9 @@ struct Pass<'a> {
     /// Which parameters of each function are borrowed.
     params: &'a [Vec<bool>],
     types: &'a Types,
+    /// For each `while` being walked, innermost last: what is live after it
+    /// (where `break` goes) and at its head (where `continue` goes).
+    loops: std::cell::RefCell<Vec<(Live, Live)>>,
 }
 
 impl Pass<'_> {
@@ -479,9 +483,13 @@ impl Pass<'_> {
             TExprKind::While(cond, body) => {
                 // The live set at the loop's head is a fixpoint: what the
                 // condition needs, given that the body may run again.
+                // `break` leads to what follows the loop, and `continue` to
+                // its head.
                 let mut head = Live::new();
                 loop {
+                    self.loops.borrow_mut().push((after.clone(), head.clone()));
                     let b = self.walk(body, &head, false);
+                    self.loops.borrow_mut().pop();
                     let next = self.walk(cond, &union(after, &b), false);
                     if next == head {
                         break;
@@ -489,7 +497,9 @@ impl Pass<'_> {
                     head = union(&head, &next);
                 }
                 if mark {
+                    self.loops.borrow_mut().push((after.clone(), head.clone()));
                     let b = self.walk(body, &head, true);
+                    self.loops.borrow_mut().pop();
                     self.walk(cond, &union(after, &b), true);
                 }
                 head
@@ -516,6 +526,10 @@ impl Pass<'_> {
                 None => self.exit.clone(),
             },
             TExprKind::School { body, .. } => self.walk(body, after, mark),
+            // Inside a loop this pass walks (`while`); in a channel's `for`,
+            // whose body it does not walk, these are not reached.
+            TExprKind::Break => self.loops.borrow().last().expect("a loop").0.clone(),
+            TExprKind::Continue => self.loops.borrow().last().expect("a loop").1.clone(),
             // Everything else (channels, tasks, select, assertions) keeps
             // every variable it reads, and nothing inside it becomes a move.
             _ => {

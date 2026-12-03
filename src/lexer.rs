@@ -35,6 +35,8 @@ pub enum Tok {
     School,
     Select,
     For,
+    Break,
+    Continue,
     In,
     /// `?name`: a typed hole.
     Hole(String),
@@ -113,6 +115,8 @@ fn ends_statement(tok: &Tok) -> bool {
             | Tok::False
             | Tok::Underscore
             | Tok::Return
+            | Tok::Break
+            | Tok::Continue
             | Tok::Hole(_)
             | Tok::Question
             | Tok::Str(_)
@@ -375,6 +379,8 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
                 "school" => Tok::School,
                 "select" => Tok::Select,
                 "for" => Tok::For,
+                "break" => Tok::Break,
+                "continue" => Tok::Continue,
                 "in" => Tok::In,
                 "true" => Tok::True,
                 "false" => Tok::False,

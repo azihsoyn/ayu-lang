@@ -323,6 +323,10 @@ pub enum ExprKind {
     /// every element: a name, `_` or a tuple of those.
     For(Pattern, Box<Expr>, Block),
     Return(Option<Box<Expr>>),
+    /// `break`: leaves the innermost loop.
+    Break,
+    /// `continue`: goes on with the next round of the innermost loop.
+    Continue,
     Assign(String, Box<Expr>),
     /// `?name`: a typed hole, an expression still to be written.
     Hole(String),

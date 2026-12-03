@@ -1369,6 +1369,14 @@ impl Parser<'_> {
                 self.bump();
                 ExprKind::Hole(name)
             }
+            Tok::Break => {
+                self.bump();
+                ExprKind::Break
+            }
+            Tok::Continue => {
+                self.bump();
+                ExprKind::Continue
+            }
             Tok::Return => {
                 self.bump();
                 let value = if matches!(self.peek(), Tok::Semi | Tok::RBrace | Tok::Comma) {

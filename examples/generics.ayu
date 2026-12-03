@@ -48,12 +48,12 @@ pub fn main() with Stdio {
   let nums = Cons(1, Cons(2, Cons(3, Nil)))
   let flags = Cons(true, Cons(false, Nil))
 
-  print(length(nums))                          // 3
-  print(length(flags))                         // 2
-  print(unwrap_or(head(reverse(nums)), -1))    // 3
-  print(unwrap_or(head(Nil), -1))              // -1
+  print(length(nums))                       // 3
+  print(length(flags))                      // 2
+  print(unwrap_or(head(reverse(nums)), -1)) // 3
+  print(unwrap_or(head(Nil), -1))           // -1
 
   let p = swap(Pair { first: true, second: 42 })
-  print(p.first)                               // 42
-  print(if p.second { 1 } else { 0 })          // 1
+  print(p.first)                      // 42
+  print(if p.second { 1 } else { 0 }) // 1
 }

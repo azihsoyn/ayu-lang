@@ -55,12 +55,12 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 
 pub fn main() with Stdio {
   let hand = [Card.new(12, "♦"), Card.new(3, "♥"), Card.new(10, "♠")]
-  print("hand:   ${hand}")                         // [Q♦, 3♥, 10♠]
-  print("sorted: ${sort(hand)}")                   // [3♥, 10♠, Q♦]
-  print("points: ${total(hand)}")                  // 23
+  print("hand:   ${hand}")        // [Q♦, 3♥, 10♠]
+  print("sorted: ${sort(hand)}")  // [3♥, 10♠, Q♦]
+  print("points: ${total(hand)}") // 23
   print("Q♦ beats 3♥: ${Card.new(12, "♦").beats(Card.new(3, "♥"))}")
   print("${sort(["pear", "fig", "apple"])} ${[1, 2] == [1, 2]} ${Some(3)}")
-  print("${sort([Flush, HighCard(13), Pair(2), Pair(9)])}")   // [HighCard(13), Pair(2), Pair(9), Flush]
+  print("${sort([Flush, HighCard(13), Pair(2), Pair(9)])}") // [HighCard(13), Pair(2), Pair(9), Flush]
 }
 
 test "cards" {

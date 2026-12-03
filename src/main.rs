@@ -17,6 +17,9 @@ usage:
                                                 (run the program's `test` blocks)
   ayu check <program> [--json]                  (type-check, and report typed holes)
   ayu caps <program>                            (capabilities of every function)
+  ayu fmt [--check] [path...]                   (format .ayu files in place; directories
+                                                 recursively, `.` by default; --check only
+                                                 lists the files that would change)
   ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                  fetch them, and write ayu.lock)
 
@@ -100,6 +103,47 @@ fn real_main() -> Result<()> {
             }
             std::fs::write(&output, wasm)
                 .with_context(|| format!("writing {}", output.display()))?;
+            Ok(())
+        }
+        Some("fmt") => {
+            let check = args[1..].iter().any(|a| a == "--check");
+            let mut paths: Vec<PathBuf> = args[1..]
+                .iter()
+                .filter(|a| *a != "--check")
+                .map(PathBuf::from)
+                .collect();
+            if paths.is_empty() {
+                paths.push(PathBuf::from("."));
+            }
+            let mut files = Vec::new();
+            for p in &paths {
+                ayu_files(p, &mut files)?;
+            }
+            let mut changed = 0;
+            for file in &files {
+                let src = std::fs::read_to_string(file)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                let out = ayu::fmt::format(&src).map_err(|e| {
+                    anyhow::anyhow!(
+                        "{}:{}:{}: {}",
+                        file.display(),
+                        e.span.line,
+                        e.span.col,
+                        e.message
+                    )
+                })?;
+                if out != src {
+                    changed += 1;
+                    println!("{}", file.display());
+                    if !check {
+                        std::fs::write(file, out)
+                            .with_context(|| format!("writing {}", file.display()))?;
+                    }
+                }
+            }
+            if check && changed > 0 {
+                bail!("{changed} file(s) are not formatted; run `ayu fmt`");
+            }
             Ok(())
         }
         Some("check") => {
@@ -445,4 +489,29 @@ fn compile_file(path: &str, options: codegen::Options) -> Result<Vec<u8>> {
         );
     }
     Ok(ayu::generate_with(&program, options))
+}
+
+/// The .ayu files at `path`: the file itself, or those in the directory and
+/// below it, leaving out hidden directories and `target`.
+fn ayu_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    if !path.is_dir() {
+        out.push(path.to_path_buf());
+        return Ok(());
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<_>>()?;
+    entries.sort();
+    for p in entries {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if p.is_dir() {
+            if !name.starts_with('.') && name != "target" {
+                ayu_files(&p, out)?;
+            }
+        } else if name.ends_with(".ayu") {
+            out.push(p);
+        }
+    }
+    Ok(())
 }

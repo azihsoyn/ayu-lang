@@ -1021,9 +1021,27 @@ Every command that reports problems accepts `--json`. Diagnostics from `check`, 
 
 - **One canonical style with no configuration**, as with `gofmt`. There is no config file and
   there are no flags that change the output.
-- The formatter works on a lossless concrete syntax tree, so it keeps comments and blank
-  lines. Formatting is idempotent.
+- The formatter keeps comments and blank lines. Formatting is idempotent.
 - `fmt --check` exits non-zero if any file would change. Use it in CI.
+- **Implemented:** `ayu fmt [--check] [path...]` formats `.ayu` files in place
+  (directories recursively, `.` by default), and `ayu::fmt::format` is the library
+  function. It works on tokens, not on the syntax tree (which has dropped comments and
+  expanded sugar): every token keeps its text, and only the space between tokens changes.
+  - Two spaces of indentation per open bracket; brackets opened on one line count once.
+  - A line that continues the one before (after an operator, `=`, `->` or `=>`, or
+    starting with `.method`, `|>`, `requires`, `ensures`, `where` or `with`) goes one
+    level in. After `=` or `=>` an expression begins, and its own continuations go one
+    level further.
+  - One space around binary operators, `=`, `->`, `=>` and `|>`, after `,` and `:`, and
+    inside `{ }`; none inside `( )` and `[ ]`, around `.` and `..`, or after a unary `-`
+    or `!`. Interpolated strings are kept as written.
+  - Line breaks stay where they are, except that a block written over several lines has
+    its `{` end a line and its `}` start one. A `;` at the end of a line goes.
+  - At most one blank line in a row, and none at the start or end of a block or file.
+    Comments after code on consecutive lines are aligned, as `gofmt` does.
+  - The output must lex to the same tokens as the input, or `fmt` refuses (a bug of
+    the formatter), so it never changes what a program means.
+  - *(later)* Breaking long lines, which needs the syntax tree with its comments.
 - The formatter is also exposed as a library function. `fill` and the language server
   format every edit they make, so AI-written code always reaches a human already in
   canonical form.
@@ -1552,8 +1570,8 @@ shows what makes the language different. The features are then deepened afterwar
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
    `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
-   `for` over lists, maps and ranges (done). Remaining: a lazy `Iterator` trait (after
-   associated types), `fmt`, and `lint`.
+   `for` over lists, maps and ranges, and `ayu fmt` (done). Remaining: a lazy `Iterator`
+   trait (after associated types), and `lint`.
 10. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
    tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.

@@ -115,11 +115,18 @@ pub const TRACE_MODULE: &str = "ayu:trace";
 pub struct Options {
     /// Put a trace point at the entry and exit of every function.
     pub trace: bool,
+    /// Route every point where threads synchronize through `ayu:sched`
+    /// imports, so the host's deterministic scheduler decides who runs
+    /// (SPEC §8.5). Used by `ayu test`.
+    pub sched: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { trace: true }
+        Options {
+            trace: true,
+            sched: false,
+        }
     }
 }
 
@@ -208,6 +215,28 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         );
     }
     let mut import_count = used_builtins.len() as u32 + u32::from(spawns);
+    let sched = (threaded && options.sched).then(|| {
+        let i32_ = Types::BOOL;
+        let wait = add_type(
+            &mut types,
+            &[i32_, Types::INT, i32_, i32_, i32_],
+            Types::UNIT,
+        );
+        let notify = add_type(&mut types, &[i32_, i32_], Types::UNIT);
+        let yield_ = add_type(&mut types, &[], Types::UNIT);
+        imports.import(SCHED_MODULE, "wait", EntityType::Function(wait));
+        imports.import(SCHED_MODULE, "notify", EntityType::Function(notify));
+        imports.import(SCHED_MODULE, "yield", EntityType::Function(yield_));
+        let first = import_count;
+        SchedImports {
+            wait: first,
+            notify: first + 1,
+            yield_: first + 2,
+        }
+    });
+    if sched.is_some() {
+        import_count += 3;
+    }
 
     // Trace points call `ayu:trace.enter(site)` / `exit(site)`, with one site
     // per function instance.
@@ -230,6 +259,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         school: None,
         scratch: 0,
         ret: Types::UNIT,
+        sched,
         types: &program.types,
         import_count,
         alloc_index,
@@ -357,7 +387,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
         ];
         let bodies = [
-            task_wait_function(),
+            task_wait_function(sched),
             school_end_function(alloc_index + 1 + TASK_WAIT),
             school_prune_function(alloc_index + 1 + TASK_WAIT),
             adopt_function(),
@@ -397,6 +427,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     }
     if spawns {
         name("wasi.thread-spawn");
+    }
+    if sched.is_some() {
+        for n in ["wait", "notify", "yield"] {
+            name(&format!("{SCHED_MODULE}.{n}"));
+        }
     }
     if trace.is_some() {
         name(&format!("{TRACE_MODULE}.enter"));
@@ -593,6 +628,81 @@ pub fn uses_threads(e: &TExpr) -> bool {
     found
 }
 
+/// The module of the deterministic scheduler's imports.
+pub const SCHED_MODULE: &str = "ayu:sched";
+
+/// What a thread waits for, passed to `ayu:sched.wait` for deadlock reports.
+#[derive(Clone, Copy)]
+enum WaitFor {
+    Task = 0,
+    Lock = 1,
+    Recv = 2,
+    Send = 3,
+    Handoff = 4,
+}
+
+/// The `ayu:sched` imports: `wait(addr, expected, offset, wide, what)`,
+/// `notify(addr, offset)` and `yield()`.
+#[derive(Clone, Copy)]
+struct SchedImports {
+    wait: u32,
+    notify: u32,
+    yield_: u32,
+}
+
+/// With `[addr, expected, timeout]` on the stack, waits like
+/// `memory.atomic.wait32/64` at `addr + offset` and leaves an i32.
+fn emit_wait(
+    s: &mut InstructionSink<'_>,
+    sched: Option<SchedImports>,
+    offset: u32,
+    wide: bool,
+    what: WaitFor,
+) {
+    match sched {
+        None if wide => {
+            s.memory_atomic_wait64(mem(offset, 3));
+        }
+        None => {
+            s.memory_atomic_wait32(mem(offset, 2));
+        }
+        Some(sc) => {
+            s.drop(); // the timeout: the scheduler has no clock
+            if !wide {
+                s.i64_extend_i32_u();
+            }
+            s.i32_const(offset as i32)
+                .i32_const(i32::from(wide))
+                .i32_const(what as i32)
+                .call(sc.wait)
+                .i32_const(0);
+        }
+    }
+}
+
+/// With `[addr, count]` on the stack, wakes waiters at `addr + offset` like
+/// `memory.atomic.notify` and leaves an i32.
+fn emit_notify(s: &mut InstructionSink<'_>, sched: Option<SchedImports>, offset: u32) {
+    match sched {
+        None => {
+            s.memory_atomic_notify(mem(offset, 2));
+        }
+        Some(sc) => {
+            s.drop()
+                .i32_const(offset as i32)
+                .call(sc.notify)
+                .i32_const(0);
+        }
+    }
+}
+
+/// A point where the deterministic scheduler may switch threads.
+fn emit_yield(s: &mut InstructionSink<'_>, sched: Option<SchedImports>) {
+    if let Some(sc) = sched {
+        s.call(sc.yield_);
+    }
+}
+
 /// Sets the failure globals from the failed task in local `task` and throws.
 fn rethrow(s: &mut InstructionSink<'_>, task: u32) {
     s.local_get(task)
@@ -608,17 +718,14 @@ fn rethrow(s: &mut InstructionSink<'_>, task: u32) {
 }
 
 /// `ayu.task_wait(task)`: waits until the task has ended; a failure is thrown again.
-fn task_wait_function() -> Function {
+fn task_wait_function(sched: Option<SchedImports>) -> Function {
     let mut f = Function::new([]);
     let mut s = f.instructions();
     s.block(BlockType::Empty).loop_(BlockType::Empty);
     s.local_get(0).i32_atomic_load(mem(TASK_STATE, 2)).br_if(1);
-    s.local_get(0)
-        .i32_const(0)
-        .i64_const(JOIN_WAIT_NS)
-        .memory_atomic_wait32(mem(TASK_STATE, 2))
-        .drop()
-        .br(0);
+    s.local_get(0).i32_const(0).i64_const(JOIN_WAIT_NS);
+    emit_wait(&mut s, sched, TASK_STATE, false, WaitFor::Task);
+    s.drop().br(0);
     s.end().end();
     s.local_get(0)
         .i32_atomic_load(mem(TASK_STATE, 2))
@@ -786,6 +893,8 @@ struct Ctx<'a> {
     scratch: u32,
     /// The function's return type.
     ret: Ty,
+    /// The deterministic scheduler's imports, in test builds with threads.
+    sched: Option<SchedImports>,
 }
 
 impl Ctx<'_> {
@@ -819,12 +928,9 @@ impl Ctx<'_> {
             .i32_atomic_rmw_cmpxchg(mem(CHAN_LOCK, 2))
             .i32_eqz()
             .br_if(1);
-        s.local_get(ch)
-            .i32_const(1)
-            .i64_const(JOIN_WAIT_NS)
-            .memory_atomic_wait32(mem(CHAN_LOCK, 2))
-            .drop()
-            .br(0);
+        s.local_get(ch).i32_const(1).i64_const(JOIN_WAIT_NS);
+        emit_wait(s, self.sched, CHAN_LOCK, false, WaitFor::Lock);
+        s.drop().br(0);
         s.end().end();
     }
 
@@ -832,10 +938,9 @@ impl Ctx<'_> {
         s.local_get(ch)
             .i32_const(0)
             .i32_atomic_store(mem(CHAN_LOCK, 2));
-        s.local_get(ch)
-            .i32_const(1)
-            .memory_atomic_notify(mem(CHAN_LOCK, 2))
-            .drop();
+        s.local_get(ch).i32_const(1);
+        emit_notify(s, self.sched, CHAN_LOCK);
+        s.drop();
     }
 
     /// Pushes the address of the slot for counter `counter` of channel `ch`
@@ -855,11 +960,14 @@ impl Ctx<'_> {
 
     /// Sleeps until channel counter `counter` differs from the i64 in local `seen`.
     fn wait_counter(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32, seen: u32) {
-        s.local_get(ch)
-            .local_get(seen)
-            .i64_const(JOIN_WAIT_NS)
-            .memory_atomic_wait64(mem(counter, 3))
-            .drop();
+        s.local_get(ch).local_get(seen).i64_const(JOIN_WAIT_NS);
+        let what = if counter == CHAN_HEAD {
+            WaitFor::Send
+        } else {
+            WaitFor::Recv
+        };
+        emit_wait(s, self.sched, counter, true, what);
+        s.drop();
     }
 
     /// Adds one to channel counter `counter`, leaving the new value in local `out`,
@@ -875,10 +983,9 @@ impl Ctx<'_> {
     }
 
     fn notify(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32) {
-        s.local_get(ch)
-            .i32_const(-1)
-            .memory_atomic_notify(mem(counter, 2)) // notify always takes 4-byte alignment
-            .drop();
+        s.local_get(ch).i32_const(-1);
+        emit_notify(s, self.sched, counter);
+        s.drop();
     }
 
     /// `wasi_thread_start(tid, task)`: runs the task's function with its
@@ -917,10 +1024,9 @@ impl Ctx<'_> {
         s.local_get(task)
             .i32_const(1)
             .i32_atomic_store(mem(TASK_STATE, 2));
-        s.local_get(task)
-            .i32_const(-1) // wake every waiter
-            .memory_atomic_notify(mem(TASK_STATE, 2))
-            .drop();
+        s.local_get(task).i32_const(-1); // wake every waiter
+        emit_notify(&mut s, self.sched, TASK_STATE);
+        s.drop();
         s.return_();
         s.end(); // try_table
         s.end(); // block: the task failed
@@ -936,10 +1042,9 @@ impl Ctx<'_> {
         s.local_get(task)
             .i32_const(2)
             .i32_atomic_store(mem(TASK_STATE, 2));
-        s.local_get(task)
-            .i32_const(-1)
-            .memory_atomic_notify(mem(TASK_STATE, 2))
-            .drop();
+        s.local_get(task).i32_const(-1);
+        emit_notify(&mut s, self.sched, TASK_STATE);
+        s.drop();
         s.end();
         f
     }
@@ -1235,6 +1340,7 @@ impl Ctx<'_> {
                 // A negative thread id means the host could not start a thread.
                 s.local_get(tmp).call(spawn).i32_const(0).i32_lt_s();
                 s.if_(BlockType::Empty).unreachable().end();
+                emit_yield(s, self.sched);
                 s.local_get(tmp);
             }
             TExprKind::ChanNew {
@@ -1286,6 +1392,7 @@ impl Ctx<'_> {
                 if has_value {
                     s.local_set(val);
                 }
+                emit_yield(s, self.sched);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 self.lock(s, ch);
                 // sent - received < slots: there is room
@@ -1328,10 +1435,9 @@ impl Ctx<'_> {
                 s.local_get(ch)
                     .local_get(ch)
                     .i64_atomic_load(mem(CHAN_HEAD, 3))
-                    .i64_const(JOIN_WAIT_NS)
-                    .memory_atomic_wait64(mem(CHAN_HEAD, 3))
-                    .drop()
-                    .br(0);
+                    .i64_const(JOIN_WAIT_NS);
+                emit_wait(s, self.sched, CHAN_HEAD, true, WaitFor::Handoff);
+                s.drop().br(0);
                 s.end().end();
                 s.end();
             }
@@ -1340,6 +1446,7 @@ impl Ctx<'_> {
                 let has_value = self.vt(e.ty).is_some();
                 self.expr(s, chan);
                 s.local_set(ch);
+                emit_yield(s, self.sched);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 self.lock(s, ch);
                 s.local_get(ch)
@@ -1373,6 +1480,7 @@ impl Ctx<'_> {
             TExprKind::Join { task, tmp } => {
                 let tmp = self.local(*tmp);
                 self.expr(s, task);
+                emit_yield(s, self.sched);
                 s.local_tee(tmp).call(self.helper(TASK_WAIT));
                 s.local_get(tmp);
                 self.load(s, e.ty, TASK_RESULT);

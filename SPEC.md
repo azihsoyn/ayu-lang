@@ -432,8 +432,8 @@ goroutine.
     tasks are adopted by the caller, and failures travel up through `join` and schools.
     `return` inside a `school` block is not supported yet.
   - Next: `close` and `for v in ch` (which need `Option`), `select`, and blocks after
-    `spawn` (which need closures). A program in which every thread waits forever
-    hangs for now; the deterministic scheduler (§8.5) will report it as a deadlock.
+    `spawn` (which need closures). Under `ayu run` a program in which every thread waits
+    forever hangs; under `ayu test` the deterministic scheduler reports the deadlock.
 - **Module layout.** Only modules that use threads or channels take the wasi-threads form,
   so other modules are unchanged. They import a shared memory as `env.memory` (and still
   export it as `memory`). Modules that `spawn` also import `wasi.thread-spawn` and export
@@ -491,6 +491,23 @@ underneath them. That makes a whole-program schedule observable and controllable
   locally.
 
 Ordinary builds do not include the shim and pay nothing for it.
+
+**Implemented so far:**
+
+- Test builds with threads import `ayu:sched.wait`, `notify` and `yield` in place of
+  `memory.atomic.wait32/64` and `notify`, and yield at `spawn`, `send`, `recv` and `join`.
+  The host runs one thread at a time. At each of those points it picks the next runnable
+  thread with SplitMix64 seeded by the schedule seed, so a seed determines the whole
+  interleaving and the program's output.
+- `ayu test --seed S` (default 1) and `--explore N`, which tries the `N` seeds from `S` on
+  and stops at the first failure. A failure prints its seed, and rerunning that
+  seed replays it; the seed is the replay key, so no trace file is needed yet. `--json`
+  includes `"seed"`.
+- Deadlocks: when no thread can run, the test fails with what each thread waits for and
+  where, e.g. `deadlock: every task is waiting (main waits to receive from an empty
+  channel in test "t"; task 1 waits for a receiver to take its value in send_one)`.
+- Later: PCT priorities instead of a uniform random choice, a bounded systematic mode,
+  and `--replay` of a recorded trace (needed once `Clock` and `Random` exist).
 
 ## 9. Memory model and compilation target
 
@@ -953,7 +970,8 @@ shows what makes the language different. The features are then deepened afterwar
    - `close` and `for v in ch`, `select`, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
-   - the deterministic test shim, with record, replay and exploration (§8.5)
+   - done: the deterministic scheduler for tests: seeds, `--explore`, and deadlock reports
+   - PCT and a systematic mode for exploration (§8.5)
    - done: spans that follow `spawn`, one trace track per thread
    - spans for `join` and the ends of schools, and park times reported by greent
 7. **Packages and incremental builds.**

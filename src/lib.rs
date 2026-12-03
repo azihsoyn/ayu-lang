@@ -12,6 +12,7 @@ pub mod json;
 pub mod lexer;
 pub mod parser;
 pub mod runtime;
+pub mod sched;
 pub mod trace;
 pub mod typeck;
 pub mod types;
@@ -66,7 +67,18 @@ pub fn compile(src: &str) -> Result<Vec<u8>, CompileError> {
 
 /// Compiles source code together with its `test` blocks.
 pub fn compile_tests(src: &str) -> Result<Vec<u8>, CompileError> {
-    Ok(generate(&check_mode(src, Mode::Test)?))
+    Ok(generate_tests(&check_mode(src, Mode::Test)?))
+}
+
+/// Generates a test build: threads run under the deterministic scheduler.
+pub fn generate_tests(typed: &typeck::TProgram) -> Vec<u8> {
+    generate_with(
+        typed,
+        codegen::Options {
+            sched: true,
+            ..codegen::Options::default()
+        },
+    )
 }
 
 /// Emits the WebAssembly module for a checked program, with trace points.

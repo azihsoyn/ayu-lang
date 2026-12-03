@@ -46,6 +46,7 @@ cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run
 cargo run -- run examples/spawn.ayu         # `spawn f(x)` runs on a thread; functions and `school { }` wait for their tasks
 cargo run -- run examples/chan.ayu          # channels: a pipeline and ping-pong
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
+cargo run -- test examples/chan.ayu --explore 100   # threads run deterministically; try 100 schedules
 cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.perfetto.dev
 cargo run -- run examples/fib.ayu fib 25 --profile   # time per function, and folded stacks
 samply record ./target/debug/ayu run examples/fib.ayu fib 30 --perf-map   # or `perf record`; samples get Ayu names

@@ -131,7 +131,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Feature | Syntax |
 | --- | --- |
 | Types | `Int` (64-bit signed), `Bool`, `String`, `()`, user-defined `struct` and `enum` |
-| Strings | `"hello, ${name}! ${n + 1} items"`: interpolation of `Int`, `Bool` and `String`; `+`, `==`, `s.len()`, `n.to_string()`. `$` and `{` alone are plain text; `\${` writes `${` |
+| Strings | `"hello, ${name}! ${n + 1} items"`: interpolation of `Int`, `Bool` and `String`; `+`, `==`, `n.to_string()`; `s.len()`, `find(p)` (`Option[Int]`), `contains(p)`, `starts_with(p)`, `ends_with(p)`, `slice(from, to)` (clamped), `trim()`, `to_int()` (`Option[Int]`). Offsets count bytes. Escapes: `\" \\ \n \r \t \0 \$`. `$` and `{` alone are plain text; `\${` writes `${` |
 | Generics | `enum Option[T] { None, Some(T) }` (built in), `fn map_or[T](o: Option[T], d: T) -> T`. Type arguments are inferred inside function bodies, and generics are monomorphized |
 | Functions | `fn name(a: Int, b: Bool) -> Int { ... }` or `fn name(a: Int) -> Int = expr`. The return type defaults to `()` |
 | Exports | `pub fn` functions are exported from the Wasm module |

@@ -80,10 +80,34 @@ const STATIC_START: u32 = FREE_LISTS + 4 * 130;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 3] = ["ayu.str_concat", "ayu.str_eq", "ayu.int_to_str"];
+const STR_HELPERS: [&str; 10] = [
+    "ayu.str_concat",
+    "ayu.str_eq",
+    "ayu.int_to_str",
+    "ayu.str_find",
+    "ayu.str_slice",
+    "ayu.str_starts_with",
+    "ayu.str_ends_with",
+    "ayu.str_trim",
+    "ayu.str_is_int",
+    "ayu.str_parse_int",
+];
 const STR_CONCAT: u32 = 0;
 const STR_EQ: u32 = 1;
 const INT_TO_STR: u32 = 2;
+
+/// The helper index of a [`StrOp`], after the first three helpers.
+fn str_op_index(op: StrOp) -> u32 {
+    3 + match op {
+        StrOp::Find => 0,
+        StrOp::Slice => 1,
+        StrOp::StartsWith => 2,
+        StrOp::EndsWith => 3,
+        StrOp::Trim => 4,
+        StrOp::IsInt => 5,
+        StrOp::ParseInt => 6,
+    }
+}
 /// In modules with threads, address 0 holds the number of heap bytes handed out.
 const HEAP_CELL: u32 = 0;
 /// The largest shared memory, in 64 KiB pages (1 GiB). Shared memories need a maximum.
@@ -494,12 +518,32 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::INT], Types::BOOL),
+            // find, slice, starts_with, ends_with, trim, is_int, parse_int
+            add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
+            add_type(
+                &mut types,
+                &[Types::STRING, Types::INT, Types::INT],
+                Types::STRING,
+            ),
+            add_type(&mut types, &[Types::STRING, Types::STRING], Types::BOOL),
+            add_type(&mut types, &[Types::STRING, Types::STRING], Types::BOOL),
+            add_type(&mut types, &[Types::STRING], Types::STRING),
+            add_type(&mut types, &[Types::STRING], Types::BOOL),
+            add_type(&mut types, &[Types::STRING], Types::INT),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
+        let slice = str_base + str_op_index(StrOp::Slice);
         let bodies = [
             str_concat_function(alloc_index, drop_str),
             str_eq_function(drop_str),
             int_to_str_function(alloc_index),
+            str_find_function(drop_str),
+            str_slice_function(alloc_index, drop_str),
+            str_affix_function(false, drop_str),
+            str_affix_function(true, drop_str),
+            str_trim_function(slice),
+            str_parse_function(false, drop_str),
+            str_parse_function(true, drop_str),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -1766,6 +1810,12 @@ impl Ctx<'_> {
                 s.local_get(self.local(*tmp)).i32_load(mem(0, 2));
                 s.call_indirect(0, self.closure_types[&callee.ty]);
             }
+            TExprKind::StrOp(op, args) => {
+                for a in args {
+                    self.expr(s, a);
+                }
+                s.call(self.str_base + str_op_index(*op));
+            }
             TExprKind::StrLen(x) => {
                 let release = self.borrow(s, x);
                 s.i32_load(mem(STR_LEN, 2)).i64_extend_i32_u();
@@ -2243,6 +2293,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
             uses_builtin(l, b) || uses_builtin(r, b)
         }
         TExprKind::Call(c, args) => *c == Callee::Builtin(b) || any(args),
+        TExprKind::StrOp(_, args) => any(args),
         TExprKind::Alloc { fields, .. } => any(fields),
         TExprKind::Block(stmts, tail) => {
             any(stmts) || tail.as_ref().is_some_and(|t| uses_builtin(t, b))
@@ -2440,6 +2491,277 @@ fn str_eq_function(drop_str: Option<u32>) -> Function {
         s.local_get(0).call(d).local_get(1).call(d);
     }
     s.local_get(4).end();
+    f
+}
+
+/// Pushes byte `index` (an i32 on the stack is added to it) of string local `s`.
+fn str_byte(s: &mut InstructionSink<'_>, string: u32) {
+    s.local_get(string).i32_add().i32_load8_u(mem(STR_BYTES, 0));
+}
+
+/// Drops the string parameters `0..n` (they are owned references).
+fn drop_str_params(s: &mut InstructionSink<'_>, n: u32, drop_str: Option<u32>) {
+    if let Some(d) = drop_str {
+        for i in 0..n {
+            s.local_get(i).call(d);
+        }
+    }
+}
+
+/// `ayu.str_find(s, p) -> Int`: the offset of the first `p` in `s`, or -1.
+fn str_find_function(drop_str: Option<u32>) -> Function {
+    // params 0: s, 1: p; locals 2: len s, 3: len p, 4: i, 5: j, 6: result
+    let mut f = Function::new([(5, ValType::I32)]);
+    let mut s = f.instructions();
+    s.i32_const(-1).local_set(6);
+    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(2);
+    s.local_get(1).i32_load(mem(STR_LEN, 2)).local_set(3);
+    s.block(BlockType::Empty); // $done
+    s.local_get(3).local_get(2).i32_gt_u().br_if(0);
+    s.loop_(BlockType::Empty); // $outer: each start i
+    s.local_get(4)
+        .local_get(2)
+        .local_get(3)
+        .i32_sub()
+        .i32_gt_u()
+        .br_if(1);
+    s.i32_const(0).local_set(5);
+    s.block(BlockType::Empty); // $mismatch
+    s.loop_(BlockType::Empty); // $inner: each j
+    s.local_get(5).local_get(3).i32_ge_u();
+    s.if_(BlockType::Empty)
+        .local_get(4)
+        .local_set(6)
+        .br(4)
+        .end();
+    s.local_get(4).local_get(5).i32_add();
+    str_byte(&mut s, 0);
+    s.local_get(5);
+    str_byte(&mut s, 1);
+    s.i32_ne().br_if(1);
+    s.local_get(5).i32_const(1).i32_add().local_set(5);
+    s.br(0).end();
+    s.end();
+    s.local_get(4).i32_const(1).i32_add().local_set(4);
+    s.br(0).end();
+    s.end();
+    drop_str_params(&mut s, 2, drop_str);
+    s.local_get(6).i64_extend_i32_s().end();
+    f
+}
+
+/// `ayu.str_slice(s, from, to) -> string`: bytes `from..to`, both clamped to
+/// `0..=len`, and `to` to at least `from`.
+fn str_slice_function(alloc: u32, drop_str: Option<u32>) -> Function {
+    // params 0: s, 1: from, 2: to (i64); locals 3: len (i64), 4: result
+    let mut f = Function::new([(1, ValType::I64), (1, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0)
+        .i32_load(mem(STR_LEN, 2))
+        .i64_extend_i32_u()
+        .local_set(3);
+    // max(x, lo) then min(x, len), for x = from with lo = 0, then x = to with lo = from.
+    for (x, lo) in [(1u32, None), (2, Some(1u32))] {
+        match lo {
+            None => s.i64_const(0),
+            Some(l) => s.local_get(l),
+        };
+        s.local_get(x).local_get(x);
+        match lo {
+            None => s.i64_const(0),
+            Some(l) => s.local_get(l),
+        };
+        s.i64_lt_s().select().local_set(x);
+        s.local_get(3)
+            .local_get(x)
+            .local_get(x)
+            .local_get(3)
+            .i64_gt_s()
+            .select()
+            .local_set(x);
+    }
+    s.local_get(2)
+        .local_get(1)
+        .i64_sub()
+        .i32_wrap_i64()
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .call(alloc)
+        .local_tee(4);
+    s.local_get(2)
+        .local_get(1)
+        .i64_sub()
+        .i32_wrap_i64()
+        .i32_store(mem(STR_LEN, 2));
+    s.local_get(4)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(0)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(1)
+        .i32_wrap_i64()
+        .i32_add()
+        .local_get(2)
+        .local_get(1)
+        .i64_sub()
+        .i32_wrap_i64()
+        .memory_copy(0, 0);
+    drop_str_params(&mut s, 1, drop_str);
+    s.local_get(4).end();
+    f
+}
+
+/// `ayu.str_starts_with(s, p)` or, with `suffix`, `ayu.str_ends_with(s, p)`.
+fn str_affix_function(suffix: bool, drop_str: Option<u32>) -> Function {
+    // params 0: s, 1: p; locals 2: len s, 3: len p, 4: offset in s, 5: j, 6: result
+    let mut f = Function::new([(5, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(2);
+    s.local_get(1).i32_load(mem(STR_LEN, 2)).local_set(3);
+    s.block(BlockType::Empty); // $done
+    s.local_get(3).local_get(2).i32_gt_u().br_if(0);
+    if suffix {
+        s.local_get(2).local_get(3).i32_sub().local_set(4);
+    }
+    s.loop_(BlockType::Empty);
+    s.local_get(5).local_get(3).i32_ge_u();
+    s.if_(BlockType::Empty)
+        .i32_const(1)
+        .local_set(6)
+        .br(2)
+        .end();
+    s.local_get(4).local_get(5).i32_add();
+    str_byte(&mut s, 0);
+    s.local_get(5);
+    str_byte(&mut s, 1);
+    s.i32_ne().br_if(1);
+    s.local_get(5).i32_const(1).i32_add().local_set(5);
+    s.br(0).end();
+    s.end();
+    drop_str_params(&mut s, 2, drop_str);
+    s.local_get(6).end();
+    f
+}
+
+/// `ayu.str_trim(s) -> string`: `s` without ASCII whitespace at either end.
+fn str_trim_function(slice: u32) -> Function {
+    // param 0: s; locals 1: from, 2: to, 3: byte
+    let mut f = Function::new([(3, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(2);
+    // Whether the byte on the stack is ' ' or \t \n \v \f \r.
+    let space = |s: &mut InstructionSink<'_>| {
+        s.local_tee(3)
+            .i32_const(b' ' as i32)
+            .i32_eq()
+            .local_get(3)
+            .i32_const(9)
+            .i32_sub()
+            .i32_const(4)
+            .i32_le_u()
+            .i32_or();
+    };
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(1).local_get(2).i32_ge_u().br_if(1);
+    s.local_get(1);
+    str_byte(&mut s, 0);
+    space(&mut s);
+    s.i32_eqz().br_if(1);
+    s.local_get(1).i32_const(1).i32_add().local_set(1);
+    s.br(0).end().end();
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(2).local_get(1).i32_le_u().br_if(1);
+    s.local_get(2).i32_const(1).i32_sub();
+    str_byte(&mut s, 0);
+    space(&mut s);
+    s.i32_eqz().br_if(1);
+    s.local_get(2).i32_const(1).i32_sub().local_set(2);
+    s.br(0).end().end();
+    // `slice` takes over the reference to `s`.
+    s.local_get(0)
+        .local_get(1)
+        .i64_extend_i32_u()
+        .local_get(2)
+        .i64_extend_i32_u()
+        .call(slice)
+        .end();
+    f
+}
+
+/// `ayu.str_is_int(s) -> Bool` or, with `value`, `ayu.str_parse_int(s) -> Int`:
+/// an optional `-` or `+`, then one or more decimal digits, within `Int`.
+fn str_parse_function(value: bool, drop_str: Option<u32>) -> Function {
+    // param 0: s; locals 1: len, 2: i, 3: negative, 4: ok, 5: byte or digit; 6: magnitude (u64)
+    let mut f = Function::new([(5, ValType::I32), (1, ValType::I64)]);
+    let mut s = f.instructions();
+    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(1);
+    s.block(BlockType::Empty); // $done
+    s.local_get(1).i32_eqz().br_if(0);
+    s.local_get(0)
+        .i32_load8_u(mem(STR_BYTES, 0))
+        .local_tee(5)
+        .i32_const(b'-' as i32)
+        .i32_eq();
+    s.if_(BlockType::Empty);
+    s.i32_const(1).local_set(3).i32_const(1).local_set(2);
+    s.else_();
+    s.local_get(5).i32_const(b'+' as i32).i32_eq().local_set(2);
+    s.end();
+    s.local_get(2).local_get(1).i32_ge_u().br_if(0); // a sign alone
+    s.loop_(BlockType::Empty);
+    s.local_get(2).local_get(1).i32_ge_u();
+    s.if_(BlockType::Empty)
+        .i32_const(1)
+        .local_set(4)
+        .br(2)
+        .end();
+    s.local_get(2);
+    str_byte(&mut s, 0);
+    s.i32_const(b'0' as i32)
+        .i32_sub()
+        .local_tee(5)
+        .i32_const(9)
+        .i32_gt_u()
+        .br_if(1);
+    // Overflow: magnitude * 10 + digit must stay within 2^63.
+    s.local_get(6)
+        .i64_const(922_337_203_685_477_580)
+        .i64_gt_u()
+        .br_if(1);
+    s.local_get(6)
+        .i64_const(10)
+        .i64_mul()
+        .local_get(5)
+        .i64_extend_i32_u()
+        .i64_add()
+        .local_tee(6)
+        .i64_const(i64::MIN)
+        .i64_gt_u()
+        .br_if(1);
+    s.local_get(2).i32_const(1).i32_add().local_set(2);
+    s.br(0).end();
+    s.end();
+    drop_str_params(&mut s, 1, drop_str);
+    if value {
+        // 0 - magnitude wraps to i64::MIN for "-9223372036854775808".
+        s.i64_const(0)
+            .local_get(6)
+            .i64_sub()
+            .local_get(6)
+            .local_get(3)
+            .select();
+    } else {
+        // 2^63 is in range only when negative.
+        s.local_get(4)
+            .local_get(3)
+            .local_get(6)
+            .i64_const(i64::MIN)
+            .i64_ne()
+            .i32_or()
+            .i32_and();
+    }
+    s.end();
     f
 }
 

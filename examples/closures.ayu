@@ -1,6 +1,6 @@
 // Closures: `fn(x) { ... }` literals, functions as values, and capture.
 
-enum List[T] { Nil, Cons(T, List[T]) }
+// `List` is built in. The prelude has `xs.map(f)` too; this one shows how it is written.
 
 fn map[T, U](xs: List[T], f: fn(T) -> U) -> List[U] = match xs {
   Nil => Nil,

@@ -84,6 +84,8 @@ pub struct FnDecl {
     pub contracts: Vec<Contract>,
     /// For `test "name" { ... }`: the test's name. Tests are compiled only by `ayu test`.
     pub test: Option<String>,
+    /// Defined in the prelude: compiled only if used, and not listed for holes.
+    pub prelude: bool,
     pub body: Expr,
     pub span: Span,
 }

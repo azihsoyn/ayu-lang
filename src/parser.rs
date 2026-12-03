@@ -226,6 +226,7 @@ impl Parser<'_> {
         }
         let block = self.block()?;
         Ok(FnDecl {
+            prelude: false,
             name: format!("test {name:?}"),
             generics: Vec::new(),
             public: false,
@@ -406,6 +407,7 @@ impl Parser<'_> {
             }
         };
         Ok(FnDecl {
+            prelude: false,
             name,
             generics,
             public,

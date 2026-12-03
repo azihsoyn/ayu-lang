@@ -37,6 +37,7 @@ pub fn check(src: &str) -> Result<typeck::TProgram, CompileError> {
 pub fn check_mode(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileError> {
     let tokens = lexer::lex(src)?;
     let mut program = parser::parse(tokens, src)?;
+    add_prelude(&mut program);
     let mut seen = std::collections::HashMap::new();
     for item in &program.items {
         if let ast::Item::Fn(f) = item
@@ -58,6 +59,42 @@ pub fn check_mode(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileErro
             .retain(|item| !matches!(item, ast::Item::Fn(f) if f.test.is_some()));
     }
     typeck::check(&program)
+}
+
+/// The prelude, written in Ayu (`List` and the methods of built-in types).
+pub const PRELUDE: &str = include_str!("prelude.ayu");
+
+/// The names an item defines: its own, and its constructors.
+fn item_names(item: &ast::Item) -> Vec<&str> {
+    match item {
+        ast::Item::Fn(f) => vec![f.name.as_str()],
+        ast::Item::Struct(s) => vec![s.name.as_str()],
+        ast::Item::Enum(e) => std::iter::once(e.name.as_str())
+            .chain(e.variants.iter().map(|v| v.name.as_str()))
+            .collect(),
+    }
+}
+
+/// Adds the prelude's items, unless the program defines one of their names:
+/// then the program's own definitions are used (e.g. its own `List`).
+fn add_prelude(program: &mut ast::Program) {
+    let tokens = lexer::lex(PRELUDE).expect("the prelude lexes");
+    let prelude = parser::parse(tokens, PRELUDE).expect("the prelude parses");
+    let ours: std::collections::HashSet<&str> = program.items.iter().flat_map(item_names).collect();
+    if prelude
+        .items
+        .iter()
+        .flat_map(item_names)
+        .any(|n| ours.contains(n))
+    {
+        return;
+    }
+    for mut item in prelude.items {
+        if let ast::Item::Fn(f) = &mut item {
+            f.prelude = true;
+        }
+        program.items.push(item);
+    }
 }
 
 /// Compiles source code into a WebAssembly binary module.

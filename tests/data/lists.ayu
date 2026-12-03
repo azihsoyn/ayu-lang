@@ -1,0 +1,48 @@
+fn show(xs: List[Int]) -> String = "[${xs.map(fn(x: Int) -> String { x.to_string() }).join(", ")}]"
+
+pub fn main() with Stdio {
+  let xs = Cons(1, Cons(2, Cons(3, Cons(4, Nil))))
+  print(xs.len())
+  print(show(xs.reverse()))
+  print(show(xs.map(fn(x: Int) -> Int { x * 10 })))
+  print(show(xs.filter(fn(x: Int) -> Bool { x % 2 == 0 })))
+  print(xs.fold(0, fn(acc: Int, x: Int) -> Int { acc + x }))
+  print(match xs.get(2) { Some(v) => v, None => -1 })
+  print(match xs.get(9) { Some(v) => v, None => -1 })
+  print(match xs.get(-1) { Some(v) => v, None => -1 })
+  let parts = "a,b,,c".split(",")
+  print(parts.len())
+  print("[${parts.join("|")}]")
+  print("[${"no separator".split(", ").join("|")}]")
+  print("[${"".split(",").join("|")}]")
+  print("[${"abc".split("").join("|")}]")
+  let headers = "Host: x\r\nAccept: */*\r\nUser-Agent: curl"
+  let names = headers.split("\r\n").map(fn(line: String) -> String {
+    match line.find(":") {
+      Some(i) => line.slice(0, i)
+      None => line
+    }
+  })
+  print(names.join(","))
+}
+
+// A long list: no stack overflow, and memory is freed.
+pub fn long(n: Int) -> Int {
+  var xs: List[Int] = Nil
+  var i = 0
+  while i < n {
+    xs = Cons(i, xs)
+    i = i + 1
+  }
+  xs.map(fn(x: Int) -> Int { x + 1 }).filter(fn(x: Int) -> Bool { x % 2 == 0 }).len()
+}
+
+pub fn churn(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + "k${i}=v,x=y,z".split(",").map(fn(p: String) -> Int { p.len() }).fold(0, fn(a: Int, b: Int) -> Int { a + b })
+    i = i + 1
+  }
+  total
+}

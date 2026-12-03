@@ -551,7 +551,7 @@ Ordinary builds do not include the shim and pay nothing for it.
   - Reference cycles are not collected. Immutable data cannot form a cycle, and cycles made
     through `Mutex` or `Atomic` are the programmer's responsibility. *(later)* A cycle
     detector or weak references.
-- **Implemented so far** (modules without threads):
+- **Implemented so far:**
   - Every heap object (struct, enum, `String`, closure) has a header `[-8] size | [-4]
     count`. A negative count marks a static object.
   - Allocation pops a free list per size class (multiples of 8 up to 1 KiB; larger objects
@@ -565,9 +565,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     the object's own type, such as a list's tail, is dropped in a loop, so dropping a long
     list does not grow the stack. Closures carry the table slot of a function that drops
     their captured values.
-  - Not yet: modules with threads (no object is freed there; atomic counts and marking
-    shared objects come next), and the Perceus optimizations: eliding pairs, borrowed
-    parameters, and reuse in place.
+  - With threads, counts change atomically: a drop subtracts atomically, and only the
+    thread that takes a count from 1 to 0 frees. The free lists are shared and guarded by
+    a spin lock that is held only inside the allocator, which never blocks, so the
+    deterministic scheduler never switches threads while it is held. Ownership moves with
+    `spawn` arguments and `send`; `recv` returns an owned value; `join` adds a reference,
+    because the task keeps its result.
+  - Not yet: marking objects shared only when they cross threads (every count is atomic
+    in a module with threads), freeing `Task` and `Chan` objects (and a task's result),
+    and the Perceus optimizations: eliding pairs, borrowed parameters, and reuse in place.
 - **Module layout** (wasi-threads conventions):
   - memory is imported, `shared`, with a declared maximum
   - exports: `_start` for programs or `_initialize` for libraries, plus `wasi_thread_start`
@@ -990,9 +996,9 @@ shows what makes the language different. The features are then deepened afterwar
    - done: expression-based syntax, `struct` / `enum`, exhaustive `match`, and generics
    - done: `String` literals, interpolation, concatenation and comparison
    - done: closures and function types with capabilities
-   - done: reference counting in modules without threads (§9)
-   - remaining: `Float` / `Char`, the rest of `String`, reference counting with threads,
-     and the Perceus optimizations
+   - done: reference counting, atomic in modules with threads (§9)
+   - remaining: `Float` / `Char`, the rest of `String`, freeing tasks and channels, and
+     the Perceus optimizations
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
    `restrict`, and capability polymorphism.

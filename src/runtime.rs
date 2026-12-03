@@ -89,6 +89,8 @@ fn read_string(
 #[derive(Debug, Default)]
 pub struct Host {
     pub output: Vec<Value>,
+    /// The size of linear memory when the call ended, in 64 KiB pages.
+    pub memory_pages: u64,
     pub echo: bool,
     /// Trace events, when tracing was requested.
     pub trace: Option<Recording>,
@@ -615,7 +617,13 @@ impl Runner {
         {
             failure = Some(explain(&core.wasm, &instance, &mut store, e));
         }
+        let pages = match instance.get_export(&mut store, "memory") {
+            Some(wasmtime::Extern::Memory(m)) => m.size(&store),
+            Some(wasmtime::Extern::SharedMemory(m)) => m.size(),
+            _ => 0,
+        };
         let mut host = store.into_data();
+        host.memory_pages = pages;
         host.threads = None;
         if let Some(message) = failure {
             return Err(Failure { message, host }.into());

@@ -5,8 +5,8 @@
 //   await run("app.wasm", { print: (line) => console.log(line) });
 //
 // It supplies the host imports the module may have: `ayu:stdio` (printing),
-// `ayu:dom` (drawing a page, for `std/html`) and `ayu:trace` (tracing, left
-// off). A failure of the program (a broken contract, an assertion, a hole) is
+// `ayu:dom` (drawing a page, for `std/html`), `ayu:random`, the reading
+// half of `ayu:clock`, and `ayu:trace` (tracing, left off). A failure of the program (a broken contract, an assertion, a hole) is
 // thrown as an `AyuFailure` with the same message the command-line runner
 // prints.
 //
@@ -150,6 +150,17 @@ export async function load(source, print = console.log, view = null) {
         }
         new Uint8Array(memory.buffer, buf, n).set(bytes.subarray(0, n));
         return n;
+      },
+    },
+    "ayu:clock": {
+      now: () => BigInt(Date.now()),
+      monotonic: () => BigInt(Math.round(performance.now() * 1e6)),
+    },
+    "ayu:random": {
+      bits: () => {
+        const words = new BigInt64Array(1);
+        crypto.getRandomValues(words);
+        return words[0];
       },
     },
     "ayu:trace": {

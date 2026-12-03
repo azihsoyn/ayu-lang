@@ -2028,6 +2028,25 @@ impl Ctx<'_> {
                     .i32_store(mem(STR_LEN, 2));
                 s.local_get(text);
             }
+            TExprKind::Call(Callee::Builtin(b), args) if b.takes() => {
+                // The host holds a string of `n` bytes: allocate it, and the
+                // host copies the bytes in.
+                let (text, n) = (self.rc_scratch, self.rc_scratch + 1);
+                self.expr(s, &args[0]);
+                s.i32_wrap_i64().local_set(n);
+                s.local_get(n)
+                    .i32_const(STR_BYTES as i32)
+                    .i32_add()
+                    .call(self.alloc_index)
+                    .local_set(text);
+                s.local_get(text).local_get(n).i32_store(mem(STR_LEN, 2));
+                s.local_get(text)
+                    .i32_const(STR_BYTES as i32)
+                    .i32_add()
+                    .local_get(n)
+                    .call(self.func_index(Callee::Builtin(*b)));
+                s.local_get(text);
+            }
             TExprKind::Call(Callee::Builtin(b @ (Builtin::NetError | Builtin::DomValue)), _) => {
                 // Like `read`: the host fills a string the guest allocated.
                 let cap = if *b == Builtin::DomValue {

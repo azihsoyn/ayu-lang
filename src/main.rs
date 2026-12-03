@@ -10,6 +10,7 @@ usage:
   ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map]
                                                 (function defaults to `main`)
           [--record[=file.ayurec]]              (record the run, to replay it exactly)
+          [-- program args...]                  (what `args()` returns)
   ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
                                                 (replay a recorded run, without the network)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
@@ -251,7 +252,12 @@ fn real_main() -> Result<()> {
         }
         Some(cmd @ ("run" | "replay")) => {
             let replaying = cmd == "replay";
-            let (flags, rest) = split_flags(&args[1..]);
+            // After `--`: the program's own arguments.
+            let (ours, program_args) = match args[1..].iter().position(|a| a == "--") {
+                Some(i) if !replaying => (&args[1..1 + i], args[2 + i..].to_vec()),
+                _ => (&args[1..], Vec::new()),
+            };
+            let (flags, rest) = split_flags(ours);
             let mut trace_file = None;
             let mut profile_file = None;
             let mut perf_map = false;
@@ -333,6 +339,7 @@ fn real_main() -> Result<()> {
                 perf_map,
                 seed: None,
                 replay: replay.clone(),
+                args: std::sync::Arc::new(program_args),
             };
             if perf_map {
                 eprintln!(

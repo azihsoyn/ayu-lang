@@ -113,6 +113,11 @@ pub struct Host {
     /// Threads this thread has spawned, and channels it has made.
     spawned: u32,
     chans_made: u32,
+    /// The program's arguments, for `Env`.
+    args: Arc<Vec<String>>,
+    /// The string the last `Env` or `Fs` call left for `take` (see
+    /// `Builtin::takes`).
+    pending: Vec<u8>,
 }
 
 impl Host {
@@ -138,6 +143,8 @@ pub struct RunOptions {
     pub seed: Option<u64>,
     /// Record the run, or replay a recording (see [`crate::replay`]).
     pub replay: Option<Arc<Replay>>,
+    /// The program's arguments, which `args()` returns.
+    pub args: Arc<Vec<String>>,
 }
 
 /// Instantiates `wasm` and calls the exported function `name` with `args`.
@@ -201,6 +208,7 @@ struct Threads {
     /// The deterministic scheduler, in test builds.
     sched: Option<Arc<Sched>>,
     replay: Option<Arc<Replay>>,
+    args: Arc<Vec<String>>,
 }
 
 impl std::fmt::Debug for Threads {
@@ -221,6 +229,7 @@ impl Threads {
                 trace,
                 tid: tid as u32,
                 replay: self.replay.clone(),
+                args: self.args.clone(),
                 name,
                 ..Host::default()
             },
@@ -610,6 +619,7 @@ impl Runner {
             .map_err(|e| anyhow!("{e}"))?;
         define_net(&mut linker)?;
         define_dom(&mut linker)?;
+        define_io(&mut linker)?;
         for (name, enter) in [("enter", true), ("exit", false)] {
             linker
                 .func_wrap(
@@ -707,6 +717,7 @@ impl Runner {
                 echo: options.echo,
                 trace: options.trace.then(Recording::start),
                 replay: options.replay.clone(),
+                args: options.args.clone(),
                 ..Host::default()
             },
         );
@@ -735,6 +746,7 @@ impl Runner {
                         .sched
                         .then(|| Arc::new(Sched::new(options.seed.unwrap_or(1)))),
                     replay: options.replay.clone(),
+                    args: options.args.clone(),
                 }))
             }
         };
@@ -896,23 +908,245 @@ fn stopper(caller: &Caller<'_, Host>) -> impl Fn() -> bool + use<> {
 }
 
 /// A capability call: made for real, recorded, or answered from a recording
-/// (see [`crate::replay`]). Its error becomes the thread's `Net` error.
+/// (see [`crate::replay`]).
+fn host_call(
+    caller: &mut Caller<'_, Host>,
+    call: &str,
+    real: impl FnOnce() -> Outcome,
+) -> wasmtime::Result<Outcome> {
+    match caller.data().replay.clone() {
+        None => Ok(real()),
+        Some(r) => {
+            let thread = caller.data().thread().to_string();
+            let stop = stopper(caller);
+            r.call(&thread, call, &stop, real).map_err(|e| err!("{e}"))
+        }
+    }
+}
+
+/// A `Net` call (see [`host_call`]). Its error becomes the thread's `Net` error.
 fn net_call(
     caller: &mut Caller<'_, Host>,
     call: &str,
     real: impl FnOnce() -> Outcome,
 ) -> wasmtime::Result<Outcome> {
-    let o = match caller.data().replay.clone() {
-        None => real(),
-        Some(r) => {
-            let thread = caller.data().thread().to_string();
-            let stop = stopper(caller);
-            r.call(&thread, call, &stop, real)
-                .map_err(|e| err!("{e}"))?
-        }
-    };
+    let o = host_call(caller, call, real)?;
     caller.data_mut().net_error = o.error.clone();
     Ok(o)
+}
+
+/// A call that may leave a string for `take` (see [`host_call`]): the
+/// outcome's bytes.
+fn leaving_call(
+    caller: &mut Caller<'_, Host>,
+    call: &str,
+    real: impl FnOnce() -> Outcome,
+) -> wasmtime::Result<i64> {
+    let o = host_call(caller, call, real)?;
+    caller.data_mut().pending = o.bytes;
+    Ok(o.ret)
+}
+
+/// The outcome of a call that leaves `bytes` (its length is the result), or
+/// fails with a message (left instead; the result is `-1 - length`).
+fn left(r: Result<Vec<u8>, String>) -> Outcome {
+    match r {
+        Ok(bytes) => Outcome {
+            ret: bytes.len() as i64,
+            bytes,
+            error: None,
+        },
+        Err(e) => Outcome {
+            ret: -1 - e.len() as i64,
+            bytes: e.into_bytes(),
+            error: None,
+        },
+    }
+}
+
+/// The string argument at `ptr`.
+fn string_arg(caller: &mut Caller<'_, Host>, ptr: i32) -> String {
+    let memory = caller.get_export("memory");
+    read_string(caller, memory, ptr as u32 as i64).unwrap_or_default()
+}
+
+/// The `Clock`, `Random`, `Env` and `Fs` imports. Every result is recorded,
+/// and a replay answers from the recording: it reads no clock or file, and
+/// writes none.
+fn define_io(linker: &mut Linker<Host>) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let e = |e: wasmtime::Error| anyhow!("{e}");
+    fn value(ret: i64) -> Outcome {
+        Outcome {
+            ret,
+            ..Outcome::default()
+        }
+    }
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "now",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let o = host_call(&mut caller, "clock.now", || {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default();
+                    value(now.as_millis() as i64)
+                })?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "monotonic",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+                let o = host_call(&mut caller, "clock.monotonic", || {
+                    value(START.elapsed().as_nanos() as i64)
+                })?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap("ayu:clock", "sleep", |caller: Caller<'_, Host>, ms: i64| {
+            // A replay does not wait: what the program saw next is recorded.
+            if replaying(&caller) {
+                return;
+            }
+            let stop = stopper(&caller);
+            let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);
+            while !stop() {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:random",
+            "bits",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let o = host_call(&mut caller, "random.bits", || value(random_bits()))?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "arg_count",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let n = caller.data().args.len() as i64;
+                Ok(host_call(&mut caller, "env.arg_count", || value(n))?.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "arg",
+            |mut caller: Caller<'_, Host>, i: i64| -> wasmtime::Result<i64> {
+                let arg = usize::try_from(i)
+                    .ok()
+                    .and_then(|i| caller.data().args.get(i).cloned())
+                    .unwrap_or_default();
+                leaving_call(&mut caller, "env.arg", || left(Ok(arg.into_bytes())))
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "lookup",
+            |mut caller: Caller<'_, Host>, name: i32| -> wasmtime::Result<i64> {
+                let name = string_arg(&mut caller, name);
+                leaving_call(&mut caller, "env.lookup", || match std::env::var(&name) {
+                    Ok(v) => left(Ok(v.into_bytes())),
+                    Err(_) => value(-1),
+                })
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:fs",
+            "read",
+            |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i64> {
+                let path = string_arg(&mut caller, path);
+                leaving_call(&mut caller, "fs.read", || {
+                    left(
+                        std::fs::read(&path)
+                            .map_err(|e| format!("{path}: {e}"))
+                            .and_then(|b| match String::from_utf8(b) {
+                                Ok(s) => Ok(s.into_bytes()),
+                                Err(_) => Err(format!("{path}: not UTF-8 text")),
+                            }),
+                    )
+                })
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:fs",
+            "write",
+            |mut caller: Caller<'_, Host>, path: i32, text: i32| -> wasmtime::Result<i64> {
+                let path = string_arg(&mut caller, path);
+                let text = string_arg(&mut caller, text);
+                leaving_call(&mut caller, "fs.write", || {
+                    match std::fs::write(&path, text) {
+                        Ok(()) => value(0),
+                        Err(e) => left(Err(format!("{path}: {e}"))),
+                    }
+                })
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:fs",
+            "exists",
+            |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i32> {
+                let path = string_arg(&mut caller, path);
+                let o = host_call(&mut caller, "fs.exists", || {
+                    value(std::path::Path::new(&path).exists() as i64)
+                })?;
+                Ok(o.ret as i32)
+            },
+        )
+        .map_err(e)?;
+    for m in ["ayu:env", "ayu:fs"] {
+        linker
+            .func_wrap(
+                m,
+                "take",
+                |mut caller: Caller<'_, Host>, buf: i32, n: i32| -> wasmtime::Result<()> {
+                    let bytes = std::mem::take(&mut caller.data_mut().pending);
+                    let n = (n.max(0) as usize).min(bytes.len());
+                    let memory = caller.get_export("memory");
+                    write_bytes(&mut caller, memory, buf as u32 as usize, &bytes[..n])
+                },
+            )
+            .map_err(e)?;
+    }
+    Ok(())
+}
+
+/// 64 random bits: SipHash with the process's random keys over a counter.
+fn random_bits() -> i64 {
+    use std::hash::{BuildHasher, Hasher};
+    static KEYS: std::sync::LazyLock<std::collections::hash_map::RandomState> =
+        std::sync::LazyLock::new(std::collections::hash_map::RandomState::new);
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut h = KEYS.build_hasher();
+    h.write_u64(COUNT.fetch_add(1, Ordering::Relaxed));
+    h.finish() as i64
 }
 
 /// An outcome from a result: `Ok(ret)` or an error message.

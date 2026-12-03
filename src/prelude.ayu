@@ -387,3 +387,51 @@ fn string_chars(s: String) -> List[Char] {
   }
   out.reverse()
 }
+
+// ---------------------------------------------------------------- capabilities
+//
+// What programs call for `Fs`, `Env` and `Random`. The builtins beneath them
+// leave a string of any length with the host and return its length; `fs_take`
+// and `env_take` then make it.
+
+// The contents of the file at `path`, which must be UTF-8 text.
+fn read_file(path: String) -> Result[String, String] with Fs {
+  let n = fs_read(path)
+  if n >= 0 { Ok(fs_take(n)) } else { Err(fs_take(-1 - n)) }
+}
+
+// Writes `text` to the file at `path`, replacing what it held.
+fn write_file(path: String, text: String) -> Result[(), String] with Fs {
+  let n = fs_write(path, text)
+  if n >= 0 { Ok(()) } else { Err(fs_take(-1 - n)) }
+}
+
+// The program's arguments: `ayu run prog.ayu -- a b` gives `["a", "b"]`.
+fn args() -> List[String] with Env {
+  var out: List[String] = Nil
+  var i = arg_count() - 1
+  while i >= 0 {
+    out = Cons(env_take(env_arg(i)), out)
+    i = i - 1
+  }
+  out
+}
+
+// The environment variable `name`, if it is set.
+fn env_var(name: String) -> Option[String] with Env {
+  let n = env_lookup(name)
+  if n < 0 { None } else { Some(env_take(n)) }
+}
+
+// A random Int from `lo` up to, but not including, `hi`.
+fn random_int(lo: Int, hi: Int) -> Int with Random
+  requires lo < hi
+{
+  let span = hi - lo
+  let r = random_bits() % span
+  if r < 0 { lo + r + span } else { lo + r }
+}
+
+// A random Float from 0 up to, but not including, 1.
+fn random_float() -> Float with Random =
+  random_int(0, 9007199254740992).to_float() / 9007199254740992.0

@@ -124,21 +124,47 @@ fn item_names(item: &ast::Item) -> Vec<&str> {
     }
 }
 
-/// Adds the prelude's items, unless the program defines one of their names:
-/// then the program's own definitions are used (e.g. its own `List`).
+/// Adds the prelude's items. A function of the program replaces the
+/// prelude's function of the same name (its own `args`, say), unless the
+/// prelude itself uses that function or it implements a method. If the
+/// program defines a type or constructor of the prelude (its own `List`), or
+/// such a function, the prelude is left out and the program's definitions
+/// are used throughout.
 fn add_prelude(program: &mut ast::Program) {
     let tokens = lexer::lex(PRELUDE).expect("the prelude lexes");
     let prelude = parser::parse(tokens, PRELUDE).expect("the prelude parses");
     let ours: std::collections::HashSet<&str> = program.items.iter().flat_map(item_names).collect();
-    if prelude
-        .items
-        .iter()
-        .flat_map(item_names)
-        .any(|n| ours.contains(n))
-    {
+    // Names the prelude refers to itself.
+    let mut used = std::collections::HashSet::new();
+    for item in &prelude.items {
+        if let ast::Item::Fn(f) = item {
+            budget::walk(&f.body, &mut |e| {
+                if let ast::ExprKind::Call(n, _) | ast::ExprKind::Var(n) = &e.kind {
+                    used.insert(n.clone());
+                }
+            });
+        }
+    }
+    let method = |n: &str| {
+        ["list_", "string_", "float_", "int_", "char_", "dd_"]
+            .iter()
+            .any(|p| n.starts_with(p))
+    };
+    let replaceable = |item: &ast::Item| match item {
+        ast::Item::Fn(f) => !used.contains(&f.name) && !method(&f.name),
+        _ => false,
+    };
+    let clash = |item: &ast::Item| item_names(item).iter().any(|n| ours.contains(n));
+    if prelude.items.iter().any(|i| clash(i) && !replaceable(i)) {
         return;
     }
-    for mut item in prelude.items {
+    let keep: Vec<ast::Item> = prelude
+        .items
+        .iter()
+        .filter(|i| !clash(i))
+        .cloned()
+        .collect();
+    for mut item in keep {
         if let ast::Item::Fn(f) = &mut item {
             f.prelude = true;
         }

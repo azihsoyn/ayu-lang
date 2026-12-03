@@ -1,0 +1,52 @@
+// Counts the lines, words and characters of files, like `wc`:
+// `ayu run examples/wc.ayu -- README.md SPEC.md` (with no files, it counts itself).
+//
+// Reading files needs `Fs`, and the arguments `Env`: `ayu caps` shows which
+// functions use them, and a module given only `Fs` could not read them.
+
+struct Counts {
+  lines: Int
+  words: Int
+  chars: Int
+}
+
+fn count(text: String) -> Counts {
+  let lines = text.split("\n").len() - 1
+  let words = text.split(" ").fold(0, fn(n: Int, part: String) -> Int {
+    n + part.split("\n").filter(fn(w: String) -> Bool { w.trim() != "" }).len()
+  })
+  Counts { lines: lines, words: words, chars: text.chars().len() }
+}
+
+fn report(path: String) with Stdio, Fs {
+  match read_file(path) {
+    Ok(text) => {
+      let c = count(text)
+      print("${c.lines} ${c.words} ${c.chars} ${path}")
+    }
+    Err(e) => print("wc: ${e}")
+  }
+}
+
+pub fn main() with Stdio, Fs, Env {
+  let files = match args() {
+    Nil => ["examples/wc.ayu"]
+    given => given
+  }
+  report_all(files)
+}
+
+fn report_all(files: List[String]) with Stdio, Fs = match files {
+  Nil => ()
+  Cons(f, rest) => {
+    report(f)
+    report_all(rest)
+  }
+}
+
+test "counting" {
+  let c = count("one two\nthree\n")
+  assert_eq(c.lines, 2)
+  assert_eq(c.words, 3)
+  assert_eq(c.chars, 14)
+}

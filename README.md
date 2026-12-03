@@ -159,15 +159,16 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Expressions | Everything is an expression: blocks evaluate to their last expression, plus `if` / `else`, `match`, `while` and `return` |
 | Structs | `struct Point { x: Int, y: Int }`, `Point { x: 1, y }`, `p.x` |
 | Enums | `enum List { Nil, Cons(Int, List) }`, `Cons(1, Nil)` |
-| Patterns | `_`, bindings, integer, boolean and string literals (`"/about" => ...`), nested constructors, guards (`if cond`). Matches must be exhaustive |
+| Patterns | `_`, bindings, integer, boolean and string literals (`"/about" => ...`), nested constructors, tuples, guards (`if cond`). Matches must be exhaustive, and the error names a value no arm matches (`not covered: (true, false)`) |
+| Tuples | `(Int, String)`, `(1, "a")`, `t.0`, `let (q, r) = divmod(17, 5)`, `match (a, b) { (0, _) => ... }`; up to six elements. They compare element by element and print as `(1, a)` |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
 | Pipes | `x \|> f(a)` is `f(x, a)`, and `x \|> f` is `f(x)`, with the lowest precedence. A line that starts with `\|>` or `.method(...)` continues the line before |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
 | Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. They are checked at run time, and contracts may call only pure functions |
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
-| Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |
-| Maps | `Map.new().insert("a", 1)`, `m.get(k)` (`Option[V]`), `get_or(k, default)`, `contains(k)`, `remove(k)`, `len()`, `keys()`, `values()`, `fold(init, f)`; `==` and `"${m}"` (`{a: 1}`). Keys of any `Ord` type, walked in order. A map is a value: `insert` returns a new map (an AVL tree in the prelude, O(log n)) |
+| Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`, `zip(ys)`, `enumerate()`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |
+| Maps | `Map.new().insert("a", 1)`, `m.get(k)` (`Option[V]`), `get_or(k, default)`, `contains(k)`, `remove(k)`, `len()`, `keys()`, `values()`, `entries()` (`List[(K, V)]`), `Map.from_list(pairs)`, `fold(init, f)`; `==` and `"${m}"` (`{a: 1}`). Keys of any `Ord` type, walked in order. A map is a value: `insert` returns a new map (an AVL tree in the prelude, O(log n)) |
 | Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match |
 | Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`, or a capability variable: `fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e` needs what `f` needs. Named functions are values too: `map(xs, double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |
@@ -179,8 +180,6 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 Current limitations:
 
 - Heap objects, tasks and channels included, are reference counted and freed (atomically in programs with threads; SPEC §9).
-- The exhaustiveness check is conservative. A variant counts as covered only by an arm whose
-  field patterns are all wildcards or bindings, so nested refutable patterns need a fallback arm.
 - There are no floats yet. `==` works on `Int`, `Bool` and `String`.
 - `pub` (exported) functions cannot be generic.
 

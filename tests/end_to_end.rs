@@ -253,6 +253,17 @@ fn non_exhaustive_match_is_rejected() {
     // A guarded arm does not count towards coverage.
     let src = "enum O { N, S(Int) }\nfn f(o: O) -> Int = match o { N => 0, S(x) if x > 0 => x }";
     assert!(compile_err(src).contains("not covered: S(..)"));
+    // Nested patterns: a value no arm matches is shown.
+    let src = "fn f(x: Option[Bool]) -> Int = match x { Some(true) => 1, None => 0 }";
+    assert!(compile_err(src).contains("not covered: Some(false)"));
+    let src = "fn f(p: (Bool, Bool)) -> Int = match p { (true, true) => 1, (false, _) => 2 }";
+    assert!(compile_err(src).contains("not covered: (true, false)"));
+    let src =
+        "fn f(p: (Option[Int], Bool)) -> Int = match p { (Some(_), true) => 1, (None, _) => 2 }";
+    assert!(compile_err(src).contains("not covered: (Some(..), false)"));
+    // And combinations that cover every case pass.
+    let src = "pub fn f(a: Int, b: Int) -> Int = match (a > 0, b > 0) {\n  (true, true) => 1\n  (true, false) => 2\n  (false, _) => 3\n}";
+    assert_eq!(call(src, "f", &[1, -1]), Some(2));
 }
 
 #[test]
@@ -4267,7 +4278,63 @@ fn example_words() {
             "8 words: {and: 2, bat: 1, cat: 1, hat: 1, mat: 1, on: 1, sat: 1, the: 4}",
             "the: Some(4), dog: None",
             "{1: [bat, cat, hat, mat, on, sat], 2: [and], 4: [the]}",
+            "most frequent: the (4 times)",
             "[bat, cat, hat, mat, on, sat] (still 8 in the first map)",
         ]
     );
+}
+
+#[test]
+fn tuples() {
+    let src = r#"
+fn divmod(a: Int, b: Int) -> (Int, Int) = (a / b, a % b)
+fn swap[A, B](p: (A, B)) -> (B, A) = match p { (a, b) => (b, a) }
+pub fn main() with Stdio {
+  let (q, r) = divmod(17, 5)
+  print("${q} ${r}")
+  let p = (("x", 1), 2.5, true)
+  print("${p} ${p.0.1} ${p.1} ${swap((1, "one"))}")
+  print("${(1, 2) == (1, 2)} ${(1, "b") < (1, "c")} ${(2, "a") < (1, "z")}")
+  print(match (q > 2, r) {
+    (true, 0) => "a"
+    (true, _) => "b"
+    (false, _) => "c"
+  })
+  let m = Map.from_list([("b", 2), ("a", 1), ("b", 3)])
+  print("${m} ${m.entries()}")
+  print("${[1, 2, 3].zip(["x", "y"])} ${["p", "q"].enumerate()}")
+  let ((a, b), c) = ((1, 2), 3)
+  print(a + b + c)
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "3 2",
+            "((x, 1), 2.5, true) 1 2.5 (one, 1)",
+            "true true false",
+            "b",
+            "{a: 1, b: 3} [(a, 1), (b, 3)]",
+            "[(1, x), (2, y)] [(0, p), (1, q)]",
+            "6",
+        ]
+    );
+}
+
+#[test]
+fn tuple_errors() {
+    let err = compile_err("fn f() -> (Int, String) = 1");
+    assert!(err.contains("expected (Int, String), found Int"), "{err}");
+    let err = compile_err("fn f(p: (Int, Int)) -> Int = p.2");
+    assert!(
+        err.contains("a tuple of type (Int, Int) has the fields 0 to 1, not '2'"),
+        "{err}"
+    );
+    let err = compile_err("fn f() -> Int { let (a, b, c) = (1, 2); a }");
+    assert!(
+        err.contains("a pattern for a tuple of 3 elements, but the value has type (Int, Int)"),
+        "{err}"
+    );
+    let err = compile_err("fn f() = (1, 2, 3, 4, 5, 6, 7)");
+    assert!(err.contains("a tuple has at most 6 elements"), "{err}");
 }

@@ -27,6 +27,7 @@ pub enum TyKind {
     Var(u32),
 }
 
+#[derive(Clone)]
 pub struct Types {
     kinds: Vec<TyKind>,
     ids: HashMap<TyKind, Ty>,

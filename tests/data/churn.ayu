@@ -1,0 +1,48 @@
+enum List[T] { Nil, Cons(T, List[T]) }
+struct Pair { name: String, items: List[Int] }
+
+fn range(n: Int) -> List[Int] {
+  var acc = Nil
+  var i = n
+  while i > 0 { i = i - 1; acc = Cons(i, acc) }
+  acc
+}
+
+fn sum(xs: List[Int]) -> Int {
+  var total = 0
+  var cur = xs
+  var go = true
+  while go {
+    match cur {
+      Nil => go = false,
+      Cons(x, rest) => { total = total + x; cur = rest },
+    }
+  }
+  total
+}
+
+fn map(xs: List[Int], f: fn(Int) -> Int) -> List[Int] = match xs {
+  Nil => Nil,
+  Cons(x, rest) => Cons(f(x), map(rest, f)),
+}
+
+fn label(p: Pair) -> String = "${p.name}:${sum(p.items)}"
+
+pub fn churn(n: Int) -> Int {
+  var check = 0
+  var i = 0
+  var keep = "start"
+  while i < n {
+    let k = i % 7
+    let xs = map(range(20), fn(x) { x * k })
+    let p = Pair { name: "p${i}", items: xs }
+    let s = label(p)
+    if s == "p${i}:${190 * k}" { check = check + 1 }
+    check = check + p.name.len()
+    if i % 1000 == 0 { keep = s }
+    i = i + 1
+  }
+  check + keep.len()
+}
+
+pub fn long_list(n: Int) -> Int = sum(range(n))

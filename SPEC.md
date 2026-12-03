@@ -86,10 +86,9 @@ toolchain command is `ayu`.
 **`String` implemented so far:** literals with interpolation of `Int`, `Bool` and `String`
 values; `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on `Int`,
 `Bool` and `String`; `print(String)`; and `assert_eq` on strings, which shows both sides
-as quoted text. A string is a pointer to `[0] rc | [4] len | [8..] UTF-8 bytes`. Literals
-sit in a data segment below the heap with `rc = -1`. Reference counting is not done yet,
-so strings built at run time are never freed. Next: slicing, iteration by `Char`,
-`Char` and `Float` themselves, and the RC described in §9.
+as quoted text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
+header of §9. Literals sit in a data segment below the heap with a negative count, so they
+are never freed. Next: slicing, iteration by `Char`, and `Char` and `Float` themselves.
 
 User-defined types:
 
@@ -166,9 +165,9 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     annotations or from the function type a closure is passed as (`map(xs, fn(x) { ... })`),
     or are inferred from the body. A closure is a heap object `[0] table index | [8..]
     captured values`. Its body is a Wasm function taking the object first, called with
-    `call_indirect` through a function table. Not yet: capability polymorphism
-    (`fn map[T, U, e](xs: List[T], f: fn(T) -> U with e) with e`), `|>`, and freeing
-    closures (reference counting).
+    `call_indirect` through a function table. `[4]` holds the table slot of a function
+    that drops the captured values. Not yet: capability polymorphism
+    (`fn map[T, U, e](xs: List[T], f: fn(T) -> U with e) with e`) and `|>`.
 - Errors use `Result[T, E]` and `?`. `?` on an `Option` is allowed inside functions that
   return an `Option`.
 - `panic("msg")` aborts the whole program. There is no exception handling.
@@ -552,6 +551,23 @@ Ordinary builds do not include the shim and pay nothing for it.
   - Reference cycles are not collected. Immutable data cannot form a cycle, and cycles made
     through `Mutex` or `Atomic` are the programmer's responsibility. *(later)* A cycle
     detector or weak references.
+- **Implemented so far** (modules without threads):
+  - Every heap object (struct, enum, `String`, closure) has a header `[-8] size | [-4]
+    count`. A negative count marks a static object.
+  - Allocation pops a free list per size class (multiples of 8 up to 1 KiB; larger objects
+    share one first-fit list) and bumps the heap otherwise. Freed objects go back on their
+    list.
+  - The compiler inserts the counting. Every expression yields an owned reference.
+    Reading a variable adds a reference. Functions own their parameters and drop them on
+    return, with the variables, pattern bindings and `match` scrutinees they own.
+    Assigning drops the old value. A field read borrows the object it reads from.
+  - At zero, a drop function per type drops the fields, then frees the object. A field of
+    the object's own type, such as a list's tail, is dropped in a loop, so dropping a long
+    list does not grow the stack. Closures carry the table slot of a function that drops
+    their captured values.
+  - Not yet: modules with threads (no object is freed there; atomic counts and marking
+    shared objects come next), and the Perceus optimizations: eliding pairs, borrowed
+    parameters, and reuse in place.
 - **Module layout** (wasi-threads conventions):
   - memory is imported, `shared`, with a declared maximum
   - exports: `_start` for programs or `_initialize` for libraries, plus `wasi_thread_start`
@@ -974,7 +990,9 @@ shows what makes the language different. The features are then deepened afterwar
    - done: expression-based syntax, `struct` / `enum`, exhaustive `match`, and generics
    - done: `String` literals, interpolation, concatenation and comparison
    - done: closures and function types with capabilities
-   - remaining: `Float` / `Char`, the rest of `String`, and reference counting
+   - done: reference counting in modules without threads (§9)
+   - remaining: `Float` / `Char`, the rest of `String`, reference counting with threads,
+     and the Perceus optimizations
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
    `restrict`, and capability polymorphism.

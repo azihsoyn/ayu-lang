@@ -1824,3 +1824,60 @@ fn return_inside_a_closure_returns_from_it() {
 }";
     assert_eq!(call(src, "h", &[]), Some(12));
 }
+
+// ------------------------------------------------------- reference counting
+
+/// Runs `func(n)` and returns the result and the memory size in pages.
+fn run_and_measure(wasm: &[u8], func: &str, n: i64) -> (i64, u64) {
+    let engine = wasmtime::Engine::default();
+    let module = wasmtime::Module::new(&engine, wasm).unwrap();
+    let mut linker = wasmtime::Linker::<()>::new(&engine);
+    // Trace imports are never called unless tracing is on.
+    linker.define_unknown_imports_as_traps(&module).unwrap();
+    let mut store = wasmtime::Store::new(&engine, ());
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let f = instance
+        .get_typed_func::<i64, i64>(&mut store, func)
+        .unwrap();
+    let result = f.call(&mut store, n).unwrap();
+    let memory = instance.get_memory(&mut store, "memory").unwrap();
+    (result, memory.size(&store))
+}
+
+#[test]
+fn memory_is_reused() {
+    let wasm = wasm(&std::fs::read_to_string("tests/data/churn.ayu").unwrap());
+    // Every iteration builds and drops lists, strings, a struct and a closure.
+    // Results check that nothing was freed while still in use.
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 1_000);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 20_000);
+    assert_eq!((small, large), (4894, 128900));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    // Dropping a long list loops instead of recursing.
+    let (sum, _) = run_and_measure(&wasm, "long_list", 1_000_000);
+    assert_eq!(sum, 499_999_500_000);
+}
+
+#[test]
+fn reference_counting_edge_cases() {
+    // `ensures` on a String result, `return` from a loop, guards that fail
+    // after binding, fields of temporaries, and a closure capturing a string.
+    let wasm = wasm(&std::fs::read_to_string("tests/data/rc_edges.ayu").unwrap());
+    let expected = |n: i64| -> i64 {
+        (0..n)
+            .map(|i| {
+                let label = format!("b{i}").len() as i64;
+                let area = if i % 2 == 0 { i * 3 } else { i * 2 + 1 };
+                // first_long(20) finds no 7-character item, so it returns "none".
+                4 + label + area + (3 + 1) + (3 + 2) + 4
+            })
+            .sum()
+    };
+    let (small, pages_small) = run_and_measure(&wasm, "edges", 100);
+    let (large, pages_large) = run_and_measure(&wasm, "edges", 10_000);
+    assert_eq!((small, large), (expected(100), expected(10_000)));
+    assert_eq!(pages_small, pages_large);
+}

@@ -6,8 +6,8 @@
 //! - struct / enum   -> i32 pointer into linear memory
 //! - `()` / `Never`  -> no value
 //!
-//! Heap objects are allocated with a bump allocator and are never freed yet
-//! (reference counting comes next). Builtins are imported only when used, from the module of the capability
+//! Heap objects are reference counted (see `RcPlan` and SPEC §9) in modules
+//! without threads; modules with threads do not free yet. Builtins are imported only when used, from the module of the capability
 //! they need (e.g. `ayu:stdio`).
 //!
 //! Contract clauses and holes are *sites*. When one fails at run time, the
@@ -62,13 +62,22 @@ use wasm_encoder::{
 
 /// Global 0 holds the next free heap address. Address 0 is never handed out.
 const HEAP_PTR: u32 = 0;
+/// Every heap object is preceded by an 8-byte header: `[-8] size | [-4] rc`.
+/// `size` is the object's size rounded up to 8 bytes; `rc` is its reference
+/// count, or negative for static objects (string literals), which are never freed.
+const HEADER: u32 = 8;
+const HDR_SIZE: u32 = 0;
+const HDR_RC: u32 = 4;
+/// Free lists, in modules without threads: the head of the list for objects
+/// of size `8 * k` is at `FREE_LISTS + 4 * k` (k = 1..=128). Slot 0 heads
+/// the list of larger objects, which is searched first-fit.
+const FREE_LISTS: u32 = 8;
+const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
-const STATIC_START: u32 = 8;
-/// String layout: `[0] rc | [4] len (bytes) | [8..] UTF-8 bytes`. Literals live
-/// below the heap with `rc = -1` (static). Reference counting is not done yet,
-/// so other strings keep `rc = 1` and are never freed.
-const STR_LEN: u32 = 4;
-const STR_BYTES: u32 = 8;
+const STATIC_START: u32 = FREE_LISTS + 4 * 130;
+/// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
+const STR_LEN: u32 = 0;
+const STR_BYTES: u32 = 4;
 const STR_HELPERS: [&str; 3] = ["ayu.str_concat", "ayu.str_eq", "ayu.int_to_str"];
 const STR_CONCAT: u32 = 0;
 const STR_EQ: u32 = 1;
@@ -273,7 +282,13 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     } else {
         0
     };
-    let first_inner = str_base + str_count;
+    // Reference counting, in modules without threads (SPEC §9).
+    let rc_base = str_base + str_count;
+    let rc = (!threaded)
+        .then(|| RcPlan::new(program, rc_base))
+        .filter(|r| !r.order.is_empty());
+    let rc_count = rc.as_ref().map_or(0, |r| r.function_count());
+    let first_inner = rc_base + rc_count;
     // Closures: their bodies are the last functions, and table slot `i` holds
     // closure body `i`. A call through a closure value uses `call_indirect`
     // with the type (closure, params...) -> ret.
@@ -298,6 +313,10 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     let base = Ctx {
         first_closure,
         closure_types: &closure_types,
+        rc: rc.as_ref(),
+        owners: &[],
+        locals: &[],
+        rc_scratch: 0,
         threaded,
         school: None,
         scratch: 0,
@@ -349,7 +368,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             // The school list, an i32 scratch value, then an i64 one.
             locals.push((1 + SCRATCH_I32 - 1, ValType::I32));
             locals.push((1, ValType::I64));
+        } else {
+            // A scratch object pointer for reference counting.
+            locals.push((1, ValType::I32));
         }
+        let owners = owners(f);
         let fn_site = if trace.is_some() {
             sites.push(Site {
                 kind: SiteKind::Function,
@@ -363,6 +386,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         };
         let ctx = Ctx {
             params: &f.params,
+            locals: &f.locals,
+            owners: &owners,
+            rc_scratch: scratch,
             fn_site,
             school: threaded.then_some(scratch),
             scratch,
@@ -384,6 +410,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                 for (p, ty) in f.params.iter().enumerate() {
                     if val_type(tys, *ty).is_some() {
                         sink.local_get(ctx.local(p as u32));
+                        // The inner body owns its parameters, and so does this function.
+                        ctx.dup(&mut sink, *ty);
                     }
                 }
                 sink.call(inner_index);
@@ -397,6 +425,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                 }
                 if has_value {
                     sink.local_get(result);
+                    ctx.dup(&mut sink, f.ret);
                 }
                 let mut inner = Function::new(locals);
                 {
@@ -405,10 +434,12 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                     let ctx = Ctx { fn_site: 0, ..ctx };
                     ctx.expr(&mut s, &f.body);
                     ctx.end_function_school(&mut s);
+                    ctx.drop_owners(&mut s);
                     s.end();
                 }
                 inner_bodies.push((ty, inner, format!("{}.body", f.name)));
             }
+            ctx.drop_owners(&mut sink);
             ctx.trace_point(&mut sink, false);
             sink.end();
         }
@@ -453,14 +484,31 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::INT], Types::BOOL),
         ];
+        let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let bodies = [
-            str_concat_function(alloc_index),
-            str_eq_function(),
+            str_concat_function(alloc_index, drop_str),
+            str_eq_function(drop_str),
             int_to_str_function(alloc_index),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
             codes.function(body);
+        }
+    }
+    if let Some(rc) = &rc {
+        let ptr = add_type(&mut types, &[Types::BOOL], Types::UNIT);
+        let dup = add_type(&mut types, &[Types::BOOL], Types::BOOL);
+        functions.function(ptr);
+        codes.function(&free_function());
+        functions.function(dup);
+        codes.function(&dup_function());
+        for ty in &rc.order {
+            functions.function(ptr);
+            codes.function(&rc.drop_function(program, *ty, ptr));
+        }
+        for c in first_closure..program.funcs.len() {
+            functions.function(ptr);
+            codes.function(&rc.env_drop_function(program, c));
         }
     }
     for (ty, body, _) in &inner_bodies {
@@ -510,6 +558,16 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     if strings.used {
         for h in STR_HELPERS {
             name(h);
+        }
+    }
+    if let Some(rc) = &rc {
+        name("ayu.free");
+        name("ayu.dup");
+        for ty in &rc.order {
+            name(&format!("ayu.drop[{}]", rc.type_name(program, *ty)));
+        }
+        for f in &program.funcs[first_closure..] {
+            name(&format!("{}.drop", f.name));
         }
     }
     for (_, _, n) in &inner_bodies {
@@ -579,13 +637,15 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     }
     module.section(&functions);
     let closures = (program.funcs.len() - first_closure) as u64;
+    // Slots: the closure bodies, then (with reference counting) their environment drops.
+    let slots = if rc.is_some() { 2 * closures } else { closures };
     if closures > 0 {
         let mut tables = TableSection::new();
         tables.table(TableType {
             element_type: RefType::FUNCREF,
             table64: false,
-            minimum: closures,
-            maximum: Some(closures),
+            minimum: slots,
+            maximum: Some(slots),
             shared: false,
         });
         module.section(&tables);
@@ -598,9 +658,12 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     module.section(&globals);
     module.section(&exports);
     if closures > 0 {
-        let indices: Vec<u32> = (first_closure..program.funcs.len())
+        let mut indices: Vec<u32> = (first_closure..program.funcs.len())
             .map(|i| import_count + i as u32)
             .collect();
+        if let Some(rc) = &rc {
+            indices.extend((0..closures as u32).map(|i| rc.env_drop_base() + i));
+        }
         let mut elements = ElementSection::new();
         elements.active(
             Some(0),
@@ -671,6 +734,10 @@ fn shared_alloc_function(heap_start: i32) -> Function {
         .i32_add()
         .i32_const(-8)
         .i32_and()
+        .local_set(0);
+    s.local_get(0)
+        .i32_const(HEADER as i32)
+        .i32_add()
         .local_set(2);
     s.i32_const(0)
         .local_get(2)
@@ -709,7 +776,10 @@ fn shared_alloc_function(heap_start: i32) -> Function {
     s.if_(BlockType::Empty).unreachable().end();
     s.end();
     s.br(0).end().end();
-    s.local_get(1);
+    // The header. Reference counts are not used with threads yet.
+    s.local_get(1).local_get(0).i32_store(mem(HDR_SIZE, 2));
+    s.local_get(1).i32_const(1).i32_store(mem(HDR_RC, 2));
+    s.local_get(1).i32_const(HEADER as i32).i32_add();
     s.end();
     f
 }
@@ -931,17 +1001,86 @@ fn collect_spawns(e: &TExpr, out: &mut Vec<usize>) {
 
 /// Bump allocator: rounds `size` up to 8 bytes and grows memory as needed.
 fn alloc_function() -> Function {
-    // param 0: size, local 1: result pointer, local 2: new heap end
+    // param 0: size; locals 1: object, 2: link cell / new heap end
     let mut f = Function::new([(2, ValType::I32)]);
     let mut s = f.instructions();
-    s.global_get(HEAP_PTR).local_set(1);
-    // end = ptr + ((size + 7) & ~7)
-    s.local_get(1)
-        .local_get(0)
+    // size = max(8, (size + 7) & ~7)
+    s.local_get(0)
         .i32_const(7)
         .i32_add()
         .i32_const(-8)
         .i32_and()
+        .local_tee(0)
+        .i32_const(8)
+        .local_get(0)
+        .i32_const(8)
+        .i32_gt_u()
+        .select()
+        .local_set(0);
+    s.local_get(0).i32_const(SMALL_MAX).i32_le_u();
+    s.if_(BlockType::Empty);
+    {
+        // Pop the size class's free list.
+        s.local_get(0)
+            .i32_const(1)
+            .i32_shr_u()
+            .i32_const(FREE_LISTS as i32)
+            .i32_add()
+            .local_tee(2)
+            .i32_load(mem(0, 2))
+            .local_tee(1);
+        s.if_(BlockType::Empty);
+        s.local_get(2)
+            .local_get(1)
+            .i32_load(mem(0, 2))
+            .i32_store(mem(0, 2));
+        s.local_get(1)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_const(1)
+            .i32_store(mem(HDR_RC, 2));
+        s.local_get(1).return_();
+        s.end();
+    }
+    s.else_();
+    {
+        // First fit in the list of large objects. Local 2 is the cell that
+        // links to local 1: the list head, or the previous object.
+        s.i32_const(FREE_LISTS as i32).local_set(2);
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(2)
+            .i32_load(mem(0, 2))
+            .local_tee(1)
+            .i32_eqz()
+            .br_if(1);
+        s.local_get(1)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .local_get(0)
+            .i32_ge_u();
+        s.if_(BlockType::Empty);
+        s.local_get(2)
+            .local_get(1)
+            .i32_load(mem(0, 2))
+            .i32_store(mem(0, 2));
+        s.local_get(1)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_const(1)
+            .i32_store(mem(HDR_RC, 2));
+        s.local_get(1).return_();
+        s.end();
+        s.local_get(1).local_set(2);
+        s.br(0).end().end();
+    }
+    s.end();
+    // Bump: object = heap + 8, end = object + size.
+    s.global_get(HEAP_PTR)
+        .i32_const(HEADER as i32)
+        .i32_add()
+        .local_tee(1)
+        .local_get(0)
         .i32_add()
         .local_set(2);
     // if end > memory.size * 64KiB: grow by enough pages
@@ -964,13 +1103,60 @@ fn alloc_function() -> Function {
     s.if_(BlockType::Empty).unreachable().end();
     s.end();
     s.local_get(2).global_set(HEAP_PTR);
+    s.local_get(1)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .local_get(0)
+        .i32_store(mem(HDR_SIZE, 2));
+    s.local_get(1)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_const(1)
+        .i32_store(mem(HDR_RC, 2));
     s.local_get(1);
+    s.end();
+    f
+}
+
+/// `ayu.free(object)`: puts it on the free list of its size.
+fn free_function() -> Function {
+    // param 0: object; local 1: size, then the list head cell
+    let mut f = Function::new([(1, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_SIZE, 2))
+        .local_tee(1)
+        .i32_const(1)
+        .i32_shr_u()
+        .i32_const(FREE_LISTS as i32)
+        .i32_add()
+        .i32_const(FREE_LISTS as i32)
+        .local_get(1)
+        .i32_const(SMALL_MAX)
+        .i32_le_u()
+        .select()
+        .local_set(1);
+    s.local_get(0)
+        .local_get(1)
+        .i32_load(mem(0, 2))
+        .i32_store(mem(0, 2));
+    s.local_get(1).local_get(0).i32_store(mem(0, 2));
     s.end();
     f
 }
 
 #[derive(Clone, Copy)]
 struct Ctx<'a> {
+    /// Reference counting, unless the module uses threads.
+    rc: Option<&'a RcPlan>,
+    /// Which locals own the value they hold (see [`owners`]).
+    owners: &'a [bool],
+    /// Types of the locals after the parameters.
+    locals: &'a [Ty],
+    /// A Wasm i32 local for reference counting.
+    rc_scratch: u32,
     /// Index in `funcs` of the first closure body; table slots count from it.
     first_closure: usize,
     /// The `call_indirect` type of each closure type that is called.
@@ -1269,9 +1455,88 @@ impl Ctx<'_> {
     /// Emits `e` and drops its value, if it has one.
     fn stmt(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         self.expr(s, e);
-        if self.vt(e.ty).is_some() {
+        if self.managed(e.ty) {
+            self.drop_value(s, e.ty);
+        } else if self.vt(e.ty).is_some() {
             s.drop();
         }
+    }
+
+    // ------------------------------------------------ reference counting
+
+    /// Whether values of `ty` are reference counted in this module.
+    fn managed(&self, ty: Ty) -> bool {
+        self.rc.is_some() && managed(self.types, ty)
+    }
+
+    /// Adds a reference to the object on the stack (which stays on the stack).
+    fn dup(&self, s: &mut InstructionSink<'_>, ty: Ty) {
+        if let Some(rc) = self.rc
+            && managed(self.types, ty)
+        {
+            s.call(rc.dup_index());
+        }
+    }
+
+    /// Drops the reference on the stack.
+    fn drop_value(&self, s: &mut InstructionSink<'_>, ty: Ty) {
+        match self.rc {
+            Some(rc) if managed(self.types, ty) => {
+                s.call(rc.drop_index(ty));
+            }
+            _ => {
+                s.drop();
+            }
+        }
+    }
+
+    fn local_ty(&self, i: u32) -> Ty {
+        let i = i as usize;
+        match self.params.get(i) {
+            Some(t) => *t,
+            None => self.locals[i - self.params.len()],
+        }
+    }
+
+    /// Before a local that owns its value is overwritten: drops the old value.
+    fn release_local(&self, s: &mut InstructionSink<'_>, i: u32) {
+        let ty = self.local_ty(i);
+        if self.owners.get(i as usize) == Some(&true) && self.managed(ty) {
+            s.local_get(self.local(i));
+            self.drop_value(s, ty);
+        }
+    }
+
+    /// At a function's exit: drops what its locals own. A value being
+    /// returned is on the stack and stays there.
+    fn drop_owners(&self, s: &mut InstructionSink<'_>) {
+        if self.rc.is_none() {
+            return;
+        }
+        for (i, owned) in self.owners.iter().enumerate() {
+            let ty = self.local_ty(i as u32);
+            if *owned && self.managed(ty) {
+                s.local_get(self.local(i as u32));
+                self.drop_value(s, ty);
+            }
+        }
+    }
+
+    /// Pushes the object `e` evaluates to, for reading only. A local is read
+    /// without a new reference. Anything else is held in the scratch local,
+    /// and the function returns true: the caller drops it when done.
+    fn borrow(&self, s: &mut InstructionSink<'_>, e: &TExpr) -> bool {
+        if !self.managed(e.ty) {
+            self.expr(s, e);
+            return false;
+        }
+        if let TExprKind::Local(i) = e.kind {
+            s.local_get(self.local(i));
+            return false;
+        }
+        self.expr(s, e);
+        s.local_tee(self.rc_scratch);
+        true
     }
 
     fn expr(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
@@ -1286,13 +1551,23 @@ impl Ctx<'_> {
             TExprKind::Local(i) => {
                 if self.vt(e.ty).is_some() {
                     s.local_get(self.local(*i));
+                    self.dup(s, e.ty);
                 }
             }
             TExprKind::SetLocal(i, v) => {
                 self.expr(s, v);
                 if self.vt(v.ty).is_some() {
+                    self.release_local(s, *i);
                     s.local_set(self.local(*i));
                 }
+            }
+            TExprKind::Call(Callee::Builtin(Builtin::PrintStr), args) if self.rc.is_some() => {
+                // The host only reads the string.
+                self.expr(s, &args[0]);
+                s.local_tee(self.rc_scratch);
+                s.call(self.func_index(Callee::Builtin(Builtin::PrintStr)));
+                s.local_get(self.rc_scratch);
+                self.drop_value(s, Types::STRING);
             }
             TExprKind::Call(callee, args) => {
                 for a in args {
@@ -1350,6 +1625,12 @@ impl Ctx<'_> {
                 s.local_get(self.local(*tmp))
                     .i32_const((func - self.first_closure) as i32)
                     .i32_store(mem(0, 2));
+                if let Some(rc) = self.rc {
+                    // Slot of the function that drops the captured values.
+                    s.local_get(self.local(*tmp))
+                        .i32_const((rc.closures + func - self.first_closure) as i32)
+                        .i32_store(mem(4, 2));
+                }
                 for (i, c) in captures.iter().enumerate() {
                     s.local_get(self.local(*tmp));
                     self.expr(s, c);
@@ -1367,8 +1648,12 @@ impl Ctx<'_> {
                 s.call_indirect(0, self.closure_types[&callee.ty]);
             }
             TExprKind::StrLen(x) => {
-                self.expr(s, x);
+                let release = self.borrow(s, x);
                 s.i32_load(mem(STR_LEN, 2)).i64_extend_i32_u();
+                if release {
+                    s.local_get(self.rc_scratch);
+                    self.drop_value(s, x.ty);
+                }
             }
             TExprKind::ToStr(x) => {
                 self.expr(s, x);
@@ -1422,8 +1707,13 @@ impl Ctx<'_> {
                 s.local_get(self.local(*tmp));
             }
             TExprKind::Load { obj, offset } => {
-                self.expr(s, obj);
+                let release = self.borrow(s, obj);
                 self.load(s, e.ty, *offset);
+                self.dup(s, e.ty);
+                if release {
+                    s.local_get(self.rc_scratch);
+                    self.drop_value(s, obj.ty);
+                }
             }
             TExprKind::Block(stmts, tail) => {
                 for st in stmts {
@@ -1452,6 +1742,7 @@ impl Ctx<'_> {
             }
             TExprKind::Match { scrut, local, arms } => {
                 self.expr(s, scrut);
+                self.release_local(s, *local);
                 s.local_set(self.local(*local));
                 s.block(block_type(self.types, e.ty)); // $done
                 for arm in arms {
@@ -1688,6 +1979,7 @@ impl Ctx<'_> {
                     let ty = v.as_ref().map_or(Types::UNIT, |v| v.ty);
                     self.end_school(s, self.scratch, ty);
                 }
+                self.drop_owners(s);
                 self.trace_point(s, false);
                 s.return_();
             }
@@ -1773,6 +2065,8 @@ impl Ctx<'_> {
             TPat::Bind(l) => {
                 if self.vt(ty).is_some() {
                     self.value(s, local, path, ty);
+                    self.dup(s, ty);
+                    self.release_local(s, *l);
                     s.local_set(self.local(*l));
                 }
             }
@@ -1882,8 +2176,10 @@ impl Strings {
             if addrs.contains_key(&t) {
                 continue;
             }
-            addrs.insert(t.clone(), STATIC_START + data.len() as u32);
+            let size = (STR_BYTES as usize + t.len()).next_multiple_of(8) as u32;
+            data.extend_from_slice(&size.to_le_bytes());
             data.extend_from_slice(&(-1i32).to_le_bytes());
+            addrs.insert(t.clone(), STATIC_START + data.len() as u32);
             data.extend_from_slice(&(t.len() as u32).to_le_bytes());
             data.extend_from_slice(t.as_bytes());
             while data.len() % 8 != 0 {
@@ -1905,7 +2201,7 @@ impl Strings {
 }
 
 /// `ayu.str_concat(a, b) -> new string`.
-fn str_concat_function(alloc: u32) -> Function {
+fn str_concat_function(alloc: u32, drop_str: Option<u32>) -> Function {
     // params 0, 1: the strings; locals 2: len a, 3: len b, 4: result
     let mut f = Function::new([(3, ValType::I32)]);
     let mut s = f.instructions();
@@ -1918,7 +2214,6 @@ fn str_concat_function(alloc: u32) -> Function {
         .i32_add()
         .call(alloc)
         .local_set(4);
-    s.local_get(4).i32_const(1).i32_store(mem(0, 2));
     s.local_get(4)
         .local_get(2)
         .local_get(3)
@@ -1944,25 +2239,32 @@ fn str_concat_function(alloc: u32) -> Function {
         .i32_add()
         .local_get(3)
         .memory_copy(0, 0);
+    // The arguments are owned references (SPEC §9).
+    if let Some(d) = drop_str {
+        s.local_get(0).call(d).local_get(1).call(d);
+    }
     s.local_get(4).end();
     f
 }
 
-/// `ayu.str_eq(a, b) -> Bool`: same bytes.
-fn str_eq_function() -> Function {
-    // params 0, 1: the strings; locals 2: length, 3: index
-    let mut f = Function::new([(2, ValType::I32)]);
+/// `ayu.str_eq(a, b) -> Bool`: same bytes. Drops both arguments.
+fn str_eq_function(drop_str: Option<u32>) -> Function {
+    // params 0, 1: the strings; locals 2: length, 3: index, 4: result
+    let mut f = Function::new([(3, ValType::I32)]);
     let mut s = f.instructions();
-    s.local_get(0).local_get(1).i32_eq().if_(BlockType::Empty);
-    s.i32_const(1).return_().end();
+    s.block(BlockType::Empty); // $done
+    s.i32_const(1).local_set(4);
+    s.local_get(0).local_get(1).i32_eq().br_if(0);
+    s.i32_const(0).local_set(4);
     s.local_get(0).i32_load(mem(STR_LEN, 2)).local_tee(2);
-    s.local_get(1)
-        .i32_load(mem(STR_LEN, 2))
-        .i32_ne()
-        .if_(BlockType::Empty);
-    s.i32_const(0).return_().end();
-    s.block(BlockType::Empty).loop_(BlockType::Empty);
-    s.local_get(3).local_get(2).i32_ge_u().br_if(1);
+    s.local_get(1).i32_load(mem(STR_LEN, 2)).i32_ne().br_if(0);
+    s.loop_(BlockType::Empty);
+    s.local_get(3).local_get(2).i32_ge_u();
+    s.if_(BlockType::Empty)
+        .i32_const(1)
+        .local_set(4)
+        .br(2)
+        .end();
     s.local_get(0)
         .local_get(3)
         .i32_add()
@@ -1972,11 +2274,14 @@ fn str_eq_function() -> Function {
         .i32_add()
         .i32_load8_u(mem(STR_BYTES, 0))
         .i32_ne()
-        .if_(BlockType::Empty);
-    s.i32_const(0).return_().end();
+        .br_if(1);
     s.local_get(3).i32_const(1).i32_add().local_set(3);
-    s.br(0).end().end();
-    s.i32_const(1).end();
+    s.br(0).end();
+    s.end();
+    if let Some(d) = drop_str {
+        s.local_get(0).call(d).local_get(1).call(d);
+    }
+    s.local_get(4).end();
     f
 }
 
@@ -2008,7 +2313,6 @@ fn int_to_str_function(alloc: u32) -> Function {
         .i32_add()
         .call(alloc)
         .local_set(5);
-    s.local_get(5).i32_const(1).i32_store(mem(0, 2));
     s.local_get(5).local_get(3).i32_store(mem(STR_LEN, 2));
     s.local_get(4).if_(BlockType::Empty);
     s.local_get(5)
@@ -2036,5 +2340,317 @@ fn int_to_str_function(alloc: u32) -> Function {
     s.i64_const(0).i64_ne().br_if(0);
     s.end();
     s.local_get(5).end();
+    f
+}
+
+/// Whether values of `ty` are reference-counted heap objects: strings,
+/// closures, structs and enums. Tasks and channels belong to schools.
+fn managed(types: &Types, ty: Ty) -> bool {
+    match types.kind(ty) {
+        TyKind::Str | TyKind::Fn(..) => true,
+        TyKind::Adt(a, _) => *a != TASK && *a != CHAN,
+        _ => false,
+    }
+}
+
+/// Which locals of `f` own their value: parameters (callers pass owned
+/// references), variables, pattern bindings, `match` scrutinees and the
+/// `ensures` result. Compiler temporaries only pass values along.
+fn owners(f: &TFunc) -> Vec<bool> {
+    let mut owners = vec![false; f.params.len() + f.locals.len()];
+    owners[..f.params.len()].fill(true);
+    if let Some(r) = f.result_local {
+        owners[r as usize] = true;
+    }
+    fn pat(p: &TPat, owners: &mut [bool]) {
+        match p {
+            TPat::Bind(l) => owners[*l as usize] = true,
+            TPat::Ctor { fields, .. } => fields.iter().for_each(|(p, _)| pat(p, owners)),
+            _ => {}
+        }
+    }
+    fn walk(e: &TExpr, owners: &mut [bool]) {
+        match &e.kind {
+            TExprKind::SetLocal(i, _) => owners[*i as usize] = true,
+            TExprKind::Match { local, arms, .. } => {
+                owners[*local as usize] = true;
+                arms.iter().for_each(|a| pat(&a.pat, owners));
+            }
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| walk(c, owners));
+    }
+    walk(&f.body, &mut owners);
+    for (_, c) in f.requires.iter().chain(&f.ensures) {
+        walk(c, &mut owners);
+    }
+    owners
+}
+
+/// The reference-counting functions of a module: `ayu.free`, `ayu.dup`, one
+/// drop function per managed type, and one per closure that drops its
+/// captured values.
+struct RcPlan {
+    /// A copy of the program's types, to which field types of generic ADTs
+    /// may be added.
+    types: Types,
+    /// Managed types, in drop function order.
+    order: Vec<Ty>,
+    drops: HashMap<Ty, u32>,
+    /// Index of `ayu.free`.
+    base: u32,
+    /// Number of closures.
+    closures: usize,
+    /// Types of each closure's captured values, by closure number.
+    captures: Vec<Vec<Ty>>,
+}
+
+impl RcPlan {
+    fn new(program: &TProgram, base: u32) -> RcPlan {
+        let mut types = program.types.clone();
+        let mut order = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let first_closure = program
+            .funcs
+            .iter()
+            .position(|f| f.closure)
+            .unwrap_or(program.funcs.len());
+        let closures = program.funcs.len() - first_closure;
+        let mut captures = vec![Vec::new(); closures];
+        let mut work: Vec<Ty> = Vec::new();
+        fn walk(e: &TExpr, work: &mut Vec<Ty>, captures: &mut [Vec<Ty>], first: usize) {
+            work.push(e.ty);
+            if let TExprKind::MakeClosure {
+                func, captures: c, ..
+            } = &e.kind
+            {
+                captures[func - first] = c.iter().map(|x| x.ty).collect();
+            }
+            for_each_child_ref(e, &mut |c| walk(c, work, captures, first));
+        }
+        for f in &program.funcs {
+            work.extend(&f.params);
+            work.extend(&f.locals);
+            work.push(f.ret);
+            walk(&f.body, &mut work, &mut captures, first_closure);
+            for (_, c) in f.requires.iter().chain(&f.ensures) {
+                walk(c, &mut work, &mut captures, first_closure);
+            }
+        }
+        while let Some(ty) = work.pop() {
+            if !managed(&types, ty) || !seen.insert(ty) {
+                continue;
+            }
+            order.push(ty);
+            for (_, fields) in fields_of(&mut types, &program.adts, ty) {
+                work.extend(fields);
+            }
+        }
+        // Deterministic order, so builds are reproducible.
+        order.sort_by_key(|t| format!("{t:?}"));
+        let drops = order
+            .iter()
+            .enumerate()
+            .map(|(i, t)| (*t, base + 2 + i as u32))
+            .collect();
+        RcPlan {
+            types,
+            order,
+            drops,
+            base,
+            closures,
+            captures,
+        }
+    }
+
+    fn function_count(&self) -> u32 {
+        2 + self.order.len() as u32 + self.closures as u32
+    }
+
+    fn free_index(&self) -> u32 {
+        self.base
+    }
+
+    fn dup_index(&self) -> u32 {
+        self.base + 1
+    }
+
+    fn drop_index(&self, ty: Ty) -> u32 {
+        self.drops[&ty]
+    }
+
+    fn env_drop_base(&self) -> u32 {
+        self.base + 2 + self.order.len() as u32
+    }
+
+    fn type_name(&self, program: &TProgram, ty: Ty) -> String {
+        match self.types.kind(ty) {
+            TyKind::Str => "String".into(),
+            TyKind::Fn(..) => "fn".into(),
+            TyKind::Adt(a, args) if args.is_empty() => program.adts[*a].name.clone(),
+            TyKind::Adt(a, args) => {
+                let args: Vec<String> = args.iter().map(|t| self.type_name(program, *t)).collect();
+                format!("{}[{}]", program.adts[*a].name, args.join(", "))
+            }
+            TyKind::Int => "Int".into(),
+            TyKind::Bool => "Bool".into(),
+            _ => "_".into(),
+        }
+    }
+
+    /// `drop(object)`: drops one reference; at zero, drops the fields and frees
+    /// the object. The last field of the object's own type (the tail of a
+    /// list) is dropped by looping, so long lists do not exhaust the stack.
+    fn drop_function(&self, program: &TProgram, ty: Ty, ptr_type: u32) -> Function {
+        // param 0: object; locals 1: count, 2: next object, 3: tag
+        let mut f = Function::new([(3, ValType::I32)]);
+        let mut s = f.instructions();
+        s.loop_(BlockType::Empty);
+        s.local_get(0)
+            .i32_eqz()
+            .if_(BlockType::Empty)
+            .return_()
+            .end();
+        s.local_get(0)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_RC, 2))
+            .local_tee(1)
+            .i32_const(0)
+            .i32_lt_s()
+            .if_(BlockType::Empty)
+            .return_()
+            .end();
+        s.local_get(1).i32_const(1).i32_gt_s().if_(BlockType::Empty);
+        s.local_get(0)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .local_get(1)
+            .i32_const(1)
+            .i32_sub()
+            .i32_store(mem(HDR_RC, 2));
+        s.return_().end();
+        s.i32_const(0).local_set(2);
+        let mut types = self.types.clone();
+        match types.kind(ty).clone() {
+            TyKind::Fn(..) => {
+                s.local_get(0)
+                    .local_get(0)
+                    .i32_load(mem(4, 2))
+                    .call_indirect(0, ptr_type);
+            }
+            TyKind::Adt(..) => {
+                let enumish = matches!(
+                    types.kind(ty),
+                    TyKind::Adt(a, _) if matches!(program.adts[*a].kind, AdtKind::Enum { .. })
+                );
+                if enumish {
+                    s.local_get(0).i32_load(mem(0, 2)).local_set(3);
+                }
+                let header = if enumish { ENUM_HEADER } else { 0 };
+                for (tag, fields) in fields_of(&mut types, &program.adts, ty) {
+                    let held: Vec<(usize, Ty)> = fields
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, t)| managed(&types, **t))
+                        .map(|(i, t)| (i, *t))
+                        .collect();
+                    if held.is_empty() {
+                        continue;
+                    }
+                    if let Some(tag) = tag {
+                        s.local_get(3).i32_const(tag).i32_eq().if_(BlockType::Empty);
+                    }
+                    for (n, (i, fty)) in held.iter().enumerate() {
+                        s.local_get(0).i32_load(mem(header + SLOT * *i as u32, 2));
+                        if n + 1 == held.len() && *fty == ty {
+                            s.local_set(2);
+                        } else {
+                            s.call(self.drops[fty]);
+                        }
+                    }
+                    if tag.is_some() {
+                        s.end();
+                    }
+                }
+            }
+            _ => {}
+        }
+        s.local_get(0).call(self.free_index());
+        s.local_get(2).local_set(0);
+        s.br(0);
+        s.end();
+        s.end();
+        f
+    }
+
+    /// `closure.drop(object)`: drops the closure's captured values.
+    fn env_drop_function(&self, program: &TProgram, func: usize) -> Function {
+        let first = program.funcs.len() - self.closures;
+        let mut f = Function::new([]);
+        let mut s = f.instructions();
+        for (i, ty) in self.captures[func - first].iter().enumerate() {
+            if managed(&self.types, *ty) {
+                s.local_get(0)
+                    .i32_load(mem(crate::typeck::CLOSURE_ENV + SLOT * i as u32, 2))
+                    .call(self.drops[ty]);
+            }
+        }
+        s.end();
+        f
+    }
+}
+
+/// The field types of a struct (one entry, no tag) or of each enum variant
+/// (with its tag), with the ADT's type arguments substituted.
+fn fields_of(types: &mut Types, adts: &[AdtDef], ty: Ty) -> Vec<(Option<i32>, Vec<Ty>)> {
+    let TyKind::Adt(a, args) = types.kind(ty).clone() else {
+        return Vec::new();
+    };
+    match &adts[a].kind {
+        AdtKind::Struct { fields } => {
+            vec![(
+                None,
+                fields.iter().map(|(_, t)| types.subst(*t, &args)).collect(),
+            )]
+        }
+        AdtKind::Enum { variants } => variants
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                (
+                    Some(i as i32),
+                    v.fields.iter().map(|t| types.subst(*t, &args)).collect(),
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `ayu.dup(object) -> object`: adds a reference, unless the object is static.
+fn dup_function() -> Function {
+    // param 0: object; local 1: count
+    let mut f = Function::new([(1, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0).if_(BlockType::Empty);
+    s.local_get(0)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_RC, 2))
+        .local_tee(1)
+        .i32_const(0)
+        .i32_ge_s();
+    s.if_(BlockType::Empty);
+    s.local_get(0)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .local_get(1)
+        .i32_const(1)
+        .i32_add()
+        .i32_store(mem(HDR_RC, 2));
+    s.end();
+    s.end();
+    s.local_get(0).end();
     f
 }

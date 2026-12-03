@@ -12,6 +12,8 @@ usage:
                                                 (run the program's `test` blocks)
   ayu check <program> [--json]                  (type-check, and report typed holes)
   ayu caps <program>                            (capabilities of every function)
+  ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
+                                                 fetch them, and write ayu.lock)
 
 <program> is a .ayu file, or a directory: its .ayu files form one package.";
 
@@ -153,6 +155,21 @@ fn real_main() -> Result<()> {
             }
             if failed > 0 {
                 std::process::exit(1);
+            }
+            Ok(())
+        }
+        Some("get") => {
+            let cwd = std::env::current_dir()?;
+            let root = ayu::package::project_root(&cwd);
+            let root = if root.join("ayu.toml").is_file() {
+                root
+            } else {
+                cwd
+            };
+            let list = ayu::module::get(&ayu::module::Fetcher::from_env(), &root, &args[1..])
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            for m in &list {
+                println!("{} {}", m.path, m.version);
             }
             Ok(())
         }

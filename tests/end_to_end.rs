@@ -3019,7 +3019,12 @@ fn package_errors_name_the_problem() {
     let e = err("import \"nope\"");
     assert!(e.contains("package \"nope\" not found"), "{e}");
     let e = err("import \"github.com/someone/ayu-json\" as json");
-    assert!(e.contains("not supported yet"), "{e}");
+    assert!(
+        e.contains(
+            "is not a dependency of this project: run `ayu get github.com/someone/ayu-json`"
+        ),
+        "{e}"
+    );
     let e = err("import \"lib\"\nfn f(lib: Int) -> Int = lib");
     assert!(e.contains("'lib' is an imported package"), "{e}");
     let e = err("import \"lib\"\nimport \"a/lib\"");
@@ -3039,4 +3044,134 @@ fn package_errors_name_the_problem() {
     let _ = std::fs::remove_dir_all(&root);
     // A program given as text has no directory to import from.
     assert!(compile_err("import \"lib\"").contains("cannot import packages"));
+}
+
+#[test]
+fn modules_are_fetched_with_ayu_get() {
+    use std::path::Path;
+    use std::process::Command;
+    let base = std::env::temp_dir().join(format!("ayu-modules-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mirror = base.join("mirror");
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    let release = |dir: &Path, tag: &str| {
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-qm", tag]);
+        git(dir, &["tag", "-f", tag]);
+    };
+    // ayu-text v1.0.0 and v1.1.0, with a package of its own imported by directory.
+    let text = mirror.join("github.com/someone/ayu-text");
+    std::fs::create_dir_all(&text).unwrap();
+    git(&text, &["init", "-q"]);
+    write(
+        &text.join("text.ayu"),
+        "import \"util\"\npub fn shout(s: String) -> String = util.bang(\"<\" + s + \">\")\n",
+    );
+    write(
+        &text.join("util/util.ayu"),
+        "pub fn bang(s: String) -> String = s + \"!\"\n",
+    );
+    release(&text, "v1.0.0");
+    write(
+        &text.join("util/util.ayu"),
+        "pub fn bang(s: String) -> String = s + \"!!\"\n",
+    );
+    release(&text, "v1.1.0");
+    // ayu-greet v0.1.0 requires ayu-text v1.1.0.
+    let greet = mirror.join("github.com/someone/ayu-greet");
+    std::fs::create_dir_all(&greet).unwrap();
+    git(&greet, &["init", "-q"]);
+    write(
+        &greet.join("ayu.toml"),
+        "[dependencies]\n\"github.com/someone/ayu-text\" = \"v1.1.0\"\n",
+    );
+    write(
+        &greet.join("greet.ayu"),
+        "import \"github.com/someone/ayu-text\" as text\npub fn hello(n: String) -> String = text.shout(\"hello \" + n)\n",
+    );
+    release(&greet, "v0.1.0");
+
+    let app = base.join("app");
+    write(&app.join("ayu.toml"), "[package]\nname = \"app\"\n");
+    write(
+        &app.join("main.ayu"),
+        "import \"github.com/someone/ayu-greet\" as greet\nimport \"github.com/someone/ayu-text/util\"\npub fn main() with Stdio {\n  print(greet.hello(\"ayu\"))\n  print(util.bang(\"x\"))\n}\n",
+    );
+    let ayu = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .current_dir(&app)
+            .env("AYU_HOME", base.join("home"))
+            .env("AYU_GIT_MIRROR", format!("file://{}", mirror.display()))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    let (ok, out) = ayu(&["run", "main.ayu"]);
+    assert!(
+        !ok && out.contains("run `ayu get github.com/someone/ayu-greet`"),
+        "{out}"
+    );
+    // The project asks for ayu-text v1.0.0, ayu-greet for v1.1.0: the build
+    // list takes the higher one (minimal version selection).
+    let (ok, out) = ayu(&[
+        "get",
+        "github.com/someone/ayu-text@v1.0.0",
+        "github.com/someone/ayu-greet",
+    ]);
+    assert!(ok, "{out}");
+    assert_eq!(
+        out,
+        "github.com/someone/ayu-greet v0.1.0\ngithub.com/someone/ayu-text v1.1.0\n"
+    );
+    let toml = std::fs::read_to_string(app.join("ayu.toml")).unwrap();
+    assert!(toml.ends_with("[dependencies]\n\"github.com/someone/ayu-text\" = \"v1.0.0\"\n\"github.com/someone/ayu-greet\" = \"v0.1.0\"\n"), "{toml}");
+    let lock = std::fs::read_to_string(app.join("ayu.lock")).unwrap();
+    assert_eq!(lock.matches("[[module]]").count(), 2, "{lock}");
+    assert_eq!(
+        ayu(&["run", "main.ayu"]),
+        (true, "<hello ayu>!!\nx!!\n".to_string())
+    );
+    // A fresh machine fetches what the lock lists.
+    std::fs::remove_dir_all(base.join("home")).unwrap();
+    assert_eq!(
+        ayu(&["run", "main.ayu"]),
+        (true, "<hello ayu>!!\nx!!\n".to_string())
+    );
+    // A tag moved to other contents no longer matches the lock.
+    write(
+        &greet.join("greet.ayu"),
+        "pub fn hello(n: String) -> String = n\n",
+    );
+    release(&greet, "v0.1.0");
+    std::fs::remove_dir_all(base.join("home")).unwrap();
+    let (ok, out) = ayu(&["run", "main.ayu"]);
+    assert!(!ok && out.contains("does not match ayu.lock"), "{out}");
+    // ayu.toml asking for more than the lock has.
+    write(
+        &app.join("ayu.toml"),
+        "[dependencies]\n\"github.com/someone/ayu-text\" = \"v1.2.0\"\n",
+    );
+    let (ok, out) = ayu(&["run", "main.ayu"]);
+    assert!(
+        !ok && out.contains("but ayu.lock does not have it: run `ayu get`"),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }

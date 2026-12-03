@@ -8,6 +8,14 @@ use std::collections::HashMap;
 type PResult<T> = Result<T, CompileError>;
 
 pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
+    parse_in(tokens, src, "")
+}
+
+/// Parses a file of a package in the module `module` (empty for the main
+/// project). The module's own packages are imported by their directory in
+/// it; [`Import::path`] and qualified names use the full path,
+/// `module/dir`, so two modules' `util` packages stay apart.
+pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program> {
     let mut p = Parser {
         src,
         tokens,
@@ -18,7 +26,10 @@ pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
     p.skip_semis();
     let mut imports = Vec::new();
     while matches!(p.peek(), Tok::Lower(w) if w == "import") {
-        let import = p.import()?;
+        let mut import = p.import()?;
+        if !module.is_empty() && !is_remote(&import.path) {
+            import.path = format!("{module}/{}", import.path);
+        }
         p.packages.insert(import.alias.clone(), import.path.clone());
         imports.push(import);
         p.skip_semis();

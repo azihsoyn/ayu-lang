@@ -1026,8 +1026,8 @@ Implemented (`src/package.rs`):
 
 - Imports come first in a file. A path is a directory relative to the **project root**: the
   nearest directory above the program that has an `ayu.toml`, or else the program's own
-  directory. A path whose first segment has a dot (`github.com/...`) names another host;
-  those come with dependencies (§13.2) and are not supported yet.
+  directory. A path whose first segment has a dot (`github.com/...`) is a package of a
+  dependency (§13.2).
 - The default name is the last path segment. It must be a valid lower-case name, or the
   import needs `as`. Two imports in a file may not share a name, and a local variable may
   not take an imported package's name.
@@ -1050,16 +1050,51 @@ Implemented (`src/package.rs`):
 ```toml
 # ayu.toml
 [dependencies]
-http = { git = "https://github.com/azihsoyn/ayu-http", version = "1.4.0", caps = ["Net"] }
-json = { git = "https://github.com/example/ayu-json", version = "0.3.1" }    # caps = [] (pure)
+"github.com/azihsoyn/ayu-http" = "v1.4.0"
+"github.com/example/ayu-json" = "v0.3.1"
 ```
 
-- **Version resolution uses Minimal Version Selection**, as Go modules do. Builds are
-  reproducible without a solver, and the result is easy for humans and AIs to predict.
-- `ayu.lock` records the exact revision and a content hash of every dependency.
-  `ayu mod verify` re-checks the hashes. `ayu mod vendor` copies dependencies into the
-  project.
-- **Capability budgets.** `caps` lists the effects (§6.1) a dependency may use. The type
+```
+$ ayu get github.com/example/ayu-json          # the latest tag
+$ ayu get github.com/example/ayu-json@v0.3.1   # or a given one
+```
+
+```
+import "github.com/example/ayu-json" as json        // the module's root directory
+import "github.com/example/ayu-json/stream"          // a package inside it
+```
+
+Implemented (`src/module.rs`), as `go get` does it but without a proxy:
+
+- **A module is a git repository**, named by its path without a scheme:
+  `host/owner/repo`. Its versions are its tags `vMAJOR.MINOR.PATCH`. An import path that
+  starts with a module path names a directory in it. Inside a module, its own packages are
+  imported by their directory, as in a project.
+- **`ayu get path[@version]...`** records each module in `ayu.toml`, at the given version or
+  its latest tag (`git ls-remote`). It then computes the build list, fetches every module in
+  it, and writes `ayu.lock`. Without arguments, it recomputes the lock from `ayu.toml`.
+- **Version resolution uses Minimal Version Selection**, as Go modules do. The build list
+  takes, for each module reachable through the `ayu.toml` files of the required versions,
+  the highest version anything requires. Builds are reproducible without a solver: a new
+  release changes nothing until someone asks for it. The result is easy for humans and AIs
+  to predict.
+- **`ayu.lock` records the exact commit and a content hash** of every module in the build
+  list. The hash is SHA-256 over each file's path, length and bytes.
+  - A build uses exactly the locked versions. If `ayu.toml` requires more than the lock
+    has, the build stops and asks for `ayu get`.
+  - A module missing from the cache is fetched again and must match the lock's commit and
+    hash, so a moved tag is caught.
+- **Fetched modules** are shallow clones without `.git`, kept in
+  `$AYU_HOME/pkg/<path>@<version>` (`AYU_HOME` defaults to `~/.ayu`).
+  - Fetching never prompts for credentials.
+  - `AYU_GIT_MIRROR` replaces `https://` in front of module paths, for mirrors and for
+    tests.
+- Not yet: `ayu mod verify` (re-check the cache against the lock), `ayu mod vendor` (copy
+  dependencies into the project), pre-release versions, and major versions as separate
+  modules (`/v2`).
+- **Capability budgets** *(next)*. A dependency may be written
+  `"github.com/x/y" = { version = "v1.4.0", caps = ["Net"] }`: `caps` lists the effects
+  (§6.1) it may use. The type
   checker enforces this for every public function of the dependency. If an update makes a
   dependency need a capability it was not granted, for example a JSON library that starts
   using `Net`, the build fails and shows the call path that requires it.
@@ -1179,7 +1214,7 @@ shows what makes the language different. The features are then deepened afterwar
    - spans for `join` and the ends of schools, and park times reported by greent
 7. **Packages and incremental builds.**
    - done: directories as packages, `import` of the project's packages, `pub` types
-   - remaining: `import "github.com/..."` with `ayu.toml` / `ayu.lock` and MVS
+   - done: `import "github.com/..."`, `ayu get`, `ayu.toml` / `ayu.lock` and MVS
    - the query-based compiler with a content-addressed cache
    - `ayu deps` / `ayu why` / `ayu impact` (§13)
    - capability budgets for dependencies (§13.2)

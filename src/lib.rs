@@ -10,6 +10,7 @@ pub mod error;
 pub mod holes;
 pub mod json;
 pub mod lexer;
+pub mod module;
 pub mod package;
 pub mod parser;
 pub mod perceus;

@@ -11,6 +11,8 @@ pub enum Tok {
     Int(i64),
     /// `1.5`, `2.0`, `6.02e23`, `1e9`: digits on both sides of a point, or an exponent.
     Float(f64),
+    /// `'a'`, `'\n'`, `'\u{1F41F}'`: one Unicode scalar value.
+    Char(u32),
     /// `snake_case` name: values, functions, fields.
     Lower(String),
     /// `UpperCamel` name: types and constructors.
@@ -100,6 +102,7 @@ fn ends_statement(tok: &Tok) -> bool {
         tok,
         Tok::Int(_)
             | Tok::Float(_)
+            | Tok::Char(_)
             | Tok::Lower(_)
             | Tok::Upper(_)
             | Tok::True
@@ -155,6 +158,55 @@ fn scan_string(src: &str, mut i: usize, span: Span) -> Result<(String, usize, bo
             }
         }
     }
+}
+
+/// Scans a character literal from byte `i` (just after the opening `'`).
+/// Returns the character and the index after the closing `'`.
+fn scan_char(src: &str, i: usize, span: Span) -> Result<(char, usize), CompileError> {
+    let bytes = src.as_bytes();
+    let bad = |msg: &str| Err(CompileError::new(span, msg.to_string()));
+    let (ch, next) = match bytes.get(i) {
+        None | Some(b'\n') | Some(b'\'') => {
+            return bad("a character literal holds one character, as in 'a'");
+        }
+        Some(b'\\') => match bytes.get(i + 1) {
+            Some(b'n') => ('\n', i + 2),
+            Some(b't') => ('\t', i + 2),
+            Some(b'r') => ('\r', i + 2),
+            Some(b'0') => ('\0', i + 2),
+            Some(b'\\') => ('\\', i + 2),
+            Some(b'\'') => ('\'', i + 2),
+            Some(b'"') => ('"', i + 2),
+            Some(b'u') if bytes.get(i + 2) == Some(&b'{') => {
+                let Some(close) = src[i + 3..].find('}') else {
+                    return bad("unterminated \\u{...} escape");
+                };
+                let hex = &src[i + 3..i + 3 + close];
+                let ch = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+                match ch {
+                    Some(ch) if !hex.is_empty() && hex.len() <= 6 => (ch, i + 4 + close),
+                    _ => {
+                        return bad(
+                            "\\u{...} needs 1 to 6 hex digits naming a Unicode scalar value",
+                        );
+                    }
+                }
+            }
+            _ => {
+                return bad(
+                    "unknown escape in character literal; use \\n, \\r, \\t, \\0, \\\\, \\', \\\" or \\u{hex}",
+                );
+            }
+        },
+        Some(_) => {
+            let ch = src[i..].chars().next().unwrap();
+            (ch, i + ch.len_utf8())
+        }
+    };
+    if bytes.get(next) != Some(&b'\'') {
+        return bad("a character literal holds one character, as in 'a'; use \"...\" for text");
+    }
+    Ok((ch, next + 1))
 }
 
 /// Whether the next line continues the expression: it starts with `|>` or
@@ -325,6 +377,20 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
             };
             out.push(Token {
                 tok,
+                span,
+                start,
+                end: i,
+            });
+            continue;
+        }
+
+        if c == b'\'' {
+            let start = i;
+            let (ch, next) = scan_char(src, i + 1, span)?;
+            i = next;
+            col += src[start..i].chars().count();
+            out.push(Token {
+                tok: Tok::Char(ch as u32),
                 span,
                 start,
                 end: i,

@@ -234,6 +234,10 @@ pub enum NumOp {
     Abs,
     Min,
     Max,
+    /// `c.to_int()`: the code point.
+    CharToInt,
+    /// A code point known to be a Unicode scalar value (prelude only).
+    IntToChar,
 }
 
 impl NumOp {
@@ -391,12 +395,18 @@ pub enum StrOp {
     IsInt,
     /// `(s) -> Int`: the value of a string `IsInt` accepts.
     ParseInt,
+    /// `(s, i) -> Int`: byte `i`, or 0 past the end (prelude only).
+    Byte,
+    /// `(c) -> String`: the character's UTF-8 text.
+    FromChar,
 }
 
 #[derive(Debug)]
 pub enum TExprKind {
     Int(i64),
     Float(f64),
+    /// A Unicode scalar value.
+    Char(u32),
     /// A numeric conversion or Float operation that is one Wasm instruction.
     Num(NumOp, Vec<TExpr>),
     Bool(bool),
@@ -548,6 +558,7 @@ pub enum TPat {
     Wild,
     Bind(u32),
     Int(i64),
+    Char(u32),
     Bool(bool),
     Str(String),
     /// An enum variant. Each field pattern comes with the field's type.
@@ -587,6 +598,7 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
     match types.kind(ty) {
         TyKind::Int => "Int".into(),
         TyKind::Float => "Float".into(),
+        TyKind::Char => "Char".into(),
         TyKind::Bool => "Bool".into(),
         TyKind::Str => "String".into(),
         TyKind::Unit => "()".into(),
@@ -648,6 +660,7 @@ fn resolve_type(
                 "Int" | "Bool" if !args.is_empty() => Err(arity_err(0)),
                 "Int" => Ok(Types::INT),
                 "Float" => Ok(Types::FLOAT),
+                "Char" => Ok(Types::CHAR),
                 "Bool" => Ok(Types::BOOL),
                 "String" => Ok(Types::STRING),
                 _ => {
@@ -1167,6 +1180,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     match &mut e.kind {
         TExprKind::Int(_)
         | TExprKind::Float(_)
+        | TExprKind::Char(_)
         | TExprKind::Bool(_)
         | TExprKind::Str(_)
         | TExprKind::Unit
@@ -1251,6 +1265,7 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
     match &e.kind {
         TExprKind::Int(_)
         | TExprKind::Float(_)
+        | TExprKind::Char(_)
         | TExprKind::Bool(_)
         | TExprKind::Str(_)
         | TExprKind::Unit
@@ -1868,11 +1883,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 span,
             });
         }
+        if t == Types::CHAR {
+            return Ok(TExpr {
+                kind: TExprKind::StrOp(StrOp::FromChar, vec![e]),
+                ty: Types::STRING,
+                span,
+            });
+        }
         if t != Types::INT && t != Types::BOOL {
             let n = self.name(t);
             return self.err(
                 span,
-                format!("cannot turn a {n} into text yet (only Int, Float, Bool and String)"),
+                format!("cannot turn a {n} into text yet (only Int, Float, Char, Bool and String)"),
             );
         }
         Ok(TExpr {
@@ -2113,13 +2135,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             .filter(|&fi| self.g.sigs[fi].decl.prelude)
     }
 
-    /// The type of an arithmetic operation: Float if either side is, else Int.
+    /// The type of an arithmetic operation or comparison: Float or Char if
+    /// either side is, else Int.
     fn numeric(&mut self, lhs: &TExpr, rhs: &TExpr) -> Ty {
-        if self.shallow(lhs.ty) == Types::FLOAT || self.shallow(rhs.ty) == Types::FLOAT {
-            Types::FLOAT
-        } else {
-            Types::INT
+        let (l, r) = (self.shallow(lhs.ty), self.shallow(rhs.ty));
+        for t in [Types::FLOAT, Types::CHAR] {
+            if l == t || r == t {
+                return t;
+            }
         }
+        Types::INT
     }
 
     /// `obj.method(args)` as a call of the prelude function `name(obj, args)`.
@@ -2444,6 +2469,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let (kind, ty) = match &e.kind {
             ExprKind::Int(n) => (TExprKind::Int(*n), Types::INT),
             ExprKind::Float(x) => (TExprKind::Float(*x), Types::FLOAT),
+            ExprKind::Char(c) => (TExprKind::Char(*c), Types::CHAR),
             ExprKind::Bool(b) => (TExprKind::Bool(*b), Types::BOOL),
             ExprKind::Str(s) => (TExprKind::Str(s.clone()), Types::STRING),
             ExprKind::Template(parts) => {
@@ -2528,6 +2554,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         self.expect(Types::STRING, &rhs, span)?;
                         Types::STRING
                     }
+                    BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
+                        if self.numeric(&lhs, &rhs) == Types::CHAR =>
+                    {
+                        return self.err(
+                            span,
+                            "a Char has no arithmetic; use `c.to_int()` and `n.to_char()`",
+                        );
+                    }
                     BinOp::Rem if self.numeric(&lhs, &rhs) == Types::FLOAT => {
                         return self.err(
                             span,
@@ -2552,6 +2586,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         let t = self.known(lhs.ty, span)?;
                         if t != Types::INT
                             && t != Types::FLOAT
+                            && t != Types::CHAR
                             && t != Types::BOOL
                             && t != Types::STRING
                         {
@@ -2621,9 +2656,51 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let oty = self.known(obj.ty, span)?;
                 let primitive = oty == Types::INT
                     || oty == Types::FLOAT
+                    || oty == Types::CHAR
                     || oty == Types::BOOL
                     || oty == Types::STRING;
                 match method.as_str() {
+                    "to_int" if oty == Types::CHAR => {
+                        self.args("to_int", &[], args, span)?;
+                        return Ok(TExpr {
+                            kind: TExprKind::Num(NumOp::CharToInt, vec![obj]),
+                            ty: Types::INT,
+                            span,
+                        });
+                    }
+                    // Internal to the prelude, which checks the value first.
+                    "to_char_unchecked" if oty == Types::INT && self.decl.prelude => {
+                        self.args(method, &[], args, span)?;
+                        return Ok(TExpr {
+                            kind: TExprKind::Num(NumOp::IntToChar, vec![obj]),
+                            ty: Types::CHAR,
+                            span,
+                        });
+                    }
+                    "byte_at" if oty == Types::STRING && self.decl.prelude => {
+                        let mut all = vec![obj];
+                        all.extend(self.args(method, &[Types::INT], args, span)?);
+                        return Ok(TExpr {
+                            kind: TExprKind::StrOp(StrOp::Byte, all),
+                            ty: Types::INT,
+                            span,
+                        });
+                    }
+                    _ if (oty == Types::INT || oty == Types::CHAR)
+                        && method != "to_string"
+                        && self
+                            .prelude_fn(&format!(
+                                "{}_{method}",
+                                if oty == Types::INT { "int" } else { "char" }
+                            ))
+                            .is_some() =>
+                    {
+                        let name = format!(
+                            "{}_{method}",
+                            if oty == Types::INT { "int" } else { "char" }
+                        );
+                        return self.prelude_method(&name, obj, method, args, span);
+                    }
                     "to_float" if oty == Types::INT => {
                         self.args("to_float", &[], args, span)?;
                         return Ok(TExpr {
@@ -2696,11 +2773,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     _ if primitive => {
                         let n = self.name(oty);
                         let has = if oty == Types::STRING {
-                            "len(), find(s), contains(s), starts_with(s), ends_with(s), slice(from, to), split(sep), trim(), to_int() and to_string()"
+                            "len(), find(s), contains(s), starts_with(s), ends_with(s), slice(from, to), split(sep), trim(), chars(), to_int() and to_string()"
                         } else if oty == Types::FLOAT {
                             "to_int(), floor(), ceil(), trunc(), round(), sqrt(), abs(), min(y), max(y) and to_string()"
                         } else if oty == Types::INT {
-                            "to_float() and to_string()"
+                            "to_float(), to_char() and to_string()"
+                        } else if oty == Types::CHAR {
+                            "to_int(), is_digit(), is_alpha(), is_whitespace(), to_upper(), to_lower() and to_string()"
                         } else {
                             "to_string()"
                         };
@@ -2891,10 +2970,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     {
                         let mut arg = self.expr(arg)?;
                         let t = self.shallow(arg.ty);
-                        if t == Types::FLOAT {
+                        if t == Types::FLOAT || t == Types::CHAR {
                             arg = self.stringify(arg, span)?;
                         }
-                        if t == Types::STRING || t == Types::FLOAT {
+                        if t == Types::STRING || t == Types::FLOAT || t == Types::CHAR {
                             b = Builtin::PrintStr;
                         }
                         self.expect(b.params()[0], &arg, span)?;
@@ -3249,12 +3328,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let t = self.fresh();
         let args = self.args(name, &[t, t], args, span)?;
         let t = self.known(t, span)?;
-        if t != Types::INT && t != Types::FLOAT && t != Types::BOOL && t != Types::STRING {
+        if ![
+            Types::INT,
+            Types::FLOAT,
+            Types::CHAR,
+            Types::BOOL,
+            Types::STRING,
+        ]
+        .contains(&t)
+        {
             let n = self.name(t);
             return self.err(
                 span,
                 format!(
-                    "assert_eq does not support type {n} yet (only Int, Float, Bool and String)"
+                    "assert_eq does not support type {n} yet (only Int, Float, Char, Bool and String)"
                 ),
             );
         }
@@ -3577,6 +3664,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     );
                 }
                 TPat::Str(text.clone())
+            }
+            PatternKind::Char(c) => {
+                if !self.unify(ty, Types::CHAR) {
+                    let t = self.name(ty);
+                    return self.err(
+                        span,
+                        format!("expected a pattern of type {t}, found a character"),
+                    );
+                }
+                TPat::Char(*c)
             }
             PatternKind::Int(n) => {
                 if !self.unify(ty, Types::INT) {

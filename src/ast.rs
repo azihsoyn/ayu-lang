@@ -171,6 +171,7 @@ pub struct Expr {
 pub enum ExprKind {
     Int(i64),
     Float(f64),
+    Char(u32),
     Bool(bool),
     Unit,
     Var(String),
@@ -251,6 +252,7 @@ pub enum PatternKind {
     Wild,
     Bind(String),
     Int(i64),
+    Char(u32),
     Bool(bool),
     Str(String),
     Ctor(String, Vec<Pattern>),

@@ -1363,7 +1363,7 @@ fn spawn_errors() {
     );
     assert_eq!(
         compile_err("pub fn g(x: Int) -> Int = x.join()"),
-        "1:28: type Int has no method 'join'; it has to_float() and to_string()"
+        "1:28: type Int has no method 'join'; it has to_float(), to_char() and to_string()"
     );
     assert!(compile_err("fn chan(x: Int) -> Int = x").contains("chan"));
     assert!(
@@ -2740,6 +2740,90 @@ fn float_errors() {
             "type Float has no method 'foo'; it has to_int(), floor()",
         ),
         ("fn f() -> Float = 1e999", "float literal out of range"),
+    ];
+    for (src, want) in cases {
+        let err = compile_err(src);
+        assert!(err.contains(want), "{src}\n=> {err}");
+    }
+}
+
+// --------------------------------------------------------------------- Char
+
+#[test]
+fn chars() {
+    let src = std::fs::read_to_string("tests/data/chars.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "a",
+            "鮎",
+            "🐟",
+            "x-é",
+            "65",
+            "a",
+            "none",
+            "the letter a, a digit, a newline, something else",
+            "4",
+            "97 233 39822 128031",
+            "Aé鮎🐟",
+            "true",
+            "10"
+        ]
+    );
+    assert!(failures(&src).is_empty());
+    assert_eq!(
+        failures("test \"t\" { assert_eq('a', 'b') }"),
+        [(
+            "t".to_string(),
+            "assertion failed at 1:12 in test \"t\": left = 'a', right = 'b'".to_string()
+        )]
+    );
+    // Decoded lists and the text built per iteration are freed.
+    let wasm = wasm(&src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 100);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 10_000);
+    assert_eq!((small, large), (100 * 5, 10_000 * 5));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+}
+
+#[test]
+fn char_errors() {
+    let cases = [
+        ("fn f() -> Char = 'a' + 'b'", "a Char has no arithmetic"),
+        (
+            "fn f() -> Char = 'ab'",
+            "a character literal holds one character",
+        ),
+        (
+            "fn f() -> Char = '\\q'",
+            "unknown escape in character literal",
+        ),
+        (
+            "fn f() -> Char = '\\u{D800}'",
+            "naming a Unicode scalar value",
+        ),
+        (
+            "fn f(c: Char) -> Int = match c { 'a' => 1 }",
+            "non-exhaustive match",
+        ),
+        ("fn f() -> Int = 'a'", "expected Int, found Char"),
+        // Internal to the prelude.
+        (
+            "fn f() -> Int = \"x\".byte_at(0)",
+            "has no method 'byte_at'",
+        ),
+        (
+            "fn f() -> Char = 5.to_char_unchecked()",
+            "has no method 'to_char_unchecked'",
+        ),
+        (
+            "fn f() -> Char = 'a'.foo()",
+            "type Char has no method 'foo'; it has to_int(), is_digit()",
+        ),
     ];
     for (src, want) in cases {
         let err = compile_err(src);

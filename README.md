@@ -131,7 +131,8 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 
 | Feature | Syntax |
 | --- | --- |
-| Types | `Int` (64-bit signed), `Float` (64-bit), `Bool`, `String`, `()`, user-defined `struct` and `enum` |
+| Types | `Int` (64-bit signed), `Float` (64-bit), `Char` (a Unicode scalar value), `Bool`, `String`, `()`, user-defined `struct` and `enum` |
+| Chars | `'a'`, `'鮎'`, `'\n'`, `'\u{1F41F}'`; comparisons and `'a' => ...` patterns; `c.to_int()`, `n.to_char()` (`Option[Char]`); ASCII `is_digit()`, `is_alpha()`, `is_whitespace()`, `to_upper()`, `to_lower()`; `s.chars()` gives a `List[Char]` |
 | Floats | `1.5`, `6.02e23`; `+ - * /` and comparisons on two Floats (no implicit conversion: `n.to_float()`, `x.to_int()`); `floor()`, `ceil()`, `trunc()`, `round()`, `sqrt()`, `abs()`, `min(y)`, `max(y)`. Shown with 15 significant digits: `0.1 + 0.2` prints `0.3` |
 | Strings | `"hello, ${name}! ${n + 1} items"`: interpolation of `Int`, `Bool` and `String`; `+`, `==`, `n.to_string()`; `s.len()`, `find(p)` (`Option[Int]`), `contains(p)`, `starts_with(p)`, `ends_with(p)`, `slice(from, to)` (clamped), `split(sep)` (`List[String]`), `trim()`, `to_int()` (`Option[Int]`). Offsets count bytes. Escapes: `\" \\ \n \r \t \0 \$`. `$` and `{` alone are plain text; `\${` writes `${` |
 | Generics | `enum Option[T] { None, Some(T) }`, `enum Result[T, E] { Ok(T), Err(E) }` and `enum List[T] { Nil, Cons(T, List[T]) }` (built in), `fn map_or[T](o: Option[T], d: T) -> T`. Type arguments are inferred inside function bodies, and generics are monomorphized |

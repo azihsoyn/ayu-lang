@@ -83,7 +83,7 @@ const SEND_COUNT: u32 = FREE_LISTS + 4 * 129;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 10] = [
+const STR_HELPERS: [&str; 12] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -94,6 +94,8 @@ const STR_HELPERS: [&str; 10] = [
     "ayu.str_trim",
     "ayu.str_is_int",
     "ayu.str_parse_int",
+    "ayu.str_byte",
+    "ayu.char_to_str",
 ];
 const STR_CONCAT: u32 = 0;
 const STR_EQ: u32 = 1;
@@ -109,6 +111,8 @@ fn str_op_index(op: StrOp) -> u32 {
         StrOp::Trim => 4,
         StrOp::IsInt => 5,
         StrOp::ParseInt => 6,
+        StrOp::Byte => 7,
+        StrOp::FromChar => 8,
     }
 }
 /// In modules with threads, address 0 holds the number of heap bytes handed out.
@@ -193,6 +197,7 @@ fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
         TyKind::Int => Some(ValType::I64),
         TyKind::Float => Some(ValType::F64),
+        TyKind::Char => Some(ValType::I32),
         TyKind::Bool | TyKind::Str | TyKind::Adt(..) | TyKind::Fn(..) => Some(ValType::I32),
         TyKind::Unit | TyKind::Never => None,
         TyKind::Param(_) | TyKind::Var(_) => panic!("codegen reached an uninstantiated type"),
@@ -542,6 +547,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::STRING], Types::STRING),
             add_type(&mut types, &[Types::STRING], Types::BOOL),
             add_type(&mut types, &[Types::STRING], Types::INT),
+            // byte, char_to_str
+            add_type(&mut types, &[Types::STRING, Types::INT], Types::INT),
+            add_type(&mut types, &[Types::CHAR], Types::STRING),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let slice = str_base + str_op_index(StrOp::Slice);
@@ -556,6 +564,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             str_trim_function(slice),
             str_parse_function(false, drop_str),
             str_parse_function(true, drop_str),
+            str_byte_function(drop_str),
+            char_to_str_function(alloc_index),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -1864,6 +1874,9 @@ impl Ctx<'_> {
             TExprKind::Float(x) => {
                 s.f64_const((*x).into());
             }
+            TExprKind::Char(c) => {
+                s.i32_const(*c as i32);
+            }
             TExprKind::Num(op, args) => {
                 for a in args {
                     self.expr(s, a);
@@ -1878,6 +1891,8 @@ impl Ctx<'_> {
                     NumOp::Abs => s.f64_abs(),
                     NumOp::Min => s.f64_min(),
                     NumOp::Max => s.f64_max(),
+                    NumOp::CharToInt => s.i64_extend_i32_u(),
+                    NumOp::IntToChar => s.i32_wrap_i64(),
                 };
             }
             TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT => {
@@ -1992,8 +2007,13 @@ impl Ctx<'_> {
             TExprKind::Binary(op, l, r) => {
                 self.expr(s, l);
                 self.expr(s, r);
-                let is_bool = l.ty == Types::BOOL;
+                // Bool and Char are i32s; Chars compare as unsigned code points.
+                let is_bool = l.ty == Types::BOOL || l.ty == Types::CHAR;
                 match (op, is_bool) {
+                    (BinOp::Lt, true) => s.i32_lt_u(),
+                    (BinOp::Le, true) => s.i32_le_u(),
+                    (BinOp::Gt, true) => s.i32_gt_u(),
+                    (BinOp::Ge, true) => s.i32_ge_u(),
                     (BinOp::Add, _) => s.i64_add(),
                     (BinOp::Sub, _) => s.i64_sub(),
                     (BinOp::Mul, _) => s.i64_mul(),
@@ -2520,6 +2540,10 @@ impl Ctx<'_> {
                 self.value(s, local, path, ty);
                 s.i64_const(*n).i64_eq();
             }
+            TPat::Char(c) => {
+                self.value(s, local, path, ty);
+                s.i32_const(*c as i32).i32_eq();
+            }
             TPat::Str(text) => {
                 // `str_eq` drops its arguments, so it gets a reference of its own.
                 self.value(s, local, path, ty);
@@ -2576,7 +2600,7 @@ impl Ctx<'_> {
                     path.pop();
                 }
             }
-            TPat::Wild | TPat::Int(_) | TPat::Bool(_) | TPat::Str(_) => {}
+            TPat::Wild | TPat::Int(_) | TPat::Char(_) | TPat::Bool(_) | TPat::Str(_) => {}
         }
     }
 }
@@ -2586,6 +2610,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
     match &e.kind {
         TExprKind::Int(_)
         | TExprKind::Float(_)
+        | TExprKind::Char(_)
         | TExprKind::Bool(_)
         | TExprKind::Str(_)
         | TExprKind::Unit
@@ -2811,6 +2836,104 @@ fn str_eq_function(drop_str: Option<u32>) -> Function {
 /// Pushes byte `index` (an i32 on the stack is added to it) of string local `s`.
 fn str_byte(s: &mut InstructionSink<'_>, string: u32) {
     s.local_get(string).i32_add().i32_load8_u(mem(STR_BYTES, 0));
+}
+
+/// `ayu.str_byte(s, i) -> Int`: byte `i` of `s`, or 0 outside it.
+fn str_byte_function(drop_str: Option<u32>) -> Function {
+    // params 0: s, 1: i (i64); local 2: result
+    let mut f = Function::new([(1, ValType::I64)]);
+    let mut s = f.instructions();
+    s.local_get(1)
+        .local_get(0)
+        .i32_load(mem(STR_LEN, 2))
+        .i64_extend_i32_u()
+        .i64_lt_u(); // also false for negative i
+    s.if_(BlockType::Empty);
+    s.local_get(0)
+        .local_get(1)
+        .i32_wrap_i64()
+        .i32_add()
+        .i32_load8_u(mem(STR_BYTES, 0))
+        .i64_extend_i32_u()
+        .local_set(2);
+    s.end();
+    drop_str_params(&mut s, 1, drop_str);
+    s.local_get(2);
+    s.end();
+    f
+}
+
+/// `ayu.char_to_str(c) -> String`: the UTF-8 encoding of code point `c`.
+fn char_to_str_function(alloc: u32) -> Function {
+    // param 0: c; locals 1: length, 2: string
+    let mut f = Function::new([(2, ValType::I32)]);
+    let mut s = f.instructions();
+    // length: 1 below 0x80, 2 below 0x800, 3 below 0x10000, else 4
+    s.i32_const(1)
+        .local_get(0)
+        .i32_const(0x80)
+        .i32_ge_u()
+        .i32_add()
+        .local_get(0)
+        .i32_const(0x800)
+        .i32_ge_u()
+        .i32_add()
+        .local_get(0)
+        .i32_const(0x10000)
+        .i32_ge_u()
+        .i32_add()
+        .local_set(1);
+    s.local_get(1)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .call(alloc)
+        .local_set(2);
+    s.local_get(2).local_get(1).i32_store(mem(STR_LEN, 2));
+    // Continuation bytes, from the last: 0x80 | 6 bits each.
+    let cont = |s: &mut InstructionSink<'_>, index: u32, shift: i32| {
+        s.local_get(2)
+            .local_get(0)
+            .i32_const(shift)
+            .i32_shr_u()
+            .i32_const(0x3f)
+            .i32_and()
+            .i32_const(0x80)
+            .i32_or()
+            .i32_store8(mem(STR_BYTES + index, 0));
+    };
+    // The first byte: c, or a length marker and the top bits.
+    let first = |s: &mut InstructionSink<'_>, marker: i32, shift: i32| {
+        s.local_get(2)
+            .local_get(0)
+            .i32_const(shift)
+            .i32_shr_u()
+            .i32_const(marker)
+            .i32_or()
+            .i32_store8(mem(STR_BYTES, 0));
+    };
+    s.local_get(1).i32_const(1).i32_eq();
+    s.if_(BlockType::Empty);
+    first(&mut s, 0, 0);
+    s.else_();
+    s.local_get(1).i32_const(2).i32_eq();
+    s.if_(BlockType::Empty);
+    first(&mut s, 0xc0, 6);
+    cont(&mut s, 1, 0);
+    s.else_();
+    s.local_get(1).i32_const(3).i32_eq();
+    s.if_(BlockType::Empty);
+    first(&mut s, 0xe0, 12);
+    cont(&mut s, 1, 6);
+    cont(&mut s, 2, 0);
+    s.else_();
+    first(&mut s, 0xf0, 18);
+    cont(&mut s, 1, 12);
+    cont(&mut s, 2, 6);
+    cont(&mut s, 3, 0);
+    s.end().end().end();
+    s.local_get(2);
+    s.end();
+    f
 }
 
 /// Drops the string parameters `0..n` (they are owned references).

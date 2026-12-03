@@ -1160,6 +1160,7 @@ fn failed_site(
             let mut show = |v: i64| match s.text.as_str() {
                 "Bool" => (v != 0).to_string(),
                 "Float" => format!("{:?}", f64::from_bits(v as u64)),
+                "Char" => format!("{:?}", char::from_u32(v as u32).unwrap_or('?')),
                 "String" => read(v).map_or_else(|| v.to_string(), |t| format!("{t:?}")),
                 _ => v.to_string(),
             };

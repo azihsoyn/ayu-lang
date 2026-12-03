@@ -1,0 +1,42 @@
+fn kind(c: Char) -> String = match c {
+  'a' => "the letter a"
+  '\n' => "a newline"
+  _ if c.is_digit() => "a digit"
+  _ => "something else"
+}
+pub fn main() with Stdio {
+  print('a')
+  print('鮎')
+  print('\u{1F41F}')
+  print("${'x'}-${'é'}")
+  print('A'.to_int())
+  print(match 97.to_char() { Some(c) => c.to_string(), None => "none" })
+  print(match 55296.to_char() { Some(c) => c.to_string(), None => "none" })
+  print(kind('a') + ", " + kind('7') + ", " + kind('\n') + ", " + kind('?'))
+  let cs = "aé鮎🐟".chars()
+  print(cs.len())
+  print(cs.map(fn(c: Char) -> String { c.to_int().to_string() }).join(" "))
+  print(cs.map(fn(c: Char) -> String { c.to_upper().to_string() }).join(""))
+  print(('a' < 'b').to_string())
+  print("Hello World".chars().filter(fn(c: Char) -> Bool { c.is_alpha() }).len())
+}
+
+// Counts letters by decoding text again and again: memory must not grow.
+pub fn churn(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    let text = "ayu 鮎 ${i} 🐟"
+    total = total + text.chars().filter(fn(c: Char) -> Bool { c.is_alpha() || c.to_int() > 127 }).len()
+    i = i + 1
+  }
+  total
+}
+
+test "chars" {
+  assert_eq('鮎'.to_string(), "鮎")
+  assert_eq("héllo".chars().len(), 5)
+  assert_eq('z'.to_upper(), 'Z')
+  assert_eq('Q'.to_lower(), 'q')
+  assert_eq(' '.is_whitespace(), true)
+}

@@ -326,3 +326,61 @@ fn float_to_string(x: Float) -> String {
   }
   sign + body
 }
+
+// ------------------------------------------------------------------- Char
+
+// `n.to_char()`: the character with code point `n`, if it is a Unicode scalar
+// value (0 to 0x10FFFF, outside the surrogates 0xD800 to 0xDFFF).
+fn int_to_char(n: Int) -> Option[Char] {
+  if n >= 0 && n <= 1114111 && (n < 55296 || n > 57343) {
+    Some(n.to_char_unchecked())
+  } else {
+    None
+  }
+}
+
+// ASCII classification; other characters answer false.
+fn char_is_digit(c: Char) -> Bool = c >= '0' && c <= '9'
+
+fn char_is_alpha(c: Char) -> Bool = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+
+fn char_is_whitespace(c: Char) -> Bool = c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+// ASCII case mapping; other characters are unchanged.
+fn char_to_upper(c: Char) -> Char {
+  if c >= 'a' && c <= 'z' { (c.to_int() - 32).to_char_unchecked() } else { c }
+}
+
+fn char_to_lower(c: Char) -> Char {
+  if c >= 'A' && c <= 'Z' { (c.to_int() + 32).to_char_unchecked() } else { c }
+}
+
+// The characters of `s`, decoded from UTF-8.
+fn string_chars(s: String) -> List[Char] {
+  var out = Nil
+  var i = 0
+  let n = s.len()
+  while i < n {
+    let b = s.byte_at(i)
+    var c = b
+    var extra = 0
+    if b >= 240 {
+      c = b - 240
+      extra = 3
+    } else if b >= 224 {
+      c = b - 224
+      extra = 2
+    } else if b >= 192 {
+      c = b - 192
+      extra = 1
+    }
+    var k = 1
+    while k <= extra {
+      c = c * 64 + (s.byte_at(i + k) - 128)
+      k = k + 1
+    }
+    out = Cons(c.to_char_unchecked(), out)
+    i = i + 1 + extra
+  }
+  out.reverse()
+}

@@ -2878,3 +2878,48 @@ fn moves_replace_reference_increments() {
     count(&g.body, &mut moves, &mut reads);
     assert_eq!(moves, 0);
 }
+
+#[test]
+fn cells_are_reused_in_place() {
+    let src = std::fs::read_to_string("tests/data/reuse.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "<1>,<2>,<3>,<4>,<5> <2>,<3>,<4>,<5>,<6>",
+            "<3>,<7>,<5>",
+            "<1>,<2>,<3>,<3>,<3>,<3>",
+            "<4>",
+            "7",
+            "35"
+        ]
+    );
+    assert!(failures(&src).is_empty());
+    // The test block spawns, so this is a module with threads (atomic counts).
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(3);
+    let (_, pages_large) = pages(5_000);
+    assert_eq!(small, Some(5961));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    // The matches that build a cell like the one they take apart can reuse it.
+    let typed = ayu::check(&src).unwrap();
+    for name in ["inc", "show", "pairs", "clamp", "until_zero", "swap"] {
+        let f = typed.funcs.iter().find(|f| f.name == name).unwrap();
+        let mut found = false;
+        fn walk(e: &ayu::typeck::TExpr, found: &mut bool) {
+            if let ayu::typeck::TExprKind::Match { reuse: Some(_), .. } = e.kind {
+                *found = true;
+            }
+            ayu::typeck::for_each_child_ref(e, &mut |c| walk(c, found));
+        }
+        walk(&f.body, &mut found);
+        assert!(found, "{name} reuses its cells");
+    }
+}

@@ -357,6 +357,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         closure_types: &closure_types,
         rc: rc.as_ref(),
         owners: &[],
+        reuse: None,
+        reuse_locals: &[],
         locals: &[],
         rc_scratch: 0,
         threaded,
@@ -430,10 +432,12 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         } else {
             0
         };
+        let reuse_locals = reuse_locals(&f.body);
         let ctx = Ctx {
             params: &f.params,
             locals: &f.locals,
             owners: &owners,
+            reuse_locals: &reuse_locals,
             rc_scratch: if threaded {
                 scratch + SCRATCH_I32 + 1
             } else {
@@ -1341,6 +1345,11 @@ struct Ctx<'a> {
     ret: Ty,
     /// The deterministic scheduler's imports, in test builds with threads.
     sched: Option<SchedImports>,
+    /// Inside a `match` arm that may reuse its scrutinee: the reuse local and
+    /// the number of fields of a constructor that fits in its memory.
+    reuse: Option<(u32, usize)>,
+    /// All reuse locals of the function, freed at its exit if still set.
+    reuse_locals: &'a [u32],
 }
 
 impl Ctx<'_> {
@@ -1748,11 +1757,54 @@ impl Ctx<'_> {
         }
     }
 
+    /// In a `match` arm about to build a value the size of the scrutinee in
+    /// local `scrut`: if the scrutinee is uniquely owned, drops its fields (the
+    /// pattern's bindings hold their own references) and moves its memory to
+    /// local `token` for the new value.
+    fn take_for_reuse(
+        &self,
+        s: &mut InstructionSink<'_>,
+        scrut: u32,
+        token: u32,
+        fields: &[(TPat, Ty)],
+    ) {
+        let rc = self.rc.expect("reference counting");
+        let (scrut, token) = (self.local(scrut), self.local(token));
+        s.local_get(scrut).i32_const(HEADER as i32).i32_sub();
+        if rc.atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_eq();
+        s.if_(BlockType::Empty);
+        for (i, (_, ty)) in fields.iter().enumerate() {
+            if self.managed(*ty) {
+                s.local_get(scrut);
+                self.load(s, *ty, ENUM_HEADER + SLOT * i as u32);
+                self.drop_value(s, *ty);
+            }
+        }
+        s.local_get(scrut)
+            .local_set(token)
+            .i32_const(0)
+            .local_set(scrut);
+        s.end();
+    }
+
     /// At a function's exit: drops what its locals own. A value being
     /// returned is on the stack and stays there.
     fn drop_owners(&self, s: &mut InstructionSink<'_>) {
         if self.rc.is_none() {
             return;
+        }
+        // Reuse memory not used on the way out (a `return` inside an arm).
+        for &token in self.reuse_locals {
+            let token = self.local(token);
+            s.local_get(token);
+            s.if_(BlockType::Empty);
+            s.local_get(token).call(self.rc.unwrap().free_index());
+            s.end();
         }
         for (i, owned) in self.owners.iter().enumerate() {
             let ty = self.local_ty(i as u32);
@@ -2042,9 +2094,22 @@ impl Ctx<'_> {
             TExprKind::Alloc { tmp, tag, fields } => {
                 let header = if tag.is_some() { ENUM_HEADER } else { 0 };
                 let size = header + SLOT * fields.len() as u32;
-                s.i32_const(size.max(1) as i32)
-                    .call(self.alloc_index)
-                    .local_set(self.local(*tmp));
+                match self.reuse {
+                    Some((token, n)) if tag.is_some() && fields.len() == n => {
+                        // The memory of a uniquely owned scrutinee, if there is one.
+                        let token = self.local(token);
+                        s.local_get(token).i32_eqz();
+                        s.if_(BlockType::Result(ValType::I32));
+                        s.i32_const(size as i32).call(self.alloc_index);
+                        s.else_();
+                        s.local_get(token).i32_const(0).local_set(token);
+                        s.end();
+                    }
+                    _ => {
+                        s.i32_const(size.max(1) as i32).call(self.alloc_index);
+                    }
+                }
+                s.local_set(self.local(*tmp));
                 if let Some(tag) = tag {
                     s.local_get(self.local(*tmp))
                         .i32_const(*tag)
@@ -2091,7 +2156,12 @@ impl Ctx<'_> {
                 self.stmt(s, body);
                 s.br(0).end().end();
             }
-            TExprKind::Match { scrut, local, arms } => {
+            TExprKind::Match {
+                scrut,
+                local,
+                arms,
+                reuse,
+            } => {
                 self.expr(s, scrut);
                 self.release_local(s, *local);
                 s.local_set(self.local(*local));
@@ -2107,7 +2177,26 @@ impl Ctx<'_> {
                         self.expr(s, g);
                         s.i32_eqz().br_if(0);
                     }
-                    self.branch(s, &arm.body, e.ty);
+                    match (reuse, crate::perceus::reuse_size(arm), &arm.pat) {
+                        (Some(token), Some(n), TPat::Ctor { fields, .. }) if self.rc.is_some() => {
+                            self.take_for_reuse(s, *local, *token, fields);
+                            let inner = Ctx {
+                                reuse: Some((*token, n)),
+                                ..*self
+                            };
+                            inner.branch(s, &arm.body, e.ty);
+                            // Not used on this path: free the memory.
+                            let token = self.local(*token);
+                            s.local_get(token);
+                            s.if_(BlockType::Empty);
+                            s.local_get(token)
+                                .call(self.rc.unwrap().free_index())
+                                .i32_const(0)
+                                .local_set(token);
+                            s.end();
+                        }
+                        _ => self.branch(s, &arm.body, e.ty),
+                    }
                     s.br(1);
                     s.end();
                 }
@@ -3284,6 +3373,19 @@ pub(crate) fn managed(types: &Types, ty: Ty) -> bool {
 /// Which locals of `f` own their value: parameters (callers pass owned
 /// references), variables, pattern bindings, `match` scrutinees and the
 /// `ensures` result. Compiler temporaries only pass values along.
+/// The reuse locals of the `match` expressions in `e`.
+fn reuse_locals(e: &TExpr) -> Vec<u32> {
+    let mut out = Vec::new();
+    fn walk(e: &TExpr, out: &mut Vec<u32>) {
+        if let TExprKind::Match { reuse: Some(t), .. } = e.kind {
+            out.push(t);
+        }
+        for_each_child_ref(e, &mut |c| walk(c, out));
+    }
+    walk(e, &mut out);
+    out
+}
+
 pub(crate) fn owners(f: &TFunc) -> Vec<bool> {
     let mut owners = vec![false; f.params.len() + f.locals.len()];
     owners[..f.params.len()].fill(true);

@@ -4,7 +4,18 @@ use crate::error::Span;
 
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub imports: Vec<Import>,
     pub items: Vec<Item>,
+}
+
+/// `import "path"` or `import "path" as name`, at the top of a file.
+#[derive(Debug, Clone)]
+pub struct Import {
+    pub path: String,
+    /// The name the file uses for the package: the last path segment, or
+    /// the one given with `as`.
+    pub alias: String,
+    pub span: Span,
 }
 
 // Items are built once per program and never moved in bulk, so boxing the
@@ -42,6 +53,9 @@ impl TypeExpr {
 #[derive(Debug, Clone)]
 pub struct StructDecl {
     pub name: String,
+    pub public: bool,
+    /// The import path of the package that defines it; empty for the main package.
+    pub package: String,
     /// Type parameter names, e.g. `[A, B]`.
     pub generics: Vec<String>,
     pub fields: Vec<Field>,
@@ -58,6 +72,9 @@ pub struct Field {
 #[derive(Debug, Clone)]
 pub struct EnumDecl {
     pub name: String,
+    pub public: bool,
+    /// The import path of the package that defines it; empty for the main package.
+    pub package: String,
     pub generics: Vec<String>,
     pub variants: Vec<Variant>,
     pub span: Span,
@@ -88,6 +105,8 @@ pub struct FnDecl {
     pub test: Option<String>,
     /// Defined in the prelude: compiled only if used, and not listed for holes.
     pub prelude: bool,
+    /// The import path of the package that defines it; empty for the main package.
+    pub package: String,
     pub body: Expr,
     pub span: Span,
 }

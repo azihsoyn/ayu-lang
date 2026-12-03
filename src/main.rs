@@ -5,13 +5,15 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage:
-  ayu build <file.ayu> [-o <out.wasm>] [--no-trace]
-  ayu run <file.ayu> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map]
+  ayu build <program> [-o <out.wasm>] [--no-trace]
+  ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map]
                                                 (function defaults to `main`)
-  ayu test <file.ayu> [--json] [--seed N] [--explore N] [filter]
-                                                (run the file's `test` blocks)
-  ayu check <file.ayu> [--json]                 (type-check, and report typed holes)
-  ayu caps <file.ayu>                           (capabilities of every function)";
+  ayu test <program> [--json] [--seed N] [--explore N] [filter]
+                                                (run the program's `test` blocks)
+  ayu check <program> [--json]                  (type-check, and report typed holes)
+  ayu caps <program>                            (capabilities of every function)
+
+<program> is a .ayu file, or a directory: its .ayu files form one package.";
 
 fn main() -> ExitCode {
     match real_main() {
@@ -59,8 +61,8 @@ fn real_main() -> Result<()> {
                 [flag, input] if flag == "--json" => (input, true),
                 _ => bail!("{USAGE}"),
             };
-            let src = std::fs::read_to_string(input).with_context(|| format!("reading {input}"))?;
-            let result = ayu::check_mode(&src, ayu::Mode::Test);
+            let mut files = Vec::new();
+            let result = ayu::check_path(Path::new(input), ayu::Mode::Test, &mut files);
             if json {
                 print!("{}", ayu::holes::json(input, &result));
                 if result.is_err() {
@@ -68,7 +70,8 @@ fn real_main() -> Result<()> {
                 }
                 return Ok(());
             }
-            let program = result.map_err(|e| anyhow::anyhow!("{input}:{e}"))?;
+            let program =
+                result.map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
             print!("{}", ayu::holes::report(&program, input));
             if program.holes.is_empty() {
                 println!("{input}: ok");
@@ -105,9 +108,7 @@ fn real_main() -> Result<()> {
                 [input, filter] => (*input, *filter),
                 _ => bail!("{USAGE}"),
             };
-            let src = std::fs::read_to_string(input).with_context(|| format!("reading {input}"))?;
-            let program = ayu::check_mode(&src, ayu::Mode::Test)
-                .map_err(|e| anyhow::anyhow!("{input}:{e}"))?;
+            let program = load(input, ayu::Mode::Test)?;
             let results =
                 ayu::runtime::run_tests_with(&ayu::generate_tests(&program), filter, options);
             let failed = results.iter().filter(|r| r.failure.is_some()).count();
@@ -159,8 +160,7 @@ fn real_main() -> Result<()> {
             let [_, input] = args.as_slice() else {
                 bail!("{USAGE}")
             };
-            let src = std::fs::read_to_string(input).with_context(|| format!("reading {input}"))?;
-            let program = ayu::check(&src).map_err(|e| anyhow::anyhow!("{input}:{e}"))?;
+            let program = load(input, ayu::Mode::Build)?;
             print!("{}", ayu::caps::report(&program));
             Ok(())
         }
@@ -261,9 +261,15 @@ fn split_flags(args: &[String]) -> (Vec<String>, Vec<String>) {
     args.iter().cloned().partition(|a| a.starts_with("--"))
 }
 
+/// Loads and type-checks the program at `input`, a file or a directory.
+fn load(input: &str, mode: ayu::Mode) -> Result<ayu::typeck::TProgram> {
+    let mut files = Vec::new();
+    ayu::check_path(Path::new(input), mode, &mut files)
+        .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
+}
+
 fn compile_file(path: &str, options: codegen::Options) -> Result<Vec<u8>> {
-    let src = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
-    let program = ayu::check(&src).map_err(|e| anyhow::anyhow!("{path}:{e}"))?;
+    let program = load(path, ayu::Mode::Build)?;
     for h in &program.holes {
         eprintln!(
             "warning: {path}:{}:{}: unfinished hole ?{} (the program stops if it is reached; see `ayu check {path}`)",

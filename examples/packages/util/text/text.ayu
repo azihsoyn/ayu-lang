@@ -1,0 +1,7 @@
+pub fn pad(s: String, n: Int) -> String {
+  var out = s
+  while out.len() < n {
+    out = out + "."
+  }
+  out
+}

@@ -634,12 +634,44 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
     }
 }
 
-/// Resolves a written type. `params` are the type parameter names in scope;
-/// they map to `param_tys[i]`.
+/// Looks up a global name used in package `pkg` (empty for the main package).
+/// A plain name means the package's own item if there is one (public or
+/// not), else the main package's or the prelude's; `path.name` is an item of
+/// an imported package, already qualified by the parser.
+///
+/// Items of imported packages are keyed `path.name` when public and
+/// `path:name` when not, so other packages cannot reach the private ones.
+fn find<'m, V>(map: &'m HashMap<String, V>, pkg: &str, name: &str) -> Option<&'m V> {
+    if !pkg.is_empty() && !name.contains('.') {
+        for sep in ['.', ':'] {
+            if let Some(v) = map.get(&format!("{pkg}{sep}{name}")) {
+                return Some(v);
+            }
+        }
+    }
+    map.get(name)
+}
+
+/// For an unknown `path.name`: a note if the package has the item but it is
+/// not public.
+fn hidden(name: &str, exists: impl Fn(&str) -> bool) -> String {
+    match name.rsplit_once('.') {
+        Some((path, item)) if exists(&format!("{path}:{item}")) => {
+            format!(" ('{item}' is not `pub` in the package {path:?})")
+        }
+        _ => String::new(),
+    }
+}
+
+/// Resolves a written type in package `pkg`. `params` are the type
+/// parameter names in scope; they map to `param_tys[i]`.
+// Called while the globals are still being built, so it takes their parts.
+#[allow(clippy::too_many_arguments)]
 fn resolve_type(
     types: &mut Types,
     adts: &[AdtDef],
     type_names: &HashMap<String, usize>,
+    pkg: &str,
     params: &[String],
     effect_params: &[String],
     param_tys: &[Ty],
@@ -671,8 +703,12 @@ fn resolve_type(
                 "Bool" => Ok(Types::BOOL),
                 "String" => Ok(Types::STRING),
                 _ => {
-                    let Some(&idx) = type_names.get(name) else {
-                        return Err(CompileError::new(*span, format!("unknown type '{name}'")));
+                    let Some(&idx) = find(type_names, pkg, name) else {
+                        let why = hidden(name, |n| type_names.contains_key(n));
+                        return Err(CompileError::new(
+                            *span,
+                            format!("unknown type '{name}'{why}"),
+                        ));
                     };
                     if adts[idx].params.len() != args.len() {
                         return Err(arity_err(adts[idx].params.len()));
@@ -684,6 +720,7 @@ fn resolve_type(
                                 types,
                                 adts,
                                 type_names,
+                                pkg,
                                 params,
                                 effect_params,
                                 param_tys,
@@ -703,12 +740,30 @@ fn resolve_type(
         } => {
             let ps = ps
                 .iter()
-                .map(|a| resolve_type(types, adts, type_names, params, effect_params, param_tys, a))
+                .map(|a| {
+                    resolve_type(
+                        types,
+                        adts,
+                        type_names,
+                        pkg,
+                        params,
+                        effect_params,
+                        param_tys,
+                        a,
+                    )
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             let r = match ret {
-                Some(r) => {
-                    resolve_type(types, adts, type_names, params, effect_params, param_tys, r)?
-                }
+                Some(r) => resolve_type(
+                    types,
+                    adts,
+                    type_names,
+                    pkg,
+                    params,
+                    effect_params,
+                    param_tys,
+                    r,
+                )?,
                 None => Types::UNIT,
             };
             let mut e = Effects::NONE;
@@ -893,6 +948,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                         &mut types,
                         &g.adts,
                         &g.type_names,
+                        &s.package,
                         &s.generics,
                         &[],
                         &ptys,
@@ -927,6 +983,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                                 &mut types,
                                 &g.adts,
                                 &g.type_names,
+                                &e.package,
                                 &e.generics,
                                 &[],
                                 &ptys,
@@ -958,15 +1015,6 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                         format!("'{}' is a builtin function", f.name),
                     ));
                 }
-                if f.public && !f.generics.is_empty() {
-                    return Err(CompileError::new(
-                        f.span,
-                        format!(
-                            "'{}' cannot be both `pub` and generic: exported functions need concrete types",
-                            f.name
-                        ),
-                    ));
-                }
                 let ptys = param_tys(&mut types, f.generics.len());
                 let params = f
                     .params
@@ -976,6 +1024,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                             &mut types,
                             &g.adts,
                             &g.type_names,
+                            &f.package,
                             &f.generics,
                             &f.effect_params,
                             &ptys,
@@ -988,6 +1037,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                         &mut types,
                         &g.adts,
                         &g.type_names,
+                        &f.package,
                         &f.generics,
                         &f.effect_params,
                         &ptys,
@@ -1635,7 +1685,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let locals = self.cur.local_types[n_params..].to_vec();
         let func = TFunc {
             name: self.decl.name.clone(),
-            export: self.decl.public,
+            // Module exports: the main package's public functions. A generic
+            // one has no single Wasm signature, so `pub` only lets other
+            // packages call it.
+            export: self.decl.public
+                && self.decl.package.is_empty()
+                && self.decl.generics.is_empty(),
             params: self.params,
             ret: self.cur.ret,
             effects: self.effects,
@@ -1929,6 +1984,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             self.types,
             &self.g.adts,
             &self.g.type_names,
+            &self.decl.package,
             &self.decl.generics,
             &self.decl.effect_params,
             &self.type_args,
@@ -2133,6 +2189,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let needed = subst(declared);
         let ret = self.types.map_effects(ret, &subst);
         (needed, ret)
+    }
+
+    /// The function `name` refers to in the function being checked.
+    fn find_fn(&self, name: &str) -> Option<usize> {
+        find(&self.g.fn_names, &self.decl.package, name).copied()
     }
 
     /// The prelude function `name`, if the program has the prelude.
@@ -2503,9 +2564,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Unit => (TExprKind::Unit, Types::UNIT),
             ExprKind::Var(name) => match self.find_var(name, span)? {
                 Some(v) => (TExprKind::Local(v.index), v.ty),
-                None if self.g.fn_names.contains_key(name) => {
+                None if self.find_fn(name).is_some() => {
                     // A function used as a value: `fn(a, b) { name(a, b) }`.
-                    let n = self.g.sigs[self.g.fn_names[name]].params.len();
+                    let n = self.g.sigs[self.find_fn(name).unwrap()].params.len();
                     let params: Vec<(String, Option<TypeExpr>, Span)> =
                         (0..n).map(|i| (format!("${i}"), None, span)).collect();
                     let call = Expr {
@@ -2949,7 +3010,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     };
                     return self.call_closure(callee, name, args, span);
                 }
-                if let Some(&fi) = self.g.fn_names.get(name) {
+                if let Some(fi) = self.find_fn(name) {
                     let sig = &self.g.sigs[fi];
                     let targs: Vec<Ty> =
                         (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
@@ -3002,15 +3063,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     };
                     return Ok(self.net_result(b, call, span));
                 } else {
-                    return self.err(span, format!("unknown function '{name}'"));
+                    let why = hidden(name, |n| self.g.fn_names.contains_key(n));
+                    return self.err(span, format!("unknown function '{name}'{why}"));
                 }
             }
             ExprKind::Ctor(name, args) => {
-                let Some(&(adt, vi)) = self.g.ctors.get(name) else {
-                    if self.g.type_names.contains_key(name) {
+                let Some(&(adt, vi)) = find(&self.g.ctors, &self.decl.package, name) else {
+                    if find(&self.g.type_names, &self.decl.package, name).is_some() {
                         return self.err(span, format!("'{name}' is a struct; create it with `{name} {{ field: value, ... }}`"));
                     }
-                    return self.err(span, format!("unknown constructor '{name}'"));
+                    let why = hidden(name, |n| self.g.ctors.contains_key(n));
+                    return self.err(span, format!("unknown constructor '{name}'{why}"));
                 };
                 let (targs, ty) = self.instantiate_adt(adt);
                 let AdtKind::Enum { variants } = &self.g.adts[adt].kind else {
@@ -3033,9 +3096,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 )
             }
             ExprKind::StructLit(name, inits) => {
-                let adt = match self.g.type_names.get(name) {
+                let adt = match find(&self.g.type_names, &self.decl.package, name) {
                     Some(&i) if matches!(self.g.adts[i].kind, AdtKind::Struct { .. }) => i,
-                    _ => return self.err(span, format!("unknown struct '{name}'")),
+                    _ => {
+                        let why = hidden(name, |n| self.g.type_names.contains_key(n));
+                        return self.err(span, format!("unknown struct '{name}'{why}"));
+                    }
                 };
                 let (targs, ty) = self.instantiate_adt(adt);
                 let AdtKind::Struct { fields } = &self.g.adts[adt].kind else {
@@ -3706,8 +3772,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 TPat::Bool(*b)
             }
             PatternKind::Ctor(name, subs) => {
-                let Some(&(adt, vi)) = self.g.ctors.get(name) else {
-                    return self.err(span, format!("unknown constructor '{name}'"));
+                let Some(&(adt, vi)) = find(&self.g.ctors, &self.decl.package, name) else {
+                    let why = hidden(name, |n| self.g.ctors.contains_key(n));
+                    return self.err(span, format!("unknown constructor '{name}'{why}"));
                 };
                 let (targs, cty) = self.instantiate_adt(adt);
                 if !self.unify(ty, cty) {

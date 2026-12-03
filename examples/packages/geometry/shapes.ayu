@@ -1,0 +1,30 @@
+// The package "geometry": every .ayu file in this directory. Items marked
+// `pub` are what importers see, as `geometry.name`.
+import "util/text"
+
+pub enum Shape {
+  Circle(Float)
+  Rect(Float, Float)
+}
+
+pub struct Named {
+  name: String
+  shape: Shape
+}
+
+pub fn area(s: Shape) -> Float = match s {
+  Circle(r) => pi() * r * r
+  Rect(w, h) => w * h
+}
+
+pub fn describe(n: Named) -> String = text.pad(n.name, 8) + ": " + area(n.shape).to_string()
+
+// A generic `pub` function: callable from other packages, not a module export.
+pub fn map[T, U](xs: List[T], f: fn(T) -> U) -> List[U] = xs.map(f)
+
+// Private: only this package's files can use it.
+fn pi() -> Float = 3.14159
+
+test "a unit square" {
+  assert_eq(area(Rect(1.0, 1.0)), 1.0)
+}

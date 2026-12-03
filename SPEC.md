@@ -1022,6 +1022,29 @@ Goals:
   makes parallel and incremental builds simple.
 - Only `pub` items are visible to other packages.
 
+Implemented (`src/package.rs`):
+
+- Imports come first in a file. A path is a directory relative to the **project root**: the
+  nearest directory above the program that has an `ayu.toml`, or else the program's own
+  directory. A path whose first segment has a dot (`github.com/...`) names another host;
+  those come with dependencies (§13.2) and are not supported yet.
+- The default name is the last path segment. It must be a valid lower-case name, or the
+  import needs `as`. Two imports in a file may not share a name, and a local variable may
+  not take an imported package's name.
+- Items of another package are written `name.item`: `geometry.area(s)`, `geometry.Shape`,
+  `geometry.Circle(1.0)`, `geometry.Named { ... }`, and in patterns `geometry.Rect(w, h)`.
+- `pub` marks functions, structs and enums. A public enum's constructors and a public
+  struct's fields are public with it.
+- A plain name means the package's own item if it has one, and otherwise the prelude's.
+- `ayu run|test|check|build|caps` take a file or a directory:
+  - **A file** is a package of one file, as in `go run file.go`, so `examples/*.ayu` stay
+    independent programs.
+  - **A directory**'s `.ayu` files are one package, so a library can be tested on its own
+    with `ayu test geometry`.
+- An imported package's `test` blocks are left out.
+- Only the main package's public functions are module exports. A generic `pub` function
+  has no single Wasm signature, so `pub` only lets other packages call it.
+
 ### 13.2 Dependencies
 
 ```toml
@@ -1155,7 +1178,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: spans that follow `spawn`, one trace track per thread
    - spans for `join` and the ends of schools, and park times reported by greent
 7. **Packages and incremental builds.**
-   - directories as packages, `import`, and `ayu.toml` / `ayu.lock` with MVS
+   - done: directories as packages, `import` of the project's packages, `pub` types
+   - remaining: `import "github.com/..."` with `ayu.toml` / `ayu.lock` and MVS
    - the query-based compiler with a content-addressed cache
    - `ayu deps` / `ayu why` / `ayu impact` (§13)
    - capability budgets for dependencies (§13.2)

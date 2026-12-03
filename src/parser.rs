@@ -3,6 +3,7 @@
 use crate::ast::*;
 use crate::error::{CompileError, Span};
 use crate::lexer::{Tok, Token};
+use std::collections::HashMap;
 
 type PResult<T> = Result<T, CompileError>;
 
@@ -12,14 +13,28 @@ pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
         tokens,
         pos: 0,
         no_struct: false,
+        packages: HashMap::new(),
     };
-    let mut items = Vec::new();
     p.skip_semis();
+    let mut imports = Vec::new();
+    while matches!(p.peek(), Tok::Lower(w) if w == "import") {
+        let import = p.import()?;
+        p.packages.insert(import.alias.clone(), import.path.clone());
+        imports.push(import);
+        p.skip_semis();
+    }
+    let mut items = Vec::new();
     while p.peek() != &Tok::Eof {
         items.push(p.item()?);
         p.skip_semis();
     }
-    Ok(Program { items })
+    Ok(Program { imports, items })
+}
+
+/// Whether an import path names a package on another host (`github.com/...`)
+/// rather than a directory of the project: its first segment has a dot.
+pub fn is_remote(path: &str) -> bool {
+    path.split('/').next().is_some_and(|s| s.contains('.'))
 }
 
 struct Parser<'s> {
@@ -29,6 +44,9 @@ struct Parser<'s> {
     /// Set while parsing `if`/`while` conditions and `match` scrutinees, where
     /// `Name {` must start the body, not a struct literal (same rule as Rust).
     no_struct: bool,
+    /// Imported packages: the name the file uses -> the import path. Names
+    /// from a package are written `name.item` and kept as `path.item`.
+    packages: HashMap<String, String>,
 }
 
 impl Parser<'_> {
@@ -105,6 +123,83 @@ impl Parser<'_> {
         }
     }
 
+    /// A name for a new variable, which may not hide an imported package.
+    fn binding(&mut self, what: &str) -> PResult<(String, Span)> {
+        let (name, span) = self.lower(what)?;
+        if self.packages.contains_key(&name) {
+            return Err(CompileError::new(
+                span,
+                format!("'{name}' is an imported package; choose another name"),
+            ));
+        }
+        Ok((name, span))
+    }
+
+    /// At `name.` where `name` is an imported package: consumes both and
+    /// returns the package's import path.
+    fn package_prefix(&mut self) -> Option<String> {
+        let Tok::Lower(name) = self.peek() else {
+            return None;
+        };
+        let path = self.packages.get(name)?.clone();
+        if self.peek_at(1) != &Tok::Dot {
+            return None;
+        }
+        self.bump();
+        self.bump();
+        Some(path)
+    }
+
+    /// `import "path"` or `import "path" as name`.
+    fn import(&mut self) -> PResult<Import> {
+        let span = self.bump().span;
+        let Tok::Str(path) = self.peek().clone() else {
+            return Err(self.unexpected("a package path in quotes, as in `import \"util/text\"`"));
+        };
+        self.bump();
+        let bad = path.is_empty()
+            || path.starts_with('/')
+            || path
+                .split('/')
+                .any(|s| s.is_empty() || s == "." || s == ".." || s.contains('\\'));
+        if bad {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "{path:?} is not a package path: use the package's directory, relative to the project, as in \"util/text\""
+                ),
+            ));
+        }
+        let alias = if matches!(self.peek(), Tok::Lower(w) if w == "as") {
+            self.bump();
+            self.lower("a name for the package")?.0
+        } else {
+            let last = path.rsplit('/').next().unwrap_or(&path);
+            let ok = last.starts_with(|c: char| c.is_ascii_lowercase())
+                && last
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+            if !ok {
+                return Err(CompileError::new(
+                    span,
+                    format!(
+                        "'{last}' cannot be used as a name; give the package one with `as`, as in `import {path:?} as name`"
+                    ),
+                ));
+            }
+            last.to_string()
+        };
+        if let Some(other) = self.packages.get(&alias) {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "'{alias}' already names the package {other:?}; give one of them another name with `as`"
+                ),
+            ));
+        }
+        Ok(Import { path, alias, span })
+    }
+
     fn upper(&mut self, what: &str) -> PResult<(String, Span)> {
         match self.peek().clone() {
             Tok::Upper(name) => Ok((name, self.bump().span)),
@@ -163,7 +258,11 @@ impl Parser<'_> {
                 span,
             });
         }
-        let (name, span) = self.upper("a type name")?;
+        let package = self.package_prefix();
+        let (mut name, span) = self.upper("a type name")?;
+        if let Some(path) = package {
+            name = format!("{path}.{name}");
+        }
         let mut args = Vec::new();
         if self.eat(&Tok::LBracket) {
             loop {
@@ -256,7 +355,23 @@ impl Parser<'_> {
         match self.peek() {
             Tok::Struct => self.struct_decl().map(Item::Struct),
             Tok::Enum => self.enum_decl().map(Item::Enum),
+            Tok::Pub if self.peek_at(1) == &Tok::Struct => {
+                self.bump();
+                let mut s = self.struct_decl()?;
+                s.public = true;
+                Ok(Item::Struct(s))
+            }
+            Tok::Pub if self.peek_at(1) == &Tok::Enum => {
+                self.bump();
+                let mut e = self.enum_decl()?;
+                e.public = true;
+                Ok(Item::Enum(e))
+            }
             Tok::Pub | Tok::Fn => self.fn_decl().map(Item::Fn),
+            Tok::Lower(w) if w == "import" => Err(CompileError::new(
+                self.span(),
+                "imports come first in a file, before any function or type",
+            )),
             Tok::Lower(w) if w == "test" && matches!(self.peek_at(1), Tok::Str(_)) => {
                 self.test_decl().map(Item::Fn)
             }
@@ -283,6 +398,7 @@ impl Parser<'_> {
         let block = self.block()?;
         Ok(FnDecl {
             prelude: false,
+            package: String::new(),
             name: format!("test {name:?}"),
             generics: Vec::new(),
             effect_params: Vec::new(),
@@ -324,6 +440,8 @@ impl Parser<'_> {
         self.bump();
         Ok(StructDecl {
             name,
+            public: false,
+            package: String::new(),
             generics,
             fields,
             span,
@@ -371,6 +489,8 @@ impl Parser<'_> {
         self.bump();
         Ok(EnumDecl {
             name,
+            public: false,
+            package: String::new(),
             generics,
             variants,
             span,
@@ -388,7 +508,7 @@ impl Parser<'_> {
         // `where` clauses on parameters and on the return type come first.
         let mut param_contracts = Vec::new();
         while self.peek() != &Tok::RParen {
-            let (pname, pspan) = self.lower("a parameter name")?;
+            let (pname, pspan) = self.binding("a parameter name")?;
             self.expect(Tok::Colon, "':'")?;
             let ty = self.ty()?;
             if self.peek() == &Tok::Where {
@@ -464,6 +584,7 @@ impl Parser<'_> {
             }
         };
         Ok(FnDecl {
+            package: String::new(),
             prelude: false,
             name,
             generics,
@@ -521,7 +642,7 @@ impl Parser<'_> {
         let name = if self.eat(&Tok::Underscore) {
             "_".to_string()
         } else {
-            self.lower("a variable name")?.0
+            self.binding("a variable name")?.0
         };
         let ty = if self.eat(&Tok::Colon) {
             Some(self.ty()?)
@@ -707,6 +828,26 @@ impl Parser<'_> {
         Ok(args)
     }
 
+    /// After a function or variable name: a call, or the name as a value.
+    fn call_or_var(&mut self, name: String) -> PResult<ExprKind> {
+        Ok(if self.peek() == &Tok::LParen {
+            ExprKind::Call(name, self.args()?)
+        } else {
+            ExprKind::Var(name)
+        })
+    }
+
+    /// After a capitalized name: a constructor or a struct literal.
+    fn upper_expr(&mut self, name: String) -> PResult<ExprKind> {
+        Ok(if self.peek() == &Tok::LParen {
+            ExprKind::Ctor(name, self.args()?)
+        } else if self.peek() == &Tok::LBrace && !self.no_struct {
+            self.struct_lit(name)?
+        } else {
+            ExprKind::Ctor(name, Vec::new())
+        })
+    }
+
     fn primary(&mut self) -> PResult<Expr> {
         let span = self.span();
         let kind = match self.peek().clone() {
@@ -735,7 +876,7 @@ impl Parser<'_> {
                 self.expect(Tok::LParen, "'('")?;
                 let mut params = Vec::new();
                 while self.peek() != &Tok::RParen {
-                    let (name, pspan) = self.lower("a parameter name")?;
+                    let (name, pspan) = self.binding("a parameter name")?;
                     let ty = if self.eat(&Tok::Colon) {
                         Some(self.ty()?)
                     } else {
@@ -794,23 +935,24 @@ impl Parser<'_> {
                 self.bump();
                 ExprKind::Bool(false)
             }
+            Tok::Lower(_) if let Some(path) = self.package_prefix() => match self.peek().clone() {
+                Tok::Lower(name) => {
+                    self.bump();
+                    self.call_or_var(format!("{path}.{name}"))?
+                }
+                Tok::Upper(name) => {
+                    self.bump();
+                    self.upper_expr(format!("{path}.{name}"))?
+                }
+                _ => return Err(self.unexpected(&format!("a name from the package {path:?}"))),
+            },
             Tok::Lower(name) => {
                 self.bump();
-                if self.peek() == &Tok::LParen {
-                    ExprKind::Call(name, self.args()?)
-                } else {
-                    ExprKind::Var(name)
-                }
+                self.call_or_var(name)?
             }
             Tok::Upper(name) => {
                 self.bump();
-                if self.peek() == &Tok::LParen {
-                    ExprKind::Ctor(name, self.args()?)
-                } else if self.peek() == &Tok::LBrace && !self.no_struct {
-                    self.struct_lit(name)?
-                } else {
-                    ExprKind::Ctor(name, Vec::new())
-                }
+                self.upper_expr(name)?
             }
             Tok::LParen => {
                 self.bump();
@@ -851,7 +993,7 @@ impl Parser<'_> {
             }
             Tok::For => {
                 self.bump();
-                let (var, _) = self.lower("a variable name")?;
+                let (var, _) = self.binding("a variable name")?;
                 self.expect(Tok::In, "'in'")?;
                 let iter = self.expr_no_struct()?;
                 ExprKind::For(var, Box::new(iter), self.block()?)
@@ -1032,8 +1174,12 @@ impl Parser<'_> {
                 self.bump();
                 PatternKind::Wild
             }
+            Tok::Lower(_) if let Some(path) = self.package_prefix() => {
+                let (name, _) = self.upper(&format!("a constructor from the package {path:?}"))?;
+                self.ctor_pattern(format!("{path}.{name}"))?
+            }
             Tok::Lower(name) => {
-                self.bump();
+                self.binding("a variable name")?;
                 PatternKind::Bind(name)
             }
             Tok::Int(n) => {
@@ -1068,21 +1214,26 @@ impl Parser<'_> {
             }
             Tok::Upper(name) => {
                 self.bump();
-                let mut subs = Vec::new();
-                if self.eat(&Tok::LParen) {
-                    while self.peek() != &Tok::RParen {
-                        subs.push(self.pattern()?);
-                        if !self.eat(&Tok::Comma) {
-                            break;
-                        }
-                    }
-                    self.expect(Tok::RParen, "')'")?;
-                }
-                PatternKind::Ctor(name, subs)
+                self.ctor_pattern(name)?
             }
             _ => return Err(self.unexpected("a pattern")),
         };
         Ok(Pattern { kind, span })
+    }
+
+    /// After a constructor's name in a pattern: its field patterns, if any.
+    fn ctor_pattern(&mut self, name: String) -> PResult<PatternKind> {
+        let mut subs = Vec::new();
+        if self.eat(&Tok::LParen) {
+            while self.peek() != &Tok::RParen {
+                subs.push(self.pattern()?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "')'")?;
+        }
+        Ok(PatternKind::Ctor(name, subs))
     }
 }
 

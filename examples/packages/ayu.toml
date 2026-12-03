@@ -1,0 +1,4 @@
+# The project root: imports are directories relative to this file.
+[package]
+name = "packages"
+version = "0.1.0"

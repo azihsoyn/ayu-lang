@@ -153,6 +153,22 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
 - `if` without `else` has type `()`.
 - `x |> f(a)` means `f(x, a)`.
 - Lambdas use `fn(params) { body }`. Their parameter types are inferred.
+  - A function type is written `fn(A, B) -> R with E`; `-> ()` and an empty `with` may be
+    left out. The capabilities are part of the type: calling a closure needs them, and a
+    closure body may use only the ones its type allows. A closure needing fewer
+    capabilities can be passed where more are allowed. Making a closure needs none.
+  - Closures capture by value. Capturing a `var` is a compile error, because changes would
+    not be shared; copy it into a `let` or pass it as an argument. (This is unlike Go,
+    whose closures share the variable.)
+  - A named function can be used as a value: `map(xs, double)`.
+  - **Implemented so far:** all of the above, including closures returned from functions,
+    nested closures, and closures passed to spawned tasks. Parameter types come from
+    annotations or from the function type a closure is passed as (`map(xs, fn(x) { ... })`),
+    or are inferred from the body. A closure is a heap object `[0] table index | [8..]
+    captured values`. Its body is a Wasm function taking the object first, called with
+    `call_indirect` through a function table. Not yet: capability polymorphism
+    (`fn map[T, U, e](xs: List[T], f: fn(T) -> U with e) with e`), `|>`, and freeing
+    closures (reference counting).
 - Errors use `Result[T, E]` and `?`. `?` on an `Option` is allowed inside functions that
   return an `Option`.
 - `panic("msg")` aborts the whole program. There is no exception handling.
@@ -957,10 +973,11 @@ shows what makes the language different. The features are then deepened afterwar
 1. **Core language.**
    - done: expression-based syntax, `struct` / `enum`, exhaustive `match`, and generics
    - done: `String` literals, interpolation, concatenation and comparison
-   - remaining: closures, `Float` / `Char`, the rest of `String`, and reference counting
+   - done: closures and function types with capabilities
+   - remaining: `Float` / `Char`, the rest of `String`, and reference counting
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
-   capabilities, and `ayu caps` (done). Later: `restrict`, and capability polymorphism once
-   closures exist.
+   capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
+   `restrict`, and capability polymorphism.
 3. **Contracts and holes.**
    - done: `requires` / `ensures` and `where` clauses, checked at run time
    - done: typed holes (`?name`) and the `check --json` hole report

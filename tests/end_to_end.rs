@@ -1728,3 +1728,99 @@ pub fn main() with Spawn, Stdio {
         assert_eq!(printed(src), ["result 20"]);
     }
 }
+
+// ----------------------------------------------------------------- closures
+
+#[test]
+fn example_closures() {
+    let out: Vec<String> = printed(&example("closures"))
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert_eq!(
+        out,
+        [
+            "110", "120", "130", "item 1", "item 2", "item 3", "6", "8", "30", "12", "hi ayu", "31"
+        ]
+    );
+}
+
+#[test]
+fn closures_in_tasks_and_generic_instances() {
+    let src = r#"
+fn worker(f: fn(Int) -> Int, out: Chan[Int], x: Int) with Spawn { out.send(f(x)) }
+fn pair[T](a: T, f: fn(T) -> T) -> T = f(f(a))
+pub fn main() with Spawn, Stdio {
+  let k = 3
+  let c = chan(0)
+  spawn worker(fn(x) { x * k }, c, 1)
+  spawn worker(fn(x) { x * k }, c, 2)
+  print(c.recv() + c.recv())
+  print(pair(2, fn(x) { x * x }))
+  print(pair("a", fn(s) { s + s }))
+}
+"#;
+    for _ in 0..10 {
+        let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+        assert_eq!(out, ["9", "16", "aaaa"]);
+    }
+}
+
+#[test]
+fn closures_keep_capabilities() {
+    // Calling a closure needs the capabilities in its type.
+    assert!(
+        compile_err("fn f(g: fn() with Stdio) { g() }")
+            .contains("calling 'g' needs the capability Stdio, which 'f' does not declare")
+    );
+    // A closure passed as a pure function type may not use more.
+    assert!(
+        compile_err(
+            "fn apply(g: fn(Int) -> Int, x: Int) -> Int = g(x)
+fn h() -> Int with Stdio = apply(fn(x) { print(x); x }, 1)"
+        )
+        .contains("which this closure's type does not allow")
+    );
+    assert!(
+        compile_err(
+            "fn apply(g: fn(Int) -> Int, x: Int) -> Int = g(x)
+fn h() -> Int with Stdio { let p = fn(x: Int) -> Int { print(x); x }; apply(p, 1) }"
+        )
+        .contains("type mismatch: expected fn(Int) -> Int, found fn(Int) -> Int with Stdio")
+    );
+    // Fewer capabilities are fine, and making a closure needs none.
+    wasm(
+        "fn apply(g: fn(Int) -> Int with Stdio, x: Int) -> Int with Stdio = g(x)
+pub fn h() -> Int with Stdio = apply(fn(x) { x + 1 }, 1)
+pub fn k() { let _ = fn() { print(1) } }",
+    );
+}
+
+#[test]
+fn closure_errors() {
+    assert!(
+        compile_err("fn h() -> Int { var n = 0; let f = fn() { n }; f() }")
+            .contains("a closure cannot use the `var` 'n'")
+    );
+    assert!(
+        compile_err("fn h() -> Int { let f = fn(g) { g(1) }; 0 }")
+            .contains("cannot call 'g' before its type is known")
+    );
+    assert!(
+        compile_err("fn h() -> Int { let x = 1; x(2) }")
+            .contains("'x' is not a function; it has type Int")
+    );
+    assert!(
+        compile_err("fn h() -> Int { let f = fn(x: Int) -> Int { x }; f(true) }")
+            .contains("type mismatch: expected Int, found Bool")
+    );
+}
+
+#[test]
+fn return_inside_a_closure_returns_from_it() {
+    let src = "pub fn h() -> Int {
+  let f = fn(x: Int) -> Int { if x > 0 { return 1 }; 2 }
+  f(5) * 10 + f(-1)
+}";
+    assert_eq!(call(src, "h", &[]), Some(12));
+}

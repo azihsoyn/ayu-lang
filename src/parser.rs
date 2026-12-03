@@ -115,8 +115,48 @@ impl Parser<'_> {
     fn ty(&mut self) -> PResult<TypeExpr> {
         let span = self.span();
         if self.eat(&Tok::LParen) {
+            if self.eat(&Tok::RParen) {
+                return Ok(TypeExpr::Unit(span));
+            }
+            // `(T)`: parentheses only group, as in `-> (fn() -> Int) with Stdio`.
+            let t = self.ty()?;
             self.expect(Tok::RParen, "')'")?;
-            return Ok(TypeExpr::Unit(span));
+            return Ok(t);
+        }
+        if self.eat(&Tok::Fn) {
+            self.expect(Tok::LParen, "'('")?;
+            let mut params = Vec::new();
+            while self.peek() != &Tok::RParen {
+                params.push(self.ty()?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "')'")?;
+            let ret = if self.eat(&Tok::Arrow) {
+                Some(Box::new(self.ty()?))
+            } else {
+                None
+            };
+            // `with A, B`: a comma continues the list only before another
+            // capability name, so `f: fn() with Stdio, x: Int` still parses.
+            let mut effects = Vec::new();
+            if self.eat(&Tok::With) {
+                loop {
+                    effects.push(self.upper("a capability name such as Stdio")?);
+                    if self.peek() == &Tok::Comma && matches!(self.peek_at(1), Tok::Upper(_)) {
+                        self.bump();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            return Ok(TypeExpr::Fn {
+                params,
+                ret,
+                effects,
+                span,
+            });
         }
         let (name, span) = self.upper("a type name")?;
         let mut args = Vec::new();
@@ -533,7 +573,16 @@ impl Parser<'_> {
 
     fn postfix(&mut self) -> PResult<Expr> {
         let mut e = self.primary()?;
-        while self.peek() == &Tok::Dot {
+        while matches!(self.peek(), Tok::Dot | Tok::LParen) {
+            if self.peek() == &Tok::LParen {
+                let span = self.span();
+                let args = self.args()?;
+                e = Expr {
+                    kind: ExprKind::Apply(Box::new(e), args),
+                    span,
+                };
+                continue;
+            }
             let span = self.bump().span;
             let (field, _) = self.lower("a field or method name")?;
             e = if self.peek() == &Tok::LParen {
@@ -581,6 +630,41 @@ impl Parser<'_> {
             Tok::Str(text) => {
                 self.bump();
                 ExprKind::Str(text)
+            }
+            Tok::Fn => {
+                self.bump();
+                self.expect(Tok::LParen, "'('")?;
+                let mut params = Vec::new();
+                while self.peek() != &Tok::RParen {
+                    let (name, pspan) = self.lower("a parameter name")?;
+                    let ty = if self.eat(&Tok::Colon) {
+                        Some(self.ty()?)
+                    } else {
+                        None
+                    };
+                    params.push((name, ty, pspan));
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RParen, "')'")?;
+                let ret = if self.eat(&Tok::Arrow) {
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                let bspan = self.span();
+                let saved = std::mem::replace(&mut self.no_struct, false);
+                let block = self.block();
+                self.no_struct = saved;
+                ExprKind::Lambda {
+                    params,
+                    ret,
+                    body: Box::new(Expr {
+                        kind: ExprKind::Block(block?),
+                        span: bspan,
+                    }),
+                }
             }
             Tok::StrStart(text) => {
                 self.bump();

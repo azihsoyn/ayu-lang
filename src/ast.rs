@@ -22,12 +22,19 @@ pub enum TypeExpr {
     /// `Name` or `Name[Arg, ...]`
     Named(String, Vec<TypeExpr>, Span),
     Unit(Span),
+    /// `fn(A, B) -> R with E`: a function value.
+    Fn {
+        params: Vec<TypeExpr>,
+        ret: Option<Box<TypeExpr>>,
+        effects: Vec<(String, Span)>,
+        span: Span,
+    },
 }
 
 impl TypeExpr {
     pub fn span(&self) -> Span {
         match self {
-            TypeExpr::Named(_, _, s) | TypeExpr::Unit(s) => *s,
+            TypeExpr::Named(_, _, s) | TypeExpr::Unit(s) | TypeExpr::Fn { span: s, .. } => *s,
         }
     }
 }
@@ -168,6 +175,14 @@ pub enum ExprKind {
     StructLit(String, Vec<(String, Expr, Span)>),
     Field(Box<Expr>, String),
     Call(String, Vec<Expr>),
+    /// `fn(x, y: Int) -> R { body }`: a closure. Unannotated parameter types are inferred.
+    Lambda {
+        params: Vec<(String, Option<TypeExpr>, Span)>,
+        ret: Option<TypeExpr>,
+        body: Box<Expr>,
+    },
+    /// `f(args)` where `f` is any expression other than a plain name.
+    Apply(Box<Expr>, Vec<Expr>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
     Block(Block),

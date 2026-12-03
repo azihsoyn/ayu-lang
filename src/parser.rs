@@ -864,6 +864,10 @@ impl Parser<'_> {
                 self.bump();
                 PatternKind::Int(n)
             }
+            Tok::Str(text) => {
+                self.bump();
+                PatternKind::Str(text)
+            }
             Tok::Minus => {
                 self.bump();
                 match self.peek().clone() {

@@ -1,0 +1,27 @@
+fn route(path: String) -> String = match path {
+  "/" => "home"
+  "/about" => "about us"
+  _ => "not found: ${path}"
+}
+fn first_word(o: Option[String]) -> Int = match o {
+  Some("hi") => 1
+  Some(s) => s.len()
+  None => 0
+}
+pub fn main() with Stdio {
+  print(route("/"))
+  print(route("/about"))
+  print(route("/x"))
+  print(first_word(Some("hi")))
+  print(first_word(Some("hello")))
+  print(first_word(None))
+}
+pub fn loop_routes(n: Int) -> Int {
+  var t = 0
+  var i = 0
+  while i < n {
+    t = t + route(if i % 3 == 0 { "/" } else { "/p${i % 5}" }).len() + first_word(Some("w${i % 7}"))
+    i = i + 1
+  }
+  t
+}

@@ -1,9 +1,5 @@
 // Generic data types and functions (monomorphized at compile time).
-
-enum Option[T] {
-  None
-  Some(T)
-}
+// `enum Option[T] { None, Some(T) }` is built in.
 
 enum List[T] {
   Nil

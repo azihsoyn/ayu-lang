@@ -160,8 +160,8 @@ pub fn f(x: Int) -> Int {
 #[test]
 fn nested_patterns_literals_and_guards() {
     let src = r#"
-enum Opt { None, Some(Int) }
-enum Pair { P(Opt, Opt) }
+// Option is built in
+enum Pair { P(Option[Int], Option[Int]) }
 
 pub fn f(a: Int, b: Int) -> Int {
   let x = if a < 0 { None } else { Some(a) }
@@ -405,7 +405,6 @@ pub fn f() -> Int {
 #[test]
 fn unit_type_arguments() {
     let src = r#"
-enum Option[T] { None, Some(T) }
 fn is_some[T](o: Option[T]) -> Bool = match o { Some(_) => true, None => false }
 pub fn f() -> Bool {
   let o: Option[()] = Some(())
@@ -420,7 +419,7 @@ pub fn f() -> Bool {
 
 #[test]
 fn generic_errors() {
-    let opt = "enum Option[T] { None, Some(T) }\n";
+    let opt = "";
     let err = compile_err(&format!("{opt}fn f() {{ let x = None }}"));
     assert!(err.contains("cannot infer the type of 'x'"), "{err}");
     let err = compile_err("enum L[T] { N, C(T, L[T]) }\nfn f() -> L[Int] = C(1, C(true, N))");
@@ -565,15 +564,15 @@ pub fn f(x: Int) -> Int
 #[test]
 fn contracts_can_call_pure_functions_and_match() {
     let src = "
-enum Opt { None, Some(Int) }
-fn is_some(o: Opt) -> Bool = match o { Some(_) => true, None => false }
+// Option is built in
+fn is_some(o: Option[Int]) -> Bool = match o { Some(_) => true, None => false }
 pub fn get(flag: Bool, d: Int) -> Int
   ensures result >= d
 {
   let o = if flag { Some(d + 1) } else { None }
   get_or(o, d)
 }
-fn get_or(o: Opt, d: Int) -> Int
+fn get_or(o: Option[Int], d: Int) -> Int
   ensures match o { Some(v) => result == v, None => result == d }
   ensures is_some(o) || result == d
 {
@@ -1959,4 +1958,50 @@ pub fn many(rounds: Int) -> Int with Spawn {
     };
     let small = pages(20);
     assert_eq!(pages(2_000), small, "tasks or channels were not freed");
+}
+
+// ------------------------------------------- Option and string patterns
+
+#[test]
+fn string_patterns_and_option() {
+    let src = std::fs::read_to_string("tests/data/route.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["home", "about us", "not found: /x", "1", "5", "0"]);
+    // Matching a string pattern neither leaks nor frees the matched string.
+    let wasm = wasm(&src);
+    let expected = |n: i64| -> i64 {
+        (0..n)
+            .map(|i| {
+                let route = if i % 3 == 0 {
+                    4
+                } else {
+                    "not found: /p0".len() as i64
+                };
+                route + 2
+            })
+            .sum()
+    };
+    let (small, pages_small) = run_and_measure(&wasm, "loop_routes", 100);
+    let (large, pages_large) = run_and_measure(&wasm, "loop_routes", 10_000);
+    assert_eq!((small, large), (expected(100), expected(10_000)));
+    assert_eq!(pages_small, pages_large);
+}
+
+#[test]
+fn option_is_built_in() {
+    assert!(compile_err("enum Option[T] { None, Some(T) }").contains(
+        "type 'Option' is built in (`enum Option[T] { None, Some(T) }`); remove this definition"
+    ));
+    assert!(
+        compile_err("enum Maybe { None, Just(Int) }")
+            .contains("constructor 'None' is defined twice (it belongs to the built-in Option)")
+    );
+    assert!(
+        compile_err(r#"fn f(s: String) -> Int = match s { "a" => 1 }"#)
+            .contains("non-exhaustive match")
+    );
+    assert!(
+        compile_err(r#"fn f(x: Int) -> Int = match x { "a" => 1, _ => 0 }"#)
+            .contains("expected a pattern of type Int, found a string")
+    );
 }

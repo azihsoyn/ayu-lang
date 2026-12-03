@@ -39,6 +39,9 @@ impl Types {
     pub const UNIT: Ty = Ty(2);
     pub const NEVER: Ty = Ty(3);
     pub const STRING: Ty = Ty(4);
+    /// The built-in `Listener` and `Conn` (ADTs 3 and 4 in the type checker).
+    pub const LISTENER: Ty = Ty(5);
+    pub const CONN: Ty = Ty(6);
 
     pub fn new() -> Self {
         let mut t = Types {
@@ -51,6 +54,8 @@ impl Types {
             TyKind::Unit,
             TyKind::Never,
             TyKind::Str,
+            TyKind::Adt(3, Vec::new()),
+            TyKind::Adt(4, Vec::new()),
         ] {
             t.intern(k);
         }

@@ -2005,3 +2005,63 @@ fn option_is_built_in() {
             .contains("expected a pattern of type Int, found a string")
     );
 }
+
+// ------------------------------------------------------------------ net
+
+#[test]
+fn echo_server_handles_clients_concurrently() {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+    let wasm = wasm(&std::fs::read_to_string("examples/echo.ayu").unwrap());
+    // A free port: the program listens on it.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64, 3], false));
+    let connect = || loop {
+        match TcpStream::connect(("127.0.0.1", port)) {
+            Ok(c) => break c,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    };
+    // Three clients at once: each is served by its own task, so the first
+    // one staying open does not block the others.
+    let mut clients: Vec<TcpStream> = (0..3).map(|_| connect()).collect();
+    for (i, c) in clients.iter_mut().enumerate().rev() {
+        c.write_all(format!("hello {i}").as_bytes()).unwrap();
+        let mut buf = [0; 64];
+        let n = c.read(&mut buf).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&buf[..n]).unwrap(),
+            format!("echo: hello {i}")
+        );
+    }
+    drop(clients);
+    let (result, _) = server.join().unwrap().unwrap();
+    assert_eq!(result, Some(3));
+}
+
+#[test]
+fn net_errors() {
+    let err = compile_err("fn f() { let l = listen(0) }");
+    assert!(
+        err.contains("needs capability Net") || err.contains("Net"),
+        "{err}"
+    );
+    let err = compile_err("fn f(c: Conn) with Net { c.send(1) }");
+    assert!(
+        err.contains("type Conn has no method 'send'; it has read(), write(text) and close()"),
+        "{err}"
+    );
+    let err = compile_err("fn f(c: Conn) with Net { accept(c) }");
+    assert!(err.contains("unknown function 'accept'"), "{err}");
+    let err = compile_err("struct Conn { x: Int }");
+    assert!(err.contains("type 'Conn' is built in"), "{err}");
+    // A port in use stops the program with a message.
+    let wasm =
+        wasm("pub fn f() -> Int with Net { let a = listen(0)\n let b = listen(a.port())\n 1 }");
+    let err = run(&wasm, "f", &[], false).unwrap_err().to_string();
+    assert!(err.contains("listen on port"), "{err}");
+}

@@ -204,7 +204,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     };
 
     for b in &used_builtins {
-        let ty = add_type(&mut types, &b.params(), b.ret());
+        let (params, ret) = b.import_sig();
+        let ty = add_type(&mut types, &params, ret);
         imports.import(
             b.effect().import_module(),
             b.name(),
@@ -374,6 +375,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             // A scratch object pointer for reference counting.
             locals.push((1, ValType::I32));
         }
+        // Another scratch i32, after `rc_scratch`, for `conn.read()`.
+        locals.push((1, ValType::I32));
         let owners = owners(f);
         let fn_site = if trace.is_some() {
             sites.push(Site {
@@ -1657,6 +1660,34 @@ impl Ctx<'_> {
                 s.local_get(self.rc_scratch);
                 self.drop_value(s, Types::STRING);
             }
+            TExprKind::Call(Callee::Builtin(Builtin::Read), args) => {
+                // The guest allocates the string and the host fills it.
+                let conn = self.rc_scratch + 1;
+                let text = self.rc_scratch;
+                self.expr(s, &args[0]);
+                s.local_set(conn);
+                s.i32_const((STR_BYTES + READ_CAP) as i32)
+                    .call(self.alloc_index)
+                    .local_set(text);
+                s.local_get(text)
+                    .local_get(conn)
+                    .local_get(text)
+                    .i32_const(STR_BYTES as i32)
+                    .i32_add()
+                    .i32_const(READ_CAP as i32)
+                    .call(self.func_index(Callee::Builtin(Builtin::Read)))
+                    .i32_store(mem(STR_LEN, 2));
+                s.local_get(text);
+            }
+            TExprKind::Call(Callee::Builtin(Builtin::Write), args) if self.rc.is_some() => {
+                // The host only reads the string.
+                self.expr(s, &args[0]);
+                self.expr(s, &args[1]);
+                s.local_tee(self.rc_scratch);
+                s.call(self.func_index(Callee::Builtin(Builtin::Write)));
+                s.local_get(self.rc_scratch);
+                self.drop_value(s, Types::STRING);
+            }
             TExprKind::Call(callee, args) => {
                 for a in args {
                     self.expr(s, a);
@@ -2473,10 +2504,12 @@ fn int_to_str_function(alloc: u32) -> Function {
 /// Whether values of `ty` are reference-counted heap objects: strings,
 /// closures, structs, enums, tasks and channels.
 fn managed(types: &Types, ty: Ty) -> bool {
-    matches!(
-        types.kind(ty),
-        TyKind::Str | TyKind::Fn(..) | TyKind::Adt(..)
-    )
+    match types.kind(ty) {
+        TyKind::Str | TyKind::Fn(..) => true,
+        // Listeners and connections are host handles, closed explicitly.
+        TyKind::Adt(a, _) => *a != LISTENER && *a != CONN,
+        _ => false,
+    }
 }
 
 /// Which locals of `f` own their value: parameters (callers pass owned

@@ -3,7 +3,11 @@
 use crate::sched::Sched;
 use crate::trace::Recording;
 use anyhow::{Context, Result, anyhow, bail};
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::num::NonZeroUsize;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -459,6 +463,7 @@ impl Runner {
                 },
             )
             .map_err(|e| anyhow!("{e}"))?;
+        define_net(&mut linker)?;
         for (name, enter) in [("enter", true), ("exit", false)] {
             linker
                 .func_wrap(
@@ -492,7 +497,18 @@ impl Runner {
                         let trace = caller.data().trace.as_ref().map(|r| r.spawned(tid as u32));
                         let t = threads.clone();
                         let handle = std::thread::spawn(move || t.run_thread(tid, arg, trace));
-                        threads.handles.lock().unwrap().push(handle);
+                        let mut handles = threads.handles.lock().unwrap();
+                        // Join threads that have ended, so a long-running
+                        // program (a server) does not keep them all.
+                        let (done, running) = std::mem::take(&mut *handles)
+                            .into_iter()
+                            .partition::<Vec<_>, _>(|h| h.is_finished());
+                        *handles = running;
+                        handles.push(handle);
+                        drop(handles);
+                        for h in done {
+                            let _ = h.join();
+                        }
                         tid
                     },
                 )
@@ -637,6 +653,152 @@ impl Runner {
     }
 }
 
+/// A host function error with a formatted message.
+macro_rules! err {
+    ($($t:tt)*) => {
+        wasmtime::Error::msg(format!($($t)*))
+    };
+}
+
+/// Sockets of every run in this process, by handle (`Listener` and `Conn`
+/// values). Handles are never reused, so a closed one stays invalid.
+#[derive(Default)]
+struct Sockets {
+    next: i32,
+    listeners: HashMap<i32, TcpListener>,
+    conns: HashMap<i32, TcpStream>,
+}
+
+static SOCKETS: LazyLock<Mutex<Sockets>> = LazyLock::new(Mutex::default);
+
+impl Sockets {
+    fn add_conn(&mut self, c: TcpStream) -> i32 {
+        self.next += 1;
+        self.conns.insert(self.next, c);
+        self.next
+    }
+
+    /// A handle of its own to connection `h`, so that blocking calls run
+    /// without holding the table's lock.
+    fn conn(h: i32) -> wasmtime::Result<TcpStream> {
+        let table = SOCKETS.lock().unwrap();
+        let c = table
+            .conns
+            .get(&h)
+            .ok_or_else(|| err!("use of a closed connection"))?;
+        c.try_clone().map_err(|e| err!("{e}"))
+    }
+
+    fn listener(h: i32) -> wasmtime::Result<TcpListener> {
+        let table = SOCKETS.lock().unwrap();
+        let l = table
+            .listeners
+            .get(&h)
+            .ok_or_else(|| err!("use of a closed listener"))?;
+        l.try_clone().map_err(|e| err!("{e}"))
+    }
+}
+
+/// Copies `bytes` into linear memory at `ptr`.
+fn write_bytes(
+    caller: &mut impl wasmtime::AsContextMut,
+    memory: Option<wasmtime::Extern>,
+    ptr: usize,
+    bytes: &[u8],
+) -> wasmtime::Result<()> {
+    match memory {
+        Some(wasmtime::Extern::Memory(m)) => {
+            m.write(caller, ptr, bytes).map_err(|e| err!("{e}"))?
+        }
+        Some(wasmtime::Extern::SharedMemory(m)) => {
+            let data = m.data();
+            let cells = data
+                .get(ptr..ptr + bytes.len())
+                .ok_or_else(|| err!("read buffer out of bounds"))?;
+            for (cell, b) in cells.iter().zip(bytes) {
+                // SAFETY: the buffer is a string this thread just allocated;
+                // no other thread can see it until the call returns.
+                unsafe { *cell.get() = *b };
+            }
+        }
+        _ => return Err(err!("the module has no memory")),
+    }
+    Ok(())
+}
+
+/// The `ayu:net` imports: TCP on localhost. Calls block the calling thread
+/// (a task). Failing to listen or accept stops the program; a connection
+/// error reads as the end of input, and a failed write is ignored, so one
+/// client cannot stop a server.
+fn define_net(linker: &mut Linker<Host>) -> Result<()> {
+    let m = "ayu:net";
+    let e = |e: wasmtime::Error| anyhow!("{e}");
+    linker
+        .func_wrap(m, "listen", |port: i64| -> wasmtime::Result<i32> {
+            let port = u16::try_from(port).map_err(|_| err!("listen: bad port {port}"))?;
+            let l = TcpListener::bind(("127.0.0.1", port))
+                .map_err(|err| err!("listen on port {port}: {err}"))?;
+            let mut table = SOCKETS.lock().unwrap();
+            table.next += 1;
+            let h = table.next;
+            table.listeners.insert(h, l);
+            Ok(h)
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "accept", |l: i32| -> wasmtime::Result<i32> {
+            let (c, _) = Sockets::listener(l)?
+                .accept()
+                .map_err(|err| err!("accept: {err}"))?;
+            Ok(SOCKETS.lock().unwrap().add_conn(c))
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "port", |l: i32| -> wasmtime::Result<i64> {
+            let addr = Sockets::listener(l)?.local_addr();
+            Ok(addr.map_err(|e| err!("{e}"))?.port() as i64)
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "close_listener", |l: i32| {
+            SOCKETS.lock().unwrap().listeners.remove(&l);
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "read",
+            |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
+                let mut bytes = vec![0; cap.max(0) as usize];
+                let n = Sockets::conn(c)?.read(&mut bytes).unwrap_or(0);
+                let memory = caller.get_export("memory");
+                write_bytes(&mut caller, memory, buf as u32 as usize, &bytes[..n])?;
+                Ok(n as i32)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "write",
+            |mut caller: Caller<'_, Host>, c: i32, ptr: i32| -> wasmtime::Result<()> {
+                let memory = caller.get_export("memory");
+                let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
+                let _ = Sockets::conn(c)?.write_all(text.as_bytes());
+                Ok(())
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "close", |c: i32| {
+            if let Some(c) = SOCKETS.lock().unwrap().conns.remove(&c) {
+                let _ = c.shutdown(std::net::Shutdown::Both);
+            }
+        })
+        .map_err(e)?;
+    Ok(())
+}
+
 /// Records (and with `echo`, prints) one printed value.
 fn print_value(host: &mut Host, v: Value) {
     match &host.threads {
@@ -678,7 +840,9 @@ fn explain(
     failed_site(wasm, site, values, &mut read).unwrap_or_else(|| {
         match e.downcast_ref::<wasmtime::Trap>() {
             Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
-            None => format!("runtime error: {e}"),
+            // A host function failed (e.g. `listen` on a port in use): its
+            // message is the root cause, under the Wasm backtrace.
+            None => format!("runtime error: {}{}", e.root_cause(), call_path(e)),
         }
     })
 }

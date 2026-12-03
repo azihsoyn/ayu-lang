@@ -1,0 +1,35 @@
+// A TCP echo server with one task per connection, as in Go.
+//   cargo run -- run examples/echo.ayu    then, in another terminal:
+//   nc localhost 8080
+// `listen` binds localhost. Calls block only the task that makes them.
+
+fn handle(conn: Conn) with Net {
+  var open = true
+  while open {
+    let text = conn.read()          // "" when the client closes
+    if text == "" {
+      open = false
+    } else {
+      conn.write("echo: ${text}")
+    }
+  }
+  conn.close()
+}
+
+// Serves `n` connections, then waits for them to finish: a function's tasks
+// end before it returns.
+pub fn serve(port: Int, n: Int) -> Int with Net, Spawn {
+  let server = listen(port)
+  var served = 0
+  while served < n {
+    spawn handle(server.accept())
+    served = served + 1
+  }
+  server.close()
+  served
+}
+
+pub fn main() with Net, Spawn, Stdio {
+  print("listening on localhost:8080")
+  let _ = serve(8080, 1000000)
+}

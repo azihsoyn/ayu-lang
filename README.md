@@ -45,6 +45,7 @@ cargo run -- run examples/generics.ayu      # generic types and functions
 cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run time
 cargo run -- run examples/spawn.ayu         # `spawn f(x)` runs on a thread; functions and `school { }` wait for their tasks
 cargo run -- run examples/chan.ayu          # channels: a pipeline and ping-pong
+cargo run -- run examples/echo.ayu          # TCP echo server on localhost:8080, one task per connection (try `nc localhost 8080`)
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
 cargo run -- test examples/chan.ayu --explore 100   # threads run deterministically; try 100 schedules
 cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.perfetto.dev
@@ -147,6 +148,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
 | Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`. Named functions are values too: `map(xs, double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |
+| Network | `listen(port)` gives a `Listener` on localhost (`accept()`, `port()`, `close()`); a `Conn` has `read()` (up to 4 KiB, `""` at the end), `write(text)` and `close()`. They need `Net`, block only the calling task, and are imported from `ayu:net` |
 | Comments | `// ...` |
 
 Current limitations:

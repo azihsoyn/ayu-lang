@@ -48,6 +48,9 @@ pub enum AdtKind {
     Task,
     /// The builtin `Chan[T]`, made by `chan(capacity)`.
     Chan,
+    /// A host resource: `Listener` or `Conn`. Values are handles (i32),
+    /// closed explicitly, not reference counted.
+    Handle,
 }
 
 /// The index of `Task` in the ADT table. It is always the first ADT.
@@ -56,6 +59,10 @@ pub const TASK: usize = 0;
 pub const CHAN: usize = 1;
 /// The index of the built-in `enum Option[T] { None, Some(T) }`.
 pub const OPTION: usize = 2;
+/// The index of the built-in `Listener` (a listening TCP socket).
+pub const LISTENER: usize = 3;
+/// The index of the built-in `Conn` (a TCP connection).
+pub const CONN: usize = 4;
 /// The largest channel capacity.
 pub const MAX_CHAN_CAPACITY: i64 = 1 << 24;
 
@@ -75,16 +82,69 @@ pub enum Builtin {
     Print,
     /// `print` of a `String`.
     PrintStr,
+    /// `listen(port)`: a TCP listener on localhost.
+    Listen,
+    /// `listener.accept()`
+    Accept,
+    /// `listener.port()`: the port it listens on (useful after `listen(0)`).
+    Port,
+    /// `listener.close()`
+    CloseListener,
+    /// `conn.read()`: up to `READ_CAP` bytes; `""` at the end of input.
+    Read,
+    /// `conn.write(text)`
+    Write,
+    /// `conn.close()`
+    Close,
 }
 
+/// The most bytes one `conn.read()` returns.
+pub const READ_CAP: u32 = 4096;
+
 impl Builtin {
-    pub const ALL: [Builtin; 2] = [Builtin::Print, Builtin::PrintStr];
+    pub const ALL: [Builtin; 9] = [
+        Builtin::Print,
+        Builtin::PrintStr,
+        Builtin::Listen,
+        Builtin::Accept,
+        Builtin::Port,
+        Builtin::CloseListener,
+        Builtin::Read,
+        Builtin::Write,
+        Builtin::Close,
+    ];
 
     /// The name of the Wasm import.
     pub fn name(self) -> &'static str {
         match self {
             Builtin::Print => "print",
             Builtin::PrintStr => "print_str",
+            Builtin::Listen => "listen",
+            Builtin::Accept => "accept",
+            Builtin::Port => "port",
+            Builtin::CloseListener => "close_listener",
+            Builtin::Read => "read",
+            Builtin::Write => "write",
+            Builtin::Close => "close",
+        }
+    }
+
+    /// The type a method builtin is called on, if it is one.
+    pub fn receiver(self) -> Option<Ty> {
+        match self {
+            Builtin::Accept | Builtin::Port | Builtin::CloseListener => Some(Types::LISTENER),
+            Builtin::Read | Builtin::Write | Builtin::Close => Some(Types::CONN),
+            Builtin::Print | Builtin::PrintStr | Builtin::Listen => None,
+        }
+    }
+
+    /// The Wasm import's signature, when it differs from the source one:
+    /// `read(conn, buffer, capacity) -> length` fills a string the guest
+    /// allocated. (i32 values are written as `Bool`.)
+    pub fn import_sig(self) -> (Vec<Ty>, Ty) {
+        match self {
+            Builtin::Read => (vec![Types::CONN, Types::BOOL, Types::BOOL], Types::BOOL),
+            _ => (self.params(), self.ret()),
         }
     }
 
@@ -92,6 +152,8 @@ impl Builtin {
     pub fn source_name(self) -> &'static str {
         match self {
             Builtin::Print | Builtin::PrintStr => "print",
+            Builtin::CloseListener => "close",
+            b => b.name(),
         }
     }
 
@@ -99,12 +161,24 @@ impl Builtin {
         match self {
             Builtin::Print => vec![Types::INT],
             Builtin::PrintStr => vec![Types::STRING],
+            Builtin::Listen => vec![Types::INT],
+            Builtin::Accept | Builtin::Port | Builtin::CloseListener => vec![Types::LISTENER],
+            Builtin::Read | Builtin::Close => vec![Types::CONN],
+            Builtin::Write => vec![Types::CONN, Types::STRING],
         }
     }
 
     pub fn ret(self) -> Ty {
         match self {
-            Builtin::Print | Builtin::PrintStr => Types::UNIT,
+            Builtin::Print
+            | Builtin::PrintStr
+            | Builtin::CloseListener
+            | Builtin::Write
+            | Builtin::Close => Types::UNIT,
+            Builtin::Listen => Types::LISTENER,
+            Builtin::Accept => Types::CONN,
+            Builtin::Port => Types::INT,
+            Builtin::Read => Types::STRING,
         }
     }
 
@@ -112,6 +186,7 @@ impl Builtin {
     pub fn effect(self) -> Effect {
         match self {
             Builtin::Print | Builtin::PrintStr => Effect::Stdio,
+            _ => Effect::Net,
         }
     }
 }
@@ -546,6 +621,14 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     });
     g.ctors.insert("None".to_string(), (OPTION, 0));
     g.ctors.insert("Some".to_string(), (OPTION, 1));
+    for (name, idx) in [("Listener", LISTENER), ("Conn", CONN)] {
+        g.type_names.insert(name.to_string(), idx);
+        g.adts.push(AdtDef {
+            name: name.to_string(),
+            params: Vec::new(),
+            kind: AdtKind::Handle,
+        });
+    }
 
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
@@ -568,7 +651,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         };
         if matches!(
             name.as_str(),
-            "Int" | "Bool" | "String" | "Task" | "Chan" | "Option"
+            "Int" | "Bool" | "String" | "Task" | "Chan" | "Option" | "Listener" | "Conn"
         ) {
             let builtin = if name == "Option" {
                 " (`enum Option[T] { None, Some(T) }`)"
@@ -1905,13 +1988,42 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                     _ => {}
                 }
+                if oty == Types::LISTENER || oty == Types::CONN {
+                    let Some(b) = Builtin::ALL
+                        .into_iter()
+                        .find(|b| b.receiver() == Some(oty) && b.source_name() == method)
+                    else {
+                        let n = self.name(oty);
+                        let has = if oty == Types::LISTENER {
+                            "accept(), port() and close()"
+                        } else {
+                            "read(), write(text) and close()"
+                        };
+                        return self.err(
+                            span,
+                            format!("type {n} has no method '{method}'; it has {has}"),
+                        );
+                    };
+                    if self.in_contract {
+                        return self.err(span, "network calls are not allowed in contracts");
+                    }
+                    let params = b.params();
+                    let mut all = vec![obj];
+                    all.extend(self.args(method, &params[1..], args, span)?);
+                    self.require(Effects::one(b.effect()), method, span)?;
+                    return Ok(TExpr {
+                        kind: TExprKind::Call(Callee::Builtin(b), all),
+                        ty: b.ret(),
+                        span,
+                    });
+                }
                 let (adt, targs) = match self.types.kind(oty) {
                     TyKind::Adt(a, xs) if *a == TASK || *a == CHAN => (*a, xs.clone()),
                     _ => {
                         let n = self.name(oty);
                         return self.err(
                             span,
-                            format!("type {n} has no method '{method}' (only Task and Chan have methods until traits arrive)"),
+                            format!("type {n} has no method '{method}' (only built-in types have methods until traits arrive)"),
                         );
                     }
                 };
@@ -1996,7 +2108,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         TExprKind::Call(Callee::Pending(self.pending.len() - 1), args),
                         ret,
                     )
-                } else if let Some(b) = Builtin::ALL.iter().find(|b| b.source_name() == name) {
+                } else if let Some(b) = Builtin::ALL
+                    .iter()
+                    .find(|b| b.receiver().is_none() && b.source_name() == name)
+                {
                     // `print` takes an Int or a String.
                     let mut b = *b;
                     if b == Builtin::Print
@@ -2109,7 +2224,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             format!("'{n}' is an enum; use `match` to read its fields"),
                         );
                     }
-                    AdtKind::Task | AdtKind::Chan => {
+                    AdtKind::Task | AdtKind::Chan | AdtKind::Handle => {
                         let n = self.name(oty);
                         return self.err(
                             span,

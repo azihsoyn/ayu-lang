@@ -150,7 +150,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match |
 | Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`. Named functions are values too: `map(xs, double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |
-| Network | `listen(port)` gives a `Listener` on localhost (`accept()`, `port()`, `close()`); a `Conn` has `read()` (up to 4 KiB, `""` at the end), `write(text)` and `close()`. They need `Net`, block only the calling task, and are imported from `ayu:net` |
+| Network | `listen(port)` gives a `Listener` on localhost (`accept()`, `port()`, `close()`); a `Conn` has `read()` (up to 4 KiB, `""` at the end), `write(text)` and `close()`. `listen`, `accept`, `read` and `write` return `Result[_, String]` (`let conn = server.accept()?`). They need `Net`, block only the calling task, and are imported from `ayu:net` |
 | Comments | `// ...` |
 
 Current limitations:

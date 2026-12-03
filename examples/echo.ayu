@@ -1,35 +1,57 @@
 // A TCP echo server with one task per connection, as in Go.
 //   cargo run -- run examples/echo.ayu    then, in another terminal:
 //   nc localhost 8080
-// `listen` binds localhost. Calls block only the task that makes them.
+// `listen` binds localhost. Calls block only the task that makes them, and
+// return a Result: `?` passes an error on.
 
-fn handle(conn: Conn) with Net {
+fn echo(conn: Conn) -> Result[(), String] with Net {
   var open = true
   while open {
-    let text = conn.read()          // "" when the client closes
+    let text = conn.read()?         // "" when the client closes
     if text == "" {
       open = false
     } else {
-      conn.write("echo: ${text}")
+      conn.write("echo: ${text}")?
     }
   }
+  Ok(())
+}
+
+fn handle(conn: Conn) with Net {
+  let _ = echo(conn)                // a client that goes away ends only its own task
   conn.close()
 }
 
 // Serves `n` connections, then waits for them to finish: a function's tasks
 // end before it returns.
-pub fn serve(port: Int, n: Int) -> Int with Net, Spawn {
-  let server = listen(port)
+fn serve_on(server: Listener, n: Int) -> Result[Int, String] with Net, Spawn {
   var served = 0
   while served < n {
-    spawn handle(server.accept())
+    spawn handle(server.accept()?)
     served = served + 1
   }
   server.close()
-  served
+  Ok(served)
+}
+
+// For tests: the number of connections served, or -1.
+pub fn serve(port: Int, n: Int) -> Int with Net, Spawn {
+  let served = match listen(port) {
+    Ok(server) => serve_on(server, n)
+    Err(e) => Err(e)
+  }
+  match served {
+    Ok(k) => k
+    Err(_) => -1
+  }
 }
 
 pub fn main() with Net, Spawn, Stdio {
-  print("listening on localhost:8080")
-  let _ = serve(8080, 1000000)
+  match listen(8080) {
+    Ok(server) => {
+      print("listening on localhost:8080")
+      let _ = serve_on(server, 1000000)
+    }
+    Err(e) => print("cannot start: ${e}")
+  }
 }

@@ -2059,11 +2059,35 @@ fn net_errors() {
     assert!(err.contains("unknown function 'accept'"), "{err}");
     let err = compile_err("struct Conn { x: Int }");
     assert!(err.contains("type 'Conn' is built in"), "{err}");
-    // A port in use stops the program with a message.
-    let wasm =
-        wasm("pub fn f() -> Int with Net { let a = listen(0)\n let b = listen(a.port())\n 1 }");
-    let err = run(&wasm, "f", &[], false).unwrap_err().to_string();
-    assert!(err.contains("listen on port"), "{err}");
+    // Failures are values: a port in use, a closed connection.
+    let src = r#"
+fn show(r: Result[Listener, String]) -> String = match r {
+  Ok(_) => "ok"
+  Err(e) => e
+}
+pub fn main() with Net, Stdio {
+  match listen(0) {
+    Ok(a) => {
+      print(show(listen(a.port())))
+      print(show(listen(-1)))
+      a.close()
+      match a.accept() {
+        Ok(_) => print("accepted?")
+        Err(e) => print(e)
+      }
+    }
+    Err(e) => print(e)
+  }
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out.len(), 3, "{out:?}");
+    assert!(out[0].starts_with("listen on port "), "{out:?}");
+    assert!(out[0].contains("in use"), "{out:?}");
+    assert_eq!(out[1], "bad port -1");
+    assert_eq!(out[2], "use of a closed listener");
+    let err = compile_err("fn f() -> Listener with Net { listen(0) }");
+    assert!(err.contains("found Result[Listener, String]"), "{err}");
 }
 
 // ------------------------------------------------------- string methods

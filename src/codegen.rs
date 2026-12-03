@@ -1723,6 +1723,21 @@ impl Ctx<'_> {
                     .i32_store(mem(STR_LEN, 2));
                 s.local_get(text);
             }
+            TExprKind::Call(Callee::Builtin(Builtin::NetError), _) => {
+                // Like `read`: the host fills a string the guest allocated.
+                let text = self.rc_scratch;
+                s.i32_const((STR_BYTES + ERROR_CAP) as i32)
+                    .call(self.alloc_index)
+                    .local_set(text);
+                s.local_get(text)
+                    .local_get(text)
+                    .i32_const(STR_BYTES as i32)
+                    .i32_add()
+                    .i32_const(ERROR_CAP as i32)
+                    .call(self.func_index(Callee::Builtin(Builtin::NetError)))
+                    .i32_store(mem(STR_LEN, 2));
+                s.local_get(text);
+            }
             TExprKind::Call(Callee::Builtin(Builtin::Write), args) if self.rc.is_some() => {
                 // The host only reads the string.
                 self.expr(s, &args[0]);

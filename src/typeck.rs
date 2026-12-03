@@ -98,13 +98,20 @@ pub enum Builtin {
     Write,
     /// `conn.close()`
     Close,
+    /// Whether this thread's last `Net` call failed (for building `Err`).
+    NetFailed,
+    /// That call's error message, at most `ERROR_CAP` bytes.
+    NetError,
 }
+
+/// The most bytes of an error message from the host.
+pub const ERROR_CAP: u32 = 512;
 
 /// The most bytes one `conn.read()` returns.
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 9] = [
+    pub const ALL: [Builtin; 11] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -114,6 +121,8 @@ impl Builtin {
         Builtin::Read,
         Builtin::Write,
         Builtin::Close,
+        Builtin::NetFailed,
+        Builtin::NetError,
     ];
 
     /// The name of the Wasm import.
@@ -128,7 +137,18 @@ impl Builtin {
             Builtin::Read => "read",
             Builtin::Write => "write",
             Builtin::Close => "close",
+            Builtin::NetFailed => "failed",
+            Builtin::NetError => "error",
         }
+    }
+
+    /// Whether the call may fail: the type checker wraps its result in a
+    /// `Result[T, String]`.
+    pub fn fallible(self) -> bool {
+        matches!(
+            self,
+            Builtin::Listen | Builtin::Accept | Builtin::Read | Builtin::Write
+        )
     }
 
     /// The type a method builtin is called on, if it is one.
@@ -137,6 +157,8 @@ impl Builtin {
             Builtin::Accept | Builtin::Port | Builtin::CloseListener => Some(Types::LISTENER),
             Builtin::Read | Builtin::Write | Builtin::Close => Some(Types::CONN),
             Builtin::Print | Builtin::PrintStr | Builtin::Listen => None,
+            // Not callable from source: a receiver no value has.
+            Builtin::NetFailed | Builtin::NetError => Some(Types::NEVER),
         }
     }
 
@@ -146,6 +168,7 @@ impl Builtin {
     pub fn import_sig(self) -> (Vec<Ty>, Ty) {
         match self {
             Builtin::Read => (vec![Types::CONN, Types::BOOL, Types::BOOL], Types::BOOL),
+            Builtin::NetError => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
             _ => (self.params(), self.ret()),
         }
     }
@@ -167,6 +190,7 @@ impl Builtin {
             Builtin::Accept | Builtin::Port | Builtin::CloseListener => vec![Types::LISTENER],
             Builtin::Read | Builtin::Close => vec![Types::CONN],
             Builtin::Write => vec![Types::CONN, Types::STRING],
+            Builtin::NetFailed | Builtin::NetError => Vec::new(),
         }
     }
 
@@ -180,7 +204,8 @@ impl Builtin {
             Builtin::Listen => Types::LISTENER,
             Builtin::Accept => Types::CONN,
             Builtin::Port => Types::INT,
-            Builtin::Read => Types::STRING,
+            Builtin::Read | Builtin::NetError => Types::STRING,
+            Builtin::NetFailed => Types::BOOL,
         }
     }
 
@@ -1830,6 +1855,52 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
+    /// For a fallible builtin, `{ let v = call; if failed() { Err(error()) } else { Ok(v) } }`;
+    /// other calls are returned as they are.
+    fn net_result(&mut self, b: Builtin, call: TExpr, span: Span) -> TExpr {
+        if !b.fallible() {
+            return call;
+        }
+        let e = |kind, ty| TExpr { kind, ty, span };
+        let ok_ty = call.ty;
+        let (set, value) = if ok_ty == Types::UNIT {
+            (call, e(TExprKind::Unit, Types::UNIT))
+        } else {
+            let v = self.new_local(ok_ty, None, span);
+            (
+                e(TExprKind::SetLocal(v, Box::new(call)), Types::UNIT),
+                e(TExprKind::Local(v), ok_ty),
+            )
+        };
+        let ty = self
+            .types
+            .intern(TyKind::Adt(RESULT, vec![ok_ty, Types::STRING]));
+        let mut make = |tag: i32, field: TExpr| TExpr {
+            kind: TExprKind::Alloc {
+                tmp: self.new_local(ty, None, span),
+                tag: Some(tag),
+                fields: vec![field],
+            },
+            ty,
+            span,
+        };
+        let ok = make(0, value);
+        let failed = e(
+            TExprKind::Call(Callee::Builtin(Builtin::NetFailed), Vec::new()),
+            Types::BOOL,
+        );
+        let error = e(
+            TExprKind::Call(Callee::Builtin(Builtin::NetError), Vec::new()),
+            Types::STRING,
+        );
+        let err = make(1, error);
+        let pick = e(
+            TExprKind::If(Box::new(failed), Box::new(err), Some(Box::new(ok))),
+            ty,
+        );
+        e(TExprKind::Block(vec![set], Some(Box::new(pick))), ty)
+    }
+
     /// `Some(value)` or `None` of type `Option[inner]`.
     fn option(&mut self, inner: Ty, value: Option<TExpr>, span: Span) -> TExpr {
         let ty = self.types.intern(TyKind::Adt(OPTION, vec![inner]));
@@ -2269,11 +2340,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let mut all = vec![obj];
                     all.extend(self.args(method, &params[1..], args, span)?);
                     self.require(Effects::one(b.effect()), method, span)?;
-                    return Ok(TExpr {
+                    let call = TExpr {
                         kind: TExprKind::Call(Callee::Builtin(b), all),
                         ty: b.ret(),
                         span,
-                    });
+                    };
+                    return Ok(self.net_result(b, call, span));
                 }
                 let (adt, targs) = match self.types.kind(oty) {
                     TyKind::Adt(a, xs) if *a == TASK || *a == CHAN => (*a, xs.clone()),
@@ -2388,10 +2460,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             span,
                         });
                     }
-                    let b = &b;
                     let args = self.args(name, &b.params(), args, span)?;
                     self.require(Effects::one(b.effect()), name, span)?;
-                    (TExprKind::Call(Callee::Builtin(*b), args), b.ret())
+                    let call = TExpr {
+                        kind: TExprKind::Call(Callee::Builtin(b), args),
+                        ty: b.ret(),
+                        span,
+                    };
+                    return Ok(self.net_result(b, call, span));
                 } else {
                     return self.err(span, format!("unknown function '{name}'"));
                 }

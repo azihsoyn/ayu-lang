@@ -166,3 +166,163 @@ fn string_split(s: String, sep: String) -> List[String] {
   }
   list_reverse(parts)
 }
+
+// ------------------------------------------------------------------ Float
+
+// Rounds half away from zero: 2.5 -> 3.0, -2.5 -> -3.0.
+fn float_round(x: Float) -> Float {
+  let t = x.trunc()
+  if (x - t).abs() >= 0.5 {
+    if x < 0.0 { t - 1.0 } else { t + 1.0 }
+  } else {
+    t
+  }
+}
+
+// Double-double numbers (hi + lo, about 106 bits) scale a Float by a power of
+// ten with no rounding that could change a printed digit.
+struct DoubleDouble { hi: Float, lo: Float }
+
+// a * b exactly, as hi + lo (Dekker's product with Veltkamp's split).
+fn dd_two_prod(a: Float, b: Float) -> DoubleDouble {
+  let p = a * b
+  let ca = 134217729.0 * a
+  let ah = ca - (ca - a)
+  let al = a - ah
+  let cb = 134217729.0 * b
+  let bh = cb - (cb - b)
+  let bl = b - bh
+  DoubleDouble { hi: p, lo: ((ah * bh - p) + ah * bl + al * bh) + al * bl }
+}
+
+fn dd_mul(x: DoubleDouble, p: Float) -> DoubleDouble {
+  let t = dd_two_prod(x.hi, p)
+  let lo = t.lo + x.lo * p
+  let hi = t.hi + lo
+  DoubleDouble { hi, lo: lo - (hi - t.hi) }
+}
+
+fn dd_div(x: DoubleDouble, p: Float) -> DoubleDouble {
+  let q1 = x.hi / p
+  let t = dd_two_prod(q1, p)
+  let q2 = (((x.hi - t.hi) - t.lo) + x.lo) / p
+  let hi = q1 + q2
+  DoubleDouble { hi, lo: q2 - (hi - q1) }
+}
+
+// `a * 10^k` for a > 0, in steps of 10^22 (the largest exact power of ten).
+fn float_scale(a: Float, k: Int) -> DoubleDouble {
+  // Powers of two scale exactly: keep the split in dd_two_prod from
+  // overflowing or losing bits to subnormals.
+  let two64 = 18446744073709551616.0
+  let big = a > 1e300
+  let tiny = a < 1e-290
+  let start = if big { a / two64 } else if tiny { a * two64 } else { a }
+  var x = DoubleDouble { hi: start, lo: 0.0 }
+  var n = k
+  while n > 22 {
+    x = dd_mul(x, 1e22)
+    n = n - 22
+  }
+  while n < -22 {
+    x = dd_div(x, 1e22)
+    n = n + 22
+  }
+  let steps = if n < 0 { -n } else { n }
+  var p = 1.0
+  var i = 0
+  while i < steps {
+    p = p * 10.0
+    i = i + 1
+  }
+  x = if n >= 0 { dd_mul(x, p) } else { dd_div(x, p) }
+  if big {
+    DoubleDouble { hi: x.hi * two64, lo: x.lo * two64 }
+  } else if tiny {
+    DoubleDouble { hi: x.hi / two64, lo: x.lo / two64 }
+  } else {
+    x
+  }
+}
+
+// `a * 10^k` rounded to a whole number, ties to even.
+fn float_digits(a: Float, k: Int) -> Float {
+  let x = float_scale(a, k)
+  var m = x.hi.floor()
+  var r = (x.hi - m) + x.lo
+  if r < 0.0 {
+    m = m - 1.0
+    r = r + 1.0
+  }
+  let odd = m - (m / 2.0).floor() * 2.0 == 1.0
+  if r > 0.5 || r == 0.5 && odd { m + 1.0 } else { m }
+}
+
+fn float_zeros(n: Int) -> String {
+  var s = ""
+  var i = 0
+  while i < n {
+    s = s + "0"
+    i = i + 1
+  }
+  s
+}
+
+// Text for a Float: 15 significant digits with trailing zeros dropped, as
+// Lua's `%.14g` does, so `0.1 + 0.2` shows as `0.3`. Always has a point or an
+// exponent (`2.0`, `1.5e20`), so it reads back as a Float.
+fn float_to_string(x: Float) -> String {
+  if x != x { return "NaN" }
+  if x == 1.0 / 0.0 { return "inf" }
+  if x == -1.0 / 0.0 { return "-inf" }
+  if x == 0.0 {
+    return if 1.0 / x < 0.0 { "-0.0" } else { "0.0" }
+  }
+  let sign = if x < 0.0 { "-" } else { "" }
+  let a = x.abs()
+  // The decimal exponent: 10^e <= a < 10^(e + 1).
+  var e = 0
+  if a >= 1.0 {
+    var p = 10.0
+    while p <= a {
+      p = p * 10.0
+      e = e + 1
+    }
+  } else {
+    var b = a
+    while b < 1.0 {
+      b = b * 10.0
+      e = e - 1
+    }
+  }
+  // 15 significant digits as a whole number. The estimate of `e` may be one
+  // off after rounding; correct it.
+  var m = float_digits(a, 14 - e)
+  while m < 100000000000000.0 {
+    e = e - 1
+    m = float_digits(a, 14 - e)
+  }
+  while m >= 1000000000000000.0 {
+    e = e + 1
+    m = float_digits(a, 14 - e)
+  }
+  let all = m.to_int().to_string()
+  var n = all.len()
+  while n > 1 && all.slice(n - 1, n) == "0" {
+    n = n - 1
+  }
+  let d = all.slice(0, n)
+  let body = if e >= 15 || e < -5 {
+    let frac = if n > 1 { d.slice(1, n) } else { "0" }
+    d.slice(0, 1) + "." + frac + "e" + e.to_string()
+  } else if e >= 0 {
+    if n > e + 1 {
+      d.slice(0, e + 1) + "." + d.slice(e + 1, n)
+    } else {
+      d + float_zeros(e + 1 - n) + ".0"
+    }
+  } else {
+    "0." + float_zeros(-e - 1) + d
+  }
+  sign + body
+}

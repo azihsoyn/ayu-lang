@@ -453,6 +453,10 @@ pub enum TExprKind {
         scrut: Box<TExpr>,
         local: u32,
         arms: Vec<TArm>,
+        /// A local for in-place reuse (added by [`crate::perceus`]): in an arm
+        /// that builds a value the size of the matched one, a uniquely owned
+        /// scrutinee's memory is reused for it.
+        reuse: Option<u32>,
     },
     Return(Option<Box<TExpr>>),
     /// An unfinished part of the program. Traps with the given site id if reached.
@@ -3630,6 +3634,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 scrut: Box::new(scrut),
                 local,
                 arms: tarms,
+                reuse: None,
             },
             ty,
             span,

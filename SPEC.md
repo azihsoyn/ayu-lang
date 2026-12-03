@@ -678,10 +678,22 @@ Ordinary builds do not include the shim and pay nothing for it.
     reads and `len()` borrow, so they never move. Channel, task, `select` and assertion
     expressions are left as they are for now. In the examples this removes about half of
     the reference increments in the code.
+  - **Reuse in place** (FBIP, the second Perceus optimization). A `match` arm whose
+    pattern takes a constructor apart and whose body builds a constructor value with as
+    many fields (the same object size) gets a reuse local. After the pattern and guard
+    match, if the scrutinee's count is 1, its fields are dropped (the bindings hold
+    their own references) and its memory goes to the reuse local instead of being freed;
+    the first such constructor in the arm takes it instead of allocating. Memory the arm
+    did not use is freed at the end of the arm (or at the function's exit, after a
+    `return`). Because last uses are moves, a list passed along by its last use reaches
+    the `match` uniquely owned, so `fn inc(xs) = match xs { Cons(h, t) => Cons(h + 1,
+    inc(t)), Nil => Nil }` and `reverse` rewrite a unique list in place; a shared one is
+    copied as before. The cell may change element type (`List[Int]` to `List[String]`).
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and the remaining
     Perceus optimizations: dropping a variable right after its last use when that use
-    is not a move, borrowed parameters, and reuse in place.
+    is not a move, skipping the field drops and binding dups when a cell is reused
+    (drop specialization), and borrowed parameters.
 - **Module layout** (wasi-threads conventions):
   - memory is imported, `shared`, with a declared maximum
   - exports: `_start` for programs or `_initialize` for libraries, plus `wasi_thread_start`
@@ -1108,8 +1120,9 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `Float`
    - done: `Char`
    - done: Perceus, step 1: last uses are moves
-   - remaining: the rest of `String`, and the other Perceus optimizations (reuse in place,
-     borrowed parameters)
+   - done: Perceus, step 2: reuse in place
+   - remaining: the rest of `String`, and the other Perceus optimizations (drop
+     specialization, borrowed parameters)
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
    `restrict`, and capability polymorphism.

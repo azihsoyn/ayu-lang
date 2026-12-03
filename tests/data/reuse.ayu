@@ -1,0 +1,100 @@
+// In-place reuse: a match arm that takes a cell apart and builds one of the
+// same size reuses the cell when it is uniquely owned. These cases check that
+// a shared cell is never overwritten and that nothing leaks.
+
+fn build(n: Int) -> List[Int] {
+  var xs = Nil
+  var i = n
+  while i > 0 {
+    xs = Cons(i, xs)
+    i = i - 1
+  }
+  xs
+}
+
+fn inc(xs: List[Int]) -> List[Int] = match xs {
+  Cons(h, t) => Cons(h + 1, inc(t))
+  Nil => Nil
+}
+
+// To another element type: the cell has the same size.
+fn show(xs: List[Int]) -> List[String] = match xs {
+  Cons(h, t) => Cons("<${h}>", show(t))
+  Nil => Nil
+}
+
+// Nested pattern: the outer cell is reused, the inner one is dropped.
+fn pairs(xs: List[Int]) -> List[Int] = match xs {
+  Cons(a, Cons(b, rest)) => Cons(a + b, pairs(rest))
+  other => other
+}
+
+// A failed guard, then another arm that reuses.
+fn clamp(xs: List[Int]) -> List[Int] = match xs {
+  Cons(h, t) if h > 3 => Cons(3, clamp(t))
+  Cons(h, t) => Cons(h, clamp(t))
+  Nil => Nil
+}
+
+// The arm may return before building: the memory must still be freed.
+fn until_zero(xs: List[Int]) -> List[Int] {
+  match xs {
+    Cons(h, t) => {
+      if h == 0 {
+        return Nil
+      }
+      Cons(h, until_zero(t))
+    }
+    Nil => Nil
+  }
+}
+
+fn swap(r: Result[Int, String]) -> Result[String, Int] = match r {
+  Ok(n) => Err(n)
+  Err(e) => Ok(e)
+}
+
+fn sum(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+
+fn join(xs: List[String]) -> String = xs.join(",")
+
+pub fn main() with Stdio {
+  let xs = build(5)
+  // `xs` is still used below, so `inc` must copy rather than reuse.
+  let ys = inc(xs)
+  print(join(show(xs)) + " " + join(show(ys)))
+  print(join(show(pairs(build(5)))))
+  print(join(show(clamp(build(6)))))
+  print(join(show(until_zero(Cons(4, Cons(0, Cons(9, Nil)))))))
+  print(match swap(Ok(7)) { Err(n) => n, Ok(_) => -1 })
+  print(sum(xs) + sum(ys))
+}
+
+// Memory must not grow with the number of rounds.
+pub fn churn(rounds: Int) -> Int {
+  var xs = build(50)
+  var shared = build(50)
+  var total = 0
+  var i = 0
+  while i < rounds {
+    xs = clamp(inc(xs))
+    let copy = inc(shared)
+    total = total + sum(copy) + sum(pairs(build(7))) + sum(until_zero(build(4)))
+    total = total + join(show(xs)).len()
+    i = i + 1
+  }
+  total + sum(shared)
+}
+
+fn worker(input: Chan[List[Int]], out: Chan[Int]) with Spawn {
+  out.send(sum(inc(input.recv())))
+}
+
+test "reuse across threads" with Spawn {
+  let input = chan(1)
+  let out = chan(1)
+  spawn worker(input, out)
+  let xs = build(10)
+  input.send(xs)
+  assert_eq(out.recv(), 65)
+}

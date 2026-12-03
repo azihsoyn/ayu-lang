@@ -6,7 +6,12 @@
 //! moves: the read takes the variable's reference instead of adding one, and
 //! leaves the variable empty, so nothing is dropped for it at the end. Each
 //! move saves an increment and a decrement, and the value's count drops
-//! earlier, which in-place reuse will build on.
+//! earlier.
+//!
+//! Then, a `match` with an arm that takes a constructor apart and builds a
+//! value of the same size gets a reuse local: when the scrutinee is uniquely
+//! owned, codegen keeps its memory for the new value instead of freeing it
+//! and allocating again (functional but in place).
 
 use std::collections::HashSet;
 
@@ -44,7 +49,50 @@ pub fn optimize(prog: &mut TProgram) {
             exit: &exit,
         };
         pass.walk(&mut f.body, &exit, true);
+        let mut next = (f.params.len() + f.locals.len()) as u32;
+        let mut added = 0;
+        add_reuse(&mut f.body, &mut next, &mut added);
+        f.locals
+            .extend(std::iter::repeat_n(crate::types::Types::BOOL, added));
     }
+}
+
+/// Gives each `match` that can reuse its scrutinee a reuse local.
+fn add_reuse(e: &mut TExpr, next: &mut u32, added: &mut usize) {
+    if let TExprKind::Match { arms, reuse, .. } = &mut e.kind
+        && arms.iter().any(|a| reuse_size(a).is_some())
+    {
+        *reuse = Some(*next);
+        *next += 1;
+        *added += 1;
+    }
+    crate::typeck::for_each_child(e, &mut |c| add_reuse(c, next, added));
+}
+
+/// The number of fields of the constructor an arm takes apart, if its body
+/// builds a constructor value with as many (the same size of object).
+pub fn reuse_size(arm: &crate::typeck::TArm) -> Option<usize> {
+    let TPat::Ctor { fields, .. } = &arm.pat else {
+        return None;
+    };
+    let n = fields.len();
+    allocates(&arm.body, n).then_some(n)
+}
+
+/// Whether `e` builds a constructor value with `n` fields.
+pub fn allocates(e: &TExpr, n: usize) -> bool {
+    if let TExprKind::Alloc {
+        tag: Some(_),
+        fields,
+        ..
+    } = &e.kind
+        && fields.len() == n
+    {
+        return true;
+    }
+    let mut found = false;
+    for_each_child_ref(e, &mut |c| found |= allocates(c, n));
+    found
 }
 
 struct Pass<'a> {
@@ -144,7 +192,9 @@ impl Pass<'_> {
                 }
                 head
             }
-            TExprKind::Match { scrut, local, arms } => {
+            TExprKind::Match {
+                scrut, local, arms, ..
+            } => {
                 // A failed pattern or guard falls through to the next arm.
                 let mut next = Live::new();
                 for arm in arms.iter_mut().rev() {

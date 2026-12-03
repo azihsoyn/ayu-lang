@@ -15,7 +15,8 @@ usage:
                                                 (replay a recorded run, without the network)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
                                                 (run the program's `test` blocks)
-  ayu check <program> [--json]                  (type-check, and report typed holes)
+  ayu check <program> [--json] [--verify]       (type-check, and report typed holes;
+                                                 --verify proves contracts with Z3)
   ayu caps <program>                            (capabilities of every function)
   ayu fmt [--check] [path...]                   (format .ayu files in place; directories
                                                  recursively, `.` by default; --check only
@@ -147,12 +148,22 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         Some("check") => {
-            let (input, json) = match &args[1..] {
-                [input] => (input, false),
-                [input, flag] if flag == "--json" => (input, true),
-                [flag, input] if flag == "--json" => (input, true),
-                _ => bail!("{USAGE}"),
+            let mut json = false;
+            let mut verify = false;
+            let mut inputs = Vec::new();
+            for a in &args[1..] {
+                match a.as_str() {
+                    "--json" => json = true,
+                    "--verify" => verify = true,
+                    _ => inputs.push(a),
+                }
+            }
+            let [input] = inputs[..] else {
+                bail!("{USAGE}")
             };
+            if json && verify {
+                bail!("`--verify` has no JSON output yet");
+            }
             let mut files = Vec::new();
             let result = ayu::check_path(Path::new(input), ayu::Mode::Test, &mut files);
             if json {
@@ -166,6 +177,13 @@ fn real_main() -> Result<()> {
             let program =
                 result.map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
             print!("{}", ayu::holes::report(&program, input));
+            if verify {
+                let goals = ayu::verify::verify(&program).map_err(|e| anyhow::anyhow!(e))?;
+                let failed = report_goals(&files, &goals);
+                if failed > 0 {
+                    bail!("{failed} contract goal(s) might not hold");
+                }
+            }
             if program.holes.is_empty() {
                 println!("{input}: ok");
             } else {
@@ -493,6 +511,36 @@ fn compile_file(path: &str, options: codegen::Options) -> Result<Vec<u8>> {
 
 /// The .ayu files at `path`: the file itself, or those in the directory and
 /// below it, leaving out hidden directories and `target`.
+/// Prints each contract goal and what became of it; returns how many might fail.
+fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
+    use ayu::verify::Outcome;
+    let mut failed = 0;
+    for g in goals {
+        let at = match files.get(g.span.file as usize) {
+            Some(f) => format!("{}:{}:{}", f.display(), g.span.line, g.span.col),
+            None => format!("{}:{}", g.span.line, g.span.col),
+        };
+        match &g.outcome {
+            Outcome::Proved => println!("{at}: proved: {} ({})", g.what, g.func),
+            Outcome::Refuted(values) => {
+                failed += 1;
+                let values: Vec<String> =
+                    values.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+                let with = if values.is_empty() {
+                    String::new()
+                } else {
+                    format!(", e.g. when {}", values.join(", "))
+                };
+                println!("{at}: might fail: {} ({}){with}", g.what, g.func);
+            }
+            Outcome::Unchecked(why) => {
+                println!("{at}: not checked: {} ({}): {why}", g.what, g.func)
+            }
+        }
+    }
+    failed
+}
+
 fn ayu_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     if !path.is_dir() {
         out.push(path.to_path_buf());

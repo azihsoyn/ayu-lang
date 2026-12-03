@@ -494,8 +494,27 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   checked when the function is called, and every `ensures` clause when it returns (an early
   `return` included). A failure stops the program with a message that names the clause and
   who broke it: the caller for `requires`, the function for `ensures`.
-- *(later)* `ayu check --verify` runs the verifier. A clause it proves is no longer checked
+- `ayu check --verify` runs the verifier. *(later)* A clause it proves is no longer checked
   at run time. Clauses it cannot prove keep their checks, unless the build asks to erase them.
+- **Implemented:** `ayu check --verify` with Z3 (the `z3` command, or `$AYU_SMT`), fed
+  SMT-LIB 2. It reports each goal as proved, as *might fail* with values of the
+  parameters that break it, or as not checked, and exits non-zero if any might fail.
+  - Goals: every `ensures` clause, every `assert` / `assert_eq` outside tests, and the
+    `requires` clauses of every call.
+  - Each function is checked on its own, assuming its `requires`. A call is replaced by
+    what the callee's contract says. A pure callee is an uninterpreted function, so equal
+    arguments give equal results; a callee with capabilities gives a fresh value.
+    Recursive calls assume the contract, so this proves partial correctness:
+    termination comes with `decreases` *(later)*.
+  - `Int` is a 64-bit bit-vector with two's complement wrap-around, as in the compiled
+    program, so overflow breaks contracts. Paths that trap (division by zero, `MIN / -1`)
+    or fail an `assert` stop there, and later goals assume they did not.
+  - Values of other types are uninterpreted: they can only be passed and compared.
+  - Modeled: `Int` and `Bool` arithmetic and comparisons, `&&` / `||`, `if`, `return`,
+    `let` / `var`, blocks, calls and `assert`. A function that uses loops, `match`,
+    structs, strings, closures or tasks is reported as not checked. *(later)* Loop
+    invariants, `match` over enums, and lists.
+  - *(later)* `--json` output with the counterexamples, for `ayu fill`.
 - **How failures are reported.** Contract clauses and holes are *sites*. A failing site
   stores its id in the exported global `ayu_fail` and traps. The custom section `ayu:sites`
   describes every site, one per line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`,
@@ -999,7 +1018,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | --- | --- |
 | `ayu build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
 | `ayu run [--trace[=file]] [--profile] [--perf-map]` | Build and run with the bundled runner, optionally traced (§12.7) |
-| `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` *(later)* runs the contract verifier |
+| `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1) |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
@@ -1572,8 +1591,10 @@ shows what makes the language different. The features are then deepened afterwar
    `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
    `for` over lists, maps and ranges, and `ayu fmt` (done). Remaining: a lazy `Iterator`
    trait (after associated types), and `lint`.
-10. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
-   tracked effects.
+10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
+   for `Int` / `Bool` code without loops). Remaining: loops with `invariant`, `match`,
+   ADTs, erasing proved run-time checks, and JSON counterexamples. `Panic` and `Diverge`
+   become tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.
 13. **The browser**:

@@ -19,7 +19,6 @@ like code that may only touch what its declared capabilities allow.
 
 The compiler is written in Rust and emits Wasm binaries directly (no LLVM, no WAT step).
 The syntax is provisional.
-`ayu version` (or `cargo run -- version`) prints the logo and the version.
 
 ## Example
 

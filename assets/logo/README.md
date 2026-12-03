@@ -24,8 +24,3 @@ images, and a transparent background.
 | Yellow | `#FCCB1E` | the two spots and the eye |
 | Cream | `#F6F4E8` | the belly, and the rim on dark |
 | Off-white | `#EEF2F5` | the word "ayu" on dark |
-
-The terminal art of `ayu version` (`src/logo.rs`) is a separate, simpler drawing of the fish with
-its own close colors: 24-bit escapes when `COLORTERM` is `truecolor` or `24bit`, and the nearest
-256-color indices otherwise. It prints no colors when output is not a terminal, or when `NO_COLOR`
-is set or `TERM=dumb`.

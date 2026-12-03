@@ -3,8 +3,6 @@ use ayu::codegen;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-mod logo;
-
 const USAGE: &str = "\
 usage:
   ayu build <file.ayu> [-o <out.wasm>] [--no-trace]
@@ -13,8 +11,7 @@ usage:
   ayu test <file.ayu> [--json] [--seed N] [--explore N] [filter]
                                                 (run the file's `test` blocks)
   ayu check <file.ayu> [--json]                 (type-check, and report typed holes)
-  ayu caps <file.ayu>                           (capabilities of every function)
-  ayu version                                   (the logo and the version)";
+  ayu caps <file.ayu>                           (capabilities of every function)";
 
 fn main() -> ExitCode {
     match real_main() {
@@ -29,10 +26,6 @@ fn main() -> ExitCode {
 fn real_main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("version" | "--version" | "-V") => {
-            print!("{}", logo::version(logo::Color::stdout()));
-            Ok(())
-        }
         Some("build") => {
             let (flags, rest) = split_flags(&args[1..]);
             let mut trace = true;

@@ -1048,8 +1048,12 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
 
 - Only `ayu run --record` builds the module with the hooks (`ayu:replay.chan`, `lock` and
   `locked`, around each channel's creation and lock). Other builds pay nothing.
-- Every event is written as it happens, so a run cut short still leaves a recording. A
-  replay that reaches its end stops with `the replay reached the end of the recording`.
+- Events are buffered and written out every 100 ms, on ^C and at the end, so a run cut
+  short still leaves a recording (killed without warning, it loses at most the last
+  100 ms). A replay that reaches its end stops with `the replay reached the end of the
+  recording`.
+- Recording is cheap enough to leave on: no measurable cost for the HTTP example under
+  load, and a few percent for 60,000 channel operations, which record 200,000 events.
 - When the program does something the recording does not have (another line, another
   call, or a thread that waits for a turn that never comes), the replay stops with `the
   replay diverged from the recording` and says where. This happens when the recording was

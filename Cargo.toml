@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+# ^C during `ayu run --record`: write out the recording before exiting.
+ctrlc = "3.5.3"
 # Content hashes of fetched modules (ayu.lock).
 sha2 = "0.10.9"
 wasm-encoder = "0.263.0"

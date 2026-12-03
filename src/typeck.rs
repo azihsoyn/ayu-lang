@@ -54,6 +54,8 @@ pub enum AdtKind {
 pub const TASK: usize = 0;
 /// The index of `Chan` in the ADT table.
 pub const CHAN: usize = 1;
+/// The index of the built-in `enum Option[T] { None, Some(T) }`.
+pub const OPTION: usize = 2;
 /// The largest channel capacity.
 pub const MAX_CHAN_CAPACITY: i64 = 1 << 24;
 
@@ -353,6 +355,7 @@ pub enum TPat {
     Bind(u32),
     Int(i64),
     Bool(bool),
+    Str(String),
     /// An enum variant. Each field pattern comes with the field's type.
     Ctor {
         tag: i32,
@@ -523,6 +526,26 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         params: vec!["T".to_string()],
         kind: AdtKind::Chan,
     });
+    g.type_names.insert("Option".to_string(), OPTION);
+    let t = types.intern(TyKind::Param(0));
+    g.adts.push(AdtDef {
+        name: "Option".to_string(),
+        params: vec!["T".to_string()],
+        kind: AdtKind::Enum {
+            variants: vec![
+                VariantDef {
+                    name: "None".to_string(),
+                    fields: Vec::new(),
+                },
+                VariantDef {
+                    name: "Some".to_string(),
+                    fields: vec![t],
+                },
+            ],
+        },
+    });
+    g.ctors.insert("None".to_string(), (OPTION, 0));
+    g.ctors.insert("Some".to_string(), (OPTION, 1));
 
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
@@ -543,7 +566,21 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             ),
             Item::Fn(_) => continue,
         };
-        if matches!(name.as_str(), "Int" | "Bool") || g.type_names.contains_key(name) {
+        if matches!(
+            name.as_str(),
+            "Int" | "Bool" | "String" | "Task" | "Chan" | "Option"
+        ) {
+            let builtin = if name == "Option" {
+                " (`enum Option[T] { None, Some(T) }`)"
+            } else {
+                ""
+            };
+            return Err(CompileError::new(
+                span,
+                format!("type '{name}' is built in{builtin}; remove this definition"),
+            ));
+        }
+        if g.type_names.contains_key(name) {
             return Err(CompileError::new(
                 span,
                 format!("type '{name}' is defined twice"),
@@ -588,10 +625,15 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 let idx = g.type_names[&e.name];
                 let mut variants = Vec::new();
                 for (vi, v) in e.variants.iter().enumerate() {
-                    if g.ctors.insert(v.name.clone(), (idx, vi)).is_some() {
+                    if let Some((other, _)) = g.ctors.insert(v.name.clone(), (idx, vi)) {
+                        let why = if other == OPTION {
+                            " (it belongs to the built-in Option)"
+                        } else {
+                            ""
+                        };
                         return Err(CompileError::new(
                             v.span,
-                            format!("constructor '{}' is defined twice", v.name),
+                            format!("constructor '{}' is defined twice{why}", v.name),
                         ));
                     }
                     let fields = v
@@ -2581,6 +2623,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     return self.err(span, format!("'{name}' is bound twice in this pattern"));
                 }
                 TPat::Bind(self.declare(name, ty, false, span))
+            }
+            PatternKind::Str(text) => {
+                if !self.unify(ty, Types::STRING) {
+                    let t = self.name(ty);
+                    return self.err(
+                        span,
+                        format!("expected a pattern of type {t}, found a string"),
+                    );
+                }
+                TPat::Str(text.clone())
             }
             PatternKind::Int(n) => {
                 if !self.unify(ty, Types::INT) {

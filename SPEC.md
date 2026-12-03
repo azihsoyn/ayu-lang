@@ -100,7 +100,7 @@ enum Shape {
   Rect(w: Float, h: Float)
 }
 
-enum Option[T] { None, Some(T) }
+enum Option[T] { None, Some(T) }   // built in, like Task and Chan
 
 type Celsius = Float              // alias, no new type
 newtype UserId = Int              // distinct type, zero cost

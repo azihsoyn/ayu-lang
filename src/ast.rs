@@ -226,5 +226,6 @@ pub enum PatternKind {
     Bind(String),
     Int(i64),
     Bool(bool),
+    Str(String),
     Ctor(String, Vec<Pattern>),
 }

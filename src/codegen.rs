@@ -2133,6 +2133,13 @@ impl Ctx<'_> {
                 self.value(s, local, path, ty);
                 s.i64_const(*n).i64_eq();
             }
+            TPat::Str(text) => {
+                // `str_eq` drops its arguments, so it gets a reference of its own.
+                self.value(s, local, path, ty);
+                self.dup(s, ty);
+                s.i32_const(self.strings.addr(text) as i32)
+                    .call(self.str_base + STR_EQ);
+            }
             TPat::Bool(b) => {
                 self.value(s, local, path, ty);
                 if !b {
@@ -2182,7 +2189,7 @@ impl Ctx<'_> {
                     path.pop();
                 }
             }
-            TPat::Wild | TPat::Int(_) | TPat::Bool(_) => {}
+            TPat::Wild | TPat::Int(_) | TPat::Bool(_) | TPat::Str(_) => {}
         }
     }
 }
@@ -2258,6 +2265,21 @@ impl Strings {
         fn walk(e: &TExpr, texts: &mut Vec<String>, used: &mut bool) {
             if e.ty == Types::STRING {
                 *used = true;
+            }
+            if let TExprKind::Match { arms, .. } = &e.kind {
+                fn pat(p: &TPat, texts: &mut Vec<String>, used: &mut bool) {
+                    match p {
+                        TPat::Str(t) => {
+                            texts.push(t.clone());
+                            *used = true;
+                        }
+                        TPat::Ctor { fields, .. } => {
+                            fields.iter().for_each(|(p, _)| pat(p, texts, used))
+                        }
+                        _ => {}
+                    }
+                }
+                arms.iter().for_each(|a| pat(&a.pat, texts, used));
             }
             match &e.kind {
                 TExprKind::Str(t) => texts.push(t.clone()),

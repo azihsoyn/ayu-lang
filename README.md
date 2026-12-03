@@ -131,7 +131,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | --- | --- |
 | Types | `Int` (64-bit signed), `Bool`, `String`, `()`, user-defined `struct` and `enum` |
 | Strings | `"hello, ${name}! ${n + 1} items"`: interpolation of `Int`, `Bool` and `String`; `+`, `==`, `s.len()`, `n.to_string()`. `$` and `{` alone are plain text; `\${` writes `${` |
-| Generics | `enum Option[T] { None, Some(T) }`, `fn map_or[T](o: Option[T], d: T) -> T`. Type arguments are inferred inside function bodies, and generics are monomorphized |
+| Generics | `enum Option[T] { None, Some(T) }` (built in), `fn map_or[T](o: Option[T], d: T) -> T`. Type arguments are inferred inside function bodies, and generics are monomorphized |
 | Functions | `fn name(a: Int, b: Bool) -> Int { ... }` or `fn name(a: Int) -> Int = expr`. The return type defaults to `()` |
 | Exports | `pub fn` functions are exported from the Wasm module |
 | Statements | One per line. `;` is optional. `else` must follow `}` on the same line |
@@ -139,7 +139,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Expressions | Everything is an expression: blocks evaluate to their last expression, plus `if` / `else`, `match`, `while` and `return` |
 | Structs | `struct Point { x: Int, y: Int }`, `Point { x: 1, y }`, `p.x` |
 | Enums | `enum List { Nil, Cons(Int, List) }`, `Cons(1, Nil)` |
-| Patterns | `_`, bindings, integer and boolean literals, nested constructors, guards (`if cond`). Matches must be exhaustive |
+| Patterns | `_`, bindings, integer, boolean and string literals (`"/about" => ...`), nested constructors, guards (`if cond`). Matches must be exhaustive |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
 | Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. They are checked at run time, and contracts may call only pure functions |
@@ -154,7 +154,7 @@ Current limitations:
 - Heap objects, tasks and channels included, are reference counted and freed (atomically in programs with threads; SPEC §9).
 - The exhaustiveness check is conservative. A variant counts as covered only by an arm whose
   field patterns are all wildcards or bindings, so nested refutable patterns need a fallback arm.
-- There are no closures, strings or floats yet. `==` works only on `Int` and `Bool`.
+- There are no floats yet. `==` works on `Int`, `Bool` and `String`.
 - `pub` (exported) functions cannot be generic.
 
 ## How it works

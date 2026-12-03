@@ -840,6 +840,11 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
     }
 }
 
+/// The methods of the prelude's `List`, each the function `list_<name>`.
+const LIST_METHODS: [&str; 8] = [
+    "len", "reverse", "get", "append", "map", "filter", "fold", "join",
+];
+
 /// Looks up a global name used in package `pkg` (empty for the main package).
 /// A plain name means the package's own item if there is one (public or
 /// not), else the main package's or the prelude's; `path.name` is an item of
@@ -2786,7 +2791,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         find(&self.g.fn_names, &self.decl.package, name).copied()
     }
 
-    /// The prelude function `name`, if the program has the prelude.
+    /// The prelude function `name`, unless the program replaced it.
     fn prelude_fn(&self, name: &str) -> Option<usize> {
         self.g
             .fn_names
@@ -3561,7 +3566,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
                 if let TyKind::Adt(a, _) = self.types.kind(oty)
                     && self.g.adts[*a].name == "List"
-                    && self.prelude_fn("list_len").is_some()
+                    && LIST_METHODS
+                        .iter()
+                        .any(|m| self.prelude_fn(&format!("list_{m}")).is_some())
                 {
                     let name = format!("list_{method}");
                     if self.prelude_fn(&name).is_some() {

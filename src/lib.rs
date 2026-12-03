@@ -127,52 +127,182 @@ fn item_names(item: &ast::Item) -> Vec<&str> {
     }
 }
 
-/// Adds the prelude's items. A function of the program replaces the
-/// prelude's function of the same name (its own `args`, say), unless the
-/// prelude itself uses that function or it implements a method. If the
-/// program defines a type or constructor of the prelude (its own `List`), or
-/// such a function, the prelude is left out and the program's definitions
-/// are used throughout.
+/// Adds the prelude's items. Where the program defines a name the prelude
+/// defines too (its own `List`, `Node` or `args`), the program's definition
+/// is used: the prelude's item is left out, and so is every prelude item that
+/// refers to a name it leaves out. The rest of the prelude stays.
 fn add_prelude(program: &mut ast::Program) {
+    use std::collections::HashSet;
     let tokens = lexer::lex(PRELUDE).expect("the prelude lexes");
     let prelude = parser::parse(tokens, PRELUDE).expect("the prelude parses");
-    let ours: std::collections::HashSet<&str> = program.items.iter().flat_map(item_names).collect();
-    // Names the prelude refers to itself.
-    let mut used = std::collections::HashSet::new();
+    let ours: HashSet<&str> = program.items.iter().flat_map(item_names).collect();
+    // An impl block stays or goes as a whole: its header and its methods.
+    let mut units: Vec<Vec<&ast::Item>> = Vec::new();
     for item in &prelude.items {
-        if let ast::Item::Fn(f) = item {
-            budget::walk(&f.body, &mut |e| {
-                if let ast::ExprKind::Call(n, _) | ast::ExprKind::Var(n) = &e.kind {
-                    used.insert(n.clone());
-                }
-            });
+        let in_impl = matches!(item, ast::Item::Fn(f)
+            if f.owner.as_ref().is_some_and(|o| matches!(units.last().and_then(|u| u.first()),
+                Some(ast::Item::Impl(i)) if i.span == o.impl_span)));
+        match units.last_mut() {
+            Some(unit) if in_impl => unit.push(item),
+            _ => units.push(vec![item]),
         }
     }
-    let method = |n: &str| {
-        ["list_", "string_", "float_", "int_", "char_", "dd_"]
-            .iter()
-            .any(|p| n.starts_with(p))
-    };
-    let replaceable = |item: &ast::Item| match item {
-        ast::Item::Fn(f) => !used.contains(&f.name) && !method(&f.name),
-        _ => false,
-    };
-    let clash = |item: &ast::Item| item_names(item).iter().any(|n| ours.contains(n));
-    if prelude.items.iter().any(|i| clash(i) && !replaceable(i)) {
-        return;
-    }
-    let keep: Vec<ast::Item> = prelude
-        .items
+    let defines: Vec<HashSet<&str>> = units
         .iter()
-        .filter(|i| !clash(i))
-        .cloned()
+        .map(|u| u.iter().flat_map(|i| item_names(i)).collect())
         .collect();
-    for mut item in keep {
-        if let ast::Item::Fn(f) = &mut item {
-            f.prelude = true;
+    let refers: Vec<HashSet<String>> = units
+        .iter()
+        .map(|u| {
+            let mut names = HashSet::new();
+            u.iter().for_each(|i| item_refs(i, &mut names));
+            names
+        })
+        .collect();
+    let mut out: Vec<bool> = defines
+        .iter()
+        .map(|d| d.iter().any(|n| ours.contains(n)))
+        .collect();
+    loop {
+        let gone: HashSet<&str> = (0..units.len())
+            .filter(|&u| out[u])
+            .flat_map(|u| defines[u].iter().copied())
+            .collect();
+        let mut changed = false;
+        for u in 0..units.len() {
+            if !out[u] && refers[u].iter().any(|n| gone.contains(n.as_str())) {
+                out[u] = true;
+                changed = true;
+            }
         }
-        program.items.push(item);
+        if !changed {
+            break;
+        }
     }
+    for (u, unit) in units.iter().enumerate() {
+        if out[u] {
+            continue;
+        }
+        for item in unit {
+            let mut item = (*item).clone();
+            if let ast::Item::Fn(f) = &mut item {
+                f.prelude = true;
+            }
+            program.items.push(item);
+        }
+    }
+}
+
+/// Adds the names `item` refers to: types, traits, functions and
+/// constructors. A method call `x.len()` may call `list_len` or
+/// `string_len`, and an operator may call a trait's method, so those count.
+fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
+    use ast::{ExprKind, Stmt, TypeExpr};
+    fn ty(t: &TypeExpr, names: &mut std::collections::HashSet<String>) {
+        match t {
+            TypeExpr::Named(n, args, _) => {
+                names.insert(n.clone());
+                args.iter().for_each(|a| ty(a, names));
+            }
+            TypeExpr::Unit(_) => {}
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().for_each(|p| ty(p, names));
+                if let Some(r) = ret {
+                    ty(r, names);
+                }
+            }
+        }
+    }
+    fn pattern(p: &ast::Pattern, names: &mut std::collections::HashSet<String>) {
+        if let ast::PatternKind::Ctor(n, args) = &p.kind {
+            names.insert(n.clone());
+            args.iter().for_each(|a| pattern(a, names));
+        }
+    }
+    fn block(b: &ast::Block, names: &mut std::collections::HashSet<String>) {
+        for s in &b.stmts {
+            if let Stmt::Let { ty: Some(t), .. } = s {
+                ty(t, names);
+            }
+        }
+    }
+    let expr = |e: &ast::Expr, names: &mut std::collections::HashSet<String>| {
+        budget::walk(e, &mut |e| match &e.kind {
+            ExprKind::Var(n) | ExprKind::Call(n, _) | ExprKind::Spawn(n, _) => {
+                names.insert(n.clone());
+            }
+            ExprKind::Ctor(n, _) | ExprKind::StructLit(n, _) => {
+                names.insert(n.clone());
+            }
+            ExprKind::Method(_, m, _) => {
+                for prefix in ["list", "string", "float", "int", "char"] {
+                    names.insert(format!("{prefix}_{m}"));
+                }
+            }
+            ExprKind::Binary(op, _, _) => {
+                use ast::BinOp::*;
+                match op {
+                    Eq | Ne => names.insert("Eq".to_string()),
+                    Lt | Le | Gt | Ge => names.insert("Ord".to_string()),
+                    _ => false,
+                };
+            }
+            ExprKind::Template(_) => {
+                names.insert("Show".to_string());
+            }
+            ExprKind::Lambda { params, ret, .. } => {
+                params.iter().flat_map(|p| &p.1).for_each(|t| ty(t, names));
+                if let Some(r) = ret {
+                    ty(r, names);
+                }
+            }
+            ExprKind::Match(_, arms) => arms.iter().for_each(|a| pattern(&a.pat, names)),
+            ExprKind::Block(b) | ExprKind::While(_, b) | ExprKind::For(_, _, b) => block(b, names),
+            ExprKind::If(_, b, _) => block(b, names),
+            _ => {}
+        });
+    };
+    let func = |f: &ast::FnDecl, names: &mut std::collections::HashSet<String>| {
+        f.params.iter().for_each(|p| ty(&p.ty, names));
+        if let Some(r) = &f.ret {
+            ty(r, names);
+        }
+        for (n, _) in f.bounds.iter().flatten() {
+            names.insert(n.clone());
+        }
+        if let Some(o) = &f.owner {
+            ty(&o.self_ty, names);
+            if let Some((t, _)) = &o.trait_name {
+                names.insert(t.clone());
+            }
+        }
+        f.contracts.iter().for_each(|c| expr(&c.expr, names));
+        expr(&f.body, names);
+    };
+    match item {
+        ast::Item::Fn(f) => func(f, names),
+        ast::Item::Struct(s) => s.fields.iter().for_each(|f| ty(&f.ty, names)),
+        ast::Item::Enum(e) => e
+            .variants
+            .iter()
+            .flat_map(|v| &v.fields)
+            .for_each(|(_, t)| ty(t, names)),
+        ast::Item::Trait(t) => t.methods.iter().for_each(|m| func(m, names)),
+        ast::Item::Impl(i) => {
+            ty(&i.self_ty, names);
+            if let Some((t, _)) = &i.trait_name {
+                names.insert(t.clone());
+            }
+            for (n, _) in i.bounds.iter().flatten() {
+                names.insert(n.clone());
+            }
+        }
+    }
+    // A type's own name and `Self` are not dependencies.
+    for n in item_names(item) {
+        names.remove(n);
+    }
+    names.remove("Self");
 }
 
 /// Compiles source code into a WebAssembly binary module.

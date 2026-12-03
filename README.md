@@ -55,6 +55,7 @@ cargo run -- run examples/chan.ayu          # channels: a pipeline, ping-pong, `
 cargo run -- run examples/echo.ayu          # TCP echo server on localhost:8080, one task per connection (try `nc localhost 8080`)
 cargo run -- run examples/http.ayu          # HTTP server: parsing, routing with string patterns (try `curl localhost:8080/square/12`)
 cargo run -- run examples/traits.ayu        # traits: `impl Ord` makes `<` and sorting work
+cargo run -- run examples/words.ayu        # `Map`: counts words, groups them by count
 cargo run -- run examples/wc.ayu -- README.md   # files and arguments (`Fs`, `Env`); counts like `wc`
 cargo run -- run examples/packages/main.ayu # packages: `import "geometry"` loads the directory geometry/
 cargo run -- get github.com/owner/repo      # add a dependency (a git repo with v1.2.3 tags) to ayu.toml / ayu.lock
@@ -166,6 +167,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
 | Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |
+| Maps | `Map.new().insert("a", 1)`, `m.get(k)` (`Option[V]`), `get_or(k, default)`, `contains(k)`, `remove(k)`, `len()`, `keys()`, `values()`, `fold(init, f)`; `==` and `"${m}"` (`{a: 1}`). Keys of any `Ord` type, walked in order. A map is a value: `insert` returns a new map (an AVL tree in the prelude, O(log n)) |
 | Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match |
 | Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`, or a capability variable: `fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e` needs what `f` needs. Named functions are values too: `map(xs, double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |
@@ -195,7 +197,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 - `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
 - `src/effects.rs` — capability sets; `src/caps.rs` — the `ayu caps` report
 - `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers
-- `src/prelude.ayu` — the part of the standard library written in Ayu (`List`, methods of built-in types)
+- `src/prelude.ayu` — the part of the standard library written in Ayu (`List`, `Map`, methods of built-in types, the standard traits)
 - `src/runtime.rs` — runs modules with [Wasmtime](https://wasmtime.dev) for `run` and `test` (the same engine greent builds on, and one that supports wasi-threads)
 - `src/trace.rs` — spans from trace points, the profile, and Chrome trace / OTLP output
 

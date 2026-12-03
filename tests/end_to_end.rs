@@ -2932,6 +2932,16 @@ fn inspected_parameters_are_borrowed() {
 }
 
 #[test]
+fn a_borrowed_argument_outlives_the_later_arguments() {
+    // `f` and `g` borrow their lists. `b` is read last inside `g(b)`, but
+    // `f` reads it after that, so it must not be dropped when `g` returns.
+    let src = "fn f(a: List[Int], x: Int) -> Int = match a { Nil => x, Cons(h, _) => h + x }\nfn g(a: List[Int]) -> Int = match a { Nil => 0, Cons(_, _) => 1 }\npub fn h() -> Int {\n  let b = [7, 8]\n  f(b, g(b) + 1)\n}";
+    assert_eq!(call(src, "h", &[]), Some(9));
+    let src = "struct Bx { t: List[Int], n: Int }\nfn peek(b: Bx) -> Int = b.n\nfn put(b: Bx, v: Int) -> Bx = Bx { t: Cons(v, b.t), n: v }\npub fn h() -> Int {\n  let b = Bx { t: [1, 2], n: 2 }\n  let c = put(b, peek(b) + 1)\n  c.n * 10 + c.t.len()\n}";
+    assert_eq!(call(src, "h", &[]), Some(33));
+}
+
+#[test]
 fn cells_are_reused_in_place() {
     let src = std::fs::read_to_string("tests/data/reuse.ayu").unwrap();
     let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
@@ -4164,5 +4174,100 @@ pub fn main() with Stdio {
             "struct Q derives Eq { x: Int }\nimpl Eq for Q { fn eq(self, o: Q) -> Bool = true }"
         )
         .contains("trait 'Eq' is already implemented for type Q (line 1)")
+    );
+}
+
+#[test]
+fn maps() {
+    let src = r#"
+pub fn main() with Stdio {
+  let s = Map.new().insert("b", 2).insert("a", 1).insert("c", 3).insert("b", 20)
+  print("${s} ${s.len()}")
+  print("${s.get("b")} ${s.get("z")} ${s.get_or("z", 0)} ${s.contains("a")}")
+  print("${s.keys()} ${s.values()}")
+  print(s.fold("", fn(acc: String, k: String, v: Int) -> String { acc + k + "${v}" }))
+  let t = s.remove("a").remove("zz")
+  print("${t} ${s.len()} ${t.len()} ${Map.new().insert(1, 1).remove(1).is_empty()}")
+  print("${s == Map.new().insert("c", 3).insert("a", 1).insert("b", 20)} ${s == t}")
+  // Counting, with the receiver read again in the arguments.
+  var m = Map.new().insert("x", 1)
+  m = m.insert("x", m.get_or("x", 0) + 1)
+  print("${m}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "{a: 1, b: 20, c: 3} 3",
+            "Some(20) None 0 true",
+            "[a, b, c] [1, 20, 3]",
+            "a1b20c3",
+            "{b: 20, c: 3} 3 2 true",
+            "true false",
+            "{x: 2}",
+        ]
+    );
+}
+
+#[test]
+fn maps_stay_balanced_and_free_their_nodes() {
+    let src = r#"
+fn build(n: Int) -> Map[Int, Int] {
+  var m = Map.new()
+  var i = 0
+  while i < n {
+    m = m.insert(i, i * 2)
+    i = i + 1
+  }
+  m
+}
+// The height of an AVL tree of n nodes is below 1.45 log2(n + 2).
+pub fn height(n: Int) -> Int = map_height(build(n).tree)
+pub fn churn(n: Int) -> Int {
+  var m = build(64)
+  var i = 0
+  var sum = 0
+  while i < n {
+    m = m.remove(i % 64).insert(i % 64, i)
+    sum = sum + m.get_or(i % 64, 0)
+    i = i + 1
+  }
+  sum + m.len()
+}
+"#;
+    assert_eq!(call(src, "height", &[100_000]), Some(17));
+    let wasm = wasm(src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 100);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 20_000);
+    assert_eq!((small, large), (4950 + 64, 199_990_000 + 64));
+    assert_eq!(pages_small, pages_large, "map nodes were not freed");
+}
+
+#[test]
+fn prelude_names_a_program_defines_replace_only_what_uses_them() {
+    // Its own `Node` and `Map` leave out the prelude's Map, but not `List`.
+    let src = r#"
+enum Tree { Leaf, Node(Tree, Int, Tree) }
+struct Map { w: Int }
+fn sum(t: Tree) -> Int = match t { Leaf => 0, Node(l, x, r) => sum(l) + x + sum(r) }
+pub fn main() with Stdio {
+  print(sum(Node(Leaf, 2, Node(Leaf, 3, Leaf))))
+  print(Map { w: 4 }.w)
+  print("${[1, 2, 3].len()} ${[1, 2]}")
+}
+"#;
+    assert_eq!(lines(src), ["5", "4", "3 [1, 2]"]);
+}
+
+#[test]
+fn example_words() {
+    assert_eq!(
+        lines(&example("words")),
+        [
+            "8 words: {and: 2, bat: 1, cat: 1, hat: 1, mat: 1, on: 1, sat: 1, the: 4}",
+            "the: Some(4), dog: None",
+            "{1: [bat, cat, hat, mat, on, sat], 2: [and], 4: [the]}",
+            "[bat, cat, hat, mat, on, sat] (still 8 in the first map)",
+        ]
     );
 }

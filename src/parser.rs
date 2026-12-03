@@ -832,6 +832,10 @@ impl Parser<'_> {
                 let scrutinee = self.expr_no_struct()?;
                 ExprKind::Match(Box::new(scrutinee), self.arms()?)
             }
+            Tok::Select => {
+                self.bump();
+                self.select_arms()?
+            }
             Tok::While => {
                 self.bump();
                 let cond = self.expr_no_struct()?;
@@ -907,6 +911,64 @@ impl Parser<'_> {
             kind: ExprKind::If(Box::new(cond), then, els),
             span,
         })
+    }
+
+    /// The arms of `select { v = ch.recv() => body, ch.recv() => body, else => body }`.
+    fn select_arms(&mut self) -> PResult<ExprKind> {
+        self.expect(Tok::LBrace, "'{'")?;
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        let mut arms = Vec::new();
+        let mut default = None;
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let span = self.span();
+            if self.eat(&Tok::Else) {
+                self.expect(Tok::FatArrow, "'=>'")?;
+                if default.is_some() {
+                    return Err(CompileError::new(
+                        span,
+                        "a select has at most one `else` arm",
+                    ));
+                }
+                default = Some(Box::new(self.expr()?));
+            } else {
+                let head = self.expr()?;
+                let (bind, call) = match head.kind {
+                    ExprKind::Assign(name, value) => (Some(name), *value),
+                    kind => (
+                        None,
+                        Expr {
+                            kind,
+                            span: head.span,
+                        },
+                    ),
+                };
+                let chan = match call.kind {
+                    ExprKind::Method(obj, m, args) if m == "recv" && args.is_empty() => *obj,
+                    _ => {
+                        return Err(CompileError::new(
+                            span,
+                            "a select arm waits for a value: `v = ch.recv() => ...` or `ch.recv() => ...` (or `else => ...`)",
+                        ));
+                    }
+                };
+                self.expect(Tok::FatArrow, "'=>'")?;
+                let body = self.expr()?;
+                arms.push(SelectArm {
+                    bind,
+                    chan,
+                    body,
+                    span,
+                });
+            }
+            if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
+                return Err(self.unexpected("',' or a new line"));
+            }
+            self.skip_separators();
+        }
+        self.bump();
+        self.no_struct = saved;
+        Ok(ExprKind::Select { arms, default })
     }
 
     fn arms(&mut self) -> PResult<Vec<Arm>> {

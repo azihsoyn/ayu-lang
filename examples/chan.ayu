@@ -40,6 +40,28 @@ pub fn main() with Stdio, Spawn {
     print(pong.recv())
     i = i + 1
   }
+
+  // `select` waits on several channels: jobs until a quit signal.
+  let jobs = chan(0)
+  let quit = chan(0)
+  let result = chan(0)
+  spawn worker(jobs, quit, result)
+  jobs.send(5)
+  jobs.send(7)
+  quit.send(())
+  print(result.recv())   // 12
+}
+
+fn worker(jobs: Chan[Int], quit: Chan[()], result: Chan[Int]) with Spawn {
+  var sum = 0
+  var running = true
+  while running {
+    select {
+      j = jobs.recv() => sum = sum + j
+      quit.recv() => running = false
+    }
+  }
+  result.send(sum)
 }
 
 fn echo(input: Chan[Int], output: Chan[Int], n: Int) with Spawn {
@@ -48,6 +70,14 @@ fn echo(input: Chan[Int], output: Chan[Int], n: Int) with Spawn {
     output.send(input.recv() * 10)
     i = i + 1
   }
+}
+
+test "select takes a ready channel or runs else" with Spawn {
+  let a: Chan[Int] = chan(1)
+  let b: Chan[Int] = chan(1)
+  b.send(2)
+  assert_eq(select { v = a.recv() => v, v = b.recv() => v * 10 }, 20)
+  assert_eq(select { v = a.recv() => v, else => -1 }, -1)
 }
 
 test "a buffered channel keeps order" with Spawn {

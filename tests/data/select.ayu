@@ -1,0 +1,100 @@
+fn produce(ch: Chan[Int], from: Int, n: Int) with Spawn {
+  var i = 0
+  while i < n {
+    ch.send(from + i)
+    i = i + 1
+  }
+}
+
+fn words(ch: Chan[String]) with Spawn {
+  ch.send("a")
+  ch.send("bb")
+}
+
+// Receives five values from whichever channel has one.
+fn merge() -> Int with Spawn {
+  let nums = chan(0)
+  let strs = chan(2)
+  spawn produce(nums, 100, 3)
+  spawn words(strs)
+  var got = 0
+  var total = 0
+  while got < 5 {
+    total = total + select {
+      v = nums.recv() => v
+      s = strs.recv() => s.len()
+    }
+    got = got + 1
+  }
+  total
+}
+
+// `else` runs when no channel has a value.
+fn poll(ch: Chan[Int]) -> String with Spawn = select {
+  v = ch.recv() => "got ${v}"
+  else => "nothing"
+}
+
+// A quit channel ends a worker loop.
+fn worker(jobs: Chan[Int], quit: Chan[()], out: Chan[Int]) with Spawn {
+  var sum = 0
+  var running = true
+  while running {
+    select {
+      j = jobs.recv() => sum = sum + j
+      quit.recv() => running = false
+    }
+  }
+  out.send(sum)
+}
+
+fn stop_worker() -> Int with Spawn {
+  let jobs = chan(0)
+  let quit = chan(0)
+  let out = chan(0)
+  spawn worker(jobs, quit, out)
+  jobs.send(1)
+  jobs.send(2)
+  jobs.send(3)
+  quit.send(())
+  out.recv()
+}
+
+pub fn main() with Stdio, Spawn {
+  print(merge())
+  let ch: Chan[Int] = chan(1)
+  print(poll(ch))
+  ch.send(7)
+  print(poll(ch))
+  print(stop_worker())
+}
+
+test "select" with Spawn {
+  assert_eq(merge(), 306)
+  assert_eq(stop_worker(), 6)
+}
+
+fn send_strings(ch: Chan[String], n: Int) with Spawn {
+  var i = 0
+  while i < n {
+    ch.send("value ${i}")
+    i = i + 1
+  }
+}
+
+// Received strings are freed: memory does not grow with `n`.
+pub fn churn(n: Int) -> Int with Spawn {
+  let ch = chan(4)
+  let other: Chan[String] = chan(1)
+  spawn send_strings(ch, n)
+  var got = 0
+  var bytes = 0
+  while got < n {
+    bytes = bytes + select {
+      s = ch.recv() => s.len()
+      t = other.recv() => t.len()
+    }
+    got = got + 1
+  }
+  bytes
+}

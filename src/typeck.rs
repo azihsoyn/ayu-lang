@@ -439,6 +439,14 @@ pub enum TExprKind {
         value: Box<TExpr>,
         tmps: [u32; 3],
     },
+    /// `select { ... }`: receives from the first channel that has a value.
+    /// Locals (i32s typed `Bool`): the chosen arm, and the send count seen
+    /// before trying the arms.
+    Select {
+        arms: Vec<TSelectArm>,
+        default: Option<Box<TExpr>>,
+        tmps: [u32; 2],
+    },
     /// `chan.recv()`: waits for a value and dequeues it. Locals: the channel,
     /// the value, and a counter.
     Recv {
@@ -463,6 +471,15 @@ pub enum TExprKind {
         cond: Box<TExpr>,
         values: Vec<TExpr>,
     },
+}
+
+#[derive(Debug)]
+pub struct TSelectArm {
+    pub chan: TExpr,
+    /// Locals: the channel, the received value (the arm's binding, if it has
+    /// one), and a counter.
+    pub tmps: [u32; 3],
+    pub body: TExpr,
 }
 
 #[derive(Debug)]
@@ -1150,6 +1167,15 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             f(value);
         }
         TExprKind::Recv { chan, .. } => f(chan),
+        TExprKind::Select { arms, default, .. } => {
+            for a in arms.iter_mut() {
+                f(&mut a.chan);
+                f(&mut a.body);
+            }
+            if let Some(d) = default {
+                f(d);
+            }
+        }
         TExprKind::MakeClosure { captures, .. } => captures.iter_mut().for_each(f),
         TExprKind::CallClosure { callee, args, .. } => {
             f(callee);
@@ -1219,6 +1245,15 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             f(value);
         }
         TExprKind::Recv { chan, .. } => f(chan),
+        TExprKind::Select { arms, default, .. } => {
+            for a in arms {
+                f(&a.chan);
+                f(&a.body);
+            }
+            if let Some(d) = default {
+                f(d);
+            }
+        }
         TExprKind::MakeClosure { captures, .. } => captures.iter().for_each(f),
         TExprKind::CallClosure { callee, args, .. } => {
             f(callee);
@@ -2032,6 +2067,74 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
+    fn select_expr(
+        &mut self,
+        arms: &[SelectArm],
+        default: Option<&Expr>,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        if self.in_contract {
+            return self.err(span, "channels are not allowed in contracts");
+        }
+        if arms.is_empty() {
+            return self.err(span, "a select needs at least one `ch.recv()` arm");
+        }
+        self.require(Effects::one(Effect::Spawn), "select", span)?;
+        let mut ty = Types::NEVER;
+        let mut tarms = Vec::new();
+        for arm in arms {
+            let chan = self.expr(&arm.chan)?;
+            let cty = self.known(chan.ty, arm.chan.span)?;
+            let elem = match self.types.kind(cty) {
+                TyKind::Adt(a, xs) if *a == CHAN => xs[0],
+                _ => {
+                    let n = self.name(cty);
+                    return self.err(
+                        arm.chan.span,
+                        format!("a select arm receives from a channel, found {n}"),
+                    );
+                }
+            };
+            let ch = self.new_local(cty, None, arm.span);
+            let n = self.new_local(Types::INT, None, arm.span);
+            self.cur.scopes.push(HashMap::new());
+            let value = match &arm.bind {
+                Some(name) => self.declare(name, elem, false, arm.span),
+                None => self.new_local(elem, None, arm.span),
+            };
+            let body = self.expr(&arm.body);
+            self.cur.scopes.pop();
+            let body = body?;
+            ty = self.join(ty, body.ty, arm.body.span)?;
+            tarms.push(TSelectArm {
+                chan,
+                tmps: [ch, value, n],
+                body,
+            });
+        }
+        let default = match default {
+            Some(d) => {
+                let d = self.expr(d)?;
+                ty = self.join(ty, d.ty, d.span)?;
+                Some(Box::new(d))
+            }
+            None => None,
+        };
+        let tmps = [
+            self.new_local(Types::BOOL, None, span),
+            self.new_local(Types::BOOL, None, span),
+        ];
+        Ok(TExpr {
+            kind: TExprKind::Select {
+                arms: tarms,
+                default,
+                tmps,
+            },
+            ty,
+            span,
+        })
+    }
+
     /// `Some(value)` or `None` of type `Option[inner]`.
     fn option(&mut self, inner: Ty, value: Option<TExpr>, span: Span) -> TExpr {
         let ty = self.types.intern(TyKind::Adt(OPTION, vec![inner]));
@@ -2777,6 +2880,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 )
             }
             ExprKind::Try(inner) => return self.try_expr(inner, span),
+            ExprKind::Select { arms, default } => {
+                return self.select_expr(arms, default.as_deref(), span);
+            }
             ExprKind::Hole(name) => {
                 if self.in_contract {
                     return self.err(span, "holes are not allowed in contracts");

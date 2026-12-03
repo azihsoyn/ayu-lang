@@ -355,7 +355,8 @@ fn define_sched(linker: &mut Linker<Host>) -> Result<()> {
                     1 => "waits for a channel's lock",
                     2 => "waits to receive from an empty channel",
                     3 => "waits to send to a full channel",
-                    _ => "waits for a receiver to take its value",
+                    4 => "waits for a receiver to take its value",
+                    _ => "waits in a select for any of its channels",
                 };
                 let bt = wasmtime::WasmBacktrace::capture(&caller);
                 let names = bt

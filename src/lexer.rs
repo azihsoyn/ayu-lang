@@ -29,6 +29,7 @@ pub enum Tok {
     Where,
     Spawn,
     School,
+    Select,
     /// `?name`: a typed hole.
     Hole(String),
     /// `"..."` without interpolation.
@@ -258,6 +259,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
                 "where" => Tok::Where,
                 "spawn" => Tok::Spawn,
                 "school" => Tok::School,
+                "select" => Tok::Select,
                 "true" => Tok::True,
                 "false" => Tok::False,
                 "struct" => Tok::Struct,

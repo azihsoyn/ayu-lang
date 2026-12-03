@@ -77,6 +77,9 @@ const FREE_LOCK: u32 = 4;
 const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
 const STATIC_START: u32 = FREE_LISTS + 4 * 130;
+/// In modules with threads: the number of sends so far (wrapping), which a
+/// `select` with no ready channel sleeps on. In the free-list slot after the last.
+const SEND_COUNT: u32 = FREE_LISTS + 4 * 129;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
@@ -863,6 +866,7 @@ pub fn uses_threads(e: &TExpr) -> bool {
             | TExprKind::ChanNew { .. }
             | TExprKind::Send { .. }
             | TExprKind::Recv { .. }
+            | TExprKind::Select { .. }
             | TExprKind::School { .. }
     );
     for_each_child_ref(e, &mut |c| found |= uses_threads(c));
@@ -880,6 +884,7 @@ enum WaitFor {
     Recv = 2,
     Send = 3,
     Handoff = 4,
+    Select = 5,
 }
 
 /// The `ayu:sched` imports: `wait(addr, expected, offset, wide, what)`,
@@ -2062,6 +2067,14 @@ impl Ctx<'_> {
                 self.bump_counter(s, ch, CHAN_TAIL, n);
                 self.unlock(s, ch);
                 self.notify(s, ch, CHAN_TAIL);
+                // Wake any `select` waiting for a value.
+                s.i32_const(0)
+                    .i32_const(1)
+                    .i32_atomic_rmw_add(mem(SEND_COUNT, 2))
+                    .drop();
+                s.i32_const(0).i32_const(-1);
+                emit_notify(s, self.sched, SEND_COUNT);
+                s.drop();
                 s.br(2);
                 s.end();
                 // Full: sleep until something is received.
@@ -2129,6 +2142,82 @@ impl Ctx<'_> {
                 }
                 s.local_get(ch);
                 self.drop_value(s, chan.ty);
+            }
+            TExprKind::Select {
+                arms,
+                default,
+                tmps,
+            } => {
+                let [chosen, seen] = tmps.map(|t| self.local(t));
+                for a in arms {
+                    self.expr(s, &a.chan);
+                    s.local_set(self.local(a.tmps[0]));
+                }
+                emit_yield(s, self.sched);
+                // Try the arms in order; with none ready, run `else` or sleep
+                // until the next send anywhere and try again.
+                s.block(BlockType::Empty).loop_(BlockType::Empty);
+                s.i32_const(0)
+                    .i32_atomic_load(mem(SEND_COUNT, 2))
+                    .local_set(seen);
+                for (i, a) in arms.iter().enumerate() {
+                    let [ch, _, n] = a.tmps.map(|t| self.local(t));
+                    let TyKind::Adt(_, xs) = self.types.kind(a.chan.ty) else {
+                        unreachable!("select on a non-channel")
+                    };
+                    let ty = xs[0];
+                    self.lock(s, ch);
+                    s.local_get(ch)
+                        .i64_atomic_load(mem(CHAN_TAIL, 3))
+                        .local_get(ch)
+                        .i64_atomic_load(mem(CHAN_HEAD, 3))
+                        .i64_ne();
+                    s.if_(BlockType::Empty);
+                    self.slot(s, ch, CHAN_HEAD);
+                    self.load(s, ty, CHAN_BUF);
+                    if self.vt(ty).is_some() {
+                        self.release_local(s, a.tmps[1]);
+                        s.local_set(self.local(a.tmps[1]));
+                    }
+                    self.bump_counter(s, ch, CHAN_HEAD, n);
+                    self.unlock(s, ch);
+                    self.notify(s, ch, CHAN_HEAD);
+                    s.i32_const(i as i32).local_set(chosen);
+                    s.br(2); // out of the `if`, the loop and its block
+                    s.end();
+                    self.unlock(s, ch);
+                }
+                if default.is_some() {
+                    s.i32_const(-1).local_set(chosen).br(1);
+                }
+                s.i32_const(0).local_get(seen).i64_const(JOIN_WAIT_NS);
+                emit_wait(s, self.sched, SEND_COUNT, false, WaitFor::Select);
+                s.drop().br(0);
+                s.end().end();
+                for a in arms {
+                    s.local_get(self.local(a.tmps[0]));
+                    self.drop_value(s, a.chan.ty);
+                }
+                // Run the chosen arm's body.
+                let bt = block_type(self.types, e.ty);
+                let mut bodies: Vec<&TExpr> = arms.iter().map(|a| &a.body).collect();
+                if let Some(d) = default {
+                    bodies.push(d);
+                }
+                let last = bodies.len() - 1;
+                for (i, body) in bodies.iter().enumerate() {
+                    if i < last {
+                        s.local_get(chosen).i32_const(i as i32).i32_eq();
+                        s.if_(bt);
+                    }
+                    self.branch(s, body, e.ty);
+                    if i < last {
+                        s.else_();
+                    }
+                }
+                for _ in 0..last {
+                    s.end();
+                }
             }
             TExprKind::Join { task, tmp } => {
                 let tmp = self.local(*tmp);
@@ -2328,6 +2417,11 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::Assert { cond, values, .. } => uses_builtin(cond, b) || any(values),
         TExprKind::Spawn { args, .. } => any(args),
         TExprKind::Join { task, .. } => uses_builtin(task, b),
+        TExprKind::Select { arms, default, .. } => {
+            arms.iter()
+                .any(|a| uses_builtin(&a.chan, b) || uses_builtin(&a.body, b))
+                || default.as_ref().is_some_and(|d| uses_builtin(d, b))
+        }
         TExprKind::School { body, .. } => uses_builtin(body, b),
         TExprKind::ChanNew { capacity, .. } => uses_builtin(capacity, b),
         TExprKind::Send { chan, value, .. } => uses_builtin(chan, b) || uses_builtin(value, b),
@@ -2868,6 +2962,11 @@ fn owners(f: &TFunc) -> Vec<bool> {
     fn walk(e: &TExpr, owners: &mut [bool]) {
         match &e.kind {
             TExprKind::SetLocal(i, _) => owners[*i as usize] = true,
+            TExprKind::Select { arms, .. } => {
+                for a in arms {
+                    owners[a.tmps[1] as usize] = true;
+                }
+            }
             TExprKind::Match { local, arms, .. } => {
                 owners[*local as usize] = true;
                 arms.iter().for_each(|a| pat(&a.pat, owners));

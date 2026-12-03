@@ -1795,6 +1795,15 @@ impl Ctx<'_> {
                     self.dup(s, e.ty);
                 }
             }
+            TExprKind::Move(i) => {
+                // The last use: take the variable's reference and leave it empty.
+                if self.vt(e.ty).is_some() {
+                    s.local_get(self.local(*i));
+                    if self.managed(e.ty) {
+                        s.i32_const(0).local_set(self.local(*i));
+                    }
+                }
+            }
             TExprKind::SetLocal(i, v) => {
                 self.expr(s, v);
                 if self.vt(v.ty).is_some() {
@@ -2615,6 +2624,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Str(_)
         | TExprKind::Unit
         | TExprKind::Local(_)
+        | TExprKind::Move(_)
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -3262,7 +3272,7 @@ fn int_to_str_function(alloc: u32) -> Function {
 
 /// Whether values of `ty` are reference-counted heap objects: strings,
 /// closures, structs, enums, tasks and channels.
-fn managed(types: &Types, ty: Ty) -> bool {
+pub(crate) fn managed(types: &Types, ty: Ty) -> bool {
     match types.kind(ty) {
         TyKind::Str | TyKind::Fn(..) => true,
         // Listeners and connections are host handles, closed explicitly.
@@ -3274,7 +3284,7 @@ fn managed(types: &Types, ty: Ty) -> bool {
 /// Which locals of `f` own their value: parameters (callers pass owned
 /// references), variables, pattern bindings, `match` scrutinees and the
 /// `ensures` result. Compiler temporaries only pass values along.
-fn owners(f: &TFunc) -> Vec<bool> {
+pub(crate) fn owners(f: &TFunc) -> Vec<bool> {
     let mut owners = vec![false; f.params.len() + f.locals.len()];
     owners[..f.params.len()].fill(true);
     if let Some(r) = f.result_local {

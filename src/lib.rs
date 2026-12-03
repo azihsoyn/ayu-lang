@@ -11,6 +11,7 @@ pub mod holes;
 pub mod json;
 pub mod lexer;
 pub mod parser;
+pub mod perceus;
 pub mod runtime;
 pub mod sched;
 pub mod trace;
@@ -58,7 +59,9 @@ pub fn check_mode(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileErro
             .items
             .retain(|item| !matches!(item, ast::Item::Fn(f) if f.test.is_some()));
     }
-    typeck::check(&program)
+    let mut typed = typeck::check(&program)?;
+    perceus::optimize(&mut typed);
+    Ok(typed)
 }
 
 /// The prelude, written in Ayu (`List` and the methods of built-in types).

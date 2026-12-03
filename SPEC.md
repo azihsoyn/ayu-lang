@@ -423,6 +423,12 @@ fn handle(conn: http.Conn) with Net { // no Spawn: leaves nothing running
 }
 ```
 
+Today's built-in TCP layer runs the same shape without the `http` package
+(`examples/echo.ayu`): `listen(port)`, `server.accept()`, `conn.read()`, `conn.write(text)`
+and `close()`, imported from `ayu:net`. A failed `listen` or `accept` stops the program; a
+connection error reads as the end of input and a failed write is ignored, so one client
+cannot stop a server. They become `Result`s with step 9.
+
 With function values the loop moves into the library: `http.serve(":8080", handle)`. A
 school keeps only its live tasks, so the list does not grow with finished requests. On
 plain Wasmtime every request is an OS thread; under greent it is a fiber, as cheap as a

@@ -2404,3 +2404,43 @@ fn list_method_errors() {
     let report = ayu::holes::report(&ayu::check("fn f() -> Int { ?todo }").unwrap(), "t.ayu");
     assert!(!report.contains("list_"), "{report}");
 }
+
+// ------------------------------------------------------------------- |>
+
+#[test]
+fn pipe_operator() {
+    let src = std::fs::read_to_string("tests/data/pipe.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "6",
+            "26",
+            "6",
+            "15",
+            "4",
+            "15",
+            "4",
+            "12",
+            "Host,Accept",
+            "a,b"
+        ]
+    );
+    let err = compile_err("fn f() -> Int = 3 |> 4");
+    assert!(err.contains("cannot call a value of type Int"), "{err}");
+    let err = compile_err("fn g(a: Int, b: Int) -> Int = a\nfn f() -> Int = 3 |> g");
+    assert!(
+        err.contains("'g' takes 2 argument(s), but 1 were given"),
+        "{err}"
+    );
+    // A line that starts with `|>` or `.name` continues the one before; other
+    // lines still end the statement.
+    assert_eq!(
+        call(
+            "fn inc(x: Int) -> Int = x + 1\npub fn f() -> Int {\n  let a = 1\n    |> inc\n  let b = 10\n  a + b\n}",
+            "f",
+            &[]
+        ),
+        Some(12)
+    );
+}

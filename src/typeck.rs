@@ -3065,6 +3065,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 );
             }
             let n = self.name(t);
+            if name == "this function value" {
+                return self.err(
+                    span,
+                    format!("cannot call a value of type {n}; only functions can be called (or piped into with `|>`)"),
+                );
+            }
             return self.err(span, format!("'{name}' is not a function; it has type {n}"));
         };
         let args = self.args(name, &params, args, span)?;

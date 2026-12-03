@@ -491,7 +491,7 @@ impl Parser<'_> {
         let start = self.tokens[self.pos].start;
         // Not `expr`: in `requires x = x`, the `=` starts the body.
         let saved = std::mem::replace(&mut self.no_struct, true);
-        let expr = self.binary(0);
+        let expr = self.pipe();
         self.no_struct = saved;
         let expr = expr?;
         let end = self.tokens[self.pos - 1].end;
@@ -517,7 +517,30 @@ impl Parser<'_> {
                 span,
             });
         }
-        self.binary(0)
+        self.pipe()
+    }
+
+    /// `x |> f(a)` is `f(x, a)`, `x |> f` is `f(x)`, and `x |> Some` is
+    /// `Some(x)`; any other right side is a function value applied to `x`.
+    /// The lowest precedence: `a + b |> f` is `f(a + b)`.
+    fn pipe(&mut self) -> PResult<Expr> {
+        let mut lhs = self.binary(0)?;
+        while self.peek() == &Tok::Pipe {
+            self.bump();
+            let rhs = self.binary(0)?;
+            let span = rhs.span;
+            let first = |args: Vec<Expr>, lhs: Expr| -> Vec<Expr> {
+                std::iter::once(lhs).chain(args).collect()
+            };
+            let kind = match rhs.kind {
+                ExprKind::Call(name, args) => ExprKind::Call(name, first(args, lhs)),
+                ExprKind::Var(name) => ExprKind::Call(name, vec![lhs]),
+                ExprKind::Ctor(name, args) => ExprKind::Ctor(name, first(args, lhs)),
+                other => ExprKind::Apply(Box::new(Expr { kind: other, span }), vec![lhs]),
+            };
+            lhs = Expr { kind, span };
+        }
+        Ok(lhs)
     }
 
     fn expr_no_struct(&mut self) -> PResult<Expr> {

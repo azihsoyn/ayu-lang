@@ -1,0 +1,32 @@
+fn double(x: Int) -> Int = x * 2
+fn add(x: Int, y: Int) -> Int = x + y
+fn even(x: Int) -> Bool = x % 2 == 0
+
+fn names(headers: String) -> String =
+  headers
+    .split("\r\n")
+    .map(fn(line: String) -> String {
+      match line.find(":") {
+        Some(i) => line.slice(0, i)
+        None => line
+      }
+    })
+    .join(",")
+
+pub fn main() with Stdio {
+  print(3 |> double)                         // double(3)
+  print(3 |> add(10) |> double)              // double(add(3, 10))
+  print(1 + 2 |> double)                     // double(1 + 2): |> binds loosest
+  let triple = fn(x: Int) -> Int { x * 3 }
+  print(5 |> triple)                         // a closure in a variable
+  print(5 |> fn(x: Int) -> Int { x - 1 })    // a closure literal
+  let shown = 7
+    |> double
+    |> add(1)
+  print(shown)
+  print(match 4 |> Some { Some(v) => v, None => 0 })
+  let xs = Cons(1, Cons(2, Cons(3, Cons(4, Nil))))
+  print(xs.filter(even).map(double).fold(0, add))
+  print(names("Host: x\r\nAccept: */*"))
+  "a,b" |> print
+}

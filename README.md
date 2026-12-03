@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/ayu-dark.svg">
+    <img src="assets/logo/ayu.svg" alt="Ayu logo: a sweetfish leaping over brushed waves, with the word ayu" width="480">
+  </picture>
+</p>
+
 # Ayu
 
 A functional, verification-oriented programming language that compiles to WebAssembly, with

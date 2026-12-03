@@ -1,0 +1,42 @@
+enum Shape { Circle(String, Int), Rect(String, Int, Int) }
+struct Box { label: String, inner: Shape }
+
+fn tag(s: String) -> String
+  requires s.len() > 0
+  ensures result.len() == s.len() + 2
+= "<" + s + ">"
+
+fn make(i: Int) -> Box =
+  Box { label: "b${i}", inner: if i % 2 == 0 { Circle("c", i) } else { Rect("r", i, 2) } }
+
+fn area(s: Shape) -> Int = match s {
+  Circle(name, r) if name.len() > 5 => 0,
+  Circle(_, r) => r * 3,
+  Rect(name, w, h) => w * h + name.len(),
+}
+
+fn first_long(n: Int) -> String {
+  var i = 0
+  while i < n {
+    let s = "item${i}"
+    if s.len() > 6 { return s }
+    i = i + 1
+  }
+  "none"
+}
+
+pub fn edges(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + tag("x${i % 10}").len()
+    total = total + make(i).label.len()
+    total = total + area(make(i).inner)
+    let greeting = "hi${i % 3}"
+    let f = fn(x: Int) -> Int { greeting.len() + x }
+    total = total + f(1) + f(2)
+    total = total + first_long(20).len()
+    i = i + 1
+  }
+  total
+}

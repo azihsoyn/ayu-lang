@@ -55,7 +55,7 @@ impl Value {
 }
 
 /// Reads the string object at `ptr` from the module's exported memory:
-/// `[0] rc | [4] len | [8..] bytes`.
+/// `[0] len | [4..] bytes`.
 fn read_string(
     caller: &mut impl wasmtime::AsContextMut,
     memory: Option<wasmtime::Extern>,
@@ -65,21 +65,18 @@ fn read_string(
     let bytes: Vec<u8> = match memory? {
         wasmtime::Extern::Memory(m) => {
             let data = m.data(&*caller);
-            let len = u32::from_le_bytes(data.get(ptr + 4..ptr + 8)?.try_into().ok()?) as usize;
-            data.get(ptr + 8..ptr + 8 + len)?.to_vec()
+            let len = u32::from_le_bytes(data.get(ptr..ptr + 4)?.try_into().ok()?) as usize;
+            data.get(ptr + 4..ptr + 4 + len)?.to_vec()
         }
         wasmtime::Extern::SharedMemory(m) => {
             let data = m.data();
             // SAFETY: a string is immutable once built, and the thread passing
             // it finished writing it before the call.
             let cell = |i: usize| data.get(i).map(|c| unsafe { *c.get() });
-            let len = u32::from_le_bytes([
-                cell(ptr + 4)?,
-                cell(ptr + 5)?,
-                cell(ptr + 6)?,
-                cell(ptr + 7)?,
-            ]) as usize;
-            (ptr + 8..ptr + 8 + len)
+            let len =
+                u32::from_le_bytes([cell(ptr)?, cell(ptr + 1)?, cell(ptr + 2)?, cell(ptr + 3)?])
+                    as usize;
+            (ptr + 4..ptr + 4 + len)
                 .map(cell)
                 .collect::<Option<Vec<u8>>>()?
         }

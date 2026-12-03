@@ -124,7 +124,7 @@ imports stay exactly the program's capabilities. Not yet: parsing text to `Float
 the functions behind methods of built-in types. `xs.m(args)` on a `List` calls the prelude
 function `list_m(xs, args)`, and `s.m(args)` on a `String` that the compiler does not
 implement itself calls `string_m(s, args)`. So far: `xs.len()`, `reverse()`, `get(i) ->
-Option[T]`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`) and
+Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`) and
 `s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
 stack.
 - Prelude functions are instantiated only when called, so a program pays only for what it
@@ -186,6 +186,7 @@ let area = match shape {
 }
 
 let evens = xs |> filter(fn(x) { x % 2 == 0 }) |> map(fn(x) { x * x })
+let primes = [2, 3, 5, 7]          // a List: Cons(2, Cons(3, Cons(5, Cons(7, Nil))))
 
 for item in items { print(item) }
 while cond { ... }
@@ -268,6 +269,7 @@ Built-in effects:
 | `Stdio` | Standard input, output and error | `fd_read` / `fd_write` on fds 0 to 2 |
 | `Spawn` | `spawn` and channels | `wasi.thread-spawn` |
 | `Ffi` | Calling `extern` functions (§10) | the declared imports |
+| `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
 
@@ -287,7 +289,7 @@ Rules:
   module is `ayu:trace` (§12.7), which only observes and cannot affect the program. `ayu caps` prints the
   capabilities of every function and the resulting imports.
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
-  `Env`, `Spawn`, `Ffi`) are checked. `Panic` and `Diverge` are reserved. They will be
+  `Env`, `Spawn`, `Ffi`, `Dom`) are checked. `Panic` and `Diverge` are reserved. They will be
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
@@ -775,14 +777,65 @@ is the same one the command line runs; `ayu.js` supplies its host imports.
 - Its failures are thrown as `AyuFailure`, with the message the command-line runner
   prints. The message is read from the module's `ayu:sites` section, so the page needs
   nothing else.
-- What a page can do is checked when it is built. It supplies `Stdio` (printing) and
-  nothing else yet. A program that uses another capability is rejected, with the
-  capability named (`ayu caps` shows which functions use it), and so is a program with
-  threads, rather than failing when the page loads.
+- What a page can do is checked when it is built. It supplies `Stdio` (printing) and `Dom`.
+  A program that uses another capability is rejected, with the capability named (`ayu
+  caps` shows which functions use it), and so is a program with threads, rather than
+  failing when the page loads.
 - Pages are built without trace points for now.
-- Next: a `Dom` capability and an Elm-style framework (§14, item 13); threads, which
-  need `SharedArrayBuffer` and cross-origin isolation; tracing to the browser's
-  performance timeline.
+
+**Web apps (`std/html`).** Pages are written in the style of Elm. An app is three things:
+
+- a state;
+- `update(state, msg) -> state`, which makes the next state from a message;
+- `view(state) -> Html[Msg]`, which describes the page for a state.
+
+```
+import "std/html"
+
+enum Msg { Inc, Dec }
+
+fn update(n: Int, msg: Msg) -> Int = match msg { Inc => n + 1, Dec => n - 1 }
+
+fn view(n: Int) -> html.Html[Msg] =
+  html.div([], [
+    html.button([html.on_click(Dec)], [html.text("-")]),
+    html.text("${n}"),
+    html.button([html.on_click(Inc)], [html.text("+")]),
+  ])
+
+pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
+```
+
+- **`update` and `view` are pure, and their types say so.** `html.app` takes `fn(S, M) -> S`
+  and `fn(S) -> Html[M]`, which have no capabilities, so an `update` that prints or
+  fetches does not type-check. Only `std/html` has `Dom`, and `ayu caps` shows it. Pure
+  functions are also what makes the logic easy to test: `ayu test` runs it without a
+  browser (the command-line runner's `ayu:dom` draws nothing), and
+  `html.dispatch(app, handler)` sends a handler's message as a click would.
+- `Html[M]` is `Element(tag, attrs, children)` or `Text(s)`. An `Attr[M]` is a property
+  (`class`, `value`, ...), `On(event, msg)`, or `OnInput(fn(String) -> M)`, whose message
+  is made from the input's value. There are helpers for common elements and attributes:
+  `div`, `button`, `input`, `class`, `on_click`, `on_input` and so on.
+- **Drawing.** `std/html` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
+  `commit`. `ayu.js` builds a description from those calls and updates the document to
+  match it, changing only what differs. An element whose tag is the same is kept, so an
+  input keeps its focus and caret; `value` and `checked` are set as properties.
+- **Events.** Handlers are numbered in the order they are drawn. The page keeps the `App`
+  that `main` returned. For an event it calls `ayu_dispatch(app, handler)`, which the
+  compiler generates for `main`'s types. That finds the handler's message, calls `update`
+  and then `view`, and draws the new page. The page then keeps the new `App`. An `input`
+  event's value is read with `dom_value()`.
+- **Updates in place.** The `App` is owned and passed along, never shared, so the state
+  reaches `update` uniquely owned. A state that `update` rebuilds with the same shape
+  reuses its memory (§9).
+- `ayu.js` exports `start(source, element, { print, onFailure })`. Without an element
+  (`null`), it keeps only the description, so `app.dispatch(handler, value)` and
+  `app.html()` can drive and inspect an app under Node.
+- Not yet: keyed children (a list's elements are matched by position), more events and
+  their data (keys, checkboxes), commands (timers, HTTP) and subscriptions, a
+  constructor used as a function (`on_input(Typed)`), and threads, which need
+  `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
+  timeline is also not done yet.
 
 ### 10.5 Component model *(later)*
 
@@ -1120,6 +1173,9 @@ Implemented (`src/package.rs`):
 - `pub` marks functions, structs and enums. A public enum's constructors and a public
   struct's fields are public with it.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
+- **Standard packages** are built into the compiler and imported by `std/...` paths:
+  `import "std/html"` (§10.4). So a project's own directory `std` cannot be imported. An
+  unknown `std/` path is an error that lists the standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
   - **A file** is a package of one file, as in `go run file.go`, so `examples/*.ayu` stay
     independent programs.
@@ -1357,10 +1413,10 @@ shows what makes the language different. The features are then deepened afterwar
 12. **Language server.** `ayu lsp`.
 13. **The browser**:
      - done: a JS host for the imports, `ayu build --target web` (§10.4);
-     - `Dom` / `Js` capabilities;
-     - callbacks into Ayu closures;
-     - a model of waiting that suits the main thread;
-     - an Elm-style UI framework (`model → view → update`). Reuse in place (§9) makes an immutable update cheap, and `view` can be made pure by its type.
+     - done: the `Dom` capability and `std/html`, an Elm-style framework whose `update`
+       and `view` are pure by their types (§10.4);
+     - remaining: a `Js` capability, commands and subscriptions, keyed children, and a
+       model of waiting that suits the main thread.
 14. **Proofs.** Theorems and tactics *(later)*.
 
 ## 15. Open questions

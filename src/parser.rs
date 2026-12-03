@@ -987,6 +987,26 @@ impl Parser<'_> {
                 }
             }
             Tok::LBrace => ExprKind::Block(self.block()?),
+            // `[a, b, c]` is `Cons(a, Cons(b, Cons(c, Nil)))`.
+            Tok::LBracket => {
+                self.bump();
+                let saved = std::mem::replace(&mut self.no_struct, false);
+                let mut items = Vec::new();
+                while self.peek() != &Tok::RBracket {
+                    items.push(self.expr()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.no_struct = saved;
+                self.expect(Tok::RBracket, "']'")?;
+                let mut list = ExprKind::Ctor("Nil".into(), Vec::new());
+                for item in items.into_iter().rev() {
+                    let rest = Expr { kind: list, span };
+                    list = ExprKind::Ctor("Cons".into(), vec![item, rest]);
+                }
+                list
+            }
             Tok::School => {
                 self.bump();
                 let body_span = self.span();

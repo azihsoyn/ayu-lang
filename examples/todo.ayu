@@ -1,0 +1,77 @@
+// A to-do list for the web: `ayu build examples/todo.ayu --target web`, then
+// serve examples/todo-web/ and open it.
+
+import "std/html"
+
+struct Item {
+  text: String
+  done: Bool
+}
+
+struct Model {
+  items: List[Item]
+  draft: String
+}
+
+enum Msg {
+  Typed(String)
+  Add
+  Toggle(Int)
+  ClearDone
+}
+
+fn init() -> Model = Model { items: [], draft: "" }
+
+fn update(m: Model, msg: Msg) -> Model = match msg {
+  Typed(text) => Model { items: m.items, draft: text }
+  Add => if m.draft.trim() == "" {
+    m
+  } else {
+    Model { items: m.items.append(Item { text: m.draft.trim(), done: false }), draft: "" }
+  }
+  Toggle(i) => Model { items: toggle(m.items, i), draft: m.draft }
+  ClearDone => Model { items: m.items.filter(fn(it: Item) -> Bool { !it.done }), draft: m.draft }
+}
+
+fn toggle(items: List[Item], i: Int) -> List[Item] = match items {
+  Nil => Nil
+  Cons(it, rest) => if i == 0 {
+    Cons(Item { text: it.text, done: !it.done }, rest)
+  } else {
+    Cons(it, toggle(rest, i - 1))
+  }
+}
+
+fn view(m: Model) -> html.Html[Msg] {
+  let left = m.items.filter(fn(it: Item) -> Bool { !it.done }).len()
+  html.div([html.class("todo")], [
+    html.h1([], [html.text("To do")]),
+    html.input([html.value(m.draft), html.placeholder("What needs doing?"), html.on_input(fn(s: String) -> Msg { Typed(s) })]),
+    html.button([html.on_click(Add)], [html.text("add")]),
+    html.ul([], rows(m.items, 0)),
+    html.p([], [
+      html.text("${left} left "),
+      html.button([html.on_click(ClearDone)], [html.text("clear done")]),
+    ]),
+  ])
+}
+
+fn rows(items: List[Item], i: Int) -> List[html.Html[Msg]] = match items {
+  Nil => []
+  Cons(it, rest) => Cons(row(it, i), rows(rest, i + 1))
+}
+
+fn row(it: Item, i: Int) -> html.Html[Msg] {
+  let mark = if it.done { "[x] " } else { "[ ] " }
+  html.li([html.on_click(Toggle(i)), html.class(if it.done { "done" } else { "" })], [html.text(mark + it.text)])
+}
+
+pub fn main() -> html.App[Model, Msg] with Dom = html.app(init(), update, view)
+
+test "adding and finishing items" {
+  let m = update(update(init(), Typed(" milk ")), Add)
+  let m2 = update(update(update(m, Typed("eggs")), Add), Toggle(0))
+  assert_eq(m2.items.len(), 2)
+  assert_eq(update(m2, ClearDone).items.len(), 1)
+  assert_eq(update(m2, Add).items.len(), 2)
+}

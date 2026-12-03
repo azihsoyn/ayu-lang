@@ -3550,7 +3550,10 @@ pub fn bad() -> Int = half(3)
         assert!(out.join(file).is_file(), "{file} is missing");
     }
     let page = std::fs::read_to_string(out.join("index.html")).unwrap();
-    assert!(page.contains(r#"run("./app.wasm""#), "{page}");
+    assert!(
+        page.contains(r#"const source = "./app.wasm";"#) && page.contains("if (false)"),
+        "{page}"
+    );
     // Run the module with the page's runtime, under Node if it is installed.
     if std::process::Command::new("node")
         .arg("--version")
@@ -3590,6 +3593,145 @@ console.log(lines.join("\n"));
     assert_eq!(
         stdout.trim(),
         "héllo 4\n21\n=> 5\nAyuFailure: precondition failed at 3:3: 'half' requires n % 2 == 0; the caller passed arguments that break it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn list_literals_build_lists() {
+    let src = r#"
+pub fn main() with Stdio {
+  let xs = [1, 2, 3]
+  let none: List[Int] = []
+  let nested = [
+    [1],
+    [],
+    [2, 3],
+  ]
+  print(xs.fold(0, fn(a: Int, x: Int) -> Int { a + x }))
+  print(none.len())
+  print(nested.len())
+  print(xs.append(4).len())
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["6", "0", "3", "4"]);
+}
+
+#[test]
+fn web_apps_draw_pages_and_handle_events() {
+    // The logic of a web app runs under `ayu test`, without a page.
+    for example in ["examples/counter.ayu", "examples/todo.ayu"] {
+        let (ok, out, err) = ayu_cli(&["test", example]);
+        assert!(ok, "{example}: {out}{err}");
+    }
+    // `update` and `view` are pure; only std/html draws.
+    let (_, caps, _) = ayu_cli(&["caps", "examples/counter.ayu"]);
+    for line in ["update", "view"] {
+        let l = caps
+            .lines()
+            .find(|l| l.split_whitespace().next() == Some(line));
+        assert_eq!(
+            l.map(|l| l.split_whitespace().nth(1)),
+            Some(Some("pure")),
+            "{caps}"
+        );
+    }
+    assert!(
+        caps.contains("main                         with Dom  (exported)"),
+        "{caps}"
+    );
+    // An `update` with another capability does not fit the app.
+    let dir = std::env::temp_dir().join(format!("ayu-app-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad = dir.join("bad.ayu");
+    let src = std::fs::read_to_string("examples/counter.ayu")
+        .unwrap()
+        .replace(
+            "fn update(n: Int, msg: Msg) -> Int = match msg {",
+            "fn update(n: Int, msg: Msg) -> Int with Stdio = match msg {",
+        );
+    std::fs::write(&bad, src).unwrap();
+    let (ok, _, err) = ayu_cli(&["check", bad.to_str().unwrap()]);
+    assert!(!ok && err.contains("with Stdio"), "{err}");
+    std::fs::write(
+        dir.join("std.ayu"),
+        "import \"std/nope\"\npub fn main() {}\n",
+    )
+    .unwrap();
+    let (ok, _, err) = ayu_cli(&["check", dir.join("std.ayu").to_str().unwrap()]);
+    assert!(
+        !ok && err.contains(
+            "there is no standard package \"std/nope\"; the standard packages are std/html"
+        ),
+        "{err}"
+    );
+    // The page, driven as a browser would, under Node if it is installed.
+    let out = dir.join("todo-web");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        "examples/todo.ayu",
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(page.contains("if (true)"), "an app page starts the app");
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    std::fs::write(
+        out.join("drive.mjs"),
+        r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const app = await start(readFileSync(new URL("./todo.wasm", import.meta.url)), null);
+const lines = [app.html()];
+// Handlers in page order: 0 the input, 1 add, then the rows, then clear done.
+app.dispatch(0, "milk");
+app.dispatch(1);
+app.dispatch(0, "eggs 🥚");
+app.dispatch(1);
+app.dispatch(2);
+lines.push(app.html());
+app.dispatch(4);
+lines.push(app.html());
+console.log(lines.join("\n"));
+"#,
+    )
+    .unwrap();
+    let node = std::process::Command::new("node")
+        .arg(out.join("drive.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    assert!(
+        node.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "{stdout}");
+    assert!(lines[0].contains("<ul></ul><p>0 left "), "{}", lines[0]);
+    assert!(
+        lines[1].contains(
+            r#"<li class="done" onclick="2">[x] milk</li><li class="" onclick="3">[ ] eggs 🥚</li>"#
+        ),
+        "{}",
+        lines[1]
+    );
+    assert!(lines[1].contains("1 left"), "{}", lines[1]);
+    assert!(
+        lines[2].contains(r#"<ul><li class="" onclick="2">[ ] eggs 🥚</li></ul>"#),
+        "{}",
+        lines[2]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

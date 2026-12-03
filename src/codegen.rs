@@ -2028,18 +2028,23 @@ impl Ctx<'_> {
                     .i32_store(mem(STR_LEN, 2));
                 s.local_get(text);
             }
-            TExprKind::Call(Callee::Builtin(Builtin::NetError), _) => {
+            TExprKind::Call(Callee::Builtin(b @ (Builtin::NetError | Builtin::DomValue)), _) => {
                 // Like `read`: the host fills a string the guest allocated.
+                let cap = if *b == Builtin::DomValue {
+                    READ_CAP
+                } else {
+                    ERROR_CAP
+                };
                 let text = self.rc_scratch;
-                s.i32_const((STR_BYTES + ERROR_CAP) as i32)
+                s.i32_const((STR_BYTES + cap) as i32)
                     .call(self.alloc_index)
                     .local_set(text);
                 s.local_get(text)
                     .local_get(text)
                     .i32_const(STR_BYTES as i32)
                     .i32_add()
-                    .i32_const(ERROR_CAP as i32)
-                    .call(self.func_index(Callee::Builtin(Builtin::NetError)))
+                    .i32_const(cap as i32)
+                    .call(self.func_index(Callee::Builtin(*b)))
                     .i32_store(mem(STR_LEN, 2));
                 s.local_get(text);
             }
@@ -2053,10 +2058,8 @@ impl Ctx<'_> {
                 self.drop_value(s, Types::STRING);
             }
             TExprKind::Call(callee, args) => {
-                let borrowed = match callee {
-                    Callee::Func(g) => self.borrowed_params.get(*g).map_or(&[][..], Vec::as_slice),
-                    _ => &[],
-                };
+                let borrowed =
+                    crate::perceus::borrowed_params(*callee, self.borrowed_params, self.types);
                 // A borrowed parameter gets the variable's value without a
                 // reference (`perceus::borrow` made each such argument a
                 // variable). One read for the last time is dropped after the

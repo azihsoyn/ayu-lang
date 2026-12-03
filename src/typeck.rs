@@ -103,6 +103,24 @@ pub enum Builtin {
     NetFailed,
     /// That call's error message, at most `ERROR_CAP` bytes.
     NetError,
+    // The `Dom` builtins, which `std/html` draws a page with (SPEC §10.4).
+    // The host builds a description of the page from these calls and, at
+    // `dom_commit()`, updates the document to match it.
+    /// `dom_open(tag)`: starts an element, a child of the one open.
+    DomOpen,
+    /// `dom_attr(name, value)`: an attribute of the element open.
+    DomAttr,
+    /// `dom_on(event, id)`: the element open reports `event` as handler `id`.
+    DomOn,
+    /// `dom_text(text)`: a text node.
+    DomText,
+    /// `dom_close()`: ends the element open.
+    DomClose,
+    /// `dom_commit()`: the page is complete; show it.
+    DomCommit,
+    /// `dom_value()`: the value of the input of the event being handled
+    /// (at most `READ_CAP` bytes), or `""`.
+    DomValue,
 }
 
 /// The most bytes of an error message from the host.
@@ -112,7 +130,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 11] = [
+    pub const ALL: [Builtin; 18] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -124,6 +142,13 @@ impl Builtin {
         Builtin::Close,
         Builtin::NetFailed,
         Builtin::NetError,
+        Builtin::DomOpen,
+        Builtin::DomAttr,
+        Builtin::DomOn,
+        Builtin::DomText,
+        Builtin::DomClose,
+        Builtin::DomCommit,
+        Builtin::DomValue,
     ];
 
     /// The name of the Wasm import.
@@ -140,7 +165,20 @@ impl Builtin {
             Builtin::Close => "close",
             Builtin::NetFailed => "failed",
             Builtin::NetError => "error",
+            Builtin::DomOpen => "open",
+            Builtin::DomAttr => "attr",
+            Builtin::DomOn => "on",
+            Builtin::DomText => "text",
+            Builtin::DomClose => "close",
+            Builtin::DomCommit => "commit",
+            Builtin::DomValue => "value",
         }
+    }
+
+    /// Whether the host only reads the builtin's arguments: the caller keeps
+    /// its references and drops them after the call.
+    pub fn borrows(self) -> bool {
+        self.effect() == Effect::Dom
     }
 
     /// Whether the call may fail: the type checker wraps its result in a
@@ -160,6 +198,7 @@ impl Builtin {
             Builtin::Print | Builtin::PrintStr | Builtin::Listen => None,
             // Not callable from source: a receiver no value has.
             Builtin::NetFailed | Builtin::NetError => Some(Types::NEVER),
+            _ => None,
         }
     }
 
@@ -169,7 +208,7 @@ impl Builtin {
     pub fn import_sig(self) -> (Vec<Ty>, Ty) {
         match self {
             Builtin::Read => (vec![Types::CONN, Types::BOOL, Types::BOOL], Types::BOOL),
-            Builtin::NetError => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
+            Builtin::NetError | Builtin::DomValue => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
             _ => (self.params(), self.ret()),
         }
     }
@@ -179,6 +218,13 @@ impl Builtin {
         match self {
             Builtin::Print | Builtin::PrintStr => "print",
             Builtin::CloseListener => "close",
+            Builtin::DomOpen => "dom_open",
+            Builtin::DomAttr => "dom_attr",
+            Builtin::DomOn => "dom_on",
+            Builtin::DomText => "dom_text",
+            Builtin::DomClose => "dom_close",
+            Builtin::DomCommit => "dom_commit",
+            Builtin::DomValue => "dom_value",
             b => b.name(),
         }
     }
@@ -192,6 +238,10 @@ impl Builtin {
             Builtin::Read | Builtin::Close => vec![Types::CONN],
             Builtin::Write => vec![Types::CONN, Types::STRING],
             Builtin::NetFailed | Builtin::NetError => Vec::new(),
+            Builtin::DomOpen | Builtin::DomText => vec![Types::STRING],
+            Builtin::DomAttr => vec![Types::STRING, Types::STRING],
+            Builtin::DomOn => vec![Types::STRING, Types::INT],
+            Builtin::DomClose | Builtin::DomCommit | Builtin::DomValue => Vec::new(),
         }
     }
 
@@ -205,8 +255,14 @@ impl Builtin {
             Builtin::Listen => Types::LISTENER,
             Builtin::Accept => Types::CONN,
             Builtin::Port => Types::INT,
-            Builtin::Read | Builtin::NetError => Types::STRING,
+            Builtin::Read | Builtin::NetError | Builtin::DomValue => Types::STRING,
             Builtin::NetFailed => Types::BOOL,
+            Builtin::DomOpen
+            | Builtin::DomAttr
+            | Builtin::DomOn
+            | Builtin::DomText
+            | Builtin::DomClose
+            | Builtin::DomCommit => Types::UNIT,
         }
     }
 
@@ -214,6 +270,13 @@ impl Builtin {
     pub fn effect(self) -> Effect {
         match self {
             Builtin::Print | Builtin::PrintStr => Effect::Stdio,
+            Builtin::DomOpen
+            | Builtin::DomAttr
+            | Builtin::DomOn
+            | Builtin::DomText
+            | Builtin::DomClose
+            | Builtin::DomCommit
+            | Builtin::DomValue => Effect::Dom,
             _ => Effect::Net,
         }
     }
@@ -2911,7 +2974,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let n = self.name(oty);
                     return self.err(
                         span,
-                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), map(f), filter(f), fold(init, f) and join(sep)"),
+                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), append(x), map(f), filter(f), fold(init, f) and join(sep)"),
                     );
                 }
                 let (adt, targs) = match self.types.kind(oty) {

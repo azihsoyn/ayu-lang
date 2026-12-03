@@ -349,7 +349,11 @@ fn real_main() -> Result<()> {
                         (None, f.host, Some(f.message))
                     }
                 };
-            if let Some(v) = result {
+            if ayu::web::is_app(&wasm) {
+                eprintln!(
+                    "{input} is a web app: its page is drawn only in a browser. Build it with `ayu build {input} --target web`; `ayu test` runs its logic here"
+                );
+            } else if let Some(v) = result {
                 println!("=> {v}");
             }
             let mut failure = failure;

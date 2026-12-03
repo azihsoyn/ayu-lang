@@ -1,0 +1,168 @@
+// std/html: web pages in the style of Elm (SPEC §10.4).
+//
+//   import "std/html"
+//
+//   pub fn main() -> html.App[Model, Msg] with Dom = html.app(init(), update, view)
+//
+// A page is a state, a function `update` that makes the next state from the
+// state and a message, and a function `view` that describes the page for a
+// state as `Html`. Both are pure (their types say so): only this package
+// draws, and it calls them. Elements report events as messages: `on_click(Inc)`
+// sends `Inc` to `update`, and `on_input(Typed)` sends `Typed(text)`.
+//
+// The page keeps the `App` that `main` returns and gives it back with each
+// event, through `ayu_dispatch`, which the compiler adds for `main`'s types.
+// Each time the state changes, the new `Html` is drawn and the browser's
+// document is updated to match it, changing only what differs.
+
+pub enum Html[M] {
+  Element(String, List[Attr[M]], List[Html[M]])
+  Text(String)
+}
+
+pub enum Attr[M] {
+  // An attribute or property, such as `class` or `value`.
+  Prop(String, String)
+  // An event that sends a message.
+  On(String, M)
+  // An `input` event, whose message is made from the input's value.
+  OnInput(fn(String) -> M)
+}
+
+pub struct App[S, M] {
+  state: S
+  page: Html[M]
+  update: fn(S, M) -> S
+  view: fn(S) -> Html[M]
+}
+
+// ------------------------------------------------------------ the program
+
+// Starts a page with `state`, and shows it.
+pub fn app[S, M](state: S, update: fn(S, M) -> S, view: fn(S) -> Html[M]) -> App[S, M] with Dom {
+  let page = view(state)
+  show(page)
+  App { state: state, page: page, update: update, view: view }
+}
+
+// Handles the event of handler `handler` (counted in the order `show` drew
+// them): updates the state with its message and shows the new page.
+pub fn dispatch[S, M](app: App[S, M], handler: Int) -> App[S, M] with Dom {
+  match find(app.page, handler) {
+    Ok(On(_, msg)) => step(app, msg)
+    Ok(OnInput(make)) => step(app, make(dom_value()))
+    _ => app
+  }
+}
+
+// The current state, for tests.
+pub fn state[S, M](app: App[S, M]) -> S = app.state
+
+// The current page, for tests.
+pub fn page[S, M](app: App[S, M]) -> Html[M] = app.page
+
+fn step[S, M](app: App[S, M], msg: M) -> App[S, M] with Dom {
+  let update = app.update
+  let view = app.view
+  let state = update(app.state, msg)
+  let page = view(state)
+  show(page)
+  App { state: state, page: page, update: update, view: view }
+}
+
+fn show[M](page: Html[M]) with Dom {
+  let _ = draw(page, 0)
+  dom_commit()
+}
+
+// Draws `h`, numbering its handlers from `next`; returns the next number.
+fn draw[M](h: Html[M], next: Int) -> Int with Dom = match h {
+  Text(s) => {
+    dom_text(s)
+    next
+  }
+  Element(tag, attrs, children) => {
+    dom_open(tag)
+    let after_attrs = draw_attrs(attrs, next)
+    let after = draw_children(children, after_attrs)
+    dom_close()
+    after
+  }
+}
+
+fn draw_attrs[M](attrs: List[Attr[M]], next: Int) -> Int with Dom = match attrs {
+  Nil => next
+  Cons(a, rest) => match a {
+    Prop(name, value) => {
+      dom_attr(name, value)
+      draw_attrs(rest, next)
+    }
+    On(event, _) => {
+      dom_on(event, next)
+      draw_attrs(rest, next + 1)
+    }
+    OnInput(_) => {
+      dom_on("input", next)
+      draw_attrs(rest, next + 1)
+    }
+  }
+}
+
+fn draw_children[M](children: List[Html[M]], next: Int) -> Int with Dom = match children {
+  Nil => next
+  Cons(c, rest) => draw_children(rest, draw(c, next))
+}
+
+// The handler numbered `k` in `h`, or `Err` with what is left of `k`.
+fn find[M](h: Html[M], k: Int) -> Result[Attr[M], Int] = match h {
+  Text(_) => Err(k)
+  Element(_, attrs, children) => match find_attr(attrs, k) {
+    Ok(a) => Ok(a)
+    Err(left) => find_child(children, left)
+  }
+}
+
+fn find_attr[M](attrs: List[Attr[M]], k: Int) -> Result[Attr[M], Int] = match attrs {
+  Nil => Err(k)
+  Cons(a, rest) => match a {
+    Prop(_, _) => find_attr(rest, k)
+    _ => if k == 0 { Ok(a) } else { find_attr(rest, k - 1) }
+  }
+}
+
+fn find_child[M](children: List[Html[M]], k: Int) -> Result[Attr[M], Int] = match children {
+  Nil => Err(k)
+  Cons(c, rest) => match find(c, k) {
+    Ok(a) => Ok(a)
+    Err(left) => find_child(rest, left)
+  }
+}
+
+// ------------------------------------------------------------ elements
+
+pub fn el[M](tag: String, attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] =
+  Element(tag, attrs, children)
+
+pub fn text[M](s: String) -> Html[M] = Text(s)
+
+pub fn div[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("div", attrs, children)
+pub fn span[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("span", attrs, children)
+pub fn p[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("p", attrs, children)
+pub fn h1[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("h1", attrs, children)
+pub fn h2[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("h2", attrs, children)
+pub fn ul[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("ul", attrs, children)
+pub fn li[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("li", attrs, children)
+pub fn button[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("button", attrs, children)
+pub fn label[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("label", attrs, children)
+pub fn input[M](attrs: List[Attr[M]]) -> Html[M] = Element("input", attrs, Nil)
+
+// ------------------------------------------------------------ attributes
+
+pub fn attr[M](name: String, value: String) -> Attr[M] = Prop(name, value)
+pub fn class[M](name: String) -> Attr[M] = Prop("class", name)
+pub fn id[M](name: String) -> Attr[M] = Prop("id", name)
+pub fn value[M](v: String) -> Attr[M] = Prop("value", v)
+pub fn placeholder[M](v: String) -> Attr[M] = Prop("placeholder", v)
+pub fn on[M](event: String, msg: M) -> Attr[M] = On(event, msg)
+pub fn on_click[M](msg: M) -> Attr[M] = On("click", msg)
+pub fn on_input[M](make: fn(String) -> M) -> Attr[M] = OnInput(make)

@@ -38,7 +38,8 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
         stack: Vec::new(),
         items: Vec::new(),
     };
-    loader.package("", "", &sources, Span::default())?;
+    let sources = read_all(&sources, Span::default())?;
+    loader.package("", "", &sources)?;
     crate::budget::check(&loader.items, &loader.deps)?;
     Ok(Program {
         imports: Vec::new(),
@@ -114,24 +115,22 @@ impl Loader<'_> {
         &mut self,
         path: &str,
         module: &str,
-        sources: &[PathBuf],
-        at: Span,
+        sources: &[(PathBuf, String)],
     ) -> Result<(), CompileError> {
         self.stack.push(path.to_string());
         let mut items = Vec::new();
-        for source in sources {
-            let text = std::fs::read_to_string(source).map_err(|e| {
-                CompileError::new(at, format!("cannot read {}: {e}", source.display()))
-            })?;
+        for (source, text) in sources {
             let file = self.files.len() as u32;
             self.files.push(source.clone());
-            let program = parser::parse_in(lexer::lex_file(&text, file)?, &text, module)?;
+            let program = parser::parse_in(lexer::lex_file(text, file)?, text, module)?;
             for import in &program.imports {
                 self.import(&import.path, module, import.span)?;
             }
             items.extend(program.items);
         }
-        if !path.is_empty() {
+        if path.is_empty() {
+            add_app_dispatch(&mut items);
+        } else {
             // Tests run only for the package being tested.
             items.retain(|item| !matches!(item, Item::Fn(f) if f.test.is_some()));
             for item in &mut items {
@@ -163,6 +162,23 @@ impl Loader<'_> {
         }
         if self.done.contains(path) {
             return Ok(());
+        }
+        if let Some(name) = path.strip_prefix("std/") {
+            let Some((_, files)) = STD.iter().find(|(p, _)| *p == path) else {
+                let known: Vec<&str> = STD.iter().map(|(p, _)| *p).collect();
+                return Err(CompileError::new(
+                    at,
+                    format!(
+                        "there is no standard package {path:?}; the standard packages are {}",
+                        known.join(", ")
+                    ),
+                ));
+            };
+            let sources: Vec<(PathBuf, String)> = files
+                .iter()
+                .map(|(f, text)| (PathBuf::from(format!("<std>/{name}/{f}")), text.to_string()))
+                .collect();
+            return self.package(path, "", &sources);
         }
         let (dir, module) = match module::module_of(path) {
             None if parser::is_remote(path) => {
@@ -212,9 +228,64 @@ impl Loader<'_> {
                 ),
             ));
         }
-        let sources = ayu_files(&dir, at)?;
-        self.package(path, &module, &sources, at)
+        let sources = read_all(&ayu_files(&dir, at)?, at)?;
+        self.package(path, &module, &sources)
     }
+}
+
+/// The standard packages, built into the compiler: import path -> files.
+/// `import "std/html"` loads one, so a project's own directory `std` cannot
+/// be imported.
+const STD: &[(&str, &[(&str, &str)])] =
+    &[("std/html", &[("html.ayu", include_str!("std/html.ayu"))])];
+
+/// For a web app: `main` returns the `std/html.App` it starts, and the page
+/// calls `ayu_dispatch(app, handler)` for each event (see `std/html`). That
+/// function is generated here, for `main`'s own types.
+fn add_app_dispatch(items: &mut Vec<Item>) {
+    let Some(ret) = items.iter().find_map(|i| match i {
+        Item::Fn(f) if f.name == "main" => match &f.ret {
+            Some(t @ crate::ast::TypeExpr::Named(n, _, _)) if n == "std/html.App" => {
+                Some(t.clone())
+            }
+            _ => None,
+        },
+        _ => None,
+    }) else {
+        return;
+    };
+    let src =
+        "pub fn ayu_dispatch(app: Int, handler: Int) -> Int with Dom = dispatch(app, handler)\n";
+    let tokens = lexer::lex(src).expect("the dispatch function lexes");
+    let mut program = parser::parse(tokens, src).expect("the dispatch function parses");
+    let Some(Item::Fn(mut f)) = program.items.pop() else {
+        unreachable!("one function")
+    };
+    f.body = rename_call(f.body, "dispatch", "std/html.dispatch");
+    f.params[0].ty = ret.clone();
+    f.ret = Some(ret);
+    items.push(Item::Fn(f));
+}
+
+fn rename_call(mut e: crate::ast::Expr, from: &str, to: &str) -> crate::ast::Expr {
+    if let crate::ast::ExprKind::Call(name, _) = &mut e.kind
+        && name == from
+    {
+        *name = to.to_string();
+    }
+    e
+}
+
+/// Reads each of `files`.
+fn read_all(files: &[PathBuf], at: Span) -> Result<Vec<(PathBuf, String)>, CompileError> {
+    files
+        .iter()
+        .map(|f| {
+            std::fs::read_to_string(f)
+                .map(|t| (f.clone(), t))
+                .map_err(|e| CompileError::new(at, format!("cannot read {}: {e}", f.display())))
+        })
+        .collect()
 }
 
 /// The `.ayu` files in `dir`, sorted by name.

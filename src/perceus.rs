@@ -169,9 +169,9 @@ pub fn borrow(prog: &mut TProgram) {
             locals.push(ty);
             first + locals.len() as u32 - 1
         };
-        hoist(&mut f.body, &params, &mut new_local);
+        hoist(&mut f.body, &params, types, &mut new_local);
         for (_, c) in f.requires.iter_mut().chain(&mut f.ensures) {
-            hoist(c, &params, &mut new_local);
+            hoist(c, &params, types, &mut new_local);
         }
         f.locals = locals;
         let mut b = b;
@@ -241,6 +241,13 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
                 demote(a, mine, all);
             }
         }
+        TExprKind::Call(Callee::Builtin(b), args) if b.borrows() => {
+            for a in args {
+                if var(a).is_none() {
+                    demote(a, mine, all);
+                }
+            }
+        }
         _ => for_each_child_ref(e, &mut |c| demote(c, mine, all)),
     }
 }
@@ -248,12 +255,17 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
 /// Makes the arguments of calls that pass borrowed parameters variables
 /// which nothing assigns before the call: when one is not, every argument is
 /// first stored in a new variable, in order.
-fn hoist(e: &mut TExpr, params: &[Vec<bool>], new_local: &mut dyn FnMut(crate::types::Ty) -> u32) {
-    for_each_child(e, &mut |c| hoist(c, params, new_local));
-    let TExprKind::Call(Callee::Func(g), args) = &mut e.kind else {
+fn hoist(
+    e: &mut TExpr,
+    params: &[Vec<bool>],
+    types: &Types,
+    new_local: &mut dyn FnMut(crate::types::Ty) -> u32,
+) {
+    for_each_child(e, &mut |c| hoist(c, params, types, new_local));
+    let TExprKind::Call(callee, args) = &mut e.kind else {
         return;
     };
-    let g = *g;
+    let borrowed = borrowed_params(*callee, params, types);
     let assigned = |x: u32| {
         args.iter().any(|a| {
             let mut found = false;
@@ -268,7 +280,7 @@ fn hoist(e: &mut TExpr, params: &[Vec<bool>], new_local: &mut dyn FnMut(crate::t
     let simple = args
         .iter()
         .enumerate()
-        .all(|(k, a)| params[g].get(k) != Some(&true) || var(a).is_some_and(|x| !assigned(x)));
+        .all(|(k, a)| borrowed.get(k) != Some(&true) || var(a).is_some_and(|x| !assigned(x)));
     if simple {
         return;
     }
@@ -304,6 +316,19 @@ fn hoist(e: &mut TExpr, params: &[Vec<bool>], new_local: &mut dyn FnMut(crate::t
         kind: TExprKind::Block(stmts, Some(Box::new(call))),
         span,
     };
+}
+
+/// Which parameters of `callee` are borrowed: for a function, as decided by
+/// [`borrow`] (`params`); for a builtin that only reads its arguments, the
+/// reference-counted ones.
+pub fn borrowed_params(callee: Callee, params: &[Vec<bool>], types: &Types) -> Vec<bool> {
+    match callee {
+        Callee::Func(g) => params.get(g).cloned().unwrap_or_default(),
+        Callee::Builtin(b) if b.borrows() => {
+            b.params().iter().map(|t| managed(types, *t)).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Gives each `match` that can reuse its scrutinee a reuse local.

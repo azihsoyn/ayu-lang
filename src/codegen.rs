@@ -47,19 +47,31 @@
 //! function checks `requires`, calls the body as a separate function (so an
 //! early `return` still reaches the checks), then checks `ensures`.
 
+use std::collections::HashMap;
+
 use crate::ast::{BinOp, UnOp};
 use crate::typeck::*;
 use crate::types::{Ty, TyKind, Types};
 use wasm_encoder::{
-    BlockType, Catch, CodeSection, ConstExpr, CustomSection, EntityType, ExportKind, ExportSection,
-    Function, FunctionSection, GlobalSection, GlobalType, ImportSection, InstructionSink, MemArg,
-    MemArgTarget, MemorySection, MemoryType, Module, NameMap, NameSection, TagKind, TagSection,
-    TagType, TypeSection, ValType,
+    BlockType, Catch, CodeSection, ConstExpr, CustomSection, DataSection, EntityType, ExportKind,
+    ExportSection, Function, FunctionSection, GlobalSection, GlobalType, ImportSection,
+    InstructionSink, MemArg, MemArgTarget, MemorySection, MemoryType, Module, NameMap, NameSection,
+    TagKind, TagSection, TagType, TypeSection, ValType,
 };
 
 /// Global 0 holds the next free heap address. Address 0 is never handed out.
 const HEAP_PTR: u32 = 0;
-const HEAP_START: i32 = 8;
+/// String literals start here; the heap starts after them.
+const STATIC_START: u32 = 8;
+/// String layout: `[0] rc | [4] len (bytes) | [8..] UTF-8 bytes`. Literals live
+/// below the heap with `rc = -1` (static). Reference counting is not done yet,
+/// so other strings keep `rc = 1` and are never freed.
+const STR_LEN: u32 = 4;
+const STR_BYTES: u32 = 8;
+const STR_HELPERS: [&str; 3] = ["ayu.str_concat", "ayu.str_eq", "ayu.int_to_str"];
+const STR_CONCAT: u32 = 0;
+const STR_EQ: u32 = 1;
+const INT_TO_STR: u32 = 2;
 /// In modules with threads, address 0 holds the number of heap bytes handed out.
 const HEAP_CELL: u32 = 0;
 /// The largest shared memory, in 64 KiB pages (1 GiB). Shared memories need a maximum.
@@ -133,7 +145,7 @@ impl Default for Options {
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
         TyKind::Int => Some(ValType::I64),
-        TyKind::Bool | TyKind::Adt(..) => Some(ValType::I32),
+        TyKind::Bool | TyKind::Str | TyKind::Adt(..) => Some(ValType::I32),
         TyKind::Unit | TyKind::Never => None,
         TyKind::Param(_) | TyKind::Var(_) => panic!("codegen reached an uninstantiated type"),
     }
@@ -253,7 +265,14 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     }
     let alloc_index = import_count + program.funcs.len() as u32;
     let helper_count = if threaded { HELPERS.len() as u32 } else { 0 };
-    let first_inner = alloc_index + 1 + helper_count;
+    let strings = Strings::collect(program);
+    let str_base = alloc_index + 1 + helper_count;
+    let str_count = if strings.used {
+        STR_HELPERS.len() as u32
+    } else {
+        0
+    };
+    let first_inner = str_base + str_count;
     let base = Ctx {
         threaded,
         school: None,
@@ -269,6 +288,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         fn_site: 0,
         thread_spawn,
         spawn_targets: &spawn_targets,
+        strings: &strings,
+        str_base,
     };
     // Bodies of functions with `ensures` clauses, emitted after `alloc`:
     // (type, code, name).
@@ -375,7 +396,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     types.ty().function([ValType::I32], [ValType::I32]);
     functions.function(alloc_ty);
     codes.function(&if threaded {
-        shared_alloc_function()
+        shared_alloc_function(strings.heap_start)
     } else {
         alloc_function()
     });
@@ -401,6 +422,22 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             kind: TagKind::Exception,
             func_type_idx: ty,
         });
+    }
+    if strings.used {
+        let tys = [
+            add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
+            add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
+            add_type(&mut types, &[Types::INT], Types::BOOL),
+        ];
+        let bodies = [
+            str_concat_function(alloc_index),
+            str_eq_function(),
+            int_to_str_function(alloc_index),
+        ];
+        for (ty, body) in tys.into_iter().zip(bodies.iter()) {
+            functions.function(ty);
+            codes.function(body);
+        }
     }
     for (ty, body, _) in &inner_bodies {
         functions.function(*ty);
@@ -446,6 +483,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             name(h);
         }
     }
+    if strings.used {
+        for h in STR_HELPERS {
+            name(h);
+        }
+    }
     for (_, _, n) in &inner_bodies {
         name(n);
     }
@@ -470,7 +512,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             mutable: true,
             shared: false,
         },
-        &ConstExpr::i32_const(HEAP_START),
+        &ConstExpr::i32_const(strings.heap_start),
     );
     globals.global(
         GlobalType {
@@ -520,6 +562,17 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     module.section(&globals);
     module.section(&exports);
     module.section(&codes);
+    if !strings.data.is_empty() {
+        // In modules with threads every thread instantiates the module and so
+        // rewrites this segment, with the same bytes; literals never change.
+        let mut data = DataSection::new();
+        data.active(
+            0,
+            &ConstExpr::i32_const(STATIC_START as i32),
+            strings.data.iter().copied(),
+        );
+        module.section(&data);
+    }
     module.section(&name_section);
     if !sites.is_empty() {
         module.section(&CustomSection {
@@ -561,7 +614,7 @@ fn sites_data(sites: &[Site]) -> String {
 /// Bump allocator for modules with threads: the offset lives in shared memory
 /// and is advanced atomically. Racing threads may both grow memory; that only
 /// wastes a page.
-fn shared_alloc_function() -> Function {
+fn shared_alloc_function(heap_start: i32) -> Function {
     // param 0: size, local 1: result pointer, local 2: size rounded up, then the end
     let mut f = Function::new([(2, ValType::I32)]);
     let mut s = f.instructions();
@@ -574,7 +627,7 @@ fn shared_alloc_function() -> Function {
     s.i32_const(0)
         .local_get(2)
         .i32_atomic_rmw_add(mem(HEAP_CELL, 2))
-        .i32_const(HEAP_START)
+        .i32_const(heap_start)
         .i32_add()
         .local_set(1);
     s.local_get(1).local_get(2).i32_add().local_set(2);
@@ -870,6 +923,9 @@ fn alloc_function() -> Function {
 
 #[derive(Clone, Copy)]
 struct Ctx<'a> {
+    strings: &'a Strings,
+    /// Index of the first string helper (see [`STR_HELPERS`]).
+    str_base: u32,
     types: &'a Types,
     import_count: u32,
     alloc_index: u32,
@@ -1216,6 +1272,35 @@ impl Ctx<'_> {
                 s.i32_const(1).else_();
                 self.expr(s, r);
                 s.end();
+            }
+            TExprKind::Binary(op, l, r) if l.ty == Types::STRING => {
+                self.expr(s, l);
+                self.expr(s, r);
+                match op {
+                    BinOp::Add => s.call(self.str_base + STR_CONCAT),
+                    BinOp::Eq => s.call(self.str_base + STR_EQ),
+                    BinOp::Ne => s.call(self.str_base + STR_EQ).i32_eqz(),
+                    _ => unreachable!("typeck allows only +, == and != on strings"),
+                };
+            }
+            TExprKind::Str(text) => {
+                s.i32_const(self.strings.addr(text) as i32);
+            }
+            TExprKind::StrLen(x) => {
+                self.expr(s, x);
+                s.i32_load(mem(STR_LEN, 2)).i64_extend_i32_u();
+            }
+            TExprKind::ToStr(x) => {
+                self.expr(s, x);
+                if x.ty == Types::INT {
+                    s.call(self.str_base + INT_TO_STR);
+                } else if x.ty == Types::BOOL {
+                    s.if_(BlockType::Result(ValType::I32))
+                        .i32_const(self.strings.addr("true") as i32)
+                        .else_()
+                        .i32_const(self.strings.addr("false") as i32)
+                        .end();
+                }
             }
             TExprKind::Binary(op, l, r) => {
                 self.expr(s, l);
@@ -1628,12 +1713,15 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
     match &e.kind {
         TExprKind::Int(_)
         | TExprKind::Bool(_)
+        | TExprKind::Str(_)
         | TExprKind::Unit
         | TExprKind::Local(_)
         | TExprKind::Hole(_) => false,
-        TExprKind::SetLocal(_, x) | TExprKind::Unary(_, x) | TExprKind::Load { obj: x, .. } => {
-            uses_builtin(x, b)
-        }
+        TExprKind::SetLocal(_, x)
+        | TExprKind::Unary(_, x)
+        | TExprKind::Load { obj: x, .. }
+        | TExprKind::ToStr(x)
+        | TExprKind::StrLen(x) => uses_builtin(x, b),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             uses_builtin(l, b) || uses_builtin(r, b)
         }
@@ -1662,4 +1750,201 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::Send { chan, value, .. } => uses_builtin(chan, b) || uses_builtin(value, b),
         TExprKind::Recv { chan, .. } => uses_builtin(chan, b),
     }
+}
+
+/// The string literals of a program, laid out in a data segment.
+struct Strings {
+    /// Whether the program uses strings at all; then the helpers are emitted.
+    used: bool,
+    addrs: HashMap<String, u32>,
+    /// The segment, placed at [`STATIC_START`].
+    data: Vec<u8>,
+    heap_start: i32,
+}
+
+impl Strings {
+    fn collect(program: &TProgram) -> Strings {
+        let mut texts: Vec<String> = Vec::new();
+        let mut used = false;
+        fn walk(e: &TExpr, texts: &mut Vec<String>, used: &mut bool) {
+            if e.ty == Types::STRING {
+                *used = true;
+            }
+            match &e.kind {
+                TExprKind::Str(t) => texts.push(t.clone()),
+                TExprKind::ToStr(x) if x.ty == Types::BOOL => {
+                    texts.push("true".into());
+                    texts.push("false".into());
+                }
+                _ => {}
+            }
+            crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used));
+        }
+        for f in &program.funcs {
+            walk(&f.body, &mut texts, &mut used);
+            for (_, c) in f.requires.iter().chain(&f.ensures) {
+                walk(c, &mut texts, &mut used);
+            }
+        }
+        let mut addrs = HashMap::new();
+        let mut data = Vec::new();
+        for t in texts {
+            if addrs.contains_key(&t) {
+                continue;
+            }
+            addrs.insert(t.clone(), STATIC_START + data.len() as u32);
+            data.extend_from_slice(&(-1i32).to_le_bytes());
+            data.extend_from_slice(&(t.len() as u32).to_le_bytes());
+            data.extend_from_slice(t.as_bytes());
+            while data.len() % 8 != 0 {
+                data.push(0);
+            }
+        }
+        let heap_start = (STATIC_START as usize + data.len()) as i32;
+        Strings {
+            used,
+            addrs,
+            data,
+            heap_start,
+        }
+    }
+
+    fn addr(&self, text: &str) -> u32 {
+        self.addrs[text]
+    }
+}
+
+/// `ayu.str_concat(a, b) -> new string`.
+fn str_concat_function(alloc: u32) -> Function {
+    // params 0, 1: the strings; locals 2: len a, 3: len b, 4: result
+    let mut f = Function::new([(3, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(2);
+    s.local_get(1).i32_load(mem(STR_LEN, 2)).local_set(3);
+    s.local_get(2)
+        .local_get(3)
+        .i32_add()
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .call(alloc)
+        .local_set(4);
+    s.local_get(4).i32_const(1).i32_store(mem(0, 2));
+    s.local_get(4)
+        .local_get(2)
+        .local_get(3)
+        .i32_add()
+        .i32_store(mem(STR_LEN, 2));
+    // memory.copy(result + 8, a + 8, len a)
+    s.local_get(4)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(0)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(2)
+        .memory_copy(0, 0);
+    // memory.copy(result + 8 + len a, b + 8, len b)
+    s.local_get(4)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(2)
+        .i32_add()
+        .local_get(1)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(3)
+        .memory_copy(0, 0);
+    s.local_get(4).end();
+    f
+}
+
+/// `ayu.str_eq(a, b) -> Bool`: same bytes.
+fn str_eq_function() -> Function {
+    // params 0, 1: the strings; locals 2: length, 3: index
+    let mut f = Function::new([(2, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0).local_get(1).i32_eq().if_(BlockType::Empty);
+    s.i32_const(1).return_().end();
+    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_tee(2);
+    s.local_get(1)
+        .i32_load(mem(STR_LEN, 2))
+        .i32_ne()
+        .if_(BlockType::Empty);
+    s.i32_const(0).return_().end();
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(3).local_get(2).i32_ge_u().br_if(1);
+    s.local_get(0)
+        .local_get(3)
+        .i32_add()
+        .i32_load8_u(mem(STR_BYTES, 0))
+        .local_get(1)
+        .local_get(3)
+        .i32_add()
+        .i32_load8_u(mem(STR_BYTES, 0))
+        .i32_ne()
+        .if_(BlockType::Empty);
+    s.i32_const(0).return_().end();
+    s.local_get(3).i32_const(1).i32_add().local_set(3);
+    s.br(0).end().end();
+    s.i32_const(1).end();
+    f
+}
+
+/// `ayu.int_to_str(n) -> string`: decimal digits, with `-` if negative.
+fn int_to_str_function(alloc: u32) -> Function {
+    // param 0: n; locals 1: magnitude (unsigned), 2: copy for counting;
+    // 3: length, 4: negative, 5: result, 6: write position
+    let mut f = Function::new([(2, ValType::I64), (4, ValType::I32)]);
+    let mut s = f.instructions();
+    // magnitude = n < 0 ? 0 - n : n (as unsigned, so i64::MIN works)
+    s.local_get(0).i64_const(0).i64_lt_s().local_set(4);
+    s.i64_const(0)
+        .local_get(0)
+        .i64_sub()
+        .local_get(0)
+        .local_get(4)
+        .select()
+        .local_tee(1)
+        .local_set(2);
+    // length = digits + negative
+    s.local_get(4).i32_const(1).i32_add().local_set(3);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(2).i64_const(10).i64_lt_u().br_if(1);
+    s.local_get(2).i64_const(10).i64_div_u().local_set(2);
+    s.local_get(3).i32_const(1).i32_add().local_set(3);
+    s.br(0).end().end();
+    s.local_get(3)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .call(alloc)
+        .local_set(5);
+    s.local_get(5).i32_const(1).i32_store(mem(0, 2));
+    s.local_get(5).local_get(3).i32_store(mem(STR_LEN, 2));
+    s.local_get(4).if_(BlockType::Empty);
+    s.local_get(5)
+        .i32_const(b'-' as i32)
+        .i32_store8(mem(STR_BYTES, 0));
+    s.end();
+    // Digits from the last one backwards.
+    s.local_get(5)
+        .local_get(3)
+        .i32_add()
+        .i32_const(STR_BYTES as i32 - 1)
+        .i32_add()
+        .local_set(6);
+    s.loop_(BlockType::Empty);
+    s.local_get(6)
+        .local_get(1)
+        .i64_const(10)
+        .i64_rem_u()
+        .i32_wrap_i64()
+        .i32_const(b'0' as i32)
+        .i32_add()
+        .i32_store8(mem(0, 0));
+    s.local_get(6).i32_const(1).i32_sub().local_set(6);
+    s.local_get(1).i64_const(10).i64_div_u().local_tee(1);
+    s.i64_const(0).i64_ne().br_if(0);
+    s.end();
+    s.local_get(5).end();
+    f
 }

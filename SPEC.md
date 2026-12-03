@@ -60,7 +60,11 @@ toolchain command is `ayu`.
   - integers: `42`, `1_000`, `0xff`, `0b1010`
   - floats: `3.14`, `1e9`
   - characters: `'a'`
-  - strings: `"text \(expr)"`, with interpolation
+  - strings: `"text ${expr}"`, with interpolation. Escapes are `\"`, `\\`, `\n`, `\t`
+    and `\$`. Only the pair `${` starts an interpolation, so `$` and `{` alone are plain
+    text (`"$5"`, `"{\"a\": 1}"`), and `\${` writes `${` itself. There is no `$name`
+    shorthand and no format mini-language; formatting is a method call, as in
+    `"${x.fixed(2)}"`.
   - unit: `()`
 
 ## 4. Types
@@ -78,6 +82,14 @@ toolchain command is `ayu`.
 | `List[T]`, `Map[K, V]`, `Option[T]`, `Result[T, E]` | Standard library | RC heap object |
 | `fn(A, B) -> R` | Function value (closure) | RC heap object (table index + environment) |
 | `Chan[T]`, `Mutex[T]`, `Atomic[T]`, `Task[T]` | Concurrency primitives (§8) | RC heap object in shared memory |
+
+**`String` implemented so far:** literals with interpolation of `Int`, `Bool` and `String`
+values; `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on `Int`,
+`Bool` and `String`; `print(String)`; and `assert_eq` on strings, which shows both sides
+as quoted text. A string is a pointer to `[0] rc | [4] len | [8..] UTF-8 bytes`. Literals
+sit in a data segment below the heap with `rc = -1`. Reference counting is not done yet,
+so strings built at run time are never freed. Next: slicing, iteration by `Char`,
+`Char` and `Float` themselves, and the RC described in §9.
 
 User-defined types:
 
@@ -103,7 +115,7 @@ trait Show {
 }
 
 impl Show for Point {
-  fn show(self) -> String = "(\(self.x), \(self.y))"
+  fn show(self) -> String = "(${self.x}, ${self.y})"
 }
 ```
 
@@ -944,7 +956,8 @@ shows what makes the language different. The features are then deepened afterwar
 
 1. **Core language.**
    - done: expression-based syntax, `struct` / `enum`, exhaustive `match`, and generics
-   - remaining: closures, `Float` / `Char` / `String`, and reference counting
+   - done: `String` literals, interpolation, concatenation and comparison
+   - remaining: closures, `Float` / `Char`, the rest of `String`, and reference counting
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Later: `restrict`, and capability polymorphism once
    closures exist.

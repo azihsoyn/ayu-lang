@@ -16,10 +16,82 @@ use wasmtime::{
 /// trap, so a large limit costs nothing on normal runs.
 const MAX_FRAMES: usize = 100_000;
 
+/// One value a program printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Int(i64),
+    Str(String),
+}
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Int(n) => write!(f, "{n}"),
+            Value::Str(s) => f.write_str(s),
+        }
+    }
+}
+
+impl PartialEq<i64> for Value {
+    fn eq(&self, other: &i64) -> bool {
+        *self == Value::Int(*other)
+    }
+}
+
+impl PartialEq<&str> for Value {
+    fn eq(&self, other: &&str) -> bool {
+        matches!(self, Value::Str(s) if s == other)
+    }
+}
+
+impl Value {
+    /// Numbers as JSON numbers, text as JSON strings.
+    pub fn to_json(&self) -> String {
+        match self {
+            Value::Int(n) => n.to_string(),
+            Value::Str(s) => crate::json::quote(s),
+        }
+    }
+}
+
+/// Reads the string object at `ptr` from the module's exported memory:
+/// `[0] rc | [4] len | [8..] bytes`.
+fn read_string(
+    caller: &mut impl wasmtime::AsContextMut,
+    memory: Option<wasmtime::Extern>,
+    ptr: i64,
+) -> Option<String> {
+    let ptr = usize::try_from(ptr).ok()?;
+    let bytes: Vec<u8> = match memory? {
+        wasmtime::Extern::Memory(m) => {
+            let data = m.data(&*caller);
+            let len = u32::from_le_bytes(data.get(ptr + 4..ptr + 8)?.try_into().ok()?) as usize;
+            data.get(ptr + 8..ptr + 8 + len)?.to_vec()
+        }
+        wasmtime::Extern::SharedMemory(m) => {
+            let data = m.data();
+            // SAFETY: a string is immutable once built, and the thread passing
+            // it finished writing it before the call.
+            let cell = |i: usize| data.get(i).map(|c| unsafe { *c.get() });
+            let len = u32::from_le_bytes([
+                cell(ptr + 4)?,
+                cell(ptr + 5)?,
+                cell(ptr + 6)?,
+                cell(ptr + 7)?,
+            ]) as usize;
+            (ptr + 8..ptr + 8 + len)
+                .map(cell)
+                .collect::<Option<Vec<u8>>>()?
+        }
+        _ => return None,
+    };
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Host state: everything the program printed, in order, and the trace.
 #[derive(Debug, Default)]
 pub struct Host {
-    pub output: Vec<i64>,
+    pub output: Vec<Value>,
     pub echo: bool,
     /// Trace events, when tracing was requested.
     pub trace: Option<Recording>,
@@ -91,7 +163,7 @@ struct Threads {
     /// The core linker plus this call's shared memory.
     linker: Linker<Host>,
     echo: bool,
-    output: Mutex<Vec<i64>>,
+    output: Mutex<Vec<Value>>,
     /// The first failure in a spawned task.
     failure: Mutex<Option<String>>,
     /// Set when the run is ending: no new threads start.
@@ -372,22 +444,19 @@ impl Runner {
                 "ayu:stdio",
                 "print",
                 |mut caller: Caller<'_, Host>, v: i64| {
-                    let host = caller.data_mut();
-                    match &host.threads {
-                        Some(t) => {
-                            let mut out = t.output.lock().unwrap();
-                            if t.echo {
-                                println!("{v}");
-                            }
-                            out.push(v);
-                        }
-                        None => {
-                            if host.echo {
-                                println!("{v}");
-                            }
-                            host.output.push(v);
-                        }
-                    }
+                    print_value(caller.data_mut(), Value::Int(v));
+                },
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+        linker
+            .func_wrap(
+                "ayu:stdio",
+                "print_str",
+                |mut caller: Caller<'_, Host>, ptr: i32| {
+                    let memory = caller.get_export("memory");
+                    let text =
+                        read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
+                    print_value(caller.data_mut(), Value::Str(text));
                 },
             )
             .map_err(|e| anyhow!("{e}"))?;
@@ -563,6 +632,25 @@ impl Runner {
     }
 }
 
+/// Records (and with `echo`, prints) one printed value.
+fn print_value(host: &mut Host, v: Value) {
+    match &host.threads {
+        Some(t) => {
+            let mut out = t.output.lock().unwrap();
+            if t.echo {
+                println!("{v}");
+            }
+            out.push(v);
+        }
+        None => {
+            if host.echo {
+                println!("{v}");
+            }
+            host.output.push(v);
+        }
+    }
+}
+
 /// Explains why a call trapped: a failed site, or a plain Wasm trap.
 fn explain(
     wasm: &[u8],
@@ -580,9 +668,13 @@ fn explain(
         global("ayu_fail_left").and_then(|v| v.i64()).unwrap_or(0),
         global("ayu_fail_right").and_then(|v| v.i64()).unwrap_or(0),
     ];
-    failed_site(wasm, site, values).unwrap_or_else(|| match e.downcast_ref::<wasmtime::Trap>() {
-        Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
-        None => format!("runtime error: {e}"),
+    let memory = instance.get_export(&mut *store, "memory");
+    let mut read = |v: i64| read_string(&mut *store, memory.clone(), v);
+    failed_site(wasm, site, values, &mut read).unwrap_or_else(|| {
+        match e.downcast_ref::<wasmtime::Trap>() {
+            Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
+            None => format!("runtime error: {e}"),
+        }
     })
 }
 
@@ -654,7 +746,7 @@ pub struct TestResult {
     pub name: String,
     /// `None` if the test passed.
     pub failure: Option<String>,
-    pub output: Vec<i64>,
+    pub output: Vec<Value>,
     pub elapsed: std::time::Duration,
     /// For a failure under the deterministic scheduler: the schedule seed that
     /// reproduces it with `ayu test --seed`.
@@ -667,7 +759,7 @@ impl TestResult {
     /// One line of `ayu test --json`.
     pub fn to_json(&self) -> String {
         let r = self;
-        let output: Vec<String> = r.output.iter().map(i64::to_string).collect();
+        let output: Vec<String> = r.output.iter().map(Value::to_json).collect();
         let mut failure = match &r.failure {
             Some(m) => format!(",\"message\":{}", crate::json::quote(m)),
             None => String::new(),
@@ -812,7 +904,13 @@ pub fn sites(wasm: &[u8]) -> Vec<SiteRecord> {
 
 /// Explains a failure of site `id` (1-based), if the module recorded one.
 /// `values` are the two sides of a failed `assert_eq`.
-fn failed_site(wasm: &[u8], id: i32, values: [i64; 2]) -> Option<String> {
+/// `values` are the two values `assert_eq` compared; `read` reads a string.
+fn failed_site(
+    wasm: &[u8],
+    id: i32,
+    values: [i64; 2],
+    read: &mut dyn FnMut(i64) -> Option<String>,
+) -> Option<String> {
     let index = usize::try_from(id).ok()?.checked_sub(1)?;
     let s = sites(wasm).into_iter().nth(index)?;
     let at = format!("{}:{}", s.line, s.col);
@@ -828,8 +926,9 @@ fn failed_site(wasm: &[u8], id: i32, values: [i64; 2]) -> Option<String> {
         ),
         "assert" => format!("assertion failed at {at} in {}", quoted(&s.func)),
         "assert_eq" => {
-            let show = |v: i64| match s.text.as_str() {
+            let mut show = |v: i64| match s.text.as_str() {
                 "Bool" => (v != 0).to_string(),
+                "String" => read(v).map_or_else(|| v.to_string(), |t| format!("{t:?}")),
                 _ => v.to_string(),
             };
             format!(

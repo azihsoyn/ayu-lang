@@ -71,33 +71,45 @@ pub const SLOT: u32 = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Builtin {
     Print,
+    /// `print` of a `String`.
+    PrintStr,
 }
 
 impl Builtin {
-    pub const ALL: [Builtin; 1] = [Builtin::Print];
+    pub const ALL: [Builtin; 2] = [Builtin::Print, Builtin::PrintStr];
 
+    /// The name of the Wasm import.
     pub fn name(self) -> &'static str {
         match self {
             Builtin::Print => "print",
+            Builtin::PrintStr => "print_str",
+        }
+    }
+
+    /// The name programs call it by.
+    pub fn source_name(self) -> &'static str {
+        match self {
+            Builtin::Print | Builtin::PrintStr => "print",
         }
     }
 
     pub fn params(self) -> Vec<Ty> {
         match self {
             Builtin::Print => vec![Types::INT],
+            Builtin::PrintStr => vec![Types::STRING],
         }
     }
 
     pub fn ret(self) -> Ty {
         match self {
-            Builtin::Print => Types::UNIT,
+            Builtin::Print | Builtin::PrintStr => Types::UNIT,
         }
     }
 
     /// The capability a call to this builtin needs. It also decides the Wasm import module.
     pub fn effect(self) -> Effect {
         match self {
-            Builtin::Print => Effect::Stdio,
+            Builtin::Print | Builtin::PrintStr => Effect::Stdio,
         }
     }
 }
@@ -264,6 +276,12 @@ pub enum TExprKind {
         args: Vec<TExpr>,
         tmp: u32,
     },
+    /// A string literal.
+    Str(String),
+    /// The text of an `Int`, `Bool` or `String`.
+    ToStr(Box<TExpr>),
+    /// `s.len()`: the length of a string in bytes.
+    StrLen(Box<TExpr>),
     /// `chan(capacity)`: a new channel. Fails with `site` unless the capacity
     /// is in range. `capacity` is kept in local `cap` and the channel in `tmp`.
     ChanNew {
@@ -356,6 +374,7 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
     match types.kind(ty) {
         TyKind::Int => "Int".into(),
         TyKind::Bool => "Bool".into(),
+        TyKind::Str => "String".into(),
         TyKind::Unit => "()".into(),
         TyKind::Never => "Never".into(),
         TyKind::Var(_) => "_".into(),
@@ -403,6 +422,7 @@ fn resolve_type(
                 "Int" | "Bool" if !args.is_empty() => Err(arity_err(0)),
                 "Int" => Ok(Types::INT),
                 "Bool" => Ok(Types::BOOL),
+                "String" => Ok(Types::STRING),
                 _ => {
                     let Some(&idx) = type_names.get(name) else {
                         return Err(CompileError::new(*span, format!("unknown type '{name}'")));
@@ -542,7 +562,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 g.adts[idx].kind = AdtKind::Enum { variants };
             }
             Item::Fn(f) => {
-                if Builtin::ALL.iter().any(|b| b.name() == f.name)
+                if Builtin::ALL.iter().any(|b| b.source_name() == f.name)
                     || f.name == "assert"
                     || f.name == "assert_eq"
                     || f.name == "chan"
@@ -752,10 +772,15 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     match &mut e.kind {
         TExprKind::Int(_)
         | TExprKind::Bool(_)
+        | TExprKind::Str(_)
         | TExprKind::Unit
         | TExprKind::Local(_)
         | TExprKind::Hole(_) => {}
-        TExprKind::SetLocal(_, x) | TExprKind::Unary(_, x) | TExprKind::Load { obj: x, .. } => f(x),
+        TExprKind::SetLocal(_, x)
+        | TExprKind::Unary(_, x)
+        | TExprKind::Load { obj: x, .. }
+        | TExprKind::ToStr(x)
+        | TExprKind::StrLen(x) => f(x),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             f(l);
             f(r);
@@ -809,10 +834,15 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
     match &e.kind {
         TExprKind::Int(_)
         | TExprKind::Bool(_)
+        | TExprKind::Str(_)
         | TExprKind::Unit
         | TExprKind::Local(_)
         | TExprKind::Hole(_) => {}
-        TExprKind::SetLocal(_, x) | TExprKind::Unary(_, x) | TExprKind::Load { obj: x, .. } => f(x),
+        TExprKind::SetLocal(_, x)
+        | TExprKind::Unary(_, x)
+        | TExprKind::Load { obj: x, .. }
+        | TExprKind::ToStr(x)
+        | TExprKind::StrLen(x) => f(x),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             f(l);
             f(r);
@@ -1272,6 +1302,26 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// The type of `ty` must be known at this point (e.g. for field access).
+    /// Converts an interpolated value to a `String`.
+    fn stringify(&mut self, e: TExpr, span: Span) -> Result<TExpr, CompileError> {
+        let t = self.known(e.ty, span)?;
+        if t == Types::STRING {
+            return Ok(e);
+        }
+        if t != Types::INT && t != Types::BOOL {
+            let n = self.name(t);
+            return self.err(
+                span,
+                format!("cannot turn a {n} into text yet (only Int, Bool and String)"),
+            );
+        }
+        Ok(TExpr {
+            kind: TExprKind::ToStr(Box::new(e)),
+            ty: Types::STRING,
+            span,
+        })
+    }
+
     fn known(&mut self, ty: Ty, span: Span) -> Result<Ty, CompileError> {
         let ty = self.shallow(ty);
         if matches!(self.types.kind(ty), TyKind::Var(_)) {
@@ -1397,6 +1447,26 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let (kind, ty) = match &e.kind {
             ExprKind::Int(n) => (TExprKind::Int(*n), Types::INT),
             ExprKind::Bool(b) => (TExprKind::Bool(*b), Types::BOOL),
+            ExprKind::Str(s) => (TExprKind::Str(s.clone()), Types::STRING),
+            ExprKind::Template(parts) => {
+                let mut out: Option<TExpr> = None;
+                for p in parts {
+                    let part = self.expr(p)?;
+                    let part = self.stringify(part, p.span)?;
+                    out = Some(match out {
+                        None => part,
+                        Some(acc) => TExpr {
+                            kind: TExprKind::Binary(BinOp::Add, Box::new(acc), Box::new(part)),
+                            ty: Types::STRING,
+                            span,
+                        },
+                    });
+                }
+                match out {
+                    Some(e) => (e.kind, Types::STRING),
+                    None => (TExprKind::Str(String::new()), Types::STRING),
+                }
+            }
             ExprKind::Unit => (TExprKind::Unit, Types::UNIT),
             ExprKind::Var(name) => {
                 let v = self.lookup(name, span)?;
@@ -1428,6 +1498,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let lhs = self.expr(lhs)?;
                 let rhs = self.expr(rhs)?;
                 let ty = match op {
+                    BinOp::Add if self.shallow(lhs.ty) == Types::STRING => {
+                        self.expect(Types::STRING, &rhs, span)?;
+                        Types::STRING
+                    }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
                         self.expect(Types::INT, &lhs, span)?;
                         self.expect(Types::INT, &rhs, span)?;
@@ -1441,7 +1515,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     BinOp::Eq | BinOp::Ne => {
                         self.expect(lhs.ty, &rhs, span)?;
                         let t = self.known(lhs.ty, span)?;
-                        if t != Types::INT && t != Types::BOOL {
+                        if t != Types::INT && t != Types::BOOL && t != Types::STRING {
                             let n = self.name(t);
                             return self.err(
                                 span,
@@ -1506,6 +1580,35 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Method(obj, method, args) => {
                 let obj = self.expr(obj)?;
                 let oty = self.known(obj.ty, span)?;
+                let primitive = oty == Types::INT || oty == Types::BOOL || oty == Types::STRING;
+                match method.as_str() {
+                    "to_string" if primitive => {
+                        self.args("to_string", &[], args, span)?;
+                        let e = self.stringify(obj, span)?;
+                        return Ok(e);
+                    }
+                    "len" if oty == Types::STRING => {
+                        self.args("len", &[], args, span)?;
+                        return Ok(TExpr {
+                            kind: TExprKind::StrLen(Box::new(obj)),
+                            ty: Types::INT,
+                            span,
+                        });
+                    }
+                    _ if primitive => {
+                        let n = self.name(oty);
+                        let has = if oty == Types::STRING {
+                            "len() and to_string()"
+                        } else {
+                            "to_string()"
+                        };
+                        return self.err(
+                            span,
+                            format!("type {n} has no method '{method}'; it has {has}"),
+                        );
+                    }
+                    _ => {}
+                }
                 let (adt, targs) = match self.types.kind(oty) {
                     TyKind::Adt(a, xs) if *a == TASK || *a == CHAN => (*a, xs.clone()),
                     _ => {
@@ -1589,7 +1692,26 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         TExprKind::Call(Callee::Pending(self.pending.len() - 1), args),
                         ret,
                     )
-                } else if let Some(b) = Builtin::ALL.iter().find(|b| b.name() == name) {
+                } else if let Some(b) = Builtin::ALL.iter().find(|b| b.source_name() == name) {
+                    // `print` takes an Int or a String.
+                    let mut b = *b;
+                    if b == Builtin::Print
+                        && let [arg] = args.as_slice()
+                    {
+                        let arg = self.expr(arg)?;
+                        let t = self.shallow(arg.ty);
+                        if t == Types::STRING {
+                            b = Builtin::PrintStr;
+                        }
+                        self.expect(b.params()[0], &arg, span)?;
+                        self.require(Effects::one(b.effect()), name, span)?;
+                        return Ok(TExpr {
+                            kind: TExprKind::Call(Callee::Builtin(b), vec![arg]),
+                            ty: b.ret(),
+                            span,
+                        });
+                    }
+                    let b = &b;
                     let args = self.args(name, &b.params(), args, span)?;
                     self.require(Effects::one(b.effect()), name, span)?;
                     (TExprKind::Call(Callee::Builtin(*b), args), b.ret())
@@ -1875,11 +1997,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let t = self.fresh();
         let args = self.args(name, &[t, t], args, span)?;
         let t = self.known(t, span)?;
-        if t != Types::INT && t != Types::BOOL {
+        if t != Types::INT && t != Types::BOOL && t != Types::STRING {
             let n = self.name(t);
             return self.err(
                 span,
-                format!("assert_eq does not support type {n} yet (only Int and Bool)"),
+                format!("assert_eq does not support type {n} yet (only Int, Bool and String)"),
             );
         }
         let ty_name = self.name(t);

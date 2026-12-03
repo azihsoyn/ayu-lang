@@ -13,6 +13,8 @@ pub enum TyKind {
     Int,
     Bool,
     Unit,
+    /// Immutable UTF-8 text.
+    Str,
     /// The type of expressions that never produce a value (`return`, ...).
     Never,
     /// A struct or enum (index into the ADT table) applied to type arguments.
@@ -33,13 +35,20 @@ impl Types {
     pub const BOOL: Ty = Ty(1);
     pub const UNIT: Ty = Ty(2);
     pub const NEVER: Ty = Ty(3);
+    pub const STRING: Ty = Ty(4);
 
     pub fn new() -> Self {
         let mut t = Types {
             kinds: Vec::new(),
             ids: HashMap::new(),
         };
-        for k in [TyKind::Int, TyKind::Bool, TyKind::Unit, TyKind::Never] {
+        for k in [
+            TyKind::Int,
+            TyKind::Bool,
+            TyKind::Unit,
+            TyKind::Never,
+            TyKind::Str,
+        ] {
             t.intern(k);
         }
         t

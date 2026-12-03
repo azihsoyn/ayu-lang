@@ -1,0 +1,46 @@
+// Closures: `fn(x) { ... }` literals, functions as values, and capture.
+
+enum List[T] { Nil, Cons(T, List[T]) }
+
+fn map[T, U](xs: List[T], f: fn(T) -> U) -> List[U] = match xs {
+  Nil => Nil,
+  Cons(x, rest) => Cons(f(x), map(rest, f)),
+}
+
+fn each[T](xs: List[T], f: fn(T) with Stdio) with Stdio {
+  match xs {
+    Nil => (),
+    Cons(x, rest) => { f(x); each(rest, f) },
+  }
+}
+
+fn make_adder(n: Int) -> fn(Int) -> Int = fn(x) { x + n }
+
+fn compose(f: fn(Int) -> Int, g: fn(Int) -> Int) -> fn(Int) -> Int = fn(x) { g(f(x)) }
+
+fn double(x: Int) -> Int = x * 2
+
+pub fn main() with Stdio {
+  let xs = Cons(1, Cons(2, Cons(3, Nil)))
+  let base = 100
+  each(map(xs, fn(x) { x * 10 + base }), fn(v) { print(v) })
+  each(map(xs, fn(x) { "item ${x}" }), fn(s) { print(s) })
+  let add5 = make_adder(5)
+  print(add5(1))
+  print(make_adder(7)(1))
+  print(compose(add5, double)(10))
+  let twice = fn(f: fn(Int) -> Int, x: Int) -> Int { f(f(x)) }
+  print(twice(double, 3))
+  let greet = fn(name: String) { print("hi ${name}") }
+  greet("ayu")
+  let outer = 1
+  let nested = fn(a: Int) -> fn(Int) -> Int { fn(b) { a + b + outer } }
+  print(nested(10)(20))
+}
+
+test "closures capture values" {
+  let k = 3
+  let triple = fn(x: Int) -> Int { x * k }
+  assert_eq(triple(5), 15)
+  assert_eq(compose(triple, make_adder(1))(2), 7)
+}

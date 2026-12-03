@@ -53,10 +53,11 @@ use crate::ast::{BinOp, UnOp};
 use crate::typeck::*;
 use crate::types::{Ty, TyKind, Types};
 use wasm_encoder::{
-    BlockType, Catch, CodeSection, ConstExpr, CustomSection, DataSection, EntityType, ExportKind,
-    ExportSection, Function, FunctionSection, GlobalSection, GlobalType, ImportSection,
-    InstructionSink, MemArg, MemArgTarget, MemorySection, MemoryType, Module, NameMap, NameSection,
-    TagKind, TagSection, TagType, TypeSection, ValType,
+    BlockType, Catch, CodeSection, ConstExpr, CustomSection, DataSection, ElementSection, Elements,
+    EntityType, ExportKind, ExportSection, Function, FunctionSection, GlobalSection, GlobalType,
+    ImportSection, InstructionSink, MemArg, MemArgTarget, MemorySection, MemoryType, Module,
+    NameMap, NameSection, RefType, TableSection, TableType, TagKind, TagSection, TagType,
+    TypeSection, ValType,
 };
 
 /// Global 0 holds the next free heap address. Address 0 is never handed out.
@@ -145,7 +146,7 @@ impl Default for Options {
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
         TyKind::Int => Some(ValType::I64),
-        TyKind::Bool | TyKind::Str | TyKind::Adt(..) => Some(ValType::I32),
+        TyKind::Bool | TyKind::Str | TyKind::Adt(..) | TyKind::Fn(..) => Some(ValType::I32),
         TyKind::Unit | TyKind::Never => None,
         TyKind::Param(_) | TyKind::Var(_) => panic!("codegen reached an uninstantiated type"),
     }
@@ -273,7 +274,30 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         0
     };
     let first_inner = str_base + str_count;
+    // Closures: their bodies are the last functions, and table slot `i` holds
+    // closure body `i`. A call through a closure value uses `call_indirect`
+    // with the type (closure, params...) -> ret.
+    let first_closure = program
+        .funcs
+        .iter()
+        .position(|f| f.closure)
+        .unwrap_or(program.funcs.len());
+    let mut closure_types: HashMap<Ty, u32> = HashMap::new();
+    for f in &program.funcs {
+        collect_closure_calls(&f.body, &mut |fty| {
+            closure_types.entry(fty).or_insert_with(|| {
+                let TyKind::Fn(ps, r, _) = tys.kind(fty) else {
+                    unreachable!("closure calls have function types")
+                };
+                let mut params = vec![fty];
+                params.extend(ps);
+                add_type(&mut types, &params, *r)
+            });
+        });
+    }
     let base = Ctx {
+        first_closure,
+        closure_types: &closure_types,
         threaded,
         school: None,
         scratch: 0,
@@ -554,6 +578,18 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         module.section(&imports);
     }
     module.section(&functions);
+    let closures = (program.funcs.len() - first_closure) as u64;
+    if closures > 0 {
+        let mut tables = TableSection::new();
+        tables.table(TableType {
+            element_type: RefType::FUNCREF,
+            table64: false,
+            minimum: closures,
+            maximum: Some(closures),
+            shared: false,
+        });
+        module.section(&tables);
+    }
     if !threaded {
         module.section(&memories);
     } else {
@@ -561,6 +597,18 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     }
     module.section(&globals);
     module.section(&exports);
+    if closures > 0 {
+        let indices: Vec<u32> = (first_closure..program.funcs.len())
+            .map(|i| import_count + i as u32)
+            .collect();
+        let mut elements = ElementSection::new();
+        elements.active(
+            Some(0),
+            &ConstExpr::i32_const(0),
+            Elements::Functions(indices.into()),
+        );
+        module.section(&elements);
+    }
     module.section(&codes);
     if !strings.data.is_empty() {
         // In modules with threads every thread instantiates the module and so
@@ -923,6 +971,10 @@ fn alloc_function() -> Function {
 
 #[derive(Clone, Copy)]
 struct Ctx<'a> {
+    /// Index in `funcs` of the first closure body; table slots count from it.
+    first_closure: usize,
+    /// The `call_indirect` type of each closure type that is called.
+    closure_types: &'a HashMap<Ty, u32>,
     strings: &'a Strings,
     /// Index of the first string helper (see [`STR_HELPERS`]).
     str_base: u32,
@@ -1285,6 +1337,34 @@ impl Ctx<'_> {
             }
             TExprKind::Str(text) => {
                 s.i32_const(self.strings.addr(text) as i32);
+            }
+            TExprKind::MakeClosure {
+                func,
+                captures,
+                tmp,
+            } => {
+                let size = CLOSURE_ENV + SLOT * captures.len() as u32;
+                s.i32_const(size as i32)
+                    .call(self.alloc_index)
+                    .local_set(self.local(*tmp));
+                s.local_get(self.local(*tmp))
+                    .i32_const((func - self.first_closure) as i32)
+                    .i32_store(mem(0, 2));
+                for (i, c) in captures.iter().enumerate() {
+                    s.local_get(self.local(*tmp));
+                    self.expr(s, c);
+                    self.store(s, c.ty, CLOSURE_ENV + SLOT * i as u32);
+                }
+                s.local_get(self.local(*tmp));
+            }
+            TExprKind::CallClosure { callee, args, tmp } => {
+                self.expr(s, callee);
+                s.local_tee(self.local(*tmp));
+                for a in args {
+                    self.expr(s, a);
+                }
+                s.local_get(self.local(*tmp)).i32_load(mem(0, 2));
+                s.call_indirect(0, self.closure_types[&callee.ty]);
             }
             TExprKind::StrLen(x) => {
                 self.expr(s, x);
@@ -1749,7 +1829,17 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::ChanNew { capacity, .. } => uses_builtin(capacity, b),
         TExprKind::Send { chan, value, .. } => uses_builtin(chan, b) || uses_builtin(value, b),
         TExprKind::Recv { chan, .. } => uses_builtin(chan, b),
+        TExprKind::MakeClosure { captures, .. } => any(captures),
+        TExprKind::CallClosure { callee, args, .. } => uses_builtin(callee, b) || any(args),
     }
+}
+
+/// Calls `f` with the type of every closure called in `e`.
+fn collect_closure_calls(e: &TExpr, f: &mut dyn FnMut(Ty)) {
+    if let TExprKind::CallClosure { callee, .. } = &e.kind {
+        f(callee.ty);
+    }
+    for_each_child_ref(e, &mut |c| collect_closure_calls(c, f));
 }
 
 /// The string literals of a program, laid out in a data segment.

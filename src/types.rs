@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Ty(u32);
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -19,6 +19,8 @@ pub enum TyKind {
     Never,
     /// A struct or enum (index into the ADT table) applied to type arguments.
     Adt(usize, Vec<Ty>),
+    /// `fn(params) -> ret with effects`: a closure.
+    Fn(Vec<Ty>, Ty, crate::effects::Effects),
     /// The `n`-th type parameter of the enclosing generic item.
     Param(u32),
     /// An inference variable, local to one function body.
@@ -76,6 +78,11 @@ impl Types {
                 let xs = xs.iter().map(|x| self.subst(*x, args)).collect();
                 self.intern(TyKind::Adt(a, xs))
             }
+            TyKind::Fn(ps, r, e) => {
+                let ps = ps.iter().map(|x| self.subst(*x, args)).collect();
+                let r = self.subst(r, args);
+                self.intern(TyKind::Fn(ps, r, e))
+            }
             _ => ty,
         }
     }
@@ -84,6 +91,14 @@ impl Types {
     pub fn depth(&self, ty: Ty) -> usize {
         match self.kind(ty) {
             TyKind::Adt(_, xs) => 1 + xs.iter().map(|x| self.depth(*x)).max().unwrap_or(0),
+            TyKind::Fn(ps, r, _) => {
+                1 + ps
+                    .iter()
+                    .chain([r])
+                    .map(|x| self.depth(*x))
+                    .max()
+                    .unwrap_or(0)
+            }
             _ => 0,
         }
     }
@@ -93,6 +108,7 @@ impl Types {
         match self.kind(ty) {
             TyKind::Param(_) | TyKind::Var(_) => false,
             TyKind::Adt(_, xs) => xs.iter().all(|x| self.is_concrete(*x)),
+            TyKind::Fn(ps, r, _) => ps.iter().chain([r]).all(|x| self.is_concrete(*x)),
             _ => true,
         }
     }

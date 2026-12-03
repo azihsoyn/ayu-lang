@@ -227,6 +227,9 @@ pub struct TFunc {
     pub test: Option<String>,
     /// Where the function is declared.
     pub span: Span,
+    /// A closure body. Its first parameter is the closure object, and it is
+    /// called through the function table.
+    pub closure: bool,
 }
 
 #[derive(Debug)]
@@ -278,6 +281,19 @@ pub enum TExprKind {
     },
     /// A string literal.
     Str(String),
+    /// A closure: `func` is the closure's function (an index into
+    /// [`TProgram::funcs`] once checking is done), `captures` the values it captures.
+    MakeClosure {
+        func: usize,
+        captures: Vec<TExpr>,
+        tmp: u32,
+    },
+    /// A call through a closure value.
+    CallClosure {
+        callee: Box<TExpr>,
+        args: Vec<TExpr>,
+        tmp: u32,
+    },
     /// The text of an `Int`, `Bool` or `String`.
     ToStr(Box<TExpr>),
     /// `s.len()`: the length of a string in bytes.
@@ -387,6 +403,17 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
             let args: Vec<String> = args.iter().map(|x| show(types, adts, params, *x)).collect();
             format!("{}[{}]", adts[*a].name, args.join(", "))
         }
+        TyKind::Fn(ps, r, e) => {
+            let ps: Vec<String> = ps.iter().map(|x| show(types, adts, params, *x)).collect();
+            let mut out = format!("fn({})", ps.join(", "));
+            if *r != Types::UNIT {
+                out += &format!(" -> {}", show(types, adts, params, *r));
+            }
+            if !e.is_empty() {
+                out += &format!(" with {e}");
+            }
+            out
+        }
     }
 }
 
@@ -437,6 +464,32 @@ fn resolve_type(
                     Ok(types.intern(TyKind::Adt(idx, args)))
                 }
             }
+        }
+        TypeExpr::Fn {
+            params: ps,
+            ret,
+            effects,
+            ..
+        } => {
+            let ps = ps
+                .iter()
+                .map(|a| resolve_type(types, adts, type_names, params, param_tys, a))
+                .collect::<Result<Vec<_>, _>>()?;
+            let r = match ret {
+                Some(r) => resolve_type(types, adts, type_names, params, param_tys, r)?,
+                None => Types::UNIT,
+            };
+            let mut e = Effects::NONE;
+            for (name, span) in effects {
+                let Some(effect) = Effect::from_name(name) else {
+                    return Err(CompileError::new(
+                        *span,
+                        format!("unknown capability '{name}'"),
+                    ));
+                };
+                e.insert(effect);
+            }
+            Ok(types.intern(TyKind::Fn(ps, r, e)))
         }
     }
 }
@@ -657,6 +710,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         }
     }
     let mut funcs = Vec::new();
+    let mut all_closures: Vec<TFunc> = Vec::new();
     while funcs.len() < queue.len() {
         let (fi, args) = queue[funcs.len()].clone();
         let checker = FnChecker::new(
@@ -668,7 +722,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             args.clone(),
             true,
         );
-        let (mut func, pending) = checker.check()?;
+        let (mut func, mut closures, pending) = checker.check()?;
         let mut targets = Vec::with_capacity(pending.len());
         for key in pending {
             let next = queue.len();
@@ -689,10 +743,20 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             }
             targets.push(idx);
         }
+        // Closure numbers become indices into `all_closures` here, and into
+        // `funcs` once every instance is known.
+        let base = all_closures.len();
         patch_calls(&mut func.body, &targets);
+        shift_closures(&mut func.body, base);
         for (_, c) in func.requires.iter_mut().chain(func.ensures.iter_mut()) {
             patch_calls(c, &targets);
+            shift_closures(c, base);
         }
+        for c in &mut closures {
+            patch_calls(&mut c.body, &targets);
+            shift_closures(&mut c.body, base);
+        }
+        all_closures.extend(closures);
         if !args.is_empty() {
             let shown: Vec<String> = args
                 .iter()
@@ -701,6 +765,16 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             func.name = format!("{}[{}]", func.name, shown.join(", "));
         }
         funcs.push(func);
+    }
+
+    // Closure bodies follow the function instances.
+    let n = funcs.len();
+    funcs.extend(all_closures);
+    for f in &mut funcs {
+        shift_closures(&mut f.body, n);
+        for (_, c) in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
+            shift_closures(c, n);
+        }
     }
 
     let signatures = g
@@ -750,6 +824,14 @@ fn signature_text(types: &Types, adts: &[AdtDef], sig: &FnSig) -> String {
         text += &format!(" {kw} {}", c.text);
     }
     text
+}
+
+/// Adds `by` to the function index of every closure made in `e`.
+fn shift_closures(e: &mut TExpr, by: usize) {
+    if let TExprKind::MakeClosure { func, .. } = &mut e.kind {
+        *func += by;
+    }
+    for_each_child(e, &mut |c| shift_closures(c, by));
 }
 
 fn patch_calls(e: &mut TExpr, targets: &[usize]) {
@@ -826,6 +908,11 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             f(value);
         }
         TExprKind::Recv { chan, .. } => f(chan),
+        TExprKind::MakeClosure { captures, .. } => captures.iter_mut().for_each(f),
+        TExprKind::CallClosure { callee, args, .. } => {
+            f(callee);
+            args.iter_mut().for_each(f);
+        }
     }
 }
 
@@ -888,16 +975,81 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             f(value);
         }
         TExprKind::Recv { chan, .. } => f(chan),
+        TExprKind::MakeClosure { captures, .. } => captures.iter().for_each(f),
+        TExprKind::CallClosure { callee, args, .. } => {
+            f(callee);
+            args.iter().for_each(f);
+        }
     }
 }
 
 // ------------------------------------------------------- function checker
 
+#[derive(Clone)]
 struct LocalVar {
     index: u32,
     ty: Ty,
     mutable: bool,
 }
+
+/// The locals of one function body: the function itself, or a closure in it.
+/// Closures are checked by the enclosing function's checker, so that they share
+/// its inference variables, but each has its own frame of locals.
+#[derive(Default)]
+struct Frame {
+    scopes: Vec<HashMap<String, LocalVar>>,
+    local_types: Vec<Ty>,
+    /// Name (None for compiler temporaries) and declaration site of each local,
+    /// for "cannot infer" errors.
+    local_info: Vec<(Option<String>, Span)>,
+    ret: Ty,
+    /// How many `school` blocks enclose the expression being checked.
+    school_depth: usize,
+    /// Set for closures.
+    closure: Option<ClosureCx>,
+}
+
+#[derive(Default)]
+struct ClosureCx {
+    /// The capabilities of the closure's type, when it was checked against one;
+    /// otherwise its type gets the ones its body uses.
+    allowed: Option<Effects>,
+    used: Effects,
+    /// Captured variables: (local in the enclosing frame, local in this one).
+    captures: Vec<(u32, u32, Ty)>,
+}
+
+impl Frame {
+    /// Adds a capture of the enclosing frame's variable `v`.
+    fn capture(&mut self, name: &str, v: &LocalVar, span: Span) -> LocalVar {
+        let index = self.local_types.len() as u32;
+        self.local_types.push(v.ty);
+        self.local_info.push((Some(name.to_string()), span));
+        let local = LocalVar {
+            index,
+            ty: v.ty,
+            mutable: false,
+        };
+        self.scopes[0].insert(name.to_string(), local.clone());
+        let cx = self.closure.as_mut().expect("only closures capture");
+        cx.captures.push((v.index, index, v.ty));
+        local
+    }
+}
+
+/// A closure body, checked and waiting for inference to finish.
+struct PendingClosure {
+    name: String,
+    params: Vec<Ty>,
+    ret: Ty,
+    effects: Effects,
+    frame: Frame,
+    body: TExpr,
+    span: Span,
+}
+
+/// Closure layout: `[0] table index | [8..] captured values`, one slot each.
+pub const CLOSURE_ENV: u32 = 8;
 
 struct FnChecker<'g, 'a> {
     g: &'g Globals<'a>,
@@ -906,8 +1058,6 @@ struct FnChecker<'g, 'a> {
     holes: &'g mut Vec<HoleInfo>,
     /// True while checking a `requires` / `ensures` clause.
     in_contract: bool,
-    /// How many `school` blocks enclose the expression being checked.
-    school_depth: usize,
     /// Holes seen in this body: (name, span, type, bindings in scope). Reported after inference.
     hole_list: Vec<PendingHole>,
     decl: &'a FnDecl,
@@ -917,13 +1067,12 @@ struct FnChecker<'g, 'a> {
     /// the calls it makes are not instantiated.
     concrete: bool,
     params: Vec<Ty>,
-    ret: Ty,
     effects: Effects,
-    scopes: Vec<HashMap<String, LocalVar>>,
-    local_types: Vec<Ty>,
-    /// Name (None for compiler temporaries) and declaration site of each local,
-    /// for "cannot infer" errors.
-    local_info: Vec<(Option<String>, Span)>,
+    /// The body being checked: the function's, or a closure's.
+    cur: Frame,
+    /// The frames enclosing `cur`, outermost first.
+    outer: Vec<Frame>,
+    closures: Vec<PendingClosure>,
     /// Solutions of inference variables.
     vars: Vec<Option<Ty>>,
     /// Calls to user functions: (function index, type arguments).
@@ -953,17 +1102,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             sites,
             holes,
             in_contract: false,
-            school_depth: 0,
             hole_list: Vec::new(),
             decl: sig.decl,
             type_args,
             concrete,
             params,
-            ret,
             effects: sig.effects,
-            scopes: vec![HashMap::new()],
-            local_types: Vec::new(),
-            local_info: Vec::new(),
+            cur: Frame {
+                scopes: vec![HashMap::new()],
+                ret,
+                ..Frame::default()
+            },
+            outer: Vec::new(),
+            closures: Vec::new(),
             vars: Vec::new(),
             pending: Vec::new(),
         }
@@ -978,9 +1129,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         show(self.types, &self.g.adts, &self.decl.generics, ty)
     }
 
-    fn check(mut self) -> Result<(TFunc, Vec<Instance>), CompileError> {
+    fn check(mut self) -> Result<(TFunc, Vec<TFunc>, Vec<Instance>), CompileError> {
         for (p, ty) in self.decl.params.iter().zip(self.params.clone()) {
-            if self.scopes[0].contains_key(&p.name) {
+            if self.cur.scopes[0].contains_key(&p.name) {
                 return self.err(p.span, format!("duplicate parameter '{}'", p.name));
             }
             self.declare(&p.name, ty, false, p.span);
@@ -1005,10 +1156,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .collect();
                 let hidden: Vec<(String, LocalVar)> = later
                     .iter()
-                    .filter_map(|name| self.scopes[0].remove_entry(name))
+                    .filter_map(|name| self.cur.scopes[0].remove_entry(name))
                     .collect();
                 let cond = self.expr(&c.expr);
-                self.scopes[0].extend(hidden);
+                self.cur.scopes[0].extend(hidden);
                 cond.map_err(|mut e| {
                     if let Some(name) = later.iter().find(|n| e.message == format!("unknown variable '{n}'")) {
                         e.message = format!(
@@ -1026,25 +1177,25 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         "a parameter named 'result' hides the return value in `ensures`; rename it",
                     );
                 }
-                self.scopes.push(HashMap::new());
+                self.cur.scopes.push(HashMap::new());
                 let idx = match result_local {
                     Some(i) => i,
                     None => {
-                        let i = self.new_local(self.ret, Some("result"), c.span);
+                        let i = self.new_local(self.cur.ret, Some("result"), c.span);
                         result_local = Some(i);
                         i
                     }
                 };
-                self.scopes.last_mut().unwrap().insert(
+                self.cur.scopes.last_mut().unwrap().insert(
                     "result".into(),
                     LocalVar {
                         index: idx,
-                        ty: self.ret,
+                        ty: self.cur.ret,
                         mutable: false,
                     },
                 );
                 let cond = self.expr(&c.expr);
-                self.scopes.pop();
+                self.cur.scopes.pop();
                 cond
             }?;
             self.in_contract = false;
@@ -1067,10 +1218,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 format!("a test block must not produce a value, but this one ends with a value of type {n}; use `let _ = ...` or `assert(...)`"),
             );
         }
-        self.expect(self.ret, &body, self.decl.body.span)?;
+        self.expect(self.cur.ret, &body, self.decl.body.span)?;
         self.finish(&mut body)?;
         for (_, c) in requires.iter_mut().chain(ensures.iter_mut()) {
             self.zonk_expr(c)?;
+        }
+        let mut closures = Vec::new();
+        for mut c in std::mem::take(&mut self.closures) {
+            self.finish_locals(&mut c.frame)?;
+            self.zonk_expr(&mut c.body)?;
+            let params: Vec<Ty> = c.params.iter().map(|t| self.zonk(*t)).collect();
+            closures.push(TFunc {
+                name: c.name,
+                export: false,
+                locals: c.frame.local_types[params.len()..].to_vec(),
+                params,
+                ret: self.zonk(c.ret),
+                effects: c.effects,
+                body: c.body,
+                requires: Vec::new(),
+                ensures: Vec::new(),
+                result_local: None,
+                test: None,
+                span: c.span,
+                closure: true,
+            });
         }
         self.report_holes();
 
@@ -1089,12 +1261,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             pending.push((fi, args));
         }
         let n_params = self.params.len();
-        let locals = self.local_types[n_params..].to_vec();
+        let locals = self.cur.local_types[n_params..].to_vec();
         let func = TFunc {
             name: self.decl.name.clone(),
             export: self.decl.public,
             params: self.params,
-            ret: self.ret,
+            ret: self.cur.ret,
             effects: self.effects,
             locals,
             body,
@@ -1103,8 +1275,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             result_local,
             test: self.decl.test.clone(),
             span: self.decl.span,
+            closure: false,
         };
-        Ok((func, pending))
+        Ok((func, closures, pending))
     }
 
     /// Records the holes of this body. Generic functions report them once, from
@@ -1145,12 +1318,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// Replaces solved inference variables in every type, and reports any that remain.
     fn finish(&mut self, body: &mut TExpr) -> Result<(), CompileError> {
+        let mut frame = std::mem::take(&mut self.cur);
+        let result = self.finish_locals(&mut frame);
+        self.cur = frame;
+        result?;
+        self.zonk_expr(body)
+    }
+
+    /// Applies the solution to a frame's locals; all must be known by now.
+    fn finish_locals(&mut self, frame: &mut Frame) -> Result<(), CompileError> {
         let mut first_temp = None;
-        for i in 0..self.local_types.len() {
-            let t = self.zonk(self.local_types[i]);
-            self.local_types[i] = t;
+        for i in 0..frame.local_types.len() {
+            let t = self.zonk(frame.local_types[i]);
+            frame.local_types[i] = t;
             if !self.fully_inferred(t) {
-                match self.local_info[i].clone() {
+                match frame.local_info[i].clone() {
                     // Named variables give the most useful message, so report them first.
                     (Some(name), span) => {
                         return self.err(
@@ -1170,7 +1352,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 "cannot infer the type of this value; add a type annotation",
             );
         }
-        self.zonk_expr(body)
+        Ok(())
     }
 
     fn fully_inferred(&self, ty: Ty) -> bool {
@@ -1178,6 +1360,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             TyKind::Var(_) => false,
             TyKind::Param(_) => !self.concrete,
             TyKind::Adt(_, xs) => xs.clone().iter().all(|x| self.fully_inferred(*x)),
+            TyKind::Fn(ps, r, _) => ps.iter().chain([r]).all(|x| self.fully_inferred(*x)),
             _ => true,
         }
     }
@@ -1245,6 +1428,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let xs = xs.iter().map(|x| self.zonk(*x)).collect();
                 self.types.intern(TyKind::Adt(a, xs))
             }
+            TyKind::Fn(ps, r, e) => {
+                let ps = ps.iter().map(|x| self.zonk(*x)).collect();
+                let r = self.zonk(r);
+                self.types.intern(TyKind::Fn(ps, r, e))
+            }
             _ => ty,
         }
     }
@@ -1254,6 +1442,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         match self.types.kind(ty) {
             TyKind::Var(w) => *w == v,
             TyKind::Adt(_, xs) => xs.iter().any(|x| self.occurs(v, *x)),
+            TyKind::Fn(ps, r, _) => ps.iter().chain([r]).any(|x| self.occurs(v, *x)),
             _ => false,
         }
     }
@@ -1275,6 +1464,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             (TyKind::Adt(x, xs), TyKind::Adt(y, ys)) if x == y => {
                 xs.iter().zip(&ys).all(|(p, q)| self.unify(*p, *q))
             }
+            (TyKind::Fn(xs, r, e), TyKind::Fn(ys, q, f)) if xs.len() == ys.len() && e == f => {
+                xs.iter().zip(&ys).all(|(p, q)| self.unify(*p, *q)) && self.unify(r, q)
+            }
             _ => false,
         }
     }
@@ -1282,6 +1474,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// Checks that `expr` has type `expected`. `Never` is compatible with every type.
     fn expect(&mut self, expected: Ty, expr: &TExpr, span: Span) -> Result<(), CompileError> {
         if self.shallow(expr.ty) == Types::NEVER || self.unify(expected, expr.ty) {
+            return Ok(());
+        }
+        // A closure that needs fewer capabilities fits where more are allowed.
+        let (want, have) = (self.shallow(expected), self.shallow(expr.ty));
+        if let (TyKind::Fn(ws, wr, we), TyKind::Fn(hs, hr, he)) =
+            (self.types.kind(want).clone(), self.types.kind(have).clone())
+            && ws.len() == hs.len()
+            && he.minus(we).is_empty()
+            && ws.iter().zip(&hs).all(|(w, h)| self.unify(*w, *h))
+            && self.unify(wr, hr)
+        {
             Ok(())
         } else {
             let (e, f) = (self.name(expected), self.name(expr.ty));
@@ -1356,34 +1559,58 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     // ------------------------------------------------------ scopes
 
     fn new_local(&mut self, ty: Ty, name: Option<&str>, span: Span) -> u32 {
-        self.local_types.push(ty);
-        self.local_info.push((name.map(str::to_string), span));
-        (self.local_types.len() - 1) as u32
+        self.cur.local_types.push(ty);
+        self.cur.local_info.push((name.map(str::to_string), span));
+        (self.cur.local_types.len() - 1) as u32
     }
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, span: Span) -> u32 {
         let index = self.new_local(ty, Some(name), span);
-        self.scopes
+        self.cur
+            .scopes
             .last_mut()
             .unwrap()
             .insert(name.to_string(), LocalVar { index, ty, mutable });
         index
     }
 
-    fn lookup(&self, name: &str, span: Span) -> Result<&LocalVar, CompileError> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|s| s.get(name))
+    fn lookup(&mut self, name: &str, span: Span) -> Result<LocalVar, CompileError> {
+        self.find_var(name, span)?
             .ok_or_else(|| CompileError::new(span, format!("unknown variable '{name}'")))
+    }
+
+    /// Finds a variable in scope. A variable of an enclosing function is
+    /// captured by every closure between it and here.
+    fn find_var(&mut self, name: &str, span: Span) -> Result<Option<LocalVar>, CompileError> {
+        let find = |f: &Frame| f.scopes.iter().rev().find_map(|s| s.get(name)).cloned();
+        if let Some(v) = find(&self.cur) {
+            return Ok(Some(v));
+        }
+        let Some(k) = (0..self.outer.len())
+            .rev()
+            .find(|k| find(&self.outer[*k]).is_some())
+        else {
+            return Ok(None);
+        };
+        let mut v = find(&self.outer[k]).unwrap();
+        if v.mutable {
+            return self.err(
+                span,
+                format!("a closure cannot use the `var` '{name}': closures capture values, so changes would not be shared; copy it with `let` first, or pass it as an argument"),
+            );
+        }
+        for j in k + 1..self.outer.len() {
+            v = self.outer[j].capture(name, &v, span);
+        }
+        Ok(Some(self.cur.capture(name, &v, span)))
     }
 
     // ------------------------------------------------------ expressions
 
     fn block(&mut self, b: &Block) -> Result<TExpr, CompileError> {
-        self.scopes.push(HashMap::new());
+        self.cur.scopes.push(HashMap::new());
         let result = self.block_inner(b);
-        self.scopes.pop();
+        self.cur.scopes.pop();
         result
     }
 
@@ -1399,10 +1626,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     value,
                     span,
                 } => {
-                    let value = self.expr(value)?;
-                    let ty = match ty {
+                    let annotated = ty.as_ref().map(|t| self.resolve(t)).transpose()?;
+                    let value = self.expr_with(value, annotated)?;
+                    let ty = match annotated {
                         Some(t) => {
-                            let t = self.resolve(t)?;
                             self.expect(t, &value, *span)?;
                             t
                         }
@@ -1468,9 +1695,36 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
             }
             ExprKind::Unit => (TExprKind::Unit, Types::UNIT),
-            ExprKind::Var(name) => {
-                let v = self.lookup(name, span)?;
-                (TExprKind::Local(v.index), v.ty)
+            ExprKind::Var(name) => match self.find_var(name, span)? {
+                Some(v) => (TExprKind::Local(v.index), v.ty),
+                None if self.g.fn_names.contains_key(name) => {
+                    // A function used as a value: `fn(a, b) { name(a, b) }`.
+                    let n = self.g.sigs[self.g.fn_names[name]].params.len();
+                    let params: Vec<(String, Option<TypeExpr>, Span)> =
+                        (0..n).map(|i| (format!("${i}"), None, span)).collect();
+                    let call = Expr {
+                        kind: ExprKind::Call(
+                            name.clone(),
+                            params
+                                .iter()
+                                .map(|(p, _, _)| Expr {
+                                    kind: ExprKind::Var(p.clone()),
+                                    span,
+                                })
+                                .collect(),
+                        ),
+                        span,
+                    };
+                    return self.lambda(&params, None, &call, None, span);
+                }
+                None => return self.err(span, format!("unknown variable '{name}'")),
+            },
+            ExprKind::Lambda { params, ret, body } => {
+                return self.lambda(params, ret.as_ref(), body, None, span);
+            }
+            ExprKind::Apply(f, args) => {
+                let callee = self.expr(f)?;
+                return self.call_closure(callee, "this function value", args, span);
             }
             ExprKind::Assign(name, value) => {
                 let value = self.expr(value)?;
@@ -1674,6 +1928,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.assert(name, args, span)?
             }
             ExprKind::Call(name, args) => {
+                if let Some(v) = self.find_var(name, span)? {
+                    let callee = TExpr {
+                        kind: TExprKind::Local(v.index),
+                        ty: v.ty,
+                        span,
+                    };
+                    return self.call_closure(callee, name, args, span);
+                }
                 if let Some(&fi) = self.g.fn_names.get(name) {
                     let sig = &self.g.sigs[fi];
                     let targs: Vec<Ty> =
@@ -1877,7 +2139,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 // The visible bindings in declaration order. A shadowed name appears once,
                 // with its innermost binding.
                 let mut visible: Vec<(&String, &LocalVar)> = Vec::new();
-                for scope in self.scopes.iter().rev() {
+                for scope in self.cur.scopes.iter().rev() {
                     for (n, v) in scope {
                         if n != "_" && !visible.iter().any(|(b, _)| *b == n) {
                             visible.push((n, v));
@@ -1895,7 +2157,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Return(_) if self.in_contract => {
                 return self.err(span, "`return` is not allowed in contracts");
             }
-            ExprKind::Return(_) if self.school_depth > 0 => {
+            ExprKind::Return(_) if self.cur.school_depth > 0 => {
                 return self.err(
                     span,
                     "`return` inside a `school` block is not supported yet; let the block end instead",
@@ -1905,9 +2167,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 if self.in_contract {
                     return self.err(span, "`school` is not allowed in contracts");
                 }
-                self.school_depth += 1;
+                self.cur.school_depth += 1;
                 let body = self.expr(body);
-                self.school_depth -= 1;
+                self.cur.school_depth -= 1;
                 let body = body?;
                 let list = self.new_local(Types::BOOL, None, span);
                 let ty = body.ty;
@@ -1923,12 +2185,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let value = match value {
                     Some(v) => {
                         let tv = self.expr(v)?;
-                        self.expect(self.ret, &tv, v.span)?;
+                        self.expect(self.cur.ret, &tv, v.span)?;
                         Some(Box::new(tv))
                     }
-                    None if self.ret == Types::UNIT => None,
+                    None if self.cur.ret == Types::UNIT => None,
                     None => {
-                        let n = self.name(self.ret);
+                        let n = self.name(self.cur.ret);
                         return self.err(span, format!("expected a return value of type {n}"));
                     }
                 };
@@ -1940,12 +2202,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// Checks that this function declares every capability in `needed`.
-    fn require(&self, needed: Effects, callee: &str, span: Span) -> Result<(), CompileError> {
+    fn require(&mut self, needed: Effects, callee: &str, span: Span) -> Result<(), CompileError> {
         if self.in_contract && !needed.is_empty() {
             return self.err(
                 span,
                 format!("contracts may only call pure functions, but '{callee}' needs {needed}"),
             );
+        }
+        if let Some(cx) = &mut self.cur.closure {
+            match cx.allowed {
+                None => cx.used = cx.used.union(needed),
+                Some(allowed) => {
+                    let missing = needed.minus(allowed);
+                    if !missing.is_empty() {
+                        return self.err(
+                            span,
+                            format!("calling '{callee}' needs the capability {missing}, which this closure's type does not allow; add `with {}` to the function type it is passed as", allowed.union(missing)),
+                        );
+                    }
+                }
+            }
+            return Ok(());
         }
         let missing = needed.minus(self.effects);
         if missing.is_empty() {
@@ -2060,11 +2337,190 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         let mut out = Vec::with_capacity(args.len());
         for (arg, pty) in args.iter().zip(params) {
-            let a = self.expr(arg)?;
+            let a = self.expr_with(arg, Some(*pty))?;
             self.expect(*pty, &a, arg.span)?;
             out.push(a);
         }
         Ok(out)
+    }
+
+    /// Checks `e`, knowing the type it should have. Closures use it to learn
+    /// their parameter types and the capabilities they may use.
+    fn expr_with(&mut self, e: &Expr, expected: Option<Ty>) -> Result<TExpr, CompileError> {
+        match &e.kind {
+            ExprKind::Lambda { params, ret, body } => {
+                self.lambda(params, ret.as_ref(), body, expected, e.span)
+            }
+            _ => self.expr(e),
+        }
+    }
+
+    fn lambda(
+        &mut self,
+        params: &[(String, Option<TypeExpr>, Span)],
+        ret: Option<&TypeExpr>,
+        body: &Expr,
+        expected: Option<Ty>,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let expected = match expected
+            .map(|t| self.shallow(t))
+            .map(|t| self.types.kind(t).clone())
+        {
+            Some(TyKind::Fn(ps, r, e)) if ps.len() == params.len() => Some((ps, r, e)),
+            _ => None,
+        };
+        let mut ptys = Vec::new();
+        for (i, (_, ty, pspan)) in params.iter().enumerate() {
+            let t = match ty {
+                Some(t) => self.resolve(t)?,
+                None => self.fresh(),
+            };
+            if let Some((ps, _, _)) = &expected
+                && !self.unify(ps[i], t)
+            {
+                let (a, b) = (self.name(ps[i]), self.name(t));
+                return self.err(
+                    *pspan,
+                    format!("type mismatch: this parameter should have type {a}, not {b}"),
+                );
+            }
+            ptys.push(t);
+        }
+        let rty = match ret {
+            Some(t) => self.resolve(t)?,
+            None => self.fresh(),
+        };
+        if let Some((_, r, _)) = &expected {
+            self.unify(*r, rty);
+        }
+        // The closure's own frame. Local 0 is the closure object itself
+        // (`env`), through which the captured values arrive.
+        let env_ty = self
+            .types
+            .intern(TyKind::Fn(Vec::new(), Types::UNIT, Effects::NONE));
+        let frame = Frame {
+            scopes: vec![HashMap::new()],
+            ret: rty,
+            closure: Some(ClosureCx {
+                allowed: expected.as_ref().map(|(_, _, e)| *e),
+                ..ClosureCx::default()
+            }),
+            ..Frame::default()
+        };
+        self.outer.push(std::mem::replace(&mut self.cur, frame));
+        let in_contract = std::mem::replace(&mut self.in_contract, false);
+        let result = (|| {
+            self.new_local(env_ty, None, span);
+            for ((name, _, pspan), t) in params.iter().zip(&ptys) {
+                if self.cur.scopes[0].contains_key(name) {
+                    return self.err(*pspan, format!("duplicate parameter '{name}'"));
+                }
+                self.declare(name, *t, false, *pspan);
+            }
+            let b = self.expr(body)?;
+            self.expect(rty, &b, body.span)?;
+            Ok(b)
+        })();
+        self.in_contract = in_contract;
+        let frame = std::mem::replace(&mut self.cur, self.outer.pop().unwrap());
+        let b = result?;
+        let cx = frame.closure.as_ref().unwrap();
+        let effects = cx.allowed.unwrap_or(cx.used);
+        let fty = self.types.intern(TyKind::Fn(ptys.clone(), rty, effects));
+        // Prologue: copy the captured values out of `env` into locals.
+        let mut stmts = Vec::new();
+        let mut captures = Vec::new();
+        for (i, (outer, inner, ty)) in cx.captures.iter().enumerate() {
+            let env = TExpr {
+                kind: TExprKind::Local(0),
+                ty: env_ty,
+                span,
+            };
+            let load = TExpr {
+                kind: TExprKind::Load {
+                    obj: Box::new(env),
+                    offset: CLOSURE_ENV + SLOT * i as u32,
+                },
+                ty: *ty,
+                span,
+            };
+            stmts.push(TExpr {
+                kind: TExprKind::SetLocal(*inner, Box::new(load)),
+                ty: Types::UNIT,
+                span,
+            });
+            captures.push(TExpr {
+                kind: TExprKind::Local(*outer),
+                ty: *ty,
+                span,
+            });
+        }
+        let ty = b.ty;
+        let body = if stmts.is_empty() {
+            b
+        } else {
+            TExpr {
+                kind: TExprKind::Block(stmts, Some(Box::new(b))),
+                ty,
+                span,
+            }
+        };
+        let index = self.closures.len();
+        let mut params = vec![env_ty];
+        params.extend(ptys);
+        self.closures.push(PendingClosure {
+            name: format!("{}.fn{}", self.decl.name, index + 1),
+            params,
+            ret: rty,
+            effects,
+            frame,
+            body,
+            span,
+        });
+        let tmp = self.new_local(fty, None, span);
+        Ok(TExpr {
+            kind: TExprKind::MakeClosure {
+                func: index,
+                captures,
+                tmp,
+            },
+            ty: fty,
+            span,
+        })
+    }
+
+    /// `f(args)` where `f` is a closure value.
+    fn call_closure(
+        &mut self,
+        callee: TExpr,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let t = self.shallow(callee.ty);
+        let TyKind::Fn(params, ret, effects) = self.types.kind(t).clone() else {
+            if matches!(self.types.kind(t), TyKind::Var(_)) {
+                return self.err(
+                    span,
+                    format!("cannot call '{name}' before its type is known; annotate it, as in `{name}: fn(Int) -> Int`"),
+                );
+            }
+            let n = self.name(t);
+            return self.err(span, format!("'{name}' is not a function; it has type {n}"));
+        };
+        let args = self.args(name, &params, args, span)?;
+        self.require(effects, name, span)?;
+        let tmp = self.new_local(callee.ty, None, span);
+        Ok(TExpr {
+            kind: TExprKind::CallClosure {
+                callee: Box::new(callee),
+                args,
+                tmp,
+            },
+            ty: ret,
+            span,
+        })
     }
 
     fn match_expr(
@@ -2083,9 +2539,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut tarms = Vec::new();
         let mut ty = Types::NEVER;
         for arm in arms {
-            self.scopes.push(HashMap::new());
+            self.cur.scopes.push(HashMap::new());
             let result = self.arm(arm, scrut.ty);
-            self.scopes.pop();
+            self.cur.scopes.pop();
             let tarm = result?;
             ty = self.join(ty, tarm.body.ty, arm.body.span)?;
             tarms.push(tarm);
@@ -2121,7 +2577,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         Ok(match &p.kind {
             PatternKind::Wild => TPat::Wild,
             PatternKind::Bind(name) => {
-                if self.scopes.last().unwrap().contains_key(name) {
+                if self.cur.scopes.last().unwrap().contains_key(name) {
                     return self.err(span, format!("'{name}' is bound twice in this pattern"));
                 }
                 TPat::Bind(self.declare(name, ty, false, span))

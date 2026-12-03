@@ -220,7 +220,7 @@ fn resolve<'a>(fns: &HashMap<&str, &'a FnDecl>, pkg: &str, name: &str) -> Option
 }
 
 /// Calls `f` on `e` and every expression inside it.
-fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
     f(e);
     let block = |b: &crate::ast::Block, f: &mut dyn FnMut(&Expr)| {
         for s in &b.stmts {

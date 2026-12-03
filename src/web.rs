@@ -11,8 +11,12 @@ use std::path::Path;
 /// The JavaScript runtime.
 pub const RUNTIME: &str = include_str!("web/ayu.js");
 
-/// The import modules a page can supply.
-const SUPPORTED: &[&str] = &["ayu:stdio", "ayu:dom", "ayu:trace"];
+/// The import modules a page supplies.
+const SUPPORTED: &[&str] = &["ayu:stdio", "ayu:dom", "ayu:trace", "ayu:random"];
+
+/// Imports a page supplies from modules it does not supply whole: the clock
+/// can be read, but a page cannot sleep.
+const SUPPORTED_FUNCS: &[(&str, &str)] = &[("ayu:clock", "now"), ("ayu:clock", "monotonic")];
 
 /// Checks that a page can run `wasm`: it imports only what the runtime
 /// supplies, and has no threads.
@@ -23,8 +27,15 @@ pub fn check(wasm: &[u8]) -> Result<(), String> {
         };
         for import in reader.into_imports() {
             let import = import.map_err(|e| e.to_string())?;
-            if SUPPORTED.contains(&import.module) {
+            if SUPPORTED.contains(&import.module)
+                || SUPPORTED_FUNCS.contains(&(import.module, import.name))
+            {
                 continue;
+            }
+            if (import.module, import.name) == ("ayu:clock", "sleep") {
+                return Err(
+                    "this program cannot run in a browser: it calls sleep_ms, which would stop the page".to_string(),
+                );
             }
             let why = match crate::effects::Effect::ALL
                 .iter()

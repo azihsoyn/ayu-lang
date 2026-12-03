@@ -3735,3 +3735,112 @@ console.log(lines.join("\n"));
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn programs_use_files_arguments_clocks_and_randomness() {
+    let dir = std::env::temp_dir().join(format!("ayu-io-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("io.ayu");
+    std::fs::write(
+        &program,
+        r#"
+pub fn main() with Stdio, Fs, Env, Clock, Random {
+  let xs = args()
+  print("args ${xs.join("|")}")
+  print(match env_var("AYU_IO_TEST") { Some(v) => "var ${v}", None => "unset" })
+  let path = match xs.get(0) { Some(p) => p, None => "" }
+  match write_file(path, "héllo\n") {
+    Ok(_) => print("wrote ${file_exists(path)}")
+    Err(e) => print(e)
+  }
+  match read_file(path) {
+    Ok(text) => print("read ${text.trim()}")
+    Err(e) => print(e)
+  }
+  match read_file(path + ".missing") {
+    Ok(_) => print("??")
+    Err(e) => print("missing ${e.contains("missing")}")
+  }
+  let t = monotonic_ns()
+  sleep_ms(5)
+  print("slept ${monotonic_ns() - t >= 5000000} ${now_ms() > 1700000000000}")
+  print("rolled ${random_int(1, 7)}")
+}
+"#,
+    )
+    .unwrap();
+    let data = dir.join("data.txt");
+    let rec = dir.join("io.ayurec");
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(args)
+            .env("AYU_NO_CACHE", "1")
+            .env("AYU_IO_TEST", "✓ set")
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let record = format!("--record={}", rec.display());
+    let (ok, out, err) = run(&[
+        "run",
+        program.to_str().unwrap(),
+        &record,
+        "--",
+        data.to_str().unwrap(),
+        "two words",
+    ]);
+    assert!(ok, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], format!("args {}|two words", data.display()));
+    assert_eq!(
+        &lines[1..6],
+        [
+            "var ✓ set",
+            "wrote true",
+            "read héllo",
+            "missing true",
+            "slept true true"
+        ]
+    );
+    let roll: i64 = lines[6].strip_prefix("rolled ").unwrap().parse().unwrap();
+    assert!((1..7).contains(&roll), "{roll}");
+    assert_eq!(std::fs::read_to_string(&data).unwrap(), "héllo\n");
+    // A replay answers from the recording: the same roll and the same file,
+    // which it neither reads nor writes.
+    std::fs::remove_file(&data).unwrap();
+    let (ok, replayed, err) = ayu_cli(&["replay", rec.to_str().unwrap()]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(replayed, out);
+    assert!(!data.exists(), "the replay wrote the file");
+    // A page has randomness and the clock, but cannot sleep or read files.
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        program.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        dir.join("web").to_str().unwrap(),
+    ]);
+    assert!(!ok && err.contains("it calls sleep_ms"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn programs_may_replace_prelude_functions() {
+    // Its own `args` replaces the prelude's, and the rest of the prelude
+    // (`List`, `join`) stays.
+    let src = r#"
+fn args() -> List[String] = ["mine"]
+pub fn main() with Stdio {
+  print(args().join(","))
+  print([1, 2].len())
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["mine", "2"]);
+}

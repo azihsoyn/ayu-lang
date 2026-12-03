@@ -129,8 +129,11 @@ Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on
 stack.
 - Prelude functions are instantiated only when called, so a program pays only for what it
   uses, and typed holes do not list them.
-- A program that defines one of the prelude's names (a `List` of its own, `Nil`, or a
-  function `list_len`) keeps its own definitions, and the prelude is left out.
+- A function of the program replaces the prelude's function of the same name (its own
+  `args`, say), unless the prelude itself calls that function or it implements a method.
+  A program that defines a type or constructor of the prelude (a `List` of its own,
+  `Nil`), or such a function (`list_len`), keeps its own definitions, and the prelude is
+  left out.
 - `map`, `filter` and `fold` are generic over capabilities (§5): they need what their
   function argument needs.
 - With traits (step 9) these become trait methods, and the prelude grows into the
@@ -288,6 +291,21 @@ Rules:
   the program can touch. A host such as greent can enforce that list. The one other import
   module is `ayu:trace` (§12.7), which only observes and cannot affect the program. `ayu caps` prints the
   capabilities of every function and the resulting imports.
+- **What each capability offers so far:**
+  - `Stdio`: `print`.
+  - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
+    `write_file(path, text) -> Result[(), String]`, `file_exists(path)`.
+  - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`) and
+    `env_var(name) -> Option[String]`.
+  - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`.
+  - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
+    `random_float()`.
+  - `Net`: TCP on localhost (`listen`, `accept`, `read`, `write`).
+  - `Spawn`: `spawn` and channels (§8).
+  - `Dom`: drawing pages (§10.4).
+  - These are prelude functions over builtins that leave a string of any length with the
+    host and return its length, so that the guest allocates exactly as much
+    (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
   `Env`, `Spawn`, `Ffi`, `Dom`) are checked. `Panic` and `Diverge` are reserved. They will be
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
@@ -1131,8 +1149,10 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
   call, or a thread that waits for a turn that never comes), the replay stops with `the
   replay diverged from the recording` and says where. This happens when the recording was
   edited, or when a recording is replayed against a different build.
-- *(later)* `Clock`, `Random` and `Env`, once they exist, are recorded the same way.
-  `ayu test` failures save a recording. Replay under greent's M:N scheduler (§8.5). A
+- `Clock`, `Random`, `Env` and `Fs` are recorded the same way. A replay reads no clock,
+  file or variable and writes no file, so a recording of a run that read files replays
+  on a machine without them.
+- *(later)* `ayu test` failures save a recording. Replay under greent's M:N scheduler (§8.5). A
   replay can be paused and inspected at a recorded event.
 
 ## 13. Packages, builds and caching
@@ -1366,7 +1386,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: Perceus, step 3: drop specialization and borrowed parameters
    - remaining: the rest of `String`
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
-   capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
+   capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,
+   `Env`, `Clock` and `Random` offer, recorded for replay (done). Later:
    `restrict`, and capability polymorphism.
 3. **Contracts and holes.**
    - done: `requires` / `ensures` and `where` clauses, checked at run time

@@ -121,6 +121,34 @@ pub enum Builtin {
     /// `dom_value()`: the value of the input of the event being handled
     /// (at most `READ_CAP` bytes), or `""`.
     DomValue,
+    // `Clock`, `Random`, `Env` and `Fs` (SPEC §6.1). A builtin that makes a
+    // string of any length leaves it with the host and returns its length;
+    // `<cap>_take(n)` then makes the string. The prelude wraps them (as
+    // `read_file`, `args`, ...), which is what programs call.
+    /// `now_ms()`: wall-clock time, in milliseconds since 1970.
+    ClockNow,
+    /// `monotonic_ns()`: a clock that never goes back, in nanoseconds.
+    ClockMonotonic,
+    /// `sleep_ms(ms)`
+    ClockSleep,
+    /// `random_bits()`: 64 random bits.
+    RandomBits,
+    /// `arg_count()`: how many arguments the program was given.
+    EnvArgCount,
+    /// `env_arg(i)`: argument `i`; its length.
+    EnvArg,
+    /// `env_lookup(name)`: an environment variable's length, or -1 if unset.
+    EnvLookup,
+    /// `env_take(n)`: the string the last `Env` call left, of length `n`.
+    EnvTake,
+    /// `fs_read(path)`: the file's length, or `-1 - length` of an error message.
+    FsRead,
+    /// `fs_write(path, text)`: 0, or `-1 - length` of an error message.
+    FsWrite,
+    /// `file_exists(path)`
+    FsExists,
+    /// `fs_take(n)`: the string the last `Fs` call left, of length `n`.
+    FsTake,
 }
 
 /// The most bytes of an error message from the host.
@@ -130,7 +158,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 18] = [
+    pub const ALL: [Builtin; 30] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -149,6 +177,18 @@ impl Builtin {
         Builtin::DomClose,
         Builtin::DomCommit,
         Builtin::DomValue,
+        Builtin::ClockNow,
+        Builtin::ClockMonotonic,
+        Builtin::ClockSleep,
+        Builtin::RandomBits,
+        Builtin::EnvArgCount,
+        Builtin::EnvArg,
+        Builtin::EnvLookup,
+        Builtin::EnvTake,
+        Builtin::FsRead,
+        Builtin::FsWrite,
+        Builtin::FsExists,
+        Builtin::FsTake,
     ];
 
     /// The name of the Wasm import.
@@ -172,13 +212,29 @@ impl Builtin {
             Builtin::DomClose => "close",
             Builtin::DomCommit => "commit",
             Builtin::DomValue => "value",
+            Builtin::ClockNow => "now",
+            Builtin::ClockMonotonic => "monotonic",
+            Builtin::ClockSleep => "sleep",
+            Builtin::RandomBits => "bits",
+            Builtin::EnvArgCount => "arg_count",
+            Builtin::EnvArg => "arg",
+            Builtin::EnvLookup => "lookup",
+            Builtin::EnvTake | Builtin::FsTake => "take",
+            Builtin::FsRead => "read",
+            Builtin::FsWrite => "write",
+            Builtin::FsExists => "exists",
         }
+    }
+
+    /// Whether the builtin makes a string the host left: `env_take(n)`.
+    pub fn takes(self) -> bool {
+        matches!(self, Builtin::EnvTake | Builtin::FsTake)
     }
 
     /// Whether the host only reads the builtin's arguments: the caller keeps
     /// its references and drops them after the call.
     pub fn borrows(self) -> bool {
-        self.effect() == Effect::Dom
+        matches!(self.effect(), Effect::Dom | Effect::Env | Effect::Fs)
     }
 
     /// Whether the call may fail: the type checker wraps its result in a
@@ -209,6 +265,8 @@ impl Builtin {
         match self {
             Builtin::Read => (vec![Types::CONN, Types::BOOL, Types::BOOL], Types::BOOL),
             Builtin::NetError | Builtin::DomValue => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
+            // `take(buffer, length)`
+            Builtin::EnvTake | Builtin::FsTake => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
             _ => (self.params(), self.ret()),
         }
     }
@@ -225,6 +283,17 @@ impl Builtin {
             Builtin::DomClose => "dom_close",
             Builtin::DomCommit => "dom_commit",
             Builtin::DomValue => "dom_value",
+            Builtin::ClockNow => "now_ms",
+            Builtin::ClockMonotonic => "monotonic_ns",
+            Builtin::ClockSleep => "sleep_ms",
+            Builtin::RandomBits => "random_bits",
+            Builtin::EnvArg => "env_arg",
+            Builtin::EnvLookup => "env_lookup",
+            Builtin::EnvTake => "env_take",
+            Builtin::FsRead => "fs_read",
+            Builtin::FsWrite => "fs_write",
+            Builtin::FsExists => "file_exists",
+            Builtin::FsTake => "fs_take",
             b => b.name(),
         }
     }
@@ -242,6 +311,15 @@ impl Builtin {
             Builtin::DomAttr => vec![Types::STRING, Types::STRING],
             Builtin::DomOn => vec![Types::STRING, Types::INT],
             Builtin::DomClose | Builtin::DomCommit | Builtin::DomValue => Vec::new(),
+            Builtin::ClockNow
+            | Builtin::ClockMonotonic
+            | Builtin::RandomBits
+            | Builtin::EnvArgCount => Vec::new(),
+            Builtin::ClockSleep | Builtin::EnvArg | Builtin::EnvTake | Builtin::FsTake => {
+                vec![Types::INT]
+            }
+            Builtin::EnvLookup | Builtin::FsRead | Builtin::FsExists => vec![Types::STRING],
+            Builtin::FsWrite => vec![Types::STRING, Types::STRING],
         }
     }
 
@@ -262,7 +340,18 @@ impl Builtin {
             | Builtin::DomOn
             | Builtin::DomText
             | Builtin::DomClose
-            | Builtin::DomCommit => Types::UNIT,
+            | Builtin::DomCommit
+            | Builtin::ClockSleep => Types::UNIT,
+            Builtin::ClockNow
+            | Builtin::ClockMonotonic
+            | Builtin::RandomBits
+            | Builtin::EnvArgCount
+            | Builtin::EnvArg
+            | Builtin::EnvLookup
+            | Builtin::FsRead
+            | Builtin::FsWrite => Types::INT,
+            Builtin::FsExists => Types::BOOL,
+            Builtin::EnvTake | Builtin::FsTake => Types::STRING,
         }
     }
 
@@ -277,6 +366,12 @@ impl Builtin {
             | Builtin::DomClose
             | Builtin::DomCommit
             | Builtin::DomValue => Effect::Dom,
+            Builtin::ClockNow | Builtin::ClockMonotonic | Builtin::ClockSleep => Effect::Clock,
+            Builtin::RandomBits => Effect::Random,
+            Builtin::EnvArgCount | Builtin::EnvArg | Builtin::EnvLookup | Builtin::EnvTake => {
+                Effect::Env
+            }
+            Builtin::FsRead | Builtin::FsWrite | Builtin::FsExists | Builtin::FsTake => Effect::Fs,
             _ => Effect::Net,
         }
     }

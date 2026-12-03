@@ -24,7 +24,14 @@
 //! and is advanced with an atomic add. A task is a heap object:
 //! `[0] state (0 running, 1 done) | [8] which function | [16] result | [24..] arguments`.
 //! `wasi_thread_start` calls the function, stores the result, sets the state
-//! and wakes any `join` waiting on it.
+//! and wakes any `join` waiting on it. Modules that use channels but never
+//! spawn get the shared memory without the thread imports.
+//!
+//! A channel is a ring buffer behind a lock:
+//! `[0] lock | [4] slots | [8] unbuffered | [16] received (i64) | [24] sent (i64) | [32..] slots`.
+//! The two counters only grow; a waiter sleeps on one of them with
+//! `memory.atomic.wait64` until it changes. An unbuffered channel has one slot,
+//! and `send` also waits until its value has been received.
 //!
 //! A function with `ensures` clauses is split in two: the exported/called
 //! function checks `requires`, calls the body as a separate function (so an
@@ -50,6 +57,13 @@ const TASK_STATE: u32 = 0;
 const TASK_CASE: u32 = 8;
 const TASK_RESULT: u32 = 16;
 const TASK_ARGS: u32 = 24;
+const CHAN_LOCK: u32 = 0;
+const CHAN_SLOTS: u32 = 4;
+const CHAN_UNBUFFERED: u32 = 8;
+const CHAN_HEAD: u32 = 16;
+const CHAN_TAIL: u32 = 24;
+const CHAN_BUF: u32 = 32;
+
 /// How long `join` sleeps between checks, in nanoseconds. Waking is by
 /// `notify`; the timeout only lets the host stop a waiting thread.
 const JOIN_WAIT_NS: i64 = 10_000_000;
@@ -140,11 +154,15 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     for f in &program.funcs {
         collect_spawns(&f.body, &mut spawn_targets);
     }
-    let threaded = !spawn_targets.is_empty();
-    let thread_spawn = threaded.then(|| {
+    let spawns = !spawn_targets.is_empty();
+    let threaded = program.funcs.iter().any(|f| uses_threads(&f.body));
+    let thread_spawn = spawns.then(|| {
         // Bool is an i32, so this is the type (i32) -> i32.
         let ty = add_type(&mut types, &[Types::BOOL], Types::BOOL);
         imports.import("wasi", "thread-spawn", EntityType::Function(ty));
+        used_builtins.len() as u32
+    });
+    if threaded {
         imports.import(
             "env",
             "memory",
@@ -156,9 +174,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                 page_size_log2: None,
             }),
         );
-        used_builtins.len() as u32
-    });
-    let mut import_count = used_builtins.len() as u32 + u32::from(threaded);
+    }
+    let mut import_count = used_builtins.len() as u32 + u32::from(spawns);
 
     // Trace points call `ayu:trace.enter(site)` / `exit(site)`, with one site
     // per function instance.
@@ -282,7 +299,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         functions.function(*ty);
         codes.function(body);
     }
-    if threaded {
+    if spawns {
         let index = alloc_index + 1 + inner_bodies.len() as u32;
         let ty = add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::UNIT);
         functions.function(ty);
@@ -301,7 +318,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     for b in &used_builtins {
         name(&format!("{}.{}", b.effect().import_module(), b.name()));
     }
-    if threaded {
+    if spawns {
         name("wasi.thread-spawn");
     }
     if trace.is_some() {
@@ -315,7 +332,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     for (_, _, n) in &inner_bodies {
         name(n);
     }
-    if threaded {
+    if spawns {
         name("wasi_thread_start");
     }
     let mut name_section = NameSection::new();
@@ -477,6 +494,20 @@ fn shared_alloc_function() -> Function {
     f
 }
 
+/// True if `e` needs the shared memory: it spawns, joins or uses a channel.
+pub fn uses_threads(e: &TExpr) -> bool {
+    let mut found = matches!(
+        e.kind,
+        TExprKind::Spawn { .. }
+            | TExprKind::Join { .. }
+            | TExprKind::ChanNew { .. }
+            | TExprKind::Send { .. }
+            | TExprKind::Recv { .. }
+    );
+    for_each_child_ref(e, &mut |c| found |= uses_threads(c));
+    found
+}
+
 /// The distinct functions that `spawn` runs, in order of first appearance.
 fn collect_spawns(e: &TExpr, out: &mut Vec<usize>) {
     if let TExprKind::Spawn {
@@ -568,6 +599,77 @@ impl Ctx<'_> {
             .filter(|t| self.vt(**t).is_none())
             .count();
         i - units as u32
+    }
+
+    /// Takes the lock of the channel in local `ch`.
+    fn lock(&self, s: &mut InstructionSink<'_>, ch: u32) {
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(ch)
+            .i32_const(0)
+            .i32_const(1)
+            .i32_atomic_rmw_cmpxchg(mem(CHAN_LOCK, 2))
+            .i32_eqz()
+            .br_if(1);
+        s.local_get(ch)
+            .i32_const(1)
+            .i64_const(JOIN_WAIT_NS)
+            .memory_atomic_wait32(mem(CHAN_LOCK, 2))
+            .drop()
+            .br(0);
+        s.end().end();
+    }
+
+    fn unlock(&self, s: &mut InstructionSink<'_>, ch: u32) {
+        s.local_get(ch)
+            .i32_const(0)
+            .i32_atomic_store(mem(CHAN_LOCK, 2));
+        s.local_get(ch)
+            .i32_const(1)
+            .memory_atomic_notify(mem(CHAN_LOCK, 2))
+            .drop();
+    }
+
+    /// Pushes the address of the slot for counter `counter` of channel `ch`
+    /// (the address plus `CHAN_BUF` is the slot).
+    fn slot(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32) {
+        s.local_get(ch);
+        s.local_get(ch)
+            .i64_atomic_load(mem(counter, 3))
+            .local_get(ch)
+            .i64_load32_u(mem(CHAN_SLOTS, 2))
+            .i64_rem_u()
+            .i32_wrap_i64()
+            .i32_const(3)
+            .i32_shl()
+            .i32_add();
+    }
+
+    /// Sleeps until channel counter `counter` differs from the i64 in local `seen`.
+    fn wait_counter(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32, seen: u32) {
+        s.local_get(ch)
+            .local_get(seen)
+            .i64_const(JOIN_WAIT_NS)
+            .memory_atomic_wait64(mem(counter, 3))
+            .drop();
+    }
+
+    /// Adds one to channel counter `counter`, leaving the new value in local `out`,
+    /// and wakes everyone waiting on it. Must hold the lock.
+    fn bump_counter(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32, out: u32) {
+        s.local_get(ch)
+            .local_get(ch)
+            .i64_atomic_load(mem(counter, 3))
+            .i64_const(1)
+            .i64_add()
+            .local_tee(out)
+            .i64_atomic_store(mem(counter, 3));
+    }
+
+    fn notify(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32) {
+        s.local_get(ch)
+            .i32_const(-1)
+            .memory_atomic_notify(mem(counter, 2)) // notify always takes 4-byte alignment
+            .drop();
     }
 
     /// `wasi_thread_start(tid, task)`: runs the task's function with its
@@ -831,6 +933,139 @@ impl Ctx<'_> {
                 s.if_(BlockType::Empty).unreachable().end();
                 s.local_get(tmp);
             }
+            TExprKind::ChanNew {
+                capacity,
+                site,
+                cap,
+                tmp,
+            } => {
+                let (cap, tmp) = (self.local(*cap), self.local(*tmp));
+                self.expr(s, capacity);
+                s.local_tee(cap).i64_const(0).i64_lt_s();
+                s.local_get(cap)
+                    .i64_const(crate::typeck::MAX_CHAN_CAPACITY)
+                    .i64_gt_s()
+                    .i32_or();
+                s.if_(BlockType::Empty);
+                self.fail(s, *site);
+                s.end();
+                // An unbuffered channel has one slot.
+                let slots = |s: &mut InstructionSink<'_>| {
+                    s.local_get(cap).i64_eqz();
+                    s.if_(BlockType::Result(ValType::I32));
+                    s.i32_const(1);
+                    s.else_();
+                    s.local_get(cap).i32_wrap_i64();
+                    s.end();
+                };
+                slots(s);
+                s.i32_const(3)
+                    .i32_shl()
+                    .i32_const(CHAN_BUF as i32)
+                    .i32_add()
+                    .call(self.alloc_index)
+                    .local_tee(tmp);
+                slots(s);
+                s.i32_store(mem(CHAN_SLOTS, 2));
+                s.local_get(tmp)
+                    .local_get(cap)
+                    .i64_eqz()
+                    .i32_store(mem(CHAN_UNBUFFERED, 2));
+                s.local_get(tmp);
+            }
+            TExprKind::Send { chan, value, tmps } => {
+                let [ch, val, n] = tmps.map(|t| self.local(t));
+                let has_value = self.vt(value.ty).is_some();
+                self.expr(s, chan);
+                s.local_set(ch);
+                self.expr(s, value);
+                if has_value {
+                    s.local_set(val);
+                }
+                s.block(BlockType::Empty).loop_(BlockType::Empty);
+                self.lock(s, ch);
+                // sent - received < slots: there is room
+                s.local_get(ch)
+                    .i64_atomic_load(mem(CHAN_TAIL, 3))
+                    .local_get(ch)
+                    .i64_atomic_load(mem(CHAN_HEAD, 3))
+                    .i64_sub()
+                    .local_get(ch)
+                    .i64_load32_u(mem(CHAN_SLOTS, 2))
+                    .i64_lt_u();
+                s.if_(BlockType::Empty);
+                self.slot(s, ch, CHAN_TAIL);
+                if has_value {
+                    s.local_get(val);
+                }
+                self.store(s, value.ty, CHAN_BUF);
+                self.bump_counter(s, ch, CHAN_TAIL, n);
+                self.unlock(s, ch);
+                self.notify(s, ch, CHAN_TAIL);
+                s.br(2);
+                s.end();
+                // Full: sleep until something is received.
+                s.local_get(ch)
+                    .i64_atomic_load(mem(CHAN_HEAD, 3))
+                    .local_set(n);
+                self.unlock(s, ch);
+                self.wait_counter(s, ch, CHAN_HEAD, n);
+                s.br(0);
+                s.end().end();
+                // Unbuffered: wait until this value (number n) has been received.
+                s.local_get(ch).i32_load(mem(CHAN_UNBUFFERED, 2));
+                s.if_(BlockType::Empty);
+                s.block(BlockType::Empty).loop_(BlockType::Empty);
+                s.local_get(ch)
+                    .i64_atomic_load(mem(CHAN_HEAD, 3))
+                    .local_get(n)
+                    .i64_ge_u()
+                    .br_if(1);
+                s.local_get(ch)
+                    .local_get(ch)
+                    .i64_atomic_load(mem(CHAN_HEAD, 3))
+                    .i64_const(JOIN_WAIT_NS)
+                    .memory_atomic_wait64(mem(CHAN_HEAD, 3))
+                    .drop()
+                    .br(0);
+                s.end().end();
+                s.end();
+            }
+            TExprKind::Recv { chan, tmps } => {
+                let [ch, val, n] = tmps.map(|t| self.local(t));
+                let has_value = self.vt(e.ty).is_some();
+                self.expr(s, chan);
+                s.local_set(ch);
+                s.block(BlockType::Empty).loop_(BlockType::Empty);
+                self.lock(s, ch);
+                s.local_get(ch)
+                    .i64_atomic_load(mem(CHAN_TAIL, 3))
+                    .local_get(ch)
+                    .i64_atomic_load(mem(CHAN_HEAD, 3))
+                    .i64_ne();
+                s.if_(BlockType::Empty);
+                self.slot(s, ch, CHAN_HEAD);
+                self.load(s, e.ty, CHAN_BUF);
+                if has_value {
+                    s.local_set(val);
+                }
+                self.bump_counter(s, ch, CHAN_HEAD, n);
+                self.unlock(s, ch);
+                self.notify(s, ch, CHAN_HEAD);
+                s.br(2);
+                s.end();
+                // Empty: sleep until something is sent.
+                s.local_get(ch)
+                    .i64_atomic_load(mem(CHAN_TAIL, 3))
+                    .local_set(n);
+                self.unlock(s, ch);
+                self.wait_counter(s, ch, CHAN_TAIL, n);
+                s.br(0);
+                s.end().end();
+                if has_value {
+                    s.local_get(val);
+                }
+            }
             TExprKind::Join { task, tmp } => {
                 let tmp = self.local(*tmp);
                 self.expr(s, task);
@@ -1001,5 +1236,8 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::Assert { cond, values, .. } => uses_builtin(cond, b) || any(values),
         TExprKind::Spawn { args, .. } => any(args),
         TExprKind::Join { task, .. } => uses_builtin(task, b),
+        TExprKind::ChanNew { capacity, .. } => uses_builtin(capacity, b),
+        TExprKind::Send { chan, value, .. } => uses_builtin(chan, b) || uses_builtin(value, b),
+        TExprKind::Recv { chan, .. } => uses_builtin(chan, b),
     }
 }

@@ -322,9 +322,13 @@ with the prompt features in §11.
 let t: Task[Int] = spawn compute(42)  // starts a new guest thread
 let v = t.join()                      // blocks until it finishes
 
-let (tx, rx) = chan[Int](capacity: 16)
-spawn { for i in 0..10 { tx.send(i) }; tx.close() }
-for v in rx { print(v) }              // iterating ends when the channel is closed
+let ch: Chan[Int] = chan(16)          // capacity 16; chan(0) is unbuffered
+spawn produce(ch)
+let v = ch.recv()                     // waits while the channel is empty
+ch.send(v + 1)                        // waits while it is full
+
+spawn { for i in 0..10 { ch.send(i) }; ch.close() }
+for v in ch { print(v) }              // iterating ends when the channel is closed
 
 select {
   v = rx1.recv() => handle(v)
@@ -332,6 +336,10 @@ select {
   timeout(100.ms) => retry()
 }
 ```
+
+A channel is one value that both sends and receives, as in Go; the element type is
+inferred from its uses. A send on an unbuffered channel returns once a receiver has taken
+the value. The name `spawn` stays (rather than Go's `go`): an ayu is a fish, and fish spawn.
 
 ### 8.2 Structured concurrency
 
@@ -366,19 +374,32 @@ task.
   parks the fiber, not the OS thread.
 - Thread creation goes through a single internal interface, so the backend can move to the
   shared-everything-threads `thread.spawn` once it is standardized.
-- **Implemented so far:** `spawn f(args)` on a call to a function of the program, giving a
-  `Task[T]`, and `join(task)`, the function form of `task.join()` until methods exist
-  (step 9). Joining a task again returns the same result. `spawn` needs `Spawn`; `join`
-  needs no capability. Blocks after `spawn`, `scope`, `Chan` and the rest of §8.1 come next.
-- **Module layout.** Only modules that use `spawn` take the wasi-threads form, so other
-  modules are unchanged. They import a shared memory as `env.memory` (and still export it
-  as `memory`), import `wasi.thread-spawn` and export `wasi_thread_start`. These names come
+- **Implemented so far:**
+  - `spawn f(args)` on a call to a function of the program, giving a `Task[T]`, and
+    `task.join()`. Joining a task again returns the same result. `spawn` needs `Spawn`;
+    `join` needs no capability.
+  - `chan(capacity)`, `ch.send(v)` and `ch.recv()`, all needing `Spawn`. A capacity
+    outside `0..=16777216` fails like a broken `requires` of `chan`.
+  - `Task` and `Chan` have the only methods so far; methods on user types come with
+    traits (step 9).
+  - Next: `close` and `for v in ch` (which need `Option`), `select`, `scope`, and blocks
+    after `spawn` (which need closures). A program in which every thread waits forever
+    hangs for now; the deterministic scheduler (§8.5) will report it as a deadlock.
+- **Module layout.** Only modules that use threads or channels take the wasi-threads form,
+  so other modules are unchanged. They import a shared memory as `env.memory` (and still
+  export it as `memory`). Modules that `spawn` also import `wasi.thread-spawn` and export
+  `wasi_thread_start`. These names come
   from wasi-threads rather than the `ayu:<capability>` scheme, so any wasi-threads host can
   run the module. The heap's bump offset moves from a global, which is per instance and so
   per thread, to address 0, and allocation takes it with an atomic add. A task is a heap
   object: `[0] state | [8] function | [16] result | [24..] arguments`. `wasi_thread_start`
   calls the function, stores the result, sets the state and wakes `join` with
   `memory.atomic.notify`. `join` waits with `memory.atomic.wait32`.
+- **Channels** are ring buffers behind a lock: `[0] lock | [4] slots | [8] unbuffered |
+  [16] received | [24] sent | [32..] slots`. The two 64-bit counters only grow, so a
+  waiter sleeps with `memory.atomic.wait64` until the counter it watches changes. An
+  unbuffered channel has one slot, and its `send` also waits until the receive count
+  passes its own value.
 - **Ending a run.** When the called function returns, tasks still running are stopped, as
   in Go when `main` returns. When a task fails (a trap, a contract or a hole), the whole
   run fails with `a spawned task failed: ...` and every other thread is stopped. `ayu run`
@@ -859,7 +880,8 @@ shows what makes the language different. The features are then deepened afterwar
 6. **Threads.**
    - done: shared memory and the wasi-threads module layout, `spawn f(x)`, `Task` and
      `join`, failures in tasks, and running threads under Wasmtime
-   - `scope`, `Chan`, `select`, `Mutex` and `Atomic`
+   - done: `Chan` with `chan(capacity)`, `send` and `recv`, buffered and unbuffered
+   - `close` and `for v in ch`, `scope`, `select`, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
    - the deterministic test shim, with record, replay and exploration (§8.5)

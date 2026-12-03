@@ -172,13 +172,14 @@ fn shared_memory_import(module: &Module) -> Option<MemoryType> {
     })
 }
 
-/// True if the module imports `wasi.thread-spawn`.
+/// True if the module imports a shared memory (wasi-threads), with or without
+/// `wasi.thread-spawn`.
 fn uses_threads(wasm: &[u8]) -> bool {
     wasmparser::Parser::new(0).parse_all(wasm).any(|p| match p {
-        Ok(wasmparser::Payload::ImportSection(r)) => r
-            .into_imports()
-            .flatten()
-            .any(|i| i.module == "wasi" && i.name == "thread-spawn"),
+        Ok(wasmparser::Payload::ImportSection(r)) => r.into_imports().flatten().any(|i| {
+            matches!(i.ty, wasmparser::TypeRef::Memory(m) if m.shared)
+                || (i.module == "wasi" && i.name == "thread-spawn")
+        }),
         _ => false,
     })
 }

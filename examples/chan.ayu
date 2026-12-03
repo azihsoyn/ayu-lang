@@ -1,0 +1,61 @@
+// Channels: `chan(capacity)` makes a `Chan[T]`. `send` waits while the buffer
+// is full, and `recv` waits while it is empty. `chan(0)` is unbuffered: `send`
+// returns once a receiver has taken the value, as in Go.
+
+fn produce(out: Chan[Int], n: Int) with Spawn {
+  var i = 1
+  while i <= n {
+    out.send(i * i)
+    i = i + 1
+  }
+}
+
+// Sums `n` values from `input`, then reports the sum on `done`.
+fn consume(input: Chan[Int], n: Int, done: Chan[Int]) with Spawn {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + input.recv()
+    i = i + 1
+  }
+  done.send(total)
+}
+
+// A pipeline: one stage squares numbers, two workers share the sums.
+pub fn main() with Stdio, Spawn {
+  let squares = chan(4)
+  let done = chan(0)
+  spawn produce(squares, 100)
+  spawn consume(squares, 50, done)
+  spawn consume(squares, 50, done)
+  print(done.recv() + done.recv())   // 1^2 + ... + 100^2 = 338350
+
+  // Ping-pong over unbuffered channels.
+  let ping = chan(0)
+  let pong = chan(0)
+  spawn echo(ping, pong, 3)
+  var i = 0
+  while i < 3 {
+    ping.send(i)
+    print(pong.recv())
+    i = i + 1
+  }
+}
+
+fn echo(input: Chan[Int], output: Chan[Int], n: Int) with Spawn {
+  var i = 0
+  while i < n {
+    output.send(input.recv() * 10)
+    i = i + 1
+  }
+}
+
+test "a buffered channel keeps order" with Spawn {
+  let c = chan(3)
+  c.send(1)
+  c.send(2)
+  c.send(3)
+  assert_eq(c.recv(), 1)
+  assert_eq(c.recv(), 2)
+  assert_eq(c.recv(), 3)
+}

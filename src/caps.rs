@@ -26,11 +26,13 @@ pub fn report(program: &TProgram) -> String {
     }
     let mut imports = BTreeSet::new();
     let mut spawns = false;
+    let mut threaded = false;
     for f in &program.funcs {
         collect_builtins(&f.body, &mut imports);
         spawns |= uses_spawn(&f.body);
+        threaded |= crate::codegen::uses_threads(&f.body);
     }
-    if imports.is_empty() && !spawns {
+    if imports.is_empty() && !threaded {
         out.push_str("\nimports: none (the module cannot touch the outside world)\n");
     } else {
         out.push_str("\nimports:\n");
@@ -44,9 +46,11 @@ pub fn report(program: &TProgram) -> String {
             )
             .unwrap();
         }
+        // wasi-threads fixes these names, so any wasi-threads host can run the module.
         if spawns {
-            // wasi-threads fixes these names, so any wasi-threads host can run the module.
             out.push_str("  wasi.thread-spawn  (Spawn)\n");
+        }
+        if threaded {
             out.push_str("  env.memory  (shared memory, one per run)\n");
         }
     }

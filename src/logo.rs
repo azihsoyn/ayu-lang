@@ -1,4 +1,4 @@
-//! The Ayu logo as text art for the terminal: the fish of assets/logo/ayu.svg, swimming level.
+//! The Ayu logo as text art for the terminal: a simpler drawing of the fish of assets/logo/.
 
 use std::io::IsTerminal;
 

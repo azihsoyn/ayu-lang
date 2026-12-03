@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Ayu">
+  <title>Ayu</title>
+  <!-- Fins first, so the body covers their bases. -->
+  <path d="M21 26.5 C22.5 20 26 17.5 29 17.5 L32.5 26.5 Z" fill="#C9A227"/>
+  <path d="M38.5 26.6 L41.5 23.5 L42.5 27.6 Z" fill="#C9A227"/>
+  <path d="M47 30 L59 21.5 L54.5 32 L59 42.5 L47 34 Z" fill="#C9A227"/>
+  <!-- Body, and the olive back over it. -->
+  <path d="M4 32 C11 25.5 27 23.5 41 27 L48 29.5 L48 34.5 L41 37 C27 40.5 11 38.5 4 32 Z" fill="#A3BFD1"/>
+  <path d="M4 32 C11 25.5 27 23.5 41 27 L48 29.5 L48 31.3 C34 29.2 17 29.5 4 32 Z" fill="#7A8A2E"/>
+  <!-- The yellow spot behind the gill, the gill line and the eye. -->
+  <ellipse cx="19" cy="30.4" rx="3.2" ry="1.8" fill="#F5C842"/>
+  <path d="M13.5 27.8 Q15.5 32 13.5 36.4" fill="none" stroke="#24434F" stroke-width="1.1" stroke-linecap="round"/>
+  <circle cx="9.5" cy="31" r="1.6" fill="#24434F"/>
+</svg>

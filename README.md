@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo/ayu.svg" alt="Ayu logo: a sweetfish" width="128" height="128"></p>
+
 # Ayu
 
 A functional, verification-oriented programming language that compiles to WebAssembly, with
@@ -12,6 +14,7 @@ like code that may only touch what its declared capabilities allow.
 
 The compiler is written in Rust and emits Wasm binaries directly (no LLVM, no WAT step).
 The syntax is provisional.
+`ayu version` (or `cargo run -- version`) prints the logo and the version.
 
 ## Example
 

@@ -124,11 +124,13 @@ fn scan_string(src: &str, mut i: usize, span: Span) -> Result<(String, usize, bo
                     Some(b'\\') => '\\',
                     Some(b'n') => '\n',
                     Some(b't') => '\t',
+                    Some(b'r') => '\r',
+                    Some(b'0') => '\0',
                     Some(b'$') => '$',
                     _ => {
                         return Err(CompileError::new(
                             span,
-                            "unknown escape in string literal; use \\\", \\\\, \\n, \\t or \\$",
+                            "unknown escape in string literal; use \\\", \\\\, \\n, \\r, \\t, \\0 or \\$",
                         ));
                     }
                 };

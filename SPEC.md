@@ -86,9 +86,14 @@ toolchain command is `ayu`.
 **`String` implemented so far:** literals with interpolation of `Int`, `Bool` and `String`
 values; `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on `Int`,
 `Bool` and `String`; `print(String)`; and `assert_eq` on strings, which shows both sides
-as quoted text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
+as quoted text. Methods for parsing text: `find(p) -> Option[Int]`, `contains(p)`,
+`starts_with(p)`, `ends_with(p)`, `slice(from, to)` (byte offsets, clamped to the string,
+so it never fails), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (an optional
+sign and decimal digits, within `Int`). Byte offsets can split a UTF-8 character; `Char`
+iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
-are never freed. Next: slicing, iteration by `Char`, and `Char` and `Float` themselves.
+are never freed. Next: `split` (with a built-in `List`), iteration by `Char`, and `Char` and `Float`
+themselves.
 
 User-defined types:
 

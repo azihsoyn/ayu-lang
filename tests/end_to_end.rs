@@ -1681,7 +1681,7 @@ fn string_errors() {
     assert!(compile_err(r#"fn f() -> Bool = "a" < "b""#).contains("expected Int"));
     assert!(
         compile_err(r#"fn f() -> Int = "a".size()"#)
-            .contains("type String has no method 'size'; it has len() and to_string()")
+            .contains("type String has no method 'size'; it has len(), find(s)")
     );
     assert!(compile_err(r#"fn f() -> String = "a \q""#).contains("unknown escape"));
     assert!(
@@ -2064,4 +2064,54 @@ fn net_errors() {
         wasm("pub fn f() -> Int with Net { let a = listen(0)\n let b = listen(a.port())\n 1 }");
     let err = run(&wasm, "f", &[], false).unwrap_err().to_string();
     assert!(err.contains("listen on port"), "{err}");
+}
+
+// ------------------------------------------------------- string methods
+
+#[test]
+fn string_methods() {
+    let src = std::fs::read_to_string("tests/data/strings_ops.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "Some(3)",
+            "Some(14)",
+            "None",
+            "Some(0)",
+            "None",
+            "true",
+            "true",
+            "true",
+            "false",
+            "true",
+            "false",
+            "[el]",
+            "[hello]",
+            "[]",
+            "[padded]",
+            "[]",
+            "Some(42)",
+            "Some(-17)",
+            "Some(8)",
+            "Some(9223372036854775807)",
+            "Some(-9223372036854775808)",
+            "None",
+            "None",
+            "None",
+            "None",
+            "None",
+            "None",
+        ]
+    );
+    // Every helper drops its arguments: memory stays the same.
+    let wasm = wasm(&src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 100);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 20_000);
+    assert_eq!((small, large), (4950, 199_990_000));
+    assert_eq!(pages_small, pages_large);
+    let err = compile_err(r#"fn f() -> Int = "a".find(1)"#);
+    assert!(err.contains("expected String, found Int"), "{err}");
+    let err = compile_err(r#"fn f() -> Int = "a".size()"#);
+    assert!(err.contains("it has len(), find(s)"), "{err}");
 }

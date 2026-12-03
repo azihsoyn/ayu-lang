@@ -316,6 +316,24 @@ pub struct TExpr {
     pub span: Span,
 }
 
+/// The string helpers behind `String` methods. `find` and `to_int`, which
+/// return an `Option`, are built from them by the type checker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrOp {
+    /// `(s, p) -> Int`: the byte offset of the first `p` in `s`, or -1.
+    Find,
+    /// `(s, from, to) -> String`: bytes `from..to`, clamped to the string.
+    Slice,
+    StartsWith,
+    EndsWith,
+    /// `(s) -> String` without ASCII whitespace at either end.
+    Trim,
+    /// `(s) -> Bool`: whether `s` is a decimal `Int` (optional sign).
+    IsInt,
+    /// `(s) -> Int`: the value of a string `IsInt` accepts.
+    ParseInt,
+}
+
 #[derive(Debug)]
 pub enum TExprKind {
     Int(i64),
@@ -338,6 +356,9 @@ pub enum TExprKind {
         offset: u32,
     },
     Block(Vec<TExpr>, Option<Box<TExpr>>),
+    /// A string operation, done by a helper function that takes owned
+    /// references to its string arguments.
+    StrOp(StrOp, Vec<TExpr>),
     If(Box<TExpr>, Box<TExpr>, Option<Box<TExpr>>),
     While(Box<TExpr>, Box<TExpr>),
     Match {
@@ -992,7 +1013,9 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             f(l);
             f(r);
         }
-        TExprKind::Call(_, xs) | TExprKind::Alloc { fields: xs, .. } => xs.iter_mut().for_each(f),
+        TExprKind::Call(_, xs) | TExprKind::Alloc { fields: xs, .. } | TExprKind::StrOp(_, xs) => {
+            xs.iter_mut().for_each(f)
+        }
         TExprKind::Block(xs, tail) => {
             xs.iter_mut().for_each(&mut *f);
             if let Some(t) = tail {
@@ -1059,7 +1082,9 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             f(l);
             f(r);
         }
-        TExprKind::Call(_, xs) | TExprKind::Alloc { fields: xs, .. } => xs.iter().for_each(f),
+        TExprKind::Call(_, xs) | TExprKind::Alloc { fields: xs, .. } | TExprKind::StrOp(_, xs) => {
+            xs.iter().for_each(f)
+        }
         TExprKind::Block(xs, tail) => {
             xs.iter().for_each(&mut *f);
             if let Some(t) = tail {
@@ -1683,6 +1708,111 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     // ------------------------------------------------------ scopes
 
+    /// `Some(value)` or `None` of type `Option[inner]`.
+    fn option(&mut self, inner: Ty, value: Option<TExpr>, span: Span) -> TExpr {
+        let ty = self.types.intern(TyKind::Adt(OPTION, vec![inner]));
+        let tmp = self.new_local(ty, None, span);
+        TExpr {
+            kind: TExprKind::Alloc {
+                tmp,
+                tag: Some(value.is_some() as i32),
+                fields: value.into_iter().collect(),
+            },
+            ty,
+            span,
+        }
+    }
+
+    /// The `String` methods done by helpers (see [`StrOp`]).
+    fn string_method(
+        &mut self,
+        obj: TExpr,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let e = |kind, ty| TExpr { kind, ty, span };
+        let local = |i: u32, ty| TExpr {
+            kind: TExprKind::Local(i),
+            ty,
+            span,
+        };
+        let op = |op, args, ty| TExpr {
+            kind: TExprKind::StrOp(op, args),
+            ty,
+            span,
+        };
+        Ok(match method {
+            "find" | "contains" => {
+                let mut all = vec![obj];
+                all.extend(self.args(method, &[Types::STRING], args, span)?);
+                let at = op(StrOp::Find, all, Types::INT);
+                if method == "contains" {
+                    let zero = e(TExprKind::Int(0), Types::INT);
+                    return Ok(e(
+                        TExprKind::Binary(BinOp::Ge, Box::new(at), Box::new(zero)),
+                        Types::BOOL,
+                    ));
+                }
+                // { let i = find(s, p); if i < 0 { None } else { Some(i) } }
+                let i = self.new_local(Types::INT, None, span);
+                let set = e(TExprKind::SetLocal(i, Box::new(at)), Types::UNIT);
+                let neg = e(
+                    TExprKind::Binary(
+                        BinOp::Lt,
+                        Box::new(local(i, Types::INT)),
+                        Box::new(e(TExprKind::Int(0), Types::INT)),
+                    ),
+                    Types::BOOL,
+                );
+                let none = self.option(Types::INT, None, span);
+                let some = self.option(Types::INT, Some(local(i, Types::INT)), span);
+                let ty = none.ty;
+                let pick = e(
+                    TExprKind::If(Box::new(neg), Box::new(none), Some(Box::new(some))),
+                    ty,
+                );
+                e(TExprKind::Block(vec![set], Some(Box::new(pick))), ty)
+            }
+            "starts_with" | "ends_with" => {
+                let mut all = vec![obj];
+                all.extend(self.args(method, &[Types::STRING], args, span)?);
+                let kind = if method == "starts_with" {
+                    StrOp::StartsWith
+                } else {
+                    StrOp::EndsWith
+                };
+                op(kind, all, Types::BOOL)
+            }
+            "slice" => {
+                let mut all = vec![obj];
+                all.extend(self.args(method, &[Types::INT, Types::INT], args, span)?);
+                op(StrOp::Slice, all, Types::STRING)
+            }
+            "trim" => {
+                self.args(method, &[], args, span)?;
+                op(StrOp::Trim, vec![obj], Types::STRING)
+            }
+            "to_int" => {
+                self.args(method, &[], args, span)?;
+                // { let t = s; if is_int(t) { Some(parse_int(t)) } else { None } }
+                let t = self.new_local(Types::STRING, None, span);
+                let set = e(TExprKind::SetLocal(t, Box::new(obj)), Types::UNIT);
+                let ok = op(StrOp::IsInt, vec![local(t, Types::STRING)], Types::BOOL);
+                let value = op(StrOp::ParseInt, vec![local(t, Types::STRING)], Types::INT);
+                let some = self.option(Types::INT, Some(value), span);
+                let none = self.option(Types::INT, None, span);
+                let ty = none.ty;
+                let pick = e(
+                    TExprKind::If(Box::new(ok), Box::new(some), Some(Box::new(none))),
+                    ty,
+                );
+                e(TExprKind::Block(vec![set], Some(Box::new(pick))), ty)
+            }
+            _ => unreachable!("not a string helper method: {method}"),
+        })
+    }
+
     fn new_local(&mut self, ty: Ty, name: Option<&str>, span: Span) -> u32 {
         self.cur.local_types.push(ty);
         self.cur.local_info.push((name.map(str::to_string), span));
@@ -1974,10 +2104,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             span,
                         });
                     }
+                    "find" | "contains" | "starts_with" | "ends_with" | "slice" | "trim"
+                    | "to_int"
+                        if oty == Types::STRING =>
+                    {
+                        return self.string_method(obj, method, args, span);
+                    }
                     _ if primitive => {
                         let n = self.name(oty);
                         let has = if oty == Types::STRING {
-                            "len() and to_string()"
+                            "len(), find(s), contains(s), starts_with(s), ends_with(s), slice(from, to), trim(), to_int() and to_string()"
                         } else {
                             "to_string()"
                         };

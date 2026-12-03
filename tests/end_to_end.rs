@@ -2181,3 +2181,36 @@ fn http_example_serves_requests() {
     let (result, _) = server.join().unwrap().unwrap();
     assert_eq!(result, Some(n));
 }
+
+#[test]
+fn deadlock_reports_name_failed_tasks() {
+    // The task that main waits for failed: the report says so, instead of
+    // leaving only "main waits".
+    let src = r#"
+fn bad(c: Chan[Int]) with Spawn {
+  assert(1 == 2)
+  c.send(1)
+}
+test "waits for a failed task" with Spawn {
+  let c = chan(0)
+  spawn bad(c)
+  assert_eq(c.recv(), 1)
+}
+"#;
+    let wasm = ayu::compile_tests(src).unwrap();
+    let r = ayu::runtime::run_tests_with(
+        &wasm,
+        "",
+        ayu::runtime::TestOptions {
+            seed: 1,
+            explore: 10,
+        },
+    )
+    .remove(0);
+    assert_eq!(
+        r.failure.as_deref(),
+        Some(
+            "deadlock: every task is waiting (main waits to receive from an empty channel in test \"waits for a failed task\"; task 1 failed: assertion failed at 3:3 in 'bad')"
+        )
+    );
+}

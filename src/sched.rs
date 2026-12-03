@@ -23,6 +23,9 @@ enum State {
         what: String,
     },
     Done,
+    /// Ended by a failure, which deadlock reports mention: the tasks left
+    /// waiting were probably waiting for it.
+    Failed(String),
 }
 
 #[derive(Debug)]
@@ -98,10 +101,14 @@ impl Sched {
         }
     }
 
-    /// Thread `me` has ended; another one runs.
-    pub fn finish(&self, me: u32) {
+    /// Thread `me` has ended, with `failure` if it failed; another one runs.
+    pub fn finish(&self, me: u32, failure: Option<&str>) {
         let mut g = self.lock();
-        g.threads.insert(me, State::Done);
+        let state = match failure {
+            Some(f) => State::Failed(f.to_string()),
+            None => State::Done,
+        };
+        g.threads.insert(me, state);
         self.pick(&mut g);
     }
 
@@ -127,8 +134,9 @@ impl Sched {
             .filter(|(_, s)| matches!(s, State::Runnable))
             .map(|(t, _)| *t)
             .collect();
-        if runnable.is_empty() {
-            let waiting: Vec<String> = g
+        if runnable.is_empty() && !g.aborted {
+            // (After an abort, threads stop: that is not a deadlock.)
+            let mut waiting: Vec<String> = g
                 .threads
                 .iter()
                 .filter_map(|(t, s)| match s {
@@ -137,6 +145,10 @@ impl Sched {
                 })
                 .collect();
             if !waiting.is_empty() {
+                waiting.extend(g.threads.iter().filter_map(|(t, s)| match s {
+                    State::Failed(f) => Some(format!("{} failed: {f}", thread_name(*t))),
+                    _ => None,
+                }));
                 g.deadlock = Some(format!(
                     "deadlock: every task is waiting ({})",
                     waiting.join("; ")

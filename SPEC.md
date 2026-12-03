@@ -545,6 +545,9 @@ Ordinary builds do not include the shim and pay nothing for it.
 - Deadlocks: when no thread can run, the test fails with what each thread waits for and
   where, e.g. `deadlock: every task is waiting (main waits to receive from an empty
   channel in test "t"; task 1 waits for a receiver to take its value in send_one)`.
+  Tasks that failed are listed too (`task 1 failed: assertion failed at 3:3 in 'bad'`),
+  since the others were probably waiting for them. A run stopped by a failure is not a
+  deadlock.
 - Later: PCT priorities instead of a uniform random choice, a bounded systematic mode,
   and `--replay` of a recorded trace (needed once `Clock` and `Random` exist).
 

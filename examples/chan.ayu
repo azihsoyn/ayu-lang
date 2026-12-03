@@ -28,7 +28,7 @@ pub fn main() with Stdio, Spawn {
   spawn produce(squares, 100)
   spawn consume(squares, 50, done)
   spawn consume(squares, 50, done)
-  print(done.recv() + done.recv())   // 1^2 + ... + 100^2 = 338350
+  print(done.recv() + done.recv()) // 1^2 + ... + 100^2 = 338350
 
   // Ping-pong over unbuffered channels.
   let ping = chan(0)
@@ -49,12 +49,12 @@ pub fn main() with Stdio, Spawn {
   jobs.send(5)
   jobs.send(7)
   quit.send(())
-  print(result.recv())   // 12
+  print(result.recv()) // 12
 
   // `close` ends a stream: `for` receives until the channel is closed and empty.
   let evens = chan(4)
   spawn count_evens(evens, 6)
-  for v in evens { print(v) }   // 0 2 4
+  for v in evens { print(v) } // 0 2 4
 }
 
 fn count_evens(out: Chan[Int], n: Int) with Spawn {

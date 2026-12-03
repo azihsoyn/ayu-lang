@@ -75,7 +75,7 @@ fn heads(xs: List[List[Int]]) -> List[Int] = match xs {
 
 fn with_contract(xs: List[Int]) -> Int
   ensures result == length(xs)
-= length(xs)
+  = length(xs)
 
 fn reset(n: Int) -> List[Int] = build(n)
 

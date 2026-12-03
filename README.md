@@ -66,6 +66,7 @@ cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.pe
 cargo run -- run examples/fib.ayu fib 25 --profile   # time per function, and folded stacks
 samply record ./target/debug/ayu run examples/fib.ayu fib 30 --perf-map   # or `perf record`; samples get Ayu names
 cargo run -- caps examples/generics.ayu     # what each function may touch
+cargo run -- fmt                            # format every .ayu file below `.` (`--check` for CI)
 cargo run -- check --json examples/fib.ayu  # type-check; report typed holes as JSON
 cargo run -- build examples/fib.ayu -o fib.wasm
 cargo run -- build examples/fib.ayu --target web   # a page: examples/fib-web/index.html, ayu.js, fib.wasm

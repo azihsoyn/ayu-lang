@@ -70,7 +70,7 @@ fn respond(conn: Conn) -> Result[(), String] with Net {
 }
 
 fn handle(conn: Conn) with Net {
-  let _ = respond(conn)    // a broken connection ends only its own task
+  let _ = respond(conn) // a broken connection ends only its own task
   conn.close()
 }
 

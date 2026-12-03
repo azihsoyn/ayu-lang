@@ -200,6 +200,12 @@ pub enum ExprKind {
     Hole(String),
     /// `expr?`: the value inside `Ok` / `Some`, or return the `Err` / `None`.
     Try(Box<Expr>),
+    /// `select { v = ch.recv() => body, ..., else => body }`: waits until one
+    /// of the channels has a value (or, with `else`, runs `else` if none has).
+    Select {
+        arms: Vec<SelectArm>,
+        default: Option<Box<Expr>>,
+    },
     /// `"text"`.
     Str(String),
     /// `"a ${x} b"`: literal parts (as `Str`) and interpolated expressions, in order.
@@ -210,6 +216,15 @@ pub enum ExprKind {
     School(Box<Expr>),
     /// `spawn f(args)`: runs the call on a new thread and yields a `Task`.
     Spawn(String, Vec<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub struct SelectArm {
+    /// `v` in `v = ch.recv() => ...`.
+    pub bind: Option<String>,
+    pub chan: Expr,
+    pub body: Expr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]

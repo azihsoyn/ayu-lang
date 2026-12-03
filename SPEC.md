@@ -504,7 +504,15 @@ goroutine.
   - Schools (§8.2): functions and `school { }` blocks wait for their tasks, returned
     tasks are adopted by the caller, and failures travel up through `join` and schools.
     `return` inside a `school` block is not supported yet.
-  - Next: `close` and `for v in ch` (which need `Option`), `select`, and blocks after
+  - `select { v = a.recv() => ..., b.recv() => ..., else => ... }` (needs `Spawn`):
+    receives from the first arm whose channel has a value and runs its body; the arms'
+    bodies have one type, like `match`. Arms are tried in source order, so earlier arms
+    take priority (Go picks at random among ready arms; an order is deterministic and
+    lets a quit channel come first). With `else`, a select that finds nothing ready runs
+    `else` instead of waiting. Otherwise it sleeps until the next send on any channel
+    (a global send counter it waits on) and tries again; deadlock reports say "waits in
+    a select". Not yet: `send` arms, `closed()` and timeouts.
+  - Next: `close` and `for v in ch` (which need `Option`), and blocks after
     `spawn` (which need closures). Under `ayu run` a program in which every thread waits
     forever hangs; under `ayu test` the deterministic scheduler reports the deadlock.
 - **Module layout.** Only modules that use threads or channels take the wasi-threads form,
@@ -1076,7 +1084,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `Chan` with `chan(capacity)`, `send` and `recv`, buffered and unbuffered
    - done: schools (functions and `school { }`), handing over returned tasks, and
      failures that travel through `join` and schools as Wasm exceptions
-   - `close` and `for v in ch`, `select`, `Mutex` and `Atomic`
+   - done: `select` over `recv` arms, with an optional `else`
+   - `close` and `for v in ch`, `select` on `send`, `closed()` and timeouts, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
    - done: the deterministic scheduler for tests: seeds, `--explore`, and deadlock reports

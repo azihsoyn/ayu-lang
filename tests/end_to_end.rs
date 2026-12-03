@@ -1374,7 +1374,7 @@ fn spawn_errors() {
 
 #[test]
 fn example_chan() {
-    assert_eq!(printed(&example("chan")), vec![338350, 0, 10, 20]);
+    assert_eq!(printed(&example("chan")), vec![338350, 0, 10, 20, 12]);
     assert!(failures(&example("chan")).is_empty());
 }
 
@@ -2504,6 +2504,80 @@ fn capability_variable_errors() {
     ];
     for (src, want) in cases {
         let err = compile_err(&src);
+        assert!(err.contains(want), "{src}\n=> {err}");
+    }
+}
+
+// ------------------------------------------------------------------ select
+
+#[test]
+fn select_receives_from_whichever_channel_is_ready() {
+    let src = std::fs::read_to_string("tests/data/select.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["306", "nothing", "got 7", "6"]);
+    // The same under many schedules of the deterministic scheduler.
+    let test_build = ayu::compile_tests(&src).unwrap();
+    let results = ayu::runtime::run_tests_with(
+        &test_build,
+        "",
+        ayu::runtime::TestOptions {
+            seed: 1,
+            explore: 100,
+        },
+    );
+    assert!(results.iter().all(|r| r.failure.is_none()), "{results:?}");
+    // Received values are freed.
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        let digits = |i: i64| i.to_string().len() as i64;
+        assert_eq!(result, Some((0..n).map(|i| 6 + digits(i)).sum()));
+        host.memory_pages
+    };
+    let small = pages(100);
+    assert_eq!(pages(20_000), small, "received values were not freed");
+}
+
+#[test]
+fn select_deadlocks_and_errors() {
+    let src = r#"
+test "stuck" with Spawn {
+  let a: Chan[Int] = chan(0)
+  let b: Chan[Int] = chan(0)
+  assert_eq(select { x = a.recv() => x, y = b.recv() => y }, 1)
+}
+"#;
+    assert_eq!(
+        failures(src),
+        [(
+            "stuck".to_string(),
+            "deadlock: every task is waiting (main waits in a select for any of its channels in test \"stuck\")".to_string()
+        )]
+    );
+    let cases = [
+        (
+            "fn f(c: Chan[Int]) -> Int with Spawn = select { c.send(1) => 1 }",
+            "a select arm waits for a value: `v = ch.recv() => ...`",
+        ),
+        (
+            "fn f(c: Chan[Int]) -> Int = select { v = c.recv() => v }",
+            "calling 'select' needs the capability Spawn",
+        ),
+        (
+            "fn f(c: Int) -> Int with Spawn = select { v = c.recv() => v }",
+            "a select arm receives from a channel, found Int",
+        ),
+        (
+            "fn f(c: Chan[Int]) -> Int with Spawn = select { v = c.recv() => v, else => 1, else => 2 }",
+            "a select has at most one `else` arm",
+        ),
+        (
+            "fn f(c: Chan[Int]) -> Int with Spawn = select { v = c.recv() => v, else => \"no\" }",
+            "branches have different types: Int and String",
+        ),
+    ];
+    for (src, want) in cases {
+        let err = compile_err(src);
         assert!(err.contains(want), "{src}\n=> {err}");
     }
 }

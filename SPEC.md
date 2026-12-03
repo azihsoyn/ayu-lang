@@ -669,9 +669,19 @@ Ordinary builds do not include the shim and pay nothing for it.
     reference drops the result of a finished task (one `ayu.drop[Task]` serves every task
     type, finding the result's type from the task's spawn case) and frees the task. A
     channel's last reference drops the values still buffered in it.
+  - **Last uses are moves** (`src/perceus.rs`, the first Perceus optimization). A
+    backward liveness pass over each function finds the reads after which a variable is
+    never read again, on any path. Such a read takes the variable's reference instead of
+    adding one and leaves the variable empty, so the drop at the function's exit does
+    nothing for it. Loops are analysed to a fixpoint; a failed pattern or guard falls
+    through to the next arm; `return` and `ensures` see what is live at the exit. Field
+    reads and `len()` borrow, so they never move. Channel, task, `select` and assertion
+    expressions are left as they are for now. In the examples this removes about half of
+    the reference increments in the code.
   - Not yet: marking objects shared only when they cross threads (every count is atomic
-    in a module with threads), objects of failed tasks (which leak), and the Perceus
-    optimizations: eliding pairs, borrowed parameters, and reuse in place.
+    in a module with threads), objects of failed tasks (which leak), and the remaining
+    Perceus optimizations: dropping a variable right after its last use when that use
+    is not a move, borrowed parameters, and reuse in place.
 - **Module layout** (wasi-threads conventions):
   - memory is imported, `shared`, with a declared maximum
   - exports: `_start` for programs or `_initialize` for libraries, plus `wasi_thread_start`
@@ -1097,7 +1107,9 @@ shows what makes the language different. The features are then deepened afterwar
    - done: reference counting, atomic in modules with threads (§9)
    - done: `Float`
    - done: `Char`
-   - remaining: the rest of `String`, and the Perceus optimizations
+   - done: Perceus, step 1: last uses are moves
+   - remaining: the rest of `String`, and the other Perceus optimizations (reuse in place,
+     borrowed parameters)
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
    `restrict`, and capability polymorphism.

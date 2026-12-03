@@ -412,6 +412,9 @@ pub enum TExprKind {
     Bool(bool),
     Unit,
     Local(u32),
+    /// The last read of a variable that owns a reference: takes the reference
+    /// and leaves the variable empty (added by [`crate::perceus`]).
+    Move(u32),
     SetLocal(u32, Box<TExpr>),
     Call(Callee, Vec<TExpr>),
     Unary(UnOp, Box<TExpr>),
@@ -1185,6 +1188,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Str(_)
         | TExprKind::Unit
         | TExprKind::Local(_)
+        | TExprKind::Move(_)
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -1270,6 +1274,7 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
         | TExprKind::Str(_)
         | TExprKind::Unit
         | TExprKind::Local(_)
+        | TExprKind::Move(_)
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)

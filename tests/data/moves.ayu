@@ -1,0 +1,84 @@
+// Last uses become moves; these cases check that no value is used after it
+// was moved and that nothing leaks.
+
+struct Box { label: String, n: Int }
+
+fn both(a: String, b: String) -> String = a + "/" + b
+
+fn label(b: Box) -> String = b.label
+
+// The same variable twice in one call: the first read must add a reference.
+fn twice(s: String) -> String = both(s, s)
+
+// A variable read in a loop is live across iterations.
+fn repeat(s: String, n: Int) -> String {
+  var out = ""
+  var i = 0
+  while i < n {
+    out = out + s
+    i = i + 1
+  }
+  out
+}
+
+// A failed guard falls through to the next arm, which reads `s` again.
+fn pick(s: String, n: Int) -> String = match n {
+  0 if s.len() > 100 => s
+  _ => s + "!"
+}
+
+// A closure captures a variable that is used after it.
+fn capture(s: String) -> String {
+  let f = fn(x: String) -> String { x + s }
+  f("a") + s
+}
+
+// Early return, then a later use on the other path.
+fn early(s: String, stop: Bool) -> String {
+  if stop {
+    return s
+  }
+  s + s
+}
+
+// Reassignment from the variable's own value.
+fn grow(s: String) -> String {
+  var t = s
+  t = t + "x"
+  t = both(t, t)
+  t
+}
+
+fn boxes(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    let b = Box { label: "box ${i}", n: i }
+    let l = label(b)
+    total = total + l.len() + b.n
+    i = i + 1
+  }
+  total
+}
+
+pub fn churn(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    let s = "s${i}"
+    total = total + twice(s).len() + repeat(s, 3).len() + pick(s, 0).len()
+    total = total + capture(s).len() + early(s, i % 2 == 0).len() + grow(s).len()
+    i = i + 1
+  }
+  total + boxes(n)
+}
+
+pub fn main() with Stdio {
+  print(twice("ab"))
+  print(repeat("ab", 3))
+  print(pick("ab", 0))
+  print(capture("z"))
+  print(early("e", true) + " " + early("e", false))
+  print(grow("g"))
+  print(boxes(3))
+}

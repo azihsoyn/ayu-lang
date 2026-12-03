@@ -2830,3 +2830,51 @@ fn char_errors() {
         assert!(err.contains(want), "{src}\n=> {err}");
     }
 }
+
+// ------------------------------------------------------------------ Perceus
+
+#[test]
+fn last_uses_are_moves() {
+    let src = std::fs::read_to_string("tests/data/moves.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        ["ab/ab", "ababab", "ab!", "azz", "e ee", "gx/gx", "18"]
+    );
+    let wasm = wasm(&src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 10);
+    let (_, pages_large) = run_and_measure(&wasm, "churn", 20_000);
+    assert_eq!(small, 385);
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+}
+
+#[test]
+fn moves_replace_reference_increments() {
+    // Every parameter's only read is a move, so no reference is added.
+    let src = "fn both(a: String, b: String) -> String = a + b\npub fn f(s: String, t: String) -> String = both(s, t)";
+    let typed = ayu::check(src).unwrap();
+    let f = typed.funcs.iter().find(|f| f.name == "f").unwrap();
+    let mut moves = 0;
+    let mut reads = 0;
+    fn count(e: &ayu::typeck::TExpr, moves: &mut usize, reads: &mut usize) {
+        match e.kind {
+            ayu::typeck::TExprKind::Move(_) => *moves += 1,
+            ayu::typeck::TExprKind::Local(_) => *reads += 1,
+            _ => {}
+        }
+        ayu::typeck::for_each_child_ref(e, &mut |c| count(c, moves, reads));
+    }
+    count(&f.body, &mut moves, &mut reads);
+    assert_eq!((moves, reads), (2, 0));
+    // In a loop, a variable read again on the next iteration is not moved.
+    let src =
+        "pub fn g(s: String) -> Int { var n = 0\n while n < 3 { n = n + (s + \"\").len() }\n n }";
+    let typed = ayu::check(src).unwrap();
+    let g = typed.funcs.iter().find(|f| f.name == "g").unwrap();
+    let (mut moves, mut reads) = (0, 0);
+    count(&g.body, &mut moves, &mut reads);
+    assert_eq!(moves, 0);
+}

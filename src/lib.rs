@@ -15,6 +15,7 @@ pub mod module;
 pub mod package;
 pub mod parser;
 pub mod perceus;
+pub mod replay;
 pub mod runtime;
 pub mod sched;
 pub mod trace;

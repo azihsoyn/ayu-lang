@@ -3306,3 +3306,152 @@ fn capability_budgets_hold_modules_to_their_grant() {
     );
     let _ = std::fs::remove_dir_all(&base);
 }
+
+/// Runs `ayu` with `args`; returns (success, stdout, stderr).
+fn ayu_cli(args: &[&str]) -> (bool, String, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(args)
+        .env("AYU_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn replays_reproduce_thread_interleavings() {
+    let dir = std::env::temp_dir().join(format!("ayu-replay-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("race.ayu");
+    std::fs::write(
+        &program,
+        r#"
+fn worker(id: Int, out: Chan[Int], n: Int) with Spawn, Stdio {
+  var i = 0
+  while i < n {
+    out.send(id * 100 + i)
+    if i % 5 == 0 { print("w${id} at ${i}") }
+    i = i + 1
+  }
+}
+
+pub fn main() with Stdio, Spawn {
+  let out = chan(1)
+  spawn worker(1, out, 20)
+  spawn worker(2, out, 20)
+  spawn worker(3, out, 20)
+  var order = ""
+  var i = 0
+  while i < 60 {
+    order = order + "${out.recv() / 100}"
+    i = i + 1
+  }
+  print(order)
+}
+"#,
+    )
+    .unwrap();
+    let (program, rec) = (program.to_str().unwrap(), dir.join("race.ayurec"));
+    let rec = rec.to_str().unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..12 {
+        let record = format!("--record={rec}");
+        let (ok, recorded, err) = ayu_cli(&["run", program, &record]);
+        assert!(ok && err.contains("events written"), "{err}");
+        let (ok, replayed, err) = ayu_cli(&["replay", rec]);
+        assert!(ok && err.contains("the run matched the recording"), "{err}");
+        // Every line, in the same order: which worker sent when, and the
+        // order the workers' own lines came out in.
+        assert_eq!(recorded, replayed);
+        seen.insert(recorded);
+    }
+    // The runs themselves differed: the replays reproduced each one.
+    assert!(seen.len() > 1, "all 12 runs interleaved the same way");
+    // A recording that does not match what the program does is caught.
+    let text = std::fs::read_to_string(rec).unwrap();
+    let line = text.lines().find(|l| l.starts_with("O 0.1 ")).unwrap();
+    let forged = text.replacen(line, "O 0.1 6e6f7065", 1); // "nope"
+    std::fs::write(rec, forged).unwrap();
+    let (ok, _, err) = ayu_cli(&["replay", rec]);
+    assert!(
+        !ok && err.contains("the replay diverged from the recording: thread 0.1 printed"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn replays_answer_net_calls_from_the_recording() {
+    use std::io::{BufRead, Read, Write};
+    let dir = std::env::temp_dir().join(format!("ayu-replay-net-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("echo.ayu");
+    std::fs::write(
+        &program,
+        r#"
+fn serve(c: Conn) with Net, Stdio, Spawn {
+  match c.read() {
+    Ok(text) => {
+      print("got ${text}")
+      let _ = c.write("echo ${text}")
+    }
+    Err(e) => print(e)
+  }
+  c.close()
+}
+
+pub fn main() with Net, Stdio, Spawn {
+  match listen(0) {
+    Ok(l) => {
+      print(l.port())
+      var i = 0
+      while i < 3 {
+        match l.accept() {
+          Ok(c) => { let _ = spawn serve(c) }
+          Err(e) => print(e)
+        }
+        i = i + 1
+      }
+    }
+    Err(e) => print(e)
+  }
+}
+"#,
+    )
+    .unwrap();
+    let rec = dir.join("echo.ayurec");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", program.to_str().unwrap()])
+        .arg(format!("--record={}", rec.display()))
+        .env("AYU_NO_CACHE", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut port = String::new();
+    stdout.read_line(&mut port).unwrap();
+    let port: u16 = port.trim().parse().unwrap();
+    for word in ["one", "two", "three"] {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(word.as_bytes()).unwrap();
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).unwrap();
+        assert_eq!(reply, format!("echo {word}"));
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    let mut recorded = port.to_string() + "\n";
+    stdout.read_to_string(&mut recorded).unwrap();
+    // The replay listens on nothing and reads what the clients sent then.
+    let (ok, replayed, err) = ayu_cli(&["replay", rec.to_str().unwrap()]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(replayed, recorded);
+    for word in ["got one", "got two", "got three"] {
+        assert!(replayed.contains(word), "{replayed}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

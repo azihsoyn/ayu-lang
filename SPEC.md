@@ -624,8 +624,9 @@ Ordinary builds do not include the shim and pay nothing for it.
   Tasks that failed are listed too (`task 1 failed: assertion failed at 3:3 in 'bad'`),
   since the others were probably waiting for them. A run stopped by a failure is not a
   deadlock.
-- Later: PCT priorities instead of a uniform random choice, a bounded systematic mode,
-  and `--replay` of a recorded trace (needed once `Clock` and `Random` exist).
+- Later: PCT priorities instead of a uniform random choice, and a bounded systematic mode.
+  Runs outside tests are recorded and replayed with `ayu run --record` and `ayu replay`
+  (§12.8).
 
 ## 9. Memory model and compilation target
 
@@ -998,6 +999,46 @@ sampling costs nothing until it is used, so Ayu also works with external profile
 **Hosts.** The bundled runner and greent implement `ayu:trace`. Any other host can supply
 functions that do nothing, or the module can be built with `--no-trace`.
 
+### 12.8 Record and replay
+
+`ayu run --record[=file.ayurec]` records a run, and `ayu replay file.ayurec` runs it again
+exactly: the same output, in the same order, from the same interleaving of threads, and the
+same answers from the network. The replay does not open a socket, and the recording holds
+the compiled module, so it needs neither the sources nor the clients that talked to the
+program. A server can be recorded while it serves, stopped with ^C, and the recording
+replayed on another machine, under `--trace` or `--profile`.
+
+This is cheap because of what Ayu already guarantees:
+
+- A program meets the outside world only through its capability imports (§6). Their
+  results are recorded, per thread, and nothing that happens inside the program is.
+- Threads share nothing mutable except channels, and a channel's state changes only under
+  its lock (§8.3). So the order in which threads took each channel's lock, together with
+  the results of their capability calls, decides what every thread observes. That order is
+  recorded, per channel.
+- Output lines are recorded with the thread that printed them.
+
+A replay runs the threads in parallel, as the recorded run did, but each thread takes a
+channel's lock only in its recorded turn, prints only in its turn, and gets each
+capability call's result from the recording. Threads are named by their place in the spawn
+tree (`0`, `0.1`, `0.1.2`) and channels by the thread that made them and their number
+(`0.1#3`), so the names match between runs even though addresses and OS thread ids do not.
+
+Compared with recording a whole process (rr and similar tools), a recording is small,
+threads are not serialized, and it is portable, because it is taken at the Wasm boundary.
+
+- Only `ayu run --record` builds the module with the hooks (`ayu:replay.chan`, `lock` and
+  `locked`, around each channel's creation and lock). Other builds pay nothing.
+- Every event is written as it happens, so a run cut short still leaves a recording. A
+  replay that reaches its end stops with `the replay reached the end of the recording`.
+- When the program does something the recording does not have (another line, another
+  call, or a thread that waits for a turn that never comes), the replay stops with `the
+  replay diverged from the recording` and says where. This happens when the recording was
+  edited, or when a recording is replayed against a different build.
+- *(later)* `Clock`, `Random` and `Env`, once they exist, are recorded the same way.
+  `ayu test` failures save a recording. Replay under greent's M:N scheduler (§8.5). A
+  replay can be paused and inspected at a recorded event.
+
 ## 13. Packages, builds and caching
 
 Goals:
@@ -1256,6 +1297,8 @@ shows what makes the language different. The features are then deepened afterwar
    - PCT and a systematic mode for exploration (§8.5)
    - done: spans that follow `spawn`, one trace track per thread
    - spans for `join` and the ends of schools, and park times reported by greent
+   - done: `ayu run --record` and `ayu replay` (§12.8): channel lock order, output and
+     `Net` results, per thread
 7. **Packages and incremental builds.**
    - done: directories as packages, `import` of the project's packages, `pub` types
    - done: `import "github.com/..."`, `ayu get`, `ayu.toml` / `ayu.lock` and MVS

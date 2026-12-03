@@ -8,6 +8,9 @@ usage:
   ayu build <program> [-o <out.wasm>] [--no-trace]
   ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map]
                                                 (function defaults to `main`)
+          [--record[=file.ayurec]]              (record the run, to replay it exactly)
+  ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
+                                                (replay a recorded run, without the network)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
                                                 (run the program's `test` blocks)
   ayu check <program> [--json]                  (type-check, and report typed holes)
@@ -211,13 +214,17 @@ fn real_main() -> Result<()> {
             print!("{}", ayu::caps::report(&program));
             Ok(())
         }
-        Some("run") => {
+        Some(cmd @ ("run" | "replay")) => {
+            let replaying = cmd == "replay";
             let (flags, rest) = split_flags(&args[1..]);
             let mut trace_file = None;
             let mut profile_file = None;
             let mut perf_map = false;
+            let mut record = None;
             for f in flags {
                 match f.split_once('=') {
+                    None if f == "--record" && !replaying => record = Some(None),
+                    Some(("--record", file)) if !replaying => record = Some(Some(file.to_string())),
                     None if f == "--perf-map" => perf_map = true,
                     None if f == "--trace" => trace_file = Some("trace.json".to_string()),
                     Some(("--trace", file)) => trace_file = Some(file.to_string()),
@@ -229,23 +236,62 @@ fn real_main() -> Result<()> {
             let otlp = ayu::trace::otlp_endpoint();
             let tracing = trace_file.is_some() || profile_file.is_some() || otlp.is_some();
             let (input, rest) = rest.split_first().context(USAGE)?;
-            let (name, int_args) = match rest.split_first() {
-                Some((name, rest)) => (name.as_str(), rest),
-                None => ("main", rest),
+            // What to run: a program, or the module a recording holds.
+            let (wasm, name, int_args, replay, record_file) = if replaying {
+                if !rest.is_empty() {
+                    bail!("{USAGE}");
+                }
+                let (replay, header) =
+                    ayu::replay::Replay::load(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+                let r = std::sync::Arc::new(replay);
+                (header.wasm, header.entry, header.args, Some(r), None)
+            } else {
+                let (name, int_args) = match rest.split_first() {
+                    Some((name, rest)) => (name.clone(), rest),
+                    None => ("main".to_string(), rest),
+                };
+                let int_args = int_args
+                    .iter()
+                    .map(|a| {
+                        a.parse::<i64>()
+                            .with_context(|| format!("not an integer: {a}"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let options = codegen::Options {
+                    record: record.is_some(),
+                    ..codegen::Options::default()
+                };
+                let wasm = compile_file(input, options)?;
+                match record {
+                    None => (wasm, name, int_args, None, None),
+                    Some(file) => {
+                        let file = file
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| Path::new(input).with_extension("ayurec"));
+                        let header = ayu::replay::Header {
+                            wasm: wasm.clone(),
+                            entry: name.clone(),
+                            args: int_args.clone(),
+                        };
+                        let r = ayu::replay::Replay::record(&file, &header)
+                            .with_context(|| format!("writing {}", file.display()))?;
+                        (
+                            wasm,
+                            name,
+                            int_args,
+                            Some(std::sync::Arc::new(r)),
+                            Some(file),
+                        )
+                    }
+                }
             };
-            let int_args = int_args
-                .iter()
-                .map(|a| {
-                    a.parse::<i64>()
-                        .with_context(|| format!("not an integer: {a}"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let wasm = compile_file(input, codegen::Options::default())?;
+            let name = name.as_str();
             let options = ayu::runtime::RunOptions {
                 echo: true,
                 trace: tracing,
                 perf_map,
                 seed: None,
+                replay: replay.clone(),
             };
             if perf_map {
                 eprintln!(
@@ -264,6 +310,29 @@ fn real_main() -> Result<()> {
                 };
             if let Some(v) = result {
                 println!("=> {v}");
+            }
+            let mut failure = failure;
+            if let Some(r) = &replay {
+                if let Some(file) = &record_file {
+                    r.finish();
+                    eprintln!(
+                        "recording: {} events written to {}; `ayu replay {}` runs it again exactly",
+                        r.events(),
+                        file.display(),
+                        file.display()
+                    );
+                } else if failure
+                    .as_deref()
+                    .is_some_and(|m| m.contains(ayu::replay::END))
+                {
+                    failure = None;
+                    eprintln!("replay: {} ({} events)", ayu::replay::END, r.events());
+                } else if failure.is_none() {
+                    eprintln!(
+                        "replay: {} events replayed; the run matched the recording",
+                        r.events()
+                    );
+                }
             }
             if let Some(rec) = &host.trace {
                 let sites = ayu::runtime::sites(&wasm);

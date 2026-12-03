@@ -6,6 +6,7 @@ use std::process::ExitCode;
 const USAGE: &str = "\
 usage:
   ayu build <program> [-o <out.wasm>] [--no-trace]
+  ayu build <program> --target web [-o <dir>]  (a page: <dir>/index.html, ayu.js, the module)
   ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map]
                                                 (function defaults to `main`)
           [--record[=file.ayurec]]              (record the run, to replay it exactly)
@@ -41,16 +42,35 @@ fn real_main() -> Result<()> {
     }
     match args.first().map(String::as_str) {
         Some("build") => {
-            let (flags, rest) = split_flags(&args[1..]);
+            // `--target web` is one flag.
+            let mut joined = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                match (a.as_str(), it.clone().next()) {
+                    ("--target", Some(t)) => {
+                        joined.push(format!("--target={t}"));
+                        it.next();
+                    }
+                    _ => joined.push(a.clone()),
+                }
+            }
+            let (flags, rest) = split_flags(&joined);
             let mut trace = true;
+            let mut web = false;
             for f in flags {
                 match f.as_str() {
                     "--no-trace" => trace = false,
+                    "--target=web" => web = true,
+                    "--target=wasi" => web = false,
                     _ => bail!("unknown flag {f}\n{USAGE}"),
                 }
             }
             let (input, rest) = rest.split_first().context(USAGE)?;
             let output = match rest {
+                [] if web => {
+                    let stem = Path::new(input).with_extension("");
+                    PathBuf::from(format!("{}-web", stem.display()))
+                }
                 [] => Path::new(input).with_extension("wasm"),
                 [flag, out] if flag == "-o" => PathBuf::from(out),
                 _ => bail!("{USAGE}"),
@@ -58,10 +78,25 @@ fn real_main() -> Result<()> {
             let wasm = compile_file(
                 input,
                 codegen::Options {
-                    trace,
+                    // Pages do not trace yet.
+                    trace: trace && !web,
                     ..codegen::Options::default()
                 },
             )?;
+            if web {
+                ayu::web::check(&wasm).map_err(|e| anyhow::anyhow!("{input}: {e}"))?;
+                let name = Path::new(input)
+                    .file_stem()
+                    .map_or("main".into(), |s| s.to_string_lossy().into_owned());
+                ayu::web::write(&output, &name, &wasm)
+                    .with_context(|| format!("writing {}", output.display()))?;
+                eprintln!(
+                    "web: {}/index.html runs `main`; serve the directory (e.g. `python3 -m http.server -d {}`) and open it",
+                    output.display(),
+                    output.display()
+                );
+                return Ok(());
+            }
             std::fs::write(&output, wasm)
                 .with_context(|| format!("writing {}", output.display()))?;
             Ok(())

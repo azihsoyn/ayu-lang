@@ -1,5 +1,6 @@
 //! Runs compiled modules with Wasmtime and provides the host builtins.
 
+use crate::sched::Sched;
 use crate::trace::Recording;
 use anyhow::{Context, Result, anyhow, bail};
 use std::num::NonZeroUsize;
@@ -24,6 +25,8 @@ pub struct Host {
     pub trace: Option<Recording>,
     /// Shared with the other threads of a run, in modules with threads.
     threads: Option<Arc<Threads>>,
+    /// This thread: 0 for the one that made the call.
+    tid: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -34,6 +37,9 @@ pub struct RunOptions {
     pub trace: bool,
     /// Write a perf map for external profilers (see [`Runner::with_perf_map`]).
     pub perf_map: bool,
+    /// The schedule seed for test builds, whose threads run under the
+    /// deterministic scheduler (see [`crate::sched`]). Defaults to 1.
+    pub seed: Option<u64>,
 }
 
 /// Instantiates `wasm` and calls the exported function `name` with `args`.
@@ -74,6 +80,9 @@ struct Core {
     wasm: Vec<u8>,
     /// The module's shared memory import, if it uses threads (wasi-threads).
     shared_memory: Option<MemoryType>,
+    /// The module imports `ayu:sched`: a test build whose threads run under
+    /// the deterministic scheduler.
+    sched: bool,
 }
 
 /// State shared by the threads of one call.
@@ -91,6 +100,8 @@ struct Threads {
     next_tid: AtomicI32,
     /// Trace recordings of the threads that have ended.
     recordings: Mutex<Vec<Recording>>,
+    /// The deterministic scheduler, in test builds.
+    sched: Option<Arc<Sched>>,
 }
 
 impl std::fmt::Debug for Threads {
@@ -109,10 +120,14 @@ impl Threads {
                 echo: self.echo,
                 threads: Some(self.clone()),
                 trace,
+                tid: tid as u32,
                 ..Host::default()
             },
         );
         let failure = self.run_in(&mut store, tid, arg);
+        if let Some(s) = &self.sched {
+            s.finish(tid as u32);
+        }
         if let Some(mut rec) = store.data_mut().trace.take() {
             rec.ended = Some(rec.now());
             rec.failure = failure;
@@ -142,6 +157,11 @@ impl Threads {
         {
             let _ = g.set(&mut store, Val::I32(1));
         }
+        if let Some(s) = &self.sched
+            && s.wait_turn(tid as u32).is_err()
+        {
+            return None;
+        }
         let result = instance
             .get_typed_func::<(i32, i32), ()>(&mut store, "wasi_thread_start")
             .and_then(|start| start.call(&mut store, (tid, arg)));
@@ -161,6 +181,12 @@ impl Threads {
             Err(e) if self.stopping.load(Ordering::SeqCst) && is_interrupt(&e) => {
                 Some("stopped because the run ended".to_string())
             }
+            Err(_) if self.sched.as_ref().is_some_and(|s| s.is_aborted()) => Some(
+                self.sched
+                    .as_ref()
+                    .and_then(|s| s.deadlock())
+                    .unwrap_or_else(|| "stopped because the run ended".to_string()),
+            ),
             Err(e) => {
                 let msg = explain(&self.core.wasm, &instance, store, &e);
                 self.fail(format!("a spawned task failed: {msg}"));
@@ -176,10 +202,13 @@ impl Threads {
     }
 
     /// Stops new threads from starting and interrupts running ones at their
-    /// next function entry or loop iteration.
+    /// next function entry or loop iteration, or at their scheduling point.
     fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         self.core.engine.increment_epoch();
+        if let Some(s) = &self.sched {
+            s.abort();
+        }
     }
 
     /// Stops all threads and waits for them to exit.
@@ -195,6 +224,99 @@ impl Threads {
             }
         }
     }
+}
+
+/// The host side of the `ayu:sched` imports (see [`crate::sched`]).
+fn define_sched(linker: &mut Linker<Host>) -> Result<()> {
+    fn sched_of(caller: &Caller<'_, Host>) -> Option<(Arc<Sched>, u32)> {
+        let h = caller.data();
+        Some((h.threads.as_ref()?.sched.clone()?, h.tid))
+    }
+    let module = crate::codegen::SCHED_MODULE;
+    linker
+        .func_wrap(
+            module,
+            "wait",
+            |mut caller: Caller<'_, Host>,
+             addr: i32,
+             expected: i64,
+             offset: i32,
+             wide: i32,
+             what: i32|
+             -> wasmtime::Result<()> {
+                let Some((sched, me)) = sched_of(&caller) else {
+                    return Ok(());
+                };
+                let at = (addr as u32).wrapping_add(offset as u32);
+                let Some(wasmtime::Extern::SharedMemory(memory)) = caller.get_export("memory")
+                else {
+                    return Err(wasmtime::Error::msg("no shared memory"));
+                };
+                let data = memory.data();
+                let value = match data.get(at as usize..at as usize + if wide != 0 { 8 } else { 4 })
+                {
+                    // SAFETY: the address is in bounds and aligned (the module
+                    // waits only on naturally aligned fields), and the scheduler
+                    // runs one thread at a time.
+                    Some(cells) if wide != 0 => unsafe {
+                        (*(cells[0].get() as *const std::sync::atomic::AtomicI64))
+                            .load(Ordering::SeqCst)
+                    },
+                    Some(cells) => unsafe {
+                        i64::from(
+                            (*(cells[0].get() as *const std::sync::atomic::AtomicU32))
+                                .load(Ordering::SeqCst),
+                        )
+                    },
+                    None => return Err(wasmtime::Error::msg("wait outside memory")),
+                };
+                if value != expected {
+                    return Ok(());
+                }
+                let doing = match what {
+                    0 => "waits for a task to finish",
+                    1 => "waits for a channel's lock",
+                    2 => "waits to receive from an empty channel",
+                    3 => "waits to send to a full channel",
+                    _ => "waits for a receiver to take its value",
+                };
+                let bt = wasmtime::WasmBacktrace::capture(&caller);
+                let names = bt
+                    .frames()
+                    .iter()
+                    .filter_map(|f| f.func_name())
+                    .filter(|n| !n.starts_with("ayu.") && !n.starts_with("wasi"));
+                let what = format!("{doing}{}", format_path(names));
+                sched.block(me, at, what).map_err(wasmtime::Error::msg)
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    linker
+        .func_wrap(
+            module,
+            "notify",
+            |caller: Caller<'_, Host>, addr: i32, offset: i32| -> wasmtime::Result<()> {
+                let Some((sched, me)) = sched_of(&caller) else {
+                    return Ok(());
+                };
+                sched.wake((addr as u32).wrapping_add(offset as u32));
+                sched.yield_now(me).map_err(wasmtime::Error::msg)
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    linker
+        .func_wrap(
+            module,
+            "yield",
+            |caller: Caller<'_, Host>| -> wasmtime::Result<()> {
+                let Some((sched, me)) = sched_of(&caller) else {
+                    return Ok(());
+                };
+                sched.yield_now(me).map_err(wasmtime::Error::msg)
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(())
 }
 
 fn is_interrupt(e: &wasmtime::Error) -> bool {
@@ -296,6 +418,9 @@ impl Runner {
                         }
                         // Thread ids are positive (wasi-threads); the main thread is 0.
                         let tid = threads.next_tid.fetch_add(1, Ordering::SeqCst);
+                        if let Some(s) = &threads.sched {
+                            s.add(tid as u32);
+                        }
                         let trace = caller.data().trace.as_ref().map(|r| r.spawned(tid as u32));
                         let t = threads.clone();
                         let handle = std::thread::spawn(move || t.run_thread(tid, arg, trace));
@@ -306,6 +431,12 @@ impl Runner {
                 .map_err(|e| anyhow!("{e}"))?;
         }
         let shared_memory = shared_memory_import(&module);
+        let sched = module
+            .imports()
+            .any(|i| i.module() == crate::codegen::SCHED_MODULE);
+        if sched {
+            define_sched(&mut linker)?;
+        }
         Ok(Runner {
             core: Arc::new(Core {
                 engine,
@@ -313,6 +444,7 @@ impl Runner {
                 linker,
                 wasm: wasm.to_vec(),
                 shared_memory,
+                sched,
             }),
         })
     }
@@ -357,6 +489,9 @@ impl Runner {
                     handles: Mutex::new(Vec::new()),
                     next_tid: AtomicI32::new(1),
                     recordings: Mutex::new(Vec::new()),
+                    sched: core
+                        .sched
+                        .then(|| Arc::new(Sched::new(options.seed.unwrap_or(1)))),
                 }))
             }
         };
@@ -396,8 +531,14 @@ impl Runner {
 
         let mut failure = None;
         if let Some(t) = &threads {
+            // A deadlock ended the call with an error in a scheduling point.
+            failure = t.sched.as_ref().and_then(|s| s.deadlock());
             t.finish();
-            failure = t.failure.lock().unwrap().take();
+            if failure.is_none() {
+                failure = t.failure.lock().unwrap().take();
+            } else {
+                t.failure.lock().unwrap().take();
+            }
             store.data_mut().output = std::mem::take(&mut *t.output.lock().unwrap());
             if let Some(rec) = &mut store.data_mut().trace {
                 rec.threads = std::mem::take(&mut *t.recordings.lock().unwrap());
@@ -515,6 +656,11 @@ pub struct TestResult {
     pub failure: Option<String>,
     pub output: Vec<i64>,
     pub elapsed: std::time::Duration,
+    /// For a failure under the deterministic scheduler: the schedule seed that
+    /// reproduces it with `ayu test --seed`.
+    pub seed: Option<u64>,
+    /// How many schedules ran.
+    pub schedules: u64,
 }
 
 impl TestResult {
@@ -522,10 +668,13 @@ impl TestResult {
     pub fn to_json(&self) -> String {
         let r = self;
         let output: Vec<String> = r.output.iter().map(i64::to_string).collect();
-        let failure = match &r.failure {
+        let mut failure = match &r.failure {
             Some(m) => format!(",\"message\":{}", crate::json::quote(m)),
             None => String::new(),
         };
+        if let Some(seed) = r.seed {
+            failure.push_str(&format!(",\"seed\":{seed}"));
+        }
         format!(
             "{{\"test\":{},\"result\":\"{}\",\"elapsed_ms\":{:.3},\"output\":[{}]{failure}}}",
             crate::json::quote(&r.name),
@@ -555,29 +704,71 @@ pub fn test_names(wasm: &[u8]) -> Vec<String> {
 
 /// Runs every test whose name contains `filter`, each in a fresh instance.
 pub fn run_tests(wasm: &[u8], filter: &str) -> Vec<TestResult> {
+    run_tests_with(wasm, filter, TestOptions::default())
+}
+
+/// How `ayu test` runs tests that use threads.
+#[derive(Debug, Clone, Copy)]
+pub struct TestOptions {
+    /// The first schedule seed.
+    pub seed: u64,
+    /// How many schedules to try: seeds `seed`, `seed + 1`, ...
+    pub explore: u64,
+}
+
+impl Default for TestOptions {
+    fn default() -> Self {
+        TestOptions {
+            seed: 1,
+            explore: 1,
+        }
+    }
+}
+
+/// Runs the tests whose names contain `filter`. In a test build with threads,
+/// each test runs under the deterministic scheduler once per seed, and stops
+/// at the first seed that fails.
+pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<TestResult> {
     let runner = Runner::new(wasm);
+    let scheduled = runner.as_ref().is_ok_and(|r| r.core.sched);
+    let seeds = if scheduled { options.explore } else { 1 };
     test_names(wasm)
         .into_iter()
         .filter(|n| n.contains(filter))
         .map(|name| {
             let start = std::time::Instant::now();
             let export = format!("{}{name}", crate::codegen::TEST_PREFIX);
-            let result = match &runner {
-                Ok(r) => r.call(&export, &[], RunOptions::default()),
-                Err(e) => Err(anyhow!("{e}")),
-            };
-            let (failure, output) = match result {
-                Ok((_, host)) => (None, host.output),
-                Err(e) => match e.downcast::<Failure>() {
-                    Ok(f) => (Some(f.message), f.host.output),
-                    Err(e) => (Some(e.to_string()), Vec::new()),
-                },
-            };
+            let mut failure = None;
+            let mut output = Vec::new();
+            let mut failed_seed = None;
+            for seed in options.seed..options.seed.saturating_add(seeds) {
+                let run = RunOptions {
+                    seed: Some(seed),
+                    ..RunOptions::default()
+                };
+                let result = match &runner {
+                    Ok(r) => r.call(&export, &[], run),
+                    Err(e) => Err(anyhow!("{e}")),
+                };
+                (failure, output) = match result {
+                    Ok((_, host)) => (None, host.output),
+                    Err(e) => match e.downcast::<Failure>() {
+                        Ok(f) => (Some(f.message), f.host.output),
+                        Err(e) => (Some(e.to_string()), Vec::new()),
+                    },
+                };
+                if failure.is_some() {
+                    failed_seed = scheduled.then_some(seed);
+                    break;
+                }
+            }
             TestResult {
                 name,
                 failure,
                 output,
                 elapsed: start.elapsed(),
+                seed: failed_seed,
+                schedules: failed_seed.map_or(seeds, |s| s - options.seed + 1),
             }
         })
         .collect()

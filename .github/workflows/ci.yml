@@ -43,5 +43,5 @@ jobs:
       - name: Run the examples' test blocks
         run: |
           for f in examples/*.ayu; do
-            cargo run --quiet --locked -- test "$f"
+            cargo run --quiet --locked -- test "$f" --explore 20
           done

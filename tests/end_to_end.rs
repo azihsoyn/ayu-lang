@@ -335,7 +335,13 @@ fn pair(a: &str, b: &str) -> (String, String) {
 /// Compiles without trace points.
 fn wasm_no_trace(src: &str) -> Vec<u8> {
     let program = ayu::check(src).unwrap();
-    let wasm = ayu::generate_with(&program, ayu::codegen::Options { trace: false });
+    let wasm = ayu::generate_with(
+        &program,
+        ayu::codegen::Options {
+            trace: false,
+            ..Default::default()
+        },
+    );
     wasmparser::validate(&wasm).expect("generated module must validate");
     wasm
 }
@@ -1530,4 +1536,87 @@ pub fn main() -> Int with Spawn {
             .unwrap()
             .starts_with("precondition failed")
     );
+}
+
+// ------------------------------------------------- deterministic scheduler
+
+const SCHEDULED: &str = r#"
+fn send_one(c: Chan[Int], v: Int) with Spawn { c.send(v) }
+fn produce(out: Chan[Int], from: Int, n: Int) with Spawn {
+  var i = 0
+  while i < n { out.send(from + i); i = i + 1 }
+}
+test "order of two senders" with Spawn {
+  let c = chan(2)
+  spawn send_one(c, 1)
+  spawn send_one(c, 2)
+  let first = c.recv()
+  let second = c.recv()
+  assert_eq(first * 10 + second, 12)
+}
+test "deadlock" with Spawn {
+  let c = chan(0)
+  let d = chan(0)
+  spawn send_one(c, 1)
+  assert_eq(d.recv(), 1)
+}
+test "interleaving" with Spawn, Stdio {
+  let c = chan(3)
+  spawn produce(c, 100, 10)
+  spawn produce(c, 200, 10)
+  var i = 0
+  while i < 20 { print(c.recv()); i = i + 1 }
+}
+"#;
+
+fn scheduled(filter: &str, seed: u64, explore: u64) -> TestResult {
+    let wasm = ayu::compile_tests(SCHEDULED).unwrap();
+    let mut results =
+        ayu::runtime::run_tests_with(&wasm, filter, ayu::runtime::TestOptions { seed, explore });
+    assert_eq!(results.len(), 1);
+    results.remove(0)
+}
+
+#[test]
+fn exploring_schedules_finds_an_ordering_bug() {
+    let r = scheduled("order", 1, 50);
+    let seed = r.seed.expect("some schedule runs the second sender first");
+    assert!(r.failure.unwrap().contains("left = 21, right = 12"));
+    // The seed replays the failure, every time.
+    for _ in 0..5 {
+        let again = scheduled("order", seed, 1);
+        assert_eq!(again.seed, Some(seed));
+    }
+}
+
+#[test]
+fn a_seed_fixes_the_interleaving() {
+    let outputs: Vec<Vec<i64>> = (0..5)
+        .map(|_| scheduled("interleaving", 7, 1).output)
+        .collect();
+    assert!(outputs.iter().all(|o| *o == outputs[0]), "{outputs:?}");
+    let mut sorted = outputs[0].clone();
+    sorted.sort();
+    assert_eq!(sorted, (100..110).chain(200..210).collect::<Vec<_>>());
+    // Some other seed interleaves differently.
+    assert!((8..30).any(|seed| scheduled("interleaving", seed, 1).output != outputs[0]));
+}
+
+#[test]
+fn deadlocks_are_reported() {
+    let r = scheduled("deadlock", 1, 1);
+    assert_eq!(
+        r.failure.as_deref(),
+        Some(
+            "deadlock: every task is waiting (main waits to receive from an empty channel in test \"deadlock\"; task 1 waits for a receiver to take its value in send_one)"
+        )
+    );
+}
+
+#[test]
+fn normal_builds_do_not_use_the_scheduler() {
+    let src = "pub fn f() -> Int with Spawn { let c = chan(1); c.send(1); c.recv() }";
+    assert!(!imports(&wasm(src)).iter().any(|(m, _)| m == "ayu:sched"));
+    let test_build = ayu::compile_tests(src).unwrap();
+    assert!(imports(&test_build).iter().any(|(m, _)| m == "ayu:sched"));
 }

@@ -8,7 +8,8 @@ usage:
   ayu build <file.ayu> [-o <out.wasm>] [--no-trace]
   ayu run <file.ayu> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map]
                                                 (function defaults to `main`)
-  ayu test <file.ayu> [--json] [filter]         (run the file's `test` blocks)
+  ayu test <file.ayu> [--json] [--seed N] [--explore N] [filter]
+                                                (run the file's `test` blocks)
   ayu check <file.ayu> [--json]                 (type-check, and report typed holes)
   ayu caps <file.ayu>                           (capabilities of every function)";
 
@@ -40,7 +41,13 @@ fn real_main() -> Result<()> {
                 [flag, out] if flag == "-o" => PathBuf::from(out),
                 _ => bail!("{USAGE}"),
             };
-            let wasm = compile_file(input, codegen::Options { trace })?;
+            let wasm = compile_file(
+                input,
+                codegen::Options {
+                    trace,
+                    ..codegen::Options::default()
+                },
+            )?;
             std::fs::write(&output, wasm)
                 .with_context(|| format!("writing {}", output.display()))?;
             Ok(())
@@ -75,12 +82,22 @@ fn real_main() -> Result<()> {
         }
         Some("test") => {
             let mut json = false;
+            let mut options = ayu::runtime::TestOptions::default();
             let mut rest = Vec::new();
-            for a in &args[1..] {
-                if a == "--json" {
-                    json = true;
-                } else {
-                    rest.push(a.as_str());
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                let mut number = |flag: &str| -> Result<u64> {
+                    let v = it
+                        .next()
+                        .with_context(|| format!("{flag} needs a number"))?;
+                    v.parse()
+                        .with_context(|| format!("{flag} needs a number, not {v}"))
+                };
+                match a.as_str() {
+                    "--json" => json = true,
+                    "--seed" => options.seed = number("--seed")?,
+                    "--explore" => options.explore = number("--explore")?.max(1),
+                    _ => rest.push(a.as_str()),
                 }
             }
             let (input, filter) = match rest.as_slice() {
@@ -91,7 +108,8 @@ fn real_main() -> Result<()> {
             let src = std::fs::read_to_string(input).with_context(|| format!("reading {input}"))?;
             let program = ayu::check_mode(&src, ayu::Mode::Test)
                 .map_err(|e| anyhow::anyhow!("{input}:{e}"))?;
-            let results = ayu::runtime::run_tests(&ayu::generate(&program), filter);
+            let results =
+                ayu::runtime::run_tests_with(&ayu::generate_tests(&program), filter, options);
             let failed = results.iter().filter(|r| r.failure.is_some()).count();
             if json {
                 for r in &results {
@@ -100,11 +118,21 @@ fn real_main() -> Result<()> {
             } else {
                 for r in &results {
                     let ms = r.elapsed.as_secs_f64() * 1000.0;
+                    let schedules = if r.schedules > 1 {
+                        format!(", {} schedules", r.schedules)
+                    } else {
+                        String::new()
+                    };
                     match &r.failure {
-                        None => println!("ok    {} ({ms:.1}ms)", r.name),
+                        None => println!("ok    {} ({ms:.1}ms{schedules})", r.name),
                         Some(msg) => {
-                            println!("FAIL  {} ({ms:.1}ms)", r.name);
+                            println!("FAIL  {} ({ms:.1}ms{schedules})", r.name);
                             println!("      {msg}");
+                            if let Some(seed) = r.seed {
+                                println!(
+                                    "      schedule seed {seed}: `ayu test {input} --seed {seed}` replays it"
+                                );
+                            }
                             if !r.output.is_empty() {
                                 let out: Vec<String> =
                                     r.output.iter().map(i64::to_string).collect();
@@ -170,6 +198,7 @@ fn real_main() -> Result<()> {
                 echo: true,
                 trace: tracing,
                 perf_map,
+                seed: None,
             };
             if perf_map {
                 eprintln!(

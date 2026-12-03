@@ -1,0 +1,41 @@
+{
+  "name": "ayu-lang",
+  "displayName": "Ayu",
+  "description": "Syntax highlighting for the Ayu programming language (.ayu)",
+  "version": "0.1.0",
+  "publisher": "ayu-lang",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/azihsoyn/ayu-lang.git",
+    "directory": "editors/vscode"
+  },
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "ayu",
+        "aliases": [
+          "Ayu",
+          "ayu"
+        ],
+        "extensions": [
+          ".ayu"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "ayu",
+        "scopeName": "source.ayu",
+        "path": "./syntaxes/ayu.tmLanguage.json"
+      }
+    ]
+  }
+}

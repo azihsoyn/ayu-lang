@@ -1,0 +1,57 @@
+/// A doc comment.
+// A line comment.
+import "geometry"
+import "util/text" as t
+
+struct Point {
+  x: Int
+  y: Int
+}
+
+enum Shape {
+  Circle(center: Point, r: Int)
+  Empty
+}
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+  ensures lo <= result && result <= hi
+{
+  if x < lo {
+    return lo
+  }
+  if x > hi { hi } else { x }
+}
+
+fn fact(n: Int where n >= 0) -> Int where result >= 1 {
+  if n == 0 { 1 } else { n * fact(n - 1) }
+}
+
+fn area(s: Shape) -> Float =
+  match s {
+    Circle(_, r) if r > 0 => 3.14 * 1e2
+    _ => ?todo
+  }
+
+pub fn main() with Stdio, Spawn {
+  let ch = chan(4)
+  var total = 1_000 + 42
+  spawn produce(ch, 10)
+  for v in ch { total = total + v }
+  let name = "ayu"
+  print("hello ${name.len() + { 1 }} \$5 \n")
+  print('a')
+  print('\u{9B8E}')
+  let ok = true && !false
+  let xs = lines
+    |> parse
+    .map(name_of)
+  select {
+    v = ch.recv() => print(v)
+    ch.closed() => break
+  }
+}
+
+test "clamp stays in range" with Spawn {
+  assert_eq(clamp(-5, 0, 10), 0)
+}

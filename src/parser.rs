@@ -535,10 +535,18 @@ impl Parser<'_> {
         let mut e = self.primary()?;
         while self.peek() == &Tok::Dot {
             let span = self.bump().span;
-            let (field, _) = self.lower("a field name")?;
-            e = Expr {
-                kind: ExprKind::Field(Box::new(e), field),
-                span,
+            let (field, _) = self.lower("a field or method name")?;
+            e = if self.peek() == &Tok::LParen {
+                let args = self.args()?;
+                Expr {
+                    kind: ExprKind::Method(Box::new(e), field, args),
+                    span,
+                }
+            } else {
+                Expr {
+                    kind: ExprKind::Field(Box::new(e), field),
+                    span,
+                }
             };
         }
         Ok(e)

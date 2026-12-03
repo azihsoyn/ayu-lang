@@ -179,6 +179,8 @@ pub enum ExprKind {
     Assign(String, Box<Expr>),
     /// `?name`: a typed hole, an expression still to be written.
     Hole(String),
+    /// `value.name(args)`: for now only the builtin methods of `Task` and `Chan`.
+    Method(Box<Expr>, String, Vec<Expr>),
     /// `spawn f(args)`: runs the call on a new thread and yields a `Task`.
     Spawn(String, Vec<Expr>),
 }

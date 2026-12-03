@@ -1199,7 +1199,7 @@ fn pos(n: Int where n > 0) -> Int = n
 fn bad(x: Int) -> Int = pos(x)
 fn slow(n: Int) -> Int { var i = 0; while i < n { i = i + 1 }; i }
 fn id[T](x: T) -> T = x
-fn inner(n: Int) -> Int with Spawn { join(spawn fib(n)) + 1 }
+fn inner(n: Int) -> Int with Spawn { (spawn fib(n)).join() + 1 }
 fn flag(b: Bool, u: (), n: Int) -> Bool = b && n > 0
 struct Point { x: Int, y: Int }
 fn norm(p: Point) -> Int = p.x * p.x + p.y * p.y
@@ -1207,22 +1207,22 @@ fn norm(p: Point) -> Int = p.x * p.x + p.y * p.y
 pub fn par(n: Int) -> Int with Spawn {
   let a = spawn fib(n)
   let b = spawn fib(n - 1)
-  join(a) + join(b)
+  a.join() + b.join()
 }
-pub fn nested(n: Int) -> Int with Spawn = join(spawn inner(n))
-pub fn generic() -> Int with Spawn = join(spawn id(41)) + 1
-pub fn values() -> Bool with Spawn = join(spawn flag(true, (), 3))
-pub fn heap() -> Int with Spawn = join(spawn norm(Point { x: 3, y: 4 }))
+pub fn nested(n: Int) -> Int with Spawn = (spawn inner(n)).join()
+pub fn generic() -> Int with Spawn = (spawn id(41)).join() + 1
+pub fn values() -> Bool with Spawn = (spawn flag(true, (), 3)).join()
+pub fn heap() -> Int with Spawn = (spawn norm(Point { x: 3, y: 4 })).join()
 pub fn many() -> Int with Spawn {
   var i = 0
   var total = 0
   while i < 40 {
-    total = total + join(spawn slow(i))
+    total = total + (spawn slow(i)).join()
     i = i + 1
   }
   total
 }
-pub fn child_fails() -> Int with Spawn = join(spawn bad(0))
+pub fn child_fails() -> Int with Spawn = (spawn bad(0)).join()
 pub fn unjoined() -> Int with Spawn {
   let t = spawn slow(1000000000000)
   7
@@ -1282,25 +1282,121 @@ fn threaded_modules_use_wasi_threads() {
 #[test]
 fn spawn_errors() {
     assert!(
-        compile_err("fn f() -> Int = 1\npub fn g() -> Int = join(spawn f())").contains("Spawn"),
+        compile_err("fn f() -> Int = 1\npub fn g() -> Int = (spawn f()).join()").contains("Spawn"),
     );
     assert_eq!(
         compile_err("pub fn g() with Spawn { spawn 1 }"),
         "1:31: `spawn` takes a function call, as in `spawn work(x)`"
     );
     assert!(
-        compile_err("pub fn g() with Spawn, Stdio { join(spawn print(1)) }")
+        compile_err("pub fn g() with Spawn, Stdio { (spawn print(1)).join() }")
             .contains("'print' is a builtin"),
     );
     // The spawned call needs its own capabilities too.
     assert!(
-        compile_err("fn p() with Stdio { print(1) }\npub fn g() with Spawn { join(spawn p()) }")
+        compile_err("fn p() with Stdio { print(1) }\npub fn g() with Spawn { (spawn p()).join() }")
             .contains("Stdio"),
     );
-    assert!(compile_err("pub fn g(x: Int) -> Int = join(x)").contains("Task"));
-    assert!(compile_err("fn join(x: Int) -> Int = x").contains("join"));
+    assert_eq!(
+        compile_err("pub fn g(x: Int) -> Int = x.join()"),
+        "1:28: type Int has no method 'join' (only Task and Chan have methods until traits arrive)"
+    );
+    assert!(compile_err("fn chan(x: Int) -> Int = x").contains("chan"));
     assert!(
         compile_err("fn f() -> Int = 1\npub fn g() -> Int with Spawn { let t = spawn f(); t.x }")
-            .contains("a Task has no fields"),
+            .contains("has no fields; did you mean to call a method, as in `.x()`?"),
+    );
+}
+
+#[test]
+fn example_chan() {
+    assert_eq!(printed(&example("chan")), vec![338350, 0, 10, 20]);
+    assert!(failures(&example("chan")).is_empty());
+}
+
+const CHANNELS: &str = "
+fn produce(out: Chan[Int], from: Int, n: Int) with Spawn {
+  var i = 0
+  while i < n { out.send(from + i); i = i + 1 }
+}
+fn consume(input: Chan[Int], n: Int, done: Chan[Int]) with Spawn {
+  var total = 0
+  var i = 0
+  while i < n { total = total + input.recv(); i = i + 1 }
+  done.send(total)
+}
+pub fn fan(cap: Int) -> Int with Spawn {
+  let c = chan(cap)
+  let done = chan(cap)
+  spawn produce(c, 0, 1000)
+  spawn produce(c, 1000, 1000)
+  spawn produce(c, 2000, 1000)
+  spawn consume(c, 1500, done)
+  spawn consume(c, 1500, done)
+  done.recv() + done.recv()
+}
+struct P { x: Int, y: Int }
+pub fn values() -> Int with Spawn {
+  let ints = chan(1)
+  let structs = chan(1)
+  let bools = chan(1)
+  let units = chan(1)
+  let chans = chan(1)
+  structs.send(P { x: 3, y: 4 })
+  bools.send(true)
+  units.send(())
+  chans.send(ints)
+  ints.send(5)
+  let p = structs.recv()
+  units.recv()
+  if bools.recv() { p.x * 100 + p.y * 10 + chans.recv().recv() } else { 0 }
+}
+pub fn bad_capacity(n: Int) -> Int with Spawn {
+  let c = chan(n)
+  c.send(1)
+  c.recv()
+}
+";
+
+#[test]
+fn channels_pass_values_between_threads() {
+    for cap in [0, 1, 7] {
+        assert_eq!(call(CHANNELS, "fan", &[cap]), Some(2999 * 3000 / 2));
+    }
+    assert_eq!(call(CHANNELS, "values", &[]), Some(345));
+    assert_eq!(
+        run_err(CHANNELS, "bad_capacity", &[-1]),
+        "precondition failed at 39:11: 'chan' requires 0 <= capacity <= 16777216; the caller passed arguments that break it"
+    );
+}
+
+#[test]
+fn channels_without_spawn_share_memory_only() {
+    let src = "pub fn f() -> Int with Spawn { let c = chan(2); c.send(1); c.send(2); c.recv() * 10 + c.recv() }";
+    assert_eq!(imports(&wasm_no_trace(src)), [pair("env", "memory")]);
+    assert_eq!(call(src, "f", &[]), Some(12));
+}
+
+#[test]
+fn channel_errors() {
+    assert!(
+        compile_err("pub fn f() -> Int { let c = chan(1); c.send(1); c.recv() }")
+            .contains("needs the capability Spawn"),
+    );
+    assert!(
+        compile_err("pub fn f(c: Chan[Int]) -> Int = c.recv()")
+            .contains("needs the capability Spawn"),
+    );
+    assert!(
+        compile_err("pub fn f() with Spawn { let c = chan(1); c.push(1) }")
+            .contains("has no method 'push'; it has send(value) and recv()"),
+    );
+    assert!(
+        compile_err("pub fn f() with Spawn { let c = chan(1); c.send(1); c.send(true) }")
+            .contains("type mismatch"),
+    );
+    assert!(
+        compile_err("fn f(c: Chan[Int], n: Int) -> Int with Spawn requires c.recv() > n = n")
+            .contains("not allowed in contracts"),
     );
 }

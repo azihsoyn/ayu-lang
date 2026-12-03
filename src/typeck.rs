@@ -46,10 +46,16 @@ pub enum AdtKind {
     },
     /// The builtin `Task[T]`: a running `spawn`, whose result `join` waits for.
     Task,
+    /// The builtin `Chan[T]`, made by `chan(capacity)`.
+    Chan,
 }
 
 /// The index of `Task` in the ADT table. It is always the first ADT.
 pub const TASK: usize = 0;
+/// The index of `Chan` in the ADT table.
+pub const CHAN: usize = 1;
+/// The largest channel capacity.
+pub const MAX_CHAN_CAPACITY: i64 = 1 << 24;
 
 #[derive(Debug)]
 pub struct VariantDef {
@@ -258,7 +264,29 @@ pub enum TExprKind {
         args: Vec<TExpr>,
         tmp: u32,
     },
-    /// `join(task)`: waits until the task has finished and yields its result.
+    /// `chan(capacity)`: a new channel. Fails with `site` unless the capacity
+    /// is in range. `capacity` is kept in local `cap` and the channel in `tmp`.
+    ChanNew {
+        capacity: Box<TExpr>,
+        site: u32,
+        cap: u32,
+        tmp: u32,
+    },
+    /// `chan.send(value)`: waits for room, then enqueues. On an unbuffered
+    /// channel it also waits until a receiver has taken the value. Locals:
+    /// the channel, the value, and a counter.
+    Send {
+        chan: Box<TExpr>,
+        value: Box<TExpr>,
+        tmps: [u32; 3],
+    },
+    /// `chan.recv()`: waits for a value and dequeues it. Locals: the channel,
+    /// the value, and a counter.
+    Recv {
+        chan: Box<TExpr>,
+        tmps: [u32; 3],
+    },
+    /// `task.join()`: waits until the task has finished and yields its result.
     Join {
         task: Box<TExpr>,
         tmp: u32,
@@ -410,6 +438,12 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         params: vec!["T".to_string()],
         kind: AdtKind::Task,
     });
+    g.type_names.insert("Chan".to_string(), CHAN);
+    g.adts.push(AdtDef {
+        name: "Chan".to_string(),
+        params: vec!["T".to_string()],
+        kind: AdtKind::Chan,
+    });
 
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
@@ -505,7 +539,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 if Builtin::ALL.iter().any(|b| b.name() == f.name)
                     || f.name == "assert"
                     || f.name == "assert_eq"
-                    || f.name == "join"
+                    || f.name == "chan"
                 {
                     return Err(CompileError::new(
                         f.span,
@@ -754,6 +788,12 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         }
         TExprKind::Spawn { args, .. } => args.iter_mut().for_each(f),
         TExprKind::Join { task, .. } => f(task),
+        TExprKind::ChanNew { capacity, .. } => f(capacity),
+        TExprKind::Send { chan, value, .. } => {
+            f(chan);
+            f(value);
+        }
+        TExprKind::Recv { chan, .. } => f(chan),
     }
 }
 
@@ -804,6 +844,12 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
         }
         TExprKind::Spawn { args, .. } => args.iter().for_each(f),
         TExprKind::Join { task, .. } => f(task),
+        TExprKind::ChanNew { capacity, .. } => f(capacity),
+        TExprKind::Send { chan, value, .. } => {
+            f(chan);
+            f(value);
+        }
+        TExprKind::Recv { chan, .. } => f(chan),
     }
 }
 
@@ -1424,18 +1470,88 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let tmp = self.new_local(task, None, span);
                 (TExprKind::Spawn { callee, args, tmp }, task)
             }
-            ExprKind::Call(name, args) if name == "join" => {
-                let result = self.fresh();
-                let task = self.types.intern(TyKind::Adt(TASK, vec![result]));
-                let mut args = self.args(name, &[task], args, span)?;
-                let tmp = self.new_local(task, None, span);
+            ExprKind::Call(name, args) if name == "chan" => {
+                if self.in_contract {
+                    return self.err(span, "channels are not allowed in contracts");
+                }
+                self.require(Effects::one(Effect::Spawn), "chan", span)?;
+                let mut args = self.args(name, &[Types::INT], args, span)?;
+                let text = format!("0 <= capacity <= {MAX_CHAN_CAPACITY}");
+                let site = self.sites.id(SiteKind::Requires, "chan", &text, span);
+                let elem = self.fresh();
+                let ty = self.types.intern(TyKind::Adt(CHAN, vec![elem]));
+                let cap = self.new_local(Types::INT, None, span);
+                let tmp = self.new_local(ty, None, span);
                 (
-                    TExprKind::Join {
-                        task: Box::new(args.remove(0)),
+                    TExprKind::ChanNew {
+                        capacity: Box::new(args.remove(0)),
+                        site,
+                        cap,
                         tmp,
                     },
-                    result,
+                    ty,
                 )
+            }
+            ExprKind::Method(obj, method, args) => {
+                let obj = self.expr(obj)?;
+                let oty = self.known(obj.ty, span)?;
+                let (adt, targs) = match self.types.kind(oty) {
+                    TyKind::Adt(a, xs) if *a == TASK || *a == CHAN => (*a, xs.clone()),
+                    _ => {
+                        let n = self.name(oty);
+                        return self.err(
+                            span,
+                            format!("type {n} has no method '{method}' (only Task and Chan have methods until traits arrive)"),
+                        );
+                    }
+                };
+                let obj = Box::new(obj);
+                match (adt, method.as_str()) {
+                    (TASK, "join") => {
+                        self.args("join", &[], args, span)?;
+                        let tmp = self.new_local(oty, None, span);
+                        (TExprKind::Join { task: obj, tmp }, targs[0])
+                    }
+                    (CHAN, "send" | "recv") => {
+                        if self.in_contract {
+                            return self.err(span, "channels are not allowed in contracts");
+                        }
+                        self.require(Effects::one(Effect::Spawn), method, span)?;
+                        let elem = targs[0];
+                        let tmps = [
+                            self.new_local(oty, None, span),
+                            self.new_local(elem, None, span),
+                            self.new_local(Types::INT, None, span),
+                        ];
+                        if method == "send" {
+                            let mut args = self.args("send", &[elem], args, span)?;
+                            let value = Box::new(args.remove(0));
+                            (
+                                TExprKind::Send {
+                                    chan: obj,
+                                    value,
+                                    tmps,
+                                },
+                                Types::UNIT,
+                            )
+                        } else {
+                            self.args("recv", &[], args, span)?;
+                            (TExprKind::Recv { chan: obj, tmps }, elem)
+                        }
+                    }
+                    _ => {
+                        let n = self.name(oty);
+                        let has = if adt == TASK {
+                            "join()"
+                        } else {
+                            "send(value) and recv()"
+                        };
+                        return self.err(
+                            span,
+                            format!("type {n} has no method '{method}'; it has {has}"),
+                        );
+                    }
+                }
             }
             ExprKind::Call(name, args) if name == "assert" || name == "assert_eq" => {
                 if self.in_contract {
@@ -1556,10 +1672,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             format!("'{n}' is an enum; use `match` to read its fields"),
                         );
                     }
-                    AdtKind::Task => {
+                    AdtKind::Task | AdtKind::Chan => {
+                        let n = self.name(oty);
                         return self.err(
                             span,
-                            "a Task has no fields; `join(task)` waits for its result",
+                            format!("'{n}' has no fields; did you mean to call a method, as in `.{fname}()`?"),
                         );
                     }
                 };

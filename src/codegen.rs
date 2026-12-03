@@ -583,9 +583,12 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         codes.function(&free_function(threaded));
         functions.function(dup);
         codes.function(&dup_function(threaded));
+        // One copy of the type table for all drop functions: they may intern
+        // field types. (A copy per function made codegen quadratic.)
+        let mut rc_types = rc.types.clone();
         for ty in &rc.order {
             functions.function(ptr);
-            codes.function(&rc.drop_function(program, *ty, ptr));
+            codes.function(&rc.drop_function(program, &mut rc_types, *ty, ptr));
         }
         if rc.tasks {
             functions.function(ptr);
@@ -3610,14 +3613,19 @@ impl RcPlan {
         }
     }
 
-    fn drop_function(&self, program: &TProgram, ty: Ty, ptr_type: u32) -> Function {
+    fn drop_function(
+        &self,
+        program: &TProgram,
+        types: &mut Types,
+        ty: Ty,
+        ptr_type: u32,
+    ) -> Function {
         // param 0: object; locals 1: count, 2: next object, 3: tag, 4: channel counter
         let mut f = Function::new([(3, ValType::I32), (1, ValType::I64)]);
         let mut s = f.instructions();
         s.loop_(BlockType::Empty);
         self.release(&mut s);
         s.i32_const(0).local_set(2);
-        let mut types = self.types.clone();
         match types.kind(ty).clone() {
             TyKind::Fn(..) => {
                 s.local_get(0)
@@ -3627,7 +3635,7 @@ impl RcPlan {
             }
             TyKind::Adt(a, args) if a == CHAN => {
                 // Values sent but never received: counters head..tail.
-                if managed(&types, args[0]) {
+                if managed(types, args[0]) {
                     s.local_get(0).i64_load(mem(CHAN_HEAD, 3)).local_set(4);
                     s.block(BlockType::Empty).loop_(BlockType::Empty);
                     s.local_get(4)
@@ -3659,11 +3667,11 @@ impl RcPlan {
                     s.local_get(0).i32_load(mem(0, 2)).local_set(3);
                 }
                 let header = if enumish { ENUM_HEADER } else { 0 };
-                for (tag, fields) in fields_of(&mut types, &program.adts, ty) {
+                for (tag, fields) in fields_of(types, &program.adts, ty) {
                     let held: Vec<(usize, Ty)> = fields
                         .iter()
                         .enumerate()
-                        .filter(|(_, t)| managed(&types, **t))
+                        .filter(|(_, t)| managed(types, **t))
                         .map(|(i, t)| (i, *t))
                         .collect();
                     if held.is_empty() {

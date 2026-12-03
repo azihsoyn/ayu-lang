@@ -15,7 +15,8 @@ use crate::error::{CompileError, Span};
 use crate::types::{Ty, TyKind, Types};
 use std::collections::HashMap;
 
-/// Guards against unbounded instantiation (e.g. polymorphic recursion).
+/// Guards against unbounded instantiation (e.g. polymorphic recursion): the
+/// most instances of generic and prelude functions a program may have.
 const MAX_INSTANCES: usize = 10_000;
 /// Guards against types that grow with every instantiation, like `f[T]` calling `f[Box[T]]`.
 const MAX_TYPE_DEPTH: usize = 32;
@@ -1091,6 +1092,9 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             queue.push((i, Vec::new()));
         }
     }
+    // Instances added on demand (generic and prelude functions), as opposed
+    // to the program's own functions, however many there are.
+    let roots = queue.len();
     let mut funcs = Vec::new();
     let mut all_closures: Vec<TFunc> = Vec::new();
     while funcs.len() < queue.len() {
@@ -1112,7 +1116,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 queue.push(key);
                 next
             });
-            if queue.len() > MAX_INSTANCES
+            if queue.len() - roots > MAX_INSTANCES
                 || queue[idx]
                     .1
                     .iter()

@@ -1129,6 +1129,25 @@ verification of every caller.
 The same query graph runs inside `ayu lsp` (§12.6), so the editor and the command-line
 build share one incremental engine and one cache.
 
+Implemented so far:
+
+- **The machine code** Wasmtime compiles for `ayu run` / `ayu test` is cached in
+  `$AYU_HOME/cache/compiled`.
+  - Entries are keyed by a SHA-256 of the module, the compiler version and the engine's
+    settings. Each holds a hash of its contents, so a damaged entry is compiled again.
+  - An entry is written in the background while the program runs.
+  - The oldest entries go once the cache passes 512 MB. `AYU_NO_CACHE` turns the cache off.
+  - For a large program, this is most of the start-up time of a repeated run.
+- **`AYU_TIMINGS=1`** prints how long each phase took: load and parse, type check,
+  perceus, codegen and Wasm compile.
+
+  For a generated 80,000-line program (8,000 functions, structs and enums), on an Apple
+  Silicon laptop:
+
+  ```
+  load and parse 112ms, type check 124ms, perceus 14ms, codegen 62ms, wasm compile 101ms (cached)
+  ```
+
 ### 13.4 Impact analysis
 
 The query graph is exposed as a tool, so humans and AI agents can ask what a change touches.

@@ -89,6 +89,8 @@ struct Threads {
     stopping: AtomicBool,
     handles: Mutex<Vec<JoinHandle<()>>>,
     next_tid: AtomicI32,
+    /// Trace recordings of the threads that have ended.
+    recordings: Mutex<Vec<Recording>>,
 }
 
 impl std::fmt::Debug for Threads {
@@ -98,37 +100,72 @@ impl std::fmt::Debug for Threads {
 }
 
 impl Threads {
-    /// Runs `wasi_thread_start(tid, arg)` in a new instance on this OS thread.
-    fn run_thread(self: Arc<Self>, tid: i32, arg: i32) {
+    /// Runs `wasi_thread_start(tid, arg)` in a new instance on this OS thread,
+    /// recording trace events into `trace` if the run is traced.
+    fn run_thread(self: Arc<Self>, tid: i32, arg: i32, trace: Option<Recording>) {
         let mut store = Store::new(
             &self.core.engine,
             Host {
                 echo: self.echo,
                 threads: Some(self.clone()),
+                trace,
                 ..Host::default()
             },
         );
+        let failure = self.run_in(&mut store, tid, arg);
+        if let Some(mut rec) = store.data_mut().trace.take() {
+            rec.ended = Some(rec.now());
+            rec.failure = failure;
+            self.recordings.lock().unwrap().push(rec);
+        }
+    }
+
+    /// Returns why the task failed, if it did, for its trace.
+    fn run_in(&self, mut store: &mut Store<Host>, tid: i32, arg: i32) -> Option<String> {
         store.set_epoch_deadline(1);
         store.epoch_deadline_trap();
         // `stop` sets the flag before it advances the epoch. If the deadline
         // above was computed after that advance, the flag is already visible
         // here; otherwise the advance will interrupt this thread.
         if self.stopping.load(Ordering::SeqCst) {
-            return;
+            return None;
         }
         let instance = match self.linker.instantiate(&mut store, &self.core.module) {
             Ok(i) => i,
-            Err(e) => return self.fail(format!("could not start a thread: {e}")),
+            Err(e) => {
+                self.fail(format!("could not start a thread: {e}"));
+                return None;
+            }
         };
+        if store.data().trace.is_some()
+            && let Some(g) = instance.get_global(&mut store, "ayu_trace")
+        {
+            let _ = g.set(&mut store, Val::I32(1));
+        }
         let result = instance
             .get_typed_func::<(i32, i32), ()>(&mut store, "wasi_thread_start")
             .and_then(|start| start.call(&mut store, (tid, arg)));
-        if let Err(e) = result {
-            if self.stopping.load(Ordering::SeqCst) && is_interrupt(&e) {
-                return; // stopped because the run is ending
+        match result {
+            Ok(()) => {
+                // A failure caught by `wasi_thread_start` left its site in `ayu_fail`.
+                let failed = instance
+                    .get_global(&mut store, "ayu_fail")
+                    .and_then(|g| g.get(&mut store).i32())
+                    .unwrap_or(0);
+                if failed == 0 {
+                    return None;
+                }
+                let err = wasmtime::Error::msg("failed");
+                Some(explain(&self.core.wasm, &instance, store, &err))
             }
-            let msg = explain(&self.core.wasm, &instance, &mut store, &e);
-            self.fail(format!("a spawned task failed: {msg}"));
+            Err(e) if self.stopping.load(Ordering::SeqCst) && is_interrupt(&e) => {
+                Some("stopped because the run ended".to_string())
+            }
+            Err(e) => {
+                let msg = explain(&self.core.wasm, &instance, store, &e);
+                self.fail(format!("a spawned task failed: {msg}"));
+                Some(msg)
+            }
         }
     }
 
@@ -259,8 +296,9 @@ impl Runner {
                         }
                         // Thread ids are positive (wasi-threads); the main thread is 0.
                         let tid = threads.next_tid.fetch_add(1, Ordering::SeqCst);
+                        let trace = caller.data().trace.as_ref().map(|r| r.spawned(tid as u32));
                         let t = threads.clone();
-                        let handle = std::thread::spawn(move || t.run_thread(tid, arg));
+                        let handle = std::thread::spawn(move || t.run_thread(tid, arg, trace));
                         threads.handles.lock().unwrap().push(handle);
                         tid
                     },
@@ -318,6 +356,7 @@ impl Runner {
                     stopping: AtomicBool::new(false),
                     handles: Mutex::new(Vec::new()),
                     next_tid: AtomicI32::new(1),
+                    recordings: Mutex::new(Vec::new()),
                 }))
             }
         };
@@ -360,6 +399,9 @@ impl Runner {
             t.finish();
             failure = t.failure.lock().unwrap().take();
             store.data_mut().output = std::mem::take(&mut *t.output.lock().unwrap());
+            if let Some(rec) = &mut store.data_mut().trace {
+                rec.threads = std::mem::take(&mut *t.recordings.lock().unwrap());
+            }
         }
         if let Err(e) = &result
             && failure.is_none()

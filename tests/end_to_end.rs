@@ -916,8 +916,8 @@ fn traced(src: &str, name: &str, args: &[i64]) -> Vec<Span> {
         }
     };
     let rec = host.trace.unwrap();
-    ayu::trace::spans(
-        &rec.events,
+    ayu::trace::all_spans(
+        &rec,
         &ayu::runtime::sites(&wasm),
         rec.now(),
         failure.as_deref(),
@@ -1035,6 +1035,7 @@ fn span(name: &str, start: u64, end: u64, parent: Option<usize>) -> Span {
         start,
         end,
         parent,
+        tid: 0,
         error: None,
     }
 }
@@ -1072,7 +1073,7 @@ fn trace_outputs() {
     ];
     spans[1].error = Some("boom".into());
     let chrome = ayu::trace::chrome_json(&spans, "a.ayu");
-    assert!(chrome.starts_with(r#"{"displayTimeUnit":"ms","traceEvents":[{"name":"main","ph":"X","pid":1,"tid":1,"ts":0.000,"dur":2.000,"#), "{chrome}");
+    assert!(chrome.starts_with(r#"{"displayTimeUnit":"ms","traceEvents":[{"name":"thread_name","ph":"M","pid":1,"tid":0,"args":{"name":"main"}},{"name":"main","ph":"X","pid":1,"tid":0,"ts":0.000,"dur":2.000,"#), "{chrome}");
     assert!(
         chrome.contains(r#""name":"f \"x\"""#) && chrome.contains(r#""error":"boom""#),
         "{chrome}"
@@ -1456,5 +1457,77 @@ fn channel_errors() {
     assert!(
         compile_err("fn f(c: Chan[Int], n: Int) -> Int with Spawn requires c.recv() > n = n")
             .contains("not allowed in contracts"),
+    );
+}
+
+#[test]
+fn spans_follow_spawn() {
+    let src = "
+fn leaf(n: Int) -> Int = n + 1
+fn work(n: Int) -> Int = leaf(n) * 2
+fn fan() -> Int with Spawn {
+  let a = spawn work(1)
+  let b = spawn work(2)
+  a.join() + b.join()
+}
+pub fn main() -> Int with Spawn = fan()";
+    let spans = traced(src, "main", &[]);
+    let mut lines = tree(&spans);
+    lines[2..].sort();
+    assert_eq!(
+        lines,
+        [
+            "main <- -",
+            "fan <- main",
+            "leaf <- work",
+            "leaf <- work",
+            "work <- fan",
+            "work <- fan",
+        ]
+    );
+    // Each task has its own thread; its first span's parent is on the spawning thread.
+    let work: Vec<&Span> = spans.iter().filter(|s| s.name == "work").collect();
+    assert_ne!(work[0].tid, work[1].tid);
+    for w in &work {
+        assert_eq!(spans[w.parent.unwrap()].tid, 0);
+    }
+    let chrome = ayu::trace::chrome_json(&spans, "x.ayu");
+    assert!(
+        chrome.contains(r#""ph":"s""#) && chrome.contains(r#""ph":"f""#),
+        "{chrome}"
+    );
+    assert!(chrome.contains(r#""args":{"name":"task 1"}"#), "{chrome}");
+    let p = ayu::trace::profile(&spans);
+    assert!(p.table.contains("on 3 threads"), "{}", p.table);
+    assert!(p.folded.contains("main;fan;work;leaf "), "{}", p.folded);
+}
+
+#[test]
+fn a_failed_task_marks_its_spans() {
+    let src = "
+fn pos(n: Int where n > 0) -> Int = n
+fn bad(x: Int) -> Int = pos(x)
+fn slow(n: Int) -> Int { var i = 0; while i < n { i = i + 1 }; i }
+pub fn main() -> Int with Spawn {
+  let t = spawn bad(0)
+  slow(3000000) + t.join()
+}";
+    let spans = traced(src, "main", &[]);
+    let pos = spans.iter().find(|s| s.name == "pos").unwrap();
+    assert!(
+        pos.error
+            .as_deref()
+            .unwrap()
+            .starts_with("precondition failed at 2:15"),
+        "{pos:?}"
+    );
+    // The task's spans end when the task failed, not when the run ended.
+    let main = &spans[0];
+    assert!(pos.end < main.end, "{spans:?}");
+    assert!(
+        main.error
+            .as_deref()
+            .unwrap()
+            .starts_with("precondition failed")
     );
 }

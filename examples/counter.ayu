@@ -1,0 +1,35 @@
+// A web app in the style of Elm: `ayu build examples/counter.ayu --target web`,
+// then serve examples/counter-web/ and open it.
+//
+// `update` and `view` are pure (their types say so); only std/html draws.
+
+import "std/html"
+
+enum Msg {
+  Inc
+  Dec
+  Reset
+}
+
+fn update(n: Int, msg: Msg) -> Int = match msg {
+  Inc => n + 1
+  Dec => n - 1
+  Reset => 0
+}
+
+fn view(n: Int) -> html.Html[Msg] =
+  html.div([html.class("counter")], [
+    html.button([html.on_click(Dec)], [html.text("-")]),
+    html.span([], [html.text(" ${n} ")]),
+    html.button([html.on_click(Inc)], [html.text("+")]),
+    html.button([html.on_click(Reset)], [html.text("reset")]),
+  ])
+
+pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
+
+// The logic runs anywhere: handlers are numbered in the order they appear.
+test "buttons change the count" with Dom {
+  let app = html.dispatch(html.dispatch(main(), 1), 1)
+  assert_eq(html.state(app), 2)
+  assert_eq(html.state(html.dispatch(app, 2)), 0)
+}

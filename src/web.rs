@@ -12,7 +12,7 @@ use std::path::Path;
 pub const RUNTIME: &str = include_str!("web/ayu.js");
 
 /// The import modules a page can supply.
-const SUPPORTED: &[&str] = &["ayu:stdio", "ayu:trace"];
+const SUPPORTED: &[&str] = &["ayu:stdio", "ayu:dom", "ayu:trace"];
 
 /// Checks that a page can run `wasm`: it imports only what the runtime
 /// supplies, and has no threads.
@@ -52,11 +52,25 @@ pub fn write(dir: &Path, name: &str, wasm: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     std::fs::write(dir.join(format!("{name}.wasm")), wasm)?;
     std::fs::write(dir.join("ayu.js"), RUNTIME)?;
-    std::fs::write(dir.join("index.html"), page(name))?;
+    std::fs::write(dir.join("index.html"), page(name, is_app(wasm)))?;
     Ok(())
 }
 
-fn page(name: &str) -> String {
+/// Whether `wasm` is a web app: it exports `ayu_dispatch` (see `std/html`).
+pub fn is_app(wasm: &[u8]) -> bool {
+    wasmparser::Parser::new(0)
+        .parse_all(wasm)
+        .filter_map(Result::ok)
+        .any(|p| match p {
+            wasmparser::Payload::ExportSection(r) => r
+                .into_iter()
+                .filter_map(Result::ok)
+                .any(|e| e.name == "ayu_dispatch"),
+            _ => false,
+        })
+}
+
+fn page(name: &str, app: bool) -> String {
     let title = name.replace(['<', '>', '&', '"'], "");
     format!(
         r#"<!DOCTYPE html>
@@ -68,12 +82,14 @@ fn page(name: &str) -> String {
 <style>
   body {{ font-family: ui-monospace, monospace; margin: 2rem; }}
   .failure {{ color: #b00020; }}
+  #out:empty {{ display: none; }}
 </style>
 </head>
 <body>
+<div id="app"></div>
 <pre id="out"></pre>
 <script type="module">
-  import {{ run }} from "./ayu.js";
+  import {{ run, start }} from "./ayu.js";
   const out = document.getElementById("out");
   const show = (text, cls) => {{
     const line = document.createElement("div");
@@ -81,11 +97,18 @@ fn page(name: &str) -> String {
     if (cls) line.className = cls;
     out.append(line);
   }};
+  const source = "./{title}.wasm";
+  const print = (text) => show(text);
+  const fail = (e) => show(`error: ${{e.message}}`, "failure");
   try {{
-    const result = await run("./{title}.wasm", {{ print: (text) => show(text) }});
-    if (result !== undefined) show(`=> ${{result}}`);
+    if ({app}) {{
+      await start(source, document.getElementById("app"), {{ print, onFailure: fail }});
+    }} else {{
+      const result = await run(source, {{ print }});
+      if (result !== undefined) show(`=> ${{result}}`);
+    }}
   }} catch (e) {{
-    show(`error: ${{e.message}}`, "failure");
+    fail(e);
   }}
 </script>
 </body>

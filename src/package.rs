@@ -11,6 +11,7 @@
 
 use crate::ast::{Item, Program};
 use crate::error::{CompileError, Span};
+use crate::module::{self, Fetcher, Locked};
 use crate::{lexer, parser};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -26,18 +27,44 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
         (dir, vec![path.to_path_buf()])
     };
     let root = project_root(&dir);
+    let modules = locked_modules(&root)?;
     let mut loader = Loader {
         root,
+        modules,
+        fetcher: Fetcher::from_env(),
         files,
         done: HashSet::new(),
         stack: Vec::new(),
         items: Vec::new(),
     };
-    loader.package("", &sources, Span::default())?;
+    loader.package("", "", &sources, Span::default())?;
     Ok(Program {
         imports: Vec::new(),
         items: loader.items,
     })
+}
+
+/// The build list in the project's `ayu.lock`, after checking that it has
+/// every module `ayu.toml` requires, at the version required or later.
+fn locked_modules(root: &Path) -> Result<Vec<Locked>, CompileError> {
+    let fail = |m: String| CompileError::new(Span::default(), m);
+    let toml = std::fs::read_to_string(root.join("ayu.toml")).unwrap_or_default();
+    let required = module::dependencies(&toml).map_err(|e| fail(format!("ayu.toml: {e}")))?;
+    let lock = match std::fs::read_to_string(root.join("ayu.lock")) {
+        Ok(text) => module::read_lock(&text).map_err(|e| fail(format!("ayu.lock: {e}")))?,
+        Err(_) => Vec::new(),
+    };
+    for (path, version) in &required {
+        if !lock
+            .iter()
+            .any(|m| &m.path == path && m.version >= *version)
+        {
+            return Err(fail(format!(
+                "ayu.toml requires {path} {version}, but ayu.lock does not have it: run `ayu get`"
+            )));
+        }
+    }
+    Ok(lock)
 }
 
 /// The project root for a program in `dir`: the nearest directory with an
@@ -64,6 +91,9 @@ pub fn describe(files: &[PathBuf], e: &CompileError) -> String {
 
 struct Loader<'a> {
     root: PathBuf,
+    /// The build list from `ayu.lock`.
+    modules: Vec<Locked>,
+    fetcher: Fetcher,
     files: &'a mut Vec<PathBuf>,
     /// Packages already loaded, by import path.
     done: HashSet<String>,
@@ -73,9 +103,16 @@ struct Loader<'a> {
 }
 
 impl Loader<'_> {
-    /// Loads the package `path` (empty for the main package) from `sources`,
-    /// after the packages it imports.
-    fn package(&mut self, path: &str, sources: &[PathBuf], at: Span) -> Result<(), CompileError> {
+    /// Loads the package `path` (empty for the main package) of the module
+    /// `module` (empty for the project) from `sources`, after the packages it
+    /// imports.
+    fn package(
+        &mut self,
+        path: &str,
+        module: &str,
+        sources: &[PathBuf],
+        at: Span,
+    ) -> Result<(), CompileError> {
         self.stack.push(path.to_string());
         let mut items = Vec::new();
         for source in sources {
@@ -84,7 +121,7 @@ impl Loader<'_> {
             })?;
             let file = self.files.len() as u32;
             self.files.push(source.clone());
-            let program = parser::parse(lexer::lex_file(&text, file)?, &text)?;
+            let program = parser::parse_in(lexer::lex_file(&text, file)?, &text, module)?;
             for import in &program.imports {
                 self.import(&import.path, import.span)?;
             }
@@ -121,15 +158,34 @@ impl Loader<'_> {
         if self.done.contains(path) {
             return Ok(());
         }
-        if parser::is_remote(path) {
-            return Err(CompileError::new(
-                at,
-                format!(
-                    "cannot import {path:?}: packages from other hosts are not supported yet; import a directory of this project, as in \"util/text\""
-                ),
-            ));
-        }
-        let dir = self.root.join(path);
+        let (dir, module) = match module::module_of(path) {
+            None if parser::is_remote(path) => {
+                return Err(CompileError::new(
+                    at,
+                    format!(
+                        "{path:?} is not a package path: a module path is host/owner/repo, as in \"github.com/owner/repo\""
+                    ),
+                ));
+            }
+            None => (self.root.join(path), ""),
+            Some(module) => {
+                let Some(m) = self.modules.iter().find(|m| m.path == module) else {
+                    return Err(CompileError::new(
+                        at,
+                        format!(
+                            "{module} is not a dependency of this project: run `ayu get {module}`"
+                        ),
+                    ));
+                };
+                let base = self
+                    .fetcher
+                    .ensure(m)
+                    .map_err(|e| CompileError::new(at, e))?;
+                let rest = path[module.len()..].trim_start_matches('/');
+                (base.join(rest), module)
+            }
+        };
+        let module = module.to_string();
         if !dir.is_dir() {
             return Err(CompileError::new(
                 at,
@@ -140,7 +196,7 @@ impl Loader<'_> {
             ));
         }
         let sources = ayu_files(&dir, at)?;
-        self.package(path, &sources, at)
+        self.package(path, &module, &sources, at)
     }
 }
 

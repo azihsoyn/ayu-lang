@@ -48,6 +48,7 @@ cargo run -- run examples/chan.ayu          # channels: a pipeline, ping-pong, `
 cargo run -- run examples/echo.ayu          # TCP echo server on localhost:8080, one task per connection (try `nc localhost 8080`)
 cargo run -- run examples/http.ayu          # HTTP server: parsing, routing with string patterns (try `curl localhost:8080/square/12`)
 cargo run -- run examples/packages/main.ayu # packages: `import "geometry"` loads the directory geometry/
+cargo run -- get github.com/owner/repo      # add a dependency (a git repo with v1.2.3 tags) to ayu.toml / ayu.lock
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
 cargo run -- test examples/chan.ayu --explore 100   # threads run deterministically; try 100 schedules
 cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.perfetto.dev

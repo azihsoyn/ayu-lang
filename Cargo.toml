@@ -5,6 +5,8 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
+# Content hashes of fetched modules (ayu.lock).
+sha2 = "0.10.9"
 wasm-encoder = "0.263.0"
 wasmparser = "0.263.0"
 # The runner. Only what it needs: compiling with Cranelift and running. Threads

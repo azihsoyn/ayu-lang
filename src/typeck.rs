@@ -63,6 +63,8 @@ pub const OPTION: usize = 2;
 pub const LISTENER: usize = 3;
 /// The index of the built-in `Conn` (a TCP connection).
 pub const CONN: usize = 4;
+/// The index of the built-in `enum Result[T, E] { Ok(T), Err(E) }`.
+pub const RESULT: usize = 5;
 /// The largest channel capacity.
 pub const MAX_CHAN_CAPACITY: i64 = 1 << 24;
 
@@ -650,6 +652,26 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             kind: AdtKind::Handle,
         });
     }
+    g.type_names.insert("Result".to_string(), RESULT);
+    let e = types.intern(TyKind::Param(1));
+    g.adts.push(AdtDef {
+        name: "Result".to_string(),
+        params: vec!["T".to_string(), "E".to_string()],
+        kind: AdtKind::Enum {
+            variants: vec![
+                VariantDef {
+                    name: "Ok".to_string(),
+                    fields: vec![t],
+                },
+                VariantDef {
+                    name: "Err".to_string(),
+                    fields: vec![e],
+                },
+            ],
+        },
+    });
+    g.ctors.insert("Ok".to_string(), (RESULT, 0));
+    g.ctors.insert("Err".to_string(), (RESULT, 1));
 
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
@@ -672,12 +694,12 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         };
         if matches!(
             name.as_str(),
-            "Int" | "Bool" | "String" | "Task" | "Chan" | "Option" | "Listener" | "Conn"
+            "Int" | "Bool" | "String" | "Task" | "Chan" | "Option" | "Result" | "Listener" | "Conn"
         ) {
-            let builtin = if name == "Option" {
-                " (`enum Option[T] { None, Some(T) }`)"
-            } else {
-                ""
+            let builtin = match name.as_str() {
+                "Option" => " (`enum Option[T] { None, Some(T) }`)",
+                "Result" => " (`enum Result[T, E] { Ok(T), Err(E) }`)",
+                _ => "",
             };
             return Err(CompileError::new(
                 span,
@@ -730,10 +752,10 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 let mut variants = Vec::new();
                 for (vi, v) in e.variants.iter().enumerate() {
                     if let Some((other, _)) = g.ctors.insert(v.name.clone(), (idx, vi)) {
-                        let why = if other == OPTION {
-                            " (it belongs to the built-in Option)"
-                        } else {
-                            ""
+                        let why = match other {
+                            OPTION => " (it belongs to the built-in Option)",
+                            RESULT => " (it belongs to the built-in Result)",
+                            _ => "",
                         };
                         return Err(CompileError::new(
                             v.span,
@@ -1708,6 +1730,106 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     // ------------------------------------------------------ scopes
 
+    /// `inner?`, as `{ let t = inner; match t { Ok(v) => v, Err(e) => return Err(e) } }`
+    /// (or with `Some` / `None`). The match is checked like one in the source.
+    fn try_expr(&mut self, inner: &Expr, span: Span) -> Result<TExpr, CompileError> {
+        let value = self.expr(inner)?;
+        let ty = self.known(value.ty, span)?;
+        let ret = self.shallow(self.cur.ret);
+        let (adt, args) = match self.types.kind(ty) {
+            TyKind::Adt(a, xs) if *a == RESULT || *a == OPTION => (*a, xs.clone()),
+            _ => {
+                let n = self.name(ty);
+                return self.err(span, format!("`?` needs a Result or an Option, found {n}"));
+            }
+        };
+        let ret_args = match self.types.kind(ret) {
+            TyKind::Adt(a, xs) if *a == adt => Some(xs.clone()),
+            _ => None,
+        };
+        let Some(ret_args) = ret_args else {
+            let (what, wanted) = if adt == RESULT {
+                let e = self.name(args[1]);
+                ("an Err", format!("a Result[_, {e}]"))
+            } else {
+                ("None", "an Option".to_string())
+            };
+            let r = self.name(ret);
+            return self.err(
+                span,
+                format!(
+                    "`?` may return {what}, so the function must return {wanted}; it returns {r}"
+                ),
+            );
+        };
+        if adt == RESULT && !self.unify(args[1], ret_args[1]) {
+            let (e, r) = (self.name(args[1]), self.name(ret));
+            return self.err(
+                span,
+                format!("`?` passes on an error of type {e}, but the function returns {r}"),
+            );
+        }
+        self.cur.scopes.push(HashMap::new());
+        let tmp = self.declare("?tried", ty, false, span);
+        let set = TExpr {
+            kind: TExprKind::SetLocal(tmp, Box::new(value)),
+            ty: Types::UNIT,
+            span,
+        };
+        let ex = |kind| Expr { kind, span };
+        let pat = |kind| Pattern { kind, span };
+        let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+        let (ok, bad) = if adt == RESULT {
+            (
+                pat(PatternKind::Ctor(
+                    "Ok".into(),
+                    vec![pat(PatternKind::Bind("?v".into()))],
+                )),
+                (
+                    pat(PatternKind::Ctor(
+                        "Err".into(),
+                        vec![pat(PatternKind::Bind("?e".into()))],
+                    )),
+                    ex(ExprKind::Ctor("Err".into(), vec![var("?e")])),
+                ),
+            )
+        } else {
+            (
+                pat(PatternKind::Ctor(
+                    "Some".into(),
+                    vec![pat(PatternKind::Bind("?v".into()))],
+                )),
+                (
+                    pat(PatternKind::Ctor("None".into(), Vec::new())),
+                    ex(ExprKind::Ctor("None".into(), Vec::new())),
+                ),
+            )
+        };
+        let arms = vec![
+            Arm {
+                pat: ok,
+                guard: None,
+                body: var("?v"),
+                span,
+            },
+            Arm {
+                pat: bad.0,
+                guard: None,
+                body: ex(ExprKind::Return(Some(Box::new(bad.1)))),
+                span,
+            },
+        ];
+        let m = self.expr(&ex(ExprKind::Match(Box::new(var("?tried")), arms)));
+        self.cur.scopes.pop();
+        let m = m?;
+        let ty = m.ty;
+        Ok(TExpr {
+            kind: TExprKind::Block(vec![set], Some(Box::new(m))),
+            ty,
+            span,
+        })
+    }
+
     /// `Some(value)` or `None` of type `Option[inner]`.
     fn option(&mut self, inner: Ty, value: Option<TExpr>, span: Span) -> TExpr {
         let ty = self.types.intern(TyKind::Adt(OPTION, vec![inner]));
@@ -2421,6 +2543,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     Types::UNIT,
                 )
             }
+            ExprKind::Try(inner) => return self.try_expr(inner, span),
             ExprKind::Hole(name) => {
                 if self.in_contract {
                     return self.err(span, "holes are not allowed in contracts");

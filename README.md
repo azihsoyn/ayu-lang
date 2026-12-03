@@ -133,7 +133,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | --- | --- |
 | Types | `Int` (64-bit signed), `Bool`, `String`, `()`, user-defined `struct` and `enum` |
 | Strings | `"hello, ${name}! ${n + 1} items"`: interpolation of `Int`, `Bool` and `String`; `+`, `==`, `n.to_string()`; `s.len()`, `find(p)` (`Option[Int]`), `contains(p)`, `starts_with(p)`, `ends_with(p)`, `slice(from, to)` (clamped), `trim()`, `to_int()` (`Option[Int]`). Offsets count bytes. Escapes: `\" \\ \n \r \t \0 \$`. `$` and `{` alone are plain text; `\${` writes `${` |
-| Generics | `enum Option[T] { None, Some(T) }` (built in), `fn map_or[T](o: Option[T], d: T) -> T`. Type arguments are inferred inside function bodies, and generics are monomorphized |
+| Generics | `enum Option[T] { None, Some(T) }` and `enum Result[T, E] { Ok(T), Err(E) }` (built in), `fn map_or[T](o: Option[T], d: T) -> T`. Type arguments are inferred inside function bodies, and generics are monomorphized |
 | Functions | `fn name(a: Int, b: Bool) -> Int { ... }` or `fn name(a: Int) -> Int = expr`. The return type defaults to `()` |
 | Exports | `pub fn` functions are exported from the Wasm module |
 | Statements | One per line. `;` is optional. `else` must follow `}` on the same line |
@@ -147,6 +147,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. They are checked at run time, and contracts may call only pure functions |
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
+| Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match |
 | Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`. Named functions are values too: `map(xs, double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |
 | Network | `listen(port)` gives a `Listener` on localhost (`accept()`, `port()`, `close()`); a `Conn` has `read()` (up to 4 KiB, `""` at the end), `write(text)` and `close()`. They need `Net`, block only the calling task, and are imported from `ayu:net` |

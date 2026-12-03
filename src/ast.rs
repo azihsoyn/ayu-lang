@@ -194,6 +194,8 @@ pub enum ExprKind {
     Assign(String, Box<Expr>),
     /// `?name`: a typed hole, an expression still to be written.
     Hole(String),
+    /// `expr?`: the value inside `Ok` / `Some`, or return the `Err` / `None`.
+    Try(Box<Expr>),
     /// `"text"`.
     Str(String),
     /// `"a ${x} b"`: literal parts (as `Str`) and interpolated expressions, in order.

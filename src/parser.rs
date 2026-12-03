@@ -573,7 +573,15 @@ impl Parser<'_> {
 
     fn postfix(&mut self) -> PResult<Expr> {
         let mut e = self.primary()?;
-        while matches!(self.peek(), Tok::Dot | Tok::LParen) {
+        while matches!(self.peek(), Tok::Dot | Tok::LParen | Tok::Question) {
+            if self.peek() == &Tok::Question {
+                let span = self.bump().span;
+                e = Expr {
+                    kind: ExprKind::Try(Box::new(e)),
+                    span,
+                };
+                continue;
+            }
             if self.peek() == &Tok::LParen {
                 let span = self.span();
                 let args = self.args()?;

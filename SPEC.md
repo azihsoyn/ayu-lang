@@ -175,6 +175,10 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     (`fn map[T, U, e](xs: List[T], f: fn(T) -> U with e) with e`) and `|>`.
 - Errors use `Result[T, E]` and `?`. `?` on an `Option` is allowed inside functions that
   return an `Option`.
+  - Implemented: `Option` and `Result` are built in. `e?` is checked as
+    `{ let t = e; match t { Ok(v) => v, Err(err) => return Err(err) } }` (or with
+    `Some` / `None`), so it returns from the innermost function or closure. The error
+    types must be the same; conversions between error types come with traits (step 9).
 - `panic("msg")` aborts the whole program. There is no exception handling.
 
 ## 6. Functions and effects

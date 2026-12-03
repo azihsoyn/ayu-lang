@@ -2630,6 +2630,223 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
+    /// `for p in xs { body }`. Over a channel, a loop of receives; over a
+    /// list, a map or a range, the loop below, with the iterated value in
+    /// the variable `?for`:
+    ///
+    /// ```text
+    /// var ?rest = ?for                  // a map: ?for.entries()
+    /// var ?going = true
+    /// while ?going {
+    ///   match ?rest {
+    ///     Cons(p, ?tail) => { ?rest = ?tail; body; () }
+    ///     Nil => ?going = false
+    ///   }
+    /// }
+    /// ```
+    ///
+    /// and for a range, `var ?i = ?for.start; while ?i < ?for.end { let p =
+    /// ?i; ?i = ?i + 1; body; () }`.
+    fn for_expr(
+        &mut self,
+        pat: &Pattern,
+        iter: &Expr,
+        body: &Block,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        fn irrefutable(p: &Pattern) -> bool {
+            match &p.kind {
+                PatternKind::Wild | PatternKind::Bind(_) => true,
+                PatternKind::Ctor(name, subs) => is_tuple(name) && subs.iter().all(irrefutable),
+                _ => false,
+            }
+        }
+        if !irrefutable(pat) {
+            return self.err(
+                pat.span,
+                "a `for` pattern must match every element: a name, `_`, or a tuple of those; match on the element in the body instead",
+            );
+        }
+        let value = self.expr(iter)?;
+        let ty = self.known(value.ty, iter.span)?;
+        let kind = match self.types.kind(ty) {
+            TyKind::Adt(a, xs) if *a == CHAN => Some(("chan", xs[0])),
+            TyKind::Adt(a, _) => match self.g.adts[*a].name.as_str() {
+                "List" => Some(("list", ty)),
+                "Map" => Some(("map", ty)),
+                "Range" => Some(("range", ty)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((kind, elem)) = kind else {
+            let n = self.name(ty);
+            return self.err(
+                iter.span,
+                format!(
+                    "`for` iterates over a list, a map, a range (`0..n`) or a channel, found {n}"
+                ),
+            );
+        };
+        let ex = |kind| Expr { kind, span };
+        let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+        let wrap = |b: &Block| -> Expr {
+            ex(ExprKind::Block(Block {
+                stmts: vec![Stmt::Expr(ex(ExprKind::Block(b.clone())))],
+                tail: Some(Box::new(ex(ExprKind::Unit))),
+                span,
+            }))
+        };
+        if kind == "chan" {
+            if self.in_contract {
+                return self.err(span, "channels are not allowed in contracts");
+            }
+            self.require(Effects::one(Effect::Spawn), "for", span)?;
+            let tmps = [
+                self.new_local(ty, None, span),
+                self.new_local(Types::INT, None, span),
+            ];
+            self.cur.scopes.push(HashMap::new());
+            let (name, body) = match &pat.kind {
+                PatternKind::Bind(n) => (n.clone(), body.clone()),
+                _ => {
+                    // `for (a, b) in ch { body }`: `match ?item { (a, b) => body }`.
+                    let arm = Arm {
+                        pat: pat.clone(),
+                        guard: None,
+                        body: wrap(body),
+                        span,
+                    };
+                    let m = ex(ExprKind::Match(Box::new(var("?item")), vec![arm]));
+                    (
+                        "?item".to_string(),
+                        Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(m)),
+                            span,
+                        },
+                    )
+                }
+            };
+            let v = self.declare(&name, elem, false, span);
+            let body = self.block(&body);
+            self.cur.scopes.pop();
+            return Ok(TExpr {
+                kind: TExprKind::ForChan {
+                    chan: Box::new(value),
+                    var: v,
+                    tmps,
+                    body: Box::new(body?),
+                },
+                ty: Types::UNIT,
+                span,
+            });
+        }
+        let mk = |kind| Pattern { kind, span };
+        let let_ = |name: &str, mutable: bool, value: Expr| Stmt::Let {
+            name: name.to_string(),
+            mutable,
+            ty: None,
+            value,
+            span,
+        };
+        let assign =
+            |name: &str, value: Expr| ex(ExprKind::Assign(name.to_string(), Box::new(value)));
+        let block = |stmts: Vec<Stmt>, tail: Expr| Block {
+            stmts,
+            tail: Some(Box::new(tail)),
+            span,
+        };
+        let looped = if kind == "range" {
+            let field = |f: &str| ex(ExprKind::Field(Box::new(var("?for")), f.to_string()));
+            let step = ex(ExprKind::Binary(
+                BinOp::Add,
+                Box::new(var("?i")),
+                Box::new(ex(ExprKind::Int(1))),
+            ));
+            // `let p = ?i`, as a match so that `_` works too.
+            let arm = Arm {
+                pat: pat.clone(),
+                guard: None,
+                body: wrap(body),
+                span,
+            };
+            let each = block(
+                vec![Stmt::Expr(assign("?i", step))],
+                ex(ExprKind::Match(Box::new(var("?at")), vec![arm])),
+            );
+            let each = Block {
+                stmts: std::iter::once(let_("?at", false, var("?i")))
+                    .chain(each.stmts)
+                    .collect(),
+                ..each
+            };
+            let cond = ex(ExprKind::Binary(
+                BinOp::Lt,
+                Box::new(var("?i")),
+                Box::new(field("end")),
+            ));
+            block(
+                vec![let_("?i", true, field("start"))],
+                ex(ExprKind::While(Box::new(cond), each)),
+            )
+        } else {
+            let list = if kind == "map" {
+                ex(ExprKind::Method(
+                    Box::new(var("?for")),
+                    "entries".into(),
+                    Vec::new(),
+                ))
+            } else {
+                var("?for")
+            };
+            let cons = Arm {
+                pat: mk(PatternKind::Ctor(
+                    "Cons".into(),
+                    vec![pat.clone(), mk(PatternKind::Bind("?tail".into()))],
+                )),
+                guard: None,
+                body: ex(ExprKind::Block(block(
+                    vec![Stmt::Expr(assign("?rest", var("?tail")))],
+                    wrap(body),
+                ))),
+                span,
+            };
+            let nil = Arm {
+                pat: mk(PatternKind::Ctor("Nil".into(), Vec::new())),
+                guard: None,
+                body: assign("?going", ex(ExprKind::Bool(false))),
+                span,
+            };
+            let step = ex(ExprKind::Match(Box::new(var("?rest")), vec![cons, nil]));
+            block(
+                vec![
+                    let_("?rest", true, list),
+                    let_("?going", true, ex(ExprKind::Bool(true))),
+                ],
+                ex(ExprKind::While(
+                    Box::new(var("?going")),
+                    block(Vec::new(), step),
+                )),
+            )
+        };
+        self.cur.scopes.push(HashMap::new());
+        let tmp = self.declare("?for", ty, false, span);
+        let set = TExpr {
+            kind: TExprKind::SetLocal(tmp, Box::new(value)),
+            ty: Types::UNIT,
+            span,
+        };
+        let looped = self.block(&looped);
+        self.cur.scopes.pop();
+        let looped = looped?;
+        Ok(TExpr {
+            kind: TExprKind::Block(vec![set], Some(Box::new(looped))),
+            ty: Types::UNIT,
+            span,
+        })
+    }
+
     /// `t.1` on a tuple: `match t { (_, x, ..) => x }`.
     fn tuple_field(&mut self, obj: TExpr, field: &str, span: Span) -> Result<TExpr, CompileError> {
         let TyKind::Adt(adt, args) = self.types.kind(self.shallow(obj.ty)) else {
@@ -3994,41 +4211,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     Types::UNIT,
                 )
             }
-            ExprKind::For(var, iter, body) => {
-                if self.in_contract {
-                    return self.err(span, "channels are not allowed in contracts");
-                }
-                let chan = self.expr(iter)?;
-                let cty = self.known(chan.ty, iter.span)?;
-                let elem = match self.types.kind(cty) {
-                    TyKind::Adt(a, xs) if *a == CHAN => xs[0],
-                    _ => {
-                        let n = self.name(cty);
-                        return self.err(
-                            iter.span,
-                            format!("`for` iterates over a channel (until it is closed), found {n}; use `while` or the list methods (`map`, `fold`, ...)"),
-                        );
-                    }
-                };
-                self.require(Effects::one(Effect::Spawn), "for", span)?;
-                let tmps = [
-                    self.new_local(cty, None, span),
-                    self.new_local(Types::INT, None, span),
-                ];
-                self.cur.scopes.push(HashMap::new());
-                let var = self.declare(var, elem, false, span);
-                let body = self.block(body);
-                self.cur.scopes.pop();
-                (
-                    TExprKind::ForChan {
-                        chan: Box::new(chan),
-                        var,
-                        tmps,
-                        body: Box::new(body?),
-                    },
-                    Types::UNIT,
-                )
-            }
+            ExprKind::For(pat, iter, body) => return self.for_expr(pat, iter, body, span),
             ExprKind::Try(inner) => return self.try_expr(inner, span),
             ExprKind::Select { arms, default } => {
                 return self.select_expr(arms, default.as_deref(), span);

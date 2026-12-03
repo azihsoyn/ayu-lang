@@ -2667,7 +2667,7 @@ test "recv" with Spawn {
     let cases = [
         (
             "fn f(xs: Int) with Spawn { for x in xs { } }",
-            "`for` iterates over a channel (until it is closed), found Int",
+            "`for` iterates over a list, a map, a range (`0..n`) or a channel, found Int",
         ),
         (
             "fn f(c: Chan[Int]) { for x in c { } }",
@@ -4337,4 +4337,118 @@ fn tuple_errors() {
     );
     let err = compile_err("fn f() = (1, 2, 3, 4, 5, 6, 7)");
     assert!(err.contains("a tuple has at most 6 elements"), "{err}");
+}
+
+#[test]
+fn for_loops_over_lists_maps_and_ranges() {
+    let src = r#"
+fn first_big(xs: List[Int]) -> Int {
+  for x in xs {
+    if x > 2 { return x }
+  }
+  -1
+}
+pub fn main() with Stdio {
+  var sum = 0
+  for i in 0..10 {
+    sum = sum + i
+  }
+  print(sum)
+  var pairs = ""
+  for i in 1..=3 {
+    for j in i..=3 {
+      pairs = pairs + "${i}${j} "
+    }
+  }
+  print(pairs)
+  for (i, w) in ["a", "b"].enumerate() {
+    print("${i}: ${w}")
+  }
+  for (k, v) in Map.new().insert("y", 2).insert("x", 1) {
+    print("${k}=${v}")
+  }
+  for _ in 0..2 {
+    print("hi")
+  }
+  for ((a, b), c) in [((1, 2), 3)] {
+    print(a + b + c)
+  }
+  print("${first_big([1, 5, 3])} ${first_big([1])}")
+  let r = 2..5
+  print("${r} ${r.len()} ${r.contains(4)} ${r.contains(5)} ${r.to_list()} ${(5..2).len()} ${(5..2).is_empty()}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "45",
+            "11 12 13 22 23 33 ",
+            "0: a",
+            "1: b",
+            "x=1",
+            "y=2",
+            "hi",
+            "hi",
+            "6",
+            "5 -1",
+            "2..5 3 true false [2, 3, 4] 0 true",
+        ]
+    );
+    // Over a channel, a tuple pattern takes each value apart.
+    let src = r#"
+fn produce(ch: Chan[(Int, String)]) with Spawn {
+  ch.send((1, "a"))
+  ch.send((2, "b"))
+  ch.close()
+}
+pub fn main() with Stdio, Spawn {
+  let ch = chan(4)
+  school {
+    spawn produce(ch)
+    for (n, s) in ch {
+      print("${n}${s}")
+    }
+  }
+}
+"#;
+    assert_eq!(lines(src), ["1a", "2b"]);
+}
+
+#[test]
+fn for_loops_free_what_they_walk() {
+    let src = r#"
+pub fn churn(n: Int) -> Int {
+  var total = 0
+  for round in 0..n {
+    let xs = (0..20).to_list().map(fn(x: Int) -> String { "${x}" })
+    for (i, s) in xs.enumerate() {
+      total = total + i + s.len()
+    }
+    total = total + round % 2
+  }
+  total
+}
+"#;
+    let wasm = wasm(src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 10);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 5_000);
+    assert_eq!((small, large), (10 * 220 + 5, 5_000 * 220 + 2_500));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+}
+
+#[test]
+fn for_errors() {
+    let err = compile_err("fn f(xs: List[Option[Int]]) { for Some(x) in xs { } }");
+    assert!(
+        err.contains("a `for` pattern must match every element"),
+        "{err}"
+    );
+    let err = compile_err("fn f() { for (a, b) in [1] { } }");
+    assert!(
+        err.contains("a pattern for a tuple of 2 elements, but the value has type Int"),
+        "{err}"
+    );
 }

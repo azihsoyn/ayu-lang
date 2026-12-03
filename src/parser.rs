@@ -993,7 +993,7 @@ impl Parser<'_> {
     /// `Some(x)`; any other right side is a function value applied to `x`.
     /// The lowest precedence: `a + b |> f` is `f(a + b)`.
     fn pipe(&mut self) -> PResult<Expr> {
-        let mut lhs = self.binary(0)?;
+        let mut lhs = self.range()?;
         while self.peek() == &Tok::Pipe {
             self.bump();
             let rhs = self.binary(0)?;
@@ -1010,6 +1010,39 @@ impl Parser<'_> {
             lhs = Expr { kind, span };
         }
         Ok(lhs)
+    }
+
+    /// `a..b`, the Ints from `a` up to `b` (not included), is the prelude's
+    /// `Range { start: a, end: b }`; `a..=b` includes `b`.
+    fn range(&mut self) -> PResult<Expr> {
+        let start = self.binary(0)?;
+        let inclusive = match self.peek() {
+            Tok::DotDot => false,
+            Tok::DotDotEq => true,
+            _ => return Ok(start),
+        };
+        let span = self.bump().span;
+        let mut end = self.binary(0)?;
+        if inclusive {
+            let one = Expr {
+                kind: ExprKind::Int(1),
+                span,
+            };
+            end = Expr {
+                kind: ExprKind::Binary(BinOp::Add, Box::new(end), Box::new(one)),
+                span,
+            };
+        }
+        Ok(Expr {
+            kind: ExprKind::StructLit(
+                "Range".to_string(),
+                vec![
+                    ("start".to_string(), start, span),
+                    ("end".to_string(), end, span),
+                ],
+            ),
+            span,
+        })
     }
 
     fn expr_no_struct(&mut self) -> PResult<Expr> {
@@ -1327,10 +1360,10 @@ impl Parser<'_> {
             }
             Tok::For => {
                 self.bump();
-                let (var, _) = self.binding("a variable name")?;
+                let pat = self.pattern()?;
                 self.expect(Tok::In, "'in'")?;
                 let iter = self.expr_no_struct()?;
-                ExprKind::For(var, Box::new(iter), self.block()?)
+                ExprKind::For(pat, Box::new(iter), self.block()?)
             }
             Tok::Hole(name) => {
                 self.bump();

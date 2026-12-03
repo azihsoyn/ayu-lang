@@ -8,7 +8,8 @@ anyhow = "1.0.105"
 wasm-encoder = "0.263.0"
 wasmparser = "0.263.0"
 # The runner. Only what it needs: compiling with Cranelift and running. Threads
-# and profiling are for wasi-threads and perf maps.
+# and profiling are for wasi-threads and perf maps. Wasm exceptions, which carry
+# failures out of spawned tasks, need the GC feature in Wasmtime.
 wasmtime = { version = "51.0.0", default-features = false, features = [
     "anyhow",
     "cranelift",
@@ -17,6 +18,8 @@ wasmtime = { version = "51.0.0", default-features = false, features = [
     "runtime",
     "std",
     "threads",
+    "gc",
+    "gc-drc",
 ] }
 
 [lib]

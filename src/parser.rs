@@ -613,6 +613,15 @@ impl Parser<'_> {
                 }
             }
             Tok::LBrace => ExprKind::Block(self.block()?),
+            Tok::School => {
+                self.bump();
+                let body_span = self.span();
+                let body = Expr {
+                    kind: ExprKind::Block(self.block()?),
+                    span: body_span,
+                };
+                ExprKind::School(Box::new(body))
+            }
             Tok::If => return self.if_expr(),
             Tok::Match => {
                 self.bump();

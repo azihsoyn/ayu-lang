@@ -20,6 +20,17 @@ fn parallel_sum(lo: Int, hi: Int) -> Int with Spawn {
   left.join() + right.join()
 }
 
+// A function waits for the tasks it spawned before it returns, so nothing it
+// started is left running. `school { }` does the same for part of a function.
+fn both(n: Int) -> Int with Spawn {
+  let sum = school {
+    let a = spawn fib(n)
+    let b = spawn fib(n + 1)
+    a.join() + b.join()
+  }
+  sum
+}
+
 pub fn main() with Stdio, Spawn {
   let a = spawn fib(25)
   let b = spawn fib(24)
@@ -27,4 +38,5 @@ pub fn main() with Stdio, Spawn {
   print(b.join())
   print(a.join() + b.join() - fib(26))   // 0: joining twice gives the same result
   print(parallel_sum(1, 20))
+  print(both(20))   // fib(20) + fib(21) = fib(22)
 }

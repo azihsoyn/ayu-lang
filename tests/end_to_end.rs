@@ -1190,7 +1190,10 @@ pub fn generic() -> Int = id(1) / 0";
 
 #[test]
 fn example_spawn() {
-    assert_eq!(printed(&example("spawn")), vec![75025, 46368, 0, 17710]);
+    assert_eq!(
+        printed(&example("spawn")),
+        vec![75025, 46368, 0, 17710, 17711]
+    );
 }
 
 const THREADS: &str = "
@@ -1224,8 +1227,41 @@ pub fn many() -> Int with Spawn {
 }
 pub fn child_fails() -> Int with Spawn = (spawn bad(0)).join()
 pub fn unjoined() -> Int with Spawn {
-  let t = spawn slow(1000000000000)
+  let t = spawn slow(1000)
   7
+}
+fn fire() with Spawn { let _ = spawn bad(0) }
+pub fn unjoined_fails() -> Int with Spawn { fire(); 1 }
+fn start(n: Int) -> Task[Int] with Spawn = spawn slow(n)
+fn start_bad() -> Task[Int] with Spawn {
+  let t = spawn bad(0)
+  t
+}
+pub fn handed_over() -> Int with Spawn = start(5).join() + start(6).join()
+pub fn handed_over_fails() -> Int with Spawn {
+  let t = start_bad()
+  2
+}
+pub fn school_value() -> Int with Spawn {
+  let a = school {
+    let x = spawn slow(3)
+    let y = spawn slow(4)
+    x.join() + y.join()
+  }
+  let t = school { spawn slow(9) }
+  a + t.join()
+}
+pub fn school_fails() -> Int with Spawn {
+  let a = school {
+    spawn bad(0)
+    1
+  }
+  a
+}
+pub fn many_unjoined(n: Int) -> Int with Spawn {
+  var i = 0
+  while i < n { spawn slow(i); i = i + 1 }
+  n
 }
 ";
 
@@ -1243,16 +1279,38 @@ fn spawn_runs_calls_on_threads() {
 fn a_failing_task_fails_the_run() {
     let err = run_err(THREADS, "child_fails", &[]);
     assert!(
-        err.starts_with("a spawned task failed: precondition failed at 3:"),
+        err.starts_with("precondition failed at 3:15: 'pos' requires n > 0"),
         "{err}"
     );
 }
 
 #[test]
-fn tasks_still_running_stop_when_the_call_returns() {
-    let start = std::time::Instant::now();
+fn functions_wait_for_the_tasks_they_spawn() {
     assert_eq!(call(THREADS, "unjoined", &[]), Some(7));
-    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    // A failure in a task nobody joins reaches the function that spawned it.
+    let err = run_err(THREADS, "unjoined_fails", &[]);
+    assert!(err.starts_with("precondition failed at 3:15"), "{err}");
+    // Many finished tasks are pruned as the loop goes.
+    assert_eq!(call(THREADS, "many_unjoined", &[2000]), Some(2000));
+}
+
+#[test]
+fn a_returned_task_is_handed_to_the_caller() {
+    assert_eq!(call(THREADS, "handed_over", &[]), Some(11));
+    // The caller adopts it, so its failure is not lost.
+    let err = run_err(THREADS, "handed_over_fails", &[]);
+    assert!(err.starts_with("precondition failed at 3:15"), "{err}");
+}
+
+#[test]
+fn school_blocks() {
+    assert_eq!(call(THREADS, "school_value", &[]), Some(16));
+    let err = run_err(THREADS, "school_fails", &[]);
+    assert!(err.starts_with("precondition failed at 3:15"), "{err}");
+    assert_eq!(
+        compile_err("fn f() -> Int = 1\npub fn g() -> Int with Spawn { school { return 1 } }"),
+        "2:41: `return` inside a `school` block is not supported yet; let the block end instead"
+    );
 }
 
 #[test]

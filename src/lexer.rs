@@ -28,6 +28,7 @@ pub enum Tok {
     Ensures,
     Where,
     Spawn,
+    School,
     /// `?name`: a typed hole.
     Hole(String),
     /// `"..."`. Only test names use strings so far.
@@ -181,6 +182,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
                 "ensures" => Tok::Ensures,
                 "where" => Tok::Where,
                 "spawn" => Tok::Spawn,
+                "school" => Tok::School,
                 "true" => Tok::True,
                 "false" => Tok::False,
                 "struct" => Tok::Struct,

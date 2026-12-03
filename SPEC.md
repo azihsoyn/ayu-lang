@@ -177,7 +177,7 @@ Built-in effects:
 | `Random` | Randomness | `wasi:random` functions |
 | `Env` | Arguments and environment variables | `args_get`, `environ_get` |
 | `Stdio` | Standard input, output and error | `fd_read` / `fd_write` on fds 0 to 2 |
-| `Spawn` | `spawn`, `scope` and channels | `wasi.thread-spawn` |
+| `Spawn` | `spawn` and channels | `wasi.thread-spawn` |
 | `Ffi` | Calling `extern` functions (§10) | the declared imports |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
@@ -343,17 +343,63 @@ the value. The name `spawn` stays (rather than Go's `go`): an ayu is a fish, and
 
 ### 8.2 Structured concurrency
 
+A task never outlives the code that spawned it, so a signature tells the whole story: when a
+function returns, the work it started is finished.
+
+- **Every function is a school** (a school of fish). Before a function returns, it waits
+  for every task it spawned. A function without `Spawn` can therefore never leave work
+  running behind it.
+- **A returned task is handed over.** If the function's result is a `Task`, that task is
+  not waited for; the caller adopts it into its own school.
+- **`school { ... }` blocks** do the same for part of a function. The block waits at its
+  end for the tasks spawned directly inside it, and its value can be a `Task` to hand over.
+
 ```
-let total = scope {
+let total = school {
   let a = spawn sum(left)
   let b = spawn sum(right)
   a.join() + b.join()
+}                                     // both tasks have finished here
+```
+
+Go has no such construct: the same code there needs a `sync.WaitGroup` or
+`errgroup.Group`, and forgetting `Wait()` compiles and leaks goroutines.
+
+**Failures.** A task that fails (a broken contract, an assertion, a hole) records the
+failure instead of ending the program. `join` fails in the joining task with the same
+failure, and so does the end of the school if nobody joined the task. A school also
+reports a failed task the next time it spawns, so a loop that never ends still sees it.
+A failure therefore travels up through schools to `main`, unless code in between handles
+it. Handling it needs `Result` (step 9): a library such as `http.serve` will run each
+request in a guard task that turns a failure into a 500 response.
+
+Tasks are started freely inside loops; waiting happens only where the school ends. An
+HTTP server is therefore written as in Go, with one task per request (the `http` package,
+`String` and function values do not exist yet):
+
+```
+pub fn main() with Net, Spawn, Stdio {
+  let server = http.listen(":8080")
+  while server.is_open() {
+    let conn = server.accept()
+    spawn handle(conn)                // one task per request
+  }
+}                                     // reached when the listener closes: waits for the
+                                      // requests in flight, a graceful shutdown for free
+
+fn handle(conn: http.Conn) with Net { // no Spawn: leaves nothing running
+  let req = conn.read_request()
+  conn.respond(match req.path {
+    "/" => http.ok("hello")
+    _ => http.not_found()
+  })
 }
 ```
 
-A `scope` block does not return until every task spawned inside it has finished, so tasks
-started there cannot outlive the block. A `spawn` outside any `scope` creates a detached
-task.
+With function values the loop moves into the library: `http.serve(":8080", handle)`. A
+school keeps only its live tasks, so the list does not grow with finished requests. On
+plain Wasmtime every request is an OS thread; under greent it is a fiber, as cheap as a
+goroutine.
 
 ### 8.3 Sharing rules (no data races by construction)
 
@@ -366,7 +412,7 @@ task.
 
 - `spawn` becomes a call to `wasi.thread-spawn`. Each guest thread is a separate Wasm
   instance sharing one linear memory.
-- `Chan`, `Mutex`, `Task.join` and `scope` are implemented in the guest standard library
+- `Chan`, `Mutex`, `Task.join` and `school` are implemented in the guest standard library
   with atomics and `memory.atomic.wait32` / `memory.atomic.notify`.
 - Blocking WASI calls are written as ordinary synchronous calls.
 - **The language runtime contains no scheduler.** On a plain wasi-threads host every task
@@ -382,8 +428,11 @@ task.
     outside `0..=16777216` fails like a broken `requires` of `chan`.
   - `Task` and `Chan` have the only methods so far; methods on user types come with
     traits (step 9).
-  - Next: `close` and `for v in ch` (which need `Option`), `select`, `scope`, and blocks
-    after `spawn` (which need closures). A program in which every thread waits forever
+  - Schools (§8.2): functions and `school { }` blocks wait for their tasks, returned
+    tasks are adopted by the caller, and failures travel up through `join` and schools.
+    `return` inside a `school` block is not supported yet.
+  - Next: `close` and `for v in ch` (which need `Option`), `select`, and blocks after
+    `spawn` (which need closures). A program in which every thread waits forever
     hangs for now; the deterministic scheduler (§8.5) will report it as a deadlock.
 - **Module layout.** Only modules that use threads or channels take the wasi-threads form,
   so other modules are unchanged. They import a shared memory as `env.memory` (and still
@@ -392,18 +441,29 @@ task.
   from wasi-threads rather than the `ayu:<capability>` scheme, so any wasi-threads host can
   run the module. The heap's bump offset moves from a global, which is per instance and so
   per thread, to address 0, and allocation takes it with an atomic add. A task is a heap
-  object: `[0] state | [8] function | [16] result | [24..] arguments`. `wasi_thread_start`
-  calls the function, stores the result, sets the state and wakes `join` with
+  object: `[0] state | [4] failed site | [8] function | [12] next task in the school |
+  [16] result | [24] [32] failed values | [40..] arguments`. `wasi_thread_start` calls the
+  function, stores the result, sets the state and wakes `join` with
   `memory.atomic.notify`. `join` waits with `memory.atomic.wait32`.
+- **Schools** link their tasks through the `next` field and wait for them at the end
+  (`ayu.school_end`). Each `spawn` first unlinks the tasks that have finished
+  (`ayu.school_prune`). A task handed over by a return is marked `next = -1`, and the
+  caller links it into its own school (`ayu.adopt`).
+- **Failures in threaded modules** throw the Wasm exception `ayu.fail` instead of trapping,
+  because wasi-threads ends the whole program when any thread traps.
+  `wasi_thread_start` catches it and stores the site and values in the task, and `join`
+  or the school's end throws it again in the parent. Other traps (division by zero, stack
+  exhaustion) still end the run with `a spawned task failed: ...`; turning them into
+  failures comes later.
 - **Channels** are ring buffers behind a lock: `[0] lock | [4] slots | [8] unbuffered |
   [16] received | [24] sent | [32..] slots`. The two 64-bit counters only grow, so a
   waiter sleeps with `memory.atomic.wait64` until the counter it watches changes. An
   unbuffered channel has one slot, and its `send` also waits until the receive count
   passes its own value.
-- **Ending a run.** When the called function returns, tasks still running are stopped, as
-  in Go when `main` returns. When a task fails (a trap, a contract or a hole), the whole
-  run fails with `a spawned task failed: ...` and every other thread is stopped. `ayu run`
-  stops threads with Wasmtime's epoch interruption.
+- **Ending a run.** The called function, being a school, waits for its tasks. Tasks left
+  behind by a failure that unwound their school are stopped when the call ends, and a trap
+  in any thread stops every thread. `ayu run` stops threads with Wasmtime's epoch
+  interruption.
 - For now, tracing records only the thread that made the call. Spans in spawned tasks come
   with the next step of §12.7.
 
@@ -424,7 +484,7 @@ underneath them. That makes a whole-program schedule observable and controllable
   priority scheduling (PCT) to find bugs that only occur at shallow interleaving depth,
   with a bounded systematic mode for small tests.
 - **Built-in checks.** It detects deadlocks (every thread blocked), tasks left running when
-  a `scope` exits (which should be impossible by construction), and contract violations
+  a school ends (which should be impossible by construction), and contract violations
   reached on any explored schedule.
 - **Host integration** *(later)*. A host protocol lets an M:N runtime such as greent run in
   the same deterministic mode, so that a trace recorded in production can be replayed
@@ -704,7 +764,7 @@ same trace.
 **Following work across tasks.**
 
 - A spawned task's first span is a child of the span that spawned it, and `Task.join` and
-  `scope` exits are recorded. One request can therefore be followed through every task it
+  the ends of schools are recorded. One request can therefore be followed through every task it
   starts.
 - On an M:N host such as greent, the host adds what only it knows: the OS thread each span
   ran on, and how long the task was parked (waiting on a channel, a lock or I/O).
@@ -881,11 +941,13 @@ shows what makes the language different. The features are then deepened afterwar
    - done: shared memory and the wasi-threads module layout, `spawn f(x)`, `Task` and
      `join`, failures in tasks, and running threads under Wasmtime
    - done: `Chan` with `chan(capacity)`, `send` and `recv`, buffered and unbuffered
-   - `close` and `for v in ch`, `scope`, `select`, `Mutex` and `Atomic`
+   - done: schools (functions and `school { }`), handing over returned tasks, and
+     failures that travel through `join` and schools as Wasm exceptions
+   - `close` and `for v in ch`, `select`, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
    - the deterministic test shim, with record, replay and exploration (§8.5)
-   - spans that follow `spawn`, `join` and `scope`, and park times reported by greent
+   - spans that follow `spawn`, `join` and schools, and park times reported by greent
 7. **Packages and incremental builds.**
    - directories as packages, `import`, and `ayu.toml` / `ayu.lock` with MVS
    - the query-based compiler with a content-addressed cache

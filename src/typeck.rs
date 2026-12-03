@@ -286,6 +286,12 @@ pub enum TExprKind {
         chan: Box<TExpr>,
         tmps: [u32; 3],
     },
+    /// `school { body }`: tasks spawned directly in `body` are linked into the
+    /// list in local `list`; the school waits for them at its end.
+    School {
+        body: Box<TExpr>,
+        list: u32,
+    },
     /// `task.join()`: waits until the task has finished and yields its result.
     Join {
         task: Box<TExpr>,
@@ -788,6 +794,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         }
         TExprKind::Spawn { args, .. } => args.iter_mut().for_each(f),
         TExprKind::Join { task, .. } => f(task),
+        TExprKind::School { body, .. } => f(body),
         TExprKind::ChanNew { capacity, .. } => f(capacity),
         TExprKind::Send { chan, value, .. } => {
             f(chan);
@@ -844,6 +851,7 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
         }
         TExprKind::Spawn { args, .. } => args.iter().for_each(f),
         TExprKind::Join { task, .. } => f(task),
+        TExprKind::School { body, .. } => f(body),
         TExprKind::ChanNew { capacity, .. } => f(capacity),
         TExprKind::Send { chan, value, .. } => {
             f(chan);
@@ -868,6 +876,8 @@ struct FnChecker<'g, 'a> {
     holes: &'g mut Vec<HoleInfo>,
     /// True while checking a `requires` / `ensures` clause.
     in_contract: bool,
+    /// How many `school` blocks enclose the expression being checked.
+    school_depth: usize,
     /// Holes seen in this body: (name, span, type, bindings in scope). Reported after inference.
     hole_list: Vec<PendingHole>,
     decl: &'a FnDecl,
@@ -913,6 +923,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             sites,
             holes,
             in_contract: false,
+            school_depth: 0,
             hole_list: Vec::new(),
             decl: sig.decl,
             type_args,
@@ -1761,6 +1772,30 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             ExprKind::Return(_) if self.in_contract => {
                 return self.err(span, "`return` is not allowed in contracts");
+            }
+            ExprKind::Return(_) if self.school_depth > 0 => {
+                return self.err(
+                    span,
+                    "`return` inside a `school` block is not supported yet; let the block end instead",
+                );
+            }
+            ExprKind::School(body) => {
+                if self.in_contract {
+                    return self.err(span, "`school` is not allowed in contracts");
+                }
+                self.school_depth += 1;
+                let body = self.expr(body);
+                self.school_depth -= 1;
+                let body = body?;
+                let list = self.new_local(Types::BOOL, None, span);
+                let ty = body.ty;
+                (
+                    TExprKind::School {
+                        body: Box::new(body),
+                        list,
+                    },
+                    ty,
+                )
             }
             ExprKind::Return(value) => {
                 let value = match value {

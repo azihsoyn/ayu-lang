@@ -22,9 +22,19 @@
 //! `wasi_thread_start`. Every thread is a separate instance, so per-instance
 //! globals cannot hold shared state: the heap's bump offset lives at address 0
 //! and is advanced with an atomic add. A task is a heap object:
-//! `[0] state (0 running, 1 done) | [8] which function | [16] result | [24..] arguments`.
+//! `[0] state (0 running, 1 done, 2 failed) | [4] failed site | [8] which function |
+//! [12] next task in its school | [16] result | [24] [32] failed values | [40..] arguments`.
 //! `wasi_thread_start` calls the function, stores the result, sets the state
-//! and wakes any `join` waiting on it. Modules that use channels but never
+//! and wakes any `join` waiting on it.
+//!
+//! Schools (SPEC §8.2): every function in a threaded module is a school, and so
+//! is every `school { }` block. A school links the tasks spawned in it through
+//! their `next` field and waits for them when it ends. A task the school returns
+//! is not waited for: it is marked as unowned (`next = -1`) and the caller
+//! adopts it into its own school. In threaded modules a failure throws the
+//! `ayu.fail` exception instead of trapping: `wasi_thread_start` catches it and
+//! records it in the task, and `join` or the end of the school throws it again
+//! in the parent. (wasi-threads ends the whole program when any thread traps.) Modules that use channels but never
 //! spawn get the shared memory without the thread imports.
 //!
 //! A channel is a ring buffer behind a lock:
@@ -41,9 +51,10 @@ use crate::ast::{BinOp, UnOp};
 use crate::typeck::*;
 use crate::types::{Ty, TyKind, Types};
 use wasm_encoder::{
-    BlockType, CodeSection, ConstExpr, CustomSection, EntityType, ExportKind, ExportSection,
+    BlockType, Catch, CodeSection, ConstExpr, CustomSection, EntityType, ExportKind, ExportSection,
     Function, FunctionSection, GlobalSection, GlobalType, ImportSection, InstructionSink, MemArg,
-    MemArgTarget, MemorySection, MemoryType, Module, NameMap, NameSection, TypeSection, ValType,
+    MemArgTarget, MemorySection, MemoryType, Module, NameMap, NameSection, TagKind, TagSection,
+    TagType, TypeSection, ValType,
 };
 
 /// Global 0 holds the next free heap address. Address 0 is never handed out.
@@ -54,9 +65,29 @@ const HEAP_CELL: u32 = 0;
 /// The largest shared memory, in 64 KiB pages (1 GiB). Shared memories need a maximum.
 const MAX_SHARED_PAGES: u64 = 16384;
 const TASK_STATE: u32 = 0;
+const TASK_SITE: u32 = 4;
 const TASK_CASE: u32 = 8;
+const TASK_NEXT: u32 = 12;
 const TASK_RESULT: u32 = 16;
-const TASK_ARGS: u32 = 24;
+const TASK_LEFT: u32 = 24;
+const TASK_RIGHT: u32 = 32;
+const TASK_ARGS: u32 = 40;
+/// The `ayu.fail` exception tag, in modules with threads.
+const FAIL_TAG: u32 = 0;
+/// Helper functions that follow `ayu.alloc` in modules with threads.
+const HELPERS: [&str; 4] = [
+    "ayu.task_wait",
+    "ayu.school_end",
+    "ayu.school_prune",
+    "ayu.adopt",
+];
+const TASK_WAIT: u32 = 0;
+const SCHOOL_END: u32 = 1;
+const SCHOOL_PRUNE: u32 = 2;
+const ADOPT: u32 = 3;
+/// Locals that codegen adds to every function in a threaded module, after the
+/// type checker's: the function's school, then scratch values.
+const SCRATCH_I32: u32 = 2;
 const CHAN_LOCK: u32 = 0;
 const CHAN_SLOTS: u32 = 4;
 const CHAN_UNBUFFERED: u32 = 8;
@@ -130,6 +161,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     let mut globals = GlobalSection::new();
     let mut exports = ExportSection::new();
     let mut codes = CodeSection::new();
+    let mut tags = TagSection::new();
 
     // One type entry per function for simplicity; deduplication can come later.
     let tys = &program.types;
@@ -191,7 +223,13 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         import_count += 2;
     }
     let alloc_index = import_count + program.funcs.len() as u32;
+    let helper_count = if threaded { HELPERS.len() as u32 } else { 0 };
+    let first_inner = alloc_index + 1 + helper_count;
     let base = Ctx {
+        threaded,
+        school: None,
+        scratch: 0,
+        ret: Types::UNIT,
         types: &program.types,
         import_count,
         alloc_index,
@@ -220,12 +258,23 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             );
         }
         // The type checker only creates locals for value-carrying types.
-        let locals: Vec<(u32, ValType)> = f
+        let mut locals: Vec<(u32, ValType)> = f
             .locals
             .iter()
             // Locals of type () (e.g. a pattern binding of a `T = ()` field) get an unused slot.
             .map(|t| (1, val_type(tys, *t).unwrap_or(ValType::I32)))
             .collect();
+        let wasm_params = f
+            .params
+            .iter()
+            .filter(|t| val_type(tys, **t).is_some())
+            .count();
+        let scratch = (wasm_params + locals.len()) as u32;
+        if threaded {
+            // The school list, an i32 scratch value, then an i64 one.
+            locals.push((1 + SCRATCH_I32 - 1, ValType::I32));
+            locals.push((1, ValType::I64));
+        }
         let fn_site = if trace.is_some() {
             sites.push(Site {
                 kind: SiteKind::Function,
@@ -240,6 +289,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         let ctx = Ctx {
             params: &f.params,
             fn_site,
+            school: threaded.then_some(scratch),
+            scratch,
+            ret: f.ret,
             ..base
         };
         let mut func = Function::new(locals.clone());
@@ -251,8 +303,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             }
             if f.ensures.is_empty() {
                 ctx.expr(&mut sink, &f.body);
+                ctx.end_function_school(&mut sink);
             } else {
-                let inner_index = alloc_index + 1 + inner_bodies.len() as u32;
+                let inner_index = first_inner + inner_bodies.len() as u32;
                 for (p, ty) in f.params.iter().enumerate() {
                     if val_type(tys, *ty).is_some() {
                         sink.local_get(ctx.local(p as u32));
@@ -276,6 +329,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                     // The outer function traces the call; returns in the body must not.
                     let ctx = Ctx { fn_site: 0, ..ctx };
                     ctx.expr(&mut s, &f.body);
+                    ctx.end_function_school(&mut s);
                     s.end();
                 }
                 inner_bodies.push((ty, inner, format!("{}.body", f.name)));
@@ -295,12 +349,35 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     } else {
         alloc_function()
     });
+    if threaded {
+        let tys = [
+            add_type(&mut types, &[Types::BOOL], Types::UNIT),
+            add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::UNIT),
+            add_type(&mut types, &[Types::BOOL], Types::BOOL),
+            add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
+        ];
+        let bodies = [
+            task_wait_function(),
+            school_end_function(alloc_index + 1 + TASK_WAIT),
+            school_prune_function(alloc_index + 1 + TASK_WAIT),
+            adopt_function(),
+        ];
+        for (ty, body) in tys.into_iter().zip(bodies.iter()) {
+            functions.function(ty);
+            codes.function(body);
+        }
+        let ty = add_type(&mut types, &[], Types::UNIT);
+        tags.tag(TagType {
+            kind: TagKind::Exception,
+            func_type_idx: ty,
+        });
+    }
     for (ty, body, _) in &inner_bodies {
         functions.function(*ty);
         codes.function(body);
     }
     if spawns {
-        let index = alloc_index + 1 + inner_bodies.len() as u32;
+        let index = first_inner + inner_bodies.len() as u32;
         let ty = add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::UNIT);
         functions.function(ty);
         codes.function(&base.thread_start(&program.funcs));
@@ -329,6 +406,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         name(&f.name);
     }
     name("ayu.alloc");
+    if threaded {
+        for h in HELPERS {
+            name(h);
+        }
+    }
     for (_, _, n) in &inner_bodies {
         name(n);
     }
@@ -397,6 +479,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     module.section(&functions);
     if !threaded {
         module.section(&memories);
+    } else {
+        module.section(&tags);
     }
     module.section(&globals);
     module.section(&exports);
@@ -503,9 +587,125 @@ pub fn uses_threads(e: &TExpr) -> bool {
             | TExprKind::ChanNew { .. }
             | TExprKind::Send { .. }
             | TExprKind::Recv { .. }
+            | TExprKind::School { .. }
     );
     for_each_child_ref(e, &mut |c| found |= uses_threads(c));
     found
+}
+
+/// Sets the failure globals from the failed task in local `task` and throws.
+fn rethrow(s: &mut InstructionSink<'_>, task: u32) {
+    s.local_get(task)
+        .i32_load(mem(TASK_SITE, 2))
+        .global_set(FAIL_SITE);
+    s.local_get(task)
+        .i64_load(mem(TASK_LEFT, 3))
+        .global_set(FAIL_VALUES[0]);
+    s.local_get(task)
+        .i64_load(mem(TASK_RIGHT, 3))
+        .global_set(FAIL_VALUES[1]);
+    s.throw(FAIL_TAG);
+}
+
+/// `ayu.task_wait(task)`: waits until the task has ended; a failure is thrown again.
+fn task_wait_function() -> Function {
+    let mut f = Function::new([]);
+    let mut s = f.instructions();
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(0).i32_atomic_load(mem(TASK_STATE, 2)).br_if(1);
+    s.local_get(0)
+        .i32_const(0)
+        .i64_const(JOIN_WAIT_NS)
+        .memory_atomic_wait32(mem(TASK_STATE, 2))
+        .drop()
+        .br(0);
+    s.end().end();
+    s.local_get(0)
+        .i32_atomic_load(mem(TASK_STATE, 2))
+        .i32_const(2)
+        .i32_eq();
+    s.if_(BlockType::Empty);
+    rethrow(&mut s, 0);
+    s.end();
+    s.end();
+    f
+}
+
+/// `ayu.school_end(list, keep)`: waits for every task in the list except
+/// `keep` (the school's result), which is marked as unowned for the caller to adopt.
+fn school_end_function(task_wait: u32) -> Function {
+    // params: 0 list, 1 keep; locals: 2 next
+    let mut f = Function::new([(1, ValType::I32)]);
+    let mut s = f.instructions();
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(0).i32_eqz().br_if(1);
+    s.local_get(0).i32_load(mem(TASK_NEXT, 2)).local_set(2);
+    s.local_get(0).local_get(1).i32_eq();
+    s.if_(BlockType::Empty);
+    s.local_get(0).i32_const(-1).i32_store(mem(TASK_NEXT, 2));
+    s.else_();
+    s.local_get(0).call(task_wait);
+    s.end();
+    s.local_get(2).local_set(0).br(0);
+    s.end().end();
+    s.end();
+    f
+}
+
+/// `ayu.school_prune(list) -> list`: unlinks the tasks that have finished, so a
+/// long-running school (a server's accept loop) only keeps live tasks, and
+/// throws the failure of any task that failed.
+fn school_prune_function(task_wait: u32) -> Function {
+    // params: 0 list; locals: 1 head, 2 prev, 3 next, 4 state
+    let mut f = Function::new([(4, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0).local_set(1);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(0).i32_eqz().br_if(1);
+    s.local_get(0).i32_load(mem(TASK_NEXT, 2)).local_set(3);
+    s.local_get(0)
+        .i32_atomic_load(mem(TASK_STATE, 2))
+        .local_tee(4)
+        .i32_const(2)
+        .i32_eq();
+    s.if_(BlockType::Empty);
+    s.local_get(0).call(task_wait); // throws
+    s.end();
+    s.local_get(4).i32_const(1).i32_eq();
+    s.if_(BlockType::Empty);
+    s.local_get(2).i32_eqz();
+    s.if_(BlockType::Empty);
+    s.local_get(3).local_set(1);
+    s.else_();
+    s.local_get(2).local_get(3).i32_store(mem(TASK_NEXT, 2));
+    s.end();
+    s.else_();
+    s.local_get(0).local_set(2);
+    s.end();
+    s.local_get(3).local_set(0).br(0);
+    s.end().end();
+    s.local_get(1);
+    s.end();
+    f
+}
+
+/// `ayu.adopt(task, list) -> list`: links an unowned task (one returned from
+/// the school that spawned it) into `list`.
+fn adopt_function() -> Function {
+    let mut f = Function::new([]);
+    let mut s = f.instructions();
+    s.local_get(0)
+        .i32_load(mem(TASK_NEXT, 2))
+        .i32_const(-1)
+        .i32_eq();
+    s.if_(BlockType::Result(ValType::I32));
+    s.local_get(0).local_get(1).i32_store(mem(TASK_NEXT, 2));
+    s.local_get(0);
+    s.else_();
+    s.local_get(1);
+    s.end();
+    s.end();
+    f
 }
 
 /// The distinct functions that `spawn` runs, in order of first appearance.
@@ -577,6 +777,15 @@ struct Ctx<'a> {
     thread_spawn: Option<u32>,
     /// The functions `spawn` runs; a task records its callee's position here.
     spawn_targets: &'a [usize],
+    /// The module uses threads: failures throw, and functions are schools.
+    threaded: bool,
+    /// The local holding the innermost school's task list.
+    school: Option<u32>,
+    /// The first codegen-added local: the function's school, then
+    /// `SCRATCH_I32 - 1` i32 scratch locals and one i64.
+    scratch: u32,
+    /// The function's return type.
+    ret: Ty,
 }
 
 impl Ctx<'_> {
@@ -678,6 +887,15 @@ impl Ctx<'_> {
         let mut f = Function::new([]);
         let mut s = f.instructions();
         let task = 1;
+        // A failure in the task is caught here and recorded for `join`.
+        s.block(BlockType::Empty);
+        s.try_table(
+            BlockType::Empty,
+            [Catch::One {
+                tag: FAIL_TAG,
+                label: 0,
+            }],
+        );
         for (case, &fi) in self.spawn_targets.iter().enumerate() {
             let func = &funcs[fi];
             s.local_get(task)
@@ -701,6 +919,25 @@ impl Ctx<'_> {
             .i32_atomic_store(mem(TASK_STATE, 2));
         s.local_get(task)
             .i32_const(-1) // wake every waiter
+            .memory_atomic_notify(mem(TASK_STATE, 2))
+            .drop();
+        s.return_();
+        s.end(); // try_table
+        s.end(); // block: the task failed
+        s.local_get(task)
+            .global_get(FAIL_SITE)
+            .i32_store(mem(TASK_SITE, 2));
+        s.local_get(task)
+            .global_get(FAIL_VALUES[0])
+            .i64_store(mem(TASK_LEFT, 3));
+        s.local_get(task)
+            .global_get(FAIL_VALUES[1])
+            .i64_store(mem(TASK_RIGHT, 3));
+        s.local_get(task)
+            .i32_const(2)
+            .i32_atomic_store(mem(TASK_STATE, 2));
+        s.local_get(task)
+            .i32_const(-1)
             .memory_atomic_notify(mem(TASK_STATE, 2))
             .drop();
         s.end();
@@ -727,7 +964,63 @@ impl Ctx<'_> {
     fn fail(&self, s: &mut InstructionSink<'_>, site: u32) {
         s.i32_const(site as i32);
         s.global_set(FAIL_SITE);
-        s.unreachable();
+        if self.threaded {
+            s.throw(FAIL_TAG);
+        } else {
+            s.unreachable();
+        }
+    }
+
+    fn helper(&self, h: u32) -> u32 {
+        self.alloc_index + 1 + h
+    }
+
+    fn is_task(&self, ty: Ty) -> bool {
+        matches!(self.types.kind(ty), TyKind::Adt(a, _) if *a == crate::typeck::TASK)
+    }
+
+    /// Ends the school whose list is in local `list`, with the school's result
+    /// (of type `ty`) on the stack, and leaves the result there.
+    fn end_school(&self, s: &mut InstructionSink<'_>, list: u32, ty: Ty) {
+        let keep = self.scratch + 1;
+        let wide = self.scratch + SCRATCH_I32;
+        let saved = match self.vt(ty) {
+            Some(ValType::I64) => Some(wide),
+            Some(_) => Some(keep),
+            None => None,
+        };
+        if let Some(l) = saved {
+            s.local_set(l);
+        }
+        s.local_get(list);
+        if self.is_task(ty) {
+            s.local_get(keep);
+        } else {
+            s.i32_const(0);
+        }
+        s.call(self.helper(SCHOOL_END));
+        if let Some(l) = saved {
+            s.local_get(l);
+        }
+    }
+
+    /// The end of a function's own school, before it returns.
+    fn end_function_school(&self, s: &mut InstructionSink<'_>) {
+        if self.threaded {
+            self.end_school(s, self.scratch, self.ret);
+        }
+    }
+
+    /// With a task on the stack: if it is unowned, links it into the current school.
+    fn adopt(&self, s: &mut InstructionSink<'_>) {
+        let (Some(list), keep) = (self.school, self.scratch + 1) else {
+            return;
+        };
+        s.local_tee(keep)
+            .local_get(list)
+            .call(self.helper(ADOPT))
+            .local_set(list);
+        s.local_get(keep);
     }
 
     /// Fails with `site` unless `cond` holds.
@@ -793,6 +1086,9 @@ impl Ctx<'_> {
                     self.expr(s, a);
                 }
                 s.call(self.func_index(*callee));
+                if self.is_task(e.ty) {
+                    self.adopt(s);
+                }
             }
             TExprKind::Unary(UnOp::Neg, x) => {
                 s.i64_const(0);
@@ -914,6 +1210,10 @@ impl Ctx<'_> {
                     unreachable!("spawn of a builtin")
                 };
                 let case = self.spawn_targets.iter().position(|t| t == fi).unwrap();
+                let list = self.school.expect("spawn outside a school");
+                s.local_get(list)
+                    .call(self.helper(SCHOOL_PRUNE))
+                    .local_set(list);
                 s.i32_const((TASK_ARGS + SLOT * args.len() as u32) as i32)
                     .call(self.alloc_index)
                     .local_set(tmp);
@@ -925,6 +1225,10 @@ impl Ctx<'_> {
                     self.expr(s, a);
                     self.store(s, a.ty, TASK_ARGS + SLOT * i as u32);
                 }
+                s.local_get(tmp)
+                    .local_get(list)
+                    .i32_store(mem(TASK_NEXT, 2));
+                s.local_get(tmp).local_set(list);
                 let spawn = self
                     .thread_spawn
                     .expect("spawn in a module without threads");
@@ -1069,20 +1373,25 @@ impl Ctx<'_> {
             TExprKind::Join { task, tmp } => {
                 let tmp = self.local(*tmp);
                 self.expr(s, task);
-                s.local_set(tmp);
-                s.block(BlockType::Empty).loop_(BlockType::Empty);
-                s.local_get(tmp)
-                    .i32_atomic_load(mem(TASK_STATE, 2))
-                    .br_if(1);
-                s.local_get(tmp)
-                    .i32_const(0)
-                    .i64_const(JOIN_WAIT_NS)
-                    .memory_atomic_wait32(mem(TASK_STATE, 2))
-                    .drop()
-                    .br(0);
-                s.end().end();
+                s.local_tee(tmp).call(self.helper(TASK_WAIT));
                 s.local_get(tmp);
                 self.load(s, e.ty, TASK_RESULT);
+                if self.is_task(e.ty) {
+                    self.adopt(s);
+                }
+            }
+            TExprKind::School { body, list } => {
+                let list = self.local(*list);
+                s.i32_const(0).local_set(list);
+                let inner = Ctx {
+                    school: Some(list),
+                    ..*self
+                };
+                inner.expr(s, body);
+                self.end_school(s, list, body.ty);
+                if self.is_task(body.ty) {
+                    self.adopt(s);
+                }
             }
             TExprKind::Assert { site, cond, values } => {
                 self.expr(s, cond);
@@ -1101,6 +1410,10 @@ impl Ctx<'_> {
             TExprKind::Return(v) => {
                 if let Some(v) = v {
                     self.expr(s, v);
+                }
+                if self.threaded {
+                    let ty = v.as_ref().map_or(Types::UNIT, |v| v.ty);
+                    self.end_school(s, self.scratch, ty);
                 }
                 self.trace_point(s, false);
                 s.return_();
@@ -1236,6 +1549,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::Assert { cond, values, .. } => uses_builtin(cond, b) || any(values),
         TExprKind::Spawn { args, .. } => any(args),
         TExprKind::Join { task, .. } => uses_builtin(task, b),
+        TExprKind::School { body, .. } => uses_builtin(body, b),
         TExprKind::ChanNew { capacity, .. } => uses_builtin(capacity, b),
         TExprKind::Send { chan, value, .. } => uses_builtin(chan, b) || uses_builtin(value, b),
         TExprKind::Recv { chan, .. } => uses_builtin(chan, b),

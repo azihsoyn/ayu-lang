@@ -622,6 +622,10 @@ pub enum TExprKind {
         reuse: Option<u32>,
     },
     Return(Option<Box<TExpr>>),
+    /// Leaves the innermost loop.
+    Break,
+    /// Goes on with the next round of the innermost loop.
+    Continue,
     /// An unfinished part of the program. Traps with the given site id if reached.
     Hole(u32),
     /// `spawn f(args)`: stores the arguments in a new task object (held in
@@ -1731,6 +1735,8 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Unit
         | TExprKind::Local(_)
         | TExprKind::Move(_)
+        | TExprKind::Break
+        | TExprKind::Continue
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -1817,6 +1823,8 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
         | TExprKind::Unit
         | TExprKind::Local(_)
         | TExprKind::Move(_)
+        | TExprKind::Break
+        | TExprKind::Continue
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -1914,6 +1922,8 @@ struct Frame {
     ret: Ty,
     /// How many `school` blocks enclose the expression being checked.
     school_depth: usize,
+    /// The loops enclosing it, innermost last: the `school_depth` at each.
+    loops: Vec<usize>,
     /// Set for closures.
     closure: Option<ClosureCx>,
 }
@@ -2729,7 +2739,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
             };
             let v = self.declare(&name, elem, false, span);
-            let body = self.block(&body);
+            let body = self.loop_body(&body);
             self.cur.scopes.pop();
             return Ok(TExpr {
                 kind: TExprKind::ForChan {
@@ -2845,6 +2855,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ty: Types::UNIT,
             span,
         })
+    }
+
+    /// The body of a loop, in which `break` and `continue` refer to it.
+    fn loop_body(&mut self, body: &Block) -> Result<TExpr, CompileError> {
+        self.cur.loops.push(self.cur.school_depth);
+        let body = self.block(body);
+        self.cur.loops.pop();
+        body
     }
 
     /// `t.1` on a tuple: `match t { (_, x, ..) => x }`.
@@ -4205,7 +4223,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::While(cond, body) => {
                 let cond = self.expr(cond)?;
                 self.expect(Types::BOOL, &cond, span)?;
-                let body = self.block(body)?;
+                let body = self.loop_body(body)?;
                 (
                     TExprKind::While(Box::new(cond), Box::new(body)),
                     Types::UNIT,
@@ -4241,6 +4259,29 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .collect();
                 self.hole_list.push((name.clone(), span, ty, bindings));
                 (TExprKind::Hole(id), ty)
+            }
+            ExprKind::Break | ExprKind::Continue => {
+                let word = if matches!(e.kind, ExprKind::Break) {
+                    "break"
+                } else {
+                    "continue"
+                };
+                match self.cur.loops.last() {
+                    None => return self.err(span, format!("`{word}` outside a loop")),
+                    Some(&depth) if depth < self.cur.school_depth => {
+                        return self.err(
+                            span,
+                            format!("`{word}` cannot leave a `school` block, which must wait for its tasks"),
+                        );
+                    }
+                    Some(_) => {}
+                }
+                let kind = if word == "break" {
+                    TExprKind::Break
+                } else {
+                    TExprKind::Continue
+                };
+                (kind, Types::NEVER)
             }
             ExprKind::Return(_) if self.in_contract => {
                 return self.err(span, "`return` is not allowed in contracts");

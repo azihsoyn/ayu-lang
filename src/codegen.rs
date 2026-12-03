@@ -389,7 +389,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         .iter()
         .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
         .collect();
+    let base_labels = Labels::default();
     let base = Ctx {
+        labels: &base_labels,
         first_closure,
         closure_types: &closure_types,
         rc: rc.as_ref(),
@@ -473,7 +475,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             0
         };
         let reuse_locals = reuse_locals(&f.body);
+        let labels = Labels::default();
         let ctx = Ctx {
+            labels: &labels,
             params: &f.params,
             locals: &f.locals,
             owners: &owners,
@@ -1408,6 +1412,33 @@ struct Ctx<'a> {
     borrowed: &'a [bool],
     /// Which parameters of each function are borrowed.
     borrowed_params: &'a [Vec<bool>],
+    /// The labels open where code is being emitted, for `break` and `continue`.
+    labels: &'a Labels,
+}
+
+/// How many Wasm labels (`block`, `loop`, `if`) are open around the code
+/// being emitted, counting only those around nested expressions, and the
+/// labels of the enclosing loops: `break` branches to a loop's `block`, and
+/// `continue` to its `loop`.
+#[derive(Default)]
+struct Labels {
+    depth: std::cell::Cell<u32>,
+    /// For each enclosing loop, innermost last: the depth of its `block` and
+    /// of its `loop` label.
+    loops: std::cell::RefCell<Vec<(u32, u32)>>,
+}
+
+impl Labels {
+    fn open(&self, n: u32) {
+        self.depth.set(self.depth.get() + n);
+    }
+    fn close(&self, n: u32) {
+        self.depth.set(self.depth.get() - n);
+    }
+    /// The relative depth of the label opened at `depth`.
+    fn to(&self, depth: u32) -> u32 {
+        self.depth.get() - depth
+    }
 }
 
 impl Ctx<'_> {
@@ -2169,14 +2200,18 @@ impl Ctx<'_> {
             TExprKind::Binary(BinOp::And, l, r) => {
                 self.expr(s, l);
                 s.if_(BlockType::Result(ValType::I32));
+                self.labels.open(1);
                 self.expr(s, r);
+                self.labels.close(1);
                 s.else_().i32_const(0).end();
             }
             TExprKind::Binary(BinOp::Or, l, r) => {
                 self.expr(s, l);
                 s.if_(BlockType::Result(ValType::I32));
                 s.i32_const(1).else_();
+                self.labels.open(1);
                 self.expr(s, r);
+                self.labels.close(1);
                 s.end();
             }
             TExprKind::Binary(op, l, r) if l.ty == Types::STRING => {
@@ -2329,19 +2364,23 @@ impl Ctx<'_> {
             TExprKind::If(cond, then, els) => {
                 self.expr(s, cond);
                 s.if_(block_type(self.types, e.ty));
+                self.labels.open(1);
                 self.branch(s, then, e.ty);
                 if let Some(els) = els {
                     s.else_();
                     self.branch(s, els, e.ty);
                 }
+                self.labels.close(1);
                 s.end();
             }
             TExprKind::While(cond, body) => {
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
+                self.enter_loop();
                 self.expr(s, cond);
                 s.i32_eqz().br_if(1);
                 self.stmt(s, body);
                 s.br(0).end().end();
+                self.leave_loop();
             }
             TExprKind::Match {
                 scrut,
@@ -2366,8 +2405,10 @@ impl Ctx<'_> {
                 let owned =
                     self.owners.get(*local as usize) == Some(&true) && self.managed(scrut.ty);
                 s.block(block_type(self.types, e.ty)); // $done
+                self.labels.open(1);
                 for arm in arms {
                     s.block(BlockType::Empty); // $next
+                    self.labels.open(1);
                     if !arm.pat.is_irrefutable() {
                         self.test(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
                         s.i32_eqz().br_if(0);
@@ -2418,10 +2459,12 @@ impl Ctx<'_> {
                     }
                     s.br(1);
                     s.end();
+                    self.labels.close(1);
                 }
                 // The type checker proved the match exhaustive.
                 s.unreachable();
                 s.end();
+                self.labels.close(1);
             }
             TExprKind::Hole(site) => self.fail(s, *site),
             TExprKind::Spawn { callee, args, tmp } => {
@@ -2691,6 +2734,7 @@ impl Ctx<'_> {
                     if i < last {
                         s.local_get(chosen).i32_const(i as i32).i32_eq();
                         s.if_(bt);
+                        self.labels.open(1);
                     }
                     self.branch(s, body, e.ty);
                     if i < last {
@@ -2700,6 +2744,7 @@ impl Ctx<'_> {
                 for _ in 0..last {
                     s.end();
                 }
+                self.labels.close(last as u32);
             }
             TExprKind::ForChan {
                 chan,
@@ -2729,7 +2774,9 @@ impl Ctx<'_> {
                         s.br(4);
                     },
                 );
+                self.enter_loop();
                 self.stmt(s, body);
+                self.leave_loop();
                 s.br(0);
                 s.end().end();
                 s.local_get(ch);
@@ -2787,6 +2834,7 @@ impl Ctx<'_> {
                 self.expr(s, cond);
                 s.i32_eqz();
                 s.if_(BlockType::Empty);
+                self.labels.open(1);
                 for (v, global) in values.iter().zip(FAIL_VALUES) {
                     self.expr(s, v);
                     match self.vt(v.ty) {
@@ -2801,7 +2849,29 @@ impl Ctx<'_> {
                     s.global_set(global);
                 }
                 self.fail(s, *site);
+                self.labels.close(1);
                 s.end();
+            }
+            TExprKind::Break | TExprKind::Continue => {
+                // Reuse memory taken for a value not built on the way out: an
+                // arm still running without it allocates instead.
+                if let Some(rc) = self.rc {
+                    for &token in self.reuse_locals {
+                        let token = self.local(token);
+                        s.local_get(token);
+                        s.if_(BlockType::Empty);
+                        s.local_get(token).call(rc.free_index());
+                        s.i32_const(0).local_set(token);
+                        s.end();
+                    }
+                }
+                let (block, loop_) = *self.labels.loops.borrow().last().expect("a loop");
+                let target = if matches!(e.kind, TExprKind::Break) {
+                    block
+                } else {
+                    loop_
+                };
+                s.br(self.labels.to(target));
             }
             TExprKind::Return(v) => {
                 if let Some(v) = v {
@@ -2820,6 +2890,19 @@ impl Ctx<'_> {
             // Makes the operand stack polymorphic after diverging code.
             s.unreachable();
         }
+    }
+
+    /// After the `block` and `loop` of a loop: `break` and `continue` in its
+    /// body branch to them.
+    fn enter_loop(&self) {
+        let d = self.labels.depth.get();
+        self.labels.loops.borrow_mut().push((d + 1, d + 2));
+        self.labels.open(2);
+    }
+
+    fn leave_loop(&self) {
+        self.labels.loops.borrow_mut().pop();
+        self.labels.close(2);
     }
 
     /// Emits a branch body whose result must have the Wasm shape of `ty`.
@@ -2939,6 +3022,8 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Unit
         | TExprKind::Local(_)
         | TExprKind::Move(_)
+        | TExprKind::Break
+        | TExprKind::Continue
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)

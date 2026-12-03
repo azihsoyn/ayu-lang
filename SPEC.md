@@ -315,8 +315,14 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     `while`. Ranges also have `len()`, `is_empty()`, `contains(n)` and `to_list()`.
   - A list or a map is walked in a loop, not by recursion, so long lists are fine.
     `return` works in the body.
-  - *(later)* `break` and `continue`, and `for` over other types: a lazy `Iterator`
-    trait needs associated types (`type Item`), which traits do not have yet.
+  - *(later)* `for` over other types: a lazy `Iterator` trait needs associated types
+    (`type Item`), which traits do not have yet.
+- **`break` and `continue` (implemented)** leave the innermost `while` or `for`, or go on
+  with its next round (in a `for` over a list or range, the next element). They have type
+  `Never`, so they fit anywhere an expression does: `match n { 0 => break, _ => () }`.
+  They refer to a loop of the same function: a closure's body has its own, and they cannot
+  leave a `school` block, which must wait for its tasks. *(later)* `loop { ... break
+  value ... }`.
 - `if` without `else` has type `()`.
 - `x |> f(a)` means `f(x, a)`.
 - Lambdas use `fn(params) { body }`. Their parameter types are inferred.

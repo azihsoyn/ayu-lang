@@ -4452,3 +4452,143 @@ fn for_errors() {
         "{err}"
     );
 }
+
+#[test]
+fn break_and_continue() {
+    let src = r#"
+fn first_neg(xs: List[Int]) -> Option[Int] {
+  var found = None
+  for x in xs {
+    if x < 0 {
+      found = Some(x)
+      break
+    }
+  }
+  found
+}
+pub fn main() with Stdio {
+  var s = 0
+  for i in 0..100 {
+    if i % 2 == 0 { continue }
+    if i > 10 { break }
+    s = s + i
+  }
+  print(s)
+  print("${first_neg([3, -2, -5])} ${first_neg([1])}")
+  var n = 0
+  while true {
+    n = n + 1
+    match n {
+      5 => break
+      _ => continue
+    }
+  }
+  print(n)
+  let words = ["a", "bb", "ccc", "dd"]
+  var out = ""
+  for (i, w) in words.enumerate() {
+    for c in w.chars() {
+      if c == 'c' { break }
+      out = out + "${c}"
+    }
+    if i == 2 { continue }
+    out = out + "|"
+  }
+  print(out)
+  let m = Map.new().insert(1, "x").insert(2, "y").insert(3, "z")
+  for (k, v) in m {
+    if k == 2 { continue }
+    print("${k}${v}")
+  }
+}
+"#;
+    assert_eq!(
+        lines(src),
+        ["25", "Some(-2) None", "5", "a|bb|dd|", "1x", "3z"]
+    );
+}
+
+#[test]
+fn break_keeps_what_is_used_after_the_loop() {
+    // `ys = xs` and the scrutinee `zs` are not last uses: `break` leads to
+    // the reads after the loop. A break in an arm that could reuse its
+    // scrutinee gives the memory back.
+    let src = r#"
+fn total(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+fn bump(xs: List[Int]) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(h, t) => Cons(h + 1, t)
+}
+pub fn main() with Stdio {
+  let xs = [1, 2, 3]
+  var i = 0
+  while i < 3 {
+    i = i + 1
+    if i == 2 {
+      let ys = xs
+      print(total(ys))
+      break
+    }
+  }
+  print(total(xs))
+  // A break inside an arm that could reuse the scrutinee's memory.
+  var zs = [5, 6]
+  var k = 0
+  while k < 4 {
+    k = k + 1
+    zs = match zs {
+      Nil => Nil
+      Cons(h, t) => {
+        if h > 6 { break }
+        Cons(h + 1, t)
+      }
+    }
+  }
+  print("${zs} ${k}")
+}
+"#;
+    assert_eq!(lines(src), ["6", "6", "[7, 6] 3"]);
+    let src = r#"
+pub fn churn(n: Int) -> Int {
+  var total = 0
+  for round in 0..n {
+    var xs = (0..8).to_list()
+    while true {
+      xs = match xs {
+        Nil => break
+        Cons(h, t) => {
+          if h == 5 { break }
+          if h % 2 == 0 { total = total + h }
+          Cons(h, t).reverse().reverse()
+        }
+      }
+      xs = match xs { Nil => Nil, Cons(_, t) => t }
+    }
+    total = total + round % 2
+  }
+  total
+}
+"#;
+    let wasm = wasm(src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 10);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 5_000);
+    assert_eq!((small, large), (10 * 6 + 5, 5_000 * 6 + 2_500));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+}
+
+#[test]
+fn break_and_continue_errors() {
+    let err = compile_err("fn f() { break }");
+    assert!(err.contains("`break` outside a loop"), "{err}");
+    // A closure's body is a function of its own.
+    let err = compile_err("fn f() { while true { let g = fn() { continue } } }");
+    assert!(err.contains("`continue` outside a loop"), "{err}");
+    let err = compile_err("fn f() with Spawn { while true { school { break } } }");
+    assert!(
+        err.contains("`break` cannot leave a `school` block"),
+        "{err}"
+    );
+}

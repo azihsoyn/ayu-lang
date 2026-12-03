@@ -249,6 +249,8 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | ExprKind::Unit
         | ExprKind::Var(_)
         | ExprKind::Hole(_)
+        | ExprKind::Break
+        | ExprKind::Continue
         | ExprKind::Str(_) => {}
         ExprKind::Ctor(_, args)
         | ExprKind::Call(_, args)

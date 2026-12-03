@@ -56,6 +56,8 @@ pub enum Tok {
     /// An explicit `;` or an automatically inserted statement terminator.
     Semi,
     Dot,
+    /// Postfix `?`: return early with an `Err` or `None`.
+    Question,
     Arrow,
     FatArrow,
     // operators
@@ -97,6 +99,7 @@ fn ends_statement(tok: &Tok) -> bool {
             | Tok::Underscore
             | Tok::Return
             | Tok::Hole(_)
+            | Tok::Question
             | Tok::Str(_)
             | Tok::StrEnd(_)
             | Tok::RParen
@@ -340,6 +343,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
                 b':' => Tok::Colon,
                 b';' => Tok::Semi,
                 b'.' => Tok::Dot,
+                b'?' => Tok::Question,
                 b'+' => Tok::Plus,
                 b'-' => Tok::Minus,
                 b'*' => Tok::Star,

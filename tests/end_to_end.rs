@@ -2214,3 +2214,71 @@ test "waits for a failed task" with Spawn {
         )
     );
 }
+
+// ----------------------------------------------------------- Result and ?
+
+#[test]
+fn result_and_question_mark() {
+    let src = std::fs::read_to_string("tests/data/result.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "ok 6",
+            "error: empty",
+            "error: not a number: x",
+            "error: negative: -6",
+            "port 8080",
+            "no port",
+            "no port",
+        ]
+    );
+    // Early returns drop what the function holds: memory stays the same.
+    let wasm = wasm(&src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 300);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 30_000);
+    assert_eq!((small, large), (200, 20_000));
+    assert_eq!(pages_small, pages_large);
+}
+
+#[test]
+fn question_mark_errors() {
+    let g = "fn g() -> Result[Int, String] = Ok(1)\n";
+    let cases = [
+        (
+            "fn f(x: Int) -> Int = x?".to_string(),
+            "`?` needs a Result or an Option, found Int",
+        ),
+        (
+            format!("{g}fn f() -> Int {{ g()? }}"),
+            "`?` may return an Err, so the function must return a Result[_, String]; it returns Int",
+        ),
+        (
+            format!("{g}fn f() -> Result[Int, Int] {{ Ok(g()?) }}"),
+            "`?` passes on an error of type String, but the function returns Result[Int, Int]",
+        ),
+        (
+            "fn g() -> Option[Int] = None\nfn f() -> Result[Int, String] { Ok(g()?) }".to_string(),
+            "`?` may return None, so the function must return an Option; it returns Result[Int, String]",
+        ),
+        (
+            // Inside a closure, `?` returns from the closure.
+            format!(
+                "{g}fn f() -> Result[Int, String] {{ let h = fn() -> Int {{ g()? }}\n Ok(h()) }}"
+            ),
+            "the function must return a Result[_, String]; it returns Int",
+        ),
+        (
+            "enum Result { A }".to_string(),
+            "type 'Result' is built in (`enum Result[T, E] { Ok(T), Err(E) }`)",
+        ),
+        (
+            "enum E { Ok }".to_string(),
+            "constructor 'Ok' is defined twice (it belongs to the built-in Result)",
+        ),
+    ];
+    for (src, want) in cases {
+        let err = compile_err(&src);
+        assert!(err.contains(want), "{src}\n=> {err}");
+    }
+}

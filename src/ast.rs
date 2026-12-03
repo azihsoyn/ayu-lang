@@ -317,8 +317,11 @@ pub enum ExprKind {
     If(Box<Expr>, Block, Option<Box<Expr>>),
     Match(Box<Expr>, Vec<Arm>),
     While(Box<Expr>, Block),
-    /// `for v in ch { body }`: receives until the channel is closed and empty.
-    For(String, Box<Expr>, Block),
+    /// `for p in xs { body }`: runs the body for each element of a list, a
+    /// map (its `(key, value)` pairs) or a range, or for each value received
+    /// from a channel until it is closed and empty. The pattern must match
+    /// every element: a name, `_` or a tuple of those.
+    For(Pattern, Box<Expr>, Block),
     Return(Option<Box<Expr>>),
     Assign(String, Box<Expr>),
     /// `?name`: a typed hole, an expression still to be written.

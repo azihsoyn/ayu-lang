@@ -63,6 +63,10 @@ pub enum Tok {
     /// An explicit `;` or an automatically inserted statement terminator.
     Semi,
     Dot,
+    /// `..`, between the ends of a range.
+    DotDot,
+    /// `..=`, before the last element of a range.
+    DotDotEq,
     /// Postfix `?`: return early with an `Err` or `None`.
     Question,
     Arrow,
@@ -485,6 +489,10 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
             (Tok::Pipe, 2)
         } else if two(b'|', b'|') {
             (Tok::OrOr, 2)
+        } else if two(b'.', b'.') && bytes.get(i + 2) == Some(&b'=') {
+            (Tok::DotDotEq, 3)
+        } else if two(b'.', b'.') {
+            (Tok::DotDot, 2)
         } else {
             let t = match c {
                 b'(' => Tok::LParen,

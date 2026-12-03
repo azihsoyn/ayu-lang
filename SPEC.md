@@ -303,6 +303,20 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     and guards. The check is exact for nested patterns (Maranget's usefulness algorithm):
     an arm with a guard does not count, and the error names values no arm matches, such
     as `not covered: Some(false)` or `(true, false)`.
+- **`for` (implemented).** `for p in xs { body }` runs the body for each element of a
+  `List`, for each `(key, value)` pair of a `Map` in key order, for each Int of a range,
+  or for each value received from a channel until it is closed and empty (§8). Its value
+  is `()`.
+  - The pattern must match every element: a name, `_`, or a tuple of those, as in
+    `for (i, x) in xs.enumerate()` or `for (k, v) in counts`.
+  - `a..b` is a `Range` (`Range { start: a, end: b }`, from the prelude): the Ints from `a`
+    up to, but not including, `b`; `a..=b` includes `b`. A range binds more loosely than
+    arithmetic (`0..n + 1`). `for i in 0..n` compiles to a counting loop as fast as
+    `while`. Ranges also have `len()`, `is_empty()`, `contains(n)` and `to_list()`.
+  - A list or a map is walked in a loop, not by recursion, so long lists are fine.
+    `return` works in the body.
+  - *(later)* `break` and `continue`, and `for` over other types: a lazy `Iterator`
+    trait needs associated types (`type Item`), which traits do not have yet.
 - `if` without `else` has type `()`.
 - `x |> f(a)` means `f(x, a)`.
 - Lambdas use `fn(params) { body }`. Their parameter types are inferred.
@@ -1531,8 +1545,9 @@ shows what makes the language different. The features are then deepened afterwar
    - done: capability budgets for dependencies (§13.2)
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
-   `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, and `Map` (done).
-   Remaining: iterators, `fmt`, and `lint`.
+   `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
+   `for` over lists, maps and ranges (done). Remaining: a lazy `Iterator` trait (after
+   associated types), `fmt`, and `lint`.
 10. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
    tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.

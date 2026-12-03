@@ -628,6 +628,37 @@ impl[T: Show] Show for List[T] {
   fn to_string(self) -> String = "[" + self.map(fn(x: T) -> String { x.to_string() }).join(", ") + "]"
 }
 
+// ------------------------------------------------------------------ ranges
+//
+// `a..b` is `Range { start: a, end: b }`: the Ints from `a` up to, but not
+// including, `b`. `a..=b` includes `b`. `for i in 0..n` counts without
+// building anything.
+
+pub struct Range derives Eq { start: Int, end: Int }
+
+impl Range {
+  fn len(self) -> Int = if self.end > self.start { self.end - self.start } else { 0 }
+
+  fn is_empty(self) -> Bool = self.end <= self.start
+
+  fn contains(self, n: Int) -> Bool = n >= self.start && n < self.end
+
+  fn to_list(self) -> List[Int] {
+    var out: List[Int] = Nil
+    var i = self.end - 1
+    while i >= self.start {
+      out = Cons(i, out)
+      i = i - 1
+    }
+    out
+  }
+}
+
+// `0..3`
+impl Show for Range {
+  fn to_string(self) -> String = "${self.start}..${self.end}"
+}
+
 // ------------------------------------------------------------------ tuples
 //
 // `(A, B)` is `Tuple2[A, B]`, `(a, b)` is `Tuple2(a, b)`, and so on up to six

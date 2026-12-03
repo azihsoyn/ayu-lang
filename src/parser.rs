@@ -43,7 +43,14 @@ pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program>
         if matches!(p.peek(), Tok::Lower(w) if w == "impl") {
             items.extend(p.impl_decl()?);
         } else {
-            items.push(p.item()?);
+            let item = p.item()?;
+            let derived = match &item {
+                Item::Struct(s) => crate::derive::for_struct(s)?,
+                Item::Enum(e) => crate::derive::for_enum(e)?,
+                _ => Vec::new(),
+            };
+            items.push(item);
+            items.extend(derived);
         }
         p.skip_semis();
     }
@@ -587,10 +594,26 @@ impl Parser<'_> {
         })
     }
 
+    /// `derives Eq, Show`, after a type's name and parameters.
+    fn derives(&mut self) -> PResult<Vec<(String, Span)>> {
+        let mut out = Vec::new();
+        if matches!(self.peek(), Tok::Lower(w) if w == "derives") {
+            self.bump();
+            loop {
+                out.push(self.upper("a trait to derive (Eq, Ord or Show)")?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn struct_decl(&mut self) -> PResult<StructDecl> {
         let span = self.expect(Tok::Struct, "'struct'")?;
         let (name, _) = self.upper("a struct name")?;
         let generics = self.generics()?;
+        let derives = self.derives()?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut fields = Vec::new();
         self.skip_separators();
@@ -614,6 +637,7 @@ impl Parser<'_> {
             public: false,
             package: String::new(),
             generics,
+            derives,
             fields,
             span,
         })
@@ -623,6 +647,7 @@ impl Parser<'_> {
         let span = self.expect(Tok::Enum, "'enum'")?;
         let (name, _) = self.upper("an enum name")?;
         let generics = self.generics()?;
+        let derives = self.derives()?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut variants = Vec::new();
         self.skip_separators();
@@ -663,6 +688,7 @@ impl Parser<'_> {
             public: false,
             package: String::new(),
             generics,
+            derives,
             variants,
             span,
         })

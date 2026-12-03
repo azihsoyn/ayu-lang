@@ -219,8 +219,16 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     and `Show` (`[1, 2, 3]`), each when its elements do.
 - A program that defines its own `Eq`, `Ord` or `Show` trait leaves the prelude out
   (§4, the prelude).
-- *(later)* Deriving `Eq`, `Ord` and `Show` from a type's fields; trait objects;
-  supertraits; associated types; `Hash`.
+- **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
+  derives ...`) writes the impls from the fields:
+  - `Eq`: equal when the variants are the same and every field is equal.
+  - `Ord`: by the variants' order, then field by field, lexicographically.
+  - `Show`: `Card { rank: 3, suit: ♥ }` for a struct, `Rect(2.0, 3.0)` and `Dot` for
+    variants.
+  - A generic type's impl bounds every parameter: `struct Pair[A, B] derives Eq` gives
+    `impl[A: Eq, B: Eq] Eq for Pair[A, B]`.
+  - A field whose type lacks the trait is an error at the trait's name in `derives`.
+- *(later)* Trait objects; supertraits; associated types; `Hash`.
 
 *(later)* Refinement types (`{ x: Int | x > 0 }`) built on the contract machinery.
 
@@ -1480,8 +1488,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: capability budgets for dependencies (§13.2)
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
-   `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"` (done). Remaining: deriving, `Map`,
-   iterators, `fmt`, and `lint`.
+   `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, and `derives` (done). Remaining:
+   `Map`, iterators, `fmt`, and `lint`.
 10. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
    tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.

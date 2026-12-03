@@ -2446,6 +2446,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 return Ok(text);
             }
             let n = self.name(t);
+            if matches!(self.types.kind(t), TyKind::Fn(..)) {
+                return self.err(span, format!("cannot turn a function ({n}) into text"));
+            }
             return self.err(
                 span,
                 format!("cannot turn a {n} into text: it does not implement trait 'Show'; add `impl Show for {n} {{ fn to_string(self) -> String = ... }}`"),
@@ -3286,6 +3289,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             // `a == b` is `a.eq(b)`, by `Eq`.
                             let Some(fi) = self.find_method(t, "eq") else {
                                 let n = self.name(t);
+                                if matches!(self.types.kind(t), TyKind::Fn(..)) {
+                                    return self
+                                        .err(span, format!("functions cannot be compared ({n})"));
+                                }
                                 return self.err(
                                     span,
                                     format!("`{}` needs type {n} to implement trait 'Eq'; add `impl Eq for {n} {{ fn eq(self, other: {n}) -> Bool = ... }}`", op.symbol()),

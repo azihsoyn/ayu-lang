@@ -6,6 +6,7 @@ pub mod ast;
 pub mod budget;
 pub mod caps;
 pub mod codegen;
+pub mod derive;
 pub mod effects;
 pub mod error;
 pub mod holes;

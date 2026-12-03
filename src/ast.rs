@@ -131,6 +131,8 @@ pub struct StructDecl {
     pub package: String,
     /// Type parameter names, e.g. `[A, B]`.
     pub generics: Vec<String>,
+    /// `derives Eq, Show`: traits to implement from the fields.
+    pub derives: Vec<(String, Span)>,
     pub fields: Vec<Field>,
     pub span: Span,
 }
@@ -149,6 +151,8 @@ pub struct EnumDecl {
     /// The import path of the package that defines it; empty for the main package.
     pub package: String,
     pub generics: Vec<String>,
+    /// `derives Eq, Show`: traits to implement from the variants.
+    pub derives: Vec<(String, Span)>,
     pub variants: Vec<Variant>,
     pub span: Span,
 }

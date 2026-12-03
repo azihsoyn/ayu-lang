@@ -690,11 +690,30 @@ Ordinary builds do not include the shim and pay nothing for it.
     the `match` uniquely owned, so `fn inc(xs) = match xs { Cons(h, t) => Cons(h + 1,
     inc(t)), Nil => Nil }` and `reverse` rewrite a unique list in place; a shared one is
     copied as before. The cell may change element type (`List[Int]` to `List[String]`).
+  - **Drop specialization.** An arm that takes the owned scrutinee apart (with no guard)
+    releases it at once, specialized to the pattern. If its count is 1, the variables
+    bound to its fields take over the object's references, the other fields are dropped,
+    and the memory is freed or kept for reuse. Otherwise the bound variables get
+    references of their own and the object's count goes down by one. So no reference is
+    added to a field only to be dropped again when the cell goes, and the cell goes as
+    soon as the arm starts rather than at the function's exit.
+  - **Borrowed parameters.** A parameter that is only inspected is passed without a
+    reference: the caller neither adds one nor gives one up, and the callee drops
+    nothing. Inspecting means a `match` (unless an arm reuses the memory, which needs
+    ownership), a field read, `len()`, or passing it on to another borrowed parameter;
+    the variables a pattern binds in a borrowed value are borrowed too, under the same
+    rule. The largest consistent set is found by starting from every candidate and
+    dropping those with other reads, across all functions, until nothing changes.
+    Parameters of exported functions, tests, closures and spawned functions stay owned,
+    as their callers pass references. An argument for a borrowed parameter is a
+    variable, which keeps the value alive during the call; any other argument is first
+    stored in a new one, and a variable read there for the last time is dropped after
+    the call. With these two, `length`, `sum` and `contains` on a list, and `size` on a
+    tree, change no reference count at all; a benchmark of list and tree functions runs
+    in less than half the time (0.61 s to 0.28 s).
   - Not yet: marking objects shared only when they cross threads (every count is atomic
-    in a module with threads), objects of failed tasks (which leak), and the remaining
-    Perceus optimizations: dropping a variable right after its last use when that use
-    is not a move, skipping the field drops and binding dups when a cell is reused
-    (drop specialization), and borrowed parameters.
+    in a module with threads), objects of failed tasks (which leak), and dropping a
+    variable right after its last use when that use is not a move.
 - **Module layout** (wasi-threads conventions):
   - memory is imported, `shared`, with a declared maximum
   - exports: `_start` for programs or `_initialize` for libraries, plus `wasi_thread_start`
@@ -1264,8 +1283,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `Char`
    - done: Perceus, step 1: last uses are moves
    - done: Perceus, step 2: reuse in place
-   - remaining: the rest of `String`, and the other Perceus optimizations (drop
-     specialization, borrowed parameters)
+   - done: Perceus, step 3: drop specialization and borrowed parameters
+   - remaining: the rest of `String`
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
    `restrict`, and capability polymorphism.

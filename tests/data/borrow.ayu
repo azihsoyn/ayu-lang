@@ -1,0 +1,135 @@
+// Borrowed parameters and drop specialization: functions that only inspect
+// a value take it without a reference, and a match arm that takes a value
+// apart releases it in place. These cases check that nothing shared is
+// freed early, nothing leaks, and the results are unchanged.
+
+enum Tree {
+  Leaf
+  Node(Tree, Int, Tree)
+}
+
+fn build(n: Int) -> List[Int] {
+  var xs = Nil
+  var i = n
+  while i > 0 {
+    xs = Cons(i, xs)
+    i = i - 1
+  }
+  xs
+}
+
+// Borrowed: matched, and the tail passed to a borrowed parameter.
+fn length(xs: List[Int]) -> Int = match xs {
+  Nil => 0
+  Cons(_, t) => 1 + length(t)
+}
+
+fn sum(xs: List[Int], acc: Int) -> Int = match xs {
+  Nil => acc
+  Cons(h, t) => sum(t, acc + h)
+}
+
+// A borrowed binding of a borrowed binding.
+fn second(xs: List[Int]) -> Int = match xs {
+  Cons(_, rest) => match rest {
+    Cons(b, _) => b
+    Nil => -1
+  }
+  Nil => -1
+}
+
+// Owned: the list is returned, so it needs a reference anyway.
+fn keep(xs: List[Int]) -> List[Int] = match xs {
+  Cons(h, _) if h > 100 => Nil
+  _ => xs
+}
+
+// Both kinds of parameter in one function.
+fn tag(label: String, xs: List[Int]) -> String = "${label}${length(xs)}"
+
+fn insert(t: Tree, x: Int) -> Tree = match t {
+  Leaf => Node(Leaf, x, Leaf)
+  Node(l, v, r) => if x < v {
+    Node(insert(l, x), v, r)
+  } else {
+    Node(l, v, insert(r, x))
+  }
+}
+
+fn size(t: Tree) -> Int = match t {
+  Leaf => 0
+  Node(l, _, r) => size(l) + 1 + size(r)
+}
+
+fn total(t: Tree) -> Int = match t {
+  Leaf => 0
+  Node(l, v, r) => total(l) + v + total(r)
+}
+
+// Takes apart a list that may be shared: the fields must survive.
+fn heads(xs: List[List[Int]]) -> List[Int] = match xs {
+  Cons(Cons(h, _), rest) => Cons(h, heads(rest))
+  Cons(_, rest) => heads(rest)
+  Nil => Nil
+}
+
+fn with_contract(xs: List[Int]) -> Int
+  ensures result == length(xs)
+= length(xs)
+
+fn reset(n: Int) -> List[Int] = build(n)
+
+pub fn main() with Stdio {
+  let xs = build(5)
+  // Arguments that are not variables, and the list after many borrows.
+  print("${length(xs)} ${sum(xs, 0)} ${length(build(3))} ${second(xs)} ${length(keep(xs))}")
+  print(tag("n=", xs) + " " + tag("m=", Cons(9, xs)))
+  var ys = build(4)
+  // A later argument assigns the variable passed to a borrowed parameter.
+  print(sum(ys, { ys = reset(2); 0 }) + length(ys))
+  var t = Leaf
+  var x = 0
+  while x < 6 {
+    t = insert(t, (x * 7) % 10)
+    x = x + 1
+  }
+  print("${size(t)} ${total(t)}")
+  let lists = Cons(xs, Cons(build(2), Cons(Nil, Cons(build(3), Nil))))
+  let hs = heads(lists)
+  // `lists` is still used: taking it apart must not free its parts.
+  print("${sum(hs, 0)} ${length(heads(lists))} ${sum(xs, 0)}")
+  print(with_contract(xs))
+}
+
+// Memory must not grow with the number of rounds.
+pub fn churn(rounds: Int) -> Int {
+  let xs = build(30)
+  var t = Leaf
+  var n = 0
+  var i = 0
+  while i < rounds {
+    n = n + length(xs) + sum(build(10), 0) + second(xs) + length(keep(build(3)))
+    t = insert(Leaf, i)
+    n = n + size(t) + length(heads(Cons(build(2), Cons(Nil, Cons(xs, Nil)))))
+    var ys = build(3)
+    n = n + sum(ys, { ys = reset(2); 0 }) + length(ys)
+    n = n + with_contract(xs)
+    i = i + 1
+  }
+  n
+}
+
+fn worker(input: Chan[List[Int]], out: Chan[Int]) with Spawn {
+  let xs = input.recv()
+  out.send(length(xs) + sum(xs, 0) + second(xs))
+}
+
+test "borrowing across threads" with Spawn {
+  let input = chan(1)
+  let out = chan(1)
+  spawn worker(input, out)
+  let xs = build(10)
+  input.send(xs)
+  assert_eq(out.recv(), 67)
+  assert_eq(length(xs), 10)
+}

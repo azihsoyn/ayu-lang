@@ -384,6 +384,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             });
         });
     }
+    let borrowed_params: Vec<Vec<bool>> = program
+        .funcs
+        .iter()
+        .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
+        .collect();
     let base = Ctx {
         first_closure,
         closure_types: &closure_types,
@@ -391,6 +396,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         owners: &[],
         reuse: None,
         reuse_locals: &[],
+        borrowed: &[],
+        borrowed_params: &borrowed_params,
         locals: &[],
         rc_scratch: 0,
         threaded,
@@ -471,6 +478,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             locals: &f.locals,
             owners: &owners,
             reuse_locals: &reuse_locals,
+            borrowed: &f.borrowed,
             rc_scratch: if threaded {
                 scratch + SCRATCH_I32 + 1
             } else {
@@ -497,8 +505,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                 for (p, ty) in f.params.iter().enumerate() {
                     if val_type(tys, *ty).is_some() {
                         sink.local_get(ctx.local(p as u32));
-                        // The inner body owns its parameters, and so does this function.
-                        ctx.dup(&mut sink, *ty);
+                        // The inner body owns its parameters, and so does this
+                        // function, unless both borrow them.
+                        if ctx.owners[p] {
+                            ctx.dup(&mut sink, *ty);
+                        }
                     }
                 }
                 sink.call(inner_index);
@@ -1393,6 +1404,10 @@ struct Ctx<'a> {
     reuse: Option<(u32, usize)>,
     /// All reuse locals of the function, freed at its exit if still set.
     reuse_locals: &'a [u32],
+    /// Which locals of the function are borrowed (see `perceus::borrow`).
+    borrowed: &'a [bool],
+    /// Which parameters of each function are borrowed.
+    borrowed_params: &'a [Vec<bool>],
 }
 
 impl Ctx<'_> {
@@ -1841,6 +1856,80 @@ impl Ctx<'_> {
         s.end();
     }
 
+    /// Binds the fields of the scrutinee in local `scrut`, as for
+    /// [`Self::release_scrutinee`]: a field bound to a variable directly is
+    /// not given a reference yet.
+    fn bind_moving(&self, s: &mut InstructionSink<'_>, fields: &[(TPat, Ty)], scrut: u32) {
+        for (i, (sub, fty)) in fields.iter().enumerate() {
+            let offset = ENUM_HEADER + SLOT * i as u32;
+            match sub {
+                TPat::Bind(l) if self.vt(*fty).is_some() => {
+                    self.value(s, scrut, &[offset], *fty);
+                    self.release_local(s, *l);
+                    s.local_set(self.local(*l));
+                }
+                _ => self.bind(s, sub, scrut, &mut vec![offset], *fty),
+            }
+        }
+    }
+
+    /// After [`Self::bind_moving`], releases the scrutinee in local `scrut`
+    /// that the arm took apart, and leaves the local empty. If this was the
+    /// only reference, the variables bound to fields take over the object's
+    /// references to them, the other fields are dropped, and the memory is
+    /// freed, or kept in local `token` for a value the arm builds. Otherwise
+    /// the variables get references of their own and the object one fewer.
+    /// Either way no reference is added only to be dropped again.
+    fn release_scrutinee(
+        &self,
+        s: &mut InstructionSink<'_>,
+        scrut: u32,
+        fields: &[(TPat, Ty)],
+        token: Option<u32>,
+    ) {
+        let rc = self.rc.expect("reference counting");
+        let w = self.local(scrut);
+        s.local_get(w).i32_const(HEADER as i32).i32_sub();
+        if rc.atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_eq();
+        s.if_(BlockType::Empty);
+        for (i, (sub, ty)) in fields.iter().enumerate() {
+            if self.managed(*ty) && !matches!(sub, TPat::Bind(_)) {
+                s.local_get(w);
+                self.load(s, *ty, ENUM_HEADER + SLOT * i as u32);
+                self.drop_value(s, *ty);
+            }
+        }
+        match token {
+            Some(t) => {
+                s.local_get(w).local_set(self.local(t));
+            }
+            None => {
+                s.local_get(w).call(rc.free_index());
+            }
+        }
+        s.else_();
+        for (sub, ty) in fields {
+            if let TPat::Bind(l) = sub
+                && self.managed(*ty)
+            {
+                s.local_get(self.local(*l));
+                self.dup(s, *ty);
+                s.drop();
+            }
+        }
+        // Not the last reference, unless another thread dropped its own
+        // meanwhile: the drop function decides.
+        s.local_get(w);
+        self.drop_value(s, self.local_ty(scrut));
+        s.end();
+        s.i32_const(0).local_set(w);
+    }
+
     /// At a function's exit: drops what its locals own. A value being
     /// returned is on the stack and stays there.
     fn drop_owners(&self, s: &mut InstructionSink<'_>) {
@@ -1964,10 +2053,37 @@ impl Ctx<'_> {
                 self.drop_value(s, Types::STRING);
             }
             TExprKind::Call(callee, args) => {
-                for a in args {
-                    self.expr(s, a);
+                let borrowed = match callee {
+                    Callee::Func(g) => self.borrowed_params.get(*g).map_or(&[][..], Vec::as_slice),
+                    _ => &[],
+                };
+                // A borrowed parameter gets the variable's value without a
+                // reference (`perceus::borrow` made each such argument a
+                // variable). One read for the last time is dropped after the
+                // call, as the callee would have dropped it.
+                let mut after = Vec::new();
+                for (k, a) in args.iter().enumerate() {
+                    if borrowed.get(k) != Some(&true) {
+                        self.expr(s, a);
+                        continue;
+                    }
+                    match a.kind {
+                        TExprKind::Local(i) => {
+                            s.local_get(self.local(i));
+                        }
+                        TExprKind::Move(i) => {
+                            s.local_get(self.local(i));
+                            after.push((i, a.ty));
+                        }
+                        _ => unreachable!("an argument for a borrowed parameter is a variable"),
+                    }
                 }
                 s.call(self.func_index(*callee));
+                for (i, ty) in after {
+                    s.local_get(self.local(i));
+                    self.drop_value(s, ty);
+                    s.i32_const(0).local_set(self.local(i));
+                }
                 if self.is_task(e.ty) {
                     self.adopt(s);
                 }
@@ -2211,9 +2327,22 @@ impl Ctx<'_> {
                 arms,
                 reuse,
             } => {
-                self.expr(s, scrut);
-                self.release_local(s, *local);
+                // A borrowed scrutinee is read without a reference, and the
+                // match does not own it (see `owners`).
+                match scrut.kind {
+                    TExprKind::Local(w) | TExprKind::Move(w)
+                        if crate::perceus::borrows_scrutinee(scrut, arms, self.borrowed) =>
+                    {
+                        s.local_get(self.local(w));
+                    }
+                    _ => {
+                        self.expr(s, scrut);
+                        self.release_local(s, *local);
+                    }
+                }
                 s.local_set(self.local(*local));
+                let owned =
+                    self.owners.get(*local as usize) == Some(&true) && self.managed(scrut.ty);
                 s.block(block_type(self.types, e.ty)); // $done
                 for arm in arms {
                     s.block(BlockType::Empty); // $next
@@ -2221,14 +2350,33 @@ impl Ctx<'_> {
                         self.test(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
                         s.i32_eqz().br_if(0);
                     }
-                    self.bind(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
+                    // Drop specialization: an arm that takes the owned
+                    // scrutinee apart (with no guard, which could still send
+                    // it to the next arm) releases it right away.
+                    let special = match &arm.pat {
+                        TPat::Ctor { fields, .. } if owned && arm.guard.is_none() => Some(fields),
+                        _ => None,
+                    };
+                    match special {
+                        Some(fields) => self.bind_moving(s, fields, *local),
+                        None => self.bind(s, &arm.pat, *local, &mut Vec::new(), scrut.ty),
+                    }
                     if let Some(g) = &arm.guard {
                         self.expr(s, g);
                         s.i32_eqz().br_if(0);
                     }
+                    let token = match (reuse, crate::perceus::reuse_size(arm)) {
+                        (Some(t), Some(_)) => Some(*t),
+                        _ => None,
+                    };
+                    if let Some(fields) = special {
+                        self.release_scrutinee(s, *local, fields, token);
+                    }
                     match (reuse, crate::perceus::reuse_size(arm), &arm.pat) {
                         (Some(token), Some(n), TPat::Ctor { fields, .. }) if self.rc.is_some() => {
-                            self.take_for_reuse(s, *local, *token, fields);
+                            if special.is_none() {
+                                self.take_for_reuse(s, *local, *token, fields);
+                            }
                             let inner = Ctx {
                                 reuse: Some((*token, n)),
                                 ..*self
@@ -2738,7 +2886,10 @@ impl Ctx<'_> {
             TPat::Bind(l) => {
                 if self.vt(ty).is_some() {
                     self.value(s, local, path, ty);
-                    self.dup(s, ty);
+                    // A borrowed binding holds a part of a borrowed value.
+                    if self.owners.get(*l as usize) == Some(&true) {
+                        self.dup(s, ty);
+                    }
                     self.release_local(s, *l);
                     s.local_set(self.local(*l));
                 }
@@ -3441,6 +3592,7 @@ fn reuse_locals(e: &TExpr) -> Vec<u32> {
 pub(crate) fn owners(f: &TFunc) -> Vec<bool> {
     let mut owners = vec![false; f.params.len() + f.locals.len()];
     owners[..f.params.len()].fill(true);
+    let borrowed = &f.borrowed;
     if let Some(r) = f.result_local {
         owners[r as usize] = true;
     }
@@ -3451,7 +3603,7 @@ pub(crate) fn owners(f: &TFunc) -> Vec<bool> {
             _ => {}
         }
     }
-    fn walk(e: &TExpr, owners: &mut [bool]) {
+    fn walk(e: &TExpr, owners: &mut [bool], borrowed: &[bool]) {
         match &e.kind {
             TExprKind::SetLocal(i, _) => owners[*i as usize] = true,
             TExprKind::Select { arms, .. } => {
@@ -3460,17 +3612,24 @@ pub(crate) fn owners(f: &TFunc) -> Vec<bool> {
                 }
             }
             TExprKind::ForChan { var, .. } => owners[*var as usize] = true,
-            TExprKind::Match { local, arms, .. } => {
-                owners[*local as usize] = true;
+            TExprKind::Match {
+                scrut, local, arms, ..
+            } => {
+                owners[*local as usize] = !crate::perceus::borrows_scrutinee(scrut, arms, borrowed);
                 arms.iter().for_each(|a| pat(&a.pat, owners));
             }
             _ => {}
         }
-        for_each_child_ref(e, &mut |c| walk(c, owners));
+        for_each_child_ref(e, &mut |c| walk(c, owners, borrowed));
     }
-    walk(&f.body, &mut owners);
+    walk(&f.body, &mut owners, borrowed);
     for (_, c) in f.requires.iter().chain(&f.ensures) {
-        walk(c, &mut owners);
+        walk(c, &mut owners, borrowed);
+    }
+    for (i, b) in borrowed.iter().enumerate() {
+        if *b {
+            owners[i] = false;
+        }
     }
     owners
 }

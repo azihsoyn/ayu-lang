@@ -371,6 +371,10 @@ pub struct TFunc {
     /// A closure body. Its first parameter is the closure object, and it is
     /// called through the function table.
     pub closure: bool,
+    /// Which locals are borrowed: they hold a value without a reference of
+    /// their own (see `perceus::borrow`). Indexed like locals; empty when
+    /// none are. Set by the Perceus pass.
+    pub borrowed: Vec<bool>,
 }
 
 #[derive(Debug)]
@@ -1667,6 +1671,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 test: None,
                 span: c.span,
                 closure: true,
+                borrowed: Vec::new(),
             });
         }
         self.report_holes();
@@ -1706,6 +1711,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             test: self.decl.test.clone(),
             span: self.decl.span,
             closure: false,
+            borrowed: Vec::new(),
         };
         Ok((func, closures, pending))
     }

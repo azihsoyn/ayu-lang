@@ -2890,6 +2890,47 @@ fn moves_replace_reference_increments() {
 }
 
 #[test]
+fn inspected_parameters_are_borrowed() {
+    let src = std::fs::read_to_string("tests/data/borrow.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["5 15 3 2 5", "n=5 m=6", "12", "6 25", "3 3 15", "5"]);
+    assert!(failures(&src).is_empty());
+    // The test block spawns, so this is a module with threads (atomic counts).
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(10);
+    let (_, pages_large) = pages(5_000);
+    assert_eq!(small, Some(1310));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    let typed = ayu::check(&src).unwrap();
+    let borrowed = |name: &str| {
+        let f = typed.funcs.iter().find(|f| f.name == name).unwrap();
+        (0..f.params.len())
+            .map(|i| f.borrowed.get(i) == Some(&true))
+            .collect::<Vec<_>>()
+    };
+    // Only inspected: matched, or passed on to a borrowed parameter.
+    for name in ["length", "second", "size", "total", "with_contract"] {
+        assert_eq!(borrowed(name), [true], "{name} borrows its parameter");
+    }
+    assert_eq!(borrowed("sum"), [true, false]);
+    // `label` is read into a new string; `xs` only passed to `length`.
+    assert_eq!(borrowed("tag"), [false, true]);
+    // Returned, or taken apart to reuse its memory: owned.
+    for name in ["keep", "insert", "heads", "build"] {
+        assert!(!borrowed(name).contains(&true), "{name} owns its parameter");
+    }
+    // Spawned functions are called by a new thread, which passes references.
+    assert_eq!(borrowed("worker"), [false, false]);
+}
+
+#[test]
 fn cells_are_reused_in_place() {
     let src = std::fs::read_to_string("tests/data/reuse.ayu").unwrap();
     let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();

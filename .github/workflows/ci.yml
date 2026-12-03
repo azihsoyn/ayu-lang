@@ -37,6 +37,8 @@ jobs:
       - name: Run examples
         run: |
           for f in examples/*.ayu; do
+            # Servers run until stopped; the end-to-end tests drive them.
+            if grep -q "listen(" "$f"; then echo "== $f (server, skipped)"; continue; fi
             echo "== $f"
             cargo run --quiet --locked -- run "$f"
           done

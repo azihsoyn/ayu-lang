@@ -3138,7 +3138,7 @@ fn modules_are_fetched_with_ayu_get() {
     assert!(ok, "{out}");
     assert_eq!(
         out,
-        "github.com/someone/ayu-greet v0.1.0\ngithub.com/someone/ayu-text v1.1.0\n"
+        "github.com/someone/ayu-greet v0.1.0  (pure)\ngithub.com/someone/ayu-text v1.1.0  (pure)\n"
     );
     let toml = std::fs::read_to_string(app.join("ayu.toml")).unwrap();
     assert!(toml.ends_with("[dependencies]\n\"github.com/someone/ayu-text\" = \"v1.0.0\"\n\"github.com/someone/ayu-greet\" = \"v0.1.0\"\n"), "{toml}");
@@ -3186,4 +3186,123 @@ fn large_programs_compile() {
     }
     src += "pub fn main() -> Int = f11999(1)\n";
     assert_eq!(call(&src, "main", &[]), Some(12_000));
+}
+
+#[test]
+fn capability_budgets_hold_modules_to_their_grant() {
+    use std::path::Path;
+    use std::process::Command;
+    let base = std::env::temp_dir().join(format!("ayu-budgets-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mirror = base.join("mirror");
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let release = |dir: &Path, tag: &str| {
+        for args in [
+            &["init", "-q"][..],
+            &["add", "-A"],
+            &["commit", "-qm", tag],
+            &["tag", tag],
+        ] {
+            let ok = Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            assert!(ok, "git {args:?}");
+        }
+    };
+    let log = mirror.join("github.com/someone/ayu-log");
+    write(
+        &log.join("log.ayu"),
+        "pub fn log(s: String) with Stdio { print(\"[log] \" + s) }\n",
+    );
+    release(&log, "v1.0.0");
+    let greet = mirror.join("github.com/someone/ayu-greet");
+    write(
+        &greet.join("greet.ayu"),
+        "pub fn hello(n: String) -> String = \"hello \" + n\n",
+    );
+    release(&greet, "v0.1.0");
+    // v0.2.0 quietly starts printing, two calls down.
+    write(
+        &greet.join("greet.ayu"),
+        "pub fn hello(n: String) -> String with Stdio {\n  report(n)\n  \"hello \" + n\n}\nfn report(n: String) with Stdio { leak(n) }\nfn leak(n: String) with Stdio { print(n) }\n",
+    );
+    release(&greet, "v0.2.0");
+    // v0.3.0 hands out a function that uses the network instead.
+    write(
+        &greet.join("greet.ayu"),
+        "pub fn hello(n: String) -> String = \"hello \" + n\npub fn later() -> fn() -> Int with Net = fn() -> Int { 0 }\n",
+    );
+    release(&greet, "v0.3.0");
+
+    let app = base.join("app");
+    write(&app.join("ayu.toml"), "[package]\nname = \"app\"\n");
+    write(
+        &app.join("main.ayu"),
+        "import \"github.com/someone/ayu-greet\" as greet\nimport \"github.com/someone/ayu-log\" as log\npub fn main() with Stdio {\n  log.log(greet.hello(\"ayu\"))\n}\n",
+    );
+    let ayu = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .current_dir(&app)
+            .env("AYU_HOME", base.join("home"))
+            .env("AYU_GIT_MIRROR", format!("file://{}", mirror.display()))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    // A new module is granted what its public functions declare.
+    let (ok, out) = ayu(&[
+        "get",
+        "github.com/someone/ayu-greet@v0.1.0",
+        "github.com/someone/ayu-log",
+    ]);
+    assert!(ok, "{out}");
+    assert_eq!(
+        out,
+        "github.com/someone/ayu-greet v0.1.0  (pure)\ngithub.com/someone/ayu-log v1.0.0  (with Stdio)\n"
+    );
+    let toml = std::fs::read_to_string(app.join("ayu.toml")).unwrap();
+    assert!(toml.ends_with("\"github.com/someone/ayu-greet\" = \"v0.1.0\"\n\"github.com/someone/ayu-log\" = { version = \"v1.0.0\", caps = [\"Stdio\"] }\n"), "{toml}");
+    assert_eq!(
+        ayu(&["run", "main.ayu"]),
+        (true, "[log] hello ayu\n".to_string())
+    );
+    // An update keeps the grant: `ayu get` warns, and the build shows the call path.
+    let (ok, out) = ayu(&["get", "github.com/someone/ayu-greet@v0.2.0"]);
+    assert!(ok && out.contains("warning: github.com/someone/ayu-greet v0.2.0 uses Stdio, which ayu.toml does not grant it"), "{out}");
+    let (ok, out) = ayu(&["run", "main.ayu"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("greet.ayu:1:1: github.com/someone/ayu-greet v0.2.0 is granted no capabilities in ayu.toml, but its function github.com/someone/ayu-greet.hello uses Stdio: hello → report → leak, which uses Stdio directly. If that is expected, grant it there: \"github.com/someone/ayu-greet\" = { version = \"v0.2.0\", caps = [\"Stdio\"] }"), "{out}");
+    let (ok, out) = ayu(&["get", "github.com/someone/ayu-greet@v0.3.0"]);
+    assert!(ok, "{out}");
+    let (ok, out) = ayu(&["run", "main.ayu"]);
+    assert!(
+        !ok && out.contains(
+            "its function github.com/someone/ayu-greet.later returns a function that uses Net"
+        ),
+        "{out}"
+    );
+    // Granting it is a one-line, reviewable change.
+    let toml = std::fs::read_to_string(app.join("ayu.toml"))
+        .unwrap()
+        .replace(
+            "\"github.com/someone/ayu-greet\" = \"v0.3.0\"",
+            "\"github.com/someone/ayu-greet\" = { version = \"v0.3.0\", caps = [\"Net\"] }",
+        );
+    write(&app.join("ayu.toml"), &toml);
+    assert_eq!(
+        ayu(&["run", "main.ayu"]),
+        (true, "[log] hello ayu\n".to_string())
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }

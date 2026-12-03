@@ -3,6 +3,7 @@
 //! Pipeline: source -> [`lexer`] -> [`parser`] -> [`typeck`] -> [`codegen`] -> `.wasm`
 
 pub mod ast;
+pub mod budget;
 pub mod caps;
 pub mod codegen;
 pub mod effects;

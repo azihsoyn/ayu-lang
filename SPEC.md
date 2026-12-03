@@ -124,7 +124,7 @@ imports stay exactly the program's capabilities. Not yet: parsing text to `Float
 the functions behind methods of built-in types. `xs.m(args)` on a `List` calls the prelude
 function `list_m(xs, args)`, and `s.m(args)` on a `String` that the compiler does not
 implement itself calls `string_m(s, args)`. So far: `xs.len()`, `reverse()`, `get(i) ->
-Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`) and
+Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
 `s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
 stack.
 - Prelude functions are instantiated only when called, so a program pays only for what it
@@ -244,12 +244,30 @@ print("${counts}")   // {a: 2, the: 4}
 
 - `Map.new()`, `m.insert(k, v)`, `remove(k)`, `get(k) -> Option[V]`, `get_or(k, default)`,
   `contains(k)`, `len()`, `is_empty()`; lookups and updates take O(log n) steps.
-- `keys()`, `values()` and `fold(init, f)` (`f(acc, k, v)`, generic over capabilities like
-  `List.fold`) walk in key order.
+- `keys()`, `values()`, `entries()` (`List[(K, V)]`) and `fold(init, f)` (`f(acc, k, v)`,
+  generic over capabilities like `List.fold`) walk in key order. `Map.from_list(pairs)`
+  builds a map; a later pair's value wins.
 - `Map` implements `Eq` (same keys and values) and `Show` (`{a: 1, b: 2}`) when its keys
   and values do.
-- *(later)* Entries as tuples, building from a list, iterators over a map, `Set`, and a
-  hash map for keys that implement `Hash`.
+- *(later)* Iterators over a map, `Set`, and a hash map for keys that implement `Hash`.
+
+**Tuples (implemented).** `(A, B)` is a type, `(a, b)` a value and a pattern, for two to
+six elements; `(x)` only groups, and `()` is the unit.
+
+```
+fn divmod(a: Int, b: Int) -> (Int, Int) = (a / b, a % b)
+
+let (q, r) = divmod(17, 5)          // destructuring: `match e { (q, r) => rest of block }`
+let s = match (q > 2, r) { (true, 0) => "a", (true, _) => "b", (false, _) => "c" }
+print("${(q, r)} ${(q, r).1}")      // (3, 2) 2
+```
+
+- They are the prelude's enums `Tuple2[A, B] { Tuple2(A, B) }` to `Tuple6`, so they are
+  heap objects like any other enum value, and matching on them is matching on a variant.
+  `t.0` reads an element (`t.0.1` the element of an element).
+- They derive `Eq` and `Ord` (element by element) and show as `(1, a)`.
+- `xs.zip(ys)` and `xs.enumerate()` give lists of pairs, `m.entries()` a map's pairs, and
+  `Map.from_list(pairs)` builds a map.
 
 *(later)* Refinement types (`{ x: Int | x > 0 }`) built on the contract machinery.
 
@@ -281,6 +299,10 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
 - `match` must be exhaustive. Patterns: literals, `_`, bindings, constructors, tuples,
   struct fields `Point { x, y: 0.0 }`, alternatives `A | B`, ranges `1..=9`, and guards
   `if cond`.
+  - *Implemented:* literals, `_`, bindings, constructors and tuples, nested to any depth,
+    and guards. The check is exact for nested patterns (Maranget's usefulness algorithm):
+    an arm with a guard does not count, and the error names values no arm matches, such
+    as `not covered: Some(false)` or `(true, false)`.
 - `if` without `else` has type `()`.
 - `x |> f(a)` means `f(x, a)`.
 - Lambdas use `fn(params) { body }`. Their parameter types are inferred.

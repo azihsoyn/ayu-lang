@@ -822,6 +822,10 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
             .cloned()
             .unwrap_or_else(|| format!("T{i}")),
         TyKind::Adt(a, args) if args.is_empty() => adts[*a].name.clone(),
+        TyKind::Adt(a, args) if is_tuple(&adts[*a].name) => {
+            let args: Vec<String> = args.iter().map(|x| show(types, adts, params, *x)).collect();
+            format!("({})", args.join(", "))
+        }
         TyKind::Adt(a, args) => {
             let args: Vec<String> = args.iter().map(|x| show(types, adts, params, *x)).collect();
             format!("{}[{}]", adts[*a].name, args.join(", "))
@@ -840,9 +844,34 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
     }
 }
 
+/// A value no pattern of a `match` covers, for its error message.
+#[derive(Debug, Clone)]
+enum Witness {
+    Any,
+    Bool(bool),
+    /// A variant of an enum, with its fields when they matter.
+    Ctor(usize, usize, Option<Vec<Witness>>),
+}
+
+/// Whether the type is a tuple: the prelude's `Tuple2` to `Tuple6`.
+fn is_tuple(name: &str) -> bool {
+    name.strip_prefix("Tuple")
+        .and_then(|n| n.parse::<usize>().ok())
+        .is_some_and(|n| (2..=crate::parser::MAX_TUPLE).contains(&n))
+}
+
 /// The methods of the prelude's `List`, each the function `list_<name>`.
-const LIST_METHODS: [&str; 8] = [
-    "len", "reverse", "get", "append", "map", "filter", "fold", "join",
+const LIST_METHODS: [&str; 10] = [
+    "len",
+    "reverse",
+    "get",
+    "append",
+    "map",
+    "filter",
+    "fold",
+    "join",
+    "zip",
+    "enumerate",
 ];
 
 /// Looks up a global name used in package `pkg` (empty for the main package).
@@ -2601,6 +2630,60 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
+    /// `t.1` on a tuple: `match t { (_, x, ..) => x }`.
+    fn tuple_field(&mut self, obj: TExpr, field: &str, span: Span) -> Result<TExpr, CompileError> {
+        let TyKind::Adt(adt, args) = self.types.kind(self.shallow(obj.ty)) else {
+            unreachable!("a tuple is an enum")
+        };
+        let (adt, n) = (*adt, args.len());
+        let Some(i) = field.parse::<usize>().ok().filter(|i| *i < n) else {
+            let t = self.name(obj.ty);
+            return self.err(
+                span,
+                format!(
+                    "a tuple of type {t} has the fields 0 to {}, not '{field}'",
+                    n - 1
+                ),
+            );
+        };
+        self.cur.scopes.push(HashMap::new());
+        let tmp = self.declare("?tuple", obj.ty, false, span);
+        let set = TExpr {
+            kind: TExprKind::SetLocal(tmp, Box::new(obj)),
+            ty: Types::UNIT,
+            span,
+        };
+        let ex = |kind| Expr { kind, span };
+        let pat = |kind| Pattern { kind, span };
+        let subs = (0..n)
+            .map(|j| {
+                pat(if j == i {
+                    PatternKind::Bind("?element".into())
+                } else {
+                    PatternKind::Wild
+                })
+            })
+            .collect();
+        let arm = Arm {
+            pat: pat(PatternKind::Ctor(self.g.adts[adt].name.clone(), subs)),
+            guard: None,
+            body: ex(ExprKind::Var("?element".into())),
+            span,
+        };
+        let m = self.expr(&ex(ExprKind::Match(
+            Box::new(ex(ExprKind::Var("?tuple".into()))),
+            vec![arm],
+        )));
+        self.cur.scopes.pop();
+        let m = m?;
+        let ty = m.ty;
+        Ok(TExpr {
+            kind: TExprKind::Block(vec![set], Some(Box::new(m))),
+            ty,
+            span,
+        })
+    }
+
     /// For a fallible builtin, `{ let v = call; if failed() { Err(error()) } else { Ok(v) } }`;
     /// other calls are returned as they are.
     fn net_result(&mut self, b: Builtin, call: TExpr, span: Span) -> TExpr {
@@ -3577,7 +3660,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let n = self.name(oty);
                     return self.err(
                         span,
-                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), append(x), map(f), filter(f), fold(init, f) and join(sep)"),
+                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), append(x), map(f), filter(f), fold(init, f), join(sep), zip(ys) and enumerate()"),
                     );
                 }
                 let (adt, targs) = match self.types.kind(oty) {
@@ -3838,6 +3921,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(span, format!("type {n} has no fields"));
                     }
                 };
+                if is_tuple(&self.g.adts[adt].name) {
+                    return self.tuple_field(obj, fname, span);
+                }
                 let fields = match &self.g.adts[adt].kind {
                     AdtKind::Struct { fields } => fields,
                     AdtKind::Enum { .. } => {
@@ -4496,6 +4582,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 if !self.unify(ty, cty) {
                     let t = self.name(ty);
                     let owner = self.g.adts[adt].name.clone();
+                    if is_tuple(&owner) {
+                        return self.err(
+                            span,
+                            format!(
+                                "a pattern for a tuple of {} elements, but the value has type {t}",
+                                subs.len()
+                            ),
+                        );
+                    }
                     return self.err(
                         span,
                         format!(
@@ -4534,53 +4629,151 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// has no guard; a variant is covered by an arm whose field patterns are all
     /// irrefutable. Nested refutable patterns need a fallback arm.
     fn check_exhaustive(&mut self, ty: Ty, arms: &[TArm], span: Span) -> Result<(), CompileError> {
-        let unguarded: Vec<&TArm> = arms.iter().filter(|a| a.guard.is_none()).collect();
-        if unguarded.iter().any(|a| a.pat.is_irrefutable()) {
+        let rows: Vec<Vec<&TPat>> = arms
+            .iter()
+            .filter(|a| a.guard.is_none())
+            .map(|a| vec![&a.pat])
+            .collect();
+        let missing = self.uncovered(&rows, &[ty]);
+        if missing.is_empty() {
             return Ok(());
         }
-        let ty = self.shallow(ty);
-        let missing: Vec<String> = if ty == Types::BOOL {
-            [true, false]
-                .into_iter()
-                .filter(|b| {
-                    !unguarded
-                        .iter()
-                        .any(|a| matches!(a.pat, TPat::Bool(x) if x == *b))
-                })
-                .map(|b| b.to_string())
-                .collect()
-        } else if let TyKind::Adt(i, _) = self.types.kind(ty)
-            && let AdtKind::Enum { variants } = &self.g.adts[*i].kind
-        {
-            variants
-                .iter()
-                .enumerate()
-                .filter(|(vi, _)| {
-                    !unguarded.iter().any(|a| match &a.pat {
-                        TPat::Ctor { tag, fields } => {
-                            *tag == *vi as i32 && fields.iter().all(|(p, _)| p.is_irrefutable())
-                        }
-                        _ => false,
-                    })
-                })
-                .map(|(_, v)| {
-                    if v.fields.is_empty() {
-                        v.name.clone()
-                    } else {
-                        format!("{}(..)", v.name)
-                    }
-                })
-                .collect()
-        } else {
-            vec!["_".into()]
+        let shown: Vec<String> = missing.iter().map(|w| self.show_witness(&w[0])).collect();
+        self.err(
+            span,
+            format!("non-exhaustive match: not covered: {}", shown.join(", ")),
+        )
+    }
+
+    /// Values of the types `tys` that no row of patterns matches, as
+    /// witnesses (a few at most): Maranget's usefulness check. A row matches
+    /// a value when each of its patterns matches the value's element.
+    fn uncovered(&self, rows: &[Vec<&TPat>], tys: &[Ty]) -> Vec<Vec<Witness>> {
+        const LIMIT: usize = 4;
+        static WILD: TPat = TPat::Wild;
+        let Some((&first, rest)) = tys.split_first() else {
+            return if rows.is_empty() {
+                vec![Vec::new()]
+            } else {
+                Vec::new()
+            };
         };
-        if missing.is_empty() {
-            Ok(())
-        } else {
-            self.err(
-                span,
-                format!("non-exhaustive match: not covered: {}", missing.join(", ")),
+        let ty = self.shallow(first);
+        // The constructors of the type, when there are finitely many.
+        let signature: Option<Vec<Witness>> = if ty == Types::BOOL {
+            Some(vec![Witness::Bool(true), Witness::Bool(false)])
+        } else if let TyKind::Adt(a, _) = self.types.kind(ty)
+            && let AdtKind::Enum { variants } = &self.g.adts[*a].kind
+        {
+            Some(
+                (0..variants.len())
+                    .map(|v| Witness::Ctor(*a, v, None))
+                    .collect(),
             )
+        } else {
+            None
+        };
+        let head = |p: &TPat, w: &Witness| match (p, w) {
+            (TPat::Bool(b), Witness::Bool(x)) => b == x,
+            (TPat::Ctor { tag, .. }, Witness::Ctor(_, v, _)) => *tag == *v as i32,
+            _ => false,
+        };
+        let complete = signature
+            .as_ref()
+            .is_some_and(|sig| sig.iter().all(|w| rows.iter().any(|r| head(r[0], w))));
+        let mut out = Vec::new();
+        if complete {
+            for w in signature.expect("complete") {
+                // The field types, from a row that takes this constructor apart.
+                let fields: Vec<Ty> = rows
+                    .iter()
+                    .find_map(|r| match r[0] {
+                        TPat::Ctor { fields, .. } if head(r[0], &w) => {
+                            Some(fields.iter().map(|(_, t)| *t).collect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let n = fields.len();
+                let spec: Vec<Vec<&TPat>> = rows
+                    .iter()
+                    .filter_map(|r| {
+                        let mut row: Vec<&TPat> = match r[0] {
+                            TPat::Wild | TPat::Bind(_) => vec![&WILD; n],
+                            TPat::Ctor { fields, .. } if head(r[0], &w) => {
+                                fields.iter().map(|(p, _)| p).collect()
+                            }
+                            TPat::Bool(_) if head(r[0], &w) => Vec::new(),
+                            _ => return None,
+                        };
+                        row.extend(&r[1..]);
+                        Some(row)
+                    })
+                    .collect();
+                let tys: Vec<Ty> = fields.iter().chain(rest).copied().collect();
+                for mut sub in self.uncovered(&spec, &tys) {
+                    let tail = sub.split_off(n);
+                    let w = match &w {
+                        Witness::Ctor(a, v, _) => Witness::Ctor(*a, *v, Some(sub)),
+                        other => other.clone(),
+                    };
+                    out.push(std::iter::once(w).chain(tail).collect());
+                    if out.len() >= LIMIT {
+                        return out;
+                    }
+                }
+            }
+            return out;
+        }
+        // Some constructor (or value) is missing: the rows with a wildcard
+        // first must cover the rest.
+        let default: Vec<Vec<&TPat>> = rows
+            .iter()
+            .filter(|r| r[0].is_irrefutable())
+            .map(|r| r[1..].to_vec())
+            .collect();
+        let Some(tail) = self.uncovered(&default, rest).into_iter().next() else {
+            return out;
+        };
+        let heads: Vec<Witness> = match signature {
+            Some(sig) => sig
+                .into_iter()
+                .filter(|w| !rows.iter().any(|r| head(r[0], w)))
+                .collect(),
+            None => vec![Witness::Any],
+        };
+        for w in heads.into_iter().take(LIMIT) {
+            out.push(std::iter::once(w).chain(tail.iter().cloned()).collect());
+        }
+        out
+    }
+
+    /// A witness as a pattern: `Some(false)`, `B(..)`, `(true, _)`.
+    fn show_witness(&self, w: &Witness) -> String {
+        match w {
+            Witness::Any => "_".to_string(),
+            Witness::Bool(b) => b.to_string(),
+            Witness::Ctor(a, v, fields) => {
+                let AdtKind::Enum { variants } = &self.g.adts[*a].kind else {
+                    unreachable!("a witness constructor is an enum variant")
+                };
+                let variant = &variants[*v];
+                if is_tuple(&self.g.adts[*a].name) {
+                    let parts: Vec<String> = match fields {
+                        Some(fs) => fs.iter().map(|f| self.show_witness(f)).collect(),
+                        None => vec!["_".to_string(); variant.fields.len()],
+                    };
+                    return format!("({})", parts.join(", "));
+                }
+                match fields {
+                    _ if variant.fields.is_empty() => variant.name.clone(),
+                    Some(fs) if fs.iter().any(|f| !matches!(f, Witness::Any)) => {
+                        let parts: Vec<String> = fs.iter().map(|f| self.show_witness(f)).collect();
+                        format!("{}({})", variant.name, parts.join(", "))
+                    }
+                    _ => format!("{}(..)", variant.name),
+                }
+            }
         }
     }
 }

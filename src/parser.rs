@@ -248,10 +248,21 @@ impl Parser<'_> {
             if self.eat(&Tok::RParen) {
                 return Ok(TypeExpr::Unit(span));
             }
-            // `(T)`: parentheses only group, as in `-> (fn() -> Int) with Stdio`.
-            let t = self.ty()?;
+            // `(T)`: parentheses only group, as in `-> (fn() -> Int) with Stdio`;
+            // `(A, B)` is a tuple.
+            let mut items = vec![self.ty()?];
+            while self.eat(&Tok::Comma) {
+                if self.peek() == &Tok::RParen {
+                    break;
+                }
+                items.push(self.ty()?);
+            }
             self.expect(Tok::RParen, "')'")?;
-            return Ok(t);
+            if items.len() == 1 {
+                return Ok(items.pop().expect("one type"));
+            }
+            let name = tuple_name(items.len(), span)?;
+            return Ok(TypeExpr::Named(name, items, span));
         }
         if self.eat(&Tok::Fn) {
             self.expect(Tok::LParen, "'('")?;
@@ -847,11 +858,50 @@ impl Parser<'_> {
         let span = self.expect(Tok::LBrace, "'{'")?;
         // Inside braces, struct literals are allowed again.
         let saved = std::mem::replace(&mut self.no_struct, false);
+        let block = self.block_rest(span);
+        self.no_struct = saved;
+        block
+    }
+
+    /// The statements of a block up to its `}`, which it consumes.
+    ///
+    /// `let (a, b) = e` followed by the statements `rest` is
+    /// `match e { (a, b) => { rest } }`, the value of the block.
+    fn block_rest(&mut self, span: Span) -> PResult<Block> {
         let mut stmts = Vec::new();
         self.skip_semis();
         while self.peek() != &Tok::RBrace {
             if self.peek() == &Tok::Eof {
                 return Err(self.unexpected("'}'"));
+            }
+            if self.peek() == &Tok::Let && self.peek_at(1) == &Tok::LParen {
+                let let_span = self.bump().span;
+                let pat = self.pattern()?;
+                self.expect(Tok::Assign, "'='")?;
+                let value = self.expr()?;
+                if !matches!(self.peek(), Tok::Semi | Tok::RBrace) {
+                    return Err(self.unexpected("a new line or ';'"));
+                }
+                let rest = self.block_rest(let_span)?;
+                let body = Expr {
+                    kind: ExprKind::Block(rest),
+                    span: let_span,
+                };
+                let arm = Arm {
+                    pat,
+                    guard: None,
+                    body,
+                    span: let_span,
+                };
+                let tail = Expr {
+                    kind: ExprKind::Match(Box::new(value), vec![arm]),
+                    span: let_span,
+                };
+                return Ok(Block {
+                    stmts,
+                    tail: Some(Box::new(tail)),
+                    span,
+                });
             }
             stmts.push(self.stmt()?);
             if !matches!(self.peek(), Tok::Semi | Tok::RBrace) {
@@ -860,7 +910,6 @@ impl Parser<'_> {
             self.skip_semis();
         }
         self.bump();
-        self.no_struct = saved;
         let tail = match stmts.last() {
             Some(Stmt::Expr(_)) => match stmts.pop() {
                 Some(Stmt::Expr(e)) => Some(Box::new(e)),
@@ -1037,6 +1086,21 @@ impl Parser<'_> {
                 continue;
             }
             let span = self.bump().span;
+            // `t.0`, and `t.0.1`, which lexes as `t`, `.`, `0.1`.
+            if let Tok::Int(_) | Tok::Float(_) = self.peek() {
+                let token = &self.tokens[self.pos];
+                let text = self.src[token.start..token.end].to_string();
+                if text.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                    self.bump();
+                    for index in text.split('.') {
+                        e = Expr {
+                            kind: ExprKind::Field(Box::new(e), index.to_string()),
+                            span,
+                        };
+                    }
+                    continue;
+                }
+            }
             let (field, _) = self.lower("a field or method name")?;
             e = if self.peek() == &Tok::LParen {
                 let args = self.args()?;
@@ -1201,10 +1265,19 @@ impl Parser<'_> {
                     ExprKind::Unit
                 } else {
                     let saved = std::mem::replace(&mut self.no_struct, false);
-                    let e = self.expr()?;
+                    let mut items = vec![self.expr()?];
+                    while self.eat(&Tok::Comma) {
+                        if self.peek() == &Tok::RParen {
+                            break;
+                        }
+                        items.push(self.expr()?);
+                    }
                     self.no_struct = saved;
                     self.expect(Tok::RParen, "')'")?;
-                    return Ok(e);
+                    if items.len() == 1 {
+                        return Ok(items.pop().expect("one expression"));
+                    }
+                    ExprKind::Ctor(tuple_name(items.len(), span)?, items)
                 }
             }
             Tok::LBrace => ExprKind::Block(self.block()?),
@@ -1477,6 +1550,22 @@ impl Parser<'_> {
                 self.bump();
                 self.ctor_pattern(name)?
             }
+            // `(a, b)`: a tuple; `(p)` is `p`.
+            Tok::LParen => {
+                self.bump();
+                let mut items = vec![self.pattern()?];
+                while self.eat(&Tok::Comma) {
+                    if self.peek() == &Tok::RParen {
+                        break;
+                    }
+                    items.push(self.pattern()?);
+                }
+                self.expect(Tok::RParen, "')'")?;
+                if items.len() == 1 {
+                    return Ok(items.pop().expect("one pattern"));
+                }
+                PatternKind::Ctor(tuple_name(items.len(), span)?, items)
+            }
             _ => return Err(self.unexpected("a pattern")),
         };
         Ok(Pattern { kind, span })
@@ -1496,6 +1585,23 @@ impl Parser<'_> {
         }
         Ok(PatternKind::Ctor(name, subs))
     }
+}
+
+/// The most elements a tuple may have.
+pub const MAX_TUPLE: usize = 6;
+
+/// The prelude enum behind tuples of `n` elements: `(A, B)` is `Tuple2[A, B]`,
+/// and `(a, b)` is `Tuple2(a, b)`.
+fn tuple_name(n: usize, span: Span) -> PResult<String> {
+    if n > MAX_TUPLE {
+        return Err(CompileError::new(
+            span,
+            format!(
+                "a tuple has at most {MAX_TUPLE} elements; use a struct, whose fields have names"
+            ),
+        ));
+    }
+    Ok(format!("Tuple{n}"))
 }
 
 fn binop(tok: &Tok) -> Option<(BinOp, u8)> {

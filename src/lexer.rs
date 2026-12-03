@@ -31,8 +31,14 @@ pub enum Tok {
     School,
     /// `?name`: a typed hole.
     Hole(String),
-    /// `"..."`. Only test names use strings so far.
+    /// `"..."` without interpolation.
     Str(String),
+    /// An interpolated string is split at each `${ ... }`: `"text${` starts it,
+    /// `}text${` continues it and `}text"` ends it. The tokens of each
+    /// interpolated expression come in between.
+    StrStart(String),
+    StrMid(String),
+    StrEnd(String),
     True,
     False,
     Struct,
@@ -92,23 +98,63 @@ fn ends_statement(tok: &Tok) -> bool {
             | Tok::Return
             | Tok::Hole(_)
             | Tok::Str(_)
+            | Tok::StrEnd(_)
             | Tok::RParen
             | Tok::RBracket
             | Tok::RBrace
     )
 }
 
+/// Scans string text from byte `i` (just after `"` or the `}` of an
+/// interpolation) up to the closing `"` or the next `${`. Returns the text,
+/// the index after what was consumed, and whether an interpolation follows.
+fn scan_string(src: &str, mut i: usize, span: Span) -> Result<(String, usize, bool), CompileError> {
+    let bytes = src.as_bytes();
+    let mut text = String::new();
+    loop {
+        match bytes.get(i) {
+            None | Some(b'\n') => {
+                return Err(CompileError::new(span, "unterminated string literal"));
+            }
+            Some(b'"') => return Ok((text, i + 1, false)),
+            Some(b'$') if bytes.get(i + 1) == Some(&b'{') => return Ok((text, i + 2, true)),
+            Some(b'\\') => {
+                let esc = match bytes.get(i + 1) {
+                    Some(b'"') => '"',
+                    Some(b'\\') => '\\',
+                    Some(b'n') => '\n',
+                    Some(b't') => '\t',
+                    Some(b'$') => '$',
+                    _ => {
+                        return Err(CompileError::new(
+                            span,
+                            "unknown escape in string literal; use \\\", \\\\, \\n, \\t or \\$",
+                        ));
+                    }
+                };
+                text.push(esc);
+                i += 2;
+            }
+            Some(_) => {
+                let ch = src[i..].chars().next().unwrap();
+                text.push(ch);
+                i += ch.len_utf8();
+            }
+        }
+    }
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
     let bytes = src.as_bytes();
     let mut out: Vec<Token> = Vec::new();
-    // Stack of open brackets: b'(' , b'[' or b'{'.
+    // Stack of open brackets: b'(' , b'[' or b'{', and b'$' for `${`.
     let mut brackets: Vec<u8> = Vec::new();
     let mut i = 0;
     let mut line = 1;
     let mut col = 1;
 
     let newline_significant =
-        |brackets: &Vec<u8>| !matches!(brackets.last(), Some(b'(') | Some(b'['));
+        |brackets: &Vec<u8>| !matches!(brackets.last(), Some(b'(' | b'[' | b'$'));
 
     while i < bytes.len() {
         let c = bytes[i];
@@ -202,41 +248,39 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
 
         if c == b'"' {
             let start = i;
-            let mut text = String::new();
-            i += 1;
-            loop {
-                match bytes.get(i) {
-                    None | Some(b'\n') => {
-                        return Err(CompileError::new(span, "unterminated string literal"));
-                    }
-                    Some(b'"') => break,
-                    Some(b'\\') => {
-                        let esc = match bytes.get(i + 1) {
-                            Some(b'"') => '"',
-                            Some(b'\\') => '\\',
-                            Some(b'n') => '\n',
-                            Some(b't') => '\t',
-                            _ => {
-                                return Err(CompileError::new(
-                                    span,
-                                    "unknown escape in string literal; use \\\", \\\\, \\n or \\t",
-                                ));
-                            }
-                        };
-                        text.push(esc);
-                        i += 2;
-                    }
-                    Some(_) => {
-                        let ch = src[i..].chars().next().unwrap();
-                        text.push(ch);
-                        i += ch.len_utf8();
-                    }
-                }
-            }
-            i += 1;
+            let (text, next, interp) = scan_string(src, i + 1, span)?;
+            i = next;
             col += src[start..i].chars().count();
+            let tok = if interp {
+                brackets.push(b'$');
+                Tok::StrStart(text)
+            } else {
+                Tok::Str(text)
+            };
             out.push(Token {
-                tok: Tok::Str(text),
+                tok,
+                span,
+                start,
+                end: i,
+            });
+            continue;
+        }
+
+        // The `}` that ends an interpolation continues the string.
+        if c == b'}' && brackets.last() == Some(&b'$') {
+            brackets.pop();
+            let start = i;
+            let (text, next, interp) = scan_string(src, i + 1, span)?;
+            i = next;
+            col += src[start..i].chars().count();
+            let tok = if interp {
+                brackets.push(b'$');
+                Tok::StrMid(text)
+            } else {
+                Tok::StrEnd(text)
+            };
+            out.push(Token {
+                tok,
                 span,
                 start,
                 end: i,

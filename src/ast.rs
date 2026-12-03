@@ -179,6 +179,10 @@ pub enum ExprKind {
     Assign(String, Box<Expr>),
     /// `?name`: a typed hole, an expression still to be written.
     Hole(String),
+    /// `"text"`.
+    Str(String),
+    /// `"a ${x} b"`: literal parts (as `Str`) and interpolated expressions, in order.
+    Template(Vec<Expr>),
     /// `value.name(args)`: for now only the builtin methods of `Task` and `Chan`.
     Method(Box<Expr>, String, Vec<Expr>),
     /// `school { ... }`: waits, at its end, for every task spawned directly inside.

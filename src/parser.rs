@@ -578,6 +578,35 @@ impl Parser<'_> {
                 self.bump();
                 ExprKind::Bool(true)
             }
+            Tok::Str(text) => {
+                self.bump();
+                ExprKind::Str(text)
+            }
+            Tok::StrStart(text) => {
+                self.bump();
+                let mut parts = Vec::new();
+                push_text(&mut parts, text, span);
+                loop {
+                    let saved = std::mem::replace(&mut self.no_struct, false);
+                    parts.push(self.expr()?);
+                    self.no_struct = saved;
+                    let at = self.span();
+                    match self.bump().tok {
+                        Tok::StrMid(text) => push_text(&mut parts, text, at),
+                        Tok::StrEnd(text) => {
+                            push_text(&mut parts, text, at);
+                            break;
+                        }
+                        _ => {
+                            return Err(CompileError::new(
+                                at,
+                                "expected '}' to end the interpolated expression",
+                            ));
+                        }
+                    }
+                }
+                ExprKind::Template(parts)
+            }
             Tok::False => {
                 self.bump();
                 ExprKind::Bool(false)
@@ -815,5 +844,15 @@ fn describe(tok: &Tok) -> String {
         Tok::Semi => "end of line (or ';')".to_string(),
         Tok::Eof => "end of file".to_string(),
         other => format!("{other:?}"),
+    }
+}
+
+/// Adds a literal part to an interpolated string, unless it is empty.
+fn push_text(parts: &mut Vec<Expr>, text: String, span: Span) {
+    if !text.is_empty() {
+        parts.push(Expr {
+            kind: ExprKind::Str(text),
+            span,
+        });
     }
 }

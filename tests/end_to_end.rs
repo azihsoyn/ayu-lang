@@ -10,7 +10,7 @@ fn call(src: &str, name: &str, args: &[i64]) -> Option<i64> {
     run(&wasm(src), name, args, false).unwrap().0
 }
 
-fn printed(src: &str) -> Vec<i64> {
+fn printed(src: &str) -> Vec<ayu::runtime::Value> {
     run(&wasm(src), "main", &[], false).unwrap().1.output
 }
 
@@ -1364,7 +1364,7 @@ fn spawn_errors() {
     );
     assert_eq!(
         compile_err("pub fn g(x: Int) -> Int = x.join()"),
-        "1:28: type Int has no method 'join' (only Task and Chan have methods until traits arrive)"
+        "1:28: type Int has no method 'join'; it has to_string()"
     );
     assert!(compile_err("fn chan(x: Int) -> Int = x").contains("chan"));
     assert!(
@@ -1591,11 +1591,17 @@ fn exploring_schedules_finds_an_ordering_bug() {
 
 #[test]
 fn a_seed_fixes_the_interleaving() {
-    let outputs: Vec<Vec<i64>> = (0..5)
+    let outputs: Vec<Vec<ayu::runtime::Value>> = (0..5)
         .map(|_| scheduled("interleaving", 7, 1).output)
         .collect();
     assert!(outputs.iter().all(|o| *o == outputs[0]), "{outputs:?}");
-    let mut sorted = outputs[0].clone();
+    let mut sorted: Vec<i64> = outputs[0]
+        .iter()
+        .map(|v| match v {
+            ayu::runtime::Value::Int(n) => *n,
+            other => panic!("printed {other:?}"),
+        })
+        .collect();
     sorted.sort();
     assert_eq!(sorted, (100..110).chain(200..210).collect::<Vec<_>>());
     // Some other seed interleaves differently.
@@ -1619,4 +1625,106 @@ fn normal_builds_do_not_use_the_scheduler() {
     assert!(!imports(&wasm(src)).iter().any(|(m, _)| m == "ayu:sched"));
     let test_build = ayu::compile_tests(src).unwrap();
     assert!(imports(&test_build).iter().any(|(m, _)| m == "ayu:sched"));
+}
+
+// ------------------------------------------------------------------ strings
+
+const STRINGS: &str = r#"
+struct Point { x: Int, y: Int }
+fn show(p: Point) -> String = "(${p.x}, ${p.y})"
+fn greet(name: String) -> String { "hello, " + name + "!" }
+pub fn main() with Stdio {
+  print("plain")
+  print(greet("ayu"))
+  print(show(Point { x: 3, y: -42 }))
+  let n = 9223372036854775807
+  print("max ${n} min ${-n - 1} zero ${0}")
+  print("${1 < 2} {\"a\": 1} $5 \${x} ${ Point { x: 1, y: 2 }.y }")
+  print("héllo".len())
+  print(42.to_string() + false.to_string())
+  print(if greet("a") == "hello, a!" { 1 } else { 0 })
+  print(if "ab" != "ab" { 1 } else { 0 })
+  print("")
+  print("nested ${"in" + "ner"} ${show(Point { x: 0, y: 0 })}")
+}
+"#;
+
+#[test]
+fn strings() {
+    use ayu::runtime::Value::{Int, Str};
+    let s = |t: &str| Str(t.to_string());
+    assert_eq!(
+        printed(STRINGS),
+        vec![
+            s("plain"),
+            s("hello, ayu!"),
+            s("(3, -42)"),
+            s("max 9223372036854775807 min -9223372036854775808 zero 0"),
+            s("true {\"a\": 1} $5 ${x} 2"),
+            Int(6),
+            s("42false"),
+            Int(1),
+            Int(0),
+            s(""),
+            s("nested inner (0, 0)"),
+        ]
+    );
+    let w = wasm(STRINGS);
+    assert!(imports(&w).contains(&("ayu:stdio".into(), "print_str".into())));
+    // Without strings, no string helpers and no data segment.
+    let plain = wasm("pub fn main() with Stdio { print(1) }");
+    assert!(plain.len() < w.len() / 2);
+}
+
+#[test]
+fn string_errors() {
+    assert!(compile_err(r#"fn f() -> Int = "a" + 1"#).contains("expected String, found Int"));
+    assert!(compile_err(r#"fn f() -> Bool = "a" < "b""#).contains("expected Int"));
+    assert!(
+        compile_err(r#"fn f() -> Int = "a".size()"#)
+            .contains("type String has no method 'size'; it has len() and to_string()")
+    );
+    assert!(compile_err(r#"fn f() -> String = "a \q""#).contains("unknown escape"));
+    assert!(
+        compile_err("fn f() -> String = \"a ${1\"").contains("1:26: unterminated string literal")
+    );
+    assert!(
+        compile_err("fn f() -> String = \"a ${1 2}\"")
+            .contains("1:27: expected '}' to end the interpolated expression")
+    );
+    assert!(
+        compile_err(
+            r#"enum E { A }
+fn f() -> String = "${A}""#
+        )
+        .contains("cannot turn a E into text yet")
+    );
+}
+
+#[test]
+fn assert_eq_shows_strings() {
+    let wasm = ayu::compile_tests(r#"test "s" { assert_eq("a" + "b", "a${1 + 1}") }"#).unwrap();
+    let r = run_tests(&wasm, "");
+    assert_eq!(
+        r[0].failure.as_deref(),
+        Some(r#"assertion failed at 1:12 in test "s": left = "ab", right = "a2""#)
+    );
+}
+
+#[test]
+fn strings_cross_threads() {
+    let src = r#"
+fn work(out: Chan[String], id: Int) with Spawn { out.send("result ${id * 10}") }
+pub fn main() with Spawn, Stdio {
+  let c = chan(0)
+  spawn work(c, 1)
+  spawn work(c, 2)
+  let a = c.recv()
+  let b = c.recv()
+  print(if a == "result 10" { b } else { a })
+}
+"#;
+    for _ in 0..20 {
+        assert_eq!(printed(src), ["result 20"]);
+    }
 }

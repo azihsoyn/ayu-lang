@@ -135,7 +135,7 @@ fn real_main() -> Result<()> {
                             }
                             if !r.output.is_empty() {
                                 let out: Vec<String> =
-                                    r.output.iter().map(i64::to_string).collect();
+                                    r.output.iter().map(|v| v.to_string()).collect();
                                 println!("      printed: {}", out.join(" "));
                             }
                         }

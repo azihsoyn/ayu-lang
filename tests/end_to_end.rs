@@ -4112,7 +4112,57 @@ fn example_traits() {
             "sorted: [3♥, 10♠, Q♦]",
             "points: 23",
             "Q♦ beats 3♥: true",
-            "[apple, fig, pear] true Some(3)"
+            "[apple, fig, pear] true Some(3)",
+            "[HighCard(13), Pair(2), Pair(9), Flush]"
         ]
+    );
+}
+
+#[test]
+fn derived_eq_ord_and_show() {
+    let src = r#"
+struct Card derives Eq, Ord, Show { rank: Int, suit: String }
+enum Shape derives Eq, Ord, Show { Dot, Circle(Float), Rect(w: Float, h: Float) }
+struct Pair[A, B] derives Eq, Show { a: A, b: B }
+enum Tree[T] derives Eq, Ord, Show { Leaf, Node(Tree[T], T, Tree[T]) }
+enum One derives Eq, Ord, Show { Only(Int) }
+struct Empty derives Eq, Ord, Show {}
+
+pub fn main() with Stdio {
+  let c = Card { rank: 3, suit: "♥" }
+  print("${c} ${c == Card { rank: 3, suit: "♥" }} ${c < Card { rank: 3, suit: "♠" }} ${c != c}")
+  print("${[Dot, Circle(1.5), Rect(2.0, 3.0)]} ${Circle(1.0) < Rect(0.0, 0.0)} ${Rect(1.0, 2.0) < Rect(1.0, 1.0)} ${Dot == Dot}")
+  print("${Pair { a: 1, b: Some("x") }} ${Pair { a: [1], b: 'c' } == Pair { a: [1], b: 'c' }}")
+  let t = Node(Leaf, 2, Node(Leaf, 3, Leaf))
+  print("${t} ${t == t} ${t < Node(Leaf, 2, Leaf)} ${Only(1) < Only(2)} ${Empty {}} ${Empty {} == Empty {}}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "Card { rank: 3, suit: ♥ } true false false",
+            "[Dot, Circle(1.5), Rect(2.0, 3.0)] true false true",
+            "Pair { a: 1, b: Some(x) } true",
+            "Node(Leaf, 2, Node(Leaf, 3, Leaf)) true false true Empty true"
+        ]
+    );
+    assert!(
+        compile_err("struct P { x: Int }\nstruct Q derives Eq { p: P }")
+            .contains("2:18: `==` needs type P to implement trait 'Eq'")
+    );
+    assert!(
+        compile_err("struct Q derives Show { f: fn() -> Int }")
+            .contains("1:18: cannot turn a function (fn() -> Int) into text")
+    );
+    assert!(
+        compile_err("struct Q derives Hash { x: Int }")
+            .contains("cannot derive 'Hash'; the traits that can be derived are Eq, Ord and Show")
+    );
+    assert!(compile_err("struct Q derives Eq, Eq { x: Int }").contains("'Eq' is derived twice"));
+    assert!(
+        compile_err(
+            "struct Q derives Eq { x: Int }\nimpl Eq for Q { fn eq(self, o: Q) -> Bool = true }"
+        )
+        .contains("trait 'Eq' is already implemented for type Q (line 1)")
     );
 }

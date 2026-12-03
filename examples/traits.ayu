@@ -3,9 +3,13 @@
 // `impl Eq` makes `==` work on a type, `impl Ord` makes `<` work (and with it
 // sorting), and `impl Show` lets a value appear in "${...}". The standard
 // types already implement them: Int, Float, Char, Bool, String, Option,
-// Result and List.
+// Result and List. `derives` writes them from the fields.
 
-struct Card { rank: Int, suit: String }
+// Equal when every field is: the derived `Eq`.
+struct Card derives Eq { rank: Int, suit: String }
+
+// Derived: ordered by variant, then by fields; shown as `Pair(3)`.
+enum Hand derives Eq, Ord, Show { HighCard(Int), Pair(Int), Flush }
 
 impl Card {
   // An associated function: `Card.new(10, "♠")`.
@@ -13,7 +17,7 @@ impl Card {
   fn is_face(self) -> Bool = self.rank >= 11
 }
 
-impl Eq for Card { fn eq(self, o: Card) -> Bool = self.rank == o.rank && self.suit == o.suit }
+// Written out, to order by rank only and to show face cards by letter.
 impl Ord for Card { fn compare(self, o: Card) -> Int = self.rank.compare(o.rank) }
 
 impl Show for Card {
@@ -56,6 +60,7 @@ pub fn main() with Stdio {
   print("points: ${total(hand)}")                  // 23
   print("Q♦ beats 3♥: ${Card.new(12, "♦").beats(Card.new(3, "♥"))}")
   print("${sort(["pear", "fig", "apple"])} ${[1, 2] == [1, 2]} ${Some(3)}")
+  print("${sort([Flush, HighCard(13), Pair(2), Pair(9)])}")   // [HighCard(13), Pair(2), Pair(9), Flush]
 }
 
 test "cards" {

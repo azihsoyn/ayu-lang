@@ -76,6 +76,8 @@ pub enum Tok {
     Ge,
     AndAnd,
     OrOr,
+    /// `|>`: `x |> f(a)` is `f(x, a)`.
+    Pipe,
     Eof,
 }
 
@@ -149,6 +151,26 @@ fn scan_string(src: &str, mut i: usize, span: Span) -> Result<(String, usize, bo
     }
 }
 
+/// Whether the next line continues the expression: it starts with `|>` or
+/// with `.name` (a method call), as in
+/// ```text
+/// let names = lines
+///   |> parse
+///   .map(name_of)
+/// ```
+fn continues(rest: &[u8]) -> bool {
+    let start = rest
+        .iter()
+        .position(|b| !matches!(b, b' ' | b'\t' | b'\r'))
+        .unwrap_or(rest.len());
+    let rest = &rest[start..];
+    rest.starts_with(b"|>")
+        || (rest.first() == Some(&b'.')
+            && rest
+                .get(1)
+                .is_some_and(|b| b.is_ascii_lowercase() || *b == b'_'))
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
     let bytes = src.as_bytes();
     let mut out: Vec<Token> = Vec::new();
@@ -166,7 +188,9 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
         let span = Span { line, col };
 
         if c == b'\n' {
-            if newline_significant(&brackets) && out.last().is_some_and(|t| ends_statement(&t.tok))
+            if newline_significant(&brackets)
+                && out.last().is_some_and(|t| ends_statement(&t.tok))
+                && !continues(&bytes[i + 1..])
             {
                 out.push(Token {
                     tok: Tok::Semi,
@@ -329,6 +353,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
             (Tok::Ge, 2)
         } else if two(b'&', b'&') {
             (Tok::AndAnd, 2)
+        } else if two(b'|', b'>') {
+            (Tok::Pipe, 2)
         } else if two(b'|', b'|') {
             (Tok::OrOr, 2)
         } else {

@@ -187,7 +187,12 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     captured values`. Its body is a Wasm function taking the object first, called with
     `call_indirect` through a function table. `[4]` holds the table slot of a function
     that drops the captured values. Not yet: capability polymorphism
-    (`fn map[T, U, e](xs: List[T], f: fn(T) -> U with e) with e`) and `|>`.
+    (`fn map[T, U, e](xs: List[T], f: fn(T) -> U with e) with e`).
+- `x |> f(a)` is `f(x, a)`; `x |> f` is `f(x)`; `x |> Some` is `Some(x)`; any other right
+  side is a function value applied to `x`. It is resolved by the parser and has the lowest
+  precedence (`a + b |> f` is `f(a + b)`). A line that starts with `|>` or `.name`
+  continues the previous line, so pipelines and method chains can be written one step per
+  line.
 - Errors use `Result[T, E]` and `?`. `?` on an `Option` is allowed inside functions that
   return an `Option`.
   - Implemented: `Option` and `Result` are built in. `e?` is checked as

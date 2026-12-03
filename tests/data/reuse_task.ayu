@@ -1,0 +1,22 @@
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+// A 44-byte string takes 48 bytes, the size of a task with one argument.
+// Once it is freed, the next task reuses its memory.
+fn churn() -> Int {
+  var s = ""
+  var i = 0
+  while i < 44 { s = s + "x"; i = i + 1 }
+  s.len()
+}
+
+pub fn reuse() -> Int with Spawn {
+  var total = 0
+  var round = 0
+  while round < 50 {
+    total = total + churn()
+    let t = spawn fib(15)
+    total = total + t.join()
+    round = round + 1
+  }
+  total
+}

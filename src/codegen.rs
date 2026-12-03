@@ -468,10 +468,12 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
         ];
+        // Schools hold a reference to each task in their list.
+        let task_drop = rc.as_ref().and_then(|r| r.task_drop_index());
         let bodies = [
             task_wait_function(sched),
-            school_end_function(alloc_index + 1 + TASK_WAIT),
-            school_prune_function(alloc_index + 1 + TASK_WAIT),
+            school_end_function(alloc_index + 1 + TASK_WAIT, task_drop),
+            school_prune_function(alloc_index + 1 + TASK_WAIT, task_drop),
             adopt_function(),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
@@ -511,6 +513,10 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         for ty in &rc.order {
             functions.function(ptr);
             codes.function(&rc.drop_function(program, *ty, ptr));
+        }
+        if rc.tasks {
+            functions.function(ptr);
+            codes.function(&rc.task_drop_function(program, &spawn_targets));
         }
         for c in first_closure..program.funcs.len() {
             functions.function(ptr);
@@ -571,6 +577,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         name("ayu.dup");
         for ty in &rc.order {
             name(&format!("ayu.drop[{}]", rc.type_name(program, *ty)));
+        }
+        if rc.tasks {
+            name("ayu.drop[Task]");
         }
         for f in &program.funcs[first_closure..] {
             name(&format!("{}.drop", f.name));
@@ -925,7 +934,7 @@ fn task_wait_function(sched: Option<SchedImports>) -> Function {
 
 /// `ayu.school_end(list, keep)`: waits for every task in the list except
 /// `keep` (the school's result), which is marked as unowned for the caller to adopt.
-fn school_end_function(task_wait: u32) -> Function {
+fn school_end_function(task_wait: u32, task_drop: Option<u32>) -> Function {
     // params: 0 list, 1 keep; locals: 2 next
     let mut f = Function::new([(1, ValType::I32)]);
     let mut s = f.instructions();
@@ -937,6 +946,9 @@ fn school_end_function(task_wait: u32) -> Function {
     s.local_get(0).i32_const(-1).i32_store(mem(TASK_NEXT, 2));
     s.else_();
     s.local_get(0).call(task_wait);
+    if let Some(d) = task_drop {
+        s.local_get(0).call(d);
+    }
     s.end();
     s.local_get(2).local_set(0).br(0);
     s.end().end();
@@ -947,7 +959,7 @@ fn school_end_function(task_wait: u32) -> Function {
 /// `ayu.school_prune(list) -> list`: unlinks the tasks that have finished, so a
 /// long-running school (a server's accept loop) only keeps live tasks, and
 /// throws the failure of any task that failed.
-fn school_prune_function(task_wait: u32) -> Function {
+fn school_prune_function(task_wait: u32, task_drop: Option<u32>) -> Function {
     // params: 0 list; locals: 1 head, 2 prev, 3 next, 4 state
     let mut f = Function::new([(4, ValType::I32)]);
     let mut s = f.instructions();
@@ -971,6 +983,9 @@ fn school_prune_function(task_wait: u32) -> Function {
     s.else_();
     s.local_get(2).local_get(3).i32_store(mem(TASK_NEXT, 2));
     s.end();
+    if let Some(d) = task_drop {
+        s.local_get(0).call(d);
+    }
     s.else_();
     s.local_get(0).local_set(2);
     s.end();
@@ -1046,6 +1061,9 @@ fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool) {
         if lock {
             unlock(s);
         }
+        // Reused memory holds the old object; code that allocates may rely
+        // on zeroed memory, as fresh memory is (task states, channel counters).
+        s.local_get(1).i32_const(0).local_get(0).memory_fill(0);
         s.local_get(1).return_();
         s.end();
     }
@@ -1079,6 +1097,9 @@ fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool) {
         if lock {
             unlock(s);
         }
+        // Reused memory holds the old object; code that allocates may rely
+        // on zeroed memory, as fresh memory is (task states, channel counters).
+        s.local_get(1).i32_const(0).local_get(0).memory_fill(0);
         s.local_get(1).return_();
         s.end();
         s.local_get(1).local_set(2);
@@ -1379,6 +1400,7 @@ impl Ctx<'_> {
         s.local_get(task).i32_const(-1); // wake every waiter
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
+        self.drop_task_ref(&mut s, task);
         s.return_();
         s.end(); // try_table
         s.end(); // block: the task failed
@@ -1397,8 +1419,16 @@ impl Ctx<'_> {
         s.local_get(task).i32_const(-1);
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
+        self.drop_task_ref(&mut s, task);
         s.end();
         f
+    }
+
+    /// The thread running a task drops its reference when the task ends.
+    fn drop_task_ref(&self, s: &mut InstructionSink<'_>, task: u32) {
+        if let Some(d) = self.rc.and_then(|r| r.task_drop_index()) {
+            s.local_get(task).call(d);
+        }
     }
 
     /// Calls `ayu:trace.enter` (or `exit`) if the host turned tracing on.
@@ -1836,6 +1866,15 @@ impl Ctx<'_> {
                 s.i32_const((TASK_ARGS + SLOT * args.len() as u32) as i32)
                     .call(self.alloc_index)
                     .local_set(tmp);
+                if self.rc.is_some() {
+                    // References: the spawn's value, the school's list, and the
+                    // thread running the task, until it finishes.
+                    s.local_get(tmp)
+                        .i32_const(HEADER as i32)
+                        .i32_sub()
+                        .i32_const(3)
+                        .i32_store(mem(HDR_RC, 2));
+                }
                 s.local_get(tmp)
                     .i32_const(case as i32)
                     .i32_store(mem(TASK_CASE, 2));
@@ -1954,6 +1993,8 @@ impl Ctx<'_> {
                 s.drop().br(0);
                 s.end().end();
                 s.end();
+                s.local_get(ch);
+                self.drop_value(s, chan.ty);
             }
             TExprKind::Recv { chan, tmps } => {
                 let [ch, val, n] = tmps.map(|t| self.local(t));
@@ -1990,6 +2031,8 @@ impl Ctx<'_> {
                 if has_value {
                     s.local_get(val);
                 }
+                s.local_get(ch);
+                self.drop_value(s, chan.ty);
             }
             TExprKind::Join { task, tmp } => {
                 let tmp = self.local(*tmp);
@@ -2000,6 +2043,8 @@ impl Ctx<'_> {
                 self.load(s, e.ty, TASK_RESULT);
                 // The task keeps its result, so `join` may be called again.
                 self.dup(s, e.ty);
+                s.local_get(tmp);
+                self.drop_value(s, task.ty);
                 if self.is_task(e.ty) {
                     self.adopt(s);
                 }
@@ -2404,13 +2449,12 @@ fn int_to_str_function(alloc: u32) -> Function {
 }
 
 /// Whether values of `ty` are reference-counted heap objects: strings,
-/// closures, structs and enums. Tasks and channels belong to schools.
+/// closures, structs, enums, tasks and channels.
 fn managed(types: &Types, ty: Ty) -> bool {
-    match types.kind(ty) {
-        TyKind::Str | TyKind::Fn(..) => true,
-        TyKind::Adt(a, _) => *a != TASK && *a != CHAN,
-        _ => false,
-    }
+    matches!(
+        types.kind(ty),
+        TyKind::Str | TyKind::Fn(..) | TyKind::Adt(..)
+    )
 }
 
 /// Which locals of `f` own their value: parameters (callers pass owned
@@ -2463,6 +2507,10 @@ struct RcPlan {
     closures: usize,
     /// Counts change atomically (modules with threads).
     atomic: bool,
+    /// Whether the program has tasks. All task types share `ayu.drop[Task]`,
+    /// which finds the result's type from the task's spawn case, so that
+    /// schools can drop tasks of any type.
+    tasks: bool,
     /// Types of each closure's captured values, by closure number.
     captures: Vec<Vec<Ty>>,
 }
@@ -2499,9 +2547,19 @@ impl RcPlan {
                 walk(c, &mut work, &mut captures, first_closure);
             }
         }
+        let mut task_types = Vec::new();
         while let Some(ty) = work.pop() {
             if !managed(&types, ty) || !seen.insert(ty) {
                 continue;
+            }
+            if let TyKind::Adt(a, args) = types.kind(ty).clone()
+                && (a == TASK || a == CHAN)
+            {
+                work.extend(args);
+                if a == TASK {
+                    task_types.push(ty);
+                    continue;
+                }
             }
             order.push(ty);
             for (_, fields) in fields_of(&mut types, &program.adts, ty) {
@@ -2510,11 +2568,15 @@ impl RcPlan {
         }
         // Deterministic order, so builds are reproducible.
         order.sort_by_key(|t| format!("{t:?}"));
-        let drops = order
+        let mut drops: HashMap<Ty, u32> = order
             .iter()
             .enumerate()
             .map(|(i, t)| (*t, base + 2 + i as u32))
             .collect();
+        let tasks = !task_types.is_empty();
+        for t in task_types {
+            drops.insert(t, base + 2 + order.len() as u32);
+        }
         RcPlan {
             types,
             order,
@@ -2522,12 +2584,18 @@ impl RcPlan {
             base,
             closures,
             atomic,
+            tasks,
             captures,
         }
     }
 
     fn function_count(&self) -> u32 {
-        2 + self.order.len() as u32 + self.closures as u32
+        2 + self.order.len() as u32 + self.tasks as u32 + self.closures as u32
+    }
+
+    /// Index of `ayu.drop[Task]`, if the program has tasks.
+    fn task_drop_index(&self) -> Option<u32> {
+        self.tasks.then(|| self.base + 2 + self.order.len() as u32)
     }
 
     fn free_index(&self) -> u32 {
@@ -2543,7 +2611,7 @@ impl RcPlan {
     }
 
     fn env_drop_base(&self) -> u32 {
-        self.base + 2 + self.order.len() as u32
+        self.base + 2 + self.order.len() as u32 + self.tasks as u32
     }
 
     fn type_name(&self, program: &TProgram, ty: Ty) -> String {
@@ -2564,11 +2632,9 @@ impl RcPlan {
     /// `drop(object)`: drops one reference; at zero, drops the fields and frees
     /// the object. The last field of the object's own type (the tail of a
     /// list) is dropped by looping, so long lists do not exhaust the stack.
-    fn drop_function(&self, program: &TProgram, ty: Ty, ptr_type: u32) -> Function {
-        // param 0: object; locals 1: count, 2: next object, 3: tag
-        let mut f = Function::new([(3, ValType::I32)]);
-        let mut s = f.instructions();
-        s.loop_(BlockType::Empty);
+    /// The start of a drop function: drops one reference to the object in
+    /// local 0 and returns, unless that was the last one. Local 1 is scratch.
+    fn release(&self, s: &mut InstructionSink<'_>) {
         s.local_get(0)
             .i32_eqz()
             .if_(BlockType::Empty)
@@ -2610,6 +2676,14 @@ impl RcPlan {
                 .i32_store(mem(HDR_RC, 2));
             s.return_().end();
         }
+    }
+
+    fn drop_function(&self, program: &TProgram, ty: Ty, ptr_type: u32) -> Function {
+        // param 0: object; locals 1: count, 2: next object, 3: tag, 4: channel counter
+        let mut f = Function::new([(3, ValType::I32), (1, ValType::I64)]);
+        let mut s = f.instructions();
+        s.loop_(BlockType::Empty);
+        self.release(&mut s);
         s.i32_const(0).local_set(2);
         let mut types = self.types.clone();
         match types.kind(ty).clone() {
@@ -2618,6 +2692,31 @@ impl RcPlan {
                     .local_get(0)
                     .i32_load(mem(4, 2))
                     .call_indirect(0, ptr_type);
+            }
+            TyKind::Adt(a, args) if a == CHAN => {
+                // Values sent but never received: counters head..tail.
+                if managed(&types, args[0]) {
+                    s.local_get(0).i64_load(mem(CHAN_HEAD, 3)).local_set(4);
+                    s.block(BlockType::Empty).loop_(BlockType::Empty);
+                    s.local_get(4)
+                        .local_get(0)
+                        .i64_load(mem(CHAN_TAIL, 3))
+                        .i64_ge_u()
+                        .br_if(1);
+                    s.local_get(0)
+                        .local_get(4)
+                        .local_get(0)
+                        .i64_load32_u(mem(CHAN_SLOTS, 2))
+                        .i64_rem_u()
+                        .i32_wrap_i64()
+                        .i32_const(3)
+                        .i32_shl()
+                        .i32_add()
+                        .i32_load(mem(CHAN_BUF, 2))
+                        .call(self.drops[&args[0]]);
+                    s.local_get(4).i64_const(1).i64_add().local_set(4);
+                    s.br(0).end().end();
+                }
             }
             TyKind::Adt(..) => {
                 let enumish = matches!(
@@ -2660,6 +2759,37 @@ impl RcPlan {
         s.local_get(2).local_set(0);
         s.br(0);
         s.end();
+        s.end();
+        f
+    }
+
+    /// `ayu.drop[Task](task)`: at the last reference, drops the result of a
+    /// finished task, whose type follows from its spawn case.
+    fn task_drop_function(&self, program: &TProgram, spawn_targets: &[usize]) -> Function {
+        let mut f = Function::new([(1, ValType::I32)]);
+        let mut s = f.instructions();
+        self.release(&mut s);
+        s.local_get(0)
+            .i32_atomic_load(mem(TASK_STATE, 2))
+            .i32_const(1)
+            .i32_eq();
+        s.if_(BlockType::Empty);
+        for (case, fi) in spawn_targets.iter().enumerate() {
+            let ret = program.funcs[*fi].ret;
+            if managed(&self.types, ret) {
+                s.local_get(0)
+                    .i32_load(mem(TASK_CASE, 2))
+                    .i32_const(case as i32)
+                    .i32_eq()
+                    .if_(BlockType::Empty);
+                s.local_get(0)
+                    .i32_load(mem(TASK_RESULT, 2))
+                    .call(self.drops[&ret]);
+                s.end();
+            }
+        }
+        s.end();
+        s.local_get(0).call(self.free_index());
         s.end();
         f
     }

@@ -556,7 +556,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     count`. A negative count marks a static object.
   - Allocation pops a free list per size class (multiples of 8 up to 1 KiB; larger objects
     share one first-fit list) and bumps the heap otherwise. Freed objects go back on their
-    list.
+    list. Reused memory is zeroed, because some objects (task states, channel counters)
+    rely on starting at zero, as fresh memory does.
   - The compiler inserts the counting. Every expression yields an owned reference.
     Reading a variable adds a reference. Functions own their parameters and drop them on
     return, with the variables, pattern bindings and `match` scrutinees they own.
@@ -571,9 +572,15 @@ Ordinary builds do not include the shim and pay nothing for it.
     deterministic scheduler never switches threads while it is held. Ownership moves with
     `spawn` arguments and `send`; `recv` returns an owned value; `join` adds a reference,
     because the task keeps its result.
+  - A task starts with three references: the `spawn` expression's value, the school's
+    list, and the thread running it, which drops its reference when the task ends. A
+    school drops its reference when it removes a finished task or ends. The last
+    reference drops the result of a finished task (one `ayu.drop[Task]` serves every task
+    type, finding the result's type from the task's spawn case) and frees the task. A
+    channel's last reference drops the values still buffered in it.
   - Not yet: marking objects shared only when they cross threads (every count is atomic
-    in a module with threads), freeing `Task` and `Chan` objects (and a task's result),
-    and the Perceus optimizations: eliding pairs, borrowed parameters, and reuse in place.
+    in a module with threads), objects of failed tasks (which leak), and the Perceus
+    optimizations: eliding pairs, borrowed parameters, and reuse in place.
 - **Module layout** (wasi-threads conventions):
   - memory is imported, `shared`, with a declared maximum
   - exports: `_start` for programs or `_initialize` for libraries, plus `wasi_thread_start`
@@ -997,8 +1004,7 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `String` literals, interpolation, concatenation and comparison
    - done: closures and function types with capabilities
    - done: reference counting, atomic in modules with threads (§9)
-   - remaining: `Float` / `Char`, the rest of `String`, freeing tasks and channels, and
-     the Perceus optimizations
+   - remaining: `Float` / `Char`, the rest of `String`, and the Perceus optimizations
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
    `restrict`, and capability polymorphism.

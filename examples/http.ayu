@@ -8,15 +8,15 @@ struct Request {
 }
 
 // Reads up to the blank line that ends the request head.
-fn read_head(conn: Conn) -> String with Net {
+fn read_head(conn: Conn) -> Result[String, String] with Net {
   var head = ""
   var done = false
   while !done {
-    let chunk = conn.read()
+    let chunk = conn.read()?
     head = head + chunk
     done = chunk == "" || head.contains("\r\n\r\n") || head.len() > 16384
   }
-  head
+  Ok(head)
 }
 
 // "GET /path HTTP/1.1\r\n..." -> Request { method: "GET", path: "/path" }
@@ -64,26 +64,47 @@ fn answer(head: String) -> String =
     None => response("400 Bad Request", "bad request\n")
   }
 
+fn respond(conn: Conn) -> Result[(), String] with Net {
+  let head = read_head(conn)?
+  conn.write(answer(head))
+}
+
 fn handle(conn: Conn) with Net {
-  conn.write(answer(read_head(conn)))
+  let _ = respond(conn)    // a broken connection ends only its own task
   conn.close()
 }
 
 // Serves `n` connections; a function's tasks end before it returns.
-pub fn serve(port: Int, n: Int) -> Int with Net, Spawn {
-  let server = listen(port)
+fn serve_on(server: Listener, n: Int) -> Result[Int, String] with Net, Spawn {
   var served = 0
   while served < n {
-    spawn handle(server.accept())
+    spawn handle(server.accept()?)
     served = served + 1
   }
   server.close()
-  served
+  Ok(served)
+}
+
+// For tests: the number of connections served, or -1.
+pub fn serve(port: Int, n: Int) -> Int with Net, Spawn {
+  let served = match listen(port) {
+    Ok(server) => serve_on(server, n)
+    Err(e) => Err(e)
+  }
+  match served {
+    Ok(k) => k
+    Err(_) => -1
+  }
 }
 
 pub fn main() with Net, Spawn, Stdio {
-  print("listening on http://localhost:8080")
-  let _ = serve(8080, 1000000)
+  match listen(8080) {
+    Ok(server) => {
+      print("listening on http://localhost:8080")
+      let _ = serve_on(server, 1000000)
+    }
+    Err(e) => print("cannot start: ${e}")
+  }
 }
 
 test "routing" {

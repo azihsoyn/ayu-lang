@@ -102,6 +102,8 @@ pub struct Host {
     threads: Option<Arc<Threads>>,
     /// This thread: 0 for the one that made the call.
     tid: u32,
+    /// The error of this thread's last `ayu:net` call, if it failed.
+    net_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -727,30 +729,52 @@ fn write_bytes(
 }
 
 /// The `ayu:net` imports: TCP on localhost. Calls block the calling thread
-/// (a task). Failing to listen or accept stops the program; a connection
-/// error reads as the end of input, and a failed write is ignored, so one
-/// client cannot stop a server.
+/// (a task). `listen`, `accept`, `read` and `write` record their error in
+/// the thread's host state instead of trapping; the guest asks `failed()`
+/// and then `error(buffer, capacity)` to build an `Err`.
 fn define_net(linker: &mut Linker<Host>) -> Result<()> {
     let m = "ayu:net";
     let e = |e: wasmtime::Error| anyhow!("{e}");
+    /// Records the outcome of a call: `Ok` clears the error.
+    fn outcome<T: Default>(caller: &mut Caller<'_, Host>, r: Result<T, String>) -> T {
+        match r {
+            Ok(v) => {
+                caller.data_mut().net_error = None;
+                v
+            }
+            Err(msg) => {
+                caller.data_mut().net_error = Some(msg);
+                T::default()
+            }
+        }
+    }
     linker
-        .func_wrap(m, "listen", |port: i64| -> wasmtime::Result<i32> {
-            let port = u16::try_from(port).map_err(|_| err!("listen: bad port {port}"))?;
-            let l = TcpListener::bind(("127.0.0.1", port))
-                .map_err(|err| err!("listen on port {port}: {err}"))?;
-            let mut table = SOCKETS.lock().unwrap();
-            table.next += 1;
-            let h = table.next;
-            table.listeners.insert(h, l);
-            Ok(h)
-        })
+        .func_wrap(
+            m,
+            "listen",
+            |mut caller: Caller<'_, Host>, port: i64| -> i32 {
+                let r = (|| {
+                    let port = u16::try_from(port).map_err(|_| format!("bad port {port}"))?;
+                    let l = TcpListener::bind(("127.0.0.1", port))
+                        .map_err(|err| format!("listen on port {port}: {err}"))?;
+                    let mut table = SOCKETS.lock().unwrap();
+                    table.next += 1;
+                    let h = table.next;
+                    table.listeners.insert(h, l);
+                    Ok(h)
+                })();
+                outcome(&mut caller, r)
+            },
+        )
         .map_err(e)?;
     linker
-        .func_wrap(m, "accept", |l: i32| -> wasmtime::Result<i32> {
-            let (c, _) = Sockets::listener(l)?
-                .accept()
-                .map_err(|err| err!("accept: {err}"))?;
-            Ok(SOCKETS.lock().unwrap().add_conn(c))
+        .func_wrap(m, "accept", |mut caller: Caller<'_, Host>, l: i32| -> i32 {
+            let r = (|| {
+                let listener = Sockets::listener(l).map_err(|e| e.to_string())?;
+                let (c, _) = listener.accept().map_err(|err| format!("accept: {err}"))?;
+                Ok(SOCKETS.lock().unwrap().add_conn(c))
+            })();
+            outcome(&mut caller, r)
         })
         .map_err(e)?;
     linker
@@ -770,7 +794,12 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             "read",
             |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
                 let mut bytes = vec![0; cap.max(0) as usize];
-                let n = Sockets::conn(c)?.read(&mut bytes).unwrap_or(0);
+                let r = Sockets::conn(c)
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut conn| {
+                        conn.read(&mut bytes).map_err(|err| format!("read: {err}"))
+                    });
+                let n = outcome(&mut caller, r);
                 let memory = caller.get_export("memory");
                 write_bytes(&mut caller, memory, buf as u32 as usize, &bytes[..n])?;
                 Ok(n as i32)
@@ -781,11 +810,43 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "write",
-            |mut caller: Caller<'_, Host>, c: i32, ptr: i32| -> wasmtime::Result<()> {
+            |mut caller: Caller<'_, Host>, c: i32, ptr: i32| {
                 let memory = caller.get_export("memory");
                 let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
-                let _ = Sockets::conn(c)?.write_all(text.as_bytes());
-                Ok(())
+                let r = Sockets::conn(c)
+                    .map_err(|e| e.to_string())
+                    .and_then(|mut conn| {
+                        conn.write_all(text.as_bytes())
+                            .map_err(|err| format!("write: {err}"))
+                    });
+                outcome(&mut caller, r)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "failed", |caller: Caller<'_, Host>| -> i32 {
+            caller.data().net_error.is_some() as i32
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "error",
+            |mut caller: Caller<'_, Host>, buf: i32, cap: i32| -> wasmtime::Result<i32> {
+                let msg = caller.data_mut().net_error.take().unwrap_or_default();
+                // At most `cap` bytes, cut at a character boundary.
+                let mut n = msg.len().min(cap.max(0) as usize);
+                while !msg.is_char_boundary(n) {
+                    n -= 1;
+                }
+                let memory = caller.get_export("memory");
+                write_bytes(
+                    &mut caller,
+                    memory,
+                    buf as u32 as usize,
+                    &msg.as_bytes()[..n],
+                )?;
+                Ok(n as i32)
             },
         )
         .map_err(e)?;

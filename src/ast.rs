@@ -75,6 +75,8 @@ pub struct Variant {
 pub struct FnDecl {
     pub name: String,
     pub generics: Vec<String>,
+    /// Capability variables among the generics, lower-case: `fn map[T, U, e](...)`.
+    pub effect_params: Vec<String>,
     pub public: bool,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,

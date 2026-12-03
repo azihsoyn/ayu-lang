@@ -69,7 +69,8 @@ fn list_get[T](xs: List[T], i: Int) -> Option[T] {
   found
 }
 
-fn list_map[T, U](xs: List[T], f: fn(T) -> U) -> List[U] {
+// `with e`: `map` needs what `f` needs, so `f` may print, spawn, ...
+fn list_map[T, U, e](xs: List[T], f: fn(T) -> U with e) -> List[U] with e {
   var out: List[U] = Nil
   var rest = xs
   var going = true
@@ -85,7 +86,7 @@ fn list_map[T, U](xs: List[T], f: fn(T) -> U) -> List[U] {
   list_reverse(out)
 }
 
-fn list_filter[T](xs: List[T], keep: fn(T) -> Bool) -> List[T] {
+fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] with e {
   var out: List[T] = Nil
   var rest = xs
   var going = true
@@ -103,7 +104,7 @@ fn list_filter[T](xs: List[T], keep: fn(T) -> Bool) -> List[T] {
   list_reverse(out)
 }
 
-fn list_fold[T, A](xs: List[T], init: A, f: fn(A, T) -> A) -> A {
+fn list_fold[T, A, e](xs: List[T], init: A, f: fn(A, T) -> A with e) -> A with e {
   var acc = init
   var rest = xs
   var going = true

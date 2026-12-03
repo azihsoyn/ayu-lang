@@ -104,11 +104,58 @@ impl Effects {
     pub fn iter(self) -> impl Iterator<Item = Effect> {
         Effect::ALL.into_iter().filter(move |e| self.contains(*e))
     }
+
+    // Capability variables (`fn map[T, U, e](...) with e`) use bits 8..15: the
+    // `i`-th effect parameter of the function being checked is bit `8 + i`.
+    // Bit 15 marks an open set while a call's variables are being inferred.
+
+    /// The `i`-th capability variable of the function being checked.
+    pub fn var(i: usize) -> Effects {
+        debug_assert!(i < MAX_VARS);
+        Effects(1 << (VAR_SHIFT + i as u16))
+    }
+
+    /// The capabilities without variables.
+    pub fn concrete(self) -> Effects {
+        Effects(self.0 & 0xff)
+    }
+
+    /// The indices of the variables in the set.
+    pub fn vars(self) -> impl Iterator<Item = usize> {
+        (0..MAX_VARS).filter(move |i| self.0 & (1 << (VAR_SHIFT + *i as u16)) != 0)
+    }
+
+    pub fn has_vars(self) -> bool {
+        self.vars().next().is_some()
+    }
+
+    /// Accepts any capabilities: the expected type of an argument whose
+    /// capabilities the call infers (see [`Effects::OPEN`]).
+    pub fn is_open(self) -> bool {
+        self.0 & OPEN_BIT != 0
+    }
+
+    pub const OPEN: Effects = Effects(OPEN_BIT);
+}
+
+const VAR_SHIFT: u16 = 8;
+const OPEN_BIT: u16 = 1 << 15;
+/// The most capability variables a function may have.
+pub const MAX_VARS: usize = 7;
+
+/// The name a capability variable is shown with: `e`, `e2`, `e3`, ...
+pub fn var_name(i: usize) -> String {
+    if i == 0 {
+        "e".to_string()
+    } else {
+        format!("e{}", i + 1)
+    }
 }
 
 impl fmt::Display for Effects {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names: Vec<&str> = self.iter().map(Effect::name).collect();
+        let mut names: Vec<String> = self.iter().map(|e| e.name().to_string()).collect();
+        names.extend(self.vars().map(var_name));
         f.write_str(&names.join(", "))
     }
 }

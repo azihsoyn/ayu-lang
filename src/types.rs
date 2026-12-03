@@ -76,6 +76,26 @@ impl Types {
         &self.kinds[ty.0 as usize]
     }
 
+    /// Applies `f` to the capabilities of every function type in `ty`.
+    pub fn map_effects(
+        &mut self,
+        ty: Ty,
+        f: &dyn Fn(crate::effects::Effects) -> crate::effects::Effects,
+    ) -> Ty {
+        match self.kind(ty).clone() {
+            TyKind::Fn(ps, r, e) => {
+                let ps = ps.iter().map(|p| self.map_effects(*p, f)).collect();
+                let r = self.map_effects(r, f);
+                self.intern(TyKind::Fn(ps, r, f(e)))
+            }
+            TyKind::Adt(a, xs) => {
+                let xs = xs.iter().map(|x| self.map_effects(*x, f)).collect();
+                self.intern(TyKind::Adt(a, xs))
+            }
+            _ => ty,
+        }
+    }
+
     /// Replaces `Param(i)` with `args[i]` everywhere in `ty`.
     pub fn subst(&mut self, ty: Ty, args: &[Ty]) -> Ty {
         match self.kind(ty).clone() {

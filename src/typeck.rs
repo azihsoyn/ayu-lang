@@ -550,6 +550,7 @@ fn resolve_type(
     adts: &[AdtDef],
     type_names: &HashMap<String, usize>,
     params: &[String],
+    effect_params: &[String],
     param_tys: &[Ty],
     t: &TypeExpr,
 ) -> Result<Ty, CompileError> {
@@ -585,7 +586,17 @@ fn resolve_type(
                     }
                     let args = args
                         .iter()
-                        .map(|a| resolve_type(types, adts, type_names, params, param_tys, a))
+                        .map(|a| {
+                            resolve_type(
+                                types,
+                                adts,
+                                type_names,
+                                params,
+                                effect_params,
+                                param_tys,
+                                a,
+                            )
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
                     Ok(types.intern(TyKind::Adt(idx, args)))
                 }
@@ -599,23 +610,50 @@ fn resolve_type(
         } => {
             let ps = ps
                 .iter()
-                .map(|a| resolve_type(types, adts, type_names, params, param_tys, a))
+                .map(|a| resolve_type(types, adts, type_names, params, effect_params, param_tys, a))
                 .collect::<Result<Vec<_>, _>>()?;
             let r = match ret {
-                Some(r) => resolve_type(types, adts, type_names, params, param_tys, r)?,
+                Some(r) => {
+                    resolve_type(types, adts, type_names, params, effect_params, param_tys, r)?
+                }
                 None => Types::UNIT,
             };
             let mut e = Effects::NONE;
             for (name, span) in effects {
-                let Some(effect) = Effect::from_name(name) else {
-                    return Err(CompileError::new(
-                        *span,
-                        format!("unknown capability '{name}'"),
-                    ));
-                };
-                e.insert(effect);
+                e = e.union(resolve_effect(name, effect_params, *span)?);
             }
             Ok(types.intern(TyKind::Fn(ps, r, e)))
+        }
+    }
+}
+
+/// A capability name, or one of the function's capability variables.
+fn resolve_effect(
+    name: &str,
+    effect_params: &[String],
+    span: Span,
+) -> Result<Effects, CompileError> {
+    if let Some(i) = effect_params.iter().position(|p| p == name) {
+        return Ok(Effects::var(i));
+    }
+    match Effect::from_name(name) {
+        Some(e) => Ok(Effects::one(e)),
+        None => {
+            let all: Vec<&str> = Effect::ALL.iter().map(|e| e.name()).collect();
+            let var = if name.starts_with(|c: char| c.is_ascii_lowercase()) {
+                format!(
+                    ", or a capability variable declared with the function's type parameters, as in `fn f[{name}](...)`"
+                )
+            } else {
+                String::new()
+            };
+            Err(CompileError::new(
+                span,
+                format!(
+                    "unknown capability '{name}'; expected one of: {}{var}",
+                    all.join(", ")
+                ),
+            ))
         }
     }
 }
@@ -763,6 +801,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                         &g.adts,
                         &g.type_names,
                         &s.generics,
+                        &[],
                         &ptys,
                         &f.ty,
                     )?;
@@ -791,7 +830,15 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                         .fields
                         .iter()
                         .map(|(_, t)| {
-                            resolve_type(&mut types, &g.adts, &g.type_names, &e.generics, &ptys, t)
+                            resolve_type(
+                                &mut types,
+                                &g.adts,
+                                &g.type_names,
+                                &e.generics,
+                                &[],
+                                &ptys,
+                                t,
+                            )
                         })
                         .collect::<Result<_, _>>()?;
                     variants.push(VariantDef {
@@ -837,36 +884,34 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                             &g.adts,
                             &g.type_names,
                             &f.generics,
+                            &f.effect_params,
                             &ptys,
                             &p.ty,
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let ret = match &f.ret {
-                    Some(t) => {
-                        resolve_type(&mut types, &g.adts, &g.type_names, &f.generics, &ptys, t)?
-                    }
+                    Some(t) => resolve_type(
+                        &mut types,
+                        &g.adts,
+                        &g.type_names,
+                        &f.generics,
+                        &f.effect_params,
+                        &ptys,
+                        t,
+                    )?,
                     None => Types::UNIT,
                 };
                 let mut effects = Effects::NONE;
                 for (name, span) in &f.effects {
-                    let Some(e) = Effect::from_name(name) else {
-                        let all: Vec<&str> = Effect::ALL.iter().map(|e| e.name()).collect();
-                        return Err(CompileError::new(
-                            *span,
-                            format!(
-                                "unknown capability '{name}'; expected one of: {}",
-                                all.join(", ")
-                            ),
-                        ));
-                    };
-                    if effects.contains(e) {
+                    let e = resolve_effect(name, &f.effect_params, *span)?;
+                    if effects.union(e) == effects {
                         return Err(CompileError::new(
                             *span,
                             format!("capability '{name}' is listed twice"),
                         ));
                     }
-                    effects.insert(e);
+                    effects = effects.union(e);
                 }
                 if g.fn_names.insert(f.name.clone(), g.sigs.len()).is_some() {
                     return Err(CompileError::new(
@@ -1680,7 +1725,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         if let (TyKind::Fn(ws, wr, we), TyKind::Fn(hs, hr, he)) =
             (self.types.kind(want).clone(), self.types.kind(have).clone())
             && ws.len() == hs.len()
-            && he.minus(we).is_empty()
+            && (we.is_open() || he.minus(we).is_empty())
             && ws.iter().zip(&hs).all(|(w, h)| self.unify(*w, *h))
             && self.unify(wr, hr)
         {
@@ -1741,6 +1786,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             &self.g.adts,
             &self.g.type_names,
             &self.decl.generics,
+            &self.decl.effect_params,
             &self.type_args,
             t,
         )
@@ -1903,6 +1949,48 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         e(TExprKind::Block(vec![set], Some(Box::new(pick))), ty)
     }
 
+    /// Parameter types for checking a call's arguments: a function type with
+    /// capability variables (`fn(T) -> U with e`) accepts a function with any
+    /// capabilities, from which [`Self::bind_effects`] infers the variables.
+    fn open_params(&mut self, params: &[Ty]) -> Vec<Ty> {
+        params
+            .iter()
+            .map(|p| {
+                self.types.map_effects(*p, &|e| {
+                    if e.has_vars() {
+                        e.concrete().union(Effects::OPEN)
+                    } else {
+                        e
+                    }
+                })
+            })
+            .collect()
+    }
+
+    /// After a call's arguments are checked: binds each capability variable of
+    /// function `fi` to the capabilities of the functions passed for it, and
+    /// returns what the call needs and its return type with the variables bound.
+    fn bind_effects(&mut self, fi: usize, params: &[Ty], args: &[TExpr], ret: Ty) -> (Effects, Ty) {
+        let declared = self.g.sigs[fi].effects;
+        let mut bound = [Effects::NONE; crate::effects::MAX_VARS];
+        for (p, a) in params.iter().zip(args) {
+            let (TyKind::Fn(_, _, want), have) = (self.types.kind(*p).clone(), self.shallow(a.ty))
+            else {
+                continue;
+            };
+            if let TyKind::Fn(_, _, got) = self.types.kind(have) {
+                let extra = got.minus(want.concrete()).minus(Effects::OPEN);
+                for v in want.vars() {
+                    bound[v] = bound[v].union(extra);
+                }
+            }
+        }
+        let subst = |e: Effects| e.vars().fold(e.concrete(), |acc, v| acc.union(bound[v]));
+        let needed = subst(declared);
+        let ret = self.types.map_effects(ret, &subst);
+        (needed, ret)
+    }
+
     /// The prelude function `name`, if the program has the prelude.
     fn prelude_fn(&self, name: &str) -> Option<usize> {
         self.g
@@ -1924,16 +2012,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let fi = self.prelude_fn(name).expect("a prelude function");
         let sig = &self.g.sigs[fi];
         let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
-        let (sparams, sret, effects) = (sig.params.clone(), sig.ret, sig.effects);
+        let (sparams, sret) = (sig.params.clone(), sig.ret);
         let params: Vec<Ty> = sparams
             .iter()
             .map(|p| self.types.subst(*p, &targs))
             .collect();
         let ret = self.types.subst(sret, &targs);
-        self.expect(params[0], &obj, span)?;
+        let open = self.open_params(&params);
+        self.expect(open[0], &obj, span)?;
         let mut all = vec![obj];
-        all.extend(self.args(method, &params[1..], args, span)?);
-        self.require(effects, method, span)?;
+        all.extend(self.args(method, &open[1..], args, span)?);
+        let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
+        self.require(needed, method, span)?;
         self.pending.push((fi, targs, span));
         Ok(TExpr {
             kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
@@ -2496,8 +2586,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         .map(|p| self.types.subst(*p, &targs))
                         .collect();
                     let ret = self.types.subst(sret, &targs);
-                    let needed = sig.effects;
-                    let args = self.args(name, &params, args, span)?;
+                    let open = self.open_params(&params);
+                    let args = self.args(name, &open, args, span)?;
+                    let (needed, ret) = self.bind_effects(fi, &params, &args, ret);
                     self.require(needed, name, span)?;
                     self.pending.push((fi, targs, span));
                     (
@@ -2961,7 +3052,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             scopes: vec![HashMap::new()],
             ret: rty,
             closure: Some(ClosureCx {
-                allowed: expected.as_ref().map(|(_, _, e)| *e),
+                allowed: expected
+                    .as_ref()
+                    .map(|(_, _, e)| *e)
+                    .filter(|e| !e.is_open()),
                 ..ClosureCx::default()
             }),
             ..Frame::default()

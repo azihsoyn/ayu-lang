@@ -388,6 +388,19 @@ pub enum TExprKind {
     StrOp(StrOp, Vec<TExpr>),
     If(Box<TExpr>, Box<TExpr>, Option<Box<TExpr>>),
     While(Box<TExpr>, Box<TExpr>),
+    /// `for v in ch { body }`. Locals: the channel and a counter; `var` is `v`.
+    ForChan {
+        chan: Box<TExpr>,
+        var: u32,
+        tmps: [u32; 2],
+        body: Box<TExpr>,
+    },
+    /// `ch.close()`. `site` fails if the channel is already closed.
+    Close {
+        chan: Box<TExpr>,
+        site: u32,
+        tmp: u32,
+    },
     Match {
         scrut: Box<TExpr>,
         local: u32,
@@ -438,6 +451,8 @@ pub enum TExprKind {
         chan: Box<TExpr>,
         value: Box<TExpr>,
         tmps: [u32; 3],
+        /// Fails when the channel is closed.
+        site: u32,
     },
     /// `select { ... }`: receives from the first channel that has a value.
     /// Locals (i32s typed `Bool`): the chosen arm, and the send count seen
@@ -452,6 +467,8 @@ pub enum TExprKind {
     Recv {
         chan: Box<TExpr>,
         tmps: [u32; 3],
+        /// Fails when the channel is closed and empty.
+        site: u32,
     },
     /// `school { body }`: tasks spawned directly in `body` are linked into the
     /// list in local `list`; the school waits for them at its end.
@@ -479,6 +496,8 @@ pub struct TSelectArm {
     /// Locals: the channel, the received value (the arm's binding, if it has
     /// one), and a counter.
     pub tmps: [u32; 3],
+    /// `ch.closed() => ...`: ready once the channel is closed and empty.
+    pub closed: bool,
     pub body: TExpr,
 }
 
@@ -1166,7 +1185,11 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             f(chan);
             f(value);
         }
-        TExprKind::Recv { chan, .. } => f(chan),
+        TExprKind::Recv { chan, .. } | TExprKind::Close { chan, .. } => f(chan),
+        TExprKind::ForChan { chan, body, .. } => {
+            f(chan);
+            f(body);
+        }
         TExprKind::Select { arms, default, .. } => {
             for a in arms.iter_mut() {
                 f(&mut a.chan);
@@ -1244,7 +1267,11 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             f(chan);
             f(value);
         }
-        TExprKind::Recv { chan, .. } => f(chan),
+        TExprKind::Recv { chan, .. } | TExprKind::Close { chan, .. } => f(chan),
+        TExprKind::ForChan { chan, body, .. } => {
+            f(chan);
+            f(body);
+        }
         TExprKind::Select { arms, default, .. } => {
             for a in arms {
                 f(&a.chan);
@@ -2107,6 +2134,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let body = body?;
             ty = self.join(ty, body.ty, arm.body.span)?;
             tarms.push(TSelectArm {
+                closed: arm.closed,
                 chan,
                 tmps: [ch, value, n],
                 body,
@@ -2623,11 +2651,36 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         let tmp = self.new_local(oty, None, span);
                         (TExprKind::Join { task: obj, tmp }, targs[0])
                     }
+                    (CHAN, "close") => {
+                        if self.in_contract {
+                            return self.err(span, "channels are not allowed in contracts");
+                        }
+                        self.require(Effects::one(Effect::Spawn), method, span)?;
+                        self.args("close", &[], args, span)?;
+                        let site =
+                            self.sites
+                                .id(SiteKind::Requires, "close", "the channel is open", span);
+                        let tmp = self.new_local(oty, None, span);
+                        (
+                            TExprKind::Close {
+                                chan: obj,
+                                site,
+                                tmp,
+                            },
+                            Types::UNIT,
+                        )
+                    }
                     (CHAN, "send" | "recv") => {
                         if self.in_contract {
                             return self.err(span, "channels are not allowed in contracts");
                         }
                         self.require(Effects::one(Effect::Spawn), method, span)?;
+                        let text = if method == "send" {
+                            "the channel is open"
+                        } else {
+                            "the channel is open or has values"
+                        };
+                        let site = self.sites.id(SiteKind::Requires, method, text, span);
                         let elem = targs[0];
                         let tmps = [
                             self.new_local(oty, None, span),
@@ -2642,12 +2695,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                                     chan: obj,
                                     value,
                                     tmps,
+                                    site,
                                 },
                                 Types::UNIT,
                             )
                         } else {
                             self.args("recv", &[], args, span)?;
-                            (TExprKind::Recv { chan: obj, tmps }, elem)
+                            (
+                                TExprKind::Recv {
+                                    chan: obj,
+                                    tmps,
+                                    site,
+                                },
+                                elem,
+                            )
                         }
                     }
                     _ => {
@@ -2655,7 +2716,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         let has = if adt == TASK {
                             "join()"
                         } else {
-                            "send(value) and recv()"
+                            "send(value), recv() and close()"
                         };
                         return self.err(
                             span,
@@ -2876,6 +2937,41 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let body = self.block(body)?;
                 (
                     TExprKind::While(Box::new(cond), Box::new(body)),
+                    Types::UNIT,
+                )
+            }
+            ExprKind::For(var, iter, body) => {
+                if self.in_contract {
+                    return self.err(span, "channels are not allowed in contracts");
+                }
+                let chan = self.expr(iter)?;
+                let cty = self.known(chan.ty, iter.span)?;
+                let elem = match self.types.kind(cty) {
+                    TyKind::Adt(a, xs) if *a == CHAN => xs[0],
+                    _ => {
+                        let n = self.name(cty);
+                        return self.err(
+                            iter.span,
+                            format!("`for` iterates over a channel (until it is closed), found {n}; use `while` or the list methods (`map`, `fold`, ...)"),
+                        );
+                    }
+                };
+                self.require(Effects::one(Effect::Spawn), "for", span)?;
+                let tmps = [
+                    self.new_local(cty, None, span),
+                    self.new_local(Types::INT, None, span),
+                ];
+                self.cur.scopes.push(HashMap::new());
+                let var = self.declare(var, elem, false, span);
+                let body = self.block(body);
+                self.cur.scopes.pop();
+                (
+                    TExprKind::ForChan {
+                        chan: Box::new(chan),
+                        var,
+                        tmps,
+                        body: Box::new(body?),
+                    },
                     Types::UNIT,
                 )
             }

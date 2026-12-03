@@ -1,0 +1,84 @@
+fn produce(ch: Chan[Int], n: Int) with Spawn {
+  var i = 1
+  while i <= n {
+    ch.send(i)
+    i = i + 1
+  }
+  ch.close()
+}
+
+fn names(ch: Chan[String]) with Spawn {
+  ch.send("ayu")
+  ch.send("koi")
+  ch.close()
+}
+
+// `for` receives until the channel is closed and empty.
+pub fn sum(n: Int) -> Int with Spawn {
+  let ch = chan(0)
+  spawn produce(ch, n)
+  var total = 0
+  for v in ch {
+    total = total + v
+  }
+  total
+}
+
+// Values sent before `close` are still received.
+fn buffered() -> Int with Spawn {
+  let ch = chan(4)
+  ch.send(10)
+  ch.send(20)
+  ch.close()
+  var total = 0
+  for v in ch { total = total + v }
+  total
+}
+
+// A select stops on `closed()`.
+fn until_closed() -> String with Spawn {
+  let ch = chan(1)
+  spawn names(ch)
+  var out = ""
+  var open = true
+  while open {
+    select {
+      s = ch.recv() => out = out + s + " "
+      ch.closed() => open = false
+    }
+  }
+  out
+}
+
+pub fn main() with Stdio, Spawn {
+  print(sum(100))
+  print(buffered())
+  print(until_closed())
+  let words = chan(2)
+  spawn names(words)
+  for w in words { print(w) }
+}
+
+test "close" with Spawn {
+  assert_eq(sum(10), 55)
+  assert_eq(buffered(), 30)
+  assert_eq(until_closed(), "ayu koi ")
+}
+
+fn send_strings(ch: Chan[String], n: Int) with Spawn {
+  var i = 0
+  while i < n {
+    ch.send("value ${i}")
+    i = i + 1
+  }
+  ch.close()
+}
+
+// Received strings are freed: memory does not grow with `n`.
+pub fn churn(n: Int) -> Int with Spawn {
+  let ch = chan(4)
+  spawn send_strings(ch, n)
+  var bytes = 0
+  for s in ch { bytes = bytes + s.len() }
+  bytes
+}

@@ -841,6 +841,13 @@ impl Parser<'_> {
                 let cond = self.expr_no_struct()?;
                 ExprKind::While(Box::new(cond), self.block()?)
             }
+            Tok::For => {
+                self.bump();
+                let (var, _) = self.lower("a variable name")?;
+                self.expect(Tok::In, "'in'")?;
+                let iter = self.expr_no_struct()?;
+                ExprKind::For(var, Box::new(iter), self.block()?)
+            }
             Tok::Hole(name) => {
                 self.bump();
                 ExprKind::Hole(name)
@@ -943,12 +950,19 @@ impl Parser<'_> {
                         },
                     ),
                 };
-                let chan = match call.kind {
-                    ExprKind::Method(obj, m, args) if m == "recv" && args.is_empty() => *obj,
+                let (chan, closed) = match call.kind {
+                    ExprKind::Method(obj, m, args) if m == "recv" && args.is_empty() => {
+                        (*obj, false)
+                    }
+                    ExprKind::Method(obj, m, args)
+                        if m == "closed" && args.is_empty() && bind.is_none() =>
+                    {
+                        (*obj, true)
+                    }
                     _ => {
                         return Err(CompileError::new(
                             span,
-                            "a select arm waits for a value: `v = ch.recv() => ...` or `ch.recv() => ...` (or `else => ...`)",
+                            "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `else => ...`)",
                         ));
                     }
                 };
@@ -956,6 +970,7 @@ impl Parser<'_> {
                 let body = self.expr()?;
                 arms.push(SelectArm {
                     bind,
+                    closed,
                     chan,
                     body,
                     span,

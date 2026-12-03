@@ -588,3 +588,215 @@ impl[T: Ord] Ord for List[T] {
 impl[T: Show] Show for List[T] {
   fn to_string(self) -> String = "[" + self.map(fn(x: T) -> String { x.to_string() }).join(", ") + "]"
 }
+
+// -------------------------------------------------------------------- Map
+//
+// `Map[K, V]`: keys of an ordered type, each with a value. It is a value like
+// any other: `m.insert(k, v)` returns a new map and leaves `m` as it was. The
+// tree is an AVL tree, so lookups, inserts and removals take O(log n) steps,
+// and walks go in key order.
+
+pub struct Map[K, V] { tree: MapTree[K, V], size: Int }
+
+// The node's height is kept with it.
+enum MapTree[K, V] { MapLeaf, MapNode(MapTree[K, V], K, V, MapTree[K, V], Int) }
+
+impl[K: Ord, V] Map[K, V] {
+  fn new() -> Map[K, V] = Map { tree: MapLeaf, size: 0 }
+
+  fn len(self) -> Int = self.size
+
+  fn is_empty(self) -> Bool = self.size == 0
+
+  // The value for `key`, if it has one.
+  fn get(self, key: K) -> Option[V] {
+    var t = self.tree
+    var found = None
+    var going = true
+    while going {
+      match t {
+        MapLeaf => going = false
+        MapNode(l, k, v, r, _) => {
+          let c = key.compare(k)
+          if c < 0 {
+            t = l
+          } else if c > 0 {
+            t = r
+          } else {
+            found = Some(v)
+            going = false
+          }
+        }
+      }
+    }
+    found
+  }
+
+  // The value for `key`, or `default` if it has none.
+  fn get_or(self, key: K, default: V) -> V = match self.get(key) {
+    Some(v) => v
+    None => default
+  }
+
+  fn contains(self, key: K) -> Bool = match self.get(key) {
+    Some(_) => true
+    None => false
+  }
+
+  // The map with `key` set to `value`, in place of any value it had.
+  fn insert(self, key: K, value: V) -> Map[K, V] {
+    let size = if self.contains(key) { self.size } else { self.size + 1 }
+    Map { tree: map_insert(self.tree, key, value), size: size }
+  }
+
+  // The map without `key`.
+  fn remove(self, key: K) -> Map[K, V] =
+    if self.contains(key) {
+      Map { tree: map_remove(self.tree, key), size: self.size - 1 }
+    } else {
+      self
+    }
+
+  // The keys, in order.
+  fn keys(self) -> List[K] = map_keys(self.tree, Nil)
+
+  // The values, in the order of their keys.
+  fn values(self) -> List[V] = map_values(self.tree, Nil)
+
+  // `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
+  fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e = map_fold(self.tree, init, f)
+}
+
+fn map_height[K, V](t: MapTree[K, V]) -> Int = match t {
+  MapLeaf => 0
+  MapNode(_, _, _, _, h) => h
+}
+
+// A node over `l` and `r`, whose heights differ by at most one.
+fn map_node[K, V](l: MapTree[K, V], k: K, v: V, r: MapTree[K, V]) -> MapTree[K, V] {
+  let hl = map_height(l)
+  let hr = map_height(r)
+  MapNode(l, k, v, r, if hl > hr { hl + 1 } else { hr + 1 })
+}
+
+// A node over `l` and `r`, whose heights differ by at most two, rotated so
+// that they differ by at most one.
+fn map_balance[K, V](l: MapTree[K, V], k: K, v: V, r: MapTree[K, V]) -> MapTree[K, V] {
+  let hl = map_height(l)
+  let hr = map_height(r)
+  if hl > hr + 1 {
+    match l {
+      MapNode(ll, lk, lv, lr, _) => if map_height(ll) >= map_height(lr) {
+        map_node(ll, lk, lv, map_node(lr, k, v, r))
+      } else {
+        match lr {
+          MapNode(lrl, lrk, lrv, lrr, _) =>
+            map_node(map_node(ll, lk, lv, lrl), lrk, lrv, map_node(lrr, k, v, r))
+          MapLeaf => map_node(l, k, v, r)
+        }
+      }
+      MapLeaf => map_node(l, k, v, r)
+    }
+  } else if hr > hl + 1 {
+    match r {
+      MapNode(rl, rk, rv, rr, _) => if map_height(rr) >= map_height(rl) {
+        map_node(map_node(l, k, v, rl), rk, rv, rr)
+      } else {
+        match rl {
+          MapNode(rll, rlk, rlv, rlr, _) =>
+            map_node(map_node(l, k, v, rll), rlk, rlv, map_node(rlr, rk, rv, rr))
+          MapLeaf => map_node(l, k, v, r)
+        }
+      }
+      MapLeaf => map_node(l, k, v, r)
+    }
+  } else {
+    map_node(l, k, v, r)
+  }
+}
+
+// The tree's depth is O(log n), so recursion is safe here.
+fn map_insert[K: Ord, V](t: MapTree[K, V], key: K, value: V) -> MapTree[K, V] = match t {
+  MapLeaf => MapNode(MapLeaf, key, value, MapLeaf, 1)
+  MapNode(l, k, v, r, h) => {
+    let c = key.compare(k)
+    if c < 0 {
+      map_balance(map_insert(l, key, value), k, v, r)
+    } else if c > 0 {
+      map_balance(l, k, v, map_insert(r, key, value))
+    } else {
+      MapNode(l, key, value, r, h)
+    }
+  }
+}
+
+fn map_remove[K: Ord, V](t: MapTree[K, V], key: K) -> MapTree[K, V] = match t {
+  MapLeaf => MapLeaf
+  MapNode(l, k, v, r, _) => {
+    let c = key.compare(k)
+    if c < 0 {
+      map_balance(map_remove(l, key), k, v, r)
+    } else if c > 0 {
+      map_balance(l, k, v, map_remove(r, key))
+    } else {
+      map_join(l, r)
+    }
+  }
+}
+
+// `l` and `r`, all of whose keys are below those of `r`, as one tree: the
+// smallest node of `r` becomes the root.
+fn map_join[K, V](l: MapTree[K, V], r: MapTree[K, V]) -> MapTree[K, V] = match r {
+  MapLeaf => l
+  MapNode(_, _, _, _, _) => match map_first(r) {
+    MapNode(_, k, v, _, _) => map_balance(l, k, v, map_drop_first(r))
+    MapLeaf => l
+  }
+}
+
+// The node with the smallest key.
+fn map_first[K, V](t: MapTree[K, V]) -> MapTree[K, V] = match t {
+  MapNode(MapLeaf, _, _, _, _) => t
+  MapNode(l, _, _, _, _) => map_first(l)
+  MapLeaf => MapLeaf
+}
+
+fn map_drop_first[K, V](t: MapTree[K, V]) -> MapTree[K, V] = match t {
+  MapNode(MapLeaf, _, _, r, _) => r
+  MapNode(l, k, v, r, _) => map_balance(map_drop_first(l), k, v, r)
+  MapLeaf => MapLeaf
+}
+
+// The keys of `t`, in order, before `rest`.
+fn map_keys[K, V](t: MapTree[K, V], rest: List[K]) -> List[K] = match t {
+  MapLeaf => rest
+  MapNode(l, k, _, r, _) => map_keys(l, Cons(k, map_keys(r, rest)))
+}
+
+fn map_values[K, V](t: MapTree[K, V], rest: List[V]) -> List[V] = match t {
+  MapLeaf => rest
+  MapNode(l, _, v, r, _) => map_values(l, Cons(v, map_values(r, rest)))
+}
+
+fn map_fold[K, V, A, e](t: MapTree[K, V], acc: A, f: fn(A, K, V) -> A with e) -> A with e = match t {
+  MapLeaf => acc
+  MapNode(l, k, v, r, _) => map_fold(r, f(map_fold(l, acc, f), k, v), f)
+}
+
+// The same keys with the same values.
+impl[K: Eq, V: Eq] Eq for Map[K, V] {
+  fn eq(self, other: Map[K, V]) -> Bool =
+    self.size == other.size &&
+      map_keys(self.tree, Nil) == map_keys(other.tree, Nil) &&
+      map_values(self.tree, Nil) == map_values(other.tree, Nil)
+}
+
+// `{a: 1, b: 2}`
+impl[K: Show, V: Show] Show for Map[K, V] {
+  fn to_string(self) -> String = "{" + map_show(self.tree, Nil).join(", ") + "}"
+}
+
+fn map_show[K: Show, V: Show](t: MapTree[K, V], rest: List[String]) -> List[String] = match t {
+  MapLeaf => rest
+  MapNode(l, k, v, r, _) => map_show(l, Cons("${k}: ${v}", map_show(r, rest)))
+}

@@ -129,11 +129,12 @@ Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on
 stack.
 - Prelude functions are instantiated only when called, so a program pays only for what it
   uses, and typed holes do not list them.
-- A function of the program replaces the prelude's function of the same name (its own
-  `args`, say), unless the prelude itself calls that function or it implements a method.
-  A program that defines a type or constructor of the prelude (a `List` of its own,
-  `Nil`), or such a function (`list_len`), keeps its own definitions, and the prelude is
-  left out.
+- A program may define a name the prelude defines (a `List` or `Map` of its own, `Nil`,
+  `args`). Its definition is used, and the prelude leaves out its own, along with every
+  prelude item that refers to a name it left out: with its own `Map`, the prelude's
+  `Map` and its impls go, and `List` stays; with its own `List`, the list methods go too.
+  (A method call `x.len()` counts as a reference to every `<type>_len`, and an operator
+  or `"${}"` to the trait behind it.)
 - `map`, `filter` and `fold` are generic over capabilities (§5): they need what their
   function argument needs.
 - With traits (step 9) these become trait methods, and the prelude grows into the
@@ -217,8 +218,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   - `Int`, `Float`, `Char`, `Bool` and `String` implement all three (`Bool` not `Ord`),
     `Option` and `Result` implement `Eq` and `Show`, and `List` implements `Eq`, `Ord`
     and `Show` (`[1, 2, 3]`), each when its elements do.
-- A program that defines its own `Eq`, `Ord` or `Show` trait leaves the prelude out
-  (§4, the prelude).
+- A program that defines its own `Eq`, `Ord` or `Show` trait leaves out the prelude's,
+  and the prelude items that use it (§4, the prelude).
 - **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
   derives ...`) writes the impls from the fields:
   - `Eq`: equal when the variants are the same and every field is equal.
@@ -229,6 +230,26 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     `impl[A: Eq, B: Eq] Eq for Pair[A, B]`.
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
 - *(later)* Trait objects; supertraits; associated types; `Hash`.
+
+**Maps (implemented).** `Map[K, V]`, in the prelude, maps keys of an `Ord` type to values.
+It is an AVL tree written in Ayu, and a value like any other: `insert` and `remove`
+return a new map and leave the old one as it was (they share the untouched nodes).
+
+```
+let counts = words.fold(Map.new(), fn(m: Map[String, Int], w: String) -> Map[String, Int] {
+  m.insert(w, m.get_or(w, 0) + 1)
+})
+print("${counts}")   // {a: 2, the: 4}
+```
+
+- `Map.new()`, `m.insert(k, v)`, `remove(k)`, `get(k) -> Option[V]`, `get_or(k, default)`,
+  `contains(k)`, `len()`, `is_empty()`; lookups and updates take O(log n) steps.
+- `keys()`, `values()` and `fold(init, f)` (`f(acc, k, v)`, generic over capabilities like
+  `List.fold`) walk in key order.
+- `Map` implements `Eq` (same keys and values) and `Show` (`{a: 1, b: 2}`) when its keys
+  and values do.
+- *(later)* Entries as tuples, building from a list, iterators over a map, `Set`, and a
+  hash map for keys that implement `Hash`.
 
 *(later)* Refinement types (`{ x: Int | x > 0 }`) built on the contract machinery.
 
@@ -1488,8 +1509,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: capability budgets for dependencies (§13.2)
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
-   `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, and `derives` (done). Remaining:
-   `Map`, iterators, `fmt`, and `lint`.
+   `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, and `Map` (done).
+   Remaining: iterators, `fmt`, and `lint`.
 10. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
    tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.

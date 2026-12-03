@@ -31,6 +31,11 @@ type Live = HashSet<u32>;
 pub fn optimize(prog: &mut TProgram) {
     borrow(prog);
     let types = &prog.types;
+    let params: Vec<Vec<bool>> = prog
+        .funcs
+        .iter()
+        .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
+        .collect();
     for f in &mut prog.funcs {
         let owners = owners(f);
         let candidates: Vec<bool> = (0..owners.len())
@@ -55,6 +60,8 @@ pub fn optimize(prog: &mut TProgram) {
         let pass = Pass {
             candidates: &candidates,
             exit: &exit,
+            params: &params,
+            types,
         };
         pass.walk(&mut f.body, &exit, true);
         let mut next = (f.params.len() + f.locals.len()) as u32;
@@ -374,6 +381,9 @@ struct Pass<'a> {
     candidates: &'a [bool],
     /// What is live when the function returns.
     exit: &'a Live,
+    /// Which parameters of each function are borrowed.
+    params: &'a [Vec<bool>],
+    types: &'a Types,
 }
 
 impl Pass<'_> {
@@ -401,9 +411,27 @@ impl Pass<'_> {
             | TExprKind::Str(_)
             | TExprKind::Unit
             | TExprKind::Hole(_) => after.clone(),
+            // A variable passed to a borrowed parameter is read when the
+            // call is made, after every argument: `f(b, g(b))` must not move
+            // `b` into `g`, which would drop it before `f` runs.
+            TExprKind::Call(callee, xs) => {
+                let borrowed = borrowed_params(*callee, self.params, self.types);
+                let mut live = after.clone();
+                for k in (0..xs.len()).rev() {
+                    let mut held = live.clone();
+                    held.extend(
+                        xs[..k]
+                            .iter()
+                            .enumerate()
+                            .filter(|(j, _)| borrowed.get(*j) == Some(&true))
+                            .filter_map(|(_, a)| var(a)),
+                    );
+                    live = self.walk(&mut xs[k], &held, mark);
+                }
+                live
+            }
             // Evaluated left to right.
-            TExprKind::Call(_, xs)
-            | TExprKind::Alloc { fields: xs, .. }
+            TExprKind::Alloc { fields: xs, .. }
             | TExprKind::StrOp(_, xs)
             | TExprKind::Num(_, xs)
             | TExprKind::MakeClosure { captures: xs, .. } => self.seq(xs.iter_mut(), after, mark),

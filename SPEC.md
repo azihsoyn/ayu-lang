@@ -511,8 +511,17 @@ goroutine.
     lets a quit channel come first). With `else`, a select that finds nothing ready runs
     `else` instead of waiting. Otherwise it sleeps until the next send on any channel
     (a global send counter it waits on) and tries again; deadlock reports say "waits in
-    a select". Not yet: `send` arms, `closed()` and timeouts.
-  - Next: `close` and `for v in ch` (which need `Option`), and blocks after
+    a select". An arm `ch.closed() => ...` is ready once the channel is closed and
+    empty; a `recv` arm on such a channel never is. Not yet: `send` arms and timeouts.
+  - `ch.close()` (needs `Spawn`): values sent before it are still received. Then
+    `send` fails, as does a second `close` and `recv()` on the closed channel once
+    it is empty (each like a broken `requires`, as Go panics). `for v in ch { body }`
+    receives until the channel is closed and empty; it is the way to drain a channel.
+    `for` only iterates over channels for now.
+  - Each channel has a 64-bit state word (flags and a count of changes) that every
+    send, receive and `close` bumps; blocked senders and receivers sleep on it, so a
+    `close` between checking and sleeping is never missed.
+  - Next: blocks after
     `spawn` (which need closures). Under `ayu run` a program in which every thread waits
     forever hangs; under `ayu test` the deterministic scheduler reports the deadlock.
 - **Module layout.** Only modules that use threads or channels take the wasi-threads form,
@@ -1084,8 +1093,9 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `Chan` with `chan(capacity)`, `send` and `recv`, buffered and unbuffered
    - done: schools (functions and `school { }`), handing over returned tasks, and
      failures that travel through `join` and schools as Wasm exceptions
-   - done: `select` over `recv` arms, with an optional `else`
-   - `close` and `for v in ch`, `select` on `send`, `closed()` and timeouts, `Mutex` and `Atomic`
+   - done: `select` over `recv` and `closed()` arms, with an optional `else`
+   - done: `close` and `for v in ch`
+   - `select` on `send` and timeouts, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
    - test under wasmtime with wasi-threads and under greent
    - done: the deterministic scheduler for tests: seeds, `--explore`, and deadlock reports

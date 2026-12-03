@@ -194,6 +194,8 @@ pub enum ExprKind {
     If(Box<Expr>, Block, Option<Box<Expr>>),
     Match(Box<Expr>, Vec<Arm>),
     While(Box<Expr>, Block),
+    /// `for v in ch { body }`: receives until the channel is closed and empty.
+    For(String, Box<Expr>, Block),
     Return(Option<Box<Expr>>),
     Assign(String, Box<Expr>),
     /// `?name`: a typed hole, an expression still to be written.
@@ -222,6 +224,8 @@ pub enum ExprKind {
 pub struct SelectArm {
     /// `v` in `v = ch.recv() => ...`.
     pub bind: Option<String>,
+    /// `ch.closed() => ...` rather than a receive.
+    pub closed: bool,
     pub chan: Expr,
     pub body: Expr,
     pub span: Span,

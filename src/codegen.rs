@@ -141,7 +141,15 @@ const ADOPT: u32 = 3;
 const SCRATCH_I32: u32 = 2;
 const CHAN_LOCK: u32 = 0;
 const CHAN_SLOTS: u32 = 4;
+/// The 64-bit word that senders and receivers sleep on. It holds the flags
+/// below and a count of changes (sends, receives and `close`), so any change
+/// wakes them and none is missed between checking and sleeping.
+const CHAN_STATE: u32 = 8;
+/// A byte: 1 for an unbuffered channel.
 const CHAN_UNBUFFERED: u32 = 8;
+/// A byte: 1 once `close` was called.
+const CHAN_CLOSED: u32 = 9;
+const CHAN_CHANGES: u32 = 12;
 const CHAN_HEAD: u32 = 16;
 const CHAN_TAIL: u32 = 24;
 const CHAN_BUF: u32 = 32;
@@ -867,6 +875,8 @@ pub fn uses_threads(e: &TExpr) -> bool {
             | TExprKind::Send { .. }
             | TExprKind::Recv { .. }
             | TExprKind::Select { .. }
+            | TExprKind::ForChan { .. }
+            | TExprKind::Close { .. }
             | TExprKind::School { .. }
     );
     for_each_child_ref(e, &mut |c| found |= uses_threads(c));
@@ -1383,7 +1393,62 @@ impl Ctx<'_> {
             .i32_add();
     }
 
-    /// Sleeps until channel counter `counter` differs from the i64 in local `seen`.
+    /// Receives from channel `ch` (counter in local `n`): waits for a value of
+    /// type `ty`, which `store` takes from the stack. If the channel is closed
+    /// and empty, runs `closed` while nested in an `if`, a loop and a block.
+    fn receive(
+        &self,
+        s: &mut InstructionSink<'_>,
+        ch: u32,
+        n: u32,
+        ty: Ty,
+        store: &dyn Fn(&mut InstructionSink<'_>),
+        closed: &dyn Fn(&mut InstructionSink<'_>),
+    ) {
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        self.lock(s, ch);
+        s.local_get(ch)
+            .i64_atomic_load(mem(CHAN_TAIL, 3))
+            .local_get(ch)
+            .i64_atomic_load(mem(CHAN_HEAD, 3))
+            .i64_ne();
+        s.if_(BlockType::Empty);
+        self.slot(s, ch, CHAN_HEAD);
+        self.load(s, ty, CHAN_BUF);
+        store(s);
+        self.bump_counter(s, ch, CHAN_HEAD, n);
+        self.unlock(s, ch);
+        self.notify(s, ch, CHAN_HEAD);
+        s.br(2);
+        s.end();
+        s.local_get(ch).i32_load8_u(mem(CHAN_CLOSED, 0));
+        s.if_(BlockType::Empty);
+        self.unlock(s, ch);
+        closed(s);
+        s.end();
+        // Empty: sleep until something is sent or the channel is closed.
+        s.local_get(ch)
+            .i64_atomic_load(mem(CHAN_STATE, 3))
+            .local_set(n);
+        self.unlock(s, ch);
+        self.wait_counter(s, ch, CHAN_TAIL, n);
+        s.br(0);
+        s.end().end();
+    }
+
+    /// Bumps the global send count and wakes any `select` sleeping on it.
+    fn wake_selects(&self, s: &mut InstructionSink<'_>) {
+        s.i32_const(0)
+            .i32_const(1)
+            .i32_atomic_rmw_add(mem(SEND_COUNT, 2))
+            .drop();
+        s.i32_const(0).i32_const(-1);
+        emit_notify(s, self.sched, SEND_COUNT);
+        s.drop();
+    }
+
+    /// Sleeps until the channel's state word differs from the i64 in local
+    /// `seen`; a receiver waits for `CHAN_TAIL` to move, a sender for `CHAN_HEAD`.
     fn wait_counter(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32, seen: u32) {
         s.local_get(ch).local_get(seen).i64_const(JOIN_WAIT_NS);
         let what = if counter == CHAN_HEAD {
@@ -1391,8 +1456,16 @@ impl Ctx<'_> {
         } else {
             WaitFor::Recv
         };
-        emit_wait(s, self.sched, counter, true, what);
+        emit_wait(s, self.sched, CHAN_STATE, true, what);
         s.drop();
+    }
+
+    /// Counts a change to the channel's state. Must hold the lock.
+    fn bump_changes(&self, s: &mut InstructionSink<'_>, ch: u32) {
+        s.local_get(ch)
+            .i32_const(1)
+            .i32_atomic_rmw_add(mem(CHAN_CHANGES, 2))
+            .drop();
     }
 
     /// Adds one to channel counter `counter`, leaving the new value in local `out`,
@@ -1405,11 +1478,19 @@ impl Ctx<'_> {
             .i64_add()
             .local_tee(out)
             .i64_atomic_store(mem(counter, 3));
+        self.bump_changes(s, ch);
     }
 
+    /// Wakes the threads sleeping on the channel's state, and for `CHAN_HEAD`
+    /// also unbuffered senders waiting for their value to be taken.
     fn notify(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32) {
+        if counter == CHAN_HEAD {
+            s.local_get(ch).i32_const(-1);
+            emit_notify(s, self.sched, CHAN_HEAD);
+            s.drop();
+        }
         s.local_get(ch).i32_const(-1);
-        emit_notify(s, self.sched, counter);
+        emit_notify(s, self.sched, CHAN_STATE);
         s.drop();
     }
 
@@ -2034,10 +2115,18 @@ impl Ctx<'_> {
                 s.local_get(tmp)
                     .local_get(cap)
                     .i64_eqz()
-                    .i32_store(mem(CHAN_UNBUFFERED, 2));
+                    .i32_store(mem(CHAN_UNBUFFERED, 2)); // closed = 0
+                s.local_get(tmp)
+                    .i32_const(0)
+                    .i32_store(mem(CHAN_CHANGES, 2));
                 s.local_get(tmp);
             }
-            TExprKind::Send { chan, value, tmps } => {
+            TExprKind::Send {
+                chan,
+                value,
+                tmps,
+                site,
+            } => {
                 let [ch, val, n] = tmps.map(|t| self.local(t));
                 let has_value = self.vt(value.ty).is_some();
                 self.expr(s, chan);
@@ -2049,6 +2138,11 @@ impl Ctx<'_> {
                 emit_yield(s, self.sched);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 self.lock(s, ch);
+                s.local_get(ch).i32_load8_u(mem(CHAN_CLOSED, 0));
+                s.if_(BlockType::Empty);
+                self.unlock(s, ch);
+                self.fail(s, *site);
+                s.end();
                 // sent - received < slots: there is room
                 s.local_get(ch)
                     .i64_atomic_load(mem(CHAN_TAIL, 3))
@@ -2067,26 +2161,19 @@ impl Ctx<'_> {
                 self.bump_counter(s, ch, CHAN_TAIL, n);
                 self.unlock(s, ch);
                 self.notify(s, ch, CHAN_TAIL);
-                // Wake any `select` waiting for a value.
-                s.i32_const(0)
-                    .i32_const(1)
-                    .i32_atomic_rmw_add(mem(SEND_COUNT, 2))
-                    .drop();
-                s.i32_const(0).i32_const(-1);
-                emit_notify(s, self.sched, SEND_COUNT);
-                s.drop();
+                self.wake_selects(s);
                 s.br(2);
                 s.end();
-                // Full: sleep until something is received.
+                // Full: sleep until something is received or the channel is closed.
                 s.local_get(ch)
-                    .i64_atomic_load(mem(CHAN_HEAD, 3))
+                    .i64_atomic_load(mem(CHAN_STATE, 3))
                     .local_set(n);
                 self.unlock(s, ch);
                 self.wait_counter(s, ch, CHAN_HEAD, n);
                 s.br(0);
                 s.end().end();
                 // Unbuffered: wait until this value (number n) has been received.
-                s.local_get(ch).i32_load(mem(CHAN_UNBUFFERED, 2));
+                s.local_get(ch).i32_load8_u(mem(CHAN_UNBUFFERED, 0));
                 s.if_(BlockType::Empty);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 s.local_get(ch)
@@ -2105,38 +2192,24 @@ impl Ctx<'_> {
                 s.local_get(ch);
                 self.drop_value(s, chan.ty);
             }
-            TExprKind::Recv { chan, tmps } => {
+            TExprKind::Recv { chan, tmps, site } => {
                 let [ch, val, n] = tmps.map(|t| self.local(t));
                 let has_value = self.vt(e.ty).is_some();
                 self.expr(s, chan);
                 s.local_set(ch);
                 emit_yield(s, self.sched);
-                s.block(BlockType::Empty).loop_(BlockType::Empty);
-                self.lock(s, ch);
-                s.local_get(ch)
-                    .i64_atomic_load(mem(CHAN_TAIL, 3))
-                    .local_get(ch)
-                    .i64_atomic_load(mem(CHAN_HEAD, 3))
-                    .i64_ne();
-                s.if_(BlockType::Empty);
-                self.slot(s, ch, CHAN_HEAD);
-                self.load(s, e.ty, CHAN_BUF);
-                if has_value {
-                    s.local_set(val);
-                }
-                self.bump_counter(s, ch, CHAN_HEAD, n);
-                self.unlock(s, ch);
-                self.notify(s, ch, CHAN_HEAD);
-                s.br(2);
-                s.end();
-                // Empty: sleep until something is sent.
-                s.local_get(ch)
-                    .i64_atomic_load(mem(CHAN_TAIL, 3))
-                    .local_set(n);
-                self.unlock(s, ch);
-                self.wait_counter(s, ch, CHAN_TAIL, n);
-                s.br(0);
-                s.end().end();
+                self.receive(
+                    s,
+                    ch,
+                    n,
+                    e.ty,
+                    &|s| {
+                        if has_value {
+                            s.local_set(val);
+                        }
+                    },
+                    &|s| self.fail(s, *site),
+                );
                 if has_value {
                     s.local_get(val);
                 }
@@ -2167,6 +2240,23 @@ impl Ctx<'_> {
                     };
                     let ty = xs[0];
                     self.lock(s, ch);
+                    if a.closed {
+                        s.local_get(ch)
+                            .i64_atomic_load(mem(CHAN_TAIL, 3))
+                            .local_get(ch)
+                            .i64_atomic_load(mem(CHAN_HEAD, 3))
+                            .i64_eq()
+                            .local_get(ch)
+                            .i32_load8_u(mem(CHAN_CLOSED, 0))
+                            .i32_and();
+                        s.if_(BlockType::Empty);
+                        self.unlock(s, ch);
+                        s.i32_const(i as i32).local_set(chosen);
+                        s.br(2);
+                        s.end();
+                        self.unlock(s, ch);
+                        continue;
+                    }
                     s.local_get(ch)
                         .i64_atomic_load(mem(CHAN_TAIL, 3))
                         .local_get(ch)
@@ -2218,6 +2308,60 @@ impl Ctx<'_> {
                 for _ in 0..last {
                     s.end();
                 }
+            }
+            TExprKind::ForChan {
+                chan,
+                var,
+                tmps,
+                body,
+            } => {
+                let [ch, n] = tmps.map(|t| self.local(t));
+                self.expr(s, chan);
+                s.local_set(ch);
+                s.block(BlockType::Empty).loop_(BlockType::Empty);
+                emit_yield(s, self.sched);
+                // Closed and empty: out of the `if`, the receive loop and its
+                // block, then this loop and its block.
+                self.receive(
+                    s,
+                    ch,
+                    n,
+                    self.local_ty(*var),
+                    &|s| {
+                        if self.vt(self.local_ty(*var)).is_some() {
+                            self.release_local(s, *var);
+                            s.local_set(self.local(*var));
+                        }
+                    },
+                    &|s| {
+                        s.br(4);
+                    },
+                );
+                self.stmt(s, body);
+                s.br(0);
+                s.end().end();
+                s.local_get(ch);
+                self.drop_value(s, chan.ty);
+            }
+            TExprKind::Close { chan, site, tmp } => {
+                let ch = self.local(*tmp);
+                self.expr(s, chan);
+                s.local_set(ch);
+                emit_yield(s, self.sched);
+                self.lock(s, ch);
+                s.local_get(ch).i32_load8_u(mem(CHAN_CLOSED, 0));
+                s.if_(BlockType::Empty);
+                self.unlock(s, ch);
+                self.fail(s, *site);
+                s.end();
+                s.local_get(ch).i32_const(1).i32_store8(mem(CHAN_CLOSED, 0));
+                self.bump_changes(s, ch);
+                self.unlock(s, ch);
+                // Wake receivers, senders waiting for room, and selects.
+                self.notify(s, ch, CHAN_TAIL);
+                self.wake_selects(s);
+                s.local_get(ch);
+                self.drop_value(s, chan.ty);
             }
             TExprKind::Join { task, tmp } => {
                 let tmp = self.local(*tmp);
@@ -2417,6 +2561,8 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::Assert { cond, values, .. } => uses_builtin(cond, b) || any(values),
         TExprKind::Spawn { args, .. } => any(args),
         TExprKind::Join { task, .. } => uses_builtin(task, b),
+        TExprKind::Close { chan, .. } => uses_builtin(chan, b),
+        TExprKind::ForChan { chan, body, .. } => uses_builtin(chan, b) || uses_builtin(body, b),
         TExprKind::Select { arms, default, .. } => {
             arms.iter()
                 .any(|a| uses_builtin(&a.chan, b) || uses_builtin(&a.body, b))
@@ -2963,10 +3109,11 @@ fn owners(f: &TFunc) -> Vec<bool> {
         match &e.kind {
             TExprKind::SetLocal(i, _) => owners[*i as usize] = true,
             TExprKind::Select { arms, .. } => {
-                for a in arms {
+                for a in arms.iter().filter(|a| !a.closed) {
                     owners[a.tmps[1] as usize] = true;
                 }
             }
+            TExprKind::ForChan { var, .. } => owners[*var as usize] = true,
             TExprKind::Match { local, arms, .. } => {
                 owners[*local as usize] = true;
                 arms.iter().for_each(|a| pat(&a.pat, owners));

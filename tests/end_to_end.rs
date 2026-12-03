@@ -1374,7 +1374,10 @@ fn spawn_errors() {
 
 #[test]
 fn example_chan() {
-    assert_eq!(printed(&example("chan")), vec![338350, 0, 10, 20, 12]);
+    assert_eq!(
+        printed(&example("chan")),
+        vec![338350, 0, 10, 20, 12, 0, 2, 4]
+    );
     assert!(failures(&example("chan")).is_empty());
 }
 
@@ -1453,7 +1456,7 @@ fn channel_errors() {
     );
     assert!(
         compile_err("pub fn f() with Spawn { let c = chan(1); c.push(1) }")
-            .contains("has no method 'push'; it has send(value) and recv()"),
+            .contains("has no method 'push'; it has send(value), recv() and close()"),
     );
     assert!(
         compile_err("pub fn f() with Spawn { let c = chan(1); c.send(1); c.send(true) }")
@@ -2557,7 +2560,7 @@ test "stuck" with Spawn {
     let cases = [
         (
             "fn f(c: Chan[Int]) -> Int with Spawn = select { c.send(1) => 1 }",
-            "a select arm waits for a value: `v = ch.recv() => ...`",
+            "a select arm waits for a value or the end of a channel",
         ),
         (
             "fn f(c: Chan[Int]) -> Int = select { v = c.recv() => v }",
@@ -2574,6 +2577,87 @@ test "stuck" with Spawn {
         (
             "fn f(c: Chan[Int]) -> Int with Spawn = select { v = c.recv() => v, else => \"no\" }",
             "branches have different types: Int and String",
+        ),
+    ];
+    for (src, want) in cases {
+        let err = compile_err(src);
+        assert!(err.contains(want), "{src}\n=> {err}");
+    }
+}
+
+// ------------------------------------------------------------ close and for
+
+#[test]
+fn closing_channels() {
+    let src = std::fs::read_to_string("tests/data/close.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["5050", "30", "ayu koi ", "ayu", "koi"]);
+    let test_build = ayu::compile_tests(&src).unwrap();
+    let results = ayu::runtime::run_tests_with(
+        &test_build,
+        "",
+        ayu::runtime::TestOptions {
+            seed: 1,
+            explore: 200,
+        },
+    );
+    assert!(results.iter().all(|r| r.failure.is_none()), "{results:?}");
+    // Values received by `for` are freed.
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        let digits = |i: i64| i.to_string().len() as i64;
+        assert_eq!(result, Some((0..n).map(|i| 6 + digits(i)).sum()));
+        host.memory_pages
+    };
+    let small = pages(100);
+    assert_eq!(pages(20_000), small, "received values were not freed");
+}
+
+#[test]
+fn closed_channel_failures_and_errors() {
+    let src = r#"
+test "send" with Spawn {
+  let c = chan(1)
+  c.close()
+  c.send(1)
+}
+test "twice" with Spawn {
+  let c: Chan[Int] = chan(1)
+  c.close()
+  c.close()
+}
+test "recv" with Spawn {
+  let c: Chan[Int] = chan(1)
+  c.close()
+  assert_eq(c.recv(), 1)
+}
+"#;
+    let got: Vec<String> = failures(src).into_iter().map(|(_, f)| f).collect();
+    assert_eq!(
+        got,
+        [
+            "precondition failed at 5:4: 'send' requires the channel is open; the caller passed arguments that break it",
+            "precondition failed at 10:4: 'close' requires the channel is open; the caller passed arguments that break it",
+            "precondition failed at 15:14: 'recv' requires the channel is open or has values; the caller passed arguments that break it",
+        ]
+    );
+    let cases = [
+        (
+            "fn f(xs: Int) with Spawn { for x in xs { } }",
+            "`for` iterates over a channel (until it is closed), found Int",
+        ),
+        (
+            "fn f(c: Chan[Int]) { for x in c { } }",
+            "calling 'for' needs the capability Spawn",
+        ),
+        (
+            "fn f(c: Chan[Int]) -> Int with Spawn = select { v = c.closed() => 1 }",
+            "a select arm waits for a value or the end of a channel",
+        ),
+        (
+            "fn f(c: Chan[Int]) with Spawn { c.close(1) }",
+            "'close' takes 0 argument(s), but 1 were given",
         ),
     ];
     for (src, want) in cases {

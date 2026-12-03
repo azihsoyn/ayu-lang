@@ -764,7 +764,27 @@ Wasm module that is linked at instantiation time.
   or through the host.
 - TinyGo can produce objects that link more easily. Whether that works is *to be evaluated*.
 
-### 10.4 Component model *(later)*
+### 10.4 The web
+
+`ayu build <program> --target web [-o dir]` writes a page: the module, the JavaScript
+runtime `ayu.js`, and an `index.html` that runs `main` and shows what it prints. The module
+is the same one the command line runs; `ayu.js` supplies its host imports.
+
+- `run(source, { entry, args, print })` loads a module from a URL, a `Response` or its
+  bytes and calls an exported function. Ints are BigInts.
+- Its failures are thrown as `AyuFailure`, with the message the command-line runner
+  prints. The message is read from the module's `ayu:sites` section, so the page needs
+  nothing else.
+- What a page can do is checked when it is built. It supplies `Stdio` (printing) and
+  nothing else yet. A program that uses another capability is rejected, with the
+  capability named (`ayu caps` shows which functions use it), and so is a program with
+  threads, rather than failing when the page loads.
+- Pages are built without trace points for now.
+- Next: a `Dom` capability and an Elm-style framework (§14, item 13); threads, which
+  need `SharedArrayBuffer` and cross-origin isolation; tracing to the browser's
+  performance timeline.
+
+### 10.5 Component model *(later)*
 
 Generating WIT bindings is a natural fit for AI-friendly interop, but components do not
 support threads yet. This is revisited once shared-everything-threads lands in the
@@ -1335,8 +1355,8 @@ shows what makes the language different. The features are then deepened afterwar
    tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.
-13. **The browser** *(later)*:
-     - a JS host for the imports;
+13. **The browser**:
+     - done: a JS host for the imports, `ayu build --target web` (§10.4);
      - `Dom` / `Js` capabilities;
      - callbacks into Ayu closures;
      - a model of waiting that suits the main thread;

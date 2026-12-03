@@ -3496,3 +3496,100 @@ pub fn main() with Net, Stdio, Spawn {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn web_builds_run_in_javascript() {
+    let dir = std::env::temp_dir().join(format!("ayu-web-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Programs that need what a page does not have are rejected when built.
+    for (program, why) in [
+        ("examples/http.ayu", "it uses the capability Net"),
+        ("examples/chan.ayu", "it uses threads"),
+    ] {
+        let out = dir.join("rejected");
+        let (ok, _, err) = ayu_cli(&[
+            "build",
+            program,
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert!(!ok && err.contains(why), "{program}: {err}");
+    }
+    let program = dir.join("app.ayu");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        &program,
+        r#"
+fn half(n: Int) -> Int
+  requires n % 2 == 0
+= n / 2
+
+pub fn main() -> Int with Stdio {
+  print("héllo ${half(8)}")
+  print(3 * 7)
+  half(10)
+}
+
+pub fn bad() -> Int = half(3)
+"#,
+    )
+    .unwrap();
+    let out = dir.join("site");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        program.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    for file in ["index.html", "ayu.js", "app.wasm"] {
+        assert!(out.join(file).is_file(), "{file} is missing");
+    }
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(page.contains(r#"run("./app.wasm""#), "{page}");
+    // Run the module with the page's runtime, under Node if it is installed.
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web build");
+        return;
+    }
+    std::fs::write(
+        out.join("run.mjs"),
+        r#"
+import { run } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const lines = [];
+const wasm = readFileSync(new URL("./app.wasm", import.meta.url));
+lines.push(`=> ${await run(wasm, { print: (t) => lines.push(t) })}`);
+try {
+  await run(wasm, { entry: "bad" });
+} catch (e) {
+  lines.push(`${e.name}: ${e.message}`);
+}
+console.log(lines.join("\n"));
+"#,
+    )
+    .unwrap();
+    let node = std::process::Command::new("node")
+        .arg(out.join("run.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    assert!(
+        node.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    assert_eq!(
+        stdout.trim(),
+        "héllo 4\n21\n=> 5\nAyuFailure: precondition failed at 3:3: 'half' requires n % 2 == 0; the caller passed arguments that break it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

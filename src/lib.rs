@@ -21,6 +21,7 @@ pub mod sched;
 pub mod trace;
 pub mod typeck;
 pub mod types;
+pub mod web;
 
 pub use error::CompileError;
 

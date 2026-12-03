@@ -65,6 +65,7 @@ samply record ./target/debug/ayu run examples/fib.ayu fib 30 --perf-map   # or `
 cargo run -- caps examples/generics.ayu     # what each function may touch
 cargo run -- check --json examples/fib.ayu  # type-check; report typed holes as JSON
 cargo run -- build examples/fib.ayu -o fib.wasm
+cargo run -- build examples/fib.ayu --target web   # a page: examples/fib-web/index.html, ayu.js, fib.wasm
 AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase
 ```
 

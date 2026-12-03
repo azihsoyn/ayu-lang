@@ -169,6 +169,59 @@ impl Show for Point {
 
 Methods go in inherent `impl Point { ... }` blocks and are called as `p.norm()`.
 
+**Traits (implemented).**
+
+```
+trait Score {
+  fn points(self) -> Int
+  fn beats(self, other: Self) -> Bool = self.points() > other.points()   // a default
+}
+
+struct Card { rank: Int, suit: String }
+
+impl Card {
+  fn new(rank: Int, suit: String) -> Card = Card { rank: rank, suit: suit }  // Card.new(3, "♥")
+  fn is_face(self) -> Bool = self.rank >= 11                                // c.is_face()
+}
+
+impl Score for Card { fn points(self) -> Int = if self.is_face() { 10 } else { self.rank } }
+
+fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n + x.points() })
+```
+
+- **Methods.** An `impl` block's functions are methods of its type when their first
+  parameter is `self`, and associated functions (`Card.new(...)`) otherwise. Inside the
+  block, `Self` is the type. A generic type's impl names its parameters: `impl[T] Box[T]`.
+  Methods can be defined for any named type, including `Int` and `String`, but not for a
+  type parameter or a function type. Methods are visible wherever their type is.
+- **Traits** declare methods. A method with a body is a default, which an impl may leave
+  out. `impl Trait for Type` must give every other method, with the trait's signature
+  (`Self` replaced by the type); its capabilities may be fewer than the trait's. A type
+  implements a trait at most once. A trait's methods cannot yet have type parameters of
+  their own.
+- **Bounds.** `[T: Show + Eq]` lets a generic function call the traits' methods on `T`
+  (and use the operators below). Every call is checked: the type argument must implement
+  the traits, or for a type parameter, be bounded by them. A generic impl can require
+  bounds too: `impl[T: Show] Show for List[T]`.
+- **Static dispatch.** Generic functions are instantiated for each type (§9), so a trait
+  method call is a direct call; there are no trait objects (*later*).
+- **The standard traits** live in the prelude:
+  - `Eq` (`eq`, and `ne` by default): `a == b` and `a != b` on a type other than `Int`,
+    `Float`, `Char`, `Bool` and `String` call `eq`. `assert_eq` works on any `Eq` type,
+    and shows the two sides on failure if the type implements `Show`.
+  - `Ord` (`compare`, negative, zero or positive; `min` and `max` by default): `a < b` (and
+    `<=`, `>`, `>=`) on a type other than a number or `Char` is `a.compare(b) < 0`.
+    Strings compare by bytes, which for UTF-8 is by code points, and lists
+    lexicographically.
+  - `Show` (`to_string`): `"${x}"` calls it.
+  - `Int`, `Float`, `Char`, `Bool` and `String` implement all three (`Bool` not `Ord`),
+    `Option` and `Result` implement `Eq` and `Show`, and `List` implements `Eq`, `Ord`
+    and `Show` (`[1, 2, 3]`), each when its elements do.
+- A program that defines its own `Eq`, `Ord` or `Show` trait leaves the prelude out
+  (§4, the prelude).
+- *(later)* Deriving `Eq`, `Ord` and `Show` from a type's fields; trait objects;
+  supertraits; associated types; `Hash`.
+
 *(later)* Refinement types (`{ x: Int | x > 0 }`) built on the contract machinery.
 
 ## 5. Expressions
@@ -1426,8 +1479,9 @@ shows what makes the language different. The features are then deepened afterwar
    - `ayu deps` / `ayu why` / `ayu impact` (§13)
    - done: capability budgets for dependencies (§13.2)
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
-9. **Traits and the standard library.** `List`, `Map`, `Option`, `Result`, iterators,
-   `fmt`, and `lint`.
+9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
+   `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"` (done). Remaining: deriving, `Map`,
+   iterators, `fmt`, and `lint`.
 10. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
    tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.

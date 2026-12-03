@@ -752,6 +752,9 @@ struct FnSig<'a> {
     params: Vec<Ty>,
     ret: Ty,
     effects: Effects,
+    /// The traits each type parameter must implement (indices into
+    /// `Globals::traits`).
+    bounds: Vec<Vec<usize>>,
 }
 
 struct Globals<'a> {
@@ -761,6 +764,46 @@ struct Globals<'a> {
     ctors: HashMap<String, (usize, usize)>,
     fn_names: HashMap<String, usize>,
     sigs: Vec<FnSig<'a>>,
+    traits: Vec<TraitDef>,
+    trait_names: HashMap<String, usize>,
+    /// The methods and associated functions of each type: its own (`impl
+    /// Point`), those of the traits it implements, and their defaults.
+    methods: HashMap<(Head, String), usize>,
+    /// The traits each type implements: (trait, type) -> where.
+    impls: HashMap<(usize, Head), Span>,
+}
+
+struct TraitDef {
+    name: String,
+    /// Each method's function: its first type parameter is `Self`.
+    methods: Vec<(String, usize)>,
+}
+
+/// What methods are looked up by: a type without its type arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Head {
+    Int,
+    Float,
+    Char,
+    Bool,
+    Str,
+    Unit,
+    Adt(usize),
+}
+
+impl Head {
+    fn of(types: &Types, ty: Ty) -> Option<Head> {
+        Some(match types.kind(ty) {
+            TyKind::Int => Head::Int,
+            TyKind::Float => Head::Float,
+            TyKind::Char => Head::Char,
+            TyKind::Bool => Head::Bool,
+            TyKind::Str => Head::Str,
+            TyKind::Unit => Head::Unit,
+            TyKind::Adt(a, _) => Head::Adt(*a),
+            _ => return None,
+        })
+    }
 }
 
 /// Formats a type for error messages. `params` names the type parameters in scope.
@@ -975,6 +1018,278 @@ fn param_tys(types: &mut Types, n: usize) -> Vec<Ty> {
         .collect()
 }
 
+/// Fills in which types implement which traits, and the methods of each
+/// type, and checks each impl against its trait.
+fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(), CompileError> {
+    // Each `impl Trait for Type` block, by its span: (trait, type, the
+    // type's name, the methods it gives).
+    let mut blocks: HashMap<Span, (usize, Head, String, Vec<String>)> = HashMap::new();
+    let mut order = Vec::new();
+    for item in &program.items {
+        let Item::Impl(imp) = item else { continue };
+        let ptys = param_tys(types, imp.generics.len());
+        let self_ty = resolve_type(
+            types,
+            &g.adts,
+            &g.type_names,
+            &imp.package,
+            &imp.generics,
+            &[],
+            &ptys,
+            &imp.self_ty,
+        )?;
+        let Some(head) = Head::of(types, self_ty) else {
+            return Err(CompileError::new(
+                imp.self_ty.span(),
+                "methods can be defined for named types only, not for a type parameter or a function type",
+            ));
+        };
+        for traits in &imp.bounds {
+            for (name, span) in traits {
+                if find(&g.trait_names, &imp.package, name).is_none() {
+                    return Err(CompileError::new(*span, format!("unknown trait '{name}'")));
+                }
+            }
+        }
+        let Some((trait_name, tspan)) = &imp.trait_name else {
+            continue;
+        };
+        let Some(&ti) = find(&g.trait_names, &imp.package, trait_name) else {
+            let why = hidden(trait_name, |n| g.trait_names.contains_key(n));
+            return Err(CompileError::new(
+                *tspan,
+                format!("unknown trait '{trait_name}'{why}"),
+            ));
+        };
+        let tname = show(types, &g.adts, &imp.generics, self_ty);
+        if let Some(first) = g.impls.insert((ti, head), imp.span) {
+            return Err(CompileError::new(
+                imp.span,
+                format!(
+                    "trait '{}' is already implemented for type {tname} (line {})",
+                    g.traits[ti].name, first.line
+                ),
+            ));
+        }
+        blocks.insert(imp.span, (ti, head, tname, Vec::new()));
+        order.push(imp.span);
+    }
+    let in_trait: std::collections::HashSet<usize> = g
+        .traits
+        .iter()
+        .flat_map(|t| t.methods.iter().map(|(_, fi)| *fi))
+        .collect();
+    for fi in 0..g.sigs.len() {
+        let decl = g.sigs[fi].decl;
+        let Some(owner) = &decl.owner else { continue };
+        if in_trait.contains(&fi) {
+            continue;
+        }
+        let ptys = param_tys(types, decl.generics.len());
+        let self_ty = resolve_type(
+            types,
+            &g.adts,
+            &g.type_names,
+            &decl.package,
+            &decl.generics,
+            &decl.effect_params,
+            &ptys,
+            &owner.self_ty,
+        )?;
+        let Some(head) = Head::of(types, self_ty) else {
+            return Err(CompileError::new(
+                owner.self_ty.span(),
+                "methods can be defined for named types only, not for a type parameter or a function type",
+            ));
+        };
+        let tname = show(types, &g.adts, &decl.generics, self_ty);
+        if g.methods.insert((head, owner.method.clone()), fi).is_some() {
+            return Err(CompileError::new(
+                decl.span,
+                format!(
+                    "method '{}' is defined twice for type {tname}",
+                    owner.method
+                ),
+            ));
+        }
+        let Some((ti, _, _, given)) = blocks.get_mut(&owner.impl_span) else {
+            continue;
+        };
+        let ti = *ti;
+        given.push(owner.method.clone());
+        let trait_ = &g.traits[ti];
+        let Some(&(_, tfi)) = trait_.methods.iter().find(|(m, _)| *m == owner.method) else {
+            let names: Vec<String> = trait_
+                .methods
+                .iter()
+                .map(|(m, _)| format!("'{m}'"))
+                .collect();
+            return Err(CompileError::new(
+                decl.span,
+                format!(
+                    "trait '{}' has no method '{}'; it has {}",
+                    trait_.name,
+                    owner.method,
+                    names.join(", ")
+                ),
+            ));
+        };
+        // The trait's signature, with `Self` as this type.
+        let want = &g.sigs[tfi];
+        let (want_params, want_ret, want_effects) = (want.params.clone(), want.ret, want.effects);
+        let want_params: Vec<Ty> = want_params
+            .iter()
+            .map(|p| types.subst(*p, &[self_ty]))
+            .collect();
+        let want_ret = types.subst(want_ret, &[self_ty]);
+        let got = &g.sigs[fi];
+        if want_params != got.params
+            || want_ret != got.ret
+            || !got.effects.minus(want_effects).is_empty()
+        {
+            let generics = &decl.generics;
+            let mut sig = format!(
+                "fn {}({})",
+                owner.method,
+                want_params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| if i == 0 && owner.has_self {
+                        "self".to_string()
+                    } else {
+                        show(types, &g.adts, generics, *t)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            if want_ret != Types::UNIT {
+                sig += &format!(" -> {}", show(types, &g.adts, generics, want_ret));
+            }
+            if !want_effects.is_empty() {
+                sig += &format!(" with {want_effects}");
+            }
+            return Err(CompileError::new(
+                decl.span,
+                format!(
+                    "method '{}' does not match its declaration in trait '{}': expected `{sig}`",
+                    owner.method, g.traits[ti].name
+                ),
+            ));
+        }
+    }
+    // What a block leaves out: a default, or an error.
+    for span in order {
+        let (ti, head, tname, given) = &blocks[&span];
+        for (m, tfi) in g.traits[*ti].methods.clone() {
+            if given.contains(&m) {
+                continue;
+            }
+            let decl = g.sigs[tfi].decl;
+            if decl.owner.as_ref().is_some_and(|o| o.required) {
+                return Err(CompileError::new(
+                    span,
+                    format!(
+                        "the impl of trait '{}' for type {tname} is missing the method '{m}'",
+                        g.traits[*ti].name
+                    ),
+                ));
+            }
+            g.methods.entry((*head, m)).or_insert(tfi);
+        }
+    }
+    Ok(())
+}
+
+/// Adds a function's signature to the globals; returns its index.
+fn add_sig<'a>(
+    g: &mut Globals<'a>,
+    types: &mut Types,
+    f: &'a FnDecl,
+) -> Result<usize, CompileError> {
+    if f.owner.is_none()
+        && (Builtin::ALL.iter().any(|b| b.source_name() == f.name)
+            || f.name == "assert"
+            || f.name == "assert_eq"
+            || f.name == "chan")
+    {
+        return Err(CompileError::new(
+            f.span,
+            format!("'{}' is a builtin function", f.name),
+        ));
+    }
+    let ptys = param_tys(types, f.generics.len());
+    let params = f
+        .params
+        .iter()
+        .map(|p| {
+            resolve_type(
+                types,
+                &g.adts,
+                &g.type_names,
+                &f.package,
+                &f.generics,
+                &f.effect_params,
+                &ptys,
+                &p.ty,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let ret = match &f.ret {
+        Some(t) => resolve_type(
+            types,
+            &g.adts,
+            &g.type_names,
+            &f.package,
+            &f.generics,
+            &f.effect_params,
+            &ptys,
+            t,
+        )?,
+        None => Types::UNIT,
+    };
+    let mut effects = Effects::NONE;
+    for (name, span) in &f.effects {
+        let e = resolve_effect(name, &f.effect_params, *span)?;
+        if effects.union(e) == effects {
+            return Err(CompileError::new(
+                *span,
+                format!("capability '{name}' is listed twice"),
+            ));
+        }
+        effects = effects.union(e);
+    }
+    let mut bounds = Vec::new();
+    for traits in &f.bounds {
+        let mut found = Vec::new();
+        for (name, span) in traits {
+            let Some(&ti) = find(&g.trait_names, &f.package, name) else {
+                let why = hidden(name, |n| g.trait_names.contains_key(n));
+                return Err(CompileError::new(
+                    *span,
+                    format!("unknown trait '{name}'{why}"),
+                ));
+            };
+            found.push(ti);
+        }
+        bounds.push(found);
+    }
+    // Methods are found through their type, not by name.
+    if f.owner.is_none() && g.fn_names.insert(f.name.clone(), g.sigs.len()).is_some() {
+        return Err(CompileError::new(
+            f.span,
+            format!("function '{}' is defined twice", f.name),
+        ));
+    }
+    g.sigs.push(FnSig {
+        decl: f,
+        params,
+        ret,
+        effects,
+        bounds,
+    });
+    Ok(g.sigs.len() - 1)
+}
+
 pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     let mut types = Types::new();
     let mut sites = Sites::default();
@@ -985,6 +1300,10 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         ctors: HashMap::new(),
         fn_names: HashMap::new(),
         sigs: Vec::new(),
+        traits: Vec::new(),
+        trait_names: HashMap::new(),
+        methods: HashMap::new(),
+        impls: HashMap::new(),
     };
     g.type_names.insert("Task".to_string(), TASK);
     g.adts.push(AdtDef {
@@ -1064,7 +1383,21 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                     variants: Vec::new(),
                 },
             ),
-            Item::Fn(_) => continue,
+            Item::Trait(t) => {
+                if find(&g.trait_names, &t.package, &t.name).is_some() {
+                    return Err(CompileError::new(
+                        t.span,
+                        format!("trait '{}' is defined twice", t.name),
+                    ));
+                }
+                g.trait_names.insert(t.name.clone(), g.traits.len());
+                g.traits.push(TraitDef {
+                    name: t.name.clone(),
+                    methods: Vec::new(),
+                });
+                continue;
+            }
+            Item::Fn(_) | Item::Impl(_) => continue,
         };
         if matches!(
             name.as_str(),
@@ -1168,77 +1501,32 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 g.adts[idx].kind = AdtKind::Enum { variants };
             }
             Item::Fn(f) => {
-                if Builtin::ALL.iter().any(|b| b.source_name() == f.name)
-                    || f.name == "assert"
-                    || f.name == "assert_eq"
-                    || f.name == "chan"
-                {
-                    return Err(CompileError::new(
-                        f.span,
-                        format!("'{}' is a builtin function", f.name),
-                    ));
-                }
-                let ptys = param_tys(&mut types, f.generics.len());
-                let params = f
-                    .params
-                    .iter()
-                    .map(|p| {
-                        resolve_type(
-                            &mut types,
-                            &g.adts,
-                            &g.type_names,
-                            &f.package,
-                            &f.generics,
-                            &f.effect_params,
-                            &ptys,
-                            &p.ty,
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let ret = match &f.ret {
-                    Some(t) => resolve_type(
-                        &mut types,
-                        &g.adts,
-                        &g.type_names,
-                        &f.package,
-                        &f.generics,
-                        &f.effect_params,
-                        &ptys,
-                        t,
-                    )?,
-                    None => Types::UNIT,
-                };
-                let mut effects = Effects::NONE;
-                for (name, span) in &f.effects {
-                    let e = resolve_effect(name, &f.effect_params, *span)?;
-                    if effects.union(e) == effects {
+                add_sig(&mut g, &mut types, f)?;
+            }
+            Item::Impl(_) => {}
+            Item::Trait(t) => {
+                let ti = g.trait_names[&t.name];
+                for f in &t.methods {
+                    let fi = add_sig(&mut g, &mut types, f)?;
+                    let name = f.owner.as_ref().expect("a trait method").method.clone();
+                    if g.traits[ti].methods.iter().any(|(m, _)| *m == name) {
                         return Err(CompileError::new(
-                            *span,
-                            format!("capability '{name}' is listed twice"),
+                            f.span,
+                            format!("method '{name}' is declared twice in trait '{}'", t.name),
                         ));
                     }
-                    effects = effects.union(e);
+                    g.traits[ti].methods.push((name, fi));
                 }
-                if g.fn_names.insert(f.name.clone(), g.sigs.len()).is_some() {
-                    return Err(CompileError::new(
-                        f.span,
-                        format!("function '{}' is defined twice", f.name),
-                    ));
-                }
-                g.sigs.push(FnSig {
-                    decl: f,
-                    params,
-                    ret,
-                    effects,
-                });
             }
         }
     }
+    link_impls(&mut g, &mut types, program)?;
 
     // Check generic functions once with abstract type parameters, so errors are
     // reported even for functions that are never instantiated.
     for (i, sig) in g.sigs.iter().enumerate() {
-        if !sig.decl.generics.is_empty() {
+        // A trait's method without a body has nothing to check.
+        if !sig.decl.generics.is_empty() && !sig.decl.owner.as_ref().is_some_and(|o| o.required) {
             let args = param_tys(&mut types, sig.decl.generics.len());
             FnChecker::new(&g, &mut types, &mut sites, &mut holes, i, args, false).check()?;
         }
@@ -1664,6 +1952,8 @@ struct FnChecker<'g, 'a> {
     vars: Vec<Option<Ty>>,
     /// Calls to user functions: (function index, type arguments).
     pending: Vec<(usize, Vec<Ty>, Span)>,
+    /// The traits each of the function's type parameters implements.
+    bounds: Vec<Vec<usize>>,
 }
 
 impl<'g, 'a> FnChecker<'g, 'a> {
@@ -1704,6 +1994,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             closures: Vec::new(),
             vars: Vec::new(),
             pending: Vec::new(),
+            bounds: sig.bounds.clone(),
         }
     }
 
@@ -1837,6 +2128,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut pending = Vec::new();
         for (fi, args, span) in std::mem::take(&mut self.pending) {
             let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
+            for (i, traits) in self.g.sigs[fi].bounds.iter().enumerate() {
+                for &ti in traits {
+                    if !self.implements(args[i], ti) {
+                        let n = self.name(args[i]);
+                        let callee = &self.g.sigs[fi].decl;
+                        let who = match &callee.owner {
+                            Some(o) => format!("the method '{}'", o.method),
+                            None => format!("'{}'", callee.name),
+                        };
+                        let param = &callee.generics[i];
+                        let tr = &self.g.traits[ti].name;
+                        let hint = if matches!(self.types.kind(args[i]), TyKind::Param(_)) {
+                            format!(
+                                "; add the bound to this function's type parameter: `[{n}: {tr}]`"
+                            )
+                        } else {
+                            format!("; add `impl {tr} for {n} {{ ... }}`")
+                        };
+                        return self.err(
+                            span,
+                            format!("type {n} does not implement trait '{tr}', which {who} needs for {param}{hint}"),
+                        );
+                    }
+                }
+            }
             if self.concrete && !args.iter().all(|a| self.types.is_concrete(*a)) {
                 return self.err(
                     span,
@@ -2123,10 +2439,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             });
         }
         if t != Types::INT && t != Types::BOOL {
+            // By `Show`.
+            if let Some(fi) = self.find_method(t, "to_string") {
+                let text = self.call_checked(fi, vec![e], span)?;
+                self.expect(Types::STRING, &text, span)?;
+                return Ok(text);
+            }
             let n = self.name(t);
             return self.err(
                 span,
-                format!("cannot turn a {n} into text yet (only Int, Float, Char, Bool and String)"),
+                format!("cannot turn a {n} into text: it does not implement trait 'Show'; add `impl Show for {n} {{ fn to_string(self) -> String = ... }}`"),
             );
         }
         Ok(TExpr {
@@ -2359,6 +2681,103 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         (needed, ret)
     }
 
+    /// Whether `ty` implements trait `ti`: a type parameter by its bounds, a
+    /// type by an impl. Types not yet known pass (they are checked once the
+    /// function is instantiated).
+    fn implements(&self, ty: Ty, ti: usize) -> bool {
+        match self.types.kind(ty) {
+            TyKind::Param(j) => self
+                .bounds
+                .get(*j as usize)
+                .is_some_and(|b| b.contains(&ti)),
+            TyKind::Var(_) => true,
+            _ => Head::of(self.types, ty).is_some_and(|h| self.g.impls.contains_key(&(ti, h))),
+        }
+    }
+
+    /// The method `name` of values of type `ty`: from an impl or a trait's
+    /// default, or for a type parameter, from the traits it is bounded by.
+    fn find_method(&self, ty: Ty, name: &str) -> Option<usize> {
+        let fi = match self.types.kind(ty) {
+            TyKind::Param(j) => self.bounds.get(*j as usize)?.iter().find_map(|&ti| {
+                self.g.traits[ti]
+                    .methods
+                    .iter()
+                    .find(|(m, _)| m == name)
+                    .map(|(_, fi)| *fi)
+            })?,
+            _ => *self
+                .g
+                .methods
+                .get(&(Head::of(self.types, ty)?, name.to_string()))?,
+        };
+        let has_self = self.g.sigs[fi]
+            .decl
+            .owner
+            .as_ref()
+            .is_some_and(|o| o.has_self);
+        has_self.then_some(fi)
+    }
+
+    /// `Type.name(args)`: an associated function (one without `self`).
+    fn assoc_fn(&self, type_name: &str, name: &str) -> Option<usize> {
+        let head = match type_name {
+            "Int" => Head::Int,
+            "Float" => Head::Float,
+            "Char" => Head::Char,
+            "Bool" => Head::Bool,
+            "String" => Head::Str,
+            _ => Head::Adt(*find(&self.g.type_names, &self.decl.package, type_name)?),
+        };
+        let fi = *self.g.methods.get(&(head, name.to_string()))?;
+        let has_self = self.g.sigs[fi]
+            .decl
+            .owner
+            .as_ref()
+            .is_some_and(|o| o.has_self);
+        (!has_self).then_some(fi)
+    }
+
+    /// A call of the user function `fi` with checked arguments (an operator
+    /// turned into a method call: `a == b` is `a.eq(b)`).
+    fn call_checked(
+        &mut self,
+        fi: usize,
+        all: Vec<TExpr>,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let sig = &self.g.sigs[fi];
+        let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
+        let (sparams, sret) = (sig.params.clone(), sig.ret);
+        let params: Vec<Ty> = sparams
+            .iter()
+            .map(|p| self.types.subst(*p, &targs))
+            .collect();
+        let ret = self.types.subst(sret, &targs);
+        for (p, a) in params.iter().zip(&all) {
+            self.expect(*p, a, span)?;
+        }
+        let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
+        let name = self.g.sigs[fi].decl.name.clone();
+        self.require(needed, &name, span)?;
+        self.pending.push((fi, targs, span));
+        Ok(TExpr {
+            kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
+            ty: ret,
+            span,
+        })
+    }
+
+    /// Whether a comparison of values of type `ty` goes through a trait
+    /// (`Ord`): it is not a number or a character.
+    fn by_trait(&mut self, ty: Ty) -> bool {
+        let t = self.shallow(ty);
+        matches!(
+            self.types.kind(t),
+            TyKind::Adt(..) | TyKind::Param(_) | TyKind::Str | TyKind::Bool | TyKind::Unit
+        )
+    }
+
     /// The function `name` refers to in the function being checked.
     fn find_fn(&self, name: &str) -> Option<usize> {
         find(&self.g.fn_names, &self.decl.package, name).copied()
@@ -2395,6 +2814,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let fi = self.prelude_fn(name).expect("a prelude function");
+        self.call_method(fi, obj, method, args, span)
+    }
+
+    /// `obj.method(args)` as a call of the function `fi(obj, args)`.
+    fn call_method(
+        &mut self,
+        fi: usize,
+        obj: TExpr,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
         let sig = &self.g.sigs[fi];
         let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
         let (sparams, sret) = (sig.params.clone(), sig.ret);
@@ -2813,6 +3244,30 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         self.expect(t, &rhs, span)?;
                         t
                     }
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if self.by_trait(lhs.ty) => {
+                        // `a < b` is `a.compare(b) < 0`, by `Ord`.
+                        self.expect(lhs.ty, &rhs, span)?;
+                        let t = self.known(lhs.ty, span)?;
+                        let Some(fi) = self.find_method(t, "compare") else {
+                            let n = self.name(t);
+                            return self.err(
+                                span,
+                                format!("`{}` needs type {n} to implement trait 'Ord'; add `impl Ord for {n} {{ fn compare(self, other: {n}) -> Int = ... }}` (negative, zero or positive)", op.symbol()),
+                            );
+                        };
+                        let cmp = self.call_checked(fi, vec![lhs, rhs], span)?;
+                        self.expect(Types::INT, &cmp, span)?;
+                        let zero = TExpr {
+                            kind: TExprKind::Int(0),
+                            ty: Types::INT,
+                            span,
+                        };
+                        return Ok(TExpr {
+                            kind: TExprKind::Binary(*op, Box::new(cmp), Box::new(zero)),
+                            ty: Types::BOOL,
+                            span,
+                        });
+                    }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let t = self.numeric(&lhs, &rhs);
                         self.expect(t, &lhs, span)?;
@@ -2828,11 +3283,24 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             && t != Types::BOOL
                             && t != Types::STRING
                         {
-                            let n = self.name(t);
-                            return self.err(
+                            // `a == b` is `a.eq(b)`, by `Eq`.
+                            let Some(fi) = self.find_method(t, "eq") else {
+                                let n = self.name(t);
+                                return self.err(
+                                    span,
+                                    format!("`{}` needs type {n} to implement trait 'Eq'; add `impl Eq for {n} {{ fn eq(self, other: {n}) -> Bool = ... }}`", op.symbol()),
+                                );
+                            };
+                            let eq = self.call_checked(fi, vec![lhs, rhs], span)?;
+                            self.expect(Types::BOOL, &eq, span)?;
+                            if *op == BinOp::Eq {
+                                return Ok(eq);
+                            }
+                            return Ok(TExpr {
+                                kind: TExprKind::Unary(UnOp::Not, Box::new(eq)),
+                                ty: Types::BOOL,
                                 span,
-                                format!("`==` and `!=` are not supported for type {n} yet"),
-                            );
+                            });
                         }
                         Types::BOOL
                     }
@@ -2889,9 +3357,35 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     ty,
                 )
             }
+            ExprKind::Method(obj, method, args)
+                if let ExprKind::Ctor(type_name, none) = &obj.kind
+                    && none.is_empty()
+                    && let Some(fi) = self.assoc_fn(type_name, method) =>
+            {
+                let sig = &self.g.sigs[fi];
+                let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
+                let (sparams, sret) = (sig.params.clone(), sig.ret);
+                let params: Vec<Ty> = sparams
+                    .iter()
+                    .map(|p| self.types.subst(*p, &targs))
+                    .collect();
+                let ret = self.types.subst(sret, &targs);
+                let open = self.open_params(&params);
+                let all = self.args(method, &open, args, span)?;
+                let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
+                self.require(needed, method, span)?;
+                self.pending.push((fi, targs, span));
+                (
+                    TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
+                    ret,
+                )
+            }
             ExprKind::Method(obj, method, args) => {
                 let obj = self.expr(obj)?;
                 let oty = self.known(obj.ty, span)?;
+                if let Some(fi) = self.find_method(oty, method) {
+                    return self.call_method(fi, obj, method, args, span);
+                }
                 let primitive = oty == Types::INT
                     || oty == Types::FLOAT
                     || oty == Types::CHAR
@@ -3076,10 +3570,24 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     TyKind::Adt(a, xs) if *a == TASK || *a == CHAN => (*a, xs.clone()),
                     _ => {
                         let n = self.name(oty);
-                        return self.err(
-                            span,
-                            format!("type {n} has no method '{method}' (only built-in types have methods until traits arrive)"),
-                        );
+                        // A trait that has the method, to suggest.
+                        let has = self
+                            .g
+                            .traits
+                            .iter()
+                            .find(|t| t.methods.iter().any(|(m, _)| m == method))
+                            .map(|t| t.name.clone());
+                        let hint = match (self.types.kind(oty), has) {
+                            (TyKind::Param(_), Some(t)) => {
+                                format!("; to call it, bound the type parameter: `[{n}: {t}]`")
+                            }
+                            (TyKind::Param(_), None) => String::new(),
+                            (_, Some(t)) => {
+                                format!("; trait '{t}' has it: add `impl {t} for {n} {{ ... }}`")
+                            }
+                            (_, None) => format!("; methods are defined in `impl {n} {{ ... }}`"),
+                        };
+                        return self.err(span, format!("type {n} has no method '{method}'{hint}"));
                     }
                 };
                 let obj = Box::new(obj);
@@ -3571,24 +4079,33 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let t = self.fresh();
         let args = self.args(name, &[t, t], args, span)?;
         let t = self.known(t, span)?;
-        if ![
+        let primitive = [
             Types::INT,
             Types::FLOAT,
             Types::CHAR,
             Types::BOOL,
             Types::STRING,
         ]
-        .contains(&t)
-        {
-            let n = self.name(t);
-            return self.err(
-                span,
-                format!(
-                    "assert_eq does not support type {n} yet (only Int, Float, Char, Bool and String)"
-                ),
-            );
-        }
-        let ty_name = self.name(t);
+        .contains(&t);
+        // Other types compare by `Eq`, and show their values by `Show`: the
+        // site then says `shown` (the values are their text), or `unshown`.
+        let (eq, show) = if primitive {
+            (None, None)
+        } else {
+            let Some(eq) = self.find_method(t, "eq") else {
+                let n = self.name(t);
+                return self.err(
+                    span,
+                    format!("assert_eq needs type {n} to implement trait 'Eq'; add `impl Eq for {n} {{ fn eq(self, other: {n}) -> Bool = ... }}`"),
+                );
+            };
+            (Some(eq), self.find_method(t, "to_string"))
+        };
+        let ty_name = match (eq, show) {
+            (None, _) => self.name(t),
+            (Some(_), Some(_)) => "shown".to_string(),
+            (Some(_), None) => "unshown".to_string(),
+        };
         let site = self
             .sites
             .id(SiteKind::AssertEq, &self.decl.name, &ty_name, span);
@@ -3604,20 +4121,37 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             });
             temps.push(l);
         }
-        let cond = TExpr {
-            kind: TExprKind::Binary(
-                BinOp::Eq,
-                Box::new(local(temps[0], t)),
-                Box::new(local(temps[1], t)),
-            ),
-            ty: Types::BOOL,
-            span,
+        let cond = match eq {
+            None => TExpr {
+                kind: TExprKind::Binary(
+                    BinOp::Eq,
+                    Box::new(local(temps[0], t)),
+                    Box::new(local(temps[1], t)),
+                ),
+                ty: Types::BOOL,
+                span,
+            },
+            Some(fi) => {
+                let all = vec![local(temps[0], t), local(temps[1], t)];
+                self.call_checked(fi, all, span)?
+            }
+        };
+        let values = match (eq, show) {
+            (None, _) => temps.iter().map(|l| local(*l, t)).collect(),
+            (Some(_), Some(fi)) => {
+                let mut out = Vec::new();
+                for l in &temps {
+                    out.push(self.call_checked(fi, vec![local(*l, t)], span)?);
+                }
+                out
+            }
+            (Some(_), None) => Vec::new(),
         };
         let check = TExpr {
             kind: TExprKind::Assert {
                 site,
                 cond: Box::new(cond),
-                values: temps.iter().map(|l| local(*l, t)).collect(),
+                values,
             },
             ty: Types::UNIT,
             span,

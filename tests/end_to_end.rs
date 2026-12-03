@@ -902,7 +902,7 @@ fn test_errors() {
     assert!(err.contains("which 'test \"x\"' does not declare"), "{err}");
     assert!(
         compile_err("fn f() -> Int { assert_eq(Nil, Nil); 1 }\nenum L { Nil }")
-            .contains("assert_eq does not support type L")
+            .contains("assert_eq needs type L to implement trait 'Eq'")
     );
     assert!(compile_err("fn assert(x: Bool) { }").contains("builtin"));
     assert!(
@@ -1691,7 +1691,8 @@ fn strings() {
 #[test]
 fn string_errors() {
     assert!(compile_err(r#"fn f() -> Int = "a" + 1"#).contains("expected String, found Int"));
-    assert!(compile_err(r#"fn f() -> Bool = "a" < "b""#).contains("expected Int"));
+    // Strings compare by `Ord`; both sides must be strings.
+    assert!(compile_err(r#"fn f() -> Bool = "a" < 1"#).contains("expected String, found Int"));
     assert!(
         compile_err(r#"fn f() -> Int = "a".size()"#)
             .contains("type String has no method 'size'; it has len(), find(s)")
@@ -1709,7 +1710,7 @@ fn string_errors() {
             r#"enum E { A }
 fn f() -> String = "${A}""#
         )
-        .contains("cannot turn a E into text yet")
+        .contains("cannot turn a E into text: it does not implement trait 'Show'")
     );
 }
 
@@ -3843,4 +3844,275 @@ pub fn main() with Stdio {
 "#;
     let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
     assert_eq!(out, ["mine", "2"]);
+}
+
+fn lines(src: &str) -> Vec<String> {
+    printed(src).iter().map(|v| v.to_string()).collect()
+}
+
+#[test]
+fn traits_impls_and_bounds() {
+    let src = r#"
+trait Describe {
+  fn describe(self) -> String
+  fn shout(self) -> String = self.describe() + "!"
+}
+
+struct Point { x: Int, y: Int }
+
+impl Point {
+  fn origin() -> Point = Point { x: 0, y: 0 }
+  fn plus(self, other: Self) -> Self = Point { x: self.x + other.x, y: self.y + other.y }
+}
+
+impl Describe for Point {
+  fn describe(self) -> String = "point ${self.x},${self.y}"
+}
+
+enum Shape { Circle(Int), Square(Int) }
+
+impl Describe for Shape {
+  fn describe(self) -> String = match self {
+    Circle(r) => "circle ${r}"
+    Square(s) => "square ${s}"
+  }
+  fn shout(self) -> String = "SHAPE"
+}
+
+struct Box[T] { item: T }
+
+impl[T: Describe] Describe for Box[T] {
+  fn describe(self) -> String = "box of " + self.item.describe()
+}
+
+fn all[T: Describe](xs: List[T]) -> String = xs.map(fn(x: T) -> String { x.describe() }).join("; ")
+
+pub fn main() with Stdio {
+  let p = Point.origin().plus(Point { x: 1, y: 2 })
+  print(p.describe())
+  print(p.shout())
+  print(Circle(3).shout())
+  print(Box { item: Square(2) }.shout())
+  print(all([Point { x: 1, y: 1 }, p]))
+  print(all([Box { item: p }]))
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "point 1,2",
+            "point 1,2!",
+            "SHAPE",
+            "box of square 2!",
+            "point 1,1; point 1,2",
+            "box of point 1,2"
+        ]
+    );
+}
+
+#[test]
+fn operators_and_interpolation_use_eq_ord_and_show() {
+    let src = r#"
+struct Card { rank: Int, suit: String }
+
+impl Eq for Card { fn eq(self, o: Card) -> Bool = self.rank == o.rank && self.suit == o.suit }
+impl Ord for Card { fn compare(self, o: Card) -> Int = self.rank.compare(o.rank) }
+impl Show for Card { fn to_string(self) -> String = "${self.rank}${self.suit}" }
+
+fn largest[T: Ord](xs: List[T], first: T) -> T = xs.fold(first, fn(m: T, x: T) -> T { m.max(x) })
+
+fn sort[T: Ord](xs: List[T]) -> List[T] = match xs {
+  Nil => Nil
+  Cons(p, rest) => append_all(sort(rest.filter(fn(x: T) -> Bool { x < p })), Cons(p, sort(rest.filter(fn(x: T) -> Bool { x >= p }))))
+}
+
+fn append_all[T](xs: List[T], ys: List[T]) -> List[T] = match xs {
+  Nil => ys
+  Cons(x, rest) => Cons(x, append_all(rest, ys))
+}
+
+pub fn main() with Stdio {
+  let hand = [Card { rank: 10, suit: "♠" }, Card { rank: 3, suit: "♥" }, Card { rank: 12, suit: "♦" }]
+  print("${hand}")
+  print("${sort(hand)}")
+  print("max ${largest(hand, Card { rank: 0, suit: "" })}")
+  print("${hand.get(1)} ${hand.get(9)}")
+  print("${[1, 2] == [1, 2]} ${[1, 2] != [1, 3]} ${Some("a") == Some("a")} ${[[1], [2, 3]]}")
+  print("${"apple" < "banana"} ${"b" < "a"} ${[1, 2] < [1, 3]} ${"é" > "e"}")
+  print("${Card { rank: 3, suit: "♥" } == Card { rank: 3, suit: "♥" }} ${3.min(5)} ${"x".max("y")}")
+  let r: Result[Int, String] = Err("bad")
+  print("${r} ${sort(["pear", "fig", "apple"])}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "[10♠, 3♥, 12♦]",
+            "[3♥, 10♠, 12♦]",
+            "max 12♦",
+            "Some(3♥) None",
+            "true true true [[1], [2, 3]]",
+            "true false true true",
+            "true 3 y",
+            "Err(bad) [apple, fig, pear]"
+        ]
+    );
+}
+
+#[test]
+fn trait_errors() {
+    let base = r#"
+trait Describe {
+  fn describe(self) -> String
+  fn shout(self) -> String = self.describe() + "!"
+}
+struct P { x: Int }
+"#;
+    let err = |rest: &str| compile_err(&format!("{base}{rest}"));
+    assert!(
+        err("impl Describe for P {}")
+            .contains("the impl of trait 'Describe' for type P is missing the method 'describe'")
+    );
+    assert!(err("impl Describe for P { fn describe(self) -> Int = 1 }")
+        .contains("method 'describe' does not match its declaration in trait 'Describe': expected `fn describe(self) -> String`"));
+    assert!(
+        err(r#"impl Describe for P { fn describ(self) -> String = "" }"#)
+            .contains("trait 'Describe' has no method 'describ'; it has 'describe', 'shout'")
+    );
+    assert!(err("impl Describe for P { fn describe(self) -> String = \"\" }\nimpl Describe for P { fn describe(self) -> String = \"\" }")
+        .contains("trait 'Describe' is already implemented for type P (line 7)"));
+    assert!(err("fn f[T](x: T) -> String = x.describe()").contains(
+        "type T has no method 'describe'; to call it, bound the type parameter: `[T: Describe]`"
+    ));
+    assert!(err("fn f[T: Describe](x: T) -> String = x.describe()\npub fn main() { let _ = f(P { x: 1 }) }")
+        .contains("type P does not implement trait 'Describe', which 'f' needs for T; add `impl Describe for P { ... }`"));
+    assert!(
+        err("fn f[T: Describe](x: T) -> String = x.describe()\nfn g[U](x: U) -> String = f(x)")
+            .contains("add the bound to this function's type parameter: `[U: Describe]`")
+    );
+    assert!(
+        err("pub fn main() { let _ = P { x: 1 } == P { x: 2 } }")
+            .contains("`==` needs type P to implement trait 'Eq'")
+    );
+    assert!(
+        err("pub fn main() { let _ = P { x: 1 } < P { x: 2 } }")
+            .contains("`<` needs type P to implement trait 'Ord'")
+    );
+    assert!(err("fn g[T: Nope](x: T) = ()").contains("unknown trait 'Nope'"));
+    assert!(
+        err("impl P { fn a(self) = ()\n fn a(self) = () }")
+            .contains("method 'a' is defined twice for type P")
+    );
+    assert!(
+        err("fn f(p: P) = p.nope()")
+            .contains("type P has no method 'nope'; methods are defined in `impl P { ... }`")
+    );
+    assert!(
+        err("fn f(p: P) -> String = p.describe()")
+            .contains("trait 'Describe' has it: add `impl Describe for P { ... }`")
+    );
+    assert!(err("fn f(self: Int) = ()").contains("`self` is the first parameter of a method"));
+}
+
+#[test]
+fn traits_across_packages() {
+    let dir = std::env::temp_dir().join(format!("ayu-traits-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("shapes")).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"t\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("shapes/s.ayu"),
+        r#"
+pub trait Area {
+  fn area(self) -> Float
+  fn bigger(self, than: Float) -> Bool = self.area() > than
+}
+
+pub struct Sq { side: Float }
+
+impl Area for Sq { fn area(self) -> Float = self.side * self.side }
+impl Show for Sq { fn to_string(self) -> String = "Sq(${self.side})" }
+impl Sq { fn unit() -> Sq = Sq { side: 1.0 } }
+
+struct Hidden { x: Int }
+pub fn total[T: Area](xs: List[T]) -> Float = xs.fold(0.0, fn(a: Float, s: T) -> Float { a + s.area() })
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.ayu"),
+        r#"
+import "shapes"
+
+struct Disc { r: Float }
+impl shapes.Area for Disc { fn area(self) -> Float = 3.0 * self.r * self.r }
+
+fn show_all[T: shapes.Area + Show](xs: List[T]) -> String = xs.map(fn(x: T) -> String { "${x}=${x.area()}" }).join(" ")
+
+pub fn main() with Stdio {
+  let sq = shapes.Sq { side: 2.0 }
+  print("${sq} ${sq.area()} ${sq.bigger(3.0)} ${shapes.Sq.unit()}")
+  print(shapes.total([Disc { r: 1.0 }, Disc { r: 2.0 }]))
+  print(show_all([sq, shapes.Sq.unit()]))
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["run", dir.join("main.ayu").to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        out,
+        "Sq(2.0) 4.0 true Sq(1.0)\n15.0\nSq(2.0)=4.0 Sq(1.0)=1.0\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn assert_eq_compares_by_eq_and_shows_by_show() {
+    let dir = std::env::temp_dir().join(format!("ayu-assert-eq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.ayu");
+    std::fs::write(
+        &file,
+        r#"
+struct P { x: Int }
+impl Eq for P { fn eq(self, o: P) -> Bool = self.x == o.x }
+test "same" { assert_eq([Some(1)], [Some(1)]) }
+test "lists" { assert_eq([1, 2], [1, 3]) }
+test "unshown" { assert_eq(P { x: 1 }, P { x: 2 }) }
+"#,
+    )
+    .unwrap();
+    let (ok, out, _) = ayu_cli(&["test", file.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(out.contains("ok    same"), "{out}");
+    assert!(out.contains("left = [1, 2], right = [1, 3]"), "{out}");
+    assert!(
+        out.contains("the two sides differ (implement Show for their type to see them)"),
+        "{out}"
+    );
+    assert!(
+        compile_err("struct Q { x: Int }\nfn f() { assert_eq(Q { x: 1 }, Q { x: 1 }) }")
+            .contains("assert_eq needs type Q to implement trait 'Eq'")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn example_traits() {
+    assert_eq!(
+        lines(&example("traits")),
+        [
+            "hand:   [Q♦, 3♥, 10♠]",
+            "sorted: [3♥, 10♠, Q♦]",
+            "points: 23",
+            "Q♦ beats 3♥: true",
+            "[apple, fig, pear] true Some(3)"
+        ]
+    );
 }

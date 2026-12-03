@@ -6,6 +6,10 @@ use crate::lexer::{Tok, Token};
 use std::collections::HashMap;
 
 type PResult<T> = Result<T, CompileError>;
+type Bounds = Vec<Vec<(String, Span)>>;
+
+/// The body of a trait method that has none: a hole no program can write.
+pub const TRAIT_NO_BODY: &str = " required";
 
 pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
     parse_in(tokens, src, "")
@@ -36,7 +40,11 @@ pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program>
     }
     let mut items = Vec::new();
     while p.peek() != &Tok::Eof {
-        items.push(p.item()?);
+        if matches!(p.peek(), Tok::Lower(w) if w == "impl") {
+            items.extend(p.impl_decl()?);
+        } else {
+            items.push(p.item()?);
+        }
         p.skip_semis();
     }
     Ok(Program { imports, items })
@@ -306,9 +314,11 @@ impl Parser<'_> {
         self.upper("a capability name such as Stdio")
     }
 
-    /// `[T, U, e]`: type parameters, then capability variables (lower-case).
-    fn fn_generics(&mut self) -> PResult<(Vec<String>, Vec<String>)> {
+    /// `[T: Show + Eq, U, e]`: type parameters with the traits they must
+    /// implement, then capability variables (lower-case).
+    fn fn_generics(&mut self) -> PResult<(Vec<String>, Bounds, Vec<String>)> {
         let mut types = Vec::new();
+        let mut bounds = Vec::new();
         let mut effects: Vec<String> = Vec::new();
         if self.eat(&Tok::LBracket) {
             loop {
@@ -318,10 +328,20 @@ impl Parser<'_> {
                         self.bump();
                         (n, &mut effects)
                     }
-                    _ => (
-                        self.upper("a type parameter or capability variable")?.0,
-                        &mut types,
-                    ),
+                    _ => {
+                        let (n, _) = self.upper("a type parameter or capability variable")?;
+                        let mut traits = Vec::new();
+                        if self.eat(&Tok::Colon) {
+                            loop {
+                                traits.push(self.trait_name()?);
+                                if !self.eat(&Tok::Plus) {
+                                    break;
+                                }
+                            }
+                        }
+                        bounds.push(traits);
+                        (n, &mut types)
+                    }
                 };
                 if list.contains(&name) {
                     return Err(CompileError::new(
@@ -345,7 +365,129 @@ impl Parser<'_> {
                 ),
             ));
         }
-        Ok((types, effects))
+        Ok((types, bounds, effects))
+    }
+
+    /// A trait's name: `Show`, or `pkg.Show` from an imported package.
+    fn trait_name(&mut self) -> PResult<(String, Span)> {
+        let package = self.package_prefix();
+        let (name, span) = self.upper("a trait name")?;
+        Ok(match package {
+            Some(path) => (format!("{path}.{name}"), span),
+            None => (name, span),
+        })
+    }
+
+    /// `impl[T: Show] Show for Box[T] { fn ... }` or `impl Point { fn ... }`:
+    /// each method becomes a function of its own (see [`Owner`]).
+    fn impl_decl(&mut self) -> PResult<Vec<Item>> {
+        let impl_span = self.bump().span;
+        let (generics, bounds, effects) = self.fn_generics()?;
+        if !effects.is_empty() {
+            return Err(CompileError::new(
+                impl_span,
+                "an impl takes type parameters only; capability variables go on its methods",
+            ));
+        }
+        let first = self.ty()?;
+        let (trait_name, self_ty) = if self.eat(&Tok::For) {
+            match first {
+                TypeExpr::Named(name, args, span) if args.is_empty() => {
+                    (Some((name, span)), self.ty()?)
+                }
+                other => {
+                    return Err(CompileError::new(
+                        other.span(),
+                        "expected a trait name before `for`",
+                    ));
+                }
+            }
+        } else {
+            (None, first)
+        };
+        let type_name = match &self_ty {
+            TypeExpr::Named(name, _, _) => name.clone(),
+            other => {
+                return Err(CompileError::new(
+                    other.span(),
+                    "methods can be defined for named types only",
+                ));
+            }
+        };
+        self.expect(Tok::LBrace, "'{'")?;
+        let mut methods = vec![Item::Impl(ImplDecl {
+            generics: generics.clone(),
+            bounds: bounds.clone(),
+            trait_name: trait_name.clone(),
+            self_ty: self_ty.clone(),
+            package: String::new(),
+            span: impl_span,
+        })];
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let mut f = self.fn_decl_in(Some(&self_ty), false)?;
+            let has_self = f.params.first().is_some_and(|p| p.name == "self");
+            f.owner = Some(Owner {
+                self_ty: self_ty.clone(),
+                trait_name: trait_name.clone(),
+                method: f.name.clone(),
+                has_self,
+                required: false,
+                impl_span,
+            });
+            f.name = format!("{type_name}.{}", f.name);
+            f.generics.splice(0..0, generics.iter().cloned());
+            f.bounds.splice(0..0, bounds.iter().cloned());
+            // Visibility comes from the type: a method is wherever its type is.
+            f.public = false;
+            methods.push(Item::Fn(f));
+            self.skip_separators();
+        }
+        self.bump();
+        Ok(methods)
+    }
+
+    /// `trait Show { fn to_string(self) -> String }`. A method's body, if it
+    /// has one, is its default.
+    fn trait_decl(&mut self) -> PResult<TraitDecl> {
+        let span = self.bump().span;
+        let (name, name_span) = self.upper("a trait name")?;
+        let self_ty = TypeExpr::Named("Self".to_string(), Vec::new(), name_span);
+        self.expect(Tok::LBrace, "'{'")?;
+        let mut methods = Vec::new();
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let mut f = self.fn_decl_in(Some(&self_ty), true)?;
+            if !f.generics.is_empty() {
+                return Err(CompileError::new(
+                    f.span,
+                    "a trait's methods cannot have type parameters of their own yet",
+                ));
+            }
+            let has_self = f.params.first().is_some_and(|p| p.name == "self");
+            let required = matches!(f.body.kind, ExprKind::Hole(ref h) if h == TRAIT_NO_BODY);
+            f.owner = Some(Owner {
+                self_ty: self_ty.clone(),
+                trait_name: Some((name.clone(), name_span)),
+                method: f.name.clone(),
+                has_self,
+                required,
+                impl_span: span,
+            });
+            f.name = format!("{name}.{}", f.name);
+            f.generics.insert(0, "Self".to_string());
+            f.bounds.insert(0, vec![(name.clone(), name_span)]);
+            methods.push(f);
+            self.skip_separators();
+        }
+        self.bump();
+        Ok(TraitDecl {
+            name,
+            public: false,
+            package: String::new(),
+            methods,
+            span,
+        })
     }
 
     fn generics(&mut self) -> PResult<Vec<String>> {
@@ -387,6 +529,13 @@ impl Parser<'_> {
                 e.public = true;
                 Ok(Item::Enum(e))
             }
+            Tok::Lower(w) if w == "trait" => self.trait_decl().map(Item::Trait),
+            Tok::Pub if matches!(self.peek_at(1), Tok::Lower(w) if w == "trait") => {
+                self.bump();
+                let mut t = self.trait_decl()?;
+                t.public = true;
+                Ok(Item::Trait(t))
+            }
             Tok::Pub | Tok::Fn => self.fn_decl().map(Item::Fn),
             Tok::Lower(w) if w == "import" => Err(CompileError::new(
                 self.span(),
@@ -395,7 +544,7 @@ impl Parser<'_> {
             Tok::Lower(w) if w == "test" && matches!(self.peek_at(1), Tok::Str(_)) => {
                 self.test_decl().map(Item::Fn)
             }
-            _ => Err(self.unexpected("'fn', 'struct', 'enum' or 'test'")),
+            _ => Err(self.unexpected("'fn', 'struct', 'enum', 'trait', 'impl' or 'test'")),
         }
     }
 
@@ -421,6 +570,8 @@ impl Parser<'_> {
             package: String::new(),
             name: format!("test {name:?}"),
             generics: Vec::new(),
+            bounds: Vec::new(),
+            owner: None,
             effect_params: Vec::new(),
             public: false,
             params: Vec::new(),
@@ -518,19 +669,52 @@ impl Parser<'_> {
     }
 
     fn fn_decl(&mut self) -> PResult<FnDecl> {
+        self.fn_decl_in(None, false)
+    }
+
+    /// A function; in an `impl` or a trait, a method of `self_ty`, whose
+    /// first parameter may be `self` and whose types may say `Self`. In a
+    /// trait, the body may be left out.
+    fn fn_decl_in(&mut self, self_ty: Option<&TypeExpr>, in_trait: bool) -> PResult<FnDecl> {
         let span = self.span();
         let public = self.eat(&Tok::Pub);
         self.expect(Tok::Fn, "'fn'")?;
         let (name, _) = self.lower("a function name")?;
-        let (generics, effect_params) = self.fn_generics()?;
+        let (generics, bounds, effect_params) = self.fn_generics()?;
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
         // `where` clauses on parameters and on the return type come first.
         let mut param_contracts = Vec::new();
         while self.peek() != &Tok::RParen {
+            if let (Some(st), Tok::Lower(w)) = (self_ty, self.peek())
+                && w == "self"
+                && params.is_empty()
+                && self.peek_at(1) != &Tok::Colon
+            {
+                let pspan = self.bump().span;
+                params.push(Param {
+                    name: "self".to_string(),
+                    ty: st.clone(),
+                    span: pspan,
+                });
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+                continue;
+            }
             let (pname, pspan) = self.binding("a parameter name")?;
+            if pname == "self" {
+                return Err(CompileError::new(
+                    pspan,
+                    "`self` is the first parameter of a method in an `impl` or a trait",
+                ));
+            }
             self.expect(Tok::Colon, "':'")?;
             let ty = self.ty()?;
+            let ty = match self_ty {
+                Some(st) if !in_trait => ty.replace_self(st),
+                _ => ty,
+            };
             if self.peek() == &Tok::Where {
                 let span = self.bump().span;
                 let c = self.contract(ContractKind::Requires, span, Some(params.len() + 1))?;
@@ -550,6 +734,10 @@ impl Parser<'_> {
             Some(self.ty()?)
         } else {
             None
+        };
+        let ret = match (ret, self_ty) {
+            (Some(r), Some(st)) if !in_trait => Some(r.replace_self(st)),
+            (r, _) => r,
         };
         if ret.is_some() && self.peek() == &Tok::Where {
             let span = self.bump().span;
@@ -596,6 +784,11 @@ impl Parser<'_> {
         let body = if self.eat(&Tok::Assign) {
             self.skip_semis();
             self.expr()?
+        } else if in_trait && matches!(self.peek(), Tok::Semi | Tok::RBrace) {
+            Expr {
+                span,
+                kind: ExprKind::Hole(TRAIT_NO_BODY.to_string()),
+            }
         } else {
             let block = self.block()?;
             Expr {
@@ -608,6 +801,8 @@ impl Parser<'_> {
             prelude: false,
             name,
             generics,
+            bounds,
+            owner: None,
             effect_params,
             public,
             params,

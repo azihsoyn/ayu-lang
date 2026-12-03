@@ -1159,6 +1159,7 @@ fn failed_site(
         "assert_eq" => {
             let mut show = |v: i64| match s.text.as_str() {
                 "Bool" => (v != 0).to_string(),
+                "Float" => format!("{:?}", f64::from_bits(v as u64)),
                 "String" => read(v).map_or_else(|| v.to_string(), |t| format!("{t:?}")),
                 _ => v.to_string(),
             };

@@ -192,6 +192,7 @@ impl Default for Options {
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
     match types.kind(ty) {
         TyKind::Int => Some(ValType::I64),
+        TyKind::Float => Some(ValType::F64),
         TyKind::Bool | TyKind::Str | TyKind::Adt(..) | TyKind::Fn(..) => Some(ValType::I32),
         TyKind::Unit | TyKind::Never => None,
         TyKind::Param(_) | TyKind::Var(_) => panic!("codegen reached an uninstantiated type"),
@@ -1604,11 +1605,15 @@ impl Ctx<'_> {
     fn end_school(&self, s: &mut InstructionSink<'_>, list: u32, ty: Ty) {
         let keep = self.scratch + 1;
         let wide = self.scratch + SCRATCH_I32;
+        let float = self.vt(ty) == Some(ValType::F64);
         let saved = match self.vt(ty) {
-            Some(ValType::I64) => Some(wide),
+            Some(ValType::I64 | ValType::F64) => Some(wide),
             Some(_) => Some(keep),
             None => None,
         };
+        if float {
+            s.i64_reinterpret_f64();
+        }
         if let Some(l) = saved {
             s.local_set(l);
         }
@@ -1621,6 +1626,9 @@ impl Ctx<'_> {
         s.call(self.helper(SCHOOL_END));
         if let Some(l) = saved {
             s.local_get(l);
+        }
+        if float {
+            s.f64_reinterpret_i64();
         }
     }
 
@@ -1660,6 +1668,7 @@ impl Ctx<'_> {
     fn load(&self, s: &mut InstructionSink<'_>, ty: Ty, offset: u32) {
         match self.vt(ty) {
             Some(ValType::I64) => s.i64_load(mem(offset, 3)),
+            Some(ValType::F64) => s.f64_load(mem(offset, 3)),
             Some(_) => s.i32_load(mem(offset, 2)),
             None => s.drop(),
         };
@@ -1668,6 +1677,7 @@ impl Ctx<'_> {
     fn store(&self, s: &mut InstructionSink<'_>, ty: Ty, offset: u32) {
         match self.vt(ty) {
             Some(ValType::I64) => s.i64_store(mem(offset, 3)),
+            Some(ValType::F64) => s.f64_store(mem(offset, 3)),
             Some(_) => s.i32_store(mem(offset, 2)),
             None => s.drop(), // only the address is on the stack
         };
@@ -1842,10 +1852,52 @@ impl Ctx<'_> {
                     self.adopt(s);
                 }
             }
+            TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::FLOAT => {
+                self.expr(s, x);
+                s.f64_neg();
+            }
             TExprKind::Unary(UnOp::Neg, x) => {
                 s.i64_const(0);
                 self.expr(s, x);
                 s.i64_sub();
+            }
+            TExprKind::Float(x) => {
+                s.f64_const((*x).into());
+            }
+            TExprKind::Num(op, args) => {
+                for a in args {
+                    self.expr(s, a);
+                }
+                match op {
+                    NumOp::IntToFloat => s.f64_convert_i64_s(),
+                    NumOp::FloatToInt => s.i64_trunc_sat_f64_s(),
+                    NumOp::Floor => s.f64_floor(),
+                    NumOp::Ceil => s.f64_ceil(),
+                    NumOp::Trunc => s.f64_trunc(),
+                    NumOp::Sqrt => s.f64_sqrt(),
+                    NumOp::Abs => s.f64_abs(),
+                    NumOp::Min => s.f64_min(),
+                    NumOp::Max => s.f64_max(),
+                };
+            }
+            TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT => {
+                self.expr(s, l);
+                self.expr(s, r);
+                match op {
+                    BinOp::Add => s.f64_add(),
+                    BinOp::Sub => s.f64_sub(),
+                    BinOp::Mul => s.f64_mul(),
+                    BinOp::Div => s.f64_div(),
+                    BinOp::Lt => s.f64_lt(),
+                    BinOp::Le => s.f64_le(),
+                    BinOp::Gt => s.f64_gt(),
+                    BinOp::Ge => s.f64_ge(),
+                    BinOp::Eq => s.f64_eq(),
+                    BinOp::Ne => s.f64_ne(),
+                    BinOp::Rem | BinOp::And | BinOp::Or => {
+                        unreachable!("rejected by the type checker")
+                    }
+                };
             }
             TExprKind::Unary(UnOp::Not, x) => {
                 self.expr(s, x);
@@ -2397,8 +2449,14 @@ impl Ctx<'_> {
                 s.if_(BlockType::Empty);
                 for (v, global) in values.iter().zip(FAIL_VALUES) {
                     self.expr(s, v);
-                    if self.vt(v.ty) == Some(ValType::I32) {
-                        s.i64_extend_i32_u();
+                    match self.vt(v.ty) {
+                        Some(ValType::I32) => {
+                            s.i64_extend_i32_u();
+                        }
+                        Some(ValType::F64) => {
+                            s.i64_reinterpret_f64();
+                        }
+                        _ => {}
                     }
                     s.global_set(global);
                 }
@@ -2527,6 +2585,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
     let any = |xs: &[TExpr]| xs.iter().any(|x| uses_builtin(x, b));
     match &e.kind {
         TExprKind::Int(_)
+        | TExprKind::Float(_)
         | TExprKind::Bool(_)
         | TExprKind::Str(_)
         | TExprKind::Unit
@@ -2541,7 +2600,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
             uses_builtin(l, b) || uses_builtin(r, b)
         }
         TExprKind::Call(c, args) => *c == Callee::Builtin(b) || any(args),
-        TExprKind::StrOp(_, args) => any(args),
+        TExprKind::StrOp(_, args) | TExprKind::Num(_, args) => any(args),
         TExprKind::Alloc { fields, .. } => any(fields),
         TExprKind::Block(stmts, tail) => {
             any(stmts) || tail.as_ref().is_some_and(|t| uses_builtin(t, b))

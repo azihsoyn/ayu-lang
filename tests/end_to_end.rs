@@ -1363,7 +1363,7 @@ fn spawn_errors() {
     );
     assert_eq!(
         compile_err("pub fn g(x: Int) -> Int = x.join()"),
-        "1:28: type Int has no method 'join'; it has to_string()"
+        "1:28: type Int has no method 'join'; it has to_float() and to_string()"
     );
     assert!(compile_err("fn chan(x: Int) -> Int = x").contains("chan"));
     assert!(
@@ -2659,6 +2659,87 @@ test "recv" with Spawn {
             "fn f(c: Chan[Int]) with Spawn { c.close(1) }",
             "'close' takes 0 argument(s), but 1 were given",
         ),
+    ];
+    for (src, want) in cases {
+        let err = compile_err(src);
+        assert!(err.contains(want), "{src}\n=> {err}");
+    }
+}
+
+// -------------------------------------------------------------------- Float
+
+#[test]
+fn floats() {
+    let src = std::fs::read_to_string("tests/data/float.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "0.3",
+            "5.0",
+            "2.33333333333333",
+            "area = 12.5663706143592",
+            "-1.5e-7",
+            "0",
+            "2.5",
+            "3.0 2.0 3.0",
+            "true",
+            "2.5",
+            "false"
+        ]
+    );
+    assert!(failures(&src).is_empty());
+    assert_eq!(
+        failures("test \"t\" { assert_eq(1.5 + 0.25, 2.5) }"),
+        [(
+            "t".to_string(),
+            "assertion failed at 1:12 in test \"t\": left = 1.75, right = 2.5".to_string()
+        )]
+    );
+}
+
+#[test]
+fn float_text() {
+    // 15 significant digits, correctly rounded, trailing zeros dropped.
+    let cases = [
+        ("0.1 + 0.2", "0.3"),
+        ("2.0", "2.0"),
+        ("100.0", "100.0"),
+        ("0.00001", "0.00001"),
+        ("0.000001", "1.0e-6"),
+        ("1e15", "1.0e15"),
+        ("123456789012345.0", "123456789012345.0"),
+        ("1.7976931348623157e308", "1.79769313486232e308"),
+        ("5e-324", "4.94065645841247e-324"),
+        ("855127.4266649145", "855127.426664914"),
+        ("1000000000000005.0", "1.0e15"),
+        ("1.0 / 0.0", "inf"),
+        ("-1.0 / 0.0", "-inf"),
+        ("0.0 / 0.0", "NaN"),
+        ("-0.0", "-0.0"),
+        ("-2.5", "-2.5"),
+    ];
+    let body: String = cases
+        .iter()
+        .map(|(e, _)| format!("  print(({e}).to_string())\n"))
+        .collect();
+    let src = format!("pub fn main() with Stdio {{\n{body}}}");
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    let want: Vec<&str> = cases.iter().map(|(_, t)| *t).collect();
+    assert_eq!(out, want);
+}
+
+#[test]
+fn float_errors() {
+    let cases = [
+        ("fn f() -> Float = 1 + 1.5", "expected Float, found Int"),
+        ("fn f() -> Float = 5.5 % 2.0", "`%` works on Int only"),
+        ("fn f(x: Float) -> Int = x", "expected Int, found Float"),
+        (
+            "fn f() -> Float = 1.5.foo()",
+            "type Float has no method 'foo'; it has to_int(), floor()",
+        ),
+        ("fn f() -> Float = 1e999", "float literal out of range"),
     ];
     for (src, want) in cases {
         let err = compile_err(src);

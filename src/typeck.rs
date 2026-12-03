@@ -220,6 +220,38 @@ impl Builtin {
 
 // ---------------------------------------------------------------- typed IR
 
+/// Operations on numbers that map to one Wasm instruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumOp {
+    /// `n.to_float()`
+    IntToFloat,
+    /// `x.to_int()`: rounds toward zero; NaN gives 0 and out-of-range values the nearest Int.
+    FloatToInt,
+    Floor,
+    Ceil,
+    Trunc,
+    Sqrt,
+    Abs,
+    Min,
+    Max,
+}
+
+impl NumOp {
+    fn of_float(method: &str) -> Option<NumOp> {
+        Some(match method {
+            "to_int" => NumOp::FloatToInt,
+            "floor" => NumOp::Floor,
+            "ceil" => NumOp::Ceil,
+            "trunc" => NumOp::Trunc,
+            "sqrt" => NumOp::Sqrt,
+            "abs" => NumOp::Abs,
+            "min" => NumOp::Min,
+            "max" => NumOp::Max,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Callee {
     /// Index into [`TProgram::funcs`].
@@ -364,6 +396,9 @@ pub enum StrOp {
 #[derive(Debug)]
 pub enum TExprKind {
     Int(i64),
+    Float(f64),
+    /// A numeric conversion or Float operation that is one Wasm instruction.
+    Num(NumOp, Vec<TExpr>),
     Bool(bool),
     Unit,
     Local(u32),
@@ -551,6 +586,7 @@ struct Globals<'a> {
 fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
     match types.kind(ty) {
         TyKind::Int => "Int".into(),
+        TyKind::Float => "Float".into(),
         TyKind::Bool => "Bool".into(),
         TyKind::Str => "String".into(),
         TyKind::Unit => "()".into(),
@@ -611,6 +647,7 @@ fn resolve_type(
             match name.as_str() {
                 "Int" | "Bool" if !args.is_empty() => Err(arity_err(0)),
                 "Int" => Ok(Types::INT),
+                "Float" => Ok(Types::FLOAT),
                 "Bool" => Ok(Types::BOOL),
                 "String" => Ok(Types::STRING),
                 _ => {
@@ -1129,6 +1166,7 @@ fn patch_calls(e: &mut TExpr, targets: &[usize]) {
 pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
     match &mut e.kind {
         TExprKind::Int(_)
+        | TExprKind::Float(_)
         | TExprKind::Bool(_)
         | TExprKind::Str(_)
         | TExprKind::Unit
@@ -1143,9 +1181,10 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             f(l);
             f(r);
         }
-        TExprKind::Call(_, xs) | TExprKind::Alloc { fields: xs, .. } | TExprKind::StrOp(_, xs) => {
-            xs.iter_mut().for_each(f)
-        }
+        TExprKind::Call(_, xs)
+        | TExprKind::Alloc { fields: xs, .. }
+        | TExprKind::StrOp(_, xs)
+        | TExprKind::Num(_, xs) => xs.iter_mut().for_each(f),
         TExprKind::Block(xs, tail) => {
             xs.iter_mut().for_each(&mut *f);
             if let Some(t) = tail {
@@ -1211,6 +1250,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
 pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
     match &e.kind {
         TExprKind::Int(_)
+        | TExprKind::Float(_)
         | TExprKind::Bool(_)
         | TExprKind::Str(_)
         | TExprKind::Unit
@@ -1225,9 +1265,10 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             f(l);
             f(r);
         }
-        TExprKind::Call(_, xs) | TExprKind::Alloc { fields: xs, .. } | TExprKind::StrOp(_, xs) => {
-            xs.iter().for_each(f)
-        }
+        TExprKind::Call(_, xs)
+        | TExprKind::Alloc { fields: xs, .. }
+        | TExprKind::StrOp(_, xs)
+        | TExprKind::Num(_, xs) => xs.iter().for_each(f),
         TExprKind::Block(xs, tail) => {
             xs.iter().for_each(&mut *f);
             if let Some(t) = tail {
@@ -1817,11 +1858,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         if t == Types::STRING {
             return Ok(e);
         }
+        if t == Types::FLOAT {
+            // Written in Ayu, in the prelude.
+            let fi = self.prelude_fn("float_to_string").expect("the prelude");
+            self.pending.push((fi, Vec::new(), span));
+            return Ok(TExpr {
+                kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), vec![e]),
+                ty: Types::STRING,
+                span,
+            });
+        }
         if t != Types::INT && t != Types::BOOL {
             let n = self.name(t);
             return self.err(
                 span,
-                format!("cannot turn a {n} into text yet (only Int, Bool and String)"),
+                format!("cannot turn a {n} into text yet (only Int, Float, Bool and String)"),
             );
         }
         Ok(TExpr {
@@ -2060,6 +2111,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             .get(name)
             .copied()
             .filter(|&fi| self.g.sigs[fi].decl.prelude)
+    }
+
+    /// The type of an arithmetic operation: Float if either side is, else Int.
+    fn numeric(&mut self, lhs: &TExpr, rhs: &TExpr) -> Ty {
+        if self.shallow(lhs.ty) == Types::FLOAT || self.shallow(rhs.ty) == Types::FLOAT {
+            Types::FLOAT
+        } else {
+            Types::INT
+        }
     }
 
     /// `obj.method(args)` as a call of the prelude function `name(obj, args)`.
@@ -2383,6 +2443,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let span = e.span;
         let (kind, ty) = match &e.kind {
             ExprKind::Int(n) => (TExprKind::Int(*n), Types::INT),
+            ExprKind::Float(x) => (TExprKind::Float(*x), Types::FLOAT),
             ExprKind::Bool(b) => (TExprKind::Bool(*b), Types::BOOL),
             ExprKind::Str(s) => (TExprKind::Str(s.clone()), Types::STRING),
             ExprKind::Template(parts) => {
@@ -2452,6 +2513,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Unary(op, operand) => {
                 let operand = self.expr(operand)?;
                 let ty = match op {
+                    UnOp::Neg if self.shallow(operand.ty) == Types::FLOAT => Types::FLOAT,
                     UnOp::Neg => Types::INT,
                     UnOp::Not => Types::BOOL,
                 };
@@ -2466,20 +2528,33 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         self.expect(Types::STRING, &rhs, span)?;
                         Types::STRING
                     }
+                    BinOp::Rem if self.numeric(&lhs, &rhs) == Types::FLOAT => {
+                        return self.err(
+                            span,
+                            "`%` works on Int only; for Float use `x - (x / y).trunc() * y`",
+                        );
+                    }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
-                        self.expect(Types::INT, &lhs, span)?;
-                        self.expect(Types::INT, &rhs, span)?;
-                        Types::INT
+                        // Int or Float, the same on both sides: Ayu never converts implicitly.
+                        let t = self.numeric(&lhs, &rhs);
+                        self.expect(t, &lhs, span)?;
+                        self.expect(t, &rhs, span)?;
+                        t
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        self.expect(Types::INT, &lhs, span)?;
-                        self.expect(Types::INT, &rhs, span)?;
+                        let t = self.numeric(&lhs, &rhs);
+                        self.expect(t, &lhs, span)?;
+                        self.expect(t, &rhs, span)?;
                         Types::BOOL
                     }
                     BinOp::Eq | BinOp::Ne => {
                         self.expect(lhs.ty, &rhs, span)?;
                         let t = self.known(lhs.ty, span)?;
-                        if t != Types::INT && t != Types::BOOL && t != Types::STRING {
+                        if t != Types::INT
+                            && t != Types::FLOAT
+                            && t != Types::BOOL
+                            && t != Types::STRING
+                        {
                             let n = self.name(t);
                             return self.err(
                                 span,
@@ -2544,8 +2619,50 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Method(obj, method, args) => {
                 let obj = self.expr(obj)?;
                 let oty = self.known(obj.ty, span)?;
-                let primitive = oty == Types::INT || oty == Types::BOOL || oty == Types::STRING;
+                let primitive = oty == Types::INT
+                    || oty == Types::FLOAT
+                    || oty == Types::BOOL
+                    || oty == Types::STRING;
                 match method.as_str() {
+                    "to_float" if oty == Types::INT => {
+                        self.args("to_float", &[], args, span)?;
+                        return Ok(TExpr {
+                            kind: TExprKind::Num(NumOp::IntToFloat, vec![obj]),
+                            ty: Types::FLOAT,
+                            span,
+                        });
+                    }
+                    m if oty == Types::FLOAT && NumOp::of_float(m).is_some() => {
+                        let op = NumOp::of_float(m).unwrap();
+                        let params: &[Ty] = match op {
+                            NumOp::Min | NumOp::Max => &[Types::FLOAT],
+                            _ => &[],
+                        };
+                        let mut all = vec![obj];
+                        all.extend(self.args(m, params, args, span)?);
+                        let ty = if op == NumOp::FloatToInt {
+                            Types::INT
+                        } else {
+                            Types::FLOAT
+                        };
+                        return Ok(TExpr {
+                            kind: TExprKind::Num(op, all),
+                            ty,
+                            span,
+                        });
+                    }
+                    _ if oty == Types::FLOAT
+                        && method != "to_string"
+                        && self.prelude_fn(&format!("float_{method}")).is_some() =>
+                    {
+                        return self.prelude_method(
+                            &format!("float_{method}"),
+                            obj,
+                            method,
+                            args,
+                            span,
+                        );
+                    }
                     "to_string" if primitive => {
                         self.args("to_string", &[], args, span)?;
                         let e = self.stringify(obj, span)?;
@@ -2580,6 +2697,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         let n = self.name(oty);
                         let has = if oty == Types::STRING {
                             "len(), find(s), contains(s), starts_with(s), ends_with(s), slice(from, to), split(sep), trim(), to_int() and to_string()"
+                        } else if oty == Types::FLOAT {
+                            "to_int(), floor(), ceil(), trunc(), round(), sqrt(), abs(), min(y), max(y) and to_string()"
+                        } else if oty == Types::INT {
+                            "to_float() and to_string()"
                         } else {
                             "to_string()"
                         };
@@ -2763,14 +2884,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .iter()
                     .find(|b| b.receiver().is_none() && b.source_name() == name)
                 {
-                    // `print` takes an Int or a String.
+                    // `print` takes an Int, a Float (as text) or a String.
                     let mut b = *b;
                     if b == Builtin::Print
                         && let [arg] = args.as_slice()
                     {
-                        let arg = self.expr(arg)?;
+                        let mut arg = self.expr(arg)?;
                         let t = self.shallow(arg.ty);
-                        if t == Types::STRING {
+                        if t == Types::FLOAT {
+                            arg = self.stringify(arg, span)?;
+                        }
+                        if t == Types::STRING || t == Types::FLOAT {
                             b = Builtin::PrintStr;
                         }
                         self.expect(b.params()[0], &arg, span)?;
@@ -3125,11 +3249,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let t = self.fresh();
         let args = self.args(name, &[t, t], args, span)?;
         let t = self.known(t, span)?;
-        if t != Types::INT && t != Types::BOOL && t != Types::STRING {
+        if t != Types::INT && t != Types::FLOAT && t != Types::BOOL && t != Types::STRING {
             let n = self.name(t);
             return self.err(
                 span,
-                format!("assert_eq does not support type {n} yet (only Int, Bool and String)"),
+                format!(
+                    "assert_eq does not support type {n} yet (only Int, Float, Bool and String)"
+                ),
             );
         }
         let ty_name = self.name(t);

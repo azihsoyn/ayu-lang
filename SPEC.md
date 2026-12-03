@@ -92,7 +92,21 @@ so it never fails), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (a
 sign and decimal digits, within `Int`), and `split(sep) -> List[String]`. Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
-are never freed. Next: iteration by `Char`, and `Char` and `Float` themselves.
+are never freed. Next: iteration by `Char`, and `Char` itself.
+
+**`Float` implemented:** literals `1.5`, `2.0`, `6.02e23`, `1e9` (a point needs digits on
+both sides, so `5.to_string()` stays an `Int` call); `+ - * /`, comparisons, `==`, unary
+`-`. **No implicit conversion**: `1 + 1.5` is a type error, and `n.to_float()` /
+`x.to_int()` convert (`to_int` rounds toward zero; NaN gives 0 and out-of-range values the
+nearest `Int`, Wasm's saturating conversion). `%` is `Int` only. Methods `floor()`,
+`ceil()`, `trunc()`, `round()` (half away from zero), `sqrt()`, `abs()`, `min(y)`,
+`max(y)`. `==` is IEEE equality (NaN is not equal to itself).
+Text (`to_string`, interpolation, `print`): 15 significant digits, correctly rounded, with
+trailing zeros dropped, as Lua's `%.14g` does, so `0.1 + 0.2` shows as `0.3`. It always
+has a point or an exponent (`2.0`, `1.0e-6`, `1.5e20`); scientific form is used below
+`1e-5` and from `1e15`. The formatter is written in Ayu in the prelude (scaling by powers
+of ten in double-double arithmetic, so no digit is off), not imported from the host, so
+imports stay exactly the program's capabilities. Not yet: parsing text to `Float`.
 
 **The prelude (implemented).** Part of the standard library is written in Ayu, in
 `src/prelude.ayu`, and added to every program: `enum List[T] { Nil, Cons(T, List[T]) }` and
@@ -1070,7 +1084,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `String` literals, interpolation, concatenation and comparison
    - done: closures and function types with capabilities
    - done: reference counting, atomic in modules with threads (§9)
-   - remaining: `Float` / `Char`, the rest of `String`, and the Perceus optimizations
+   - done: `Float`
+   - remaining: `Char`, the rest of `String`, and the Perceus optimizations
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
    `restrict`, and capability polymorphism.

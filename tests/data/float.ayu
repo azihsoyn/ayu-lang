@@ -1,0 +1,41 @@
+struct Point { x: Float, y: Float }
+
+fn dist(a: Point, b: Point) -> Float {
+  let dx = a.x - b.x
+  let dy = a.y - b.y
+  (dx * dx + dy * dy).sqrt()
+}
+
+fn mean(xs: List[Float]) -> Float = xs.fold(0.0, fn(acc: Float, x: Float) -> Float { acc + x }) / xs.len().to_float()
+
+fn area(r: Float) -> Float = 3.141592653589793 * r * r
+
+fn half(x: Float) -> Float with Spawn {
+  let ch = chan(1)
+  ch.send(x / 2.0)
+  ch.recv()
+}
+
+pub fn main() with Stdio, Spawn {
+  print(0.1 + 0.2)
+  print(dist(Point { x: 0.0, y: 0.0 }, Point { x: 3.0, y: 4.0 }))
+  print(mean(Cons(1.0, Cons(2.0, Cons(4.0, Nil)))))
+  print("area = ${area(2.0)}")
+  print(-1.5e-7)
+  print(7.9.to_int() + (-7.9).to_int())
+  print(10.to_float() / 4.0)
+  print(2.5.round().to_string() + " " + 2.4.floor().to_string() + " " + 2.1.ceil().to_string())
+  let t = spawn area(1.0)
+  print((t.join() > 3.14 && 1.0 < 2.0).to_string())
+  print(half(5.0))
+  print((0.0 / 0.0 == 0.0 / 0.0).to_string())
+}
+
+test "float" {
+  assert_eq(1.5 * 2.0, 3.0)
+  assert_eq(2.0.sqrt() * 2.0.sqrt() == 2.0, false)
+  assert_eq((1e300 * 1e300).to_string(), "inf")
+  assert_eq((0.0 / 0.0).to_int(), 0)
+  assert_eq(1e30.to_int(), 9223372036854775807)
+  assert_eq(3.7.min(1.2).max(-1.0), 1.2)
+}

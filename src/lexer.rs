@@ -9,6 +9,8 @@ use crate::error::{CompileError, Span};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Int(i64),
+    /// `1.5`, `2.0`, `6.02e23`, `1e9`: digits on both sides of a point, or an exponent.
+    Float(f64),
     /// `snake_case` name: values, functions, fields.
     Lower(String),
     /// `UpperCamel` name: types and constructors.
@@ -97,6 +99,7 @@ fn ends_statement(tok: &Tok) -> bool {
     matches!(
         tok,
         Tok::Int(_)
+            | Tok::Float(_)
             | Tok::Lower(_)
             | Tok::Upper(_)
             | Tok::True
@@ -223,6 +226,54 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
             let start = i;
             while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
                 i += 1;
+            }
+            // A point followed by a digit (`1.5`) or an exponent (`1e9`) makes a
+            // float; `5.to_string()` stays an Int.
+            let point =
+                bytes.get(i) == Some(&b'.') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit);
+            let exponent = |j: usize| {
+                matches!(bytes.get(j), Some(b'e' | b'E'))
+                    && (bytes.get(j + 1).is_some_and(u8::is_ascii_digit)
+                        || matches!(bytes.get(j + 1), Some(b'+' | b'-'))
+                            && bytes.get(j + 2).is_some_and(u8::is_ascii_digit))
+            };
+            if point || exponent(i) {
+                if point {
+                    i += 1;
+                    while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+                        i += 1;
+                    }
+                }
+                if exponent(i) {
+                    let mut j = i + 1;
+                    if matches!(bytes.get(j), Some(b'+' | b'-')) {
+                        j += 1;
+                    }
+                    if bytes.get(j).is_some_and(u8::is_ascii_digit) {
+                        i = j;
+                        while i < bytes.len() && bytes[i].is_ascii_digit() {
+                            i += 1;
+                        }
+                    }
+                }
+                let text: String = src[start..i].chars().filter(|&c| c != '_').collect();
+                let x = text.parse::<f64>().map_err(|_| {
+                    CompileError::new(span, format!("invalid float literal: {text}"))
+                })?;
+                if x.is_infinite() {
+                    return Err(CompileError::new(
+                        span,
+                        format!("float literal out of range: {text}"),
+                    ));
+                }
+                col += i - start;
+                out.push(Token {
+                    tok: Tok::Float(x),
+                    span,
+                    start,
+                    end: i,
+                });
+                continue;
             }
             let text: String = src[start..i].chars().filter(|&c| c != '_').collect();
             let n = text.parse::<i64>().map_err(|_| {

@@ -714,6 +714,10 @@ impl Parser<'_> {
                 self.bump();
                 ExprKind::Int(n)
             }
+            Tok::Float(x) => {
+                self.bump();
+                ExprKind::Float(x)
+            }
             Tok::True => {
                 self.bump();
                 ExprKind::Bool(true)
@@ -1096,6 +1100,7 @@ fn binop(tok: &Tok) -> Option<(BinOp, u8)> {
 fn describe(tok: &Tok) -> String {
     match tok {
         Tok::Int(n) => format!("integer {n}"),
+        Tok::Float(x) => format!("float {x:?}"),
         Tok::Lower(s) | Tok::Upper(s) => format!("'{s}'"),
         Tok::Semi => "end of line (or ';')".to_string(),
         Tok::Eof => "end of file".to_string(),

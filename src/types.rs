@@ -11,6 +11,8 @@ pub struct Ty(u32);
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TyKind {
     Int,
+    /// A 64-bit IEEE 754 float.
+    Float,
     Bool,
     Unit,
     /// Immutable UTF-8 text.
@@ -42,6 +44,7 @@ impl Types {
     /// The built-in `Listener` and `Conn` (ADTs 3 and 4 in the type checker).
     pub const LISTENER: Ty = Ty(5);
     pub const CONN: Ty = Ty(6);
+    pub const FLOAT: Ty = Ty(7);
 
     pub fn new() -> Self {
         let mut t = Types {
@@ -56,6 +59,7 @@ impl Types {
             TyKind::Str,
             TyKind::Adt(3, Vec::new()),
             TyKind::Adt(4, Vec::new()),
+            TyKind::Float,
         ] {
             t.intern(k);
         }

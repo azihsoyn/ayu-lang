@@ -275,13 +275,19 @@ fn real_main() -> Result<()> {
                         };
                         let r = ayu::replay::Replay::record(&file, &header)
                             .with_context(|| format!("writing {}", file.display()))?;
-                        (
-                            wasm,
-                            name,
-                            int_args,
-                            Some(std::sync::Arc::new(r)),
-                            Some(file),
-                        )
+                        let r = std::sync::Arc::new(r);
+                        ayu::replay::Replay::keep_flushed(&r);
+                        // ^C ends a recorded server: keep what was recorded.
+                        let (on_stop, shown) = (r.clone(), file.display().to_string());
+                        let _ = ctrlc::set_handler(move || {
+                            on_stop.flush();
+                            eprintln!(
+                                "\nrecording: stopped; {} events written to {shown}; `ayu replay {shown}` runs it again up to here",
+                                on_stop.events()
+                            );
+                            std::process::exit(130);
+                        });
+                        (wasm, name, int_args, Some(r), Some(file))
                     }
                 }
             };

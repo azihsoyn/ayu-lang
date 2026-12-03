@@ -77,9 +77,22 @@ impl std::fmt::Debug for Replay {
 }
 
 enum Mode {
-    Record(Mutex<std::fs::File>),
+    Record(Mutex<Out>),
     Replay(Playback),
 }
+
+/// A recording being written. Events go to a buffer, written out by
+/// [`Replay::flush`]: every [`FLUSH`] while recording (see
+/// [`Replay::keep_flushed`]), on ^C, and at the end.
+struct Out {
+    file: std::io::BufWriter<std::fs::File>,
+    /// Channel addresses -> names, in this run.
+    chans: HashMap<u32, String>,
+}
+
+/// How often a recording's buffer is written out, at most: what a run
+/// killed without warning loses.
+pub const FLUSH: Duration = Duration::from_millis(100);
 
 struct Playback {
     state: Mutex<Script>,
@@ -110,7 +123,7 @@ enum Turn {
 impl Replay {
     /// Starts recording to `path`.
     pub fn record(path: &Path, header: &Header) -> std::io::Result<Replay> {
-        let mut file = std::fs::File::create(path)?;
+        let mut file = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
         let args: Vec<String> = header.args.iter().map(i64::to_string).collect();
         write!(
             file,
@@ -119,8 +132,12 @@ impl Replay {
             args.join(" "),
             hex(&header.wasm)
         )?;
+        file.flush()?;
         Ok(Replay {
-            mode: Mode::Record(Mutex::new(file)),
+            mode: Mode::Record(Mutex::new(Out {
+                file,
+                chans: HashMap::new(),
+            })),
             chans: Mutex::default(),
             events: AtomicU64::new(0),
         })
@@ -216,9 +233,32 @@ impl Replay {
 
     /// Ends a recording: the program ran to its end.
     pub fn finish(&self) {
-        if let Mode::Record(file) = &self.mode {
-            let _ = file.lock().unwrap().write_all(b"E\n");
+        if let Mode::Record(out) = &self.mode {
+            let _ = out.lock().unwrap().file.write_all(b"E\n");
         }
+        self.flush();
+    }
+
+    /// Writes out the events recorded so far.
+    pub fn flush(&self) {
+        if let Mode::Record(out) = &self.mode {
+            let _ = out.lock().unwrap().file.flush();
+        }
+    }
+
+    /// Flushes a recording every [`FLUSH`] until the process exits.
+    pub fn keep_flushed(this: &std::sync::Arc<Replay>) {
+        if this.is_replay() {
+            return;
+        }
+        let weak = std::sync::Arc::downgrade(this);
+        std::thread::spawn(move || {
+            while let Some(r) = weak.upgrade() {
+                r.flush();
+                drop(r);
+                std::thread::sleep(FLUSH);
+            }
+        });
     }
 
     /// Events left unreplayed: output lines, lock turns and calls.
@@ -242,21 +282,13 @@ impl Replay {
         }
     }
 
-    fn write(&self, line: &str) {
-        if let Mode::Record(file) = &self.mode {
-            // One write per event, so a recording cut short by ^C keeps
-            // everything up to that point.
-            let _ = file.lock().unwrap().write_all(line.as_bytes());
-            self.events.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
     /// The channel made at `addr` by `thread`, its `n`-th.
     pub fn chan(&self, addr: u32, thread: &str, n: u32) {
-        self.chans
-            .lock()
-            .unwrap()
-            .insert(addr, format!("{thread}#{n}"));
+        let name = format!("{thread}#{n}");
+        match &self.mode {
+            Mode::Record(out) => out.lock().unwrap().chans.insert(addr, name),
+            Mode::Replay(_) => self.chans.lock().unwrap().insert(addr, name),
+        };
     }
 
     fn chan_name(&self, addr: u32) -> String {
@@ -288,10 +320,17 @@ impl Replay {
 
     /// Once `thread` holds the lock of the channel at `addr`.
     pub fn locked(&self, addr: u32, thread: &str) {
-        let name = self.chan_name(addr);
         match &self.mode {
-            Mode::Record(_) => self.write(&format!("L {name} {thread}\n")),
+            Mode::Record(out) => {
+                let out = &mut *out.lock().unwrap();
+                let _ = match out.chans.get(&addr) {
+                    Some(name) => writeln!(out.file, "L {name} {thread}"),
+                    None => writeln!(out.file, "L @{addr} {thread}"),
+                };
+                self.events.fetch_add(1, Ordering::Relaxed);
+            }
             Mode::Replay(p) => {
+                let name = self.chan_name(addr);
                 if let Some(q) = p.state.lock().unwrap().locks.get_mut(&name) {
                     q.pop_front();
                 }
@@ -312,11 +351,15 @@ impl Replay {
         emit: impl FnOnce(),
     ) -> Result<(), String> {
         let p = match &self.mode {
-            Mode::Record(file) => {
-                let mut file = file.lock().unwrap();
-                let _ = file.write_all(format!("O {thread} {}\n", hex(text.as_bytes())).as_bytes());
+            Mode::Record(out) => {
+                // In the same step as the output, so the recorded order is
+                // the order of the output.
+                let file = &mut out.lock().unwrap().file;
+                let _ = write!(file, "O {thread} ");
+                let _ = write_hex(file, text.as_bytes());
+                let _ = file.write_all(b"\n");
                 emit();
-                self.events.fetch_add(1, Ordering::SeqCst);
+                self.events.fetch_add(1, Ordering::Relaxed);
                 return Ok(());
             }
             Mode::Replay(p) => p,
@@ -350,17 +393,18 @@ impl Replay {
         real: impl FnOnce() -> Outcome,
     ) -> Result<Outcome, String> {
         let p = match &self.mode {
-            Mode::Record(_) => {
+            Mode::Record(out) => {
                 let o = real();
-                let error = o
-                    .error
-                    .as_ref()
-                    .map_or("-".to_string(), |e| hex(e.as_bytes()));
-                self.write(&format!(
-                    "N {thread} {call} {} {} {error}\n",
-                    o.ret,
-                    hex(&o.bytes)
-                ));
+                let file = &mut out.lock().unwrap().file;
+                let _ = write!(file, "N {thread} {call} {} ", o.ret);
+                let _ = write_hex(file, &o.bytes);
+                let _ = file.write_all(b" ");
+                let _ = match &o.error {
+                    Some(e) => write_hex(file, e.as_bytes()),
+                    None => file.write_all(b"-"),
+                };
+                let _ = file.write_all(b"\n");
+                self.events.fetch_add(1, Ordering::Relaxed);
                 return Ok(o);
             }
             Mode::Replay(p) => p,
@@ -447,6 +491,23 @@ fn hex(bytes: &[u8]) -> String {
         s.push('-');
     }
     s
+}
+
+/// Writes `bytes` like [`hex`], without making a string.
+fn write_hex(w: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Result<()> {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    if bytes.is_empty() {
+        return w.write_all(b"-");
+    }
+    let mut buf = [0u8; 512];
+    for chunk in bytes.chunks(buf.len() / 2) {
+        for (i, b) in chunk.iter().enumerate() {
+            buf[2 * i] = DIGITS[(b >> 4) as usize];
+            buf[2 * i + 1] = DIGITS[(b & 15) as usize];
+        }
+        w.write_all(&buf[..chunk.len() * 2])?;
+    }
+    Ok(())
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {

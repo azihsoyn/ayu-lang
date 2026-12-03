@@ -429,7 +429,8 @@ fn handle(conn: http.Conn) with Net { // no Spawn: leaves nothing running
 ```
 
 Today's built-in TCP layer runs the same shape without the `http` package
-(`examples/echo.ayu`): `listen(port)`, `server.accept()`, `conn.read()`, `conn.write(text)`
+(`examples/echo.ayu`, and `examples/http.ayu`, which parses requests and routes them with
+string patterns): `listen(port)`, `server.accept()`, `conn.read()`, `conn.write(text)`
 and `close()`, imported from `ayu:net`. A failed `listen` or `accept` stops the program; a
 connection error reads as the end of input and a failed write is ignored, so one client
 cannot stop a server. They become `Result`s with step 9.

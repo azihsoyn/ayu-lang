@@ -4,6 +4,9 @@ use std::fmt;
 pub struct Span {
     pub line: usize,
     pub col: usize,
+    /// Index of the source file, in the list the loader keeps (0 for a
+    /// program given as text).
+    pub file: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

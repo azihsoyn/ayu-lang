@@ -1,0 +1,2 @@
+// A second file in the same package sees the private `pi`.
+pub fn circumference(r: Float) -> Float = 2.0 * pi() * r

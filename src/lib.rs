@@ -10,6 +10,7 @@ pub mod error;
 pub mod holes;
 pub mod json;
 pub mod lexer;
+pub mod package;
 pub mod parser;
 pub mod perceus;
 pub mod runtime;
@@ -34,10 +35,34 @@ pub fn check(src: &str) -> Result<typeck::TProgram, CompileError> {
     check_mode(src, Mode::Build)
 }
 
-/// Parses and type-checks source code.
+/// Parses and type-checks source code. A program given as text cannot
+/// import packages; see [`check_path`].
 pub fn check_mode(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileError> {
     let tokens = lexer::lex(src)?;
-    let mut program = parser::parse(tokens, src)?;
+    let program = parser::parse(tokens, src)?;
+    if let Some(import) = program.imports.first() {
+        return Err(CompileError::new(
+            import.span,
+            "a program given as text cannot import packages; compile its file or directory",
+        ));
+    }
+    check_program(program, mode)
+}
+
+/// Loads the program at `path` (a file, or a directory: the main package)
+/// with the packages it imports, and type-checks it. `files` receives the
+/// source files, indexed by [`error::Span::file`]; see [`package::describe`].
+pub fn check_path(
+    path: &std::path::Path,
+    mode: Mode,
+    files: &mut Vec<std::path::PathBuf>,
+) -> Result<typeck::TProgram, CompileError> {
+    let program = package::load(path, files)?;
+    check_program(program, mode)
+}
+
+/// Type-checks a loaded program.
+fn check_program(mut program: ast::Program, mode: Mode) -> Result<typeck::TProgram, CompileError> {
     add_prelude(&mut program);
     let mut seen = std::collections::HashMap::new();
     for item in &program.items {

@@ -230,6 +230,11 @@ fn continues(rest: &[u8]) -> bool {
 }
 
 pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
+    lex_file(src, 0)
+}
+
+/// Splits `src`, the source file with index `file`, into tokens.
+pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
     let bytes = src.as_bytes();
     let mut out: Vec<Token> = Vec::new();
     // Stack of open brackets: b'(' , b'[' or b'{', and b'$' for `${`.
@@ -243,7 +248,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
 
     while i < bytes.len() {
         let c = bytes[i];
-        let span = Span { line, col };
+        let span = Span { line, col, file };
 
         if c == b'\n' {
             if newline_significant(&brackets)
@@ -531,7 +536,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
         col += len;
     }
 
-    let span = Span { line, col };
+    let span = Span { line, col, file };
     if out.last().is_some_and(|t| ends_statement(&t.tok)) {
         out.push(Token {
             tok: Tok::Semi,

@@ -431,8 +431,18 @@ fn generic_errors() {
         err.contains("takes 1 type argument(s), but 0 were given"),
         "{err}"
     );
-    let err = compile_err("pub fn id[T](x: T) -> T = x");
-    assert!(err.contains("cannot be both `pub` and generic"), "{err}");
+    // A generic `pub` function is for other packages; it is not a module export.
+    let wasm = ayu::compile("pub fn id[T](x: T) -> T = x\npub fn one() -> Int = id(1)").unwrap();
+    let exports: Vec<String> = wasmparser::Parser::new(0)
+        .parse_all(&wasm)
+        .filter_map(|p| match p {
+            Ok(wasmparser::Payload::ExportSection(r)) => Some(r),
+            _ => None,
+        })
+        .flat_map(|r| r.into_iter().map(|e| e.unwrap().name.to_string()))
+        .collect();
+    assert!(exports.contains(&"one".to_string()), "{exports:?}");
+    assert!(!exports.iter().any(|e| e.contains("id")), "{exports:?}");
     let err = compile_err(
         "struct W[T] { v: T }\nfn grow[T](x: T) -> Int = grow(W { v: x })\npub fn main() -> Int = grow(1)",
     );
@@ -2922,4 +2932,111 @@ fn cells_are_reused_in_place() {
         walk(&f.body, &mut found);
         assert!(found, "{name} reuses its cells");
     }
+}
+
+/// Loads a program from disk, as `ayu run` does; errors name their file.
+fn load(path: &std::path::Path, mode: ayu::Mode) -> Result<ayu::typeck::TProgram, String> {
+    let mut files = Vec::new();
+    ayu::check_path(path, mode, &mut files).map_err(|e| ayu::package::describe(&files, &e))
+}
+
+#[test]
+fn packages_are_imported_by_directory() {
+    let dir = std::path::Path::new("examples/packages");
+    let program = load(&dir.join("main.ayu"), ayu::Mode::Build).unwrap();
+    let out: Vec<String> = run(&ayu::generate(&program), "main", &[], false)
+        .unwrap()
+        .1
+        .output
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert_eq!(
+        out,
+        [
+            "7.14159",
+            "box.....: 6.0",
+            "6.28318",
+            "x..",
+            "circle,square"
+        ]
+    );
+    // Only the main package's (non-generic) public functions are exports, and
+    // imported packages' tests are left out.
+    let exported: Vec<&str> = program
+        .funcs
+        .iter()
+        .filter(|f| f.export)
+        .map(|f| f.name.as_str())
+        .collect();
+    assert_eq!(exported, ["main"]);
+    let tests = load(&dir.join("main.ayu"), ayu::Mode::Test).unwrap();
+    let results = ayu::runtime::run_tests(&ayu::generate_tests(&tests), "");
+    let names: Vec<&str> = results.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["areas add up"]);
+    // A directory is a package: its files share their private items, and its
+    // imports resolve from the project root.
+    let lib = load(&dir.join("geometry"), ayu::Mode::Test).unwrap();
+    let results = ayu::runtime::run_tests(&ayu::generate_tests(&lib), "");
+    assert_eq!(results.len(), 1);
+    assert!(results[0].failure.is_none(), "{:?}", results[0].failure);
+}
+
+#[test]
+fn package_errors_name_the_problem() {
+    let root = std::env::temp_dir().join(format!("ayu-packages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("ayu.toml", "");
+    write(
+        "lib/lib.ayu",
+        "pub fn shown() -> Int = hidden()\nfn hidden() -> Int = 1\nenum Secret { S }\n",
+    );
+    write("a/a.ayu", "import \"b\"\npub fn fa() -> Int = 1\n");
+    write("b/b.ayu", "import \"a\"\npub fn fb() -> Int = 1\n");
+    let err = |src: &str| {
+        write("main.ayu", src);
+        match load(&root.join("main.ayu"), ayu::Mode::Build) {
+            Ok(_) => panic!("expected an error"),
+            Err(e) => e,
+        }
+    };
+    let e = err("import \"lib\"\npub fn main() -> Int = lib.hidden()");
+    assert!(e.ends_with("main.ayu:2:24: unknown function 'lib.hidden' ('hidden' is not `pub` in the package \"lib\")"), "{e}");
+    let e = err("import \"lib\"\nfn f() -> Int = match lib.S { _ => 0 }");
+    assert!(e.contains("'S' is not `pub`"), "{e}");
+    let e = err("import \"lib\"\npub fn main() -> Int = shown()");
+    assert!(e.contains("unknown function 'shown'"), "{e}");
+    let e = err("import \"a\"\npub fn main() -> Int = a.fa()");
+    assert!(
+        e.contains("b/b.ayu:1:1: import cycle: \"a\" imports \"b\" imports \"a\""),
+        "{e}"
+    );
+    let e = err("import \"nope\"");
+    assert!(e.contains("package \"nope\" not found"), "{e}");
+    let e = err("import \"github.com/someone/ayu-json\" as json");
+    assert!(e.contains("not supported yet"), "{e}");
+    let e = err("import \"lib\"\nfn f(lib: Int) -> Int = lib");
+    assert!(e.contains("'lib' is an imported package"), "{e}");
+    let e = err("import \"lib\"\nimport \"a/lib\"");
+    assert!(e.contains("'lib' already names the package \"lib\""), "{e}");
+    let e = err("import \"../x\"");
+    assert!(e.contains("is not a package path"), "{e}");
+    // Fine: a program that uses only what is public.
+    write(
+        "main.ayu",
+        "import \"lib\"\npub fn main() -> Int = lib.shown()",
+    );
+    let program = load(&root.join("main.ayu"), ayu::Mode::Build).unwrap();
+    assert_eq!(
+        run(&ayu::generate(&program), "main", &[], false).unwrap().0,
+        Some(1)
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    // A program given as text has no directory to import from.
+    assert!(compile_err("import \"lib\"").contains("cannot import packages"));
 }

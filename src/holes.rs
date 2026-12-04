@@ -60,6 +60,16 @@ fn callable<'p>(program: &'p TProgram, h: &HoleInfo) -> impl Iterator<Item = &'p
 
 /// The result of `ayu check --json`: either the holes, or the first error.
 pub fn json(path: &str, result: &Result<TProgram, CompileError>) -> String {
+    json_with(path, result, None)
+}
+
+/// [`json`], with the verifier's goals (`ayu check --json --verify`), or why
+/// it could not run.
+pub fn json_with(
+    path: &str,
+    result: &Result<TProgram, CompileError>,
+    goals: Option<&Result<Vec<crate::verify::Goal>, String>>,
+) -> String {
     match result {
         Err(e) => format!(
             "{{\"file\":{},\"ok\":false,\"error\":{{\"line\":{},\"col\":{},\"message\":{}}}}}\n",
@@ -74,8 +84,36 @@ pub fn json(path: &str, result: &Result<TProgram, CompileError>) -> String {
                 .iter()
                 .map(|h| hole_json(program, h))
                 .collect();
+            let verify = match goals {
+                None => String::new(),
+                Some(Err(e)) => format!(",\"verify_error\":{}", quote(e)),
+                Some(Ok(goals)) => {
+                    let count = |o: &str| {
+                        goals
+                            .iter()
+                            .filter(|g| {
+                                use crate::verify::Outcome::*;
+                                matches!(
+                                    (&g.outcome, o),
+                                    (Proved, "proved")
+                                        | (Refuted(_), "might_fail")
+                                        | (Unchecked(_), "unchecked")
+                                )
+                            })
+                            .count()
+                    };
+                    let gs: Vec<String> = goals.iter().map(|g| g.json()).collect();
+                    format!(
+                        ",\"verified\":{{\"proved\":{},\"might_fail\":{},\"unchecked\":{}}},\"goals\":[{}]",
+                        count("proved"),
+                        count("might_fail"),
+                        count("unchecked"),
+                        gs.join(",")
+                    )
+                }
+            };
             format!(
-                "{{\"file\":{},\"ok\":true,\"holes\":[{}]}}\n",
+                "{{\"file\":{},\"ok\":true,\"holes\":[{}]{verify}}}\n",
                 quote(path),
                 holes.join(",")
             )

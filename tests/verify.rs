@@ -371,3 +371,71 @@ fn leaves_what_it_cannot_model_unchecked() {
         )]
     );
 }
+
+#[test]
+fn goal_parts() {
+    let goal = |what: &str| Goal {
+        func: "f".into(),
+        what: what.into(),
+        overflow: false,
+        span: Default::default(),
+        outcome: Outcome::Proved,
+    };
+    assert_eq!(
+        goal("ensures result >= 0").parts(),
+        ("ensures", None, "result >= 0", None)
+    );
+    assert_eq!(
+        goal("'clamp' requires lo <= hi").parts(),
+        ("requires", Some("clamp"), "lo <= hi", None)
+    );
+    assert_eq!(
+        goal("invariant s == i * (i + 1) / 2: kept by each pass").parts(),
+        (
+            "invariant",
+            None,
+            "s == i * (i + 1) / 2",
+            Some("kept by each pass")
+        )
+    );
+    assert_eq!(
+        goal("decreases n - i: goes down").parts(),
+        ("decreases", None, "n - i", Some("goes down"))
+    );
+    assert_eq!(
+        goal("`*` does not overflow").parts(),
+        ("overflow", None, "*", None)
+    );
+    assert_eq!(goal("assert_eq").parts(), ("assert_eq", None, "", None));
+}
+
+/// `ayu check --json --verify`: what an AI filling in holes reads.
+#[test]
+fn json_report() {
+    if !has_z3() {
+        return;
+    }
+    let src = "fn abs(x: Int) -> Int
+  ensures result >= 0
+= if x < 0 { -x } else { x }
+fn neg(x: Int) -> Int
+  ensures result <= 0
+= ?todo
+";
+    let result = ayu::check(src);
+    let goals = verify(result.as_ref().unwrap());
+    let json = ayu::holes::json_with("x.ayu", &result, Some(&goals));
+    assert!(
+        json.contains(r#""verified":{"proved":1,"might_fail":1,"unchecked":1}"#),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#"{"function":"abs","kind":"overflow","callee":null,"clause":"-","part":null,"line":3,"col":14,"outcome":"might_fail","counterexample":[{"name":"x","value":"-9223372036854775808"}]}"#),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#""kind":"ensures","callee":null,"clause":"result <= 0","part":null,"line":5,"col":3,"outcome":"unchecked","reason":"the verifier does not handle holes yet"}"#),
+        "{json}"
+    );
+    assert!(json.contains(r#""holes":[{"name":"todo""#), "{json}");
+}

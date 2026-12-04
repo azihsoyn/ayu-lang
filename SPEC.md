@@ -542,7 +542,24 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     of values.
   - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
   - The proved overflow goals are counted, not listed.
-  - *(later)* `--json` output with the counterexamples, for `ayu fill`.
+  - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
+    if any might fail:
+
+    ```
+    "verified": {"proved": 1, "might_fail": 1, "unchecked": 1},
+    "goals": [
+      {"function": "abs", "kind": "overflow", "callee": null, "clause": "-", "part": null,
+       "line": 3, "col": 14, "outcome": "might_fail",
+       "counterexample": [{"name": "x", "value": "-9223372036854775808"}]},
+      {"function": "neg", "kind": "ensures", "callee": null, "clause": "result <= 0",
+       "part": null, "line": 5, "col": 3, "outcome": "unchecked",
+       "reason": "the verifier does not handle holes yet"}, ...]
+    ```
+
+    `kind` is `ensures`, `requires` (with the `callee`), `assert`, `assert_eq`,
+    `invariant`, `decreases` or `overflow` (the `clause` is the operator). `part` says,
+    for loop clauses, which half of the proof it is: `on entry` / `kept by each pass`,
+    `at least 0` / `goes down`. If the solver cannot run, `verify_error` says why.
 - **How failures are reported.** Contract clauses and holes are *sites*. A failing site
   stores its id in the exported global `ayu_fail` and traps. The custom section `ayu:sites`
   describes every site, one per line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`,
@@ -585,7 +602,7 @@ The intended workflow:
 1. A human or an AI writes the signature, the effects and the contract.
 2. An AI fills in the holes.
 3. `check --verify` either proves the contract or returns a counterexample, as structured
-   JSON, which the AI uses to try again.
+   JSON (`check --json --verify`, §7.1), which the AI uses to try again.
 4. This repeats until there are no holes and every contract is proved.
 
 Because effects are part of the signature, a filled-in implementation can never acquire

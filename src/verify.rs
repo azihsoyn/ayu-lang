@@ -57,6 +57,69 @@ pub struct Goal {
     pub outcome: Outcome,
 }
 
+impl Goal {
+    /// The goal's parts, for JSON: its kind (`ensures`, `requires`,
+    /// `assert`, `assert_eq`, `invariant`, `decreases` or `overflow`), the
+    /// callee whose `requires` it is, the clause (or the operator, for
+    /// `overflow`), and for loop clauses which part of the proof it is
+    /// (`on entry`, `kept by each pass`, `at least 0`, `goes down`).
+    pub fn parts(&self) -> (&str, Option<&str>, &str, Option<&str>) {
+        let w = self.what.as_str();
+        if let Some(op) = w
+            .strip_suffix("` does not overflow")
+            .and_then(|x| x.strip_prefix('`'))
+        {
+            return ("overflow", None, op, None);
+        }
+        if let Some(rest) = w.strip_prefix('\'')
+            && let Some((callee, clause)) = rest.split_once("' requires ")
+        {
+            return ("requires", Some(callee), clause, None);
+        }
+        let (kind, rest) = w.split_once(' ').unwrap_or((w, ""));
+        let (kind, rest) = match kind {
+            "ensures" | "invariant" | "decreases" => (kind, rest),
+            _ => (w, ""),
+        };
+        match (kind, rest.rsplit_once(": ")) {
+            ("invariant" | "decreases", Some((clause, part))) => (kind, None, clause, Some(part)),
+            _ => (kind, None, rest, None),
+        }
+    }
+
+    /// The goal as a JSON object.
+    pub fn json(&self) -> String {
+        use crate::json::quote;
+        let (kind, callee, clause, part) = self.parts();
+        let opt = |x: Option<&str>| x.map_or_else(|| "null".to_string(), quote);
+        let (outcome, extra) = match &self.outcome {
+            Outcome::Proved => ("proved", String::new()),
+            Outcome::Refuted(values) => {
+                let vs: Vec<String> = values
+                    .iter()
+                    .map(|(n, v)| format!("{{\"name\":{},\"value\":{}}}", quote(n), quote(v)))
+                    .collect();
+                (
+                    "might_fail",
+                    format!(",\"counterexample\":[{}]", vs.join(",")),
+                )
+            }
+            Outcome::Unchecked(why) => ("unchecked", format!(",\"reason\":{}", quote(why))),
+        };
+        format!(
+            "{{\"function\":{},\"kind\":{},\"callee\":{},\"clause\":{},\"part\":{},\"line\":{},\"col\":{},\"outcome\":{}{extra}}}",
+            quote(&self.func),
+            quote(kind),
+            opt(callee),
+            quote(clause),
+            opt(part),
+            self.span.line,
+            self.span.col,
+            quote(outcome),
+        )
+    }
+}
+
 /// Checks the goals of every function of the program that has any (the
 /// prelude's aside).
 pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {

@@ -69,6 +69,7 @@ samply record ./target/debug/ayu run examples/fib.ayu fib 30 --perf-map   # or `
 cargo run -- caps examples/generics.ayu     # what each function may touch
 cargo run -- fmt                            # format every .ayu file below `.` (`--check` for CI)
 cargo run -- check --json examples/fib.ayu  # type-check; report typed holes as JSON
+cargo run -- check --json --verify examples/contracts.ayu   # ...and each contract goal, with counterexamples
 cargo run -- build examples/fib.ayu -o fib.wasm
 cargo run -- build examples/fib.ayu --target web   # a page: examples/fib-web/index.html, ayu.js, fib.wasm
 cargo run -- build examples/todo.ayu --target web  # a web app in the style of Elm (std/html); `ayu test` runs its logic

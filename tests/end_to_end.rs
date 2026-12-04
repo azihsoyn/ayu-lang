@@ -4684,3 +4684,35 @@ fn break_and_continue_errors() {
         "{err}"
     );
 }
+
+// The prelude's `ensures` are trusted by the verifier and not compiled. CI
+// runs this test with `AYU_CHECK_PRELUDE=1`, which compiles them as checks,
+// on the edge cases of each function.
+#[test]
+fn prelude_contracts_hold() {
+    let src = r#"
+fn get(xs: List[Int], i: Int) -> Int = match xs.get(i) {
+  Some(v) => v,
+  None => -1,
+}
+
+pub fn main() -> Int {
+  let none: List[Int] = Nil
+  let xs = [3, 1, 2]
+  var n = 0
+  n = n + xs.reverse().len() + none.reverse().len()
+  n = n + get(xs, 0) + get(xs, 2) + get(xs, 3) + get(xs, -1) + get(none, 0)
+  n = n + xs.map(fn(x: Int) -> Int { x * 2 }).len() + none.map(fn(x: Int) -> Int { x }).len()
+  n = n + xs.append(4).len() + none.append(1).len()
+  n = n + xs.filter(fn(x: Int) -> Bool { x > 1 }).len() + none.filter(fn(x: Int) -> Bool { true }).len()
+  n = n + xs.zip([true]).len() + [1].zip(xs).len() + xs.zip(none).len()
+  n = n + xs.enumerate().len() + none.enumerate().len()
+  n = n + "a,b,,c".split(",").len() + "".split(",").len() + "ab".split("").len()
+  n = n + "añ🐟".chars().len() + "".chars().len()
+  n
+}
+"#;
+    // reverse 3, get 3 + 2 - 3, map 3, append 5, filter 2, zip 2, enumerate 3,
+    // split 4 + 1 + 1, chars 3
+    assert_eq!(call(src, "main", &[]), Some(29));
+}

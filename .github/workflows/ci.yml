@@ -36,6 +36,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y z3
       - name: Test
         run: cargo test --locked
+      - name: Test the prelude's trusted contracts as run-time checks
+        run: AYU_CHECK_PRELUDE=1 cargo test --locked --test end_to_end prelude_contracts_hold
       - name: Run examples
         run: |
           for f in examples/*.ayu examples/*/main.ayu; do

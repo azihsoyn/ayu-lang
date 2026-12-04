@@ -15,6 +15,8 @@ use crate::error::{CompileError, Span};
 use crate::types::{Ty, TyKind, Types};
 use std::collections::HashMap;
 
+mod methods;
+
 /// Guards against unbounded instantiation (e.g. polymorphic recursion): the
 /// most instances of generic and prelude functions a program may have.
 const MAX_INSTANCES: usize = 10_000;
@@ -405,22 +407,6 @@ pub enum NumOp {
     CharToInt,
     /// A code point known to be a Unicode scalar value (prelude only).
     IntToChar,
-}
-
-impl NumOp {
-    fn of_float(method: &str) -> Option<NumOp> {
-        Some(match method {
-            "to_int" => NumOp::FloatToInt,
-            "floor" => NumOp::Floor,
-            "ceil" => NumOp::Ceil,
-            "trunc" => NumOp::Trunc,
-            "sqrt" => NumOp::Sqrt,
-            "abs" => NumOp::Abs,
-            "min" => NumOp::Min,
-            "max" => NumOp::Max,
-            _ => return None,
-        })
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -930,20 +916,6 @@ fn is_tuple(name: &str) -> bool {
         .and_then(|n| n.parse::<usize>().ok())
         .is_some_and(|n| (2..=crate::parser::MAX_TUPLE).contains(&n))
 }
-
-/// The methods of the prelude's `List`, each the function `list_<name>`.
-const LIST_METHODS: [&str; 10] = [
-    "len",
-    "reverse",
-    "get",
-    "append",
-    "map",
-    "filter",
-    "fold",
-    "join",
-    "zip",
-    "enumerate",
-];
 
 /// Looks up a global name used in package `pkg` (empty for the main package).
 /// A plain name means the package's own item if there is one (public or
@@ -3434,71 +3406,35 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// `obj.method(args)` as a call of the prelude function `name(obj, args)`.
-    /// `a.method(args)` on an `Array[T]` or `Bytes` (whose elements are
-    /// `Int`s that must be bytes): `len()`, the primitives (in the prelude as
-    /// `raw_get` and the like, and as `?get` in the loops the type checker
-    /// writes), or the prelude's `array_<method>` (`bytes_<method>`).
-    fn array_method(
+    /// An array primitive on an `Array[T]` or `Bytes` (whose elements are
+    /// `Int`s that must be bytes): `len`, `at`, `set`, `push` and `pop`,
+    /// which check their index (and byte) against a `requires` site of
+    /// their own, and the forms that only trap: `?get`, `?set`, `?push`,
+    /// `?pop` (the prelude's `raw_get` and the like, and what the type
+    /// checker's loops use), and `string` (`raw_string` on `Bytes`).
+    fn array_primitive(
         &mut self,
         obj: TExpr,
         ty: Ty,
         elem: Ty,
-        method: &str,
+        primitive: &str,
         args: &[Expr],
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let bytes = matches!(self.types.kind(ty), TyKind::Adt(a, _) if *a == BYTES);
-        let primitive = match method {
-            "len" | "at" | "set" | "push" | "pop" => method,
-            _ if method.starts_with('?') => method,
-            _ if self.decl.prelude => match method.strip_prefix("raw_") {
-                Some("get") => "?get",
-                Some("set") => "?set",
-                Some("push") => "?push",
-                Some("pop") => "?pop",
-                Some(m) => m,
-                None => "",
-            },
-            _ => "",
-        };
-        // `at` and `set` check their index against a `requires` site of
-        // their own; the raw forms only trap.
-        // `at` and `set` check their index against a `requires` site of
-        // their own, and for `Bytes`, `set` and `push` check the byte; the
-        // raw forms only trap.
         let mut site = |name: &str, text: &str| self.sites.id(SiteKind::Requires, name, text, span);
         let op = match primitive {
-            "len" => Some(ArrayOp::Len),
-            "at" => Some(ArrayOp::Get(site("at", "0 <= index < len()"))),
-            "set" if bytes => Some(ArrayOp::Set(site(
-                "set",
-                "0 <= index < len() && 0 <= byte <= 255",
-            ))),
-            "set" => Some(ArrayOp::Set(site("set", "0 <= index < len()"))),
-            "?get" => Some(ArrayOp::Get(0)),
-            "?set" => Some(ArrayOp::Set(0)),
-            "push" if bytes => Some(ArrayOp::Push(site("push", "0 <= byte <= 255"))),
-            "push" | "?push" => Some(ArrayOp::Push(0)),
-            "pop" | "?pop" => Some(ArrayOp::Pop),
-            "string" if bytes => Some(ArrayOp::RawString),
-            _ => None,
-        };
-        let Some(op) = op else {
-            let prefix = if bytes { "bytes" } else { "array" };
-            let name = format!("{prefix}_{method}");
-            if self.prelude_fn(&name).is_some() {
-                return self.prelude_method(&name, obj, method, args, span);
-            }
-            let n = self.name(ty);
-            let has = if bytes {
-                "len(), get(i), at(i), set(i, b), push(b), pop(), slice(from, to), concat(other), decode_utf8(), fold(init, f) and to_list()"
-            } else {
-                "len(), get(i), at(i), set(i, x), push(x), pop(), last(), is_empty(), map(f), fold(init, f) and to_list()"
-            };
-            return self.err(
-                span,
-                format!("type {n} has no method '{method}'; it has {has}"),
-            );
+            "len" => ArrayOp::Len,
+            "at" => ArrayOp::Get(site("at", "0 <= index < len()")),
+            "set" if bytes => ArrayOp::Set(site("set", "0 <= index < len() && 0 <= byte <= 255")),
+            "set" => ArrayOp::Set(site("set", "0 <= index < len()")),
+            "?get" => ArrayOp::Get(0),
+            "?set" => ArrayOp::Set(0),
+            "push" if bytes => ArrayOp::Push(site("push", "0 <= byte <= 255")),
+            "push" | "?push" => ArrayOp::Push(0),
+            "pop" | "?pop" => ArrayOp::Pop,
+            "string" if bytes => ArrayOp::RawString,
+            _ => unreachable!("not an array primitive: {primitive}"),
         };
         let (params, ret): (Vec<Ty>, Ty) = match op {
             ArrayOp::Len => (vec![], Types::INT),
@@ -3510,7 +3446,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
         };
         let mut all = vec![obj];
-        all.extend(self.args(method, &params, args, span)?);
+        all.extend(self.args(primitive, &params, args, span)?);
         let tmp_types: Vec<Ty> = match op {
             ArrayOp::Len => vec![],
             ArrayOp::Get(_) => vec![ty, Types::INT],
@@ -3551,9 +3487,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "with_capacity" => self.args(method, &[Types::INT], args, span)?.remove(0),
             "filled" => {
                 let name = if adt == BYTES {
-                    "bytes_filled"
+                    "filled_bytes"
                 } else {
-                    "array_filled"
+                    "filled_array"
                 };
                 let call = Expr {
                     kind: ExprKind::Call(name.into(), args.to_vec()),
@@ -4179,319 +4115,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             ExprKind::Method(obj, method, args) => {
                 let obj = self.expr(obj)?;
-                let oty = self.known(obj.ty, span)?;
-                if let Some(fi) = self.find_method(oty, method) {
-                    return self.call_method(fi, obj, method, args, span);
-                }
-                let primitive = oty == Types::INT
-                    || oty == Types::FLOAT
-                    || oty == Types::CHAR
-                    || oty == Types::BOOL
-                    || oty == Types::STRING;
-                match method.as_str() {
-                    "to_int" if oty == Types::CHAR => {
-                        self.args("to_int", &[], args, span)?;
-                        return Ok(TExpr {
-                            kind: TExprKind::Num(NumOp::CharToInt, vec![obj]),
-                            ty: Types::INT,
-                            span,
-                        });
-                    }
-                    // Internal to the prelude, which checks the value first.
-                    "to_char_unchecked" if oty == Types::INT && self.decl.prelude => {
-                        self.args(method, &[], args, span)?;
-                        return Ok(TExpr {
-                            kind: TExprKind::Num(NumOp::IntToChar, vec![obj]),
-                            ty: Types::CHAR,
-                            span,
-                        });
-                    }
-                    "byte_at" if oty == Types::STRING && self.decl.prelude => {
-                        let mut all = vec![obj];
-                        all.extend(self.args(method, &[Types::INT], args, span)?);
-                        return Ok(TExpr {
-                            kind: TExprKind::StrOp(StrOp::Byte, all),
-                            ty: Types::INT,
-                            span,
-                        });
-                    }
-                    _ if (oty == Types::INT || oty == Types::CHAR)
-                        && method != "to_string"
-                        && self
-                            .prelude_fn(&format!(
-                                "{}_{method}",
-                                if oty == Types::INT { "int" } else { "char" }
-                            ))
-                            .is_some() =>
-                    {
-                        let name = format!(
-                            "{}_{method}",
-                            if oty == Types::INT { "int" } else { "char" }
-                        );
-                        return self.prelude_method(&name, obj, method, args, span);
-                    }
-                    "to_float" if oty == Types::INT => {
-                        self.args("to_float", &[], args, span)?;
-                        return Ok(TExpr {
-                            kind: TExprKind::Num(NumOp::IntToFloat, vec![obj]),
-                            ty: Types::FLOAT,
-                            span,
-                        });
-                    }
-                    m if oty == Types::FLOAT && NumOp::of_float(m).is_some() => {
-                        let op = NumOp::of_float(m).unwrap();
-                        let params: &[Ty] = match op {
-                            NumOp::Min | NumOp::Max => &[Types::FLOAT],
-                            _ => &[],
-                        };
-                        let mut all = vec![obj];
-                        all.extend(self.args(m, params, args, span)?);
-                        let ty = if op == NumOp::FloatToInt {
-                            Types::INT
-                        } else {
-                            Types::FLOAT
-                        };
-                        return Ok(TExpr {
-                            kind: TExprKind::Num(op, all),
-                            ty,
-                            span,
-                        });
-                    }
-                    _ if oty == Types::FLOAT
-                        && method != "to_string"
-                        && self.prelude_fn(&format!("float_{method}")).is_some() =>
-                    {
-                        return self.prelude_method(
-                            &format!("float_{method}"),
-                            obj,
-                            method,
-                            args,
-                            span,
-                        );
-                    }
-                    "to_string" if primitive => {
-                        self.args("to_string", &[], args, span)?;
-                        let e = self.stringify(obj, span)?;
-                        return Ok(e);
-                    }
-                    "to_bytes" if oty == Types::STRING => {
-                        self.args(method, &[], args, span)?;
-                        let bytes = self.types.intern(TyKind::Adt(BYTES, Vec::new()));
-                        let tmps = vec![
-                            self.new_local(Types::STRING, None, span),
-                            self.new_local(bytes, None, span),
-                        ];
-                        return Ok(TExpr {
-                            kind: TExprKind::ArrayOp(ArrayOp::FromString, vec![obj], tmps),
-                            ty: bytes,
-                            span,
-                        });
-                    }
-                    "len" if oty == Types::STRING => {
-                        self.args("len", &[], args, span)?;
-                        return Ok(TExpr {
-                            kind: TExprKind::StrLen(Box::new(obj)),
-                            ty: Types::INT,
-                            span,
-                        });
-                    }
-                    "find" | "contains" | "starts_with" | "ends_with" | "slice" | "trim"
-                    | "to_int"
-                        if oty == Types::STRING =>
-                    {
-                        return self.string_method(obj, method, args, span);
-                    }
-                    _ if oty == Types::STRING
-                        && self.prelude_fn(&format!("string_{method}")).is_some() =>
-                    {
-                        return self.prelude_method(
-                            &format!("string_{method}"),
-                            obj,
-                            method,
-                            args,
-                            span,
-                        );
-                    }
-                    _ if primitive => {
-                        let n = self.name(oty);
-                        let has = if oty == Types::STRING {
-                            "len(), find(s), contains(s), starts_with(s), ends_with(s), slice(from, to), split(sep), trim(), chars(), to_bytes(), to_int() and to_string()"
-                        } else if oty == Types::FLOAT {
-                            "to_int(), floor(), ceil(), trunc(), round(), sqrt(), abs(), min(y), max(y) and to_string()"
-                        } else if oty == Types::INT {
-                            "to_float(), to_char() and to_string()"
-                        } else if oty == Types::CHAR {
-                            "to_int(), is_digit(), is_alpha(), is_whitespace(), to_upper(), to_lower() and to_string()"
-                        } else {
-                            "to_string()"
-                        };
-                        return self.err(
-                            span,
-                            format!("type {n} has no method '{method}'; it has {has}"),
-                        );
-                    }
-                    _ => {}
-                }
-                if oty == Types::LISTENER || oty == Types::CONN {
-                    let Some(b) = Builtin::ALL
-                        .into_iter()
-                        .find(|b| b.receiver() == Some(oty) && b.source_name() == method)
-                    else {
-                        let n = self.name(oty);
-                        let has = if oty == Types::LISTENER {
-                            "accept(), port() and close()"
-                        } else {
-                            "read(), write(text) and close()"
-                        };
-                        return self.err(
-                            span,
-                            format!("type {n} has no method '{method}'; it has {has}"),
-                        );
-                    };
-                    if self.in_contract {
-                        return self.err(span, "network calls are not allowed in contracts");
-                    }
-                    let params = b.params();
-                    let mut all = vec![obj];
-                    all.extend(self.args(method, &params[1..], args, span)?);
-                    self.require(Effects::one(b.effect()), method, span)?;
-                    let call = TExpr {
-                        kind: TExprKind::Call(Callee::Builtin(b), all),
-                        ty: b.ret(),
-                        span,
-                    };
-                    return Ok(self.net_result(b, call, span));
-                }
-                if let TyKind::Adt(a, targs) = self.types.kind(oty).clone()
-                    && a == ARRAY
-                {
-                    return self.array_method(obj, oty, targs[0], method, args, span);
-                }
-                if let TyKind::Adt(a, _) = self.types.kind(oty)
-                    && *a == BYTES
-                {
-                    return self.array_method(obj, oty, Types::INT, method, args, span);
-                }
-                if let TyKind::Adt(a, _) = self.types.kind(oty)
-                    && self.g.adts[*a].name == "List"
-                    && LIST_METHODS
-                        .iter()
-                        .any(|m| self.prelude_fn(&format!("list_{m}")).is_some())
-                {
-                    let name = format!("list_{method}");
-                    if self.prelude_fn(&name).is_some() {
-                        return self.prelude_method(&name, obj, method, args, span);
-                    }
-                    let n = self.name(oty);
-                    return self.err(
-                        span,
-                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), append(x), map(f), filter(f), fold(init, f), join(sep), zip(ys), enumerate() and to_array()"),
-                    );
-                }
-                let (adt, targs) = match self.types.kind(oty) {
-                    TyKind::Adt(a, xs) if *a == TASK || *a == CHAN => (*a, xs.clone()),
-                    _ => {
-                        let n = self.name(oty);
-                        // A trait that has the method, to suggest.
-                        let has = self
-                            .g
-                            .traits
-                            .iter()
-                            .find(|t| t.methods.iter().any(|(m, _)| m == method))
-                            .map(|t| t.name.clone());
-                        let hint = match (self.types.kind(oty), has) {
-                            (TyKind::Param(_), Some(t)) => {
-                                format!("; to call it, bound the type parameter: `[{n}: {t}]`")
-                            }
-                            (TyKind::Param(_), None) => String::new(),
-                            (_, Some(t)) => {
-                                format!("; trait '{t}' has it: add `impl {t} for {n} {{ ... }}`")
-                            }
-                            (_, None) => format!("; methods are defined in `impl {n} {{ ... }}`"),
-                        };
-                        return self.err(span, format!("type {n} has no method '{method}'{hint}"));
-                    }
-                };
-                let obj = Box::new(obj);
-                match (adt, method.as_str()) {
-                    (TASK, "join") => {
-                        self.args("join", &[], args, span)?;
-                        let tmp = self.new_local(oty, None, span);
-                        (TExprKind::Join { task: obj, tmp }, targs[0])
-                    }
-                    (CHAN, "close") => {
-                        if self.in_contract {
-                            return self.err(span, "channels are not allowed in contracts");
-                        }
-                        self.require(Effects::one(Effect::Spawn), method, span)?;
-                        self.args("close", &[], args, span)?;
-                        let site =
-                            self.sites
-                                .id(SiteKind::Requires, "close", "the channel is open", span);
-                        let tmp = self.new_local(oty, None, span);
-                        (
-                            TExprKind::Close {
-                                chan: obj,
-                                site,
-                                tmp,
-                            },
-                            Types::UNIT,
-                        )
-                    }
-                    (CHAN, "send" | "recv") => {
-                        if self.in_contract {
-                            return self.err(span, "channels are not allowed in contracts");
-                        }
-                        self.require(Effects::one(Effect::Spawn), method, span)?;
-                        let text = if method == "send" {
-                            "the channel is open"
-                        } else {
-                            "the channel is open or has values"
-                        };
-                        let site = self.sites.id(SiteKind::Requires, method, text, span);
-                        let elem = targs[0];
-                        let tmps = [
-                            self.new_local(oty, None, span),
-                            self.new_local(elem, None, span),
-                            self.new_local(Types::INT, None, span),
-                        ];
-                        if method == "send" {
-                            let mut args = self.args("send", &[elem], args, span)?;
-                            let value = Box::new(args.remove(0));
-                            (
-                                TExprKind::Send {
-                                    chan: obj,
-                                    value,
-                                    tmps,
-                                    site,
-                                },
-                                Types::UNIT,
-                            )
-                        } else {
-                            self.args("recv", &[], args, span)?;
-                            (
-                                TExprKind::Recv {
-                                    chan: obj,
-                                    tmps,
-                                    site,
-                                },
-                                elem,
-                            )
-                        }
-                    }
-                    _ => {
-                        let n = self.name(oty);
-                        let has = if adt == TASK {
-                            "join()"
-                        } else {
-                            "send(value), recv() and close()"
-                        };
-                        return self.err(
-                            span,
-                            format!("type {n} has no method '{method}'; it has {has}"),
-                        );
-                    }
-                }
+                return self.method(obj, method, args, span);
             }
             ExprKind::Call(name, args) if name == "assert" || name == "assert_eq" => {
                 if self.in_contract {

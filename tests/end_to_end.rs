@@ -5051,3 +5051,36 @@ pub fn fill(n: Int) -> Int {
     assert_eq!(n, 299_999 % 256 + 300_000);
     assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
 }
+
+#[test]
+fn method_errors_list_every_method() {
+    // The lists come from the compiler's table and the prelude, so a prelude
+    // method (`round`, `to_char`, `decode_utf8`) is listed with the rest.
+    for (body, want) in [
+        (
+            "1.5.foo()",
+            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), min(y), max(y), round() and to_string()",
+        ),
+        ("1.foo()", "it has to_float(), to_char() and to_string()"),
+        (
+            "\"a\".to_bytes().foo()",
+            "pop(), get(i), is_empty(), slice(from, to), concat(other), fold(init, f), to_list() and decode_utf8()",
+        ),
+        ("[1].foo()", "to_array() and join(sep)"),
+    ] {
+        let err = compile_err(&format!("pub fn f() -> Int {{\n  let x = {body}\n  0\n}}"));
+        assert!(err.contains(want), "{body}: {err}");
+    }
+    // The prelude's helpers are not methods.
+    for body in [
+        "1.5.scale(2)",
+        "1.5.zeros()",
+        "Array.filled(1, 0).filled(2, 0)",
+    ] {
+        let err = compile_err(&format!("pub fn f() -> Int {{\n  let x = {body}\n  0\n}}"));
+        assert!(err.contains("has no method"), "{body}: {err}");
+    }
+    // Nor are the primitives only the prelude may call.
+    let err = compile_err("pub fn f() -> Int = \"ab\".to_bytes().raw_get(0)");
+    assert!(err.contains("has no method 'raw_get'"), "{err}");
+}

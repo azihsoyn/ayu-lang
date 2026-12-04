@@ -232,15 +232,7 @@ fn rust_tree(src: &str) -> String {
         Ok(program) => program,
         Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
     };
-    let mut out = String::new();
-    for i in &program.imports {
-        out += &format!("(import{} {} {})\n", at(i.span), text(&i.path), i.alias);
-    }
-    for item in &program.items {
-        out += &dump_item(item);
-        out += "\n";
-    }
-    out
+    dump_program(&program)
 }
 
 fn dump_item(item: &Item) -> String {
@@ -303,6 +295,31 @@ fn dump_owner(o: &Owner) -> String {
         o.has_self,
         o.required
     )
+}
+
+/// What the Rust compiler gives the type checker for `src`: the program
+/// with the prelude, in the format of `rust_tree`; or the error.
+fn rust_prepared(src: &str) -> String {
+    let mut program = match lex(src).and_then(|tokens| ayu::parser::parse(tokens, src)) {
+        Ok(program) => program,
+        Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    };
+    if let Err(e) = ayu::prepare(&mut program) {
+        return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message);
+    }
+    dump_program(&program)
+}
+
+fn dump_program(program: &Program) -> String {
+    let mut out = String::new();
+    for i in &program.imports {
+        out += &format!("(import{} {} {})\n", at(i.span), text(&i.path), i.alias);
+    }
+    for item in &program.items {
+        out += &dump_item(item);
+        out += "\n";
+    }
+    out
 }
 
 fn at(s: Span) -> String {
@@ -684,6 +701,50 @@ fn parser_agrees_on_edge_cases() {
     ];
     let diffs = with_case_files("parser", &cases, |files| {
         differences("parser", rust_tree, files)
+    });
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+// ------------------------------------------------------------- type checker
+
+/// Every Ayu file in the repository, with the prelude added, is the same
+/// program in Ayu as in Rust.
+#[test]
+fn prelude_agrees_on_the_repository() {
+    let files = repository_files();
+    let diffs = differences("typeck", rust_prepared, &files);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Programs that define names the prelude has, and tests by one name.
+#[test]
+fn prelude_agrees_on_edge_cases() {
+    let cases = [
+        "fn main() {}",
+        // a type of the prelude's name: the prelude's is renamed, with its
+        // constructors, methods and what mentions it
+        "enum Range { Empty, Span(Int, Int) }\nfn main() = for i in 0..3 {}",
+        "enum List[T] { Nil, Cons(T, List[T]) }\nfn f(xs: List[Int]) = xs",
+        "struct Map { x: Int }",
+        "enum Option2 { Cons }",
+        "struct Tuple2 { a: Int }",
+        // a function of the prelude's name: the prelude's is left out, and
+        // so is what calls it, until nothing more is
+        "fn args() -> Int = 1",
+        "fn list_len(x: Int) -> Int = x",
+        "fn string_split() = 1",
+        "fn map_insert() = 1",
+        "trait Show { fn to_string(self) -> String }",
+        "trait Eq { fn eq(self, other: Self) -> Bool }",
+        "struct Cons { x: Int }",
+        // tests
+        "test \"a\" {}\ntest \"b\" {}\ntest \"a\" {}",
+        "test \"a\\\"b\" {}\ntest \"a\\\"b\" {}",
+        // errors before the prelude
+        "fn f( = 1",
+    ];
+    let diffs = with_case_files("typeck", &cases, |files| {
+        differences("typeck", rust_prepared, files)
     });
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }

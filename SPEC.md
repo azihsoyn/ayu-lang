@@ -1214,9 +1214,43 @@ pub fn main() with Net, Fs, Spawn =
 
 **The page** calls the same endpoint. `update` stays pure: it returns the next state and
 a *command*, a value that describes a call. `ayu.js` makes the call with `fetch` and sends
-the result back as a message. So the page's code never has `Net`: a page still has `Dom`
-and nothing else (§10.4), and the rule "`Net`, `Fs` and `Spawn` are the server's, `Dom` is
-the page's" holds as it does today.
+the result back as a message. So the page's code never has `Net`: the rule "`Net`, `Fs`
+and `Spawn` are the server's, `Dom` is the page's" holds as it does today.
+
+**A page that calls its server says so, with `Fetch`** (the name is not settled). The
+commands are performed where the app is started, not in `update`:
+
+```
+pub fn main() -> html.App[Model, Msg] with Dom, Fetch = html.program(init, update, view)
+```
+
+- `Fetch` is a narrow capability of pages: calling the endpoints of the page's own
+  server. It is one more effect (import module `ayu:fetch`), so `ayu caps` and the
+  capability budgets of dependencies (§13.2) see it with no more work. An app without
+  commands is `html.app`, `with Dom` alone, as now.
+- `std/html` performs a command in Ayu code that has `Fetch`, by calling `ayu:fetch`.
+  The answer comes back through an export the compiler generates, as it generates
+  `ayu_dispatch`. Answers are recorded for replay, as `Net` results are (§12.8).
+- A failed call (the network, or a body that does not read as `Res`) reaches the app as
+  the `Err` of a `Result[Res, http.Error]`, in a message like any other.
+- Capabilities do not include one another. A server that calls another service uses
+  `Net`; `Fetch` is not for servers.
+
+**A page can only call its own server's endpoints.** `update` is pure, yet it returns
+commands, so pure code (a dependency, or code a model wrote into a hole) decides what is
+called. What it can decide is kept small:
+
+- A command is made only by `http.call`, from an `Endpoint`. For that, code outside
+  `std/html` and `std/http` must not be able to build a `Cmd` or an `Endpoint` by hand.
+  Today a public type's constructors and fields are public with it (§13.1), so this needs
+  a type whose insides are private (see below). Until then, `ayu.js` refuses a call that
+  is not in the list of endpoints made when the page was built.
+- An endpoint's path is on the page's own server: it starts with `/`, does not start
+  with `//` (which names another host) and has no `\`. This is checked where the endpoint
+  is made.
+- Which endpoints a page calls can then be listed, by `ayu caps`.
+- Calling any other address is a different feature, for later, that asks for a
+  capability where the command is made, or lists the hosts in `ayu.toml`.
 
 ```
 // web/main.ayu
@@ -1239,13 +1273,16 @@ What it is built from, in the order it has to be built:
    `examples/http.ayu` does by hand), `http.serve` (§8.2), routing by method and path,
    and `handle`, which reads the request's body as `Req`, calls the handler and writes
    its `Res`.
-3. **Commands in `std/html`** (§10.4 lists them as not done). An app whose `update`
-   returns `(S, Cmd[M])`; `ayu_dispatch` hands the commands to `ayu.js`, which performs
-   an HTTP command with `fetch` and dispatches the message made from its result.
+3. **Commands in `std/html`** (§10.4 lists them as not done), and the `Fetch`
+   capability. An app whose `update` returns `(S, Cmd[M])`; `std/html` performs the
+   commands through `ayu:fetch`, which `ayu.js` implements with `fetch`.
 4. **A constructor used as a function** (also in §10.4's list), for `Added` above. Until
    then: `fn(r) { Added(r) }`.
-5. **`Endpoint[Req, Res]`**, `http.handle` and `http.call`: a thin layer over 1 to 4.
-6. **Building both.** One command builds the server for the command line and the page
+5. **A public type with private insides** (an opaque type, or `pub` on single fields),
+   so that only `std/http` makes an `Endpoint` and a `Cmd`. This is a change to the
+   language of its own.
+6. **`Endpoint[Req, Res]`**, `http.handle` and `http.call`: a thin layer over 1 to 5.
+7. **Building both.** One command builds the server for the command line and the page
    for the browser from one project.
 
 What this gives beyond types that agree:
@@ -1274,8 +1311,9 @@ What this gives beyond types that agree:
 
 Not decided:
 
-- How a page shows that it talks to a server. Its code has no `Net`, so `ayu caps` does
-  not say so today; the endpoints it calls could be listed instead.
+- How `ayu caps` learns an endpoint's path: `http.post` takes only a literal (a function
+  the compiler knows), or the list is made as the page runs.
+- The name of `Fetch`.
 - The layout of a project with a server and a page, and how `ayu.toml` names the two.
 - Whether a path's parameters (`/todos/:id`) are part of `Req` or a third type parameter.
 - Streaming and server-sent events; authentication; anything but JSON on the wire.
@@ -1948,7 +1986,7 @@ shows what makes the language different. The features are then deepened afterwar
        model of waiting that suits the main thread.
      - planned: full-stack apps, with the types of an API shared between the server and
        the page (§10.6): `std/json` and `derives Json`, `std/http`, commands,
-       `Endpoint[Req, Res]`, and `ayu dev`.
+       `Endpoint[Req, Res]`, the `Fetch` capability, and `ayu dev`.
 14. **Proofs.** Theorems and tactics *(later)*.
 
 ## 15. Open questions

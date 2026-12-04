@@ -356,9 +356,9 @@ fn values_in_enums_are_64_bit() {
 #[test]
 fn leaves_what_it_cannot_model_unchecked() {
     let Some(g) = goals(
-        "fn tag(s: String) -> Int
+        "fn tag(x: Int) -> Int
   ensures result >= 2
-= s.len() + 2
+= (fn(y: Int) -> Int { y })(x) + 2
 ",
     ) else {
         return;
@@ -367,8 +367,92 @@ fn leaves_what_it_cannot_model_unchecked() {
         g,
         vec![(
             "ensures result >= 2".into(),
-            Outcome::Unchecked("the verifier does not handle strings yet".into())
+            Outcome::Unchecked("the verifier does not handle closures yet".into())
         )]
+    );
+}
+
+#[test]
+fn list_lengths_follow_the_list() {
+    let Some(g) = goals(
+        "fn count(xs: List[Int]) -> Int
+  ensures result == xs.len()
+= match xs {
+  Cons(_, t) => 1 + count(t),
+  Nil => 0,
+}
+fn push(x: Int, xs: List[Int]) -> List[Int]
+  ensures result.len() == xs.len() + 1
+= Cons(x, xs)
+fn short(xs: List[Int]) -> Int
+  ensures result < 2
+= xs.len()
+",
+    ) else {
+        return;
+    };
+    // `1 + count(t)` cannot overflow: a list has fewer than 2^32 elements.
+    assert_eq!(
+        g[..2],
+        [
+            ("ensures result == xs.len()".into(), Outcome::Proved),
+            (
+                "ensures result.len() == xs.len() + 1".into(),
+                Outcome::Proved
+            ),
+        ]
+    );
+    let Outcome::Refuted(cx) = &g[2].1 else {
+        panic!("{g:?}")
+    };
+    // A list of two or more.
+    assert!(cx[0].1.matches("Cons(").count() >= 2, "{cx:?}");
+}
+
+#[test]
+fn strings() {
+    let Some(g) = goals(
+        r#"fn greet(name: String) -> String
+  ensures result.len() == name.len() + 7
+  ensures result.starts_with("hello, ")
+= "hello, " + name
+fn label(n: Int, ok: Bool) -> String
+  ensures result.len() >= 5
+= "n=${n} ${ok}"
+fn same(a: String, b: String) -> Bool
+  ensures result == (b == a)
+= a == b
+fn trimmed(s: String) -> Int
+  ensures result >= 0
+= s.len() - s.trim().len()
+fn nonempty(s: String) -> Int
+  requires s == "a\" (x)"
+  ensures result != 6
+= s.len()
+"#,
+    ) else {
+        return;
+    };
+    // The counterexample is a string, written as Ayu writes it.
+    assert_eq!(
+        g,
+        vec![
+            (
+                "ensures result.len() == name.len() + 7".into(),
+                Outcome::Proved
+            ),
+            (
+                "ensures result.starts_with(\"hello, \")".into(),
+                Outcome::Proved
+            ),
+            ("ensures result.len() >= 5".into(), Outcome::Proved),
+            ("ensures result == (b == a)".into(), Outcome::Proved),
+            ("ensures result >= 0".into(), Outcome::Proved),
+            (
+                "ensures result != 6".into(),
+                refuted(&[("s", "\"a\\\" (x)\"")])
+            ),
+        ]
     );
 }
 

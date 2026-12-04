@@ -18,9 +18,17 @@
 //! The solver is the `z3` command (or `$AYU_SMT`), fed SMT-LIB 2. A goal is
 //! proved (no input breaks it), refuted with a counterexample (values of the
 //! parameters that break it), or not checked: the function uses something
-//! the verifier does not model yet (strings, closures, ...), or the solver
+//! the verifier does not model yet (closures, tasks, ...), or the solver
 //! gave up. Structs and enums are SMT datatypes, one per instance of a
 //! generic type. `AYU_SMT_DUMP=1` prints each script sent to the solver.
+//!
+//! A `List`'s length is a recursive function over its datatype, so
+//! `xs.len()` follows `Cons` and `Nil` exactly. A `String` is an SMT string;
+//! its length in bytes (what `s.len()` gives; the solver counts characters)
+//! is the function `blen`, known exactly for literals and concatenations and
+//! between one and four bytes a character elsewhere. Every length is at most
+//! [`MAX_LEN`]: a value in Wasm's 32-bit memory has fewer elements than the
+//! memory has bytes.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -250,6 +258,33 @@ struct Cx<'p> {
 }
 
 const INT: &str = "Int";
+const STRING: &str = "String";
+/// The longest a list or string can be.
+const MAX_LEN: &str = "4294967296";
+
+/// A length is between 0 and [`MAX_LEN`].
+fn length_range(t: &str) -> String {
+    format!("(and (<= 0 {t}) (<= {t} {MAX_LEN}))")
+}
+
+/// The byte length of the string `t`, and what is known of it.
+fn byte_len(t: &str) -> String {
+    format!("(blen {t})")
+}
+
+/// An SMT-LIB string literal.
+fn smt_string(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\"\""),
+            ' '..='~' if c != '\\' => out.push(c),
+            _ => out += &format!("\\u{{{:x}}}", c as u32),
+        }
+    }
+    out.push('"');
+    out
+}
 const MIN: &str = "(- 9223372036854775808)";
 const MAX: &str = "9223372036854775807";
 
@@ -263,6 +298,13 @@ fn in_range(t: &str) -> String {
 fn bounds(sort: &str, t: &str) -> Option<String> {
     if sort == INT {
         Some(in_range(t))
+    } else if sort == STRING {
+        // UTF-8: one to four bytes a character.
+        let b = byte_len(t);
+        Some(format!(
+            "(and (<= (str.len {t}) {b}) (<= {b} (* 4 (str.len {t}))) {})",
+            length_range(&b)
+        ))
     } else if sort.starts_with('D') {
         Some(format!("(valid_{sort} {t})"))
     } else {
@@ -306,6 +348,7 @@ impl<'p> Cx<'p> {
         match ty {
             t if t == Types::INT => Some(INT.into()),
             t if t == Types::BOOL => Some("Bool".into()),
+            t if t == Types::STRING => Some(STRING.into()),
             t if t == Types::UNIT || t == Types::NEVER => None,
             t => {
                 let digits: String = format!("{t:?}")
@@ -699,8 +742,46 @@ impl<'p> Cx<'p> {
                     returns: v.returns,
                 })
             }
+            K::Str(s) => {
+                let lit = smt_string(s);
+                self.facts
+                    .push(format!("(= {} {})", byte_len(&lit), s.len()));
+                Ok(Val::of(lit))
+            }
+            K::StrLen(x) => {
+                let v = self.expr(x, pc)?;
+                let t = self.need(v.term, x)?;
+                Ok(Val {
+                    term: Some(byte_len(&t)),
+                    returns: v.returns,
+                })
+            }
+            K::ToStr(x) => {
+                let v = self.expr(x, pc)?;
+                let t = self.known(v.term, x.ty);
+                let term = match t {
+                    Some(t) if x.ty == Types::STRING => t,
+                    Some(t) if x.ty == Types::BOOL => {
+                        self.facts.push(format!("(= {} 4)", byte_len("\"true\"")));
+                        self.facts.push(format!("(= {} 5)", byte_len("\"false\"")));
+                        format!("(ite {t} \"true\" \"false\")")
+                    }
+                    // The digits of an `Int`: one to twenty bytes.
+                    _ => {
+                        let s = self.new_const(STRING);
+                        self.facts
+                            .push(format!("(and (<= 1 {0}) (<= {0} 20))", byte_len(&s)));
+                        s
+                    }
+                };
+                Ok(Val {
+                    term: Some(term),
+                    returns: v.returns,
+                })
+            }
+            K::StrOp(op, args) => self.str_op(*op, args, &e.ty, pc),
             // Values the verifier does not model: fine until inspected.
-            K::Str(_) | K::Float(_) | K::Char(_) => Ok(Val::none()),
+            K::Float(_) | K::Char(_) => Ok(Val::none()),
             other => Err(describe(other)),
         }
     }
@@ -983,6 +1064,57 @@ impl<'p> Cx<'p> {
         self.sort(ty)
     }
 
+    /// A string operation: exact where SMT strings say the same thing
+    /// (prefixes, suffixes), else a fresh value with what is known of it.
+    fn str_op(
+        &mut self,
+        op: crate::typeck::StrOp,
+        args: &[TExpr],
+        ty: &Ty,
+        pc: &str,
+    ) -> Result<Val, Unsupported> {
+        use crate::typeck::StrOp as S;
+        let mut pc = pc.to_string();
+        let mut returns = Vec::new();
+        let mut terms = Vec::new();
+        for a in args {
+            let v = self.expr(a, &pc)?;
+            pc = after(&pc, &v.returns);
+            returns.extend(v.returns);
+            terms.push(self.known(v.term, a.ty));
+        }
+        let arg = |i: usize| terms.get(i).cloned().flatten();
+        let term = match (op, arg(0), arg(1)) {
+            (S::StartsWith, Some(s), Some(p)) => format!("(str.prefixof {p} {s})"),
+            (S::EndsWith, Some(s), Some(p)) => format!("(str.suffixof {p} {s})"),
+            _ => {
+                let sort = self.sort(*ty).ok_or("this string operation")?;
+                let r = self.new_const(&sort);
+                let fact = match (op, arg(0), arg(1)) {
+                    // A byte offset, or -1 when `p` is not in `s`.
+                    (S::Find, Some(s), Some(p)) => Some(format!(
+                        "(and (<= (- 1) {r}) (<= {r} {}) (= (= {r} (- 1)) (not (str.contains {s} {p}))))",
+                        byte_len(&s)
+                    )),
+                    (S::Slice | S::Trim, Some(s), _) => {
+                        Some(format!("(<= {} {})", byte_len(&r), byte_len(&s)))
+                    }
+                    (S::Byte, _, _) => Some(format!("(and (<= 0 {r}) (<= {r} 255))")),
+                    (S::FromChar, _, _) => {
+                        Some(format!("(and (<= 1 {0}) (<= {0} 4))", byte_len(&r)))
+                    }
+                    _ => None,
+                };
+                self.facts.extend(fact);
+                r
+            }
+        };
+        Ok(Val {
+            term: Some(term),
+            returns,
+        })
+    }
+
     fn need(&self, term: Option<String>, e: &TExpr) -> Result<String, Unsupported> {
         term.ok_or_else(|| {
             if e.ty == Types::INT || e.ty == Types::BOOL {
@@ -1027,6 +1159,31 @@ impl<'p> Cx<'p> {
         let rt = self.need(rv.term, r)?;
         let mut returns = lv.returns;
         returns.extend(rv.returns);
+        if l.ty == Types::STRING {
+            let term = match op {
+                BinOp::Add => {
+                    let term = format!("(str.++ {lt} {rt})");
+                    let c = self.define(STRING, term);
+                    self.facts.push(format!(
+                        "(= {} (+ {} {}))",
+                        byte_len(&c),
+                        byte_len(&lt),
+                        byte_len(&rt)
+                    ));
+                    if let Some(b) = bounds(STRING, &c) {
+                        self.facts.push(b);
+                    }
+                    c
+                }
+                BinOp::Eq => format!("(= {lt} {rt})"),
+                BinOp::Ne => format!("(not (= {lt} {rt}))"),
+                _ => return Err("this operation on strings".into()),
+            };
+            return Ok(Val {
+                term: Some(term),
+                returns,
+            });
+        }
         if l.ty != Types::INT && l.ty != Types::BOOL {
             return Err("values other than Int and Bool".into());
         }
@@ -1088,6 +1245,18 @@ impl<'p> Cx<'p> {
         }
         let callee = &self.prog.funcs[g];
         let name = self.name_of(g);
+        if callee.prelude
+            && name == "list_len"
+            && let [Some(xs)] = &terms[..]
+            && let Some(sort) = self.sort(callee.params[0])
+        {
+            let term = format!("(len_{sort} {xs})");
+            self.facts.push(length_range(&term));
+            return Ok(Val {
+                term: Some(term),
+                returns,
+            });
+        }
         // The callee's contract, over the arguments.
         let saved = std::mem::take(&mut self.env);
         let saved_contract = std::mem::replace(&mut self.in_contract, true);
@@ -1193,7 +1362,8 @@ impl<'p> Cx<'p> {
     fn solve(&self, solver: &str, g: &Pending) -> Result<Outcome, String> {
         let mut script = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
         let (datatypes, shapes) = self.datatypes();
-        script += "(declare-sort Unit 0)\n(declare-const unit Unit)\n";
+        script +=
+            "(declare-sort Unit 0)\n(declare-const unit Unit)\n(declare-fun blen (String) Int)\n";
         for sort in self.opaque.borrow().iter() {
             script += &format!("(declare-sort {sort} 0)\n");
         }
@@ -1213,7 +1383,10 @@ impl<'p> Cx<'p> {
             .enumerate()
             .filter(|(i, _)| {
                 let ty = self.f.params[*i];
-                ty == Types::INT || ty == Types::BOOL || self.variants(ty).is_some()
+                ty == Types::INT
+                    || ty == Types::BOOL
+                    || ty == Types::STRING
+                    || self.variants(ty).is_some()
             })
             .map(|(i, n)| (n.clone(), format!("p{i}")))
             .collect();
@@ -1315,6 +1488,13 @@ impl<'p> Cx<'p> {
                 }
                 heads.push(format!("({name} 0)"));
                 bodies.push(format!("({})", ctors.join(" ")));
+                // `List`'s length: `Nil` is variant 0, `Cons(head, tail)` 1.
+                if shape.name == "List" && shape.variants.len() == 2 {
+                    valid.push((
+                        format!("(len_{name} ((x {name})) Int)"),
+                        format!("(ite ((_ is {name}_1) x) (+ 1 (len_{name} ({name}_1_1 x))) 0)"),
+                    ));
+                }
                 valid.push((
                     format!("(valid_{name} ((x {name})) Bool)"),
                     format!("(and true {})", ok.join(" ")),
@@ -1362,16 +1542,58 @@ fn value_of(answer: &str, p: &str, shapes: &HashMap<String, (Shape, usize)>) -> 
     let Some(at) = answer.find(&key) else {
         return "?".into();
     };
-    let mut tokens = answer[at + key.len()..]
-        .replace('(', " ( ")
-        .replace(')', " ) ")
-        .split_whitespace()
-        .map(str::to_string)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .peekable();
+    let mut tokens = tokenize(&answer[at + key.len()..]).into_iter().peekable();
     let s = sexp(&mut tokens);
     show(&s, shapes)
+}
+
+/// The tokens of a solver's answer: parentheses, string literals (quotes
+/// kept; `""` inside is a quote) and atoms.
+fn tokenize(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '(' | ')' => out.push(c.to_string()),
+            '"' => {
+                let mut lit = String::from('"');
+                while let Some(c) = chars.next() {
+                    if c == '"' {
+                        if chars.peek() == Some(&'"') {
+                            chars.next();
+                            lit.push_str("\"\"");
+                            continue;
+                        }
+                        break;
+                    }
+                    lit.push(c);
+                }
+                lit.push('"');
+                out.push(lit);
+            }
+            c if c.is_whitespace() => {}
+            c => {
+                let mut atom = c.to_string();
+                while let Some(&n) = chars.peek() {
+                    if n.is_whitespace() || n == '(' || n == ')' {
+                        break;
+                    }
+                    atom.push(n);
+                    chars.next();
+                }
+                out.push(atom);
+            }
+        }
+    }
+    out
+}
+
+/// An SMT string literal as Ayu writes it: the solver's `\u{..}` escapes
+/// are Ayu's too.
+fn ayu_string(lit: &str) -> String {
+    let body = &lit[1..lit.len() - 1];
+    let body = body.replace("\"\"", "\\\"");
+    format!("\"{body}\"")
 }
 
 enum Sexp {
@@ -1416,6 +1638,7 @@ fn show(s: &Sexp, shapes: &HashMap<String, (Shape, usize)>) -> String {
         })
     };
     match s {
+        Sexp::Atom(a) if a.starts_with('"') && a.len() >= 2 => ayu_string(a),
         Sexp::Atom(a) => {
             if a == "true" || a == "false" || a.chars().all(|c| c.is_ascii_digit()) {
                 a.clone()

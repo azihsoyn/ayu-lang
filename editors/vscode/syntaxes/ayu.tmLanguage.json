@@ -134,7 +134,7 @@
       "comment": "The capability list after `with`: `fn main() with Stdio, Spawn {`",
       "begin": "\\b(with)\\b",
       "beginCaptures": { "1": { "name": "keyword.other.with.ayu" } },
-      "end": "(?=[{=]|$|\\b(?:requires|ensures|for)\\b)",
+      "end": "(?=[{=]|$|\\b(?:requires|ensures|invariant|decreases|for)\\b)",
       "patterns": [
         { "include": "#comments" },
         {
@@ -155,7 +155,7 @@
         },
         {
           "name": "keyword.other.contract.ayu",
-          "match": "\\b(requires|ensures|where)\\b"
+          "match": "\\b(requires|ensures|invariant|decreases|where)\\b"
         },
         {
           "name": "storage.modifier.ayu",
@@ -163,7 +163,7 @@
         },
         {
           "name": "keyword.other.ayu",
-          "match": "\\b(fn|let|var|struct|enum|trait|impl|type)\\b"
+          "match": "\\b(fn|let|var|struct|enum|trait|impl|derives|type)\\b"
         }
       ]
     },
@@ -179,6 +179,10 @@
           "match": "\\b(true|false)\\b"
         },
         {
+          "name": "variable.language.self.ayu",
+          "match": "\\bself\\b"
+        },
+        {
           "name": "variable.language.wildcard.ayu",
           "match": "\\b_\\b"
         }
@@ -188,7 +192,7 @@
       "patterns": [
         {
           "name": "support.type.ayu",
-          "match": "\\b(Int|Float|Bool|String|Char|Unit|List|Chan|Option|Result)\\b"
+          "match": "\\b(Int|Float|Bool|String|Char|Unit|List|Map|Range|Chan|Task|Option|Result|Self)\\b"
         },
         {
           "comment": "Types, traits and constructors all start with an upper-case letter.",
@@ -204,6 +208,7 @@
     "operators": {
       "patterns": [
         { "name": "keyword.operator.pipe.ayu", "match": "\\|>" },
+        { "name": "keyword.operator.range.ayu", "match": "\\.\\.=?" },
         { "name": "keyword.operator.arrow.ayu", "match": "->|=>" },
         { "name": "keyword.operator.comparison.ayu", "match": "==|!=|<=|>=|<|>" },
         { "name": "keyword.operator.logical.ayu", "match": "&&|\\|\\||!" },

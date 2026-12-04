@@ -33,6 +33,33 @@ fn area(s: Shape) -> Float =
     _ => ?todo
   }
 
+trait Score {
+  fn points(self) -> Int
+  fn beats(self, other: Self) -> Bool = self.points() > other.points()
+}
+
+struct Card derives Eq, Ord, Show { rank: Int, suit: String }
+
+impl Score for Card {
+  fn points(self) -> Int = self.rank
+}
+
+fn sum_to(n: Int) -> Int
+  requires n >= 0
+{
+  var i = 0
+  var s = 0
+  while i < n
+    invariant 0 <= i && i <= n
+    decreases n - i
+  {
+    i = i + 1
+    s = s + i
+  }
+  for k in 0..=n { continue }
+  s
+}
+
 pub fn main() with Stdio, Spawn {
   let ch = chan(4)
   var total = 1_000 + 42

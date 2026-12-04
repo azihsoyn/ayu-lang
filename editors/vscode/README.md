@@ -16,7 +16,8 @@ It is a declarative extension: a TextMate grammar and a language configuration, 
 - Strings with escapes and `${...}` interpolation (the code inside is highlighted as code),
   character literals, integers and floats.
 - Keywords: control flow (`if`, `match`, `for`, ...), concurrency (`spawn`, `school`,
-  `select`), contracts (`requires`, `ensures`, `where`), declarations (`fn`, `let`, `struct`, ...).
+  `select`), contracts (`requires`, `ensures`, `invariant`, `decreases`, `where`), declarations
+  (`fn`, `let`, `struct`, `trait`, `impl`, ...).
 - The capability list after `with` (`fn main() with Stdio, Spawn`), in its own scope
   (`entity.other.inherited-class.capability.ayu`), so a theme can make capabilities stand out.
 - Typed holes (`?name`), in `variable.other.hole.ayu`.
@@ -47,5 +48,5 @@ across many repositories; when Ayu gets there, this grammar is the one to propos
 ## Keeping it in step with the language
 
 The keyword list follows `src/lexer.rs` and the words the parser treats specially (`import`,
-`as`, `test`, `break`, `continue`). A few words from SPEC.md that the compiler does not accept
-yet (`trait`, `impl`, `type`, `extern`, and `0x`/`0b` integers) are highlighted already.
+`as`, `test`, `trait`, `impl`, `derives`, `self`). A few words from SPEC.md that the compiler
+does not accept yet (`type`, `extern`, and `0x`/`0b` integers) are highlighted already.

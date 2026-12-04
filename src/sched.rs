@@ -134,26 +134,28 @@ impl Sched {
             .filter(|(_, s)| matches!(s, State::Runnable))
             .map(|(t, _)| *t)
             .collect();
-        if runnable.is_empty() && !g.aborted {
+        if runnable.is_empty() {
             // (After an abort, threads stop: that is not a deadlock.)
-            let mut waiting: Vec<String> = g
-                .threads
-                .iter()
-                .filter_map(|(t, s)| match s {
-                    State::Blocked { what, .. } => Some(format!("{} {what}", thread_name(*t))),
-                    _ => None,
-                })
-                .collect();
-            if !waiting.is_empty() {
-                waiting.extend(g.threads.iter().filter_map(|(t, s)| match s {
-                    State::Failed(f) => Some(format!("{} failed: {f}", thread_name(*t))),
-                    _ => None,
-                }));
-                g.deadlock = Some(format!(
-                    "deadlock: every task is waiting ({})",
-                    waiting.join("; ")
-                ));
-                g.aborted = true;
+            if !g.aborted {
+                let mut waiting: Vec<String> = g
+                    .threads
+                    .iter()
+                    .filter_map(|(t, s)| match s {
+                        State::Blocked { what, .. } => Some(format!("{} {what}", thread_name(*t))),
+                        _ => None,
+                    })
+                    .collect();
+                if !waiting.is_empty() {
+                    waiting.extend(g.threads.iter().filter_map(|(t, s)| match s {
+                        State::Failed(f) => Some(format!("{} failed: {f}", thread_name(*t))),
+                        _ => None,
+                    }));
+                    g.deadlock = Some(format!(
+                        "deadlock: every task is waiting ({})",
+                        waiting.join("; ")
+                    ));
+                    g.aborted = true;
+                }
             }
         } else {
             let i = (next_random(&mut g.rng) % runnable.len() as u64) as usize;
@@ -191,4 +193,34 @@ fn next_random(state: &mut u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_can_end_after_the_run_was_stopped() {
+        // A deadlock stops the run while a task is blocked. That task then
+        // ends, and no thread is left to pick.
+        let sched = Sched::new(1);
+        sched.add(1);
+        sched.finish(1, None);
+        assert!(sched.block(0, 8, "waits".to_string()).is_err());
+        assert_eq!(
+            sched.deadlock().as_deref(),
+            Some("deadlock: every task is waiting (main waits)")
+        );
+        sched.finish(0, Some("deadlock"));
+        assert!(sched.is_aborted());
+    }
+
+    #[test]
+    fn a_thread_can_end_after_an_abort() {
+        // A failure stops the run with `abort`; the threads end after it.
+        let sched = Sched::new(1);
+        sched.abort();
+        sched.finish(0, Some("failed"));
+        assert_eq!(sched.deadlock(), None);
+    }
 }

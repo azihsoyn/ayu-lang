@@ -2347,6 +2347,37 @@ fn http_example_serves_requests() {
 }
 
 #[test]
+fn threads_that_end_after_a_deadlock_do_not_panic() {
+    // The deadlock stops the run while two tasks are still there. They end
+    // after it, when no thread is left for the scheduler to pick.
+    let dir = std::env::temp_dir().join(format!("ayu-deadlock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.ayu");
+    std::fs::write(
+        &file,
+        r#"
+fn send_one(c: Chan[Int], v: Int) with Spawn { c.send(v) }
+
+test "deadlock" with Spawn {
+  let c: Chan[Int] = chan(0)
+  spawn send_one(c, 1)
+  spawn send_one(c, 2)
+  assert_eq(c.recv(), 1)
+  let d: Chan[Int] = chan(0)
+  assert_eq(d.recv(), 1)
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["test", file.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(out.contains("deadlock: every task is waiting"), "{out}");
+    assert!(!err.contains("panicked"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn deadlock_reports_name_failed_tasks() {
     // The task that main waits for failed: the report says so, instead of
     // leaving only "main waits".

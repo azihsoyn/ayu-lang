@@ -2095,6 +2095,9 @@ struct FnChecker<'g, 'a> {
     closures: Vec<PendingClosure>,
     /// Solutions of inference variables.
     vars: Vec<Option<Ty>>,
+    /// For a variable that stands for a type argument of a call: the
+    /// function, the index of its type parameter, and where it is called.
+    var_origins: Vec<(Ty, usize, usize, Span)>,
     /// Calls to user functions: (function index, type arguments).
     pending: Vec<(usize, Vec<Ty>, Span)>,
     /// The traits each of the function's type parameters implements.
@@ -2139,6 +2142,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             outer: Vec::new(),
             closures: Vec::new(),
             vars: Vec::new(),
+            var_origins: Vec::new(),
             pending: Vec::new(),
             bounds: sig.bounds.clone(),
         }
@@ -2429,21 +2433,25 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 match frame.local_info[i].clone() {
                     // Named variables give the most useful message, so report them first.
                     (Some(name), span) => {
+                        let why = self.undecided(t);
                         return self.err(
                             span,
-                            format!("cannot infer the type of '{name}'; add a type annotation"),
+                            format!(
+                                "cannot infer the type of '{name}'{why}; add a type annotation"
+                            ),
                         );
                     }
                     (None, span) => {
-                        first_temp.get_or_insert(span);
+                        first_temp.get_or_insert((span, t));
                     }
                 }
             }
         }
-        if let Some(span) = first_temp {
+        if let Some((span, t)) = first_temp {
+            let why = self.undecided(t);
             return self.err(
                 span,
-                "cannot infer the type of this value; add a type annotation",
+                format!("cannot infer the type of this value{why}; add a type annotation"),
             );
         }
         Ok(())
@@ -2468,9 +2476,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             );
         }
         if !self.fully_inferred(e.ty) {
+            let why = self.undecided(e.ty);
             return self.err(
                 e.span,
-                "cannot infer the type of this expression; add a type annotation",
+                format!("cannot infer the type of this expression{why}; add a type annotation"),
             );
         }
         if let TExprKind::Match { arms, .. } = &mut e.kind {
@@ -2501,6 +2510,55 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     fn fresh(&mut self) -> Ty {
         self.vars.push(None);
         self.types.intern(TyKind::Var(self.vars.len() as u32 - 1))
+    }
+
+    /// Fresh variables for the type arguments of a call of `fi` at `span`,
+    /// remembered for the error if one is never decided.
+    fn type_args(&mut self, fi: usize, span: Span) -> Vec<Ty> {
+        (0..self.g.sigs[fi].decl.generics.len())
+            .map(|i| {
+                let t = self.fresh();
+                self.var_origins.push((t, fi, i, span));
+                t
+            })
+            .collect()
+    }
+
+    /// Why `ty` is not known, when a call's type argument is what is
+    /// missing: ": the call of 'read' at 3:11 does not decide its type
+    /// parameter T". Empty otherwise.
+    fn undecided(&self, ty: Ty) -> String {
+        let mut open = Vec::new();
+        self.open_vars(ty, &mut open);
+        for v in open {
+            let origin = self
+                .var_origins
+                .iter()
+                .find(|(t, ..)| self.shallow(*t) == v);
+            if let Some((_, fi, i, span)) = origin {
+                let decl = &self.g.sigs[*fi].decl;
+                let name = match &decl.owner {
+                    Some(o) => o.method.clone(),
+                    None => decl.name.clone(),
+                };
+                return format!(
+                    ": the call of '{name}' at {}:{} does not decide its type parameter {}",
+                    span.line, span.col, decl.generics[*i]
+                );
+            }
+        }
+        String::new()
+    }
+
+    /// The unsolved variables in `ty`, outermost first.
+    fn open_vars(&self, ty: Ty, out: &mut Vec<Ty>) {
+        let ty = self.shallow(ty);
+        match self.types.kind(ty) {
+            TyKind::Var(_) => out.push(ty),
+            TyKind::Adt(_, xs) => xs.iter().for_each(|x| self.open_vars(*x, out)),
+            TyKind::Fn(ps, r, _) => ps.iter().chain([r]).for_each(|x| self.open_vars(*x, out)),
+            _ => {}
+        }
     }
 
     /// Follows solved variables at the top level only.
@@ -2648,9 +2706,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     fn known(&mut self, ty: Ty, span: Span) -> Result<Ty, CompileError> {
         let ty = self.shallow(ty);
         if matches!(self.types.kind(ty), TyKind::Var(_)) {
+            let why = self.undecided(ty);
             return self.err(
                 span,
-                "the type of this value must be known here; add a type annotation",
+                format!("the type of this value must be known here{why}; add a type annotation"),
             );
         }
         Ok(ty)
@@ -3419,8 +3478,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         all: Vec<TExpr>,
         span: Span,
     ) -> Result<TExpr, CompileError> {
+        let targs = self.type_args(fi, span);
         let sig = &self.g.sigs[fi];
-        let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
         let (sparams, sret) = (sig.params.clone(), sig.ret);
         let params: Vec<Ty> = sparams
             .iter()
@@ -3611,8 +3670,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         args: &[Expr],
         span: Span,
     ) -> Result<TExpr, CompileError> {
+        let targs = self.type_args(fi, span);
         let sig = &self.g.sigs[fi];
-        let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
         let (sparams, sret) = (sig.params.clone(), sig.ret);
         let params: Vec<Ty> = sparams
             .iter()
@@ -4247,9 +4306,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     return self.call_closure(callee, name, args, span);
                 }
                 if let Some(fi) = self.find_fn(name) {
+                    let targs = self.type_args(fi, span);
                     let sig = &self.g.sigs[fi];
-                    let targs: Vec<Ty> =
-                        (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
                     let (sparams, sret) = (sig.params.clone(), sig.ret);
                     let params: Vec<Ty> = sparams
                         .iter()

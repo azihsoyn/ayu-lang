@@ -1,0 +1,24 @@
+// `ayu run selfhost/lexer -- file.ayu...` prints the tokens of each file,
+// one a line (`line:col start-end kind text`), or the error that stops it.
+// `tests/selfhost.rs` compares that with what the Rust lexer gives.
+
+pub fn main() with Stdio, Fs, Env {
+  for path in args() {
+    print("== ${path}")
+    match read_file(path) {
+      Ok(src) => print_tokens(src),
+      Err(e) => print("error: ${e}"),
+    }
+  }
+}
+
+fn print_tokens(src: String) with Stdio {
+  match lex(src) {
+    Ok(tokens) => {
+      for t in tokens {
+        print("${t.line}:${t.col} ${t.start}-${t.end} ${show(t.tok)}")
+      }
+    }
+    Err(e) => print("error ${e.line}:${e.col}: ${e.message}"),
+  }
+}

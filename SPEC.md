@@ -1806,6 +1806,8 @@ impl json.Json for Todo {
   - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result
     is used as, so no reader is named: `let n: Int = json.read(text)?`.
   - `json.value(x)` is `x` as a `Value`, and `json.from(v) -> Result[T, Error]` reads one.
+  - `json.read_bytes(b)` and `json.write_bytes(x)` are `read` and `write` for text that is
+    `Bytes`, as it comes from and goes to a file or the network (and `json.parse_bytes`).
 - **`json.Value`** is JSON whose shape is not known, or not yet read: `Null`, `Bool(Bool)`,
   `Int(Int)`, `Float(Float)`, `String(String)`, `Array(List[Value])` or
   `Object(List[(String, Value)])`. An object keeps its fields in the order they were
@@ -1819,6 +1821,12 @@ impl json.Json for Todo {
   `todos[0].tags[1]: expected a String, found 2`. Each reader adds the field or the index
   it was reading as the error passes through it. Text that is not JSON is an error with
   its line and column: `2:3: expected a field name in quotes`.
+  - A field's name that would read as more than one part is in brackets and quotes:
+    `["a.b"][1]`.
+  - An array or an object that was found is named (`found an array`), not written out.
+  - `json.Error` derives `Eq`, so a test compares a result with `Err(...)`.
+  - `json.error(message)` is the `Err` for a `from_json` written by hand that refuses a
+    value of the right shape: `json.error("the end is before the start")`.
 
 **What is read, and what is refused.** Reading is strict where two programs could
 understand one text differently, since what is accepted cannot be taken back later.
@@ -1830,16 +1838,22 @@ understand one text differently, since what is accepted cannot be taken back lat
 | bytes that are not UTF-8, or half of a `\u` surrogate pair | an error: a `String` is always UTF-8 |
 | arrays and objects nested deeper than 200 | an error, not followed |
 | a number without a fraction or an exponent, that fits an `Int` | `Int`, exactly: every `Int` that is written is read back |
-| any other number | `Float`. One too large for a `Float` is an error |
+| any other number | the `Float` nearest to it, however many digits it has. One too large for a `Float` is an error |
 | `1.0` or `1e2`, read as an `Int` | an error. An `Int` is read as a `Float` (`20` is `20.0`) |
-| `null`, read as anything but an `Option` | an error |
+| `null`, read as anything but an `Option` | an error. So a NaN, which is written as `null`, is not read back as a `Float` |
+| `null`, read as an `Option[Option[T]]` | `None`: `Some(None)` is written as `null` too, and is not told apart |
 | a field the reader does not ask for | left unread |
 
 **What is written.** Strings escape only what JSON requires (`"`, `\` and the characters
 below U+0020). An `Int` is written as it is, whatever its size: a reader in JavaScript
 loses the digits of one beyond 2^53. NaN and infinity, which JSON lacks, are written as
-`null`, as JavaScript does. A `Float` is written with its `Show` text, of 15 significant
-digits, so the last bits of some floats do not survive a round trip yet.
+`null`, as JavaScript does. Any other `Float` is written so that it is read back as the
+same `Float`: as it is shown (§4, 15 digits) where that is enough, and otherwise with the
+fewest digits that are, up to 17 (`0.1 + 0.2` is `0.30000000000000004`). It always has a
+point or an exponent, so that it is read as a `Float` and not as an `Int`.
+
+Reading and writing take time in proportion to the text. Nothing recurses on the length
+of an array or an object, only on how deep they nest.
 
 **The plan from here** *(planned)*.
 
@@ -1855,8 +1869,12 @@ digits, so the last bits of some floats do not survive a round trip yet.
   - A field of type `Option[T]` may be missing when read, and is written as `null`. Any
     other field that is missing is an error.
   - An enum none of whose constructors holds a value is a string: `"Red"`. Any other
-    enum is an object with the constructor in `"type"`: *the shape of what a constructor
-    holds is to be decided.*
+    enum is an object with the constructor in `"type"` and what it holds in `"value"`:
+    the value itself if it holds one (`{"type": "Circle", "value": 1.5}`), and an array
+    if it holds more (`{"type": "Rect", "value": [1.0, 2.0]}`).
+  - `derives Json` is written as that, and is the trait of `std/json`, which the file
+    imports. The impl names the package by its path, whatever name the file imports it
+    under.
   - A field whose type lacks `Json` is an error at `Json` in `derives`, as for the other
     derives (§4).
 - **A field under another name** needs a way to say so on the field
@@ -1867,6 +1885,10 @@ digits, so the last bits of some floats do not survive a round trip yet.
   a derived impl overrides them, and an impl written by hand keeps working unchanged.
   `json.write` and `json.read` are the only calls most programs make, so they get faster
   without a change to the programs.
+  - What those functions write to and read from is then public, and the language has no
+    type whose inside is hidden yet: it is to be one type, settled with them.
+  - Two ways to read must refuse the same texts, so they come with a test that runs both
+    over the same inputs and compares.
 
 ## 14. Roadmap
 

@@ -91,13 +91,27 @@ test "every Int is read as it was written" {
   let most: Result[Int, json.Error] = json.read(json.write(9223372036854775807))
   assert_eq(got(most), Some(9223372036854775807))
   // One more is not an Int: it is read as a Float, and not as an Int.
-  assert_eq(parsed("9223372036854775808"), "9.22337203685478e18")
+  assert_eq(parsed("9223372036854775808"), "9.223372036854776e18")
   let over: Result[Int, json.Error] = json.read("9223372036854775808")
-  assert_eq(why(over), "expected an Int, found 9.22337203685478e18")
+  assert_eq(why(over), "expected an Int, found 9.223372036854776e18")
   let fraction: Result[Int, json.Error] = json.read("1.0")
   assert_eq(why(fraction), "expected an Int, found 1.0")
   let number: Result[Float, json.Error] = json.read("20")
   assert_eq(got(number), Some(20.0))
+}
+
+test "every Float is read as it was written" {
+  // As few digits as will do, and as many as it takes.
+  assert_eq(json.write([0.1, 2.5, 100.0, 1.0e21, 1.0 / 3.0, 0.1 + 0.2]), "[0.1,2.5,100.0,1.0e21,0.3333333333333333,0.30000000000000004]")
+  let sum: Result[Float, json.Error] = json.read(json.write(0.1 + 0.2))
+  assert(sum.ok() == Some(0.1 + 0.2))
+  assert(sum.ok() != Some(0.3))
+  // Text is read as the Float nearest to it, however many digits it has.
+  assert_eq(parsed("[0.30000000000000004, 9007199254740993.0, 1.7976931348623157e308, 5e-324, 1e-400]"), "[0.30000000000000004,9.007199254740992e15,1.7976931348623157e308,4.94065645841247e-324,0.0]")
+  assert_eq(parsed("0.1000000000000000055511151231257827021181583404541015625"), "0.1")
+  assert_eq(parsed("1.7976931348623159e308"), "error 1:1: the number is too large for a Float")
+  // JSON has no NaN and no infinity.
+  assert_eq(json.write([0.0 / 0.0, 1.0 / 0.0, -0.0]), "[null,null,-0.0]")
 }
 
 test "escapes" {
@@ -178,4 +192,42 @@ test "a long array and a wide object" {
     Ok(m) => assert_eq(m.len(), 20000)
     Err(e) => assert_eq("${e}", "")
   }
+}
+
+// A `from_json` written by hand can refuse a value of the right shape.
+struct Span derives Eq, Show {
+  from: Int
+  to: Int
+}
+
+impl json.Json for Span {
+  fn to_json(self) -> json.Value = json.value([self.from, self.to])
+
+  fn from_json(v: json.Value) -> Result[Span, json.Error] {
+    let ends: List[Int] = json.from(v)?
+    match ends {
+      Cons(from, Cons(to, Nil)) => if from <= to { Ok(Span { from: from, to: to }) } else { json.error("the end is before the start") }
+      _ => json.error("expected [from, to]")
+    }
+  }
+}
+
+test "errors are values, and name their place" {
+  let spans: Result[Map[String, List[Span]], json.Error] = json.read("{\"a.b\": [[1, 2], [5, 3]]}")
+  assert_eq(spans, Err(json.Error { path: "[\"a.b\"][1]", message: "the end is before the start" }))
+  let good: Result[List[Span], json.Error] = json.read("[[1, 2]]")
+  assert_eq(good, Ok([Span { from: 1, to: 2 }]))
+  // What was found is named, not written out.
+  let n: Result[Int, json.Error] = json.read("[[1, 2], [3, 4]]")
+  assert_eq(why(n), "expected an Int, found an array")
+}
+
+test "bytes, as they come from the network" {
+  let sent = json.write_bytes([1, 2])
+  assert_eq(sent, "[1,2]".to_bytes())
+  let back: Result[List[Int], json.Error] = json.read_bytes(sent)
+  assert_eq(back, Ok([1, 2]))
+  // Bytes that are not UTF-8 are refused.
+  let bad: Result[String, json.Error] = json.read_bytes(Bytes.new().push(34).push(255).push(34))
+  assert_eq(why(bad), "1:2: the string is not UTF-8")
 }

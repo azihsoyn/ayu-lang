@@ -41,7 +41,7 @@ pub enum Value derives Eq {
 
 // Why text or a value could not be read. `path` says where in the value
 // (`todos[2].done`), and is empty for the value itself.
-pub struct Error {
+pub struct Error derives Eq {
   path: String
   message: String
 }
@@ -59,6 +59,9 @@ impl Show for Value {
 
 // `x` as JSON text, without spaces.
 pub fn write[T: Json](x: T) -> String = text(x.to_json())
+
+// As `write`, as bytes, to send or to store.
+pub fn write_bytes[T: Json](x: T) -> Bytes = emit(Bytes.new(), x.to_json(), -1)
 
 // `x` as JSON text for people: one item per line, indented by two spaces.
 pub fn pretty[T: Json](x: T) -> String = finish(emit(Bytes.new(), x.to_json(), 0))
@@ -119,9 +122,19 @@ fn line(out: Bytes, depth: Int) -> Bytes {
 
 fn put(out: Bytes, s: String) -> Bytes = out.concat(s.to_bytes())
 
-// JSON has no NaN and no infinity: they are written as null, as JavaScript does.
-fn float_text(x: Float) -> String =
-  if x != x || x - x != 0.0 { "null" } else { "${x}" }
+// JSON has no NaN and no infinity: they are written as null, as JavaScript
+// does. Any other Float is written so that it is read back the same: as it
+// is shown (15 digits) where that is enough, and with more where it is not.
+fn float_text(x: Float) -> String {
+  if x != x || x - x != 0.0 {
+    return "null"
+  }
+  let shown = "${x}"
+  if x == 0.0 || reads_as(shown, x) {
+    return shown
+  }
+  if x < 0.0 { "-" + shortest(-x) } else { shortest(x) }
+}
 
 // The text between quotes, escaping what JSON requires: the quote, the
 // backslash and the characters below U+0020.
@@ -169,8 +182,11 @@ struct Text {
 fn max_depth() -> Int = 200
 
 // Reads JSON text as a `Value`. The whole text must be one value.
-pub fn parse(source: String) -> Result[Value, Error] {
-  let b = source.to_bytes()
+pub fn parse(source: String) -> Result[Value, Error] = parse_bytes(source.to_bytes())
+
+// As `parse`, for text that is still bytes, as it comes from a file or the
+// network. Bytes that are not UTF-8 are an error.
+pub fn parse_bytes(b: Bytes) -> Result[Value, Error] {
   let p = element(b, skip(b, 0), 0)?
   let end = skip(b, p.next)
   if end < b.len() {
@@ -485,9 +501,12 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
     } else {
       fits = false
     }
+    // (A zero before the first digit that counts is not one of the 18.)
     if kept < 18 {
-      mantissa = mantissa * 10 + (byte(b, i) - 48)
-      kept = kept + 1
+      mantissa = mantissa * 10 + d
+      if mantissa > 0 {
+        kept = kept + 1
+      }
     } else {
       dropped = dropped + 1
     }
@@ -495,6 +514,8 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
   }
   var whole = fits && (negative || exact != least)
   var fraction = 0
+  var more = false
+  let digits_from = if negative { start + 1 } else { start }
   if byte(b, i) == 46 {
     whole = false
     i = i + 1
@@ -504,8 +525,12 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
     while is_digit(byte(b, i)) {
       if kept < 18 {
         mantissa = mantissa * 10 + (byte(b, i) - 48)
-        kept = kept + 1
+        if mantissa > 0 {
+          kept = kept + 1
+        }
         fraction = fraction + 1
+      } else {
+        more = true
       }
       i = i + 1
     }
@@ -535,16 +560,23 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
   if whole {
     return Ok(Parsed { value: Int(if negative { exact } else { -exact }), next: i })
   }
-  let x = scale(mantissa.to_float(), exponent + dropped - fraction)
+  // The number is mantissa * 10^e, but for digits past the 18.
+  let e = exponent + dropped - fraction
+  let x = if mantissa == 0 {
+    0.0
+  } else if kept <= 15 && dropped == 0 && !more && e >= -22 && e <= 22 {
+    // Both are Floats exactly, so the one operation rounds once, to the nearest.
+    if e < 0 { mantissa.to_float() / power_of_ten(-e) } else { mantissa.to_float() * power_of_ten(e) }
+  } else {
+    nearest(decimal_of(b, digits_from, exponent), scale(mantissa.to_float(), e))
+  }
   if x - x != 0.0 {
     return syntax(b, start, "the number is too large for a Float")
   }
   Ok(Parsed { value: Float(if negative { -x } else { x }), next: i })
 }
 
-// m * 10^e. Exact for a number of up to 15 digits and an exponent within 22,
-// which covers numbers as they are usually written; the last digit of others
-// may differ.
+// About m * 10^e: the last digits may be off, and `nearest` puts them right.
 fn scale(m: Float, e: Int) -> Float {
   if m == 0.0 {
     return 0.0
@@ -572,6 +604,318 @@ fn power_of_ten(n: Int) -> Float {
   p
 }
 
+// ----------------------------------------------------------------- floats
+//
+// A Float is written with the fewest digits that read back as the same Float,
+// and a number in the text is read as the Float nearest to it. Where a
+// Float's own arithmetic would round, both are decided exactly, on the
+// numbers written out in full as decimal digits.
+
+// A number above zero as decimal digits: 0.d1d2d3... * 10^point, where d1 is
+// not 0. Each of `digits` is 0 to 9.
+struct Decimal {
+  digits: Bytes
+  point: Int
+}
+
+// A Float above zero as m * 2^q: m is below 2^53, and at least 2^52 unless q
+// is -1074, the least there is.
+struct Parts {
+  m: Int
+  q: Int
+}
+
+// The digit at `i`: past the end, the digits go on as zeros.
+fn digit(d: Bytes, i: Int) -> Int = match d.get(i) {
+  Some(c) => c
+  None => 0
+}
+
+// -1, 0 or 1 as `a` is below, equal to or above `b`.
+fn compare(a: Decimal, b: Decimal) -> Int {
+  if a.point != b.point {
+    return if a.point < b.point { -1 } else { 1 }
+  }
+  let n = if a.digits.len() > b.digits.len() { a.digits.len() } else { b.digits.len() }
+  var i = 0
+  while i < n {
+    let x = digit(a.digits, i)
+    let y = digit(b.digits, i)
+    if x != y {
+      return if x < y { -1 } else { 1 }
+    }
+    i = i + 1
+  }
+  0
+}
+
+// Multiplying and dividing by a power of two is exact, so these take a
+// Float apart and put it together without rounding.
+fn parts(a: Float) -> Parts {
+  let two32 = 4294967296.0
+  var x = a
+  var q = 0
+  while x >= 9007199254740992.0 * two32 {
+    x = x / two32
+    q = q + 32
+  }
+  while x >= 9007199254740992.0 {
+    x = x / 2.0
+    q = q + 1
+  }
+  while x < 1048576.0 && q - 32 >= -1074 {
+    x = x * two32
+    q = q - 32
+  }
+  while x < 4503599627370496.0 && q > -1074 {
+    x = x * 2.0
+    q = q - 1
+  }
+  Parts { m: x.to_int(), q: q }
+}
+
+fn float_of(p: Parts) -> Float {
+  let two32 = 4294967296.0
+  var x = p.m.to_float()
+  var q = p.q
+  while q >= 32 {
+    x = x * two32
+    q = q - 32
+  }
+  while q > 0 {
+    x = x * 2.0
+    q = q - 1
+  }
+  while q <= -32 {
+    x = x / two32
+    q = q + 32
+  }
+  while q < 0 {
+    x = x / 2.0
+    q = q + 1
+  }
+  x
+}
+
+// The Float after `p`. Past the greatest, its q is above 971.
+fn after(p: Parts) -> Parts =
+  if p.m + 1 == 9007199254740992 { Parts { m: 4503599627370496, q: p.q + 1 } } else { Parts { m: p.m + 1, q: p.q } }
+
+// The Float before `p`, which is above the least.
+fn before(p: Parts) -> Parts =
+  if p.m == 4503599627370496 && p.q > -1074 { Parts { m: 9007199254740991, q: p.q - 1 } } else { Parts { m: p.m - 1, q: p.q } }
+
+// Halfway from `p` to the Float after it, and to the one before it: numbers
+// between the two are nearer to `p` than to any other Float.
+fn half_up(p: Parts) -> Decimal = in_full(2 * p.m + 1, p.q - 1)
+
+fn half_down(p: Parts) -> Decimal =
+  if p.m == 4503599627370496 && p.q > -1074 { in_full(18014398509481983, p.q - 2) } else { in_full(2 * p.m - 1, p.q - 1) }
+
+// m * 2^q, every digit of it. For a q below zero that is m * 5^-q with the
+// point moved: 2^q = 5^-q / 10^-q. The number is kept nine digits to an Int.
+fn in_full(m: Int, q: Int) -> Decimal {
+  let base = 1000000000
+  var limbs: Array[Int] = Array.new().push(m % base).push(m / base % base).push(m / base / base)
+  var left = if q < 0 { -q } else { q }
+  // 5^12 and 2^29: the largest powers below `base`.
+  let many = if q < 0 { 12 } else { 29 }
+  let by_many = if q < 0 { 244140625 } else { 536870912 }
+  let by_one = if q < 0 { 5 } else { 2 }
+  while left >= many {
+    limbs = times(limbs, by_many)
+    left = left - many
+  }
+  while left > 0 {
+    limbs = times(limbs, by_one)
+    left = left - 1
+  }
+  var digits = Bytes.new()
+  var i = limbs.len() - 1
+  while i >= 0 {
+    let limb = limbs.at(i)
+    var place = base / 10
+    while place > 0 {
+      let d = limb / place % 10
+      if digits.len() > 0 || d > 0 {
+        digits = digits.push(d)
+      }
+      place = place / 10
+    }
+    i = i - 1
+  }
+  Decimal { digits: digits, point: digits.len() + (if q < 0 { q } else { 0 }) }
+}
+
+fn times(limbs: Array[Int], by: Int) -> Array[Int] {
+  var out = limbs
+  var carry = 0
+  var i = 0
+  while i < out.len() {
+    let t = out.at(i) * by + carry
+    out = out.set(i, t % 1000000000)
+    carry = t / 1000000000
+    i = i + 1
+  }
+  if carry > 0 {
+    out = out.push(carry)
+  }
+  out
+}
+
+// The Float nearest to `d`, or infinity if `d` is beyond them. `guess` is a
+// Float near it, to start from. A number halfway between two Floats is read
+// as the one whose m is even, as IEEE 754 says.
+fn nearest(d: Decimal, guess: Float) -> Float {
+  var p = if guess == 0.0 {
+    Parts { m: 0, q: -1074 }
+  } else if guess - guess != 0.0 {
+    Parts { m: 9007199254740991, q: 971 }
+  } else {
+    parts(guess)
+  }
+  while true {
+    let odd = p.m % 2 == 1
+    let up = compare(d, half_up(p))
+    if up > 0 || (up == 0 && odd) {
+      p = after(p)
+      if p.q > 971 {
+        return 1.0 / 0.0
+      }
+    } else {
+      if p.m == 0 {
+        return 0.0
+      }
+      let down = compare(d, half_down(p))
+      if down > 0 || (down == 0 && !odd) {
+        return float_of(p)
+      }
+      p = before(p)
+    }
+  }
+  float_of(p)
+}
+
+// The digits of the number at `from` in the text, with `exponent` as written
+// after them. The number is not zero.
+fn decimal_of(b: Bytes, from: Int, exponent: Int) -> Decimal {
+  var digits = Bytes.new()
+  var point = exponent
+  var whole = true
+  var i = from
+  while is_digit(byte(b, i)) || (whole && byte(b, i) == 46) {
+    let c = byte(b, i)
+    if c == 46 {
+      whole = false
+    } else if digits.len() > 0 || c != 48 {
+      digits = digits.push(c - 48)
+      if whole {
+        point = point + 1
+      }
+    } else if !whole {
+      // A zero after the point and before the first digit.
+      point = point - 1
+    }
+    i = i + 1
+  }
+  Decimal { digits: digits, point: point }
+}
+
+// `v` to `n` digits, the nearest; halfway goes to the even digit.
+fn rounded(v: Decimal, n: Int) -> Decimal {
+  if v.digits.len() <= n {
+    return v
+  }
+  var up = digit(v.digits, n) > 5
+  if digit(v.digits, n) == 5 {
+    var more = false
+    var k = n + 1
+    while k < v.digits.len() && !more {
+      more = digit(v.digits, k) > 0
+      k = k + 1
+    }
+    up = more || digit(v.digits, n - 1) % 2 == 1
+  }
+  var out = v.digits.slice(0, n)
+  if !up {
+    return Decimal { digits: out, point: v.point }
+  }
+  var i = n - 1
+  while i >= 0 {
+    let d = digit(out, i)
+    if d < 9 {
+      return Decimal { digits: out.set(i, d + 1), point: v.point }
+    }
+    out = out.set(i, 0)
+    i = i - 1
+  }
+  Decimal { digits: Bytes.new().push(1), point: v.point + 1 }
+}
+
+// The text with the fewest digits that is read back as `a`, a Float above
+// zero: the first of `a` rounded to 1, 2, ... digits that is nearer to `a`
+// than to the Floats beside it. 17 digits always are.
+fn shortest(a: Float) -> String {
+  let p = parts(a)
+  let even = p.m % 2 == 0
+  let value = in_full(p.m, p.q)
+  let low = half_down(p)
+  let high = half_up(p)
+  var n = 1
+  while n < 17 {
+    let r = rounded(value, n)
+    let l = compare(r, low)
+    let h = compare(r, high)
+    if (l > 0 || (l == 0 && even)) && (h < 0 || (h == 0 && even)) {
+      return decimal_text(r)
+    }
+    n = n + 1
+  }
+  decimal_text(rounded(value, 17))
+}
+
+// The digits as a Float is shown: `12.5`, `0.001`, `1.0e21`, always with a
+// point, so that it is read back as a Float.
+fn decimal_text(r: Decimal) -> String {
+  var n = r.digits.len()
+  while n > 1 && digit(r.digits, n - 1) == 0 {
+    n = n - 1
+  }
+  let e = r.point - 1
+  var o = Bytes.new()
+  if e >= 15 || e < -5 {
+    o = put_digits(o, r.digits, 0, 1).push(46)
+    o = put_digits(o, r.digits, 1, if n > 1 { n } else { 2 })
+    o = put(o.push(101), "${e}")
+  } else if e >= 0 {
+    o = put_digits(o, r.digits, 0, e + 1).push(46)
+    o = put_digits(o, r.digits, e + 1, if n > e + 1 { n } else { e + 2 })
+  } else {
+    o = o.push(48).push(46)
+    for k in 0..-e - 1 {
+      o = o.push(48)
+    }
+    o = put_digits(o, r.digits, 0, n)
+  }
+  finish(o)
+}
+
+fn put_digits(out: Bytes, d: Bytes, from: Int, to: Int) -> Bytes {
+  var o = out
+  var i = from
+  while i < to {
+    o = o.push(48 + digit(d, i))
+    i = i + 1
+  }
+  o
+}
+
+// True if the text, a number, is read as `x`.
+fn reads_as(shown: String, x: Float) -> Bool = match number(shown.to_bytes(), 0) {
+  Ok(p) => p.value == Float(x)
+  Err(_) => false
+}
+
 // ----------------------------------------------------------------- values
 
 // What can be written as JSON and read from it.
@@ -590,16 +934,46 @@ pub fn read[T: Json](source: String) -> Result[T, Error] {
   T.from_json(v)
 }
 
+// As `read`, for text that is still bytes.
+pub fn read_bytes[T: Json](b: Bytes) -> Result[T, Error] {
+  let v = parse_bytes(b)?
+  T.from_json(v)
+}
+
+// An error of a `from_json` written by hand, for a value that is JSON of the
+// right shape and still not a `T`: `return json.error("the end is before the
+// start")`. Where the value is, `field` and the readers of lists and maps add.
+pub fn error[T](message: String) -> Result[T, Error] = Err(Error { path: "", message: message })
+
 // `x` as a JSON value.
 pub fn value[T: Json](x: T) -> Value = x.to_json()
 
 // Reads a JSON value as a `T`.
 pub fn from[T: Json](v: Value) -> Result[T, Error] = T.from_json(v)
 
+// What was found is named, not written out: it may be as long as the text.
 fn expected[T](what: String, found: Value) -> Result[T, Error] {
-  let shown = text(found)
-  let short = if shown.len() > 40 { shown.slice(0, 40) + "..." } else { shown }
-  Err(Error { path: "", message: "expected ${what}, found ${short}" })
+  let shown = match found {
+    Array(_) => "an array"
+    Object(_) => "an object"
+    String(s) => text(String(if s.len() > 40 { s.slice(0, 40) + "..." } else { s }))
+    other => text(other)
+  }
+  Err(Error { path: "", message: "expected ${what}, found ${shown}" })
+}
+
+// A field's name as a part of a path: as it is, or in brackets and quotes if
+// it would read as more than one part (`["a.b"]`).
+fn key(name: String) -> String {
+  let b = name.to_bytes()
+  var simple = b.len() > 0 && !is_digit(byte(b, 0))
+  var i = 0
+  while simple && i < b.len() {
+    let c = byte(b, i)
+    simple = is_digit(c) || c == 95 || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c >= 128
+    i = i + 1
+  }
+  if simple { name } else { "[" + text(String(name)) + "]" }
 }
 
 // The error `e` of a part of a value, as an error of the value: `part` is
@@ -642,9 +1016,9 @@ impl Value {
     Object(fields) => match find(fields, name) {
       Some(v) => match T.from_json(v) {
         Ok(x) => Ok(x)
-        Err(e) => within(name, e)
+        Err(e) => within(key(name), e)
       }
-      None => Err(Error { path: name, message: "the field is missing" })
+      None => Err(Error { path: key(name), message: "the field is missing" })
     }
     other => expected("an object", other)
   }
@@ -656,7 +1030,7 @@ impl Value {
       Some(Null) => Ok(None)
       Some(v) => match T.from_json(v) {
         Ok(x) => Ok(Some(x))
-        Err(e) => within(name, e)
+        Err(e) => within(key(name), e)
       }
     }
     other => expected("an object", other)
@@ -759,7 +1133,7 @@ fn read_fields[T: Json](fields: List[(String, Value)]) -> Result[Map[String, T],
         done = done.insert(f.0, x)
       }
       Err(e) => {
-        return within(f.0, e)
+        return within(key(f.0), e)
       }
     }
   }

@@ -1,0 +1,2 @@
+5:3: proved: ensures result <= 9223372036854775807 (sum2)
+proved: 1 operation(s) do not overflow

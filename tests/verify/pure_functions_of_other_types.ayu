@@ -1,0 +1,9 @@
+// Pure functions of other types.
+
+fn length(xs: List[Int]) -> Int = match xs {
+  Nil => 0
+  Cons(_, t) => 1 + length(t)
+}
+fn same(xs: List[Int]) -> Int
+  ensures result == length(xs)
+= length(xs)

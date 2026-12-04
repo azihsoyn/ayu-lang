@@ -1,0 +1,7 @@
+// Finds overflow.
+// `-x` wraps around for the smallest Int, so the verifier counts on it
+// not overflowing, and that is what fails.
+
+fn abs(x: Int) -> Int
+  ensures result >= 0
+= if x < 0 { -x } else { x }

@@ -702,23 +702,10 @@ fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
             Some(f) => format!("{}:{}:{}", f.display(), g.span.line, g.span.col),
             None => format!("{}:{}", g.span.line, g.span.col),
         };
-        match &g.outcome {
-            Outcome::Proved => println!("{at}: proved: {} ({})", g.what, g.func),
-            Outcome::Refuted(values) => {
-                failed += 1;
-                let values: Vec<String> =
-                    values.iter().map(|(n, v)| format!("{n} = {v}")).collect();
-                let with = if values.is_empty() {
-                    String::new()
-                } else {
-                    format!(", e.g. when {}", values.join(", "))
-                };
-                println!("{at}: might fail: {} ({}){with}", g.what, g.func);
-            }
-            Outcome::Unchecked(why) => {
-                println!("{at}: not checked: {} ({}): {why}", g.what, g.func)
-            }
+        if matches!(g.outcome, Outcome::Refuted(_)) {
+            failed += 1;
         }
+        println!("{at}: {}", g.describe());
     }
     if overflow > 0 {
         println!("proved: {overflow} operation(s) do not overflow");

@@ -1,0 +1,29 @@
+// Arrays index checks and contents.
+
+fn first(a: Array[Int]) -> Int
+  requires a.len() > 0
+= a.at(0)
+
+fn second(a: Array[Int]) -> Int = a.at(1)
+
+fn swap(a: Array[Int], i: Int, j: Int) -> Array[Int]
+  requires 0 <= i && i < a.len() && 0 <= j && j < a.len()
+  ensures result.len() == a.len() && result.at(i) == a.at(j)
+{
+  let x = a.at(i)
+  a.set(i, a.at(j)).set(j, x)
+}
+
+fn pushed(a: Array[String]) -> String
+  ensures result == "x"
+{
+  let b = a.push("x").push("y").pop()
+  b.at(b.len() - 1)
+}
+
+fn emptied() -> Int
+  ensures result == 0
+{
+  let e: Array[Int] = Array.new()
+  e.pop().len()
+}

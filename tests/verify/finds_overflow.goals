@@ -1,0 +1,2 @@
+6:3: proved: ensures result >= 0 (abs)
+7:14: might fail: `-` does not overflow (abs), e.g. when x = -9223372036854775808

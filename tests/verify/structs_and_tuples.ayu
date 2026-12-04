@@ -1,0 +1,14 @@
+// Structs and tuples.
+// `hi - lo` overflows when they are far apart.
+
+struct Span { lo: Int, hi: Int }
+fn make(a: Int, b: Int) -> Span
+  ensures result.lo <= result.hi
+= if a <= b { Span { lo: a, hi: b } } else { Span { lo: b, hi: a } }
+fn width(s: Span) -> Int
+  requires s.lo <= s.hi
+  ensures result >= 0
+= s.hi - s.lo
+fn swap(p: (Int, Bool)) -> (Bool, Int)
+  ensures result.1 == p.0
+= (p.1, p.0)

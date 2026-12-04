@@ -1,0 +1,9 @@
+// Values in enums are 64 bit.
+
+fn sum2(xs: List[Int]) -> Int
+  requires match xs { Cons(a, Cons(b, _)) => a >= 0 && b <= 0, _ => true }
+  ensures result <= 9223372036854775807
+= match xs {
+  Cons(a, Cons(b, _)) => a + b
+  _ => 0
+}

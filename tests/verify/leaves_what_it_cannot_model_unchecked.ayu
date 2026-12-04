@@ -1,0 +1,5 @@
+// Leaves what it cannot model unchecked.
+
+fn tag(x: Int) -> Int
+  ensures result >= 2
+= (fn(y: Int) -> Int { y })(x) + 2

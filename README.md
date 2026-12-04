@@ -266,7 +266,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
           tokens    AST       typed IR   wasm-encoder
 ```
 
-- `src/lexer.rs` — hand-written lexer with line/column positions
+- `src/lexer.rs` — hand-written lexer with line/column positions; `selfhost/lexer` is the same lexer written in Ayu, the first step to self-hosting (`ayu run selfhost/lexer -- file.ayu` prints the tokens, and `tests/selfhost.rs` checks that both agree)
 - `src/parser.rs` — recursive descent parser with precedence climbing for binary operators
 - `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices
 - `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)

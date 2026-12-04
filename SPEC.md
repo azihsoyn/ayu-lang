@@ -247,7 +247,10 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   implements a trait at most once. A trait's methods cannot yet have type parameters of
   their own.
 - **Bounds.** `[T: Show + Eq]` lets a generic function call the traits' methods on `T`
-  (and use the operators below). Every call is checked: the type argument must implement
+  (and use the operators below), and their functions without `self` on the type itself:
+  with `trait Make { fn make(n: Int) -> Self }`, `fn build[T: Make](n: Int) -> T =
+  T.make(n)` makes a value of whatever type `T` is. Likewise `Self.make(n)` in a trait's
+  default method, and `Box.make(n)` calls a trait's default function for `Box`. Every call is checked: the type argument must implement
   the traits, or for a type parameter, be bounded by them. A generic impl can require
   bounds too: `impl[T: Show] Show for List[T]`.
 - **Static dispatch.** Generic functions are instantiated for each type (§9), so a trait
@@ -1907,6 +1910,13 @@ shows what makes the language different. The features are then deepened afterwar
      - remaining: a `Js` capability, commands and subscriptions, keyed children, and a
        model of waiting that suits the main thread.
 14. **Proofs.** Theorems and tactics *(later)*.
+15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.
+    Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over
+    every Ayu file in the repository and over edge cases, and their output must match.
+     - done: the lexer (`selfhost/lexer`), token for token and error for error. It keeps a
+       Float literal's text, as Ayu cannot read a Float from text yet;
+     - remaining: the parser, the type checker, the code generator, and then the compiler
+       compiling itself.
 
 ## 15. Open questions
 

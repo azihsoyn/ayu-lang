@@ -1,0 +1,28 @@
+// Match on enums with guards.
+
+fn get_or(o: Option[Int], d: Int) -> Int
+  requires d >= 0
+  ensures result >= 0
+= match o {
+  Some(x) if x >= 0 => x
+  _ => d
+}
+fn get(o: Option[Int]) -> Int
+  ensures result >= 0
+= match o {
+  Some(x) => x
+  None => 0
+}
+fn head(xs: List[Int]) -> Int
+  requires match xs { Cons(h, _) => h > 0, Nil => false }
+  ensures result > 0
+= match xs {
+  Cons(h, _) => h
+  Nil => 1
+}
+fn second(xs: List[Int]) -> Int
+  ensures result != 7
+= match xs {
+  Cons(_, Cons(b, _)) => b
+  _ => 0
+}

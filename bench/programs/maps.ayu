@@ -1,0 +1,25 @@
+// `Map`: inserts and lookups of pseudo-random keys.
+pub fn main() -> Int {
+  var m: Map[Int, Int] = Map.new()
+  var x = 12345
+  var i = 0
+  while i < 100000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    m = m.insert(x % 50000, i)
+    i = i + 1
+  }
+  var hits = 0
+  var sum = 0
+  var k = 0
+  while k < 100000 {
+    match m.get(k) {
+      Some(v) => {
+        hits = hits + 1
+        sum = sum + v % 7
+      }
+      None => {}
+    }
+    k = k + 1
+  }
+  m.len() * 1000000 + hits * 10 + sum % 10
+}

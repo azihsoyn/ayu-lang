@@ -1,0 +1,13 @@
+// Building and walking lists: `map`, `filter`, `fold`, `reverse`.
+pub fn main() -> Int {
+  var total = 0
+  var round = 0
+  while round < 20 {
+    let r = round
+    let xs = (0..100000).to_list()
+    let ys = xs.map(fn(x: Int) -> Int { x * 3 + r }).filter(fn(x: Int) -> Bool { x % 2 == 0 })
+    total = total + ys.reverse().fold(0, fn(acc: Int, x: Int) -> Int { acc + x % 1000 }) + ys.len()
+    round = round + 1
+  }
+  total
+}

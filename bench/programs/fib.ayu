@@ -1,0 +1,4 @@
+// Function calls and Int arithmetic.
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+pub fn main() -> Int = fib(38)

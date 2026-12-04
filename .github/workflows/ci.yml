@@ -51,6 +51,11 @@ jobs:
           for f in examples/*.ayu examples/*/main.ayu; do
             cargo run --quiet --locked -- test "$f" --explore 20
           done
+      - name: Benchmarks agree with their Rust versions (bench)
+        run: |
+          cargo fmt --check -p ayu-bench
+          cargo clippy --all-targets --locked -p ayu-bench
+          cargo test --locked -p ayu-bench
       - name: Site generator (site/gen)
         run: |
           cargo fmt --check -p ayu-site-gen

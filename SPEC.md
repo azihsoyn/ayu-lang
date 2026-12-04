@@ -1169,6 +1169,119 @@ Generating WIT bindings is a natural fit for AI-friendly interop, but components
 support threads yet. This is revisited once shared-everything-threads lands in the
 component model.
 
+### 10.6 Full-stack apps *(planned)*
+
+An app's server and its page are both written in Ayu, and share the types of what goes
+between them. Nothing here is implemented yet; this section fixes the direction.
+
+**The goal** is what makes this pleasant elsewhere (Hono's RPC client, tRPC): change the
+shape of an API, and both sides stop compiling until they agree. Ayu needs no type-level
+machinery and no code generation for it, because both sides are the same language: they
+import the same package.
+
+**An endpoint is a typed value in a shared package.**
+
+```
+// api/api.ayu: imported by the server and by the page
+import "std/http"
+
+struct Todo derives Eq, Json { id: Int, text: String, done: Bool }
+
+struct NewTodo derives Json { text: String } where text.trim().len() > 0
+
+pub fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
+pub fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
+```
+
+`Endpoint[Req, Res]` holds a method and a path; its type parameters are what is sent and
+what comes back. Both must implement `Json` (`Endpoint[Req: Json, Res: Json]`). There are
+no top-level values, so an endpoint is a function without parameters.
+
+**The server** gives each endpoint a handler of its types. The handlers make a routing
+table, which `http.serve` of §8.2 runs: one task per request, and a failure in a handler
+becomes a 500 response.
+
+```
+// server/main.ayu
+fn add(new: NewTodo) -> Result[Todo, http.Error] with Fs { ... }
+
+pub fn main() with Net, Fs, Spawn =
+  http.serve(":8080", http.routes([
+    http.handle(api.list_todos(), list),
+    http.handle(api.add_todo(), add),
+  ]))
+```
+
+**The page** calls the same endpoint. `update` stays pure: it returns the next state and
+a *command*, a value that describes a call. `ayu.js` makes the call with `fetch` and sends
+the result back as a message. So the page's code never has `Net`: a page still has `Dom`
+and nothing else (§10.4), and the rule "`Net`, `Fs` and `Spawn` are the server's, `Dom` is
+the page's" holds as it does today.
+
+```
+// web/main.ayu
+enum Msg { Add, Added(Result[Todo, http.Error]), ... }
+
+fn update(m: Model, msg: Msg) -> (Model, html.Cmd[Msg]) = match msg {
+  Add => (m, http.call(api.add_todo(), NewTodo { text: m.draft }, Added))
+  Added(Ok(todo)) => (Model { items: m.items.append(todo), draft: "" }, html.none())
+  ...
+}
+```
+
+What it is built from, in the order it has to be built:
+
+1. **`std/json` and `derives Json`.** `trait Json` turns a value into JSON and back.
+   Reading reports where it failed (`todos[2].done: expected a Bool, found "yes"`), never
+   a bare parse error. `derives Json` writes the impl from the fields, as `derives Eq`
+   does. A body travels as `Bytes`.
+2. **`std/http`, the server.** Reading a request and writing a response (what
+   `examples/http.ayu` does by hand), `http.serve` (§8.2), routing by method and path,
+   and `handle`, which reads the request's body as `Req`, calls the handler and writes
+   its `Res`.
+3. **Commands in `std/html`** (§10.4 lists them as not done). An app whose `update`
+   returns `(S, Cmd[M])`; `ayu_dispatch` hands the commands to `ayu.js`, which performs
+   an HTTP command with `fetch` and dispatches the message made from its result.
+4. **A constructor used as a function** (also in §10.4's list), for `Added` above. Until
+   then: `fn(r) { Added(r) }`.
+5. **`Endpoint[Req, Res]`**, `http.handle` and `http.call`: a thin layer over 1 to 4.
+6. **Building both.** One command builds the server for the command line and the page
+   for the browser from one project.
+
+What this gives beyond types that agree:
+
+- **A capability says where code runs.** A package both sides import can hold only what
+  both can do: pure functions and types. A function `with Fs` is not in the page's build,
+  and one `with Dom` is not in the server's. Putting a server's secret into the page is a compile error, and the
+  error says so in those words ("`read_secret` needs `Fs`, which a page does not have; it
+  can only run on the server").
+- **A contract is the validation, written once.** A `where` on a shared type (§7.1, also
+  planned) is checked whenever a value of it is built. So it is checked when the server
+  reads a request, and the page checks the same condition before it sends one. There is
+  no second schema.
+- **The page is tested without a server, and the two together without a browser.** In a
+  test, a command is answered by a function: the server's own handlers, or stand-ins.
+  Under the deterministic scheduler (§8.5) the answers to two calls arrive in an order
+  the seed chooses, so "the second answer came back first" is a test that fails the same
+  way every time.
+- **Errors in both sides' terms.** One `ayu check` of the project reports a changed
+  endpoint at its handler and at its calls. At run time, a page built against an older
+  API gets an answer that names the endpoint and the field that did not match.
+- **`ayu dev`.** One command runs the server, builds the page, and rebuilds and reloads
+  on save. An app's state is one value and `update` is pure, so a reload can keep the
+  state (when its type derives `Json` and did not change): the page changes under a form
+  that stays filled in.
+
+Not decided:
+
+- How a page shows that it talks to a server. Its code has no `Net`, so `ayu caps` does
+  not say so today; the endpoints it calls could be listed instead.
+- The layout of a project with a server and a page, and how `ayu.toml` names the two.
+- Whether a path's parameters (`/todos/:id`) are part of `Req` or a third type parameter.
+- Streaming and server-sent events; authentication; anything but JSON on the wire.
+- Later: running both sides in the site's playground, the server as a function call in
+  the page.
+
 ## 11. Prompts *(draft, see note)*
 
 Reserved for native, injection-safe LLM prompting. The design is under discussion.
@@ -1833,6 +1946,9 @@ shows what makes the language different. The features are then deepened afterwar
        and `view` are pure by their types (§10.4);
      - remaining: a `Js` capability, commands and subscriptions, keyed children, and a
        model of waiting that suits the main thread.
+     - planned: full-stack apps, with the types of an API shared between the server and
+       the page (§10.6): `std/json` and `derives Json`, `std/http`, commands,
+       `Endpoint[Req, Res]`, and `ayu dev`.
 14. **Proofs.** Theorems and tactics *(later)*.
 
 ## 15. Open questions

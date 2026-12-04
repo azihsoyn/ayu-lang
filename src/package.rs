@@ -206,9 +206,13 @@ impl Loader<'_> {
             return self.package(path, "", &sources);
         }
         if self.text {
+            let std: Vec<String> = STD.iter().map(|(p, _)| format!("{p:?}")).collect();
             return Err(CompileError::new(
                 at,
-                "a program given as text cannot import packages, except the standard ones (\"std/html\"); compile its file or directory",
+                format!(
+                    "a program given as text cannot import packages, except the standard ones ({}); compile its file or directory",
+                    std.join(", ")
+                ),
             ));
         }
         let (dir, module) = match module::module_of(path) {
@@ -267,8 +271,10 @@ impl Loader<'_> {
 /// The standard packages, built into the compiler: import path -> files.
 /// `import "std/html"` loads one, so a project's own directory `std` cannot
 /// be imported.
-const STD: &[(&str, &[(&str, &str)])] =
-    &[("std/html", &[("html.ayu", include_str!("std/html.ayu"))])];
+const STD: &[(&str, &[(&str, &str)])] = &[
+    ("std/html", &[("html.ayu", include_str!("std/html.ayu"))]),
+    ("std/json", &[("json.ayu", include_str!("std/json.ayu"))]),
+];
 
 /// For a web app: `main` returns the `std/html.App` it starts, and the page
 /// calls `ayu_dispatch(app, handler)` for each event (see `std/html`). That

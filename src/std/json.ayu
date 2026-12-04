@@ -1,0 +1,692 @@
+// std/json: reading and writing JSON.
+//
+//   import "std/json"
+//
+//   struct Todo { id: Int, text: String, done: Bool }
+//
+//   // A value to JSON: implement `ToJson`.
+//   impl json.ToJson for Todo {
+//     fn to_json(self) -> json.Value = json.Object([
+//       ("id", self.id.to_json()),
+//       ("text", self.text.to_json()),
+//       ("done", self.done.to_json()),
+//     ])
+//   }
+//
+//   // JSON to a value: a function from `json.Value`, built from the readers
+//   // of this package (`json.int`, `json.list(...)`, `v.field(name, reader)`).
+//   fn todo(v: json.Value) -> Result[Todo, json.Error] =
+//     Ok(Todo {
+//       id: v.field("id", json.int)?,
+//       text: v.field("text", json.string)?,
+//       done: v.field("done", json.bool)?,
+//     })
+//
+//   json.write(t.to_json())                 // {"id":1,"text":"buy milk","done":false}
+//   json.read(text, json.list(todo))        // Result[List[Todo], json.Error]
+//
+// An error says where the value did not fit: `[2].done: expected a Bool,
+// found "yes"`. Text that is not JSON is reported with its line and column.
+//
+// Numbers: one written without a fraction or an exponent that fits an `Int`
+// is an `Int`, and any other a `Float`. `json.float` reads both.
+
+// A JSON value. An object keeps its fields in the order they were written.
+pub enum Value derives Eq {
+  Null
+  Bool(Bool)
+  Int(Int)
+  Float(Float)
+  String(String)
+  Array(List[Value])
+  Object(List[(String, Value)])
+}
+
+// Why text or a value could not be read. `path` says where in the value
+// (`todos[2].done`), and is empty for the value itself.
+pub struct Error {
+  path: String
+  message: String
+}
+
+impl Show for Error {
+  fn to_string(self) -> String =
+    if self.path == "" { self.message } else { "${self.path}: ${self.message}" }
+}
+
+impl Show for Value {
+  fn to_string(self) -> String = write(self)
+}
+
+// ---------------------------------------------------------------- writing
+
+// The value as JSON text, without spaces.
+pub fn write(v: Value) -> String = match v {
+  Null => "null"
+  Bool(b) => "${b}"
+  Int(n) => "${n}"
+  Float(x) => float_text(x)
+  String(s) => quote(s)
+  Array(items) => "[" + items.map(fn(x: Value) -> String { write(x) }).join(",") + "]"
+  Object(fields) => "{" + fields.map(fn(f: (String, Value)) -> String { quote(f.0) + ":" + write(f.1) }).join(",") + "}"
+}
+
+// The value as JSON text for people: one item per line, indented by two spaces.
+pub fn pretty(v: Value) -> String = pretty_at(v, "")
+
+fn pretty_at(v: Value, indent: String) -> String {
+  let inner = indent + "  "
+  match v {
+    Array(Nil) => "[]"
+    Object(Nil) => "{}"
+    Array(items) => "[\n" + items.map(fn(x: Value) -> String { inner + pretty_at(x, inner) }).join(",\n") + "\n" + indent + "]"
+    Object(fields) => "{\n" + fields.map(fn(f: (String, Value)) -> String { inner + quote(f.0) + ": " + pretty_at(f.1, inner) }).join(",\n") + "\n" + indent + "}"
+    other => write(other)
+  }
+}
+
+// JSON has no NaN and no infinity: they are written as null, as JavaScript does.
+fn float_text(x: Float) -> String =
+  if x != x || x - x != 0.0 { "null" } else { "${x}" }
+
+fn quote(s: String) -> String =
+  if plain(s) { "\"" + s + "\"" } else { "\"" + s.chars().map(fn(c: Char) -> String { escape(c) }).join("") + "\"" }
+
+// True if the text can be written between quotes as it is.
+fn plain(s: String) -> Bool =
+  s.to_bytes().fold(true, fn(ok: Bool, c: Int) -> Bool { ok && c >= 32 && c != 34 && c != 92 })
+
+fn escape(c: Char) -> String = match c {
+  '"' => "\\\""
+  '\\' => "\\\\"
+  '\n' => "\\n"
+  '\r' => "\\r"
+  '\t' => "\\t"
+  c if c.to_int() < 32 => "\\u00" + hex_digit(c.to_int() / 16) + hex_digit(c.to_int() % 16)
+  c => "${c}"
+}
+
+fn hex_digit(n: Int) -> String = "0123456789abcdef".slice(n, n + 1)
+
+// ---------------------------------------------------------------- parsing
+
+// A value read from the text, and where the text goes on.
+struct Parsed {
+  value: Value
+  next: Int
+}
+
+struct Text {
+  text: String
+  next: Int
+}
+
+// How deep arrays and objects may nest: deeper text is refused, not followed.
+fn max_depth() -> Int = 200
+
+// Reads JSON text. The whole text must be one value.
+pub fn parse(text: String) -> Result[Value, Error] {
+  let b = text.to_bytes()
+  let p = value(b, skip(b, 0), 0)?
+  let end = skip(b, p.next)
+  if end < b.len() {
+    return syntax(b, end, "unexpected text after the value")
+  }
+  Ok(p.value)
+}
+
+// An error in the text at byte `at`, with its line and column.
+fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error] {
+  var line = 1
+  var col = 1
+  var i = 0
+  while i < at && i < b.len() {
+    let c = byte(b, i)
+    if c == 10 {
+      line = line + 1
+      col = 1
+    } else if c < 128 || c >= 192 {
+      // (The bytes 128 to 191 continue a character.)
+      col = col + 1
+    }
+    i = i + 1
+  }
+  Err(Error { path: "", message: "${line}:${col}: ${what}" })
+}
+
+// The byte at `i`, or -1 after the end.
+fn byte(b: Bytes, i: Int) -> Int = match b.get(i) {
+  Some(c) => c
+  None => -1
+}
+
+fn skip(b: Bytes, from: Int) -> Int {
+  var i = from
+  while is_space(byte(b, i)) {
+    i = i + 1
+  }
+  i
+}
+
+fn is_space(c: Int) -> Bool = c == 32 || c == 10 || c == 13 || c == 9
+
+fn is_digit(c: Int) -> Bool = c >= 48 && c <= 57
+
+fn value(b: Bytes, i: Int, depth: Int) -> Result[Parsed, Error] {
+  let c = byte(b, i)
+  if c == 123 || c == 91 {
+    if depth >= max_depth() {
+      return syntax(b, i, "nested deeper than ${max_depth()} levels")
+    }
+    return if c == 123 { object(b, i + 1, depth + 1) } else { array(b, i + 1, depth + 1) }
+  }
+  if c == 34 {
+    let s = quoted(b, i + 1)?
+    return Ok(Parsed { value: String(s.text), next: s.next })
+  }
+  if c == 45 || is_digit(c) {
+    return number(b, i)
+  }
+  if c == 116 {
+    return word(b, i, "true", Bool(true))
+  }
+  if c == 102 {
+    return word(b, i, "false", Bool(false))
+  }
+  if c == 110 {
+    return word(b, i, "null", Null)
+  }
+  if c == -1 {
+    return syntax(b, i, "the text ends where a value is expected")
+  }
+  syntax(b, i, "expected a value")
+}
+
+fn word(b: Bytes, i: Int, name: String, v: Value) -> Result[Parsed, Error] =
+  if b.slice(i, i + name.len()) == name.to_bytes() {
+    Ok(Parsed { value: v, next: i + name.len() })
+  } else {
+    syntax(b, i, "expected a value")
+  }
+
+// The items of an array, after its `[`.
+fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
+  var i = skip(b, start)
+  if byte(b, i) == 93 {
+    return Ok(Parsed { value: Array([]), next: i + 1 })
+  }
+  var items: List[Value] = []
+  while true {
+    let p = value(b, i, depth)?
+    items = Cons(p.value, items)
+    i = skip(b, p.next)
+    let c = byte(b, i)
+    if c == 93 {
+      return Ok(Parsed { value: Array(items.reverse()), next: i + 1 })
+    }
+    if c != 44 {
+      return syntax(b, i, "expected ',' or ']'")
+    }
+    i = skip(b, i + 1)
+  }
+  syntax(b, i, "expected ']'")
+}
+
+// The fields of an object, after its `{`.
+fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
+  var i = skip(b, start)
+  if byte(b, i) == 125 {
+    return Ok(Parsed { value: Object([]), next: i + 1 })
+  }
+  var fields: List[(String, Value)] = []
+  while true {
+    if byte(b, i) != 34 {
+      return syntax(b, i, "expected a field name in quotes")
+    }
+    let name = quoted(b, i + 1)?
+    i = skip(b, name.next)
+    if byte(b, i) != 58 {
+      return syntax(b, i, "expected ':' after the field name")
+    }
+    let p = value(b, skip(b, i + 1), depth)?
+    fields = Cons((name.text, p.value), fields)
+    i = skip(b, p.next)
+    let c = byte(b, i)
+    if c == 125 {
+      return Ok(Parsed { value: Object(fields.reverse()), next: i + 1 })
+    }
+    if c != 44 {
+      return syntax(b, i, "expected ',' or '}'")
+    }
+    i = skip(b, i + 1)
+  }
+  syntax(b, i, "expected '}'")
+}
+
+// A string, after its opening quote.
+fn quoted(b: Bytes, start: Int) -> Result[Text, Error] {
+  var i = start
+  // Without escapes, the text is the bytes as they are.
+  while true {
+    let c = byte(b, i)
+    if c == 34 {
+      return utf8(b, start, b.slice(start, i), i + 1)
+    }
+    if c == 92 {
+      return escaped(b, start, i)
+    }
+    if c == -1 {
+      return syntax(b, start - 1, "the text ends inside a string")
+    }
+    if c < 32 {
+      return syntax(b, i, "a control character in a string; write it as an escape (\\n, \\t, \\u0000)")
+    }
+    i = i + 1
+  }
+  syntax(b, i, "the text ends inside a string")
+}
+
+fn utf8(b: Bytes, start: Int, bytes: Bytes, next: Int) -> Result[Text, Error] = match bytes.decode_utf8() {
+  Some(s) => Ok(Text { text: s, next: next })
+  None => syntax(b, start, "the string is not UTF-8")
+}
+
+// A string with escapes: `from` is its first escape.
+fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error] {
+  var out = b.slice(start, from)
+  var i = from
+  while true {
+    let c = byte(b, i)
+    if c == 34 {
+      return utf8(b, start, out, i + 1)
+    }
+    if c == -1 {
+      return syntax(b, start - 1, "the text ends inside a string")
+    }
+    if c < 32 {
+      return syntax(b, i, "a control character in a string; write it as an escape (\\n, \\t, \\u0000)")
+    }
+    if c != 92 {
+      out = out.push(c)
+      i = i + 1
+    } else {
+      let e = byte(b, i + 1)
+      if e == 117 {
+        let u = unicode(b, i)?
+        out = push_utf8(out, u.value)
+        i = u.next
+      } else {
+        let plain = simple_escape(e)
+        if plain < 0 {
+          return syntax(b, i, "unknown escape; JSON has \\\" \\\\ \\/ \\b \\f \\n \\r \\t and \\uXXXX")
+        }
+        out = out.push(plain)
+        i = i + 2
+      }
+    }
+  }
+  syntax(b, i, "the text ends inside a string")
+}
+
+// The byte an escape letter stands for, or -1.
+fn simple_escape(e: Int) -> Int =
+  if e == 34 || e == 92 || e == 47 {
+    e
+  } else if e == 98 {
+    8
+  } else if e == 102 {
+    12
+  } else if e == 110 {
+    10
+  } else if e == 114 {
+    13
+  } else if e == 116 {
+    9
+  } else {
+    -1
+  }
+
+struct Code {
+  value: Int
+  next: Int
+}
+
+// The character of the `\uXXXX` at `i`, or of the pair of them that stands
+// for a character above U+FFFF.
+fn unicode(b: Bytes, i: Int) -> Result[Code, Error] {
+  let high = hex4(b, i + 2)
+  if high < 0 {
+    return syntax(b, i, "\\u needs four hexadecimal digits")
+  }
+  if high >= 56320 && high <= 57343 {
+    return syntax(b, i, "the second half of a surrogate pair without the first")
+  }
+  if high < 55296 || high > 56319 {
+    return Ok(Code { value: high, next: i + 6 })
+  }
+  let low = if byte(b, i + 6) == 92 && byte(b, i + 7) == 117 { hex4(b, i + 8) } else { -1 }
+  if low < 56320 || low > 57343 {
+    return syntax(b, i, "the first half of a surrogate pair without the second")
+  }
+  Ok(Code { value: 65536 + (high - 55296) * 1024 + (low - 56320), next: i + 12 })
+}
+
+// The number written by the four hexadecimal digits at `i`, or -1.
+fn hex4(b: Bytes, i: Int) -> Int {
+  var n = 0
+  for k in 0..4 {
+    let d = hex_value(byte(b, i + k))
+    if d < 0 {
+      return -1
+    }
+    n = n * 16 + d
+  }
+  n
+}
+
+fn hex_value(c: Int) -> Int =
+  if is_digit(c) {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+
+fn push_utf8(out: Bytes, c: Int) -> Bytes =
+  if c < 128 {
+    out.push(c)
+  } else if c < 2048 {
+    out.push(192 + c / 64).push(128 + c % 64)
+  } else if c < 65536 {
+    out.push(224 + c / 4096).push(128 + c / 64 % 64).push(128 + c % 64)
+  } else {
+    out.push(240 + c / 262144).push(128 + c / 4096 % 64).push(128 + c / 64 % 64).push(128 + c % 64)
+  }
+
+// A number: `-`? digits (`.` digits)? ((`e` | `E`) (`+` | `-`)? digits)?
+fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
+  var i = start
+  let negative = byte(b, i) == 45
+  if negative {
+    i = i + 1
+  }
+  if !is_digit(byte(b, i)) {
+    return syntax(b, i, "expected a digit")
+  }
+  if byte(b, i) == 48 && is_digit(byte(b, i + 1)) {
+    return syntax(b, i, "a number cannot start with 0")
+  }
+  // The digits, as an Int while they fit one (18 digits always do).
+  var mantissa = 0
+  var kept = 0
+  var dropped = 0
+  while is_digit(byte(b, i)) {
+    if kept < 18 {
+      mantissa = mantissa * 10 + (byte(b, i) - 48)
+      kept = kept + 1
+    } else {
+      dropped = dropped + 1
+    }
+    i = i + 1
+  }
+  var whole = dropped == 0
+  var fraction = 0
+  if byte(b, i) == 46 {
+    whole = false
+    i = i + 1
+    if !is_digit(byte(b, i)) {
+      return syntax(b, i, "expected a digit after '.'")
+    }
+    while is_digit(byte(b, i)) {
+      if kept < 18 {
+        mantissa = mantissa * 10 + (byte(b, i) - 48)
+        kept = kept + 1
+        fraction = fraction + 1
+      }
+      i = i + 1
+    }
+  }
+  var exponent = 0
+  if byte(b, i) == 101 || byte(b, i) == 69 {
+    whole = false
+    i = i + 1
+    let down = byte(b, i) == 45
+    if down || byte(b, i) == 43 {
+      i = i + 1
+    }
+    if !is_digit(byte(b, i)) {
+      return syntax(b, i, "expected a digit in the exponent")
+    }
+    while is_digit(byte(b, i)) {
+      // (Past this, the number is 0 or out of range whatever follows.)
+      if exponent < 10000 {
+        exponent = exponent * 10 + (byte(b, i) - 48)
+      }
+      i = i + 1
+    }
+    if down {
+      exponent = -exponent
+    }
+  }
+  if whole {
+    return Ok(Parsed { value: Int(if negative { -mantissa } else { mantissa }), next: i })
+  }
+  let x = scale(mantissa.to_float(), exponent + dropped - fraction)
+  if x - x != 0.0 {
+    return syntax(b, start, "the number is too large for a Float")
+  }
+  Ok(Parsed { value: Float(if negative { -x } else { x }), next: i })
+}
+
+// m * 10^e. Exact for a number of up to 15 digits and an exponent within 22,
+// which covers numbers as they are usually written; the last digit of others
+// may differ.
+fn scale(m: Float, e: Int) -> Float {
+  if m == 0.0 {
+    return 0.0
+  }
+  var x = m
+  var left = e
+  while left > 0 && x - x == 0.0 {
+    let step = if left > 22 { 22 } else { left }
+    x = x * power_of_ten(step)
+    left = left - step
+  }
+  while left < 0 && x != 0.0 {
+    let step = if left < -22 { 22 } else { -left }
+    x = x / power_of_ten(step)
+    left = left + step
+  }
+  x
+}
+
+fn power_of_ten(n: Int) -> Float {
+  var p = 1.0
+  for k in 0..n {
+    p = p * 10.0
+  }
+  p
+}
+
+// ---------------------------------------------------------------- reading
+
+// Reads text as a `T`: parses it, then reads the value with `reader`.
+pub fn read[T](text: String, reader: fn(Value) -> Result[T, Error]) -> Result[T, Error] {
+  let v = parse(text)?
+  reader(v)
+}
+
+fn expected[T](what: String, found: Value) -> Result[T, Error] {
+  let text = write(found)
+  let shown = if text.len() > 40 { text.slice(0, 40) + "..." } else { text }
+  Err(Error { path: "", message: "expected ${what}, found ${shown}" })
+}
+
+// The error `e` of a part of a value, as an error of the value: `part` is
+// the part's name (`done`) or its index (`[2]`).
+fn within[T](part: String, e: Error) -> Result[T, Error] {
+  let path = if e.path == "" {
+    part
+  } else if e.path.starts_with("[") {
+    part + e.path
+  } else {
+    part + "." + e.path
+  }
+  Err(Error { path: path, message: e.message })
+}
+
+pub fn bool(v: Value) -> Result[Bool, Error] = match v {
+  Bool(b) => Ok(b)
+  other => expected("a Bool", other)
+}
+
+pub fn int(v: Value) -> Result[Int, Error] = match v {
+  Int(n) => Ok(n)
+  other => expected("an Int", other)
+}
+
+// A number: an `Int` is read as a `Float` too.
+pub fn float(v: Value) -> Result[Float, Error] = match v {
+  Float(x) => Ok(x)
+  Int(n) => Ok(n.to_float())
+  other => expected("a number", other)
+}
+
+pub fn string(v: Value) -> Result[String, Error] = match v {
+  String(s) => Ok(s)
+  other => expected("a String", other)
+}
+
+// The value as it is, for a part whose shape is not known.
+pub fn any(v: Value) -> Result[Value, Error] = Ok(v)
+
+// A reader of arrays whose items `reader` reads.
+pub fn list[T](reader: fn(Value) -> Result[T, Error]) -> fn(Value) -> Result[List[T], Error] =
+  fn(v: Value) -> Result[List[T], Error] {
+    match v {
+      Array(items) => read_items(items, reader, 0, [])
+      other => expected("an array", other)
+    }
+  }
+
+fn read_items[T](items: List[Value], reader: fn(Value) -> Result[T, Error], i: Int, done: List[T]) -> Result[List[T], Error] = match items {
+  Nil => Ok(done.reverse())
+  Cons(x, rest) => match reader(x) {
+    Ok(item) => read_items(rest, reader, i + 1, Cons(item, done))
+    Err(e) => within("[${i}]", e)
+  }
+}
+
+// A reader of what `reader` reads, or of null: `None`.
+pub fn optional[T](reader: fn(Value) -> Result[T, Error]) -> fn(Value) -> Result[Option[T], Error] =
+  fn(v: Value) -> Result[Option[T], Error] {
+    match v {
+      Null => Ok(None)
+      other => match reader(other) {
+        Ok(x) => Ok(Some(x))
+        Err(e) => Err(e)
+      }
+    }
+  }
+
+// A reader of objects as maps from their field names, whose values `reader` reads.
+pub fn map[T](reader: fn(Value) -> Result[T, Error]) -> fn(Value) -> Result[Map[String, T], Error] =
+  fn(v: Value) -> Result[Map[String, T], Error] {
+    match v {
+      Object(fields) => read_fields(fields, reader, Map.new())
+      other => expected("an object", other)
+    }
+  }
+
+fn read_fields[T](fields: List[(String, Value)], reader: fn(Value) -> Result[T, Error], done: Map[String, T]) -> Result[Map[String, T], Error] = match fields {
+  Nil => Ok(done)
+  Cons(f, rest) => match reader(f.1) {
+    Ok(x) => read_fields(rest, reader, done.insert(f.0, x))
+    Err(e) => within(f.0, e)
+  }
+}
+
+fn find(fields: List[(String, Value)], name: String) -> Option[Value] = match fields {
+  Nil => None
+  Cons(f, rest) => if f.0 == name { Some(f.1) } else { find(rest, name) }
+}
+
+impl Value {
+  // The field `name` of an object, if it has one.
+  pub fn get(self, name: String) -> Option[Value] = match self {
+    Object(fields) => find(fields, name)
+    _ => None
+  }
+
+  // The field `name` of an object, read with `reader`. A missing field is an error.
+  pub fn field[T](self, name: String, reader: fn(Value) -> Result[T, Error]) -> Result[T, Error] = match self {
+    Object(fields) => match find(fields, name) {
+      Some(v) => match reader(v) {
+        Ok(x) => Ok(x)
+        Err(e) => within(name, e)
+      }
+      None => Err(Error { path: name, message: "the field is missing" })
+    }
+    other => expected("an object", other)
+  }
+
+  // As `field`, for a field that may be missing or null: `None`.
+  pub fn maybe[T](self, name: String, reader: fn(Value) -> Result[T, Error]) -> Result[Option[T], Error] = match self {
+    Object(fields) => match find(fields, name) {
+      None => Ok(None)
+      Some(Null) => Ok(None)
+      Some(v) => match reader(v) {
+        Ok(x) => Ok(Some(x))
+        Err(e) => within(name, e)
+      }
+    }
+    other => expected("an object", other)
+  }
+}
+
+// ----------------------------------------------------------------- values
+
+// What can be written as JSON.
+pub trait ToJson {
+  fn to_json(self) -> Value
+}
+
+impl ToJson for Value {
+  fn to_json(self) -> Value = self
+}
+
+impl ToJson for Bool {
+  fn to_json(self) -> Value = Bool(self)
+}
+
+impl ToJson for Int {
+  fn to_json(self) -> Value = Int(self)
+}
+
+impl ToJson for Float {
+  fn to_json(self) -> Value = Float(self)
+}
+
+impl ToJson for String {
+  fn to_json(self) -> Value = String(self)
+}
+
+impl[T: ToJson] ToJson for List[T] {
+  fn to_json(self) -> Value = Array(self.map(fn(x: T) -> Value { x.to_json() }))
+}
+
+// `None` is null.
+impl[T: ToJson] ToJson for Option[T] {
+  fn to_json(self) -> Value = match self {
+    Some(x) => x.to_json()
+    None => Null
+  }
+}
+
+// An object with the map's keys as its field names, in their order.
+impl[T: ToJson] ToJson for Map[String, T] {
+  fn to_json(self) -> Value = Object(self.entries().map(fn(e: (String, T)) -> (String, Value) { (e.0, e.1.to_json()) }))
+}

@@ -1582,8 +1582,9 @@ Implemented (`src/package.rs`):
   struct's fields are public with it.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `import "std/html"` (§10.4). So a project's own directory `std` cannot be imported. An
-  unknown `std/` path is an error that lists the standard packages.
+  `import "std/html"` (§10.4) and `import "std/json"` (§13.6). So a project's own
+  directory `std` cannot be imported. An unknown `std/` path is an error that lists the
+  standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
   - **A file** is a package of one file, as in `go run file.go`, so `examples/*.ayu` stay
     independent programs.
@@ -1757,6 +1758,75 @@ construction (compare `go test` caching, which relies on heuristics):
 - Tests that use `Spawn` and run with `--explore N` are cached together with the seeds
   they explored.
 
+### 13.6 Standard packages
+
+Written in Ayu, in the compiler's `src/std/`. `std/html` is described with the web
+(§10.4).
+
+**`std/json`** reads and writes JSON. It is pure: no function in it has a capability.
+
+```
+import "std/json"
+
+struct Todo { id: Int, text: String, done: Bool }
+
+impl json.ToJson for Todo {
+  fn to_json(self) -> json.Value = json.Object([
+    ("id", self.id.to_json()),
+    ("text", self.text.to_json()),
+    ("done", self.done.to_json()),
+  ])
+}
+
+fn todo(v: json.Value) -> Result[Todo, json.Error] =
+  Ok(Todo {
+    id: v.field("id", json.int)?,
+    text: v.field("text", json.string)?,
+    done: v.field("done", json.bool)?,
+  })
+
+json.write(t.to_json())              // {"id":1,"text":"buy milk","done":false}
+json.read(text, json.list(todo))     // Result[List[Todo], json.Error]
+```
+
+- **`json.Value`** is `Null`, `Bool(Bool)`, `Int(Int)`, `Float(Float)`, `String(String)`,
+  `Array(List[Value])` or `Object(List[(String, Value)])`. An object keeps its fields in
+  the order they were written. It derives `Eq`, and its `Show` is the JSON text.
+- **Text.** `json.parse(text) -> Result[Value, Error]`; `json.write(v)` gives text without
+  spaces, and `json.pretty(v)` text indented for people.
+  - The whole text must be one value (RFC 8259): no trailing commas, no comments.
+  - A string's escapes are read, with a pair of `\u` escapes for a character above
+    U+FFFF. Half of a pair is an error, since a `String` is always UTF-8.
+  - Arrays and objects nest at most 200 deep; deeper text is an error, not followed.
+  - Text that is not JSON is an error with its line and column: `2:3: expected a field
+    name in quotes`.
+- **Numbers.** One written without a fraction or an exponent that fits an `Int` is an
+  `Int`; any other is a `Float`. A number too large for a `Float` is an error. Writing
+  gives a `Float` its `Show` text (15 significant digits, so the last bits of some floats
+  do not survive a round trip yet); NaN and infinity, which JSON lacks, are written as
+  `null`, as JavaScript does.
+- **Writing a value: `trait ToJson`**, with `to_json(self) -> Value`. `Bool`, `Int`,
+  `Float`, `String`, `Value`, `List[T]`, `Option[T]` (`None` is `null`) and
+  `Map[String, T]` (an object, in the order of the keys) implement it.
+- **Reading a value: readers.** A reader of `T` is a function
+  `fn(Value) -> Result[T, Error]`, so the reader of a struct is an ordinary function
+  that builds it, as `todo` above.
+  - `json.bool`, `json.int`, `json.float` (which reads an `Int` too), `json.string`, and
+    `json.any` (the `Value` as it is).
+  - `json.list(reader)`, `json.optional(reader)` (`null` is `None`) and `json.map(reader)`
+    (an object as a `Map[String, T]`) make readers from readers.
+  - `v.field(name, reader)` reads a field of an object, and a missing field is an error.
+    `v.maybe(name, reader)` gives `None` for a field that is missing or `null`.
+    `v.get(name)` is the field's `Value`, if there is one.
+  - `json.read(text, reader)` parses and reads.
+- **An error says where.** `json.Error` has a `path` and a `message`, and shows as
+  `todos[0].tags[1]: expected a String, found 2`. Readers add the field or the index they
+  were reading as the error passes through them.
+- *Later:* `derives Json`, which writes the `ToJson` impl and the reader from a type's
+  fields. A trait for reading (`Json`, with a function that makes a `Self`) needs a
+  trait's function without `self` to be callable on a type parameter (`T.from_json(v)`),
+  which the language does not have yet.
+
 ## 14. Roadmap
 
 The order puts each distinguishing feature in early, in a small form, so that real Ayu code
@@ -1820,7 +1890,7 @@ shows what makes the language different. The features are then deepened afterwar
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
    `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
    `for` over lists, maps and ranges, `ayu fmt`, and `ayu lint` with its first rules
-   (done). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
+   (done). `std/json` (done, §13.6; `derives Json` remains). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
    and lint plugins (§12.4).
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
    for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, arrays, with

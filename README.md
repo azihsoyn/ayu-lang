@@ -74,6 +74,7 @@ cargo run -- run examples/contracts.ayu --verify   # leave out the run-time chec
 cargo run -- build examples/fib.ayu -o fib.wasm
 cargo run -- build examples/fib.ayu --target web   # a page: examples/fib-web/index.html, ayu.js, fib.wasm
 cargo run -- build examples/todo.ayu --target web  # a web app in the style of Elm (std/html); `ayu test` runs its logic
+cargo run -- run examples/json.ayu          # std/json: values to JSON, and JSON to typed values with errors that say where
 AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase
 ```
 
@@ -242,6 +243,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Arrays | `Array.new().push(1)`, `Array.filled(n, x)`, `xs.to_array()`; `a.len()`, `at(i)` (checked by a contract), `get(i)` (`Option[T]`), `set(i, x)`, `push(x)`, `pop()`, `last()`, `map(f)`, `fold(init, f)`, `to_list()`, `for x in a`, `==` and `"${a}"`. Indexing and `push` take constant time. An array is a value: `set` returns a new array, but when nothing else refers to the old one (`a = a.set(i, x)`) it is changed in place instead of copied |
 | Bytes | `"text".to_bytes()`, `Bytes.new().push(255)`, `Bytes.filled(n, b)`; the same methods as an array (`set` and `push` check the value is a byte, 0 to 255), and `slice(from, to)`, `concat(other)`, `decode_utf8()` (`Option[String]`: `None` unless the bytes are UTF-8) |
 | Maps | `Map.new().insert("a", 1)`, `m.get(k)` (`Option[V]`), `get_or(k, default)`, `contains(k)`, `remove(k)`, `len()`, `keys()`, `values()`, `entries()` (`List[(K, V)]`), `Map.from_list(pairs)`, `fold(init, f)`; `==` and `"${m}"` (`{a: 1}`). Keys of any `Ord` type, walked in order. A map is a value: `insert` returns a new map (an AVL tree in the prelude, O(log n)) |
+| JSON | `import "std/json"`: `json.parse(text)`, `json.write(v)`, `json.pretty(v)`; `trait ToJson` for writing a value; readers for reading one (`json.int`, `json.list(r)`, `v.field("id", json.int)?`, `json.read(text, reader)`), with errors that say where: `todos[0].done: expected a Bool, found "yes"` (SPEC §13.6) |
 | Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match |
 | Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`, or a capability variable: `fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e` needs what `f` needs. Named functions are values too: `map(xs, double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |

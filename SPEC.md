@@ -524,11 +524,23 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - A loop is checked once for any pass: the locals it sets may hold any values that
     satisfy its invariants and its condition. Past the loop, the invariants hold and the
     condition does not; without an invariant, nothing else is known of those locals.
+  - Structs, enums and tuples are SMT datatypes, one per instance of a generic type
+    (`List[Int]`), so `match`, constructors and fields are exact. Counterexamples are
+    written as Ayu values: `xs = Cons(0, Cons(7, Nil))`, `s = Span { lo: 0, hi: 5 }`.
+    A datatype also holds values with `Int`s beyond 64 bits, so a recursive predicate
+    (`valid_D`) states that the program's values do not, and is assumed of parameters,
+    loop locals and call results.
   - Values of other types are uninterpreted: they can only be passed and compared.
-  - Modeled: `Int` and `Bool` arithmetic and comparisons, `&&` / `||`, `if`, `return`,
+    `==` on a struct or enum calls its `Eq` impl, which is a pure function like any
+    other: its contract is known, not what it computes.
+  - Modeled: `Int` and `Bool` arithmetic and comparisons, `&&` / `||`, `if`, `match`
+    (with guards; not on characters or strings), structs, enums, tuples, `return`,
     `let` / `var`, blocks, calls, `assert` and `while` (without `break` / `continue`). A
-    function that uses `match`, structs, strings, closures or tasks is reported as not
-    checked. *(later)* `match` over enums, and lists.
+    function that uses strings, `Float`, closures or tasks is reported as not checked.
+  - Known gap: nothing bounds the length of a list, so `1 + len(t)` in a recursive
+    `len` might overflow as far as the verifier knows. *(later)* A measure of the size
+    of values.
+  - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
   - The proved overflow goals are counted, not listed.
   - *(later)* `--json` output with the counterexamples, for `ayu fill`.
 - **How failures are reported.** Contract clauses and holes are *sites*. A failing site
@@ -1608,8 +1620,9 @@ shows what makes the language different. The features are then deepened afterwar
    `for` over lists, maps and ranges, and `ayu fmt` (done). Remaining: a lazy `Iterator`
    trait (after associated types), and `lint`.
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
-   for `Int` / `Bool` code, with loop invariants and measures). Remaining: `match`, ADTs,
-   erasing proved run-time checks, and JSON counterexamples. `Panic` and `Diverge`
+   for `Int` / `Bool` code, structs, enums and `match`, with loop invariants and
+   measures). Remaining: strings and lists' sizes, erasing proved run-time checks, and
+   JSON counterexamples. `Panic` and `Diverge`
    become tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.

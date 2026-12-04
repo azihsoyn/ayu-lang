@@ -152,7 +152,9 @@ fn sum_to(n: Int) -> Int
 }
 ```
 
-A function with `match` on its values, or with strings, is reported as not checked yet.
+Structs, enums, tuples and `match` are modeled exactly, and counterexamples are Ayu
+values (`e.g. when xs = Cons(0, Cons(7, Nil))`). A function that uses strings is
+reported as not checked yet.
 
 Every program can be traced without changing its source. The compiler puts a trace point at
 the entry and exit of each function. They stay off until the host turns them on:

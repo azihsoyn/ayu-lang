@@ -258,13 +258,33 @@ fn without_an_invariant_a_loop_forgets() {
 }
 
 #[test]
-fn leaves_what_it_cannot_model_unchecked() {
+fn match_on_enums_with_guards() {
     let Some(g) = goals(
-        "fn first(xs: List[Int]) -> Int
+        "fn get_or(o: Option[Int], d: Int) -> Int
+  requires d >= 0
   ensures result >= 0
+= match o {
+  Some(x) if x >= 0 => x
+  _ => d
+}
+fn get(o: Option[Int]) -> Int
+  ensures result >= 0
+= match o {
+  Some(x) => x
+  None => 0
+}
+fn head(xs: List[Int]) -> Int
+  requires match xs { Cons(h, _) => h > 0, Nil => false }
+  ensures result > 0
 = match xs {
-  Cons(x, _) => if x < 0 { 0 } else { x }
-  Nil => 0
+  Cons(h, _) => h
+  Nil => 1
+}
+fn second(xs: List[Int]) -> Int
+  ensures result != 7
+= match xs {
+  Cons(_, Cons(b, _)) => b
+  _ => 0
 }
 ",
     ) else {
@@ -272,9 +292,82 @@ fn leaves_what_it_cannot_model_unchecked() {
     };
     assert_eq!(
         g,
+        vec![
+            ("ensures result >= 0".into(), Outcome::Proved),
+            ("ensures result >= 0".into(), refuted(&[("o", "Some(-1)")])),
+            ("ensures result > 0".into(), Outcome::Proved),
+            (
+                "ensures result != 7".into(),
+                refuted(&[("xs", "Cons(0, Cons(7, Nil))")])
+            ),
+        ]
+    );
+}
+
+#[test]
+fn structs_and_tuples() {
+    let Some(g) = goals(
+        "struct Span { lo: Int, hi: Int }
+fn make(a: Int, b: Int) -> Span
+  ensures result.lo <= result.hi
+= if a <= b { Span { lo: a, hi: b } } else { Span { lo: b, hi: a } }
+fn width(s: Span) -> Int
+  requires s.lo <= s.hi
+  ensures result >= 0
+= s.hi - s.lo
+fn swap(p: (Int, Bool)) -> (Bool, Int)
+  ensures result.1 == p.0
+= (p.1, p.0)
+",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        g[0],
+        ("ensures result.lo <= result.hi".into(), Outcome::Proved)
+    );
+    assert_eq!(g[1], ("ensures result >= 0".into(), Outcome::Proved));
+    // `hi - lo` overflows when they are far apart.
+    assert!(
+        matches!(&g[2], (w, Outcome::Refuted(v)) if w == "`-` does not overflow"
+            && v[0].1.starts_with("Span { lo: ")),
+        "{g:?}"
+    );
+    assert_eq!(g[3], ("ensures result.1 == p.0".into(), Outcome::Proved));
+}
+
+#[test]
+fn values_in_enums_are_64_bit() {
+    let Some(g) = goals(
+        "fn sum2(xs: List[Int]) -> Int
+  requires match xs { Cons(a, Cons(b, _)) => a >= 0 && b <= 0, _ => true }
+  ensures result <= 9223372036854775807
+= match xs {
+  Cons(a, Cons(b, _)) => a + b
+  _ => 0
+}
+",
+    ) else {
+        return;
+    };
+    assert!(g.iter().all(|(_, o)| *o == Outcome::Proved), "{g:?}");
+}
+
+#[test]
+fn leaves_what_it_cannot_model_unchecked() {
+    let Some(g) = goals(
+        "fn tag(s: String) -> Int
+  ensures result >= 2
+= s.len() + 2
+",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        g,
         vec![(
-            "ensures result >= 0".into(),
-            Outcome::Unchecked("the verifier does not handle `match` yet".into())
+            "ensures result >= 2".into(),
+            Outcome::Unchecked("the verifier does not handle strings yet".into())
         )]
     );
 }

@@ -18,18 +18,21 @@
 //! The solver is the `z3` command (or `$AYU_SMT`), fed SMT-LIB 2. A goal is
 //! proved (no input breaks it), refuted with a counterexample (values of the
 //! parameters that break it), or not checked: the function uses something
-//! the verifier does not model yet (loops, `match`, strings, ...), or the
-//! solver gave up.
+//! the verifier does not model yet (strings, closures, ...), or the solver
+//! gave up. Structs and enums are SMT datatypes, one per instance of a
+//! generic type. `AYU_SMT_DUMP=1` prints each script sent to the solver.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
 use crate::ast::{BinOp, UnOp};
 use crate::error::Span;
-use crate::typeck::{Callee, SiteKind, TExpr, TExprKind, TFunc, TProgram};
-use crate::types::{Ty, Types};
+use crate::typeck::{
+    AdtKind, Callee, SLOT, SiteKind, TArm, TExpr, TExprKind, TFunc, TPat, TProgram,
+};
+use crate::types::{Ty, TyKind, Types};
 
 /// What became of one goal.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,11 +62,14 @@ pub struct Goal {
 pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
     let solver = std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string());
     let mut goals = Vec::new();
+    // Field types of generic structs and enums are substituted, which may
+    // need types the program did not.
+    let types = RefCell::new(prog.types.clone());
     for (fi, f) in prog.funcs.iter().enumerate() {
         if f.closure || f.prelude || f.test.is_some() {
             continue;
         }
-        let mut cx = Cx::new(prog, fi);
+        let mut cx = Cx::new(prog, fi, &types);
         match cx.function() {
             Ok(()) => {
                 for g in std::mem::take(&mut cx.goals) {
@@ -150,6 +156,9 @@ type Unsupported = String;
 
 struct Cx<'p> {
     prog: &'p TProgram,
+    types: &'p RefCell<Types>,
+    /// The structs and enums used, as SMT datatypes: name to type.
+    datatypes: RefCell<BTreeMap<String, Ty>>,
     f: &'p TFunc,
     /// SMT-LIB declarations, and facts that always hold (definitions, what
     /// the callees' contracts say).
@@ -181,6 +190,18 @@ fn in_range(t: &str) -> String {
     format!("(and (<= {MIN} {t}) (<= {t} {MAX}))")
 }
 
+/// What holds of every value of the sort that the program makes: an `Int`
+/// is 64-bit, and so are the `Int`s in a struct or enum.
+fn bounds(sort: &str, t: &str) -> Option<String> {
+    if sort == INT {
+        Some(in_range(t))
+    } else if sort.starts_with('D') {
+        Some(format!("(valid_{sort} {t})"))
+    } else {
+        None
+    }
+}
+
 fn int(n: i64) -> String {
     if n < 0 {
         format!("(- {})", -(n as i128))
@@ -190,9 +211,11 @@ fn int(n: i64) -> String {
 }
 
 impl<'p> Cx<'p> {
-    fn new(prog: &'p TProgram, fi: usize) -> Cx<'p> {
+    fn new(prog: &'p TProgram, fi: usize, types: &'p RefCell<Types>) -> Cx<'p> {
         Cx {
             prog,
+            types,
+            datatypes: RefCell::new(BTreeMap::new()),
             f: &prog.funcs[fi],
             decls: Vec::new(),
             facts: Vec::new(),
@@ -207,9 +230,10 @@ impl<'p> Cx<'p> {
         }
     }
 
-    /// The SMT sort of a type. A type other than `Int` and `Bool` is an
-    /// uninterpreted sort: its values can only be compared for equality,
-    /// which is enough for pure functions over them.
+    /// The SMT sort of a type. A struct or enum is a datatype; any other
+    /// type but `Int` and `Bool` is an uninterpreted sort: its values can
+    /// only be compared for equality, which is enough for pure functions
+    /// over them.
     fn sort(&self, ty: Ty) -> Option<String> {
         match ty {
             t if t == Types::INT => Some(INT.into()),
@@ -220,11 +244,59 @@ impl<'p> Cx<'p> {
                     .chars()
                     .filter(char::is_ascii_digit)
                     .collect();
+                if self.variants(t).is_some() {
+                    let n = format!("D{digits}");
+                    self.datatypes.borrow_mut().insert(n.clone(), t);
+                    return Some(n);
+                }
                 let n = format!("T{digits}");
                 self.opaque.borrow_mut().insert(n.clone());
                 Some(n)
             }
         }
+    }
+
+    /// A struct's or enum's variants (a struct has one), with their names
+    /// and their fields' names and types.
+    fn variants(&self, ty: Ty) -> Option<Shape> {
+        let (adt, args) = match self.types.borrow().kind(ty) {
+            TyKind::Adt(a, args) => (*a, args.clone()),
+            _ => return None,
+        };
+        let def = &self.prog.adts[adt];
+        let mut types = self.types.borrow_mut();
+        let variants = match &def.kind {
+            AdtKind::Struct { fields } => vec![(
+                def.name.clone(),
+                fields
+                    .iter()
+                    .map(|(n, t)| (n.clone(), types.subst(*t, &args)))
+                    .collect(),
+            )],
+            AdtKind::Enum { variants } => variants
+                .iter()
+                .map(|v| {
+                    let fields = v
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, t)| (i.to_string(), types.subst(*t, &args)))
+                        .collect();
+                    (v.name.clone(), fields)
+                })
+                .collect(),
+            _ => return None,
+        };
+        Some(Shape {
+            name: def.name.clone(),
+            is_struct: matches!(def.kind, AdtKind::Struct { .. }),
+            variants,
+        })
+    }
+
+    /// The sort of a field: `Unit` fields hold the constant `unit`.
+    fn field_sort(&self, ty: Ty) -> String {
+        self.sort(ty).unwrap_or_else(|| "Unit".into())
     }
 
     /// `term`, or an arbitrary value of the type when it is not known.
@@ -293,8 +365,8 @@ impl<'p> Cx<'p> {
     /// An arbitrary value of the sort.
     fn new_const(&mut self, sort: &str) -> String {
         let n = self.declare(sort);
-        if sort == INT {
-            self.facts.push(in_range(&n));
+        if let Some(b) = bounds(sort, &n) {
+            self.facts.push(b);
         }
         n
     }
@@ -312,8 +384,8 @@ impl<'p> Cx<'p> {
             if let Some(sort) = self.sort(*ty) {
                 let n = format!("p{i}");
                 self.decls.push(format!("(declare-const {n} {sort})"));
-                if sort == INT {
-                    self.facts.push(in_range(&n));
+                if let Some(b) = bounds(&sort, &n) {
+                    self.facts.push(b);
                 }
                 self.env.insert(i as u32, n);
             }
@@ -437,43 +509,29 @@ impl<'p> Cx<'p> {
                 let before = self.env.clone();
                 let tv = self.expr(then, &and(&pc, &ct))?;
                 let then_env = std::mem::replace(&mut self.env, before);
+                let not = format!("(not {ct})");
                 let ev = match els {
-                    Some(x) => self.expr(x, &and(&pc, &format!("(not {ct})")))?,
+                    Some(x) => self.expr(x, &and(&pc, &not))?,
                     None => Val::none(),
                 };
                 let else_env = std::mem::take(&mut self.env);
-                let then_ends = then.ty == Types::NEVER;
-                let else_ends = els.as_ref().is_some_and(|x| x.ty == Types::NEVER);
-                // Locals set differently on the two sides.
-                self.env = match (then_ends, else_ends) {
-                    (true, false) => else_env,
-                    (false, true) => then_env,
-                    _ => {
-                        let mut env = HashMap::new();
-                        for (k, a) in &then_env {
-                            let Some(b) = else_env.get(k) else { continue };
-                            let sort = self.local_sort(*k);
-                            let v = if a == b {
-                                a.clone()
-                            } else {
-                                match sort {
-                                    Some(sort) => self.define(&sort, format!("(ite {ct} {a} {b})")),
-                                    None => continue,
-                                }
-                            };
-                            env.insert(*k, v);
-                        }
-                        env
-                    }
-                };
                 returns.extend(tv.returns);
                 returns.extend(ev.returns);
-                let term = match (then_ends, else_ends, tv.term, ev.term) {
-                    (_, true, Some(t), _) => Some(t),
-                    (true, _, _, Some(e)) => Some(e),
-                    (_, _, Some(t), Some(e)) => Some(format!("(ite {ct} {t} {e})")),
-                    _ => None,
-                };
+                let branches = vec![
+                    Branch {
+                        cond: ct,
+                        env: then_env,
+                        term: tv.term,
+                        ends: then.ty == Types::NEVER,
+                    },
+                    Branch {
+                        cond: not,
+                        env: else_env,
+                        term: ev.term,
+                        ends: els.as_ref().is_some_and(|x| x.ty == Types::NEVER),
+                    },
+                ];
+                let term = self.merge(branches);
                 Ok(Val { term, returns })
             }
             K::Return(v) => {
@@ -492,6 +550,45 @@ impl<'p> Cx<'p> {
             }
             K::Call(Callee::Func(g), args) => self.call(*g, args, e.span, pc),
             K::While(cond, body) => self.while_loop(cond, body, pc),
+            K::Alloc { tag, fields, .. } => {
+                let Some(sort) = self.sort(e.ty).filter(|s| s.starts_with('D')) else {
+                    return Err(describe(&e.kind));
+                };
+                let mut pc = pc.to_string();
+                let mut returns = Vec::new();
+                let mut args = Vec::new();
+                for f in fields {
+                    let v = self.expr(f, &pc)?;
+                    pc = after(&pc, &v.returns);
+                    returns.extend(v.returns);
+                    let t = self.known(v.term, f.ty).unwrap_or_else(|| "unit".into());
+                    args.push(t);
+                }
+                let ctor = format!("{sort}_{}", tag.unwrap_or(0));
+                let term = if args.is_empty() {
+                    ctor
+                } else {
+                    format!("({ctor} {})", args.join(" "))
+                };
+                Ok(Val {
+                    term: Some(term),
+                    returns,
+                })
+            }
+            K::Load { obj, offset } => {
+                let Some(sort) = self.sort(obj.ty).filter(|s| s.starts_with('D')) else {
+                    return Err("closures".into());
+                };
+                let v = self.expr(obj, pc)?;
+                let t = self.need(v.term, obj)?;
+                Ok(Val {
+                    term: Some(format!("({sort}_0_{} {t})", offset / SLOT)),
+                    returns: v.returns,
+                })
+            }
+            K::Match {
+                scrut, local, arms, ..
+            } => self.match_expr(scrut, *local, arms, pc),
             // `print` and the like: nothing the verifier models.
             K::Call(Callee::Builtin(_), args) if e.ty == Types::UNIT => {
                 let mut returns = Vec::new();
@@ -531,6 +628,119 @@ impl<'p> Cx<'p> {
             K::Str(_) | K::Float(_) | K::Char(_) => Ok(Val::none()),
             other => Err(describe(other)),
         }
+    }
+
+    /// Joins the branches of an `if` or a `match`: the value, and the locals,
+    /// of the branch taken. Branches that do not finish (`return`) are left
+    /// out. The conditions are exclusive and, together, exhaustive.
+    fn merge(&mut self, branches: Vec<Branch>) -> Option<String> {
+        let live: Vec<Branch> = branches.into_iter().filter(|b| !b.ends).collect();
+        let (last, rest) = live.split_last()?;
+        let mut env = HashMap::new();
+        'locals: for (k, v) in &last.env {
+            let mut acc = v.clone();
+            let mut same = true;
+            for b in rest.iter().rev() {
+                let Some(x) = b.env.get(k) else {
+                    continue 'locals;
+                };
+                same &= x == v;
+                acc = format!("(ite {} {x} {acc})", b.cond);
+            }
+            let value = if same {
+                v.clone()
+            } else {
+                match self.local_sort(*k) {
+                    Some(sort) => self.define(&sort, acc),
+                    None => continue,
+                }
+            };
+            env.insert(*k, value);
+        }
+        self.env = env;
+        let mut term = last.term.clone()?;
+        for b in rest.iter().rev() {
+            term = format!("(ite {} {} {term})", b.cond, b.term.clone()?);
+        }
+        Some(term)
+    }
+
+    /// `match`: each arm is taken when its pattern (and guard) holds and no
+    /// earlier arm's did.
+    fn match_expr(
+        &mut self,
+        scrut: &TExpr,
+        local: u32,
+        arms: &[TArm],
+        pc: &str,
+    ) -> Result<Val, Unsupported> {
+        let sv = self.expr(scrut, pc)?;
+        let pc = after(pc, &sv.returns);
+        let mut returns = sv.returns;
+        let t = self.need(sv.term, scrut)?;
+        let sort = self.sort(scrut.ty).ok_or("values of this type")?;
+        let s = self.define(&sort, t);
+        self.env.insert(local, s.clone());
+        let before = self.env.clone();
+        let mut taken = Vec::new();
+        let mut branches = Vec::new();
+        for arm in arms {
+            self.env = before.clone();
+            let mut cond = self.pattern(&arm.pat, &s, scrut.ty)?;
+            for t in &taken {
+                cond = and(&cond, &format!("(not {t})"));
+            }
+            if let Some(g) = &arm.guard {
+                let gv = self.expr(g, &and(&pc, &cond))?;
+                if !gv.returns.is_empty() {
+                    return Err("`return` in a guard".into());
+                }
+                let gt = self.need(gv.term, g)?;
+                cond = and(&cond, &gt);
+            }
+            let v = self.expr(&arm.body, &and(&pc, &cond))?;
+            returns.extend(v.returns);
+            taken.push(cond.clone());
+            branches.push(Branch {
+                cond,
+                env: std::mem::take(&mut self.env),
+                term: v.term,
+                ends: arm.body.ty == Types::NEVER,
+            });
+        }
+        self.env = before;
+        let term = self.merge(branches);
+        Ok(Val { term, returns })
+    }
+
+    /// When the value `s` of type `ty` matches `p`; binds its variables.
+    fn pattern(&mut self, p: &TPat, s: &str, ty: Ty) -> Result<String, Unsupported> {
+        Ok(match p {
+            TPat::Wild => "true".into(),
+            TPat::Bind(l) => {
+                if self.sort(ty).is_some() {
+                    self.env.insert(*l, s.to_string());
+                }
+                "true".into()
+            }
+            TPat::Int(n) => format!("(= {s} {})", int(*n)),
+            TPat::Bool(true) => s.to_string(),
+            TPat::Bool(false) => format!("(not {s})"),
+            TPat::Char(_) | TPat::Str(_) => return Err("matching on characters and strings".into()),
+            TPat::Ctor { tag, fields } => {
+                let sort = self.sort(ty).filter(|x| x.starts_with('D'));
+                let Some(sort) = sort else {
+                    return Err("values of this type".into());
+                };
+                let ctor = format!("{sort}_{tag}");
+                let mut cond = format!("((_ is {ctor}) {s})");
+                for (i, (fp, fty)) in fields.iter().enumerate() {
+                    let c = self.pattern(fp, &format!("({ctor}_{i} {s})"), *fty)?;
+                    cond = and(&cond, &c);
+                }
+                cond
+            }
+        })
     }
 
     /// The site and condition of an `Assert` of the given kind.
@@ -820,9 +1030,9 @@ impl<'p> Cx<'p> {
                         Some(uf) => format!("({uf} {})", all.join(" ")),
                         None => self.new_const(&sort),
                     };
-                    // What the callee returns is an `Int`.
-                    if sort == INT {
-                        self.facts.push(in_range(&term));
+                    // What the callee returns is a value the program made.
+                    if let Some(b) = bounds(&sort, &term) {
+                        self.facts.push(b);
                     }
                     term
                 }
@@ -895,9 +1105,12 @@ impl<'p> Cx<'p> {
     /// Asks the solver whether the goal can fail.
     fn solve(&self, solver: &str, g: &Pending) -> Result<Outcome, String> {
         let mut script = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
+        let (datatypes, shapes) = self.datatypes();
+        script += "(declare-sort Unit 0)\n(declare-const unit Unit)\n";
         for sort in self.opaque.borrow().iter() {
             script += &format!("(declare-sort {sort} 0)\n");
         }
+        script += &datatypes;
         for d in &self.decls {
             script += d;
             script.push('\n');
@@ -913,13 +1126,16 @@ impl<'p> Cx<'p> {
             .enumerate()
             .filter(|(i, _)| {
                 let ty = self.f.params[*i];
-                ty == Types::INT || ty == Types::BOOL
+                ty == Types::INT || ty == Types::BOOL || self.variants(ty).is_some()
             })
             .map(|(i, n)| (n.clone(), format!("p{i}")))
             .collect();
         if !params.is_empty() {
             let names: Vec<&str> = params.iter().map(|(_, p)| p.as_str()).collect();
             script += &format!("(get-value ({}))\n", names.join(" "));
+        }
+        if std::env::var_os("AYU_SMT_DUMP").is_some() {
+            eprintln!("; {}\n{script}", g.what);
         }
         let mut child = Command::new(solver)
             .args(["-in", "-smt2"])
@@ -948,46 +1164,183 @@ impl<'p> Cx<'p> {
                 Outcome::Refuted(
                     params
                         .iter()
-                        .map(|(name, p)| (name.clone(), value_of(&rest, p, self.f, name)))
+                        .map(|(name, p)| (name.clone(), value_of(&rest, p, &shapes)))
                         .collect(),
                 )
             }
             Some("unknown") | Some("timeout") => {
                 Outcome::Unchecked("the solver could not decide it in time".into())
             }
-            _ => {
-                return Err(format!(
-                    "unexpected answer from {solver}: {}{}",
-                    text.trim(),
-                    String::from_utf8_lossy(&out.stderr).trim()
+            _ => Outcome::Unchecked(format!(
+                "the solver did not take it: {}{}",
+                text.lines().next().unwrap_or("").trim(),
+                String::from_utf8_lossy(&out.stderr).trim()
+            )),
+        })
+    }
+
+    /// The `declare-datatypes` for the structs and enums used, and how to
+    /// show their values, by constructor name.
+    fn datatypes(&self) -> (String, HashMap<String, (Shape, usize)>) {
+        let mut done = BTreeSet::new();
+        let mut heads = Vec::new();
+        let mut bodies = Vec::new();
+        let mut shapes = HashMap::new();
+        // `valid_D x`: the `Int`s in `x` are 64-bit, as every value the
+        // program makes. (Not every value of the datatype is.)
+        let mut valid = Vec::new();
+        loop {
+            let todo: Vec<(String, Ty)> = self
+                .datatypes
+                .borrow()
+                .iter()
+                .filter(|(n, _)| !done.contains(*n))
+                .map(|(n, t)| (n.clone(), *t))
+                .collect();
+            if todo.is_empty() {
+                break;
+            }
+            for (name, ty) in todo {
+                done.insert(name.clone());
+                let shape = self.variants(ty).expect("a datatype has variants");
+                let mut ctors = Vec::new();
+                let mut ok = Vec::new();
+                for (vi, (_, fields)) in shape.variants.iter().enumerate() {
+                    let ctor = format!("{name}_{vi}");
+                    let mut text = format!("({ctor}");
+                    let mut conds = Vec::new();
+                    for (fi, (_, fty)) in fields.iter().enumerate() {
+                        let sort = self.field_sort(*fty);
+                        text += &format!(" ({ctor}_{fi} {sort})");
+                        if let Some(c) = bounds(&sort, &format!("({ctor}_{fi} x)")) {
+                            conds.push(c);
+                        }
+                    }
+                    if !conds.is_empty() {
+                        ok.push(format!(
+                            "(=> ((_ is {ctor}) x) (and true {}))",
+                            conds.join(" ")
+                        ));
+                    }
+                    text.push(')');
+                    ctors.push(text);
+                    shapes.insert(ctor, (shape.clone(), vi));
+                }
+                heads.push(format!("({name} 0)"));
+                bodies.push(format!("({})", ctors.join(" ")));
+                valid.push((
+                    format!("(valid_{name} ((x {name})) Bool)"),
+                    format!("(and true {})", ok.join(" ")),
                 ));
             }
-        })
+        }
+        if heads.is_empty() {
+            return (String::new(), shapes);
+        }
+        let (sigs, defs): (Vec<String>, Vec<String>) = valid.into_iter().unzip();
+        let text = format!(
+            "(declare-datatypes ({}) ({}))\n(define-funs-rec ({}) ({}))\n",
+            heads.join(" "),
+            bodies.join(" "),
+            sigs.join(" "),
+            defs.join(" ")
+        );
+        (text, shapes)
     }
 }
 
+/// A struct or enum, for showing its values.
+#[derive(Clone)]
+struct Shape {
+    name: String,
+    is_struct: bool,
+    /// Name, and fields (name, type).
+    variants: Vec<(String, Vec<(String, Ty)>)>,
+}
+
+/// A branch of an `if` or a `match`.
+struct Branch {
+    /// When it is taken.
+    cond: String,
+    /// The locals at its end.
+    env: HashMap<u32, String>,
+    term: Option<String>,
+    /// It does not finish (it returns).
+    ends: bool,
+}
+
 /// The value of constant `p` in a `(get-value ...)` answer, as Ayu writes it.
-fn value_of(answer: &str, p: &str, f: &TFunc, name: &str) -> String {
+fn value_of(answer: &str, p: &str, shapes: &HashMap<String, (Shape, usize)>) -> String {
     let key = format!("({p} ");
     let Some(at) = answer.find(&key) else {
         return "?".into();
     };
-    let rest = &answer[at + key.len()..];
-    let token: String = rest
-        .chars()
-        .take_while(|c| !c.is_whitespace() && *c != ')')
-        .collect();
-    let i = f.param_names.iter().position(|n| n == name).unwrap_or(0);
-    if f.params[i] == Types::BOOL {
-        return token;
-    }
-    // `5`, or `(- 5)`.
-    match rest.strip_prefix("(- ") {
-        Some(neg) => {
-            let digits: String = neg.chars().take_while(char::is_ascii_digit).collect();
-            format!("-{digits}")
+    let mut tokens = answer[at + key.len()..]
+        .replace('(', " ( ")
+        .replace(')', " ) ")
+        .split_whitespace()
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .peekable();
+    let s = sexp(&mut tokens);
+    show(&s, shapes)
+}
+
+enum Sexp {
+    Atom(String),
+    List(Vec<Sexp>),
+}
+
+fn sexp(tokens: &mut std::iter::Peekable<std::vec::IntoIter<String>>) -> Sexp {
+    match tokens.next() {
+        Some(t) if t == "(" => {
+            let mut items = Vec::new();
+            while tokens.peek().is_some_and(|t| t != ")") {
+                items.push(sexp(tokens));
+            }
+            tokens.next();
+            Sexp::List(items)
         }
-        None => token,
+        Some(t) => Sexp::Atom(t),
+        None => Sexp::Atom("?".into()),
+    }
+}
+
+/// A value from the solver, as Ayu writes it: `Cons(1, Nil)`, `Point { x: 1, y: 2 }`.
+fn show(s: &Sexp, shapes: &HashMap<String, (Shape, usize)>) -> String {
+    let ctor = |name: &str, args: &[Sexp]| -> Option<String> {
+        let (shape, vi) = shapes.get(name)?;
+        let (vname, fields) = &shape.variants[*vi];
+        let vals: Vec<String> = args.iter().map(|a| show(a, shapes)).collect();
+        Some(if shape.is_struct {
+            let fs: Vec<String> = fields
+                .iter()
+                .zip(&vals)
+                .map(|((f, _), v)| format!("{f}: {v}"))
+                .collect();
+            format!("{} {{ {} }}", shape.name, fs.join(", "))
+        } else if shape.name.starts_with("Tuple") {
+            format!("({})", vals.join(", "))
+        } else if vals.is_empty() {
+            vname.clone()
+        } else {
+            format!("{vname}({})", vals.join(", "))
+        })
+    };
+    match s {
+        Sexp::Atom(a) => {
+            if a == "true" || a == "false" || a.chars().all(|c| c.is_ascii_digit()) {
+                a.clone()
+            } else {
+                ctor(a, &[]).unwrap_or_else(|| "_".into())
+            }
+        }
+        Sexp::List(items) => match &items[..] {
+            [Sexp::Atom(m), Sexp::Atom(n)] if m == "-" => format!("-{n}"),
+            [Sexp::Atom(c), args @ ..] => ctor(c, args).unwrap_or_else(|| "_".into()),
+            _ => "_".into(),
+        },
     }
 }
 
@@ -1012,9 +1365,8 @@ fn describe(e: &TExprKind) -> String {
     use TExprKind as K;
     match e {
         K::While(..) | K::Break | K::Continue => "loops".into(),
-        K::Match { .. } => "`match`".into(),
         K::Hole(_) => "holes".into(),
-        K::Alloc { .. } | K::Load { .. } => "structs, enums or lists".into(),
+        K::Alloc { .. } | K::Load { .. } => "this kind of value".into(),
         K::StrOp(..) | K::StrLen(_) | K::ToStr(_) => "strings".into(),
         K::Num(..) => "Float functions".into(),
         K::MakeClosure { .. } | K::CallClosure { .. } => "closures".into(),

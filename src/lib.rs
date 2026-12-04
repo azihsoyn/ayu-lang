@@ -116,7 +116,24 @@ fn check_program_with(
     mode: Mode,
     before: impl FnOnce(&mut typeck::TProgram),
 ) -> Result<typeck::TProgram, CompileError> {
-    add_prelude(&mut program);
+    prepare(&mut program)?;
+    if mode == Mode::Build {
+        program
+            .items
+            .retain(|item| !matches!(item, ast::Item::Fn(f) if f.test.is_some()));
+    }
+    let mut typed = phase("type check", || typeck::check(&program))?;
+    before(&mut typed);
+    phase("perceus", || perceus::optimize(&mut typed));
+    Ok(typed)
+}
+
+/// The program as the type checker sees it: with the prelude's items, and
+/// its tests checked for duplicate names. Public for `tests/selfhost.rs`,
+/// which holds `selfhost/typeck` to it.
+#[doc(hidden)]
+pub fn prepare(program: &mut ast::Program) -> Result<(), CompileError> {
+    add_prelude(program);
     let mut seen = std::collections::HashMap::new();
     for item in &program.items {
         if let ast::Item::Fn(f) = item
@@ -132,15 +149,7 @@ fn check_program_with(
             ));
         }
     }
-    if mode == Mode::Build {
-        program
-            .items
-            .retain(|item| !matches!(item, ast::Item::Fn(f) if f.test.is_some()));
-    }
-    let mut typed = phase("type check", || typeck::check(&program))?;
-    before(&mut typed);
-    phase("perceus", || perceus::optimize(&mut typed));
-    Ok(typed)
+    Ok(())
 }
 
 /// The prelude, written in Ayu (`List` and the methods of built-in types).

@@ -2000,7 +2000,9 @@ shows what makes the language different. The features are then deepened afterwar
        Float literal's text, as Ayu cannot read a Float from text yet;
      - done: the parser (`selfhost/parser`), tree for tree and error for error, with the
        impls a `derives` clause writes;
-     - remaining: the type checker, the code generator, and then the compiler compiling
+     - in progress: the type checker (`selfhost/typeck`). So far it adds the prelude to a
+       program, as the Rust compiler does before type checking;
+     - remaining: the rest of the type checker, the code generator, and then the compiler compiling
        itself.
 
 ## 15. Open questions

@@ -38,7 +38,8 @@ CI runs these three, with warnings as errors.
   `selfhost/parser` the same way: `tests/selfhost.rs` compares them over every Ayu file in
   the repository. A change to `src/ast.rs` also changes `selfhost/parser/ast.ayu` and the
   tree printers on both sides (`dump.ayu`, and `rust_tree` in the test); one to
-  `src/derive.rs` changes `selfhost/parser/derive.ayu`.
+  `src/derive.rs` changes `selfhost/parser/derive.ayu`, and one to `add_prelude` in
+  `src/lib.rs` changes `selfhost/typeck/prelude.ayu`.
 - Methods of built-in types are listed in one place, `src/typeck/methods.rs`: the table of
   those the compiler implements, and the rule that finds the prelude's (`string_split` is
   `s.split(sep)`). A new one goes there or in the prelude, and the errors list it.

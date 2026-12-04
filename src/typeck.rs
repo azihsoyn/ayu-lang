@@ -576,8 +576,9 @@ pub struct TExpr {
 }
 
 /// The primitives of `Array[T]`; the prelude builds the rest from them.
-/// `Get`, `Set` and `Pop` check the index only to stay memory safe: one out
-/// of range traps (the prelude's methods check first, with contracts).
+/// `Get` and `Set` check the index: one out of range fails their site, a
+/// `requires` of `at` or `set`, or with site 0 (the prelude's `raw_get` and
+/// `raw_set`, and the loops the type checker writes) traps.
 /// `Set`, `Push` and `Pop` change the array in place when it is uniquely
 /// owned and copy it otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -587,9 +588,9 @@ pub enum ArrayOp {
     /// `(a) -> Int`; reads a variable without a reference.
     Len,
     /// `(a, i) -> T`; reads a variable without a reference.
-    Get,
+    Get(u32),
     /// `(a, i, x) -> Array[T]`.
-    Set,
+    Set(u32),
     /// `(a, x) -> Array[T]`, one longer.
     Push,
     /// `(a) -> Array[T]` without its last element (unchanged when empty).
@@ -3429,15 +3430,28 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let primitive = match method {
-            "len" => "len",
-            _ if method.starts_with('?') => &method[1..],
-            _ if self.decl.prelude => method.strip_prefix("raw_").unwrap_or(""),
+            "len" | "at" | "set" => method,
+            _ if method.starts_with('?') => method,
+            _ if self.decl.prelude => match method.strip_prefix("raw_") {
+                Some("get") => "?get",
+                Some("set") => "?set",
+                Some(m) => m,
+                None => "",
+            },
             _ => "",
+        };
+        // `at` and `set` check their index against a `requires` site of
+        // their own; the raw forms only trap.
+        let mut site = |name: &str| {
+            let text = "0 <= index < len()";
+            self.sites.id(SiteKind::Requires, name, text, span)
         };
         let op = match primitive {
             "len" => Some(ArrayOp::Len),
-            "get" => Some(ArrayOp::Get),
-            "set" => Some(ArrayOp::Set),
+            "at" => Some(ArrayOp::Get(site("at"))),
+            "set" => Some(ArrayOp::Set(site("set"))),
+            "?get" => Some(ArrayOp::Get(0)),
+            "?set" => Some(ArrayOp::Set(0)),
             "push" => Some(ArrayOp::Push),
             "pop" => Some(ArrayOp::Pop),
             _ => None,
@@ -3455,8 +3469,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let (params, ret): (Vec<Ty>, Ty) = match op {
             ArrayOp::Len => (vec![], Types::INT),
-            ArrayOp::Get => (vec![Types::INT], elem),
-            ArrayOp::Set => (vec![Types::INT, elem], ty),
+            ArrayOp::Get(_) => (vec![Types::INT], elem),
+            ArrayOp::Set(_) => (vec![Types::INT, elem], ty),
             ArrayOp::Push => (vec![elem], ty),
             ArrayOp::Pop => (vec![], ty),
             ArrayOp::New => unreachable!("not a method"),
@@ -3465,8 +3479,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         all.extend(self.args(method, &params, args, span)?);
         let tmp_types: Vec<Ty> = match op {
             ArrayOp::Len => vec![],
-            ArrayOp::Get => vec![ty, Types::INT],
-            ArrayOp::Set => vec![ty, Types::INT, elem],
+            ArrayOp::Get(_) => vec![ty, Types::INT],
+            ArrayOp::Set(_) => vec![ty, Types::INT, elem],
             ArrayOp::Push => vec![ty, elem],
             ArrayOp::Pop | ArrayOp::New => vec![ty],
         };

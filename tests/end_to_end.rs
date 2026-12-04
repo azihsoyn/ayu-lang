@@ -4792,7 +4792,7 @@ pub fn main() with Stdio {
     .unwrap_err()
     .to_string();
     assert!(
-        err.contains("'array_at' requires 0 <= i && i < a.len()"),
+        err.contains("precondition failed at 1:39: 'at' requires 0 <= index < len()"),
         "{err}"
     );
     let err = compile_err("pub fn f() -> Int = Array.filled(2, 7).raw_get(0)");

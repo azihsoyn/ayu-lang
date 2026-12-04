@@ -454,6 +454,13 @@ impl<'p> Cx<'p> {
                     ));
                 }
             }
+            TExprKind::ArrayOp(
+                crate::typeck::ArrayOp::Get(site) | crate::typeck::ArrayOp::Set(site),
+                ..,
+            ) if *site != 0 => {
+                let s = &self.prog.sites[*site as usize - 1];
+                calls.push((format!("'{}' requires {}", s.func, s.text), e.span, *site));
+            }
             TExprKind::Assert { site, .. } => {
                 let s = &self.prog.sites[*site as usize - 1];
                 let what = match s.kind {

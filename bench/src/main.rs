@@ -3,14 +3,15 @@
 //! prints the times.
 //!
 //! ```text
-//! cargo run --release -p ayu-bench -- [--runs N] [--json] [--no-trace] [name...]
+//! cargo run --release -p ayu-bench -- [--runs N] [--json] [--trace] [name...]
 //! ```
 //!
 //! For each benchmark: the time to compile the Ayu program to Wasm, the
 //! time Wasmtime takes to compile that to machine code, and the median of
 //! `N` runs (default 5) of its `main`, against the median of `N` runs of the
-//! Rust version. Programs are built as `ayu run` builds them, with trace
-//! points (off); `--no-trace` leaves them out, to measure what they cost.
+//! Rust version. Programs are built as `ayu run` builds them when it does
+//! not trace, without trace points; `--trace` puts them in (off), as `ayu
+//! build` does, to measure what they cost.
 
 mod native;
 
@@ -116,7 +117,7 @@ fn ms(d: Duration) -> f64 {
 fn main() {
     let mut runs = 5;
     let mut json = false;
-    let mut trace = true;
+    let mut trace = false;
     let mut only = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -128,12 +129,12 @@ fn main() {
                     .expect("--runs takes a number")
             }
             "--json" => json = true,
-            "--no-trace" => trace = false,
+            "--trace" => trace = true,
             name if BENCHES.iter().any(|b| b.name == name) => only.push(a),
             other => {
                 let names: Vec<&str> = BENCHES.iter().map(|b| b.name).collect();
                 eprintln!(
-                    "unknown argument {other:?}; usage: ayu-bench [--runs N] [--json] [--no-trace] [{}]",
+                    "unknown argument {other:?}; usage: ayu-bench [--runs N] [--json] [--trace] [{}]",
                     names.join(" | ")
                 );
                 std::process::exit(2);

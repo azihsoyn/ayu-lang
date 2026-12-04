@@ -94,6 +94,30 @@ iteration will give a safe way to walk text. A string is a pointer to `[0] len |
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
 are never freed.
 
+**`Array[T]` implemented:** a growable array whose elements sit side by side, for
+indexing and appending in constant time where a `List` takes linear time. It is a value
+like any other: `a.set(i, x)`, `push(x)` and `pop()` return a new array and leave `a` as
+it was. When the array they are given has no other reference, which Perceus arranges for
+the usual `a = a.set(i, x)` (its last use moves it there, §9), they change it in place
+instead of copying it, so a loop of updates costs what it would with a mutable array.
+Only a shared array is copied (once: the copy is then unique), and an array that must
+grow doubles its capacity, so `push` is amortized constant time.
+- Making one: `Array.new()`, `Array.with_capacity(n)`, `Array.filled(n, x)` and
+  `xs.to_array()` on a `List`.
+- Reading: `a.len()`, `a.get(i) -> Option[T]`, `a.at(i)` with `requires 0 <= i && i <
+  a.len()`, `last() -> Option[T]`, `is_empty()`, `for x in a`, `map(f)`, `fold(init, f)`
+  and `to_list()`. `==` and `"${a}"` (`[1, 2, 3]`) for elements with `Eq` and `Show`.
+- Changing: `set(i, x)` (same `requires` as `at`), `push(x)`, `pop()` (an empty array
+  stays empty).
+- The compiler implements `len` and four primitives that only the prelude can call
+  (`raw_get`, `raw_set`, `raw_push`, `raw_pop`); the methods are prelude code with
+  contracts. A primitive given an index out of range traps, so memory stays safe even
+  where a contract is not checked.
+- Layout: `[0] len | [4] capacity | [8..] slots`, 8 bytes per element, after the object
+  header of §9. Dropping an array drops its elements.
+- Not yet: the verifier treats array contracts as not checked (an SMT model of arrays is
+  next), slices, sorting, and `Bytes`.
+
 **`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,
 `'\n'`, `'\''`, `'\u{1F41F}'`. Comparisons (`<` and friends by code point) and `==`; no
 arithmetic: `c.to_int()` gives the code point and `n.to_char()` an `Option[Char]` (`None`
@@ -968,6 +992,22 @@ Ordinary builds do not include the shim and pay nothing for it.
     the call. With these two, `length`, `sum` and `contains` on a list, and `size` on a
     tree, change no reference count at all; a benchmark of list and tree functions runs
     in less than half the time (0.61 s to 0.28 s).
+  - **Arguments that read the same variable.** Arguments run left to right, so in
+    `a.set(i, a.at(i) + 1)` the first `a` is not its last use, and `set` would get a
+    shared array and copy it. When a variable passed to a call is read by another of its
+    arguments too, and no argument assigns it, the arguments that are not variables are
+    first stored in new ones, in order, and the variables are read at the call: the
+    variable's read there is its last use and moves. Reading a variable has no effect,
+    so the program means the same.
+  - **Arrays** (`Array[T]`, §4). `set`, `push` and `pop` go through `ayu.array_own`:
+    an array with a count of 1 and room enough is returned as it is, to be changed in
+    place; otherwise the elements are copied (`memory.copy`) into a new array, with the
+    capacity doubled if it must grow. A unique array is then freed without dropping its
+    elements, which moved; a shared one keeps them, so each gets a reference more. In a
+    module with threads, other threads may drop their references meanwhile: when the
+    count reaches zero there, the copy holds every element, so each loses one reference
+    without reaching zero, and the old array is freed. `len()` and `get` borrow a
+    variable, as field reads do.
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and dropping a
     variable right after its last use when that use is not a move.
@@ -1658,6 +1698,7 @@ shows what makes the language different. The features are then deepened afterwar
    - done: Perceus, step 1: last uses are moves
    - done: Perceus, step 2: reuse in place
    - done: Perceus, step 3: drop specialization and borrowed parameters
+   - done: `Array[T]`, updated in place when uniquely owned
    - remaining: the rest of `String`
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,
@@ -1709,7 +1750,7 @@ shows what makes the language different. The features are then deepened afterwar
    for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, with
    loop invariants and measures; JSON counterexamples; `build --verify` leaves out
    proved checks; trusted contracts for the prelude's list functions). Remaining: calling
-   closures, `<` on strings, contracts for `Map`. `Panic` and `Diverge` become tracked
+   closures, `<` on strings, contracts for `Map`, arrays. `Panic` and `Diverge` become tracked
    effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.

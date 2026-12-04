@@ -1679,6 +1679,7 @@ fn describe(e: &TExprKind) -> String {
         K::Hole(_) => "holes".into(),
         K::Alloc { .. } | K::Load { .. } => "this kind of value".into(),
         K::StrOp(..) | K::StrLen(_) | K::ToStr(_) => "strings".into(),
+        K::ArrayOp(..) => "arrays".into(),
         K::Num(..) => "Float functions".into(),
         K::MakeClosure { .. } | K::CallClosure { .. } => "closures".into(),
         K::Call(Callee::Builtin(b), _) => format!("the builtin '{}'", b.name()),

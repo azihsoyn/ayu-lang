@@ -1,0 +1,27 @@
+// Arrays updated in place: a sieve of Eratosthenes, then a prefix sum.
+pub fn main() -> Int {
+  let n = 2000000
+  var composite = Array.filled(n + 1, false)
+  var i = 2
+  while i * i <= n {
+    if !composite.at(i) {
+      var j = i * i
+      while j <= n {
+        composite = composite.set(j, true)
+        j = j + i
+      }
+    }
+    i = i + 1
+  }
+  var counts: Array[Int] = Array.with_capacity(n + 1)
+  var seen = 0
+  var k = 0
+  while k <= n {
+    if k >= 2 && !composite.at(k) {
+      seen = seen + 1
+    }
+    counts = counts.push(seen)
+    k = k + 1
+  }
+  counts.at(n) + counts.at(n / 2) + counts.len()
+}

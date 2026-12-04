@@ -53,6 +53,8 @@ pub enum AdtKind {
     /// A host resource: `Listener` or `Conn`. Values are handles (i32),
     /// closed explicitly, not reference counted.
     Handle,
+    /// The builtin `Array[T]`: `[0] len | [4] capacity | [8..] slots`.
+    Array,
 }
 
 /// The index of `Task` in the ADT table. It is always the first ADT.
@@ -67,6 +69,8 @@ pub const LISTENER: usize = 3;
 pub const CONN: usize = 4;
 /// The index of the built-in `enum Result[T, E] { Ok(T), Err(E) }`.
 pub const RESULT: usize = 5;
+/// The index of the built-in `Array[T]`.
+pub const ARRAY: usize = 6;
 /// The largest channel capacity.
 pub const MAX_CHAN_CAPACITY: i64 = 1 << 24;
 
@@ -571,6 +575,27 @@ pub struct TExpr {
     pub span: Span,
 }
 
+/// The primitives of `Array[T]`; the prelude builds the rest from them.
+/// `Get`, `Set` and `Pop` check the index only to stay memory safe: one out
+/// of range traps (the prelude's methods check first, with contracts).
+/// `Set`, `Push` and `Pop` change the array in place when it is uniquely
+/// owned and copy it otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayOp {
+    /// `(capacity) -> Array[T]`, empty.
+    New,
+    /// `(a) -> Int`; reads a variable without a reference.
+    Len,
+    /// `(a, i) -> T`; reads a variable without a reference.
+    Get,
+    /// `(a, i, x) -> Array[T]`.
+    Set,
+    /// `(a, x) -> Array[T]`, one longer.
+    Push,
+    /// `(a) -> Array[T]` without its last element (unchanged when empty).
+    Pop,
+}
+
 /// The string helpers behind `String` methods. `find` and `to_int`, which
 /// return an `Option`, are built from them by the type checker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -684,6 +709,9 @@ pub enum TExprKind {
     ToStr(Box<TExpr>),
     /// `s.len()`: the length of a string in bytes.
     StrLen(Box<TExpr>),
+    /// An `Array` primitive (see [`ArrayOp`]), with the compiler temporaries
+    /// it keeps its operands in.
+    ArrayOp(ArrayOp, Vec<TExpr>, Vec<u32>),
     /// `chan(capacity)`: a new channel. Fails with `site` unless the capacity
     /// is in range. `capacity` is kept in local `cap` and the channel in `tmp`.
     ChanNew {
@@ -1432,6 +1460,12 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     });
     g.ctors.insert("Ok".to_string(), (RESULT, 0));
     g.ctors.insert("Err".to_string(), (RESULT, 1));
+    g.type_names.insert("Array".to_string(), ARRAY);
+    g.adts.push(AdtDef {
+        name: "Array".to_string(),
+        params: vec!["T".to_string()],
+        kind: AdtKind::Array,
+    });
 
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
@@ -1468,7 +1502,16 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         };
         if matches!(
             name.as_str(),
-            "Int" | "Bool" | "String" | "Task" | "Chan" | "Option" | "Result" | "Listener" | "Conn"
+            "Int"
+                | "Bool"
+                | "String"
+                | "Task"
+                | "Chan"
+                | "Option"
+                | "Result"
+                | "Listener"
+                | "Conn"
+                | "Array"
         ) {
             let builtin = match name.as_str() {
                 "Option" => " (`enum Option[T] { None, Some(T) }`)",
@@ -1793,6 +1836,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         TExprKind::Call(_, xs)
         | TExprKind::Alloc { fields: xs, .. }
         | TExprKind::StrOp(_, xs)
+        | TExprKind::ArrayOp(_, xs, _)
         | TExprKind::Num(_, xs) => xs.iter_mut().for_each(f),
         TExprKind::Block(xs, tail) => {
             xs.iter_mut().for_each(&mut *f);
@@ -1881,6 +1925,7 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
         TExprKind::Call(_, xs)
         | TExprKind::Alloc { fields: xs, .. }
         | TExprKind::StrOp(_, xs)
+        | TExprKind::ArrayOp(_, xs, _)
         | TExprKind::Num(_, xs) => xs.iter().for_each(f),
         TExprKind::Block(xs, tail) => {
             xs.iter().for_each(&mut *f);
@@ -2122,7 +2167,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
             };
             let trusted = self.decl.prelude && kind == SiteKind::Ensures && !CHECK_PRELUDE;
-            let id = if trusted {
+            // The prelude's generic functions are checked once with abstract
+            // types; their `requires` become sites only in instances, so
+            // programs that never call them do not list them.
+            let id = if trusted || (self.decl.prelude && !self.concrete) {
                 0
             } else {
                 self.sites.id(kind, &self.decl.name, &c.text, c.span)
@@ -2767,6 +2815,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             TyKind::Adt(a, xs) if *a == CHAN => Some(("chan", xs[0])),
             TyKind::Adt(a, _) => match self.g.adts[*a].name.as_str() {
                 "List" => Some(("list", ty)),
+                "Array" if *a == ARRAY => Some(("array", ty)),
                 "Map" => Some(("map", ty)),
                 "Range" => Some(("range", ty)),
                 _ => None,
@@ -2778,7 +2827,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return self.err(
                 iter.span,
                 format!(
-                    "`for` iterates over a list, a map, a range (`0..n`) or a channel, found {n}"
+                    "`for` iterates over a list, an array, a map, a range (`0..n`) or a channel, found {n}"
                 ),
             );
         };
@@ -2851,8 +2900,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             tail: Some(Box::new(tail)),
             span,
         };
-        let looped = if kind == "range" {
+        let looped = if kind == "range" || kind == "array" {
             let field = |f: &str| ex(ExprKind::Field(Box::new(var("?for")), f.to_string()));
+            let method = |m: &str, args: Vec<Expr>| {
+                ex(ExprKind::Method(Box::new(var("?for")), m.to_string(), args))
+            };
+            // A range counts from `start` to `end`; an array from 0 to its
+            // length, and each element is `?get(?i)`.
+            let (start, end, at) = if kind == "range" {
+                (field("start"), field("end"), var("?i"))
+            } else {
+                (
+                    ex(ExprKind::Int(0)),
+                    method("len", Vec::new()),
+                    method("?get", vec![var("?i")]),
+                )
+            };
             let step = ex(ExprKind::Binary(
                 BinOp::Add,
                 Box::new(var("?i")),
@@ -2870,7 +2933,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 ex(ExprKind::Match(Box::new(var("?at")), vec![arm])),
             );
             let each = Block {
-                stmts: std::iter::once(let_("?at", false, var("?i")))
+                stmts: std::iter::once(let_("?at", false, at))
                     .chain(each.stmts)
                     .collect(),
                 ..each
@@ -2878,10 +2941,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let cond = ex(ExprKind::Binary(
                 BinOp::Lt,
                 Box::new(var("?i")),
-                Box::new(field("end")),
+                Box::new(end),
             ));
             block(
-                vec![let_("?i", true, field("start"))],
+                vec![let_("?i", true, start)],
                 ex(ExprKind::While(Box::new(cond), Vec::new(), each)),
             )
         } else {
@@ -3353,6 +3416,111 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// `obj.method(args)` as a call of the prelude function `name(obj, args)`.
+    /// `a.method(args)` on an `Array[T]`: `len()`, the primitives (in the
+    /// prelude as `raw_get` and the like, and as `?get` in the loops the type
+    /// checker writes), or the prelude's `array_<method>`.
+    fn array_method(
+        &mut self,
+        obj: TExpr,
+        ty: Ty,
+        elem: Ty,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let primitive = match method {
+            "len" => "len",
+            _ if method.starts_with('?') => &method[1..],
+            _ if self.decl.prelude => method.strip_prefix("raw_").unwrap_or(""),
+            _ => "",
+        };
+        let op = match primitive {
+            "len" => Some(ArrayOp::Len),
+            "get" => Some(ArrayOp::Get),
+            "set" => Some(ArrayOp::Set),
+            "push" => Some(ArrayOp::Push),
+            "pop" => Some(ArrayOp::Pop),
+            _ => None,
+        };
+        let Some(op) = op else {
+            let name = format!("array_{method}");
+            if self.prelude_fn(&name).is_some() {
+                return self.prelude_method(&name, obj, method, args, span);
+            }
+            let n = self.name(ty);
+            return self.err(
+                span,
+                format!("type {n} has no method '{method}'; it has len(), get(i), at(i), set(i, x), push(x), pop(), last(), is_empty(), map(f), fold(init, f) and to_list()"),
+            );
+        };
+        let (params, ret): (Vec<Ty>, Ty) = match op {
+            ArrayOp::Len => (vec![], Types::INT),
+            ArrayOp::Get => (vec![Types::INT], elem),
+            ArrayOp::Set => (vec![Types::INT, elem], ty),
+            ArrayOp::Push => (vec![elem], ty),
+            ArrayOp::Pop => (vec![], ty),
+            ArrayOp::New => unreachable!("not a method"),
+        };
+        let mut all = vec![obj];
+        all.extend(self.args(method, &params, args, span)?);
+        let tmp_types: Vec<Ty> = match op {
+            ArrayOp::Len => vec![],
+            ArrayOp::Get => vec![ty, Types::INT],
+            ArrayOp::Set => vec![ty, Types::INT, elem],
+            ArrayOp::Push => vec![ty, elem],
+            ArrayOp::Pop | ArrayOp::New => vec![ty],
+        };
+        let tmps = tmp_types
+            .into_iter()
+            .map(|t| self.new_local(t, None, span))
+            .collect();
+        Ok(TExpr {
+            kind: TExprKind::ArrayOp(op, all, tmps),
+            ty: ret,
+            span,
+        })
+    }
+
+    /// `Array.new()`, `Array.with_capacity(n)` and `Array.filled(n, x)`.
+    fn array_assoc(
+        &mut self,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let capacity = match method {
+            "new" => {
+                self.args(method, &[], args, span)?;
+                TExpr {
+                    kind: TExprKind::Int(0),
+                    ty: Types::INT,
+                    span,
+                }
+            }
+            "with_capacity" => self.args(method, &[Types::INT], args, span)?.remove(0),
+            "filled" => {
+                let call = Expr {
+                    kind: ExprKind::Call("array_filled".into(), args.to_vec()),
+                    span,
+                };
+                return self.expr(&call);
+            }
+            _ => {
+                return self.err(
+                    span,
+                    format!("`Array` has no function '{method}'; it has new(), with_capacity(n) and filled(n, x)"),
+                );
+            }
+        };
+        let elem = self.fresh();
+        let ty = self.types.intern(TyKind::Adt(ARRAY, vec![elem]));
+        Ok(TExpr {
+            kind: TExprKind::ArrayOp(ArrayOp::New, vec![capacity], Vec::new()),
+            ty,
+            span,
+        })
+    }
+
     fn prelude_method(
         &mut self,
         name: &str,
@@ -3918,6 +4086,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 )
             }
             ExprKind::Method(obj, method, args)
+                if matches!(&obj.kind, ExprKind::Ctor(t, none) if t == "Array" && none.is_empty())
+                    && find(&self.g.type_names, &self.decl.package, "Array") == Some(&ARRAY) =>
+            {
+                return self.array_assoc(method, args, span);
+            }
+            ExprKind::Method(obj, method, args)
                 if let ExprKind::Ctor(type_name, none) = &obj.kind
                     && none.is_empty()
                     && let Some(fi) = self.assoc_fn(type_name, method) =>
@@ -4112,6 +4286,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     };
                     return Ok(self.net_result(b, call, span));
                 }
+                if let TyKind::Adt(a, targs) = self.types.kind(oty).clone()
+                    && a == ARRAY
+                {
+                    return self.array_method(obj, oty, targs[0], method, args, span);
+                }
                 if let TyKind::Adt(a, _) = self.types.kind(oty)
                     && self.g.adts[*a].name == "List"
                     && LIST_METHODS
@@ -4125,7 +4304,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let n = self.name(oty);
                     return self.err(
                         span,
-                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), append(x), map(f), filter(f), fold(init, f), join(sep), zip(ys) and enumerate()"),
+                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), append(x), map(f), filter(f), fold(init, f), join(sep), zip(ys), enumerate() and to_array()"),
                     );
                 }
                 let (adt, targs) = match self.types.kind(oty) {
@@ -4398,7 +4577,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             format!("'{n}' is an enum; use `match` to read its fields"),
                         );
                     }
-                    AdtKind::Task | AdtKind::Chan | AdtKind::Handle => {
+                    AdtKind::Task | AdtKind::Chan | AdtKind::Handle | AdtKind::Array => {
                         let n = self.name(oty);
                         return self.err(
                             span,

@@ -898,47 +898,87 @@ fn sites_data(sites: &[Site]) -> String {
         .collect()
 }
 
+/// The locals of a helper function, by name: its parameters, then the locals
+/// it declares, numbered in that order as Wasm numbers them.
+struct Locals {
+    declared: Vec<ValType>,
+    next: u32,
+}
+
+impl Locals {
+    /// The `N` parameters, and the locals to declare after them.
+    fn params<const N: usize>() -> ([u32; N], Locals) {
+        let params = std::array::from_fn(|i| i as u32);
+        let locals = Locals {
+            declared: Vec::new(),
+            next: N as u32,
+        };
+        (params, locals)
+    }
+
+    fn add(&mut self, ty: ValType) -> u32 {
+        self.declared.push(ty);
+        self.next += 1;
+        self.next - 1
+    }
+
+    fn i32(&mut self) -> u32 {
+        self.add(ValType::I32)
+    }
+
+    fn i64(&mut self) -> u32 {
+        self.add(ValType::I64)
+    }
+
+    /// The function, with the locals declared.
+    fn function(self) -> Function {
+        Function::new_with_locals_types(self.declared)
+    }
+}
+
 /// Bump allocator for modules with threads: the offset lives in shared memory
 /// and is advanced atomically. Racing threads may both grow memory; that only
 /// wastes a page.
 fn shared_alloc_function(heap_start: i32) -> Function {
-    // param 0: size, local 1: result pointer, local 2: size rounded up, then the end
-    let mut f = Function::new([(2, ValType::I32)]);
+    let ([size], mut l) = Locals::params();
+    let object = l.i32();
+    let end = l.i32(); // the size with the header, then the new end
+    let mut f = l.function();
     let mut s = f.instructions();
     // size = max(8, (size + 7) & ~7)
-    s.local_get(0)
+    s.local_get(size)
         .i32_const(7)
         .i32_add()
         .i32_const(-8)
         .i32_and()
-        .local_tee(0)
+        .local_tee(size)
         .i32_const(8)
-        .local_get(0)
+        .local_get(size)
         .i32_const(8)
         .i32_gt_u()
         .select()
-        .local_set(0);
-    pop_free_list(&mut s, true);
-    s.local_get(0)
+        .local_set(size);
+    pop_free_list(&mut s, true, size, object, end);
+    s.local_get(size)
         .i32_const(HEADER as i32)
         .i32_add()
-        .local_set(2);
+        .local_set(end);
     s.i32_const(0)
-        .local_get(2)
+        .local_get(end)
         .i32_atomic_rmw_add(mem(HEAP_CELL, 2))
         .i32_const(heap_start)
         .i32_add()
-        .local_set(1);
-    s.local_get(1).local_get(2).i32_add().local_set(2);
+        .local_set(object);
+    s.local_get(object).local_get(end).i32_add().local_set(end);
     s.block(BlockType::Empty).loop_(BlockType::Empty);
     // while end > memory.size * 64KiB
-    s.local_get(2)
+    s.local_get(end)
         .memory_size(0)
         .i32_const(16)
         .i32_shl()
         .i32_le_u()
         .br_if(1);
-    s.local_get(2)
+    s.local_get(end)
         .memory_size(0)
         .i32_const(16)
         .i32_shl()
@@ -952,7 +992,7 @@ fn shared_alloc_function(heap_start: i32) -> Function {
         .i32_eq();
     // Growing failed: out of memory, unless another thread grew it meanwhile.
     s.if_(BlockType::Empty);
-    s.local_get(2)
+    s.local_get(end)
         .memory_size(0)
         .i32_const(16)
         .i32_shl()
@@ -961,9 +1001,11 @@ fn shared_alloc_function(heap_start: i32) -> Function {
     s.end();
     s.br(0).end().end();
     // The header.
-    s.local_get(1).local_get(0).i32_store(mem(HDR_SIZE, 2));
-    s.local_get(1).i32_const(1).i32_store(mem(HDR_RC, 2));
-    s.local_get(1).i32_const(HEADER as i32).i32_add();
+    s.local_get(object)
+        .local_get(size)
+        .i32_store(mem(HDR_SIZE, 2));
+    s.local_get(object).i32_const(1).i32_store(mem(HDR_RC, 2));
+    s.local_get(object).i32_const(HEADER as i32).i32_add();
     s.end();
     f
 }
@@ -1078,15 +1120,18 @@ fn rethrow(s: &mut InstructionSink<'_>, task: u32) {
 
 /// `ayu.task_wait(task)`: waits until the task has ended; a failure is thrown again.
 fn task_wait_function(sched: Option<SchedImports>) -> Function {
-    let mut f = Function::new([]);
+    let ([task], l) = Locals::params();
+    let mut f = l.function();
     let mut s = f.instructions();
     s.block(BlockType::Empty).loop_(BlockType::Empty);
-    s.local_get(0).i32_atomic_load(mem(TASK_STATE, 2)).br_if(1);
-    s.local_get(0).i32_const(0).i64_const(JOIN_WAIT_NS);
+    s.local_get(task)
+        .i32_atomic_load(mem(TASK_STATE, 2))
+        .br_if(1);
+    s.local_get(task).i32_const(0).i64_const(JOIN_WAIT_NS);
     emit_wait(&mut s, sched, TASK_STATE, false, WaitFor::Task);
     s.drop().br(0);
     s.end().end();
-    s.local_get(0)
+    s.local_get(task)
         .i32_atomic_load(mem(TASK_STATE, 2))
         .i32_const(2)
         .i32_eq();
@@ -1100,22 +1145,25 @@ fn task_wait_function(sched: Option<SchedImports>) -> Function {
 /// `ayu.school_end(list, keep)`: waits for every task in the list except
 /// `keep` (the school's result), which is marked as unowned for the caller to adopt.
 fn school_end_function(task_wait: u32, task_drop: Option<u32>) -> Function {
-    // params: 0 list, 1 keep; locals: 2 next
-    let mut f = Function::new([(1, ValType::I32)]);
+    let ([task, keep], mut l) = Locals::params();
+    let next = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
     s.block(BlockType::Empty).loop_(BlockType::Empty);
-    s.local_get(0).i32_eqz().br_if(1);
-    s.local_get(0).i32_load(mem(TASK_NEXT, 2)).local_set(2);
-    s.local_get(0).local_get(1).i32_eq();
+    s.local_get(task).i32_eqz().br_if(1);
+    s.local_get(task)
+        .i32_load(mem(TASK_NEXT, 2))
+        .local_set(next);
+    s.local_get(task).local_get(keep).i32_eq();
     s.if_(BlockType::Empty);
-    s.local_get(0).i32_const(-1).i32_store(mem(TASK_NEXT, 2));
+    s.local_get(task).i32_const(-1).i32_store(mem(TASK_NEXT, 2));
     s.else_();
-    s.local_get(0).call(task_wait);
+    s.local_get(task).call(task_wait);
     if let Some(d) = task_drop {
-        s.local_get(0).call(d);
+        s.local_get(task).call(d);
     }
     s.end();
-    s.local_get(2).local_set(0).br(0);
+    s.local_get(next).local_set(task).br(0);
     s.end().end();
     s.end();
     f
@@ -1125,38 +1173,46 @@ fn school_end_function(task_wait: u32, task_drop: Option<u32>) -> Function {
 /// long-running school (a server's accept loop) only keeps live tasks, and
 /// throws the failure of any task that failed.
 fn school_prune_function(task_wait: u32, task_drop: Option<u32>) -> Function {
-    // params: 0 list; locals: 1 head, 2 prev, 3 next, 4 state
-    let mut f = Function::new([(4, ValType::I32)]);
+    let ([task], mut l) = Locals::params();
+    let head = l.i32();
+    let prev = l.i32();
+    let next = l.i32();
+    let state = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(0).local_set(1);
+    s.local_get(task).local_set(head);
     s.block(BlockType::Empty).loop_(BlockType::Empty);
-    s.local_get(0).i32_eqz().br_if(1);
-    s.local_get(0).i32_load(mem(TASK_NEXT, 2)).local_set(3);
-    s.local_get(0)
+    s.local_get(task).i32_eqz().br_if(1);
+    s.local_get(task)
+        .i32_load(mem(TASK_NEXT, 2))
+        .local_set(next);
+    s.local_get(task)
         .i32_atomic_load(mem(TASK_STATE, 2))
-        .local_tee(4)
+        .local_tee(state)
         .i32_const(2)
         .i32_eq();
     s.if_(BlockType::Empty);
-    s.local_get(0).call(task_wait); // throws
+    s.local_get(task).call(task_wait); // throws
     s.end();
-    s.local_get(4).i32_const(1).i32_eq();
+    s.local_get(state).i32_const(1).i32_eq();
     s.if_(BlockType::Empty);
-    s.local_get(2).i32_eqz();
+    s.local_get(prev).i32_eqz();
     s.if_(BlockType::Empty);
-    s.local_get(3).local_set(1);
+    s.local_get(next).local_set(head);
     s.else_();
-    s.local_get(2).local_get(3).i32_store(mem(TASK_NEXT, 2));
+    s.local_get(prev)
+        .local_get(next)
+        .i32_store(mem(TASK_NEXT, 2));
     s.end();
     if let Some(d) = task_drop {
-        s.local_get(0).call(d);
+        s.local_get(task).call(d);
     }
     s.else_();
-    s.local_get(0).local_set(2);
+    s.local_get(task).local_set(prev);
     s.end();
-    s.local_get(3).local_set(0).br(0);
+    s.local_get(next).local_set(task).br(0);
     s.end().end();
-    s.local_get(1);
+    s.local_get(head);
     s.end();
     f
 }
@@ -1164,17 +1220,20 @@ fn school_prune_function(task_wait: u32, task_drop: Option<u32>) -> Function {
 /// `ayu.adopt(task, list) -> list`: links an unowned task (one returned from
 /// the school that spawned it) into `list`.
 fn adopt_function() -> Function {
-    let mut f = Function::new([]);
+    let ([task, list], l) = Locals::params();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(0)
+    s.local_get(task)
         .i32_load(mem(TASK_NEXT, 2))
         .i32_const(-1)
         .i32_eq();
     s.if_(BlockType::Result(ValType::I32));
-    s.local_get(0).local_get(1).i32_store(mem(TASK_NEXT, 2));
-    s.local_get(0);
+    s.local_get(task)
+        .local_get(list)
+        .i32_store(mem(TASK_NEXT, 2));
+    s.local_get(task);
     s.else_();
-    s.local_get(1);
+    s.local_get(list);
     s.end();
     s.end();
     f
@@ -1193,32 +1252,32 @@ fn collect_spawns(e: &TExpr, out: &mut Vec<usize>) {
     for_each_child_ref(e, &mut |c| collect_spawns(c, out));
 }
 
-/// Bump allocator: rounds `size` up to 8 bytes and grows memory as needed.
-/// Pops a free object of the size in local 0 (already rounded) and returns it
-/// from the enclosing function. Locals 1 and 2 are scratch. With `lock`, the
-/// lists are shared between threads and guarded by a spin lock.
-fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool) {
+/// Pops a free object of the size in local `size` (already rounded) and
+/// returns it from the enclosing function. Locals `object` and `cell` are
+/// scratch. With `lock`, the lists are shared between threads and guarded by
+/// a spin lock.
+fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, cell: u32) {
     if lock {
         spin_lock(s);
     }
-    s.local_get(0).i32_const(SMALL_MAX).i32_le_u();
+    s.local_get(size).i32_const(SMALL_MAX).i32_le_u();
     s.if_(BlockType::Empty);
     {
         // Pop the size class's free list.
-        s.local_get(0)
+        s.local_get(size)
             .i32_const(1)
             .i32_shr_u()
             .i32_const(FREE_LISTS as i32)
             .i32_add()
-            .local_tee(2)
+            .local_tee(cell)
             .i32_load(mem(0, 2))
-            .local_tee(1);
+            .local_tee(object);
         s.if_(BlockType::Empty);
-        s.local_get(2)
-            .local_get(1)
+        s.local_get(cell)
+            .local_get(object)
             .i32_load(mem(0, 2))
             .i32_store(mem(0, 2));
-        s.local_get(1)
+        s.local_get(object)
             .i32_const(HEADER as i32)
             .i32_sub()
             .i32_const(1)
@@ -1228,33 +1287,36 @@ fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool) {
         }
         // Reused memory holds the old object; code that allocates may rely
         // on zeroed memory, as fresh memory is (task states, channel counters).
-        s.local_get(1).i32_const(0).local_get(0).memory_fill(0);
-        s.local_get(1).return_();
+        s.local_get(object)
+            .i32_const(0)
+            .local_get(size)
+            .memory_fill(0);
+        s.local_get(object).return_();
         s.end();
     }
     s.else_();
     {
-        // First fit in the list of large objects. Local 2 is the cell that
-        // links to local 1: the list head, or the previous object.
-        s.i32_const(FREE_LISTS as i32).local_set(2);
+        // First fit in the list of large objects. `cell` is the cell that
+        // links to `object`: the list head, or the previous object.
+        s.i32_const(FREE_LISTS as i32).local_set(cell);
         s.block(BlockType::Empty).loop_(BlockType::Empty);
-        s.local_get(2)
+        s.local_get(cell)
             .i32_load(mem(0, 2))
-            .local_tee(1)
+            .local_tee(object)
             .i32_eqz()
             .br_if(1);
-        s.local_get(1)
+        s.local_get(object)
             .i32_const(HEADER as i32)
             .i32_sub()
             .i32_load(mem(HDR_SIZE, 2))
-            .local_get(0)
+            .local_get(size)
             .i32_ge_u();
         s.if_(BlockType::Empty);
-        s.local_get(2)
-            .local_get(1)
+        s.local_get(cell)
+            .local_get(object)
             .i32_load(mem(0, 2))
             .i32_store(mem(0, 2));
-        s.local_get(1)
+        s.local_get(object)
             .i32_const(HEADER as i32)
             .i32_sub()
             .i32_const(1)
@@ -1264,10 +1326,13 @@ fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool) {
         }
         // Reused memory holds the old object; code that allocates may rely
         // on zeroed memory, as fresh memory is (task states, channel counters).
-        s.local_get(1).i32_const(0).local_get(0).memory_fill(0);
-        s.local_get(1).return_();
+        s.local_get(object)
+            .i32_const(0)
+            .local_get(size)
+            .memory_fill(0);
+        s.local_get(object).return_();
         s.end();
-        s.local_get(1).local_set(2);
+        s.local_get(object).local_set(cell);
         s.br(0).end().end();
     }
     s.end();
@@ -1295,40 +1360,44 @@ fn unlock(s: &mut InstructionSink<'_>) {
         .i32_atomic_store(mem(0, 2));
 }
 
+/// Bump allocator: rounds `size` up to 8 bytes, reuses a freed object of that
+/// size if there is one, and grows memory as needed.
 fn alloc_function() -> Function {
-    // param 0: size; locals 1: object, 2: link cell / new heap end
-    let mut f = Function::new([(2, ValType::I32)]);
+    let ([size], mut l) = Locals::params();
+    let object = l.i32();
+    let cell = l.i32(); // a link cell, then the new heap end
+    let mut f = l.function();
     let mut s = f.instructions();
     // size = max(8, (size + 7) & ~7)
-    s.local_get(0)
+    s.local_get(size)
         .i32_const(7)
         .i32_add()
         .i32_const(-8)
         .i32_and()
-        .local_tee(0)
+        .local_tee(size)
         .i32_const(8)
-        .local_get(0)
+        .local_get(size)
         .i32_const(8)
         .i32_gt_u()
         .select()
-        .local_set(0);
-    pop_free_list(&mut s, false);
+        .local_set(size);
+    pop_free_list(&mut s, false, size, object, cell);
     // Bump: object = heap + 8, end = object + size.
     s.global_get(HEAP_PTR)
         .i32_const(HEADER as i32)
         .i32_add()
-        .local_tee(1)
-        .local_get(0)
+        .local_tee(object)
+        .local_get(size)
         .i32_add()
-        .local_set(2);
+        .local_set(cell);
     // if end > memory.size * 64KiB: grow by enough pages
-    s.local_get(2)
+    s.local_get(cell)
         .memory_size(0)
         .i32_const(16)
         .i32_shl()
         .i32_gt_u();
     s.if_(BlockType::Empty);
-    s.local_get(2)
+    s.local_get(cell)
         .memory_size(0)
         .i32_const(16)
         .i32_shl()
@@ -1340,18 +1409,18 @@ fn alloc_function() -> Function {
     s.memory_grow(0).i32_const(-1).i32_eq();
     s.if_(BlockType::Empty).unreachable().end();
     s.end();
-    s.local_get(2).global_set(HEAP_PTR);
-    s.local_get(1)
+    s.local_get(cell).global_set(HEAP_PTR);
+    s.local_get(object)
         .i32_const(HEADER as i32)
         .i32_sub()
-        .local_get(0)
+        .local_get(size)
         .i32_store(mem(HDR_SIZE, 2));
-    s.local_get(1)
+    s.local_get(object)
         .i32_const(HEADER as i32)
         .i32_sub()
         .i32_const(1)
         .i32_store(mem(HDR_RC, 2));
-    s.local_get(1);
+    s.local_get(object);
     s.end();
     f
 }
@@ -1361,37 +1430,38 @@ fn alloc_function() -> Function {
 /// with `1 << shift` bytes a slot. A negative
 /// capacity is 0; one beyond [`ARR_MAX`] traps.
 fn array_alloc_function(alloc_index: u32) -> Function {
-    // params 0: capacity, 1: shift (bytes per slot, log 2); local 2: the array
-    let mut f = Function::new([(1, ValType::I32)]);
+    let ([capacity, shift], mut l) = Locals::params();
+    let array = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(0)
+    s.local_get(capacity)
         .i64_const(0)
         .i64_lt_s()
         .if_(BlockType::Empty)
         .i64_const(0)
-        .local_set(0)
+        .local_set(capacity)
         .end();
-    s.local_get(0)
+    s.local_get(capacity)
         .i64_const(ARR_MAX)
         .i64_gt_s()
         .if_(BlockType::Empty)
         .unreachable()
         .end();
-    s.local_get(0)
+    s.local_get(capacity)
         .i32_wrap_i64()
-        .local_get(1)
+        .local_get(shift)
         .i32_shl()
         .i32_const(ARR_SLOTS as i32)
         .i32_add()
         .call(alloc_index)
-        .local_tee(2)
+        .local_tee(array)
         .i32_const(0)
         .i32_store(mem(ARR_LEN, 2));
-    s.local_get(2)
-        .local_get(0)
+    s.local_get(array)
+        .local_get(capacity)
         .i32_wrap_i64()
         .i32_store(mem(ARR_CAP, 2));
-    s.local_get(2).end();
+    s.local_get(array).end();
     f
 }
 
@@ -1404,110 +1474,123 @@ fn array_alloc_function(alloc_index: u32) -> Function {
 /// keeps them, so each gets a reference more (when `managed`, the elements
 /// are reference counted).
 fn array_own_function(rc: &RcPlan, atomic: bool) -> Function {
-    // params 0: array, 1: capacity, 2: managed, 3: shift (bytes per slot, log 2)
-    // locals 4: copy, 5: unique, 6: new capacity, 7: index, 8: length, 9: element
-    let mut f = Function::new([(6, ValType::I32)]);
+    let ([array, capacity, managed, shift], mut l) = Locals::params();
+    let copy = l.i32();
+    let unique = l.i32();
+    let new_cap = l.i32();
+    let index = l.i32();
+    let len = l.i32();
+    let elem = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
     let rc_cell = |s: &mut InstructionSink<'_>, local: u32| {
         s.local_get(local).i32_const(HEADER as i32).i32_sub();
     };
-    // For each element of the array in `arr`, with the element in local 9.
+    // For each element of the array in `arr`, with the element in `elem`.
     let each = |s: &mut InstructionSink<'_>, arr: u32, body: &dyn Fn(&mut InstructionSink<'_>)| {
-        s.i32_const(0).local_set(7);
+        s.i32_const(0).local_set(index);
         s.block(BlockType::Empty).loop_(BlockType::Empty);
-        s.local_get(7).local_get(8).i32_ge_u().br_if(1);
+        s.local_get(index).local_get(len).i32_ge_u().br_if(1);
         s.local_get(arr)
-            .local_get(7)
+            .local_get(index)
             .i32_const(3)
             .i32_shl()
             .i32_add()
             .i32_load(mem(ARR_SLOTS, 2))
-            .local_set(9);
+            .local_set(elem);
         body(s);
-        s.local_get(7).i32_const(1).i32_add().local_set(7);
+        s.local_get(index).i32_const(1).i32_add().local_set(index);
         s.br(0).end().end();
     };
-    rc_cell(&mut s, 0);
+    rc_cell(&mut s, array);
     if atomic {
         s.i32_atomic_load(mem(HDR_RC, 2));
     } else {
         s.i32_load(mem(HDR_RC, 2));
     }
-    s.i32_const(1).i32_eq().local_tee(5);
+    s.i32_const(1).i32_eq().local_tee(unique);
     s.if_(BlockType::Empty)
-        .local_get(1)
-        .local_get(0)
+        .local_get(capacity)
+        .local_get(array)
         .i32_load(mem(ARR_CAP, 2))
         .i32_le_u()
         .if_(BlockType::Empty)
-        .local_get(0)
+        .local_get(array)
         .return_()
         .end()
         .end();
-    // The new capacity: the old one, or max(need, 2 * old, 4) to grow.
-    s.local_get(0).i32_load(mem(ARR_CAP, 2)).local_set(6);
-    s.local_get(1).local_get(6).i32_gt_u().if_(BlockType::Empty);
-    s.local_get(6).i32_const(1).i32_shl().local_set(6);
-    s.local_get(1)
-        .local_get(6)
-        .local_get(1)
-        .local_get(6)
+    // The new capacity: the old one, or max(capacity, 2 * old, 4) to grow.
+    s.local_get(array)
+        .i32_load(mem(ARR_CAP, 2))
+        .local_set(new_cap);
+    s.local_get(capacity)
+        .local_get(new_cap)
+        .i32_gt_u()
+        .if_(BlockType::Empty);
+    s.local_get(new_cap)
+        .i32_const(1)
+        .i32_shl()
+        .local_set(new_cap);
+    s.local_get(capacity)
+        .local_get(new_cap)
+        .local_get(capacity)
+        .local_get(new_cap)
         .i32_gt_u()
         .select()
-        .local_set(6);
-    s.local_get(6)
+        .local_set(new_cap);
+    s.local_get(new_cap)
         .i32_const(4)
-        .local_get(6)
+        .local_get(new_cap)
         .i32_const(4)
         .i32_gt_u()
         .select()
-        .local_set(6);
+        .local_set(new_cap);
     s.end();
-    s.local_get(6)
+    s.local_get(new_cap)
         .i64_extend_i32_u()
-        .local_get(3)
+        .local_get(shift)
         .call(rc.array_alloc_index())
-        .local_set(4);
-    s.local_get(0).i32_load(mem(ARR_LEN, 2)).local_set(8);
-    s.local_get(4).local_get(8).i32_store(mem(ARR_LEN, 2));
-    s.local_get(4)
+        .local_set(copy);
+    s.local_get(array).i32_load(mem(ARR_LEN, 2)).local_set(len);
+    s.local_get(copy).local_get(len).i32_store(mem(ARR_LEN, 2));
+    s.local_get(copy)
         .i32_const(ARR_SLOTS as i32)
         .i32_add()
-        .local_get(0)
+        .local_get(array)
         .i32_const(ARR_SLOTS as i32)
         .i32_add()
-        .local_get(8)
-        .local_get(3)
+        .local_get(len)
+        .local_get(shift)
         .i32_shl()
         .memory_copy(0, 0);
-    s.local_get(5).if_(BlockType::Empty);
+    s.local_get(unique).if_(BlockType::Empty);
     // The elements moved: free the old array without dropping them.
-    s.local_get(0).call(rc.free_index());
+    s.local_get(array).call(rc.free_index());
     s.else_();
-    s.local_get(2).if_(BlockType::Empty);
-    each(&mut s, 4, &|s| {
-        s.local_get(9).call(rc.dup_index()).drop();
+    s.local_get(managed).if_(BlockType::Empty);
+    each(&mut s, copy, &|s| {
+        s.local_get(elem).call(rc.dup_index()).drop();
     });
     s.end();
     if atomic {
         // Other threads may have dropped theirs meanwhile: if this was the
         // last reference, the copy holds every element, so each loses one
         // reference without reaching zero, and the old array is freed.
-        rc_cell(&mut s, 0);
+        rc_cell(&mut s, array);
         s.i32_const(1)
             .i32_atomic_rmw_sub(mem(HDR_RC, 2))
             .i32_const(1)
             .i32_eq()
             .if_(BlockType::Empty);
-        s.local_get(2).if_(BlockType::Empty);
-        each(&mut s, 0, &|s| {
-            s.local_get(9).if_(BlockType::Empty);
-            rc_cell(s, 9);
+        s.local_get(managed).if_(BlockType::Empty);
+        each(&mut s, array, &|s| {
+            s.local_get(elem).if_(BlockType::Empty);
+            rc_cell(s, elem);
             s.i32_atomic_load(mem(HDR_RC, 2))
                 .i32_const(0)
                 .i32_gt_s()
                 .if_(BlockType::Empty);
-            rc_cell(s, 9);
+            rc_cell(s, elem);
             s.i32_const(1)
                 .i32_atomic_rmw_sub(mem(HDR_RC, 2))
                 .drop()
@@ -1515,49 +1598,50 @@ fn array_own_function(rc: &RcPlan, atomic: bool) -> Function {
                 .end();
         });
         s.end();
-        s.local_get(0).call(rc.free_index());
+        s.local_get(array).call(rc.free_index());
         s.end();
     } else {
         // Shared: the count is at least 2.
-        rc_cell(&mut s, 0);
-        rc_cell(&mut s, 0);
+        rc_cell(&mut s, array);
+        rc_cell(&mut s, array);
         s.i32_load(mem(HDR_RC, 2))
             .i32_const(1)
             .i32_sub()
             .i32_store(mem(HDR_RC, 2));
     }
     s.end();
-    s.local_get(4).end();
+    s.local_get(copy).end();
     f
 }
 
 fn free_function(lock: bool) -> Function {
-    // param 0: object; local 1: size, then the list head cell
-    let mut f = Function::new([(1, ValType::I32)]);
+    let ([object], mut l) = Locals::params();
+    let size = l.i32(); // the size, then the list head cell
+    let mut f = l.function();
     let mut s = f.instructions();
     if lock {
         spin_lock(&mut s);
     }
-    s.local_get(0)
+    s.local_get(object)
         .i32_const(HEADER as i32)
         .i32_sub()
         .i32_load(mem(HDR_SIZE, 2))
-        .local_tee(1)
+        .local_tee(size)
         .i32_const(1)
         .i32_shr_u()
         .i32_const(FREE_LISTS as i32)
         .i32_add()
         .i32_const(FREE_LISTS as i32)
-        .local_get(1)
+        .local_get(size)
         .i32_const(SMALL_MAX)
         .i32_le_u()
         .select()
-        .local_set(1);
-    s.local_get(0)
-        .local_get(1)
+        .local_set(size);
+    s.local_get(object)
+        .local_get(size)
         .i32_load(mem(0, 2))
         .i32_store(mem(0, 2));
-    s.local_get(1).local_get(0).i32_store(mem(0, 2));
+    s.local_get(size).local_get(object).i32_store(mem(0, 2));
     if lock {
         unlock(&mut s);
     }
@@ -3660,86 +3744,92 @@ impl Strings {
 
 /// `ayu.str_concat(a, b) -> new string`.
 fn str_concat_function(alloc: u32, drop_str: Option<u32>) -> Function {
-    // params 0, 1: the strings; locals 2: len a, 3: len b, 4: result
-    let mut f = Function::new([(3, ValType::I32)]);
+    let ([a, b], mut l) = Locals::params();
+    let len_a = l.i32();
+    let len_b = l.i32();
+    let result = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(2);
-    s.local_get(1).i32_load(mem(STR_LEN, 2)).local_set(3);
-    s.local_get(2)
-        .local_get(3)
+    s.local_get(a).i32_load(mem(STR_LEN, 2)).local_set(len_a);
+    s.local_get(b).i32_load(mem(STR_LEN, 2)).local_set(len_b);
+    s.local_get(len_a)
+        .local_get(len_b)
         .i32_add()
         .i32_const(STR_BYTES as i32)
         .i32_add()
         .call(alloc)
-        .local_set(4);
-    s.local_get(4)
-        .local_get(2)
-        .local_get(3)
+        .local_set(result);
+    s.local_get(result)
+        .local_get(len_a)
+        .local_get(len_b)
         .i32_add()
         .i32_store(mem(STR_LEN, 2));
     // memory.copy(result + 8, a + 8, len a)
-    s.local_get(4)
+    s.local_get(result)
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .local_get(0)
+        .local_get(a)
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .local_get(2)
+        .local_get(len_a)
         .memory_copy(0, 0);
     // memory.copy(result + 8 + len a, b + 8, len b)
-    s.local_get(4)
+    s.local_get(result)
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .local_get(2)
+        .local_get(len_a)
         .i32_add()
-        .local_get(1)
+        .local_get(b)
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .local_get(3)
+        .local_get(len_b)
         .memory_copy(0, 0);
     // The arguments are owned references (SPEC §9).
     if let Some(d) = drop_str {
-        s.local_get(0).call(d).local_get(1).call(d);
+        s.local_get(a).call(d).local_get(b).call(d);
     }
-    s.local_get(4).end();
+    s.local_get(result).end();
     f
 }
 
 /// `ayu.str_eq(a, b) -> Bool`: same bytes. Drops both arguments.
 fn str_eq_function(drop_str: Option<u32>) -> Function {
-    // params 0, 1: the strings; locals 2: length, 3: index, 4: result
-    let mut f = Function::new([(3, ValType::I32)]);
+    let ([a, b], mut l) = Locals::params();
+    let len = l.i32();
+    let index = l.i32();
+    let result = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
     s.block(BlockType::Empty); // $done
-    s.i32_const(1).local_set(4);
-    s.local_get(0).local_get(1).i32_eq().br_if(0);
-    s.i32_const(0).local_set(4);
-    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_tee(2);
-    s.local_get(1).i32_load(mem(STR_LEN, 2)).i32_ne().br_if(0);
+    s.i32_const(1).local_set(result);
+    s.local_get(a).local_get(b).i32_eq().br_if(0);
+    s.i32_const(0).local_set(result);
+    s.local_get(a).i32_load(mem(STR_LEN, 2)).local_tee(len);
+    s.local_get(b).i32_load(mem(STR_LEN, 2)).i32_ne().br_if(0);
     s.loop_(BlockType::Empty);
-    s.local_get(3).local_get(2).i32_ge_u();
+    s.local_get(index).local_get(len).i32_ge_u();
     s.if_(BlockType::Empty)
         .i32_const(1)
-        .local_set(4)
+        .local_set(result)
         .br(2)
         .end();
-    s.local_get(0)
-        .local_get(3)
+    s.local_get(a)
+        .local_get(index)
         .i32_add()
         .i32_load8_u(mem(STR_BYTES, 0))
-        .local_get(1)
-        .local_get(3)
+        .local_get(b)
+        .local_get(index)
         .i32_add()
         .i32_load8_u(mem(STR_BYTES, 0))
         .i32_ne()
         .br_if(1);
-    s.local_get(3).i32_const(1).i32_add().local_set(3);
+    s.local_get(index).i32_const(1).i32_add().local_set(index);
     s.br(0).end();
     s.end();
     if let Some(d) = drop_str {
-        s.local_get(0).call(d).local_get(1).call(d);
+        s.local_get(a).call(d).local_get(b).call(d);
     }
-    s.local_get(4).end();
+    s.local_get(result).end();
     f
 }
 
@@ -3750,59 +3840,62 @@ fn str_byte(s: &mut InstructionSink<'_>, string: u32) {
 
 /// `ayu.str_byte(s, i) -> Int`: byte `i` of `s`, or 0 outside it.
 fn str_byte_function(drop_str: Option<u32>) -> Function {
-    // params 0: s, 1: i (i64); local 2: result
-    let mut f = Function::new([(1, ValType::I64)]);
+    let ([text, index], mut l) = Locals::params();
+    let result = l.i64();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(1)
-        .local_get(0)
+    s.local_get(index)
+        .local_get(text)
         .i32_load(mem(STR_LEN, 2))
         .i64_extend_i32_u()
         .i64_lt_u(); // also false for negative i
     s.if_(BlockType::Empty);
-    s.local_get(0)
-        .local_get(1)
+    s.local_get(text)
+        .local_get(index)
         .i32_wrap_i64()
         .i32_add()
         .i32_load8_u(mem(STR_BYTES, 0))
         .i64_extend_i32_u()
-        .local_set(2);
+        .local_set(result);
     s.end();
     drop_str_params(&mut s, 1, drop_str);
-    s.local_get(2);
+    s.local_get(result);
     s.end();
     f
 }
 
 /// `ayu.char_to_str(c) -> String`: the UTF-8 encoding of code point `c`.
 fn char_to_str_function(alloc: u32) -> Function {
-    // param 0: c; locals 1: length, 2: string
-    let mut f = Function::new([(2, ValType::I32)]);
+    let ([code], mut l) = Locals::params();
+    let len = l.i32();
+    let text = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
     // length: 1 below 0x80, 2 below 0x800, 3 below 0x10000, else 4
     s.i32_const(1)
-        .local_get(0)
+        .local_get(code)
         .i32_const(0x80)
         .i32_ge_u()
         .i32_add()
-        .local_get(0)
+        .local_get(code)
         .i32_const(0x800)
         .i32_ge_u()
         .i32_add()
-        .local_get(0)
+        .local_get(code)
         .i32_const(0x10000)
         .i32_ge_u()
         .i32_add()
-        .local_set(1);
-    s.local_get(1)
+        .local_set(len);
+    s.local_get(len)
         .i32_const(STR_BYTES as i32)
         .i32_add()
         .call(alloc)
-        .local_set(2);
-    s.local_get(2).local_get(1).i32_store(mem(STR_LEN, 2));
+        .local_set(text);
+    s.local_get(text).local_get(len).i32_store(mem(STR_LEN, 2));
     // Continuation bytes, from the last: 0x80 | 6 bits each.
     let cont = |s: &mut InstructionSink<'_>, index: u32, shift: i32| {
-        s.local_get(2)
-            .local_get(0)
+        s.local_get(text)
+            .local_get(code)
             .i32_const(shift)
             .i32_shr_u()
             .i32_const(0x3f)
@@ -3813,24 +3906,24 @@ fn char_to_str_function(alloc: u32) -> Function {
     };
     // The first byte: c, or a length marker and the top bits.
     let first = |s: &mut InstructionSink<'_>, marker: i32, shift: i32| {
-        s.local_get(2)
-            .local_get(0)
+        s.local_get(text)
+            .local_get(code)
             .i32_const(shift)
             .i32_shr_u()
             .i32_const(marker)
             .i32_or()
             .i32_store8(mem(STR_BYTES, 0));
     };
-    s.local_get(1).i32_const(1).i32_eq();
+    s.local_get(len).i32_const(1).i32_eq();
     s.if_(BlockType::Empty);
     first(&mut s, 0, 0);
     s.else_();
-    s.local_get(1).i32_const(2).i32_eq();
+    s.local_get(len).i32_const(2).i32_eq();
     s.if_(BlockType::Empty);
     first(&mut s, 0xc0, 6);
     cont(&mut s, 1, 0);
     s.else_();
-    s.local_get(1).i32_const(3).i32_eq();
+    s.local_get(len).i32_const(3).i32_eq();
     s.if_(BlockType::Empty);
     first(&mut s, 0xe0, 12);
     cont(&mut s, 1, 6);
@@ -3841,7 +3934,7 @@ fn char_to_str_function(alloc: u32) -> Function {
     cont(&mut s, 2, 6);
     cont(&mut s, 3, 0);
     s.end().end().end();
-    s.local_get(2);
+    s.local_get(text);
     s.end();
     f
 }
@@ -3857,56 +3950,63 @@ fn drop_str_params(s: &mut InstructionSink<'_>, n: u32, drop_str: Option<u32>) {
 
 /// `ayu.str_find(s, p) -> Int`: the offset of the first `p` in `s`, or -1.
 fn str_find_function(drop_str: Option<u32>) -> Function {
-    // params 0: s, 1: p; locals 2: len s, 3: len p, 4: i, 5: j, 6: result
-    let mut f = Function::new([(5, ValType::I32)]);
+    let ([text, pat], mut l) = Locals::params();
+    let len_s = l.i32();
+    let len_p = l.i32();
+    let i = l.i32();
+    let j = l.i32();
+    let result = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.i32_const(-1).local_set(6);
-    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(2);
-    s.local_get(1).i32_load(mem(STR_LEN, 2)).local_set(3);
+    s.i32_const(-1).local_set(result);
+    s.local_get(text).i32_load(mem(STR_LEN, 2)).local_set(len_s);
+    s.local_get(pat).i32_load(mem(STR_LEN, 2)).local_set(len_p);
     s.block(BlockType::Empty); // $done
-    s.local_get(3).local_get(2).i32_gt_u().br_if(0);
+    s.local_get(len_p).local_get(len_s).i32_gt_u().br_if(0);
     s.loop_(BlockType::Empty); // $outer: each start i
-    s.local_get(4)
-        .local_get(2)
-        .local_get(3)
+    s.local_get(i)
+        .local_get(len_s)
+        .local_get(len_p)
         .i32_sub()
         .i32_gt_u()
         .br_if(1);
-    s.i32_const(0).local_set(5);
+    s.i32_const(0).local_set(j);
     s.block(BlockType::Empty); // $mismatch
     s.loop_(BlockType::Empty); // $inner: each j
-    s.local_get(5).local_get(3).i32_ge_u();
+    s.local_get(j).local_get(len_p).i32_ge_u();
     s.if_(BlockType::Empty)
-        .local_get(4)
-        .local_set(6)
+        .local_get(i)
+        .local_set(result)
         .br(4)
         .end();
-    s.local_get(4).local_get(5).i32_add();
+    s.local_get(i).local_get(j).i32_add();
     str_byte(&mut s, 0);
-    s.local_get(5);
+    s.local_get(j);
     str_byte(&mut s, 1);
     s.i32_ne().br_if(1);
-    s.local_get(5).i32_const(1).i32_add().local_set(5);
+    s.local_get(j).i32_const(1).i32_add().local_set(j);
     s.br(0).end();
     s.end();
-    s.local_get(4).i32_const(1).i32_add().local_set(4);
+    s.local_get(i).i32_const(1).i32_add().local_set(i);
     s.br(0).end();
     s.end();
     drop_str_params(&mut s, 2, drop_str);
-    s.local_get(6).i64_extend_i32_s().end();
+    s.local_get(result).i64_extend_i32_s().end();
     f
 }
 
 /// `ayu.str_slice(s, from, to) -> string`: bytes `from..to`, both clamped to
 /// `0..=len`, and `to` to at least `from`.
 fn str_slice_function(alloc: u32, drop_str: Option<u32>) -> Function {
-    // params 0: s, 1: from, 2: to (i64); locals 3: len (i64), 4: result
-    let mut f = Function::new([(1, ValType::I64), (1, ValType::I32)]);
+    let ([text, from, to], mut l) = Locals::params();
+    let len = l.i64();
+    let result = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(0)
+    s.local_get(text)
         .i32_load(mem(STR_LEN, 2))
         .i64_extend_i32_u()
-        .local_set(3);
+        .local_set(len);
     // max(x, lo) then min(x, len), for x = from with lo = 0, then x = to with lo = from.
     for (x, lo) in [(1u32, None), (2, Some(1u32))] {
         match lo {
@@ -3919,90 +4019,101 @@ fn str_slice_function(alloc: u32, drop_str: Option<u32>) -> Function {
             Some(l) => s.local_get(l),
         };
         s.i64_lt_s().select().local_set(x);
-        s.local_get(3)
+        s.local_get(len)
             .local_get(x)
             .local_get(x)
-            .local_get(3)
+            .local_get(len)
             .i64_gt_s()
             .select()
             .local_set(x);
     }
-    s.local_get(2)
-        .local_get(1)
+    s.local_get(to)
+        .local_get(from)
         .i64_sub()
         .i32_wrap_i64()
         .i32_const(STR_BYTES as i32)
         .i32_add()
         .call(alloc)
-        .local_tee(4);
-    s.local_get(2)
-        .local_get(1)
+        .local_tee(result);
+    s.local_get(to)
+        .local_get(from)
         .i64_sub()
         .i32_wrap_i64()
         .i32_store(mem(STR_LEN, 2));
-    s.local_get(4)
+    s.local_get(result)
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .local_get(0)
+        .local_get(text)
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .local_get(1)
+        .local_get(from)
         .i32_wrap_i64()
         .i32_add()
-        .local_get(2)
-        .local_get(1)
+        .local_get(to)
+        .local_get(from)
         .i64_sub()
         .i32_wrap_i64()
         .memory_copy(0, 0);
     drop_str_params(&mut s, 1, drop_str);
-    s.local_get(4).end();
+    s.local_get(result).end();
     f
 }
 
 /// `ayu.str_starts_with(s, p)` or, with `suffix`, `ayu.str_ends_with(s, p)`.
 fn str_affix_function(suffix: bool, drop_str: Option<u32>) -> Function {
-    // params 0: s, 1: p; locals 2: len s, 3: len p, 4: offset in s, 5: j, 6: result
-    let mut f = Function::new([(5, ValType::I32)]);
+    let ([text, pat], mut l) = Locals::params();
+    let len_s = l.i32();
+    let len_p = l.i32();
+    let offset = l.i32(); // the offset in `text`
+    let j = l.i32();
+    let result = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(2);
-    s.local_get(1).i32_load(mem(STR_LEN, 2)).local_set(3);
+    s.local_get(text).i32_load(mem(STR_LEN, 2)).local_set(len_s);
+    s.local_get(pat).i32_load(mem(STR_LEN, 2)).local_set(len_p);
     s.block(BlockType::Empty); // $done
-    s.local_get(3).local_get(2).i32_gt_u().br_if(0);
+    s.local_get(len_p).local_get(len_s).i32_gt_u().br_if(0);
     if suffix {
-        s.local_get(2).local_get(3).i32_sub().local_set(4);
+        s.local_get(len_s)
+            .local_get(len_p)
+            .i32_sub()
+            .local_set(offset);
     }
     s.loop_(BlockType::Empty);
-    s.local_get(5).local_get(3).i32_ge_u();
+    s.local_get(j).local_get(len_p).i32_ge_u();
     s.if_(BlockType::Empty)
         .i32_const(1)
-        .local_set(6)
+        .local_set(result)
         .br(2)
         .end();
-    s.local_get(4).local_get(5).i32_add();
+    s.local_get(offset).local_get(j).i32_add();
     str_byte(&mut s, 0);
-    s.local_get(5);
+    s.local_get(j);
     str_byte(&mut s, 1);
     s.i32_ne().br_if(1);
-    s.local_get(5).i32_const(1).i32_add().local_set(5);
+    s.local_get(j).i32_const(1).i32_add().local_set(j);
     s.br(0).end();
     s.end();
     drop_str_params(&mut s, 2, drop_str);
-    s.local_get(6).end();
+    s.local_get(result).end();
     f
 }
 
 /// `ayu.str_trim(s) -> string`: `s` without ASCII whitespace at either end.
 fn str_trim_function(slice: u32) -> Function {
-    // param 0: s; locals 1: from, 2: to, 3: byte
-    let mut f = Function::new([(3, ValType::I32)]);
+    let ([text], mut l) = Locals::params();
+    let from = l.i32();
+    let to = l.i32();
+    let byte = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(2);
+    s.local_get(text).i32_load(mem(STR_LEN, 2)).local_set(to);
     // Whether the byte on the stack is ' ' or \t \n \v \f \r.
     let space = |s: &mut InstructionSink<'_>| {
-        s.local_tee(3)
+        s.local_tee(byte)
             .i32_const(b' ' as i32)
             .i32_eq()
-            .local_get(3)
+            .local_get(byte)
             .i32_const(9)
             .i32_sub()
             .i32_const(4)
@@ -4010,26 +4121,26 @@ fn str_trim_function(slice: u32) -> Function {
             .i32_or();
     };
     s.block(BlockType::Empty).loop_(BlockType::Empty);
-    s.local_get(1).local_get(2).i32_ge_u().br_if(1);
-    s.local_get(1);
+    s.local_get(from).local_get(to).i32_ge_u().br_if(1);
+    s.local_get(from);
     str_byte(&mut s, 0);
     space(&mut s);
     s.i32_eqz().br_if(1);
-    s.local_get(1).i32_const(1).i32_add().local_set(1);
+    s.local_get(from).i32_const(1).i32_add().local_set(from);
     s.br(0).end().end();
     s.block(BlockType::Empty).loop_(BlockType::Empty);
-    s.local_get(2).local_get(1).i32_le_u().br_if(1);
-    s.local_get(2).i32_const(1).i32_sub();
+    s.local_get(to).local_get(from).i32_le_u().br_if(1);
+    s.local_get(to).i32_const(1).i32_sub();
     str_byte(&mut s, 0);
     space(&mut s);
     s.i32_eqz().br_if(1);
-    s.local_get(2).i32_const(1).i32_sub().local_set(2);
+    s.local_get(to).i32_const(1).i32_sub().local_set(to);
     s.br(0).end().end();
     // `slice` takes over the reference to `s`.
-    s.local_get(0)
-        .local_get(1)
+    s.local_get(text)
+        .local_get(from)
         .i64_extend_i32_u()
-        .local_get(2)
+        .local_get(to)
         .i64_extend_i32_u()
         .call(slice)
         .end();
@@ -4039,70 +4150,79 @@ fn str_trim_function(slice: u32) -> Function {
 /// `ayu.str_is_int(s) -> Bool` or, with `value`, `ayu.str_parse_int(s) -> Int`:
 /// an optional `-` or `+`, then one or more decimal digits, within `Int`.
 fn str_parse_function(value: bool, drop_str: Option<u32>) -> Function {
-    // param 0: s; locals 1: len, 2: i, 3: negative, 4: ok, 5: byte or digit; 6: magnitude (u64)
-    let mut f = Function::new([(5, ValType::I32), (1, ValType::I64)]);
+    let ([text], mut l) = Locals::params();
+    let len = l.i32();
+    let i = l.i32();
+    let negative = l.i32();
+    let ok = l.i32();
+    let digit = l.i32(); // a byte, then its digit
+    let magnitude = l.i64(); // unsigned
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(0).i32_load(mem(STR_LEN, 2)).local_set(1);
+    s.local_get(text).i32_load(mem(STR_LEN, 2)).local_set(len);
     s.block(BlockType::Empty); // $done
-    s.local_get(1).i32_eqz().br_if(0);
-    s.local_get(0)
+    s.local_get(len).i32_eqz().br_if(0);
+    s.local_get(text)
         .i32_load8_u(mem(STR_BYTES, 0))
-        .local_tee(5)
+        .local_tee(digit)
         .i32_const(b'-' as i32)
         .i32_eq();
     s.if_(BlockType::Empty);
-    s.i32_const(1).local_set(3).i32_const(1).local_set(2);
+    s.i32_const(1).local_set(negative).i32_const(1).local_set(i);
     s.else_();
-    s.local_get(5).i32_const(b'+' as i32).i32_eq().local_set(2);
+    s.local_get(digit)
+        .i32_const(b'+' as i32)
+        .i32_eq()
+        .local_set(i);
     s.end();
-    s.local_get(2).local_get(1).i32_ge_u().br_if(0); // a sign alone
+    s.local_get(i).local_get(len).i32_ge_u().br_if(0); // a sign alone
     s.loop_(BlockType::Empty);
-    s.local_get(2).local_get(1).i32_ge_u();
+    s.local_get(i).local_get(len).i32_ge_u();
     s.if_(BlockType::Empty)
         .i32_const(1)
-        .local_set(4)
+        .local_set(ok)
         .br(2)
         .end();
-    s.local_get(2);
+    s.local_get(i);
     str_byte(&mut s, 0);
     s.i32_const(b'0' as i32)
         .i32_sub()
-        .local_tee(5)
+        .local_tee(digit)
         .i32_const(9)
         .i32_gt_u()
         .br_if(1);
     // Overflow: magnitude * 10 + digit must stay within 2^63.
-    s.local_get(6)
+    s.local_get(magnitude)
         .i64_const(922_337_203_685_477_580)
         .i64_gt_u()
         .br_if(1);
-    s.local_get(6)
+    s.local_get(magnitude)
         .i64_const(10)
         .i64_mul()
-        .local_get(5)
+        .local_get(digit)
         .i64_extend_i32_u()
         .i64_add()
-        .local_tee(6)
+        .local_tee(magnitude)
         .i64_const(i64::MIN)
         .i64_gt_u()
         .br_if(1);
-    s.local_get(2).i32_const(1).i32_add().local_set(2);
+    s.local_get(i).i32_const(1).i32_add().local_set(i);
     s.br(0).end();
     s.end();
     drop_str_params(&mut s, 1, drop_str);
     if value {
         // 0 - magnitude wraps to i64::MIN for "-9223372036854775808".
         s.i64_const(0)
-            .local_get(6)
+            .local_get(magnitude)
             .i64_sub()
-            .local_get(6)
-            .local_get(3)
+            .local_get(magnitude)
+            .local_get(negative)
             .select();
     } else {
         // 2^63 is in range only when negative.
-        s.local_get(4)
-            .local_get(3)
-            .local_get(6)
+        s.local_get(ok)
+            .local_get(negative)
+            .local_get(magnitude)
             .i64_const(i64::MIN)
             .i64_ne()
             .i32_or()
@@ -4114,59 +4234,69 @@ fn str_parse_function(value: bool, drop_str: Option<u32>) -> Function {
 
 /// `ayu.int_to_str(n) -> string`: decimal digits, with `-` if negative.
 fn int_to_str_function(alloc: u32) -> Function {
-    // param 0: n; locals 1: magnitude (unsigned), 2: copy for counting;
-    // 3: length, 4: negative, 5: result, 6: write position
-    let mut f = Function::new([(2, ValType::I64), (4, ValType::I32)]);
+    let ([n], mut l) = Locals::params();
+    let magnitude = l.i64(); // unsigned
+    let rest = l.i64(); // a copy, for counting digits
+    let len = l.i32();
+    let negative = l.i32();
+    let result = l.i32();
+    let pos = l.i32(); // the write position
+    let mut f = l.function();
     let mut s = f.instructions();
     // magnitude = n < 0 ? 0 - n : n (as unsigned, so i64::MIN works)
-    s.local_get(0).i64_const(0).i64_lt_s().local_set(4);
+    s.local_get(n).i64_const(0).i64_lt_s().local_set(negative);
     s.i64_const(0)
-        .local_get(0)
+        .local_get(n)
         .i64_sub()
-        .local_get(0)
-        .local_get(4)
+        .local_get(n)
+        .local_get(negative)
         .select()
-        .local_tee(1)
-        .local_set(2);
+        .local_tee(magnitude)
+        .local_set(rest);
     // length = digits + negative
-    s.local_get(4).i32_const(1).i32_add().local_set(3);
+    s.local_get(negative).i32_const(1).i32_add().local_set(len);
     s.block(BlockType::Empty).loop_(BlockType::Empty);
-    s.local_get(2).i64_const(10).i64_lt_u().br_if(1);
-    s.local_get(2).i64_const(10).i64_div_u().local_set(2);
-    s.local_get(3).i32_const(1).i32_add().local_set(3);
+    s.local_get(rest).i64_const(10).i64_lt_u().br_if(1);
+    s.local_get(rest).i64_const(10).i64_div_u().local_set(rest);
+    s.local_get(len).i32_const(1).i32_add().local_set(len);
     s.br(0).end().end();
-    s.local_get(3)
+    s.local_get(len)
         .i32_const(STR_BYTES as i32)
         .i32_add()
         .call(alloc)
-        .local_set(5);
-    s.local_get(5).local_get(3).i32_store(mem(STR_LEN, 2));
-    s.local_get(4).if_(BlockType::Empty);
-    s.local_get(5)
+        .local_set(result);
+    s.local_get(result)
+        .local_get(len)
+        .i32_store(mem(STR_LEN, 2));
+    s.local_get(negative).if_(BlockType::Empty);
+    s.local_get(result)
         .i32_const(b'-' as i32)
         .i32_store8(mem(STR_BYTES, 0));
     s.end();
     // Digits from the last one backwards.
-    s.local_get(5)
-        .local_get(3)
+    s.local_get(result)
+        .local_get(len)
         .i32_add()
         .i32_const(STR_BYTES as i32 - 1)
         .i32_add()
-        .local_set(6);
+        .local_set(pos);
     s.loop_(BlockType::Empty);
-    s.local_get(6)
-        .local_get(1)
+    s.local_get(pos)
+        .local_get(magnitude)
         .i64_const(10)
         .i64_rem_u()
         .i32_wrap_i64()
         .i32_const(b'0' as i32)
         .i32_add()
         .i32_store8(mem(0, 0));
-    s.local_get(6).i32_const(1).i32_sub().local_set(6);
-    s.local_get(1).i64_const(10).i64_div_u().local_tee(1);
+    s.local_get(pos).i32_const(1).i32_sub().local_set(pos);
+    s.local_get(magnitude)
+        .i64_const(10)
+        .i64_div_u()
+        .local_tee(magnitude);
     s.i64_const(0).i64_ne().br_if(0);
     s.end();
-    s.local_get(5).end();
+    s.local_get(result).end();
     f
 }
 
@@ -4415,20 +4545,21 @@ impl RcPlan {
     /// the object. The last field of the object's own type (the tail of a
     /// list) is dropped by looping, so long lists do not exhaust the stack.
     /// The start of a drop function: drops one reference to the object in
-    /// local 0 and returns, unless that was the last one. Local 1 is scratch.
-    fn release(&self, s: &mut InstructionSink<'_>) {
-        s.local_get(0)
+    /// local `object` and returns, unless that was the last one. Local
+    /// `count` is scratch.
+    fn release(&self, s: &mut InstructionSink<'_>, object: u32, count: u32) {
+        s.local_get(object)
             .i32_eqz()
             .if_(BlockType::Empty)
             .return_()
             .end();
-        s.local_get(0).i32_const(HEADER as i32).i32_sub();
+        s.local_get(object).i32_const(HEADER as i32).i32_sub();
         if self.atomic {
             s.i32_atomic_load(mem(HDR_RC, 2));
         } else {
             s.i32_load(mem(HDR_RC, 2));
         }
-        s.local_tee(1)
+        s.local_tee(count)
             .i32_const(0)
             .i32_lt_s()
             .if_(BlockType::Empty)
@@ -4437,7 +4568,7 @@ impl RcPlan {
         if self.atomic {
             // Another thread may drop its reference at the same time: only
             // the one that takes the count from 1 to 0 frees.
-            s.local_get(0)
+            s.local_get(object)
                 .i32_const(HEADER as i32)
                 .i32_sub()
                 .i32_const(1)
@@ -4448,11 +4579,14 @@ impl RcPlan {
                 .return_()
                 .end();
         } else {
-            s.local_get(1).i32_const(1).i32_gt_s().if_(BlockType::Empty);
-            s.local_get(0)
+            s.local_get(count)
+                .i32_const(1)
+                .i32_gt_s()
+                .if_(BlockType::Empty);
+            s.local_get(object)
                 .i32_const(HEADER as i32)
                 .i32_sub()
-                .local_get(1)
+                .local_get(count)
                 .i32_const(1)
                 .i32_sub()
                 .i32_store(mem(HDR_RC, 2));
@@ -4467,53 +4601,59 @@ impl RcPlan {
         ty: Ty,
         ptr_type: u32,
     ) -> Function {
-        // param 0: object; locals 1: count, 2: next object, 3: tag, 4: channel counter
-        let mut f = Function::new([(3, ValType::I32), (1, ValType::I64)]);
+        let ([object], mut l) = Locals::params();
+        let count = l.i32();
+        let next = l.i32(); // the next object
+        let kind = l.i32(); // the variant tag, or an array index
+        let counter = l.i64(); // a channel counter
+        let mut f = l.function();
         let mut s = f.instructions();
         s.loop_(BlockType::Empty);
-        self.release(&mut s);
-        s.i32_const(0).local_set(2);
+        self.release(&mut s, object, count);
+        s.i32_const(0).local_set(next);
         match types.kind(ty).clone() {
             TyKind::Fn(..) => {
-                s.local_get(0)
-                    .local_get(0)
+                s.local_get(object)
+                    .local_get(object)
                     .i32_load(mem(4, 2))
                     .call_indirect(0, ptr_type);
             }
             TyKind::Adt(a, args) if a == ARRAY => {
                 // The elements, then the array.
                 if managed(types, args[0]) {
-                    s.i32_const(0).local_set(3);
+                    s.i32_const(0).local_set(kind);
                     s.block(BlockType::Empty).loop_(BlockType::Empty);
-                    s.local_get(3)
-                        .local_get(0)
+                    s.local_get(kind)
+                        .local_get(object)
                         .i32_load(mem(ARR_LEN, 2))
                         .i32_ge_u()
                         .br_if(1);
-                    s.local_get(0)
-                        .local_get(3)
+                    s.local_get(object)
+                        .local_get(kind)
                         .i32_const(3)
                         .i32_shl()
                         .i32_add()
                         .i32_load(mem(ARR_SLOTS, 2))
                         .call(self.drops[&args[0]]);
-                    s.local_get(3).i32_const(1).i32_add().local_set(3);
+                    s.local_get(kind).i32_const(1).i32_add().local_set(kind);
                     s.br(0).end().end();
                 }
             }
             TyKind::Adt(a, args) if a == CHAN => {
                 // Values sent but never received: counters head..tail.
                 if managed(types, args[0]) {
-                    s.local_get(0).i64_load(mem(CHAN_HEAD, 3)).local_set(4);
+                    s.local_get(object)
+                        .i64_load(mem(CHAN_HEAD, 3))
+                        .local_set(counter);
                     s.block(BlockType::Empty).loop_(BlockType::Empty);
-                    s.local_get(4)
-                        .local_get(0)
+                    s.local_get(counter)
+                        .local_get(object)
                         .i64_load(mem(CHAN_TAIL, 3))
                         .i64_ge_u()
                         .br_if(1);
-                    s.local_get(0)
-                        .local_get(4)
-                        .local_get(0)
+                    s.local_get(object)
+                        .local_get(counter)
+                        .local_get(object)
                         .i64_load32_u(mem(CHAN_SLOTS, 2))
                         .i64_rem_u()
                         .i32_wrap_i64()
@@ -4522,7 +4662,10 @@ impl RcPlan {
                         .i32_add()
                         .i32_load(mem(CHAN_BUF, 2))
                         .call(self.drops[&args[0]]);
-                    s.local_get(4).i64_const(1).i64_add().local_set(4);
+                    s.local_get(counter)
+                        .i64_const(1)
+                        .i64_add()
+                        .local_set(counter);
                     s.br(0).end().end();
                 }
             }
@@ -4532,7 +4675,7 @@ impl RcPlan {
                     TyKind::Adt(a, _) if matches!(program.adts[*a].kind, AdtKind::Enum { .. })
                 );
                 if enumish {
-                    s.local_get(0).i32_load(mem(0, 2)).local_set(3);
+                    s.local_get(object).i32_load(mem(0, 2)).local_set(kind);
                 }
                 let header = if enumish { ENUM_HEADER } else { 0 };
                 for (tag, fields) in fields_of(types, &program.adts, ty) {
@@ -4546,12 +4689,16 @@ impl RcPlan {
                         continue;
                     }
                     if let Some(tag) = tag {
-                        s.local_get(3).i32_const(tag).i32_eq().if_(BlockType::Empty);
+                        s.local_get(kind)
+                            .i32_const(tag)
+                            .i32_eq()
+                            .if_(BlockType::Empty);
                     }
                     for (n, (i, fty)) in held.iter().enumerate() {
-                        s.local_get(0).i32_load(mem(header + SLOT * *i as u32, 2));
+                        s.local_get(object)
+                            .i32_load(mem(header + SLOT * *i as u32, 2));
                         if n + 1 == held.len() && *fty == ty {
-                            s.local_set(2);
+                            s.local_set(next);
                         } else {
                             s.call(self.drops[fty]);
                         }
@@ -4563,8 +4710,8 @@ impl RcPlan {
             }
             _ => {}
         }
-        s.local_get(0).call(self.free_index());
-        s.local_get(2).local_set(0);
+        s.local_get(object).call(self.free_index());
+        s.local_get(next).local_set(object);
         s.br(0);
         s.end();
         s.end();
@@ -4574,10 +4721,12 @@ impl RcPlan {
     /// `ayu.drop[Task](task)`: at the last reference, drops the result of a
     /// finished task, whose type follows from its spawn case.
     fn task_drop_function(&self, program: &TProgram, spawn_targets: &[usize]) -> Function {
-        let mut f = Function::new([(1, ValType::I32)]);
+        let ([task], mut l) = Locals::params();
+        let count = l.i32();
+        let mut f = l.function();
         let mut s = f.instructions();
-        self.release(&mut s);
-        s.local_get(0)
+        self.release(&mut s, task, count);
+        s.local_get(task)
             .i32_atomic_load(mem(TASK_STATE, 2))
             .i32_const(1)
             .i32_eq();
@@ -4585,19 +4734,19 @@ impl RcPlan {
         for (case, fi) in spawn_targets.iter().enumerate() {
             let ret = program.funcs[*fi].ret;
             if managed(&self.types, ret) {
-                s.local_get(0)
+                s.local_get(task)
                     .i32_load(mem(TASK_CASE, 2))
                     .i32_const(case as i32)
                     .i32_eq()
                     .if_(BlockType::Empty);
-                s.local_get(0)
+                s.local_get(task)
                     .i32_load(mem(TASK_RESULT, 2))
                     .call(self.drops[&ret]);
                 s.end();
             }
         }
         s.end();
-        s.local_get(0).call(self.free_index());
+        s.local_get(task).call(self.free_index());
         s.end();
         f
     }
@@ -4605,11 +4754,12 @@ impl RcPlan {
     /// `closure.drop(object)`: drops the closure's captured values.
     fn env_drop_function(&self, program: &TProgram, func: usize) -> Function {
         let first = program.funcs.len() - self.closures;
-        let mut f = Function::new([]);
+        let ([env], l) = Locals::params();
+        let mut f = l.function();
         let mut s = f.instructions();
         for (i, ty) in self.captures[func - first].iter().enumerate() {
             if managed(&self.types, *ty) {
-                s.local_get(0)
+                s.local_get(env)
                     .i32_load(mem(crate::typeck::CLOSURE_ENV + SLOT * i as u32, 2))
                     .call(self.drops[ty]);
             }
@@ -4648,20 +4798,21 @@ fn fields_of(types: &mut Types, adts: &[AdtDef], ty: Ty) -> Vec<(Option<i32>, Ve
 
 /// `ayu.dup(object) -> object`: adds a reference, unless the object is static.
 fn dup_function(atomic: bool) -> Function {
-    // param 0: object; local 1: count
-    let mut f = Function::new([(1, ValType::I32)]);
+    let ([object], mut l) = Locals::params();
+    let count = l.i32();
+    let mut f = l.function();
     let mut s = f.instructions();
-    s.local_get(0).if_(BlockType::Empty);
+    s.local_get(object).if_(BlockType::Empty);
     if atomic {
         // Static objects keep a negative count forever, so checking first is safe.
-        s.local_get(0)
+        s.local_get(object)
             .i32_const(HEADER as i32)
             .i32_sub()
             .i32_atomic_load(mem(HDR_RC, 2))
             .i32_const(0)
             .i32_ge_s();
         s.if_(BlockType::Empty);
-        s.local_get(0)
+        s.local_get(object)
             .i32_const(HEADER as i32)
             .i32_sub()
             .i32_const(1)
@@ -4669,26 +4820,26 @@ fn dup_function(atomic: bool) -> Function {
             .drop();
         s.end();
         s.end();
-        s.local_get(0).end();
+        s.local_get(object).end();
         return f;
     }
-    s.local_get(0)
+    s.local_get(object)
         .i32_const(HEADER as i32)
         .i32_sub()
         .i32_load(mem(HDR_RC, 2))
-        .local_tee(1)
+        .local_tee(count)
         .i32_const(0)
         .i32_ge_s();
     s.if_(BlockType::Empty);
-    s.local_get(0)
+    s.local_get(object)
         .i32_const(HEADER as i32)
         .i32_sub()
-        .local_get(1)
+        .local_get(count)
         .i32_const(1)
         .i32_add()
         .i32_store(mem(HDR_RC, 2));
     s.end();
     s.end();
-    s.local_get(0).end();
+    s.local_get(object).end();
     f
 }

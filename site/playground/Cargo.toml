@@ -1,0 +1,13 @@
+[package]
+name = "ayu-playground"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The Ayu compiler as a WebAssembly module, for the site's playground"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Without the runner (Wasmtime): the page runs what the compiler makes.
+ayu-lang = { path = "../..", default-features = false }

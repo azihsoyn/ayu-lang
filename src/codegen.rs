@@ -2209,7 +2209,7 @@ impl Ctx<'_> {
                     self.drop_value(s, args[0].ty);
                 }
             }
-            ArrayOp::Get => {
+            ArrayOp::Get(site) => {
                 let (ta, ti) = (self.local(tmps[0]), self.local(tmps[1]));
                 // A variable is read without a reference, as a field is.
                 let owned = !matches!(args[0].kind, TExprKind::Local(_));
@@ -2222,7 +2222,7 @@ impl Ctx<'_> {
                 s.local_set(ta);
                 self.expr(s, &args[1]);
                 s.local_set(ti);
-                self.array_bounds(s, ta, ti);
+                self.array_bounds(s, ta, ti, site);
                 self.array_slot(s, ta, ti);
                 self.load(s, ty, ARR_SLOTS);
                 self.dup(s, ty);
@@ -2231,7 +2231,7 @@ impl Ctx<'_> {
                     self.drop_value(s, args[0].ty);
                 }
             }
-            ArrayOp::Set => {
+            ArrayOp::Set(site) => {
                 let t = elem(args[0].ty);
                 let (ta, ti, tx) = (
                     self.local(tmps[0]),
@@ -2246,9 +2246,8 @@ impl Ctx<'_> {
                 if self.vt(t).is_some() {
                     s.local_set(tx);
                 }
-                self.array_bounds(s, ta, ti);
-                s.local_get(ta).local_get(ta).i32_load(mem(ARR_LEN, 2));
-                self.array_own(s, ta, t);
+                self.array_bounds(s, ta, ti, site);
+                self.array_own(s, ta, t, false);
                 if self.managed(t) {
                     self.array_slot(s, ta, ti);
                     self.load(s, t, ARR_SLOTS);
@@ -2270,12 +2269,7 @@ impl Ctx<'_> {
                 if self.vt(t).is_some() {
                     s.local_set(tx);
                 }
-                s.local_get(ta)
-                    .local_get(ta)
-                    .i32_load(mem(ARR_LEN, 2))
-                    .i32_const(1)
-                    .i32_add();
-                self.array_own(s, ta, t);
+                self.array_own(s, ta, t, true);
                 if self.vt(t).is_some() {
                     s.local_get(ta)
                         .local_get(ta)
@@ -2302,8 +2296,7 @@ impl Ctx<'_> {
                 s.local_get(ta)
                     .i32_load(mem(ARR_LEN, 2))
                     .if_(BlockType::Empty);
-                s.local_get(ta).local_get(ta).i32_load(mem(ARR_LEN, 2));
-                self.array_own(s, ta, t);
+                self.array_own(s, ta, t, false);
                 s.local_get(ta)
                     .local_get(ta)
                     .i32_load(mem(ARR_LEN, 2))
@@ -2326,27 +2319,53 @@ impl Ctx<'_> {
         }
     }
 
-    /// With the array and the capacity it needs on the stack: makes local
-    /// `ta` an array it owns alone with that capacity (see
-    /// `array_own_function`).
-    fn array_own(&self, s: &mut InstructionSink<'_>, ta: u32, elem: Ty) {
+    /// Makes local `ta` an array it owns alone, with room for one more
+    /// element if `grow` (see `array_own_function`). The usual case, an
+    /// array with a count of 1 and the room, is checked here and needs no
+    /// call.
+    fn array_own(&self, s: &mut InstructionSink<'_>, ta: u32, elem: Ty, grow: bool) {
         let rc = self.rc.expect("arrays are reference counted");
+        s.local_get(ta).i32_const(HEADER as i32).i32_sub();
+        if self.threaded {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_ne();
+        if grow {
+            s.local_get(ta)
+                .i32_load(mem(ARR_LEN, 2))
+                .local_get(ta)
+                .i32_load(mem(ARR_CAP, 2))
+                .i32_ge_u()
+                .i32_or();
+        }
+        s.if_(BlockType::Empty);
+        s.local_get(ta).local_get(ta).i32_load(mem(ARR_LEN, 2));
+        if grow {
+            s.i32_const(1).i32_add();
+        }
         s.i32_const(self.managed(elem) as i32)
             .call(rc.array_own_index())
             .local_set(ta);
+        s.end();
     }
 
-    /// Traps unless the index in local `ti` (an i64) is within the array in
-    /// local `ta`.
-    fn array_bounds(&self, s: &mut InstructionSink<'_>, ta: u32, ti: u32) {
+    /// Fails `site` (or traps, for site 0) unless the index in local `ti`
+    /// (an i64) is within the array in local `ta`.
+    fn array_bounds(&self, s: &mut InstructionSink<'_>, ta: u32, ti: u32, site: u32) {
         s.local_get(ti)
             .local_get(ta)
             .i32_load(mem(ARR_LEN, 2))
             .i64_extend_i32_u()
             .i64_ge_u()
-            .if_(BlockType::Empty)
-            .unreachable()
-            .end();
+            .if_(BlockType::Empty);
+        if site == 0 {
+            s.unreachable();
+        } else {
+            self.fail(s, site);
+        }
+        s.end();
     }
 
     /// The address of slot `ti` of the array in `ta`, less [`ARR_SLOTS`].

@@ -104,15 +104,16 @@ Only a shared array is copied (once: the copy is then unique), and an array that
 grow doubles its capacity, so `push` is amortized constant time.
 - Making one: `Array.new()`, `Array.with_capacity(n)`, `Array.filled(n, x)` and
   `xs.to_array()` on a `List`.
-- Reading: `a.len()`, `a.get(i) -> Option[T]`, `a.at(i)` with `requires 0 <= i && i <
-  a.len()`, `last() -> Option[T]`, `is_empty()`, `for x in a`, `map(f)`, `fold(init, f)`
+- Reading: `a.len()`, `a.get(i) -> Option[T]`, `a.at(i)` with `requires 0 <= index <
+  len()`, `last() -> Option[T]`, `is_empty()`, `for x in a`, `map(f)`, `fold(init, f)`
   and `to_list()`. `==` and `"${a}"` (`[1, 2, 3]`) for elements with `Eq` and `Show`.
 - Changing: `set(i, x)` (same `requires` as `at`), `push(x)`, `pop()` (an empty array
   stays empty).
-- The compiler implements `len` and four primitives that only the prelude can call
-  (`raw_get`, `raw_set`, `raw_push`, `raw_pop`); the methods are prelude code with
-  contracts. A primitive given an index out of range traps, so memory stays safe even
-  where a contract is not checked.
+- The compiler implements `len`, `at` and `set`, whose index check is inline and fails
+  with a `requires` site of its own (`'at' requires 0 <= index < len()`), and four
+  primitives that only the prelude can call (`raw_get`, `raw_set`, `raw_push`,
+  `raw_pop`), which trap on an index out of range. The other methods are prelude code
+  built on them, so memory stays safe even where a contract is not checked.
 - Layout: `[0] len | [4] capacity | [8..] slots`, 8 bytes per element, after the object
   header of §9. Dropping an array drops its elements.
 - Not yet: the verifier treats array contracts as not checked (an SMT model of arrays is
@@ -999,10 +1000,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     first stored in new ones, in order, and the variables are read at the call: the
     variable's read there is its last use and moves. Reading a variable has no effect,
     so the program means the same.
-  - **Arrays** (`Array[T]`, §4). `set`, `push` and `pop` go through `ayu.array_own`:
-    an array with a count of 1 and room enough is returned as it is, to be changed in
-    place; otherwise the elements are copied (`memory.copy`) into a new array, with the
-    capacity doubled if it must grow. A unique array is then freed without dropping its
+  - **Arrays** (`Array[T]`, §4). `set`, `push` and `pop` first check, inline, that the
+    array has a count of 1 and room enough: then it is changed in place with no call.
+    Otherwise they call `ayu.array_own`, and the elements are copied (`memory.copy`)
+    into a new array, with the capacity doubled if it must grow. A unique array is then freed without dropping its
     elements, which moved; a shared one keeps them, so each gets a reference more. In a
     module with threads, other threads may drop their references meanwhile: when the
     count reaches zero there, the copy holds every element, so each loses one reference
@@ -1376,7 +1377,14 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   read and one branch at each entry and exit. Measured in V8 with optimized code, that is
   about 1 ns per call. Only very small functions notice it: a recursive `fib`, whose body is
   a few instructions, runs about 2-3 times slower, partly because the checks stop V8 from
-  inlining it. `ayu build --no-trace` removes the trace points entirely.
+  inlining it. Under Wasmtime the checks themselves are free, but the call they guard
+  is not, even though it is never made: a host call at a function's entry slows a
+  recursive `fib` by about 45% (126 ms to 182 ms for `fib(38)`), and neither keeping
+  the flag in a local, a wrapper function, nor a second copy of the body avoids it.
+  So `ayu run` builds without trace points unless it traces (`--trace`, `--profile`,
+  an OTLP endpoint) or records (for `ayu replay --trace`). `ayu build` keeps them, so
+  a deployed module can be traced by turning `ayu_trace` on; `ayu build --no-trace`
+  removes them.
 - *(later, once strings exist)* `trace "load users" { ... }` is an expression that opens a
   span around a block, with optional attributes. Very small functions can opt out with an
   attribute, and a lint rule suggests it when their spans dominate a profile.

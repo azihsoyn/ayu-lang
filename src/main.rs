@@ -488,8 +488,13 @@ fn real_main() -> Result<()> {
                             .with_context(|| format!("not an integer: {a}"))
                     })
                     .collect::<Result<Vec<_>>>()?;
+                // Trace points cost even when off (a call that is never made
+                // still slows call-heavy code by about a third), so a run
+                // that does not trace leaves them out. A recording keeps
+                // them, for `ayu replay --trace`.
                 let options = codegen::Options {
                     record: record.is_some(),
+                    trace: tracing || record.is_some(),
                     ..codegen::Options::default()
                 };
                 let wasm = compile_file(input, options, verify)?;

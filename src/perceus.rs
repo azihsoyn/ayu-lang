@@ -241,7 +241,7 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
         TExprKind::Local(i) | TExprKind::Move(i) => mine[*i as usize] = false,
         TExprKind::Load { obj, .. } | TExprKind::StrLen(obj) if var(obj).is_some() => {}
         // An array's length and elements are read without a reference.
-        TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get, xs, _) if var(&xs[0]).is_some() => {
+        TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _) if var(&xs[0]).is_some() => {
             for x in &xs[1..] {
                 demote(x, mine, all);
             }
@@ -358,7 +358,7 @@ fn defer_reads(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) -> u32
     for_each_child(e, &mut |c| defer_reads(c, new_local));
     let args = match &mut e.kind {
         TExprKind::Call(_, xs) => xs,
-        TExprKind::ArrayOp(ArrayOp::Set | ArrayOp::Push, xs, _) => xs,
+        TExprKind::ArrayOp(ArrayOp::Set(_) | ArrayOp::Push, xs, _) => xs,
         _ => return,
     };
     let mut read_elsewhere = false;
@@ -522,7 +522,7 @@ impl Pass<'_> {
                 live
             }
             // `len()` and `get(i)` read a variable without a reference.
-            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get, xs, _)
+            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _)
                 if matches!(xs[0].kind, TExprKind::Local(_)) =>
             {
                 // The array is read after the index: it stays alive while

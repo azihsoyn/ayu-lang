@@ -9,6 +9,7 @@ pub mod codegen;
 pub mod derive;
 pub mod effects;
 pub mod error;
+pub mod fill;
 pub mod fmt;
 pub mod holes;
 pub mod json;

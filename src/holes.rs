@@ -121,7 +121,7 @@ pub fn json_with(
     }
 }
 
-fn hole_json(program: &TProgram, h: &HoleInfo) -> String {
+pub fn hole_json(program: &TProgram, h: &HoleInfo) -> String {
     let strings = |xs: &[String]| xs.iter().map(|x| quote(x)).collect::<Vec<_>>().join(",");
     let caps: Vec<String> = h.effects.iter().map(|e| quote(e.name())).collect();
     let scope: Vec<String> = h

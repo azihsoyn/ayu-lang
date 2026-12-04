@@ -4151,6 +4151,53 @@ pub fn main() with Stdio {
     );
 }
 
+/// A method belongs to the impl block it is written in, even where another
+/// block starts at the same line and column: one of the prelude's, or one in
+/// another file of the package.
+#[test]
+fn impl_blocks_are_told_apart_by_place() {
+    let line = ayu::PRELUDE
+        .lines()
+        .position(|l| l.starts_with("impl Eq for Int "))
+        .expect("the prelude implements Eq for Int");
+    let src = format!(
+        "struct Foo {{ x: Int }}\n{}impl Show for Foo {{ fn to_string(self) -> String = \"foo\" }}\npub fn main() with Stdio {{ print(Foo {{ x: 1 }}.to_string()) }}",
+        "\n".repeat(line - 1)
+    );
+    assert_eq!(lines(&src), ["foo"]);
+
+    let root = std::env::temp_dir().join(format!("ayu-impl-place-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("ayu.toml", "");
+    write(
+        "shapes/a.ayu",
+        "impl Show for Square { fn to_string(self) -> String = \"square\" }\npub struct Square { side: Int }\n",
+    );
+    write(
+        "shapes/b.ayu",
+        "impl Eq for Square { fn eq(self, other: Square) -> Bool = self.side == other.side }\n",
+    );
+    write(
+        "main.ayu",
+        "import \"shapes\"\npub fn main() with Stdio {\n  let s = shapes.Square { side: 1 }\n  print(s.to_string())\n  print(if s == s { \"same\" } else { \"different\" })\n}\n",
+    );
+    let program = load(&root.join("main.ayu"), ayu::Mode::Build);
+    std::fs::remove_dir_all(&root).unwrap();
+    let out: Vec<String> = run(&ayu::generate(&program.unwrap()), "main", &[], false)
+        .unwrap()
+        .1
+        .output
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert_eq!(out, ["square", "same"]);
+}
+
 #[test]
 fn trait_errors() {
     let base = r#"

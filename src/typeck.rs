@@ -1117,12 +1117,32 @@ fn param_tys(types: &mut Types, n: usize) -> Vec<Ty> {
 /// Fills in which types implement which traits, and the methods of each
 /// type, and checks each impl against its trait.
 fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(), CompileError> {
-    // Each `impl Trait for Type` block, by its span: (trait, type, the
-    // type's name, the methods it gives).
-    let mut blocks: HashMap<Span, (usize, Head, String, Vec<String>)> = HashMap::new();
+    // Each `impl Trait for Type` block, by its place among the items:
+    // (trait, type, the type's name, the methods it gives).
+    let mut blocks: HashMap<usize, (usize, Head, String, Vec<String>)> = HashMap::new();
     let mut order = Vec::new();
-    for item in &program.items {
-        let Item::Impl(imp) = item else { continue };
+    // The block of each method: the parser puts a block's methods right
+    // after it. (Spans tell blocks apart only within a file: the prelude's,
+    // and another file's, may start where one of the program's does.)
+    let mut block_of: HashMap<*const FnDecl, usize> = HashMap::new();
+    let mut current = None;
+    for (place, item) in program.items.iter().enumerate() {
+        let imp = match item {
+            Item::Impl(imp) => imp,
+            Item::Fn(f) => {
+                if let (Some(o), Some((b, span))) = (&f.owner, current)
+                    && o.impl_span == span
+                {
+                    block_of.insert(f as *const FnDecl, b);
+                }
+                continue;
+            }
+            _ => {
+                current = None;
+                continue;
+            }
+        };
+        current = Some((place, imp.span));
         let ptys = param_tys(types, imp.generics.len());
         let self_ty = resolve_type(
             types,
@@ -1167,8 +1187,8 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
                 ),
             ));
         }
-        blocks.insert(imp.span, (ti, head, tname, Vec::new()));
-        order.push(imp.span);
+        blocks.insert(place, (ti, head, tname, Vec::new()));
+        order.push((place, imp.span));
     }
     let in_trait: std::collections::HashSet<usize> = g
         .traits
@@ -1208,7 +1228,10 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
                 ),
             ));
         }
-        let Some((ti, _, _, given)) = blocks.get_mut(&owner.impl_span) else {
+        let Some((ti, _, _, given)) = block_of
+            .get(&(decl as *const FnDecl))
+            .and_then(|b| blocks.get_mut(b))
+        else {
             continue;
         };
         let ti = *ti;
@@ -1274,8 +1297,8 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
         }
     }
     // What a block leaves out: a default, or an error.
-    for span in order {
-        let (ti, head, tname, given) = &blocks[&span];
+    for (place, span) in order {
+        let (ti, head, tname, given) = &blocks[&place];
         for (m, tfi) in g.traits[*ti].methods.clone() {
             if given.contains(&m) {
                 continue;

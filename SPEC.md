@@ -276,6 +276,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   and the prelude items that use it (§4, the prelude).
 - **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
   derives ...`) writes the impls from the fields:
+  - `Json`, the trait of `std/json`: see §13.6.
   - `Eq`: equal when the variants are the same and every field is equal.
   - `Ord`: by the variants' order, then field by field, lexicographically.
   - `Show`: `Card { rank: 3, suit: ♥ }` for a struct, `Rect(2.0, 3.0)` and `Dot` for
@@ -1784,8 +1785,39 @@ let text = json.write(todos)                  // any value whose type has `Json`
 let todos: List[Todo] = json.read(text)?      // the type asked for says what to read
 ```
 
-A type has `Json` by implementing the trait: what it is as a JSON value, and how it is
-read from one.
+A type has `Json` by deriving it:
+
+```
+struct Todo derives Json { id: Int, text: String, done: Bool, note: Option[String] }
+enum Color derives Json { Red, Green, Blue }
+enum Shape derives Json { Dot, Circle(Float), Rect(Float, Float), Label(text: String, size: Int) }
+```
+
+- **A struct** is an object, with the fields' names as they are written in Ayu. Reading
+  matches them exactly, upper case and lower distinct.
+  - A field whose type is written `Option[...]` may be missing when read, and is written
+    as `null`. Any other field that is missing is an error.
+- **An enum none of whose constructors holds a value** is a string, the constructor's
+  name: `"Red"`.
+- **Any other enum** is an object with the constructor's name in `"type"` and what it
+  holds in `"value"`:
+
+  | The constructor | Its JSON |
+  | --- | --- |
+  | `Dot` | `{"type": "Dot"}` |
+  | `Circle(1.5)`: one value | `{"type": "Circle", "value": 1.5}` |
+  | `Rect(1.0, 2.0)`: several | `{"type": "Rect", "value": [1.0, 2.0]}`, an array of exactly as many |
+  | `Label("a", 3)`: named values | `{"type": "Label", "value": {"text": "a", "size": 3}}` |
+
+  A name that is not a constructor's is an error that lists them: `shapes[0].type:
+  expected "Dot", "Circle", "Rect" or "Label", found "Oval"`.
+- A generic type's impl bounds every parameter, as the other derives do (§4).
+- A field whose type lacks `Json` is an error at `Json` in `derives`.
+- `Json` is the trait of this package, so the file imports `std/json`, under any name;
+  without the import, `derives Json` is an error that says so.
+
+Or by implementing the trait, for JSON of another shape: what the type is as a JSON
+value, and how it is read from one.
 
 ```
 struct Todo { id: Int, text: String, done: Bool, note: Option[String] }
@@ -1821,6 +1853,10 @@ impl json.Json for Todo {
     field is an error. `v.maybe(name) -> Result[Option[T], Error]` gives `None` for a field
     that is missing or `null`.
   - `v.get(name)` and `v.item(i)` are a field's and an item's `Value`, if there is one.
+  - `v.nth(i) -> Result[T, Error]` reads an item of an array as a `T`, and `v.tuple(n)` is
+    the array if it has exactly `n` items. `json.inside(name, result)` adds a field's name
+    to where an error is, for a field that is read in steps:
+    `json.inside("size", size.nth(0))?`.
 - **An error says where.** `json.Error` has a `path` and a `message`, and shows as
   `todos[0].tags[1]: expected a String, found 2`. Each reader adds the field or the index
   it was reading as the error passes through it. Text that is not JSON is an error with
@@ -1861,28 +1897,11 @@ of an array or an object, only on how deep they nest.
 
 **The plan from here** *(planned)*.
 
-- **`derives Json`** writes the impl from a type's fields, so that most types need no more
-  than the word:
-
-  ```
-  struct Todo derives Json { id: Int, text: String, done: Bool, note: Option[String] }
-  ```
-
-  - A struct is an object, with the fields' names as they are written in Ayu. Reading
-    matches them exactly, upper case and lower distinct.
-  - A field of type `Option[T]` may be missing when read, and is written as `null`. Any
-    other field that is missing is an error.
-  - An enum none of whose constructors holds a value is a string: `"Red"`. Any other
-    enum is an object with the constructor in `"type"` and what it holds in `"value"`:
-    the value itself if it holds one (`{"type": "Circle", "value": 1.5}`), and an array
-    if it holds more (`{"type": "Rect", "value": [1.0, 2.0]}`).
-  - `derives Json` is written as that, and is the trait of `std/json`, which the file
-    imports. The impl names the package by its path, whatever name the file imports it
-    under.
-  - A field whose type lacks `Json` is an error at `Json` in `derives`, as for the other
-    derives (§4).
 - **A field under another name** needs a way to say so on the field
   (`@json(name: "created_at")`); the language has attributes only on functions today.
+- **Choices are made on the type, not at the call.** `json.read` takes no options. A type
+  that should refuse fields it does not know, or leave a `None` out when written, will
+  say so where it is declared, with the same attributes.
 - **Speed.** `to_json` and `from_json` go through a `Value`, which is the easy thing to
   write by hand and not the fastest to run. The trait can later gain functions that write
   straight to text and read straight from it, with defaults that go through the `Value`:
@@ -1957,7 +1976,7 @@ shows what makes the language different. The features are then deepened afterwar
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
    `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
    `for` over lists, maps and ranges, `ayu fmt`, and `ayu lint` with its first rules
-   (done). `std/json` (done, §13.6; `derives Json` remains). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
+   (done). `std/json` and `derives Json` (done, §13.6). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
    and lint plugins (§12.4).
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
    for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, arrays, with

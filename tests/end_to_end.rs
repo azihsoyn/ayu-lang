@@ -4346,16 +4346,49 @@ pub fn main() with Stdio {
         compile_err("struct Q derives Show { f: fn() -> Int }")
             .contains("1:18: cannot turn a function (fn() -> Int) into text")
     );
-    assert!(
-        compile_err("struct Q derives Hash { x: Int }")
-            .contains("cannot derive 'Hash'; the traits that can be derived are Eq, Ord and Show")
-    );
+    assert!(compile_err("struct Q derives Hash { x: Int }").contains(
+        "cannot derive 'Hash'; the traits that can be derived are Eq, Ord, Show and Json"
+    ));
     assert!(compile_err("struct Q derives Eq, Eq { x: Int }").contains("'Eq' is derived twice"));
     assert!(
         compile_err(
             "struct Q derives Eq { x: Int }\nimpl Eq for Q { fn eq(self, o: Q) -> Bool = true }"
         )
         .contains("trait 'Eq' is already implemented for type Q (line 1)")
+    );
+}
+
+#[test]
+fn derived_json() {
+    // The package is found by its path, whatever the file calls it, and the
+    // impl's own names do not meet the program's (`json`, `value`, `name`).
+    let out = lines(
+        "import \"std/json\" as j\n\
+         enum Kind derives Eq, Show, Json { Plain, Sized(Int), Named(name: String, value: Option[Int]) }\n\
+         struct Box[T] derives Eq, Show, Json { json: T, value: List[Kind], name: Option[String] }\n\
+         pub fn main() with Stdio {\n\
+           let b = Box { json: 1, value: [Plain, Sized(2), Named(\"n\", None)], name: None }\n\
+           print(j.write(b))\n\
+           let back: Result[Box[Int], j.Error] = j.read(j.write(b))\n\
+           print(\"${back == Ok(b)}\")\n\
+           let bad: Result[Box[Int], j.Error] = j.read(\"{\\\"json\\\": 1, \\\"value\\\": [{\\\"type\\\": \\\"Big\\\"}]}\")\n\
+           print(\"${bad}\")\n\
+         }",
+    );
+    assert_eq!(
+        out,
+        [
+            r#"{"json":1,"value":[{"type":"Plain"},{"type":"Sized","value":2},{"type":"Named","value":{"name":"n","value":null}}],"name":null}"#,
+            "true",
+            r#"Err(value[0].type: expected "Plain", "Sized" or "Named", found "Big")"#,
+        ]
+    );
+    assert!(compile_err("struct Q derives Json { x: Int }").contains(
+        "1:18: `Json` is the trait of the standard package: to derive it, add `import \"std/json\"`"
+    ));
+    assert!(
+        compile_err("import \"std/json\"\nstruct P { x: Int }\nstruct Q derives Json { p: P }")
+            .contains("3:18: type P does not implement trait 'std/json.Json'")
     );
 }
 

@@ -340,14 +340,29 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
     }
     let (it, j) = item(c, i)?
     let derived = match it {
-      StructItem(d) => derive_struct(d)?,
-      EnumItem(d) => derive_enum(d)?,
+      StructItem(d) => derive_struct(d, c.packages)?,
+      EnumItem(d) => derive_enum(d, c.packages)?,
       _ => Nil,
     }
     items = push_all(items.push(it), derived)
     i = skip_semis(c, j)
   }
   Ok(Program { imports: imports.to_list(), items: items.to_list() })
+}
+
+// Parses impls the parser wrote for a file (a derived impl), in which
+// `name.` stands for the package at `path` whatever the file's own imports
+// call it.
+fn parse_written(ts: Array[lexer.Token], src: String, name: String, path: String) -> Result[Program, ParseError] {
+  let c = Cx { ts: ts, src: src, packages: Map.new().insert(name, path) }
+  var i = skip_semis(c, 0)
+  var items: Array[Item] = Array.new()
+  while !at_eof(c, i) {
+    let (methods, j) = impl_decl(c, i)?
+    items = push_all(items, methods)
+    i = skip_semis(c, j)
+  }
+  Ok(Program { imports: Nil, items: items.to_list() })
 }
 
 fn push_all[T](xs: Array[T], ys: List[T]) -> Array[T] =

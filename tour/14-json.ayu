@@ -1,0 +1,49 @@
+// JSON
+//
+// `std/json` reads and writes JSON. A type that `derives Json` can be written
+// with `json.write` and read with `json.read`: a struct is an object with its
+// fields' names, and a field that is an `Option` may be missing.
+//
+// `json.read` has no argument that says what to read. The type its result is
+// used as decides: here, the `List[Todo]` that `load` returns.
+//
+// Reading gives a `Result`, and its error says where the text did not fit.
+// Run the program, then try the Test button: the second test reads text
+// whose third todo has a `done` that is not a Bool.
+
+import "std/json"
+
+struct Todo derives Eq, Show, Json {
+  id: Int
+  text: String
+  done: Bool
+  note: Option[String]
+}
+
+fn load(text: String) -> Result[List[Todo], json.Error] = json.read(text)
+
+pub fn main() with Stdio {
+  let milk = Todo { id: 1, text: "buy milk", done: false, note: None }
+  let call = Todo { id: 2, text: "call \"home\"", done: true, note: Some("after six") }
+  print(json.write([milk, call]))
+  print(json.pretty(call))
+
+  match load("[{\"id\": 3, \"text\": \"sleep\", \"done\": false}]") {
+    Ok(read) => print("read: ${read}")
+    Err(e) => print("not read: ${e}")
+  }
+  match load("[{\"id\": 3, \"text\": \"sleep\", \"done\": \"soon\"}]") {
+    Ok(read) => print("read: ${read}")
+    Err(e) => print("not read: ${e}")
+  }
+}
+
+test "what is written reads back" {
+  let todos = [Todo { id: 1, text: "a", done: true, note: None }]
+  assert_eq(load(json.write(todos)), Ok(todos))
+}
+
+test "an error says where" {
+  let text = "[{\"id\": 1, \"text\": \"a\", \"done\": true}, {\"id\": 2, \"text\": \"b\", \"done\": true}, {\"id\": 3, \"text\": \"c\", \"done\": 0}]"
+  assert_eq(load(text), Err(json.Error { path: "[2].done", message: "expected a Bool, found 0" }))
+}

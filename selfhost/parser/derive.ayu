@@ -3,14 +3,19 @@
 //
 // Each impl is written as Ayu source and parsed, with every span set to the
 // trait's name in the `derives` clause, so that an error in it points there.
+//
+// `Json` is the trait of the standard package `std/json`, which the file
+// imports under any name: the impl names the package by its path.
 
 import "lexer"
 
 // The impls a struct's `derives` clause asks for.
-fn derive_struct(d: StructDecl) -> Result[List[Item], ParseError] {
+fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
   let fields = d.fields.map(fn(f: Field) -> String { f.name })
-  derive_expand(d.name, d.generics, d.derives, fn(trait_name: String) -> String {
-    if trait_name == "Eq" {
+  derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
+    if trait_name == "Json" {
+      struct_json(d, t)
+    } else if trait_name == "Eq" {
       let same = fields.map(fn(f: String) -> String { "self.${f} == other.${f}" })
       let body = if same.len() == 0 {
         "true"
@@ -54,12 +59,14 @@ fn variant_pattern(name: String, n: Int, prefix: String) -> String =
   }
 
 // The impls an enum's `derives` clause asks for.
-fn derive_enum(d: EnumDecl) -> Result[List[Item], ParseError] {
+fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
   // Each variant with its fields' count.
   let variants = d.variants.map(fn(v: Variant) -> (String, Int) { (v.name, v.fields.len()) })
   let several = variants.len() > 1
-  derive_expand(d.name, d.generics, d.derives, fn(trait_name: String) -> String {
-    if trait_name == "Eq" {
+  derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
+    if trait_name == "Json" {
+      enum_json(d, t)
+    } else if trait_name == "Eq" {
       let other = if several {
         ", _ => false"
       } else {
@@ -122,6 +129,130 @@ fn derive_enum(d: EnumDecl) -> Result[List[Item], ParseError] {
   })
 }
 
+// Whether a field's type is written `Option[...]`: such a field may be
+// missing from the JSON.
+fn optional(t: TypeExpr) -> Bool = match t {
+  TNamed(name, _, _) => name == "Option",
+  _ => false,
+}
+
+// Reads the field `name` of the JSON object `of`.
+fn read_field(of: String, name: String, t: TypeExpr) -> String {
+  let how = if optional(t) {
+    "maybe"
+  } else {
+    "field"
+  }
+  "${of}.${how}(\"${name}\")"
+}
+
+// `"A", "B" or "C"`, as the text of a string literal.
+fn one_of(names: List[String]) -> String {
+  let last = names.len() - 1
+  names.enumerate().fold("", fn(out: String, e: (Int, String)) -> String {
+    let (i, name) = e
+    let quoted = "\\\"${name}\\\""
+    if i == 0 {
+      quoted
+    } else if i == last {
+      "${out} or ${quoted}"
+    } else {
+      "${out}, ${quoted}"
+    }
+  })
+}
+
+// `to_json` and `from_json` for a struct: an object with the fields' names.
+fn struct_json(d: StructDecl, t: String) -> String {
+  let written = d.fields.map(fn(f: Field) -> String { "(\"${f.name}\", json.value(self.${f.name}))" })
+  let read = d.fields.map(fn(f: Field) -> String { "${f.name}: ${read_field("v", f.name, f.ty)}?" })
+  let from = if read.len() == 0 {
+    "match v {\n    json.Object(_) => Ok(${d.name} {})\n    _ => json.error(\"expected an object\")\n  }"
+  } else {
+    "Ok(${d.name} { ${read.join(", ")} })"
+  }
+  "fn to_json(self) -> json.Value = json.Object([${written.join(", ")}])\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] = ${from}"
+}
+
+// `to_json` and `from_json` for an enum.
+//
+// An enum none of whose constructors holds a value is a string, the
+// constructor's name. Any other is an object with the name in `"type"` and
+// what the constructor holds in `"value"`: the value itself if it holds
+// one, an object if its values are named, and an array otherwise.
+fn enum_json(d: EnumDecl, t: String) -> String {
+  let names = d.variants.map(fn(v: Variant) -> String { v.name })
+  let plain = d.variants.filter(fn(v: Variant) -> Bool { v.fields.len() > 0 }).len() == 0
+  var write = ""
+  var read = ""
+  for v in d.variants {
+    let name = v.name
+    let n = v.fields.len()
+    let vars = numbered("a", n)
+    if n == 0 {
+      let written = if plain {
+        "json.String(\"${name}\")"
+      } else {
+        "json.Object([(\"type\", json.String(\"${name}\"))])"
+      }
+      write = write + "    ${name} => ${written}\n"
+      read = read + "    if name == \"${name}\" { return Ok(${name}) }\n"
+    } else {
+      // What the constructor holds, as JSON, and each of its values read
+      // from `value`, the JSON of the object's field "value".
+      let named = v.fields.filter(fn(f: (Option[String], TypeExpr)) -> Bool {
+        let (label, _) = f
+        label.is_none()
+      }).len() == 0
+      var held = ""
+      var before = ""
+      var values: List[String] = Nil
+      if named {
+        let pairs = v.fields.zip(vars).map(fn(p: ((Option[String], TypeExpr), String)) -> String {
+          let (f, a) = p
+          let (label, _) = f
+          "(\"${label.unwrap_or("")}\", json.value(${a}))"
+        })
+        values = v.fields.map(fn(f: (Option[String], TypeExpr)) -> String {
+          let (label, ty) = f
+          "json.inside(\"value\", ${read_field("value", label.unwrap_or(""), ty)})?"
+        })
+        held = "json.Object([${pairs.join(", ")}])"
+        before = "let value: json.Value = v.field(\"value\")?"
+      } else if n == 1 {
+        values = v.fields.map(fn(f: (Option[String], TypeExpr)) -> String {
+          let (_, ty) = f
+          "${read_field("v", "value", ty)}?"
+        })
+        held = "json.value(a0)"
+      } else {
+        let items = vars.map(fn(a: String) -> String { "json.value(${a})" })
+        values = numbered("", n).map(fn(i: String) -> String { "json.inside(\"value\", value.nth(${i}))?" })
+        held = "json.Array([${items.join(", ")}])"
+        before = "let all: json.Value = v.field(\"value\")?\n      let value: json.Value = json.inside(\"value\", all.tuple(${n}))?"
+      }
+      write = write + "    ${name}(${vars.join(", ")}) => json.Object([(\"type\", json.String(\"${name}\")), (\"value\", ${held})])\n"
+      read = read + "    if name == \"${name}\" {\n      ${before}\n      return Ok(${name}(${values.join(", ")}))\n    }\n"
+    }
+  }
+  let name_from = if plain {
+    "json.from(v)?"
+  } else {
+    "v.field(\"type\")?"
+  }
+  let unknown = if plain {
+    "json.error"
+  } else {
+    "json.inside(\"type\", json.error"
+  }
+  let close = if plain {
+    ""
+  } else {
+    ")"
+  }
+  "fn to_json(self) -> json.Value = match self {\n${write}  }\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] {\n    let name: String = ${name_from}\n${read}    ${unknown}(\"expected ${one_of(names)}, found \${json.write(name)}\")${close}\n  }"
+}
+
 // A pattern's numbered wildcards (`_0`) as plain `_`.
 fn wild(s: String) -> String {
   let b = s.to_bytes()
@@ -177,33 +308,44 @@ fn derive_escape(s: String) -> String {
 }
 
 // The derivable traits.
-fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Show"
+fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Show" || name == "Json"
 
 // Parses the impl of each derived trait; `write` writes the trait's method.
 fn derive_expand(
   type_name: String,
   generics: List[String],
   derived: List[Name],
-  write: fn(String) -> String,
+  packages: Map[String, String],
+  write: fn(String, String) -> String,
 ) -> Result[List[Item], ParseError] {
   var items: Array[Item] = Array.new()
   var seen: Array[String] = Array.new()
   for d in derived {
     let name = d.text
     if !derivable(name) {
-      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord and Show")
+      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord, Show and Json")
     }
     if has(seen, name) {
       return fail(d.span, "'${name}' is derived twice")
     }
     seen = seen.push(name)
+    let json = name == "Json"
+    if json && packages.values().filter(fn(path: String) -> Bool { path == "std/json" }).len() == 0 {
+      return fail(d.span, "`Json` is the trait of the standard package: to derive it, add `import \"std/json\"`")
+    }
+    // The trait as the impl names it.
+    let trait_name = if json {
+      "json.Json"
+    } else {
+      name
+    }
     let (params, t) = if generics == Nil {
       ("", type_name)
     } else {
-      let bounded = generics.map(fn(g: String) -> String { "${g}: ${name}" })
+      let bounded = generics.map(fn(g: String) -> String { "${g}: ${trait_name}" })
       ("[${bounded.join(", ")}]", "${type_name}[${generics.join(", ")}]")
     }
-    let src = "impl${params} ${name} for ${t} {\n  ${write(name)}\n}\n"
+    let src = "impl${params} ${trait_name} for ${t} {\n  ${write(name, t)}\n}\n"
     let ts = match lexer.lex(src) {
       Ok(ts) => ts,
       Err(e) => return fail(d.span, internal(e.message, src)),
@@ -211,7 +353,12 @@ fn derive_expand(
     let moved = ts.map(fn(t: lexer.Token) -> lexer.Token {
       lexer.Token { tok: t.tok, line: d.span.line, col: d.span.col, start: t.start, end: t.end }
     })
-    match parse_tokens(moved, src) {
+    let parsed = if json {
+      parse_written(moved, src, "json", "std/json")
+    } else {
+      parse_tokens(moved, src)
+    }
+    match parsed {
       Ok(p) => items = push_all(items, p.items),
       Err(e) => return fail(d.span, internal(e.message, src)),
     }

@@ -945,6 +945,14 @@ pub fn read_bytes[T: Json](b: Bytes) -> Result[T, Error] {
 // start")`. Where the value is, `field` and the readers of lists and maps add.
 pub fn error[T](message: String) -> Result[T, Error] = Err(Error { path: "", message: message })
 
+// What was read from the field `name` of a value, with the name added to
+// where an error is: for a field that is read in steps, as
+// `json.inside("size", size.nth(0))` after `let size: json.Value = v.field("size")?`.
+pub fn inside[T](name: String, r: Result[T, Error]) -> Result[T, Error] = match r {
+  Ok(x) => Ok(x)
+  Err(e) => within(key(name), e)
+}
+
 // `x` as a JSON value.
 pub fn value[T: Json](x: T) -> Value = x.to_json()
 
@@ -1034,6 +1042,29 @@ impl Value {
       }
     }
     other => expected("an object", other)
+  }
+
+  // The item at `i` of an array, read as a `T`. A missing item is an error.
+  pub fn nth[T: Json](self, i: Int) -> Result[T, Error] = match self {
+    Array(items) => match items.get(i) {
+      Some(v) => match T.from_json(v) {
+        Ok(x) => Ok(x)
+        Err(e) => within("[${i}]", e)
+      }
+      None => Err(Error { path: "[${i}]", message: "the item is missing" })
+    }
+    other => expected("an array", other)
+  }
+
+  // The array itself, if it has `n` items, no fewer and no more: what is read
+  // item by item with `nth` is checked for its length first.
+  pub fn tuple(self, n: Int) -> Result[Value, Error] = match self {
+    Array(items) => if items.len() == n {
+      Ok(Array(items))
+    } else {
+      Err(Error { path: "", message: "expected an array of ${n} items, found one of ${items.len()}" })
+    }
+    other => expected("an array of ${n} items", other)
   }
 }
 

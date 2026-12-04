@@ -15,6 +15,29 @@ pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
     parse_in(tokens, src, "")
 }
 
+/// Parses items the compiler wrote for a file (a derived impl), in which
+/// `name.` stands for the package at `path` whatever the file's own imports
+/// call it.
+pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> PResult<Program> {
+    let mut p = Parser {
+        src,
+        tokens,
+        pos: 0,
+        no_struct: false,
+        packages: HashMap::from([(name.to_string(), path.to_string())]),
+    };
+    p.skip_semis();
+    let mut items = Vec::new();
+    while p.peek() != &Tok::Eof {
+        items.extend(p.impl_decl()?);
+        p.skip_semis();
+    }
+    Ok(Program {
+        imports: Vec::new(),
+        items,
+    })
+}
+
 /// Parses a file of a package in the module `module` (empty for the main
 /// project). The module's own packages are imported by their directory in
 /// it; [`Import::path`] and qualified names use the full path,
@@ -45,8 +68,8 @@ pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program>
         } else {
             let item = p.item()?;
             let derived = match &item {
-                Item::Struct(s) => crate::derive::for_struct(s)?,
-                Item::Enum(e) => crate::derive::for_enum(e)?,
+                Item::Struct(s) => crate::derive::for_struct(s, &p.packages)?,
+                Item::Enum(e) => crate::derive::for_enum(e, &p.packages)?,
                 _ => Vec::new(),
             };
             items.push(item);

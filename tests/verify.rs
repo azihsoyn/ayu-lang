@@ -559,3 +559,43 @@ pub fn exported(x: Int) -> Int
     let err = run("exported", -1).unwrap_err().to_string();
     assert!(err.contains("precondition failed"), "{err}");
 }
+
+#[test]
+fn the_preludes_contracts_are_known() {
+    let Some(g) = goals(
+        "fn doubled(xs: List[Int]) -> List[Int]
+  ensures result.len() == xs.len()
+= xs.map(fn(x: Int) -> Int { x * 2 })
+fn snoc(xs: List[Int]) -> List[Int]
+  ensures result.len() == xs.len() + 1
+= xs.reverse().append(0)
+fn first(xs: List[Int]) -> Int
+  requires xs.len() > 0
+= match xs.get(0) {
+  Some(v) => v,
+  None => {
+    assert(false)
+    0
+  },
+}
+fn pairs(xs: List[Int], ys: List[Bool]) -> Int
+  requires xs.len() == ys.len()
+  ensures result == xs.len()
+= xs.zip(ys).len()
+fn words(s: String) -> Int
+  ensures result >= 1
+= s.split(\" \").len()
+fn kept(xs: List[Int]) -> Int
+  ensures result == xs.len()
+= xs.filter(fn(x: Int) -> Bool { x > 0 }).len()
+",
+    ) else {
+        return;
+    };
+    let (last, proved) = g.split_last().unwrap();
+    assert!(proved.iter().all(|(_, o)| *o == Outcome::Proved), "{g:?}");
+    assert_eq!(proved.len(), 5);
+    // `filter` may drop elements: only `<=` is known.
+    assert_eq!(last.0, "ensures result == xs.len()");
+    assert!(matches!(last.1, Outcome::Refuted(_)), "{g:?}");
+}

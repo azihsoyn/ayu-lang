@@ -30,7 +30,9 @@ fn list_len[T](xs: List[T]) -> Int {
   n
 }
 
-fn list_reverse[T](xs: List[T]) -> List[T] {
+fn list_reverse[T](xs: List[T]) -> List[T]
+  ensures result.len() == xs.len()
+{
   var out: List[T] = Nil
   var rest = xs
   var going = true
@@ -47,7 +49,12 @@ fn list_reverse[T](xs: List[T]) -> List[T] {
 }
 
 // The element at index `i` (from 0), if there is one.
-fn list_get[T](xs: List[T], i: Int) -> Option[T] {
+fn list_get[T](xs: List[T], i: Int) -> Option[T]
+  ensures match result {
+    Some(_) => 0 <= i && i < xs.len(),
+    None => i < 0 || i >= xs.len(),
+  }
+{
   var k = i
   var rest = xs
   var found: Option[T] = None
@@ -70,7 +77,9 @@ fn list_get[T](xs: List[T], i: Int) -> Option[T] {
 }
 
 // `with e`: `map` needs what `f` needs, so `f` may print, spawn, ...
-fn list_map[T, U, e](xs: List[T], f: fn(T) -> U with e) -> List[U] with e {
+fn list_map[T, U, e](xs: List[T], f: fn(T) -> U with e) -> List[U] with e
+  ensures result.len() == xs.len()
+{
   var out: List[U] = Nil
   var rest = xs
   var going = true
@@ -87,9 +96,13 @@ fn list_map[T, U, e](xs: List[T], f: fn(T) -> U with e) -> List[U] with e {
 }
 
 // `xs` with `x` added at the end.
-fn list_append[T](xs: List[T], x: T) -> List[T] = list_reverse(Cons(x, list_reverse(xs)))
+fn list_append[T](xs: List[T], x: T) -> List[T]
+  ensures result.len() == xs.len() + 1
+  = list_reverse(Cons(x, list_reverse(xs)))
 
-fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] with e {
+fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] with e
+  ensures result.len() <= xs.len()
+{
   var out: List[T] = Nil
   var rest = xs
   var going = true
@@ -109,7 +122,9 @@ fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] with e 
 
 // Pairs of the elements of `xs` and `ys` at the same index, as many as the
 // shorter list has.
-fn list_zip[T, U](xs: List[T], ys: List[U]) -> List[(T, U)] {
+fn list_zip[T, U](xs: List[T], ys: List[U]) -> List[(T, U)]
+  ensures result.len() == if xs.len() < ys.len() { xs.len() } else { ys.len() }
+{
   var out: List[(T, U)] = Nil
   var a = xs
   var b = ys
@@ -128,7 +143,9 @@ fn list_zip[T, U](xs: List[T], ys: List[U]) -> List[(T, U)] {
 }
 
 // Each element with its index: `["a", "b"]` gives `[(0, a), (1, b)]`.
-fn list_enumerate[T](xs: List[T]) -> List[(Int, T)] {
+fn list_enumerate[T](xs: List[T]) -> List[(Int, T)]
+  ensures result.len() == xs.len()
+{
   var out: List[(Int, T)] = Nil
   var rest = xs
   var i = 0
@@ -187,7 +204,9 @@ fn list_join(xs: List[String], sep: String) -> String {
 
 // The parts of `s` between occurrences of `sep`: "a,b,,c" gives "a", "b",
 // "" and "c". An empty `sep` gives `s` alone.
-fn string_split(s: String, sep: String) -> List[String] {
+fn string_split(s: String, sep: String) -> List[String]
+  ensures result.len() >= 1
+{
   if sep == "" {
     return Cons(s, Nil)
   }
@@ -398,7 +417,9 @@ fn char_to_lower(c: Char) -> Char {
 }
 
 // The characters of `s`, decoded from UTF-8.
-fn string_chars(s: String) -> List[Char] {
+fn string_chars(s: String) -> List[Char]
+  ensures result.len() <= s.len()
+{
   var out = Nil
   var i = 0
   let n = s.len()

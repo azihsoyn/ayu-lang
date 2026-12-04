@@ -487,16 +487,21 @@ pub struct SigInfo {
     pub effects: Effects,
 }
 
+/// Compile the prelude's `ensures` as run-time checks instead of trusting
+/// them: set `AYU_CHECK_PRELUDE=1` when building the compiler, and run the
+/// tests, to test the contracts the verifier relies on.
+const CHECK_PRELUDE: bool = option_env!("AYU_CHECK_PRELUDE").is_some();
+
 #[derive(Default)]
 struct Sites {
     list: Vec<Site>,
-    by_pos: HashMap<(usize, usize), u32>,
+    by_pos: HashMap<(u32, usize, usize), u32>,
 }
 
 impl Sites {
     /// Returns the id of the site at `span`, registering it on first use.
     fn id(&mut self, kind: SiteKind, func: &str, text: &str, span: Span) -> u32 {
-        if let Some(&id) = self.by_pos.get(&(span.line, span.col)) {
+        if let Some(&id) = self.by_pos.get(&(span.file, span.line, span.col)) {
             return id;
         }
         self.list.push(Site {
@@ -506,7 +511,7 @@ impl Sites {
             span,
         });
         let id = self.list.len() as u32;
-        self.by_pos.insert((span.line, span.col), id);
+        self.by_pos.insert((span.file, span.line, span.col), id);
         id
     }
 }
@@ -540,6 +545,10 @@ pub struct TFunc {
     /// Contract checks: (site id, condition). Checked at run time.
     pub requires: Vec<(u32, TExpr)>,
     pub ensures: Vec<(u32, TExpr)>,
+    /// The prelude's `ensures`: trusted, not checked. The verifier assumes
+    /// them of calls; they are not compiled, so they cost nothing at run time
+    /// and keep no value alive. (The test suite runs them as checks.)
+    pub trusted: Vec<TExpr>,
     /// The local that holds the return value while `ensures` clauses run.
     pub result_local: Option<u32>,
     /// The name of a `test` block.
@@ -1642,7 +1651,13 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         let base = all_closures.len();
         patch_calls(&mut func.body, &targets);
         shift_closures(&mut func.body, base);
-        for (_, c) in func.requires.iter_mut().chain(func.ensures.iter_mut()) {
+        for c in func
+            .requires
+            .iter_mut()
+            .chain(func.ensures.iter_mut())
+            .map(|(_, c)| c)
+            .chain(func.trusted.iter_mut())
+        {
             patch_calls(c, &targets);
             shift_closures(c, base);
         }
@@ -1666,7 +1681,13 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     funcs.extend(all_closures);
     for f in &mut funcs {
         shift_closures(&mut f.body, n);
-        for (_, c) in f.requires.iter_mut().chain(f.ensures.iter_mut()) {
+        for c in f
+            .requires
+            .iter_mut()
+            .chain(f.ensures.iter_mut())
+            .map(|(_, c)| c)
+            .chain(f.trusted.iter_mut())
+        {
             shift_closures(c, n);
         }
     }
@@ -2090,6 +2111,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         // Contracts see only the parameters (and `result`, in `ensures`).
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
+        let mut trusted_ensures = Vec::new();
         let mut result_local = None;
         for c in &self.decl.contracts {
             let kind = match c.kind {
@@ -2099,7 +2121,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     unreachable!("loop contracts are on loops")
                 }
             };
-            let id = self.sites.id(kind, &self.decl.name, &c.text, c.span);
+            let trusted = self.decl.prelude && kind == SiteKind::Ensures && !CHECK_PRELUDE;
+            let id = if trusted {
+                0
+            } else {
+                self.sites.id(kind, &self.decl.name, &c.text, c.span)
+            };
             self.in_contract = true;
             let cond = if let Some(n) = c.visible_params {
                 // Hide the parameters declared after this one.
@@ -2155,6 +2182,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             self.expect(Types::BOOL, &cond, c.expr.span)?;
             match c.kind {
                 ContractKind::Requires => requires.push((id, cond)),
+                ContractKind::Ensures if trusted => trusted_ensures.push(cond),
                 ContractKind::Ensures => ensures.push((id, cond)),
                 ContractKind::Invariant | ContractKind::Decreases => {}
             }
@@ -2198,6 +2226,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 body: c.body,
                 requires: Vec::new(),
                 ensures: Vec::new(),
+                trusted: Vec::new(),
                 result_local: None,
                 test: None,
                 span: c.span,
@@ -2279,6 +2308,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             body,
             requires,
             ensures,
+            trusted: trusted_ensures,
             result_local,
             test: self.decl.test.clone(),
             span: self.decl.span,

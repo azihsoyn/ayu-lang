@@ -549,6 +549,13 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     text of an `Int` are values with what is known of them (`trim` is no longer than its
     argument, `find` is -1 exactly when the text is absent). Counterexamples are string
     literals: `s = "a\" (x)"`. `<` on strings, and matching on them, are not modeled.
+  - **The prelude's contracts.** The list functions state what they do to lengths
+    (`xs.map(f).len() == xs.len()`, `xs.filter(f).len() <= xs.len()`, `xs.get(i)` is
+    `Some` exactly when `0 <= i < xs.len()`, `s.split(sep).len() >= 1`, ...). These
+    `ensures` are *trusted*: the verifier assumes them of calls, and they are not compiled,
+    so they cost nothing at run time and keep no value alive. The test suite runs them as
+    checks instead (`AYU_CHECK_PRELUDE=1`, in CI), on each function's edge cases. A closure
+    is a value the verifier can pass along (to `map`, say) but not call.
   - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
   - The proved overflow goals are counted, not listed.
   - `ayu build --verify` and `ayu run --verify` verify the program and leave out the
@@ -1701,8 +1708,9 @@ shows what makes the language different. The features are then deepened afterwar
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
    for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, with
    loop invariants and measures; JSON counterexamples; `build --verify` leaves out
-   proved checks). Remaining: closures, `<` on strings, and contracts for the prelude's
-   list functions. `Panic` and `Diverge` become tracked effects.
+   proved checks; trusted contracts for the prelude's list functions). Remaining: calling
+   closures, `<` on strings, contracts for `Map`. `Panic` and `Diverge` become tracked
+   effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.
 13. **The browser**:

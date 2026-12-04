@@ -66,6 +66,9 @@ Programs on the site run in the reader's browser, with the real compiler:
   (Chrome and Edge have it; elsewhere the page says that it cannot run the program).
 - Both happen in a worker (`playground/worker.js`), which the page ends if a program runs
   for more than 5 seconds.
+- A web app (`std/html`) stays running in the worker. The worker sends the page it
+  describes, `theme/playground.js` draws it under the editor (with `draw` of `ayu.js`,
+  after taking out what could run code of its own), and sends the page's events back.
 - `theme/playground.js` turns a code block marked `ayu,run`, and the playground page, into
   an editor with a Run button, and a Test button when the program has `test` blocks. The generator marks the examples whose capabilities a page
   has (`Stdio`, `Random`, `Clock`, `Spawn`).

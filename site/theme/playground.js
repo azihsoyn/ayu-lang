@@ -5,6 +5,9 @@
 // for WebAssembly, and run by the runtime of `ayu build --target web`, both
 // in a worker (playground/worker.js), so a program that never ends can be
 // stopped. Nothing is sent to a server.
+//
+// A web app (`std/html`) keeps running in the worker. Its page is drawn
+// under the editor, and the page's events are sent back to it.
 (function () {
   "use strict";
 
@@ -14,8 +17,9 @@
   // ------------------------------------------------------------ the worker
 
   var worker = null;
-  var current = null; // The run in progress: { id, onLines, finish, timer }.
+  var current = null; // The request in progress: { id, onLines, onPage, finish, timer }.
   var nextId = 1;
+  var appOwner = null; // The editor whose web app the worker is running.
 
   function startWorker() {
     worker = new Worker(new URL("playground/worker.js", root), { type: "module" });
@@ -23,6 +27,7 @@
       var message = event.data;
       if (!current || message.id !== current.id) return;
       if (message.lines) current.onLines(message.lines);
+      if (message.page) current.onPage(message.page);
       if (message.done) end(message.done);
     };
     worker.onerror = function (event) {
@@ -43,15 +48,19 @@
     // The only way to stop a running program is to end its worker.
     worker.terminate();
     worker = null;
+    dropApp();
     end(done);
   }
 
-  /**
-   * Compiles `source` and runs it (`mode` "run") or its tests ("test").
-   * `onLines` gets what is printed, as it goes.
-   */
-  function run(source, mode, onLines) {
-    stop({ status: "stopped" });
+  /** The worker's web app is gone: its page no longer answers. */
+  function dropApp() {
+    var owner = appOwner;
+    appOwner = null;
+    if (owner) owner.appEnded();
+  }
+
+  /** Sends `message` to the worker; resolves with how it was done. */
+  function ask(message, onLines, onPage) {
     if (!worker) startWorker();
     return new Promise(function (finish) {
       var id = nextId++;
@@ -61,8 +70,49 @@
           message: "stopped after " + TIMEOUT_MS / 1000 + " seconds (does a loop never end?)",
         });
       }, TIMEOUT_MS);
-      current = { id: id, onLines: onLines, finish: finish, timer: timer };
-      worker.postMessage({ id: id, source: source, mode: mode });
+      current = { id: id, onLines: onLines, onPage: onPage, finish: finish, timer: timer };
+      message.id = id;
+      worker.postMessage(message);
+    });
+  }
+
+  /**
+   * Compiles `source` and runs it (`mode` "run") or its tests ("test").
+   * `onLines` gets what is printed, as it goes, and `onPage` the page of a
+   * web app. The program replaces the one running.
+   */
+  function run(source, mode, onLines, onPage) {
+    stop({ status: "stopped" });
+    dropApp();
+    return ask({ source: source, mode: mode }, onLines, onPage);
+  }
+
+  // ------------------------------------------------------- a web app's page
+
+  var runtime = null; // playground/ayu.js, which draws a page.
+
+  var BLOCKED_TAGS = /^(script|iframe|frame|object|embed|link|meta|base)$/i;
+  var BLOCKED_VALUE = /^\s*(javascript|vbscript|data):/i;
+
+  /**
+   * The page a program describes, without what could run code of its own: a
+   * link to this page can hold any program, and its page is drawn in this
+   * document. Events reach the program only through `html.on`.
+   */
+  function harmless(nodes) {
+    return nodes.map(function (n) {
+      if (n.text !== undefined) return n;
+      var attrs = {};
+      Object.keys(n.attrs).forEach(function (name) {
+        if (/^(on|srcdoc$)/i.test(name) || BLOCKED_VALUE.test(n.attrs[name])) return;
+        attrs[name] = n.attrs[name];
+      });
+      return {
+        tag: BLOCKED_TAGS.test(n.tag) || !/^[a-z][a-z0-9-]*$/i.test(n.tag) ? "span" : n.tag,
+        attrs: attrs,
+        events: n.events,
+        children: harmless(n.children),
+      };
     });
   }
 
@@ -114,13 +164,61 @@
     bar.appendChild(resetButton);
     bar.appendChild(status);
 
+    var preview = element("div", "ayu-preview");
+    preview.hidden = true;
     var output = element("pre", "ayu-output");
     output.hidden = true;
     box.appendChild(area);
     box.appendChild(bar);
+    box.appendChild(preview);
     box.appendChild(output);
 
     var self = { box: box, bar: bar, onChange: null };
+    var tree = []; // The page the preview shows.
+    var events = Promise.resolve(); // The app handles one event at a time.
+
+    function draw(page) {
+      page = harmless(page);
+      runtime = runtime || import(new URL("playground/ayu.js", root));
+      events = events.then(function () {
+        return runtime.then(function (ayu) {
+          preview.hidden = false;
+          preview.classList.remove("ayu-ended");
+          ayu.draw(preview, tree, page, handle);
+          tree = page;
+        });
+      });
+    }
+
+    /** An event of the preview: the app handles it and draws its next page. */
+    function handle(handler, value) {
+      events = events.then(function () {
+        if (appOwner !== self || current) return null;
+        return ask({ event: { handler: handler, value: value } }, print, draw).then(
+          function (done) {
+            if (done.status === "ok" || done.status === "stopped") return;
+            status.textContent = "stopped";
+            show(done.message + "\n", true);
+            if (appOwner === self) dropApp();
+          },
+        );
+      });
+    }
+
+    function print(lines) {
+      show(lines.join("\n") + "\n", false);
+    }
+
+    function clearPreview() {
+      preview.hidden = true;
+      preview.textContent = "";
+      tree = [];
+    }
+
+    /** The app behind the preview is gone: the page stays, but is not live. */
+    self.appEnded = function () {
+      preview.classList.add("ayu-ended");
+    };
 
     function render() {
       var text = input.value;
@@ -154,13 +252,15 @@
       status.textContent = "running…";
       runButton.disabled = testButton.disabled = true;
       var started = performance.now();
-      run(input.value, mode, function (lines) {
-        show(lines.join("\n") + "\n", false);
-      }).then(function (done) {
+      events = events.then(clearPreview);
+      run(input.value, mode, print, draw).then(function (done) {
         runButton.disabled = testButton.disabled = false;
         var ms = Math.round(performance.now() - started);
         if (done.status === "stopped") {
           status.textContent = "";
+        } else if (done.app) {
+          appOwner = self;
+          status.textContent = "started in " + ms + " ms";
         } else if (done.status === "ok") {
           status.textContent = (mode === "test" ? "tested in " : "ran in ") + ms + " ms";
           if (output.hidden) show("(the program printed nothing)\n", false);
@@ -219,6 +319,8 @@
       output.textContent = "";
       output.hidden = true;
       status.textContent = "";
+      if (appOwner === self) appOwner = null;
+      events = events.then(clearPreview);
       if (self.onChange) self.onChange(source);
     });
 

@@ -12,11 +12,16 @@
 //   "trap"     it stopped another way (division by zero, ...)
 //   "unsupported"  it has threads, and this browser cannot run them
 //
+// A web app (a `main` that returns a `std/html` App) is started, not run to
+// its end: `result.app` is the running app, as `start` of ayu.js gives it
+// without an element to draw in (`app.tree` is its page, and
+// `app.dispatch(handler, value)` handles an event).
+//
 // A program with threads runs under the deterministic scheduler (threads.js):
 // `main` with schedule seed 1, so that it runs the same way every time, and
 // each test with the seeds 1 to `SCHEDULES`, as `ayu test --explore` does.
 
-import { run, AyuFailure } from "./ayu.js";
+import { run, start, AyuFailure } from "./ayu.js";
 import { canRunThreads, hasThreads, runScheduled } from "./threads.js";
 
 /** How many schedules a test with threads is tried with. */
@@ -37,11 +42,16 @@ async function call(wasm, entry, print, seed) {
     }
     return { status: "ok" };
   } catch (e) {
-    return {
-      status: e instanceof AyuFailure ? "failure" : "trap",
-      message: String(e.message ?? e),
-    };
+    return stopped(e);
   }
+}
+
+/** How a run that threw `e` ended. */
+export function stopped(e) {
+  return {
+    status: e instanceof AyuFailure ? "failure" : "trap",
+    message: String(e.message ?? e),
+  };
 }
 
 /**
@@ -63,6 +73,13 @@ export async function play(compile, source, mode, print) {
   // (ayu.js takes the bytes; the scheduler makes many instances of the module.)
   const program = threads ? module : wasm;
   if (!tests) {
+    if (WebAssembly.Module.exports(module).some((e) => e.name === "ayu_dispatch")) {
+      try {
+        return { status: "ok", app: await start(wasm, null, { print }) };
+      } catch (e) {
+        return stopped(e);
+      }
+    }
     return call(program, "main", print, threads ? 1 : undefined);
   }
 

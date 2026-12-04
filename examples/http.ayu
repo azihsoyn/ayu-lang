@@ -7,7 +7,9 @@ struct Request {
   path: String
 }
 
-// Reads up to the blank line that ends the request head.
+// Reads up to the blank line that ends the request head. Adding each chunk
+// copies the head, but it stops at 16 KiB.
+@allow(quadratic_loop)
 fn read_head(conn: Conn) -> Result[String, String] with Net {
   var head = ""
   var done = false

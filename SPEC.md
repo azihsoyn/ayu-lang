@@ -1277,6 +1277,8 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   | L0003 | `unused-function` | a private function that nothing calls | |
   | L0004 | `needless-var` | a `var` that is never assigned after its declaration | `var` → `let` |
   | L0005 | `unused-capability` | a capability in `with` that the body never uses | drop it from `with` |
+  | L0006 | `n-plus-one` | a call that uses `Net`, made for each element of a collection | |
+  | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or `s = s + ...` on a `String` | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
@@ -1284,6 +1286,19 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   `unused-capability` is the least-privilege rule: a function should ask only for what it
   needs, so that `ayu caps` and dependency budgets (§13.2) stay tight. Fixing one function
   can let its callers drop the capability too; `--fix` repeats until nothing changes.
+- **Performance rules** read cost from what the compiler already knows, without running
+  the program. Capabilities say which calls reach the network: `n-plus-one` reports a
+  call to a function that needs `Net` in the body of a `for` over a list, an array, a
+  map or a range, and `map`, `filter`, `fold` and the like given a function that needs
+  `Net`, since each makes one round trip per element where one request for all of
+  them might do. `while` loops and `for` over channels are left alone, as reading a
+  connection or serving one request per iteration is what they are for. Types say which
+  operations take linear time: `quadratic-loop` reports `get(i)`, `len()` and `append` on
+  a `List` and `s = s + ...` on a `String` inside any loop, and suggests an `Array`, a
+  `len()` computed once, `Cons` with one `reverse()`, or `join`. These are hints, not
+  proofs (a loop may run only a few times), so they warn, and `@allow` keeps a case that
+  is known to be small, with a comment saying why. Traces will check the same patterns
+  in a running program and report the ones that actually cost (§12.7).
 
 ### 12.4 Plugins (extending `lint` and `test`)
 

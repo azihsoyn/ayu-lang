@@ -190,3 +190,64 @@ fn capabilities_through_packages_count_as_used() {
     );
     assert_eq!(found(&dir), []);
 }
+
+#[test]
+fn performance_rules() {
+    let src = std::fs::read_to_string("tests/data/perf_lint.ayu").unwrap();
+    let dir = project("perf", &src, None);
+    // `fine` reads its list's length once and indexes an Array: nothing.
+    assert_eq!(
+        found(&dir),
+        [
+            (14, 14, "quadratic_loop"),
+            (14, 22, "n_plus_one"),
+            (19, 57, "n_plus_one"),
+            (24, 15, "quadratic_loop"),
+            (25, 29, "quadratic_loop"),
+            (37, 5, "quadratic_loop"),
+        ]
+    );
+    let findings = lint::lint(&dir).unwrap();
+    assert!(findings[1].message.contains("'load' uses Net"));
+    assert!(findings[2].message.contains("`map` makes a network call"));
+    assert!(
+        findings[5]
+            .message
+            .contains("`s = s + ...` copies all of 's'")
+    );
+
+    // A `while` loop reading a connection is not N+1, and `@allow` keeps a
+    // small loop.
+    let dir = project(
+        "perf-quiet",
+        "\
+fn drain(c: Conn) -> Int with Net {
+  var n = 0
+  var going = true
+  while going {
+    match c.read() {
+      Ok(s) => {
+        n = n + s.len()
+        going = s != \"\"
+      }
+      Err(_) => going = false,
+    }
+  }
+  n
+}
+
+@allow(quadratic_loop)
+fn small(xs: List[Int]) -> String {
+  var s = \"\"
+  for x in xs {
+    s = s + \"${x}\"
+  }
+  s
+}
+
+pub fn main() with Stdio = print(small([1]))
+",
+        None,
+    );
+    assert_eq!(found(&dir), [(1, 1, "unused_function")]);
+}

@@ -848,6 +848,14 @@ enum Head {
     Adt(usize),
 }
 
+/// What `Type.name(args)` is called on: a type parameter (or what it
+/// stands for in an instance), or a named type.
+#[derive(Clone, Copy)]
+enum SelfType {
+    Ty(Ty),
+    Head(Head),
+}
+
 impl Head {
     fn of(types: &Types, ty: Ty) -> Option<Head> {
         Some(match types.kind(ty) {
@@ -3320,23 +3328,50 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         has_self.then_some(fi)
     }
 
-    /// `Type.name(args)`: an associated function (one without `self`).
-    fn assoc_fn(&self, type_name: &str, name: &str) -> Option<usize> {
-        let head = match type_name {
-            "Int" => Head::Int,
-            "Float" => Head::Float,
-            "Char" => Head::Char,
-            "Bool" => Head::Bool,
-            "String" => Head::Str,
-            _ => Head::Adt(*find(&self.g.type_names, &self.decl.package, type_name)?),
+    /// `Type.name(args)`: an associated function (one without `self`), and
+    /// the type it is called on when that is a type parameter (`T.make(n)`
+    /// with `T: Make`, or `Self.make(n)` in a trait): the trait's function,
+    /// with `Self` bound to it, until the parameter is a concrete type.
+    fn assoc_fn(&self, type_name: &str, name: &str) -> Option<(usize, SelfType)> {
+        let (fi, param) = match self.decl.generics.iter().position(|g| g == type_name) {
+            Some(j) => {
+                let ty = *self.type_args.get(j)?;
+                let fi = match self.types.kind(ty) {
+                    TyKind::Param(p) => self.bounds.get(*p as usize)?.iter().find_map(|&ti| {
+                        self.g.traits[ti]
+                            .methods
+                            .iter()
+                            .find(|(m, _)| m == name)
+                            .map(|(_, fi)| *fi)
+                    })?,
+                    _ => *self
+                        .g
+                        .methods
+                        .get(&(Head::of(self.types, ty)?, name.to_string()))?,
+                };
+                (fi, SelfType::Ty(ty))
+            }
+            None => {
+                let head = match type_name {
+                    "Int" => Head::Int,
+                    "Float" => Head::Float,
+                    "Char" => Head::Char,
+                    "Bool" => Head::Bool,
+                    "String" => Head::Str,
+                    _ => Head::Adt(*find(&self.g.type_names, &self.decl.package, type_name)?),
+                };
+                (
+                    *self.g.methods.get(&(head, name.to_string()))?,
+                    SelfType::Head(head),
+                )
+            }
         };
-        let fi = *self.g.methods.get(&(head, name.to_string()))?;
         let has_self = self.g.sigs[fi]
             .decl
             .owner
             .as_ref()
             .is_some_and(|o| o.has_self);
-        (!has_self).then_some(fi)
+        (!has_self).then_some((fi, param))
     }
 
     /// A call of the user function `fi` with checked arguments (an operator
@@ -4093,10 +4128,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Method(obj, method, args)
                 if let ExprKind::Ctor(type_name, none) = &obj.kind
                     && none.is_empty()
-                    && let Some(fi) = self.assoc_fn(type_name, method) =>
+                    && let Some((fi, on)) = self.assoc_fn(type_name, method) =>
             {
+                let mut targs: Vec<Ty> = (0..self.g.sigs[fi].decl.generics.len())
+                    .map(|_| self.fresh())
+                    .collect();
+                // A trait's function (a default one, or one of a type
+                // parameter's bound): its `Self` is the type it is called on.
+                if self.g.sigs[fi]
+                    .decl
+                    .generics
+                    .first()
+                    .is_some_and(|g| g == "Self")
+                {
+                    targs[0] = match on {
+                        SelfType::Ty(ty) => ty,
+                        SelfType::Head(Head::Adt(a)) => self.instantiate_adt(a).1,
+                        SelfType::Head(Head::Int) => Types::INT,
+                        SelfType::Head(Head::Float) => Types::FLOAT,
+                        SelfType::Head(Head::Char) => Types::CHAR,
+                        SelfType::Head(Head::Bool) => Types::BOOL,
+                        SelfType::Head(Head::Str) => Types::STRING,
+                        SelfType::Head(Head::Unit) => Types::UNIT,
+                    };
+                }
                 let sig = &self.g.sigs[fi];
-                let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
                 let (sparams, sret) = (sig.params.clone(), sig.ret);
                 let params: Vec<Ty> = sparams
                     .iter()
@@ -4112,6 +4168,27 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
                     ret,
                 )
+            }
+            // `T.name(args)` on a type parameter none of whose bounds has it.
+            ExprKind::Method(obj, method, _)
+                if let ExprKind::Ctor(t, none) = &obj.kind
+                    && none.is_empty()
+                    && self.decl.generics.contains(t) =>
+            {
+                let has = self
+                    .g
+                    .traits
+                    .iter()
+                    .find(|tr| tr.methods.iter().any(|(m, _)| m == method))
+                    .map(|tr| tr.name.clone());
+                let hint = match has {
+                    Some(tr) => format!("; to call it, bound the type parameter: `[{t}: {tr}]`"),
+                    None => String::new(),
+                };
+                return self.err(
+                    span,
+                    format!("type parameter {t} has no function '{method}'{hint}"),
+                );
             }
             ExprKind::Method(obj, method, args) => {
                 let obj = self.expr(obj)?;

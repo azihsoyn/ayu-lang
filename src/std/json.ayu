@@ -61,51 +61,96 @@ impl Show for Value {
 pub fn write[T: Json](x: T) -> String = text(x.to_json())
 
 // `x` as JSON text for people: one item per line, indented by two spaces.
-pub fn pretty[T: Json](x: T) -> String = pretty_at(x.to_json(), "")
+pub fn pretty[T: Json](x: T) -> String = finish(emit(Bytes.new(), x.to_json(), 0))
 
-fn text(v: Value) -> String = match v {
-  Null => "null"
-  Bool(b) => "${b}"
-  Int(n) => "${n}"
-  Float(x) => float_text(x)
-  String(s) => quote(s)
-  Array(items) => "[" + items.map(fn(x: Value) -> String { text(x) }).join(",") + "]"
-  Object(fields) => "{" + fields.map(fn(f: (String, Value)) -> String { quote(f.0) + ":" + text(f.1) }).join(",") + "}"
+fn text(v: Value) -> String = finish(emit(Bytes.new(), v, -1))
+
+// The text is built as bytes, each written once, so that writing takes time
+// in proportion to what is written.
+fn finish(out: Bytes) -> String = match out.decode_utf8() {
+  Some(s) => s
+  None => ""
 }
 
-fn pretty_at(v: Value, indent: String) -> String {
-  let inner = indent + "  "
-  match v {
-    Array(Nil) => "[]"
-    Object(Nil) => "{}"
-    Array(items) => "[\n" + items.map(fn(x: Value) -> String { inner + pretty_at(x, inner) }).join(",\n") + "\n" + indent + "]"
-    Object(fields) => "{\n" + fields.map(fn(f: (String, Value)) -> String { inner + quote(f.0) + ": " + pretty_at(f.1, inner) }).join(",\n") + "\n" + indent + "}"
-    other => text(other)
+// Writes `v` after `out`. `depth` is how far in the value is, for the
+// indentation, or -1 to write without spaces.
+fn emit(out: Bytes, v: Value, depth: Int) -> Bytes = match v {
+  Null => put(out, "null")
+  Bool(b) => put(out, if b { "true" } else { "false" })
+  Int(n) => put(out, "${n}")
+  Float(x) => put(out, float_text(x))
+  String(s) => put_quoted(out, s)
+  Array(Nil) => put(out, "[]")
+  Object(Nil) => put(out, "{}")
+  Array(items) => {
+    var o = out.push(91)
+    var first = true
+    for x in items {
+      o = emit(line(if first { o } else { o.push(44) }, inner(depth)), x, inner(depth))
+      first = false
+    }
+    line(o, depth).push(93)
+  }
+  Object(fields) => {
+    var o = out.push(123)
+    var first = true
+    for f in fields {
+      o = put_quoted(line(if first { o } else { o.push(44) }, inner(depth)), f.0).push(58)
+      o = emit(if depth < 0 { o } else { o.push(32) }, f.1, inner(depth))
+      first = false
+    }
+    line(o, depth).push(125)
   }
 }
+
+fn inner(depth: Int) -> Int = if depth < 0 { depth } else { depth + 1 }
+
+// A new line indented for `depth`, or nothing when writing without spaces.
+fn line(out: Bytes, depth: Int) -> Bytes {
+  if depth < 0 {
+    return out
+  }
+  var o = out.push(10)
+  for k in 0..depth * 2 {
+    o = o.push(32)
+  }
+  o
+}
+
+fn put(out: Bytes, s: String) -> Bytes = out.concat(s.to_bytes())
 
 // JSON has no NaN and no infinity: they are written as null, as JavaScript does.
 fn float_text(x: Float) -> String =
   if x != x || x - x != 0.0 { "null" } else { "${x}" }
 
-fn quote(s: String) -> String =
-  if plain(s) { "\"" + s + "\"" } else { "\"" + s.chars().map(fn(c: Char) -> String { escape(c) }).join("") + "\"" }
-
-// True if the text can be written between quotes as it is.
-fn plain(s: String) -> Bool =
-  s.to_bytes().fold(true, fn(ok: Bool, c: Int) -> Bool { ok && c >= 32 && c != 34 && c != 92 })
-
-fn escape(c: Char) -> String = match c {
-  '"' => "\\\""
-  '\\' => "\\\\"
-  '\n' => "\\n"
-  '\r' => "\\r"
-  '\t' => "\\t"
-  c if c.to_int() < 32 => "\\u00" + hex_digit(c.to_int() / 16) + hex_digit(c.to_int() % 16)
-  c => "${c}"
+// The text between quotes, escaping what JSON requires: the quote, the
+// backslash and the characters below U+0020.
+fn put_quoted(out: Bytes, s: String) -> Bytes {
+  let b = s.to_bytes()
+  var o = out.push(34)
+  var i = 0
+  while i < b.len() {
+    let c = byte(b, i)
+    if c == 34 || c == 92 {
+      o = o.push(92).push(c)
+    } else if c >= 32 {
+      o = o.push(c)
+    } else if c == 10 {
+      o = o.push(92).push(110)
+    } else if c == 13 {
+      o = o.push(92).push(114)
+    } else if c == 9 {
+      o = o.push(92).push(116)
+    } else {
+      o = put(o, "\\u00").push(hex_digit(c / 16)).push(hex_digit(c % 16))
+    }
+    i = i + 1
+  }
+  o.push(34)
 }
 
-fn hex_digit(n: Int) -> String = "0123456789abcdef".slice(n, n + 1)
+// The byte of the hexadecimal digit for `n`.
+fn hex_digit(n: Int) -> Int = if n < 10 { 48 + n } else { 87 + n }
 
 // ---------------------------------------------------------------- parsing
 
@@ -570,9 +615,13 @@ fn within[T](part: String, e: Error) -> Result[T, Error] {
   Err(Error { path: path, message: e.message })
 }
 
-fn find(fields: List[(String, Value)], name: String) -> Option[Value] = match fields {
-  Nil => None
-  Cons(f, rest) => if f.0 == name { Some(f.1) } else { find(rest, name) }
+fn find(fields: List[(String, Value)], name: String) -> Option[Value] {
+  for f in fields {
+    if f.0 == name {
+      return Some(f.1)
+    }
+  }
+  None
 }
 
 impl Value {
@@ -656,17 +705,26 @@ impl Json for String {
 impl[T: Json] Json for List[T] {
   fn to_json(self) -> Value = Array(self.map(fn(x: T) -> Value { x.to_json() }))
   fn from_json(v: Value) -> Result[List[T], Error] = match v {
-    Array(items) => read_items(items, 0, [])
+    Array(items) => read_items(items)
     other => expected("an array", other)
   }
 }
 
-fn read_items[T: Json](items: List[Value], i: Int, done: List[T]) -> Result[List[T], Error] = match items {
-  Nil => Ok(done.reverse())
-  Cons(x, rest) => match T.from_json(x) {
-    Ok(item) => read_items(rest, i + 1, Cons(item, done))
-    Err(e) => within("[${i}]", e)
+fn read_items[T: Json](items: List[Value]) -> Result[List[T], Error] {
+  var done: List[T] = []
+  var i = 0
+  for x in items {
+    match T.from_json(x) {
+      Ok(item) => {
+        done = Cons(item, done)
+      }
+      Err(e) => {
+        return within("[${i}]", e)
+      }
+    }
+    i = i + 1
   }
+  Ok(done.reverse())
 }
 
 // `None` is null.
@@ -688,15 +746,22 @@ impl[T: Json] Json for Option[T] {
 impl[T: Json] Json for Map[String, T] {
   fn to_json(self) -> Value = Object(self.entries().map(fn(e: (String, T)) -> (String, Value) { (e.0, e.1.to_json()) }))
   fn from_json(v: Value) -> Result[Map[String, T], Error] = match v {
-    Object(fields) => read_fields(fields, Map.new())
+    Object(fields) => read_fields(fields)
     other => expected("an object", other)
   }
 }
 
-fn read_fields[T: Json](fields: List[(String, Value)], done: Map[String, T]) -> Result[Map[String, T], Error] = match fields {
-  Nil => Ok(done)
-  Cons(f, rest) => match T.from_json(f.1) {
-    Ok(x) => read_fields(rest, done.insert(f.0, x))
-    Err(e) => within(f.0, e)
+fn read_fields[T: Json](fields: List[(String, Value)]) -> Result[Map[String, T], Error] {
+  var done: Map[String, T] = Map.new()
+  for f in fields {
+    match T.from_json(f.1) {
+      Ok(x) => {
+        done = done.insert(f.0, x)
+      }
+      Err(e) => {
+        return within(f.0, e)
+      }
+    }
   }
+  Ok(done)
 }

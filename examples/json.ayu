@@ -153,3 +153,29 @@ test "JSON whose shape is not known is a Value" {
   assert_eq(json.write(Map.new().insert("b", 2).insert("a", 1)), "{\"a\":1,\"b\":2}")
   assert_eq(json.write([Some(1.5), None]), "[1.5,null]")
 }
+
+test "text for people" {
+  assert_eq(json.pretty([Some(1), None]), "[\n  1,\n  null\n]")
+  let nested: Result[json.Value, json.Error] = json.parse("{\"a\": [], \"b\": {\"c\": [1]}}")
+  assert_eq(json.pretty(got(nested)), "{\n  \"a\": [],\n  \"b\": {\n    \"c\": [\n      1\n    ]\n  }\n}")
+}
+
+// Long arrays and objects are read in a loop, and written in time in
+// proportion to their size.
+test "a long array and a wide object" {
+  var numbers: List[Int] = []
+  var fields: Map[String, Int] = Map.new()
+  for i in 0..200000 {
+    numbers = Cons(i, numbers)
+  }
+  for i in 0..20000 {
+    fields = fields.insert("k${i}", i)
+  }
+  let back: Result[List[Int], json.Error] = json.read(json.write(numbers))
+  assert(got(back) == Some(numbers))
+  let wide: Result[Map[String, Int], json.Error] = json.read(json.write(fields))
+  match wide {
+    Ok(m) => assert_eq(m.len(), 20000)
+    Err(e) => assert_eq("${e}", "")
+  }
+}

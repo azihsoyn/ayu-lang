@@ -1,0 +1,46 @@
+// Structs, enums and match
+//
+// A `struct` has named fields. An `enum` is one of several variants, each
+// with its own fields.
+//
+// `match` takes a value apart. It must cover every case: delete the `Empty`
+// arm of `area` and the compiler names the value no arm matches.
+//
+// Types and constructors start with an upper-case letter, values and
+// functions with a lower-case one. The compiler holds you to it, so a name
+// always shows what it is.
+
+struct Point {
+  x: Int
+  y: Int
+}
+
+enum Shape {
+  Circle(center: Point, r: Int)
+  Rect(top_left: Point, w: Int, h: Int)
+  Empty
+}
+
+fn area(s: Shape) -> Int =
+  match s {
+    Circle(_, r) => 314 * r * r / 100
+    Rect(_, w, h) if w == h => w * w
+    Rect(_, w, h) => w * h
+    Empty => 0
+  }
+
+fn name(s: Shape) -> String =
+  match s {
+    Circle(p, _) if p.x == 0 && p.y == 0 => "a circle at the origin"
+    Circle(_, _) => "a circle"
+    Rect(_, _, _) => "a rectangle"
+    Empty => "nothing"
+  }
+
+pub fn main() with Stdio {
+  let origin = Point { x: 0, y: 0 }
+  let shapes = [Circle(origin, 10), Rect(Point { x: 1, y: 2 }, 3, 4), Empty]
+  for s in shapes {
+    print("${name(s)} with area ${area(s)}")
+  }
+}

@@ -1,0 +1,25 @@
+// Typed holes
+//
+// `?name` stands for code that is not written yet. The program still
+// compiles, and runs until it reaches the hole.
+//
+// Run this: `abs(3)` works, because it never reaches `?negate`. Now add
+// `print(abs(-3))` to `main`: the program stops at the hole and says where.
+// Then fill it in: replace `?negate` with `-x`.
+//
+// A hole has a type, taken from where it stands, and the contracts around it
+// say what the missing code must do. On your machine, `ayu check` reports
+// that for every hole (as JSON with `--json`), and `ayu fill` has a model
+// write the code and keeps a try only if the contracts are proved. Because
+// capabilities are part of the signature, what is filled in can never do
+// more than the signature allows.
+
+fn abs(x: Int) -> Int
+  ensures result >= 0
+{
+  if x < 0 { ?negate } else { x }
+}
+
+pub fn main() with Stdio {
+  print(abs(3))
+}

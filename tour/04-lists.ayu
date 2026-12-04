@@ -1,0 +1,40 @@
+// Lists, closures and pipes
+//
+// `[1, 2, 3]` is a `List`. `fn(x) { ... }` is a closure: a function written
+// where it is used, which can use the values around it (`limit` below).
+//
+// `x |> f(a)` means `f(x, a)`, so a chain of steps reads from top to bottom.
+// A line that starts with `|>` or `.method` continues the line before.
+//
+// Generic functions take type parameters in square brackets: `largest[T: Ord]`
+// works for any type that can be ordered.
+
+fn squares(xs: List[Int]) -> List[Int] = xs.map(fn(x) { x * x })
+
+fn largest[T: Ord](xs: List[T], start: T) -> T =
+  xs.fold(start, fn(best: T, x: T) -> T { if x > best { x } else { best } })
+
+fn show(xs: List[Int], label: String) -> String = "${label}: ${xs}"
+
+pub fn main() with Stdio {
+  let numbers = [3, 1, 4, 1, 5, 9, 2, 6]
+  let limit = 4
+
+  let small = numbers.filter(fn(x) { x < limit })
+  print(show(small, "below ${limit}"))
+
+  let total = numbers
+    .filter(fn(x) { x % 2 == 0 })
+    .map(fn(x) { x * 10 })
+    .fold(0, fn(sum: Int, x: Int) -> Int { sum + x })
+  print("even numbers, times ten, added up: ${total}")
+
+  print(numbers |> squares |> show("squares"))
+  print("largest: ${largest(numbers, 0)}, ${largest(["pear", "fig", "apple"], "")}")
+
+  for (i, x) in numbers.enumerate() {
+    if i < 3 {
+      print("numbers[${i}] = ${x}")
+    }
+  }
+}

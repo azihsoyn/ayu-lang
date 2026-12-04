@@ -1,0 +1,61 @@
+// Concurrency
+//
+// `spawn f(x)` runs the call on its own thread and gives a `Task`;
+// `task.join()` waits for its result. Tasks talk through channels: `send`
+// waits while the channel is full, `recv` while it is empty.
+//
+// A task never outlives the code that started it. A function waits for the
+// tasks it spawned before it returns, and `school { ... }` does the same for
+// part of a function. So a signature tells the whole story: without `Spawn`,
+// a function leaves nothing running.
+//
+// Values are immutable, and a `var` cannot be captured by a task, so tasks
+// cannot race on shared data.
+//
+// Threads do not run in this page yet. On your machine:
+//
+//     ayu run tour/12-concurrency.ayu
+//     ayu test tour/12-concurrency.ayu --explore 100
+//
+// The second runs the tests under a deterministic scheduler and tries 100
+// interleavings of the threads. A failure prints its seed, and running that
+// seed again replays it exactly.
+
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+fn produce(out: Chan[Int], n: Int) with Spawn {
+  for i in 1..=n {
+    out.send(i * i)
+  }
+  out.close()
+}
+
+fn sum_of_squares(n: Int) -> Int with Spawn {
+  let squares = chan(4)
+  spawn produce(squares, n)
+  var total = 0
+  for v in squares {
+    total = total + v
+  }
+  total
+}
+
+pub fn main() with Stdio, Spawn {
+  let total = school {
+    let a = spawn fib(20)
+    let b = spawn fib(21)
+    a.join() + b.join()
+  }
+  print(total)               // fib(22) = 17711
+  print(sum_of_squares(100)) // 338350
+}
+
+test "the two halves add up" with Spawn {
+  let a = spawn fib(10)
+  let b = spawn fib(11)
+  assert_eq(a.join() + b.join(), fib(12))
+}
+
+test "squares arrive in order and the channel closes" with Spawn {
+  assert_eq(sum_of_squares(10), 385)
+}

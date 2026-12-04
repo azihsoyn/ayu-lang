@@ -58,6 +58,16 @@ jobs:
           cargo fmt --check -p ayu-bench
           cargo clippy --all-targets --locked -p ayu-bench
           cargo test --locked -p ayu-bench
+      - name: Run the tour's lessons (tour)
+        # The lessons are the site's tour. Each must run, pass its tests and be
+        # formatted, so a change to the language cannot leave one out of date.
+        run: |
+          cargo run --quiet --locked -- fmt --check tour
+          for f in tour/*.ayu; do
+            echo "== $f"
+            cargo run --quiet --locked -- run "$f"
+            cargo run --quiet --locked -- test "$f" --explore 20
+          done
       - name: Site generator (site/gen)
         run: |
           cargo fmt --check -p ayu-site-gen

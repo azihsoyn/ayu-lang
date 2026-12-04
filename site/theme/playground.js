@@ -46,8 +46,11 @@
     end(done);
   }
 
-  /** Compiles and runs `source`. `onLines` gets what it prints, as it goes. */
-  function run(source, onLines) {
+  /**
+   * Compiles `source` and runs it (`mode` "run") or its tests ("test").
+   * `onLines` gets what is printed, as it goes.
+   */
+  function run(source, mode, onLines) {
     stop({ status: "stopped" });
     if (!worker) startWorker();
     return new Promise(function (finish) {
@@ -59,7 +62,7 @@
         });
       }, TIMEOUT_MS);
       current = { id: id, onLines: onLines, finish: finish, timer: timer };
-      worker.postMessage({ id: id, source: source });
+      worker.postMessage({ id: id, source: source, mode: mode });
     });
   }
 
@@ -100,11 +103,14 @@
 
     var bar = element("div", "ayu-bar");
     var runButton = element("button", "ayu-run", "Run");
+    var testButton = element("button", "ayu-test", "Test");
     var resetButton = element("button", "ayu-reset", "Reset");
     var status = element("span", "ayu-status");
-    runButton.type = resetButton.type = "button";
+    runButton.type = testButton.type = resetButton.type = "button";
+    testButton.title = "Run the test blocks";
     runButton.title = "Run (Ctrl+Enter)";
     bar.appendChild(runButton);
+    bar.appendChild(testButton);
     bar.appendChild(resetButton);
     bar.appendChild(status);
 
@@ -123,6 +129,8 @@
       var html = highlight(shown);
       if (html === null) code.textContent = shown;
       else code.innerHTML = html;
+      // Test is offered when there is a test to run.
+      testButton.hidden = !/^\s*test\s+"/m.test(text);
     }
 
     // The textarea lies over the code, so its text must be set the same way.
@@ -140,24 +148,26 @@
       output.scrollTop = output.scrollHeight;
     }
 
-    function execute() {
+    function execute(mode) {
       output.textContent = "";
       output.hidden = true;
       status.textContent = "running…";
-      runButton.disabled = true;
+      runButton.disabled = testButton.disabled = true;
       var started = performance.now();
-      run(input.value, function (lines) {
+      run(input.value, mode, function (lines) {
         show(lines.join("\n") + "\n", false);
       }).then(function (done) {
-        runButton.disabled = false;
+        runButton.disabled = testButton.disabled = false;
         var ms = Math.round(performance.now() - started);
         if (done.status === "stopped") {
           status.textContent = "";
         } else if (done.status === "ok") {
-          status.textContent = "ran in " + ms + " ms";
+          status.textContent = (mode === "test" ? "tested in " : "ran in ") + ms + " ms";
           if (output.hidden) show("(the program printed nothing)\n", false);
         } else {
-          status.textContent = done.status === "error" ? "did not compile" : "stopped";
+          var tested = mode === "test" && done.status === "failure";
+          status.textContent =
+            done.status === "error" ? "did not compile" : tested ? "tests failed" : "stopped";
           show(done.message + "\n", true);
         }
       });
@@ -182,7 +192,7 @@
     input.addEventListener("keydown", function (event) {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
-        execute();
+        execute("run");
       } else if (event.key === "Tab" && !event.shiftKey && !event.altKey) {
         // Two spaces, as `ayu fmt` indents. Escape leaves the editor first,
         // so the keyboard can still move past it.
@@ -192,7 +202,12 @@
         input.blur();
       }
     });
-    runButton.addEventListener("click", execute);
+    runButton.addEventListener("click", function () {
+      execute("run");
+    });
+    testButton.addEventListener("click", function () {
+      execute("test");
+    });
     resetButton.addEventListener("click", function () {
       self.set(source);
       output.textContent = "";

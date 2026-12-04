@@ -1,0 +1,51 @@
+// Contracts
+//
+// `requires` says what a function needs from its caller, and `ensures` what
+// it promises in return (`result` is the value it returns). A condition on
+// one parameter can sit on the parameter itself, with `where`.
+//
+// Here the contracts are checked as the program runs. Change the last line
+// to `print(average(3, 0))`, or make `clamp` return `x` without looking, and
+// the failure says which clause broke and who broke it: the caller for
+// `requires`, the function for `ensures`.
+//
+// On your machine, `ayu check --verify` proves contracts before the program
+// runs, with an SMT solver, and shows values that break one it cannot prove.
+// It also proves that the arithmetic does not overflow: that is why `sum_to`
+// bounds `n`. Without `n <= 1000000` the verifier answers that `i * (i + 1)`
+// might overflow, "e.g. when n = 3037000500". `ayu build --verify` then
+// leaves the proved checks out of the program.
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+  ensures lo <= result && result <= hi
+{
+  if x < lo {
+    return lo
+  }
+  if x > hi { hi } else { x }
+}
+
+fn average(total: Int, count: Int where count > 0) -> Int = total / count
+
+fn sum_to(n: Int where n >= 0 && n <= 1000000) -> Int
+  ensures result == n * (n + 1) / 2
+{
+  var i = 0
+  var s = 0
+  while i < n
+    invariant 0 <= i && i <= n
+    invariant s == i * (i + 1) / 2
+    decreases n - i
+  {
+    i = i + 1
+    s = s + i
+  }
+  s
+}
+
+pub fn main() with Stdio {
+  print(clamp(50, 0, 10))
+  print(sum_to(100))
+  print(average(sum_to(100), 100))
+}

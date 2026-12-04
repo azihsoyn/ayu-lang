@@ -1,0 +1,33 @@
+// Tests
+//
+// A `test` block sits next to the code it tests. `assert` and `assert_eq`
+// stop the test when they do not hold, and `assert_eq` shows both sides.
+// A normal build leaves tests out.
+//
+// Press **Test** to run them. Then change `55` to `54`, or break `fib`, and
+// see which tests fail and what they report.
+
+fn fib(n: Int where n >= 0) -> Int =
+  if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+fn fibs(n: Int) -> List[Int] = (0..n).to_list().map(fn(i) { fib(i) })
+
+pub fn main() with Stdio {
+  print("${fibs(10)}")
+}
+
+test "small numbers" {
+  assert_eq(fib(0), 0)
+  assert_eq(fib(1), 1)
+  assert_eq(fib(2), 1)
+}
+
+test "the tenth" {
+  assert_eq(fib(10), 55)
+}
+
+test "each is the sum of the two before" {
+  for n in 2..20 {
+    assert_eq(fib(n), fib(n - 1) + fib(n - 2))
+  }
+}

@@ -1,0 +1,36 @@
+// Option, Result and ?
+//
+// There is no null and there are no exceptions. A value that may be missing
+// is an `Option`: `Some(value)` or `None`. A step that may fail returns a
+// `Result`: `Ok(value)` or `Err(error)`.
+//
+// `?` after an expression takes the value out of `Ok` (or `Some`), or returns
+// the `Err` (or `None`) from the function at once. `total` below stops at the
+// first text that is not a number.
+
+fn parse(text: String) -> Result[Int, String] =
+  match text.trim().to_int() {
+    Some(n) => Ok(n)
+    None => Err("'${text}' is not a number")
+  }
+
+fn total(a: String, b: String, c: String) -> Result[Int, String] {
+  let x = parse(a)?
+  let y = parse(b)?
+  let z = parse(c)?
+  Ok(x + y + z)
+}
+
+fn report(r: Result[Int, String]) -> String =
+  match r {
+    Ok(n) => "total: ${n}"
+    Err(why) => "failed: ${why}"
+  }
+
+pub fn main() with Stdio {
+  print(report(total("1", " 20 ", "300")))
+  print(report(total("1", "twenty", "300")))
+
+  let names = ["ayu", "koi", "unagi"]
+  print("${names.get(1)} ${names.get(7)}")
+}

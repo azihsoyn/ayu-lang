@@ -1356,7 +1356,28 @@ impl Parser<'_> {
             Tok::While => {
                 self.bump();
                 let cond = self.expr_no_struct()?;
-                ExprKind::While(Box::new(cond), self.block()?)
+                // `invariant` and `decreases` clauses, each may be on a line of its
+                // own, and so may the `{` after them.
+                let mut contracts = Vec::new();
+                loop {
+                    if self.peek() == &Tok::Semi {
+                        let next = self.peek_past_semis();
+                        let continues = matches!(next, Tok::Invariant | Tok::Decreases)
+                            || (next == &Tok::LBrace && !contracts.is_empty());
+                        if !continues {
+                            break;
+                        }
+                        self.skip_semis();
+                    }
+                    let kind = match self.peek() {
+                        Tok::Invariant => ContractKind::Invariant,
+                        Tok::Decreases => ContractKind::Decreases,
+                        _ => break,
+                    };
+                    let span = self.bump().span;
+                    contracts.push(self.contract(kind, span, None)?);
+                }
+                ExprKind::While(Box::new(cond), contracts, self.block()?)
             }
             Tok::For => {
                 self.bump();

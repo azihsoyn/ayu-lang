@@ -376,7 +376,13 @@ impl Formatter {
     /// The line starting with `u` continues the line before.
     fn continues(&self, u: &Unit, next: Option<&Unit>) -> bool {
         let starts = match &u.tok {
-            Tok::Pipe | Tok::Requires | Tok::Ensures | Tok::Where | Tok::With => true,
+            Tok::Pipe
+            | Tok::Requires
+            | Tok::Ensures
+            | Tok::Invariant
+            | Tok::Decreases
+            | Tok::Where
+            | Tok::With => true,
             Tok::Dot => next.is_some_and(|n| matches!(n.tok, Tok::Lower(_))),
             t => binary(t) && *t != Tok::Minus || matches!(t, Tok::Assign | Tok::Arrow),
         };

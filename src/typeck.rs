@@ -448,6 +448,10 @@ pub enum SiteKind {
     AssertEq,
     /// A function's trace point (SPEC §12.7). Added by codegen, one per function instance.
     Function,
+    /// A loop's `invariant` clause.
+    Invariant,
+    /// A loop's `decreases` clause.
+    Decreases,
 }
 
 /// A place in the source that can stop the program at run time on purpose:
@@ -1699,6 +1703,8 @@ fn signature_text(types: &Types, adts: &[AdtDef], sig: &FnSig) -> String {
         let kw = match c.kind {
             ContractKind::Requires => "requires",
             ContractKind::Ensures => "ensures",
+            ContractKind::Invariant => "invariant",
+            ContractKind::Decreases => "decreases",
         };
         text += &format!(" {kw} {}", c.text);
     }
@@ -2071,6 +2077,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let kind = match c.kind {
                 ContractKind::Requires => SiteKind::Requires,
                 ContractKind::Ensures => SiteKind::Ensures,
+                ContractKind::Invariant | ContractKind::Decreases => {
+                    unreachable!("loop contracts are on loops")
+                }
             };
             let id = self.sites.id(kind, &self.decl.name, &c.text, c.span);
             self.in_contract = true;
@@ -2129,6 +2138,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             match c.kind {
                 ContractKind::Requires => requires.push((id, cond)),
                 ContractKind::Ensures => ensures.push((id, cond)),
+                ContractKind::Invariant | ContractKind::Decreases => {}
             }
         }
 
@@ -2806,7 +2816,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ));
             block(
                 vec![let_("?i", true, field("start"))],
-                ex(ExprKind::While(Box::new(cond), each)),
+                ex(ExprKind::While(Box::new(cond), Vec::new(), each)),
             )
         } else {
             let list = if kind == "map" {
@@ -2844,6 +2854,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 ],
                 ex(ExprKind::While(
                     Box::new(var("?going")),
+                    Vec::new(),
                     block(Vec::new(), step),
                 )),
             )
@@ -2866,6 +2877,143 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// The body of a loop, in which `break` and `continue` refer to it.
+    /// `while cond invariant inv decreases m { body }`. The clauses are checked
+    /// at run time, and `ayu check --verify` recognizes the checks:
+    ///
+    /// ```text
+    /// ?started = false
+    /// while { assert(inv); cond } {
+    ///   ?m = m; assert(?m >= 0 && (!?started || ?m < ?prev)); ?prev = ?m; ?started = true
+    ///   body
+    /// }
+    /// ```
+    ///
+    /// Each invariant holds whenever the condition is tested: on entry, and
+    /// after each pass or `continue`.
+    fn while_expr(
+        &mut self,
+        cond: &Expr,
+        contracts: &[Contract],
+        body: &Block,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let mk = |kind, ty, span| TExpr { kind, ty, span };
+        let mut checks = Vec::new();
+        let mut measure = None;
+        for c in contracts {
+            self.in_contract = true;
+            let e = self.expr(&c.expr);
+            self.in_contract = false;
+            let e = e?;
+            match c.kind {
+                ContractKind::Invariant => {
+                    self.expect(Types::BOOL, &e, c.expr.span)?;
+                    let site = self
+                        .sites
+                        .id(SiteKind::Invariant, &self.decl.name, &c.text, c.span);
+                    checks.push(mk(
+                        TExprKind::Assert {
+                            site,
+                            cond: Box::new(e),
+                            values: Vec::new(),
+                        },
+                        Types::UNIT,
+                        c.span,
+                    ));
+                }
+                _ => {
+                    if measure.is_some() {
+                        return self.err(c.span, "a loop has at most one `decreases` clause");
+                    }
+                    self.expect(Types::INT, &e, c.expr.span)?;
+                    let site = self
+                        .sites
+                        .id(SiteKind::Decreases, &self.decl.name, &c.text, c.span);
+                    measure = Some((site, e, c.span));
+                }
+            }
+        }
+        let cond_span = cond.span;
+        let mut cond = self.expr(cond)?;
+        self.expect(Types::BOOL, &cond, span)?;
+        if !checks.is_empty() {
+            cond = mk(
+                TExprKind::Block(checks, Some(Box::new(cond))),
+                Types::BOOL,
+                cond_span,
+            );
+        }
+        let mut body = self.loop_body(body)?;
+        let Some((site, m, at)) = measure else {
+            return Ok(mk(
+                TExprKind::While(Box::new(cond), Box::new(body)),
+                Types::UNIT,
+                span,
+            ));
+        };
+        let cur = self.new_local(Types::INT, None, at);
+        let prev = self.new_local(Types::INT, None, at);
+        let started = self.new_local(Types::BOOL, None, at);
+        let local = |i, ty| mk(TExprKind::Local(i), ty, at);
+        let set = |i, e: TExpr| mk(TExprKind::SetLocal(i, Box::new(e)), Types::UNIT, at);
+        let bin = |op, l, r| {
+            mk(
+                TExprKind::Binary(op, Box::new(l), Box::new(r)),
+                Types::BOOL,
+                at,
+            )
+        };
+        let ok = bin(
+            BinOp::And,
+            bin(
+                BinOp::Ge,
+                local(cur, Types::INT),
+                mk(TExprKind::Int(0), Types::INT, at),
+            ),
+            bin(
+                BinOp::Or,
+                mk(
+                    TExprKind::Unary(UnOp::Not, Box::new(local(started, Types::BOOL))),
+                    Types::BOOL,
+                    at,
+                ),
+                bin(BinOp::Lt, local(cur, Types::INT), local(prev, Types::INT)),
+            ),
+        );
+        let check = vec![
+            set(cur, m),
+            mk(
+                TExprKind::Assert {
+                    site,
+                    cond: Box::new(ok),
+                    values: Vec::new(),
+                },
+                Types::UNIT,
+                at,
+            ),
+            set(prev, local(cur, Types::INT)),
+            set(started, mk(TExprKind::Bool(true), Types::BOOL, at)),
+        ];
+        let body_span = body.span;
+        let body_ty = body.ty;
+        body = mk(
+            TExprKind::Block(check, Some(Box::new(body))),
+            body_ty,
+            body_span,
+        );
+        let start = set(started, mk(TExprKind::Bool(false), Types::BOOL, at));
+        let lp = mk(
+            TExprKind::While(Box::new(cond), Box::new(body)),
+            Types::UNIT,
+            span,
+        );
+        Ok(mk(
+            TExprKind::Block(vec![start], Some(Box::new(lp))),
+            Types::UNIT,
+            span,
+        ))
+    }
+
     fn loop_body(&mut self, body: &Block) -> Result<TExpr, CompileError> {
         self.cur.loops.push(self.cur.school_depth);
         let body = self.block(body);
@@ -4228,14 +4376,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                 }
             }
-            ExprKind::While(cond, body) => {
-                let cond = self.expr(cond)?;
-                self.expect(Types::BOOL, &cond, span)?;
-                let body = self.loop_body(body)?;
-                (
-                    TExprKind::While(Box::new(cond), Box::new(body)),
-                    Types::UNIT,
-                )
+            ExprKind::While(cond, contracts, body) => {
+                return self.while_expr(cond, contracts, body, span);
             }
             ExprKind::For(pat, iter, body) => return self.for_expr(pat, iter, body, span),
             ExprKind::Try(inner) => return self.try_expr(inner, span),

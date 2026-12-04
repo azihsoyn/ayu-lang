@@ -11,7 +11,8 @@ fn has_z3() -> bool {
         .is_ok_and(|o| o.status.success())
 }
 
-/// (what, outcome) for each goal, in source order.
+/// (what, outcome) for each goal, in source order, but for the proofs that
+/// arithmetic does not overflow.
 fn goals(src: &str) -> Option<Vec<(String, Outcome)>> {
     if !has_z3() {
         eprintln!("z3 is not installed; skipping");
@@ -19,7 +20,13 @@ fn goals(src: &str) -> Option<Vec<(String, Outcome)>> {
     }
     let prog = ayu::check(src).unwrap_or_else(|e| panic!("{e}"));
     let goals: Vec<Goal> = verify(&prog).unwrap();
-    Some(goals.into_iter().map(|g| (g.what, g.outcome)).collect())
+    Some(
+        goals
+            .into_iter()
+            .filter(|g| !(g.overflow && g.outcome == Outcome::Proved))
+            .map(|g| (g.what, g.outcome))
+            .collect(),
+    )
 }
 
 fn refuted(values: &[(&str, &str)]) -> Outcome {
@@ -68,12 +75,17 @@ fn finds_overflow() {
     ) else {
         return;
     };
+    // `-x` wraps around for the smallest Int, so the verifier counts on it
+    // not overflowing, and that is what fails.
     assert_eq!(
         g,
-        vec![(
-            "ensures result >= 0".into(),
-            refuted(&[("x", "-9223372036854775808")])
-        )]
+        vec![
+            ("ensures result >= 0".into(), Outcome::Proved),
+            (
+                "`-` does not overflow".into(),
+                refuted(&[("x", "-9223372036854775808")])
+            ),
+        ]
     );
 }
 
@@ -148,7 +160,83 @@ fn same(xs: List[Int]) -> Int
 }
 
 #[test]
-fn leaves_what_it_cannot_model_unchecked() {
+fn proves_loops_with_invariants() {
+    let Some(g) = goals(
+        "fn sum_to(n: Int) -> Int
+  requires n >= 0 && n <= 1000000
+  ensures result == n * (n + 1) / 2
+{
+  var i = 0
+  var s = 0
+  while i < n
+    invariant 0 <= i && i <= n
+    invariant s == i * (i + 1) / 2
+    decreases n - i
+  {
+    i = i + 1
+    s = s + i
+  }
+  s
+}
+",
+    ) else {
+        return;
+    };
+    let what: Vec<&str> = g.iter().map(|(w, _)| w.as_str()).collect();
+    assert_eq!(
+        what,
+        [
+            "ensures result == n * (n + 1) / 2",
+            "invariant 0 <= i && i <= n: on entry",
+            "invariant 0 <= i && i <= n: kept by each pass",
+            "invariant s == i * (i + 1) / 2: on entry",
+            "invariant s == i * (i + 1) / 2: kept by each pass",
+            "decreases n - i: at least 0",
+            "decreases n - i: goes down",
+        ]
+    );
+    assert!(g.iter().all(|(_, o)| *o == Outcome::Proved), "{g:?}");
+}
+
+#[test]
+fn finds_broken_loop_clauses() {
+    let Some(g) = goals(
+        "fn up(n: Int) -> Int {
+  var i = 0
+  while i < n invariant i < 3 { i = i + 1 }
+  i
+}
+fn down(n: Int) -> Int
+  requires n >= 0
+{
+  var i = 0
+  while i < n invariant i >= 0 decreases i { i = i + 1 }
+  i
+}
+",
+    ) else {
+        return;
+    };
+    assert_eq!(g[0], ("invariant i < 3: on entry".into(), Outcome::Proved));
+    assert_eq!(
+        g[1],
+        (
+            "invariant i < 3: kept by each pass".into(),
+            refuted(&[("n", "3")])
+        )
+    );
+    assert!(
+        matches!(&g[4], (w, Outcome::Proved) if w == "decreases i: at least 0"),
+        "{g:?}"
+    );
+    assert!(
+        matches!(&g[5], (w, Outcome::Refuted(_)) if w == "decreases i: goes down"),
+        "{g:?}"
+    );
+}
+
+#[test]
+fn without_an_invariant_a_loop_forgets() {
     let Some(g) = goals(
         "fn count(n: Int) -> Int
   requires n >= 0
@@ -162,11 +250,31 @@ fn leaves_what_it_cannot_model_unchecked() {
     ) else {
         return;
     };
+    // Past the loop only `i >= n` is known.
+    assert!(
+        matches!(&g[..], [(w, Outcome::Refuted(_))] if w == "ensures result == n"),
+        "{g:?}"
+    );
+}
+
+#[test]
+fn leaves_what_it_cannot_model_unchecked() {
+    let Some(g) = goals(
+        "fn first(xs: List[Int]) -> Int
+  ensures result >= 0
+= match xs {
+  Cons(x, _) => if x < 0 { 0 } else { x }
+  Nil => 0
+}
+",
+    ) else {
+        return;
+    };
     assert_eq!(
         g,
         vec![(
-            "ensures result == n".into(),
-            Outcome::Unchecked("the verifier does not handle loops yet".into())
+            "ensures result >= 0".into(),
+            Outcome::Unchecked("the verifier does not handle `match` yet".into())
         )]
     );
 }

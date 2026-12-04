@@ -116,7 +116,7 @@ the same way, for example `postcondition failed at 2:3: 'abs' ensures result >= 
 result breaks it`.
 
 `ayu check --verify` proves contracts before the program runs, with [Z3](https://github.com/Z3Prover/z3).
-`Int` is 64-bit there too, so it finds overflow:
+It also proves that the arithmetic around them does not overflow, or finds where it does:
 
 ```
 fn abs(x: Int) -> Int
@@ -126,12 +126,33 @@ fn abs(x: Int) -> Int
 
 ```
 $ ayu check --verify abs.ayu
-abs.ayu:2:3: might fail: ensures result >= 0 (abs), e.g. when x = -9223372036854775808
+abs.ayu:2:3: proved: ensures result >= 0 (abs)
+abs.ayu:3:14: might fail: `-` does not overflow (abs), e.g. when x = -9223372036854775808
 ```
 
 It handles `Int`, `Bool`, `if`, `return`, `let` / `var`, calls (through the callee's
-contract) and `assert`. A function with loops, `match` on its values, or strings is
-reported as not checked yet.
+contract), `assert`, and `while` loops with `invariant` and `decreases` clauses:
+
+```
+fn sum_to(n: Int) -> Int
+  requires n >= 0 && n <= 1000000
+  ensures result == n * (n + 1) / 2
+{
+  var i = 0
+  var s = 0
+  while i < n
+    invariant 0 <= i && i <= n
+    invariant s == i * (i + 1) / 2
+    decreases n - i
+  {
+    i = i + 1
+    s = s + i
+  }
+  s
+}
+```
+
+A function with `match` on its values, or with strings, is reported as not checked yet.
 
 Every program can be traced without changing its source. The compiler puts a trace point at
 the entry and exit of each function. They stay off until the host turns them on:
@@ -184,7 +205,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
 | Pipes | `x \|> f(a)` is `f(x, a)`, and `x \|> f` is `f(x)`, with the lowest precedence. A line that starts with `\|>` or `.method(...)` continues the line before |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
-| Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. They are checked at run time, and contracts may call only pure functions |
+| Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. Loops take `invariant cond` and `decreases measure`. They are checked at run time, `ayu check --verify` proves them, and contracts may call only pure functions |
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
 | Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`, `zip(ys)`, `enumerate()`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |

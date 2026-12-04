@@ -1694,6 +1694,16 @@ fn failed_site(
             s.text
         ),
         "assert" => format!("assertion failed at {at} in {}", quoted(&s.func)),
+        "invariant" => format!(
+            "loop invariant failed at {at} in {}: {} does not hold",
+            quoted(&s.func),
+            s.text
+        ),
+        "decreases" => format!(
+            "loop measure failed at {at} in {}: decreases {}, but it went below 0 or did not decrease",
+            quoted(&s.func),
+            s.text
+        ),
         "assert_eq" if s.text == "unshown" => format!(
             "assertion failed at {at} in {}: the two sides differ (implement Show for their type to see them)",
             quoted(&s.func)

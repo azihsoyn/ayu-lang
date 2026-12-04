@@ -288,7 +288,14 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 walk(&arm.body, f);
             }
         }
-        ExprKind::While(c, b) | ExprKind::For(_, c, b) => {
+        ExprKind::While(c, contracts, b) => {
+            walk(c, f);
+            for k in contracts {
+                walk(&k.expr, f);
+            }
+            block(b, f);
+        }
+        ExprKind::For(_, c, b) => {
             walk(c, f);
             block(b, f);
         }

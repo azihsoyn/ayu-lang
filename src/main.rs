@@ -515,7 +515,12 @@ fn compile_file(path: &str, options: codegen::Options) -> Result<Vec<u8>> {
 fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
     use ayu::verify::Outcome;
     let mut failed = 0;
+    let mut overflow = 0;
     for g in goals {
+        if g.overflow && g.outcome == Outcome::Proved {
+            overflow += 1;
+            continue;
+        }
         let at = match files.get(g.span.file as usize) {
             Some(f) => format!("{}:{}:{}", f.display(), g.span.line, g.span.col),
             None => format!("{}:{}", g.span.line, g.span.col),
@@ -537,6 +542,9 @@ fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
                 println!("{at}: not checked: {} ({}): {why}", g.what, g.func)
             }
         }
+    }
+    if overflow > 0 {
+        println!("proved: {overflow} operation(s) do not overflow");
     }
     failed
 }

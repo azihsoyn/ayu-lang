@@ -1,0 +1,63 @@
+fn load(id: Int) -> String with Net {
+  match listen(0) {
+    Ok(l) => {
+      l.close()
+      "user ${id}"
+    }
+    Err(e) => e,
+  }
+}
+
+fn names(ids: List[Int]) -> List[String] with Net {
+  var out: List[String] = Nil
+  for id in ids {
+    out = out.append(load(id))
+  }
+  out
+}
+
+fn mapped(ids: List[Int]) -> List[String] with Net = ids.map(fn(id: Int) -> String { load(id) })
+
+fn sum(xs: List[Int]) -> Int {
+  var total = 0
+  var i = 0
+  while i < xs.len() {
+    total = total + match xs.get(i) {
+      Some(v) => v,
+      None => 0,
+    }
+    i = i + 1
+  }
+  total
+}
+
+fn csv(xs: List[Int]) -> String {
+  var s = ""
+  for x in xs {
+    s = s + "${x},"
+  }
+  s
+}
+
+fn fine(xs: List[Int]) -> Int {
+  let n = xs.len()
+  var total = 0
+  for x in xs {
+    total = total + x + n
+  }
+  let a = xs.to_array()
+  var i = 0
+  while i < a.len() {
+    total = total + a.at(i)
+    i = i + 1
+  }
+  total
+}
+
+pub fn main() with Stdio, Net {
+  print(names([1, 2]).len())
+  print(mapped([1]).len())
+  print(sum([1, 2]))
+  print(csv([1]))
+  print(fine([1]))
+}

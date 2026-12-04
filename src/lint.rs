@@ -7,7 +7,12 @@
 //! | L0003 | unused-function   | a private function nothing calls              |                     |
 //! | L0004 | needless-var      | a `var` never assigned after its declaration  | `var` → `let`       |
 //! | L0005 | unused-capability | a capability in `with` the body never uses    | drop it from `with` |
+//! | L0006 | n-plus-one        | a `Net` call for each element of a collection |                     |
+//! | L0007 | quadratic-loop    | linear work repeated in a loop                |                     |
 //!
+//! The last two read performance from the code: capabilities show which
+//! calls reach the network, and types show which operations walk a whole
+//! list or copy a string.
 //! A name starting with `_` is never reported as unused. `@allow(rule, ...)`
 //! before a function turns rules off for it, and `[lint]` in `ayu.toml` sets a
 //! rule's level: `unused_variable = "allow" | "warn" | "deny"`. Every rule
@@ -20,8 +25,11 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::ast::BinOp;
+use crate::effects::Effect;
 use crate::error::Span;
 use crate::typeck::{Callee, TExpr, TExprKind, TFunc, TProgram, for_each_child_ref};
+use crate::types::Types;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -58,12 +66,22 @@ pub const UNUSED_CAPABILITY: Rule = Rule {
     code: "L0005",
     name: "unused_capability",
 };
-pub const RULES: [Rule; 5] = [
+pub const N_PLUS_ONE: Rule = Rule {
+    code: "L0006",
+    name: "n_plus_one",
+};
+pub const QUADRATIC_LOOP: Rule = Rule {
+    code: "L0007",
+    name: "quadratic_loop",
+};
+pub const RULES: [Rule; 7] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
     NEEDLESS_VAR,
     UNUSED_CAPABILITY,
+    N_PLUS_ONE,
+    QUADRATIC_LOOP,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -124,7 +142,11 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
     let mut out = Vec::new();
     cx.unused_functions(&mut out);
     for f in &prog.funcs {
-        if f.prelude || f.closure || !sources.contains_key(&(f.span.file as usize)) {
+        if f.prelude || !sources.contains_key(&(f.span.file as usize)) {
+            continue;
+        }
+        cx.performance(f, &f.body, Loop::None, &mut out);
+        if f.closure {
             continue;
         }
         cx.locals(f, &mut out);
@@ -402,6 +424,122 @@ impl Cx<'_> {
         out.extend(self.finding(f, UNUSED_CAPABILITY, f.span, message, fix));
     }
 
+    /// Performance rules: `Net` calls made per element (N+1), and linear
+    /// work inside loops. `in_loop` says which loop `e` is in.
+    fn performance(&self, f: &TFunc, e: &TExpr, in_loop: Loop, out: &mut Vec<Finding>) {
+        match &e.kind {
+            TExprKind::While(cond, body) => {
+                // `for` over a list, an array, a map or a range is a `while`
+                // over compiler variables (`?i`, `?going`).
+                let mut over = false;
+                each(cond, &mut |c| {
+                    if let TExprKind::Local(i) | TExprKind::Move(i) = c.kind {
+                        over |= matches!(
+                            f.local_names.get(i as usize),
+                            Some((Some(n), _, _)) if n == "?i" || n == "?going"
+                        );
+                    }
+                });
+                let inner = if over || in_loop == Loop::For {
+                    Loop::For
+                } else {
+                    Loop::While
+                };
+                self.performance(f, cond, inner, out);
+                self.performance(f, body, inner, out);
+                return;
+            }
+            TExprKind::ForChan { chan, body, .. } => {
+                self.performance(f, chan, in_loop, out);
+                let inner = if in_loop == Loop::For {
+                    Loop::For
+                } else {
+                    Loop::While
+                };
+                self.performance(f, body, inner, out);
+                return;
+            }
+            TExprKind::Call(callee, args) => {
+                if let Some((rule, message)) = self.call_cost(*callee, args, in_loop) {
+                    out.extend(self.finding(f, rule, e.span, message, None));
+                }
+            }
+            // `s = s + t`: each `+` copies all of `s`.
+            TExprKind::SetLocal(i, v) if in_loop != Loop::None && v.ty == Types::STRING => {
+                if let TExprKind::Binary(BinOp::Add, l, _) = &v.kind
+                    && matches!(l.kind, TExprKind::Local(j) | TExprKind::Move(j) if j == *i)
+                {
+                    let name = match f.local_names.get(*i as usize) {
+                        Some((Some(n), _, _)) => n.as_str(),
+                        _ => "the string",
+                    };
+                    let message = format!(
+                        "`{name} = {name} + ...` copies all of '{name}' on each iteration, so the loop takes quadratic time; collect the parts in a List and `join` them once"
+                    );
+                    out.extend(self.finding(f, QUADRATIC_LOOP, e.span, message, None));
+                }
+            }
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| self.performance(f, c, in_loop, out));
+    }
+
+    /// What a call costs, when a rule has something to say about it.
+    fn call_cost(&self, callee: Callee, args: &[TExpr], in_loop: Loop) -> Option<(Rule, String)> {
+        let uses_net = |g: usize| self.prog.funcs[g].effects.contains(Effect::Net);
+        match callee {
+            Callee::Func(gi) => {
+                let g = &self.prog.funcs[gi];
+                let name = g.name.split('[').next().unwrap_or(&g.name);
+                let mut net = uses_net(gi);
+                if g.prelude {
+                    // Its capabilities come from the function it is given.
+                    net |= args.iter().any(|a| match a.kind {
+                        TExprKind::MakeClosure { func, .. } => uses_net(func),
+                        _ => false,
+                    });
+                    // `xs.map(f)` and the like, with an `f` that uses `Net`.
+                    if net && let Some(method) = name.split_once('_').map(|(_, m)| m) {
+                        return Some((
+                            N_PLUS_ONE,
+                            format!(
+                                "`{method}` makes a network call for each element (N+1); fetch them in one request if the service allows it"
+                            ),
+                        ));
+                    }
+                    if in_loop == Loop::None {
+                        return None;
+                    }
+                    let message = match name {
+                        "list_get" => "`get(i)` on a List walks it from the head, so a loop of them takes quadratic time; iterate with `for x in xs`, or use an Array (`xs.to_array()`), whose `get` takes constant time",
+                        "list_len" => "`len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array",
+                        "list_append" => "`append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array",
+                        _ => return None,
+                    };
+                    return Some((QUADRATIC_LOOP, message.to_string()));
+                }
+                (net && in_loop == Loop::For).then(|| {
+                    (
+                        N_PLUS_ONE,
+                        format!(
+                            "'{name}' uses Net and is called for each element of the loop (N+1); fetch them in one request if the service allows it"
+                        ),
+                    )
+                })
+            }
+            Callee::Builtin(b) => (b.effect() == Effect::Net && in_loop == Loop::For).then(|| {
+                (
+                    N_PLUS_ONE,
+                    format!(
+                        "`{}` makes a network call for each element of the loop (N+1); batch the work if you can",
+                        b.name()
+                    ),
+                )
+            }),
+            _ => None,
+        }
+    }
+
     /// Private functions that no other function calls.
     fn unused_functions(&self, out: &mut Vec<Finding>) {
         let mut called = BTreeSet::new();
@@ -435,6 +573,15 @@ impl Cx<'_> {
             }
         }
     }
+}
+
+/// The loop an expression is in: a `for` over a collection or a range, or
+/// another loop (`while`, or `for` over a channel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Loop {
+    None,
+    For,
+    While,
 }
 
 /// The byte offset of `span` in `src`.

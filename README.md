@@ -161,12 +161,16 @@ values (`e.g. when xs = Cons(0, Cons(7, Nil))`). Strings and list lengths are mo
 too, so `ensures result.len() == name.len() + 7` on `"hello, " + name` is proved.
 
 `ayu lint` finds unused variables, parameters and functions, `var`s that could be `let`, and
-capabilities a function declares but does not use; `ayu lint --fix` fixes what it can:
+capabilities a function declares but does not use; `ayu lint --fix` fixes what it can. Two
+rules read performance from capabilities and types: `n-plus-one` (a `Net` call for each
+element of a collection) and `quadratic-loop` (`get(i)`, `len()` or `append` on a `List`,
+or `s = s + ...`, inside a loop):
 
 ```
 $ ayu lint
 main.ayu:5:1: warning[L0005 unused-capability]: 'greet' declares Net but never uses it; a function should ask only for what it needs (fix: change it to `with Stdio`)
 main.ayu:18:3: warning[L0001 unused-variable]: variable 'unused' is never used (fix: rename it to '_unused')
+main.ayu:31:22: warning[L0006 n-plus-one]: 'load' uses Net and is called for each element of the loop (N+1); fetch them in one request if the service allows it
 ```
 
 Every program can be traced without changing its source. The compiler puts a trace point at

@@ -3430,7 +3430,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let primitive = match method {
-            "len" | "at" | "set" => method,
+            "len" | "at" | "set" | "push" | "pop" => method,
             _ if method.starts_with('?') => method,
             _ if self.decl.prelude => match method.strip_prefix("raw_") {
                 Some("get") => "?get",

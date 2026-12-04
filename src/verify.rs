@@ -29,6 +29,11 @@
 //! between one and four bytes a character elsewhere. Every length is at most
 //! [`MAX_LEN`]: a value in Wasm's 32-bit memory has fewer elements than the
 //! memory has bytes.
+//!
+//! An `Array[T]` is a datatype of its length and an SMT array from index to
+//! element, so `at`, `set`, `push`, `pop` and `len()` mean exactly what they
+//! do at run time, and the index checks of `at` and `set` are goals. An
+//! array has at most [`ARR_MAX`] elements, as the allocator allows.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -38,7 +43,7 @@ use std::process::{Command, Stdio};
 use crate::ast::{BinOp, UnOp};
 use crate::error::Span;
 use crate::typeck::{
-    AdtKind, Callee, SLOT, SiteKind, TArm, TExpr, TExprKind, TFunc, TPat, TProgram,
+    ARRAY, AdtKind, ArrayOp, Callee, SLOT, SiteKind, TArm, TExpr, TExprKind, TFunc, TPat, TProgram,
 };
 use crate::types::{Ty, TyKind, Types};
 
@@ -262,6 +267,9 @@ const STRING: &str = "String";
 /// The longest a list or string can be.
 const MAX_LEN: &str = "4294967296";
 
+/// The most elements an array can have (codegen's `ARR_MAX`).
+const ARR_MAX: &str = "268435456";
+
 /// A length is between 0 and [`MAX_LEN`].
 fn length_range(t: &str) -> String {
     format!("(and (<= 0 {t}) (<= {t} {MAX_LEN}))")
@@ -305,7 +313,7 @@ fn bounds(sort: &str, t: &str) -> Option<String> {
             "(and (<= (str.len {t}) {b}) (<= {b} (* 4 (str.len {t}))) {})",
             length_range(&b)
         ))
-    } else if sort.starts_with('D') {
+    } else if sort.starts_with('D') || sort.starts_with('A') {
         Some(format!("(valid_{sort} {t})"))
     } else {
         None
@@ -355,6 +363,11 @@ impl<'p> Cx<'p> {
                     .chars()
                     .filter(char::is_ascii_digit)
                     .collect();
+                if self.array_elem(t).is_some() {
+                    let n = format!("A{digits}");
+                    self.datatypes.borrow_mut().insert(n.clone(), t);
+                    return Some(n);
+                }
                 if self.variants(t).is_some() {
                     let n = format!("D{digits}");
                     self.datatypes.borrow_mut().insert(n.clone(), t);
@@ -365,6 +378,98 @@ impl<'p> Cx<'p> {
                 Some(n)
             }
         }
+    }
+
+    /// The element type of an `Array[T]`.
+    fn array_elem(&self, ty: Ty) -> Option<Ty> {
+        match self.types.borrow().kind(ty) {
+            TyKind::Adt(a, args) if *a == ARRAY => Some(args[0]),
+            _ => None,
+        }
+    }
+
+    /// An array operation: the length and the elements are exact; `at` and
+    /// `set` prove their index in range.
+    fn array_op(
+        &mut self,
+        op: ArrayOp,
+        args: &[TExpr],
+        ty: Ty,
+        span: Span,
+        pc: &str,
+    ) -> Result<Val, Unsupported> {
+        let mut pc = pc.to_string();
+        let mut returns = Vec::new();
+        let mut terms = Vec::new();
+        for a in args {
+            let v = self.expr(a, &pc)?;
+            pc = after(&pc, &v.returns);
+            returns.extend(v.returns);
+            terms.push(v.term);
+        }
+        let arr_ty = if op == ArrayOp::New { ty } else { args[0].ty };
+        let sort = self.sort(arr_ty).ok_or("arrays")?;
+        let elem = self.array_elem(arr_ty).ok_or("arrays")?;
+        let elem_sort = self.field_sort(elem);
+        let a = match op {
+            ArrayOp::New => String::new(),
+            _ => self.need(terms[0].clone(), &args[0])?,
+        };
+        let len = format!("({sort}_0_0 {a})");
+        let elems = format!("({sort}_0_1 {a})");
+        let mk = |len: String, elems: String| format!("({sort}_0 {len} {elems})");
+        let value = |k: usize| terms[k].clone().unwrap_or_else(|| "unit".into());
+        // The index check of `at` and `set`; past it, the index was in range.
+        let check = |cx: &mut Self, site: u32, k: usize| -> Result<String, Unsupported> {
+            let i = cx.need(terms[k].clone(), &args[k])?;
+            let cond = format!("(and (<= 0 {i}) (< {i} {len}))");
+            if site != 0 && !cx.in_contract {
+                let s = &cx.prog.sites[site as usize - 1];
+                let what = format!("'{}' requires {}", s.func, s.text);
+                cx.goal(Some(site), what, span, &pc, cond.clone());
+            }
+            cx.assumptions.push(format!("(=> {pc} {cond})"));
+            Ok(i)
+        };
+        let term = match op {
+            ArrayOp::New => {
+                let any = self.declare(&format!("(Array Int {elem_sort})"));
+                mk("0".into(), any)
+            }
+            ArrayOp::Len => len.clone(),
+            ArrayOp::Get(site) => {
+                let i = check(self, site, 1)?;
+                let got = format!("(select {elems} {i})");
+                let Some(es) = self.sort(elem) else {
+                    return Ok(Val {
+                        term: None,
+                        returns,
+                    });
+                };
+                // An element is a value the program made: 64-bit, valid.
+                let c = self.define(&es, got);
+                if let Some(b) = bounds(&es, &c) {
+                    self.facts.push(b);
+                }
+                c
+            }
+            ArrayOp::Set(site) => {
+                let i = check(self, site, 1)?;
+                mk(len.clone(), format!("(store {elems} {i} {})", value(2)))
+            }
+            ArrayOp::Push => mk(
+                format!("(+ {len} 1)"),
+                format!("(store {elems} {len} {})", value(1)),
+            ),
+            ArrayOp::Pop => format!(
+                "(ite (> {len} 0) {} {a})",
+                mk(format!("(- {len} 1)"), elems.clone())
+            ),
+        };
+        Ok(Val {
+            term: Some(term),
+            returns,
+        })
     }
 
     /// A struct's or enum's variants (a struct has one), with their names
@@ -787,6 +892,7 @@ impl<'p> Cx<'p> {
                 })
             }
             K::StrOp(op, args) => self.str_op(*op, args, &e.ty, pc),
+            K::ArrayOp(op, args, _) => self.array_op(*op, args, e.ty, e.span, pc),
             // Values the verifier does not model: fine until inspected. A
             // closure can be passed on (to `map`, say), not called.
             K::Float(_) | K::Char(_) | K::MakeClosure { .. } => Ok(Val::none()),
@@ -1395,6 +1501,7 @@ impl<'p> Cx<'p> {
                     || ty == Types::BOOL
                     || ty == Types::STRING
                     || self.variants(ty).is_some()
+                    || self.array_elem(ty).is_some()
             })
             .map(|(i, n)| (n.clone(), format!("p{i}")))
             .collect();
@@ -1470,6 +1577,31 @@ impl<'p> Cx<'p> {
             }
             for (name, ty) in todo {
                 done.insert(name.clone());
+                if let Some(elem) = self.array_elem(ty) {
+                    // `(A_0 length elements)`; a valid array's length is
+                    // in range. (Its elements are checked as they are read.)
+                    let es = self.field_sort(elem);
+                    heads.push(format!("({name} 0)"));
+                    bodies.push(format!(
+                        "(({name}_0 ({name}_0_0 Int) ({name}_0_1 (Array Int {es}))))"
+                    ));
+                    valid.push((
+                        format!("(valid_{name} ((x {name})) Bool)"),
+                        format!("(and (<= 0 ({name}_0_0 x)) (<= ({name}_0_0 x) {ARR_MAX}))"),
+                    ));
+                    shapes.insert(
+                        format!("{name}_0"),
+                        (
+                            Shape {
+                                name: "Array".into(),
+                                is_struct: false,
+                                variants: vec![("Array".into(), vec![("0".into(), elem)])],
+                            },
+                            0,
+                        ),
+                    );
+                    continue;
+                }
                 let shape = self.variants(ty).expect("a datatype has variants");
                 let mut ctors = Vec::new();
                 let mut ok = Vec::new();
@@ -1551,8 +1683,33 @@ fn value_of(answer: &str, p: &str, shapes: &HashMap<String, (Shape, usize)>) -> 
         return "?".into();
     };
     let mut tokens = tokenize(&answer[at + key.len()..]).into_iter().peekable();
-    let s = sexp(&mut tokens);
+    let s = expand_lets(sexp(&mut tokens), &HashMap::new());
     show(&s, shapes)
+}
+
+/// `s` with each `(let ((name value) ...) body)` replaced by its body, the
+/// names bound there replaced by their values (the solver shares parts of
+/// a value so).
+fn expand_lets(s: Sexp, env: &HashMap<String, Sexp>) -> Sexp {
+    match s {
+        Sexp::Atom(a) => env.get(&a).cloned().unwrap_or(Sexp::Atom(a)),
+        Sexp::List(items) => {
+            if let [Sexp::Atom(l), Sexp::List(binds), body] = &items[..]
+                && l == "let"
+            {
+                let mut inner = env.clone();
+                for b in binds {
+                    if let Sexp::List(pair) = b
+                        && let [Sexp::Atom(n), v] = &pair[..]
+                    {
+                        inner.insert(n.clone(), expand_lets(v.clone(), env));
+                    }
+                }
+                return expand_lets(body.clone(), &inner);
+            }
+            Sexp::List(items.into_iter().map(|x| expand_lets(x, env)).collect())
+        }
+    }
 }
 
 /// The tokens of a solver's answer: parentheses, string literals (quotes
@@ -1604,6 +1761,7 @@ fn ayu_string(lit: &str) -> String {
     format!("\"{body}\"")
 }
 
+#[derive(Clone)]
 enum Sexp {
     Atom(String),
     List(Vec<Sexp>),
@@ -1628,6 +1786,9 @@ fn sexp(tokens: &mut std::iter::Peekable<std::vec::IntoIter<String>>) -> Sexp {
 fn show(s: &Sexp, shapes: &HashMap<String, (Shape, usize)>) -> String {
     let ctor = |name: &str, args: &[Sexp]| -> Option<String> {
         let (shape, vi) = shapes.get(name)?;
+        if shape.name == "Array" {
+            return show_array(args, shapes);
+        }
         let (vname, fields) = &shape.variants[*vi];
         let vals: Vec<String> = args.iter().map(|a| show(a, shapes)).collect();
         Some(if shape.is_struct {
@@ -1660,6 +1821,44 @@ fn show(s: &Sexp, shapes: &HashMap<String, (Shape, usize)>) -> String {
             _ => "_".into(),
         },
     }
+}
+
+/// An array from the solver, `(A_0 length elements)`, as `[1, 2]`. The
+/// elements are a constant array with `store`s on it; elements the model
+/// leaves open show as `_`, and a long array as its length.
+fn show_array(args: &[Sexp], shapes: &HashMap<String, (Shape, usize)>) -> Option<String> {
+    let [Sexp::Atom(len), elems] = args else {
+        return None;
+    };
+    let len: usize = len.parse().ok()?;
+    if len > 16 {
+        return Some(format!("an array of {len} elements"));
+    }
+    let mut items = vec!["_".to_string(); len];
+    let mut e = elems;
+    while let Sexp::List(xs) = e {
+        match &xs[..] {
+            [Sexp::Atom(st), base, Sexp::Atom(i), v] if st == "store" => {
+                if let Ok(i) = i.parse::<usize>()
+                    && i < len
+                    && items[i] == "_"
+                {
+                    items[i] = show(v, shapes);
+                }
+                e = base;
+            }
+            // `((as const (Array Int Int)) 0)`
+            [Sexp::List(head), v] if matches!(head.first(), Some(Sexp::Atom(a)) if a == "as") => {
+                let v = show(v, shapes);
+                for it in items.iter_mut().filter(|it| *it == "_") {
+                    *it = v.clone();
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    Some(format!("[{}]", items.join(", ")))
 }
 
 /// The path condition after an expression that may have returned.

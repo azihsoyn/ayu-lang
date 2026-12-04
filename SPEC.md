@@ -109,15 +109,17 @@ grow doubles its capacity, so `push` is amortized constant time.
   and `to_list()`. `==` and `"${a}"` (`[1, 2, 3]`) for elements with `Eq` and `Show`.
 - Changing: `set(i, x)` (same `requires` as `at`), `push(x)`, `pop()` (an empty array
   stays empty).
-- The compiler implements `len`, `at` and `set`, whose index check is inline and fails
-  with a `requires` site of its own (`'at' requires 0 <= index < len()`), and four
-  primitives that only the prelude can call (`raw_get`, `raw_set`, `raw_push`,
-  `raw_pop`), which trap on an index out of range. The other methods are prelude code
-  built on them, so memory stays safe even where a contract is not checked.
+- The compiler implements `len`, `push`, `pop`, `at` and `set`; the index check of `at`
+  and `set` is inline and fails with a `requires` site of its own (`'at' requires 0 <=
+  index < len()`). Four more primitives that only the prelude can call (`raw_get`, `raw_set`, `raw_push`,
+  `raw_pop`) trap on an index out of range. The other methods are prelude code built on
+  them, so memory stays safe even where a contract is not checked.
+- `ayu check --verify` models arrays exactly (§7.1), so the index checks of `at` and
+  `set` are goals: proved where a contract or the code shows the index in range,
+  refuted with an array as the counterexample (`a = []`) elsewhere.
 - Layout: `[0] len | [4] capacity | [8..] slots`, 8 bytes per element, after the object
   header of §9. Dropping an array drops its elements.
-- Not yet: the verifier treats array contracts as not checked (an SMT model of arrays is
-  next), slices, sorting, and `Bytes`.
+- Not yet: slices, sorting, and `Bytes`.
 
 **`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,
 `'\n'`, `'\''`, `'\u{1F41F}'`. Comparisons (`<` and friends by code point) and `==`; no
@@ -574,6 +576,16 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     text of an `Int` are values with what is known of them (`trim` is no longer than its
     argument, `find` is -1 exactly when the text is absent). Counterexamples are string
     literals: `s = "a\" (x)"`. `<` on strings, and matching on them, are not modeled.
+  - **Arrays.** An `Array[T]` is a datatype of its length and an SMT array from index to
+    element. `len()`, `at`, `set`, `push`, `pop` and `Array.new()` are exact, so
+    `a.push(x).at(a.len()) == x` and `a.set(i, x).len() == a.len()` follow from the
+    code, and every `at` and `set` gets a goal that its index is within the array (past
+    it, the index was). An array has at most 2^28 elements, as the allocator allows; an
+    element read from one is a value the program made (64-bit, valid). Counterexamples
+    show arrays as Ayu writes them (`items: [1, 2]`, or the length of a long one). The
+    prelude's array functions (`map`, `get`, `filled`, ...) are calls with trusted
+    contracts, like the list functions. The index checks stay in the code even when
+    proved: they cost little, and they keep memory safe whatever the proof assumed.
   - **The prelude's contracts.** The list functions state what they do to lengths
     (`xs.map(f).len() == xs.len()`, `xs.filter(f).len() <= xs.len()`, `xs.get(i)` is
     `Some` exactly when `0 <= i < xs.len()`, `s.split(sep).len() >= 1`, ...). These
@@ -1789,10 +1801,10 @@ shows what makes the language different. The features are then deepened afterwar
    (done). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
    and lint plugins (§12.4).
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
-   for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, with
+   for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, arrays, with
    loop invariants and measures; JSON counterexamples; `build --verify` leaves out
    proved checks; trusted contracts for the prelude's list functions). Remaining: calling
-   closures, `<` on strings, contracts for `Map`, arrays. `Panic` and `Diverge` become tracked
+   closures, `<` on strings, contracts for `Map`. `Panic` and `Diverge` become tracked
    effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.

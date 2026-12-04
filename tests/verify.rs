@@ -599,3 +599,87 @@ fn kept(xs: List[Int]) -> Int
     assert_eq!(last.0, "ensures result == xs.len()");
     assert!(matches!(last.1, Outcome::Refuted(_)), "{g:?}");
 }
+
+#[test]
+fn arrays_index_checks_and_contents() {
+    let Some(g) = goals(
+        "fn first(a: Array[Int]) -> Int
+  requires a.len() > 0
+= a.at(0)
+
+fn second(a: Array[Int]) -> Int = a.at(1)
+
+fn swap(a: Array[Int], i: Int, j: Int) -> Array[Int]
+  requires 0 <= i && i < a.len() && 0 <= j && j < a.len()
+  ensures result.len() == a.len() && result.at(i) == a.at(j)
+{
+  let x = a.at(i)
+  a.set(i, a.at(j)).set(j, x)
+}
+
+fn pushed(a: Array[String]) -> String
+  ensures result == \"x\"
+{
+  let b = a.push(\"x\").push(\"y\").pop()
+  b.at(b.len() - 1)
+}
+
+fn emptied() -> Int
+  ensures result == 0
+{
+  let e: Array[Int] = Array.new()
+  e.pop().len()
+}
+",
+    ) else {
+        return;
+    };
+    let at = "'at' requires 0 <= index < len()".to_string();
+    let set = "'set' requires 0 <= index < len()".to_string();
+    assert_eq!(
+        g,
+        vec![
+            (at.clone(), Outcome::Proved),
+            (at.clone(), refuted(&[("a", "[]")])),
+            (
+                "ensures result.len() == a.len() && result.at(i) == a.at(j)".into(),
+                Outcome::Proved
+            ),
+            (at.clone(), Outcome::Proved),
+            (set.clone(), Outcome::Proved),
+            (at.clone(), Outcome::Proved),
+            (set, Outcome::Proved),
+            ("ensures result == \"x\"".into(), Outcome::Proved),
+            (at, Outcome::Proved),
+            ("ensures result == 0".into(), Outcome::Proved),
+        ]
+    );
+}
+
+#[test]
+fn arrays_in_structs_and_counterexamples() {
+    let Some(g) = goals(
+        "struct Stack { items: Array[Option[Int]], top: Int }
+
+fn peek(s: Stack) -> Option[Int]
+  requires s.items.len() > 0
+= s.items.at(s.items.len() - 1)
+
+fn grid(rows: Array[Array[Int]]) -> Int
+  requires rows.len() > 0
+= rows.at(0).len()
+
+fn bad(s: Stack) -> Option[Int] = s.items.at(s.top)
+",
+    ) else {
+        return;
+    };
+    let at = "'at' requires 0 <= index < len()".to_string();
+    assert_eq!(g[0], (at.clone(), Outcome::Proved));
+    assert_eq!(g[1], (at.clone(), Outcome::Proved));
+    // The solver's model shares parts with `let`; the value reads as Ayu.
+    let Outcome::Refuted(values) = &g[2].1 else {
+        panic!("{g:?}");
+    };
+    assert!(values[0].1.starts_with("Stack { items: ["), "{values:?}");
+}

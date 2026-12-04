@@ -286,6 +286,45 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
 - *(later)* Trait objects; supertraits; associated types; `Hash`.
 
+**Attributes** *(planned; today only `@allow`, before a function)*. An attribute says
+something about the declaration that follows it, for the compiler or for a derive to read:
+
+```
+@json(strict)
+struct Todo derives Json {
+  id: Int
+  @json(name: "created_at")
+  created: String
+}
+
+enum Status derives Json {
+  @json(name: "in_progress")
+  InProgress
+  Done
+}
+```
+
+- It is `@name(arguments)`, on its own line before what it is about: a function, a struct
+  or an enum, a field of a struct, or a constructor of an enum. Several may precede one
+  declaration, one to a line.
+- An argument is a word (`strict`, `unused_variable`) or a word with a value
+  (`name: "created_at"`). A value is a literal: a string, an integer, a float, `true` or
+  `false`. Arguments are separated by commas, and there is at least one.
+- The attributes are a fixed set, each with the places it may stand and the arguments it
+  takes:
+
+  | Attribute | Before | Says |
+  | --- | --- | --- |
+  | `@allow(rule, ...)` | a function | these lint rules do not report here (§12.3) |
+  | `@json(...)` | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
+
+- Anything else is an error, never ignored, so that a misspelling cannot silently do
+  nothing: an attribute that is not in the table, one in a place it may not stand, an
+  argument it does not take, the same argument twice, and `@json` in a type that does not
+  derive `Json`.
+- An attribute does not change what a program means beyond what its row says: there are
+  none that a program defines, and none that run code at compile time.
+
 **Maps (implemented).** `Map[K, V]`, in the prelude, maps keys of an `Ord` type to values.
 It is an AVL tree written in Ayu, and a value like any other: `insert` and `remove`
 return a new map and leave the old one as it was (they share the untouched nodes).
@@ -1897,11 +1936,22 @@ of an array or an object, only on how deep they nest.
 
 **The plan from here** *(planned)*.
 
-- **A field under another name** needs a way to say so on the field
-  (`@json(name: "created_at")`); the language has attributes only on functions today.
-- **Choices are made on the type, not at the call.** `json.read` takes no options. A type
-  that should refuse fields it does not know, or leave a `None` out when written, will
-  say so where it is declared, with the same attributes.
+- **Choices are made on the type, not at the call.** `json.read` takes no options: a type
+  says how it is read and written where it is declared, with the attribute `@json` (§4,
+  attributes). The first two:
+
+  | Written | Before | Says |
+  | --- | --- | --- |
+  | `@json(name: "created_at")` | a field, or a constructor | its name in the JSON, in place of the one in Ayu, both read and written |
+  | `@json(strict)` | a struct | a key that is not one of the fields is an error (`todos[0].colour: not a field of Todo`) |
+
+  - Two fields of a struct, or two constructors of an enum, with the same name in the
+    JSON are an error where the type is declared.
+  - An impl written by hand reads no attributes, so `@json` in a type without
+    `derives Json` is an error.
+  - Later, as they are needed: leaving a `None` out when written, one rule for the names
+    of every field (`snake_case`, `camelCase`), and both for the named values of a
+    constructor, which are written on one line today.
 - **Speed.** `to_json` and `from_json` go through a `Value`, which is the easy thing to
   write by hand and not the fastest to run. The trait can later gain functions that write
   straight to text and read straight from it, with defaults that go through the `Value`:

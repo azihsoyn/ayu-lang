@@ -12,6 +12,8 @@
 //! | `prelude.md` | `src/prelude.ayu` |
 //! | `assets/`, the favicon | `assets/logo/` |
 //!
+//! | `playground.md`, `playground/` | `site/playground/`, `src/web/ayu.js` and the examples a page can run |
+//!
 //! It also writes `site/theme/ayu-keywords.js`, the words to highlight in Ayu
 //! code, from `src/lexer.rs` and `src/parser.rs`.
 
@@ -32,6 +34,30 @@ const LOGO: &str = r#"<p align="center">
   <img class="logo logo-light" src="assets/ayu.svg" width="440" alt="Ayu logo: a sweetfish leaping over brushed waves, with the word ayu">
   <img class="logo logo-dark" src="assets/ayu-dark.svg" width="440" alt="Ayu logo: a sweetfish leaping over brushed waves, with the word ayu">
 </p>"#;
+
+const PLAYGROUND: &str = r#"# Playground
+
+Ayu in this page: edit the program and press **Run** (or Ctrl+Enter).
+
+<div id="ayu-playground"></div>
+
+The compiler here is the real one, built for WebAssembly, and the program runs in your
+browser. Nothing is sent to a server, and the page's address holds the code, so a link to
+this page is a link to your program.
+
+A page has fewer capabilities than a terminal:
+
+- `Stdio` (printing), `Random` and reading the `Clock` work.
+- `Spawn` (threads and channels), `Fs`, `Env` and `Net` do not. A program that uses one is
+  rejected when it is compiled, and the error names the capability.
+- A program is one file: it cannot `import`.
+- Contracts are checked as the program runs. Proving them before it runs
+  (`ayu check --verify`) needs the Z3 solver, which the page does not have.
+- A program that runs for more than 5 seconds is stopped.
+"#;
+
+/// The capabilities a page supplies (`src/web.rs`).
+const PAGE_CAPABILITIES: &[&str] = &["Stdio", "Random", "Clock", "Dom"];
 
 struct Site {
     /// The repository.
@@ -77,6 +103,7 @@ fn main() -> io::Result<()> {
     site.prelude()?;
     site.assets(&site_dir)?;
     site.keywords(&site_dir)?;
+    site.playground(&site_dir)?;
     let summary = format!("# Summary\n\n{}", site.summary.join("\n"));
     site.write("SUMMARY.md", &summary)?;
     println!("site/src: {} pages", count_pages(&site.out)? - 1);
@@ -190,9 +217,15 @@ impl Site {
             if has_extension(&path, "ayu") {
                 let source = fs::read_to_string(&path)?;
                 let stem = file_stem(&path);
+                // A program a page can run gets an editor and a Run button.
+                let fence = if runs_in_a_page(&source) {
+                    "ayu,run"
+                } else {
+                    "ayu"
+                };
                 let page = format!(
                     "# {name}\n\n[examples/{name}]({REPO}/blob/main/examples/{name})\n\n\
-                     ```sh\nayu run examples/{name}\n```\n\n```ayu\n{}\n```",
+                     ```sh\nayu run examples/{name}\n```\n\n```{fence}\n{}\n```",
                     source.trim_end()
                 );
                 self.write(&format!("examples/{stem}.md"), &page)?;
@@ -361,6 +394,61 @@ impl Site {
         let theme = site_dir.join("theme");
         fs::create_dir_all(&theme)?;
         fs::copy(logo.join("ayu-mark.svg"), theme.join("favicon.svg"))?;
+        Ok(())
+    }
+
+    /// The playground: the page, and under `playground/` what it loads.
+    fn playground(&mut self, site_dir: &Path) -> io::Result<()> {
+        let dir = self.out.join("playground");
+        fs::create_dir_all(&dir)?;
+        fs::copy(
+            self.root.join("src").join("web").join("ayu.js"),
+            dir.join("ayu.js"),
+        )?;
+        for name in ["compiler.js", "worker.js"] {
+            fs::copy(site_dir.join("playground").join(name), dir.join(name))?;
+        }
+        // The compiler, built by `site/build.sh`:
+        // `cargo build --release -p ayu-playground --target wasm32-unknown-unknown`.
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| self.root.join("target"));
+        let compiler = target
+            .join("wasm32-unknown-unknown")
+            .join("release")
+            .join("ayu_playground.wasm");
+        if compiler.is_file() {
+            fs::copy(&compiler, dir.join("compiler.wasm"))?;
+        } else {
+            println!(
+                "site/src: no compiler for the playground at {} (site/build.sh builds it); \
+                 the Run buttons will not work",
+                compiler.display()
+            );
+        }
+
+        let mut examples = Vec::new();
+        for path in sorted_entries(&self.root.join("examples"))? {
+            if !has_extension(&path, "ayu") {
+                continue;
+            }
+            let source = fs::read_to_string(&path)?;
+            if runs_in_a_page(&source) {
+                examples.push(format!(
+                    "{{\"name\":{},\"source\":{}}}",
+                    json_string(&file_stem(&path)),
+                    json_string(&source)
+                ));
+            }
+        }
+        fs::write(
+            dir.join("examples.json"),
+            format!("[{}]\n", examples.join(",")),
+        )?;
+
+        self.write("playground.md", PLAYGROUND)?;
+        self.summary
+            .insert(1, "[Playground](playground.md)".to_string());
         Ok(())
     }
 
@@ -591,6 +679,56 @@ fn replace_logo(intro: &str) -> String {
 }
 
 // ---------------------------------------------------------------- Ayu source
+
+/// Whether the site's playground can run `source`: it imports nothing, and
+/// every capability its functions declare (`with Stdio, Spawn`) is one a
+/// page has. The compiler decides in the end; this only chooses which
+/// examples get a Run button.
+fn runs_in_a_page(source: &str) -> bool {
+    source.lines().all(|line| {
+        let code = line.split("//").next().unwrap_or_default();
+        if starts_with_word(code.trim_start(), "import") {
+            return false;
+        }
+        let mut rest = code;
+        while let Some(at) = rest.find("with ") {
+            let whole = !rest[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+            rest = &rest[at + "with ".len()..];
+            if !whole {
+                continue;
+            }
+            let list = rest.split(['{', '=', '(', ')']).next().unwrap_or_default();
+            let known = list
+                .split(',')
+                .map(str::trim)
+                .take_while(|name| name.starts_with(|c: char| c.is_ascii_uppercase()))
+                .all(|name| PAGE_CAPABILITIES.contains(&name));
+            if !known {
+                return false;
+            }
+        }
+        true
+    })
+}
+
+/// `text` as a JSON string.
+fn json_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            // `<` too, so that the text can sit inside a page.
+            c if c < ' ' || c == '<' => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
 
 /// The language's keywords, in the order the compiler lists them: the words
 /// the lexer makes tokens of (`"fn" => Tok::Fn`), then the ones the parser
@@ -833,6 +971,31 @@ mod tests {
         let lexer = "match word {\n    \"fn\" => Tok::Fn,\n    \"true\" => Tok::True,\n    \"_\" => Tok::Underscore,\n    w => Tok::Lower(w),\n}";
         let parser = "Tok::Lower(w) if w == \"import\" => {}\nif w == \"import\" {}\nif now == \"never\" {}\nif w == \"fn\" {}";
         assert_eq!(keywords(lexer, parser), ["fn", "true", "import"]);
+    }
+
+    #[test]
+    fn a_page_runs_programs_within_its_capabilities() {
+        assert!(runs_in_a_page("pub fn main() with Stdio {\n  print(1)\n}"));
+        assert!(runs_in_a_page("fn roll() -> Int with Random, Clock = 1"));
+        assert!(runs_in_a_page(
+            "fn map[e](f: fn(Int) -> Int with e) -> Int with e = 1"
+        ));
+        assert!(runs_in_a_page(
+            "// starts tasks with Spawn\nfn pure() -> Int = 1"
+        ));
+        assert!(!runs_in_a_page("pub fn main() with Stdio, Spawn {\n}"));
+        assert!(!runs_in_a_page("test \"reads\" with Fs {\n}"));
+        assert!(!runs_in_a_page(
+            "import \"std/html\"\npub fn main() with Dom {}"
+        ));
+    }
+
+    #[test]
+    fn json_strings_are_escaped() {
+        assert_eq!(
+            json_string("a \"b\"\n\t\\ </script>"),
+            r#""a \"b\"\n\t\\ \u003c/script>""#
+        );
     }
 
     #[test]

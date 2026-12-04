@@ -5,6 +5,9 @@
 #   site/build.sh serve    build, serve on http://localhost:3000 and open it
 set -e
 cd "$(dirname "$0")"
+# The compiler as a WebAssembly module, for the playground
+# (`rustup target add wasm32-unknown-unknown`, once).
+cargo build --quiet --locked --release -p ayu-playground --target wasm32-unknown-unknown
 cargo run --quiet --locked -p ayu-site-gen
 command=${1:-build}
 [ $# -gt 0 ] && shift

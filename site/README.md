@@ -13,17 +13,37 @@ time, so the site follows the language as `SPEC.md`, `README.md` and the example
 | Command line | the usage text in `src/main.rs` |
 | Standard packages (`std/html`) | the `pub` items of `src/std/*.ayu`, with their comments |
 | The prelude | `src/prelude.ayu` |
+| Playground, and the Run buttons on examples | `playground/` (the compiler built for WebAssembly), `src/web/ayu.js`, and the examples a page can run |
 
 ## Viewing it
 
 ```sh
 brew install mdbook      # or: cargo install mdbook
+rustup target add wasm32-unknown-unknown   # for the playground
 site/build.sh serve      # http://localhost:3000
 ```
 
 `site/build.sh` alone writes the site to `site/book`. Both need only Cargo and mdBook.
 `serve` rebuilds when a file under `site/` changes; after editing `SPEC.md` or an example,
 run `cargo run -p ayu-site-gen` again.
+
+## The playground
+
+Programs on the site run in the reader's browser, with the real compiler:
+
+- `playground/` is a crate that wraps the compiler (`ayu::check`, `codegen`) and builds for
+  `wasm32-unknown-unknown`, about 1 MB. It depends on the compiler without its `runner`
+  feature, that is, without Wasmtime.
+- The module it makes is the one `ayu build --target web` makes, and the same runtime,
+  `src/web/ayu.js`, runs it.
+- Both happen in a worker (`playground/worker.js`), which the page ends if a program runs
+  for more than 5 seconds.
+- `theme/playground.js` turns a code block marked `ayu,run`, and the playground page, into
+  an editor with a Run button. The generator marks the examples whose capabilities a page
+  has (`Stdio`, `Random`, `Clock`).
+
+`node site/playground/test.mjs` checks, after a build, that every example offered runs and
+that errors, failed contracts and holes are reported.
 
 ## Publishing
 
@@ -41,6 +61,8 @@ It needs one setting, once: in the repository's settings, Pages, set the source 
 | `gen/` | A Rust program (`ayu-site-gen`, no dependencies) that writes `src/` (not committed) from the repository. |
 | `book.toml` | mdBook's configuration. |
 | `theme/ayu-highlight.js` | Highlighting for Ayu code blocks. mdBook's highlight.js does not know Ayu. Its keywords come from `gen/`. |
+| `playground/` | The compiler as a WebAssembly module (`ayu-playground`), its loader and the worker. |
+| `theme/playground.js`, `theme/playground.css` | The editor and its Run button. |
 | `theme/ayu.css` | The logo follows the light or dark theme; wide tables scroll. |
 
 The highlighted keywords are generated too: `gen/` reads them from `src/lexer.rs` and

@@ -53,6 +53,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ayu-playground"
+version = "0.1.0"
+dependencies = [
+ "ayu-lang",
+]
+
+[[package]]
 name = "ayu-site-gen"
 version = "0.1.0"
 

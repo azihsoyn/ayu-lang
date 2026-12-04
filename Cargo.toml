@@ -3,16 +3,24 @@ name = "ayu-lang"
 version = "0.1.0"
 edition = "2024"
 
-# site/gen writes the documentation site's sources. Plain `cargo build`, `run` and
-# `test` still mean the compiler; the generator is `cargo run -p ayu-site-gen`.
+# site/gen writes the documentation site's sources, and site/playground is the
+# compiler as a WebAssembly module, for the site. Plain `cargo build`, `run` and
+# `test` still mean the compiler; the others are `-p ayu-site-gen` and
+# `-p ayu-playground --target wasm32-unknown-unknown`.
 [workspace]
-members = [".", "site/gen"]
+members = [".", "site/gen", "site/playground"]
 default-members = ["."]
+
+[features]
+default = ["runner"]
+# Running programs: `ayu run`, `test` and `replay`, with Wasmtime. Without it
+# the library only compiles, and builds for wasm32 (the site's playground).
+runner = ["dep:wasmtime", "dep:ctrlc"]
 
 [dependencies]
 anyhow = "1.0.105"
 # ^C during `ayu run --record`: write out the recording before exiting.
-ctrlc = "3.5.3"
+ctrlc = { version = "3.5.3", optional = true }
 # Content hashes of fetched modules (ayu.lock).
 sha2 = "0.10.9"
 wasm-encoder = "0.263.0"
@@ -20,7 +28,7 @@ wasmparser = "0.263.0"
 # The runner. Only what it needs: compiling with Cranelift and running. Threads
 # and profiling are for wasi-threads and perf maps. Wasm exceptions, which carry
 # failures out of spawned tasks, need the GC feature in Wasmtime.
-wasmtime = { version = "51.0.0", default-features = false, features = [
+wasmtime = { version = "51.0.0", optional = true, default-features = false, features = [
     "anyhow",
     "cranelift",
     "parallel-compilation",
@@ -39,3 +47,4 @@ path = "src/lib.rs"
 [[bin]]
 name = "ayu"
 path = "src/main.rs"
+required-features = ["runner"]

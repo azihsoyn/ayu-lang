@@ -1,6 +1,10 @@
 //! Ayu: a statically typed, functional language that compiles to WebAssembly.
 //!
 //! Pipeline: source -> [`lexer`] -> [`parser`] -> [`typeck`] -> [`codegen`] -> `.wasm`
+//!
+//! The modules that run programs (`runtime`, `sched`, `replay`, `trace`) need the
+//! `runner` feature, which is on by default. Without it the crate only compiles
+//! programs, and builds for wasm32: the site's playground is the compiler in a page.
 
 pub mod ast;
 pub mod budget;
@@ -19,9 +23,13 @@ pub mod module;
 pub mod package;
 pub mod parser;
 pub mod perceus;
+#[cfg(feature = "runner")]
 pub mod replay;
+#[cfg(feature = "runner")]
 pub mod runtime;
+#[cfg(feature = "runner")]
 pub mod sched;
+#[cfg(feature = "runner")]
 pub mod trace;
 pub mod typeck;
 pub mod types;

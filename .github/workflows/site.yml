@@ -27,6 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          # The playground is the compiler built for WebAssembly.
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Install mdBook
         run: |
@@ -34,6 +37,8 @@ jobs:
             | tar -xz -C "$HOME/.cargo/bin"
       - name: Build the site
         run: site/build.sh
+      - name: Check the playground's compiler
+        run: node site/playground/test.mjs
       - uses: actions/upload-pages-artifact@v5
         if: github.ref == 'refs/heads/main'
         with:

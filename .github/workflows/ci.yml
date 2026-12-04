@@ -27,6 +27,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+          # For site/playground: the compiler built for WebAssembly.
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Check formatting
         run: cargo fmt --check
@@ -55,3 +57,10 @@ jobs:
           cargo clippy --all-targets --locked -p ayu-site-gen
           cargo test --locked -p ayu-site-gen
           cargo run --quiet --locked -p ayu-site-gen
+      - name: Playground (site/playground)
+        # The compiler without its runner, built for WebAssembly. A failure here
+        # usually means a module outside `runtime`, `sched`, `replay` and `trace`
+        # started to use one of them, or Wasmtime: see the `runner` feature.
+        run: |
+          cargo fmt --check -p ayu-playground
+          cargo clippy --locked -p ayu-playground --target wasm32-unknown-unknown

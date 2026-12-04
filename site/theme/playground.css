@@ -1,0 +1,31 @@
+/* An editor for Ayu code that runs in the page (theme/playground.js). */
+.ayu-play { margin: 1em 0; border: 1px solid var(--table-border-color); border-radius: 4px; }
+.ayu-editor { position: relative; }
+.ayu-editor pre { margin: 0; overflow: hidden; }
+.ayu-editor pre > code { display: block; min-height: 3em; border-radius: 4px 4px 0 0; white-space: pre; }
+/* The text is typed into a transparent textarea laid over the highlighted code. */
+.ayu-editor textarea {
+  position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box;
+  margin: 0; border: 0; outline: 0; resize: none; overflow: auto;
+  background: transparent; color: transparent; caret-color: var(--fg);
+  white-space: pre; tab-size: 2;
+}
+.ayu-editor textarea::selection { background: rgba(120, 160, 255, 0.35); color: transparent; }
+.ayu-bar {
+  display: flex; align-items: center; gap: 0.6em; padding: 0.4em 0.6em;
+  border-top: 1px solid var(--table-border-color); font-size: 0.85em;
+}
+.ayu-bar button, .ayu-bar select {
+  font: inherit; padding: 0.2em 0.9em; border-radius: 4px; cursor: pointer;
+  border: 1px solid var(--table-border-color); background: var(--bg); color: var(--fg);
+}
+.ayu-bar button.ayu-run { background: #1b5586; border-color: #1b5586; color: #fff; }
+.ayu-bar button:disabled { opacity: 0.6; cursor: default; }
+.ayu-status { margin-left: auto; opacity: 0.7; }
+.ayu-output {
+  margin: 0; padding: 0.6em 1em; max-height: 22em; overflow: auto;
+  border-top: 1px solid var(--table-border-color); border-radius: 0 0 4px 4px;
+  font-family: var(--mono-font); font-size: 0.875em; white-space: pre-wrap; word-break: break-word;
+}
+.ayu-output .ayu-problem { color: #c0392b; }
+html.coal .ayu-output .ayu-problem, html.navy .ayu-output .ayu-problem, html.ayu .ayu-output .ayu-problem { color: #ff8f80; }

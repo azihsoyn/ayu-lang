@@ -5160,3 +5160,70 @@ pub fn main() with Stdio {
     let src = "impl[T] Option[T] {\n  fn is_some(self) -> Bool = false\n}\npub fn f() -> Bool = Some(1).is_some()";
     assert_eq!(call(src, "f", &[]), Some(0));
 }
+
+/// A program's own `Range` or `List` is what its own names mean; the
+/// prelude's functions and imported packages keep the prelude's.
+#[test]
+fn a_program_may_define_names_the_prelude_has() {
+    // `to_array` walks the list with `for`, and the prelude's `Range`
+    // stays for it.
+    let src = r#"
+enum Range { A, B }
+fn size(r: Range) -> Int = match r { A => 1, B => 2 }
+pub fn f() -> Int {
+  let m: Map[String, Int] = Map.new().insert("a", 10)
+  var t = 0
+  for (_, v) in m {
+    t = t + v
+  }
+  t + [1, 2, 3].to_array().len() + size(B)
+}
+"#;
+    assert_eq!(call(src, "f", &[]), Some(15));
+
+    let dir = std::env::temp_dir().join(format!("ayu-own-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"t\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib/lib.ayu"),
+        r#"
+pub fn total(n: Int) -> Int {
+  var t = 0
+  for i in 0..n {
+    t = t + i
+  }
+  for x in [10, 20] {
+    t = t + x
+  }
+  let r: Range = 0..3
+  t + r.len() + [1, 2, 3].to_array().len()
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.ayu"),
+        r#"
+import "lib"
+
+enum Range { A, B }
+enum List { Nil, Cons(Int, List) }
+
+pub fn main() with Stdio {
+  print(lib.total(4))
+  print(match Cons(1, Nil) { Cons(n, _) => n, Nil => 0 })
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["run", dir.join("main.ayu").to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    // 0 + 1 + 2 + 3, 10 + 20, 3 and 3.
+    assert_eq!(out, "42\n1\n");
+}

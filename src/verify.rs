@@ -1684,7 +1684,7 @@ impl<'p> Cx<'p> {
                 heads.push(format!("({name} 0)"));
                 bodies.push(format!("({})", ctors.join(" ")));
                 // `List`'s length: `Nil` is variant 0, `Cons(head, tail)` 1.
-                if shape.name == "List" && shape.variants.len() == 2 {
+                if crate::typeck::prelude_name(&shape.name) == "List" && shape.variants.len() == 2 {
                     valid.push((
                         format!("(len_{name} ((x {name})) Int)"),
                         format!("(ite ((_ is {name}_1) x) (+ 1 (len_{name} ({name}_1_1 x))) 0)"),

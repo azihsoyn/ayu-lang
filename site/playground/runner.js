@@ -7,15 +7,34 @@
 //
 //   "ok"       the program ran to its end, or every test passed
 //   "error"    it did not compile; `message` is the error
-//   "failure"  a contract, an assertion or a hole stopped it, or a test failed
+//   "failure"  a contract, an assertion, a hole or a deadlock stopped it, or
+//              a test failed
 //   "trap"     it stopped another way (division by zero, ...)
+//   "unsupported"  it has threads, and this browser cannot run them
+//
+// A program with threads runs under the deterministic scheduler (threads.js):
+// `main` with schedule seed 1, so that it runs the same way every time, and
+// each test with the seeds 1 to `SCHEDULES`, as `ayu test --explore` does.
 
 import { run, AyuFailure } from "./ayu.js";
+import { canRunThreads, hasThreads, runScheduled } from "./threads.js";
 
-/** Runs `entry` of the module; how it ended. */
-async function call(wasm, entry, print) {
+/** How many schedules a test with threads is tried with. */
+export const SCHEDULES = 20;
+
+const NO_THREADS =
+  "this program has threads (`spawn` or channels), which this browser cannot run in a page yet: " +
+  "it needs WebAssembly's JavaScript Promise Integration, which Chrome and Edge have. " +
+  "On your machine, `ayu run` and `ayu test` run it.";
+
+/** Runs `entry` of the module `wasm`, with schedule `seed` if it has threads; how it ended. */
+async function call(wasm, entry, print, seed) {
   try {
-    await run(wasm, { entry, print });
+    if (seed === undefined) {
+      await run(wasm, { entry, print });
+    } else {
+      await runScheduled(wasm, { entry, seed, print });
+    }
     return { status: "ok" };
   } catch (e) {
     return {
@@ -36,12 +55,19 @@ export async function play(compile, source, mode, print) {
   if (error) {
     return { status: "error", message: error };
   }
+  const module = new WebAssembly.Module(wasm);
+  const threads = hasThreads(module);
+  if (threads && !canRunThreads) {
+    return { status: "unsupported", message: NO_THREADS };
+  }
+  // (ayu.js takes the bytes; the scheduler makes many instances of the module.)
+  const program = threads ? module : wasm;
   if (!tests) {
-    return call(wasm, "main", print);
+    return call(program, "main", print, threads ? 1 : undefined);
   }
 
   // A test is the export `test:<name>`, and each runs in a fresh instance.
-  const names = WebAssembly.Module.exports(new WebAssembly.Module(wasm))
+  const names = WebAssembly.Module.exports(module)
     .map((e) => e.name)
     .filter((name) => name.startsWith("test:"));
   if (names.length === 0) {
@@ -50,15 +76,29 @@ export async function play(compile, source, mode, print) {
   }
   let failed = 0;
   for (const name of names) {
-    const printed = [];
-    const result = await call(wasm, name, (line) => printed.push(line));
+    // With threads, the test is tried with one schedule after another, up
+    // to the first that fails.
+    let printed = [];
+    let result;
+    let seed = threads ? 1 : undefined;
+    for (;;) {
+      printed = [];
+      result = await call(program, name, (line) => printed.push(line), seed);
+      if (result.status !== "ok" || !threads || seed === SCHEDULES) {
+        break;
+      }
+      seed++;
+    }
     const title = name.slice("test:".length);
     if (result.status === "ok") {
-      print(`ok    ${title}`);
+      print(threads ? `ok    ${title} (${SCHEDULES} schedules)` : `ok    ${title}`);
     } else {
       failed++;
       print(`FAIL  ${title}`);
       print(`      ${result.message}`);
+      if (threads) {
+        print(`      schedule seed ${seed}: \`ayu test --seed ${seed}\` replays it`);
+      }
     }
     for (const line of printed) {
       print(`      | ${line}`);

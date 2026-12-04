@@ -18,9 +18,31 @@ const SUPPORTED: &[&str] = &["ayu:stdio", "ayu:dom", "ayu:trace", "ayu:random"];
 /// can be read, but a page cannot sleep.
 const SUPPORTED_FUNCS: &[(&str, &str)] = &[("ayu:clock", "now"), ("ayu:clock", "monotonic")];
 
+/// The imports of a module with threads whose threads run under the
+/// deterministic scheduler (a build with `codegen::Options::sched`).
+const SCHEDULED: &[(&str, &str)] = &[
+    ("env", "memory"),
+    ("wasi", "thread-spawn"),
+    (crate::codegen::SCHED_MODULE, "wait"),
+    (crate::codegen::SCHED_MODULE, "notify"),
+    (crate::codegen::SCHED_MODULE, "yield"),
+];
+
 /// Checks that a page can run `wasm`: it imports only what the runtime
 /// supplies, and has no threads.
 pub fn check(wasm: &[u8]) -> Result<(), String> {
+    check_imports(wasm, false)
+}
+
+/// As [`check`], for a host that also runs threads, one at a time, under a
+/// scheduler of its own: the module may import the shared memory,
+/// `wasi.thread-spawn` and `ayu:sched`. The site's playground is one;
+/// `web/ayu.js` alone is not.
+pub fn check_scheduled(wasm: &[u8]) -> Result<(), String> {
+    check_imports(wasm, true)
+}
+
+fn check_imports(wasm: &[u8], scheduled: bool) -> Result<(), String> {
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         let Ok(wasmparser::Payload::ImportSection(reader)) = payload else {
             continue;
@@ -29,6 +51,7 @@ pub fn check(wasm: &[u8]) -> Result<(), String> {
             let import = import.map_err(|e| e.to_string())?;
             if SUPPORTED.contains(&import.module)
                 || SUPPORTED_FUNCS.contains(&(import.module, import.name))
+                || (scheduled && SCHEDULED.contains(&(import.module, import.name)))
             {
                 continue;
             }

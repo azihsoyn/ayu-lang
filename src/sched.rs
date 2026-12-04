@@ -155,7 +155,8 @@ impl Sched {
                 ));
                 g.aborted = true;
             }
-        } else {
+        } else if !runnable.is_empty() {
+            // (After an abort there may be none left: the run is over.)
             let i = (next_random(&mut g.rng) % runnable.len() as u64) as usize;
             g.current = runnable[i];
         }
@@ -191,4 +192,25 @@ fn next_random(state: &mut u64) -> u64 {
     z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
     z ^ (z >> 31)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_can_end_after_the_run_was_stopped() {
+        // A deadlock stops the run while a task is blocked. That task then
+        // ends, and no thread is left to pick.
+        let sched = Sched::new(1);
+        sched.add(1);
+        sched.finish(1, None);
+        assert!(sched.block(0, 8, "waits".to_string()).is_err());
+        assert_eq!(
+            sched.deadlock().as_deref(),
+            Some("deadlock: every task is waiting (main waits)")
+        );
+        sched.finish(0, Some("deadlock"));
+        assert!(sched.is_aborted());
+    }
 }

@@ -86,6 +86,9 @@ fn list_map[T, U, e](xs: List[T], f: fn(T) -> U with e) -> List[U] with e {
   list_reverse(out)
 }
 
+// `xs` with `x` added at the end.
+fn list_append[T](xs: List[T], x: T) -> List[T] = list_reverse(Cons(x, list_reverse(xs)))
+
 fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] with e {
   var out: List[T] = Nil
   var rest = xs
@@ -96,6 +99,45 @@ fn list_filter[T, e](xs: List[T], keep: fn(T) -> Bool with e) -> List[T] with e 
         if keep(x) {
           out = Cons(x, out)
         }
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  list_reverse(out)
+}
+
+// Pairs of the elements of `xs` and `ys` at the same index, as many as the
+// shorter list has.
+fn list_zip[T, U](xs: List[T], ys: List[U]) -> List[(T, U)] {
+  var out: List[(T, U)] = Nil
+  var a = xs
+  var b = ys
+  var going = true
+  while going {
+    match (a, b) {
+      (Cons(x, xt), Cons(y, yt)) => {
+        out = Cons((x, y), out)
+        a = xt
+        b = yt
+      }
+      _ => going = false
+    }
+  }
+  list_reverse(out)
+}
+
+// Each element with its index: `["a", "b"]` gives `[(0, a), (1, b)]`.
+fn list_enumerate[T](xs: List[T]) -> List[(Int, T)] {
+  var out: List[(Int, T)] = Nil
+  var rest = xs
+  var i = 0
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        out = Cons((i, x), out)
+        i = i + 1
         rest = tail
       }
       Nil => going = false
@@ -383,4 +425,495 @@ fn string_chars(s: String) -> List[Char] {
     i = i + 1 + extra
   }
   out.reverse()
+}
+
+// ---------------------------------------------------------------- capabilities
+//
+// What programs call for `Fs`, `Env` and `Random`. The builtins beneath them
+// leave a string of any length with the host and return its length; `fs_take`
+// and `env_take` then make it.
+
+// The contents of the file at `path`, which must be UTF-8 text.
+fn read_file(path: String) -> Result[String, String] with Fs {
+  let n = fs_read(path)
+  if n >= 0 { Ok(fs_take(n)) } else { Err(fs_take(-1 - n)) }
+}
+
+// Writes `text` to the file at `path`, replacing what it held.
+fn write_file(path: String, text: String) -> Result[(), String] with Fs {
+  let n = fs_write(path, text)
+  if n >= 0 { Ok(()) } else { Err(fs_take(-1 - n)) }
+}
+
+// The program's arguments: `ayu run prog.ayu -- a b` gives `["a", "b"]`.
+fn args() -> List[String] with Env {
+  var out: List[String] = Nil
+  var i = arg_count() - 1
+  while i >= 0 {
+    out = Cons(env_take(env_arg(i)), out)
+    i = i - 1
+  }
+  out
+}
+
+// The environment variable `name`, if it is set.
+fn env_var(name: String) -> Option[String] with Env {
+  let n = env_lookup(name)
+  if n < 0 { None } else { Some(env_take(n)) }
+}
+
+// A random Int from `lo` up to, but not including, `hi`.
+fn random_int(lo: Int, hi: Int) -> Int with Random
+  requires lo < hi
+{
+  let span = hi - lo
+  let r = random_bits() % span
+  if r < 0 { lo + r + span } else { lo + r }
+}
+
+// A random Float from 0 up to, but not including, 1.
+fn random_float() -> Float with Random =
+  random_int(0, 9007199254740992).to_float() / 9007199254740992.0
+
+// ---------------------------------------------------------------- traits
+//
+// `a == b` on a type other than a number, Char, Bool or String calls `a.eq(b)`;
+// `a < b` (and `<=`, `>`, `>=`) on a type other than a number or Char calls
+// `a.compare(b) < 0`; and `"${x}"` calls `x.to_string()`.
+
+trait Eq {
+  fn eq(self, other: Self) -> Bool
+  fn ne(self, other: Self) -> Bool = !self.eq(other)
+}
+
+// A total order: `compare` is negative, zero or positive.
+trait Ord {
+  fn compare(self, other: Self) -> Int
+  fn min(self, other: Self) -> Self = if self.compare(other) <= 0 { self } else { other }
+  fn max(self, other: Self) -> Self = if self.compare(other) >= 0 { self } else { other }
+}
+
+trait Show {
+  fn to_string(self) -> String
+}
+
+impl Eq for Int { fn eq(self, other: Int) -> Bool = self == other }
+impl Eq for Float { fn eq(self, other: Float) -> Bool = self == other }
+impl Eq for Char { fn eq(self, other: Char) -> Bool = self == other }
+impl Eq for Bool { fn eq(self, other: Bool) -> Bool = self == other }
+impl Eq for String { fn eq(self, other: String) -> Bool = self == other }
+
+impl Ord for Int {
+  fn compare(self, other: Int) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+}
+impl Ord for Float {
+  fn compare(self, other: Float) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+}
+impl Ord for Char {
+  fn compare(self, other: Char) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+}
+// By bytes, which for UTF-8 is by code points.
+impl Ord for String {
+  fn compare(self, other: String) -> Int {
+    let n = self.len()
+    let m = other.len()
+    var i = 0
+    var out = 0
+    while out == 0 && i < n && i < m {
+      out = self.byte_at(i) - other.byte_at(i)
+      i = i + 1
+    }
+    if out != 0 { out } else { n - m }
+  }
+}
+
+impl Show for Int { fn to_string(self) -> String = "${self}" }
+impl Show for Float { fn to_string(self) -> String = "${self}" }
+impl Show for Char { fn to_string(self) -> String = "${self}" }
+impl Show for Bool { fn to_string(self) -> String = "${self}" }
+impl Show for String { fn to_string(self) -> String = self }
+
+impl[T: Eq] Eq for Option[T] {
+  fn eq(self, other: Option[T]) -> Bool = match self {
+    Some(a) => match other { Some(b) => a.eq(b), None => false }
+    None => match other { Some(_) => false, None => true }
+  }
+}
+
+impl[T: Show] Show for Option[T] {
+  fn to_string(self) -> String = match self {
+    Some(x) => "Some(${x.to_string()})"
+    None => "None"
+  }
+}
+
+impl[T: Eq, E: Eq] Eq for Result[T, E] {
+  fn eq(self, other: Result[T, E]) -> Bool = match self {
+    Ok(a) => match other { Ok(b) => a.eq(b), Err(_) => false }
+    Err(a) => match other { Ok(_) => false, Err(b) => a.eq(b) }
+  }
+}
+
+impl[T: Show, E: Show] Show for Result[T, E] {
+  fn to_string(self) -> String = match self {
+    Ok(x) => "Ok(${x.to_string()})"
+    Err(e) => "Err(${e.to_string()})"
+  }
+}
+
+impl[T: Eq] Eq for List[T] {
+  fn eq(self, other: List[T]) -> Bool {
+    var a = self
+    var b = other
+    var same = true
+    var going = true
+    while going {
+      match a {
+        Nil => {
+          same = match b { Nil => true, Cons(_, _) => false }
+          going = false
+        }
+        Cons(x, xs) => match b {
+          Nil => {
+            same = false
+            going = false
+          }
+          Cons(y, ys) => if x.eq(y) {
+            a = xs
+            b = ys
+          } else {
+            same = false
+            going = false
+          }
+        }
+      }
+    }
+    same
+  }
+}
+
+// Lexicographic: by the first elements that differ, else by length.
+impl[T: Ord] Ord for List[T] {
+  fn compare(self, other: List[T]) -> Int {
+    var a = self
+    var b = other
+    var out = 0
+    var going = true
+    while going {
+      match a {
+        Nil => {
+          out = match b { Nil => 0, Cons(_, _) => -1 }
+          going = false
+        }
+        Cons(x, xs) => match b {
+          Nil => {
+            out = 1
+            going = false
+          }
+          Cons(y, ys) => {
+            out = x.compare(y)
+            going = out == 0
+            a = xs
+            b = ys
+          }
+        }
+      }
+    }
+    out
+  }
+}
+
+// `[1, 2, 3]`
+impl[T: Show] Show for List[T] {
+  fn to_string(self) -> String = "[" + self.map(fn(x: T) -> String { x.to_string() }).join(", ") + "]"
+}
+
+// ------------------------------------------------------------------ ranges
+//
+// `a..b` is `Range { start: a, end: b }`: the Ints from `a` up to, but not
+// including, `b`. `a..=b` includes `b`. `for i in 0..n` counts without
+// building anything.
+
+pub struct Range derives Eq { start: Int, end: Int }
+
+impl Range {
+  fn len(self) -> Int = if self.end > self.start { self.end - self.start } else { 0 }
+
+  fn is_empty(self) -> Bool = self.end <= self.start
+
+  fn contains(self, n: Int) -> Bool = n >= self.start && n < self.end
+
+  fn to_list(self) -> List[Int] {
+    var out: List[Int] = Nil
+    var i = self.end - 1
+    while i >= self.start {
+      out = Cons(i, out)
+      i = i - 1
+    }
+    out
+  }
+}
+
+// `0..3`
+impl Show for Range {
+  fn to_string(self) -> String = "${self.start}..${self.end}"
+}
+
+// ------------------------------------------------------------------ tuples
+//
+// `(A, B)` is `Tuple2[A, B]`, `(a, b)` is `Tuple2(a, b)`, and so on up to six
+// elements; `t.0` reads an element. They compare element by element.
+
+enum Tuple2[A, B] derives Eq, Ord { Tuple2(A, B) }
+
+impl[A: Show, B: Show] Show for Tuple2[A, B] {
+  fn to_string(self) -> String = match self { Tuple2(a, b) => "(${a}, ${b})" }
+}
+
+enum Tuple3[A, B, C] derives Eq, Ord { Tuple3(A, B, C) }
+
+impl[A: Show, B: Show, C: Show] Show for Tuple3[A, B, C] {
+  fn to_string(self) -> String = match self { Tuple3(a, b, c) => "(${a}, ${b}, ${c})" }
+}
+
+enum Tuple4[A, B, C, D] derives Eq, Ord { Tuple4(A, B, C, D) }
+
+impl[A: Show, B: Show, C: Show, D: Show] Show for Tuple4[A, B, C, D] {
+  fn to_string(self) -> String = match self { Tuple4(a, b, c, d) => "(${a}, ${b}, ${c}, ${d})" }
+}
+
+enum Tuple5[A, B, C, D, E] derives Eq, Ord { Tuple5(A, B, C, D, E) }
+
+impl[A: Show, B: Show, C: Show, D: Show, E: Show] Show for Tuple5[A, B, C, D, E] {
+  fn to_string(self) -> String = match self { Tuple5(a, b, c, d, e) => "(${a}, ${b}, ${c}, ${d}, ${e})" }
+}
+
+enum Tuple6[A, B, C, D, E, F] derives Eq, Ord { Tuple6(A, B, C, D, E, F) }
+
+impl[A: Show, B: Show, C: Show, D: Show, E: Show, F: Show] Show for Tuple6[A, B, C, D, E, F] {
+  fn to_string(self) -> String = match self { Tuple6(a, b, c, d, e, f) => "(${a}, ${b}, ${c}, ${d}, ${e}, ${f})" }
+}
+
+// -------------------------------------------------------------------- Map
+//
+// `Map[K, V]`: keys of an ordered type, each with a value. It is a value like
+// any other: `m.insert(k, v)` returns a new map and leaves `m` as it was. The
+// tree is an AVL tree, so lookups, inserts and removals take O(log n) steps,
+// and walks go in key order.
+
+pub struct Map[K, V] { tree: MapTree[K, V], size: Int }
+
+// The node's height is kept with it.
+enum MapTree[K, V] { MapLeaf, MapNode(MapTree[K, V], K, V, MapTree[K, V], Int) }
+
+impl[K: Ord, V] Map[K, V] {
+  fn new() -> Map[K, V] = Map { tree: MapLeaf, size: 0 }
+
+  fn len(self) -> Int = self.size
+
+  fn is_empty(self) -> Bool = self.size == 0
+
+  // The value for `key`, if it has one.
+  fn get(self, key: K) -> Option[V] {
+    var t = self.tree
+    var found = None
+    var going = true
+    while going {
+      match t {
+        MapLeaf => going = false
+        MapNode(l, k, v, r, _) => {
+          let c = key.compare(k)
+          if c < 0 {
+            t = l
+          } else if c > 0 {
+            t = r
+          } else {
+            found = Some(v)
+            going = false
+          }
+        }
+      }
+    }
+    found
+  }
+
+  // The value for `key`, or `default` if it has none.
+  fn get_or(self, key: K, default: V) -> V = match self.get(key) {
+    Some(v) => v
+    None => default
+  }
+
+  fn contains(self, key: K) -> Bool = match self.get(key) {
+    Some(_) => true
+    None => false
+  }
+
+  // The map with `key` set to `value`, in place of any value it had.
+  fn insert(self, key: K, value: V) -> Map[K, V] {
+    let size = if self.contains(key) { self.size } else { self.size + 1 }
+    Map { tree: map_insert(self.tree, key, value), size: size }
+  }
+
+  // The map without `key`.
+  fn remove(self, key: K) -> Map[K, V] =
+    if self.contains(key) {
+      Map { tree: map_remove(self.tree, key), size: self.size - 1 }
+    } else {
+      self
+    }
+
+  // The keys, in order.
+  fn keys(self) -> List[K] = map_keys(self.tree, Nil)
+
+  // The values, in the order of their keys.
+  fn values(self) -> List[V] = map_values(self.tree, Nil)
+
+  // The keys with their values, in key order.
+  fn entries(self) -> List[(K, V)] = map_entries(self.tree, Nil)
+
+  // The map of the pairs; a later pair's value wins over an earlier one's.
+  fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
+    pairs.fold(Map.new(), fn(m: Map[K, V], p: (K, V)) -> Map[K, V] { m.insert(p.0, p.1) })
+
+  // `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
+  fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e = map_fold(self.tree, init, f)
+}
+
+fn map_height[K, V](t: MapTree[K, V]) -> Int = match t {
+  MapLeaf => 0
+  MapNode(_, _, _, _, h) => h
+}
+
+// A node over `l` and `r`, whose heights differ by at most one.
+fn map_node[K, V](l: MapTree[K, V], k: K, v: V, r: MapTree[K, V]) -> MapTree[K, V] {
+  let hl = map_height(l)
+  let hr = map_height(r)
+  MapNode(l, k, v, r, if hl > hr { hl + 1 } else { hr + 1 })
+}
+
+// A node over `l` and `r`, whose heights differ by at most two, rotated so
+// that they differ by at most one.
+fn map_balance[K, V](l: MapTree[K, V], k: K, v: V, r: MapTree[K, V]) -> MapTree[K, V] {
+  let hl = map_height(l)
+  let hr = map_height(r)
+  if hl > hr + 1 {
+    match l {
+      MapNode(ll, lk, lv, lr, _) => if map_height(ll) >= map_height(lr) {
+        map_node(ll, lk, lv, map_node(lr, k, v, r))
+      } else {
+        match lr {
+          MapNode(lrl, lrk, lrv, lrr, _) =>
+            map_node(map_node(ll, lk, lv, lrl), lrk, lrv, map_node(lrr, k, v, r))
+          MapLeaf => map_node(l, k, v, r)
+        }
+      }
+      MapLeaf => map_node(l, k, v, r)
+    }
+  } else if hr > hl + 1 {
+    match r {
+      MapNode(rl, rk, rv, rr, _) => if map_height(rr) >= map_height(rl) {
+        map_node(map_node(l, k, v, rl), rk, rv, rr)
+      } else {
+        match rl {
+          MapNode(rll, rlk, rlv, rlr, _) =>
+            map_node(map_node(l, k, v, rll), rlk, rlv, map_node(rlr, rk, rv, rr))
+          MapLeaf => map_node(l, k, v, r)
+        }
+      }
+      MapLeaf => map_node(l, k, v, r)
+    }
+  } else {
+    map_node(l, k, v, r)
+  }
+}
+
+// The tree's depth is O(log n), so recursion is safe here.
+fn map_insert[K: Ord, V](t: MapTree[K, V], key: K, value: V) -> MapTree[K, V] = match t {
+  MapLeaf => MapNode(MapLeaf, key, value, MapLeaf, 1)
+  MapNode(l, k, v, r, h) => {
+    let c = key.compare(k)
+    if c < 0 {
+      map_balance(map_insert(l, key, value), k, v, r)
+    } else if c > 0 {
+      map_balance(l, k, v, map_insert(r, key, value))
+    } else {
+      MapNode(l, key, value, r, h)
+    }
+  }
+}
+
+fn map_remove[K: Ord, V](t: MapTree[K, V], key: K) -> MapTree[K, V] = match t {
+  MapLeaf => MapLeaf
+  MapNode(l, k, v, r, _) => {
+    let c = key.compare(k)
+    if c < 0 {
+      map_balance(map_remove(l, key), k, v, r)
+    } else if c > 0 {
+      map_balance(l, k, v, map_remove(r, key))
+    } else {
+      map_join(l, r)
+    }
+  }
+}
+
+// `l` and `r`, all of whose keys are below those of `r`, as one tree: the
+// smallest node of `r` becomes the root.
+fn map_join[K, V](l: MapTree[K, V], r: MapTree[K, V]) -> MapTree[K, V] = match r {
+  MapLeaf => l
+  MapNode(_, _, _, _, _) => match map_first(r) {
+    MapNode(_, k, v, _, _) => map_balance(l, k, v, map_drop_first(r))
+    MapLeaf => l
+  }
+}
+
+// The node with the smallest key.
+fn map_first[K, V](t: MapTree[K, V]) -> MapTree[K, V] = match t {
+  MapNode(MapLeaf, _, _, _, _) => t
+  MapNode(l, _, _, _, _) => map_first(l)
+  MapLeaf => MapLeaf
+}
+
+fn map_drop_first[K, V](t: MapTree[K, V]) -> MapTree[K, V] = match t {
+  MapNode(MapLeaf, _, _, r, _) => r
+  MapNode(l, k, v, r, _) => map_balance(map_drop_first(l), k, v, r)
+  MapLeaf => MapLeaf
+}
+
+// The keys of `t`, in order, before `rest`.
+fn map_keys[K, V](t: MapTree[K, V], rest: List[K]) -> List[K] = match t {
+  MapLeaf => rest
+  MapNode(l, k, _, r, _) => map_keys(l, Cons(k, map_keys(r, rest)))
+}
+
+fn map_values[K, V](t: MapTree[K, V], rest: List[V]) -> List[V] = match t {
+  MapLeaf => rest
+  MapNode(l, _, v, r, _) => map_values(l, Cons(v, map_values(r, rest)))
+}
+
+fn map_entries[K, V](t: MapTree[K, V], rest: List[(K, V)]) -> List[(K, V)] = match t {
+  MapLeaf => rest
+  MapNode(l, k, v, r, _) => map_entries(l, Cons((k, v), map_entries(r, rest)))
+}
+
+fn map_fold[K, V, A, e](t: MapTree[K, V], acc: A, f: fn(A, K, V) -> A with e) -> A with e = match t {
+  MapLeaf => acc
+  MapNode(l, k, v, r, _) => map_fold(r, f(map_fold(l, acc, f), k, v), f)
+}
+
+// The same keys with the same values.
+impl[K: Eq, V: Eq] Eq for Map[K, V] {
+  fn eq(self, other: Map[K, V]) -> Bool =
+    self.size == other.size &&
+      map_keys(self.tree, Nil) == map_keys(other.tree, Nil) &&
+      map_values(self.tree, Nil) == map_values(other.tree, Nil)
+}
+
+// `{a: 1, b: 2}`
+impl[K: Show, V: Show] Show for Map[K, V] {
+  fn to_string(self) -> String = "{" + map_show(self.tree, Nil).join(", ") + "}"
+}
+
+fn map_show[K: Show, V: Show](t: MapTree[K, V], rest: List[String]) -> List[String] = match t {
+  MapLeaf => rest
+  MapNode(l, k, v, r, _) => map_show(l, Cons("${k}: ${v}", map_show(r, rest)))
 }

@@ -12,17 +12,30 @@
 //! value of the same size gets a reuse local: when the scrutinee is uniquely
 //! owned, codegen keeps its memory for the new value instead of freeing it
 //! and allocating again (functional but in place).
+//!
+//! Before both, [`borrow`] finds parameters that are only inspected, and
+//! passes them borrowed: neither the caller nor the callee counts the
+//! reference. Codegen also specializes the drop of a `match` scrutinee in each
+//! arm (see `Ctx::release_scrutinee`).
 
 use std::collections::HashSet;
 
 use crate::codegen::{managed, owners};
-use crate::typeck::{TExpr, TExprKind, TPat, TProgram, for_each_child_ref};
+use crate::typeck::{Callee, TExpr, TExprKind, TPat, TProgram, for_each_child, for_each_child_ref};
+use crate::types::Types;
 
 type Live = HashSet<u32>;
 
-/// Turns last uses into moves in every function of the program.
+/// Borrows what can be borrowed, then turns last uses into moves, in every
+/// function of the program.
 pub fn optimize(prog: &mut TProgram) {
+    borrow(prog);
     let types = &prog.types;
+    let params: Vec<Vec<bool>> = prog
+        .funcs
+        .iter()
+        .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
+        .collect();
     for f in &mut prog.funcs {
         let owners = owners(f);
         let candidates: Vec<bool> = (0..owners.len())
@@ -47,6 +60,9 @@ pub fn optimize(prog: &mut TProgram) {
         let pass = Pass {
             candidates: &candidates,
             exit: &exit,
+            params: &params,
+            types,
+            loops: Default::default(),
         };
         pass.walk(&mut f.body, &exit, true);
         let mut next = (f.params.len() + f.locals.len()) as u32;
@@ -54,6 +70,272 @@ pub fn optimize(prog: &mut TProgram) {
         add_reuse(&mut f.body, &mut next, &mut added);
         f.locals
             .extend(std::iter::repeat_n(crate::types::Types::BOOL, added));
+    }
+}
+
+/// Decides which locals are borrowed, and makes every call that passes a
+/// borrowed parameter pass a variable.
+///
+/// A borrowed local holds a value without a reference of its own, for as
+/// long as something else keeps it alive. A parameter can be borrowed, as the
+/// caller holds the value for the length of the call; so can a variable that
+/// a pattern binds when the scrutinee is a borrowed local (a part of a value
+/// lives as long as the value). Borrowing pays off when every read of the
+/// local is one that needs no reference: a `match` on it (unless an arm could
+/// reuse its memory, which needs ownership), a field read, a length, or an
+/// argument for another borrowed parameter. So a local is borrowed when all
+/// its reads are of those kinds, which for calls depends on the callee: the
+/// set is the largest one consistent with itself, found by starting from
+/// every candidate and dropping those with other reads until nothing changes.
+///
+/// Whatever is decided, codegen stays correct: a borrowed local read anywhere
+/// else just adds a reference. Parameters of functions called from outside
+/// (exports and tests), through the table (closures) or by a new thread
+/// (`spawn`) stay owned, as those callers pass references.
+pub fn borrow(prog: &mut TProgram) {
+    let types = &prog.types;
+    let n = prog.funcs.len();
+    let mut pinned = vec![false; n];
+    for (i, f) in prog.funcs.iter().enumerate() {
+        pinned[i] |= f.closure || f.export || f.test.is_some();
+        each(&f.body, &mut |e| {
+            if let TExprKind::Spawn {
+                callee: Callee::Func(g),
+                ..
+            } = e.kind
+            {
+                pinned[g] = true;
+            }
+        });
+    }
+    let mut borrowed: Vec<Vec<bool>> = prog
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(fi, f)| {
+            let count = f.params.len() + f.locals.len();
+            let mut assigned = vec![false; count];
+            let mut bound = vec![false; count];
+            for e in contracts_and_body(f) {
+                each(e, &mut |e| match &e.kind {
+                    TExprKind::SetLocal(i, _) | TExprKind::ForChan { var: i, .. } => {
+                        assigned[*i as usize] = true
+                    }
+                    TExprKind::Match { arms, .. } => {
+                        for a in arms {
+                            binds(&a.pat, &mut |l| bound[l as usize] = true);
+                        }
+                    }
+                    _ => {}
+                });
+            }
+            (0..count)
+                .map(|i| {
+                    let ty = if i < f.params.len() {
+                        f.params[i]
+                    } else {
+                        f.locals[i - f.params.len()]
+                    };
+                    let kind = if i < f.params.len() {
+                        !pinned[fi]
+                    } else {
+                        bound[i]
+                    };
+                    kind && !assigned[i] && managed(types, ty)
+                })
+                .collect()
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for fi in 0..n {
+            let mut mine = borrowed[fi].clone();
+            for e in contracts_and_body(&prog.funcs[fi]) {
+                demote(e, &mut mine, &borrowed);
+            }
+            if mine != borrowed[fi] {
+                borrowed[fi] = mine;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    // Arguments for borrowed parameters must be variables, which hold their
+    // value until the call returns.
+    let params: Vec<Vec<bool>> = prog
+        .funcs
+        .iter()
+        .zip(&borrowed)
+        .map(|(f, b)| b[..f.params.len()].to_vec())
+        .collect();
+    for (f, b) in prog.funcs.iter_mut().zip(borrowed) {
+        let mut locals = std::mem::take(&mut f.locals);
+        let first = f.params.len() as u32;
+        let mut new_local = |ty| {
+            locals.push(ty);
+            first + locals.len() as u32 - 1
+        };
+        hoist(&mut f.body, &params, types, &mut new_local);
+        for (_, c) in f.requires.iter_mut().chain(&mut f.ensures) {
+            hoist(c, &params, types, &mut new_local);
+        }
+        f.locals = locals;
+        let mut b = b;
+        b.resize(f.params.len() + f.locals.len(), false);
+        f.borrowed = if b.contains(&true) { b } else { Vec::new() };
+    }
+}
+
+fn contracts_and_body(f: &crate::typeck::TFunc) -> impl Iterator<Item = &TExpr> {
+    std::iter::once(&f.body).chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
+}
+
+/// Calls `f` on `e` and every expression inside it.
+fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
+    f(e);
+    for_each_child_ref(e, &mut |c| each(c, f));
+}
+
+fn binds(p: &TPat, f: &mut dyn FnMut(u32)) {
+    match p {
+        TPat::Bind(l) => f(*l),
+        TPat::Ctor { fields, .. } => fields.iter().for_each(|(p, _)| binds(p, f)),
+        _ => {}
+    }
+}
+
+/// The local `e` reads, if it is a variable.
+fn var(e: &TExpr) -> Option<u32> {
+    match e.kind {
+        TExprKind::Local(i) | TExprKind::Move(i) => Some(i),
+        _ => None,
+    }
+}
+
+/// Whether a `match` on `scrut` borrows it: the scrutinee is a borrowed
+/// local, and no arm needs to own it to reuse its memory.
+pub fn borrows_scrutinee(scrut: &TExpr, arms: &[crate::typeck::TArm], borrowed: &[bool]) -> bool {
+    var(scrut).is_some_and(|w| borrowed.get(w as usize) == Some(&true))
+        && arms.iter().all(|a| reuse_size(a).is_none())
+}
+
+/// Clears `mine` for the locals `e` reads in a way that needs a reference.
+fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
+    match &e.kind {
+        TExprKind::Local(i) | TExprKind::Move(i) => mine[*i as usize] = false,
+        TExprKind::Load { obj, .. } | TExprKind::StrLen(obj) if var(obj).is_some() => {}
+        TExprKind::Match { scrut, arms, .. } => {
+            if !borrows_scrutinee(scrut, arms, mine) {
+                demote(scrut, mine, all);
+                // The scrutinee is owned, and so are the parts bound.
+                for a in arms {
+                    binds(&a.pat, &mut |l| mine[l as usize] = false);
+                }
+            }
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    demote(g, mine, all);
+                }
+                demote(&a.body, mine, all);
+            }
+        }
+        TExprKind::Call(Callee::Func(g), args) => {
+            for (k, a) in args.iter().enumerate() {
+                if all[*g].get(k) == Some(&true) && var(a).is_some() {
+                    continue;
+                }
+                demote(a, mine, all);
+            }
+        }
+        TExprKind::Call(Callee::Builtin(b), args) if b.borrows() => {
+            for a in args {
+                if var(a).is_none() {
+                    demote(a, mine, all);
+                }
+            }
+        }
+        _ => for_each_child_ref(e, &mut |c| demote(c, mine, all)),
+    }
+}
+
+/// Makes the arguments of calls that pass borrowed parameters variables
+/// which nothing assigns before the call: when one is not, every argument is
+/// first stored in a new variable, in order.
+fn hoist(
+    e: &mut TExpr,
+    params: &[Vec<bool>],
+    types: &Types,
+    new_local: &mut dyn FnMut(crate::types::Ty) -> u32,
+) {
+    for_each_child(e, &mut |c| hoist(c, params, types, new_local));
+    let TExprKind::Call(callee, args) = &mut e.kind else {
+        return;
+    };
+    let borrowed = borrowed_params(*callee, params, types);
+    let assigned = |x: u32| {
+        args.iter().any(|a| {
+            let mut found = false;
+            each(a, &mut |e| {
+                if let TExprKind::SetLocal(i, _) = e.kind {
+                    found |= i == x;
+                }
+            });
+            found
+        })
+    };
+    let simple = args
+        .iter()
+        .enumerate()
+        .all(|(k, a)| borrowed.get(k) != Some(&true) || var(a).is_some_and(|x| !assigned(x)));
+    if simple {
+        return;
+    }
+    let span = e.span;
+    let mut stmts = Vec::new();
+    for a in args.iter_mut() {
+        let t = new_local(a.ty);
+        let ty = a.ty;
+        let value = std::mem::replace(
+            a,
+            TExpr {
+                kind: TExprKind::Local(t),
+                ty,
+                span,
+            },
+        );
+        stmts.push(TExpr {
+            kind: TExprKind::SetLocal(t, Box::new(value)),
+            ty: Types::UNIT,
+            span,
+        });
+    }
+    let call = std::mem::replace(
+        e,
+        TExpr {
+            kind: TExprKind::Unit,
+            ty: Types::UNIT,
+            span,
+        },
+    );
+    *e = TExpr {
+        ty: call.ty,
+        kind: TExprKind::Block(stmts, Some(Box::new(call))),
+        span,
+    };
+}
+
+/// Which parameters of `callee` are borrowed: for a function, as decided by
+/// [`borrow`] (`params`); for a builtin that only reads its arguments, the
+/// reference-counted ones.
+pub fn borrowed_params(callee: Callee, params: &[Vec<bool>], types: &Types) -> Vec<bool> {
+    match callee {
+        Callee::Func(g) => params.get(g).cloned().unwrap_or_default(),
+        Callee::Builtin(b) if b.borrows() => {
+            b.params().iter().map(|t| managed(types, *t)).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -100,6 +382,12 @@ struct Pass<'a> {
     candidates: &'a [bool],
     /// What is live when the function returns.
     exit: &'a Live,
+    /// Which parameters of each function are borrowed.
+    params: &'a [Vec<bool>],
+    types: &'a Types,
+    /// For each `while` being walked, innermost last: what is live after it
+    /// (where `break` goes) and at its head (where `continue` goes).
+    loops: std::cell::RefCell<Vec<(Live, Live)>>,
 }
 
 impl Pass<'_> {
@@ -127,9 +415,27 @@ impl Pass<'_> {
             | TExprKind::Str(_)
             | TExprKind::Unit
             | TExprKind::Hole(_) => after.clone(),
+            // A variable passed to a borrowed parameter is read when the
+            // call is made, after every argument: `f(b, g(b))` must not move
+            // `b` into `g`, which would drop it before `f` runs.
+            TExprKind::Call(callee, xs) => {
+                let borrowed = borrowed_params(*callee, self.params, self.types);
+                let mut live = after.clone();
+                for k in (0..xs.len()).rev() {
+                    let mut held = live.clone();
+                    held.extend(
+                        xs[..k]
+                            .iter()
+                            .enumerate()
+                            .filter(|(j, _)| borrowed.get(*j) == Some(&true))
+                            .filter_map(|(_, a)| var(a)),
+                    );
+                    live = self.walk(&mut xs[k], &held, mark);
+                }
+                live
+            }
             // Evaluated left to right.
-            TExprKind::Call(_, xs)
-            | TExprKind::Alloc { fields: xs, .. }
+            TExprKind::Alloc { fields: xs, .. }
             | TExprKind::StrOp(_, xs)
             | TExprKind::Num(_, xs)
             | TExprKind::MakeClosure { captures: xs, .. } => self.seq(xs.iter_mut(), after, mark),
@@ -177,9 +483,13 @@ impl Pass<'_> {
             TExprKind::While(cond, body) => {
                 // The live set at the loop's head is a fixpoint: what the
                 // condition needs, given that the body may run again.
+                // `break` leads to what follows the loop, and `continue` to
+                // its head.
                 let mut head = Live::new();
                 loop {
+                    self.loops.borrow_mut().push((after.clone(), head.clone()));
                     let b = self.walk(body, &head, false);
+                    self.loops.borrow_mut().pop();
                     let next = self.walk(cond, &union(after, &b), false);
                     if next == head {
                         break;
@@ -187,7 +497,9 @@ impl Pass<'_> {
                     head = union(&head, &next);
                 }
                 if mark {
+                    self.loops.borrow_mut().push((after.clone(), head.clone()));
                     let b = self.walk(body, &head, true);
+                    self.loops.borrow_mut().pop();
                     self.walk(cond, &union(after, &b), true);
                 }
                 head
@@ -214,6 +526,10 @@ impl Pass<'_> {
                 None => self.exit.clone(),
             },
             TExprKind::School { body, .. } => self.walk(body, after, mark),
+            // Inside a loop this pass walks (`while`); in a channel's `for`,
+            // whose body it does not walk, these are not reached.
+            TExprKind::Break => self.loops.borrow().last().expect("a loop").0.clone(),
+            TExprKind::Continue => self.loops.borrow().last().expect("a loop").1.clone(),
             // Everything else (channels, tasks, select, assertions) keeps
             // every variable it reads, and nothing inside it becomes a move.
             _ => {

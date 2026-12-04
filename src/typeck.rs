@@ -22,8 +22,9 @@ const MAX_INSTANCES: usize = 10_000;
 const MAX_TYPE_DEPTH: usize = 32;
 
 /// A function together with the type arguments it is instantiated with.
-/// A hole found while checking a body: (name, span, type, bindings in scope).
-type PendingHole = (String, Span, Ty, Vec<(String, Ty)>);
+/// A hole found while checking a body: (name, span, type, bindings in
+/// scope: name, type, mutable).
+type PendingHole = (String, Span, Ty, Vec<(String, Ty, bool)>);
 
 type Instance = (usize, Vec<Ty>);
 
@@ -103,6 +104,52 @@ pub enum Builtin {
     NetFailed,
     /// That call's error message, at most `ERROR_CAP` bytes.
     NetError,
+    // The `Dom` builtins, which `std/html` draws a page with (SPEC §10.4).
+    // The host builds a description of the page from these calls and, at
+    // `dom_commit()`, updates the document to match it.
+    /// `dom_open(tag)`: starts an element, a child of the one open.
+    DomOpen,
+    /// `dom_attr(name, value)`: an attribute of the element open.
+    DomAttr,
+    /// `dom_on(event, id)`: the element open reports `event` as handler `id`.
+    DomOn,
+    /// `dom_text(text)`: a text node.
+    DomText,
+    /// `dom_close()`: ends the element open.
+    DomClose,
+    /// `dom_commit()`: the page is complete; show it.
+    DomCommit,
+    /// `dom_value()`: the value of the input of the event being handled
+    /// (at most `READ_CAP` bytes), or `""`.
+    DomValue,
+    // `Clock`, `Random`, `Env` and `Fs` (SPEC §6.1). A builtin that makes a
+    // string of any length leaves it with the host and returns its length;
+    // `<cap>_take(n)` then makes the string. The prelude wraps them (as
+    // `read_file`, `args`, ...), which is what programs call.
+    /// `now_ms()`: wall-clock time, in milliseconds since 1970.
+    ClockNow,
+    /// `monotonic_ns()`: a clock that never goes back, in nanoseconds.
+    ClockMonotonic,
+    /// `sleep_ms(ms)`
+    ClockSleep,
+    /// `random_bits()`: 64 random bits.
+    RandomBits,
+    /// `arg_count()`: how many arguments the program was given.
+    EnvArgCount,
+    /// `env_arg(i)`: argument `i`; its length.
+    EnvArg,
+    /// `env_lookup(name)`: an environment variable's length, or -1 if unset.
+    EnvLookup,
+    /// `env_take(n)`: the string the last `Env` call left, of length `n`.
+    EnvTake,
+    /// `fs_read(path)`: the file's length, or `-1 - length` of an error message.
+    FsRead,
+    /// `fs_write(path, text)`: 0, or `-1 - length` of an error message.
+    FsWrite,
+    /// `file_exists(path)`
+    FsExists,
+    /// `fs_take(n)`: the string the last `Fs` call left, of length `n`.
+    FsTake,
 }
 
 /// The most bytes of an error message from the host.
@@ -112,7 +159,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 11] = [
+    pub const ALL: [Builtin; 30] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -124,6 +171,25 @@ impl Builtin {
         Builtin::Close,
         Builtin::NetFailed,
         Builtin::NetError,
+        Builtin::DomOpen,
+        Builtin::DomAttr,
+        Builtin::DomOn,
+        Builtin::DomText,
+        Builtin::DomClose,
+        Builtin::DomCommit,
+        Builtin::DomValue,
+        Builtin::ClockNow,
+        Builtin::ClockMonotonic,
+        Builtin::ClockSleep,
+        Builtin::RandomBits,
+        Builtin::EnvArgCount,
+        Builtin::EnvArg,
+        Builtin::EnvLookup,
+        Builtin::EnvTake,
+        Builtin::FsRead,
+        Builtin::FsWrite,
+        Builtin::FsExists,
+        Builtin::FsTake,
     ];
 
     /// The name of the Wasm import.
@@ -140,7 +206,36 @@ impl Builtin {
             Builtin::Close => "close",
             Builtin::NetFailed => "failed",
             Builtin::NetError => "error",
+            Builtin::DomOpen => "open",
+            Builtin::DomAttr => "attr",
+            Builtin::DomOn => "on",
+            Builtin::DomText => "text",
+            Builtin::DomClose => "close",
+            Builtin::DomCommit => "commit",
+            Builtin::DomValue => "value",
+            Builtin::ClockNow => "now",
+            Builtin::ClockMonotonic => "monotonic",
+            Builtin::ClockSleep => "sleep",
+            Builtin::RandomBits => "bits",
+            Builtin::EnvArgCount => "arg_count",
+            Builtin::EnvArg => "arg",
+            Builtin::EnvLookup => "lookup",
+            Builtin::EnvTake | Builtin::FsTake => "take",
+            Builtin::FsRead => "read",
+            Builtin::FsWrite => "write",
+            Builtin::FsExists => "exists",
         }
+    }
+
+    /// Whether the builtin makes a string the host left: `env_take(n)`.
+    pub fn takes(self) -> bool {
+        matches!(self, Builtin::EnvTake | Builtin::FsTake)
+    }
+
+    /// Whether the host only reads the builtin's arguments: the caller keeps
+    /// its references and drops them after the call.
+    pub fn borrows(self) -> bool {
+        matches!(self.effect(), Effect::Dom | Effect::Env | Effect::Fs)
     }
 
     /// Whether the call may fail: the type checker wraps its result in a
@@ -160,6 +255,7 @@ impl Builtin {
             Builtin::Print | Builtin::PrintStr | Builtin::Listen => None,
             // Not callable from source: a receiver no value has.
             Builtin::NetFailed | Builtin::NetError => Some(Types::NEVER),
+            _ => None,
         }
     }
 
@@ -169,7 +265,9 @@ impl Builtin {
     pub fn import_sig(self) -> (Vec<Ty>, Ty) {
         match self {
             Builtin::Read => (vec![Types::CONN, Types::BOOL, Types::BOOL], Types::BOOL),
-            Builtin::NetError => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
+            Builtin::NetError | Builtin::DomValue => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
+            // `take(buffer, length)`
+            Builtin::EnvTake | Builtin::FsTake => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
             _ => (self.params(), self.ret()),
         }
     }
@@ -179,6 +277,24 @@ impl Builtin {
         match self {
             Builtin::Print | Builtin::PrintStr => "print",
             Builtin::CloseListener => "close",
+            Builtin::DomOpen => "dom_open",
+            Builtin::DomAttr => "dom_attr",
+            Builtin::DomOn => "dom_on",
+            Builtin::DomText => "dom_text",
+            Builtin::DomClose => "dom_close",
+            Builtin::DomCommit => "dom_commit",
+            Builtin::DomValue => "dom_value",
+            Builtin::ClockNow => "now_ms",
+            Builtin::ClockMonotonic => "monotonic_ns",
+            Builtin::ClockSleep => "sleep_ms",
+            Builtin::RandomBits => "random_bits",
+            Builtin::EnvArg => "env_arg",
+            Builtin::EnvLookup => "env_lookup",
+            Builtin::EnvTake => "env_take",
+            Builtin::FsRead => "fs_read",
+            Builtin::FsWrite => "fs_write",
+            Builtin::FsExists => "file_exists",
+            Builtin::FsTake => "fs_take",
             b => b.name(),
         }
     }
@@ -192,6 +308,19 @@ impl Builtin {
             Builtin::Read | Builtin::Close => vec![Types::CONN],
             Builtin::Write => vec![Types::CONN, Types::STRING],
             Builtin::NetFailed | Builtin::NetError => Vec::new(),
+            Builtin::DomOpen | Builtin::DomText => vec![Types::STRING],
+            Builtin::DomAttr => vec![Types::STRING, Types::STRING],
+            Builtin::DomOn => vec![Types::STRING, Types::INT],
+            Builtin::DomClose | Builtin::DomCommit | Builtin::DomValue => Vec::new(),
+            Builtin::ClockNow
+            | Builtin::ClockMonotonic
+            | Builtin::RandomBits
+            | Builtin::EnvArgCount => Vec::new(),
+            Builtin::ClockSleep | Builtin::EnvArg | Builtin::EnvTake | Builtin::FsTake => {
+                vec![Types::INT]
+            }
+            Builtin::EnvLookup | Builtin::FsRead | Builtin::FsExists => vec![Types::STRING],
+            Builtin::FsWrite => vec![Types::STRING, Types::STRING],
         }
     }
 
@@ -205,8 +334,25 @@ impl Builtin {
             Builtin::Listen => Types::LISTENER,
             Builtin::Accept => Types::CONN,
             Builtin::Port => Types::INT,
-            Builtin::Read | Builtin::NetError => Types::STRING,
+            Builtin::Read | Builtin::NetError | Builtin::DomValue => Types::STRING,
             Builtin::NetFailed => Types::BOOL,
+            Builtin::DomOpen
+            | Builtin::DomAttr
+            | Builtin::DomOn
+            | Builtin::DomText
+            | Builtin::DomClose
+            | Builtin::DomCommit
+            | Builtin::ClockSleep => Types::UNIT,
+            Builtin::ClockNow
+            | Builtin::ClockMonotonic
+            | Builtin::RandomBits
+            | Builtin::EnvArgCount
+            | Builtin::EnvArg
+            | Builtin::EnvLookup
+            | Builtin::FsRead
+            | Builtin::FsWrite => Types::INT,
+            Builtin::FsExists => Types::BOOL,
+            Builtin::EnvTake | Builtin::FsTake => Types::STRING,
         }
     }
 
@@ -214,6 +360,19 @@ impl Builtin {
     pub fn effect(self) -> Effect {
         match self {
             Builtin::Print | Builtin::PrintStr => Effect::Stdio,
+            Builtin::DomOpen
+            | Builtin::DomAttr
+            | Builtin::DomOn
+            | Builtin::DomText
+            | Builtin::DomClose
+            | Builtin::DomCommit
+            | Builtin::DomValue => Effect::Dom,
+            Builtin::ClockNow | Builtin::ClockMonotonic | Builtin::ClockSleep => Effect::Clock,
+            Builtin::RandomBits => Effect::Random,
+            Builtin::EnvArgCount | Builtin::EnvArg | Builtin::EnvLookup | Builtin::EnvTake => {
+                Effect::Env
+            }
+            Builtin::FsRead | Builtin::FsWrite | Builtin::FsExists | Builtin::FsTake => Effect::Fs,
             _ => Effect::Net,
         }
     }
@@ -290,6 +449,10 @@ pub enum SiteKind {
     AssertEq,
     /// A function's trace point (SPEC §12.7). Added by codegen, one per function instance.
     Function,
+    /// A loop's `invariant` clause.
+    Invariant,
+    /// A loop's `decreases` clause.
+    Decreases,
 }
 
 /// A place in the source that can stop the program at run time on purpose:
@@ -311,7 +474,8 @@ pub struct HoleInfo {
     /// Capabilities the filled-in code may use (those of the enclosing function).
     pub effects: Effects,
     /// Variables in scope, innermost first: (name, type).
-    pub bindings: Vec<(String, String)>,
+    /// Variables in scope: name, type, and whether it is a `var`.
+    pub bindings: Vec<(String, String, bool)>,
     pub requires: Vec<String>,
     pub ensures: Vec<String>,
 }
@@ -353,6 +517,20 @@ pub struct TFunc {
     pub name: String,
     pub export: bool,
     pub params: Vec<Ty>,
+    /// The parameters' names (empty for closures).
+    pub param_names: Vec<String>,
+    /// Each local's (parameters first) name, where it is declared, and
+    /// whether it is a `var`. Compiler temporaries have no name.
+    pub local_names: Vec<(Option<String>, Span, bool)>,
+    /// The capabilities the body uses, of those declared (for `ayu lint`).
+    /// `None` when the function is generic over capabilities.
+    pub used_effects: Option<Effects>,
+    /// A method of an `impl`.
+    pub method: bool,
+    /// The lint rules `@allow(...)` turns off.
+    pub allow: Vec<String>,
+    /// Defined in the prelude.
+    pub prelude: bool,
     pub ret: Ty,
     /// Capabilities declared with `with`.
     pub effects: Effects,
@@ -371,6 +549,10 @@ pub struct TFunc {
     /// A closure body. Its first parameter is the closure object, and it is
     /// called through the function table.
     pub closure: bool,
+    /// Which locals are borrowed: they hold a value without a reference of
+    /// their own (see `perceus::borrow`). Indexed like locals; empty when
+    /// none are. Set by the Perceus pass.
+    pub borrowed: Vec<bool>,
 }
 
 #[derive(Debug)]
@@ -460,6 +642,10 @@ pub enum TExprKind {
         reuse: Option<u32>,
     },
     Return(Option<Box<TExpr>>),
+    /// Leaves the innermost loop.
+    Break,
+    /// Goes on with the next round of the innermost loop.
+    Continue,
     /// An unfinished part of the program. Traps with the given site id if reached.
     Hole(u32),
     /// `spawn f(args)`: stores the arguments in a new task object (held in
@@ -590,6 +776,9 @@ struct FnSig<'a> {
     params: Vec<Ty>,
     ret: Ty,
     effects: Effects,
+    /// The traits each type parameter must implement (indices into
+    /// `Globals::traits`).
+    bounds: Vec<Vec<usize>>,
 }
 
 struct Globals<'a> {
@@ -599,6 +788,46 @@ struct Globals<'a> {
     ctors: HashMap<String, (usize, usize)>,
     fn_names: HashMap<String, usize>,
     sigs: Vec<FnSig<'a>>,
+    traits: Vec<TraitDef>,
+    trait_names: HashMap<String, usize>,
+    /// The methods and associated functions of each type: its own (`impl
+    /// Point`), those of the traits it implements, and their defaults.
+    methods: HashMap<(Head, String), usize>,
+    /// The traits each type implements: (trait, type) -> where.
+    impls: HashMap<(usize, Head), Span>,
+}
+
+struct TraitDef {
+    name: String,
+    /// Each method's function: its first type parameter is `Self`.
+    methods: Vec<(String, usize)>,
+}
+
+/// What methods are looked up by: a type without its type arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Head {
+    Int,
+    Float,
+    Char,
+    Bool,
+    Str,
+    Unit,
+    Adt(usize),
+}
+
+impl Head {
+    fn of(types: &Types, ty: Ty) -> Option<Head> {
+        Some(match types.kind(ty) {
+            TyKind::Int => Head::Int,
+            TyKind::Float => Head::Float,
+            TyKind::Char => Head::Char,
+            TyKind::Bool => Head::Bool,
+            TyKind::Str => Head::Str,
+            TyKind::Unit => Head::Unit,
+            TyKind::Adt(a, _) => Head::Adt(*a),
+            _ => return None,
+        })
+    }
 }
 
 /// Formats a type for error messages. `params` names the type parameters in scope.
@@ -617,6 +846,10 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
             .cloned()
             .unwrap_or_else(|| format!("T{i}")),
         TyKind::Adt(a, args) if args.is_empty() => adts[*a].name.clone(),
+        TyKind::Adt(a, args) if is_tuple(&adts[*a].name) => {
+            let args: Vec<String> = args.iter().map(|x| show(types, adts, params, *x)).collect();
+            format!("({})", args.join(", "))
+        }
         TyKind::Adt(a, args) => {
             let args: Vec<String> = args.iter().map(|x| show(types, adts, params, *x)).collect();
             format!("{}[{}]", adts[*a].name, args.join(", "))
@@ -634,6 +867,36 @@ fn show(types: &Types, adts: &[AdtDef], params: &[String], ty: Ty) -> String {
         }
     }
 }
+
+/// A value no pattern of a `match` covers, for its error message.
+#[derive(Debug, Clone)]
+enum Witness {
+    Any,
+    Bool(bool),
+    /// A variant of an enum, with its fields when they matter.
+    Ctor(usize, usize, Option<Vec<Witness>>),
+}
+
+/// Whether the type is a tuple: the prelude's `Tuple2` to `Tuple6`.
+fn is_tuple(name: &str) -> bool {
+    name.strip_prefix("Tuple")
+        .and_then(|n| n.parse::<usize>().ok())
+        .is_some_and(|n| (2..=crate::parser::MAX_TUPLE).contains(&n))
+}
+
+/// The methods of the prelude's `List`, each the function `list_<name>`.
+const LIST_METHODS: [&str; 10] = [
+    "len",
+    "reverse",
+    "get",
+    "append",
+    "map",
+    "filter",
+    "fold",
+    "join",
+    "zip",
+    "enumerate",
+];
 
 /// Looks up a global name used in package `pkg` (empty for the main package).
 /// A plain name means the package's own item if there is one (public or
@@ -813,6 +1076,278 @@ fn param_tys(types: &mut Types, n: usize) -> Vec<Ty> {
         .collect()
 }
 
+/// Fills in which types implement which traits, and the methods of each
+/// type, and checks each impl against its trait.
+fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(), CompileError> {
+    // Each `impl Trait for Type` block, by its span: (trait, type, the
+    // type's name, the methods it gives).
+    let mut blocks: HashMap<Span, (usize, Head, String, Vec<String>)> = HashMap::new();
+    let mut order = Vec::new();
+    for item in &program.items {
+        let Item::Impl(imp) = item else { continue };
+        let ptys = param_tys(types, imp.generics.len());
+        let self_ty = resolve_type(
+            types,
+            &g.adts,
+            &g.type_names,
+            &imp.package,
+            &imp.generics,
+            &[],
+            &ptys,
+            &imp.self_ty,
+        )?;
+        let Some(head) = Head::of(types, self_ty) else {
+            return Err(CompileError::new(
+                imp.self_ty.span(),
+                "methods can be defined for named types only, not for a type parameter or a function type",
+            ));
+        };
+        for traits in &imp.bounds {
+            for (name, span) in traits {
+                if find(&g.trait_names, &imp.package, name).is_none() {
+                    return Err(CompileError::new(*span, format!("unknown trait '{name}'")));
+                }
+            }
+        }
+        let Some((trait_name, tspan)) = &imp.trait_name else {
+            continue;
+        };
+        let Some(&ti) = find(&g.trait_names, &imp.package, trait_name) else {
+            let why = hidden(trait_name, |n| g.trait_names.contains_key(n));
+            return Err(CompileError::new(
+                *tspan,
+                format!("unknown trait '{trait_name}'{why}"),
+            ));
+        };
+        let tname = show(types, &g.adts, &imp.generics, self_ty);
+        if let Some(first) = g.impls.insert((ti, head), imp.span) {
+            return Err(CompileError::new(
+                imp.span,
+                format!(
+                    "trait '{}' is already implemented for type {tname} (line {})",
+                    g.traits[ti].name, first.line
+                ),
+            ));
+        }
+        blocks.insert(imp.span, (ti, head, tname, Vec::new()));
+        order.push(imp.span);
+    }
+    let in_trait: std::collections::HashSet<usize> = g
+        .traits
+        .iter()
+        .flat_map(|t| t.methods.iter().map(|(_, fi)| *fi))
+        .collect();
+    for fi in 0..g.sigs.len() {
+        let decl = g.sigs[fi].decl;
+        let Some(owner) = &decl.owner else { continue };
+        if in_trait.contains(&fi) {
+            continue;
+        }
+        let ptys = param_tys(types, decl.generics.len());
+        let self_ty = resolve_type(
+            types,
+            &g.adts,
+            &g.type_names,
+            &decl.package,
+            &decl.generics,
+            &decl.effect_params,
+            &ptys,
+            &owner.self_ty,
+        )?;
+        let Some(head) = Head::of(types, self_ty) else {
+            return Err(CompileError::new(
+                owner.self_ty.span(),
+                "methods can be defined for named types only, not for a type parameter or a function type",
+            ));
+        };
+        let tname = show(types, &g.adts, &decl.generics, self_ty);
+        if g.methods.insert((head, owner.method.clone()), fi).is_some() {
+            return Err(CompileError::new(
+                decl.span,
+                format!(
+                    "method '{}' is defined twice for type {tname}",
+                    owner.method
+                ),
+            ));
+        }
+        let Some((ti, _, _, given)) = blocks.get_mut(&owner.impl_span) else {
+            continue;
+        };
+        let ti = *ti;
+        given.push(owner.method.clone());
+        let trait_ = &g.traits[ti];
+        let Some(&(_, tfi)) = trait_.methods.iter().find(|(m, _)| *m == owner.method) else {
+            let names: Vec<String> = trait_
+                .methods
+                .iter()
+                .map(|(m, _)| format!("'{m}'"))
+                .collect();
+            return Err(CompileError::new(
+                decl.span,
+                format!(
+                    "trait '{}' has no method '{}'; it has {}",
+                    trait_.name,
+                    owner.method,
+                    names.join(", ")
+                ),
+            ));
+        };
+        // The trait's signature, with `Self` as this type.
+        let want = &g.sigs[tfi];
+        let (want_params, want_ret, want_effects) = (want.params.clone(), want.ret, want.effects);
+        let want_params: Vec<Ty> = want_params
+            .iter()
+            .map(|p| types.subst(*p, &[self_ty]))
+            .collect();
+        let want_ret = types.subst(want_ret, &[self_ty]);
+        let got = &g.sigs[fi];
+        if want_params != got.params
+            || want_ret != got.ret
+            || !got.effects.minus(want_effects).is_empty()
+        {
+            let generics = &decl.generics;
+            let mut sig = format!(
+                "fn {}({})",
+                owner.method,
+                want_params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| if i == 0 && owner.has_self {
+                        "self".to_string()
+                    } else {
+                        show(types, &g.adts, generics, *t)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            if want_ret != Types::UNIT {
+                sig += &format!(" -> {}", show(types, &g.adts, generics, want_ret));
+            }
+            if !want_effects.is_empty() {
+                sig += &format!(" with {want_effects}");
+            }
+            return Err(CompileError::new(
+                decl.span,
+                format!(
+                    "method '{}' does not match its declaration in trait '{}': expected `{sig}`",
+                    owner.method, g.traits[ti].name
+                ),
+            ));
+        }
+    }
+    // What a block leaves out: a default, or an error.
+    for span in order {
+        let (ti, head, tname, given) = &blocks[&span];
+        for (m, tfi) in g.traits[*ti].methods.clone() {
+            if given.contains(&m) {
+                continue;
+            }
+            let decl = g.sigs[tfi].decl;
+            if decl.owner.as_ref().is_some_and(|o| o.required) {
+                return Err(CompileError::new(
+                    span,
+                    format!(
+                        "the impl of trait '{}' for type {tname} is missing the method '{m}'",
+                        g.traits[*ti].name
+                    ),
+                ));
+            }
+            g.methods.entry((*head, m)).or_insert(tfi);
+        }
+    }
+    Ok(())
+}
+
+/// Adds a function's signature to the globals; returns its index.
+fn add_sig<'a>(
+    g: &mut Globals<'a>,
+    types: &mut Types,
+    f: &'a FnDecl,
+) -> Result<usize, CompileError> {
+    if f.owner.is_none()
+        && (Builtin::ALL.iter().any(|b| b.source_name() == f.name)
+            || f.name == "assert"
+            || f.name == "assert_eq"
+            || f.name == "chan")
+    {
+        return Err(CompileError::new(
+            f.span,
+            format!("'{}' is a builtin function", f.name),
+        ));
+    }
+    let ptys = param_tys(types, f.generics.len());
+    let params = f
+        .params
+        .iter()
+        .map(|p| {
+            resolve_type(
+                types,
+                &g.adts,
+                &g.type_names,
+                &f.package,
+                &f.generics,
+                &f.effect_params,
+                &ptys,
+                &p.ty,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let ret = match &f.ret {
+        Some(t) => resolve_type(
+            types,
+            &g.adts,
+            &g.type_names,
+            &f.package,
+            &f.generics,
+            &f.effect_params,
+            &ptys,
+            t,
+        )?,
+        None => Types::UNIT,
+    };
+    let mut effects = Effects::NONE;
+    for (name, span) in &f.effects {
+        let e = resolve_effect(name, &f.effect_params, *span)?;
+        if effects.union(e) == effects {
+            return Err(CompileError::new(
+                *span,
+                format!("capability '{name}' is listed twice"),
+            ));
+        }
+        effects = effects.union(e);
+    }
+    let mut bounds = Vec::new();
+    for traits in &f.bounds {
+        let mut found = Vec::new();
+        for (name, span) in traits {
+            let Some(&ti) = find(&g.trait_names, &f.package, name) else {
+                let why = hidden(name, |n| g.trait_names.contains_key(n));
+                return Err(CompileError::new(
+                    *span,
+                    format!("unknown trait '{name}'{why}"),
+                ));
+            };
+            found.push(ti);
+        }
+        bounds.push(found);
+    }
+    // Methods are found through their type, not by name.
+    if f.owner.is_none() && g.fn_names.insert(f.name.clone(), g.sigs.len()).is_some() {
+        return Err(CompileError::new(
+            f.span,
+            format!("function '{}' is defined twice", f.name),
+        ));
+    }
+    g.sigs.push(FnSig {
+        decl: f,
+        params,
+        ret,
+        effects,
+        bounds,
+    });
+    Ok(g.sigs.len() - 1)
+}
+
 pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     let mut types = Types::new();
     let mut sites = Sites::default();
@@ -823,6 +1358,10 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         ctors: HashMap::new(),
         fn_names: HashMap::new(),
         sigs: Vec::new(),
+        traits: Vec::new(),
+        trait_names: HashMap::new(),
+        methods: HashMap::new(),
+        impls: HashMap::new(),
     };
     g.type_names.insert("Task".to_string(), TASK);
     g.adts.push(AdtDef {
@@ -902,7 +1441,21 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                     variants: Vec::new(),
                 },
             ),
-            Item::Fn(_) => continue,
+            Item::Trait(t) => {
+                if find(&g.trait_names, &t.package, &t.name).is_some() {
+                    return Err(CompileError::new(
+                        t.span,
+                        format!("trait '{}' is defined twice", t.name),
+                    ));
+                }
+                g.trait_names.insert(t.name.clone(), g.traits.len());
+                g.traits.push(TraitDef {
+                    name: t.name.clone(),
+                    methods: Vec::new(),
+                });
+                continue;
+            }
+            Item::Fn(_) | Item::Impl(_) => continue,
         };
         if matches!(
             name.as_str(),
@@ -1006,77 +1559,32 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 g.adts[idx].kind = AdtKind::Enum { variants };
             }
             Item::Fn(f) => {
-                if Builtin::ALL.iter().any(|b| b.source_name() == f.name)
-                    || f.name == "assert"
-                    || f.name == "assert_eq"
-                    || f.name == "chan"
-                {
-                    return Err(CompileError::new(
-                        f.span,
-                        format!("'{}' is a builtin function", f.name),
-                    ));
-                }
-                let ptys = param_tys(&mut types, f.generics.len());
-                let params = f
-                    .params
-                    .iter()
-                    .map(|p| {
-                        resolve_type(
-                            &mut types,
-                            &g.adts,
-                            &g.type_names,
-                            &f.package,
-                            &f.generics,
-                            &f.effect_params,
-                            &ptys,
-                            &p.ty,
-                        )
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let ret = match &f.ret {
-                    Some(t) => resolve_type(
-                        &mut types,
-                        &g.adts,
-                        &g.type_names,
-                        &f.package,
-                        &f.generics,
-                        &f.effect_params,
-                        &ptys,
-                        t,
-                    )?,
-                    None => Types::UNIT,
-                };
-                let mut effects = Effects::NONE;
-                for (name, span) in &f.effects {
-                    let e = resolve_effect(name, &f.effect_params, *span)?;
-                    if effects.union(e) == effects {
+                add_sig(&mut g, &mut types, f)?;
+            }
+            Item::Impl(_) => {}
+            Item::Trait(t) => {
+                let ti = g.trait_names[&t.name];
+                for f in &t.methods {
+                    let fi = add_sig(&mut g, &mut types, f)?;
+                    let name = f.owner.as_ref().expect("a trait method").method.clone();
+                    if g.traits[ti].methods.iter().any(|(m, _)| *m == name) {
                         return Err(CompileError::new(
-                            *span,
-                            format!("capability '{name}' is listed twice"),
+                            f.span,
+                            format!("method '{name}' is declared twice in trait '{}'", t.name),
                         ));
                     }
-                    effects = effects.union(e);
+                    g.traits[ti].methods.push((name, fi));
                 }
-                if g.fn_names.insert(f.name.clone(), g.sigs.len()).is_some() {
-                    return Err(CompileError::new(
-                        f.span,
-                        format!("function '{}' is defined twice", f.name),
-                    ));
-                }
-                g.sigs.push(FnSig {
-                    decl: f,
-                    params,
-                    ret,
-                    effects,
-                });
             }
         }
     }
+    link_impls(&mut g, &mut types, program)?;
 
     // Check generic functions once with abstract type parameters, so errors are
     // reported even for functions that are never instantiated.
     for (i, sig) in g.sigs.iter().enumerate() {
-        if !sig.decl.generics.is_empty() {
+        // A trait's method without a body has nothing to check.
+        if !sig.decl.generics.is_empty() && !sig.decl.owner.as_ref().is_some_and(|o| o.required) {
             let args = param_tys(&mut types, sig.decl.generics.len());
             FnChecker::new(&g, &mut types, &mut sites, &mut holes, i, args, false).check()?;
         }
@@ -1207,6 +1715,8 @@ fn signature_text(types: &Types, adts: &[AdtDef], sig: &FnSig) -> String {
         let kw = match c.kind {
             ContractKind::Requires => "requires",
             ContractKind::Ensures => "ensures",
+            ContractKind::Invariant => "invariant",
+            ContractKind::Decreases => "decreases",
         };
         text += &format!(" {kw} {}", c.text);
     }
@@ -1247,6 +1757,8 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Unit
         | TExprKind::Local(_)
         | TExprKind::Move(_)
+        | TExprKind::Break
+        | TExprKind::Continue
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -1333,6 +1845,8 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
         | TExprKind::Unit
         | TExprKind::Local(_)
         | TExprKind::Move(_)
+        | TExprKind::Break
+        | TExprKind::Continue
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -1427,9 +1941,13 @@ struct Frame {
     /// Name (None for compiler temporaries) and declaration site of each local,
     /// for "cannot infer" errors.
     local_info: Vec<(Option<String>, Span)>,
+    /// Which locals are `var`s.
+    local_mutable: Vec<bool>,
     ret: Ty,
     /// How many `school` blocks enclose the expression being checked.
     school_depth: usize,
+    /// The loops enclosing it, innermost last: the `school_depth` at each.
+    loops: Vec<usize>,
     /// Set for closures.
     closure: Option<ClosureCx>,
 }
@@ -1450,6 +1968,7 @@ impl Frame {
         let index = self.local_types.len() as u32;
         self.local_types.push(v.ty);
         self.local_info.push((Some(name.to_string()), span));
+        self.local_mutable.push(false);
         let local = LocalVar {
             index,
             ty: v.ty,
@@ -1493,6 +2012,8 @@ struct FnChecker<'g, 'a> {
     concrete: bool,
     params: Vec<Ty>,
     effects: Effects,
+    /// The capabilities the function's own body uses (not its closures').
+    used_effects: Effects,
     /// The body being checked: the function's, or a closure's.
     cur: Frame,
     /// The frames enclosing `cur`, outermost first.
@@ -1502,6 +2023,8 @@ struct FnChecker<'g, 'a> {
     vars: Vec<Option<Ty>>,
     /// Calls to user functions: (function index, type arguments).
     pending: Vec<(usize, Vec<Ty>, Span)>,
+    /// The traits each of the function's type parameters implements.
+    bounds: Vec<Vec<usize>>,
 }
 
 impl<'g, 'a> FnChecker<'g, 'a> {
@@ -1533,6 +2056,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             concrete,
             params,
             effects: sig.effects,
+            used_effects: Effects::NONE,
             cur: Frame {
                 scopes: vec![HashMap::new()],
                 ret,
@@ -1542,6 +2066,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             closures: Vec::new(),
             vars: Vec::new(),
             pending: Vec::new(),
+            bounds: sig.bounds.clone(),
         }
     }
 
@@ -1570,6 +2095,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let kind = match c.kind {
                 ContractKind::Requires => SiteKind::Requires,
                 ContractKind::Ensures => SiteKind::Ensures,
+                ContractKind::Invariant | ContractKind::Decreases => {
+                    unreachable!("loop contracts are on loops")
+                }
             };
             let id = self.sites.id(kind, &self.decl.name, &c.text, c.span);
             self.in_contract = true;
@@ -1628,6 +2156,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             match c.kind {
                 ContractKind::Requires => requires.push((id, cond)),
                 ContractKind::Ensures => ensures.push((id, cond)),
+                ContractKind::Invariant | ContractKind::Decreases => {}
             }
         }
 
@@ -1657,7 +2186,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 name: c.name,
                 export: false,
                 locals: c.frame.local_types[params.len()..].to_vec(),
+                local_names: Vec::new(),
+                used_effects: None,
+                method: false,
+                allow: Vec::new(),
                 params,
+                param_names: Vec::new(),
+                prelude: self.decl.prelude,
                 ret: self.zonk(c.ret),
                 effects: c.effects,
                 body: c.body,
@@ -1667,6 +2202,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 test: None,
                 span: c.span,
                 closure: true,
+                borrowed: Vec::new(),
             });
         }
         self.report_holes();
@@ -1674,6 +2210,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut pending = Vec::new();
         for (fi, args, span) in std::mem::take(&mut self.pending) {
             let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
+            for (i, traits) in self.g.sigs[fi].bounds.iter().enumerate() {
+                for &ti in traits {
+                    if !self.implements(args[i], ti) {
+                        let n = self.name(args[i]);
+                        let callee = &self.g.sigs[fi].decl;
+                        let who = match &callee.owner {
+                            Some(o) => format!("the method '{}'", o.method),
+                            None => format!("'{}'", callee.name),
+                        };
+                        let param = &callee.generics[i];
+                        let tr = &self.g.traits[ti].name;
+                        let hint = if matches!(self.types.kind(args[i]), TyKind::Param(_)) {
+                            format!(
+                                "; add the bound to this function's type parameter: `[{n}: {tr}]`"
+                            )
+                        } else {
+                            format!("; add `impl {tr} for {n} {{ ... }}`")
+                        };
+                        return self.err(
+                            span,
+                            format!("type {n} does not implement trait '{tr}', which {who} needs for {param}{hint}"),
+                        );
+                    }
+                }
+            }
             if self.concrete && !args.iter().all(|a| self.types.is_concrete(*a)) {
                 return self.err(
                     span,
@@ -1696,6 +2257,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 && self.decl.package.is_empty()
                 && self.decl.generics.is_empty(),
             params: self.params,
+            param_names: self.decl.params.iter().map(|p| p.name.clone()).collect(),
+            local_names: self
+                .cur
+                .local_info
+                .iter()
+                .zip(&self.cur.local_mutable)
+                .map(|((n, s), m)| (n.clone(), *s, *m))
+                .collect(),
+            used_effects: self
+                .decl
+                .effect_params
+                .is_empty()
+                .then_some(self.used_effects),
+            method: self.decl.owner.is_some(),
+            allow: self.decl.allow.clone(),
+            prelude: self.decl.prelude,
             ret: self.cur.ret,
             effects: self.effects,
             locals,
@@ -1706,6 +2283,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             test: self.decl.test.clone(),
             span: self.decl.span,
             closure: false,
+            borrowed: Vec::new(),
         };
         Ok((func, closures, pending))
     }
@@ -1722,7 +2300,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let expected = self.name(ty);
             let bindings = bindings
                 .into_iter()
-                .map(|(n, t)| (n, self.name(t)))
+                .map(|(n, t, m)| (n, self.name(t), m))
                 .collect();
             self.holes.push(HoleInfo {
                 name,
@@ -1959,10 +2537,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             });
         }
         if t != Types::INT && t != Types::BOOL {
+            // By `Show`.
+            if let Some(fi) = self.find_method(t, "to_string") {
+                let text = self.call_checked(fi, vec![e], span)?;
+                self.expect(Types::STRING, &text, span)?;
+                return Ok(text);
+            }
             let n = self.name(t);
+            if matches!(self.types.kind(t), TyKind::Fn(..)) {
+                return self.err(span, format!("cannot turn a function ({n}) into text"));
+            }
             return self.err(
                 span,
-                format!("cannot turn a {n} into text yet (only Int, Float, Char, Bool and String)"),
+                format!("cannot turn a {n} into text: it does not implement trait 'Show'; add `impl Show for {n} {{ fn to_string(self) -> String = ... }}`"),
             );
         }
         Ok(TExpr {
@@ -2107,6 +2694,423 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
+    /// `for p in xs { body }`. Over a channel, a loop of receives; over a
+    /// list, a map or a range, the loop below, with the iterated value in
+    /// the variable `?for`:
+    ///
+    /// ```text
+    /// var ?rest = ?for                  // a map: ?for.entries()
+    /// var ?going = true
+    /// while ?going {
+    ///   match ?rest {
+    ///     Cons(p, ?tail) => { ?rest = ?tail; body; () }
+    ///     Nil => ?going = false
+    ///   }
+    /// }
+    /// ```
+    ///
+    /// and for a range, `var ?i = ?for.start; while ?i < ?for.end { let p =
+    /// ?i; ?i = ?i + 1; body; () }`.
+    fn for_expr(
+        &mut self,
+        pat: &Pattern,
+        iter: &Expr,
+        body: &Block,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        fn irrefutable(p: &Pattern) -> bool {
+            match &p.kind {
+                PatternKind::Wild | PatternKind::Bind(_) => true,
+                PatternKind::Ctor(name, subs) => is_tuple(name) && subs.iter().all(irrefutable),
+                _ => false,
+            }
+        }
+        if !irrefutable(pat) {
+            return self.err(
+                pat.span,
+                "a `for` pattern must match every element: a name, `_`, or a tuple of those; match on the element in the body instead",
+            );
+        }
+        let value = self.expr(iter)?;
+        let ty = self.known(value.ty, iter.span)?;
+        let kind = match self.types.kind(ty) {
+            TyKind::Adt(a, xs) if *a == CHAN => Some(("chan", xs[0])),
+            TyKind::Adt(a, _) => match self.g.adts[*a].name.as_str() {
+                "List" => Some(("list", ty)),
+                "Map" => Some(("map", ty)),
+                "Range" => Some(("range", ty)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let Some((kind, elem)) = kind else {
+            let n = self.name(ty);
+            return self.err(
+                iter.span,
+                format!(
+                    "`for` iterates over a list, a map, a range (`0..n`) or a channel, found {n}"
+                ),
+            );
+        };
+        let ex = |kind| Expr { kind, span };
+        let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+        let wrap = |b: &Block| -> Expr {
+            ex(ExprKind::Block(Block {
+                stmts: vec![Stmt::Expr(ex(ExprKind::Block(b.clone())))],
+                tail: Some(Box::new(ex(ExprKind::Unit))),
+                span,
+            }))
+        };
+        if kind == "chan" {
+            if self.in_contract {
+                return self.err(span, "channels are not allowed in contracts");
+            }
+            self.require(Effects::one(Effect::Spawn), "for", span)?;
+            let tmps = [
+                self.new_local(ty, None, span),
+                self.new_local(Types::INT, None, span),
+            ];
+            self.cur.scopes.push(HashMap::new());
+            let (name, body) = match &pat.kind {
+                PatternKind::Bind(n) => (n.clone(), body.clone()),
+                _ => {
+                    // `for (a, b) in ch { body }`: `match ?item { (a, b) => body }`.
+                    let arm = Arm {
+                        pat: pat.clone(),
+                        guard: None,
+                        body: wrap(body),
+                        span,
+                    };
+                    let m = ex(ExprKind::Match(Box::new(var("?item")), vec![arm]));
+                    (
+                        "?item".to_string(),
+                        Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(m)),
+                            span,
+                        },
+                    )
+                }
+            };
+            let v = self.declare(&name, elem, false, span);
+            let body = self.loop_body(&body);
+            self.cur.scopes.pop();
+            return Ok(TExpr {
+                kind: TExprKind::ForChan {
+                    chan: Box::new(value),
+                    var: v,
+                    tmps,
+                    body: Box::new(body?),
+                },
+                ty: Types::UNIT,
+                span,
+            });
+        }
+        let mk = |kind| Pattern { kind, span };
+        let let_ = |name: &str, mutable: bool, value: Expr| Stmt::Let {
+            name: name.to_string(),
+            mutable,
+            ty: None,
+            value,
+            span,
+        };
+        let assign =
+            |name: &str, value: Expr| ex(ExprKind::Assign(name.to_string(), Box::new(value)));
+        let block = |stmts: Vec<Stmt>, tail: Expr| Block {
+            stmts,
+            tail: Some(Box::new(tail)),
+            span,
+        };
+        let looped = if kind == "range" {
+            let field = |f: &str| ex(ExprKind::Field(Box::new(var("?for")), f.to_string()));
+            let step = ex(ExprKind::Binary(
+                BinOp::Add,
+                Box::new(var("?i")),
+                Box::new(ex(ExprKind::Int(1))),
+            ));
+            // `let p = ?i`, as a match so that `_` works too.
+            let arm = Arm {
+                pat: pat.clone(),
+                guard: None,
+                body: wrap(body),
+                span,
+            };
+            let each = block(
+                vec![Stmt::Expr(assign("?i", step))],
+                ex(ExprKind::Match(Box::new(var("?at")), vec![arm])),
+            );
+            let each = Block {
+                stmts: std::iter::once(let_("?at", false, var("?i")))
+                    .chain(each.stmts)
+                    .collect(),
+                ..each
+            };
+            let cond = ex(ExprKind::Binary(
+                BinOp::Lt,
+                Box::new(var("?i")),
+                Box::new(field("end")),
+            ));
+            block(
+                vec![let_("?i", true, field("start"))],
+                ex(ExprKind::While(Box::new(cond), Vec::new(), each)),
+            )
+        } else {
+            let list = if kind == "map" {
+                ex(ExprKind::Method(
+                    Box::new(var("?for")),
+                    "entries".into(),
+                    Vec::new(),
+                ))
+            } else {
+                var("?for")
+            };
+            let cons = Arm {
+                pat: mk(PatternKind::Ctor(
+                    "Cons".into(),
+                    vec![pat.clone(), mk(PatternKind::Bind("?tail".into()))],
+                )),
+                guard: None,
+                body: ex(ExprKind::Block(block(
+                    vec![Stmt::Expr(assign("?rest", var("?tail")))],
+                    wrap(body),
+                ))),
+                span,
+            };
+            let nil = Arm {
+                pat: mk(PatternKind::Ctor("Nil".into(), Vec::new())),
+                guard: None,
+                body: assign("?going", ex(ExprKind::Bool(false))),
+                span,
+            };
+            let step = ex(ExprKind::Match(Box::new(var("?rest")), vec![cons, nil]));
+            block(
+                vec![
+                    let_("?rest", true, list),
+                    let_("?going", true, ex(ExprKind::Bool(true))),
+                ],
+                ex(ExprKind::While(
+                    Box::new(var("?going")),
+                    Vec::new(),
+                    block(Vec::new(), step),
+                )),
+            )
+        };
+        self.cur.scopes.push(HashMap::new());
+        let tmp = self.declare("?for", ty, false, span);
+        let set = TExpr {
+            kind: TExprKind::SetLocal(tmp, Box::new(value)),
+            ty: Types::UNIT,
+            span,
+        };
+        let looped = self.block(&looped);
+        self.cur.scopes.pop();
+        let looped = looped?;
+        Ok(TExpr {
+            kind: TExprKind::Block(vec![set], Some(Box::new(looped))),
+            ty: Types::UNIT,
+            span,
+        })
+    }
+
+    /// The body of a loop, in which `break` and `continue` refer to it.
+    /// `while cond invariant inv decreases m { body }`. The clauses are checked
+    /// at run time, and `ayu check --verify` recognizes the checks:
+    ///
+    /// ```text
+    /// ?started = false
+    /// while { assert(inv); cond } {
+    ///   ?m = m; assert(?m >= 0 && (!?started || ?m < ?prev)); ?prev = ?m; ?started = true
+    ///   body
+    /// }
+    /// ```
+    ///
+    /// Each invariant holds whenever the condition is tested: on entry, and
+    /// after each pass or `continue`.
+    fn while_expr(
+        &mut self,
+        cond: &Expr,
+        contracts: &[Contract],
+        body: &Block,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let mk = |kind, ty, span| TExpr { kind, ty, span };
+        let mut checks = Vec::new();
+        let mut measure = None;
+        for c in contracts {
+            self.in_contract = true;
+            let e = self.expr(&c.expr);
+            self.in_contract = false;
+            let e = e?;
+            match c.kind {
+                ContractKind::Invariant => {
+                    self.expect(Types::BOOL, &e, c.expr.span)?;
+                    let site = self
+                        .sites
+                        .id(SiteKind::Invariant, &self.decl.name, &c.text, c.span);
+                    checks.push(mk(
+                        TExprKind::Assert {
+                            site,
+                            cond: Box::new(e),
+                            values: Vec::new(),
+                        },
+                        Types::UNIT,
+                        c.span,
+                    ));
+                }
+                _ => {
+                    if measure.is_some() {
+                        return self.err(c.span, "a loop has at most one `decreases` clause");
+                    }
+                    self.expect(Types::INT, &e, c.expr.span)?;
+                    let site = self
+                        .sites
+                        .id(SiteKind::Decreases, &self.decl.name, &c.text, c.span);
+                    measure = Some((site, e, c.span));
+                }
+            }
+        }
+        let cond_span = cond.span;
+        let mut cond = self.expr(cond)?;
+        self.expect(Types::BOOL, &cond, span)?;
+        if !checks.is_empty() {
+            cond = mk(
+                TExprKind::Block(checks, Some(Box::new(cond))),
+                Types::BOOL,
+                cond_span,
+            );
+        }
+        let mut body = self.loop_body(body)?;
+        let Some((site, m, at)) = measure else {
+            return Ok(mk(
+                TExprKind::While(Box::new(cond), Box::new(body)),
+                Types::UNIT,
+                span,
+            ));
+        };
+        let cur = self.new_local(Types::INT, None, at);
+        let prev = self.new_local(Types::INT, None, at);
+        let started = self.new_local(Types::BOOL, None, at);
+        let local = |i, ty| mk(TExprKind::Local(i), ty, at);
+        let set = |i, e: TExpr| mk(TExprKind::SetLocal(i, Box::new(e)), Types::UNIT, at);
+        let bin = |op, l, r| {
+            mk(
+                TExprKind::Binary(op, Box::new(l), Box::new(r)),
+                Types::BOOL,
+                at,
+            )
+        };
+        let ok = bin(
+            BinOp::And,
+            bin(
+                BinOp::Ge,
+                local(cur, Types::INT),
+                mk(TExprKind::Int(0), Types::INT, at),
+            ),
+            bin(
+                BinOp::Or,
+                mk(
+                    TExprKind::Unary(UnOp::Not, Box::new(local(started, Types::BOOL))),
+                    Types::BOOL,
+                    at,
+                ),
+                bin(BinOp::Lt, local(cur, Types::INT), local(prev, Types::INT)),
+            ),
+        );
+        let check = vec![
+            set(cur, m),
+            mk(
+                TExprKind::Assert {
+                    site,
+                    cond: Box::new(ok),
+                    values: Vec::new(),
+                },
+                Types::UNIT,
+                at,
+            ),
+            set(prev, local(cur, Types::INT)),
+            set(started, mk(TExprKind::Bool(true), Types::BOOL, at)),
+        ];
+        let body_span = body.span;
+        let body_ty = body.ty;
+        body = mk(
+            TExprKind::Block(check, Some(Box::new(body))),
+            body_ty,
+            body_span,
+        );
+        let start = set(started, mk(TExprKind::Bool(false), Types::BOOL, at));
+        let lp = mk(
+            TExprKind::While(Box::new(cond), Box::new(body)),
+            Types::UNIT,
+            span,
+        );
+        Ok(mk(
+            TExprKind::Block(vec![start], Some(Box::new(lp))),
+            Types::UNIT,
+            span,
+        ))
+    }
+
+    fn loop_body(&mut self, body: &Block) -> Result<TExpr, CompileError> {
+        self.cur.loops.push(self.cur.school_depth);
+        let body = self.block(body);
+        self.cur.loops.pop();
+        body
+    }
+
+    /// `t.1` on a tuple: `match t { (_, x, ..) => x }`.
+    fn tuple_field(&mut self, obj: TExpr, field: &str, span: Span) -> Result<TExpr, CompileError> {
+        let TyKind::Adt(adt, args) = self.types.kind(self.shallow(obj.ty)) else {
+            unreachable!("a tuple is an enum")
+        };
+        let (adt, n) = (*adt, args.len());
+        let Some(i) = field.parse::<usize>().ok().filter(|i| *i < n) else {
+            let t = self.name(obj.ty);
+            return self.err(
+                span,
+                format!(
+                    "a tuple of type {t} has the fields 0 to {}, not '{field}'",
+                    n - 1
+                ),
+            );
+        };
+        self.cur.scopes.push(HashMap::new());
+        let tmp = self.declare("?tuple", obj.ty, false, span);
+        let set = TExpr {
+            kind: TExprKind::SetLocal(tmp, Box::new(obj)),
+            ty: Types::UNIT,
+            span,
+        };
+        let ex = |kind| Expr { kind, span };
+        let pat = |kind| Pattern { kind, span };
+        let subs = (0..n)
+            .map(|j| {
+                pat(if j == i {
+                    PatternKind::Bind("?element".into())
+                } else {
+                    PatternKind::Wild
+                })
+            })
+            .collect();
+        let arm = Arm {
+            pat: pat(PatternKind::Ctor(self.g.adts[adt].name.clone(), subs)),
+            guard: None,
+            body: ex(ExprKind::Var("?element".into())),
+            span,
+        };
+        let m = self.expr(&ex(ExprKind::Match(
+            Box::new(ex(ExprKind::Var("?tuple".into()))),
+            vec![arm],
+        )));
+        self.cur.scopes.pop();
+        let m = m?;
+        let ty = m.ty;
+        Ok(TExpr {
+            kind: TExprKind::Block(vec![set], Some(Box::new(m))),
+            ty,
+            span,
+        })
+    }
+
     /// For a fallible builtin, `{ let v = call; if failed() { Err(error()) } else { Ok(v) } }`;
     /// other calls are returned as they are.
     fn net_result(&mut self, b: Builtin, call: TExpr, span: Span) -> TExpr {
@@ -2195,12 +3199,109 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         (needed, ret)
     }
 
+    /// Whether `ty` implements trait `ti`: a type parameter by its bounds, a
+    /// type by an impl. Types not yet known pass (they are checked once the
+    /// function is instantiated).
+    fn implements(&self, ty: Ty, ti: usize) -> bool {
+        match self.types.kind(ty) {
+            TyKind::Param(j) => self
+                .bounds
+                .get(*j as usize)
+                .is_some_and(|b| b.contains(&ti)),
+            TyKind::Var(_) => true,
+            _ => Head::of(self.types, ty).is_some_and(|h| self.g.impls.contains_key(&(ti, h))),
+        }
+    }
+
+    /// The method `name` of values of type `ty`: from an impl or a trait's
+    /// default, or for a type parameter, from the traits it is bounded by.
+    fn find_method(&self, ty: Ty, name: &str) -> Option<usize> {
+        let fi = match self.types.kind(ty) {
+            TyKind::Param(j) => self.bounds.get(*j as usize)?.iter().find_map(|&ti| {
+                self.g.traits[ti]
+                    .methods
+                    .iter()
+                    .find(|(m, _)| m == name)
+                    .map(|(_, fi)| *fi)
+            })?,
+            _ => *self
+                .g
+                .methods
+                .get(&(Head::of(self.types, ty)?, name.to_string()))?,
+        };
+        let has_self = self.g.sigs[fi]
+            .decl
+            .owner
+            .as_ref()
+            .is_some_and(|o| o.has_self);
+        has_self.then_some(fi)
+    }
+
+    /// `Type.name(args)`: an associated function (one without `self`).
+    fn assoc_fn(&self, type_name: &str, name: &str) -> Option<usize> {
+        let head = match type_name {
+            "Int" => Head::Int,
+            "Float" => Head::Float,
+            "Char" => Head::Char,
+            "Bool" => Head::Bool,
+            "String" => Head::Str,
+            _ => Head::Adt(*find(&self.g.type_names, &self.decl.package, type_name)?),
+        };
+        let fi = *self.g.methods.get(&(head, name.to_string()))?;
+        let has_self = self.g.sigs[fi]
+            .decl
+            .owner
+            .as_ref()
+            .is_some_and(|o| o.has_self);
+        (!has_self).then_some(fi)
+    }
+
+    /// A call of the user function `fi` with checked arguments (an operator
+    /// turned into a method call: `a == b` is `a.eq(b)`).
+    fn call_checked(
+        &mut self,
+        fi: usize,
+        all: Vec<TExpr>,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let sig = &self.g.sigs[fi];
+        let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
+        let (sparams, sret) = (sig.params.clone(), sig.ret);
+        let params: Vec<Ty> = sparams
+            .iter()
+            .map(|p| self.types.subst(*p, &targs))
+            .collect();
+        let ret = self.types.subst(sret, &targs);
+        for (p, a) in params.iter().zip(&all) {
+            self.expect(*p, a, span)?;
+        }
+        let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
+        let name = self.g.sigs[fi].decl.name.clone();
+        self.require(needed, &name, span)?;
+        self.pending.push((fi, targs, span));
+        Ok(TExpr {
+            kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
+            ty: ret,
+            span,
+        })
+    }
+
+    /// Whether a comparison of values of type `ty` goes through a trait
+    /// (`Ord`): it is not a number or a character.
+    fn by_trait(&mut self, ty: Ty) -> bool {
+        let t = self.shallow(ty);
+        matches!(
+            self.types.kind(t),
+            TyKind::Adt(..) | TyKind::Param(_) | TyKind::Str | TyKind::Bool | TyKind::Unit
+        )
+    }
+
     /// The function `name` refers to in the function being checked.
     fn find_fn(&self, name: &str) -> Option<usize> {
         find(&self.g.fn_names, &self.decl.package, name).copied()
     }
 
-    /// The prelude function `name`, if the program has the prelude.
+    /// The prelude function `name`, unless the program replaced it.
     fn prelude_fn(&self, name: &str) -> Option<usize> {
         self.g
             .fn_names
@@ -2231,6 +3332,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         span: Span,
     ) -> Result<TExpr, CompileError> {
         let fi = self.prelude_fn(name).expect("a prelude function");
+        self.call_method(fi, obj, method, args, span)
+    }
+
+    /// `obj.method(args)` as a call of the function `fi(obj, args)`.
+    fn call_method(
+        &mut self,
+        fi: usize,
+        obj: TExpr,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
         let sig = &self.g.sigs[fi];
         let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
         let (sparams, sret) = (sig.params.clone(), sig.ret);
@@ -2430,11 +3543,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     fn new_local(&mut self, ty: Ty, name: Option<&str>, span: Span) -> u32 {
         self.cur.local_types.push(ty);
         self.cur.local_info.push((name.map(str::to_string), span));
+        self.cur.local_mutable.push(false);
         (self.cur.local_types.len() - 1) as u32
     }
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, span: Span) -> u32 {
         let index = self.new_local(ty, Some(name), span);
+        self.cur.local_mutable[index as usize] = mutable;
         self.cur
             .scopes
             .last_mut()
@@ -2516,6 +3631,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         ty: Types::UNIT,
                         span: *span,
                     }
+                }
+                // A hole standing as a statement is code run for its effect.
+                Stmt::Expr(e) if matches!(e.kind, ExprKind::Hole(_)) => {
+                    let t = self.expr(e)?;
+                    self.expect(Types::UNIT, &t, e.span)?;
+                    t
                 }
                 Stmt::Expr(e) => self.expr(e)?,
             };
@@ -2649,6 +3770,30 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         self.expect(t, &rhs, span)?;
                         t
                     }
+                    BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if self.by_trait(lhs.ty) => {
+                        // `a < b` is `a.compare(b) < 0`, by `Ord`.
+                        self.expect(lhs.ty, &rhs, span)?;
+                        let t = self.known(lhs.ty, span)?;
+                        let Some(fi) = self.find_method(t, "compare") else {
+                            let n = self.name(t);
+                            return self.err(
+                                span,
+                                format!("`{}` needs type {n} to implement trait 'Ord'; add `impl Ord for {n} {{ fn compare(self, other: {n}) -> Int = ... }}` (negative, zero or positive)", op.symbol()),
+                            );
+                        };
+                        let cmp = self.call_checked(fi, vec![lhs, rhs], span)?;
+                        self.expect(Types::INT, &cmp, span)?;
+                        let zero = TExpr {
+                            kind: TExprKind::Int(0),
+                            ty: Types::INT,
+                            span,
+                        };
+                        return Ok(TExpr {
+                            kind: TExprKind::Binary(*op, Box::new(cmp), Box::new(zero)),
+                            ty: Types::BOOL,
+                            span,
+                        });
+                    }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let t = self.numeric(&lhs, &rhs);
                         self.expect(t, &lhs, span)?;
@@ -2664,11 +3809,28 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             && t != Types::BOOL
                             && t != Types::STRING
                         {
-                            let n = self.name(t);
-                            return self.err(
+                            // `a == b` is `a.eq(b)`, by `Eq`.
+                            let Some(fi) = self.find_method(t, "eq") else {
+                                let n = self.name(t);
+                                if matches!(self.types.kind(t), TyKind::Fn(..)) {
+                                    return self
+                                        .err(span, format!("functions cannot be compared ({n})"));
+                                }
+                                return self.err(
+                                    span,
+                                    format!("`{}` needs type {n} to implement trait 'Eq'; add `impl Eq for {n} {{ fn eq(self, other: {n}) -> Bool = ... }}`", op.symbol()),
+                                );
+                            };
+                            let eq = self.call_checked(fi, vec![lhs, rhs], span)?;
+                            self.expect(Types::BOOL, &eq, span)?;
+                            if *op == BinOp::Eq {
+                                return Ok(eq);
+                            }
+                            return Ok(TExpr {
+                                kind: TExprKind::Unary(UnOp::Not, Box::new(eq)),
+                                ty: Types::BOOL,
                                 span,
-                                format!("`==` and `!=` are not supported for type {n} yet"),
-                            );
+                            });
                         }
                         Types::BOOL
                     }
@@ -2725,9 +3887,35 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     ty,
                 )
             }
+            ExprKind::Method(obj, method, args)
+                if let ExprKind::Ctor(type_name, none) = &obj.kind
+                    && none.is_empty()
+                    && let Some(fi) = self.assoc_fn(type_name, method) =>
+            {
+                let sig = &self.g.sigs[fi];
+                let targs: Vec<Ty> = (0..sig.decl.generics.len()).map(|_| self.fresh()).collect();
+                let (sparams, sret) = (sig.params.clone(), sig.ret);
+                let params: Vec<Ty> = sparams
+                    .iter()
+                    .map(|p| self.types.subst(*p, &targs))
+                    .collect();
+                let ret = self.types.subst(sret, &targs);
+                let open = self.open_params(&params);
+                let all = self.args(method, &open, args, span)?;
+                let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
+                self.require(needed, method, span)?;
+                self.pending.push((fi, targs, span));
+                (
+                    TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
+                    ret,
+                )
+            }
             ExprKind::Method(obj, method, args) => {
                 let obj = self.expr(obj)?;
                 let oty = self.known(obj.ty, span)?;
+                if let Some(fi) = self.find_method(oty, method) {
+                    return self.call_method(fi, obj, method, args, span);
+                }
                 let primitive = oty == Types::INT
                     || oty == Types::FLOAT
                     || oty == Types::CHAR
@@ -2896,7 +4084,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
                 if let TyKind::Adt(a, _) = self.types.kind(oty)
                     && self.g.adts[*a].name == "List"
-                    && self.prelude_fn("list_len").is_some()
+                    && LIST_METHODS
+                        .iter()
+                        .any(|m| self.prelude_fn(&format!("list_{m}")).is_some())
                 {
                     let name = format!("list_{method}");
                     if self.prelude_fn(&name).is_some() {
@@ -2905,17 +4095,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let n = self.name(oty);
                     return self.err(
                         span,
-                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), map(f), filter(f), fold(init, f) and join(sep)"),
+                        format!("type {n} has no method '{method}'; it has len(), reverse(), get(i), append(x), map(f), filter(f), fold(init, f), join(sep), zip(ys) and enumerate()"),
                     );
                 }
                 let (adt, targs) = match self.types.kind(oty) {
                     TyKind::Adt(a, xs) if *a == TASK || *a == CHAN => (*a, xs.clone()),
                     _ => {
                         let n = self.name(oty);
-                        return self.err(
-                            span,
-                            format!("type {n} has no method '{method}' (only built-in types have methods until traits arrive)"),
-                        );
+                        // A trait that has the method, to suggest.
+                        let has = self
+                            .g
+                            .traits
+                            .iter()
+                            .find(|t| t.methods.iter().any(|(m, _)| m == method))
+                            .map(|t| t.name.clone());
+                        let hint = match (self.types.kind(oty), has) {
+                            (TyKind::Param(_), Some(t)) => {
+                                format!("; to call it, bound the type parameter: `[{n}: {t}]`")
+                            }
+                            (TyKind::Param(_), None) => String::new(),
+                            (_, Some(t)) => {
+                                format!("; trait '{t}' has it: add `impl {t} for {n} {{ ... }}`")
+                            }
+                            (_, None) => format!("; methods are defined in `impl {n} {{ ... }}`"),
+                        };
+                        return self.err(span, format!("type {n} has no method '{method}'{hint}"));
                     }
                 };
                 let obj = Box::new(obj);
@@ -3152,6 +4356,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(span, format!("type {n} has no fields"));
                     }
                 };
+                if is_tuple(&self.g.adts[adt].name) {
+                    return self.tuple_field(obj, fname, span);
+                }
                 let fields = match &self.g.adts[adt].kind {
                     AdtKind::Struct { fields } => fields,
                     AdtKind::Enum { .. } => {
@@ -3213,50 +4420,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                 }
             }
-            ExprKind::While(cond, body) => {
-                let cond = self.expr(cond)?;
-                self.expect(Types::BOOL, &cond, span)?;
-                let body = self.block(body)?;
-                (
-                    TExprKind::While(Box::new(cond), Box::new(body)),
-                    Types::UNIT,
-                )
+            ExprKind::While(cond, contracts, body) => {
+                return self.while_expr(cond, contracts, body, span);
             }
-            ExprKind::For(var, iter, body) => {
-                if self.in_contract {
-                    return self.err(span, "channels are not allowed in contracts");
-                }
-                let chan = self.expr(iter)?;
-                let cty = self.known(chan.ty, iter.span)?;
-                let elem = match self.types.kind(cty) {
-                    TyKind::Adt(a, xs) if *a == CHAN => xs[0],
-                    _ => {
-                        let n = self.name(cty);
-                        return self.err(
-                            iter.span,
-                            format!("`for` iterates over a channel (until it is closed), found {n}; use `while` or the list methods (`map`, `fold`, ...)"),
-                        );
-                    }
-                };
-                self.require(Effects::one(Effect::Spawn), "for", span)?;
-                let tmps = [
-                    self.new_local(cty, None, span),
-                    self.new_local(Types::INT, None, span),
-                ];
-                self.cur.scopes.push(HashMap::new());
-                let var = self.declare(var, elem, false, span);
-                let body = self.block(body);
-                self.cur.scopes.pop();
-                (
-                    TExprKind::ForChan {
-                        chan: Box::new(chan),
-                        var,
-                        tmps,
-                        body: Box::new(body?),
-                    },
-                    Types::UNIT,
-                )
-            }
+            ExprKind::For(pat, iter, body) => return self.for_expr(pat, iter, body, span),
             ExprKind::Try(inner) => return self.try_expr(inner, span),
             ExprKind::Select { arms, default } => {
                 return self.select_expr(arms, default.as_deref(), span);
@@ -3280,12 +4447,35 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                 }
                 visible.sort_by_key(|(_, v)| v.index);
-                let bindings: Vec<(String, Ty)> = visible
+                let bindings: Vec<(String, Ty, bool)> = visible
                     .into_iter()
-                    .map(|(n, v)| (n.clone(), v.ty))
+                    .map(|(n, v)| (n.clone(), v.ty, v.mutable))
                     .collect();
                 self.hole_list.push((name.clone(), span, ty, bindings));
                 (TExprKind::Hole(id), ty)
+            }
+            ExprKind::Break | ExprKind::Continue => {
+                let word = if matches!(e.kind, ExprKind::Break) {
+                    "break"
+                } else {
+                    "continue"
+                };
+                match self.cur.loops.last() {
+                    None => return self.err(span, format!("`{word}` outside a loop")),
+                    Some(&depth) if depth < self.cur.school_depth => {
+                        return self.err(
+                            span,
+                            format!("`{word}` cannot leave a `school` block, which must wait for its tasks"),
+                        );
+                    }
+                    Some(_) => {}
+                }
+                let kind = if word == "break" {
+                    TExprKind::Break
+                } else {
+                    TExprKind::Continue
+                };
+                (kind, Types::NEVER)
             }
             ExprKind::Return(_) if self.in_contract => {
                 return self.err(span, "`return` is not allowed in contracts");
@@ -3357,6 +4547,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             return Ok(());
         }
+        self.used_effects = self.used_effects.union(needed);
         let missing = needed.minus(self.effects);
         if missing.is_empty() {
             return Ok(());
@@ -3407,24 +4598,33 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let t = self.fresh();
         let args = self.args(name, &[t, t], args, span)?;
         let t = self.known(t, span)?;
-        if ![
+        let primitive = [
             Types::INT,
             Types::FLOAT,
             Types::CHAR,
             Types::BOOL,
             Types::STRING,
         ]
-        .contains(&t)
-        {
-            let n = self.name(t);
-            return self.err(
-                span,
-                format!(
-                    "assert_eq does not support type {n} yet (only Int, Float, Char, Bool and String)"
-                ),
-            );
-        }
-        let ty_name = self.name(t);
+        .contains(&t);
+        // Other types compare by `Eq`, and show their values by `Show`: the
+        // site then says `shown` (the values are their text), or `unshown`.
+        let (eq, show) = if primitive {
+            (None, None)
+        } else {
+            let Some(eq) = self.find_method(t, "eq") else {
+                let n = self.name(t);
+                return self.err(
+                    span,
+                    format!("assert_eq needs type {n} to implement trait 'Eq'; add `impl Eq for {n} {{ fn eq(self, other: {n}) -> Bool = ... }}`"),
+                );
+            };
+            (Some(eq), self.find_method(t, "to_string"))
+        };
+        let ty_name = match (eq, show) {
+            (None, _) => self.name(t),
+            (Some(_), Some(_)) => "shown".to_string(),
+            (Some(_), None) => "unshown".to_string(),
+        };
         let site = self
             .sites
             .id(SiteKind::AssertEq, &self.decl.name, &ty_name, span);
@@ -3440,20 +4640,37 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             });
             temps.push(l);
         }
-        let cond = TExpr {
-            kind: TExprKind::Binary(
-                BinOp::Eq,
-                Box::new(local(temps[0], t)),
-                Box::new(local(temps[1], t)),
-            ),
-            ty: Types::BOOL,
-            span,
+        let cond = match eq {
+            None => TExpr {
+                kind: TExprKind::Binary(
+                    BinOp::Eq,
+                    Box::new(local(temps[0], t)),
+                    Box::new(local(temps[1], t)),
+                ),
+                ty: Types::BOOL,
+                span,
+            },
+            Some(fi) => {
+                let all = vec![local(temps[0], t), local(temps[1], t)];
+                self.call_checked(fi, all, span)?
+            }
+        };
+        let values = match (eq, show) {
+            (None, _) => temps.iter().map(|l| local(*l, t)).collect(),
+            (Some(_), Some(fi)) => {
+                let mut out = Vec::new();
+                for l in &temps {
+                    out.push(self.call_checked(fi, vec![local(*l, t)], span)?);
+                }
+                out
+            }
+            (Some(_), None) => Vec::new(),
         };
         let check = TExpr {
             kind: TExprKind::Assert {
                 site,
                 cond: Box::new(cond),
-                values: temps.iter().map(|l| local(*l, t)).collect(),
+                values,
             },
             ty: Types::UNIT,
             span,
@@ -3784,6 +5001,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 if !self.unify(ty, cty) {
                     let t = self.name(ty);
                     let owner = self.g.adts[adt].name.clone();
+                    if is_tuple(&owner) {
+                        return self.err(
+                            span,
+                            format!(
+                                "a pattern for a tuple of {} elements, but the value has type {t}",
+                                subs.len()
+                            ),
+                        );
+                    }
                     return self.err(
                         span,
                         format!(
@@ -3822,53 +5048,151 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// has no guard; a variant is covered by an arm whose field patterns are all
     /// irrefutable. Nested refutable patterns need a fallback arm.
     fn check_exhaustive(&mut self, ty: Ty, arms: &[TArm], span: Span) -> Result<(), CompileError> {
-        let unguarded: Vec<&TArm> = arms.iter().filter(|a| a.guard.is_none()).collect();
-        if unguarded.iter().any(|a| a.pat.is_irrefutable()) {
+        let rows: Vec<Vec<&TPat>> = arms
+            .iter()
+            .filter(|a| a.guard.is_none())
+            .map(|a| vec![&a.pat])
+            .collect();
+        let missing = self.uncovered(&rows, &[ty]);
+        if missing.is_empty() {
             return Ok(());
         }
-        let ty = self.shallow(ty);
-        let missing: Vec<String> = if ty == Types::BOOL {
-            [true, false]
-                .into_iter()
-                .filter(|b| {
-                    !unguarded
-                        .iter()
-                        .any(|a| matches!(a.pat, TPat::Bool(x) if x == *b))
-                })
-                .map(|b| b.to_string())
-                .collect()
-        } else if let TyKind::Adt(i, _) = self.types.kind(ty)
-            && let AdtKind::Enum { variants } = &self.g.adts[*i].kind
-        {
-            variants
-                .iter()
-                .enumerate()
-                .filter(|(vi, _)| {
-                    !unguarded.iter().any(|a| match &a.pat {
-                        TPat::Ctor { tag, fields } => {
-                            *tag == *vi as i32 && fields.iter().all(|(p, _)| p.is_irrefutable())
-                        }
-                        _ => false,
-                    })
-                })
-                .map(|(_, v)| {
-                    if v.fields.is_empty() {
-                        v.name.clone()
-                    } else {
-                        format!("{}(..)", v.name)
-                    }
-                })
-                .collect()
-        } else {
-            vec!["_".into()]
+        let shown: Vec<String> = missing.iter().map(|w| self.show_witness(&w[0])).collect();
+        self.err(
+            span,
+            format!("non-exhaustive match: not covered: {}", shown.join(", ")),
+        )
+    }
+
+    /// Values of the types `tys` that no row of patterns matches, as
+    /// witnesses (a few at most): Maranget's usefulness check. A row matches
+    /// a value when each of its patterns matches the value's element.
+    fn uncovered(&self, rows: &[Vec<&TPat>], tys: &[Ty]) -> Vec<Vec<Witness>> {
+        const LIMIT: usize = 4;
+        static WILD: TPat = TPat::Wild;
+        let Some((&first, rest)) = tys.split_first() else {
+            return if rows.is_empty() {
+                vec![Vec::new()]
+            } else {
+                Vec::new()
+            };
         };
-        if missing.is_empty() {
-            Ok(())
-        } else {
-            self.err(
-                span,
-                format!("non-exhaustive match: not covered: {}", missing.join(", ")),
+        let ty = self.shallow(first);
+        // The constructors of the type, when there are finitely many.
+        let signature: Option<Vec<Witness>> = if ty == Types::BOOL {
+            Some(vec![Witness::Bool(true), Witness::Bool(false)])
+        } else if let TyKind::Adt(a, _) = self.types.kind(ty)
+            && let AdtKind::Enum { variants } = &self.g.adts[*a].kind
+        {
+            Some(
+                (0..variants.len())
+                    .map(|v| Witness::Ctor(*a, v, None))
+                    .collect(),
             )
+        } else {
+            None
+        };
+        let head = |p: &TPat, w: &Witness| match (p, w) {
+            (TPat::Bool(b), Witness::Bool(x)) => b == x,
+            (TPat::Ctor { tag, .. }, Witness::Ctor(_, v, _)) => *tag == *v as i32,
+            _ => false,
+        };
+        let complete = signature
+            .as_ref()
+            .is_some_and(|sig| sig.iter().all(|w| rows.iter().any(|r| head(r[0], w))));
+        let mut out = Vec::new();
+        if complete {
+            for w in signature.expect("complete") {
+                // The field types, from a row that takes this constructor apart.
+                let fields: Vec<Ty> = rows
+                    .iter()
+                    .find_map(|r| match r[0] {
+                        TPat::Ctor { fields, .. } if head(r[0], &w) => {
+                            Some(fields.iter().map(|(_, t)| *t).collect())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                let n = fields.len();
+                let spec: Vec<Vec<&TPat>> = rows
+                    .iter()
+                    .filter_map(|r| {
+                        let mut row: Vec<&TPat> = match r[0] {
+                            TPat::Wild | TPat::Bind(_) => vec![&WILD; n],
+                            TPat::Ctor { fields, .. } if head(r[0], &w) => {
+                                fields.iter().map(|(p, _)| p).collect()
+                            }
+                            TPat::Bool(_) if head(r[0], &w) => Vec::new(),
+                            _ => return None,
+                        };
+                        row.extend(&r[1..]);
+                        Some(row)
+                    })
+                    .collect();
+                let tys: Vec<Ty> = fields.iter().chain(rest).copied().collect();
+                for mut sub in self.uncovered(&spec, &tys) {
+                    let tail = sub.split_off(n);
+                    let w = match &w {
+                        Witness::Ctor(a, v, _) => Witness::Ctor(*a, *v, Some(sub)),
+                        other => other.clone(),
+                    };
+                    out.push(std::iter::once(w).chain(tail).collect());
+                    if out.len() >= LIMIT {
+                        return out;
+                    }
+                }
+            }
+            return out;
+        }
+        // Some constructor (or value) is missing: the rows with a wildcard
+        // first must cover the rest.
+        let default: Vec<Vec<&TPat>> = rows
+            .iter()
+            .filter(|r| r[0].is_irrefutable())
+            .map(|r| r[1..].to_vec())
+            .collect();
+        let Some(tail) = self.uncovered(&default, rest).into_iter().next() else {
+            return out;
+        };
+        let heads: Vec<Witness> = match signature {
+            Some(sig) => sig
+                .into_iter()
+                .filter(|w| !rows.iter().any(|r| head(r[0], w)))
+                .collect(),
+            None => vec![Witness::Any],
+        };
+        for w in heads.into_iter().take(LIMIT) {
+            out.push(std::iter::once(w).chain(tail.iter().cloned()).collect());
+        }
+        out
+    }
+
+    /// A witness as a pattern: `Some(false)`, `B(..)`, `(true, _)`.
+    fn show_witness(&self, w: &Witness) -> String {
+        match w {
+            Witness::Any => "_".to_string(),
+            Witness::Bool(b) => b.to_string(),
+            Witness::Ctor(a, v, fields) => {
+                let AdtKind::Enum { variants } = &self.g.adts[*a].kind else {
+                    unreachable!("a witness constructor is an enum variant")
+                };
+                let variant = &variants[*v];
+                if is_tuple(&self.g.adts[*a].name) {
+                    let parts: Vec<String> = match fields {
+                        Some(fs) => fs.iter().map(|f| self.show_witness(f)).collect(),
+                        None => vec!["_".to_string(); variant.fields.len()],
+                    };
+                    return format!("({})", parts.join(", "));
+                }
+                match fields {
+                    _ if variant.fields.is_empty() => variant.name.clone(),
+                    Some(fs) if fs.iter().any(|f| !matches!(f, Witness::Any)) => {
+                        let parts: Vec<String> = fs.iter().map(|f| self.show_witness(f)).collect();
+                        format!("{}({})", variant.name, parts.join(", "))
+                    }
+                    _ => format!("{}(..)", variant.name),
+                }
+            }
         }
     }
 }

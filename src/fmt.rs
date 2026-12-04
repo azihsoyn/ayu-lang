@@ -1,0 +1,474 @@
+//! `ayu fmt`: the one canonical layout of Ayu source.
+//!
+//! The formatter works on tokens, not on the syntax tree, which has dropped
+//! comments and expanded sugar (tuples, list literals, ranges, `derives`).
+//! Every token keeps its text; what changes is the space between tokens:
+//!
+//! - Indentation is two spaces per open bracket, counting the brackets opened
+//!   on one line once. A line that closes a bracket goes back to the level of
+//!   the line that opened it.
+//! - A line that continues the one before (after an operator, `=`, `->` or
+//!   `=>`, or starting with `.method`, `|>`, `requires`, `ensures`, `where` or
+//!   `with`) is indented one more level.
+//! - Within a line: one space around binary operators, `=`, `->`, `=>` and
+//!   `|>`, after `,` and `:`, and inside `{ }`; none inside `( )` and `[ ]`,
+//!   around `.` and `..`, or after a unary `-` or `!`.
+//! - Line breaks stay where they are, except that a block written over several
+//!   lines has its `{` end a line and its `}` start one. Runs of blank lines become one, and blank lines
+//!   go at the start or end of a block or file.
+//! - A `;` at the end of a line or before `}` goes: the line end does its work.
+//! - Comments stay where they are: on their own line, indented like the code,
+//!   or after the code with one space before them.
+//!
+//! The output is checked to lex to the same tokens as the input, so
+//! formatting never changes what a program means; and it is idempotent.
+
+use crate::error::{CompileError, Span};
+use crate::lexer::{self, Tok, Token};
+
+/// Formats `src`. An error is a syntax error of the source (it does not lex),
+/// or a bug of the formatter (it would change the tokens).
+pub fn format(src: &str) -> Result<String, CompileError> {
+    let tokens = lexer::lex(src)?;
+    let units = units(&tokens);
+    // The blocks whose `{` and `}` are on different lines: they get lines of
+    // their own.
+    let mut multiline = vec![false; units.len()];
+    let mut open = Vec::new();
+    for (k, u) in units.iter().enumerate() {
+        match u.tok {
+            Tok::LBrace => open.push(k),
+            Tok::RBrace => {
+                if let Some(o) = open.pop() {
+                    let broken = src[units[o].end..u.start].contains('\n');
+                    multiline[o] = broken;
+                    multiline[k] = broken;
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut f = Formatter {
+        lines: Vec::new(),
+        trailing: None,
+        line: String::new(),
+        line_indent: 0,
+        stack: Vec::new(),
+        bases: vec![0],
+        line_no: 0,
+        prev: None,
+        prev_unary: false,
+        pending_blank: false,
+    };
+    let mut prev_end = 0;
+    for (k, u) in units.iter().enumerate() {
+        // A `;` at the end of a line or a block: the line end does its work.
+        if u.tok == Tok::Semi {
+            let last = match units.get(k + 1) {
+                None => true,
+                Some(n) => n.tok == Tok::RBrace || src[u.end..n.start].contains('\n'),
+            };
+            if last {
+                continue;
+            }
+        }
+        let gap = Gap::parse(&src[prev_end..u.start], k == 0);
+        let after_block = k > 0 && units[k - 1].tok == Tok::LBrace && multiline[k - 1];
+        let closes_block = u.tok == Tok::RBrace && multiline[k];
+        let newline = k > 0 && (gap.newlines > 0 || after_block || closes_block);
+        if k == 0 {
+            f.comments(&gap, u);
+        } else if newline {
+            f.trailing = gap.trailing.clone();
+            f.end_line();
+            f.comments(&gap, u);
+        }
+        if f.line.is_empty() {
+            f.start_line(u, &units, k);
+        } else if f.space_before(u) {
+            f.line.push(' ');
+        }
+        f.prev_unary = matches!(u.tok, Tok::Bang)
+            || u.tok == Tok::Minus && f.prev.as_ref().is_none_or(|p| !ends_operand(p));
+        f.line.push_str(&src[u.start..u.end]);
+        match u.tok {
+            Tok::LParen | Tok::LBracket | Tok::LBrace => {
+                // Brackets opened on one line share a level.
+                let indent = match f.stack.last() {
+                    Some(o) if o.line == f.line_no => o.indent,
+                    _ => f.line_indent + 1,
+                };
+                f.stack.push(Open {
+                    indent,
+                    line: f.line_no,
+                });
+                f.bases.push(indent);
+            }
+            Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                f.stack.pop();
+                if f.bases.len() > 1 {
+                    f.bases.pop();
+                }
+            }
+            _ => {}
+        }
+        f.prev = Some(u.tok.clone());
+        prev_end = u.end;
+    }
+    let gap = Gap::parse(&src[prev_end..], units.is_empty());
+    f.trailing = gap.trailing.clone();
+    f.end_line();
+    for c in &gap.comments {
+        if c.blank_before && !f.lines.is_empty() {
+            f.blank();
+        }
+        f.own_line(0, &c.text);
+    }
+    let out = render(&f.lines);
+    if same_tokens(&tokens, &lexer::lex(&out)?) {
+        Ok(out)
+    } else {
+        Err(CompileError::new(
+            Span::default(),
+            "the formatter would change the meaning of this file; this is a bug in `ayu fmt`",
+        ))
+    }
+}
+
+/// A token, or an interpolated string from its `"...${` to its `}..."`.
+struct Unit {
+    tok: Tok,
+    start: usize,
+    end: usize,
+}
+
+fn units(tokens: &[Token]) -> Vec<Unit> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        let t = &tokens[i];
+        // Statement ends the lexer inserted at line ends are not text.
+        if t.tok == Tok::Eof || t.tok == Tok::Semi && t.start == t.end {
+            i += 1;
+            continue;
+        }
+        if let Tok::StrStart(_) = t.tok {
+            let mut depth = 0;
+            let mut j = i;
+            loop {
+                match tokens[j].tok {
+                    Tok::StrStart(_) => depth += 1,
+                    Tok::StrEnd(_) => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+                j += 1;
+            }
+            out.push(Unit {
+                tok: Tok::Str(String::new()),
+                start: t.start,
+                end: tokens[j].end,
+            });
+            i = j + 1;
+            continue;
+        }
+        out.push(Unit {
+            tok: t.tok.clone(),
+            start: t.start,
+            end: t.end,
+        });
+        i += 1;
+    }
+    out
+}
+
+/// The text between two tokens: blank space and comments.
+struct Gap {
+    newlines: usize,
+    /// A comment after the previous token, on its line.
+    trailing: Option<String>,
+    /// Comments on lines of their own.
+    comments: Vec<Comment>,
+    /// A blank line between the last comment (or the previous token) and the
+    /// next token.
+    blank_after: bool,
+}
+
+struct Comment {
+    text: String,
+    /// A blank line separates it from what comes before.
+    blank_before: bool,
+}
+
+impl Gap {
+    /// The gap `text`; at the start of the file, its first line has no
+    /// token before it.
+    fn parse(text: &str, at_start: bool) -> Gap {
+        let mut gap = Gap {
+            newlines: 0,
+            trailing: None,
+            comments: Vec::new(),
+            blank_after: false,
+        };
+        // Newlines since the last comment or token.
+        let mut run = 0;
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                gap.newlines += 1;
+                run += 1;
+            }
+            let body = line.trim();
+            if let Some(at) = body.find("//") {
+                let comment = body[at..].trim_end().to_string();
+                if i == 0 && !at_start {
+                    gap.trailing = Some(comment);
+                } else {
+                    gap.comments.push(Comment {
+                        text: comment,
+                        blank_before: run > 1,
+                    });
+                }
+                run = 0;
+            }
+        }
+        gap.blank_after = run > 1;
+        gap
+    }
+}
+
+/// An open bracket.
+struct Open {
+    /// The indentation of the lines inside it.
+    indent: usize,
+    /// The line it is on.
+    line: usize,
+}
+
+/// A line of output.
+struct Line {
+    indent: usize,
+    /// The code, or a comment on a line of its own; empty for a blank line.
+    code: String,
+    /// A comment after the code.
+    comment: Option<String>,
+}
+
+/// The lines as text. The comments after the code of consecutive lines are
+/// aligned, as `gofmt` does.
+fn render(lines: &[Line]) -> String {
+    let width = |l: &Line| 2 * l.indent + l.code.chars().count();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let commented = |l: &Line| l.comment.is_some() && !l.code.is_empty();
+        let mut j = i;
+        while j < lines.len() && commented(&lines[j]) {
+            j += 1;
+        }
+        let run = if j > i { j } else { i + 1 };
+        let column = lines[i..run].iter().map(width).max().unwrap_or(0);
+        for l in &lines[i..run] {
+            if !l.code.is_empty() {
+                out.push_str(&"  ".repeat(l.indent));
+                out.push_str(&l.code);
+            }
+            if let Some(c) = &l.comment {
+                out.push_str(&" ".repeat(column - width(l) + 1));
+                out.push_str(c);
+            }
+            out.push('\n');
+        }
+        i = run;
+    }
+    out
+}
+
+struct Formatter {
+    lines: Vec<Line>,
+    /// The comment after the line being built.
+    trailing: Option<String>,
+    /// The line being built, without its indentation.
+    line: String,
+    line_indent: usize,
+    stack: Vec<Open>,
+    /// For the open brackets (and the file): the indentation of the line on
+    /// which the expression being continued began.
+    bases: Vec<usize>,
+    line_no: usize,
+    /// The previous token on the line, or the last one on the line before.
+    prev: Option<Tok>,
+    /// The previous token is a unary `-` or `!`.
+    prev_unary: bool,
+    /// A blank line goes before the next line, unless it closes a block.
+    pending_blank: bool,
+}
+
+impl Formatter {
+    fn blank(&mut self) {
+        self.lines.push(Line {
+            indent: 0,
+            code: String::new(),
+            comment: None,
+        });
+    }
+
+    fn own_line(&mut self, indent: usize, text: &str) {
+        self.lines.push(Line {
+            indent,
+            code: text.to_string(),
+            comment: None,
+        });
+    }
+
+    fn end_line(&mut self) {
+        if self.line.is_empty() {
+            return;
+        }
+        self.lines.push(Line {
+            indent: self.line_indent,
+            code: std::mem::take(&mut self.line),
+            comment: self.trailing.take(),
+        });
+        self.line_no += 1;
+    }
+
+    /// Writes the comments on lines of their own before `next`, and notes a
+    /// blank line before it.
+    fn comments(&mut self, gap: &Gap, next: &Unit) {
+        let indent = self.stack.last().map_or(0, |o| o.indent);
+        let after_open = matches!(self.prev, Some(Tok::LParen | Tok::LBracket | Tok::LBrace));
+        for (i, c) in gap.comments.iter().enumerate() {
+            let first_in_block = i == 0 && (after_open || self.lines.is_empty());
+            if c.blank_before && !first_in_block {
+                self.blank();
+            }
+            self.own_line(indent, &c.text);
+        }
+        let first = gap.comments.is_empty() && (after_open || self.lines.is_empty());
+        self.pending_blank = gap.blank_after
+            && !first
+            && !matches!(next.tok, Tok::RParen | Tok::RBracket | Tok::RBrace);
+    }
+
+    /// Sets the indentation of the line that `units[k]` starts.
+    fn start_line(&mut self, u: &Unit, units: &[Unit], k: usize) {
+        if std::mem::take(&mut self.pending_blank) {
+            self.blank();
+        }
+        let level = self.stack.last().map_or(0, |o| o.indent);
+        let base = *self.bases.last().expect("the file's base");
+        let (indent, new_base) = match u.tok {
+            Tok::RParen | Tok::RBracket | Tok::RBrace => (level.saturating_sub(1), base),
+            // After `=` or `=>`, an expression begins, one level in; what
+            // continues it goes one level further.
+            _ if matches!(self.prev, Some(Tok::Assign | Tok::FatArrow)) => {
+                (self.line_indent + 1, self.line_indent + 1)
+            }
+            _ if self.continues(u, units.get(k + 1)) => (base + 1, base),
+            _ => (level, level),
+        };
+        self.line_indent = indent;
+        *self.bases.last_mut().expect("the file's base") = new_base;
+    }
+
+    /// The line starting with `u` continues the line before.
+    fn continues(&self, u: &Unit, next: Option<&Unit>) -> bool {
+        let starts = match &u.tok {
+            Tok::Pipe
+            | Tok::Requires
+            | Tok::Ensures
+            | Tok::Invariant
+            | Tok::Decreases
+            | Tok::Where
+            | Tok::With => true,
+            Tok::Dot => next.is_some_and(|n| matches!(n.tok, Tok::Lower(_))),
+            t => binary(t) && *t != Tok::Minus || matches!(t, Tok::Assign | Tok::Arrow),
+        };
+        let after = self.prev.as_ref().is_some_and(|p| {
+            binary(p) || matches!(p, Tok::Assign | Tok::Arrow | Tok::FatArrow | Tok::Pipe)
+        });
+        starts || after
+    }
+
+    fn space_before(&self, u: &Unit) -> bool {
+        use Tok::*;
+        let Some(prev) = &self.prev else {
+            return false;
+        };
+        if self.prev_unary {
+            return false;
+        }
+        !matches!(
+            (prev, &u.tok),
+            (
+                _,
+                RParen | RBracket | Comma | Colon | Dot | Question | Semi | DotDot | DotDotEq
+            ) | (LParen | LBracket | Dot | DotDot | DotDotEq | At, _)
+                | (Lower(_) | Upper(_) | RParen | RBracket | Fn, LParen)
+                | (Lower(_) | Upper(_) | RBracket, LBracket)
+                | (LBrace, RBrace)
+        )
+    }
+}
+
+/// A token that can be a binary operator (`-` also a unary one).
+fn binary(t: &Tok) -> bool {
+    use Tok::*;
+    matches!(
+        t,
+        Plus | Minus
+            | Star
+            | Slash
+            | Percent
+            | EqEq
+            | NotEq
+            | Lt
+            | Le
+            | Gt
+            | Ge
+            | AndAnd
+            | OrOr
+            | DotDot
+            | DotDotEq
+    )
+}
+
+/// A `-` after this token subtracts; after anything else, it negates.
+fn ends_operand(t: &Tok) -> bool {
+    use Tok::*;
+    matches!(
+        t,
+        Int(_)
+            | Float(_)
+            | Char(_)
+            | Lower(_)
+            | Upper(_)
+            | True
+            | False
+            | Hole(_)
+            | Str(_)
+            | StrEnd(_)
+            | RParen
+            | RBracket
+            | RBrace
+            | Question
+    )
+}
+
+/// The two token lists mean the same: equal, except for line ends the lexer
+/// inserted before a `}` (where the formatter may break a line).
+fn same_tokens(a: &[Token], b: &[Token]) -> bool {
+    let strip = |ts: &[Token]| -> Vec<Tok> {
+        let mut out: Vec<Tok> = Vec::new();
+        for t in ts {
+            if matches!(t.tok, Tok::RBrace | Tok::Eof) && out.last() == Some(&Tok::Semi) {
+                out.pop();
+            }
+            out.push(t.tok.clone());
+        }
+        out
+    };
+    strip(a) == strip(b)
+}

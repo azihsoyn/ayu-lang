@@ -30,11 +30,15 @@ pub enum Tok {
     With,
     Requires,
     Ensures,
+    Invariant,
+    Decreases,
     Where,
     Spawn,
     School,
     Select,
     For,
+    Break,
+    Continue,
     In,
     /// `?name`: a typed hole.
     Hole(String),
@@ -63,8 +67,14 @@ pub enum Tok {
     /// An explicit `;` or an automatically inserted statement terminator.
     Semi,
     Dot,
+    /// `..`, between the ends of a range.
+    DotDot,
+    /// `..=`, before the last element of a range.
+    DotDotEq,
     /// Postfix `?`: return early with an `Err` or `None`.
     Question,
+    /// `@`, before an attribute: `@allow(unused_variable)`.
+    At,
     Arrow,
     FatArrow,
     // operators
@@ -109,6 +119,8 @@ fn ends_statement(tok: &Tok) -> bool {
             | Tok::False
             | Tok::Underscore
             | Tok::Return
+            | Tok::Break
+            | Tok::Continue
             | Tok::Hole(_)
             | Tok::Question
             | Tok::Str(_)
@@ -366,11 +378,15 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
                 "with" => Tok::With,
                 "requires" => Tok::Requires,
                 "ensures" => Tok::Ensures,
+                "invariant" => Tok::Invariant,
+                "decreases" => Tok::Decreases,
                 "where" => Tok::Where,
                 "spawn" => Tok::Spawn,
                 "school" => Tok::School,
                 "select" => Tok::Select,
                 "for" => Tok::For,
+                "break" => Tok::Break,
+                "continue" => Tok::Continue,
                 "in" => Tok::In,
                 "true" => Tok::True,
                 "false" => Tok::False,
@@ -485,6 +501,10 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
             (Tok::Pipe, 2)
         } else if two(b'|', b'|') {
             (Tok::OrOr, 2)
+        } else if two(b'.', b'.') && bytes.get(i + 2) == Some(&b'=') {
+            (Tok::DotDotEq, 3)
+        } else if two(b'.', b'.') {
+            (Tok::DotDot, 2)
         } else {
             let t = match c {
                 b'(' => Tok::LParen,
@@ -498,6 +518,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
                 b';' => Tok::Semi,
                 b'.' => Tok::Dot,
                 b'?' => Tok::Question,
+                b'@' => Tok::At,
                 b'+' => Tok::Plus,
                 b'-' => Tok::Minus,
                 b'*' => Tok::Star,

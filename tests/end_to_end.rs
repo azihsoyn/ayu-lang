@@ -253,6 +253,17 @@ fn non_exhaustive_match_is_rejected() {
     // A guarded arm does not count towards coverage.
     let src = "enum O { N, S(Int) }\nfn f(o: O) -> Int = match o { N => 0, S(x) if x > 0 => x }";
     assert!(compile_err(src).contains("not covered: S(..)"));
+    // Nested patterns: a value no arm matches is shown.
+    let src = "fn f(x: Option[Bool]) -> Int = match x { Some(true) => 1, None => 0 }";
+    assert!(compile_err(src).contains("not covered: Some(false)"));
+    let src = "fn f(p: (Bool, Bool)) -> Int = match p { (true, true) => 1, (false, _) => 2 }";
+    assert!(compile_err(src).contains("not covered: (true, false)"));
+    let src =
+        "fn f(p: (Option[Int], Bool)) -> Int = match p { (Some(_), true) => 1, (None, _) => 2 }";
+    assert!(compile_err(src).contains("not covered: (Some(..), false)"));
+    // And combinations that cover every case pass.
+    let src = "pub fn f(a: Int, b: Int) -> Int = match (a > 0, b > 0) {\n  (true, true) => 1\n  (true, false) => 2\n  (false, _) => 3\n}";
+    assert_eq!(call(src, "f", &[1, -1]), Some(2));
 }
 
 #[test]
@@ -304,7 +315,14 @@ fn syntax_errors_have_positions() {
     assert!(err.message.contains("expected a variable name"));
     let err = compile_err("fn f(x: Int) -> Int {\n  if x > 0 { 1 }\n  else { 2 }\n}");
     assert!(err.contains("`else` must be on the same line"), "{err}");
-    assert!(compile_err("fn f() { @ }").contains("unexpected character '@'"));
+    assert!(compile_err("fn f() { ` }").contains("unexpected character '`'"));
+    let err = compile_err("@allow(x)\nstruct S { a: Int }");
+    assert!(err.contains("`@allow` goes before a function"), "{err}");
+    let err = compile_err("@deny(x)\nfn f() {}");
+    assert!(
+        err.contains("the only attribute is `@allow(rule, ...)`"),
+        "{err}"
+    );
     assert!(compile_err("fn f() { let x = 1 let y = 2 }").contains("expected a new line or ';'"));
 }
 
@@ -472,6 +490,12 @@ fn capabilities_propagate_through_calls() {
     // Declaring it fixes the error, and extra capabilities are allowed.
     let ok = "fn log(x: Int) with Stdio { print(x) }\npub fn compute(x: Int) -> Int with Stdio, Clock {\n  log(x)\n  x * 2\n}";
     assert_eq!(call(ok, "compute", &[21]), Some(42));
+    // Every capability propagates, the last one listed too.
+    let err = compile_err("fn draw() -> Int with Dom = 1\nfn page() -> Int = draw()");
+    assert!(
+        err.contains("calling 'draw' needs the capability Dom"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -554,6 +578,85 @@ fn ensures_is_checked_on_return() {
         err.contains("postcondition failed at 1:27: 'inc' ensures result > x"),
         "{err}"
     );
+}
+
+#[test]
+fn loop_invariant_is_checked_at_each_test() {
+    let src = "
+pub fn f(n: Int) -> Int {
+  var i = 0
+  var s = 0
+  while i < n
+    invariant s == i * 2
+    invariant i <= 3
+  {
+    i = i + 1
+    if i == 2 { s = s + 2; continue }
+    s = s + 2
+  }
+  s
+}";
+    assert_eq!(call(src, "f", &[3]), Some(6));
+    let err = run_err(src, "f", &[5]);
+    assert!(
+        err.contains("loop invariant failed at 7:5 in 'f': i <= 3 does not hold"),
+        "{err}"
+    );
+}
+
+#[test]
+fn loop_measure_must_go_down() {
+    let src = "
+pub fn f(n: Int, step: Int) -> Int {
+  var i = 0
+  while i < n decreases n - i {
+    i = i + step
+  }
+  i
+}";
+    assert_eq!(call(src, "f", &[5, 2]), Some(6));
+    // Ends with the measure at -1: only passes that run need it at least 0.
+    assert_eq!(call(src, "f", &[0, 0]), Some(0));
+    let err = run_err(src, "f", &[5, 0]);
+    assert!(
+        err.contains("loop measure failed at 4:15 in 'f': decreases n - i"),
+        "{err}"
+    );
+}
+
+#[test]
+fn loop_clauses_parse_on_one_line_and_check_their_types() {
+    let src = "pub fn f(n: Int) -> Int { var i = 0\n while i < n invariant i >= 0 decreases n - i { i = i + 1 }\n i }";
+    assert_eq!(call(src, "f", &[4]), Some(4));
+    let err = compile_err(
+        "fn f(n: Int) -> Int { var i = 0\n while i < n decreases i < n { i = i + 1 }\n i }",
+    );
+    assert!(err.contains("expected Int"), "{err}");
+    let err = compile_err(
+        "fn f(n: Int) -> Int { var i = 0\n while i < n decreases i decreases n { i = i + 1 }\n i }",
+    );
+    assert!(err.contains("at most one `decreases`"), "{err}");
+}
+
+#[test]
+fn a_hole_as_a_statement_is_unit() {
+    let src = "
+pub fn f(n: Int) -> Int {
+  var s = 0
+  ?work
+  s
+}";
+    let prog = ayu::check(src).unwrap();
+    assert_eq!(prog.holes[0].expected, "()");
+    assert_eq!(
+        prog.holes[0].bindings,
+        [
+            ("n".to_string(), "Int".to_string(), false),
+            ("s".to_string(), "Int".to_string(), true)
+        ]
+    );
+    let err = run_err(src, "f", &[3]);
+    assert!(err.contains("reached the unfinished hole ?work"), "{err}");
 }
 
 #[test]
@@ -693,7 +796,7 @@ fn hole_report() {
 #[test]
 fn hole_report_json() {
     let json = ayu::holes::json("x.ayu", &ayu::check(HOLE));
-    assert!(json.starts_with(r#"{"file":"x.ayu","ok":true,"holes":[{"name":"negate","function":"abs","line":5,"col":14,"expected":"Int","capabilities":[],"in_scope":[{"name":"x","type":"Int"}],"requires":[],"ensures":["result >= 0"]"#), "{json}");
+    assert!(json.starts_with(r#"{"file":"x.ayu","ok":true,"holes":[{"name":"negate","function":"abs","line":5,"col":14,"expected":"Int","capabilities":[],"in_scope":[{"name":"x","type":"Int","mutable":false}],"requires":[],"ensures":["result >= 0"]"#), "{json}");
     let json = ayu::holes::json("x.ayu", &ayu::check("fn f() -> Int = \"x\""));
     assert!(json.contains(r#""ok":false"#), "{json}");
 }
@@ -902,7 +1005,7 @@ fn test_errors() {
     assert!(err.contains("which 'test \"x\"' does not declare"), "{err}");
     assert!(
         compile_err("fn f() -> Int { assert_eq(Nil, Nil); 1 }\nenum L { Nil }")
-            .contains("assert_eq does not support type L")
+            .contains("assert_eq needs type L to implement trait 'Eq'")
     );
     assert!(compile_err("fn assert(x: Bool) { }").contains("builtin"));
     assert!(
@@ -1691,7 +1794,8 @@ fn strings() {
 #[test]
 fn string_errors() {
     assert!(compile_err(r#"fn f() -> Int = "a" + 1"#).contains("expected String, found Int"));
-    assert!(compile_err(r#"fn f() -> Bool = "a" < "b""#).contains("expected Int"));
+    // Strings compare by `Ord`; both sides must be strings.
+    assert!(compile_err(r#"fn f() -> Bool = "a" < 1"#).contains("expected String, found Int"));
     assert!(
         compile_err(r#"fn f() -> Int = "a".size()"#)
             .contains("type String has no method 'size'; it has len(), find(s)")
@@ -1709,7 +1813,7 @@ fn string_errors() {
             r#"enum E { A }
 fn f() -> String = "${A}""#
         )
-        .contains("cannot turn a E into text yet")
+        .contains("cannot turn a E into text: it does not implement trait 'Show'")
     );
 }
 
@@ -2655,7 +2759,7 @@ test "recv" with Spawn {
     let cases = [
         (
             "fn f(xs: Int) with Spawn { for x in xs { } }",
-            "`for` iterates over a channel (until it is closed), found Int",
+            "`for` iterates over a list, a map, a range (`0..n`) or a channel, found Int",
         ),
         (
             "fn f(c: Chan[Int]) { for x in c { } }",
@@ -2887,6 +2991,57 @@ fn moves_replace_reference_increments() {
     let (mut moves, mut reads) = (0, 0);
     count(&g.body, &mut moves, &mut reads);
     assert_eq!(moves, 0);
+}
+
+#[test]
+fn inspected_parameters_are_borrowed() {
+    let src = std::fs::read_to_string("tests/data/borrow.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["5 15 3 2 5", "n=5 m=6", "12", "6 25", "3 3 15", "5"]);
+    assert!(failures(&src).is_empty());
+    // The test block spawns, so this is a module with threads (atomic counts).
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(10);
+    let (_, pages_large) = pages(5_000);
+    assert_eq!(small, Some(1310));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    let typed = ayu::check(&src).unwrap();
+    let borrowed = |name: &str| {
+        let f = typed.funcs.iter().find(|f| f.name == name).unwrap();
+        (0..f.params.len())
+            .map(|i| f.borrowed.get(i) == Some(&true))
+            .collect::<Vec<_>>()
+    };
+    // Only inspected: matched, or passed on to a borrowed parameter.
+    for name in ["length", "second", "size", "total", "with_contract"] {
+        assert_eq!(borrowed(name), [true], "{name} borrows its parameter");
+    }
+    assert_eq!(borrowed("sum"), [true, false]);
+    // `label` is read into a new string; `xs` only passed to `length`.
+    assert_eq!(borrowed("tag"), [false, true]);
+    // Returned, or taken apart to reuse its memory: owned.
+    for name in ["keep", "insert", "heads", "build"] {
+        assert!(!borrowed(name).contains(&true), "{name} owns its parameter");
+    }
+    // Spawned functions are called by a new thread, which passes references.
+    assert_eq!(borrowed("worker"), [false, false]);
+}
+
+#[test]
+fn a_borrowed_argument_outlives_the_later_arguments() {
+    // `f` and `g` borrow their lists. `b` is read last inside `g(b)`, but
+    // `f` reads it after that, so it must not be dropped when `g` returns.
+    let src = "fn f(a: List[Int], x: Int) -> Int = match a { Nil => x, Cons(h, _) => h + x }\nfn g(a: List[Int]) -> Int = match a { Nil => 0, Cons(_, _) => 1 }\npub fn h() -> Int {\n  let b = [7, 8]\n  f(b, g(b) + 1)\n}";
+    assert_eq!(call(src, "h", &[]), Some(9));
+    let src = "struct Bx { t: List[Int], n: Int }\nfn peek(b: Bx) -> Int = b.n\nfn put(b: Bx, v: Int) -> Bx = Bx { t: Cons(v, b.t), n: v }\npub fn h() -> Int {\n  let b = Bx { t: [1, 2], n: 2 }\n  let c = put(b, peek(b) + 1)\n  c.n * 10 + c.t.len()\n}";
+    assert_eq!(call(src, "h", &[]), Some(33));
 }
 
 #[test]
@@ -3305,4 +3460,1227 @@ fn capability_budgets_hold_modules_to_their_grant() {
         (true, "[log] hello ayu\n".to_string())
     );
     let _ = std::fs::remove_dir_all(&base);
+}
+
+/// Runs `ayu` with `args`; returns (success, stdout, stderr).
+fn ayu_cli(args: &[&str]) -> (bool, String, String) {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(args)
+        .env("AYU_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn replays_reproduce_thread_interleavings() {
+    let dir = std::env::temp_dir().join(format!("ayu-replay-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("race.ayu");
+    std::fs::write(
+        &program,
+        r#"
+fn worker(id: Int, out: Chan[Int], n: Int) with Spawn, Stdio {
+  var i = 0
+  while i < n {
+    out.send(id * 100 + i)
+    if i % 5 == 0 { print("w${id} at ${i}") }
+    i = i + 1
+  }
+}
+
+pub fn main() with Stdio, Spawn {
+  let out = chan(1)
+  spawn worker(1, out, 20)
+  spawn worker(2, out, 20)
+  spawn worker(3, out, 20)
+  var order = ""
+  var i = 0
+  while i < 60 {
+    order = order + "${out.recv() / 100}"
+    i = i + 1
+  }
+  print(order)
+}
+"#,
+    )
+    .unwrap();
+    let (program, rec) = (program.to_str().unwrap(), dir.join("race.ayurec"));
+    let rec = rec.to_str().unwrap();
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..12 {
+        let record = format!("--record={rec}");
+        let (ok, recorded, err) = ayu_cli(&["run", program, &record]);
+        assert!(ok && err.contains("events written"), "{err}");
+        let (ok, replayed, err) = ayu_cli(&["replay", rec]);
+        assert!(ok && err.contains("the run matched the recording"), "{err}");
+        // Every line, in the same order: which worker sent when, and the
+        // order the workers' own lines came out in.
+        assert_eq!(recorded, replayed);
+        seen.insert(recorded);
+    }
+    // The runs themselves differed: the replays reproduced each one.
+    assert!(seen.len() > 1, "all 12 runs interleaved the same way");
+    // A recording that does not match what the program does is caught.
+    let text = std::fs::read_to_string(rec).unwrap();
+    let line = text.lines().find(|l| l.starts_with("O 0.1 ")).unwrap();
+    let forged = text.replacen(line, "O 0.1 6e6f7065", 1); // "nope"
+    std::fs::write(rec, forged).unwrap();
+    let (ok, _, err) = ayu_cli(&["replay", rec]);
+    assert!(
+        !ok && err.contains("the replay diverged from the recording: thread 0.1 printed"),
+        "{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn replays_answer_net_calls_from_the_recording() {
+    use std::io::{BufRead, Read, Write};
+    let dir = std::env::temp_dir().join(format!("ayu-replay-net-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("echo.ayu");
+    std::fs::write(
+        &program,
+        r#"
+fn serve(c: Conn) with Net, Stdio, Spawn {
+  match c.read() {
+    Ok(text) => {
+      print("got ${text}")
+      let _ = c.write("echo ${text}")
+    }
+    Err(e) => print(e)
+  }
+  c.close()
+}
+
+pub fn main() with Net, Stdio, Spawn {
+  match listen(0) {
+    Ok(l) => {
+      print(l.port())
+      var i = 0
+      while i < 3 {
+        match l.accept() {
+          Ok(c) => { let _ = spawn serve(c) }
+          Err(e) => print(e)
+        }
+        i = i + 1
+      }
+    }
+    Err(e) => print(e)
+  }
+}
+"#,
+    )
+    .unwrap();
+    let rec = dir.join("echo.ayurec");
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", program.to_str().unwrap()])
+        .arg(format!("--record={}", rec.display()))
+        .env("AYU_NO_CACHE", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut port = String::new();
+    stdout.read_line(&mut port).unwrap();
+    let port: u16 = port.trim().parse().unwrap();
+    for word in ["one", "two", "three"] {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(word.as_bytes()).unwrap();
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).unwrap();
+        assert_eq!(reply, format!("echo {word}"));
+    }
+    let status = child.wait().unwrap();
+    assert!(status.success());
+    let mut recorded = port.to_string() + "\n";
+    stdout.read_to_string(&mut recorded).unwrap();
+    // The replay listens on nothing and reads what the clients sent then.
+    let (ok, replayed, err) = ayu_cli(&["replay", rec.to_str().unwrap()]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(replayed, recorded);
+    for word in ["got one", "got two", "got three"] {
+        assert!(replayed.contains(word), "{replayed}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn web_builds_run_in_javascript() {
+    let dir = std::env::temp_dir().join(format!("ayu-web-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Programs that need what a page does not have are rejected when built.
+    for (program, why) in [
+        ("examples/http.ayu", "it uses the capability Net"),
+        ("examples/chan.ayu", "it uses threads"),
+    ] {
+        let out = dir.join("rejected");
+        let (ok, _, err) = ayu_cli(&[
+            "build",
+            program,
+            "--target",
+            "web",
+            "-o",
+            out.to_str().unwrap(),
+        ]);
+        assert!(!ok && err.contains(why), "{program}: {err}");
+    }
+    let program = dir.join("app.ayu");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        &program,
+        r#"
+fn half(n: Int) -> Int
+  requires n % 2 == 0
+= n / 2
+
+pub fn main() -> Int with Stdio {
+  print("héllo ${half(8)}")
+  print(3 * 7)
+  half(10)
+}
+
+pub fn bad() -> Int = half(3)
+"#,
+    )
+    .unwrap();
+    let out = dir.join("site");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        program.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    for file in ["index.html", "ayu.js", "app.wasm"] {
+        assert!(out.join(file).is_file(), "{file} is missing");
+    }
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(
+        page.contains(r#"const source = "./app.wasm";"#) && page.contains("if (false)"),
+        "{page}"
+    );
+    // Run the module with the page's runtime, under Node if it is installed.
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web build");
+        return;
+    }
+    std::fs::write(
+        out.join("run.mjs"),
+        r#"
+import { run } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const lines = [];
+const wasm = readFileSync(new URL("./app.wasm", import.meta.url));
+lines.push(`=> ${await run(wasm, { print: (t) => lines.push(t) })}`);
+try {
+  await run(wasm, { entry: "bad" });
+} catch (e) {
+  lines.push(`${e.name}: ${e.message}`);
+}
+console.log(lines.join("\n"));
+"#,
+    )
+    .unwrap();
+    let node = std::process::Command::new("node")
+        .arg(out.join("run.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    assert!(
+        node.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    assert_eq!(
+        stdout.trim(),
+        "héllo 4\n21\n=> 5\nAyuFailure: precondition failed at 3:3: 'half' requires n % 2 == 0; the caller passed arguments that break it"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn list_literals_build_lists() {
+    let src = r#"
+pub fn main() with Stdio {
+  let xs = [1, 2, 3]
+  let none: List[Int] = []
+  let nested = [
+    [1],
+    [],
+    [2, 3],
+  ]
+  print(xs.fold(0, fn(a: Int, x: Int) -> Int { a + x }))
+  print(none.len())
+  print(nested.len())
+  print(xs.append(4).len())
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["6", "0", "3", "4"]);
+}
+
+#[test]
+fn web_apps_draw_pages_and_handle_events() {
+    // The logic of a web app runs under `ayu test`, without a page.
+    for example in ["examples/counter.ayu", "examples/todo.ayu"] {
+        let (ok, out, err) = ayu_cli(&["test", example]);
+        assert!(ok, "{example}: {out}{err}");
+    }
+    // `update` and `view` are pure; only std/html draws.
+    let (_, caps, _) = ayu_cli(&["caps", "examples/counter.ayu"]);
+    for line in ["update", "view"] {
+        let l = caps
+            .lines()
+            .find(|l| l.split_whitespace().next() == Some(line));
+        assert_eq!(
+            l.map(|l| l.split_whitespace().nth(1)),
+            Some(Some("pure")),
+            "{caps}"
+        );
+    }
+    assert!(
+        caps.contains("main                         with Dom  (exported)"),
+        "{caps}"
+    );
+    // An `update` with another capability does not fit the app.
+    let dir = std::env::temp_dir().join(format!("ayu-app-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bad = dir.join("bad.ayu");
+    let src = std::fs::read_to_string("examples/counter.ayu")
+        .unwrap()
+        .replace(
+            "fn update(n: Int, msg: Msg) -> Int = match msg {",
+            "fn update(n: Int, msg: Msg) -> Int with Stdio = match msg {",
+        );
+    std::fs::write(&bad, src).unwrap();
+    let (ok, _, err) = ayu_cli(&["check", bad.to_str().unwrap()]);
+    assert!(!ok && err.contains("with Stdio"), "{err}");
+    std::fs::write(
+        dir.join("std.ayu"),
+        "import \"std/nope\"\npub fn main() {}\n",
+    )
+    .unwrap();
+    let (ok, _, err) = ayu_cli(&["check", dir.join("std.ayu").to_str().unwrap()]);
+    assert!(
+        !ok && err.contains(
+            "there is no standard package \"std/nope\"; the standard packages are std/html"
+        ),
+        "{err}"
+    );
+    // The page, driven as a browser would, under Node if it is installed.
+    let out = dir.join("todo-web");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        "examples/todo.ayu",
+        "--target",
+        "web",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(page.contains("if (true)"), "an app page starts the app");
+    if std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        eprintln!("node is not installed: not running the web app");
+        return;
+    }
+    std::fs::write(
+        out.join("drive.mjs"),
+        r#"
+import { start } from "./ayu.js";
+import { readFileSync } from "node:fs";
+const app = await start(readFileSync(new URL("./todo.wasm", import.meta.url)), null);
+const lines = [app.html()];
+// Handlers in page order: 0 the input, 1 add, then the rows, then clear done.
+app.dispatch(0, "milk");
+app.dispatch(1);
+app.dispatch(0, "eggs 🥚");
+app.dispatch(1);
+app.dispatch(2);
+lines.push(app.html());
+app.dispatch(4);
+lines.push(app.html());
+console.log(lines.join("\n"));
+"#,
+    )
+    .unwrap();
+    let node = std::process::Command::new("node")
+        .arg(out.join("drive.mjs"))
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&node.stdout);
+    assert!(
+        node.status.success(),
+        "{stdout}{}",
+        String::from_utf8_lossy(&node.stderr)
+    );
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "{stdout}");
+    assert!(lines[0].contains("<ul></ul><p>0 left "), "{}", lines[0]);
+    assert!(
+        lines[1].contains(
+            r#"<li class="done" onclick="2">[x] milk</li><li class="" onclick="3">[ ] eggs 🥚</li>"#
+        ),
+        "{}",
+        lines[1]
+    );
+    assert!(lines[1].contains("1 left"), "{}", lines[1]);
+    assert!(
+        lines[2].contains(r#"<ul><li class="" onclick="2">[ ] eggs 🥚</li></ul>"#),
+        "{}",
+        lines[2]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn programs_use_files_arguments_clocks_and_randomness() {
+    let dir = std::env::temp_dir().join(format!("ayu-io-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("io.ayu");
+    std::fs::write(
+        &program,
+        r#"
+pub fn main() with Stdio, Fs, Env, Clock, Random {
+  let xs = args()
+  print("args ${xs.join("|")}")
+  print(match env_var("AYU_IO_TEST") { Some(v) => "var ${v}", None => "unset" })
+  let path = match xs.get(0) { Some(p) => p, None => "" }
+  match write_file(path, "héllo\n") {
+    Ok(_) => print("wrote ${file_exists(path)}")
+    Err(e) => print(e)
+  }
+  match read_file(path) {
+    Ok(text) => print("read ${text.trim()}")
+    Err(e) => print(e)
+  }
+  match read_file(path + ".missing") {
+    Ok(_) => print("??")
+    Err(e) => print("missing ${e.contains("missing")}")
+  }
+  let t = monotonic_ns()
+  sleep_ms(5)
+  print("slept ${monotonic_ns() - t >= 5000000} ${now_ms() > 1700000000000}")
+  print("rolled ${random_int(1, 7)}")
+}
+"#,
+    )
+    .unwrap();
+    let data = dir.join("data.txt");
+    let rec = dir.join("io.ayurec");
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(args)
+            .env("AYU_NO_CACHE", "1")
+            .env("AYU_IO_TEST", "✓ set")
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let record = format!("--record={}", rec.display());
+    let (ok, out, err) = run(&[
+        "run",
+        program.to_str().unwrap(),
+        &record,
+        "--",
+        data.to_str().unwrap(),
+        "two words",
+    ]);
+    assert!(ok, "{err}");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines[0], format!("args {}|two words", data.display()));
+    assert_eq!(
+        &lines[1..6],
+        [
+            "var ✓ set",
+            "wrote true",
+            "read héllo",
+            "missing true",
+            "slept true true"
+        ]
+    );
+    let roll: i64 = lines[6].strip_prefix("rolled ").unwrap().parse().unwrap();
+    assert!((1..7).contains(&roll), "{roll}");
+    assert_eq!(std::fs::read_to_string(&data).unwrap(), "héllo\n");
+    // A replay answers from the recording: the same roll and the same file,
+    // which it neither reads nor writes.
+    std::fs::remove_file(&data).unwrap();
+    let (ok, replayed, err) = ayu_cli(&["replay", rec.to_str().unwrap()]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(replayed, out);
+    assert!(!data.exists(), "the replay wrote the file");
+    // A page has randomness and the clock, but cannot sleep or read files.
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        program.to_str().unwrap(),
+        "--target",
+        "web",
+        "-o",
+        dir.join("web").to_str().unwrap(),
+    ]);
+    assert!(!ok && err.contains("it calls sleep_ms"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn programs_may_replace_prelude_functions() {
+    // Its own `args` replaces the prelude's, and the rest of the prelude
+    // (`List`, `join`) stays.
+    let src = r#"
+fn args() -> List[String] = ["mine"]
+pub fn main() with Stdio {
+  print(args().join(","))
+  print([1, 2].len())
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["mine", "2"]);
+}
+
+fn lines(src: &str) -> Vec<String> {
+    printed(src).iter().map(|v| v.to_string()).collect()
+}
+
+#[test]
+fn traits_impls_and_bounds() {
+    let src = r#"
+trait Describe {
+  fn describe(self) -> String
+  fn shout(self) -> String = self.describe() + "!"
+}
+
+struct Point { x: Int, y: Int }
+
+impl Point {
+  fn origin() -> Point = Point { x: 0, y: 0 }
+  fn plus(self, other: Self) -> Self = Point { x: self.x + other.x, y: self.y + other.y }
+}
+
+impl Describe for Point {
+  fn describe(self) -> String = "point ${self.x},${self.y}"
+}
+
+enum Shape { Circle(Int), Square(Int) }
+
+impl Describe for Shape {
+  fn describe(self) -> String = match self {
+    Circle(r) => "circle ${r}"
+    Square(s) => "square ${s}"
+  }
+  fn shout(self) -> String = "SHAPE"
+}
+
+struct Box[T] { item: T }
+
+impl[T: Describe] Describe for Box[T] {
+  fn describe(self) -> String = "box of " + self.item.describe()
+}
+
+fn all[T: Describe](xs: List[T]) -> String = xs.map(fn(x: T) -> String { x.describe() }).join("; ")
+
+pub fn main() with Stdio {
+  let p = Point.origin().plus(Point { x: 1, y: 2 })
+  print(p.describe())
+  print(p.shout())
+  print(Circle(3).shout())
+  print(Box { item: Square(2) }.shout())
+  print(all([Point { x: 1, y: 1 }, p]))
+  print(all([Box { item: p }]))
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "point 1,2",
+            "point 1,2!",
+            "SHAPE",
+            "box of square 2!",
+            "point 1,1; point 1,2",
+            "box of point 1,2"
+        ]
+    );
+}
+
+#[test]
+fn operators_and_interpolation_use_eq_ord_and_show() {
+    let src = r#"
+struct Card { rank: Int, suit: String }
+
+impl Eq for Card { fn eq(self, o: Card) -> Bool = self.rank == o.rank && self.suit == o.suit }
+impl Ord for Card { fn compare(self, o: Card) -> Int = self.rank.compare(o.rank) }
+impl Show for Card { fn to_string(self) -> String = "${self.rank}${self.suit}" }
+
+fn largest[T: Ord](xs: List[T], first: T) -> T = xs.fold(first, fn(m: T, x: T) -> T { m.max(x) })
+
+fn sort[T: Ord](xs: List[T]) -> List[T] = match xs {
+  Nil => Nil
+  Cons(p, rest) => append_all(sort(rest.filter(fn(x: T) -> Bool { x < p })), Cons(p, sort(rest.filter(fn(x: T) -> Bool { x >= p }))))
+}
+
+fn append_all[T](xs: List[T], ys: List[T]) -> List[T] = match xs {
+  Nil => ys
+  Cons(x, rest) => Cons(x, append_all(rest, ys))
+}
+
+pub fn main() with Stdio {
+  let hand = [Card { rank: 10, suit: "♠" }, Card { rank: 3, suit: "♥" }, Card { rank: 12, suit: "♦" }]
+  print("${hand}")
+  print("${sort(hand)}")
+  print("max ${largest(hand, Card { rank: 0, suit: "" })}")
+  print("${hand.get(1)} ${hand.get(9)}")
+  print("${[1, 2] == [1, 2]} ${[1, 2] != [1, 3]} ${Some("a") == Some("a")} ${[[1], [2, 3]]}")
+  print("${"apple" < "banana"} ${"b" < "a"} ${[1, 2] < [1, 3]} ${"é" > "e"}")
+  print("${Card { rank: 3, suit: "♥" } == Card { rank: 3, suit: "♥" }} ${3.min(5)} ${"x".max("y")}")
+  let r: Result[Int, String] = Err("bad")
+  print("${r} ${sort(["pear", "fig", "apple"])}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "[10♠, 3♥, 12♦]",
+            "[3♥, 10♠, 12♦]",
+            "max 12♦",
+            "Some(3♥) None",
+            "true true true [[1], [2, 3]]",
+            "true false true true",
+            "true 3 y",
+            "Err(bad) [apple, fig, pear]"
+        ]
+    );
+}
+
+#[test]
+fn trait_errors() {
+    let base = r#"
+trait Describe {
+  fn describe(self) -> String
+  fn shout(self) -> String = self.describe() + "!"
+}
+struct P { x: Int }
+"#;
+    let err = |rest: &str| compile_err(&format!("{base}{rest}"));
+    assert!(
+        err("impl Describe for P {}")
+            .contains("the impl of trait 'Describe' for type P is missing the method 'describe'")
+    );
+    assert!(err("impl Describe for P { fn describe(self) -> Int = 1 }")
+        .contains("method 'describe' does not match its declaration in trait 'Describe': expected `fn describe(self) -> String`"));
+    assert!(
+        err(r#"impl Describe for P { fn describ(self) -> String = "" }"#)
+            .contains("trait 'Describe' has no method 'describ'; it has 'describe', 'shout'")
+    );
+    assert!(err("impl Describe for P { fn describe(self) -> String = \"\" }\nimpl Describe for P { fn describe(self) -> String = \"\" }")
+        .contains("trait 'Describe' is already implemented for type P (line 7)"));
+    assert!(err("fn f[T](x: T) -> String = x.describe()").contains(
+        "type T has no method 'describe'; to call it, bound the type parameter: `[T: Describe]`"
+    ));
+    assert!(err("fn f[T: Describe](x: T) -> String = x.describe()\npub fn main() { let _ = f(P { x: 1 }) }")
+        .contains("type P does not implement trait 'Describe', which 'f' needs for T; add `impl Describe for P { ... }`"));
+    assert!(
+        err("fn f[T: Describe](x: T) -> String = x.describe()\nfn g[U](x: U) -> String = f(x)")
+            .contains("add the bound to this function's type parameter: `[U: Describe]`")
+    );
+    assert!(
+        err("pub fn main() { let _ = P { x: 1 } == P { x: 2 } }")
+            .contains("`==` needs type P to implement trait 'Eq'")
+    );
+    assert!(
+        err("pub fn main() { let _ = P { x: 1 } < P { x: 2 } }")
+            .contains("`<` needs type P to implement trait 'Ord'")
+    );
+    assert!(err("fn g[T: Nope](x: T) = ()").contains("unknown trait 'Nope'"));
+    assert!(
+        err("impl P { fn a(self) = ()\n fn a(self) = () }")
+            .contains("method 'a' is defined twice for type P")
+    );
+    assert!(
+        err("fn f(p: P) = p.nope()")
+            .contains("type P has no method 'nope'; methods are defined in `impl P { ... }`")
+    );
+    assert!(
+        err("fn f(p: P) -> String = p.describe()")
+            .contains("trait 'Describe' has it: add `impl Describe for P { ... }`")
+    );
+    assert!(err("fn f(self: Int) = ()").contains("`self` is the first parameter of a method"));
+}
+
+#[test]
+fn traits_across_packages() {
+    let dir = std::env::temp_dir().join(format!("ayu-traits-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("shapes")).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"t\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("shapes/s.ayu"),
+        r#"
+pub trait Area {
+  fn area(self) -> Float
+  fn bigger(self, than: Float) -> Bool = self.area() > than
+}
+
+pub struct Sq { side: Float }
+
+impl Area for Sq { fn area(self) -> Float = self.side * self.side }
+impl Show for Sq { fn to_string(self) -> String = "Sq(${self.side})" }
+impl Sq { fn unit() -> Sq = Sq { side: 1.0 } }
+
+struct Hidden { x: Int }
+pub fn total[T: Area](xs: List[T]) -> Float = xs.fold(0.0, fn(a: Float, s: T) -> Float { a + s.area() })
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.ayu"),
+        r#"
+import "shapes"
+
+struct Disc { r: Float }
+impl shapes.Area for Disc { fn area(self) -> Float = 3.0 * self.r * self.r }
+
+fn show_all[T: shapes.Area + Show](xs: List[T]) -> String = xs.map(fn(x: T) -> String { "${x}=${x.area()}" }).join(" ")
+
+pub fn main() with Stdio {
+  let sq = shapes.Sq { side: 2.0 }
+  print("${sq} ${sq.area()} ${sq.bigger(3.0)} ${shapes.Sq.unit()}")
+  print(shapes.total([Disc { r: 1.0 }, Disc { r: 2.0 }]))
+  print(show_all([sq, shapes.Sq.unit()]))
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["run", dir.join("main.ayu").to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        out,
+        "Sq(2.0) 4.0 true Sq(1.0)\n15.0\nSq(2.0)=4.0 Sq(1.0)=1.0\n"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn assert_eq_compares_by_eq_and_shows_by_show() {
+    let dir = std::env::temp_dir().join(format!("ayu-assert-eq-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.ayu");
+    std::fs::write(
+        &file,
+        r#"
+struct P { x: Int }
+impl Eq for P { fn eq(self, o: P) -> Bool = self.x == o.x }
+test "same" { assert_eq([Some(1)], [Some(1)]) }
+test "lists" { assert_eq([1, 2], [1, 3]) }
+test "unshown" { assert_eq(P { x: 1 }, P { x: 2 }) }
+"#,
+    )
+    .unwrap();
+    let (ok, out, _) = ayu_cli(&["test", file.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(out.contains("ok    same"), "{out}");
+    assert!(out.contains("left = [1, 2], right = [1, 3]"), "{out}");
+    assert!(
+        out.contains("the two sides differ (implement Show for their type to see them)"),
+        "{out}"
+    );
+    assert!(
+        compile_err("struct Q { x: Int }\nfn f() { assert_eq(Q { x: 1 }, Q { x: 1 }) }")
+            .contains("assert_eq needs type Q to implement trait 'Eq'")
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn example_traits() {
+    assert_eq!(
+        lines(&example("traits")),
+        [
+            "hand:   [Q♦, 3♥, 10♠]",
+            "sorted: [3♥, 10♠, Q♦]",
+            "points: 23",
+            "Q♦ beats 3♥: true",
+            "[apple, fig, pear] true Some(3)",
+            "[HighCard(13), Pair(2), Pair(9), Flush]"
+        ]
+    );
+}
+
+#[test]
+fn derived_eq_ord_and_show() {
+    let src = r#"
+struct Card derives Eq, Ord, Show { rank: Int, suit: String }
+enum Shape derives Eq, Ord, Show { Dot, Circle(Float), Rect(w: Float, h: Float) }
+struct Pair[A, B] derives Eq, Show { a: A, b: B }
+enum Tree[T] derives Eq, Ord, Show { Leaf, Node(Tree[T], T, Tree[T]) }
+enum One derives Eq, Ord, Show { Only(Int) }
+struct Empty derives Eq, Ord, Show {}
+
+pub fn main() with Stdio {
+  let c = Card { rank: 3, suit: "♥" }
+  print("${c} ${c == Card { rank: 3, suit: "♥" }} ${c < Card { rank: 3, suit: "♠" }} ${c != c}")
+  print("${[Dot, Circle(1.5), Rect(2.0, 3.0)]} ${Circle(1.0) < Rect(0.0, 0.0)} ${Rect(1.0, 2.0) < Rect(1.0, 1.0)} ${Dot == Dot}")
+  print("${Pair { a: 1, b: Some("x") }} ${Pair { a: [1], b: 'c' } == Pair { a: [1], b: 'c' }}")
+  let t = Node(Leaf, 2, Node(Leaf, 3, Leaf))
+  print("${t} ${t == t} ${t < Node(Leaf, 2, Leaf)} ${Only(1) < Only(2)} ${Empty {}} ${Empty {} == Empty {}}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "Card { rank: 3, suit: ♥ } true false false",
+            "[Dot, Circle(1.5), Rect(2.0, 3.0)] true false true",
+            "Pair { a: 1, b: Some(x) } true",
+            "Node(Leaf, 2, Node(Leaf, 3, Leaf)) true false true Empty true"
+        ]
+    );
+    assert!(
+        compile_err("struct P { x: Int }\nstruct Q derives Eq { p: P }")
+            .contains("2:18: `==` needs type P to implement trait 'Eq'")
+    );
+    assert!(
+        compile_err("struct Q derives Show { f: fn() -> Int }")
+            .contains("1:18: cannot turn a function (fn() -> Int) into text")
+    );
+    assert!(
+        compile_err("struct Q derives Hash { x: Int }")
+            .contains("cannot derive 'Hash'; the traits that can be derived are Eq, Ord and Show")
+    );
+    assert!(compile_err("struct Q derives Eq, Eq { x: Int }").contains("'Eq' is derived twice"));
+    assert!(
+        compile_err(
+            "struct Q derives Eq { x: Int }\nimpl Eq for Q { fn eq(self, o: Q) -> Bool = true }"
+        )
+        .contains("trait 'Eq' is already implemented for type Q (line 1)")
+    );
+}
+
+#[test]
+fn maps() {
+    let src = r#"
+pub fn main() with Stdio {
+  let s = Map.new().insert("b", 2).insert("a", 1).insert("c", 3).insert("b", 20)
+  print("${s} ${s.len()}")
+  print("${s.get("b")} ${s.get("z")} ${s.get_or("z", 0)} ${s.contains("a")}")
+  print("${s.keys()} ${s.values()}")
+  print(s.fold("", fn(acc: String, k: String, v: Int) -> String { acc + k + "${v}" }))
+  let t = s.remove("a").remove("zz")
+  print("${t} ${s.len()} ${t.len()} ${Map.new().insert(1, 1).remove(1).is_empty()}")
+  print("${s == Map.new().insert("c", 3).insert("a", 1).insert("b", 20)} ${s == t}")
+  // Counting, with the receiver read again in the arguments.
+  var m = Map.new().insert("x", 1)
+  m = m.insert("x", m.get_or("x", 0) + 1)
+  print("${m}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "{a: 1, b: 20, c: 3} 3",
+            "Some(20) None 0 true",
+            "[a, b, c] [1, 20, 3]",
+            "a1b20c3",
+            "{b: 20, c: 3} 3 2 true",
+            "true false",
+            "{x: 2}",
+        ]
+    );
+}
+
+#[test]
+fn maps_stay_balanced_and_free_their_nodes() {
+    let src = r#"
+fn build(n: Int) -> Map[Int, Int] {
+  var m = Map.new()
+  var i = 0
+  while i < n {
+    m = m.insert(i, i * 2)
+    i = i + 1
+  }
+  m
+}
+// The height of an AVL tree of n nodes is below 1.45 log2(n + 2).
+pub fn height(n: Int) -> Int = map_height(build(n).tree)
+pub fn churn(n: Int) -> Int {
+  var m = build(64)
+  var i = 0
+  var sum = 0
+  while i < n {
+    m = m.remove(i % 64).insert(i % 64, i)
+    sum = sum + m.get_or(i % 64, 0)
+    i = i + 1
+  }
+  sum + m.len()
+}
+"#;
+    assert_eq!(call(src, "height", &[100_000]), Some(17));
+    let wasm = wasm(src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 100);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 20_000);
+    assert_eq!((small, large), (4950 + 64, 199_990_000 + 64));
+    assert_eq!(pages_small, pages_large, "map nodes were not freed");
+}
+
+#[test]
+fn prelude_names_a_program_defines_replace_only_what_uses_them() {
+    // Its own `Node` and `Map` leave out the prelude's Map, but not `List`.
+    let src = r#"
+enum Tree { Leaf, Node(Tree, Int, Tree) }
+struct Map { w: Int }
+fn sum(t: Tree) -> Int = match t { Leaf => 0, Node(l, x, r) => sum(l) + x + sum(r) }
+pub fn main() with Stdio {
+  print(sum(Node(Leaf, 2, Node(Leaf, 3, Leaf))))
+  print(Map { w: 4 }.w)
+  print("${[1, 2, 3].len()} ${[1, 2]}")
+}
+"#;
+    assert_eq!(lines(src), ["5", "4", "3 [1, 2]"]);
+}
+
+#[test]
+fn example_words() {
+    assert_eq!(
+        lines(&example("words")),
+        [
+            "8 words: {and: 2, bat: 1, cat: 1, hat: 1, mat: 1, on: 1, sat: 1, the: 4}",
+            "the: Some(4), dog: None",
+            "{1: [bat, cat, hat, mat, on, sat], 2: [and], 4: [the]}",
+            "most frequent: the (4 times)",
+            "[bat, cat, hat, mat, on, sat] (still 8 in the first map)",
+        ]
+    );
+}
+
+#[test]
+fn tuples() {
+    let src = r#"
+fn divmod(a: Int, b: Int) -> (Int, Int) = (a / b, a % b)
+fn swap[A, B](p: (A, B)) -> (B, A) = match p { (a, b) => (b, a) }
+pub fn main() with Stdio {
+  let (q, r) = divmod(17, 5)
+  print("${q} ${r}")
+  let p = (("x", 1), 2.5, true)
+  print("${p} ${p.0.1} ${p.1} ${swap((1, "one"))}")
+  print("${(1, 2) == (1, 2)} ${(1, "b") < (1, "c")} ${(2, "a") < (1, "z")}")
+  print(match (q > 2, r) {
+    (true, 0) => "a"
+    (true, _) => "b"
+    (false, _) => "c"
+  })
+  let m = Map.from_list([("b", 2), ("a", 1), ("b", 3)])
+  print("${m} ${m.entries()}")
+  print("${[1, 2, 3].zip(["x", "y"])} ${["p", "q"].enumerate()}")
+  let ((a, b), c) = ((1, 2), 3)
+  print(a + b + c)
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "3 2",
+            "((x, 1), 2.5, true) 1 2.5 (one, 1)",
+            "true true false",
+            "b",
+            "{a: 1, b: 3} [(a, 1), (b, 3)]",
+            "[(1, x), (2, y)] [(0, p), (1, q)]",
+            "6",
+        ]
+    );
+}
+
+#[test]
+fn tuple_errors() {
+    let err = compile_err("fn f() -> (Int, String) = 1");
+    assert!(err.contains("expected (Int, String), found Int"), "{err}");
+    let err = compile_err("fn f(p: (Int, Int)) -> Int = p.2");
+    assert!(
+        err.contains("a tuple of type (Int, Int) has the fields 0 to 1, not '2'"),
+        "{err}"
+    );
+    let err = compile_err("fn f() -> Int { let (a, b, c) = (1, 2); a }");
+    assert!(
+        err.contains("a pattern for a tuple of 3 elements, but the value has type (Int, Int)"),
+        "{err}"
+    );
+    let err = compile_err("fn f() = (1, 2, 3, 4, 5, 6, 7)");
+    assert!(err.contains("a tuple has at most 6 elements"), "{err}");
+}
+
+#[test]
+fn for_loops_over_lists_maps_and_ranges() {
+    let src = r#"
+fn first_big(xs: List[Int]) -> Int {
+  for x in xs {
+    if x > 2 { return x }
+  }
+  -1
+}
+pub fn main() with Stdio {
+  var sum = 0
+  for i in 0..10 {
+    sum = sum + i
+  }
+  print(sum)
+  var pairs = ""
+  for i in 1..=3 {
+    for j in i..=3 {
+      pairs = pairs + "${i}${j} "
+    }
+  }
+  print(pairs)
+  for (i, w) in ["a", "b"].enumerate() {
+    print("${i}: ${w}")
+  }
+  for (k, v) in Map.new().insert("y", 2).insert("x", 1) {
+    print("${k}=${v}")
+  }
+  for _ in 0..2 {
+    print("hi")
+  }
+  for ((a, b), c) in [((1, 2), 3)] {
+    print(a + b + c)
+  }
+  print("${first_big([1, 5, 3])} ${first_big([1])}")
+  let r = 2..5
+  print("${r} ${r.len()} ${r.contains(4)} ${r.contains(5)} ${r.to_list()} ${(5..2).len()} ${(5..2).is_empty()}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "45",
+            "11 12 13 22 23 33 ",
+            "0: a",
+            "1: b",
+            "x=1",
+            "y=2",
+            "hi",
+            "hi",
+            "6",
+            "5 -1",
+            "2..5 3 true false [2, 3, 4] 0 true",
+        ]
+    );
+    // Over a channel, a tuple pattern takes each value apart.
+    let src = r#"
+fn produce(ch: Chan[(Int, String)]) with Spawn {
+  ch.send((1, "a"))
+  ch.send((2, "b"))
+  ch.close()
+}
+pub fn main() with Stdio, Spawn {
+  let ch = chan(4)
+  school {
+    spawn produce(ch)
+    for (n, s) in ch {
+      print("${n}${s}")
+    }
+  }
+}
+"#;
+    assert_eq!(lines(src), ["1a", "2b"]);
+}
+
+#[test]
+fn for_loops_free_what_they_walk() {
+    let src = r#"
+pub fn churn(n: Int) -> Int {
+  var total = 0
+  for round in 0..n {
+    let xs = (0..20).to_list().map(fn(x: Int) -> String { "${x}" })
+    for (i, s) in xs.enumerate() {
+      total = total + i + s.len()
+    }
+    total = total + round % 2
+  }
+  total
+}
+"#;
+    let wasm = wasm(src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 10);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 5_000);
+    assert_eq!((small, large), (10 * 220 + 5, 5_000 * 220 + 2_500));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+}
+
+#[test]
+fn for_errors() {
+    let err = compile_err("fn f(xs: List[Option[Int]]) { for Some(x) in xs { } }");
+    assert!(
+        err.contains("a `for` pattern must match every element"),
+        "{err}"
+    );
+    let err = compile_err("fn f() { for (a, b) in [1] { } }");
+    assert!(
+        err.contains("a pattern for a tuple of 2 elements, but the value has type Int"),
+        "{err}"
+    );
+}
+
+#[test]
+fn break_and_continue() {
+    let src = r#"
+fn first_neg(xs: List[Int]) -> Option[Int] {
+  var found = None
+  for x in xs {
+    if x < 0 {
+      found = Some(x)
+      break
+    }
+  }
+  found
+}
+pub fn main() with Stdio {
+  var s = 0
+  for i in 0..100 {
+    if i % 2 == 0 { continue }
+    if i > 10 { break }
+    s = s + i
+  }
+  print(s)
+  print("${first_neg([3, -2, -5])} ${first_neg([1])}")
+  var n = 0
+  while true {
+    n = n + 1
+    match n {
+      5 => break
+      _ => continue
+    }
+  }
+  print(n)
+  let words = ["a", "bb", "ccc", "dd"]
+  var out = ""
+  for (i, w) in words.enumerate() {
+    for c in w.chars() {
+      if c == 'c' { break }
+      out = out + "${c}"
+    }
+    if i == 2 { continue }
+    out = out + "|"
+  }
+  print(out)
+  let m = Map.new().insert(1, "x").insert(2, "y").insert(3, "z")
+  for (k, v) in m {
+    if k == 2 { continue }
+    print("${k}${v}")
+  }
+}
+"#;
+    assert_eq!(
+        lines(src),
+        ["25", "Some(-2) None", "5", "a|bb|dd|", "1x", "3z"]
+    );
+}
+
+#[test]
+fn break_keeps_what_is_used_after_the_loop() {
+    // `ys = xs` and the scrutinee `zs` are not last uses: `break` leads to
+    // the reads after the loop. A break in an arm that could reuse its
+    // scrutinee gives the memory back.
+    let src = r#"
+fn total(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+fn bump(xs: List[Int]) -> List[Int] = match xs {
+  Nil => Nil
+  Cons(h, t) => Cons(h + 1, t)
+}
+pub fn main() with Stdio {
+  let xs = [1, 2, 3]
+  var i = 0
+  while i < 3 {
+    i = i + 1
+    if i == 2 {
+      let ys = xs
+      print(total(ys))
+      break
+    }
+  }
+  print(total(xs))
+  // A break inside an arm that could reuse the scrutinee's memory.
+  var zs = [5, 6]
+  var k = 0
+  while k < 4 {
+    k = k + 1
+    zs = match zs {
+      Nil => Nil
+      Cons(h, t) => {
+        if h > 6 { break }
+        Cons(h + 1, t)
+      }
+    }
+  }
+  print("${zs} ${k}")
+}
+"#;
+    assert_eq!(lines(src), ["6", "6", "[7, 6] 3"]);
+    let src = r#"
+pub fn churn(n: Int) -> Int {
+  var total = 0
+  for round in 0..n {
+    var xs = (0..8).to_list()
+    while true {
+      xs = match xs {
+        Nil => break
+        Cons(h, t) => {
+          if h == 5 { break }
+          if h % 2 == 0 { total = total + h }
+          Cons(h, t).reverse().reverse()
+        }
+      }
+      xs = match xs { Nil => Nil, Cons(_, t) => t }
+    }
+    total = total + round % 2
+  }
+  total
+}
+"#;
+    let wasm = wasm(src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 10);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 5_000);
+    assert_eq!((small, large), (10 * 6 + 5, 5_000 * 6 + 2_500));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+}
+
+#[test]
+fn break_and_continue_errors() {
+    let err = compile_err("fn f() { break }");
+    assert!(err.contains("`break` outside a loop"), "{err}");
+    // A closure's body is a function of its own.
+    let err = compile_err("fn f() { while true { let g = fn() { continue } } }");
+    assert!(err.contains("`continue` outside a loop"), "{err}");
+    let err = compile_err("fn f() with Spawn { while true { school { break } } }");
+    assert!(
+        err.contains("`break` cannot leave a `school` block"),
+        "{err}"
+    );
 }

@@ -8,10 +8,10 @@ fn total(xs: List[geometry.Shape]) -> Float =
 
 pub fn main() with Stdio {
   let shapes = Cons(geometry.Circle(1.0), Cons(geometry.Rect(2.0, 2.0), Nil))
-  print(total(shapes))                                   // 7.14159
+  print(total(shapes)) // 7.14159
   print(geometry.describe(geometry.Named { name: "box", shape: geometry.Rect(2.0, 3.0) }))
-  print(geometry.circumference(1.0))                     // 6.28318
-  print(t.pad("x", 3))                                   // x..
+  print(geometry.circumference(1.0)) // 6.28318
+  print(t.pad("x", 3))               // x..
   let kinds = geometry.map(shapes, fn(s: geometry.Shape) -> String {
     match s {
       geometry.Circle(_) => "circle"
@@ -19,7 +19,7 @@ pub fn main() with Stdio {
       geometry.Rect(_, _) => "rect"
     }
   })
-  print(kinds.join(","))                                 // circle,square
+  print(kinds.join(",")) // circle,square
 }
 
 test "areas add up" {

@@ -1,0 +1,158 @@
+//! `ayu fmt`: the layout it gives, and that it keeps what code means.
+
+use ayu::fmt::format;
+
+#[test]
+fn formats_spacing_indentation_and_blank_lines() {
+    let src = r#"   // header
+
+
+struct  Pair[A,B]  derives Eq{a:A,b:B}
+fn  f(x:Int)->Int{
+      let y=x*2   // double
+
+
+  y+1 }
+fn g[T: Show](xs:List[T],n :Int)->Option[(Int,String)] with Stdio{
+  for (i,x) in xs.enumerate(){ if i> n{break}
+   print("${x}  ${ i + 1 }")
+  }
+  let r=0..n+1
+  let t=( -n , "a" )
+  if !(n==0)&&-n< 0 { return Some(t) }
+  let z = [1,-2, 3].map(fn(v:Int)->Int{v*-1})
+  match t{(a,b)=>None,}
+}
+fn h(o: Option[Int]) -> Option[Int] { let v = o? ; Some(v - 1); }
+fn k() -> Int { ?todo };
+
+
+"#;
+    let want = r#"// header
+
+struct Pair[A, B] derives Eq { a: A, b: B }
+fn f(x: Int) -> Int {
+  let y = x * 2 // double
+
+  y + 1
+}
+fn g[T: Show](xs: List[T], n: Int) -> Option[(Int, String)] with Stdio {
+  for (i, x) in xs.enumerate() {
+    if i > n { break }
+    print("${x}  ${ i + 1 }")
+  }
+  let r = 0..n + 1
+  let t = (-n, "a")
+  if !(n == 0) && -n < 0 { return Some(t) }
+  let z = [1, -2, 3].map(fn(v: Int) -> Int { v * -1 })
+  match t { (a, b) => None, }
+}
+fn h(o: Option[Int]) -> Option[Int] { let v = o?; Some(v - 1) }
+fn k() -> Int { ?todo }
+"#;
+    assert_eq!(format(src).unwrap(), want);
+    assert_eq!(format(want).unwrap(), want);
+}
+
+#[test]
+fn indents_continued_lines() {
+    let src = r#"fn names(headers: String) -> String =
+headers
+.split("\r\n")
+.map(fn(line: String) -> String {
+match line.find(":") {
+Some(i) => line.slice(0, i)
+None =>
+line
+}
+})
+.join(",")
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+requires lo <= hi
+ensures lo <= result && result <= hi
+{
+if x < lo { lo } else { if x > hi { hi } else { x } }
+}
+
+fn both(a: Bool, b: Bool) -> Bool =
+a &&
+b
+"#;
+    let want = r#"fn names(headers: String) -> String =
+  headers
+    .split("\r\n")
+    .map(fn(line: String) -> String {
+      match line.find(":") {
+        Some(i) => line.slice(0, i)
+        None =>
+          line
+      }
+    })
+    .join(",")
+
+fn clamp(x: Int, lo: Int, hi: Int) -> Int
+  requires lo <= hi
+  ensures lo <= result && result <= hi
+{
+  if x < lo { lo } else { if x > hi { hi } else { x } }
+}
+
+fn both(a: Bool, b: Bool) -> Bool =
+  a &&
+    b
+"#;
+    assert_eq!(format(src).unwrap(), want);
+    assert_eq!(format(want).unwrap(), want);
+}
+
+#[test]
+fn aligns_comments_after_code() {
+    let src = "fn main() with Stdio {\n  print(1) // one\n  print(100)   // a hundred\n\n  print(2)       // two\n}\n";
+    let want = "fn main() with Stdio {\n  print(1)   // one\n  print(100) // a hundred\n\n  print(2) // two\n}\n";
+    assert_eq!(format(src).unwrap(), want);
+}
+
+#[test]
+fn keeps_comments_in_blocks_and_at_the_end() {
+    let src = "fn f() -> Int {\n\n  // why\n  1\n  // after\n\n}\n// the end";
+    let want = "fn f() -> Int {\n  // why\n  1\n  // after\n}\n// the end\n";
+    assert_eq!(format(src).unwrap(), want);
+    assert_eq!(format("").unwrap(), "");
+}
+
+#[test]
+fn reports_what_does_not_lex() {
+    let err = format("fn f() = 1 # 2").unwrap_err();
+    assert!(
+        err.message.contains("unexpected character '#'"),
+        "{}",
+        err.message
+    );
+}
+
+/// Every .ayu file of the repository is formatted, and formatting it again
+/// changes nothing; so `ayu fmt --check` passes on them.
+#[test]
+fn the_repository_is_formatted() {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().is_some_and(|x| x == "ayu") {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for dir in ["examples", "src", "tests/data"] {
+        walk(std::path::Path::new(dir), &mut files);
+    }
+    assert!(files.len() > 20);
+    for file in files {
+        let src = std::fs::read_to_string(&file).unwrap();
+        let out = format(&src).unwrap_or_else(|e| panic!("{}: {}", file.display(), e.message));
+        assert_eq!(out, src, "{} is not formatted", file.display());
+    }
+}

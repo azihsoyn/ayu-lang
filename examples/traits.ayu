@@ -1,0 +1,73 @@
+// Traits: `ayu run examples/traits.ayu`.
+//
+// `impl Eq` makes `==` work on a type, `impl Ord` makes `<` work (and with it
+// sorting), and `impl Show` lets a value appear in "${...}". The standard
+// types already implement them: Int, Float, Char, Bool, String, Option,
+// Result and List. `derives` writes them from the fields.
+
+// Equal when every field is: the derived `Eq`.
+struct Card derives Eq { rank: Int, suit: String }
+
+// Derived: ordered by variant, then by fields; shown as `Pair(3)`.
+enum Hand derives Eq, Ord, Show { HighCard(Int), Pair(Int), Flush }
+
+impl Card {
+  // An associated function: `Card.new(10, "♠")`.
+  fn new(rank: Int, suit: String) -> Card = Card { rank: rank, suit: suit }
+  fn is_face(self) -> Bool = self.rank >= 11
+}
+
+// Written out, to order by rank only and to show face cards by letter.
+impl Ord for Card { fn compare(self, o: Card) -> Int = self.rank.compare(o.rank) }
+
+impl Show for Card {
+  fn to_string(self) -> String = match self.rank {
+    11 => "J${self.suit}"
+    12 => "Q${self.suit}"
+    13 => "K${self.suit}"
+    n => "${n}${self.suit}"
+  }
+}
+
+// A trait of our own, with a default method.
+trait Score {
+  fn points(self) -> Int
+  fn beats(self, other: Self) -> Bool = self.points() > other.points()
+}
+
+impl Score for Card {
+  fn points(self) -> Int = if self.is_face() { 10 } else { self.rank }
+}
+
+// Works for any type that can be ordered: Int, String, Card, ...
+fn sort[T: Ord](xs: List[T]) -> List[T] = match xs {
+  Nil => Nil
+  Cons(pivot, rest) => {
+    let small = sort(rest.filter(fn(x: T) -> Bool { x < pivot }))
+    let large = sort(rest.filter(fn(x: T) -> Bool { x >= pivot }))
+    concat(small, Cons(pivot, large))
+  }
+}
+
+fn concat[T](xs: List[T], ys: List[T]) -> List[T] = xs.reverse().fold(ys, fn(acc: List[T], x: T) -> List[T] { Cons(x, acc) })
+
+fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n + x.points() })
+
+pub fn main() with Stdio {
+  let hand = [Card.new(12, "♦"), Card.new(3, "♥"), Card.new(10, "♠")]
+  print("hand:   ${hand}")        // [Q♦, 3♥, 10♠]
+  print("sorted: ${sort(hand)}")  // [3♥, 10♠, Q♦]
+  print("points: ${total(hand)}") // 23
+  print("Q♦ beats 3♥: ${Card.new(12, "♦").beats(Card.new(3, "♥"))}")
+  print("${sort(["pear", "fig", "apple"])} ${[1, 2] == [1, 2]} ${Some(3)}")
+  print("${sort([Flush, HighCard(13), Pair(2), Pair(9)])}") // [HighCard(13), Pair(2), Pair(9), Flush]
+}
+
+test "cards" {
+  assert(Card.new(3, "♥") == Card.new(3, "♥"))
+  assert(Card.new(3, "♥") < Card.new(4, "♠"))
+  assert_eq(sort([3, 1, 2]), [1, 2, 3])
+  assert_eq("${sort(hand())}", "[3♥, 10♠, Q♦]")
+}
+
+fn hand() -> List[Card] = [Card.new(12, "♦"), Card.new(3, "♥"), Card.new(10, "♠")]

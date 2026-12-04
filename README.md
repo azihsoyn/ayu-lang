@@ -50,20 +50,30 @@ cargo run -- run examples/fib.ayu fib 30    # => 832040
 cargo run -- run examples/shapes.ayu        # structs, enums and pattern matching
 cargo run -- run examples/generics.ayu      # generic types and functions
 cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run time
+cargo run -- check --verify examples/contracts.ayu   # ...or proved with Z3 (it finds that `fact` overflows)
 cargo run -- run examples/spawn.ayu         # `spawn f(x)` runs on a thread; functions and `school { }` wait for their tasks
 cargo run -- run examples/chan.ayu          # channels: a pipeline, ping-pong, `for v in ch` and a worker stopped with `select`
 cargo run -- run examples/echo.ayu          # TCP echo server on localhost:8080, one task per connection (try `nc localhost 8080`)
 cargo run -- run examples/http.ayu          # HTTP server: parsing, routing with string patterns (try `curl localhost:8080/square/12`)
+cargo run -- run examples/traits.ayu        # traits: `impl Ord` makes `<` and sorting work
+cargo run -- run examples/words.ayu        # `Map`: counts words, groups them by count
+cargo run -- run examples/wc.ayu -- README.md   # files and arguments (`Fs`, `Env`); counts like `wc`
 cargo run -- run examples/packages/main.ayu # packages: `import "geometry"` loads the directory geometry/
 cargo run -- get github.com/owner/repo      # add a dependency (a git repo with v1.2.3 tags) to ayu.toml / ayu.lock
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
 cargo run -- test examples/chan.ayu --explore 100   # threads run deterministically; try 100 schedules
+cargo run -- run examples/http.ayu --record  # serve, ^C, then `ayu replay examples/http.ayurec`: same threads, same requests, no network
 cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.perfetto.dev
 cargo run -- run examples/fib.ayu fib 25 --profile   # time per function, and folded stacks
 samply record ./target/debug/ayu run examples/fib.ayu fib 30 --perf-map   # or `perf record`; samples get Ayu names
 cargo run -- caps examples/generics.ayu     # what each function may touch
+cargo run -- fmt                            # format every .ayu file below `.` (`--check` for CI)
 cargo run -- check --json examples/fib.ayu  # type-check; report typed holes as JSON
+cargo run -- check --json --verify examples/contracts.ayu   # ...and each contract goal, with counterexamples
+cargo run -- run examples/contracts.ayu --verify   # leave out the run-time checks that are proved
 cargo run -- build examples/fib.ayu -o fib.wasm
+cargo run -- build examples/fib.ayu --target web   # a page: examples/fib-web/index.html, ayu.js, fib.wasm
+cargo run -- build examples/todo.ayu --target web  # a web app in the style of Elm (std/html); `ayu test` runs its logic
 AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase
 ```
 
@@ -82,7 +92,9 @@ imports:
 ```
 
 Functions can state contracts, and unfinished code can be left as a typed hole. The
-program still compiles, and `ayu check` says what each hole needs:
+program still compiles, `ayu check` says what each hole needs, and `ayu fill` has a model
+fill it in until the contracts are proved (`AYU_FILL_CMD="claude -p" ayu fill abs.ayu`;
+any command that reads a prompt on stdin and prints code works):
 
 ```
 fn abs(x: Int) -> Int
@@ -105,7 +117,57 @@ abs.ayu: ok, with 1 unfinished hole(s)
 `abs(3)` runs normally. `abs(-3)` stops with
 `reached the unfinished hole ?negate in 'abs' at 4:14`. A broken contract stops the program
 the same way, for example `postcondition failed at 2:3: 'abs' ensures result >= 0, but its
-result breaks it`. The verifier that proves contracts before the program runs comes later.
+result breaks it`.
+
+`ayu check --verify` proves contracts before the program runs, with [Z3](https://github.com/Z3Prover/z3).
+It also proves that the arithmetic around them does not overflow, or finds where it does:
+
+```
+fn abs(x: Int) -> Int
+  ensures result >= 0
+= if x < 0 { -x } else { x }
+```
+
+```
+$ ayu check --verify abs.ayu
+abs.ayu:2:3: proved: ensures result >= 0 (abs)
+abs.ayu:3:14: might fail: `-` does not overflow (abs), e.g. when x = -9223372036854775808
+```
+
+It handles `Int`, `Bool`, `if`, `return`, `let` / `var`, calls (through the callee's
+contract), `assert`, and `while` loops with `invariant` and `decreases` clauses:
+
+```
+fn sum_to(n: Int) -> Int
+  requires n >= 0 && n <= 1000000
+  ensures result == n * (n + 1) / 2
+{
+  var i = 0
+  var s = 0
+  while i < n
+    invariant 0 <= i && i <= n
+    invariant s == i * (i + 1) / 2
+    decreases n - i
+  {
+    i = i + 1
+    s = s + i
+  }
+  s
+}
+```
+
+Structs, enums, tuples and `match` are modeled exactly, and counterexamples are Ayu
+values (`e.g. when xs = Cons(0, Cons(7, Nil))`). Strings and list lengths are modeled
+too, so `ensures result.len() == name.len() + 7` on `"hello, " + name` is proved.
+
+`ayu lint` finds unused variables, parameters and functions, `var`s that could be `let`, and
+capabilities a function declares but does not use; `ayu lint --fix` fixes what it can:
+
+```
+$ ayu lint
+main.ayu:5:1: warning[L0005 unused-capability]: 'greet' declares Net but never uses it; a function should ask only for what it needs (fix: change it to `with Stdio`)
+main.ayu:18:3: warning[L0001 unused-variable]: variable 'unused' is never used (fix: rename it to '_unused')
+```
 
 Every program can be traced without changing its source. The compiler puts a trace point at
 the entry and exit of each function. They stay off until the host turns them on:
@@ -153,17 +215,20 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Expressions | Everything is an expression: blocks evaluate to their last expression, plus `if` / `else`, `match`, `while` and `return` |
 | Structs | `struct Point { x: Int, y: Int }`, `Point { x: 1, y }`, `p.x` |
 | Enums | `enum List { Nil, Cons(Int, List) }`, `Cons(1, Nil)` |
-| Patterns | `_`, bindings, integer, boolean and string literals (`"/about" => ...`), nested constructors, guards (`if cond`). Matches must be exhaustive |
+| Patterns | `_`, bindings, integer, boolean and string literals (`"/about" => ...`), nested constructors, tuples, guards (`if cond`). Matches must be exhaustive, and the error names a value no arm matches (`not covered: (true, false)`) |
+| Tuples | `(Int, String)`, `(1, "a")`, `t.0`, `let (q, r) = divmod(17, 5)`, `match (a, b) { (0, _) => ... }`; up to six elements. They compare element by element and print as `(1, a)` |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
 | Pipes | `x \|> f(a)` is `f(x, a)`, and `x \|> f` is `f(x)`, with the lowest precedence. A line that starts with `\|>` or `.method(...)` continues the line before |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
-| Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. They are checked at run time, and contracts may call only pure functions |
+| Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. Loops take `invariant cond` and `decreases measure`. They are checked at run time, `ayu check --verify` proves them, and contracts may call only pure functions |
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
-| Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |
+| Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`, `zip(ys)`, `enumerate()`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |
+| Maps | `Map.new().insert("a", 1)`, `m.get(k)` (`Option[V]`), `get_or(k, default)`, `contains(k)`, `remove(k)`, `len()`, `keys()`, `values()`, `entries()` (`List[(K, V)]`), `Map.from_list(pairs)`, `fold(init, f)`; `==` and `"${m}"` (`{a: 1}`). Keys of any `Ord` type, walked in order. A map is a value: `insert` returns a new map (an AVL tree in the prelude, O(log n)) |
 | Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match |
 | Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`, or a capability variable: `fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e` needs what `f` needs. Named functions are values too: `map(xs, double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |
+| Loops | `for x in xs { ... }` over a list, `for (k, v) in m` over a map (in key order), `for i in 0..n` (or `1..=n`) over a range, and `for v in ch` over a channel. The pattern may be a tuple: `for (i, x) in xs.enumerate()`. `while cond { ... }`. `break` and `continue` work in both |
 | Channels | `let ch = chan(16)` (`chan(0)` is unbuffered), `ch.send(v)`, `ch.recv()`, `ch.close()`. `for v in ch { ... }` receives until the channel is closed and empty. Sending on a closed channel, closing it twice, or `recv()` on a closed, empty one fails. Need `Spawn` |
 | Select | `select { v = jobs.recv() => handle(v), quit.closed() => stop(), else => idle() }` receives from the first channel that has a value (`closed()`: is closed and empty). Arms are tried in order; without `else` it waits. Needs `Spawn` |
 | Network | `listen(port)` gives a `Listener` on localhost (`accept()`, `port()`, `close()`); a `Conn` has `read()` (up to 4 KiB, `""` at the end), `write(text)` and `close()`. `listen`, `accept`, `read` and `write` return `Result[_, String]` (`let conn = server.accept()?`). They need `Net`, block only the calling task, and are imported from `ayu:net` |
@@ -172,8 +237,6 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 Current limitations:
 
 - Heap objects, tasks and channels included, are reference counted and freed (atomically in programs with threads; SPEC §9).
-- The exhaustiveness check is conservative. A variant counts as covered only by an arm whose
-  field patterns are all wildcards or bindings, so nested refutable patterns need a fallback arm.
 - There are no floats yet. `==` works on `Int`, `Bool` and `String`.
 - `pub` (exported) functions cannot be generic.
 
@@ -190,7 +253,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 - `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
 - `src/effects.rs` — capability sets; `src/caps.rs` — the `ayu caps` report
 - `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers
-- `src/prelude.ayu` — the part of the standard library written in Ayu (`List`, methods of built-in types)
+- `src/prelude.ayu` — the part of the standard library written in Ayu (`List`, `Map`, methods of built-in types, the standard traits)
 - `src/runtime.rs` — runs modules with [Wasmtime](https://wasmtime.dev) for `run` and `test` (the same engine greent builds on, and one that supports wasi-threads)
 - `src/trace.rs` — spans from trace points, the profile, and Chrome trace / OTLP output
 

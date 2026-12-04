@@ -14,12 +14,12 @@ fn names(headers: String) -> String =
     .join(",")
 
 pub fn main() with Stdio {
-  print(3 |> double)                         // double(3)
-  print(3 |> add(10) |> double)              // double(add(3, 10))
-  print(1 + 2 |> double)                     // double(1 + 2): |> binds loosest
+  print(3 |> double)            // double(3)
+  print(3 |> add(10) |> double) // double(add(3, 10))
+  print(1 + 2 |> double)        // double(1 + 2): |> binds loosest
   let triple = fn(x: Int) -> Int { x * 3 }
-  print(5 |> triple)                         // a closure in a variable
-  print(5 |> fn(x: Int) -> Int { x - 1 })    // a closure literal
+  print(5 |> triple)                      // a closure in a variable
+  print(5 |> fn(x: Int) -> Int { x - 1 }) // a closure literal
   let shown = 7
     |> double
     |> add(1)

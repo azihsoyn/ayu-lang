@@ -22,7 +22,7 @@ fn area(s: Shape) -> Int =
 
 fn describe(s: Shape) -> Int =
   match s {
-    Circle(p, _) if p.x == 0 && p.y == 0 => 1  // centered circle
+    Circle(p, _) if p.x == 0 && p.y == 0 => 1 // centered circle
     Circle(_, _) => 2
     Rect(_, _, _) => 3
     Empty => 0

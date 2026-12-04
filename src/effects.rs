@@ -19,10 +19,12 @@ pub enum Effect {
     Env,
     Spawn,
     Ffi,
+    /// A web page's document: drawing it and reading the event being handled.
+    Dom,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 8] = [
+    pub const ALL: [Effect; 9] = [
         Effect::Stdio,
         Effect::Fs,
         Effect::Net,
@@ -31,6 +33,7 @@ impl Effect {
         Effect::Env,
         Effect::Spawn,
         Effect::Ffi,
+        Effect::Dom,
     ];
 
     pub fn name(self) -> &'static str {
@@ -43,6 +46,7 @@ impl Effect {
             Effect::Env => "Env",
             Effect::Spawn => "Spawn",
             Effect::Ffi => "Ffi",
+            Effect::Dom => "Dom",
         }
     }
 
@@ -57,6 +61,7 @@ impl Effect {
             Effect::Env => "ayu:env",
             Effect::Spawn => "ayu:spawn",
             Effect::Ffi => "ayu:ffi",
+            Effect::Dom => "ayu:dom",
         }
     }
 
@@ -64,14 +69,14 @@ impl Effect {
         Effect::ALL.into_iter().find(|e| e.name() == name)
     }
 
-    fn bit(self) -> u16 {
-        1 << self as u16
+    fn bit(self) -> u32 {
+        1 << self as u32
     }
 }
 
 /// A set of capabilities.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Effects(u16);
+pub struct Effects(u32);
 
 impl Effects {
     pub const NONE: Effects = Effects(0);
@@ -105,24 +110,25 @@ impl Effects {
         Effect::ALL.into_iter().filter(move |e| self.contains(*e))
     }
 
-    // Capability variables (`fn map[T, U, e](...) with e`) use bits 8..15: the
-    // `i`-th effect parameter of the function being checked is bit `8 + i`.
-    // Bit 15 marks an open set while a call's variables are being inferred.
+    // Capability variables (`fn map[T, U, e](...) with e`) use the bits after
+    // the capabilities': the `i`-th effect parameter of the function being
+    // checked is bit `VAR_SHIFT + i`. Bit 31 marks an open set while a call's
+    // variables are being inferred.
 
     /// The `i`-th capability variable of the function being checked.
     pub fn var(i: usize) -> Effects {
         debug_assert!(i < MAX_VARS);
-        Effects(1 << (VAR_SHIFT + i as u16))
+        Effects(1 << (VAR_SHIFT + i as u32))
     }
 
     /// The capabilities without variables.
     pub fn concrete(self) -> Effects {
-        Effects(self.0 & 0xff)
+        Effects(self.0 & ((1 << VAR_SHIFT) - 1))
     }
 
     /// The indices of the variables in the set.
     pub fn vars(self) -> impl Iterator<Item = usize> {
-        (0..MAX_VARS).filter(move |i| self.0 & (1 << (VAR_SHIFT + *i as u16)) != 0)
+        (0..MAX_VARS).filter(move |i| self.0 & (1 << (VAR_SHIFT + *i as u32)) != 0)
     }
 
     pub fn has_vars(self) -> bool {
@@ -138,8 +144,9 @@ impl Effects {
     pub const OPEN: Effects = Effects(OPEN_BIT);
 }
 
-const VAR_SHIFT: u16 = 8;
-const OPEN_BIT: u16 = 1 << 15;
+/// Capability variables follow the capabilities.
+const VAR_SHIFT: u32 = Effect::ALL.len() as u32;
+const OPEN_BIT: u32 = 1 << 31;
 /// The most capability variables a function may have.
 pub const MAX_VARS: usize = 7;
 
@@ -157,5 +164,24 @@ impl fmt::Display for Effects {
         let mut names: Vec<String> = self.iter().map(|e| e.name().to_string()).collect();
         names.extend(self.vars().map(var_name));
         f.write_str(&names.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_and_variables_are_distinct() {
+        let all = Effect::ALL
+            .iter()
+            .fold(Effects::NONE, |a, e| a.union(Effects::one(*e)));
+        for i in 0..MAX_VARS {
+            let v = Effects::var(i);
+            assert_eq!(all.union(v).vars().collect::<Vec<_>>(), [i]);
+            assert_eq!(all.union(v).concrete(), all);
+            assert!(Effect::ALL.iter().all(|e| !v.contains(*e)));
+            assert!(!v.union(all).is_open());
+        }
     }
 }

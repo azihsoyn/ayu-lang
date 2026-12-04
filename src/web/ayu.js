@@ -1,0 +1,362 @@
+// The Ayu runtime for the web: loads a module built with
+// `ayu build --target web` and runs one of its exported functions.
+//
+//   import { run } from "./ayu.js";
+//   await run("app.wasm", { print: (line) => console.log(line) });
+//
+// It supplies the host imports the module may have: `ayu:stdio` (printing),
+// `ayu:dom` (drawing a page, for `std/html`), `ayu:random`, the reading
+// half of `ayu:clock`, and `ayu:trace` (tracing, left off). A failure of the program (a broken contract, an assertion, a hole) is
+// thrown as an `AyuFailure` with the same message the command-line runner
+// prints.
+//
+// A web app (a `main` that returns a `std/html` App) is started with `start`:
+//
+//   const app = await start("app.wasm", document.getElementById("app"));
+//
+// Its page is drawn into the element, and each event is handed back to the
+// program, which draws the next page; only what changed is updated.
+
+/** A failure of the Ayu program, as opposed to a bug in the loader. */
+export class AyuFailure extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "AyuFailure";
+  }
+}
+
+const decoder = new TextDecoder();
+
+/**
+ * Runs `entry` (default `main`) of the module at `source`: a URL, a
+ * `Response`, or the module's bytes. Integer arguments are passed as
+ * BigInts. Returns the function's result, if it has one (an Int is a BigInt).
+ */
+export async function run(source, options = {}) {
+  const { entry = "main", args = [], print = console.log } = options;
+  const { module, instance } = await load(source, print);
+  const fn = instance.exports[entry];
+  if (typeof fn !== "function") {
+    throw new Error(`no exported function named '${entry}' (did you mark it \`pub\`?)`);
+  }
+  try {
+    return fn(...args.map((a) => BigInt(a)));
+  } catch (e) {
+    const failure = explain(module, instance);
+    if (failure) {
+      throw new AyuFailure(failure);
+    }
+    throw e;
+  }
+}
+
+/**
+ * Starts the web app at `source`: calls its `main`, which draws the first
+ * page into `mount` (an element; or `null`, to keep only the description of
+ * the page, as `app.tree`). Returns the running app: `app.dispatch(handler,
+ * value)` handles an event as the page does, and `app.html()` describes the
+ * page as HTML text.
+ */
+export async function start(source, mount, options = {}) {
+  const { print = console.log, onFailure = (e) => console.error(e) } = options;
+  const view = { mount, tree: [], value: "" };
+  const { module, instance } = await load(source, print, view);
+  const { main, ayu_dispatch } = instance.exports;
+  if (typeof ayu_dispatch !== "function") {
+    throw new Error("not a web app: `main` must return a std/html App");
+  }
+  const guard = (f) => {
+    try {
+      return f();
+    } catch (e) {
+      const failure = explain(module, instance);
+      throw failure ? new AyuFailure(failure) : e;
+    }
+  };
+  let handle = guard(() => main());
+  const app = {
+    get tree() {
+      return view.tree;
+    },
+    html: () => view.tree.map(toHtml).join(""),
+    dispatch(handler, value = "") {
+      if (handle === null) {
+        return;
+      }
+      view.value = value;
+      const current = handle;
+      // The program owns the app it is given; if it fails, nothing is left.
+      handle = null;
+      handle = guard(() => ayu_dispatch(current, BigInt(handler)));
+      view.value = "";
+    },
+  };
+  view.dispatch = (handler, value) => {
+    try {
+      app.dispatch(handler, value);
+    } catch (e) {
+      onFailure(e);
+    }
+  };
+  return app;
+}
+
+/** Instantiates the module at `source` with the Ayu host imports. */
+export async function load(source, print = console.log, view = null) {
+  let memory = null;
+  const str = (ptr) => readString(memory, ptr);
+  // The page being described: a stack of open elements.
+  let stack = [{ children: [] }];
+  const top = () => stack[stack.length - 1];
+  const imports = {
+    "ayu:stdio": {
+      print: (v) => print(String(v)),
+      print_str: (ptr) => print(str(ptr)),
+    },
+    "ayu:dom": {
+      open: (tag) => {
+        const el = { tag: str(tag), attrs: {}, events: {}, children: [] };
+        top().children.push(el);
+        stack.push(el);
+      },
+      attr: (name, value) => {
+        top().attrs[str(name)] = str(value);
+      },
+      on: (event, handler) => {
+        top().events[str(event)] = Number(handler);
+      },
+      text: (ptr) => {
+        top().children.push({ text: str(ptr) });
+      },
+      close: () => {
+        stack.pop();
+      },
+      commit: () => {
+        const tree = stack[0].children;
+        stack = [{ children: [] }];
+        if (view) {
+          if (view.mount) {
+            patchChildren(view.mount, view.tree, tree, view);
+          }
+          view.tree = tree;
+        }
+      },
+      value: (buf, cap) => {
+        const bytes = new TextEncoder().encode(view ? view.value : "");
+        let n = Math.min(bytes.length, cap);
+        // Cut at a character boundary.
+        while (n > 0 && n < bytes.length && (bytes[n] & 0xc0) === 0x80) {
+          n--;
+        }
+        new Uint8Array(memory.buffer, buf, n).set(bytes.subarray(0, n));
+        return n;
+      },
+    },
+    "ayu:clock": {
+      now: () => BigInt(Date.now()),
+      monotonic: () => BigInt(Math.round(performance.now() * 1e6)),
+    },
+    "ayu:random": {
+      bits: () => {
+        const words = new BigInt64Array(1);
+        crypto.getRandomValues(words);
+        return words[0];
+      },
+    },
+    "ayu:trace": {
+      enter: () => {},
+      exit: () => {},
+    },
+  };
+  const { module, instance } = await instantiate(source, imports);
+  memory = instance.exports.memory;
+  return { module, instance };
+}
+
+// ------------------------------------------------------------ the document
+
+/** Updates the children of `parent` from the page `olds` to `news`. */
+function patchChildren(parent, olds, news, view) {
+  const nodes = Array.from(parent.childNodes);
+  for (let i = 0; i < news.length; i++) {
+    if (i >= olds.length) {
+      parent.appendChild(create(news[i], view));
+    } else {
+      patch(parent, nodes[i], olds[i], news[i], view);
+    }
+  }
+  for (let i = nodes.length - 1; i >= news.length; i--) {
+    parent.removeChild(nodes[i]);
+  }
+}
+
+function patch(parent, node, old, now, view) {
+  const isText = (n) => n.text !== undefined;
+  if (isText(old) || isText(now) || old.tag !== now.tag) {
+    if (isText(old) && isText(now)) {
+      if (old.text !== now.text) {
+        node.data = now.text;
+      }
+      return;
+    }
+    parent.replaceChild(create(now, view), node);
+    return;
+  }
+  for (const name of Object.keys(old.attrs)) {
+    if (!(name in now.attrs)) {
+      node.removeAttribute(name);
+      if (name === "value") node.value = "";
+      if (name === "checked") node.checked = false;
+    }
+  }
+  for (const [name, value] of Object.entries(now.attrs)) {
+    setAttr(node, name, value, old.attrs[name]);
+  }
+  listen(node, now.events, view);
+  patchChildren(node, old.children, now.children, view);
+}
+
+function create(n, view) {
+  if (n.text !== undefined) {
+    return document.createTextNode(n.text);
+  }
+  const node = document.createElement(n.tag);
+  for (const [name, value] of Object.entries(n.attrs)) {
+    setAttr(node, name, value, undefined);
+  }
+  listen(node, n.events, view);
+  for (const c of n.children) {
+    node.appendChild(create(c, view));
+  }
+  return node;
+}
+
+/** `value` and `checked` are what the user sees: set the property. */
+function setAttr(node, name, value, old) {
+  if (name === "value") {
+    if (node.value !== value) node.value = value;
+  } else if (name === "checked") {
+    node.checked = value !== "false";
+  } else if (value !== old) {
+    node.setAttribute(name, value);
+  }
+}
+
+/** Points the element's events at their handlers, listening once per kind. */
+function listen(node, events, view) {
+  const state = (node.__ayu ??= { events: {}, listening: new Set() });
+  state.events = events;
+  for (const kind of Object.keys(events)) {
+    if (state.listening.has(kind)) continue;
+    state.listening.add(kind);
+    node.addEventListener(kind, (e) => {
+      const handler = node.__ayu.events[kind];
+      if (handler === undefined) return;
+      if (kind === "submit") e.preventDefault();
+      view.dispatch(handler, typeof e.target?.value === "string" ? e.target.value : "");
+    });
+  }
+}
+
+/** A page description as HTML text, for tests and debugging. */
+export function toHtml(n) {
+  const esc = (s) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  if (n.text !== undefined) {
+    return esc(n.text);
+  }
+  const attrs = Object.entries(n.attrs)
+    .map(([k, v]) => ` ${k}="${esc(v)}"`)
+    .join("");
+  const events = Object.entries(n.events)
+    .map(([k, v]) => ` on${k}="${v}"`)
+    .join("");
+  return `<${n.tag}${attrs}${events}>${n.children.map(toHtml).join("")}</${n.tag}>`;
+}
+
+async function instantiate(source, imports) {
+  if (typeof source === "string" || source instanceof URL) {
+    source = fetch(source);
+  }
+  if (source instanceof Promise || (typeof Response !== "undefined" && source instanceof Response)) {
+    const response = await source;
+    if (!response.ok) {
+      throw new Error(`could not load ${response.url}: ${response.status}`);
+    }
+    if (WebAssembly.instantiateStreaming && response.headers.get("content-type") === "application/wasm") {
+      return WebAssembly.instantiateStreaming(response, imports);
+    }
+    source = await response.arrayBuffer();
+  }
+  return WebAssembly.instantiate(source, imports);
+}
+
+/** A float as the command-line runner shows it: `2.0`, `inf`, `NaN`. */
+function showFloat(x) {
+  if (Number.isNaN(x)) return "NaN";
+  if (!Number.isFinite(x)) return x > 0 ? "inf" : "-inf";
+  return Number.isInteger(x) && Math.abs(x) < 1e16 ? x.toFixed(1) : String(x);
+}
+
+/** A string object: its length (u32) at offset 0, then its UTF-8 bytes. */
+function readString(memory, ptr) {
+  const len = new DataView(memory.buffer).getUint32(ptr, true);
+  return decoder.decode(new Uint8Array(memory.buffer, ptr + 4, len));
+}
+
+/** The message for the failed site the module recorded, if any. */
+function explain(module, instance) {
+  const id = instance.exports.ayu_fail?.value ?? 0;
+  if (id <= 0) {
+    return null;
+  }
+  const section = WebAssembly.Module.customSections(module, "ayu:sites")[0];
+  if (!section) {
+    return `failed at site ${id}`;
+  }
+  const line = decoder.decode(section).split("\n")[id - 1];
+  if (!line) {
+    return `failed at site ${id}`;
+  }
+  const [kind, func, l, col, text] = line.split("\t");
+  const at = `${l}:${col}`;
+  const who = func.startsWith("test ") ? func : `'${func}'`;
+  switch (kind) {
+    case "requires":
+      return `precondition failed at ${at}: '${func}' requires ${text}; the caller passed arguments that break it`;
+    case "ensures":
+      return `postcondition failed at ${at}: ${who} ensures ${text}, but its result breaks it`;
+    case "assert":
+      return `assertion failed at ${at} in ${who}`;
+    case "invariant":
+      return `loop invariant failed at ${at} in ${who}: ${text} does not hold`;
+    case "decreases":
+      return `loop measure failed at ${at} in ${who}: decreases ${text}, but it went below 0 or did not decrease`;
+    case "assert_eq": {
+      if (text === "unshown") {
+        return `assertion failed at ${at} in ${who}: the two sides differ (implement Show for their type to see them)`;
+      }
+      const show = (v) => {
+        switch (text) {
+          case "shown":
+            return readString(instance.exports.memory, Number(v));
+          case "Bool":
+            return String(v !== 0n);
+          case "Float":
+            return showFloat(new Float64Array(new BigInt64Array([v]).buffer)[0]);
+          case "Char":
+            return `'${String.fromCodePoint(Number(v))}'`;
+          case "String":
+            return JSON.stringify(readString(instance.exports.memory, Number(v)));
+          default:
+            return String(v);
+        }
+      };
+      const left = show(instance.exports.ayu_fail_left.value);
+      const right = show(instance.exports.ayu_fail_right.value);
+      return `assertion failed at ${at} in ${who}: left = ${left}, right = ${right}`;
+    }
+    default:
+      return `reached the unfinished hole ${text} in ${who} at ${at}; fill it in (\`ayu check\` shows what it needs)`;
+  }
+}

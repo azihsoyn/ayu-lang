@@ -36,7 +36,7 @@ pub fn main() with Stdio, Spawn {
   let b = spawn fib(24)
   print(a.join())
   print(b.join())
-  print(a.join() + b.join() - fib(26))   // 0: joining twice gives the same result
+  print(a.join() + b.join() - fib(26)) // 0: joining twice gives the same result
   print(parallel_sum(1, 20))
-  print(both(20))   // fib(20) + fib(21) = fib(22)
+  print(both(20)) // fib(20) + fib(21) = fib(22)
 }

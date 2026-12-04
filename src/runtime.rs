@@ -1,5 +1,6 @@
 //! Runs compiled modules with Wasmtime and provides the host builtins.
 
+use crate::replay::{Outcome, Replay};
 use crate::sched::Sched;
 use crate::trace::Recording;
 use anyhow::{Context, Result, anyhow, bail};
@@ -104,9 +105,32 @@ pub struct Host {
     tid: u32,
     /// The error of this thread's last `ayu:net` call, if it failed.
     net_error: Option<String>,
+    /// The recording this run writes or replays.
+    replay: Option<Arc<Replay>>,
+    /// This thread's name in recordings: its place in the spawn tree, `0`
+    /// for the thread that made the call (empty means `0`).
+    name: String,
+    /// Threads this thread has spawned, and channels it has made.
+    spawned: u32,
+    chans_made: u32,
+    /// The program's arguments, for `Env`.
+    args: Arc<Vec<String>>,
+    /// The string the last `Env` or `Fs` call left for `take` (see
+    /// `Builtin::takes`).
+    pending: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+impl Host {
+    fn thread(&self) -> &str {
+        if self.name.is_empty() {
+            "0"
+        } else {
+            &self.name
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 pub struct RunOptions {
     /// Print what the program prints as it runs.
     pub echo: bool,
@@ -117,6 +141,10 @@ pub struct RunOptions {
     /// The schedule seed for test builds, whose threads run under the
     /// deterministic scheduler (see [`crate::sched`]). Defaults to 1.
     pub seed: Option<u64>,
+    /// Record the run, or replay a recording (see [`crate::replay`]).
+    pub replay: Option<Arc<Replay>>,
+    /// The program's arguments, which `args()` returns.
+    pub args: Arc<Vec<String>>,
 }
 
 /// Instantiates `wasm` and calls the exported function `name` with `args`.
@@ -179,6 +207,8 @@ struct Threads {
     recordings: Mutex<Vec<Recording>>,
     /// The deterministic scheduler, in test builds.
     sched: Option<Arc<Sched>>,
+    replay: Option<Arc<Replay>>,
+    args: Arc<Vec<String>>,
 }
 
 impl std::fmt::Debug for Threads {
@@ -190,7 +220,7 @@ impl std::fmt::Debug for Threads {
 impl Threads {
     /// Runs `wasi_thread_start(tid, arg)` in a new instance on this OS thread,
     /// recording trace events into `trace` if the run is traced.
-    fn run_thread(self: Arc<Self>, tid: i32, arg: i32, trace: Option<Recording>) {
+    fn run_thread(self: Arc<Self>, tid: i32, arg: i32, trace: Option<Recording>, name: String) {
         let mut store = Store::new(
             &self.core.engine,
             Host {
@@ -198,6 +228,9 @@ impl Threads {
                 threads: Some(self.clone()),
                 trace,
                 tid: tid as u32,
+                replay: self.replay.clone(),
+                args: self.args.clone(),
+                name,
                 ..Host::default()
             },
         );
@@ -225,7 +258,9 @@ impl Threads {
         let instance = match self.linker.instantiate(&mut store, &self.core.module) {
             Ok(i) => i,
             Err(e) => {
-                self.fail(format!("could not start a thread: {e}"));
+                if !self.stopping.load(Ordering::SeqCst) {
+                    self.fail(format!("could not start a thread: {e}"));
+                }
                 return None;
             }
         };
@@ -255,7 +290,8 @@ impl Threads {
                 let err = wasmtime::Error::msg("failed");
                 Some(explain(&self.core.wasm, &instance, store, &err))
             }
-            Err(e) if self.stopping.load(Ordering::SeqCst) && is_interrupt(&e) => {
+            // Interrupted, or stopped while waiting in a replay.
+            Err(_) if self.stopping.load(Ordering::SeqCst) => {
                 Some("stopped because the run ended".to_string())
             }
             Err(_) if self.sched.as_ref().is_some_and(|s| s.is_aborted()) => Some(
@@ -395,10 +431,6 @@ fn define_sched(linker: &mut Linker<Host>) -> Result<()> {
         )
         .map_err(|e| anyhow!("{e}"))?;
     Ok(())
-}
-
-fn is_interrupt(e: &wasmtime::Error) -> bool {
-    e.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::Interrupt)
 }
 
 /// The type of the module's `env.memory` import, if it imports a shared memory.
@@ -568,8 +600,8 @@ impl Runner {
             .func_wrap(
                 "ayu:stdio",
                 "print",
-                |mut caller: Caller<'_, Host>, v: i64| {
-                    print_value(caller.data_mut(), Value::Int(v));
+                |mut caller: Caller<'_, Host>, v: i64| -> wasmtime::Result<()> {
+                    print_line(&mut caller, Value::Int(v))
                 },
             )
             .map_err(|e| anyhow!("{e}"))?;
@@ -577,15 +609,17 @@ impl Runner {
             .func_wrap(
                 "ayu:stdio",
                 "print_str",
-                |mut caller: Caller<'_, Host>, ptr: i32| {
+                |mut caller: Caller<'_, Host>, ptr: i32| -> wasmtime::Result<()> {
                     let memory = caller.get_export("memory");
                     let text =
                         read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
-                    print_value(caller.data_mut(), Value::Str(text));
+                    print_line(&mut caller, Value::Str(text))
                 },
             )
             .map_err(|e| anyhow!("{e}"))?;
         define_net(&mut linker)?;
+        define_dom(&mut linker)?;
+        define_io(&mut linker)?;
         for (name, enter) in [("enter", true), ("exit", false)] {
             linker
                 .func_wrap(
@@ -604,7 +638,7 @@ impl Runner {
                 .func_wrap(
                     "wasi",
                     "thread-spawn",
-                    |caller: Caller<'_, Host>, arg: i32| -> i32 {
+                    |mut caller: Caller<'_, Host>, arg: i32| -> i32 {
                         let Some(threads) = caller.data().threads.clone() else {
                             return -1;
                         };
@@ -617,8 +651,13 @@ impl Runner {
                             s.add(tid as u32);
                         }
                         let trace = caller.data().trace.as_ref().map(|r| r.spawned(tid as u32));
+                        // Named by its place in the spawn tree, the same in a replay.
+                        let parent = caller.data_mut();
+                        parent.spawned += 1;
+                        let name = format!("{}.{}", parent.thread(), parent.spawned);
                         let t = threads.clone();
-                        let handle = std::thread::spawn(move || t.run_thread(tid, arg, trace));
+                        let handle =
+                            std::thread::spawn(move || t.run_thread(tid, arg, trace, name));
                         let mut handles = threads.handles.lock().unwrap();
                         // Join threads that have ended, so a long-running
                         // program (a server) does not keep them all.
@@ -642,6 +681,12 @@ impl Runner {
             .any(|i| i.module() == crate::codegen::SCHED_MODULE);
         if sched {
             define_sched(&mut linker)?;
+        }
+        if module
+            .imports()
+            .any(|i| i.module() == crate::codegen::REPLAY_MODULE)
+        {
+            define_replay(&mut linker)?;
         }
         Ok(Runner {
             core: Arc::new(Core {
@@ -671,6 +716,8 @@ impl Runner {
             Host {
                 echo: options.echo,
                 trace: options.trace.then(Recording::start),
+                replay: options.replay.clone(),
+                args: options.args.clone(),
                 ..Host::default()
             },
         );
@@ -698,6 +745,8 @@ impl Runner {
                     sched: core
                         .sched
                         .then(|| Arc::new(Sched::new(options.seed.unwrap_or(1)))),
+                    replay: options.replay.clone(),
+                    args: options.args.clone(),
                 }))
             }
         };
@@ -848,6 +897,277 @@ fn write_bytes(
     Ok(())
 }
 
+/// A function that tells whether the run is stopping, for waits in a replay.
+fn stopper(caller: &Caller<'_, Host>) -> impl Fn() -> bool + use<> {
+    let threads = caller.data().threads.clone();
+    move || {
+        threads
+            .as_ref()
+            .is_some_and(|t| t.stopping.load(Ordering::SeqCst))
+    }
+}
+
+/// A capability call: made for real, recorded, or answered from a recording
+/// (see [`crate::replay`]).
+fn host_call(
+    caller: &mut Caller<'_, Host>,
+    call: &str,
+    real: impl FnOnce() -> Outcome,
+) -> wasmtime::Result<Outcome> {
+    match caller.data().replay.clone() {
+        None => Ok(real()),
+        Some(r) => {
+            let thread = caller.data().thread().to_string();
+            let stop = stopper(caller);
+            r.call(&thread, call, &stop, real).map_err(|e| err!("{e}"))
+        }
+    }
+}
+
+/// A `Net` call (see [`host_call`]). Its error becomes the thread's `Net` error.
+fn net_call(
+    caller: &mut Caller<'_, Host>,
+    call: &str,
+    real: impl FnOnce() -> Outcome,
+) -> wasmtime::Result<Outcome> {
+    let o = host_call(caller, call, real)?;
+    caller.data_mut().net_error = o.error.clone();
+    Ok(o)
+}
+
+/// A call that may leave a string for `take` (see [`host_call`]): the
+/// outcome's bytes.
+fn leaving_call(
+    caller: &mut Caller<'_, Host>,
+    call: &str,
+    real: impl FnOnce() -> Outcome,
+) -> wasmtime::Result<i64> {
+    let o = host_call(caller, call, real)?;
+    caller.data_mut().pending = o.bytes;
+    Ok(o.ret)
+}
+
+/// The outcome of a call that leaves `bytes` (its length is the result), or
+/// fails with a message (left instead; the result is `-1 - length`).
+fn left(r: Result<Vec<u8>, String>) -> Outcome {
+    match r {
+        Ok(bytes) => Outcome {
+            ret: bytes.len() as i64,
+            bytes,
+            error: None,
+        },
+        Err(e) => Outcome {
+            ret: -1 - e.len() as i64,
+            bytes: e.into_bytes(),
+            error: None,
+        },
+    }
+}
+
+/// The string argument at `ptr`.
+fn string_arg(caller: &mut Caller<'_, Host>, ptr: i32) -> String {
+    let memory = caller.get_export("memory");
+    read_string(caller, memory, ptr as u32 as i64).unwrap_or_default()
+}
+
+/// The `Clock`, `Random`, `Env` and `Fs` imports. Every result is recorded,
+/// and a replay answers from the recording: it reads no clock or file, and
+/// writes none.
+fn define_io(linker: &mut Linker<Host>) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let e = |e: wasmtime::Error| anyhow!("{e}");
+    fn value(ret: i64) -> Outcome {
+        Outcome {
+            ret,
+            ..Outcome::default()
+        }
+    }
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "now",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let o = host_call(&mut caller, "clock.now", || {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default();
+                    value(now.as_millis() as i64)
+                })?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "monotonic",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+                let o = host_call(&mut caller, "clock.monotonic", || {
+                    value(START.elapsed().as_nanos() as i64)
+                })?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap("ayu:clock", "sleep", |caller: Caller<'_, Host>, ms: i64| {
+            // A replay does not wait: what the program saw next is recorded.
+            if replaying(&caller) {
+                return;
+            }
+            let stop = stopper(&caller);
+            let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);
+            while !stop() {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                std::thread::sleep(left.min(Duration::from_millis(10)));
+            }
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:random",
+            "bits",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let o = host_call(&mut caller, "random.bits", || value(random_bits()))?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "arg_count",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let n = caller.data().args.len() as i64;
+                Ok(host_call(&mut caller, "env.arg_count", || value(n))?.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "arg",
+            |mut caller: Caller<'_, Host>, i: i64| -> wasmtime::Result<i64> {
+                let arg = usize::try_from(i)
+                    .ok()
+                    .and_then(|i| caller.data().args.get(i).cloned())
+                    .unwrap_or_default();
+                leaving_call(&mut caller, "env.arg", || left(Ok(arg.into_bytes())))
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "lookup",
+            |mut caller: Caller<'_, Host>, name: i32| -> wasmtime::Result<i64> {
+                let name = string_arg(&mut caller, name);
+                leaving_call(&mut caller, "env.lookup", || match std::env::var(&name) {
+                    Ok(v) => left(Ok(v.into_bytes())),
+                    Err(_) => value(-1),
+                })
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:fs",
+            "read",
+            |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i64> {
+                let path = string_arg(&mut caller, path);
+                leaving_call(&mut caller, "fs.read", || {
+                    left(
+                        std::fs::read(&path)
+                            .map_err(|e| format!("{path}: {e}"))
+                            .and_then(|b| match String::from_utf8(b) {
+                                Ok(s) => Ok(s.into_bytes()),
+                                Err(_) => Err(format!("{path}: not UTF-8 text")),
+                            }),
+                    )
+                })
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:fs",
+            "write",
+            |mut caller: Caller<'_, Host>, path: i32, text: i32| -> wasmtime::Result<i64> {
+                let path = string_arg(&mut caller, path);
+                let text = string_arg(&mut caller, text);
+                leaving_call(&mut caller, "fs.write", || {
+                    match std::fs::write(&path, text) {
+                        Ok(()) => value(0),
+                        Err(e) => left(Err(format!("{path}: {e}"))),
+                    }
+                })
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:fs",
+            "exists",
+            |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i32> {
+                let path = string_arg(&mut caller, path);
+                let o = host_call(&mut caller, "fs.exists", || {
+                    value(std::path::Path::new(&path).exists() as i64)
+                })?;
+                Ok(o.ret as i32)
+            },
+        )
+        .map_err(e)?;
+    for m in ["ayu:env", "ayu:fs"] {
+        linker
+            .func_wrap(
+                m,
+                "take",
+                |mut caller: Caller<'_, Host>, buf: i32, n: i32| -> wasmtime::Result<()> {
+                    let bytes = std::mem::take(&mut caller.data_mut().pending);
+                    let n = (n.max(0) as usize).min(bytes.len());
+                    let memory = caller.get_export("memory");
+                    write_bytes(&mut caller, memory, buf as u32 as usize, &bytes[..n])
+                },
+            )
+            .map_err(e)?;
+    }
+    Ok(())
+}
+
+/// 64 random bits: SipHash with the process's random keys over a counter.
+fn random_bits() -> i64 {
+    use std::hash::{BuildHasher, Hasher};
+    static KEYS: std::sync::LazyLock<std::collections::hash_map::RandomState> =
+        std::sync::LazyLock::new(std::collections::hash_map::RandomState::new);
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut h = KEYS.build_hasher();
+    h.write_u64(COUNT.fetch_add(1, Ordering::Relaxed));
+    h.finish() as i64
+}
+
+/// An outcome from a result: `Ok(ret)` or an error message.
+fn outcome(r: Result<i64, String>) -> Outcome {
+    match r {
+        Ok(ret) => Outcome {
+            ret,
+            ..Outcome::default()
+        },
+        Err(e) => Outcome {
+            error: Some(e),
+            ..Outcome::default()
+        },
+    }
+}
+
+/// Whether this run replays a recording: then nothing real happens.
+fn replaying(caller: &Caller<'_, Host>) -> bool {
+    caller.data().replay.as_ref().is_some_and(|r| r.is_replay())
+}
+
 /// The `ayu:net` imports: TCP on localhost. Calls block the calling thread
 /// (a task). `listen`, `accept`, `read` and `write` record their error in
 /// the thread's host state instead of trapping; the guest asks `failed()`
@@ -855,57 +1175,68 @@ fn write_bytes(
 fn define_net(linker: &mut Linker<Host>) -> Result<()> {
     let m = "ayu:net";
     let e = |e: wasmtime::Error| anyhow!("{e}");
-    /// Records the outcome of a call: `Ok` clears the error.
-    fn outcome<T: Default>(caller: &mut Caller<'_, Host>, r: Result<T, String>) -> T {
-        match r {
-            Ok(v) => {
-                caller.data_mut().net_error = None;
-                v
-            }
-            Err(msg) => {
-                caller.data_mut().net_error = Some(msg);
-                T::default()
-            }
-        }
-    }
     linker
         .func_wrap(
             m,
             "listen",
-            |mut caller: Caller<'_, Host>, port: i64| -> i32 {
-                let r = (|| {
-                    let port = u16::try_from(port).map_err(|_| format!("bad port {port}"))?;
-                    let l = TcpListener::bind(("127.0.0.1", port))
-                        .map_err(|err| format!("listen on port {port}: {err}"))?;
-                    let mut table = SOCKETS.lock().unwrap();
-                    table.next += 1;
-                    let h = table.next;
-                    table.listeners.insert(h, l);
-                    Ok(h)
-                })();
-                outcome(&mut caller, r)
+            |mut caller: Caller<'_, Host>, port: i64| -> wasmtime::Result<i32> {
+                let o = net_call(&mut caller, "listen", || {
+                    outcome((|| {
+                        let port = u16::try_from(port).map_err(|_| format!("bad port {port}"))?;
+                        let l = TcpListener::bind(("127.0.0.1", port))
+                            .map_err(|err| format!("listen on port {port}: {err}"))?;
+                        let mut table = SOCKETS.lock().unwrap();
+                        table.next += 1;
+                        let h = table.next;
+                        table.listeners.insert(h, l);
+                        Ok(h as i64)
+                    })())
+                })?;
+                Ok(o.ret as i32)
             },
         )
         .map_err(e)?;
     linker
-        .func_wrap(m, "accept", |mut caller: Caller<'_, Host>, l: i32| -> i32 {
-            let r = (|| {
-                let listener = Sockets::listener(l).map_err(|e| e.to_string())?;
-                let (c, _) = listener.accept().map_err(|err| format!("accept: {err}"))?;
-                Ok(SOCKETS.lock().unwrap().add_conn(c))
-            })();
-            outcome(&mut caller, r)
-        })
+        .func_wrap(
+            m,
+            "accept",
+            |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i32> {
+                let o = net_call(&mut caller, "accept", || {
+                    outcome((|| {
+                        let listener = Sockets::listener(l).map_err(|e| e.to_string())?;
+                        let (c, _) = listener.accept().map_err(|err| format!("accept: {err}"))?;
+                        Ok(SOCKETS.lock().unwrap().add_conn(c) as i64)
+                    })())
+                })?;
+                Ok(o.ret as i32)
+            },
+        )
         .map_err(e)?;
     linker
-        .func_wrap(m, "port", |l: i32| -> wasmtime::Result<i64> {
-            let addr = Sockets::listener(l)?.local_addr();
-            Ok(addr.map_err(|e| err!("{e}"))?.port() as i64)
-        })
+        .func_wrap(
+            m,
+            "port",
+            |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i64> {
+                let o = net_call(&mut caller, "port", || {
+                    outcome(
+                        Sockets::listener(l)
+                            .and_then(|l| l.local_addr().map_err(|e| err!("{e}")))
+                            .map(|a| a.port() as i64)
+                            .map_err(|e| e.to_string()),
+                    )
+                })?;
+                match o.error {
+                    Some(msg) => Err(err!("{msg}")),
+                    None => Ok(o.ret),
+                }
+            },
+        )
         .map_err(e)?;
     linker
-        .func_wrap(m, "close_listener", |l: i32| {
-            SOCKETS.lock().unwrap().listeners.remove(&l);
+        .func_wrap(m, "close_listener", |caller: Caller<'_, Host>, l: i32| {
+            if !replaying(&caller) {
+                SOCKETS.lock().unwrap().listeners.remove(&l);
+            }
         })
         .map_err(e)?;
     linker
@@ -913,15 +1244,24 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             m,
             "read",
             |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
-                let mut bytes = vec![0; cap.max(0) as usize];
-                let r = Sockets::conn(c)
-                    .map_err(|e| e.to_string())
-                    .and_then(|mut conn| {
-                        conn.read(&mut bytes).map_err(|err| format!("read: {err}"))
-                    });
-                let n = outcome(&mut caller, r);
+                let o = net_call(&mut caller, "read", || {
+                    let mut bytes = vec![0; cap.max(0) as usize];
+                    let r = Sockets::conn(c)
+                        .map_err(|e| e.to_string())
+                        .and_then(|mut conn| {
+                            conn.read(&mut bytes).map_err(|err| format!("read: {err}"))
+                        });
+                    let n = r.as_ref().copied().unwrap_or(0);
+                    bytes.truncate(n);
+                    Outcome {
+                        ret: n as i64,
+                        bytes,
+                        error: r.err(),
+                    }
+                })?;
+                let n = o.bytes.len().min(cap.max(0) as usize);
                 let memory = caller.get_export("memory");
-                write_bytes(&mut caller, memory, buf as u32 as usize, &bytes[..n])?;
+                write_bytes(&mut caller, memory, buf as u32 as usize, &o.bytes[..n])?;
                 Ok(n as i32)
             },
         )
@@ -930,16 +1270,21 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "write",
-            |mut caller: Caller<'_, Host>, c: i32, ptr: i32| {
+            |mut caller: Caller<'_, Host>, c: i32, ptr: i32| -> wasmtime::Result<()> {
                 let memory = caller.get_export("memory");
                 let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
-                let r = Sockets::conn(c)
-                    .map_err(|e| e.to_string())
-                    .and_then(|mut conn| {
-                        conn.write_all(text.as_bytes())
-                            .map_err(|err| format!("write: {err}"))
-                    });
-                outcome(&mut caller, r)
+                net_call(&mut caller, "write", || {
+                    outcome(
+                        Sockets::conn(c)
+                            .map_err(|e| e.to_string())
+                            .and_then(|mut conn| {
+                                conn.write_all(text.as_bytes())
+                                    .map_err(|err| format!("write: {err}"))
+                            })
+                            .map(|()| 0),
+                    )
+                })?;
+                Ok(())
             },
         )
         .map_err(e)?;
@@ -971,13 +1316,87 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
         )
         .map_err(e)?;
     linker
-        .func_wrap(m, "close", |c: i32| {
+        .func_wrap(m, "close", |caller: Caller<'_, Host>, c: i32| {
+            if replaying(&caller) {
+                return;
+            }
             if let Some(c) = SOCKETS.lock().unwrap().conns.remove(&c) {
                 let _ = c.shutdown(std::net::Shutdown::Both);
             }
         })
         .map_err(e)?;
     Ok(())
+}
+
+/// The `ayu:dom` imports. A page is drawn only in a browser (`ayu.js`); here
+/// drawing does nothing, so that a web program's logic runs under `ayu test`
+/// and `ayu run`. No event is being handled, so `dom_value()` is `""`.
+fn define_dom(linker: &mut Linker<Host>) -> Result<()> {
+    let m = "ayu:dom";
+    let e = |e: wasmtime::Error| anyhow!("{e}");
+    linker.func_wrap(m, "open", |_: i32| {}).map_err(e)?;
+    linker
+        .func_wrap(m, "attr", |_: i32, _: i32| {})
+        .map_err(e)?;
+    linker.func_wrap(m, "on", |_: i32, _: i64| {}).map_err(e)?;
+    linker.func_wrap(m, "text", |_: i32| {}).map_err(e)?;
+    linker.func_wrap(m, "close", || {}).map_err(e)?;
+    linker.func_wrap(m, "commit", || {}).map_err(e)?;
+    linker
+        .func_wrap(m, "value", |_: i32, _: i32| -> i32 { 0 })
+        .map_err(e)?;
+    Ok(())
+}
+
+/// The `ayu:replay` hooks of a recording build (see [`crate::replay`]).
+fn define_replay(linker: &mut Linker<Host>) -> Result<()> {
+    let m = crate::codegen::REPLAY_MODULE;
+    let e = |e: wasmtime::Error| anyhow!("{e}");
+    linker
+        .func_wrap(m, "chan", |mut caller: Caller<'_, Host>, addr: i32| {
+            let host = caller.data_mut();
+            host.chans_made += 1;
+            if let Some(r) = &host.replay {
+                r.chan(addr as u32, host.thread(), host.chans_made);
+            }
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "lock",
+            |caller: Caller<'_, Host>, addr: i32| -> wasmtime::Result<()> {
+                let Some(r) = caller.data().replay.clone() else {
+                    return Ok(());
+                };
+                let stop = stopper(&caller);
+                r.lock(addr as u32, caller.data().thread(), &stop)
+                    .map_err(|e| err!("{e}"))
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "locked", |caller: Caller<'_, Host>, addr: i32| {
+            if let Some(r) = &caller.data().replay {
+                r.locked(addr as u32, caller.data().thread());
+            }
+        })
+        .map_err(e)?;
+    Ok(())
+}
+
+/// Prints a line; in a recorded or replayed run, as one step with its event.
+fn print_line(caller: &mut Caller<'_, Host>, v: Value) -> wasmtime::Result<()> {
+    let Some(r) = caller.data().replay.clone() else {
+        print_value(caller.data_mut(), v);
+        return Ok(());
+    };
+    let stop = stopper(caller);
+    let thread = caller.data().thread().to_string();
+    let text = v.to_string();
+    let host = caller.data_mut();
+    r.print(&thread, &text, &stop, || print_value(host, v))
+        .map_err(|e| err!("{e}"))
 }
 
 /// Records (and with `echo`, prints) one printed value.
@@ -1275,8 +1694,23 @@ fn failed_site(
             s.text
         ),
         "assert" => format!("assertion failed at {at} in {}", quoted(&s.func)),
+        "invariant" => format!(
+            "loop invariant failed at {at} in {}: {} does not hold",
+            quoted(&s.func),
+            s.text
+        ),
+        "decreases" => format!(
+            "loop measure failed at {at} in {}: decreases {}, but it went below 0 or did not decrease",
+            quoted(&s.func),
+            s.text
+        ),
+        "assert_eq" if s.text == "unshown" => format!(
+            "assertion failed at {at} in {}: the two sides differ (implement Show for their type to see them)",
+            quoted(&s.func)
+        ),
         "assert_eq" => {
             let mut show = |v: i64| match s.text.as_str() {
+                "shown" => read(v).unwrap_or_else(|| v.to_string()),
                 "Bool" => (v != 0).to_string(),
                 "Float" => format!("{:?}", f64::from_bits(v as u64)),
                 "Char" => format!("{:?}", char::from_u32(v as u32).unwrap_or('?')),

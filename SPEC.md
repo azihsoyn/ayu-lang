@@ -124,13 +124,17 @@ imports stay exactly the program's capabilities. Not yet: parsing text to `Float
 the functions behind methods of built-in types. `xs.m(args)` on a `List` calls the prelude
 function `list_m(xs, args)`, and `s.m(args)` on a `String` that the compiler does not
 implement itself calls `string_m(s, args)`. So far: `xs.len()`, `reverse()`, `get(i) ->
-Option[T]`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`) and
+Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
 `s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
 stack.
 - Prelude functions are instantiated only when called, so a program pays only for what it
   uses, and typed holes do not list them.
-- A program that defines one of the prelude's names (a `List` of its own, `Nil`, or a
-  function `list_len`) keeps its own definitions, and the prelude is left out.
+- A program may define a name the prelude defines (a `List` or `Map` of its own, `Nil`,
+  `args`). Its definition is used, and the prelude leaves out its own, along with every
+  prelude item that refers to a name it left out: with its own `Map`, the prelude's
+  `Map` and its impls go, and `List` stays; with its own `List`, the list methods go too.
+  (A method call `x.len()` counts as a reference to every `<type>_len`, and an operator
+  or `"${}"` to the trait behind it.)
 - `map`, `filter` and `fold` are generic over capabilities (§5): they need what their
   function argument needs.
 - With traits (step 9) these become trait methods, and the prelude grows into the
@@ -166,6 +170,105 @@ impl Show for Point {
 
 Methods go in inherent `impl Point { ... }` blocks and are called as `p.norm()`.
 
+**Traits (implemented).**
+
+```
+trait Score {
+  fn points(self) -> Int
+  fn beats(self, other: Self) -> Bool = self.points() > other.points()   // a default
+}
+
+struct Card { rank: Int, suit: String }
+
+impl Card {
+  fn new(rank: Int, suit: String) -> Card = Card { rank: rank, suit: suit }  // Card.new(3, "♥")
+  fn is_face(self) -> Bool = self.rank >= 11                                // c.is_face()
+}
+
+impl Score for Card { fn points(self) -> Int = if self.is_face() { 10 } else { self.rank } }
+
+fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n + x.points() })
+```
+
+- **Methods.** An `impl` block's functions are methods of its type when their first
+  parameter is `self`, and associated functions (`Card.new(...)`) otherwise. Inside the
+  block, `Self` is the type. A generic type's impl names its parameters: `impl[T] Box[T]`.
+  Methods can be defined for any named type, including `Int` and `String`, but not for a
+  type parameter or a function type. Methods are visible wherever their type is.
+- **Traits** declare methods. A method with a body is a default, which an impl may leave
+  out. `impl Trait for Type` must give every other method, with the trait's signature
+  (`Self` replaced by the type); its capabilities may be fewer than the trait's. A type
+  implements a trait at most once. A trait's methods cannot yet have type parameters of
+  their own.
+- **Bounds.** `[T: Show + Eq]` lets a generic function call the traits' methods on `T`
+  (and use the operators below). Every call is checked: the type argument must implement
+  the traits, or for a type parameter, be bounded by them. A generic impl can require
+  bounds too: `impl[T: Show] Show for List[T]`.
+- **Static dispatch.** Generic functions are instantiated for each type (§9), so a trait
+  method call is a direct call; there are no trait objects (*later*).
+- **The standard traits** live in the prelude:
+  - `Eq` (`eq`, and `ne` by default): `a == b` and `a != b` on a type other than `Int`,
+    `Float`, `Char`, `Bool` and `String` call `eq`. `assert_eq` works on any `Eq` type,
+    and shows the two sides on failure if the type implements `Show`.
+  - `Ord` (`compare`, negative, zero or positive; `min` and `max` by default): `a < b` (and
+    `<=`, `>`, `>=`) on a type other than a number or `Char` is `a.compare(b) < 0`.
+    Strings compare by bytes, which for UTF-8 is by code points, and lists
+    lexicographically.
+  - `Show` (`to_string`): `"${x}"` calls it.
+  - `Int`, `Float`, `Char`, `Bool` and `String` implement all three (`Bool` not `Ord`),
+    `Option` and `Result` implement `Eq` and `Show`, and `List` implements `Eq`, `Ord`
+    and `Show` (`[1, 2, 3]`), each when its elements do.
+- A program that defines its own `Eq`, `Ord` or `Show` trait leaves out the prelude's,
+  and the prelude items that use it (§4, the prelude).
+- **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
+  derives ...`) writes the impls from the fields:
+  - `Eq`: equal when the variants are the same and every field is equal.
+  - `Ord`: by the variants' order, then field by field, lexicographically.
+  - `Show`: `Card { rank: 3, suit: ♥ }` for a struct, `Rect(2.0, 3.0)` and `Dot` for
+    variants.
+  - A generic type's impl bounds every parameter: `struct Pair[A, B] derives Eq` gives
+    `impl[A: Eq, B: Eq] Eq for Pair[A, B]`.
+  - A field whose type lacks the trait is an error at the trait's name in `derives`.
+- *(later)* Trait objects; supertraits; associated types; `Hash`.
+
+**Maps (implemented).** `Map[K, V]`, in the prelude, maps keys of an `Ord` type to values.
+It is an AVL tree written in Ayu, and a value like any other: `insert` and `remove`
+return a new map and leave the old one as it was (they share the untouched nodes).
+
+```
+let counts = words.fold(Map.new(), fn(m: Map[String, Int], w: String) -> Map[String, Int] {
+  m.insert(w, m.get_or(w, 0) + 1)
+})
+print("${counts}")   // {a: 2, the: 4}
+```
+
+- `Map.new()`, `m.insert(k, v)`, `remove(k)`, `get(k) -> Option[V]`, `get_or(k, default)`,
+  `contains(k)`, `len()`, `is_empty()`; lookups and updates take O(log n) steps.
+- `keys()`, `values()`, `entries()` (`List[(K, V)]`) and `fold(init, f)` (`f(acc, k, v)`,
+  generic over capabilities like `List.fold`) walk in key order. `Map.from_list(pairs)`
+  builds a map; a later pair's value wins.
+- `Map` implements `Eq` (same keys and values) and `Show` (`{a: 1, b: 2}`) when its keys
+  and values do.
+- *(later)* Iterators over a map, `Set`, and a hash map for keys that implement `Hash`.
+
+**Tuples (implemented).** `(A, B)` is a type, `(a, b)` a value and a pattern, for two to
+six elements; `(x)` only groups, and `()` is the unit.
+
+```
+fn divmod(a: Int, b: Int) -> (Int, Int) = (a / b, a % b)
+
+let (q, r) = divmod(17, 5)          // destructuring: `match e { (q, r) => rest of block }`
+let s = match (q > 2, r) { (true, 0) => "a", (true, _) => "b", (false, _) => "c" }
+print("${(q, r)} ${(q, r).1}")      // (3, 2) 2
+```
+
+- They are the prelude's enums `Tuple2[A, B] { Tuple2(A, B) }` to `Tuple6`, so they are
+  heap objects like any other enum value, and matching on them is matching on a variant.
+  `t.0` reads an element (`t.0.1` the element of an element).
+- They derive `Eq` and `Ord` (element by element) and show as `(1, a)`.
+- `xs.zip(ys)` and `xs.enumerate()` give lists of pairs, `m.entries()` a map's pairs, and
+  `Map.from_list(pairs)` builds a map.
+
 *(later)* Refinement types (`{ x: Int | x > 0 }`) built on the contract machinery.
 
 ## 5. Expressions
@@ -186,6 +289,7 @@ let area = match shape {
 }
 
 let evens = xs |> filter(fn(x) { x % 2 == 0 }) |> map(fn(x) { x * x })
+let primes = [2, 3, 5, 7]          // a List: Cons(2, Cons(3, Cons(5, Cons(7, Nil))))
 
 for item in items { print(item) }
 while cond { ... }
@@ -195,6 +299,30 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
 - `match` must be exhaustive. Patterns: literals, `_`, bindings, constructors, tuples,
   struct fields `Point { x, y: 0.0 }`, alternatives `A | B`, ranges `1..=9`, and guards
   `if cond`.
+  - *Implemented:* literals, `_`, bindings, constructors and tuples, nested to any depth,
+    and guards. The check is exact for nested patterns (Maranget's usefulness algorithm):
+    an arm with a guard does not count, and the error names values no arm matches, such
+    as `not covered: Some(false)` or `(true, false)`.
+- **`for` (implemented).** `for p in xs { body }` runs the body for each element of a
+  `List`, for each `(key, value)` pair of a `Map` in key order, for each Int of a range,
+  or for each value received from a channel until it is closed and empty (§8). Its value
+  is `()`.
+  - The pattern must match every element: a name, `_`, or a tuple of those, as in
+    `for (i, x) in xs.enumerate()` or `for (k, v) in counts`.
+  - `a..b` is a `Range` (`Range { start: a, end: b }`, from the prelude): the Ints from `a`
+    up to, but not including, `b`; `a..=b` includes `b`. A range binds more loosely than
+    arithmetic (`0..n + 1`). `for i in 0..n` compiles to a counting loop as fast as
+    `while`. Ranges also have `len()`, `is_empty()`, `contains(n)` and `to_list()`.
+  - A list or a map is walked in a loop, not by recursion, so long lists are fine.
+    `return` works in the body.
+  - *(later)* `for` over other types: a lazy `Iterator` trait needs associated types
+    (`type Item`), which traits do not have yet.
+- **`break` and `continue` (implemented)** leave the innermost `while` or `for`, or go on
+  with its next round (in a `for` over a list or range, the next element). They have type
+  `Never`, so they fit anywhere an expression does: `match n { 0 => break, _ => () }`.
+  They refer to a loop of the same function: a closure's body has its own, and they cannot
+  leave a `school` block, which must wait for its tasks. *(later)* `loop { ... break
+  value ... }`.
 - `if` without `else` has type `()`.
 - `x |> f(a)` means `f(x, a)`.
 - Lambdas use `fn(params) { body }`. Their parameter types are inferred.
@@ -268,6 +396,7 @@ Built-in effects:
 | `Stdio` | Standard input, output and error | `fd_read` / `fd_write` on fds 0 to 2 |
 | `Spawn` | `spawn` and channels | `wasi.thread-spawn` |
 | `Ffi` | Calling `extern` functions (§10) | the declared imports |
+| `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
 
@@ -286,8 +415,23 @@ Rules:
   the program can touch. A host such as greent can enforce that list. The one other import
   module is `ayu:trace` (§12.7), which only observes and cannot affect the program. `ayu caps` prints the
   capabilities of every function and the resulting imports.
+- **What each capability offers so far:**
+  - `Stdio`: `print`.
+  - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
+    `write_file(path, text) -> Result[(), String]`, `file_exists(path)`.
+  - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`) and
+    `env_var(name) -> Option[String]`.
+  - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`.
+  - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
+    `random_float()`.
+  - `Net`: TCP on localhost (`listen`, `accept`, `read`, `write`).
+  - `Spawn`: `spawn` and channels (§8).
+  - `Dom`: drawing pages (§10.4).
+  - These are prelude functions over builtins that leave a string of any length with the
+    host and return its length, so that the guest allocates exactly as much
+    (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
-  `Env`, `Spawn`, `Ffi`) are checked. `Panic` and `Diverge` are reserved. They will be
+  `Env`, `Spawn`, `Ffi`, `Dom`) are checked. `Panic` and `Diverge` are reserved. They will be
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
@@ -350,8 +494,93 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   checked when the function is called, and every `ensures` clause when it returns (an early
   `return` included). A failure stops the program with a message that names the clause and
   who broke it: the caller for `requires`, the function for `ensures`.
-- *(later)* `ayu check --verify` runs the verifier. A clause it proves is no longer checked
-  at run time. Clauses it cannot prove keep their checks, unless the build asks to erase them.
+- A `while` loop takes `invariant` and `decreases` clauses between its condition and its
+  body, each on the same line or a line of its own. At run time every `invariant` is
+  checked whenever the condition is about to be tested: on entry, and after each pass or
+  `continue`. The `decreases` measure, an `Int`, is checked when a pass starts: it must be
+  at least 0, and smaller than at the start of the pass before.
+- `ayu check --verify` runs the verifier. With `ayu build --verify` (or `ayu run --verify`),
+  a clause it proves is no longer checked at run time. Clauses it cannot prove keep their
+  checks. *(later)* A build that asks to erase those too.
+- **Implemented:** `ayu check --verify` with Z3 (the `z3` command, or `$AYU_SMT`), fed
+  SMT-LIB 2. It reports each goal as proved, as *might fail* with values of the
+  parameters that break it, or as not checked, and exits non-zero if any might fail.
+  - Goals:
+    - every `ensures` clause
+    - every `assert` / `assert_eq` outside tests
+    - the `requires` clauses of every call
+    - each loop's `invariant` (on entry, and kept by each pass) and `decreases` (at least
+      0 when a pass runs, smaller after it)
+    - in a function with any of those, that each `+`, `-` and `*` does not overflow
+  - Each function is checked on its own, assuming its `requires`. A call is replaced by
+    what the callee's contract says. A pure callee is an uninterpreted function, so equal
+    arguments give equal results; a callee with capabilities gives a fresh value.
+    Recursive calls assume the contract, so for recursion this proves partial
+    correctness: a `decreases` clause on functions comes *(later)*.
+  - `Int` is a mathematical integer, and the overflow goals make sure the 64-bit program
+    agrees with it. (Bit-vectors would model the wrap-around directly, but Z3 gives up on
+    their multiplication: `s == i * (i + 1) / 2` timed out.) Division rounds toward zero,
+    as Wasm does. Paths that trap (division by zero, `MIN / -1`) or fail an `assert` stop
+    there, and later goals assume they did not.
+  - A loop is checked once for any pass: the locals it sets may hold any values that
+    satisfy its invariants and its condition. Past the loop, the invariants hold and the
+    condition does not; without an invariant, nothing else is known of those locals.
+  - Structs, enums and tuples are SMT datatypes, one per instance of a generic type
+    (`List[Int]`), so `match`, constructors and fields are exact. Counterexamples are
+    written as Ayu values: `xs = Cons(0, Cons(7, Nil))`, `s = Span { lo: 0, hi: 5 }`.
+    A datatype also holds values with `Int`s beyond 64 bits, so a recursive predicate
+    (`valid_D`) states that the program's values do not, and is assumed of parameters,
+    loop locals and call results.
+  - Values of other types are uninterpreted: they can only be passed and compared.
+    `==` on a struct or enum calls its `Eq` impl, which is a pure function like any
+    other: its contract is known, not what it computes.
+  - Modeled: `Int` and `Bool` arithmetic and comparisons, `&&` / `||`, `if`, `match`
+    (with guards; not on characters or strings), structs, enums, tuples, `return`,
+    `let` / `var`, blocks, calls, `assert` and `while` (without `break` / `continue`). A
+    function that uses `Float`, closures or tasks is reported as not checked.
+  - **Lengths.** `xs.len()` on a `List` is a recursive function over the datatype, so it
+    follows `Cons` and `Nil` exactly. Every list and string has at most 2^32 elements (a
+    value in Wasm's 32-bit memory has fewer elements than the memory has bytes), so
+    `1 + count(t)` cannot overflow when `count`'s contract ties it to the length.
+  - **Strings** are SMT strings: literals, `+`, `==`, `"${...}"`, `starts_with` and
+    `ends_with` are exact. `s.len()` counts bytes and the solver counts characters, so
+    the byte length is a function known exactly for literals and concatenations and,
+    elsewhere, between one and four bytes a character. `find`, `slice`, `trim` and the
+    text of an `Int` are values with what is known of them (`trim` is no longer than its
+    argument, `find` is -1 exactly when the text is absent). Counterexamples are string
+    literals: `s = "a\" (x)"`. `<` on strings, and matching on them, are not modeled.
+  - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
+  - The proved overflow goals are counted, not listed.
+  - `ayu build --verify` and `ayu run --verify` verify the program and leave out the
+    run-time checks that are proved, and say how many of how many:
+    - every `ensures`, `assert` / `assert_eq`, `invariant` and `decreases` of a function
+      whose goals are all proved (a proof leans on the function's `requires`, its
+      callees' contracts and the absence of overflow, so one goal not proved keeps all
+      of the function's checks)
+    - a `requires` that every call proves, in such functions, unless the function is
+      exported (the host may pass anything) or called from code the verifier does not
+      check (closures)
+
+    The checks go before the Perceus pass, so memory is planned for the code that
+    remains. Plain builds keep every check and do not need Z3.
+  - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
+    if any might fail:
+
+    ```
+    "verified": {"proved": 1, "might_fail": 1, "unchecked": 1},
+    "goals": [
+      {"function": "abs", "kind": "overflow", "callee": null, "clause": "-", "part": null,
+       "line": 3, "col": 14, "outcome": "might_fail",
+       "counterexample": [{"name": "x", "value": "-9223372036854775808"}]},
+      {"function": "neg", "kind": "ensures", "callee": null, "clause": "result <= 0",
+       "part": null, "line": 5, "col": 3, "outcome": "unchecked",
+       "reason": "the verifier does not handle holes yet"}, ...]
+    ```
+
+    `kind` is `ensures`, `requires` (with the `callee`), `assert`, `assert_eq`,
+    `invariant`, `decreases` or `overflow` (the `clause` is the operator). `part` says,
+    for loop clauses, which half of the proof it is: `on entry` / `kept by each pass`,
+    `at least 0` / `goes down`. If the solver cannot run, `verify_error` says why.
 - **How failures are reported.** Contract clauses and holes are *sites*. A failing site
   stores its id in the exported global `ayu_fail` and traps. The custom section `ayu:sites`
   describes every site, one per line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`,
@@ -373,7 +602,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 
 `?name` marks a missing expression. A program with holes still type-checks, and `build`
 compiles each hole to a trap that reports the hole (§7.1). `build` and `run` warn about every
-hole. A hole takes its type from its context, so `let x = ?y` needs a type annotation.
+hole. A hole takes its type from its context, so `let x = ?y` needs a type annotation. A
+hole standing as a statement in a block has type `()`: it is code run for its effect, such as
+a loop over the block's `var`s, and the reports mark which variables in scope are `var`s
+(`var s: Int`; `"mutable": true` in JSON).
 
 ```
 fn sort(xs: Array[Int]) -> Array[Int]
@@ -394,14 +626,32 @@ The intended workflow:
 1. A human or an AI writes the signature, the effects and the contract.
 2. An AI fills in the holes.
 3. `check --verify` either proves the contract or returns a counterexample, as structured
-   JSON, which the AI uses to try again.
+   JSON (`check --json --verify`, §7.1), which the AI uses to try again.
 4. This repeats until there are no holes and every contract is proved.
 
 Because effects are part of the signature, a filled-in implementation can never acquire
 capabilities beyond those the human declared.
 
-`ayu fill` *(later)* drives this loop with a configured model. Its prompts are built
+`ayu fill` drives this loop with a configured model. *(later)* Its prompts are built
 with the prompt features in §11.
+
+- **Implemented:** `ayu fill <program> [--tries N]` fills the holes one after another.
+  - **The model is a command**: `$AYU_FILL_CMD` (for example `claude -p`) runs with `sh -c`, gets the prompt on stdin, and prints the code. Ayu holds no API keys and works with any model.
+  - **The prompt** has:
+    - a short primer on Ayu
+    - the file
+    - what `ayu check --json` says the hole needs (type, capabilities, bindings, callable functions, contracts)
+    - each earlier try, with why it was rejected
+  - **A try is kept when**, with the expression in place of the hole:
+    - the program compiles
+    - it has one hole fewer
+    - no goal of the enclosing function might fail
+
+    The goals are checked once the function has no holes left. Without a solver, compiling is enough.
+  - **A statement hole** (type `()`) is answered with statements, one per line; the prompt says so.
+  - **Feedback on a rejected try** is the compile error, or the failing goals as JSON with their counterexamples (§7.1).
+  - **The expression replaces the hole in place**, in parentheses only where an operator next to the hole could bind into it. A file that was formatted is formatted again; others keep their layout.
+  - **After `--tries` tries (3 by default)** without success, the file is left as it was, and so it is when the model command fails.
 
 ## 8. Concurrency
 
@@ -624,8 +874,9 @@ Ordinary builds do not include the shim and pay nothing for it.
   Tasks that failed are listed too (`task 1 failed: assertion failed at 3:3 in 'bad'`),
   since the others were probably waiting for them. A run stopped by a failure is not a
   deadlock.
-- Later: PCT priorities instead of a uniform random choice, a bounded systematic mode,
-  and `--replay` of a recorded trace (needed once `Clock` and `Random` exist).
+- Later: PCT priorities instead of a uniform random choice, and a bounded systematic mode.
+  Runs outside tests are recorded and replayed with `ayu run --record` and `ayu replay`
+  (§12.8).
 
 ## 9. Memory model and compilation target
 
@@ -689,11 +940,30 @@ Ordinary builds do not include the shim and pay nothing for it.
     the `match` uniquely owned, so `fn inc(xs) = match xs { Cons(h, t) => Cons(h + 1,
     inc(t)), Nil => Nil }` and `reverse` rewrite a unique list in place; a shared one is
     copied as before. The cell may change element type (`List[Int]` to `List[String]`).
+  - **Drop specialization.** An arm that takes the owned scrutinee apart (with no guard)
+    releases it at once, specialized to the pattern. If its count is 1, the variables
+    bound to its fields take over the object's references, the other fields are dropped,
+    and the memory is freed or kept for reuse. Otherwise the bound variables get
+    references of their own and the object's count goes down by one. So no reference is
+    added to a field only to be dropped again when the cell goes, and the cell goes as
+    soon as the arm starts rather than at the function's exit.
+  - **Borrowed parameters.** A parameter that is only inspected is passed without a
+    reference: the caller neither adds one nor gives one up, and the callee drops
+    nothing. Inspecting means a `match` (unless an arm reuses the memory, which needs
+    ownership), a field read, `len()`, or passing it on to another borrowed parameter;
+    the variables a pattern binds in a borrowed value are borrowed too, under the same
+    rule. The largest consistent set is found by starting from every candidate and
+    dropping those with other reads, across all functions, until nothing changes.
+    Parameters of exported functions, tests, closures and spawned functions stay owned,
+    as their callers pass references. An argument for a borrowed parameter is a
+    variable, which keeps the value alive during the call; any other argument is first
+    stored in a new one, and a variable read there for the last time is dropped after
+    the call. With these two, `length`, `sum` and `contains` on a list, and `size` on a
+    tree, change no reference count at all; a benchmark of list and tree functions runs
+    in less than half the time (0.61 s to 0.28 s).
   - Not yet: marking objects shared only when they cross threads (every count is atomic
-    in a module with threads), objects of failed tasks (which leak), and the remaining
-    Perceus optimizations: dropping a variable right after its last use when that use
-    is not a move, skipping the field drops and binding dups when a cell is reused
-    (drop specialization), and borrowed parameters.
+    in a module with threads), objects of failed tasks (which leak), and dropping a
+    variable right after its last use when that use is not a move.
 - **Module layout** (wasi-threads conventions):
   - memory is imported, `shared`, with a declared maximum
   - exports: `_start` for programs or `_initialize` for libraries, plus `wasi_thread_start`
@@ -744,7 +1014,78 @@ Wasm module that is linked at instantiation time.
   or through the host.
 - TinyGo can produce objects that link more easily. Whether that works is *to be evaluated*.
 
-### 10.4 Component model *(later)*
+### 10.4 The web
+
+`ayu build <program> --target web [-o dir]` writes a page: the module, the JavaScript
+runtime `ayu.js`, and an `index.html` that runs `main` and shows what it prints. The module
+is the same one the command line runs; `ayu.js` supplies its host imports.
+
+- `run(source, { entry, args, print })` loads a module from a URL, a `Response` or its
+  bytes and calls an exported function. Ints are BigInts.
+- Its failures are thrown as `AyuFailure`, with the message the command-line runner
+  prints. The message is read from the module's `ayu:sites` section, so the page needs
+  nothing else.
+- What a page can do is checked when it is built. It supplies `Stdio` (printing) and `Dom`.
+  A program that uses another capability is rejected, with the capability named (`ayu
+  caps` shows which functions use it), and so is a program with threads, rather than
+  failing when the page loads.
+- Pages are built without trace points for now.
+
+**Web apps (`std/html`).** Pages are written in the style of Elm. An app is three things:
+
+- a state;
+- `update(state, msg) -> state`, which makes the next state from a message;
+- `view(state) -> Html[Msg]`, which describes the page for a state.
+
+```
+import "std/html"
+
+enum Msg { Inc, Dec }
+
+fn update(n: Int, msg: Msg) -> Int = match msg { Inc => n + 1, Dec => n - 1 }
+
+fn view(n: Int) -> html.Html[Msg] =
+  html.div([], [
+    html.button([html.on_click(Dec)], [html.text("-")]),
+    html.text("${n}"),
+    html.button([html.on_click(Inc)], [html.text("+")]),
+  ])
+
+pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
+```
+
+- **`update` and `view` are pure, and their types say so.** `html.app` takes `fn(S, M) -> S`
+  and `fn(S) -> Html[M]`, which have no capabilities, so an `update` that prints or
+  fetches does not type-check. Only `std/html` has `Dom`, and `ayu caps` shows it. Pure
+  functions are also what makes the logic easy to test: `ayu test` runs it without a
+  browser (the command-line runner's `ayu:dom` draws nothing), and
+  `html.dispatch(app, handler)` sends a handler's message as a click would.
+- `Html[M]` is `Element(tag, attrs, children)` or `Text(s)`. An `Attr[M]` is a property
+  (`class`, `value`, ...), `On(event, msg)`, or `OnInput(fn(String) -> M)`, whose message
+  is made from the input's value. There are helpers for common elements and attributes:
+  `div`, `button`, `input`, `class`, `on_click`, `on_input` and so on.
+- **Drawing.** `std/html` walks the page and calls `ayu:dom.open/attr/on/text/close`, then
+  `commit`. `ayu.js` builds a description from those calls and updates the document to
+  match it, changing only what differs. An element whose tag is the same is kept, so an
+  input keeps its focus and caret; `value` and `checked` are set as properties.
+- **Events.** Handlers are numbered in the order they are drawn. The page keeps the `App`
+  that `main` returned. For an event it calls `ayu_dispatch(app, handler)`, which the
+  compiler generates for `main`'s types. That finds the handler's message, calls `update`
+  and then `view`, and draws the new page. The page then keeps the new `App`. An `input`
+  event's value is read with `dom_value()`.
+- **Updates in place.** The `App` is owned and passed along, never shared, so the state
+  reaches `update` uniquely owned. A state that `update` rebuilds with the same shape
+  reuses its memory (§9).
+- `ayu.js` exports `start(source, element, { print, onFailure })`. Without an element
+  (`null`), it keeps only the description, so `app.dispatch(handler, value)` and
+  `app.html()` can drive and inspect an app under Node.
+- Not yet: keyed children (a list's elements are matched by position), more events and
+  their data (keys, checkboxes), commands (timers, HTTP) and subscriptions, a
+  constructor used as a function (`on_input(Typed)`), and threads, which need
+  `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
+  timeline is also not done yet.
+
+### 10.5 Component model *(later)*
 
 Generating WIT bindings is a natural fit for AI-friendly interop, but components do not
 support threads yet. This is revisited once shared-everything-threads lands in the
@@ -764,12 +1105,12 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | --- | --- |
 | `ayu build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
 | `ayu run [--trace[=file]] [--profile] [--perf-map]` | Build and run with the bundled runner, optionally traced (§12.7) |
-| `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` *(later)* runs the contract verifier |
+| `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1) |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
-| `ayu fill` *(later)* | Fill in typed holes with a model and verify the result (§7.3) |
+| `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
 | `ayu lsp` *(later)* | Language server over stdio (§12.6) |
 | `ayu deps` / `why` / `impact` | Dependency graph and impact of changes (§13.4) |
 | `ayu mod verify` / `vendor` | Dependency integrity and vendoring (§13.2) |
@@ -786,9 +1127,27 @@ Every command that reports problems accepts `--json`. Diagnostics from `check`, 
 
 - **One canonical style with no configuration**, as with `gofmt`. There is no config file and
   there are no flags that change the output.
-- The formatter works on a lossless concrete syntax tree, so it keeps comments and blank
-  lines. Formatting is idempotent.
+- The formatter keeps comments and blank lines. Formatting is idempotent.
 - `fmt --check` exits non-zero if any file would change. Use it in CI.
+- **Implemented:** `ayu fmt [--check] [path...]` formats `.ayu` files in place
+  (directories recursively, `.` by default), and `ayu::fmt::format` is the library
+  function. It works on tokens, not on the syntax tree (which has dropped comments and
+  expanded sugar): every token keeps its text, and only the space between tokens changes.
+  - Two spaces of indentation per open bracket; brackets opened on one line count once.
+  - A line that continues the one before (after an operator, `=`, `->` or `=>`, or
+    starting with `.method`, `|>`, `requires`, `ensures`, `where` or `with`) goes one
+    level in. After `=` or `=>` an expression begins, and its own continuations go one
+    level further.
+  - One space around binary operators, `=`, `->`, `=>` and `|>`, after `,` and `:`, and
+    inside `{ }`; none inside `( )` and `[ ]`, around `.` and `..`, or after a unary `-`
+    or `!`. Interpolated strings are kept as written.
+  - Line breaks stay where they are, except that a block written over several lines has
+    its `{` end a line and its `}` start one. A `;` at the end of a line goes.
+  - At most one blank line in a row, and none at the start or end of a block or file.
+    Comments after code on consecutive lines are aligned, as `gofmt` does.
+  - The output must lex to the same tokens as the input, or `fmt` refuses (a bug of
+    the formatter), so it never changes what a program means.
+  - *(later)* Breaking long lines, which needs the syntax tree with its comments.
 - The formatter is also exposed as a library function. `fill` and the language server
   format every edit they make, so AI-written code always reaches a human already in
   canonical form.
@@ -854,11 +1213,30 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 
 ### 12.3 `lint`
 
-- Built-in rules have stable codes and short names, such as `L0007 unused-binding`. Each
+- Built-in rules have stable codes and short names, such as `L0001 unused-variable`. Each
   rule has a default severity, and many come with an automatic fix (`lint --fix`).
-- A finding can be suppressed at the item it applies to with `@allow(unused_binding)`.
-  The suppression must name the rule.
-- Rules, severities and plugins are configured in the project manifest (§12.5).
+- A finding can be suppressed at the item it applies to with `@allow(unused_variable)`,
+  on the line before a function. The suppression must name the rule: an unknown name is
+  an error, so a typo cannot silently suppress nothing.
+- Rules, severities and plugins are configured in the project manifest (§12.5). A level is
+  `"allow"`, `"warn"` or `"deny"`; a `deny` finding makes `ayu lint` fail. Names of rules
+  this version does not know are ignored, so a manifest can name rules of later versions.
+- The rules so far:
+
+  | Code | Rule | Finds | Fix |
+  |------|------|-------|-----|
+  | L0001 | `unused-variable` | a `let`, `var`, `for` or pattern binding that is never read | rename it to `_x` |
+  | L0002 | `unused-parameter` | a parameter that is never read | rename it to `_x` |
+  | L0003 | `unused-function` | a private function that nothing calls | |
+  | L0004 | `needless-var` | a `var` that is never assigned after its declaration | `var` → `let` |
+  | L0005 | `unused-capability` | a capability in `with` that the body never uses | drop it from `with` |
+
+  All warn by default. A name starting with `_` is never unused. Stubs whose body has a
+  hole, methods (whose signature a trait may fix), tests, exported functions and code the
+  compiler derives are left alone where a rule would not make sense for them.
+  `unused-capability` is the least-privilege rule: a function should ask only for what it
+  needs, so that `ayu caps` and dependency budgets (§13.2) stay tight. Fixing one function
+  can let its callers drop the capability too; `--fix` repeats until nothing changes.
 
 ### 12.4 Plugins (extending `lint` and `test`)
 
@@ -887,7 +1265,7 @@ name = "example"
 version = "0.1.0"
 
 [lint]
-unused_binding = "deny"
+unused_variable = "deny"
 long_function = { level = "warn", max_lines = 80 }
 
 [plugins]
@@ -998,6 +1376,52 @@ sampling costs nothing until it is used, so Ayu also works with external profile
 **Hosts.** The bundled runner and greent implement `ayu:trace`. Any other host can supply
 functions that do nothing, or the module can be built with `--no-trace`.
 
+### 12.8 Record and replay
+
+`ayu run --record[=file.ayurec]` records a run, and `ayu replay file.ayurec` runs it again
+exactly: the same output, in the same order, from the same interleaving of threads, and the
+same answers from the network. The replay does not open a socket, and the recording holds
+the compiled module, so it needs neither the sources nor the clients that talked to the
+program. A server can be recorded while it serves, stopped with ^C, and the recording
+replayed on another machine, under `--trace` or `--profile`.
+
+This is cheap because of what Ayu already guarantees:
+
+- A program meets the outside world only through its capability imports (§6). Their
+  results are recorded, per thread, and nothing that happens inside the program is.
+- Threads share nothing mutable except channels, and a channel's state changes only under
+  its lock (§8.3). So the order in which threads took each channel's lock, together with
+  the results of their capability calls, decides what every thread observes. That order is
+  recorded, per channel.
+- Output lines are recorded with the thread that printed them.
+
+A replay runs the threads in parallel, as the recorded run did, but each thread takes a
+channel's lock only in its recorded turn, prints only in its turn, and gets each
+capability call's result from the recording. Threads are named by their place in the spawn
+tree (`0`, `0.1`, `0.1.2`) and channels by the thread that made them and their number
+(`0.1#3`), so the names match between runs even though addresses and OS thread ids do not.
+
+Compared with recording a whole process (rr and similar tools), a recording is small,
+threads are not serialized, and it is portable, because it is taken at the Wasm boundary.
+
+- Only `ayu run --record` builds the module with the hooks (`ayu:replay.chan`, `lock` and
+  `locked`, around each channel's creation and lock). Other builds pay nothing.
+- Events are buffered and written out every 100 ms, on ^C and at the end, so a run cut
+  short still leaves a recording (killed without warning, it loses at most the last
+  100 ms). A replay that reaches its end stops with `the replay reached the end of the
+  recording`.
+- Recording is cheap enough to leave on: no measurable cost for the HTTP example under
+  load, and a few percent for 60,000 channel operations, which record 200,000 events.
+- When the program does something the recording does not have (another line, another
+  call, or a thread that waits for a turn that never comes), the replay stops with `the
+  replay diverged from the recording` and says where. This happens when the recording was
+  edited, or when a recording is replayed against a different build.
+- `Clock`, `Random`, `Env` and `Fs` are recorded the same way. A replay reads no clock,
+  file or variable and writes no file, so a recording of a run that read files replays
+  on a machine without them.
+- *(later)* `ayu test` failures save a recording. Replay under greent's M:N scheduler (§8.5). A
+  replay can be paused and inspected at a recorded event.
+
 ## 13. Packages, builds and caching
 
 Goals:
@@ -1036,6 +1460,9 @@ Implemented (`src/package.rs`):
 - `pub` marks functions, structs and enums. A public enum's constructors and a public
   struct's fields are public with it.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
+- **Standard packages** are built into the compiler and imported by `std/...` paths:
+  `import "std/html"` (§10.4). So a project's own directory `std` cannot be imported. An
+  unknown `std/` path is an error that lists the standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
   - **A file** is a package of one file, as in `go run file.go`, so `examples/*.ayu` stay
     independent programs.
@@ -1223,10 +1650,11 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `Char`
    - done: Perceus, step 1: last uses are moves
    - done: Perceus, step 2: reuse in place
-   - remaining: the rest of `String`, and the other Perceus optimizations (drop
-     specialization, borrowed parameters)
+   - done: Perceus, step 3: drop specialization and borrowed parameters
+   - remaining: the rest of `String`
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
-   capabilities, and `ayu caps` (done). Capabilities in function types (done). Later:
+   capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,
+   `Env`, `Clock` and `Random` offer, recorded for replay (done). Later:
    `restrict`, and capability polymorphism.
 3. **Contracts and holes.**
    - done: `requires` / `ensures` and `where` clauses, checked at run time
@@ -1256,6 +1684,8 @@ shows what makes the language different. The features are then deepened afterwar
    - PCT and a systematic mode for exploration (§8.5)
    - done: spans that follow `spawn`, one trace track per thread
    - spans for `join` and the ends of schools, and park times reported by greent
+   - done: `ayu run --record` and `ayu replay` (§12.8): channel lock order, output and
+     `Net` results, per thread
 7. **Packages and incremental builds.**
    - done: directories as packages, `import` of the project's packages, `pub` types
    - done: `import "github.com/..."`, `ayu get`, `ayu.toml` / `ayu.lock` and MVS
@@ -1263,18 +1693,24 @@ shows what makes the language different. The features are then deepened afterwar
    - `ayu deps` / `ayu why` / `ayu impact` (§13)
    - done: capability budgets for dependencies (§13.2)
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
-9. **Traits and the standard library.** `List`, `Map`, `Option`, `Result`, iterators,
-   `fmt`, and `lint`.
-10. **Static verification.** An SMT backend for contracts. `Panic` and `Diverge` become
-   tracked effects.
+9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
+   `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
+   `for` over lists, maps and ranges, `ayu fmt`, and `ayu lint` with its first rules
+   (done). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
+   and lint plugins (§12.4).
+10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
+   for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, with
+   loop invariants and measures; JSON counterexamples; `build --verify` leaves out
+   proved checks). Remaining: closures, `<` on strings, and contracts for the prelude's
+   list functions. `Panic` and `Diverge` become tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.
-13. **The browser** *(later)*:
-     - a JS host for the imports;
-     - `Dom` / `Js` capabilities;
-     - callbacks into Ayu closures;
-     - a model of waiting that suits the main thread;
-     - an Elm-style UI framework (`model → view → update`). Reuse in place (§9) makes an immutable update cheap, and `view` can be made pure by its type.
+13. **The browser**:
+     - done: a JS host for the imports, `ayu build --target web` (§10.4);
+     - done: the `Dom` capability and `std/html`, an Elm-style framework whose `update`
+       and `view` are pure by their types (§10.4);
+     - remaining: a `Js` capability, commands and subscriptions, keyed children, and a
+       model of waiting that suits the main thread.
 14. **Proofs.** Theorems and tactics *(later)*.
 
 ## 15. Open questions

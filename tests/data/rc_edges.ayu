@@ -4,7 +4,7 @@ struct Box { label: String, inner: Shape }
 fn tag(s: String) -> String
   requires s.len() > 0
   ensures result.len() == s.len() + 2
-= "<" + s + ">"
+  = "<" + s + ">"
 
 fn make(i: Int) -> Box =
   Box { label: "b${i}", inner: if i % 2 == 0 { Circle("c", i) } else { Rect("r", i, 2) } }

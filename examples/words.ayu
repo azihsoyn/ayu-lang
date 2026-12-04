@@ -1,0 +1,36 @@
+// Counts words with a `Map`: `ayu run examples/words.ayu`.
+//
+// A Map is a value: `insert` and `remove` return a new map and leave the old
+// one as it was. Its keys may be of any type that implements `Ord`, and walks
+// (`keys`, `values`, `fold`, printing) go in key order.
+
+fn words(text: String) -> List[String] =
+  text.split(" ").filter(fn(w: String) -> Bool { w != "" })
+
+fn count(ws: List[String]) -> Map[String, Int] =
+  ws.fold(Map.new(), fn(m: Map[String, Int], w: String) -> Map[String, Int] {
+    m.insert(w, m.get_or(w, 0) + 1)
+  })
+
+// The most frequent word and its count: entries are `(word, count)` pairs.
+fn top(counts: Map[String, Int]) -> (String, Int) =
+  counts.entries().fold(("", 0), fn(best: (String, Int), e: (String, Int)) -> (String, Int) {
+    if e.1 > best.1 { e } else { best }
+  })
+
+// The words that occur `n` times, for each `n`.
+fn by_count(counts: Map[String, Int]) -> Map[Int, List[String]] =
+  counts.fold(Map.new(), fn(m: Map[Int, List[String]], w: String, n: Int) -> Map[Int, List[String]] {
+    m.insert(n, m.get_or(n, []).append(w))
+  })
+
+pub fn main() with Stdio {
+  let counts = count(words("the cat and the hat and the bat sat on the mat"))
+  print("${counts.len()} words: ${counts}")
+  print("the: ${counts.get("the")}, dog: ${counts.get("dog")}")
+  print("${by_count(counts)}")
+  let (word, n) = top(counts)
+  print("most frequent: ${word} (${n} times)")
+  let fewer = counts.remove("the").remove("and")
+  print("${fewer.keys()} (still ${counts.len()} in the first map)")
+}

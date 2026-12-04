@@ -6,6 +6,10 @@ use crate::lexer::{Tok, Token};
 use std::collections::HashMap;
 
 type PResult<T> = Result<T, CompileError>;
+type Bounds = Vec<Vec<(String, Span)>>;
+
+/// The body of a trait method that has none: a hole no program can write.
+pub const TRAIT_NO_BODY: &str = " required";
 
 pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
     parse_in(tokens, src, "")
@@ -36,7 +40,18 @@ pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program>
     }
     let mut items = Vec::new();
     while p.peek() != &Tok::Eof {
-        items.push(p.item()?);
+        if matches!(p.peek(), Tok::Lower(w) if w == "impl") {
+            items.extend(p.impl_decl()?);
+        } else {
+            let item = p.item()?;
+            let derived = match &item {
+                Item::Struct(s) => crate::derive::for_struct(s)?,
+                Item::Enum(e) => crate::derive::for_enum(e)?,
+                _ => Vec::new(),
+            };
+            items.push(item);
+            items.extend(derived);
+        }
         p.skip_semis();
     }
     Ok(Program { imports, items })
@@ -233,10 +248,21 @@ impl Parser<'_> {
             if self.eat(&Tok::RParen) {
                 return Ok(TypeExpr::Unit(span));
             }
-            // `(T)`: parentheses only group, as in `-> (fn() -> Int) with Stdio`.
-            let t = self.ty()?;
+            // `(T)`: parentheses only group, as in `-> (fn() -> Int) with Stdio`;
+            // `(A, B)` is a tuple.
+            let mut items = vec![self.ty()?];
+            while self.eat(&Tok::Comma) {
+                if self.peek() == &Tok::RParen {
+                    break;
+                }
+                items.push(self.ty()?);
+            }
             self.expect(Tok::RParen, "')'")?;
-            return Ok(t);
+            if items.len() == 1 {
+                return Ok(items.pop().expect("one type"));
+            }
+            let name = tuple_name(items.len(), span)?;
+            return Ok(TypeExpr::Named(name, items, span));
         }
         if self.eat(&Tok::Fn) {
             self.expect(Tok::LParen, "'('")?;
@@ -306,9 +332,11 @@ impl Parser<'_> {
         self.upper("a capability name such as Stdio")
     }
 
-    /// `[T, U, e]`: type parameters, then capability variables (lower-case).
-    fn fn_generics(&mut self) -> PResult<(Vec<String>, Vec<String>)> {
+    /// `[T: Show + Eq, U, e]`: type parameters with the traits they must
+    /// implement, then capability variables (lower-case).
+    fn fn_generics(&mut self) -> PResult<(Vec<String>, Bounds, Vec<String>)> {
         let mut types = Vec::new();
+        let mut bounds = Vec::new();
         let mut effects: Vec<String> = Vec::new();
         if self.eat(&Tok::LBracket) {
             loop {
@@ -318,10 +346,20 @@ impl Parser<'_> {
                         self.bump();
                         (n, &mut effects)
                     }
-                    _ => (
-                        self.upper("a type parameter or capability variable")?.0,
-                        &mut types,
-                    ),
+                    _ => {
+                        let (n, _) = self.upper("a type parameter or capability variable")?;
+                        let mut traits = Vec::new();
+                        if self.eat(&Tok::Colon) {
+                            loop {
+                                traits.push(self.trait_name()?);
+                                if !self.eat(&Tok::Plus) {
+                                    break;
+                                }
+                            }
+                        }
+                        bounds.push(traits);
+                        (n, &mut types)
+                    }
                 };
                 if list.contains(&name) {
                     return Err(CompileError::new(
@@ -345,7 +383,129 @@ impl Parser<'_> {
                 ),
             ));
         }
-        Ok((types, effects))
+        Ok((types, bounds, effects))
+    }
+
+    /// A trait's name: `Show`, or `pkg.Show` from an imported package.
+    fn trait_name(&mut self) -> PResult<(String, Span)> {
+        let package = self.package_prefix();
+        let (name, span) = self.upper("a trait name")?;
+        Ok(match package {
+            Some(path) => (format!("{path}.{name}"), span),
+            None => (name, span),
+        })
+    }
+
+    /// `impl[T: Show] Show for Box[T] { fn ... }` or `impl Point { fn ... }`:
+    /// each method becomes a function of its own (see [`Owner`]).
+    fn impl_decl(&mut self) -> PResult<Vec<Item>> {
+        let impl_span = self.bump().span;
+        let (generics, bounds, effects) = self.fn_generics()?;
+        if !effects.is_empty() {
+            return Err(CompileError::new(
+                impl_span,
+                "an impl takes type parameters only; capability variables go on its methods",
+            ));
+        }
+        let first = self.ty()?;
+        let (trait_name, self_ty) = if self.eat(&Tok::For) {
+            match first {
+                TypeExpr::Named(name, args, span) if args.is_empty() => {
+                    (Some((name, span)), self.ty()?)
+                }
+                other => {
+                    return Err(CompileError::new(
+                        other.span(),
+                        "expected a trait name before `for`",
+                    ));
+                }
+            }
+        } else {
+            (None, first)
+        };
+        let type_name = match &self_ty {
+            TypeExpr::Named(name, _, _) => name.clone(),
+            other => {
+                return Err(CompileError::new(
+                    other.span(),
+                    "methods can be defined for named types only",
+                ));
+            }
+        };
+        self.expect(Tok::LBrace, "'{'")?;
+        let mut methods = vec![Item::Impl(ImplDecl {
+            generics: generics.clone(),
+            bounds: bounds.clone(),
+            trait_name: trait_name.clone(),
+            self_ty: self_ty.clone(),
+            package: String::new(),
+            span: impl_span,
+        })];
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let mut f = self.fn_decl_in(Some(&self_ty), false)?;
+            let has_self = f.params.first().is_some_and(|p| p.name == "self");
+            f.owner = Some(Owner {
+                self_ty: self_ty.clone(),
+                trait_name: trait_name.clone(),
+                method: f.name.clone(),
+                has_self,
+                required: false,
+                impl_span,
+            });
+            f.name = format!("{type_name}.{}", f.name);
+            f.generics.splice(0..0, generics.iter().cloned());
+            f.bounds.splice(0..0, bounds.iter().cloned());
+            // Visibility comes from the type: a method is wherever its type is.
+            f.public = false;
+            methods.push(Item::Fn(f));
+            self.skip_separators();
+        }
+        self.bump();
+        Ok(methods)
+    }
+
+    /// `trait Show { fn to_string(self) -> String }`. A method's body, if it
+    /// has one, is its default.
+    fn trait_decl(&mut self) -> PResult<TraitDecl> {
+        let span = self.bump().span;
+        let (name, name_span) = self.upper("a trait name")?;
+        let self_ty = TypeExpr::Named("Self".to_string(), Vec::new(), name_span);
+        self.expect(Tok::LBrace, "'{'")?;
+        let mut methods = Vec::new();
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            let mut f = self.fn_decl_in(Some(&self_ty), true)?;
+            if !f.generics.is_empty() {
+                return Err(CompileError::new(
+                    f.span,
+                    "a trait's methods cannot have type parameters of their own yet",
+                ));
+            }
+            let has_self = f.params.first().is_some_and(|p| p.name == "self");
+            let required = matches!(f.body.kind, ExprKind::Hole(ref h) if h == TRAIT_NO_BODY);
+            f.owner = Some(Owner {
+                self_ty: self_ty.clone(),
+                trait_name: Some((name.clone(), name_span)),
+                method: f.name.clone(),
+                has_self,
+                required,
+                impl_span: span,
+            });
+            f.name = format!("{name}.{}", f.name);
+            f.generics.insert(0, "Self".to_string());
+            f.bounds.insert(0, vec![(name.clone(), name_span)]);
+            methods.push(f);
+            self.skip_separators();
+        }
+        self.bump();
+        Ok(TraitDecl {
+            name,
+            public: false,
+            package: String::new(),
+            methods,
+            span,
+        })
     }
 
     fn generics(&mut self) -> PResult<Vec<String>> {
@@ -372,6 +532,43 @@ impl Parser<'_> {
     // ---------------------------------------------------------------- items
 
     fn item(&mut self) -> PResult<Item> {
+        // `@allow(rule, ...)`, on its own line before a function.
+        if self.peek() == &Tok::At {
+            let span = self.bump().span;
+            match self.bump().tok {
+                Tok::Lower(w) if w == "allow" => {}
+                _ => {
+                    return Err(CompileError::new(
+                        span,
+                        "the only attribute is `@allow(rule, ...)`",
+                    ));
+                }
+            }
+            self.expect(Tok::LParen, "'('")?;
+            let mut rules = Vec::new();
+            loop {
+                match self.bump().tok {
+                    Tok::Lower(rule) => rules.push(rule),
+                    _ => {
+                        return Err(CompileError::new(
+                            span,
+                            "`@allow` takes lint rule names, such as `@allow(unused_variable)`",
+                        ));
+                    }
+                }
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "')'")?;
+            self.skip_semis();
+            let mut item = self.item()?;
+            match &mut item {
+                Item::Fn(f) => f.allow.extend(rules),
+                _ => return Err(CompileError::new(span, "`@allow` goes before a function")),
+            }
+            return Ok(item);
+        }
         match self.peek() {
             Tok::Struct => self.struct_decl().map(Item::Struct),
             Tok::Enum => self.enum_decl().map(Item::Enum),
@@ -387,6 +584,13 @@ impl Parser<'_> {
                 e.public = true;
                 Ok(Item::Enum(e))
             }
+            Tok::Lower(w) if w == "trait" => self.trait_decl().map(Item::Trait),
+            Tok::Pub if matches!(self.peek_at(1), Tok::Lower(w) if w == "trait") => {
+                self.bump();
+                let mut t = self.trait_decl()?;
+                t.public = true;
+                Ok(Item::Trait(t))
+            }
             Tok::Pub | Tok::Fn => self.fn_decl().map(Item::Fn),
             Tok::Lower(w) if w == "import" => Err(CompileError::new(
                 self.span(),
@@ -395,7 +599,7 @@ impl Parser<'_> {
             Tok::Lower(w) if w == "test" && matches!(self.peek_at(1), Tok::Str(_)) => {
                 self.test_decl().map(Item::Fn)
             }
-            _ => Err(self.unexpected("'fn', 'struct', 'enum' or 'test'")),
+            _ => Err(self.unexpected("'fn', 'struct', 'enum', 'trait', 'impl' or 'test'")),
         }
     }
 
@@ -418,9 +622,12 @@ impl Parser<'_> {
         let block = self.block()?;
         Ok(FnDecl {
             prelude: false,
+            allow: Vec::new(),
             package: String::new(),
             name: format!("test {name:?}"),
             generics: Vec::new(),
+            bounds: Vec::new(),
+            owner: None,
             effect_params: Vec::new(),
             public: false,
             params: Vec::new(),
@@ -436,10 +643,26 @@ impl Parser<'_> {
         })
     }
 
+    /// `derives Eq, Show`, after a type's name and parameters.
+    fn derives(&mut self) -> PResult<Vec<(String, Span)>> {
+        let mut out = Vec::new();
+        if matches!(self.peek(), Tok::Lower(w) if w == "derives") {
+            self.bump();
+            loop {
+                out.push(self.upper("a trait to derive (Eq, Ord or Show)")?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn struct_decl(&mut self) -> PResult<StructDecl> {
         let span = self.expect(Tok::Struct, "'struct'")?;
         let (name, _) = self.upper("a struct name")?;
         let generics = self.generics()?;
+        let derives = self.derives()?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut fields = Vec::new();
         self.skip_separators();
@@ -463,6 +686,7 @@ impl Parser<'_> {
             public: false,
             package: String::new(),
             generics,
+            derives,
             fields,
             span,
         })
@@ -472,6 +696,7 @@ impl Parser<'_> {
         let span = self.expect(Tok::Enum, "'enum'")?;
         let (name, _) = self.upper("an enum name")?;
         let generics = self.generics()?;
+        let derives = self.derives()?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut variants = Vec::new();
         self.skip_separators();
@@ -512,25 +737,59 @@ impl Parser<'_> {
             public: false,
             package: String::new(),
             generics,
+            derives,
             variants,
             span,
         })
     }
 
     fn fn_decl(&mut self) -> PResult<FnDecl> {
+        self.fn_decl_in(None, false)
+    }
+
+    /// A function; in an `impl` or a trait, a method of `self_ty`, whose
+    /// first parameter may be `self` and whose types may say `Self`. In a
+    /// trait, the body may be left out.
+    fn fn_decl_in(&mut self, self_ty: Option<&TypeExpr>, in_trait: bool) -> PResult<FnDecl> {
         let span = self.span();
         let public = self.eat(&Tok::Pub);
         self.expect(Tok::Fn, "'fn'")?;
         let (name, _) = self.lower("a function name")?;
-        let (generics, effect_params) = self.fn_generics()?;
+        let (generics, bounds, effect_params) = self.fn_generics()?;
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
         // `where` clauses on parameters and on the return type come first.
         let mut param_contracts = Vec::new();
         while self.peek() != &Tok::RParen {
+            if let (Some(st), Tok::Lower(w)) = (self_ty, self.peek())
+                && w == "self"
+                && params.is_empty()
+                && self.peek_at(1) != &Tok::Colon
+            {
+                let pspan = self.bump().span;
+                params.push(Param {
+                    name: "self".to_string(),
+                    ty: st.clone(),
+                    span: pspan,
+                });
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+                continue;
+            }
             let (pname, pspan) = self.binding("a parameter name")?;
+            if pname == "self" {
+                return Err(CompileError::new(
+                    pspan,
+                    "`self` is the first parameter of a method in an `impl` or a trait",
+                ));
+            }
             self.expect(Tok::Colon, "':'")?;
             let ty = self.ty()?;
+            let ty = match self_ty {
+                Some(st) if !in_trait => ty.replace_self(st),
+                _ => ty,
+            };
             if self.peek() == &Tok::Where {
                 let span = self.bump().span;
                 let c = self.contract(ContractKind::Requires, span, Some(params.len() + 1))?;
@@ -550,6 +809,10 @@ impl Parser<'_> {
             Some(self.ty()?)
         } else {
             None
+        };
+        let ret = match (ret, self_ty) {
+            (Some(r), Some(st)) if !in_trait => Some(r.replace_self(st)),
+            (r, _) => r,
         };
         if ret.is_some() && self.peek() == &Tok::Where {
             let span = self.bump().span;
@@ -596,6 +859,11 @@ impl Parser<'_> {
         let body = if self.eat(&Tok::Assign) {
             self.skip_semis();
             self.expr()?
+        } else if in_trait && matches!(self.peek(), Tok::Semi | Tok::RBrace) {
+            Expr {
+                span,
+                kind: ExprKind::Hole(TRAIT_NO_BODY.to_string()),
+            }
         } else {
             let block = self.block()?;
             Expr {
@@ -606,8 +874,11 @@ impl Parser<'_> {
         Ok(FnDecl {
             package: String::new(),
             prelude: false,
+            allow: Vec::new(),
             name,
             generics,
+            bounds,
+            owner: None,
             effect_params,
             public,
             params,
@@ -626,11 +897,50 @@ impl Parser<'_> {
         let span = self.expect(Tok::LBrace, "'{'")?;
         // Inside braces, struct literals are allowed again.
         let saved = std::mem::replace(&mut self.no_struct, false);
+        let block = self.block_rest(span);
+        self.no_struct = saved;
+        block
+    }
+
+    /// The statements of a block up to its `}`, which it consumes.
+    ///
+    /// `let (a, b) = e` followed by the statements `rest` is
+    /// `match e { (a, b) => { rest } }`, the value of the block.
+    fn block_rest(&mut self, span: Span) -> PResult<Block> {
         let mut stmts = Vec::new();
         self.skip_semis();
         while self.peek() != &Tok::RBrace {
             if self.peek() == &Tok::Eof {
                 return Err(self.unexpected("'}'"));
+            }
+            if self.peek() == &Tok::Let && self.peek_at(1) == &Tok::LParen {
+                let let_span = self.bump().span;
+                let pat = self.pattern()?;
+                self.expect(Tok::Assign, "'='")?;
+                let value = self.expr()?;
+                if !matches!(self.peek(), Tok::Semi | Tok::RBrace) {
+                    return Err(self.unexpected("a new line or ';'"));
+                }
+                let rest = self.block_rest(let_span)?;
+                let body = Expr {
+                    kind: ExprKind::Block(rest),
+                    span: let_span,
+                };
+                let arm = Arm {
+                    pat,
+                    guard: None,
+                    body,
+                    span: let_span,
+                };
+                let tail = Expr {
+                    kind: ExprKind::Match(Box::new(value), vec![arm]),
+                    span: let_span,
+                };
+                return Ok(Block {
+                    stmts,
+                    tail: Some(Box::new(tail)),
+                    span,
+                });
             }
             stmts.push(self.stmt()?);
             if !matches!(self.peek(), Tok::Semi | Tok::RBrace) {
@@ -639,7 +949,6 @@ impl Parser<'_> {
             self.skip_semis();
         }
         self.bump();
-        self.no_struct = saved;
         let tail = match stmts.last() {
             Some(Stmt::Expr(_)) => match stmts.pop() {
                 Some(Stmt::Expr(e)) => Some(Box::new(e)),
@@ -723,7 +1032,7 @@ impl Parser<'_> {
     /// `Some(x)`; any other right side is a function value applied to `x`.
     /// The lowest precedence: `a + b |> f` is `f(a + b)`.
     fn pipe(&mut self) -> PResult<Expr> {
-        let mut lhs = self.binary(0)?;
+        let mut lhs = self.range()?;
         while self.peek() == &Tok::Pipe {
             self.bump();
             let rhs = self.binary(0)?;
@@ -740,6 +1049,39 @@ impl Parser<'_> {
             lhs = Expr { kind, span };
         }
         Ok(lhs)
+    }
+
+    /// `a..b`, the Ints from `a` up to `b` (not included), is the prelude's
+    /// `Range { start: a, end: b }`; `a..=b` includes `b`.
+    fn range(&mut self) -> PResult<Expr> {
+        let start = self.binary(0)?;
+        let inclusive = match self.peek() {
+            Tok::DotDot => false,
+            Tok::DotDotEq => true,
+            _ => return Ok(start),
+        };
+        let span = self.bump().span;
+        let mut end = self.binary(0)?;
+        if inclusive {
+            let one = Expr {
+                kind: ExprKind::Int(1),
+                span,
+            };
+            end = Expr {
+                kind: ExprKind::Binary(BinOp::Add, Box::new(end), Box::new(one)),
+                span,
+            };
+        }
+        Ok(Expr {
+            kind: ExprKind::StructLit(
+                "Range".to_string(),
+                vec![
+                    ("start".to_string(), start, span),
+                    ("end".to_string(), end, span),
+                ],
+            ),
+            span,
+        })
     }
 
     fn expr_no_struct(&mut self) -> PResult<Expr> {
@@ -816,6 +1158,21 @@ impl Parser<'_> {
                 continue;
             }
             let span = self.bump().span;
+            // `t.0`, and `t.0.1`, which lexes as `t`, `.`, `0.1`.
+            if let Tok::Int(_) | Tok::Float(_) = self.peek() {
+                let token = &self.tokens[self.pos];
+                let text = self.src[token.start..token.end].to_string();
+                if text.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                    self.bump();
+                    for index in text.split('.') {
+                        e = Expr {
+                            kind: ExprKind::Field(Box::new(e), index.to_string()),
+                            span,
+                        };
+                    }
+                    continue;
+                }
+            }
             let (field, _) = self.lower("a field or method name")?;
             e = if self.peek() == &Tok::LParen {
                 let args = self.args()?;
@@ -980,13 +1337,42 @@ impl Parser<'_> {
                     ExprKind::Unit
                 } else {
                     let saved = std::mem::replace(&mut self.no_struct, false);
-                    let e = self.expr()?;
+                    let mut items = vec![self.expr()?];
+                    while self.eat(&Tok::Comma) {
+                        if self.peek() == &Tok::RParen {
+                            break;
+                        }
+                        items.push(self.expr()?);
+                    }
                     self.no_struct = saved;
                     self.expect(Tok::RParen, "')'")?;
-                    return Ok(e);
+                    if items.len() == 1 {
+                        return Ok(items.pop().expect("one expression"));
+                    }
+                    ExprKind::Ctor(tuple_name(items.len(), span)?, items)
                 }
             }
             Tok::LBrace => ExprKind::Block(self.block()?),
+            // `[a, b, c]` is `Cons(a, Cons(b, Cons(c, Nil)))`.
+            Tok::LBracket => {
+                self.bump();
+                let saved = std::mem::replace(&mut self.no_struct, false);
+                let mut items = Vec::new();
+                while self.peek() != &Tok::RBracket {
+                    items.push(self.expr()?);
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.no_struct = saved;
+                self.expect(Tok::RBracket, "']'")?;
+                let mut list = ExprKind::Ctor("Nil".into(), Vec::new());
+                for item in items.into_iter().rev() {
+                    let rest = Expr { kind: list, span };
+                    list = ExprKind::Ctor("Cons".into(), vec![item, rest]);
+                }
+                list
+            }
             Tok::School => {
                 self.bump();
                 let body_span = self.span();
@@ -1009,18 +1395,47 @@ impl Parser<'_> {
             Tok::While => {
                 self.bump();
                 let cond = self.expr_no_struct()?;
-                ExprKind::While(Box::new(cond), self.block()?)
+                // `invariant` and `decreases` clauses, each may be on a line of its
+                // own, and so may the `{` after them.
+                let mut contracts = Vec::new();
+                loop {
+                    if self.peek() == &Tok::Semi {
+                        let next = self.peek_past_semis();
+                        let continues = matches!(next, Tok::Invariant | Tok::Decreases)
+                            || (next == &Tok::LBrace && !contracts.is_empty());
+                        if !continues {
+                            break;
+                        }
+                        self.skip_semis();
+                    }
+                    let kind = match self.peek() {
+                        Tok::Invariant => ContractKind::Invariant,
+                        Tok::Decreases => ContractKind::Decreases,
+                        _ => break,
+                    };
+                    let span = self.bump().span;
+                    contracts.push(self.contract(kind, span, None)?);
+                }
+                ExprKind::While(Box::new(cond), contracts, self.block()?)
             }
             Tok::For => {
                 self.bump();
-                let (var, _) = self.binding("a variable name")?;
+                let pat = self.pattern()?;
                 self.expect(Tok::In, "'in'")?;
                 let iter = self.expr_no_struct()?;
-                ExprKind::For(var, Box::new(iter), self.block()?)
+                ExprKind::For(pat, Box::new(iter), self.block()?)
             }
             Tok::Hole(name) => {
                 self.bump();
                 ExprKind::Hole(name)
+            }
+            Tok::Break => {
+                self.bump();
+                ExprKind::Break
+            }
+            Tok::Continue => {
+                self.bump();
+                ExprKind::Continue
             }
             Tok::Return => {
                 self.bump();
@@ -1236,6 +1651,22 @@ impl Parser<'_> {
                 self.bump();
                 self.ctor_pattern(name)?
             }
+            // `(a, b)`: a tuple; `(p)` is `p`.
+            Tok::LParen => {
+                self.bump();
+                let mut items = vec![self.pattern()?];
+                while self.eat(&Tok::Comma) {
+                    if self.peek() == &Tok::RParen {
+                        break;
+                    }
+                    items.push(self.pattern()?);
+                }
+                self.expect(Tok::RParen, "')'")?;
+                if items.len() == 1 {
+                    return Ok(items.pop().expect("one pattern"));
+                }
+                PatternKind::Ctor(tuple_name(items.len(), span)?, items)
+            }
             _ => return Err(self.unexpected("a pattern")),
         };
         Ok(Pattern { kind, span })
@@ -1255,6 +1686,23 @@ impl Parser<'_> {
         }
         Ok(PatternKind::Ctor(name, subs))
     }
+}
+
+/// The most elements a tuple may have.
+pub const MAX_TUPLE: usize = 6;
+
+/// The prelude enum behind tuples of `n` elements: `(A, B)` is `Tuple2[A, B]`,
+/// and `(a, b)` is `Tuple2(a, b)`.
+fn tuple_name(n: usize, span: Span) -> PResult<String> {
+    if n > MAX_TUPLE {
+        return Err(CompileError::new(
+            span,
+            format!(
+                "a tuple has at most {MAX_TUPLE} elements; use a struct, whose fields have names"
+            ),
+        ));
+    }
+    Ok(format!("Tuple{n}"))
 }
 
 fn binop(tok: &Tok) -> Option<(BinOp, u8)> {

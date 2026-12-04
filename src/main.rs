@@ -5,13 +5,30 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage:
-  ayu build <program> [-o <out.wasm>] [--no-trace]
-  ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map]
+  ayu build <program> [-o <out.wasm>] [--no-trace] [--verify]
+                                                (--verify: leave out the contract checks
+                                                 that `ayu check --verify` proves)
+  ayu build <program> --target web [-o <dir>]  (a page: <dir>/index.html, ayu.js, the module)
+  ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map] [--verify]
                                                 (function defaults to `main`)
+          [--record[=file.ayurec]]              (record the run, to replay it exactly)
+          [-- program args...]                  (what `args()` returns)
+  ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
+                                                (replay a recorded run, without the network)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
                                                 (run the program's `test` blocks)
-  ayu check <program> [--json]                  (type-check, and report typed holes)
+  ayu check <program> [--json] [--verify]       (type-check, and report typed holes;
+                                                 --verify proves contracts with Z3)
   ayu caps <program>                            (capabilities of every function)
+  ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
+                                                 fixes; the program defaults to `.`)
+  ayu fill <program> [--tries N]                (have a model fill in the holes until the
+                                                 code compiles and its contracts are proved;
+                                                 runs $AYU_FILL_CMD, e.g. `claude -p`, with
+                                                 the prompt on stdin; 3 tries per hole)
+  ayu fmt [--check] [path...]                   (format .ayu files in place; directories
+                                                 recursively, `.` by default; --check only
+                                                 lists the files that would change)
   ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                  fetch them, and write ayu.lock)
 
@@ -38,16 +55,37 @@ fn real_main() -> Result<()> {
     }
     match args.first().map(String::as_str) {
         Some("build") => {
-            let (flags, rest) = split_flags(&args[1..]);
+            // `--target web` is one flag.
+            let mut joined = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                match (a.as_str(), it.clone().next()) {
+                    ("--target", Some(t)) => {
+                        joined.push(format!("--target={t}"));
+                        it.next();
+                    }
+                    _ => joined.push(a.clone()),
+                }
+            }
+            let (flags, rest) = split_flags(&joined);
             let mut trace = true;
+            let mut web = false;
+            let mut verify = false;
             for f in flags {
                 match f.as_str() {
                     "--no-trace" => trace = false,
+                    "--target=web" => web = true,
+                    "--target=wasi" => web = false,
+                    "--verify" => verify = true,
                     _ => bail!("unknown flag {f}\n{USAGE}"),
                 }
             }
             let (input, rest) = rest.split_first().context(USAGE)?;
             let output = match rest {
+                [] if web => {
+                    let stem = Path::new(input).with_extension("");
+                    PathBuf::from(format!("{}-web", stem.display()))
+                }
                 [] => Path::new(input).with_extension("wasm"),
                 [flag, out] if flag == "-o" => PathBuf::from(out),
                 _ => bail!("{USAGE}"),
@@ -55,26 +93,101 @@ fn real_main() -> Result<()> {
             let wasm = compile_file(
                 input,
                 codegen::Options {
-                    trace,
+                    // Pages do not trace yet.
+                    trace: trace && !web,
                     ..codegen::Options::default()
                 },
+                verify,
             )?;
+            if web {
+                ayu::web::check(&wasm).map_err(|e| anyhow::anyhow!("{input}: {e}"))?;
+                let name = Path::new(input)
+                    .file_stem()
+                    .map_or("main".into(), |s| s.to_string_lossy().into_owned());
+                ayu::web::write(&output, &name, &wasm)
+                    .with_context(|| format!("writing {}", output.display()))?;
+                eprintln!(
+                    "web: {}/index.html runs `main`; serve the directory (e.g. `python3 -m http.server -d {}`) and open it",
+                    output.display(),
+                    output.display()
+                );
+                return Ok(());
+            }
             std::fs::write(&output, wasm)
                 .with_context(|| format!("writing {}", output.display()))?;
             Ok(())
         }
+        Some("fmt") => {
+            let check = args[1..].iter().any(|a| a == "--check");
+            let mut paths: Vec<PathBuf> = args[1..]
+                .iter()
+                .filter(|a| *a != "--check")
+                .map(PathBuf::from)
+                .collect();
+            if paths.is_empty() {
+                paths.push(PathBuf::from("."));
+            }
+            let mut files = Vec::new();
+            for p in &paths {
+                ayu_files(p, &mut files)?;
+            }
+            let mut changed = 0;
+            for file in &files {
+                let src = std::fs::read_to_string(file)
+                    .with_context(|| format!("reading {}", file.display()))?;
+                let out = ayu::fmt::format(&src).map_err(|e| {
+                    anyhow::anyhow!(
+                        "{}:{}:{}: {}",
+                        file.display(),
+                        e.span.line,
+                        e.span.col,
+                        e.message
+                    )
+                })?;
+                if out != src {
+                    changed += 1;
+                    println!("{}", file.display());
+                    if !check {
+                        std::fs::write(file, out)
+                            .with_context(|| format!("writing {}", file.display()))?;
+                    }
+                }
+            }
+            if check && changed > 0 {
+                bail!("{changed} file(s) are not formatted; run `ayu fmt`");
+            }
+            Ok(())
+        }
         Some("check") => {
-            let (input, json) = match &args[1..] {
-                [input] => (input, false),
-                [input, flag] if flag == "--json" => (input, true),
-                [flag, input] if flag == "--json" => (input, true),
-                _ => bail!("{USAGE}"),
+            let mut json = false;
+            let mut verify = false;
+            let mut inputs = Vec::new();
+            for a in &args[1..] {
+                match a.as_str() {
+                    "--json" => json = true,
+                    "--verify" => verify = true,
+                    _ => inputs.push(a),
+                }
+            }
+            let [input] = inputs[..] else {
+                bail!("{USAGE}")
             };
             let mut files = Vec::new();
             let result = ayu::check_path(Path::new(input), ayu::Mode::Test, &mut files);
             if json {
-                print!("{}", ayu::holes::json(input, &result));
-                if result.is_err() {
+                let goals = match (&result, verify) {
+                    (Ok(program), true) => Some(ayu::verify::verify(program)),
+                    _ => None,
+                };
+                print!("{}", ayu::holes::json_with(input, &result, goals.as_ref()));
+                let failed = match &goals {
+                    Some(Ok(goals)) => goals
+                        .iter()
+                        .any(|g| matches!(g.outcome, ayu::verify::Outcome::Refuted(_))),
+                    Some(Err(_)) => true,
+                    None => false,
+                };
+                if result.is_err() || failed {
                     ayu::runtime::finish_compile_cache();
                     std::process::exit(1);
                 }
@@ -83,6 +196,13 @@ fn real_main() -> Result<()> {
             let program =
                 result.map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
             print!("{}", ayu::holes::report(&program, input));
+            if verify {
+                let goals = ayu::verify::verify(&program).map_err(|e| anyhow::anyhow!(e))?;
+                let failed = report_goals(&files, &goals);
+                if failed > 0 {
+                    bail!("{failed} contract goal(s) might not hold");
+                }
+            }
             if program.holes.is_empty() {
                 println!("{input}: ok");
             } else {
@@ -203,6 +323,113 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
+        Some("lint") => {
+            let mut fix = false;
+            let mut json = false;
+            let mut inputs = Vec::new();
+            for a in &args[1..] {
+                match a.as_str() {
+                    "--fix" => fix = true,
+                    "--json" => json = true,
+                    _ => inputs.push(a.as_str()),
+                }
+            }
+            let input = match inputs[..] {
+                [] => ".",
+                [one] => one,
+                _ => bail!("{USAGE}"),
+            };
+            let findings = ayu::lint::lint(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+            let denied = findings
+                .iter()
+                .filter(|f| f.level == ayu::lint::Level::Deny)
+                .count();
+            if json {
+                print!("{}", ayu::lint::json(&findings));
+            } else {
+                for f in &findings {
+                    let level = match f.level {
+                        ayu::lint::Level::Deny => "error",
+                        _ => "warning",
+                    };
+                    let fix = match &f.fix {
+                        Some((what, _)) if !fix => format!(" (fix: {what})"),
+                        _ => String::new(),
+                    };
+                    println!(
+                        "{}:{}:{}: {level}[{} {}]: {}{fix}",
+                        f.file.display(),
+                        f.span.line,
+                        f.span.col,
+                        f.rule.code,
+                        f.rule.name.replace('_', "-"),
+                        f.message
+                    );
+                }
+            }
+            if fix {
+                // A fix can make another possible (a callee drops a
+                // capability, so its callers can too): until none is left.
+                let mut total = 0;
+                let mut findings = findings;
+                for _ in 0..10 {
+                    let n = ayu::lint::fix(&findings).map_err(|e| anyhow::anyhow!(e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    findings = ayu::lint::lint(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+                }
+                eprintln!("fixed {total} finding(s)");
+                return Ok(());
+            }
+            if !json && !findings.is_empty() {
+                eprintln!(
+                    "{} finding(s); `ayu lint --fix` fixes {}",
+                    findings.len(),
+                    findings.iter().filter(|f| f.fix.is_some()).count()
+                );
+            }
+            if denied > 0 {
+                bail!("{denied} finding(s) at level deny");
+            }
+            Ok(())
+        }
+        Some("fill") => {
+            let mut tries = 3;
+            let mut inputs = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                if a == "--tries" {
+                    tries = it
+                        .next()
+                        .and_then(|n| n.parse().ok())
+                        .filter(|n| *n > 0)
+                        .context("--tries needs a positive number")?;
+                } else {
+                    inputs.push(a);
+                }
+            }
+            let [input] = inputs[..] else {
+                bail!("{USAGE}")
+            };
+            let cmd = std::env::var("AYU_FILL_CMD").map_err(|_| {
+                anyhow::anyhow!(
+                    "set AYU_FILL_CMD to a command that reads a prompt on stdin and prints the code, e.g. `claude -p`"
+                )
+            })?;
+            let mut model = |prompt: &str| run_model(&cmd, prompt);
+            let filled = ayu::fill::fill(Path::new(input), tries, &mut model, &mut |m| {
+                eprintln!("{m}")
+            })
+            .map_err(|e| anyhow::anyhow!(e))?;
+            if filled.is_empty() {
+                println!("{input}: no holes to fill");
+            } else {
+                println!("{input}: filled {} hole(s)", filled.len());
+            }
+            Ok(())
+        }
         Some("caps") => {
             let [_, input] = args.as_slice() else {
                 bail!("{USAGE}")
@@ -211,14 +438,25 @@ fn real_main() -> Result<()> {
             print!("{}", ayu::caps::report(&program));
             Ok(())
         }
-        Some("run") => {
-            let (flags, rest) = split_flags(&args[1..]);
+        Some(cmd @ ("run" | "replay")) => {
+            let replaying = cmd == "replay";
+            // After `--`: the program's own arguments.
+            let (ours, program_args) = match args[1..].iter().position(|a| a == "--") {
+                Some(i) if !replaying => (&args[1..1 + i], args[2 + i..].to_vec()),
+                _ => (&args[1..], Vec::new()),
+            };
+            let (flags, rest) = split_flags(ours);
             let mut trace_file = None;
             let mut profile_file = None;
             let mut perf_map = false;
+            let mut record = None;
+            let mut verify = false;
             for f in flags {
                 match f.split_once('=') {
+                    None if f == "--record" && !replaying => record = Some(None),
+                    Some(("--record", file)) if !replaying => record = Some(Some(file.to_string())),
                     None if f == "--perf-map" => perf_map = true,
+                    None if f == "--verify" && !replaying => verify = true,
                     None if f == "--trace" => trace_file = Some("trace.json".to_string()),
                     Some(("--trace", file)) => trace_file = Some(file.to_string()),
                     None if f == "--profile" => profile_file = Some("profile.folded".to_string()),
@@ -229,23 +467,69 @@ fn real_main() -> Result<()> {
             let otlp = ayu::trace::otlp_endpoint();
             let tracing = trace_file.is_some() || profile_file.is_some() || otlp.is_some();
             let (input, rest) = rest.split_first().context(USAGE)?;
-            let (name, int_args) = match rest.split_first() {
-                Some((name, rest)) => (name.as_str(), rest),
-                None => ("main", rest),
+            // What to run: a program, or the module a recording holds.
+            let (wasm, name, int_args, replay, record_file) = if replaying {
+                if !rest.is_empty() {
+                    bail!("{USAGE}");
+                }
+                let (replay, header) =
+                    ayu::replay::Replay::load(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+                let r = std::sync::Arc::new(replay);
+                (header.wasm, header.entry, header.args, Some(r), None)
+            } else {
+                let (name, int_args) = match rest.split_first() {
+                    Some((name, rest)) => (name.clone(), rest),
+                    None => ("main".to_string(), rest),
+                };
+                let int_args = int_args
+                    .iter()
+                    .map(|a| {
+                        a.parse::<i64>()
+                            .with_context(|| format!("not an integer: {a}"))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let options = codegen::Options {
+                    record: record.is_some(),
+                    ..codegen::Options::default()
+                };
+                let wasm = compile_file(input, options, verify)?;
+                match record {
+                    None => (wasm, name, int_args, None, None),
+                    Some(file) => {
+                        let file = file
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| Path::new(input).with_extension("ayurec"));
+                        let header = ayu::replay::Header {
+                            wasm: wasm.clone(),
+                            entry: name.clone(),
+                            args: int_args.clone(),
+                        };
+                        let r = ayu::replay::Replay::record(&file, &header)
+                            .with_context(|| format!("writing {}", file.display()))?;
+                        let r = std::sync::Arc::new(r);
+                        ayu::replay::Replay::keep_flushed(&r);
+                        // ^C ends a recorded server: keep what was recorded.
+                        let (on_stop, shown) = (r.clone(), file.display().to_string());
+                        let _ = ctrlc::set_handler(move || {
+                            on_stop.flush();
+                            eprintln!(
+                                "\nrecording: stopped; {} events written to {shown}; `ayu replay {shown}` runs it again up to here",
+                                on_stop.events()
+                            );
+                            std::process::exit(130);
+                        });
+                        (wasm, name, int_args, Some(r), Some(file))
+                    }
+                }
             };
-            let int_args = int_args
-                .iter()
-                .map(|a| {
-                    a.parse::<i64>()
-                        .with_context(|| format!("not an integer: {a}"))
-                })
-                .collect::<Result<Vec<_>>>()?;
-            let wasm = compile_file(input, codegen::Options::default())?;
+            let name = name.as_str();
             let options = ayu::runtime::RunOptions {
                 echo: true,
                 trace: tracing,
                 perf_map,
                 seed: None,
+                replay: replay.clone(),
+                args: std::sync::Arc::new(program_args),
             };
             if perf_map {
                 eprintln!(
@@ -262,8 +546,35 @@ fn real_main() -> Result<()> {
                         (None, f.host, Some(f.message))
                     }
                 };
-            if let Some(v) = result {
+            if ayu::web::is_app(&wasm) {
+                eprintln!(
+                    "{input} is a web app: its page is drawn only in a browser. Build it with `ayu build {input} --target web`; `ayu test` runs its logic here"
+                );
+            } else if let Some(v) = result {
                 println!("=> {v}");
+            }
+            let mut failure = failure;
+            if let Some(r) = &replay {
+                if let Some(file) = &record_file {
+                    r.finish();
+                    eprintln!(
+                        "recording: {} events written to {}; `ayu replay {}` runs it again exactly",
+                        r.events(),
+                        file.display(),
+                        file.display()
+                    );
+                } else if failure
+                    .as_deref()
+                    .is_some_and(|m| m.contains(ayu::replay::END))
+                {
+                    failure = None;
+                    eprintln!("replay: {} ({} events)", ayu::replay::END, r.events());
+                } else if failure.is_none() {
+                    eprintln!(
+                        "replay: {} events replayed; the run matched the recording",
+                        r.events()
+                    );
+                }
             }
             if let Some(rec) = &host.trace {
                 let sites = ayu::runtime::sites(&wasm);
@@ -315,8 +626,49 @@ fn load(input: &str, mode: ayu::Mode) -> Result<ayu::typeck::TProgram> {
         .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
 }
 
-fn compile_file(path: &str, options: codegen::Options) -> Result<Vec<u8>> {
-    let program = load(path, ayu::Mode::Build)?;
+/// Runs the model command `cmd` (with `sh -c`), the prompt on stdin;
+/// returns what it prints.
+fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", cmd])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("running `{cmd}`: {e}"))?;
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(prompt.as_bytes())
+        .map_err(|e| format!("writing to `{cmd}`: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("running `{cmd}`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("`{cmd}` failed ({})", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Compiles the program at `path`. With `verify`, the contract checks that
+/// `ayu check --verify` proves are left out.
+fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<Vec<u8>> {
+    let program = if verify {
+        let mut files = Vec::new();
+        let mut outcome = Ok((0, 0));
+        let program = ayu::check_path_with(Path::new(path), ayu::Mode::Build, &mut files, |p| {
+            outcome = ayu::verify::verify(p).map(|goals| ayu::verify::erase_proved(p, &goals));
+        })
+        .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
+        let (erased, all) = outcome.map_err(|e| anyhow::anyhow!(e))?;
+        eprintln!(
+            "verify: {erased} of {all} contract check(s) proved and left out (`ayu check --verify {path}` lists the rest)"
+        );
+        program
+    } else {
+        load(path, ayu::Mode::Build)?
+    };
     for h in &program.holes {
         eprintln!(
             "warning: {path}:{}:{}: unfinished hole ?{} (the program stops if it is reached; see `ayu check {path}`)",
@@ -324,4 +676,67 @@ fn compile_file(path: &str, options: codegen::Options) -> Result<Vec<u8>> {
         );
     }
     Ok(ayu::generate_with(&program, options))
+}
+
+/// The .ayu files at `path`: the file itself, or those in the directory and
+/// below it, leaving out hidden directories and `target`.
+/// Prints each contract goal and what became of it; returns how many might fail.
+fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
+    use ayu::verify::Outcome;
+    let mut failed = 0;
+    let mut overflow = 0;
+    for g in goals {
+        if g.overflow && g.outcome == Outcome::Proved {
+            overflow += 1;
+            continue;
+        }
+        let at = match files.get(g.span.file as usize) {
+            Some(f) => format!("{}:{}:{}", f.display(), g.span.line, g.span.col),
+            None => format!("{}:{}", g.span.line, g.span.col),
+        };
+        match &g.outcome {
+            Outcome::Proved => println!("{at}: proved: {} ({})", g.what, g.func),
+            Outcome::Refuted(values) => {
+                failed += 1;
+                let values: Vec<String> =
+                    values.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+                let with = if values.is_empty() {
+                    String::new()
+                } else {
+                    format!(", e.g. when {}", values.join(", "))
+                };
+                println!("{at}: might fail: {} ({}){with}", g.what, g.func);
+            }
+            Outcome::Unchecked(why) => {
+                println!("{at}: not checked: {} ({}): {why}", g.what, g.func)
+            }
+        }
+    }
+    if overflow > 0 {
+        println!("proved: {overflow} operation(s) do not overflow");
+    }
+    failed
+}
+
+fn ayu_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    if !path.is_dir() {
+        out.push(path.to_path_buf());
+        return Ok(());
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(path)
+        .with_context(|| format!("reading {}", path.display()))?
+        .map(|e| e.map(|e| e.path()))
+        .collect::<std::io::Result<_>>()?;
+    entries.sort();
+    for p in entries {
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if p.is_dir() {
+            if !name.starts_with('.') && name != "target" {
+                ayu_files(&p, out)?;
+            }
+        } else if name.ends_with(".ayu") {
+            out.push(p);
+        }
+    }
+    Ok(())
 }

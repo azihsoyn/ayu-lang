@@ -1837,6 +1837,13 @@ shows what makes the language different. The features are then deepened afterwar
      - remaining: a `Js` capability, commands and subscriptions, keyed children, and a
        model of waiting that suits the main thread.
 14. **Proofs.** Theorems and tactics *(later)*.
+15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.
+    Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over
+    every Ayu file in the repository and over edge cases, and their output must match.
+     - done: the lexer (`selfhost/lexer`), token for token and error for error. It keeps a
+       Float literal's text, as Ayu cannot read a Float from text yet;
+     - remaining: the parser, the type checker, the code generator, and then the compiler
+       compiling itself.
 
 ## 15. Open questions
 

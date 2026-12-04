@@ -1,0 +1,17 @@
+// List lengths follow the list.
+// `1 + count(t)` cannot overflow: a list has fewer than 2^32 elements.
+// `short` fails for a list of two or more. Which one the solver picks depends
+// on its version, so the `.goals` file says only that it fails.
+
+fn count(xs: List[Int]) -> Int
+  ensures result == xs.len()
+= match xs {
+  Cons(_, t) => 1 + count(t),
+  Nil => 0,
+}
+fn push(x: Int, xs: List[Int]) -> List[Int]
+  ensures result.len() == xs.len() + 1
+= Cons(x, xs)
+fn short(xs: List[Int]) -> Int
+  ensures result < 2
+= xs.len()

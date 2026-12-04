@@ -1,0 +1,7 @@
+5:3: proved: ensures result.len() == name.len() + 7 (greet)
+6:3: proved: ensures result.starts_with("hello, ") (greet)
+9:3: proved: ensures result.len() >= 5 (label)
+12:3: proved: ensures result == (b == a) (same)
+15:3: proved: ensures result >= 0 (trimmed)
+19:3: might fail: ensures result != 6 (nonempty), e.g. when s = "a\" (x)"
+proved: 2 operation(s) do not overflow

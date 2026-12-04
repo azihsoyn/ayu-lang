@@ -1,0 +1,28 @@
+// The preludes contracts are known.
+// `filter` may drop elements: only `<=` is known.
+
+fn doubled(xs: List[Int]) -> List[Int]
+  ensures result.len() == xs.len()
+= xs.map(fn(x: Int) -> Int { x * 2 })
+fn snoc(xs: List[Int]) -> List[Int]
+  ensures result.len() == xs.len() + 1
+= xs.reverse().append(0)
+fn first(xs: List[Int]) -> Int
+  requires xs.len() > 0
+= match xs.get(0) {
+  Some(v) => v,
+  None => {
+    assert(false)
+    0
+  },
+}
+fn pairs(xs: List[Int], ys: List[Bool]) -> Int
+  requires xs.len() == ys.len()
+  ensures result == xs.len()
+= xs.zip(ys).len()
+fn words(s: String) -> Int
+  ensures result >= 1
+= s.split(" ").len()
+fn kept(xs: List[Int]) -> Int
+  ensures result == xs.len()
+= xs.filter(fn(x: Int) -> Bool { x > 0 }).len()

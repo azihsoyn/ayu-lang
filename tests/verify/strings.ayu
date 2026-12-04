@@ -1,0 +1,20 @@
+// Strings.
+// The counterexample is a string, written as Ayu writes it.
+
+fn greet(name: String) -> String
+  ensures result.len() == name.len() + 7
+  ensures result.starts_with("hello, ")
+= "hello, " + name
+fn label(n: Int, ok: Bool) -> String
+  ensures result.len() >= 5
+= "n=${n} ${ok}"
+fn same(a: String, b: String) -> Bool
+  ensures result == (b == a)
+= a == b
+fn trimmed(s: String) -> Int
+  ensures result >= 0
+= s.len() - s.trim().len()
+fn nonempty(s: String) -> Int
+  requires s == "a\" (x)"
+  ensures result != 6
+= s.len()

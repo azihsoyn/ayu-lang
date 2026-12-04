@@ -1,0 +1,7 @@
+5:3: proved: ensures result.len() == xs.len() (doubled)
+8:3: proved: ensures result.len() == xs.len() + 1 (snoc)
+15:5: proved: assert (first)
+21:3: proved: ensures result == xs.len() (pairs)
+24:3: proved: ensures result >= 1 (words)
+27:3: might fail: ensures result == xs.len() (kept), e.g. when xs = Cons(0, Nil)
+proved: 1 operation(s) do not overflow

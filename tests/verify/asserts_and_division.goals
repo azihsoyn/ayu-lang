@@ -1,0 +1,3 @@
+6:3: might fail: assert (half), e.g. when x = -1
+11:3: proved: assert (ratio)
+proved: 1 operation(s) do not overflow

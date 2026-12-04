@@ -1,0 +1,1531 @@
+// Ayu's parser, written in Ayu: what `src/parser.rs` does, tree for tree
+// and error for error (`tests/selfhost.rs` holds the two to that).
+//
+// So far it parses functions, tests and imports, and every expression,
+// pattern and type; `struct`, `enum`, `trait` and `impl` come next.
+//
+// The parser has no state to change: each function takes the position of
+// the token it starts at and gives back what it parsed with the position
+// after it. `ns` ("no struct") is set in `if` and `while` conditions and
+// `match` scrutinees, where `Name {` starts the body, not a struct literal.
+
+import "lexer"
+
+pub struct ParseError {
+  line: Int
+  col: Int
+  message: String
+}
+
+// What does not change while a file is parsed.
+struct Cx {
+  ts: Array[lexer.Token]
+  src: String
+  // Imported packages: the name the file uses -> the import path.
+  packages: Map[String, String]
+}
+
+// The most elements a tuple may have.
+fn max_tuple() -> Int = 6
+
+// The most capability variables a function may have.
+fn max_effect_vars() -> Int = 7
+
+// ------------------------------------------------------------ tokens
+
+fn tok(c: Cx, i: Int) -> lexer.Tok {
+  let last = c.ts.len() - 1
+  c.ts.at(if i < last { i } else { last }).tok
+}
+
+fn span(c: Cx, i: Int) -> Span {
+  let last = c.ts.len() - 1
+  let t = c.ts.at(if i < last { i } else { last })
+  Span { line: t.line, col: t.col }
+}
+
+fn punct(c: Cx, i: Int, p: String) -> Bool = match tok(c, i) {
+  lexer.Punct(q) => q == p,
+  _ => false,
+}
+
+fn kw(c: Cx, i: Int, k: String) -> Bool = match tok(c, i) {
+  lexer.Keyword(w) => w == k,
+  _ => false,
+}
+
+// A name that is a keyword only where it stands: `import`, `as`, `test`, ...
+fn word(c: Cx, i: Int, w: String) -> Bool = match tok(c, i) {
+  lexer.Lower(x) => x == w,
+  _ => false,
+}
+
+fn is_lower(c: Cx, i: Int) -> Bool = match tok(c, i) {
+  lexer.Lower(_) => true,
+  _ => false,
+}
+
+fn is_upper(c: Cx, i: Int) -> Bool = match tok(c, i) {
+  lexer.Upper(_) => true,
+  _ => false,
+}
+
+fn at_eof(c: Cx, i: Int) -> Bool = match tok(c, i) {
+  lexer.Eof => true,
+  _ => false,
+}
+
+fn semi(c: Cx, i: Int) -> Bool = punct(c, i, ";")
+
+// The end of an element in braces: a new line, `,` or the `}`.
+fn ends_element(c: Cx, i: Int) -> Bool = semi(c, i) || punct(c, i, ",") || punct(c, i, "}")
+
+fn skip_semis(c: Cx, i: Int) -> Int {
+  var j = i
+  while semi(c, j) {
+    j = j + 1
+  }
+  j
+}
+
+// Skips separators (new lines, `;` and `,`) between elements in braces.
+fn skip_separators(c: Cx, i: Int) -> Int {
+  var j = i
+  while semi(c, j) || punct(c, j, ",") {
+    j = j + 1
+  }
+  j
+}
+
+fn fail[T](s: Span, message: String) -> Result[T, ParseError] =
+  Err(ParseError { line: s.line, col: s.col, message: message })
+
+fn unexpected[T](c: Cx, i: Int, what: String) -> Result[T, ParseError] =
+  fail(span(c, i), "expected ${what}, found ${found(c, i)}")
+
+// The token at `i` as an error message shows it.
+fn found(c: Cx, i: Int) -> String = match tok(c, i) {
+  // As written: `1e5`, `1_000.5`.
+  lexer.Real(_) => "float ${c.src.slice(c.ts.at(i).start, c.ts.at(i).end)}",
+  t => describe(t),
+}
+
+fn expect(c: Cx, i: Int, p: String, what: String) -> Result[Int, ParseError] =
+  if punct(c, i, p) {
+    Ok(i + 1)
+  } else {
+    unexpected(c, i, what)
+  }
+
+fn expect_kw(c: Cx, i: Int, k: String, what: String) -> Result[Int, ParseError] =
+  if kw(c, i, k) {
+    Ok(i + 1)
+  } else {
+    unexpected(c, i, what)
+  }
+
+fn lower(c: Cx, i: Int, what: String) -> Result[(String, Int), ParseError] = match tok(c, i) {
+  lexer.Lower(name) => Ok((name, i + 1)),
+  _ => unexpected(c, i, what),
+}
+
+fn upper(c: Cx, i: Int, what: String) -> Result[(String, Int), ParseError] = match tok(c, i) {
+  lexer.Upper(name) => Ok((name, i + 1)),
+  _ => unexpected(c, i, what),
+}
+
+// A name for a new variable, which may not hide an imported package.
+fn binding(c: Cx, i: Int, what: String) -> Result[(String, Int), ParseError] {
+  let (name, j) = lower(c, i, what)?
+  match c.packages.get(name) {
+    Some(_) => fail(span(c, i), "'${name}' is an imported package; choose another name"),
+    None => Ok((name, j)),
+  }
+}
+
+// At `name.` where `name` is an imported package: its import path, and the
+// position after the dot.
+fn package_prefix(c: Cx, i: Int) -> Option[(String, Int)] = match tok(c, i) {
+  lexer.Lower(name) => match c.packages.get(name) {
+    Some(path) => if punct(c, i + 1, ".") {
+      Some((path, i + 2))
+    } else {
+      None
+    },
+    None => None,
+  },
+  _ => None,
+}
+
+fn has(xs: Array[String], x: String) -> Bool {
+  var k = 0
+  while k < xs.len() {
+    if xs.at(k) == x {
+      return true
+    }
+    k = k + 1
+  }
+  false
+}
+
+// ----------------------------------------------------- how tokens read
+
+// A token as `src/parser.rs` names it in "expected ..., found ...".
+fn describe(t: lexer.Tok) -> String = match t {
+  lexer.Num(n) => "integer ${n}",
+  lexer.Real(x) => "float ${x}",
+  lexer.Ch(ch) => "character ${char_debug(ch)}",
+  lexer.Lower(s) => "'${s}'",
+  lexer.Upper(s) => "'${s}'",
+  lexer.Hole(s) => "Hole(${quote(s)})",
+  lexer.Text(s) => "Str(${quote(s)})",
+  lexer.TextStart(s) => "StrStart(${quote(s)})",
+  lexer.TextMid(s) => "StrMid(${quote(s)})",
+  lexer.TextEnd(s) => "StrEnd(${quote(s)})",
+  // `fn` is `Fn`, and so on; `_` is `Underscore`.
+  lexer.Keyword(k) => if k == "_" {
+    "Underscore"
+  } else {
+    let b = k.to_bytes()
+    b.set(0, b.at(0) - 32).decode_utf8().unwrap_or(k)
+  },
+  lexer.Punct(p) => punct_name(p),
+  lexer.Eof => "end of file",
+}
+
+fn punct_name(p: String) -> String = match p {
+  ";" => "end of line (or ';')",
+  "(" => "LParen",
+  ")" => "RParen",
+  "{" => "LBrace",
+  "}" => "RBrace",
+  "[" => "LBracket",
+  "]" => "RBracket",
+  "," => "Comma",
+  ":" => "Colon",
+  "." => "Dot",
+  ".." => "DotDot",
+  "..=" => "DotDotEq",
+  "?" => "Question",
+  "@" => "At",
+  "->" => "Arrow",
+  "=>" => "FatArrow",
+  "+" => "Plus",
+  "-" => "Minus",
+  "*" => "Star",
+  "/" => "Slash",
+  "%" => "Percent",
+  "!" => "Bang",
+  "=" => "Assign",
+  "==" => "EqEq",
+  "!=" => "NotEq",
+  "<" => "Lt",
+  "<=" => "Le",
+  ">" => "Gt",
+  ">=" => "Ge",
+  "&&" => "AndAnd",
+  "||" => "OrOr",
+  "|>" => "Pipe",
+  other => other,
+}
+
+fn hex_digits(n: Int) -> String {
+  let digits = "0123456789abcdef"
+  var out = ""
+  var m = n
+  while m > 0 || out == "" {
+    out = digits.slice(m % 16, m % 16 + 1) + out
+    m = m / 16
+  }
+  out
+}
+
+// The UTF-8 text of a code point.
+fn char_text(cp: Int) -> String {
+  var b = Bytes.new()
+  if cp < 128 {
+    b = b.push(cp)
+  } else if cp < 2048 {
+    b = b.push(192 + cp / 64).push(128 + cp % 64)
+  } else if cp < 65536 {
+    b = b.push(224 + cp / 4096).push(128 + cp / 64 % 64).push(128 + cp % 64)
+  } else {
+    b = b.push(240 + cp / 262144).push(128 + cp / 4096 % 64).push(128 + cp / 64 % 64).push(128 + cp % 64)
+  }
+  b.decode_utf8().unwrap_or("")
+}
+
+// The escape Rust's `{:?}` writes for a control character, or "".
+fn control_escape(cp: Int) -> String =
+  if cp == 10 {
+    "\\n"
+  } else if cp == 13 {
+    "\\r"
+  } else if cp == 9 {
+    "\\t"
+  } else if cp == 0 {
+    "\\0"
+  } else if cp < 32 || cp == 127 {
+    "\\u{${hex_digits(cp)}}"
+  } else {
+    ""
+  }
+
+// A character as Rust's `{:?}` shows it: `'a'`, `'\n'`, `'\''`.
+fn char_debug(cp: Int) -> String {
+  let e = control_escape(cp)
+  if e != "" {
+    "'${e}'"
+  } else if cp == 39 {
+    "'\\''"
+  } else if cp == 92 {
+    "'\\\\'"
+  } else {
+    "'${char_text(cp)}'"
+  }
+}
+
+// Text as Rust's `{:?}` shows it, in quotes. (Rust also escapes some
+// characters beyond ASCII that do not print; Ayu source rarely has them.)
+pub fn quote(s: String) -> String {
+  let b = s.to_bytes()
+  var out = "\""
+  var from = 0
+  var k = 0
+  while k < b.len() {
+    let x = b.at(k)
+    let e = if x == 34 {
+      "\\\""
+    } else if x == 92 {
+      "\\\\"
+    } else {
+      control_escape(x)
+    }
+    if e != "" {
+      out = out + s.slice(from, k) + e
+      from = k + 1
+    }
+    k = k + 1
+  }
+  out + s.slice(from, b.len()) + "\""
+}
+
+// ----------------------------------------------------------------- files
+
+pub fn parse(src: String) -> Result[Program, ParseError] {
+  let ts = match lexer.lex(src) {
+    Ok(ts) => ts,
+    Err(e) => return Err(ParseError { line: e.line, col: e.col, message: e.message }),
+  }
+  var c = Cx { ts: ts, src: src, packages: Map.new() }
+  var i = skip_semis(c, 0)
+  var imports: Array[Import] = Array.new()
+  while word(c, i, "import") {
+    let (imp, j) = import_decl(c, i)?
+    c = Cx { ts: c.ts, src: c.src, packages: c.packages.insert(imp.alias, imp.path) }
+    imports = imports.push(imp)
+    i = skip_semis(c, j)
+  }
+  var items: Array[Item] = Array.new()
+  while !at_eof(c, i) {
+    if word(c, i, "impl") {
+      return unsupported(c, i)
+    }
+    let (it, j) = item(c, i)?
+    items = items.push(it)
+    i = skip_semis(c, j)
+  }
+  Ok(Program { imports: imports.to_list(), items: items.to_list() })
+}
+
+// What this parser does not read yet. The message starts with
+// "unsupported", so that callers can tell it from an error.
+fn unsupported[T](c: Cx, i: Int) -> Result[T, ParseError] =
+  fail(span(c, i), "unsupported: type and trait definitions")
+
+// `import "path"` or `import "path" as name`.
+fn import_decl(c: Cx, i: Int) -> Result[(Import, Int), ParseError] {
+  let s = span(c, i)
+  let path = match tok(c, i + 1) {
+    lexer.Text(p) => p,
+    _ => return unexpected(c, i + 1, "a package path in quotes, as in `import \"util/text\"`"),
+  }
+  let segments = path.split("/")
+  let bad_segment = segments.find(fn(seg: String) -> Bool {
+    seg == "" || seg == "." || seg == ".." || seg.contains("\\")
+  })
+  if path == "" || path.starts_with("/") || bad_segment.is_some() {
+    return fail(
+      s,
+      "${quote(path)} is not a package path: use the package's directory, relative to the project, as in \"util/text\"",
+    )
+  }
+  var j = i + 2
+  var alias = ""
+  if word(c, j, "as") {
+    let (name, k) = lower(c, j + 1, "a name for the package")?
+    alias = name
+    j = k
+  } else {
+    let last = segments.reverse().get(0).unwrap_or(path)
+    if !package_name(last) {
+      return fail(
+        s,
+        "'${last}' cannot be used as a name; give the package one with `as`, as in `import ${quote(path)} as name`",
+      )
+    }
+    alias = last
+  }
+  match c.packages.get(alias) {
+    Some(other) => fail(
+      s,
+      "'${alias}' already names the package ${quote(other)}; give one of them another name with `as`",
+    ),
+    None => Ok((Import { path: path, alias: alias, span: s }, j)),
+  }
+}
+
+// Whether a directory's name can name its package: lower-case ASCII
+// letters, digits and `_`, starting with a letter.
+fn package_name(s: String) -> Bool {
+  let b = s.to_bytes()
+  let letter = fn(x: Int) -> Bool { x >= 97 && x <= 122 }
+  let ok = fn(x: Int) -> Bool { letter(x) || (x >= 48 && x <= 57) || x == 95 }
+  if b.len() == 0 || !letter(b.at(0)) {
+    return false
+  }
+  var k = 0
+  while k < b.len() {
+    if !ok(b.at(k)) {
+      return false
+    }
+    k = k + 1
+  }
+  true
+}
+
+// ----------------------------------------------------------------- items
+
+fn item(c: Cx, i: Int) -> Result[(Item, Int), ParseError] {
+  // `@allow(rule, ...)`, on its own line before a function.
+  if punct(c, i, "@") {
+    let s = span(c, i)
+    if !word(c, i + 1, "allow") {
+      return fail(s, "the only attribute is `@allow(rule, ...)`")
+    }
+    var j = expect(c, i + 2, "(", "'('")?
+    var rules: Array[String] = Array.new()
+    while true {
+      match tok(c, j) {
+        lexer.Lower(rule) => rules = rules.push(rule),
+        _ => return fail(s, "`@allow` takes lint rule names, such as `@allow(unused_variable)`"),
+      }
+      j = j + 1
+      if punct(c, j, ",") {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+    j = expect(c, j, ")", "')'")?
+    let (it, k) = item(c, skip_semis(c, j))?
+    return match it {
+      FnItem(f) => Ok((FnItem(allowing(f, concat(f.allow, rules.to_list()))), k)),
+    }
+  }
+  let next_is = fn(k: String) -> Bool { kw(c, i + 1, k) }
+  if kw(c, i, "struct") || kw(c, i, "enum") || word(c, i, "trait") {
+    unsupported(c, i)
+  } else if kw(c, i, "pub") && (next_is("struct") || next_is("enum") || word(c, i + 1, "trait")) {
+    unsupported(c, i)
+  } else if kw(c, i, "pub") || kw(c, i, "fn") {
+    let (f, j) = fn_decl(c, i)?
+    Ok((FnItem(f), j))
+  } else if word(c, i, "import") {
+    fail(span(c, i), "imports come first in a file, before any function or type")
+  } else if word(c, i, "test") && is_text(c, i + 1) {
+    let (f, j) = test_decl(c, i)?
+    Ok((FnItem(f), j))
+  } else {
+    unexpected(c, i, "'fn', 'struct', 'enum', 'trait', 'impl' or 'test'")
+  }
+}
+
+fn is_text(c: Cx, i: Int) -> Bool = match tok(c, i) {
+  lexer.Text(_) => true,
+  _ => false,
+}
+
+fn concat[T](xs: List[T], ys: List[T]) -> List[T] =
+  xs.reverse().fold(ys, fn(acc: List[T], x: T) -> List[T] { Cons(x, acc) })
+
+fn allowing(f: FnDecl, allow: List[String]) -> FnDecl = FnDecl {
+  name: f.name,
+  generics: f.generics,
+  bounds: f.bounds,
+  effect_params: f.effect_params,
+  public: f.public,
+  params: f.params,
+  ret: f.ret,
+  effects: f.effects,
+  contracts: f.contracts,
+  test: f.test,
+  allow: allow,
+  body: f.body,
+  span: f.span,
+}
+
+// `with A, B`, at `with`: the capabilities and the position after them.
+fn with_list(c: Cx, i: Int) -> Result[(Array[Name], Int), ParseError] {
+  var out: Array[Name] = Array.new()
+  var j = i + 1
+  while true {
+    let (cap, k) = capability(c, j)?
+    out = out.push(cap)
+    j = k
+    if punct(c, j, ",") {
+      j = j + 1
+    } else {
+      break
+    }
+  }
+  Ok((out, j))
+}
+
+// `test "name" [with Caps] { ... }`: a function with no parameters.
+fn test_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
+  let s = span(c, i)
+  let name = match tok(c, i + 1) {
+    lexer.Text(n) => n,
+    _ => "",
+  }
+  var j = i + 2
+  var effects: Array[Name] = Array.new()
+  if kw(c, j, "with") {
+    let (caps, k) = with_list(c, j)?
+    effects = caps
+    j = k
+  }
+  let (b, k) = block(c, j)?
+  let f = FnDecl {
+    name: "test ${quote(name)}",
+    generics: Nil,
+    bounds: Nil,
+    effect_params: Nil,
+    public: false,
+    params: Nil,
+    ret: None,
+    effects: effects.to_list(),
+    contracts: Nil,
+    test: Some(name),
+    allow: Nil,
+    body: Expr { kind: EBlock(b), span: b.span },
+    span: s,
+  }
+  Ok((f, k))
+}
+
+// `[T: Show + Eq, U, e]`: type parameters with the traits they must
+// implement, and capability variables (lower-case).
+fn fn_generics(c: Cx, i: Int) -> Result[(List[String], List[List[Name]], List[String], Int), ParseError] {
+  var types: Array[String] = Array.new()
+  var bounds: Array[List[Name]] = Array.new()
+  var effects: Array[String] = Array.new()
+  var j = i
+  if punct(c, j, "[") {
+    j = j + 1
+    while true {
+      let s = span(c, j)
+      let lower_name = match tok(c, j) {
+        lexer.Lower(n) => n,
+        _ => "",
+      }
+      if lower_name != "" {
+        j = j + 1
+        if has(effects, lower_name) {
+          return fail(s, "duplicate parameter '${lower_name}'")
+        }
+        effects = effects.push(lower_name)
+      } else {
+        let (n, k) = upper(c, j, "a type parameter or capability variable")?
+        j = k
+        var traits: Array[Name] = Array.new()
+        if punct(c, j, ":") {
+          j = j + 1
+          while true {
+            let (t, k2) = trait_name(c, j)?
+            traits = traits.push(t)
+            j = k2
+            if punct(c, j, "+") {
+              j = j + 1
+            } else {
+              break
+            }
+          }
+        }
+        bounds = bounds.push(traits.to_list())
+        if has(types, n) {
+          return fail(s, "duplicate parameter '${n}'")
+        }
+        types = types.push(n)
+      }
+      if punct(c, j, ",") {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+    j = expect(c, j, "]", "']'")?
+  }
+  if effects.len() > max_effect_vars() {
+    return fail(span(c, j), "a function may have at most ${max_effect_vars()} capability variables")
+  }
+  Ok((types.to_list(), bounds.to_list(), effects.to_list(), j))
+}
+
+// A trait's name: `Show`, or `pkg.Show` from an imported package.
+fn trait_name(c: Cx, i: Int) -> Result[(Name, Int), ParseError] {
+  let (prefix, j) = match package_prefix(c, i) {
+    Some((path, k)) => ("${path}.", k),
+    None => ("", i),
+  }
+  let s = span(c, j)
+  let (name, k) = upper(c, j, "a trait name")?
+  Ok((Name { text: prefix + name, span: s }, k))
+}
+
+fn fn_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
+  let s = span(c, i)
+  let public = kw(c, i, "pub")
+  var j = expect_kw(c, if public { i + 1 } else { i }, "fn", "'fn'")?
+  let (name, k0) = lower(c, j, "a function name")?
+  let (generics, bounds, effect_params, k1) = fn_generics(c, k0)?
+  j = expect(c, k1, "(", "'('")?
+  var params: Array[Param] = Array.new()
+  // `where` clauses on parameters and on the return type come first.
+  var contracts: Array[Contract] = Array.new()
+  while !punct(c, j, ")") {
+    let ps = span(c, j)
+    let (pname, k2) = binding(c, j, "a parameter name")?
+    if pname == "self" {
+      return fail(ps, "`self` is the first parameter of a method in an `impl` or a trait")
+    }
+    j = expect(c, k2, ":", "':'")?
+    let (t, k3) = ty(c, j)?
+    j = k3
+    if kw(c, j, "where") {
+      let (clause, k4) = contract(c, j + 1, "requires", span(c, j), Some(params.len() + 1))?
+      contracts = contracts.push(clause)
+      j = k4
+    }
+    params = params.push(Param { name: pname, ty: t, span: ps })
+    if punct(c, j, ",") {
+      j = j + 1
+    } else {
+      break
+    }
+  }
+  j = expect(c, j, ")", "')'")?
+  var ret: Option[TypeExpr] = None
+  if punct(c, j, "->") {
+    let (r, k) = ty(c, j + 1)?
+    ret = Some(r)
+    j = k
+  }
+  if ret.is_some() && kw(c, j, "where") {
+    let (clause, k) = contract(c, j + 1, "ensures", span(c, j), None)?
+    contracts = contracts.push(clause)
+    j = k
+  }
+  // The rest of the header: `with ...`, then `requires` / `ensures`
+  // clauses. Each may start on a new line, and so may the body (`= ...`,
+  // or `{` after clauses).
+  var effects: Array[Name] = Array.new()
+  while true {
+    if semi(c, j) {
+      let n = skip_semis(c, j)
+      let header = kw(c, n, "with") || kw(c, n, "requires") || kw(c, n, "ensures")
+      let continues = header || punct(c, n, "=") || (punct(c, n, "{") && contracts.len() > 0)
+      if !continues {
+        break
+      }
+      j = n
+    }
+    if kw(c, j, "with") && effects.len() == 0 && contracts.len() == 0 {
+      let (caps, k) = with_list(c, j)?
+      effects = caps
+      j = k
+    } else if kw(c, j, "requires") || kw(c, j, "ensures") {
+      let kind = if kw(c, j, "requires") {
+        "requires"
+      } else {
+        "ensures"
+      }
+      let (clause, k) = contract(c, j + 1, kind, span(c, j), None)?
+      contracts = contracts.push(clause)
+      j = k
+    } else {
+      break
+    }
+  }
+  let (body, end) = if punct(c, j, "=") {
+    expr(c, skip_semis(c, j + 1), false)?
+  } else {
+    let (b, k) = block(c, j)?
+    (Expr { kind: EBlock(b), span: b.span }, k)
+  }
+  let f = FnDecl {
+    name: name,
+    generics: generics,
+    bounds: bounds,
+    effect_params: effect_params,
+    public: public,
+    params: params.to_list(),
+    ret: ret,
+    effects: effects.to_list(),
+    contracts: contracts.to_list(),
+    test: None,
+    allow: Nil,
+    body: body,
+    span: s,
+  }
+  Ok((f, end))
+}
+
+// The condition of a contract clause, which starts at `i`, after its keyword.
+fn contract(c: Cx, i: Int, kind: String, s: Span, visible: Option[Int]) -> Result[(Contract, Int), ParseError] {
+  // Not `expr`: in `requires x = x`, the `=` starts the body.
+  let (e, j) = pipe(c, i, true)?
+  let text = c.src.slice(c.ts.at(i).start, c.ts.at(j - 1).end)
+  Ok((Contract { kind: kind, expr: e, text: text, span: s, visible: visible }, j))
+}
+
+// ----------------------------------------------------------------- types
+
+fn ty(c: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
+  let s = span(c, i)
+  if punct(c, i, "(") {
+    if punct(c, i + 1, ")") {
+      return Ok((TUnit(s), i + 2))
+    }
+    // `(T)`: parentheses only group, as in `-> (fn() -> Int) with Stdio`;
+    // `(A, B)` is a tuple.
+    let (first, j0) = ty(c, i + 1)?
+    var items: Array[TypeExpr] = Array.new().push(first)
+    var j = j0
+    while punct(c, j, ",") && !punct(c, j + 1, ")") {
+      let (t, k) = ty(c, j + 1)?
+      items = items.push(t)
+      j = k
+    }
+    if punct(c, j, ",") {
+      j = j + 1
+    }
+    j = expect(c, j, ")", "')'")?
+    if items.len() == 1 {
+      return Ok((first, j))
+    }
+    let name = tuple_name(items.len(), s)?
+    return Ok((TNamed(name, items.to_list(), s), j))
+  }
+  if kw(c, i, "fn") {
+    var j = expect(c, i + 1, "(", "'('")?
+    var params: Array[TypeExpr] = Array.new()
+    while !punct(c, j, ")") {
+      let (t, k) = ty(c, j)?
+      params = params.push(t)
+      j = k
+      if punct(c, j, ",") {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+    j = expect(c, j, ")", "')'")?
+    var ret: Option[TypeExpr] = None
+    if punct(c, j, "->") {
+      let (r, k) = ty(c, j + 1)?
+      ret = Some(r)
+      j = k
+    }
+    // `with A, B`: a comma continues the list only before another
+    // capability name, so `f: fn() with Stdio, x: Int` still parses (a
+    // capability variable is not followed by `:`).
+    var effects: Array[Name] = Array.new()
+    if kw(c, j, "with") {
+      j = j + 1
+      while true {
+        let (cap, k) = capability(c, j)?
+        effects = effects.push(cap)
+        j = k
+        let another = is_upper(c, j + 1) || (is_lower(c, j + 1) && !punct(c, j + 2, ":"))
+        if punct(c, j, ",") && another {
+          j = j + 1
+        } else {
+          break
+        }
+      }
+    }
+    return Ok((TFn(params.to_list(), ret, effects.to_list(), s), j))
+  }
+  let (prefix, j0) = match package_prefix(c, i) {
+    Some((path, k)) => ("${path}.", k),
+    None => ("", i),
+  }
+  let name_span = span(c, j0)
+  let (name, j1) = upper(c, j0, "a type name")?
+  var j = j1
+  var args: Array[TypeExpr] = Array.new()
+  if punct(c, j, "[") {
+    j = j + 1
+    while true {
+      let (t, k) = ty(c, j)?
+      args = args.push(t)
+      j = k
+      if punct(c, j, ",") {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+    j = expect(c, j, "]", "']'")?
+  }
+  Ok((TNamed(prefix + name, args.to_list(), name_span), j))
+}
+
+// A capability (`Stdio`) or a capability variable (`e`).
+fn capability(c: Cx, i: Int) -> Result[(Name, Int), ParseError] {
+  let s = span(c, i)
+  match tok(c, i) {
+    lexer.Lower(name) => Ok((Name { text: name, span: s }, i + 1)),
+    _ => {
+      let (name, j) = upper(c, i, "a capability name such as Stdio")?
+      Ok((Name { text: name, span: s }, j))
+    },
+  }
+}
+
+// The prelude enum behind tuples of `n` elements: `(a, b)` is `Tuple2(a, b)`.
+fn tuple_name(n: Int, s: Span) -> Result[String, ParseError] =
+  if n > max_tuple() {
+    fail(s, "a tuple has at most ${max_tuple()} elements; use a struct, whose fields have names")
+  } else {
+    Ok("Tuple${n}")
+  }
+
+// ------------------------------------------------------------ statements
+
+fn block(c: Cx, i: Int) -> Result[(Block, Int), ParseError] {
+  let s = span(c, i)
+  let j = expect(c, i, "{", "'{'")?
+  block_rest(c, j, s)
+}
+
+// The statements of a block up to its `}`, and the position after it.
+//
+// `let (a, b) = e` followed by the statements `rest` is
+// `match e { (a, b) => { rest } }`, the value of the block.
+fn block_rest(c: Cx, i: Int, s: Span) -> Result[(Block, Int), ParseError] {
+  var stmts: Array[Stmt] = Array.new()
+  var j = skip_semis(c, i)
+  while !punct(c, j, "}") {
+    if at_eof(c, j) {
+      return unexpected(c, j, "'}'")
+    }
+    if kw(c, j, "let") && punct(c, j + 1, "(") {
+      let ls = span(c, j)
+      let (pat, k) = pattern(c, j + 1)?
+      let k2 = expect(c, k, "=", "'='")?
+      let (value, k3) = expr(c, k2, false)?
+      if !(semi(c, k3) || punct(c, k3, "}")) {
+        return unexpected(c, k3, "a new line or ';'")
+      }
+      let (rest, k4) = block_rest(c, k3, ls)?
+      let arm = Arm { pat: pat, guard: None, body: Expr { kind: EBlock(rest), span: ls }, span: ls }
+      let tail = Expr { kind: EMatch(value, [arm]), span: ls }
+      return Ok((Block { stmts: stmts.to_list(), tail: Some(tail), span: s }, k4))
+    }
+    let (st, k) = stmt(c, j)?
+    stmts = stmts.push(st)
+    if !(semi(c, k) || punct(c, k, "}")) {
+      return unexpected(c, k, "a new line or ';'")
+    }
+    j = skip_semis(c, k)
+  }
+  let tail = match stmts.last() {
+    Some(SExpr(e)) => Some(e),
+    _ => None,
+  }
+  if tail.is_some() {
+    stmts = stmts.pop()
+  }
+  Ok((Block { stmts: stmts.to_list(), tail: tail, span: s }, j + 1))
+}
+
+fn stmt(c: Cx, i: Int) -> Result[(Stmt, Int), ParseError] {
+  let s = span(c, i)
+  if !(kw(c, i, "let") || kw(c, i, "var")) {
+    let (e, j) = expr(c, i, false)?
+    return Ok((SExpr(e), j))
+  }
+  let mutable = kw(c, i, "var")
+  // `let _ = e` evaluates `e` and discards it.
+  let (name, j0) = if kw(c, i + 1, "_") {
+    ("_", i + 2)
+  } else {
+    binding(c, i + 1, "a variable name")?
+  }
+  var j = j0
+  var t: Option[TypeExpr] = None
+  if punct(c, j, ":") {
+    let (annotation, k) = ty(c, j + 1)?
+    t = Some(annotation)
+    j = k
+  }
+  j = expect(c, j, "=", "'='")?
+  let (value, k) = expr(c, j, false)?
+  Ok((SLet(LetStmt { name: name, mutable: mutable, ty: t, value: value, span: s }), k))
+}
+
+// ----------------------------------------------------------- expressions
+
+fn expr(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
+  // Assignment: `name = expr`
+  let assigned = match tok(c, i) {
+    lexer.Lower(name) => if punct(c, i + 1, "=") {
+      name
+    } else {
+      ""
+    },
+    _ => "",
+  }
+  if assigned != "" {
+    let (value, j) = expr(c, i + 2, ns)?
+    return Ok((Expr { kind: EAssign(assigned, value), span: span(c, i) }, j))
+  }
+  pipe(c, i, ns)
+}
+
+// `x |> f(a)` is `f(x, a)`, `x |> f` is `f(x)`, and `x |> Some` is
+// `Some(x)`; any other right side is a function value applied to `x`.
+// The lowest precedence: `a + b |> f` is `f(a + b)`.
+fn pipe(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
+  let (first, j0) = range(c, i, ns)?
+  var lhs = first
+  var j = j0
+  while punct(c, j, "|>") {
+    let (rhs, k) = binary(c, j + 1, 0, ns)?
+    j = k
+    let s = rhs.span
+    let kind = match rhs.kind {
+      ECall(name, args) => ECall(name, Cons(lhs, args)),
+      EVar(name) => ECall(name, [lhs]),
+      ECtor(name, args) => ECtor(name, Cons(lhs, args)),
+      other => EApply(Expr { kind: other, span: s }, [lhs]),
+    }
+    lhs = Expr { kind: kind, span: s }
+  }
+  Ok((lhs, j))
+}
+
+// `a..b`, the Ints from `a` up to `b` (not included), is the prelude's
+// `Range { start: a, end: b }`; `a..=b` includes `b`.
+fn range(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
+  let (start, j) = binary(c, i, 0, ns)?
+  if !(punct(c, j, "..") || punct(c, j, "..=")) {
+    return Ok((start, j))
+  }
+  let inclusive = punct(c, j, "..=")
+  let s = span(c, j)
+  let (last, k) = binary(c, j + 1, 0, ns)?
+  let end = if inclusive {
+    Expr { kind: EBinary("+", last, Expr { kind: EInt(1), span: s }), span: s }
+  } else {
+    last
+  }
+  let fields = [FieldInit { name: "start", value: start, span: s }, FieldInit { name: "end", value: end, span: s }]
+  Ok((Expr { kind: EStruct("Range", fields), span: s }, k))
+}
+
+// How tightly a binary operator binds, or -1 for a token that is not one.
+fn level(t: lexer.Tok) -> Int = match t {
+  lexer.Punct(p) => match p {
+    "||" => 0,
+    "&&" => 1,
+    "==" => 2,
+    "!=" => 2,
+    "<" => 3,
+    "<=" => 3,
+    ">" => 3,
+    ">=" => 3,
+    "+" => 4,
+    "-" => 4,
+    "*" => 5,
+    "/" => 5,
+    "%" => 5,
+    _ => -1,
+  },
+  _ => -1,
+}
+
+// Precedence climbing.
+fn binary(c: Cx, i: Int, min_level: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
+  let (first, j0) = unary(c, i, ns)?
+  var lhs = first
+  var j = j0
+  while level(tok(c, j)) >= 0 && level(tok(c, j)) >= min_level {
+    let op = match tok(c, j) {
+      lexer.Punct(p) => p,
+      _ => "",
+    }
+    let (rhs, k) = binary(c, j + 1, level(tok(c, j)) + 1, ns)?
+    lhs = Expr { kind: EBinary(op, lhs, rhs), span: span(c, j) }
+    j = k
+  }
+  Ok((lhs, j))
+}
+
+fn unary(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  if punct(c, i, "-") || punct(c, i, "!") {
+    let op = if punct(c, i, "-") {
+      "-"
+    } else {
+      "!"
+    }
+    let (operand, j) = unary(c, i + 1, ns)?
+    return Ok((Expr { kind: EUnary(op, operand), span: s }, j))
+  }
+  if kw(c, i, "spawn") {
+    let (call, j) = postfix(c, i + 1, ns)?
+    return match call.kind {
+      ECall(name, args) => Ok((Expr { kind: ESpawn(name, args), span: s }, j)),
+      _ => fail(call.span, "`spawn` takes a function call, as in `spawn work(x)`"),
+    }
+  }
+  postfix(c, i, ns)
+}
+
+// Whether `text` is a tuple index: `0`, or `0.1` for `t.0.1`.
+fn index_text(text: String) -> Bool {
+  let b = text.to_bytes()
+  var k = 0
+  while k < b.len() {
+    let x = b.at(k)
+    if !((x >= 48 && x <= 57) || x == 46) {
+      return false
+    }
+    k = k + 1
+  }
+  true
+}
+
+fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
+  let (first, j0) = primary(c, i, ns)?
+  var e = first
+  var j = j0
+  while punct(c, j, ".") || punct(c, j, "(") || punct(c, j, "?") {
+    let s = span(c, j)
+    if punct(c, j, "?") {
+      e = Expr { kind: ETry(e), span: s }
+      j = j + 1
+    } else if punct(c, j, "(") {
+      let (args, k) = call_args(c, j)?
+      e = Expr { kind: EApply(e, args), span: s }
+      j = k
+    } else {
+      j = j + 1
+      // `t.0`, and `t.0.1`, which lexes as `t`, `.`, `0.1`.
+      let number = match tok(c, j) {
+        lexer.Num(_) => true,
+        lexer.Real(_) => true,
+        _ => false,
+      }
+      let text = c.src.slice(c.ts.at(j).start, c.ts.at(j).end)
+      if number && index_text(text) {
+        j = j + 1
+        for index in text.split(".") {
+          e = Expr { kind: EField(e, index), span: s }
+        }
+      } else {
+        let (field, k) = lower(c, j, "a field or method name")?
+        j = k
+        if punct(c, j, "(") {
+          let (args, k2) = call_args(c, j)?
+          e = Expr { kind: EMethod(e, field, args), span: s }
+          j = k2
+        } else {
+          e = Expr { kind: EField(e, field), span: s }
+        }
+      }
+    }
+  }
+  Ok((e, j))
+}
+
+// `(a, b)`, at the `(`.
+fn call_args(c: Cx, i: Int) -> Result[(List[Expr], Int), ParseError] {
+  var j = expect(c, i, "(", "'('")?
+  var args: Array[Expr] = Array.new()
+  while !punct(c, j, ")") {
+    let (e, k) = expr(c, j, false)?
+    args = args.push(e)
+    j = k
+    if punct(c, j, ",") {
+      j = j + 1
+    } else {
+      break
+    }
+  }
+  j = expect(c, j, ")", "')'")?
+  Ok((args.to_list(), j))
+}
+
+// After a function or variable name: a call, or the name as a value.
+fn call_or_var(c: Cx, i: Int, name: String) -> Result[(ExprKind, Int), ParseError] =
+  if punct(c, i, "(") {
+    let (args, j) = call_args(c, i)?
+    Ok((ECall(name, args), j))
+  } else {
+    Ok((EVar(name), i))
+  }
+
+// After a capitalized name: a constructor or a struct literal.
+fn upper_expr(c: Cx, i: Int, name: String, ns: Bool) -> Result[(ExprKind, Int), ParseError] =
+  if punct(c, i, "(") {
+    let (args, j) = call_args(c, i)?
+    Ok((ECtor(name, args), j))
+  } else if punct(c, i, "{") && !ns {
+    struct_lit(c, i, name)
+  } else {
+    Ok((ECtor(name, Nil), i))
+  }
+
+fn primary(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  let done = fn(kind: ExprKind, j: Int) -> Result[(Expr, Int), ParseError] { Ok((Expr { kind: kind, span: s }, j)) }
+  match tok(c, i) {
+    lexer.Num(n) => done(EInt(n), i + 1),
+    lexer.Real(x) => done(EFloat(x), i + 1),
+    lexer.Ch(ch) => done(EChar(ch), i + 1),
+    lexer.Text(text) => done(EStr(text), i + 1),
+    lexer.TextStart(text) => {
+      let (kind, j) = template(c, i, text)?
+      done(kind, j)
+    },
+    lexer.Lower(name) => {
+      let (kind, j) = match package_prefix(c, i) {
+        Some((path, k)) => match tok(c, k) {
+          lexer.Lower(n) => call_or_var(c, k + 1, "${path}.${n}")?,
+          lexer.Upper(n) => upper_expr(c, k + 1, "${path}.${n}", ns)?,
+          _ => return unexpected(c, k, "a name from the package ${quote(path)}"),
+        },
+        None => call_or_var(c, i + 1, name)?,
+      }
+      done(kind, j)
+    },
+    lexer.Upper(name) => {
+      let (kind, j) = upper_expr(c, i + 1, name, ns)?
+      done(kind, j)
+    },
+    lexer.Hole(name) => done(EHole(name), i + 1),
+    lexer.Keyword(k) => keyword_expr(c, i, k, ns),
+    lexer.Punct(p) => if p == "(" {
+      paren(c, i)
+    } else if p == "{" {
+      let (b, j) = block(c, i)?
+      done(EBlock(b), j)
+    } else if p == "[" {
+      list_lit(c, i)
+    } else {
+      unexpected(c, i, "an expression")
+    },
+    _ => unexpected(c, i, "an expression"),
+  }
+}
+
+// An expression that starts with a keyword.
+fn keyword_expr(c: Cx, i: Int, k: String, ns: Bool) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  let done = fn(kind: ExprKind, j: Int) -> Result[(Expr, Int), ParseError] { Ok((Expr { kind: kind, span: s }, j)) }
+  match k {
+    "true" => done(EBool(true), i + 1),
+    "false" => done(EBool(false), i + 1),
+    "fn" => {
+      let (kind, j) = lambda(c, i)?
+      done(kind, j)
+    },
+    "school" => {
+      let (b, j) = block(c, i + 1)?
+      done(ESchool(Expr { kind: EBlock(b), span: b.span }), j)
+    },
+    "if" => if_expr(c, i),
+    "match" => {
+      let (scrutinee, j) = expr(c, i + 1, true)?
+      let (arms, k2) = match_arms(c, j)?
+      done(EMatch(scrutinee, arms), k2)
+    },
+    "select" => {
+      let (kind, j) = select_arms(c, i + 1)?
+      done(kind, j)
+    },
+    "while" => {
+      let (kind, j) = while_loop(c, i)?
+      done(kind, j)
+    },
+    "for" => {
+      let (pat, j) = pattern(c, i + 1)?
+      let j2 = expect_kw(c, j, "in", "'in'")?
+      let (iter, j3) = expr(c, j2, true)?
+      let (body, j4) = block(c, j3)?
+      done(EFor(pat, iter, body), j4)
+    },
+    "break" => done(EBreak, i + 1),
+    "continue" => done(EContinue, i + 1),
+    "return" => if semi(c, i + 1) || punct(c, i + 1, "}") || punct(c, i + 1, ",") {
+      done(EReturn(None), i + 1)
+    } else {
+      let (value, j) = expr(c, i + 1, ns)?
+      done(EReturn(Some(value)), j)
+    },
+    _ => unexpected(c, i, "an expression"),
+  }
+}
+
+// `fn(x, y: Int) -> R { body }`, at `fn`.
+fn lambda(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
+  var j = expect(c, i + 1, "(", "'('")?
+  var params: Array[LambdaParam] = Array.new()
+  while !punct(c, j, ")") {
+    let ps = span(c, j)
+    let (name, k) = binding(c, j, "a parameter name")?
+    j = k
+    var t: Option[TypeExpr] = None
+    if punct(c, j, ":") {
+      let (annotation, k2) = ty(c, j + 1)?
+      t = Some(annotation)
+      j = k2
+    }
+    params = params.push(LambdaParam { name: name, ty: t, span: ps })
+    if punct(c, j, ",") {
+      j = j + 1
+    } else {
+      break
+    }
+  }
+  j = expect(c, j, ")", "')'")?
+  var ret: Option[TypeExpr] = None
+  if punct(c, j, "->") {
+    let (r, k) = ty(c, j + 1)?
+    ret = Some(r)
+    j = k
+  }
+  let (b, k) = block(c, j)?
+  Ok((ELambda(params.to_list(), ret, Expr { kind: EBlock(b), span: b.span }), k))
+}
+
+// Adds a literal part to an interpolated string, unless it is empty.
+fn push_text(parts: Array[Expr], text: String, s: Span) -> Array[Expr] =
+  if text == "" {
+    parts
+  } else {
+    parts.push(Expr { kind: EStr(text), span: s })
+  }
+
+// `"a${x}b${y}c"`, at its first part.
+fn template(c: Cx, i: Int, first: String) -> Result[(ExprKind, Int), ParseError] {
+  var parts = push_text(Array.new(), first, span(c, i))
+  var j = i + 1
+  while true {
+    let (e, k) = expr(c, j, false)?
+    parts = parts.push(e)
+    let s = span(c, k)
+    j = k + 1
+    let (text, last) = match tok(c, k) {
+      lexer.TextMid(text) => (text, false),
+      lexer.TextEnd(text) => (text, true),
+      _ => return fail(s, "expected '}' to end the interpolated expression"),
+    }
+    parts = push_text(parts, text, s)
+    if last {
+      break
+    }
+  }
+  Ok((ETemplate(parts.to_list()), j))
+}
+
+// `()`, `(e)` or a tuple, at the `(`.
+fn paren(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  if punct(c, i + 1, ")") {
+    return Ok((Expr { kind: EUnit, span: s }, i + 2))
+  }
+  let (first, j0) = expr(c, i + 1, false)?
+  var items: Array[Expr] = Array.new().push(first)
+  var j = j0
+  while punct(c, j, ",") && !punct(c, j + 1, ")") {
+    let (e, k) = expr(c, j + 1, false)?
+    items = items.push(e)
+    j = k
+  }
+  if punct(c, j, ",") {
+    j = j + 1
+  }
+  j = expect(c, j, ")", "')'")?
+  if items.len() == 1 {
+    return Ok((first, j))
+  }
+  let name = tuple_name(items.len(), s)?
+  Ok((Expr { kind: ECtor(name, items.to_list()), span: s }, j))
+}
+
+// `[a, b, c]` is `Cons(a, Cons(b, Cons(c, Nil)))`.
+fn list_lit(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  var j = i + 1
+  var items: Array[Expr] = Array.new()
+  while !punct(c, j, "]") {
+    let (e, k) = expr(c, j, false)?
+    items = items.push(e)
+    j = k
+    if punct(c, j, ",") {
+      j = j + 1
+    } else {
+      break
+    }
+  }
+  j = expect(c, j, "]", "']'")?
+  var list = ECtor("Nil", Nil)
+  var k = items.len() - 1
+  while k >= 0 {
+    list = ECtor("Cons", [items.at(k), Expr { kind: list, span: s }])
+    k = k - 1
+  }
+  Ok((Expr { kind: list, span: s }, j))
+}
+
+// `Name { field: value, ... }`, at the `{`.
+fn struct_lit(c: Cx, i: Int, name: String) -> Result[(ExprKind, Int), ParseError] {
+  var j = skip_separators(c, expect(c, i, "{", "'{'")?)
+  var fields: Array[FieldInit] = Array.new()
+  while !punct(c, j, "}") {
+    let fs = span(c, j)
+    let (field, k) = lower(c, j, "a field name")?
+    j = k
+    // Shorthand: `Point { x, y }`
+    var value = Expr { kind: EVar(field), span: fs }
+    if punct(c, j, ":") {
+      let (v, k2) = expr(c, j + 1, false)?
+      value = v
+      j = k2
+    }
+    fields = fields.push(FieldInit { name: field, value: value, span: fs })
+    if !ends_element(c, j) {
+      return unexpected(c, j, "',' or '}'")
+    }
+    j = skip_separators(c, j)
+  }
+  Ok((EStruct(name, fields.to_list()), j + 1))
+}
+
+fn if_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  let (cond, j) = expr(c, i + 1, true)?
+  let (then, k) = block(c, j)?
+  if kw(c, k, "else") {
+    let (els, end) = if kw(c, k + 1, "if") {
+      if_expr(c, k + 1)?
+    } else {
+      let (b, m) = block(c, k + 1)?
+      (Expr { kind: EBlock(b), span: b.span }, m)
+    }
+    Ok((Expr { kind: EIf(cond, then, Some(els)), span: s }, end))
+  } else if semi(c, k) && kw(c, k + 1, "else") {
+    fail(span(c, k + 1), "`else` must be on the same line as the closing `}` of the `if` block")
+  } else {
+    Ok((Expr { kind: EIf(cond, then, None), span: s }, k))
+  }
+}
+
+// `while cond invariant ... decreases ... { body }`, at `while`.
+fn while_loop(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
+  let (cond, j0) = expr(c, i + 1, true)?
+  var j = j0
+  // `invariant` and `decreases` clauses: each may be on a line of its
+  // own, and so may the `{` after them.
+  var contracts: Array[Contract] = Array.new()
+  while true {
+    if semi(c, j) {
+      let n = skip_semis(c, j)
+      let clause = kw(c, n, "invariant") || kw(c, n, "decreases")
+      if !(clause || (punct(c, n, "{") && contracts.len() > 0)) {
+        break
+      }
+      j = n
+    }
+    if !(kw(c, j, "invariant") || kw(c, j, "decreases")) {
+      break
+    }
+    let kind = if kw(c, j, "invariant") {
+      "invariant"
+    } else {
+      "decreases"
+    }
+    let (clause, k) = contract(c, j + 1, kind, span(c, j), None)?
+    contracts = contracts.push(clause)
+    j = k
+  }
+  let (body, k) = block(c, j)?
+  Ok((EWhile(cond, contracts.to_list(), body), k))
+}
+
+// The arms of `select { v = ch.recv() => body, ch.closed() => body, else => body }`,
+// at the `{`.
+fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
+  var j = skip_separators(c, expect(c, i, "{", "'{'")?)
+  var arms: Array[SelectArm] = Array.new()
+  var default: Option[Expr] = None
+  while !punct(c, j, "}") {
+    let s = span(c, j)
+    if kw(c, j, "else") {
+      j = expect(c, j + 1, "=>", "'=>'")?
+      if default.is_some() {
+        return fail(s, "a select has at most one `else` arm")
+      }
+      let (e, k) = expr(c, j, false)?
+      default = Some(e)
+      j = k
+    } else {
+      let (head, k) = expr(c, j, false)?
+      let (bind, call) = match head.kind {
+        EAssign(name, value) => (Some(name), value),
+        _ => (None, head),
+      }
+      let (chan, closed) = match call.kind {
+        EMethod(obj, m, Nil) if m == "recv" => (obj, false),
+        EMethod(obj, m, Nil) if m == "closed" && bind.is_none() => (obj, true),
+        _ => return fail(
+          s,
+          "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `else => ...`)",
+        ),
+      }
+      let k2 = expect(c, k, "=>", "'=>'")?
+      let (body, k3) = expr(c, k2, false)?
+      arms = arms.push(SelectArm { bind: bind, closed: closed, chan: chan, body: body, span: s })
+      j = k3
+    }
+    if !ends_element(c, j) {
+      return unexpected(c, j, "',' or a new line")
+    }
+    j = skip_separators(c, j)
+  }
+  Ok((ESelect(arms.to_list(), default), j + 1))
+}
+
+// The arms of a `match`, at the `{`.
+fn match_arms(c: Cx, i: Int) -> Result[(List[Arm], Int), ParseError] {
+  var j = skip_separators(c, expect(c, i, "{", "'{'")?)
+  var arms: Array[Arm] = Array.new()
+  while !punct(c, j, "}") {
+    let s = span(c, j)
+    let (pat, k) = pattern(c, j)?
+    j = k
+    var guard: Option[Expr] = None
+    if kw(c, j, "if") {
+      let (g, k2) = expr(c, j + 1, false)?
+      guard = Some(g)
+      j = k2
+    }
+    j = expect(c, j, "=>", "'=>'")?
+    let (body, k3) = expr(c, j, false)?
+    arms = arms.push(Arm { pat: pat, guard: guard, body: body, span: s })
+    j = k3
+    if !ends_element(c, j) {
+      return unexpected(c, j, "',' or a new line")
+    }
+    j = skip_separators(c, j)
+  }
+  Ok((arms.to_list(), j + 1))
+}
+
+// -------------------------------------------------------------- patterns
+
+fn pattern(c: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
+  let s = span(c, i)
+  let done = fn(kind: PatternKind, j: Int) -> Result[(Pattern, Int), ParseError] { Ok((Pattern { kind: kind, span: s }, j)) }
+  match tok(c, i) {
+    lexer.Keyword(k) => match k {
+      "_" => done(PWild, i + 1),
+      "true" => done(PBool(true), i + 1),
+      "false" => done(PBool(false), i + 1),
+      _ => unexpected(c, i, "a pattern"),
+    },
+    lexer.Lower(name) => match package_prefix(c, i) {
+      Some((path, j)) => {
+        let (n, k) = upper(c, j, "a constructor from the package ${quote(path)}")?
+        let (kind, k2) = ctor_pattern(c, k, "${path}.${n}")?
+        done(kind, k2)
+      },
+      None => {
+        let (_, j) = binding(c, i, "a variable name")?
+        done(PBind(name), j)
+      },
+    },
+    lexer.Num(n) => done(PInt(n), i + 1),
+    lexer.Text(text) => done(PStr(text), i + 1),
+    lexer.Ch(ch) => done(PChar(ch), i + 1),
+    lexer.Upper(name) => {
+      let (kind, j) = ctor_pattern(c, i + 1, name)?
+      done(kind, j)
+    },
+    lexer.Punct(p) => if p == "-" {
+      match tok(c, i + 1) {
+        lexer.Num(n) => done(PInt(0 - n), i + 2),
+        _ => unexpected(c, i + 1, "an integer"),
+      }
+    } else if p == "(" {
+      // `(a, b)`: a tuple; `(p)` is `p`.
+      let (first, j0) = pattern(c, i + 1)?
+      var items: Array[Pattern] = Array.new().push(first)
+      var j = j0
+      while punct(c, j, ",") && !punct(c, j + 1, ")") {
+        let (p2, k) = pattern(c, j + 1)?
+        items = items.push(p2)
+        j = k
+      }
+      if punct(c, j, ",") {
+        j = j + 1
+      }
+      j = expect(c, j, ")", "')'")?
+      if items.len() == 1 {
+        return Ok((first, j))
+      }
+      let name = tuple_name(items.len(), s)?
+      done(PCtor(name, items.to_list()), j)
+    } else {
+      unexpected(c, i, "a pattern")
+    },
+    _ => unexpected(c, i, "a pattern"),
+  }
+}
+
+// After a constructor's name in a pattern: its field patterns, if any.
+fn ctor_pattern(c: Cx, i: Int, name: String) -> Result[(PatternKind, Int), ParseError] {
+  if !punct(c, i, "(") {
+    return Ok((PCtor(name, Nil), i))
+  }
+  var j = i + 1
+  var subs: Array[Pattern] = Array.new()
+  while !punct(c, j, ")") {
+    let (p, k) = pattern(c, j)?
+    subs = subs.push(p)
+    j = k
+    if punct(c, j, ",") {
+      j = j + 1
+    } else {
+      break
+    }
+  }
+  j = expect(c, j, ")", "')'")?
+  Ok((PCtor(name, subs.to_list()), j))
+}

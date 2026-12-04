@@ -28,7 +28,13 @@ pub fn report(program: &TProgram, path: &str) -> String {
         let scope: Vec<String> = h
             .bindings
             .iter()
-            .map(|(n, t)| format!("{n}: {t}"))
+            .map(|(n, t, m)| {
+                if *m {
+                    format!("var {n}: {t}")
+                } else {
+                    format!("{n}: {t}")
+                }
+            })
             .collect();
         out += &format!("  in scope:     {}\n", or_none(&scope.join(", ")));
         for r in &h.requires {
@@ -127,7 +133,13 @@ pub fn hole_json(program: &TProgram, h: &HoleInfo) -> String {
     let scope: Vec<String> = h
         .bindings
         .iter()
-        .map(|(n, t)| format!("{{\"name\":{},\"type\":{}}}", quote(n), quote(t)))
+        .map(|(n, t, m)| {
+            format!(
+                "{{\"name\":{},\"type\":{},\"mutable\":{m}}}",
+                quote(n),
+                quote(t)
+            )
+        })
         .collect();
     let calls: Vec<String> = callable(program, h).map(|s| quote(&s.signature)).collect();
     format!(

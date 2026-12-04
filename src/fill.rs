@@ -197,6 +197,10 @@ fn prompt(
         expected = hole.expected,
         path = file.display(),
     );
+    if hole.expected == "()" {
+        p += "\nThe hole stands as a statement: answer with one or more statements, one per line. \
+               The variables marked `\"mutable\":true` are `var`s you may assign.\n";
+    }
     if !feedback.is_empty() {
         p += "\nEarlier tries, and why they were not accepted:\n\n";
         p += &feedback.join("\n\n");

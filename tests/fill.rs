@@ -128,3 +128,19 @@ fn a_failing_model_leaves_the_file_as_it_was() {
     assert_eq!(result.unwrap_err(), "no more answers");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), src);
 }
+
+#[test]
+fn fills_a_statement_with_statements() {
+    let path = file(
+        "statement",
+        "fn sum_to(n: Int) -> Int {\n  var i = 0\n  var s = 0\n  ?loop\n  s\n}\n",
+    );
+    let (result, prompts) = fill(&path, &["while i < n {\n  i = i + 1\n  s = s + i\n}"]);
+    assert_eq!(result.unwrap()[0].tries, 1);
+    assert!(prompts[0].contains("The hole stands as a statement"));
+    assert!(prompts[0].contains(r#"{"name":"s","type":"Int","mutable":true}"#));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "fn sum_to(n: Int) -> Int {\n  var i = 0\n  var s = 0\n  while i < n {\n    i = i + 1\n    s = s + i\n  }\n  s\n}\n"
+    );
+}

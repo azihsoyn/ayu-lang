@@ -158,7 +158,9 @@ fn sum_to(n: Int) -> Int
 
 Structs, enums, tuples and `match` are modeled exactly, and counterexamples are Ayu
 values (`e.g. when xs = Cons(0, Cons(7, Nil))`). Strings and list lengths are modeled
-too, so `ensures result.len() == name.len() + 7` on `"hello, " + name` is proved.
+too, so `ensures result.len() == name.len() + 7` on `"hello, " + name` is proved. Arrays
+are modeled exactly, and every `a.at(i)` and `a.set(i, x)` gets a goal that `i` is in
+range (`might fail: 'at' requires 0 <= index < len() (second), e.g. when a = []`).
 
 `ayu lint` finds unused variables, parameters and functions, `var`s that could be `let`, and
 capabilities a function declares but does not use; `ayu lint --fix` fixes what it can. Two

@@ -5,9 +5,11 @@ use std::process::ExitCode;
 
 const USAGE: &str = "\
 usage:
-  ayu build <program> [-o <out.wasm>] [--no-trace]
+  ayu build <program> [-o <out.wasm>] [--no-trace] [--verify]
+                                                (--verify: leave out the contract checks
+                                                 that `ayu check --verify` proves)
   ayu build <program> --target web [-o <dir>]  (a page: <dir>/index.html, ayu.js, the module)
-  ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map]
+  ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map] [--verify]
                                                 (function defaults to `main`)
           [--record[=file.ayurec]]              (record the run, to replay it exactly)
           [-- program args...]                  (what `args()` returns)
@@ -62,11 +64,13 @@ fn real_main() -> Result<()> {
             let (flags, rest) = split_flags(&joined);
             let mut trace = true;
             let mut web = false;
+            let mut verify = false;
             for f in flags {
                 match f.as_str() {
                     "--no-trace" => trace = false,
                     "--target=web" => web = true,
                     "--target=wasi" => web = false,
+                    "--verify" => verify = true,
                     _ => bail!("unknown flag {f}\n{USAGE}"),
                 }
             }
@@ -87,6 +91,7 @@ fn real_main() -> Result<()> {
                     trace: trace && !web,
                     ..codegen::Options::default()
                 },
+                verify,
             )?;
             if web {
                 ayu::web::check(&wasm).map_err(|e| anyhow::anyhow!("{input}: {e}"))?;
@@ -332,11 +337,13 @@ fn real_main() -> Result<()> {
             let mut profile_file = None;
             let mut perf_map = false;
             let mut record = None;
+            let mut verify = false;
             for f in flags {
                 match f.split_once('=') {
                     None if f == "--record" && !replaying => record = Some(None),
                     Some(("--record", file)) if !replaying => record = Some(Some(file.to_string())),
                     None if f == "--perf-map" => perf_map = true,
+                    None if f == "--verify" && !replaying => verify = true,
                     None if f == "--trace" => trace_file = Some("trace.json".to_string()),
                     Some(("--trace", file)) => trace_file = Some(file.to_string()),
                     None if f == "--profile" => profile_file = Some("profile.folded".to_string()),
@@ -372,7 +379,7 @@ fn real_main() -> Result<()> {
                     record: record.is_some(),
                     ..codegen::Options::default()
                 };
-                let wasm = compile_file(input, options)?;
+                let wasm = compile_file(input, options, verify)?;
                 match record {
                     None => (wasm, name, int_args, None, None),
                     Some(file) => {
@@ -506,8 +513,24 @@ fn load(input: &str, mode: ayu::Mode) -> Result<ayu::typeck::TProgram> {
         .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
 }
 
-fn compile_file(path: &str, options: codegen::Options) -> Result<Vec<u8>> {
-    let program = load(path, ayu::Mode::Build)?;
+/// Compiles the program at `path`. With `verify`, the contract checks that
+/// `ayu check --verify` proves are left out.
+fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<Vec<u8>> {
+    let program = if verify {
+        let mut files = Vec::new();
+        let mut outcome = Ok((0, 0));
+        let program = ayu::check_path_with(Path::new(path), ayu::Mode::Build, &mut files, |p| {
+            outcome = ayu::verify::verify(p).map(|goals| ayu::verify::erase_proved(p, &goals));
+        })
+        .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
+        let (erased, all) = outcome.map_err(|e| anyhow::anyhow!(e))?;
+        eprintln!(
+            "verify: {erased} of {all} contract check(s) proved and left out (`ayu check --verify {path}` lists the rest)"
+        );
+        program
+    } else {
+        load(path, ayu::Mode::Build)?
+    };
     for h in &program.holes {
         eprintln!(
             "warning: {path}:{}:{}: unfinished hole ?{} (the program stops if it is reached; see `ayu check {path}`)",

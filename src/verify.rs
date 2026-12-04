@@ -53,6 +53,8 @@ pub struct Goal {
     pub what: String,
     /// The goal is that arithmetic does not overflow.
     pub overflow: bool,
+    /// The run-time check the goal stands for, if any: the clause's site.
+    pub site: Option<u32>,
     pub span: Span,
     pub outcome: Outcome,
 }
@@ -140,6 +142,7 @@ pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
                     goals.push(Goal {
                         func: f.name.clone(),
                         overflow: g.what.ends_with("does not overflow"),
+                        site: g.site,
                         what: g.what,
                         span: g.span,
                         outcome,
@@ -148,10 +151,11 @@ pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
             }
             Err(why) => {
                 // The goals the function would have, all unchecked.
-                for (what, span) in cx.goal_sites() {
+                for (what, span, site) in cx.goal_sites() {
                     goals.push(Goal {
                         func: f.name.clone(),
                         overflow: false,
+                        site: Some(site),
                         what,
                         span,
                         outcome: Outcome::Unchecked(format!(
@@ -182,6 +186,7 @@ pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
 /// A goal before solving: `assert (not goal)` under the function's facts.
 struct Pending {
     what: String,
+    site: Option<u32>,
     span: Span,
     /// The path condition and what must hold on it.
     path: String,
@@ -384,14 +389,14 @@ impl<'p> Cx<'p> {
     }
 
     /// The goals of the function, for reporting it as unchecked.
-    fn goal_sites(&self) -> Vec<(String, Span)> {
-        let mut out: Vec<(String, Span)> = self
+    fn goal_sites(&self) -> Vec<(String, Span, u32)> {
+        let mut out: Vec<(String, Span, u32)> = self
             .f
             .ensures
             .iter()
             .map(|(site, _)| {
                 let (text, span) = self.site_text(*site);
-                (format!("ensures {text}"), span)
+                (format!("ensures {text}"), span, *site)
             })
             .collect();
         let mut calls = Vec::new();
@@ -399,18 +404,23 @@ impl<'p> Cx<'p> {
             TExprKind::Call(Callee::Func(g), _) => {
                 for (site, _) in &self.prog.funcs[*g].requires {
                     let (text, _) = self.site_text(*site);
-                    calls.push((format!("'{}' requires {text}", self.name_of(*g)), e.span));
+                    calls.push((
+                        format!("'{}' requires {text}", self.name_of(*g)),
+                        e.span,
+                        *site,
+                    ));
                 }
             }
             TExprKind::Assert { site, .. } => {
                 let s = &self.prog.sites[*site as usize - 1];
-                match s.kind {
-                    SiteKind::Assert => calls.push(("assert".to_string(), s.span)),
-                    SiteKind::AssertEq => calls.push(("assert_eq".to_string(), s.span)),
-                    SiteKind::Invariant => calls.push((format!("invariant {}", s.text), s.span)),
-                    SiteKind::Decreases => calls.push((format!("decreases {}", s.text), s.span)),
-                    _ => {}
-                }
+                let what = match s.kind {
+                    SiteKind::Assert => "assert".to_string(),
+                    SiteKind::AssertEq => "assert_eq".to_string(),
+                    SiteKind::Invariant => format!("invariant {}", s.text),
+                    SiteKind::Decreases => format!("decreases {}", s.text),
+                    _ => return,
+                };
+                calls.push((what, s.span, *site));
             }
             _ => {}
         });
@@ -491,6 +501,7 @@ impl<'p> Cx<'p> {
                 .term
                 .ok_or("an `ensures` clause the verifier cannot read")?;
             self.goals.push(Pending {
+                site: Some(*site),
                 what: format!("ensures {text}"),
                 span,
                 path: "true".into(),
@@ -673,6 +684,7 @@ impl<'p> Cx<'p> {
                         _ => "assert",
                     };
                     self.goals.push(Pending {
+                        site: Some(*site),
                         what: what.into(),
                         span: s.span,
                         path: pc.to_string(),
@@ -864,7 +876,13 @@ impl<'p> Cx<'p> {
         for (site, inv) in &invariants {
             let t = self.clause(inv, pc)?;
             let (text, span) = self.site_text(*site);
-            self.goal(format!("invariant {text}: on entry"), span, pc, t);
+            self.goal(
+                Some(*site),
+                format!("invariant {text}: on entry"),
+                span,
+                pc,
+                t,
+            );
         }
         // Any pass: the locals the loop sets may have any values.
         let mut set = BTreeSet::new();
@@ -903,6 +921,7 @@ impl<'p> Cx<'p> {
             let (text, span) = self.site_text(site);
             let c = self.define(INT, t);
             self.goal(
+                Some(site),
                 format!("decreases {text}: at least 0"),
                 span,
                 &inside,
@@ -916,6 +935,7 @@ impl<'p> Cx<'p> {
             let t = self.clause(inv, &end)?;
             let (text, span) = self.site_text(*site);
             self.goal(
+                Some(*site),
                 format!("invariant {text}: kept by each pass"),
                 span,
                 &end,
@@ -926,6 +946,7 @@ impl<'p> Cx<'p> {
             let t = self.clause(m, &end)?;
             let (text, span) = self.site_text(site);
             self.goal(
+                Some(site),
                 format!("decreases {text}: goes down"),
                 span,
                 &end,
@@ -941,8 +962,9 @@ impl<'p> Cx<'p> {
         })
     }
 
-    fn goal(&mut self, what: String, span: Span, path: &str, goal: String) {
+    fn goal(&mut self, site: Option<u32>, what: String, span: Span, path: &str, goal: String) {
         self.goals.push(Pending {
+            site,
             what,
             span,
             path: path.to_string(),
@@ -975,6 +997,7 @@ impl<'p> Cx<'p> {
     fn no_overflow(&mut self, op: &str, span: Span, pc: &str, term: &str) {
         if self.overflow {
             self.goal(
+                None,
                 format!("`{op}` does not overflow"),
                 span,
                 pc,
@@ -1079,7 +1102,7 @@ impl<'p> Cx<'p> {
         for (site, c) in &callee.requires {
             let (text, _) = self.site_text(*site);
             let goal = self.expr(c, "true").ok().and_then(|v| v.term);
-            requires.push((text, goal));
+            requires.push((*site, text, goal));
         }
         // The result: an application of the pure callee, or a fresh value.
         let sort = self.sort(callee.ret);
@@ -1117,7 +1140,7 @@ impl<'p> Cx<'p> {
         self.env = saved;
         self.in_contract = saved_contract;
         self.overflow = saved_overflow;
-        let all_requires: Vec<String> = requires.iter().filter_map(|(_, g)| g.clone()).collect();
+        let all_requires: Vec<String> = requires.iter().filter_map(|(_, _, g)| g.clone()).collect();
         let pre = all_requires
             .iter()
             .fold("true".to_string(), |acc, r| and(&acc, r));
@@ -1125,10 +1148,11 @@ impl<'p> Cx<'p> {
             self.facts.push(format!("(=> {pre} {t})"));
         }
         if !self.in_contract {
-            for (text, goal) in requires {
+            for (site, text, goal) in requires {
                 let what = format!("'{name}' requires {text}");
                 match goal {
                     Some(goal) => self.goals.push(Pending {
+                        site: Some(site),
                         what,
                         span,
                         path: pc.clone(),
@@ -1442,4 +1466,80 @@ fn describe(e: &TExprKind) -> String {
 fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
     f(e);
     crate::typeck::for_each_child_ref(e, &mut |c| each(c, f));
+}
+
+/// Drops the run-time checks that the goals prove (`ayu build --verify`):
+/// those of the functions whose every goal is proved, and the `requires`
+/// clauses that every call proves, of functions that only such functions
+/// call. Returns how many checks were dropped, and how many there were.
+///
+/// A proof leans on what came before it (the function's `requires`, the
+/// contracts of its callees, no overflow), so a function with any goal not
+/// proved keeps all of its checks.
+pub fn erase_proved(prog: &mut TProgram, goals: &[Goal]) -> (usize, usize) {
+    use std::collections::HashSet;
+    let failing: HashSet<&str> = goals
+        .iter()
+        .filter(|g| g.outcome != Outcome::Proved)
+        .map(|g| g.func.as_str())
+        .collect();
+    let mut proved: HashMap<u32, bool> = HashMap::new();
+    for g in goals {
+        if let Some(site) = g.site {
+            let ok = g.outcome == Outcome::Proved && !failing.contains(g.func.as_str());
+            *proved.entry(site).or_insert(true) &= ok;
+        }
+    }
+    // A `requires` stays if the function is called from outside (an export)
+    // or from code the verifier does not check.
+    let mut unchecked_callers = HashSet::new();
+    for f in &prog.funcs {
+        if f.closure || f.prelude || f.test.is_some() {
+            each(&f.body, &mut |e| {
+                if let TExprKind::Call(Callee::Func(g), _) = &e.kind {
+                    unchecked_callers.insert(*g);
+                }
+            });
+        }
+    }
+    for (fi, f) in prog.funcs.iter().enumerate() {
+        if f.export || unchecked_callers.contains(&fi) {
+            for (site, _) in &f.requires {
+                proved.insert(*site, false);
+            }
+        }
+    }
+    let erased = |site: &u32| proved.get(site) == Some(&true);
+    let mut all = BTreeSet::new();
+    let mut gone = BTreeSet::new();
+    for f in &mut prog.funcs {
+        for (site, _) in f.requires.iter().chain(&f.ensures) {
+            all.insert(*site);
+            if erased(site) {
+                gone.insert(*site);
+            }
+        }
+        f.requires.retain(|(site, _)| !erased(site));
+        f.ensures.retain(|(site, _)| !erased(site));
+        erase_asserts(&mut f.body, &erased, &mut all, &mut gone);
+    }
+    (gone.len(), all.len())
+}
+
+fn erase_asserts(
+    e: &mut TExpr,
+    erased: &dyn Fn(&u32) -> bool,
+    all: &mut BTreeSet<u32>,
+    gone: &mut BTreeSet<u32>,
+) {
+    if let TExprKind::Assert { site, .. } = &e.kind {
+        let site = *site;
+        all.insert(site);
+        if erased(&site) {
+            gone.insert(site);
+            e.kind = TExprKind::Unit;
+            return;
+        }
+    }
+    crate::typeck::for_each_child(e, &mut |c| erase_asserts(c, erased, all, gone));
 }

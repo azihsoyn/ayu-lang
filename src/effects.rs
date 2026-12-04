@@ -110,9 +110,10 @@ impl Effects {
         Effect::ALL.into_iter().filter(move |e| self.contains(*e))
     }
 
-    // Capability variables (`fn map[T, U, e](...) with e`) use bits 8..15: the
-    // `i`-th effect parameter of the function being checked is bit `8 + i`.
-    // Bit 15 marks an open set while a call's variables are being inferred.
+    // Capability variables (`fn map[T, U, e](...) with e`) use the bits after
+    // the capabilities': the `i`-th effect parameter of the function being
+    // checked is bit `VAR_SHIFT + i`. Bit 31 marks an open set while a call's
+    // variables are being inferred.
 
     /// The `i`-th capability variable of the function being checked.
     pub fn var(i: usize) -> Effects {
@@ -122,7 +123,7 @@ impl Effects {
 
     /// The capabilities without variables.
     pub fn concrete(self) -> Effects {
-        Effects(self.0 & 0xff)
+        Effects(self.0 & ((1 << VAR_SHIFT) - 1))
     }
 
     /// The indices of the variables in the set.
@@ -178,6 +179,7 @@ mod tests {
         for i in 0..MAX_VARS {
             let v = Effects::var(i);
             assert_eq!(all.union(v).vars().collect::<Vec<_>>(), [i]);
+            assert_eq!(all.union(v).concrete(), all);
             assert!(Effect::ALL.iter().all(|e| !v.contains(*e)));
             assert!(!v.union(all).is_open());
         }

@@ -1205,11 +1205,30 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 
 ### 12.3 `lint`
 
-- Built-in rules have stable codes and short names, such as `L0007 unused-binding`. Each
+- Built-in rules have stable codes and short names, such as `L0001 unused-variable`. Each
   rule has a default severity, and many come with an automatic fix (`lint --fix`).
-- A finding can be suppressed at the item it applies to with `@allow(unused_binding)`.
-  The suppression must name the rule.
-- Rules, severities and plugins are configured in the project manifest (§12.5).
+- A finding can be suppressed at the item it applies to with `@allow(unused_variable)`,
+  on the line before a function. The suppression must name the rule: an unknown name is
+  an error, so a typo cannot silently suppress nothing.
+- Rules, severities and plugins are configured in the project manifest (§12.5). A level is
+  `"allow"`, `"warn"` or `"deny"`; a `deny` finding makes `ayu lint` fail. Names of rules
+  this version does not know are ignored, so a manifest can name rules of later versions.
+- The rules so far:
+
+  | Code | Rule | Finds | Fix |
+  |------|------|-------|-----|
+  | L0001 | `unused-variable` | a `let`, `var`, `for` or pattern binding that is never read | rename it to `_x` |
+  | L0002 | `unused-parameter` | a parameter that is never read | rename it to `_x` |
+  | L0003 | `unused-function` | a private function that nothing calls | |
+  | L0004 | `needless-var` | a `var` that is never assigned after its declaration | `var` → `let` |
+  | L0005 | `unused-capability` | a capability in `with` that the body never uses | drop it from `with` |
+
+  All warn by default. A name starting with `_` is never unused. Stubs whose body has a
+  hole, methods (whose signature a trait may fix), tests, exported functions and code the
+  compiler derives are left alone where a rule would not make sense for them.
+  `unused-capability` is the least-privilege rule: a function should ask only for what it
+  needs, so that `ayu caps` and dependency budgets (§13.2) stay tight. Fixing one function
+  can let its callers drop the capability too; `--fix` repeats until nothing changes.
 
 ### 12.4 Plugins (extending `lint` and `test`)
 
@@ -1238,7 +1257,7 @@ name = "example"
 version = "0.1.0"
 
 [lint]
-unused_binding = "deny"
+unused_variable = "deny"
 long_function = { level = "warn", max_lines = 80 }
 
 [plugins]
@@ -1668,8 +1687,9 @@ shows what makes the language different. The features are then deepened afterwar
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
    `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
-   `for` over lists, maps and ranges, and `ayu fmt` (done). Remaining: a lazy `Iterator`
-   trait (after associated types), and `lint`.
+   `for` over lists, maps and ranges, `ayu fmt`, and `ayu lint` with its first rules
+   (done). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
+   and lint plugins (§12.4).
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
    for `Int` / `Bool` code, structs, enums and `match`, with loop invariants and
    measures; JSON counterexamples; `build --verify` leaves out proved checks).

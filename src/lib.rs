@@ -14,6 +14,7 @@ pub mod fmt;
 pub mod holes;
 pub mod json;
 pub mod lexer;
+pub mod lint;
 pub mod module;
 pub mod package;
 pub mod parser;

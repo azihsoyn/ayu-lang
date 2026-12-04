@@ -160,6 +160,15 @@ Structs, enums, tuples and `match` are modeled exactly, and counterexamples are 
 values (`e.g. when xs = Cons(0, Cons(7, Nil))`). A function that uses strings is
 reported as not checked yet.
 
+`ayu lint` finds unused variables, parameters and functions, `var`s that could be `let`, and
+capabilities a function declares but does not use; `ayu lint --fix` fixes what it can:
+
+```
+$ ayu lint
+main.ayu:5:1: warning[L0005 unused-capability]: 'greet' declares Net but never uses it; a function should ask only for what it needs (fix: change it to `with Stdio`)
+main.ayu:18:3: warning[L0001 unused-variable]: variable 'unused' is never used (fix: rename it to '_unused')
+```
+
 Every program can be traced without changing its source. The compiler puts a trace point at
 the entry and exit of each function. They stay off until the host turns them on:
 

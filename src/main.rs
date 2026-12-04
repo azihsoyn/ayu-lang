@@ -20,6 +20,8 @@ usage:
   ayu check <program> [--json] [--verify]       (type-check, and report typed holes;
                                                  --verify proves contracts with Z3)
   ayu caps <program>                            (capabilities of every function)
+  ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
+                                                 fixes; the program defaults to `.`)
   ayu fill <program> [--tries N]                (have a model fill in the holes until the
                                                  code compiles and its contracts are proved;
                                                  runs $AYU_FILL_CMD, e.g. `claude -p`, with
@@ -318,6 +320,78 @@ fn real_main() -> Result<()> {
                         m.path, m.version
                     );
                 }
+            }
+            Ok(())
+        }
+        Some("lint") => {
+            let mut fix = false;
+            let mut json = false;
+            let mut inputs = Vec::new();
+            for a in &args[1..] {
+                match a.as_str() {
+                    "--fix" => fix = true,
+                    "--json" => json = true,
+                    _ => inputs.push(a.as_str()),
+                }
+            }
+            let input = match inputs[..] {
+                [] => ".",
+                [one] => one,
+                _ => bail!("{USAGE}"),
+            };
+            let findings = ayu::lint::lint(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+            let denied = findings
+                .iter()
+                .filter(|f| f.level == ayu::lint::Level::Deny)
+                .count();
+            if json {
+                print!("{}", ayu::lint::json(&findings));
+            } else {
+                for f in &findings {
+                    let level = match f.level {
+                        ayu::lint::Level::Deny => "error",
+                        _ => "warning",
+                    };
+                    let fix = match &f.fix {
+                        Some((what, _)) if !fix => format!(" (fix: {what})"),
+                        _ => String::new(),
+                    };
+                    println!(
+                        "{}:{}:{}: {level}[{} {}]: {}{fix}",
+                        f.file.display(),
+                        f.span.line,
+                        f.span.col,
+                        f.rule.code,
+                        f.rule.name.replace('_', "-"),
+                        f.message
+                    );
+                }
+            }
+            if fix {
+                // A fix can make another possible (a callee drops a
+                // capability, so its callers can too): until none is left.
+                let mut total = 0;
+                let mut findings = findings;
+                for _ in 0..10 {
+                    let n = ayu::lint::fix(&findings).map_err(|e| anyhow::anyhow!(e))?;
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                    findings = ayu::lint::lint(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+                }
+                eprintln!("fixed {total} finding(s)");
+                return Ok(());
+            }
+            if !json && !findings.is_empty() {
+                eprintln!(
+                    "{} finding(s); `ayu lint --fix` fixes {}",
+                    findings.len(),
+                    findings.iter().filter(|f| f.fix.is_some()).count()
+                );
+            }
+            if denied > 0 {
+                bail!("{denied} finding(s) at level deny");
             }
             Ok(())
         }

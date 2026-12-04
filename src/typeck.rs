@@ -519,6 +519,16 @@ pub struct TFunc {
     pub params: Vec<Ty>,
     /// The parameters' names (empty for closures).
     pub param_names: Vec<String>,
+    /// Each local's (parameters first) name, where it is declared, and
+    /// whether it is a `var`. Compiler temporaries have no name.
+    pub local_names: Vec<(Option<String>, Span, bool)>,
+    /// The capabilities the body uses, of those declared (for `ayu lint`).
+    /// `None` when the function is generic over capabilities.
+    pub used_effects: Option<Effects>,
+    /// A method of an `impl`.
+    pub method: bool,
+    /// The lint rules `@allow(...)` turns off.
+    pub allow: Vec<String>,
     /// Defined in the prelude.
     pub prelude: bool,
     pub ret: Ty,
@@ -1931,6 +1941,8 @@ struct Frame {
     /// Name (None for compiler temporaries) and declaration site of each local,
     /// for "cannot infer" errors.
     local_info: Vec<(Option<String>, Span)>,
+    /// Which locals are `var`s.
+    local_mutable: Vec<bool>,
     ret: Ty,
     /// How many `school` blocks enclose the expression being checked.
     school_depth: usize,
@@ -1956,6 +1968,7 @@ impl Frame {
         let index = self.local_types.len() as u32;
         self.local_types.push(v.ty);
         self.local_info.push((Some(name.to_string()), span));
+        self.local_mutable.push(false);
         let local = LocalVar {
             index,
             ty: v.ty,
@@ -1999,6 +2012,8 @@ struct FnChecker<'g, 'a> {
     concrete: bool,
     params: Vec<Ty>,
     effects: Effects,
+    /// The capabilities the function's own body uses (not its closures').
+    used_effects: Effects,
     /// The body being checked: the function's, or a closure's.
     cur: Frame,
     /// The frames enclosing `cur`, outermost first.
@@ -2041,6 +2056,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             concrete,
             params,
             effects: sig.effects,
+            used_effects: Effects::NONE,
             cur: Frame {
                 scopes: vec![HashMap::new()],
                 ret,
@@ -2170,6 +2186,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 name: c.name,
                 export: false,
                 locals: c.frame.local_types[params.len()..].to_vec(),
+                local_names: Vec::new(),
+                used_effects: None,
+                method: false,
+                allow: Vec::new(),
                 params,
                 param_names: Vec::new(),
                 prelude: self.decl.prelude,
@@ -2238,6 +2258,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 && self.decl.generics.is_empty(),
             params: self.params,
             param_names: self.decl.params.iter().map(|p| p.name.clone()).collect(),
+            local_names: self
+                .cur
+                .local_info
+                .iter()
+                .zip(&self.cur.local_mutable)
+                .map(|((n, s), m)| (n.clone(), *s, *m))
+                .collect(),
+            used_effects: self
+                .decl
+                .effect_params
+                .is_empty()
+                .then_some(self.used_effects),
+            method: self.decl.owner.is_some(),
+            allow: self.decl.allow.clone(),
             prelude: self.decl.prelude,
             ret: self.cur.ret,
             effects: self.effects,
@@ -3509,11 +3543,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     fn new_local(&mut self, ty: Ty, name: Option<&str>, span: Span) -> u32 {
         self.cur.local_types.push(ty);
         self.cur.local_info.push((name.map(str::to_string), span));
+        self.cur.local_mutable.push(false);
         (self.cur.local_types.len() - 1) as u32
     }
 
     fn declare(&mut self, name: &str, ty: Ty, mutable: bool, span: Span) -> u32 {
         let index = self.new_local(ty, Some(name), span);
+        self.cur.local_mutable[index as usize] = mutable;
         self.cur
             .scopes
             .last_mut()
@@ -4511,6 +4547,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             return Ok(());
         }
+        self.used_effects = self.used_effects.union(needed);
         let missing = needed.minus(self.effects);
         if missing.is_empty() {
             return Ok(());

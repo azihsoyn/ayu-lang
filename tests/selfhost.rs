@@ -107,22 +107,12 @@ fn run_selfhost(dir: &str, files: &[PathBuf]) -> Vec<String> {
 
 /// Compares the program in `selfhost/<dir>` with `rust` (the Rust
 /// compiler's output in the same format) over `files`; returns the first
-/// difference in each file that has one. Files for which the Ayu side
-/// prints `unsupported` are left out; `compared` counts the others.
-fn differences(
-    dir: &str,
-    rust: fn(&str) -> String,
-    files: &[PathBuf],
-    compared: &mut usize,
-) -> Vec<String> {
+/// difference in each file that has one.
+fn differences(dir: &str, rust: fn(&str) -> String, files: &[PathBuf]) -> Vec<String> {
     let ours = run_selfhost(dir, files);
     assert_eq!(ours.len(), files.len());
     let mut diffs = Vec::new();
     for (path, got) in files.iter().zip(&ours) {
-        if got == "unsupported\n" {
-            continue;
-        }
-        *compared += 1;
         let want = rust(&std::fs::read_to_string(path).unwrap());
         if *got != want {
             let (n, (w, g)) = want
@@ -183,7 +173,7 @@ fn with_case_files<R>(name: &str, cases: &[&str], f: impl FnOnce(&[PathBuf]) -> 
 #[test]
 fn lexer_agrees_on_the_repository() {
     let files = repository_files();
-    let diffs = differences("lexer", rust_tokens, &files, &mut 0);
+    let diffs = differences("lexer", rust_tokens, &files);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
 
@@ -228,7 +218,7 @@ fn lexer_agrees_on_edge_cases() {
         "",
     ];
     let diffs = with_case_files("lexer", &cases, |files| {
-        differences("lexer", rust_tokens, files, &mut 0)
+        differences("lexer", rust_tokens, files)
     });
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
@@ -247,13 +237,72 @@ fn rust_tree(src: &str) -> String {
         out += &format!("(import{} {} {})\n", at(i.span), text(&i.path), i.alias);
     }
     for item in &program.items {
-        match item {
-            Item::Fn(f) => out += &(dump_fn(f) + "\n"),
-            // Files with these are left out (`unsupported`).
-            _ => out += "(type or trait definition)\n",
-        }
+        out += &dump_item(item);
+        out += "\n";
     }
     out
+}
+
+fn dump_item(item: &Item) -> String {
+    match item {
+        Item::Fn(f) => dump_fn(f),
+        Item::Struct(d) => {
+            let fields = list(&d.fields, |f| {
+                format!("({}{} {})", f.name, at(f.span), dump_ty(&f.ty))
+            });
+            format!(
+                "(struct{} {} {} {} {} {fields})",
+                at(d.span),
+                d.name,
+                d.public,
+                list(&d.generics, String::clone),
+                list(&d.derives, name)
+            )
+        }
+        Item::Enum(d) => {
+            let variants = list(&d.variants, |v| {
+                let fields = list(&v.fields, |(n, t)| {
+                    format!("({} {})", opt(n.as_ref(), String::clone), dump_ty(t))
+                });
+                format!("({}{} {fields})", v.name, at(v.span))
+            });
+            format!(
+                "(enum{} {} {} {} {} {variants})",
+                at(d.span),
+                d.name,
+                d.public,
+                list(&d.generics, String::clone),
+                list(&d.derives, name)
+            )
+        }
+        Item::Trait(d) => format!(
+            "(trait{} {} {} {})",
+            at(d.span),
+            d.name,
+            d.public,
+            list(&d.methods, dump_fn)
+        ),
+        Item::Impl(d) => format!(
+            "(impl{} {} {} {} {})",
+            at(d.span),
+            list(&d.generics, String::clone),
+            list(&d.bounds, |b| list(b, name)),
+            opt(d.trait_name.as_ref(), name),
+            dump_ty(&d.self_ty)
+        ),
+    }
+}
+
+fn dump_owner(o: &Owner) -> String {
+    format!(
+        "(owner{} {} {} {} {} {})",
+        at(o.impl_span),
+        dump_ty(&o.self_ty),
+        opt(o.trait_name.as_ref(), name),
+        o.method,
+        o.has_self,
+        o.required
+    )
 }
 
 fn at(s: Span) -> String {
@@ -282,9 +331,10 @@ fn dump_fn(f: &FnDecl) -> String {
         format!("({}{} {})", p.name, at(p.span), dump_ty(&p.ty))
     });
     format!(
-        "(fn{} {} {} {} {} {} {} {} {} {} {} {} {})",
+        "(fn{} {} {} {} {} {} {} {} {} {} {} {} {} {})",
         at(f.span),
         f.name,
+        opt(f.owner.as_ref(), dump_owner),
         f.public,
         list(&f.generics, String::clone),
         bounds,
@@ -482,10 +532,8 @@ fn dump_expr(e: &Expr) -> String {
 #[test]
 fn parser_agrees_on_the_repository() {
     let files = repository_files();
-    let mut compared = 0;
-    let diffs = differences("parser", rust_tree, &files, &mut compared);
+    let diffs = differences("parser", rust_tree, &files);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert!(compared > 40, "only {compared} files compared");
 }
 
 /// Each construct, and each error, at its edges.
@@ -559,6 +607,50 @@ fn parser_agrees_on_edge_cases() {
         "@allow(unused_variable, shadowing)\n@allow(x)\nfn f() = 1",
         "@deny(x) fn f() = 1",
         "@allow(1) fn f() = 1",
+        // types
+        "pub struct P[A, B] derives Eq, Ord, Show {\n  x: A, y: List[B]\n  z: fn(A) -> B\n}\nstruct E {}\nstruct Q derives Show { s: String }",
+        "struct P { x: Int y: Int }",
+        "struct P { X: Int }",
+        "struct P { x Int }",
+        "struct P[A, A] { x: A }",
+        "struct P[a] { x: a }",
+        "struct p { x: Int }",
+        "struct P",
+        "struct P { x: Int",
+        "struct P derives { x: Int }",
+        "struct P derives Hash { x: Int }",
+        "struct P derives Eq, Show, Eq { x: Int }",
+        "pub enum T[A] derives Eq, Ord, Show {\n  Leaf, Node(left: T[A], A, right: T[A])\n  Pair((A, A))\n}\nenum One derives Eq, Ord { Only(Int) }\nenum Unit derives Ord, Show { U }\nenum Empty derives Eq {}",
+        "enum E { A(x: Int,), B() }",
+        "enum E { A B }",
+        "enum E { a }",
+        "enum E { A(Int }",
+        "enum E { A(x Int) }",
+        "struct P derives Show { q: String }\nenum Q derives Show { A(Int, String) }",
+        // traits and impls
+        "pub trait Show {\n  fn to_string(self) -> String\n  fn show(self) -> String = self.to_string()\n  fn make(x: Int) -> Self; fn both(self, other: Self) -> Bool { true }\n}\ntrait Empty {}",
+        "trait Show { fn f[T](self) -> T }",
+        "trait Show { fn f(self) -> Int 1 }",
+        "trait Show { f(self) }",
+        "trait show {}",
+        "trait Show",
+        "impl[T: Show, U] Show for Box[T, U] {\n  fn to_string(self) -> String = \"box\"\n  pub fn new(x: T, y: Self) -> Self where result == y = Box(x)\n  fn id(self, f: fn(Self) -> List[Self]) -> Self { self }\n}\nimpl Point { fn origin() -> Point = Point { x: 0 }, fn norm(self) -> Int = 0 }\nimpl Empty {}",
+        "import \"a\"\nimpl a.Show for a.Box { fn f(self: Int) = 1 }",
+        "impl Point { fn f(x: Int, self) = 1 }",
+        "impl Point { fn f(self, self) = 1 }",
+        "impl[e] Point {}",
+        "impl Box[T] for Point {}",
+        "impl Show for () {}",
+        "impl () {}",
+        "impl fn() -> Int {}",
+        "impl Point { let x = 1 }",
+        "impl Point { fn f() = 1",
+        "impl",
+        "@allow(x) struct P {}",
+        "@allow(x) impl P {}",
+        "@allow(x) trait T {}",
+        "pub impl P {}",
+        "pub let x = 1",
         // imports and packages
         "import \"a/b\"\nimport \"c\" as d\nfn f(x: b.T) -> d.U[b.V] = b.g(d.h, b.K(1), d.S { x })\nfn g[T: b.Show]() = match x { b.K(y) => y, d.L => 1 }",
         "import \"a\"\nfn f() = a.1",
@@ -590,10 +682,8 @@ fn parser_agrees_on_edge_cases() {
         "fn f() = 1 fn",
         "fn f() = 1 _",
     ];
-    let mut compared = 0;
     let diffs = with_case_files("parser", &cases, |files| {
-        differences("parser", rust_tree, files, &mut compared)
+        differences("parser", rust_tree, files)
     });
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
-    assert_eq!(compared, cases.len());
 }

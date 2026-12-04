@@ -1,8 +1,8 @@
 // Ayu's parser, written in Ayu: what `src/parser.rs` does, tree for tree
 // and error for error (`tests/selfhost.rs` holds the two to that).
 //
-// So far it parses functions, tests and imports, and every expression,
-// pattern and type; `struct`, `enum`, `trait` and `impl` come next.
+// The impls a type's `derives` clause asks for are written as Ayu source
+// and parsed, as `src/derive.rs` does (see `derive.ayu`).
 //
 // The parser has no state to change: each function takes the position of
 // the token it starts at and gives back what it parsed with the position
@@ -313,10 +313,14 @@ pub fn quote(s: String) -> String {
 // ----------------------------------------------------------------- files
 
 pub fn parse(src: String) -> Result[Program, ParseError] {
-  let ts = match lexer.lex(src) {
-    Ok(ts) => ts,
-    Err(e) => return Err(ParseError { line: e.line, col: e.col, message: e.message }),
+  match lexer.lex(src) {
+    Ok(ts) => parse_tokens(ts, src),
+    Err(e) => Err(ParseError { line: e.line, col: e.col, message: e.message }),
   }
+}
+
+// The tokens of `src`, which `derive.ayu` gives other spans.
+fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseError] {
   var c = Cx { ts: ts, src: src, packages: Map.new() }
   var i = skip_semis(c, 0)
   var imports: Array[Import] = Array.new()
@@ -329,19 +333,25 @@ pub fn parse(src: String) -> Result[Program, ParseError] {
   var items: Array[Item] = Array.new()
   while !at_eof(c, i) {
     if word(c, i, "impl") {
-      return unsupported(c, i)
+      let (methods, j) = impl_decl(c, i)?
+      items = push_all(items, methods)
+      i = skip_semis(c, j)
+      continue
     }
     let (it, j) = item(c, i)?
-    items = items.push(it)
+    let derived = match it {
+      StructItem(d) => derive_struct(d)?,
+      EnumItem(d) => derive_enum(d)?,
+      _ => Nil,
+    }
+    items = push_all(items.push(it), derived)
     i = skip_semis(c, j)
   }
   Ok(Program { imports: imports.to_list(), items: items.to_list() })
 }
 
-// What this parser does not read yet. The message starts with
-// "unsupported", so that callers can tell it from an error.
-fn unsupported[T](c: Cx, i: Int) -> Result[T, ParseError] =
-  fail(span(c, i), "unsupported: type and trait definitions")
+fn push_all[T](xs: Array[T], ys: List[T]) -> Array[T] =
+  ys.fold(xs, fn(acc: Array[T], y: T) -> Array[T] { acc.push(y) })
 
 // `import "path"` or `import "path" as name`.
 fn import_decl(c: Cx, i: Int) -> Result[(Import, Int), ParseError] {
@@ -431,15 +441,23 @@ fn item(c: Cx, i: Int) -> Result[(Item, Int), ParseError] {
     let (it, k) = item(c, skip_semis(c, j))?
     return match it {
       FnItem(f) => Ok((FnItem(allowing(f, concat(f.allow, rules.to_list()))), k)),
+      _ => fail(s, "`@allow` goes before a function"),
     }
   }
-  let next_is = fn(k: String) -> Bool { kw(c, i + 1, k) }
-  if kw(c, i, "struct") || kw(c, i, "enum") || word(c, i, "trait") {
-    unsupported(c, i)
-  } else if kw(c, i, "pub") && (next_is("struct") || next_is("enum") || word(c, i + 1, "trait")) {
-    unsupported(c, i)
-  } else if kw(c, i, "pub") || kw(c, i, "fn") {
-    let (f, j) = fn_decl(c, i)?
+  // After `pub`, the item it makes public.
+  let at_pub = kw(c, i, "pub")
+  let k = if at_pub { i + 1 } else { i }
+  if kw(c, k, "struct") {
+    let (d, j) = struct_decl(c, k, at_pub)?
+    Ok((StructItem(d), j))
+  } else if kw(c, k, "enum") {
+    let (d, j) = enum_decl(c, k, at_pub)?
+    Ok((EnumItem(d), j))
+  } else if word(c, k, "trait") {
+    let (d, j) = trait_decl(c, k, at_pub)?
+    Ok((TraitItem(d), j))
+  } else if at_pub || kw(c, i, "fn") {
+    let (f, j) = fn_decl(c, i, None, false)?
     Ok((FnItem(f), j))
   } else if word(c, i, "import") {
     fail(span(c, i), "imports come first in a file, before any function or type")
@@ -463,6 +481,7 @@ fn allowing(f: FnDecl, allow: List[String]) -> FnDecl = FnDecl {
   name: f.name,
   generics: f.generics,
   bounds: f.bounds,
+  owner: f.owner,
   effect_params: f.effect_params,
   public: f.public,
   params: f.params,
@@ -511,6 +530,7 @@ fn test_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
     name: "test ${quote(name)}",
     generics: Nil,
     bounds: Nil,
+    owner: None,
     effect_params: Nil,
     public: false,
     params: Nil,
@@ -594,8 +614,22 @@ fn trait_name(c: Cx, i: Int) -> Result[(Name, Int), ParseError] {
   Ok((Name { text: prefix + name, span: s }, k))
 }
 
-fn fn_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
+// A function; in an `impl` or a trait, a method of `self_ty`, whose first
+// parameter may be `self` and whose types may say `Self`. In a trait, the
+// body may be left out.
+fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool) -> Result[(FnDecl, Int), ParseError] {
   let s = span(c, i)
+  // In an `impl`, `Self` in a parameter's or the result's type is the type.
+  let resolve = fn(t: TypeExpr) -> TypeExpr {
+    match self_ty {
+      Some(st) => if in_trait {
+        t
+      } else {
+        replace_self(t, st)
+      },
+      None => t,
+    }
+  }
   let public = kw(c, i, "pub")
   var j = expect_kw(c, if public { i + 1 } else { i }, "fn", "'fn'")?
   let (name, k0) = lower(c, j, "a function name")?
@@ -606,12 +640,30 @@ fn fn_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
   var contracts: Array[Contract] = Array.new()
   while !punct(c, j, ")") {
     let ps = span(c, j)
+    let own_self = match self_ty {
+      Some(st) => if word(c, j, "self") && params.len() == 0 && !punct(c, j + 1, ":") {
+        Some(st)
+      } else {
+        None
+      },
+      None => None,
+    }
+    if own_self.is_some() {
+      params = params.push(Param { name: "self", ty: own_self.unwrap_or(TUnit(ps)), span: ps })
+      if punct(c, j + 1, ",") {
+        j = j + 2
+        continue
+      }
+      j = j + 1
+      break
+    }
     let (pname, k2) = binding(c, j, "a parameter name")?
     if pname == "self" {
       return fail(ps, "`self` is the first parameter of a method in an `impl` or a trait")
     }
     j = expect(c, k2, ":", "':'")?
-    let (t, k3) = ty(c, j)?
+    let (t0, k3) = ty(c, j)?
+    let t = resolve(t0)
     j = k3
     if kw(c, j, "where") {
       let (clause, k4) = contract(c, j + 1, "requires", span(c, j), Some(params.len() + 1))?
@@ -629,7 +681,7 @@ fn fn_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
   var ret: Option[TypeExpr] = None
   if punct(c, j, "->") {
     let (r, k) = ty(c, j + 1)?
-    ret = Some(r)
+    ret = Some(resolve(r))
     j = k
   }
   if ret.is_some() && kw(c, j, "where") {
@@ -670,6 +722,8 @@ fn fn_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
   }
   let (body, end) = if punct(c, j, "=") {
     expr(c, skip_semis(c, j + 1), false)?
+  } else if in_trait && (semi(c, j) || punct(c, j, "}")) {
+    (Expr { kind: EHole(no_body()), span: s }, j)
   } else {
     let (b, k) = block(c, j)?
     (Expr { kind: EBlock(b), span: b.span }, k)
@@ -678,6 +732,7 @@ fn fn_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
     name: name,
     generics: generics,
     bounds: bounds,
+    owner: None,
     effect_params: effect_params,
     public: public,
     params: params.to_list(),
@@ -698,6 +753,261 @@ fn contract(c: Cx, i: Int, kind: String, s: Span, visible: Option[Int]) -> Resul
   let (e, j) = pipe(c, i, true)?
   let text = c.src.slice(c.ts.at(i).start, c.ts.at(j - 1).end)
   Ok((Contract { kind: kind, expr: e, text: text, span: s, visible: visible }, j))
+}
+
+// ------------------------------------------------- types, traits and impls
+
+// The body of a trait method that has none: a hole no program can write.
+fn no_body() -> String = " required"
+
+// `t` with `by` for `Self`.
+fn replace_self(t: TypeExpr, by: TypeExpr) -> TypeExpr {
+  let each = fn(x: TypeExpr) -> TypeExpr { replace_self(x, by) }
+  match t {
+    TNamed(n, args, s) => if n == "Self" && args.len() == 0 {
+      by
+    } else {
+      TNamed(n, args.map(each), s)
+    },
+    TUnit(s) => TUnit(s),
+    TFn(params, ret, effects, s) => TFn(params.map(each), ret.map(each), effects, s),
+  }
+}
+
+// A type's parameters, `[A, B]`, if it has any.
+fn type_params(c: Cx, i: Int) -> Result[(List[String], Int), ParseError] {
+  var names: Array[String] = Array.new()
+  var j = i
+  if punct(c, j, "[") {
+    j = j + 1
+    while true {
+      let s = span(c, j)
+      let (n, k) = upper(c, j, "a type parameter name")?
+      if has(names, n) {
+        return fail(s, "duplicate type parameter '${n}'")
+      }
+      names = names.push(n)
+      j = k
+      if punct(c, j, ",") {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+    j = expect(c, j, "]", "']'")?
+  }
+  Ok((names.to_list(), j))
+}
+
+// `derives Eq, Show`, after a type's name and parameters.
+fn derives(c: Cx, i: Int) -> Result[(List[Name], Int), ParseError] {
+  var out: Array[Name] = Array.new()
+  var j = i
+  if word(c, j, "derives") {
+    j = j + 1
+    while true {
+      let s = span(c, j)
+      let (n, k) = upper(c, j, "a trait to derive (Eq, Ord or Show)")?
+      out = out.push(Name { text: n, span: s })
+      j = k
+      if punct(c, j, ",") {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+  }
+  Ok((out.to_list(), j))
+}
+
+// After a field or a variant: the separator, or the `}` that ends them.
+fn element_end(c: Cx, i: Int) -> Result[Int, ParseError] =
+  if ends_element(c, i) {
+    Ok(skip_separators(c, i))
+  } else {
+    unexpected(c, i, "',' or a new line")
+  }
+
+// `struct Name[T] derives Eq { field: Type, ... }`, at `struct`.
+fn struct_decl(c: Cx, i: Int, public: Bool) -> Result[(StructDecl, Int), ParseError] {
+  let s = span(c, i)
+  let (name, k0) = upper(c, i + 1, "a struct name")?
+  let (generics, k1) = type_params(c, k0)?
+  let (derived, k2) = derives(c, k1)?
+  var j = skip_separators(c, expect(c, k2, "{", "'{'")?)
+  var fields: Array[Field] = Array.new()
+  while !punct(c, j, "}") {
+    let fs = span(c, j)
+    let (fname, k3) = lower(c, j, "a field name")?
+    let (t, k4) = ty(c, expect(c, k3, ":", "':'")?)?
+    fields = fields.push(Field { name: fname, ty: t, span: fs })
+    j = element_end(c, k4)?
+  }
+  let d = StructDecl {
+    name: name,
+    public: public,
+    generics: generics,
+    derives: derived,
+    fields: fields.to_list(),
+    span: s,
+  }
+  Ok((d, j + 1))
+}
+
+// `enum Name[T] derives Eq { A, B(Type, name: Type), ... }`, at `enum`.
+fn enum_decl(c: Cx, i: Int, public: Bool) -> Result[(EnumDecl, Int), ParseError] {
+  let s = span(c, i)
+  let (name, k0) = upper(c, i + 1, "an enum name")?
+  let (generics, k1) = type_params(c, k0)?
+  let (derived, k2) = derives(c, k1)?
+  var j = skip_separators(c, expect(c, k2, "{", "'{'")?)
+  var variants: Array[Variant] = Array.new()
+  while !punct(c, j, "}") {
+    let vs = span(c, j)
+    let (vname, k3) = upper(c, j, "a variant name")?
+    j = k3
+    var fields: Array[(Option[String], TypeExpr)] = Array.new()
+    if punct(c, j, "(") {
+      j = j + 1
+      while !punct(c, j, ")") {
+        // Either `name: Type` or just `Type`.
+        var fname: Option[String] = None
+        if is_lower(c, j) && punct(c, j + 1, ":") {
+          let (n, _) = lower(c, j, "a field name")?
+          fname = Some(n)
+          j = j + 2
+        }
+        let (t, k4) = ty(c, j)?
+        fields = fields.push((fname, t))
+        j = k4
+        if punct(c, j, ",") {
+          j = j + 1
+        } else {
+          break
+        }
+      }
+      j = expect(c, j, ")", "')'")?
+    }
+    variants = variants.push(Variant { name: vname, fields: fields.to_list(), span: vs })
+    j = element_end(c, j)?
+  }
+  let d = EnumDecl {
+    name: name,
+    public: public,
+    generics: generics,
+    derives: derived,
+    variants: variants.to_list(),
+    span: s,
+  }
+  Ok((d, j + 1))
+}
+
+// `f` as a method: named `name`, with `generics` and `bounds` before its own.
+fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds: List[List[Name]]) -> FnDecl =
+  FnDecl {
+    name: name,
+    generics: concat(generics, f.generics),
+    bounds: concat(bounds, f.bounds),
+    owner: Some(owner),
+    effect_params: f.effect_params,
+    // A method is wherever its type is.
+    public: false,
+    params: f.params,
+    ret: f.ret,
+    effects: f.effects,
+    contracts: f.contracts,
+    test: f.test,
+    allow: f.allow,
+    body: f.body,
+    span: f.span,
+  }
+
+fn has_self(f: FnDecl) -> Bool = match f.params {
+  Cons(p, _) => p.name == "self",
+  Nil => false,
+}
+
+// `trait Show { fn to_string(self) -> String }`, at `trait`. A method's
+// body, if it has one, is its default.
+fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseError] {
+  let s = span(c, i)
+  let ns = span(c, i + 1)
+  let (name, k0) = upper(c, i + 1, "a trait name")?
+  let self_ty = TNamed("Self", Nil, ns)
+  let bound = Name { text: name, span: ns }
+  var j = skip_separators(c, expect(c, k0, "{", "'{'")?)
+  var methods: Array[FnDecl] = Array.new()
+  while !punct(c, j, "}") {
+    let (f, k) = fn_decl(c, j, Some(self_ty), true)?
+    if f.generics != Nil {
+      return fail(f.span, "a trait's methods cannot have type parameters of their own yet")
+    }
+    let required = match f.body.kind {
+      EHole(h) => h == no_body(),
+      _ => false,
+    }
+    let owner = Owner {
+      self_ty: self_ty,
+      trait_name: Some(bound),
+      method: f.name,
+      has_self: has_self(f),
+      required: required,
+      impl_span: s,
+    }
+    methods = methods.push(method(f, owner, "${name}.${f.name}", ["Self"], [[bound]]))
+    j = skip_separators(c, k)
+  }
+  Ok((TraitDecl { name: name, public: public, methods: methods.to_list(), span: s }, j + 1))
+}
+
+// `impl[T: Show] Show for Box[T] { fn ... }` or `impl Point { fn ... }`, at
+// `impl`: the header, then each method as a function of its own.
+fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
+  let s = span(c, i)
+  let (generics, bounds, effects, k0) = fn_generics(c, i + 1)?
+  if effects.len() > 0 {
+    return fail(s, "an impl takes type parameters only; capability variables go on its methods")
+  }
+  let (first, k1) = ty(c, k0)?
+  var j = k1
+  var trait_name: Option[Name] = None
+  var self_ty = first
+  if kw(c, j, "for") {
+    match first {
+      TNamed(n, Nil, ts) => trait_name = Some(Name { text: n, span: ts }),
+      other => return fail(type_span(other), "expected a trait name before `for`"),
+    }
+    let (t, k2) = ty(c, j + 1)?
+    self_ty = t
+    j = k2
+  }
+  let type_name = match self_ty {
+    TNamed(n, _, _) => n,
+    other => return fail(type_span(other), "methods can be defined for named types only"),
+  }
+  j = skip_separators(c, expect(c, j, "{", "'{'")?)
+  let header = ImplDecl { generics: generics, bounds: bounds, trait_name: trait_name, self_ty: self_ty, span: s }
+  var items: Array[Item] = [ImplItem(header)].to_array()
+  while !punct(c, j, "}") {
+    let (f, k) = fn_decl(c, j, Some(self_ty), false)?
+    let owner = Owner {
+      self_ty: self_ty,
+      trait_name: trait_name,
+      method: f.name,
+      has_self: has_self(f),
+      required: false,
+      impl_span: s,
+    }
+    items = items.push(FnItem(method(f, owner, "${type_name}.${f.name}", generics, bounds)))
+    j = skip_separators(c, k)
+  }
+  Ok((items.to_list(), j + 1))
+}
+
+fn type_span(t: TypeExpr) -> Span = match t {
+  TNamed(_, _, s) => s,
+  TUnit(s) => s,
+  TFn(_, _, _, s) => s,
 }
 
 // ----------------------------------------------------------------- types

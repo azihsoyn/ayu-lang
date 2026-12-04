@@ -1998,9 +1998,8 @@ shows what makes the language different. The features are then deepened afterwar
     every Ayu file in the repository and over edge cases, and their output must match.
      - done: the lexer (`selfhost/lexer`), token for token and error for error. It keeps a
        Float literal's text, as Ayu cannot read a Float from text yet;
-     - in progress: the parser (`selfhost/parser`), tree for tree and error for error. It
-       reads imports, functions, tests and every expression, pattern and type; a file with
-       `struct`, `enum`, `trait` or `impl` is left out of the comparison for now;
+     - done: the parser (`selfhost/parser`), tree for tree and error for error, with the
+       impls a `derives` clause writes;
      - remaining: the type checker, the code generator, and then the compiler compiling
        itself.
 

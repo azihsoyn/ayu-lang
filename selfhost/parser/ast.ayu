@@ -28,7 +28,79 @@ pub struct Import {
 }
 
 pub enum Item {
+  // A function; also each method of an `impl` block (see `Owner`).
   FnItem(FnDecl)
+  StructItem(StructDecl)
+  EnumItem(EnumDecl)
+  TraitItem(TraitDecl)
+  // The header of an `impl` block. Its methods follow it as `FnItem`s.
+  ImplItem(ImplDecl)
+}
+
+pub struct StructDecl {
+  name: String
+  public: Bool
+  generics: List[String]
+  // `derives Eq, Show`: traits to implement from the fields.
+  derives: List[Name]
+  fields: List[Field]
+  span: Span
+}
+
+pub struct Field {
+  name: String
+  ty: TypeExpr
+  span: Span
+}
+
+pub struct EnumDecl {
+  name: String
+  public: Bool
+  generics: List[String]
+  derives: List[Name]
+  variants: List[Variant]
+  span: Span
+}
+
+pub struct Variant {
+  name: String
+  // Payload fields; a name is optional, and documentation only.
+  fields: List[(Option[String], TypeExpr)]
+  span: Span
+}
+
+// `trait Show { fn to_string(self) -> String }`. Each method is a function
+// whose first type parameter is `Self`, bounded by the trait.
+pub struct TraitDecl {
+  name: String
+  public: Bool
+  methods: List[FnDecl]
+  span: Span
+}
+
+// `impl[T: Show] Show for Box[T]`: what the block's methods share.
+pub struct ImplDecl {
+  generics: List[String]
+  bounds: List[List[Name]]
+  trait_name: Option[Name]
+  self_ty: TypeExpr
+  span: Span
+}
+
+// What a method belongs to: `fn to_string(self)` in `impl Show for Box[T]`
+// is a function named `Box.to_string`, whose `self` has the type `Box[T]`.
+pub struct Owner {
+  // The type the methods are for (`Self` in a trait).
+  self_ty: TypeExpr
+  // The trait implemented; the trait itself, for a trait's own methods.
+  trait_name: Option[Name]
+  method: String
+  // Whether the first parameter is `self`.
+  has_self: Bool
+  // A trait's method without a default body.
+  required: Bool
+  // Where its `impl` block (or trait) starts.
+  impl_span: Span
 }
 
 pub struct FnDecl {
@@ -36,6 +108,8 @@ pub struct FnDecl {
   generics: List[String]
   // The traits each type parameter must implement: `[T: Show + Eq]`.
   bounds: List[List[Name]]
+  // For a method: what it belongs to.
+  owner: Option[Owner]
   // Capability variables, lower-case: `fn map[T, U, e](...)`.
   effect_params: List[String]
   public: Bool

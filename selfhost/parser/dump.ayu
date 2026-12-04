@@ -50,15 +50,41 @@ pub fn dump_program(p: Program) -> String {
   let items = p.items.map(fn(it: Item) -> String {
     match it {
       FnItem(f) => dump_fn(f),
+      StructItem(d) => dump_struct(d),
+      EnumItem(d) => dump_enum(d),
+      TraitItem(d) => "(trait${at(d.span)} ${d.name} ${d.public} ${list(d.methods, dump_fn)})",
+      ImplItem(d) => {
+        let bounds = list(d.bounds, fn(b: List[Name]) -> String { list(b, name) })
+        "(impl${at(d.span)} ${list(d.generics, plain)} ${bounds} ${opt(d.trait_name, name)} ${dump_ty(d.self_ty)})"
+      },
     }
   })
   concat(imports, items).join("\n")
 }
 
+fn dump_struct(d: StructDecl) -> String {
+  let fields = list(d.fields, fn(f: Field) -> String { "(${f.name}${at(f.span)} ${dump_ty(f.ty)})" })
+  "(struct${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${fields})"
+}
+
+fn dump_enum(d: EnumDecl) -> String {
+  let variants = list(d.variants, fn(v: Variant) -> String {
+    let fields = list(v.fields, fn(f: (Option[String], TypeExpr)) -> String {
+      let (n, t) = f
+      "(${opt(n, plain)} ${dump_ty(t)})"
+    })
+    "(${v.name}${at(v.span)} ${fields})"
+  })
+  "(enum${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${variants})"
+}
+
+fn dump_owner(o: Owner) -> String =
+  "(owner${at(o.impl_span)} ${dump_ty(o.self_ty)} ${opt(o.trait_name, name)} ${o.method} ${o.has_self} ${o.required})"
+
 fn dump_fn(f: FnDecl) -> String {
   let bounds = list(f.bounds, fn(b: List[Name]) -> String { list(b, name) })
   let params = list(f.params, fn(p: Param) -> String { "(${p.name}${at(p.span)} ${dump_ty(p.ty)})" })
-  let header = "${f.name} ${f.public} ${list(f.generics, plain)} ${bounds} ${list(f.effect_params, plain)} ${params}"
+  let header = "${f.name} ${opt(f.owner, dump_owner)} ${f.public} ${list(f.generics, plain)} ${bounds} ${list(f.effect_params, plain)} ${params}"
   let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test, text)} ${list(f.allow, plain)}"
   "(fn${at(f.span)} ${header} ${rest} ${dump_expr(f.body)})"
 }

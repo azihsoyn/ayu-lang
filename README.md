@@ -188,6 +188,15 @@ $ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 cargo run -q -- run app.ayu
 trace: 3 spans exported to http://localhost:4318/v1/traces
 ```
 
+After the profile, `--profile` measures what the performance lint rules found, and lists the
+places that actually cost something in this run:
+
+```
+performance hints (lint rules that found these, with what this run spent on them):
+  main.ayu:4:15: [L0007 quadratic-loop] 'list_len' ran 3001 times inside 1 call of 'sum' (at most 3001 in one), 62.142ms, 58% of the run
+    `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+```
+
 If the program stops on a failed contract, assertion or hole, the spans it stopped in are
 marked as errors, and the innermost one carries the message.
 

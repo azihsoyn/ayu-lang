@@ -102,6 +102,22 @@ pub struct Finding {
     pub message: String,
     /// What the fix does, and its edits; empty when there is none.
     pub fix: Option<(String, Vec<Edit>)>,
+    /// For a performance rule, what a trace can measure of it.
+    pub watch: Option<Watch>,
+}
+
+/// What a trace can measure of a performance finding: the calls of `callee`
+/// made inside each call of `func` (function names without type arguments).
+/// Without a `callee` (a host call, or `s = s + ...`), `func`'s own time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Watch {
+    pub func: String,
+    pub callee: Option<String>,
+}
+
+/// A function's name without its type arguments, as traces name it.
+fn base(name: &str) -> &str {
+    name.split('[').next().unwrap_or(name)
 }
 
 /// Lints the program at `path`.
@@ -271,6 +287,7 @@ impl Cx<'_> {
             span,
             message,
             fix,
+            watch: None,
         })
     }
 
@@ -460,8 +477,14 @@ impl Cx<'_> {
                 return;
             }
             TExprKind::Call(callee, args) => {
-                if let Some((rule, message)) = self.call_cost(*callee, args, in_loop) {
-                    out.extend(self.finding(f, rule, e.span, message, None));
+                if let Some((rule, message, callee)) = self.call_cost(*callee, args, in_loop) {
+                    out.extend(self.finding(f, rule, e.span, message, None).map(|mut x| {
+                        x.watch = Some(Watch {
+                            func: base(&f.name).to_string(),
+                            callee: callee.map(|c| base(&self.prog.funcs[c].name).to_string()),
+                        });
+                        x
+                    }));
                 }
             }
             // `s = s + t`: each `+` copies all of `s`.
@@ -476,7 +499,15 @@ impl Cx<'_> {
                     let message = format!(
                         "`{name} = {name} + ...` copies all of '{name}' on each iteration, so the loop takes quadratic time; collect the parts in a List and `join` them once"
                     );
-                    out.extend(self.finding(f, QUADRATIC_LOOP, e.span, message, None));
+                    out.extend(self.finding(f, QUADRATIC_LOOP, e.span, message, None).map(
+                        |mut x| {
+                            x.watch = Some(Watch {
+                                func: base(&f.name).to_string(),
+                                callee: None,
+                            });
+                            x
+                        },
+                    ));
                 }
             }
             _ => {}
@@ -484,27 +515,35 @@ impl Cx<'_> {
         for_each_child_ref(e, &mut |c| self.performance(f, c, in_loop, out));
     }
 
-    /// What a call costs, when a rule has something to say about it.
-    fn call_cost(&self, callee: Callee, args: &[TExpr], in_loop: Loop) -> Option<(Rule, String)> {
+    /// What a call costs, when a rule has something to say about it: the
+    /// rule, its message, and the function whose calls a trace can count.
+    fn call_cost(
+        &self,
+        callee: Callee,
+        args: &[TExpr],
+        in_loop: Loop,
+    ) -> Option<(Rule, String, Option<usize>)> {
         let uses_net = |g: usize| self.prog.funcs[g].effects.contains(Effect::Net);
         match callee {
             Callee::Func(gi) => {
                 let g = &self.prog.funcs[gi];
-                let name = g.name.split('[').next().unwrap_or(&g.name);
-                let mut net = uses_net(gi);
+                let name = base(&g.name);
                 if g.prelude {
-                    // Its capabilities come from the function it is given.
-                    net |= args.iter().any(|a| match a.kind {
-                        TExprKind::MakeClosure { func, .. } => uses_net(func),
-                        _ => false,
+                    // `xs.map(f)` and the like: its capabilities come from
+                    // the function it is given, called once per element.
+                    let given = args.iter().find_map(|a| match a.kind {
+                        TExprKind::MakeClosure { func, .. } if uses_net(func) => Some(func),
+                        _ => None,
                     });
-                    // `xs.map(f)` and the like, with an `f` that uses `Net`.
-                    if net && let Some(method) = name.split_once('_').map(|(_, m)| m) {
+                    if let Some(c) = given
+                        && let Some((_, method)) = name.split_once('_')
+                    {
                         return Some((
                             N_PLUS_ONE,
                             format!(
                                 "`{method}` makes a network call for each element (N+1); fetch them in one request if the service allows it"
                             ),
+                            Some(c),
                         ));
                     }
                     if in_loop == Loop::None {
@@ -516,14 +555,15 @@ impl Cx<'_> {
                         "list_append" => "`append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array",
                         _ => return None,
                     };
-                    return Some((QUADRATIC_LOOP, message.to_string()));
+                    return Some((QUADRATIC_LOOP, message.to_string(), Some(gi)));
                 }
-                (net && in_loop == Loop::For).then(|| {
+                (uses_net(gi) && in_loop == Loop::For).then(|| {
                     (
                         N_PLUS_ONE,
                         format!(
                             "'{name}' uses Net and is called for each element of the loop (N+1); fetch them in one request if the service allows it"
                         ),
+                        Some(gi),
                     )
                 })
             }
@@ -534,6 +574,7 @@ impl Cx<'_> {
                         "`{}` makes a network call for each element of the loop (N+1); batch the work if you can",
                         b.name()
                     ),
+                    None,
                 )
             }),
             _ => None,

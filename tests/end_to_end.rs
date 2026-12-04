@@ -1042,6 +1042,29 @@ fn traced(src: &str, name: &str, args: &[i64]) -> Vec<Span> {
     )
 }
 
+#[test]
+fn trace_costs_of_lint_findings() {
+    // `g` runs inside `map`'s calls of a closure: it counts for `f` at any
+    // depth. Each call of `f` is measured for itself, recursion included.
+    let src = "
+fn g(x: Int) -> Int = x + 1
+fn f(n: Int) -> Int {
+  let ys = (0..n).to_list().map(fn(x: Int) -> Int { g(x) })
+  if n > 0 { ys.len() + f(n - 1) } else { 0 }
+}
+pub fn main() -> Int = f(3)
+";
+    let spans = traced(src, "main", &[]);
+    let c = ayu::trace::cost(&spans, "f", Some("g"));
+    assert_eq!((c.calls, c.inner, c.most), (4, 3 + 2 + 1, 3));
+    assert!(c.ns > 0);
+    let own = ayu::trace::cost(&spans, "f", None);
+    assert_eq!((own.calls, own.inner), (4, 0));
+    assert!(own.ns > 0 && own.ns <= ayu::trace::run_time(&spans));
+    let none = ayu::trace::cost(&spans, "main", Some("missing"));
+    assert_eq!((none.calls, none.inner, none.ns), (1, 0, 0));
+}
+
 fn tree(spans: &[Span]) -> Vec<String> {
     spans
         .iter()
@@ -4834,4 +4857,41 @@ pub fn stress(rounds: Int) -> Int with Spawn {
     let (large, pages_large) = pages(300);
     assert_eq!((small, large), (5 * one, 300 * one));
     assert_eq!(pages_small, pages_large, "memory grew with the rounds");
+}
+
+#[test]
+fn profile_reports_what_lint_findings_cost() {
+    let dir = std::env::temp_dir().join(format!("ayu-perf-hints-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.ayu");
+    std::fs::write(
+        &main,
+        "\
+fn sum(xs: List[Int]) -> Int {
+  var total = 0
+  var i = 0
+  while i < xs.len() {
+    total = total + i
+    i = i + 1
+  }
+  total
+}
+
+pub fn main() -> Int = sum((0..2000).to_list())
+",
+    )
+    .unwrap();
+    let folded = dir.join("profile.folded");
+    let (ok, _, err) = ayu_cli(&[
+        "run",
+        main.to_str().unwrap(),
+        &format!("--profile={}", folded.display()),
+    ]);
+    assert!(ok, "{err}");
+    assert!(err.contains("performance hints"), "{err}");
+    assert!(
+        err.contains("main.ayu:4:15: [L0007 quadratic-loop] 'list_len' ran 2001 times inside 1 call of 'sum' (at most 2001 in one)"),
+        "{err}"
+    );
+    assert!(err.contains("compute it once before the loop"), "{err}");
 }

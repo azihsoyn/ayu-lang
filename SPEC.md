@@ -1297,8 +1297,8 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   a `List` and `s = s + ...` on a `String` inside any loop, and suggests an `Array`, a
   `len()` computed once, `Cons` with one `reverse()`, or `join`. These are hints, not
   proofs (a loop may run only a few times), so they warn, and `@allow` keeps a case that
-  is known to be small, with a comment saying why. Traces will check the same patterns
-  in a running program and report the ones that actually cost (§12.7).
+  is known to be small, with a comment saying why. `ayu run --profile` measures each
+  finding in the run and reports the ones that actually cost (§12.7).
 
 ### 12.4 Plugins (extending `lint` and `test`)
 
@@ -1414,6 +1414,24 @@ same trace.
   `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, ...), the runner exports spans over OTLP.
 - `--profile` aggregates spans into time per function. It prints the slowest call paths
   and writes a flame graph (folded stacks, which most profilers import).
+- **Performance hints.** After the profile, `ayu run --profile` lints the program and
+  measures each performance finding (§12.3) in the run: how many times the callee ran
+  inside each call of the function the pattern is in (at any depth, so the closure
+  `map` calls counts; a nested call of the function is measured for itself), and how
+  long those calls took. A host call or `s = s + ...`, which has no span of its own, is
+  measured by the function's self time. Findings are listed with what they cost, most
+  first; those under 1% of the run are only counted, and those that never ran are left
+  out. So a rule that reads code says where a cost could be, and the trace says which
+  of those places cost something in this run:
+
+  ```
+  performance hints (lint rules that found these, with what this run spent on them):
+    main.ayu:4:15: [L0007 quadratic-loop] 'list_len' ran 3001 times inside 1 call of 'sum' (at most 3001 in one), 62.142ms, 58% of the run
+      `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+  ```
+
+  Not yet: hints for recordings (`ayu replay`, which has the module but not the
+  source), and for traces exported over OTLP.
 - *(later)* `ayu test --trace` records one trace per test.
 - *(later)* Metrics: allocated bytes, reference count traffic, contract checks per site, and
   time spent parked.
@@ -1729,7 +1747,8 @@ shows what makes the language different. The features are then deepened afterwar
 5. **Tracing.** It comes before threads so that spans follow `spawn` from the start.
    - done: function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace format),
      `--profile` (table and folded stacks), OTLP/HTTP JSON export, `ayu build --no-trace`,
-     the name section, named trap paths, and `ayu run --perf-map`
+     the name section, named trap paths, `ayu run --perf-map`, and performance hints
+     that measure lint findings in a profile
    - remaining: `trace "name" { ... }` blocks, `ayu test --trace`, metrics, OTLP over
      https / protobuf, and skipping trace points in tiny leaf functions
 6. **Threads.**

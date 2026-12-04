@@ -1,0 +1,222 @@
+// `struct Card derives Eq, Ord, Show { ... }`: impls written for a type from
+// its fields, as `src/derive.rs` writes them.
+//
+// Each impl is written as Ayu source and parsed, with every span set to the
+// trait's name in the `derives` clause, so that an error in it points there.
+
+import "lexer"
+
+// The impls a struct's `derives` clause asks for.
+fn derive_struct(d: StructDecl) -> Result[List[Item], ParseError] {
+  let fields = d.fields.map(fn(f: Field) -> String { f.name })
+  derive_expand(d.name, d.generics, d.derives, fn(trait_name: String) -> String {
+    if trait_name == "Eq" {
+      let same = fields.map(fn(f: String) -> String { "self.${f} == other.${f}" })
+      let body = if same.len() == 0 {
+        "true"
+      } else {
+        same.join(" && ")
+      }
+      "fn eq(self, other: Self) -> Bool = ${body}"
+    } else if trait_name == "Ord" {
+      let pairs = fields.map(fn(f: String) -> (String, String) { ("self.${f}", "other.${f}") })
+      "fn compare(self, other: Self) -> Int {\n${lexicographic(pairs)}\n}"
+    } else {
+      let shown = fields.map(fn(f: String) -> String { "${f}: \${self.${f}}" })
+      let shown_text = if shown.len() == 0 {
+        d.name
+      } else {
+        "${d.name} { ${shown.join(", ")} }"
+      }
+      "fn to_string(self) -> String = \"${derive_escape(shown_text)}\""
+    }
+  })
+}
+
+// `prefix0, prefix1, ...`: `n` names.
+fn numbered(prefix: String, n: Int) -> List[String] {
+  var out: Array[String] = Array.new()
+  var k = 0
+  while k < n {
+    out = out.push("${prefix}${k}")
+    k = k + 1
+  }
+  out.to_list()
+}
+
+// A variant's pattern: `Name`, or `Name(a0, a1)` with the names `prefix`
+// gives.
+fn variant_pattern(name: String, n: Int, prefix: String) -> String =
+  if n == 0 {
+    name
+  } else {
+    "${name}(${numbered(prefix, n).join(", ")})"
+  }
+
+// The impls an enum's `derives` clause asks for.
+fn derive_enum(d: EnumDecl) -> Result[List[Item], ParseError] {
+  // Each variant with its fields' count.
+  let variants = d.variants.map(fn(v: Variant) -> (String, Int) { (v.name, v.fields.len()) })
+  let several = variants.len() > 1
+  derive_expand(d.name, d.generics, d.derives, fn(trait_name: String) -> String {
+    if trait_name == "Eq" {
+      let other = if several {
+        ", _ => false"
+      } else {
+        ""
+      }
+      let arms = variants.map(fn(v: (String, Int)) -> String {
+        let (name, n) = v
+        let a = numbered("a", n)
+        let b = numbered("b", n)
+        let same = a.zip(b).map(fn(p: (String, String)) -> String {
+          let (x, y) = p
+          "${x} == ${y}"
+        })
+        let all_same = if same.len() == 0 {
+          "true"
+        } else {
+          same.join(" && ")
+        }
+        "    ${variant_pattern(name, n, "a")} => match other { ${variant_pattern(name, n, "b")} => ${all_same}${other} }\n"
+      })
+      "fn eq(self, other: Self) -> Bool = match self {\n${arms.join("")}  }"
+    } else if trait_name == "Ord" {
+      // By the variants' order, then by their fields.
+      let index = fn(of: String) -> String {
+        let arms = variants.enumerate().map(fn(e: (Int, (String, Int))) -> String {
+          let (i, v) = e
+          let (name, n) = v
+          "${variant_pattern(name, n, "_")} => ${i}"
+        })
+        "match ${of} { ${arms.join(", ")} }"
+      }
+      let other = if several {
+        ", _ => 0"
+      } else {
+        ""
+      }
+      let arms = variants.map(fn(v: (String, Int)) -> String {
+        let (name, n) = v
+        let pairs = numbered("a", n).zip(numbered("b", n))
+        "    ${variant_pattern(name, n, "a")} => match other { ${variant_pattern(name, n, "b")} => {\n${lexicographic(pairs)}\n}${other} }\n"
+      }).join("")
+      if several {
+        "fn compare(self, other: Self) -> Int {\n  let i = ${wild(index("self"))}\n  let j = ${wild(index("other"))}\n  if i != j { i - j } else { match self {\n${arms}  } }\n}"
+      } else {
+        "fn compare(self, other: Self) -> Int = match self {\n${arms}  }"
+      }
+    } else {
+      let arms = variants.map(fn(v: (String, Int)) -> String {
+        let (name, n) = v
+        let shown = numbered("a", n).map(fn(x: String) -> String { "\${${x}}" })
+        let shown_text = if n == 0 {
+          name
+        } else {
+          "${name}(${shown.join(", ")})"
+        }
+        "    ${variant_pattern(name, n, "a")} => \"${derive_escape(shown_text)}\"\n"
+      })
+      "fn to_string(self) -> String = match self {\n${arms.join("")}  }"
+    }
+  })
+}
+
+// A pattern's numbered wildcards (`_0`) as plain `_`.
+fn wild(s: String) -> String {
+  let b = s.to_bytes()
+  let digit = fn(x: Int) -> Bool { x >= 48 && x <= 57 }
+  var parts: Array[String] = Array.new()
+  var from = 0
+  var k = 0
+  while k < b.len() {
+    if b.at(k) == 95 {
+      var e = k + 1
+      while e < b.len() && digit(b.at(e)) {
+        e = e + 1
+      }
+      parts = parts.push(s.slice(from, k + 1))
+      from = e
+      k = e
+    } else {
+      k = k + 1
+    }
+  }
+  parts.push(s.slice(from, b.len())).to_list().join("")
+}
+
+// Compares pairs in order: the first that differ decide.
+fn lexicographic(pairs: List[(String, String)]) -> String {
+  let lines = pairs.enumerate().map(fn(e: (Int, (String, String))) -> String {
+    let (i, p) = e
+    let (a, b) = p
+    if i == 0 {
+      "  c = ${a}.compare(${b})\n"
+    } else {
+      "  if c == 0 { c = ${a}.compare(${b}) }\n"
+    }
+  })
+  "  var c = 0\n${lines.join("")}  c"
+}
+
+// A type's name in a string literal, with `\` and `"` escaped.
+fn derive_escape(s: String) -> String {
+  let b = s.to_bytes()
+  var out = ""
+  var from = 0
+  var k = 0
+  while k < b.len() {
+    let x = b.at(k)
+    if x == 92 || x == 34 {
+      out = out + s.slice(from, k) + "\\"
+      from = k
+    }
+    k = k + 1
+  }
+  out + s.slice(from, b.len())
+}
+
+// The derivable traits.
+fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Show"
+
+// Parses the impl of each derived trait; `write` writes the trait's method.
+fn derive_expand(
+  type_name: String,
+  generics: List[String],
+  derived: List[Name],
+  write: fn(String) -> String,
+) -> Result[List[Item], ParseError] {
+  var items: Array[Item] = Array.new()
+  var seen: Array[String] = Array.new()
+  for d in derived {
+    let name = d.text
+    if !derivable(name) {
+      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord and Show")
+    }
+    if has(seen, name) {
+      return fail(d.span, "'${name}' is derived twice")
+    }
+    seen = seen.push(name)
+    let (params, t) = if generics == Nil {
+      ("", type_name)
+    } else {
+      let bounded = generics.map(fn(g: String) -> String { "${g}: ${name}" })
+      ("[${bounded.join(", ")}]", "${type_name}[${generics.join(", ")}]")
+    }
+    let src = "impl${params} ${name} for ${t} {\n  ${write(name)}\n}\n"
+    let ts = match lexer.lex(src) {
+      Ok(ts) => ts,
+      Err(e) => return fail(d.span, internal(e.message, src)),
+    }
+    let moved = ts.map(fn(t: lexer.Token) -> lexer.Token {
+      lexer.Token { tok: t.tok, line: d.span.line, col: d.span.col, start: t.start, end: t.end }
+    })
+    match parse_tokens(moved, src) {
+      Ok(p) => items = push_all(items, p.items),
+      Err(e) => return fail(d.span, internal(e.message, src)),
+    }
+  }
+  Ok(items.to_list())
+}
+
+fn internal(message: String, src: String) -> String = "internal error deriving: ${message} in\n${src}"

@@ -537,10 +537,18 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - Modeled: `Int` and `Bool` arithmetic and comparisons, `&&` / `||`, `if`, `match`
     (with guards; not on characters or strings), structs, enums, tuples, `return`,
     `let` / `var`, blocks, calls, `assert` and `while` (without `break` / `continue`). A
-    function that uses strings, `Float`, closures or tasks is reported as not checked.
-  - Known gap: nothing bounds the length of a list, so `1 + len(t)` in a recursive
-    `len` might overflow as far as the verifier knows. *(later)* A measure of the size
-    of values.
+    function that uses `Float`, closures or tasks is reported as not checked.
+  - **Lengths.** `xs.len()` on a `List` is a recursive function over the datatype, so it
+    follows `Cons` and `Nil` exactly. Every list and string has at most 2^32 elements (a
+    value in Wasm's 32-bit memory has fewer elements than the memory has bytes), so
+    `1 + count(t)` cannot overflow when `count`'s contract ties it to the length.
+  - **Strings** are SMT strings: literals, `+`, `==`, `"${...}"`, `starts_with` and
+    `ends_with` are exact. `s.len()` counts bytes and the solver counts characters, so
+    the byte length is a function known exactly for literals and concatenations and,
+    elsewhere, between one and four bytes a character. `find`, `slice`, `trim` and the
+    text of an `Int` are values with what is known of them (`trim` is no longer than its
+    argument, `find` is -1 exactly when the text is absent). Counterexamples are string
+    literals: `s = "a\" (x)"`. `<` on strings, and matching on them, are not modeled.
   - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
   - The proved overflow goals are counted, not listed.
   - `ayu build --verify` and `ayu run --verify` verify the program and leave out the
@@ -1691,10 +1699,10 @@ shows what makes the language different. The features are then deepened afterwar
    (done). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
    and lint plugins (§12.4).
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
-   for `Int` / `Bool` code, structs, enums and `match`, with loop invariants and
-   measures; JSON counterexamples; `build --verify` leaves out proved checks).
-   Remaining: strings and lists' sizes. `Panic` and `Diverge`
-   become tracked effects.
+   for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, with
+   loop invariants and measures; JSON counterexamples; `build --verify` leaves out
+   proved checks). Remaining: closures, `<` on strings, and contracts for the prelude's
+   list functions. `Panic` and `Diverge` become tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.
 13. **The browser**:

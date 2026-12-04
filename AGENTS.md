@@ -30,3 +30,6 @@ CI runs these three, with warnings as errors.
   language that breaks a lesson updates the lesson, and a new feature worth teaching gets one
   (see [site/README.md](site/README.md)).
 - Write in English.
+- In `src/codegen.rs`, a helper function written instruction by instruction names its locals
+  with `Locals` (`let ([text, from], mut l) = Locals::params(); let len = l.i32();`), never
+  by number, so adding a parameter or a local cannot shift the others.

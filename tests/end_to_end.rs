@@ -440,6 +440,31 @@ fn generic_errors() {
     let opt = "";
     let err = compile_err(&format!("{opt}fn f() {{ let x = None }}"));
     assert!(err.contains("cannot infer the type of 'x'"), "{err}");
+    // A type argument nothing decides: the error names the call.
+    let parse = "fn parse[T](s: String) -> Option[T] = None\n";
+    let err = compile_err(&format!("{parse}fn f() {{\n  let n = parse(\"1\")\n}}"));
+    assert!(
+        err.ends_with(
+            "cannot infer the type of 'n': the call of 'parse' at 3:11 does not decide its type parameter T; add a type annotation"
+        ),
+        "{err}"
+    );
+    let err = compile_err(&format!(
+        "{parse}fn f() -> Int = match parse(\"1\") {{ Some(x) => x.len(), None => 0 }}"
+    ));
+    assert!(
+        err.contains(
+            "must be known here: the call of 'parse' at 2:23 does not decide its type parameter T"
+        ),
+        "{err}"
+    );
+    let err = compile_err("fn empty[T]() -> List[T] = Nil\nfn f() -> Int = empty().len()");
+    assert!(err.contains("the call of 'empty' at 2:17"), "{err}");
+    // A method: its own name.
+    let err = compile_err(
+        "struct B { x: Int }\nimpl B { fn make[T](self) -> Option[T] = None }\nfn f() { let y = B { x: 1 }.make() }",
+    );
+    assert!(err.contains("the call of 'make' at"), "{err}");
     let err = compile_err("enum L[T] { N, C(T, L[T]) }\nfn f() -> L[Int] = C(1, C(true, N))");
     assert!(err.contains("expected L[Int], found L[Bool]"), "{err}");
     let err = compile_err("fn bad[T](x: T) -> Int = x + 1");

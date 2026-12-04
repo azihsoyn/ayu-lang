@@ -780,8 +780,9 @@ impl<'p> Cx<'p> {
                 })
             }
             K::StrOp(op, args) => self.str_op(*op, args, &e.ty, pc),
-            // Values the verifier does not model: fine until inspected.
-            K::Float(_) | K::Char(_) => Ok(Val::none()),
+            // Values the verifier does not model: fine until inspected. A
+            // closure can be passed on (to `map`, say), not called.
+            K::Float(_) | K::Char(_) | K::MakeClosure { .. } => Ok(Val::none()),
             other => Err(describe(other)),
         }
     }
@@ -1299,7 +1300,7 @@ impl<'p> Cx<'p> {
             self.env.insert(r, t.clone());
         }
         let mut ensures = Vec::new();
-        for (_, c) in &callee.ensures {
+        for c in callee.ensures.iter().map(|(_, c)| c).chain(&callee.trusted) {
             if let Ok(v) = self.expr(c, "true")
                 && let Some(t) = v.term
             {

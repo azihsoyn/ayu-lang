@@ -3,12 +3,13 @@ name = "ayu-lang"
 version = "0.1.0"
 edition = "2024"
 
-# site/gen writes the documentation site's sources, and site/playground is the
-# compiler as a WebAssembly module, for the site. Plain `cargo build`, `run` and
-# `test` still mean the compiler; the others are `-p ayu-site-gen` and
-# `-p ayu-playground --target wasm32-unknown-unknown`.
+# site/gen writes the documentation site's sources, site/playground is the compiler
+# as a WebAssembly module, for the site, and bench/ measures the compiled code
+# against Rust. Plain `cargo build`, `run` and `test` still mean the compiler; the
+# others are `cargo run -p ayu-site-gen`, `cargo build -p ayu-playground --target
+# wasm32-unknown-unknown` and `cargo run --release -p ayu-bench`.
 [workspace]
-members = [".", "site/gen", "site/playground"]
+members = [".", "site/gen", "site/playground", "bench"]
 default-members = ["."]
 
 [features]

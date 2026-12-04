@@ -257,10 +257,32 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 - `src/runtime.rs` — runs modules with [Wasmtime](https://wasmtime.dev) for `run` and `test` (the same engine greent builds on, and one that supports wasi-threads)
 - `src/trace.rs` — spans from trace points, the profile, and Chrome trace / OTLP output
 
+## Performance
+
+`bench/` holds programs that stress one thing each, and the same algorithms in idiomatic
+Rust. `cargo run --release -p ayu-bench` runs both, checks that they agree, and prints the
+times (`--json` for tools, `--no-trace` to leave out the trace points). On an arm64 laptop:
+
+```
+benchmark     compile   wasmtime    ayu run       rust    ratio
+fib            3.0 ms     3.8 ms   181.3 ms    56.2 ms     3.2x
+collatz        1.5 ms     0.7 ms   167.9 ms    99.1 ms     1.7x
+lists          2.5 ms     2.4 ms   160.5 ms     1.2 ms   130.8x
+trees          1.5 ms     0.8 ms   203.4 ms   250.6 ms     0.8x
+maps           1.7 ms     1.6 ms   148.1 ms     7.7 ms    19.2x
+strings        1.6 ms     4.8 ms    32.3 ms     8.8 ms     3.7x
+```
+
+Plain loops are within 2x of Rust, and allocating trees is as fast (freed cells go on a
+free list for their size and are reused, against Rust's general-purpose `malloc`). The gaps are linked lists against `Vec` (`Array[T]` is
+next), the persistent `Map` against `BTreeMap`, and function calls, where the trace points
+cost even when they are off (`fib` takes 125 ms without them).
+
 ## Development
 
 ```sh
 cargo test
+cargo test -p ayu-bench   # the benchmarks agree with their Rust versions
 ```
 
 ## Design

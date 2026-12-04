@@ -1771,64 +1771,97 @@ Written in Ayu, in the compiler's `src/std/`. `std/html` is described with the w
 ```
 import "std/json"
 
-struct Todo { id: Int, text: String, done: Bool }
-
-impl json.ToJson for Todo {
-  fn to_json(self) -> json.Value = json.Object([
-    ("id", self.id.to_json()),
-    ("text", self.text.to_json()),
-    ("done", self.done.to_json()),
-  ])
-}
-
-fn todo(v: json.Value) -> Result[Todo, json.Error] =
-  Ok(Todo {
-    id: v.field("id", json.int)?,
-    text: v.field("text", json.string)?,
-    done: v.field("done", json.bool)?,
-  })
-
-json.write(t.to_json())              // {"id":1,"text":"buy milk","done":false}
-json.read(text, json.list(todo))     // Result[List[Todo], json.Error]
+let text = json.write(todos)                  // any value whose type has `Json`
+let todos: List[Todo] = json.read(text)?      // the type asked for says what to read
 ```
 
-- **`json.Value`** is `Null`, `Bool(Bool)`, `Int(Int)`, `Float(Float)`, `String(String)`,
-  `Array(List[Value])` or `Object(List[(String, Value)])`. An object keeps its fields in
-  the order they were written. It derives `Eq`, and its `Show` is the JSON text.
-- **Text.** `json.parse(text) -> Result[Value, Error]`; `json.write(v)` gives text without
-  spaces, and `json.pretty(v)` text indented for people.
-  - The whole text must be one value (RFC 8259): no trailing commas, no comments.
-  - A string's escapes are read, with a pair of `\u` escapes for a character above
-    U+FFFF. Half of a pair is an error, since a `String` is always UTF-8.
-  - Arrays and objects nest at most 200 deep; deeper text is an error, not followed.
-  - Text that is not JSON is an error with its line and column: `2:3: expected a field
-    name in quotes`.
-- **Numbers.** One written without a fraction or an exponent that fits an `Int` is an
-  `Int`; any other is a `Float`. A number too large for a `Float` is an error. Writing
-  gives a `Float` its `Show` text (15 significant digits, so the last bits of some floats
-  do not survive a round trip yet); NaN and infinity, which JSON lacks, are written as
-  `null`, as JavaScript does.
-- **Writing a value: `trait ToJson`**, with `to_json(self) -> Value`. `Bool`, `Int`,
-  `Float`, `String`, `Value`, `List[T]`, `Option[T]` (`None` is `null`) and
-  `Map[String, T]` (an object, in the order of the keys) implement it.
-- **Reading a value: readers.** A reader of `T` is a function
-  `fn(Value) -> Result[T, Error]`, so the reader of a struct is an ordinary function
-  that builds it, as `todo` above.
-  - `json.bool`, `json.int`, `json.float` (which reads an `Int` too), `json.string`, and
-    `json.any` (the `Value` as it is).
-  - `json.list(reader)`, `json.optional(reader)` (`null` is `None`) and `json.map(reader)`
-    (an object as a `Map[String, T]`) make readers from readers.
-  - `v.field(name, reader)` reads a field of an object, and a missing field is an error.
-    `v.maybe(name, reader)` gives `None` for a field that is missing or `null`.
-    `v.get(name)` is the field's `Value`, if there is one.
-  - `json.read(text, reader)` parses and reads.
+A type has `Json` by implementing the trait: what it is as a JSON value, and how it is
+read from one.
+
+```
+struct Todo { id: Int, text: String, done: Bool, note: Option[String] }
+
+impl json.Json for Todo {
+  fn to_json(self) -> json.Value = json.Object([
+    ("id", json.value(self.id)),
+    ("text", json.value(self.text)),
+    ("done", json.value(self.done)),
+    ("note", json.value(self.note)),
+  ])
+  fn from_json(v: json.Value) -> Result[Todo, json.Error] =
+    Ok(Todo { id: v.field("id")?, text: v.field("text")?, done: v.field("done")?, note: v.maybe("note")? })
+}
+```
+
+- **`trait Json`** has `to_json(self) -> Value` and `from_json(v: Value) -> Result[Self,
+  Error]`. `Bool`, `Int`, `Float`, `String`, `Value`, `List[T]`, `Option[T]` (`None` is
+  `null`) and `Map[String, T]` (an object, in the order of the keys) implement it.
+- **Through the trait**, for any `T: Json`:
+  - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
+  - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result
+    is used as, so no reader is named: `let n: Int = json.read(text)?`.
+  - `json.value(x)` is `x` as a `Value`, and `json.from(v) -> Result[T, Error]` reads one.
+- **`json.Value`** is JSON whose shape is not known, or not yet read: `Null`, `Bool(Bool)`,
+  `Int(Int)`, `Float(Float)`, `String(String)`, `Array(List[Value])` or
+  `Object(List[(String, Value)])`. An object keeps its fields in the order they were
+  written. It derives `Eq`, and its `Show` is the JSON text.
+  - `json.parse(text) -> Result[Value, Error]`.
+  - `v.field(name) -> Result[T, Error]` reads a field of an object as a `T`, and a missing
+    field is an error. `v.maybe(name) -> Result[Option[T], Error]` gives `None` for a field
+    that is missing or `null`.
+  - `v.get(name)` and `v.item(i)` are a field's and an item's `Value`, if there is one.
 - **An error says where.** `json.Error` has a `path` and a `message`, and shows as
-  `todos[0].tags[1]: expected a String, found 2`. Readers add the field or the index they
-  were reading as the error passes through them.
-- *Later:* `derives Json`, which writes the `ToJson` impl and the reader from a type's
-  fields. A trait for reading (`Json`, with a function that makes a `Self`) needs a
-  trait's function without `self` to be callable on a type parameter (`T.from_json(v)`),
-  which the language does not have yet.
+  `todos[0].tags[1]: expected a String, found 2`. Each reader adds the field or the index
+  it was reading as the error passes through it. Text that is not JSON is an error with
+  its line and column: `2:3: expected a field name in quotes`.
+
+**What is read, and what is refused.** Reading is strict where two programs could
+understand one text differently, since what is accepted cannot be taken back later.
+
+| The text has | Reading it |
+| --- | --- |
+| anything after the value, a trailing comma, a comment | an error (RFC 8259) |
+| one field name twice in an object | an error: which is meant differs between programs |
+| bytes that are not UTF-8, or half of a `\u` surrogate pair | an error: a `String` is always UTF-8 |
+| arrays and objects nested deeper than 200 | an error, not followed |
+| a number without a fraction or an exponent, that fits an `Int` | `Int`, exactly: every `Int` that is written is read back |
+| any other number | `Float`. One too large for a `Float` is an error |
+| `1.0` or `1e2`, read as an `Int` | an error. An `Int` is read as a `Float` (`20` is `20.0`) |
+| `null`, read as anything but an `Option` | an error |
+| a field the reader does not ask for | left unread |
+
+**What is written.** Strings escape only what JSON requires (`"`, `\` and the characters
+below U+0020). An `Int` is written as it is, whatever its size: a reader in JavaScript
+loses the digits of one beyond 2^53. NaN and infinity, which JSON lacks, are written as
+`null`, as JavaScript does. A `Float` is written with its `Show` text, of 15 significant
+digits, so the last bits of some floats do not survive a round trip yet.
+
+**The plan from here** *(planned)*.
+
+- **`derives Json`** writes the impl from a type's fields, so that most types need no more
+  than the word:
+
+  ```
+  struct Todo derives Json { id: Int, text: String, done: Bool, note: Option[String] }
+  ```
+
+  - A struct is an object, with the fields' names as they are written in Ayu. Reading
+    matches them exactly, upper case and lower distinct.
+  - A field of type `Option[T]` may be missing when read, and is written as `null`. Any
+    other field that is missing is an error.
+  - An enum none of whose constructors holds a value is a string: `"Red"`. Any other
+    enum is an object with the constructor in `"type"`: *the shape of what a constructor
+    holds is to be decided.*
+  - A field whose type lacks `Json` is an error at `Json` in `derives`, as for the other
+    derives (§4).
+- **A field under another name** needs a way to say so on the field
+  (`@json(name: "created_at")`); the language has attributes only on functions today.
+- **Speed.** `to_json` and `from_json` go through a `Value`, which is the easy thing to
+  write by hand and not the fastest to run. The trait can later gain functions that write
+  straight to text and read straight from it, with defaults that go through the `Value`:
+  a derived impl overrides them, and an impl written by hand keeps working unchanged.
+  `json.write` and `json.read` are the only calls most programs make, so they get faster
+  without a change to the programs.
 
 ## 14. Roadmap
 

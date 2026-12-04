@@ -92,7 +92,9 @@ imports:
 ```
 
 Functions can state contracts, and unfinished code can be left as a typed hole. The
-program still compiles, and `ayu check` says what each hole needs:
+program still compiles, `ayu check` says what each hole needs, and `ayu fill` has a model
+fill it in until the contracts are proved (`AYU_FILL_CMD="claude -p" ayu fill abs.ayu`;
+any command that reads a prompt on stdin and prints code works):
 
 ```
 fn abs(x: Int) -> Int

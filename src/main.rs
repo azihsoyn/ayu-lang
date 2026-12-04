@@ -20,6 +20,10 @@ usage:
   ayu check <program> [--json] [--verify]       (type-check, and report typed holes;
                                                  --verify proves contracts with Z3)
   ayu caps <program>                            (capabilities of every function)
+  ayu fill <program> [--tries N]                (have a model fill in the holes until the
+                                                 code compiles and its contracts are proved;
+                                                 runs $AYU_FILL_CMD, e.g. `claude -p`, with
+                                                 the prompt on stdin; 3 tries per hole)
   ayu fmt [--check] [path...]                   (format .ayu files in place; directories
                                                  recursively, `.` by default; --check only
                                                  lists the files that would change)
@@ -317,6 +321,41 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
+        Some("fill") => {
+            let mut tries = 3;
+            let mut inputs = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                if a == "--tries" {
+                    tries = it
+                        .next()
+                        .and_then(|n| n.parse().ok())
+                        .filter(|n| *n > 0)
+                        .context("--tries needs a positive number")?;
+                } else {
+                    inputs.push(a);
+                }
+            }
+            let [input] = inputs[..] else {
+                bail!("{USAGE}")
+            };
+            let cmd = std::env::var("AYU_FILL_CMD").map_err(|_| {
+                anyhow::anyhow!(
+                    "set AYU_FILL_CMD to a command that reads a prompt on stdin and prints the code, e.g. `claude -p`"
+                )
+            })?;
+            let mut model = |prompt: &str| run_model(&cmd, prompt);
+            let filled = ayu::fill::fill(Path::new(input), tries, &mut model, &mut |m| {
+                eprintln!("{m}")
+            })
+            .map_err(|e| anyhow::anyhow!(e))?;
+            if filled.is_empty() {
+                println!("{input}: no holes to fill");
+            } else {
+                println!("{input}: filled {} hole(s)", filled.len());
+            }
+            Ok(())
+        }
         Some("caps") => {
             let [_, input] = args.as_slice() else {
                 bail!("{USAGE}")
@@ -511,6 +550,31 @@ fn load(input: &str, mode: ayu::Mode) -> Result<ayu::typeck::TProgram> {
     let mut files = Vec::new();
     ayu::check_path(Path::new(input), mode, &mut files)
         .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
+}
+
+/// Runs the model command `cmd` (with `sh -c`), the prompt on stdin;
+/// returns what it prints.
+fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("sh")
+        .args(["-c", cmd])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("running `{cmd}`: {e}"))?;
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(prompt.as_bytes())
+        .map_err(|e| format!("writing to `{cmd}`: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("running `{cmd}`: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("`{cmd}` failed ({})", out.status));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 /// Compiles the program at `path`. With `verify`, the contract checks that

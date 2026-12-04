@@ -621,8 +621,25 @@ The intended workflow:
 Because effects are part of the signature, a filled-in implementation can never acquire
 capabilities beyond those the human declared.
 
-`ayu fill` *(later)* drives this loop with a configured model. Its prompts are built
+`ayu fill` drives this loop with a configured model. *(later)* Its prompts are built
 with the prompt features in §11.
+
+- **Implemented:** `ayu fill <program> [--tries N]` fills the holes one after another.
+  - **The model is a command**: `$AYU_FILL_CMD` (for example `claude -p`) runs with `sh -c`, gets the prompt on stdin, and prints the code. Ayu holds no API keys and works with any model.
+  - **The prompt** has:
+    - a short primer on Ayu
+    - the file
+    - what `ayu check --json` says the hole needs (type, capabilities, bindings, callable functions, contracts)
+    - each earlier try, with why it was rejected
+  - **A try is kept when**, with the expression in place of the hole:
+    - the program compiles
+    - it has one hole fewer
+    - no goal of the enclosing function might fail
+
+    The goals are checked once the function has no holes left. Without a solver, compiling is enough.
+  - **Feedback on a rejected try** is the compile error, or the failing goals as JSON with their counterexamples (§7.1).
+  - **The expression replaces the hole in place**, in parentheses only where an operator next to the hole could bind into it. A file that was formatted is formatted again; others keep their layout.
+  - **After `--tries` tries (3 by default)** without success, the file is left as it was, and so it is when the model command fails.
 
 ## 8. Concurrency
 
@@ -1081,7 +1098,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
-| `ayu fill` *(later)* | Fill in typed holes with a model and verify the result (§7.3) |
+| `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
 | `ayu lsp` *(later)* | Language server over stdio (§12.6) |
 | `ayu deps` / `why` / `impact` | Dependency graph and impact of changes (§13.4) |
 | `ayu mod verify` / `vendor` | Dependency integrity and vendoring (§13.2) |

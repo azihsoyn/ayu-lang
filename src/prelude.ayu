@@ -469,27 +469,34 @@ fn result_map_err[T, E, F, e](r: Result[T, E], f: fn(E) -> F with e) -> Result[T
   Err(e) => Err(f(e)),
 }
 
-// The strings of `xs`, with `sep` between them.
+// The strings of `xs`, with `sep` between them. The bytes go into one
+// `Bytes` of the length of the result, so joining takes time in proportion
+// to it; `out + sep + x` would copy what came before for each element.
 fn list_join(xs: List[String], sep: String) -> String {
-  var out = ""
-  var first = true
+  let sep_bytes = sep.to_bytes()
+  let (total, count) = xs.fold((0, 0), fn(acc: (Int, Int), x: String) -> (Int, Int) {
+    let (n, k) = acc
+    (n + x.len(), k + 1)
+  })
+  var out = Bytes.with_capacity(total + if count > 1 { (count - 1) * sep.len() } else { 0 })
+  // A loop, not `for`, as elsewhere in the prelude: see `list_len`.
   var rest = xs
   var going = true
   while going {
     match rest {
       Cons(x, tail) => {
-        if first {
-          out = x
-          first = false
-        } else {
-          out = out + sep + x
+        out = out.concat(x.to_bytes())
+        match tail {
+          Cons(_, _) => out = out.concat(sep_bytes),
+          Nil => {}
         }
         rest = tail
       }
       Nil => going = false
     }
   }
-  out
+  // The bytes of strings, so they are UTF-8.
+  out.raw_string()
 }
 
 // The parts of `s` between occurrences of `sep`: "a,b,,c" gives "a", "b",

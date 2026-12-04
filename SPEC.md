@@ -247,7 +247,10 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   implements a trait at most once. A trait's methods cannot yet have type parameters of
   their own.
 - **Bounds.** `[T: Show + Eq]` lets a generic function call the traits' methods on `T`
-  (and use the operators below). Every call is checked: the type argument must implement
+  (and use the operators below), and their functions without `self` on the type itself:
+  with `trait Make { fn make(n: Int) -> Self }`, `fn build[T: Make](n: Int) -> T =
+  T.make(n)` makes a value of whatever type `T` is. Likewise `Self.make(n)` in a trait's
+  default method, and `Box.make(n)` calls a trait's default function for `Box`. Every call is checked: the type argument must implement
   the traits, or for a type parameter, be bounded by them. A generic impl can require
   bounds too: `impl[T: Show] Show for List[T]`.
 - **Static dispatch.** Generic functions are instantiated for each type (§9), so a trait

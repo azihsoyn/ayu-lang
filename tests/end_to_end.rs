@@ -5084,3 +5084,45 @@ fn method_errors_list_every_method() {
     let err = compile_err("pub fn f() -> Int = \"ab\".to_bytes().raw_get(0)");
     assert!(err.contains("has no method 'raw_get'"), "{err}");
 }
+
+#[test]
+fn trait_functions_on_type_parameters() {
+    // A trait's function without `self`, called on a type parameter, on
+    // `Self` in a default, and on a named type through the default.
+    let src = "
+trait Make {
+  fn make(n: Int) -> Self
+  fn twice(n: Int) -> Self = Self.make(n * 2)
+}
+
+struct Box { v: Int }
+
+impl Make for Box {
+  fn make(n: Int) -> Box = Box { v: n }
+}
+
+impl Make for Int {
+  fn make(n: Int) -> Int = n + 100
+}
+
+fn build[T: Make](n: Int) -> T = T.make(n)
+
+fn both[T: Make](n: Int) -> List[T] = [T.make(n), T.twice(n)]
+
+pub fn main() with Stdio {
+  let b: Box = build(1)
+  let i: Int = build(2)
+  let xs: List[Box] = both(3)
+  let ys: List[Int] = both(4)
+  print(\"${b.v} ${i} ${xs.map(fn(x: Box) -> Int { x.v })} ${ys} ${Box.twice(5).v}\")
+}
+";
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["1 102 [3, 6] [104, 108] 10"]);
+    let err =
+        compile_err("trait Make {\n  fn make(n: Int) -> Self\n}\nfn f[T](n: Int) -> T = T.make(n)");
+    assert!(
+        err.contains("type parameter T has no function 'make'; to call it, bound the type parameter: `[T: Make]`"),
+        "{err}"
+    );
+}

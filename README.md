@@ -265,7 +265,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 ```
 
 - `src/lexer.rs` — hand-written lexer with line/column positions; `selfhost/lexer` is the same lexer written in Ayu, the first step to self-hosting (`ayu run selfhost/lexer -- file.ayu` prints the tokens, and `tests/selfhost.rs` checks that both agree)
-- `src/parser.rs` — recursive descent parser with precedence climbing for binary operators; `selfhost/parser` is the parser written in Ayu, so far without type and trait definitions (`ayu run selfhost/parser -- file.ayu` prints the syntax tree)
+- `src/parser.rs` — recursive descent parser with precedence climbing for binary operators; `selfhost/parser` is the parser written in Ayu (`ayu run selfhost/parser -- file.ayu` prints the syntax tree)
 - `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices
 - `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
 - `src/effects.rs` — capability sets; `src/caps.rs` — the `ayu caps` report

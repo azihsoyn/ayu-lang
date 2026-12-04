@@ -683,3 +683,47 @@ fn bad(s: Stack) -> Option[Int] = s.items.at(s.top)
     };
     assert!(values[0].1.starts_with("Stack { items: ["), "{values:?}");
 }
+
+#[test]
+fn bytes_are_arrays_of_bytes() {
+    let Some(g) = goals(
+        "fn byte(b: Bytes, i: Int) -> Int
+  requires 0 <= i && i < b.len()
+  ensures 0 <= result && result <= 255
+= b.at(i)
+
+fn put(b: Bytes, x: Int) -> Bytes = b.push(x)
+
+fn bump(b: Bytes) -> Bytes
+  requires b.len() > 0
+= b.set(0, b.at(0) % 256)
+
+fn size(s: String) -> Int
+  ensures result == s.len()
+= s.to_bytes().len()
+",
+    ) else {
+        return;
+    };
+    let at = "'at' requires 0 <= index < len()".to_string();
+    assert_eq!(
+        g,
+        vec![
+            (
+                "ensures 0 <= result && result <= 255".into(),
+                Outcome::Proved
+            ),
+            (at.clone(), Outcome::Proved),
+            (
+                "'push' requires 0 <= byte <= 255".into(),
+                refuted(&[("b", "[]"), ("x", "256")])
+            ),
+            (
+                "'set' requires 0 <= index < len() && 0 <= byte <= 255".into(),
+                Outcome::Proved
+            ),
+            (at, Outcome::Proved),
+            ("ensures result == s.len()".into(), Outcome::Proved),
+        ]
+    );
+}

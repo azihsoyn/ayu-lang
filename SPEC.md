@@ -79,6 +79,7 @@ toolchain command is `ayu`.
 | `Unit` / `()` | No information | (no value) |
 | `(A, B, ...)` | Tuple | RC heap object (small tuples may be unboxed later) |
 | `Array[T]` | Persistent array; updated in place when uniquely owned | RC heap object |
+| `Bytes` | Persistent array of bytes, as `Array` is | RC heap object |
 | `List[T]`, `Map[K, V]`, `Option[T]`, `Result[T, E]` | Standard library | RC heap object |
 | `fn(A, B) -> R` | Function value (closure) | RC heap object (table index + environment) |
 | `Chan[T]`, `Mutex[T]`, `Atomic[T]`, `Task[T]` | Concurrency primitives (§8) | RC heap object in shared memory |
@@ -119,7 +120,22 @@ grow doubles its capacity, so `push` is amortized constant time.
   refuted with an array as the counterexample (`a = []`) elsewhere.
 - Layout: `[0] len | [4] capacity | [8..] slots`, 8 bytes per element, after the object
   header of §9. Dropping an array drops its elements.
-- Not yet: slices, sorting, and `Bytes`.
+- Not yet: slices and sorting.
+
+**`Bytes` implemented:** binary data, an array of bytes. It is an `Array` whose elements
+take one byte each: the same primitives (`len`, `at`, `set`, `push`, `pop`), updated in
+place in the same way, and the elements are `Int`s from 0 to 255.
+- Making one: `Bytes.new()`, `Bytes.with_capacity(n)`, `Bytes.filled(n, b)`, and
+  `s.to_bytes()`, a string's UTF-8 bytes.
+- Reading: `b.len()`, `get(i) -> Option[Int]`, `at(i)`, `is_empty()`, `for x in b`,
+  `fold(init, f)`, `to_list()`, `slice(from, to)` (clamped, as on a string),
+  `concat(other)`, `==` and `"${b}"` (`[104, 105]`).
+- Changing: `set(i, b)` and `push(b)`, whose `requires` also checks that `b` is a byte
+  (`'push' requires 0 <= byte <= 255`), and `pop()`.
+- Text: `b.decode_utf8() -> Option[String]` is `None` unless the bytes are UTF-8 (no
+  byte that cannot start a character, no character cut short or encoded longer than it
+  needs, no surrogate, nothing beyond U+10FFFF), so a `String` stays valid UTF-8.
+- Layout: `[0] len | [4] capacity | [8..] bytes`, after the object header of §9.
 
 **`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,
 `'\n'`, `'\''`, `'\u{1F41F}'`. Comparisons (`<` and friends by code point) and `==`; no
@@ -584,7 +600,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     element read from one is a value the program made (64-bit, valid). Counterexamples
     show arrays as Ayu writes them (`items: [1, 2]`, or the length of a long one). The
     prelude's array functions (`map`, `get`, `filled`, ...) are calls with trusted
-    contracts, like the list functions. The index checks stay in the code even when
+    contracts, like the list functions. `Bytes` is an array of `Int`s that are bytes:
+    an element read is one, `set` and `push` get a goal that the value is, and
+    `s.to_bytes().len() == s.len()`. The index checks stay in the code even when
     proved: they cost little, and they keep memory safe whatever the proof assumed.
   - **The prelude's contracts.** The list functions state what they do to lengths
     (`xs.map(f).len() == xs.len()`, `xs.filter(f).len() <= xs.len()`, `xs.get(i)` is
@@ -1012,7 +1030,7 @@ Ordinary builds do not include the shim and pay nothing for it.
     first stored in new ones, in order, and the variables are read at the call: the
     variable's read there is its last use and moves. Reading a variable has no effect,
     so the program means the same.
-  - **Arrays** (`Array[T]`, §4). `set`, `push` and `pop` first check, inline, that the
+  - **Arrays** (`Array[T]` and `Bytes`, §4). `set`, `push` and `pop` first check, inline, that the
     array has a count of 1 and room enough: then it is changed in place with no call.
     Otherwise they call `ayu.array_own`, and the elements are copied (`memory.copy`)
     into a new array, with the capacity doubled if it must grow. A unique array is then freed without dropping its
@@ -1046,7 +1064,7 @@ pub fn add(a: Int, b: Int) -> Int = a + b
 Only *ABI-safe* types may cross the boundary:
 
 - `Int`, `Float`, `Bool` and `Char` are passed as Wasm scalars.
-- `String` and `Array[Byte]` are passed as a `(ptr: i32, len: i32)` pair. A borrowed view
+- `String` and `Bytes` are passed as a `(ptr: i32, len: i32)` pair. A borrowed view
   is valid only for the duration of the call.
 - `Ptr[T]` is a raw pointer into the shared memory. It is only usable inside `unsafe { }`.
 
@@ -1752,6 +1770,7 @@ shows what makes the language different. The features are then deepened afterwar
    - done: Perceus, step 2: reuse in place
    - done: Perceus, step 3: drop specialization and borrowed parameters
    - done: `Array[T]`, updated in place when uniquely owned
+   - done: `Bytes`
    - remaining: the rest of `String`
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,

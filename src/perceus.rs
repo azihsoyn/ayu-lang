@@ -358,7 +358,7 @@ fn defer_reads(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) -> u32
     for_each_child(e, &mut |c| defer_reads(c, new_local));
     let args = match &mut e.kind {
         TExprKind::Call(_, xs) => xs,
-        TExprKind::ArrayOp(ArrayOp::Set(_) | ArrayOp::Push, xs, _) => xs,
+        TExprKind::ArrayOp(ArrayOp::Set(_) | ArrayOp::Push(_), xs, _) => xs,
         _ => return,
     };
     let mut read_elsewhere = false;

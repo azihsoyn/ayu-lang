@@ -91,11 +91,14 @@ pub fn json_with(
                     let count = |o: &str| {
                         goals
                             .iter()
-                            .filter(|g| match (&g.outcome, o) {
-                                (crate::verify::Outcome::Proved, "proved") => true,
-                                (crate::verify::Outcome::Refuted(_), "might_fail") => true,
-                                (crate::verify::Outcome::Unchecked(_), "unchecked") => true,
-                                _ => false,
+                            .filter(|g| {
+                                use crate::verify::Outcome::*;
+                                matches!(
+                                    (&g.outcome, o),
+                                    (Proved, "proved")
+                                        | (Refuted(_), "might_fail")
+                                        | (Unchecked(_), "unchecked")
+                                )
                             })
                             .count()
                     };

@@ -30,6 +30,9 @@ CI runs these three, with warnings as errors.
   language that breaks a lesson updates the lesson, and a new feature worth teaching gets one
   (see [site/README.md](site/README.md)).
 - Write in English.
+- The verifier's tests are programs in `tests/verify/`, each with what `ayu check --verify`
+  reports for it in a `.goals` file. A change to what is proved updates them:
+  `AYU_BLESS=1 cargo test --test verify` writes them, and their diff is part of the review.
 - Methods of built-in types are listed in one place, `src/typeck/methods.rs`: the table of
   those the compiler implements, and the rule that finds the prelude's (`string_split` is
   `s.split(sep)`). A new one goes there or in the prelude, and the errors list it.

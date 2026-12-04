@@ -1,0 +1,6 @@
+5:3: proved: ensures 0 <= result && result <= 255 (byte)
+6:4: proved: 'at' requires 0 <= index < len() (byte)
+8:38: might fail: 'push' requires 0 <= byte <= 255 (put), e.g. when b = [], x = 256
+12:4: proved: 'set' requires 0 <= index < len() && 0 <= byte <= 255 (bump)
+12:13: proved: 'at' requires 0 <= index < len() (bump)
+15:3: proved: ensures result == s.len() (size)

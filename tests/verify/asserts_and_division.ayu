@@ -1,0 +1,13 @@
+// Asserts and division.
+// Division truncates: -1 / 2 is 0. Past `a / b`, `b` was not zero.
+
+fn half(x: Int) -> Int {
+  let y = x / 2
+  assert(y * 2 <= x)
+  y
+}
+fn ratio(a: Int, b: Int) -> Int {
+  let q = a / b
+  assert(b != 0)
+  q
+}

@@ -1,0 +1,16 @@
+// Bytes are arrays of bytes.
+
+fn byte(b: Bytes, i: Int) -> Int
+  requires 0 <= i && i < b.len()
+  ensures 0 <= result && result <= 255
+= b.at(i)
+
+fn put(b: Bytes, x: Int) -> Bytes = b.push(x)
+
+fn bump(b: Bytes) -> Bytes
+  requires b.len() > 0
+= b.set(0, b.at(0) % 256)
+
+fn size(s: String) -> Int
+  ensures result == s.len()
+= s.to_bytes().len()

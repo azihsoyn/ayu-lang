@@ -1,0 +1,11 @@
+5:4: proved: 'at' requires 0 <= index < len() (first)
+7:36: might fail: 'at' requires 0 <= index < len() (second), e.g. when a = []
+11:3: proved: ensures result.len() == a.len() && result.at(i) == a.at(j) (swap)
+13:12: proved: 'at' requires 0 <= index < len() (swap)
+14:4: proved: 'set' requires 0 <= index < len() (swap)
+14:13: proved: 'at' requires 0 <= index < len() (swap)
+14:20: proved: 'set' requires 0 <= index < len() (swap)
+18:3: proved: ensures result == "x" (pushed)
+21:4: proved: 'at' requires 0 <= index < len() (pushed)
+25:3: proved: ensures result == 0 (emptied)
+proved: 1 operation(s) do not overflow

@@ -1,0 +1,14 @@
+// Arrays in structs and counterexamples.
+// The solver's model shares parts with `let`; the value reads as Ayu.
+
+struct Stack { items: Array[Option[Int]], top: Int }
+
+fn peek(s: Stack) -> Option[Int]
+  requires s.items.len() > 0
+= s.items.at(s.items.len() - 1)
+
+fn grid(rows: Array[Array[Int]]) -> Int
+  requires rows.len() > 0
+= rows.at(0).len()
+
+fn bad(s: Stack) -> Option[Int] = s.items.at(s.top)

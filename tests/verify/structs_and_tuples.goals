@@ -1,0 +1,4 @@
+6:3: proved: ensures result.lo <= result.hi (make)
+10:3: proved: ensures result >= 0 (width)
+11:8: might fail: `-` does not overflow (width), e.g. when s = Span { lo: -9223372036854775808, hi: 0 }
+13:3: proved: ensures result.1 == p.0 (swap)

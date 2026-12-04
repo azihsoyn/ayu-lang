@@ -49,16 +49,23 @@ this page is a link to your program.
 A page has fewer capabilities than a terminal:
 
 - `Stdio` (printing), `Random` and reading the `Clock` work.
-- `Spawn` (threads and channels), `Fs`, `Env` and `Net` do not. A program that uses one is
-  rejected when it is compiled, and the error names the capability.
+- `Spawn` (threads and channels) works under the deterministic scheduler of `ayu test`:
+  threads run one at a time, and a schedule seed decides who runs at each point where they
+  meet. **Run** uses seed 1, so a program runs the same way every time, and a deadlock is
+  reported, not waited for. **Test** tries each test with 20 schedules and names the seed
+  of one that fails. This needs a browser that can pause a WebAssembly call (JavaScript
+  Promise Integration): Chrome and Edge can.
+- `Fs`, `Env` and `Net` do not work. A program that uses one is rejected when it is
+  compiled, and the error names the capability.
 - A program is one file: it cannot `import`.
 - Contracts are checked as the program runs. Proving them before it runs
   (`ayu check --verify`) needs the Z3 solver, which the page does not have.
 - A program that runs for more than 5 seconds is stopped.
 "#;
 
-/// The capabilities a page supplies (`src/web.rs`).
-const PAGE_CAPABILITIES: &[&str] = &["Stdio", "Random", "Clock", "Dom"];
+/// The capabilities a page supplies (`src/web.rs`), and `Spawn`, which the
+/// playground adds (`site/playground/threads.js`).
+const PAGE_CAPABILITIES: &[&str] = &["Stdio", "Random", "Clock", "Dom", "Spawn"];
 
 struct Site {
     /// The repository.
@@ -447,7 +454,7 @@ impl Site {
             self.root.join("src").join("web").join("ayu.js"),
             dir.join("ayu.js"),
         )?;
-        for name in ["compiler.js", "runner.js", "worker.js"] {
+        for name in ["compiler.js", "runner.js", "threads.js", "worker.js"] {
             fs::copy(site_dir.join("playground").join(name), dir.join(name))?;
         }
         // The compiler, built by `site/build.sh`:
@@ -1041,7 +1048,7 @@ mod tests {
         assert!(runs_in_a_page(
             "// starts tasks with Spawn\nfn pure() -> Int = 1"
         ));
-        assert!(!runs_in_a_page("pub fn main() with Stdio, Spawn {\n}"));
+        assert!(runs_in_a_page("pub fn main() with Stdio, Spawn {\n}"));
         assert!(!runs_in_a_page("test \"reads\" with Fs {\n}"));
         assert!(!runs_in_a_page(
             "import \"std/html\"\npub fn main() with Dom {}"

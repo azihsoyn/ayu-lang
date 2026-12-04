@@ -15,7 +15,7 @@ const built = fileURLToPath(new URL("../src/playground/", import.meta.url));
 // The page loads these as modules; so does Node, from a directory that says so.
 const dir = mkdtempSync(join(tmpdir(), "ayu-playground-"));
 writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-for (const name of ["ayu.js", "compiler.js", "runner.js"]) {
+for (const name of ["ayu.js", "compiler.js", "runner.js", "threads.js"]) {
   copyFileSync(join(built, name), join(dir, name));
 }
 const { loadCompiler } = await import(pathToFileURL(join(dir, "compiler.js")));
@@ -58,11 +58,9 @@ const contract = await play(
 assert.equal(contract.status, "failure");
 assert.match(contract.message, /precondition failed/);
 
-const threads = await play(
-  "fn one() -> Int = 1\npub fn main() with Stdio, Spawn {\n  let task = spawn one()\n  print(task.join())\n}\n",
-);
-assert.equal(threads.status, "error");
-assert.match(threads.message, /threads/);
+const sleeps = await play("pub fn main() with Clock {\n  sleep_ms(10)\n}\n");
+assert.equal(sleeps.status, "error");
+assert.match(sleeps.message, /sleep_ms/);
 
 const files = await play('pub fn main() with Fs {\n  let _ = read_file("a.txt")\n}\n');
 assert.equal(files.status, "error");
@@ -104,3 +102,78 @@ assert.equal(failing.lines[1], "FAIL  wrong");
 assert.match(failing.lines[2], /left = 2, right = 3/);
 assert.equal(failing.lines.at(-1), "1 passed, 1 failed");
 console.log("ok  tests are run and reported");
+
+// Threads run under the deterministic scheduler: a seed fixes the run, and
+// the seeds here fail where `ayu test --seed` fails.
+const threads = `
+fn send_one(c: Chan[Int], v: Int) with Spawn { c.send(v) }
+
+fn bad(c: Chan[Int]) with Spawn {
+  assert(1 == 2)
+  c.send(1)
+}
+
+fn half(n: Int) -> Int = 10 / n
+
+pub fn main() with Stdio, Spawn {
+  let c = chan(2)
+  spawn send_one(c, 1)
+  spawn send_one(c, 2)
+  print(c.recv() * 10 + c.recv())
+}
+
+test "order of two senders" with Spawn {
+  let c = chan(2)
+  spawn send_one(c, 1)
+  spawn send_one(c, 2)
+  let first = c.recv()
+  let second = c.recv()
+  assert_eq(first * 10 + second, 12)
+}
+
+test "deadlock" with Spawn {
+  let c: Chan[Int] = chan(0)
+  let d: Chan[Int] = chan(0)
+  spawn send_one(c, 1)
+  assert_eq(d.recv(), 1)
+}
+
+test "waits for a failed task" with Spawn {
+  let c = chan(0)
+  spawn bad(c)
+  assert_eq(c.recv(), 1)
+}
+
+test "a task that traps" with Spawn {
+  let t = spawn half(0)
+  assert_eq(t.join(), 0)
+}
+
+test "two tasks" with Spawn {
+  let a = spawn half(2)
+  let b = spawn half(5)
+  assert_eq(a.join() + b.join(), 7)
+}
+`;
+const first = await play(threads);
+assert.equal(first.status, "ok", first.message);
+assert.deepEqual(first.lines, ["12"]);
+assert.deepEqual((await play(threads)).lines, first.lines, "the same seed, another run");
+
+const scheduled = await play(threads, "test");
+assert.equal(scheduled.status, "failure");
+const report = scheduled.lines.join("\n");
+const expected = `FAIL  order of two senders
+      assertion failed at 24:3 in test "order of two senders": left = 21, right = 12
+      schedule seed 5: \`ayu test --seed 5\` replays it
+FAIL  deadlock
+      deadlock: every task is waiting (main waits to receive from an empty channel in test "deadlock"; task 1 waits for a receiver to take its value in send_one)
+      schedule seed 1: \`ayu test --seed 1\` replays it
+FAIL  waits for a failed task
+      deadlock: every task is waiting (main waits to receive from an empty channel in test "waits for a failed task"; task 1 failed: assertion failed at 5:3 in 'bad')
+      schedule seed 1: \`ayu test --seed 1\` replays it
+FAIL  a task that traps`;
+assert.ok(report.startsWith(expected), report);
+assert.match(report, /a spawned task failed: /);
+assert.match(report, /ok    two tasks \(20 schedules\)\n1 passed, 4 failed$/);
+console.log("ok  threads run under the scheduler, and a seed fixes the run");

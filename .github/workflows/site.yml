@@ -37,6 +37,10 @@ jobs:
             | tar -xz -C "$HOME/.cargo/bin"
       - name: Build the site
         run: site/build.sh
+      - uses: actions/setup-node@v6
+        with:
+          # Threads in the page need JavaScript Promise Integration.
+          node-version: 26
       - name: Check the playground's compiler
         run: node site/playground/test.mjs
       - uses: actions/upload-pages-artifact@v5

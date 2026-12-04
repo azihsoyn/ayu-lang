@@ -10,8 +10,11 @@
 //!    after a 0, and otherwise the error message.
 //!
 //! The module is the one `ayu build --target web` makes, checked the same
-//! way: a program that needs what a page does not have (threads, files, the
-//! network) is an error here, not a module that fails to load.
+//! way: a program that needs what a page does not have (files, the network)
+//! is an error here, not a module that fails to load. One thing differs: a
+//! program with threads compiles, as `ayu test` builds it, with every point
+//! where threads meet routed through `ayu:sched`. The page runs its threads
+//! one at a time under the deterministic scheduler (`threads.js`).
 
 use std::cell::RefCell;
 
@@ -61,10 +64,11 @@ fn build(source: &str, mode: ayu::Mode) -> Result<Vec<u8>, String> {
         ayu::codegen::Options {
             // Pages do not trace yet.
             trace: false,
+            sched: true,
             ..ayu::codegen::Options::default()
         },
     );
-    ayu::web::check(&wasm)?;
+    ayu::web::check_scheduled(&wasm)?;
     Ok(wasm)
 }
 

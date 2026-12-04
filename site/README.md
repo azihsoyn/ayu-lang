@@ -48,8 +48,7 @@ pub fn main() with Stdio {
 - CI runs every lesson with `ayu run` and `ayu test`, and checks `ayu fmt`. After the site
   is built, `site/playground/test.mjs` runs the lessons again as the page does. So a lesson
   cannot fall behind the language unnoticed.
-- A lesson that needs what a page lacks (`Spawn`) is shown as plain code, with the command
-  to run it.
+- A lesson that needs what a page lacks (`Fs`, `Net`) is shown as plain code.
 
 ## The playground
 
@@ -60,14 +59,20 @@ Programs on the site run in the reader's browser, with the real compiler:
   feature, that is, without Wasmtime.
 - The module it makes is the one `ayu build --target web` makes, and the same runtime,
   `src/web/ayu.js`, runs it.
+- A program with threads is built as `ayu test` builds it, and `playground/threads.js` runs
+  its threads one at a time under the same deterministic scheduler as `src/sched.rs`: a
+  schedule seed gives the same run in the page and with `ayu test --seed`. A thread that
+  is not running is a paused WebAssembly call, which needs JavaScript Promise Integration
+  (Chrome and Edge have it; elsewhere the page says that it cannot run the program).
 - Both happen in a worker (`playground/worker.js`), which the page ends if a program runs
   for more than 5 seconds.
 - `theme/playground.js` turns a code block marked `ayu,run`, and the playground page, into
   an editor with a Run button, and a Test button when the program has `test` blocks. The generator marks the examples whose capabilities a page
-  has (`Stdio`, `Random`, `Clock`).
+  has (`Stdio`, `Random`, `Clock`, `Spawn`).
 
 `node site/playground/test.mjs` checks, after a build, that every example offered runs and
-that errors, failed contracts and holes are reported.
+that errors, failed contracts, holes and deadlocks are reported. It needs Node 25 or later
+(for JavaScript Promise Integration).
 
 ## Publishing
 

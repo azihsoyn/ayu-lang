@@ -167,7 +167,13 @@
         } else {
           var tested = mode === "test" && done.status === "failure";
           status.textContent =
-            done.status === "error" ? "did not compile" : tested ? "tests failed" : "stopped";
+            done.status === "error"
+              ? "did not compile"
+              : done.status === "unsupported"
+                ? "not in this browser"
+                : tested
+                  ? "tests failed"
+                  : "stopped";
           show(done.message + "\n", true);
         }
       });

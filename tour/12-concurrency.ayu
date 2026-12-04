@@ -12,14 +12,14 @@
 // Values are immutable, and a `var` cannot be captured by a task, so tasks
 // cannot race on shared data.
 //
-// Threads do not run in this page yet. On your machine:
+// Tests run under a deterministic scheduler: one thread at a time, with a
+// seed that decides who goes next wherever threads meet. **Test** tries each
+// test with 20 seeds. Try it: take `out.close()` out of `produce`. Nothing
+// hangs: the test that needs it reports a deadlock, and says what every
+// task was waiting for. **Run** reports it too.
 //
-//     ayu run tour/12-concurrency.ayu
-//     ayu test tour/12-concurrency.ayu --explore 100
-//
-// The second runs the tests under a deterministic scheduler and tries 100
-// interleavings of the threads. A failure prints its seed, and running that
-// seed again replays it exactly.
+// On your machine, `ayu test tour/12-concurrency.ayu --explore 100` tries
+// 100 schedules. A failure prints its seed, and `--seed` replays it exactly.
 
 fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
 

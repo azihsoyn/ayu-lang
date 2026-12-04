@@ -103,8 +103,20 @@ export async function start(source, mount, options = {}) {
 
 /** Instantiates the module at `source` with the Ayu host imports. */
 export async function load(source, print = console.log, view = null) {
-  let memory = null;
-  const str = (ptr) => readString(memory, ptr);
+  const host = hostImports(print, view);
+  const { module, instance } = await instantiate(source, host.imports);
+  host.memory = instance.exports.memory;
+  return { module, instance };
+}
+
+/**
+ * The Ayu host imports, as `host.imports`. They read the program's memory,
+ * which the caller sets as `host.memory` once it has it. (For a host that
+ * instantiates the module itself, as one that runs threads does.)
+ */
+export function hostImports(print = console.log, view = null) {
+  const host = { memory: null, imports: null };
+  const str = (ptr) => readString(host.memory, ptr);
   // The page being described: a stack of open elements.
   let stack = [{ children: [] }];
   const top = () => stack[stack.length - 1];
@@ -148,7 +160,7 @@ export async function load(source, print = console.log, view = null) {
         while (n > 0 && n < bytes.length && (bytes[n] & 0xc0) === 0x80) {
           n--;
         }
-        new Uint8Array(memory.buffer, buf, n).set(bytes.subarray(0, n));
+        new Uint8Array(host.memory.buffer, buf, n).set(bytes.subarray(0, n));
         return n;
       },
     },
@@ -168,9 +180,8 @@ export async function load(source, print = console.log, view = null) {
       exit: () => {},
     },
   };
-  const { module, instance } = await instantiate(source, imports);
-  memory = instance.exports.memory;
-  return { module, instance };
+  host.imports = imports;
+  return host;
 }
 
 // ------------------------------------------------------------ the document
@@ -301,11 +312,13 @@ function showFloat(x) {
 /** A string object: its length (u32) at offset 0, then its UTF-8 bytes. */
 function readString(memory, ptr) {
   const len = new DataView(memory.buffer).getUint32(ptr, true);
-  return decoder.decode(new Uint8Array(memory.buffer, ptr + 4, len));
+  const bytes = new Uint8Array(memory.buffer, ptr + 4, len);
+  // A shared memory (a program with threads) cannot be decoded in place.
+  return decoder.decode(memory.buffer instanceof ArrayBuffer ? bytes : bytes.slice());
 }
 
 /** The message for the failed site the module recorded, if any. */
-function explain(module, instance) {
+export function explain(module, instance) {
   const id = instance.exports.ayu_fail?.value ?? 0;
   if (id <= 0) {
     return null;

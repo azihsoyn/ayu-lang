@@ -1,6 +1,8 @@
 //! The parts of the compiler written in Ayu (`selfhost/`) against the Rust
 //! ones they stand for: the same input must give the same output.
 
+use ayu::ast::*;
+use ayu::error::Span;
 use ayu::lexer::{Tok, lex};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -74,12 +76,13 @@ fn ayu_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Runs `selfhost/lexer` over `files`: its output for each, in order.
-fn ayu_tokens(files: &[PathBuf]) -> Vec<String> {
+/// Runs the program in `selfhost/<dir>` over `files`: its output for each,
+/// in order.
+fn run_selfhost(dir: &str, files: &[PathBuf]) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new(env!("CARGO_BIN_EXE_ayu"))
         .current_dir(root)
-        .args(["run", "selfhost/lexer", "--"])
+        .args(["run", &format!("selfhost/{dir}"), "--"])
         .args(files)
         .output()
         .unwrap();
@@ -102,14 +105,25 @@ fn ayu_tokens(files: &[PathBuf]) -> Vec<String> {
     parts
 }
 
-/// Compares the two lexers over `files`; returns the first difference in
-/// each file that has one.
-fn differences(files: &[PathBuf]) -> Vec<String> {
-    let ours = ayu_tokens(files);
+/// Compares the program in `selfhost/<dir>` with `rust` (the Rust
+/// compiler's output in the same format) over `files`; returns the first
+/// difference in each file that has one. Files for which the Ayu side
+/// prints `unsupported` are left out; `compared` counts the others.
+fn differences(
+    dir: &str,
+    rust: fn(&str) -> String,
+    files: &[PathBuf],
+    compared: &mut usize,
+) -> Vec<String> {
+    let ours = run_selfhost(dir, files);
     assert_eq!(ours.len(), files.len());
     let mut diffs = Vec::new();
     for (path, got) in files.iter().zip(&ours) {
-        let want = rust_tokens(&std::fs::read_to_string(path).unwrap());
+        if got == "unsupported\n" {
+            continue;
+        }
+        *compared += 1;
+        let want = rust(&std::fs::read_to_string(path).unwrap());
         if *got != want {
             let (n, (w, g)) = want
                 .lines()
@@ -119,7 +133,7 @@ fn differences(files: &[PathBuf]) -> Vec<String> {
                 .find(|(_, (w, g))| w != g)
                 .unwrap();
             diffs.push(format!(
-                "{}: token {n}:\n  rust: {w}\n  ayu:  {g}",
+                "{}: line {n}:\n  rust: {w}\n  ayu:  {g}",
                 path.display()
             ));
         }
@@ -127,9 +141,8 @@ fn differences(files: &[PathBuf]) -> Vec<String> {
     diffs
 }
 
-/// Every Ayu file in the repository lexes the same in Ayu as in Rust.
-#[test]
-fn lexer_agrees_on_the_repository() {
+/// Every Ayu file in the repository.
+fn repository_files() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for dir in [
@@ -144,7 +157,33 @@ fn lexer_agrees_on_the_repository() {
     }
     files.sort();
     assert!(files.len() > 50, "{}", files.len());
-    let diffs = differences(&files);
+    files
+}
+
+/// Writes `cases` to files of their own, runs `f` over them, and removes
+/// them.
+fn with_case_files<R>(name: &str, cases: &[&str], f: impl FnOnce(&[PathBuf]) -> R) -> R {
+    let dir = std::env::temp_dir().join(format!("ayu-selfhost-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files: Vec<PathBuf> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, src)| {
+            let path = dir.join(format!("case{i}.ayu"));
+            std::fs::write(&path, src).unwrap();
+            path
+        })
+        .collect();
+    let out = f(&files);
+    std::fs::remove_dir_all(&dir).unwrap();
+    out
+}
+
+/// Every Ayu file in the repository lexes the same in Ayu as in Rust.
+#[test]
+fn lexer_agrees_on_the_repository() {
+    let files = repository_files();
+    let diffs = differences("lexer", rust_tokens, &files, &mut 0);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
 
@@ -172,6 +211,12 @@ fn lexer_agrees_on_edge_cases() {
         "\"unterminated",
         "\"line\nbreak\"",
         "\"\\x\"",
+        // `\u{...}` in strings, at each UTF-8 length
+        "\"a\\u{41}\\u{7F}\\u{80}\\u{7FF}\\u{800}\\u{FFFF}\\u{10000}\\u{10FFFF}\\u{1F41F}z\" \"${x}\\u{e9}\"",
+        "\"\\u{D800}\"",
+        "\"\\u{}\"",
+        "\"\\u{12\"",
+        "\"\\u{1234567}\"",
         // statements, brackets and continued lines
         "let x = f(\n  1,\n  2\n)\nlet y = [\n1\n]\nx\n  |> g\n  .h()\n  . i\nreturn\nbreak\ncontinue\n_\n?hole\nr?\n",
         "a.b..c..=d -> => == != <= >= && || |> ! = < > + - * / % @ ? ; :",
@@ -182,18 +227,373 @@ fn lexer_agrees_on_edge_cases() {
         "é",
         "",
     ];
-    let dir = std::env::temp_dir().join(format!("ayu-selfhost-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let files: Vec<PathBuf> = cases
-        .iter()
-        .enumerate()
-        .map(|(i, src)| {
-            let path = dir.join(format!("case{i}.ayu"));
-            std::fs::write(&path, src).unwrap();
-            path
-        })
-        .collect();
-    let diffs = differences(&files);
-    std::fs::remove_dir_all(&dir).unwrap();
+    let diffs = with_case_files("lexer", &cases, |files| {
+        differences("lexer", rust_tokens, files, &mut 0)
+    });
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+// ------------------------------------------------------------------ parser
+
+/// What the Rust parser gives for `src`, in the format of
+/// `selfhost/parser/dump.ayu`: one item a line, or the error.
+fn rust_tree(src: &str) -> String {
+    let program = match lex(src).and_then(|tokens| ayu::parser::parse(tokens, src)) {
+        Ok(program) => program,
+        Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    };
+    let mut out = String::new();
+    for i in &program.imports {
+        out += &format!("(import{} {} {})\n", at(i.span), text(&i.path), i.alias);
+    }
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => out += &(dump_fn(f) + "\n"),
+            // Files with these are left out (`unsupported`).
+            _ => out += "(type or trait definition)\n",
+        }
+    }
+    out
+}
+
+fn at(s: Span) -> String {
+    format!("@{}:{}", s.line, s.col)
+}
+
+fn text(s: &str) -> String {
+    format!("\"{}\"", escape(s))
+}
+
+fn list<T>(xs: &[T], f: impl Fn(&T) -> String) -> String {
+    format!("[{}]", xs.iter().map(f).collect::<Vec<_>>().join(" "))
+}
+
+fn opt<T>(x: Option<&T>, f: impl Fn(&T) -> String) -> String {
+    x.map_or("_".to_string(), f)
+}
+
+fn name((n, s): &(String, Span)) -> String {
+    format!("{n}{}", at(*s))
+}
+
+fn dump_fn(f: &FnDecl) -> String {
+    let bounds = list(&f.bounds, |b| list(b, name));
+    let params = list(&f.params, |p| {
+        format!("({}{} {})", p.name, at(p.span), dump_ty(&p.ty))
+    });
+    format!(
+        "(fn{} {} {} {} {} {} {} {} {} {} {} {} {})",
+        at(f.span),
+        f.name,
+        f.public,
+        list(&f.generics, String::clone),
+        bounds,
+        list(&f.effect_params, String::clone),
+        params,
+        opt(f.ret.as_ref(), dump_ty),
+        list(&f.effects, name),
+        list(&f.contracts, dump_contract),
+        opt(f.test.as_ref(), |t| text(t)),
+        list(&f.allow, String::clone),
+        dump_expr(&f.body),
+    )
+}
+
+fn dump_contract(c: &Contract) -> String {
+    let kind = match c.kind {
+        ContractKind::Requires => "requires",
+        ContractKind::Ensures => "ensures",
+        ContractKind::Invariant => "invariant",
+        ContractKind::Decreases => "decreases",
+    };
+    format!(
+        "({kind}{} {} {} {})",
+        at(c.span),
+        text(&c.text),
+        dump_expr(&c.expr),
+        opt(c.visible_params.as_ref(), |n| n.to_string())
+    )
+}
+
+fn dump_ty(t: &TypeExpr) -> String {
+    match t {
+        TypeExpr::Named(n, args, s) => format!("(named{} {n} {})", at(*s), list(args, dump_ty)),
+        TypeExpr::Unit(s) => format!("(unit{})", at(*s)),
+        TypeExpr::Fn {
+            params,
+            ret,
+            effects,
+            span,
+        } => format!(
+            "(fnty{} {} {} {})",
+            at(*span),
+            list(params, dump_ty),
+            opt(ret.as_deref(), dump_ty),
+            list(effects, name)
+        ),
+    }
+}
+
+fn dump_pattern(p: &Pattern) -> String {
+    let a = at(p.span);
+    match &p.kind {
+        PatternKind::Wild => format!("(wild{a})"),
+        PatternKind::Bind(x) => format!("(bind{a} {x})"),
+        PatternKind::Int(n) => format!("(int{a} {n})"),
+        PatternKind::Char(c) => format!("(char{a} {c})"),
+        PatternKind::Bool(b) => format!("(bool{a} {b})"),
+        PatternKind::Str(s) => format!("(str{a} {})", text(s)),
+        PatternKind::Ctor(n, subs) => format!("(ctor{a} {n} {})", list(subs, dump_pattern)),
+    }
+}
+
+fn dump_block(b: &Block) -> String {
+    format!(
+        "(block{} {} {})",
+        at(b.span),
+        list(&b.stmts, dump_stmt),
+        opt(b.tail.as_deref(), dump_expr)
+    )
+}
+
+fn dump_stmt(s: &Stmt) -> String {
+    match s {
+        Stmt::Let {
+            name,
+            mutable,
+            ty,
+            value,
+            span,
+        } => format!(
+            "(let{} {name} {mutable} {} {})",
+            at(*span),
+            opt(ty.as_ref(), dump_ty),
+            dump_expr(value)
+        ),
+        Stmt::Expr(e) => dump_expr(e),
+    }
+}
+
+fn dump_exprs(es: &[Expr]) -> String {
+    list(es, dump_expr)
+}
+
+fn dump_expr(e: &Expr) -> String {
+    let a = at(e.span);
+    match &e.kind {
+        ExprKind::Int(n) => format!("(int{a} {n})"),
+        ExprKind::Float(_) => format!("(float{a})"),
+        ExprKind::Char(c) => format!("(char{a} {c})"),
+        ExprKind::Bool(b) => format!("(bool{a} {b})"),
+        ExprKind::Unit => format!("(unit{a})"),
+        ExprKind::Var(x) => format!("(var{a} {x})"),
+        ExprKind::Ctor(n, args) => format!("(ctor{a} {n} {})", dump_exprs(args)),
+        ExprKind::StructLit(n, fields) => {
+            let shown = list(fields, |(f, v, s)| {
+                format!("({f}{} {})", at(*s), dump_expr(v))
+            });
+            format!("(struct{a} {n} {shown})")
+        }
+        ExprKind::Field(obj, f) => format!("(field{a} {} {f})", dump_expr(obj)),
+        ExprKind::Call(f, args) => format!("(call{a} {f} {})", dump_exprs(args)),
+        ExprKind::Lambda { params, ret, body } => {
+            let shown = list(params, |(p, t, s)| {
+                format!("({p}{} {})", at(*s), opt(t.as_ref(), dump_ty))
+            });
+            format!(
+                "(lambda{a} {shown} {} {})",
+                opt(ret.as_ref(), dump_ty),
+                dump_expr(body)
+            )
+        }
+        ExprKind::Apply(f, args) => format!("(apply{a} {} {})", dump_expr(f), dump_exprs(args)),
+        ExprKind::Unary(op, x) => {
+            let op = match op {
+                UnOp::Neg => "-",
+                UnOp::Not => "!",
+            };
+            format!("({op}{a} {})", dump_expr(x))
+        }
+        ExprKind::Binary(op, l, r) => {
+            format!("({}{a} {} {})", op.symbol(), dump_expr(l), dump_expr(r))
+        }
+        ExprKind::Block(b) => dump_block(b),
+        ExprKind::If(cond, then, els) => format!(
+            "(if{a} {} {} {})",
+            dump_expr(cond),
+            dump_block(then),
+            opt(els.as_deref(), dump_expr)
+        ),
+        ExprKind::Match(x, arms) => {
+            let shown = list(arms, |arm| {
+                format!(
+                    "(arm{} {} {} {})",
+                    at(arm.span),
+                    dump_pattern(&arm.pat),
+                    opt(arm.guard.as_ref(), dump_expr),
+                    dump_expr(&arm.body)
+                )
+            });
+            format!("(match{a} {} {shown})", dump_expr(x))
+        }
+        ExprKind::While(cond, contracts, body) => format!(
+            "(while{a} {} {} {})",
+            dump_expr(cond),
+            list(contracts, dump_contract),
+            dump_block(body)
+        ),
+        ExprKind::For(p, iter, body) => format!(
+            "(for{a} {} {} {})",
+            dump_pattern(p),
+            dump_expr(iter),
+            dump_block(body)
+        ),
+        ExprKind::Return(x) => format!("(return{a} {})", opt(x.as_deref(), dump_expr)),
+        ExprKind::Break => format!("(break{a})"),
+        ExprKind::Continue => format!("(continue{a})"),
+        ExprKind::Assign(x, value) => format!("(assign{a} {x} {})", dump_expr(value)),
+        ExprKind::Hole(x) => format!("(hole{a} {x})"),
+        ExprKind::Try(x) => format!("(try{a} {})", dump_expr(x)),
+        ExprKind::Select { arms, default } => {
+            let shown = list(arms, |arm| {
+                format!(
+                    "(arm{} {} {} {} {})",
+                    at(arm.span),
+                    opt(arm.bind.as_ref(), String::clone),
+                    arm.closed,
+                    dump_expr(&arm.chan),
+                    dump_expr(&arm.body)
+                )
+            });
+            format!("(select{a} {shown} {})", opt(default.as_deref(), dump_expr))
+        }
+        ExprKind::Str(s) => format!("(str{a} {})", text(s)),
+        ExprKind::Template(parts) => format!("(template{a} {})", dump_exprs(parts)),
+        ExprKind::Method(obj, m, args) => {
+            format!("(method{a} {} {m} {})", dump_expr(obj), dump_exprs(args))
+        }
+        ExprKind::School(body) => format!("(school{a} {})", dump_expr(body)),
+        ExprKind::Spawn(f, args) => format!("(spawn{a} {f} {})", dump_exprs(args)),
+    }
+}
+
+/// Every Ayu file in the repository that `selfhost/parser` reads parses
+/// to the same tree in Ayu as in Rust.
+#[test]
+fn parser_agrees_on_the_repository() {
+    let files = repository_files();
+    let mut compared = 0;
+    let diffs = differences("parser", rust_tree, &files, &mut compared);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert!(compared > 40, "only {compared} files compared");
+}
+
+/// Each construct, and each error, at its edges.
+#[test]
+fn parser_agrees_on_edge_cases() {
+    let cases = [
+        // expressions
+        "fn f() = a |> g(1) |> h |> Some |> (fn(x) { x })(2)",
+        "fn f() = 1..n + 1..=m",
+        "fn f() = -a * !b + c % d / e - f == g != h < i <= j > k >= l && m || n",
+        "fn f() = a - b * c - d",
+        "fn f() = spawn g(1)",
+        "fn f() = spawn x.g()",
+        "fn f() = t.0.1.x.m(1)(2)?.y?",
+        "fn f() = x.1e5",
+        "fn f() = x 1_000.5",
+        "fn f() = (1, 'a', \"s\", 2.5, true, false, ())",
+        "fn f() = ((1), (2,), (1, 2, 3, 4, 5, 6, 7))",
+        "fn f() = [1, [2, 3], []]",
+        "fn f() = P { x, y: 1, z: Q { w } }",
+        "fn f() = P {\n  x: 1\n  y\n}",
+        "fn f() = P { x 1 }",
+        "fn f() = if P { x } { 1 } else if a { 2 } else { P { x } }",
+        "fn f() = if a { 1 }\nelse { 2 }",
+        "fn f() = match x { P { a } => 1 }",
+        "fn f() = match P { x } { _ => 1 }",
+        "fn f() = match x {\n  Some(y) if y > 1 => y,\n  -3 => 0\n  (a, (b, c)) => a\n  \"s\" => 1, 'c' => 2, true => 3, _ => 4\n}",
+        "fn f() = match x { 1 => 2 3 }",
+        "fn f() = match x { - a => 1 }",
+        "fn f() = match x { 1 + 2 => 1 }",
+        "fn f() = while i < n invariant i >= 0\n  decreases n - i\n{ i = i + 1 }",
+        "fn f() = while P { x } {}",
+        "fn f() { for (a, _) in P { x } { continue }; break }",
+        "fn f() = for x on xs {}",
+        "fn f() { return }\nfn g() { return 1 }\nfn h() = match x { _ => return, }",
+        "fn f() = ?todo + ?_x",
+        "fn f() = select {\n  v = a.recv() => v\n  b.recv() => 1, c.closed() => 2\n  else => 3\n}",
+        "fn f() = select { else => 1, else => 2 }",
+        "fn f() = select { v = c.closed() => 1 }",
+        "fn f() = select { c.send(1) => 1 }",
+        "fn f() = school { let t = spawn g() }",
+        "fn f() = \"a${b}c${ \"d${e}\" }${f.g(1)}\"",
+        "fn f() = \"${a b}\"",
+        "fn f() = fn(a, b: Int) -> Int { a } |> fn() { 1 }",
+        "fn f() = fn(x: fn(Int) -> Int with Stdio, e, y: Int) {}",
+        // blocks and statements
+        "fn f() {\n  let x = 1\n  var y: Int = 2; let _ = 3\n  let (a, (b, c)) = t\n  a\n}",
+        "fn f() { let (a, b) = t; }",
+        "fn f() { let (a, b) = t a }",
+        "fn f() { x = y = 1 }",
+        "fn f() { 1 2 }",
+        "fn f() { let 1 = 2 }",
+        "fn f() { let x }",
+        "fn f() {",
+        // functions
+        "pub fn f[T: Show + Eq, U, e](x: T where x > 0, y: fn(T) -> U with e) -> U where result > x\n  with Stdio, e\n  requires x < 10\n  ensures result != x\n= y(x)",
+        "fn f() -> Int\n  requires a\n{\n  1\n}",
+        "fn f[A, A]() = 1",
+        "fn f[a, a]() = 1",
+        "fn f[a, b, c, d, e, g, h, i]() = 1",
+        "fn f[T: ]() = 1",
+        "fn f(self) = 1",
+        "fn f(x) = 1",
+        "fn f() with Stdio requires a with Net = 1",
+        "fn f() -> (A, B, C) = 1\nfn g() -> (Int) = 1\nfn h() -> () = ()\nfn k(x: Map[String, List[(Int, Bool)]]) = x",
+        "fn f() -> (A, B, C, D, E, F, G) = 1",
+        "fn f(x: fn() with A, B, y: Int) = 1",
+        "fn f(x: Int) -> lower = 1",
+        "test \"adds\" { assert(1 + 1 == 2) }\ntest \"io\" with Stdio, Fs { print(\"\\\"q\\\"\") }",
+        "test adds {}",
+        "@allow(unused_variable, shadowing)\n@allow(x)\nfn f() = 1",
+        "@deny(x) fn f() = 1",
+        "@allow(1) fn f() = 1",
+        // imports and packages
+        "import \"a/b\"\nimport \"c\" as d\nfn f(x: b.T) -> d.U[b.V] = b.g(d.h, b.K(1), d.S { x })\nfn g[T: b.Show]() = match x { b.K(y) => y, d.L => 1 }",
+        "import \"a\"\nfn f() = a.1",
+        "import \"a\"\nfn f() = match x { a.b => 1 }",
+        "import \"a\"\nfn f(a: Int) = 1",
+        "import \"a\"\nfn f() { let a = 1 }",
+        "import \"a\"\nimport \"b/a\"",
+        "import \"\"",
+        "import \"/a\"",
+        "import \"a//b\"",
+        "import \"a/../b\"",
+        "import \"a\\\\b\"",
+        "import \"Abc\"",
+        "import \"9a\"",
+        "import a",
+        "fn f() = 1\nimport \"a\"",
+        // the top level
+        "let x = 1",
+        "",
+        "\n\n// only comments\n",
+        "fn f() = 1 fn g() = 2",
+        "fn f() = \"\\t\\n\\\\ é 🐟\"",
+        "fn f() = x\n  |> g\n  .h()",
+        "fn f() = )",
+        "fn f() = '\\n'\nfn g() = 1 'x'",
+        "fn f() = 1 '\\''",
+        "fn f() = 1 ?h",
+        "fn f() = 1 \"s\\\"\"",
+        "fn f() = 1 fn",
+        "fn f() = 1 _",
+    ];
+    let mut compared = 0;
+    let diffs = with_case_files("parser", &cases, |files| {
+        differences("parser", rust_tree, files, &mut compared)
+    });
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+    assert_eq!(compared, cases.len());
 }

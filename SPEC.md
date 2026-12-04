@@ -85,7 +85,8 @@ toolchain command is `ayu`.
 | `Chan[T]`, `Mutex[T]`, `Atomic[T]`, `Task[T]` | Concurrency primitives (§8) | RC heap object in shared memory |
 
 **`String` implemented so far:** literals with interpolation of `Int`, `Bool` and `String`
-values; `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on `Int`,
+values, and the escapes `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{1F41F}` (1 to 6 hex
+digits naming a Unicode scalar value, as in a `Char`); `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on `Int`,
 `Bool` and `String`; `print(String)`; and `assert_eq` on strings, which shows both sides
 as quoted text. Methods for parsing text: `find(p) -> Option[Int]`, `contains(p)`,
 `starts_with(p)`, `ends_with(p)`, `slice(from, to)` (byte offsets, clamped to the string,
@@ -170,7 +171,7 @@ on a `List` calls `list_m(xs, args)`, and `s.m(args)` on a `String` calls `strin
 args)` (likewise `int_`, `float_`, `char_`, `array_` and `bytes_`). The prelude's helpers
 that are not methods have other names, and an error for a method that does not exist lists
 the type's methods from both sources. So far: `xs.len()`, `reverse()`, `get(i) ->
-Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
+Option[T]`, `find(f) -> Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
 `s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
 stack.
 - Prelude functions are instantiated only when called, so a program pays only for what it
@@ -409,6 +410,10 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     `{ let t = e; match t { Ok(v) => v, Err(err) => return Err(err) } }` (or with
     `Some` / `None`), so it returns from the innermost function or closure. The error
     types must be the same; conversions between error types come with traits (step 9).
+  - Their methods are prelude functions (`option_<name>`, `result_<name>`): on an
+    `Option`, `is_some()`, `is_none()`, `unwrap_or(default)`, `map(f)` and `ok_or(e)`; on
+    a `Result`, `is_ok()`, `is_err()`, `ok()` and `err()` (each side as an `Option`),
+    `unwrap_or(default)`, `map(f)` and `map_err(f)`.
 - `panic("msg")` aborts the whole program. There is no exception handling.
 
 ## 6. Functions and effects
@@ -1948,8 +1953,11 @@ shows what makes the language different. The features are then deepened afterwar
     every Ayu file in the repository and over edge cases, and their output must match.
      - done: the lexer (`selfhost/lexer`), token for token and error for error. It keeps a
        Float literal's text, as Ayu cannot read a Float from text yet;
-     - remaining: the parser, the type checker, the code generator, and then the compiler
-       compiling itself.
+     - in progress: the parser (`selfhost/parser`), tree for tree and error for error. It
+       reads imports, functions, tests and every expression, pattern and type; a file with
+       `struct`, `enum`, `trait` or `impl` is left out of the comparison for now;
+     - remaining: the type checker, the code generator, and then the compiler compiling
+       itself.
 
 ## 15. Open questions
 

@@ -1,0 +1,4 @@
+# The project root for the stages: `import "lexer"` is selfhost/lexer.
+[package]
+name = "selfhost"
+version = "0.1.0"

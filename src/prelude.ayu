@@ -6,7 +6,7 @@
 // calls `string_split(s, sep)`: methods of built-in types are the prelude
 // functions named `<type>_<method>` (see `src/typeck/methods.rs`), so a
 // helper that is not a method must not start with `list_`, `string_`,
-// `int_`, `float_`, `char_`, `array_` or `bytes_`.
+// `int_`, `float_`, `char_`, `array_`, `bytes_`, `option_` or `result_`.
 
 enum List[T] {
   Nil
@@ -389,6 +389,84 @@ fn bytes_decode_utf8(b: Bytes) -> Option[String] {
     i = i + 1 + more
   }
   Some(b.raw_string())
+}
+
+// The first element for which `f` is true, or `None`.
+fn list_find[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Option[T] with e {
+  var rest = xs
+  while true {
+    match rest {
+      Cons(x, tail) => {
+        if f(x) {
+          return Some(x)
+        }
+        rest = tail
+      }
+      Nil => return None,
+    }
+  }
+  None
+}
+
+// Option and Result: `o.unwrap_or(d)` calls `option_unwrap_or(o, d)`.
+
+fn option_is_some[T](o: Option[T]) -> Bool = match o {
+  Some(_) => true,
+  None => false,
+}
+
+fn option_is_none[T](o: Option[T]) -> Bool = !option_is_some(o)
+
+// The value, or `default` for `None`.
+fn option_unwrap_or[T](o: Option[T], default: T) -> T = match o {
+  Some(x) => x,
+  None => default,
+}
+
+fn option_map[T, U, e](o: Option[T], f: fn(T) -> U with e) -> Option[U] with e = match o {
+  Some(x) => Some(f(x)),
+  None => None,
+}
+
+// `Ok` with the value, or `Err(e)` for `None`.
+fn option_ok_or[T, E](o: Option[T], e: E) -> Result[T, E] = match o {
+  Some(x) => Ok(x),
+  None => Err(e),
+}
+
+fn result_is_ok[T, E](r: Result[T, E]) -> Bool = match r {
+  Ok(_) => true,
+  Err(_) => false,
+}
+
+fn result_is_err[T, E](r: Result[T, E]) -> Bool = !result_is_ok(r)
+
+// The value of `Ok`, as an Option.
+fn result_ok[T, E](r: Result[T, E]) -> Option[T] = match r {
+  Ok(x) => Some(x),
+  Err(_) => None,
+}
+
+// The error of `Err`, as an Option.
+fn result_err[T, E](r: Result[T, E]) -> Option[E] = match r {
+  Ok(_) => None,
+  Err(e) => Some(e),
+}
+
+// The value, or `default` for an error.
+fn result_unwrap_or[T, E](r: Result[T, E], default: T) -> T = match r {
+  Ok(x) => x,
+  Err(_) => default,
+}
+
+fn result_map[T, U, E, e](r: Result[T, E], f: fn(T) -> U with e) -> Result[U, E] with e = match r {
+  Ok(x) => Ok(f(x)),
+  Err(e) => Err(e),
+}
+
+fn result_map_err[T, E, F, e](r: Result[T, E], f: fn(E) -> F with e) -> Result[T, F] with e = match r {
+  Ok(x) => Ok(x),
+  Err(e) => Err(f(e)),
 }
 
 // The strings of `xs`, with `sep` between them.

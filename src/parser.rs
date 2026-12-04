@@ -145,10 +145,15 @@ impl Parser<'_> {
     }
 
     fn unexpected(&self, what: &str) -> CompileError {
-        CompileError::new(
-            self.span(),
-            format!("expected {what}, found {}", describe(self.peek())),
-        )
+        let found = match self.peek() {
+            // As written: `1e5`, not `100000.0`.
+            Tok::Float(_) => {
+                let t = &self.tokens[self.pos];
+                format!("float {}", &self.src[t.start..t.end])
+            }
+            tok => describe(tok),
+        };
+        CompileError::new(self.span(), format!("expected {what}, found {found}"))
     }
 
     fn lower(&mut self, what: &str) -> PResult<(String, Span)> {
@@ -1727,7 +1732,6 @@ fn binop(tok: &Tok) -> Option<(BinOp, u8)> {
 fn describe(tok: &Tok) -> String {
     match tok {
         Tok::Int(n) => format!("integer {n}"),
-        Tok::Float(x) => format!("float {x:?}"),
         Tok::Char(c) => format!("character {:?}", char::from_u32(*c).unwrap_or('?')),
         Tok::Lower(s) | Tok::Upper(s) => format!("'{s}'"),
         Tok::Semi => "end of line (or ';')".to_string(),

@@ -4,34 +4,14 @@
 
 import "std/json"
 
-struct Todo derives Eq, Show {
+// `derives Json` is all a type needs: a struct is an object with its fields'
+// names, and a field that is an Option may be missing.
+struct Todo derives Eq, Show, Json {
   id: Int
   text: String
   done: Bool
   tags: List[String]
   note: Option[String]
-}
-
-// What a Todo is as JSON, and how it is read from JSON. `v.field` reads a
-// field as the type it is put in; `?` passes an error on, and the error says
-// which field it was.
-impl json.Json for Todo {
-  fn to_json(self) -> json.Value = json.Object([
-    ("id", json.value(self.id)),
-    ("text", json.value(self.text)),
-    ("done", json.value(self.done)),
-    ("tags", json.value(self.tags)),
-    ("note", json.value(self.note)),
-  ])
-
-  fn from_json(v: json.Value) -> Result[Todo, json.Error] =
-    Ok(Todo {
-      id: v.field("id")?,
-      text: v.field("text")?,
-      done: v.field("done")?,
-      tags: v.field("tags")?,
-      note: v.maybe("note")?,
-    })
 }
 
 // The type asked for says what to read.
@@ -196,7 +176,9 @@ test "a long array and a wide object" {
   }
 }
 
-// A `from_json` written by hand can refuse a value of the right shape.
+// The trait can be implemented by hand, for JSON of another shape: here an
+// array of two numbers. A `from_json` written by hand can also refuse a value
+// of the right shape.
 struct Span derives Eq, Show {
   from: Int
   to: Int
@@ -261,4 +243,48 @@ test "a type of the program named as one of the prelude's" {
   assert_eq(json.write([Near, Far]), "[\"near\",\"far\"]")
   let back: Result[List[Range], json.Error] = json.read("[\"far\", \"wide\"]")
   assert_eq(why(back), "[1]: expected \"near\" or \"far\"")
+}
+
+// An enum whose constructors hold nothing is a string; any other is an object
+// with the constructor in "type" and what it holds in "value".
+enum Color derives Eq, Show, Json {
+  Red
+  Green
+  Blue
+}
+
+enum Shape derives Eq, Show, Json {
+  Dot
+  Circle(Float)
+  Rect(Float, Float)
+  Label(text: String, size: Option[Int])
+}
+
+struct Drawing[T] derives Eq, Show, Json {
+  color: Color
+  shapes: List[T]
+}
+
+test "derived for enums and generic types" {
+  let d = Drawing { color: Green, shapes: [Dot, Circle(1.5), Rect(1.0, 2.0), Label("hi", None)] }
+  let shapes = "[{\"type\":\"Dot\"},{\"type\":\"Circle\",\"value\":1.5},{\"type\":\"Rect\",\"value\":[1.0,2.0]},{\"type\":\"Label\",\"value\":{\"text\":\"hi\",\"size\":null}}]"
+  assert_eq(json.write(d), "{\"color\":\"Green\",\"shapes\":${shapes}}")
+  let back: Result[Drawing[Shape], json.Error] = json.read(json.write(d))
+  assert_eq(back, Ok(d))
+  // A value that is named may be missing, if it is an Option.
+  let label: Result[Shape, json.Error] = json.read("{\"type\": \"Label\", \"value\": {\"text\": \"x\"}}")
+  assert_eq(label, Ok(Label("x", None)))
+}
+
+test "derived readers say where and what" {
+  let color: Result[Color, json.Error] = json.read("\"Pink\"")
+  assert_eq(why(color), "expected \"Red\", \"Green\" or \"Blue\", found \"Pink\"")
+  let shape: Result[List[Shape], json.Error] = json.read("[{\"type\": \"Oval\"}]")
+  assert_eq(why(shape), "[0].type: expected \"Dot\", \"Circle\", \"Rect\" or \"Label\", found \"Oval\"")
+  let short: Result[Shape, json.Error] = json.read("{\"type\": \"Rect\", \"value\": [1.0]}")
+  assert_eq(why(short), "value: expected an array of 2 items, found one of 1")
+  let wrong: Result[Shape, json.Error] = json.read("{\"type\": \"Rect\", \"value\": [1.0, \"x\"]}")
+  assert_eq(why(wrong), "value[1]: expected a number, found \"x\"")
+  let bare: Result[Shape, json.Error] = json.read("\"Dot\"")
+  assert_eq(why(bare), "expected an object, found \"Dot\"")
 }

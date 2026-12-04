@@ -196,6 +196,11 @@ pub struct FnDecl {
 pub enum ContractKind {
     Requires,
     Ensures,
+    /// On a `while` loop: holds before each test of the condition.
+    Invariant,
+    /// On a `while` loop: an `Int`, at least 0 when the body runs, smaller
+    /// after each pass.
+    Decreases,
 }
 
 #[derive(Debug, Clone)]
@@ -316,7 +321,8 @@ pub enum ExprKind {
     /// `else` is either a block expression or another `if`.
     If(Box<Expr>, Block, Option<Box<Expr>>),
     Match(Box<Expr>, Vec<Arm>),
-    While(Box<Expr>, Block),
+    /// `while cond invariant ... decreases ... { body }`
+    While(Box<Expr>, Vec<Contract>, Block),
     /// `for p in xs { body }`: runs the body for each element of a list, a
     /// map (its `(key, value)` pairs) or a range, or for each value received
     /// from a channel until it is closed and empty. The pattern must match

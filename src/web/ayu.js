@@ -328,6 +328,10 @@ function explain(module, instance) {
       return `postcondition failed at ${at}: ${who} ensures ${text}, but its result breaks it`;
     case "assert":
       return `assertion failed at ${at} in ${who}`;
+    case "invariant":
+      return `loop invariant failed at ${at} in ${who}: ${text} does not hold`;
+    case "decreases":
+      return `loop measure failed at ${at} in ${who}: decreases ${text}, but it went below 0 or did not decrease`;
     case "assert_eq": {
       if (text === "unshown") {
         return `assertion failed at ${at} in ${who}: the two sides differ (implement Show for their type to see them)`;

@@ -259,7 +259,7 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
                 }
             }
             ExprKind::Match(_, arms) => arms.iter().for_each(|a| pattern(&a.pat, names)),
-            ExprKind::Block(b) | ExprKind::While(_, b) => block(b, names),
+            ExprKind::Block(b) | ExprKind::While(_, _, b) => block(b, names),
             ExprKind::For(p, _, b) => {
                 pattern(p, names);
                 block(b, names);

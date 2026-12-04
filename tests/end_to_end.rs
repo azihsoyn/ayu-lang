@@ -568,6 +568,64 @@ fn ensures_is_checked_on_return() {
 }
 
 #[test]
+fn loop_invariant_is_checked_at_each_test() {
+    let src = "
+pub fn f(n: Int) -> Int {
+  var i = 0
+  var s = 0
+  while i < n
+    invariant s == i * 2
+    invariant i <= 3
+  {
+    i = i + 1
+    if i == 2 { s = s + 2; continue }
+    s = s + 2
+  }
+  s
+}";
+    assert_eq!(call(src, "f", &[3]), Some(6));
+    let err = run_err(src, "f", &[5]);
+    assert!(
+        err.contains("loop invariant failed at 7:5 in 'f': i <= 3 does not hold"),
+        "{err}"
+    );
+}
+
+#[test]
+fn loop_measure_must_go_down() {
+    let src = "
+pub fn f(n: Int, step: Int) -> Int {
+  var i = 0
+  while i < n decreases n - i {
+    i = i + step
+  }
+  i
+}";
+    assert_eq!(call(src, "f", &[5, 2]), Some(6));
+    // Ends with the measure at -1: only passes that run need it at least 0.
+    assert_eq!(call(src, "f", &[0, 0]), Some(0));
+    let err = run_err(src, "f", &[5, 0]);
+    assert!(
+        err.contains("loop measure failed at 4:15 in 'f': decreases n - i"),
+        "{err}"
+    );
+}
+
+#[test]
+fn loop_clauses_parse_on_one_line_and_check_their_types() {
+    let src = "pub fn f(n: Int) -> Int { var i = 0\n while i < n invariant i >= 0 decreases n - i { i = i + 1 }\n i }";
+    assert_eq!(call(src, "f", &[4]), Some(4));
+    let err = compile_err(
+        "fn f(n: Int) -> Int { var i = 0\n while i < n decreases i < n { i = i + 1 }\n i }",
+    );
+    assert!(err.contains("expected Int"), "{err}");
+    let err = compile_err(
+        "fn f(n: Int) -> Int { var i = 0\n while i < n decreases i decreases n { i = i + 1 }\n i }",
+    );
+    assert!(err.contains("at most one `decreases`"), "{err}");
+}
+
+#[test]
 fn ensures_sees_early_returns() {
     let src = "
 pub fn f(x: Int) -> Int

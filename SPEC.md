@@ -494,26 +494,42 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   checked when the function is called, and every `ensures` clause when it returns (an early
   `return` included). A failure stops the program with a message that names the clause and
   who broke it: the caller for `requires`, the function for `ensures`.
+- A `while` loop takes `invariant` and `decreases` clauses between its condition and its
+  body, each on the same line or a line of its own. At run time every `invariant` is
+  checked whenever the condition is about to be tested: on entry, and after each pass or
+  `continue`. The `decreases` measure, an `Int`, is checked when a pass starts: it must be
+  at least 0, and smaller than at the start of the pass before.
 - `ayu check --verify` runs the verifier. *(later)* A clause it proves is no longer checked
   at run time. Clauses it cannot prove keep their checks, unless the build asks to erase them.
 - **Implemented:** `ayu check --verify` with Z3 (the `z3` command, or `$AYU_SMT`), fed
   SMT-LIB 2. It reports each goal as proved, as *might fail* with values of the
   parameters that break it, or as not checked, and exits non-zero if any might fail.
-  - Goals: every `ensures` clause, every `assert` / `assert_eq` outside tests, and the
-    `requires` clauses of every call.
+  - Goals:
+    - every `ensures` clause
+    - every `assert` / `assert_eq` outside tests
+    - the `requires` clauses of every call
+    - each loop's `invariant` (on entry, and kept by each pass) and `decreases` (at least
+      0 when a pass runs, smaller after it)
+    - in a function with any of those, that each `+`, `-` and `*` does not overflow
   - Each function is checked on its own, assuming its `requires`. A call is replaced by
     what the callee's contract says. A pure callee is an uninterpreted function, so equal
     arguments give equal results; a callee with capabilities gives a fresh value.
-    Recursive calls assume the contract, so this proves partial correctness:
-    termination comes with `decreases` *(later)*.
-  - `Int` is a 64-bit bit-vector with two's complement wrap-around, as in the compiled
-    program, so overflow breaks contracts. Paths that trap (division by zero, `MIN / -1`)
-    or fail an `assert` stop there, and later goals assume they did not.
+    Recursive calls assume the contract, so for recursion this proves partial
+    correctness: a `decreases` clause on functions comes *(later)*.
+  - `Int` is a mathematical integer, and the overflow goals make sure the 64-bit program
+    agrees with it. (Bit-vectors would model the wrap-around directly, but Z3 gives up on
+    their multiplication: `s == i * (i + 1) / 2` timed out.) Division rounds toward zero,
+    as Wasm does. Paths that trap (division by zero, `MIN / -1`) or fail an `assert` stop
+    there, and later goals assume they did not.
+  - A loop is checked once for any pass: the locals it sets may hold any values that
+    satisfy its invariants and its condition. Past the loop, the invariants hold and the
+    condition does not; without an invariant, nothing else is known of those locals.
   - Values of other types are uninterpreted: they can only be passed and compared.
   - Modeled: `Int` and `Bool` arithmetic and comparisons, `&&` / `||`, `if`, `return`,
-    `let` / `var`, blocks, calls and `assert`. A function that uses loops, `match`,
-    structs, strings, closures or tasks is reported as not checked. *(later)* Loop
-    invariants, `match` over enums, and lists.
+    `let` / `var`, blocks, calls, `assert` and `while` (without `break` / `continue`). A
+    function that uses `match`, structs, strings, closures or tasks is reported as not
+    checked. *(later)* `match` over enums, and lists.
+  - The proved overflow goals are counted, not listed.
   - *(later)* `--json` output with the counterexamples, for `ayu fill`.
 - **How failures are reported.** Contract clauses and holes are *sites*. A failing site
   stores its id in the exported global `ayu_fail` and traps. The custom section `ayu:sites`
@@ -1592,8 +1608,8 @@ shows what makes the language different. The features are then deepened afterwar
    `for` over lists, maps and ranges, and `ayu fmt` (done). Remaining: a lazy `Iterator`
    trait (after associated types), and `lint`.
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
-   for `Int` / `Bool` code without loops). Remaining: loops with `invariant`, `match`,
-   ADTs, erasing proved run-time checks, and JSON counterexamples. `Panic` and `Diverge`
+   for `Int` / `Bool` code, with loop invariants and measures). Remaining: `match`, ADTs,
+   erasing proved run-time checks, and JSON counterexamples. `Panic` and `Diverge`
    become tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.

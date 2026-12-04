@@ -854,6 +854,8 @@ fn sites_data(sites: &[Site]) -> String {
                 SiteKind::Assert => "assert",
                 SiteKind::AssertEq => "assert_eq",
                 SiteKind::Function => "fn",
+                SiteKind::Invariant => "invariant",
+                SiteKind::Decreases => "decreases",
             };
             format!(
                 "{kind}\t{}\t{}\t{}\t{}\n",

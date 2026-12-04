@@ -35,9 +35,21 @@ fn report(src: &str) -> String {
     out
 }
 
+/// Whether a line of a `.goals` file matches one of the report. A line
+/// that ends `e.g. when ...` matches any counterexample: where the solver
+/// may pick a different one (its version decides), the file says only that
+/// the goal fails.
+fn matches(want: &str, got: &str) -> bool {
+    match want.strip_suffix(" ...") {
+        Some(prefix) if prefix.ends_with("e.g. when") => got.starts_with(prefix),
+        _ => want == got,
+    }
+}
+
 /// Each program in `tests/verify/` and what the verifier finds in it,
 /// against the `.goals` file next to it. `AYU_BLESS=1` writes the files
-/// instead: review their diff, as a change to what is proved.
+/// instead (keeping the lines that say `e.g. when ...` where they still
+/// match): review their diff, as a change to what is proved.
 #[test]
 fn snapshots() {
     if !has_z3() {
@@ -58,19 +70,30 @@ fn snapshots() {
         let src = std::fs::read_to_string(program).unwrap();
         let got = report(&src);
         let path = program.with_extension("goals");
+        let want = std::fs::read_to_string(&path).unwrap_or_default();
+        let (got, want): (Vec<&str>, Vec<&str>) = (got.lines().collect(), want.lines().collect());
         if bless {
-            std::fs::write(&path, &got).unwrap();
+            let kept: Vec<&str> = got
+                .iter()
+                .map(|g| {
+                    *want
+                        .iter()
+                        .find(|w| w.ends_with(" ...") && matches(w, g))
+                        .unwrap_or(g)
+                })
+                .collect();
+            std::fs::write(&path, kept.join("\n") + "\n").unwrap();
             continue;
         }
-        let want = std::fs::read_to_string(&path).unwrap_or_default();
-        if got != want {
+        let same = got.len() == want.len() && got.iter().zip(&want).all(|(g, w)| matches(w, g));
+        if !same {
             let name = program.file_name().unwrap().to_string_lossy();
             let mut diff = format!("{name}:\n");
-            for line in want.lines().filter(|l| !got.lines().any(|g| g == *l)) {
-                diff += &format!("  - {line}\n");
+            for w in want.iter().filter(|w| !got.iter().any(|g| matches(w, g))) {
+                diff += &format!("  - {w}\n");
             }
-            for line in got.lines().filter(|l| !want.lines().any(|w| w == *l)) {
-                diff += &format!("  + {line}\n");
+            for g in got.iter().filter(|g| !want.iter().any(|w| matches(w, g))) {
+                diff += &format!("  + {g}\n");
             }
             failed.push(diff);
         }

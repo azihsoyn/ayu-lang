@@ -1,4 +1,4 @@
-6:3: proved: ensures result == xs.len() (count)
-12:3: proved: ensures result.len() == xs.len() + 1 (push)
-15:3: might fail: ensures result < 2 (short), e.g. when xs = Cons(0, Cons(-9223372036854767443, Nil))
+7:3: proved: ensures result == xs.len() (count)
+13:3: proved: ensures result.len() == xs.len() + 1 (push)
+16:3: might fail: ensures result < 2 (short), e.g. when ...
 proved: 2 operation(s) do not overflow

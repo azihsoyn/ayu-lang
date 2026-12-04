@@ -1,6 +1,7 @@
 // List lengths follow the list.
 // `1 + count(t)` cannot overflow: a list has fewer than 2^32 elements.
-// `short` fails for a list of two or more, and the counterexample is one.
+// `short` fails for a list of two or more. Which one the solver picks depends
+// on its version, so the `.goals` file says only that it fails.
 
 fn count(xs: List[Int]) -> Int
   ensures result == xs.len()

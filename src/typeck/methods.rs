@@ -26,6 +26,8 @@ pub(super) enum Receiver {
     Array,
     Bytes,
     List,
+    Option,
+    Result,
     Listener,
     Conn,
     Task,
@@ -43,6 +45,8 @@ impl Receiver {
             Receiver::Array => "array",
             Receiver::Bytes => "bytes",
             Receiver::List => "list",
+            Receiver::Option => "option",
+            Receiver::Result => "result",
             _ => return None,
         })
     }
@@ -258,6 +262,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 TyKind::Adt(a, _) if *a == BYTES => R::Bytes,
                 TyKind::Adt(a, _) if *a == TASK => R::Task,
                 TyKind::Adt(a, _) if *a == CHAN => R::Chan,
+                TyKind::Adt(a, _) if *a == OPTION => R::Option,
+                TyKind::Adt(a, _) if *a == RESULT => R::Result,
                 // The prelude's `List`, while the prelude has its methods: a
                 // program may define its own, or functions with their names.
                 TyKind::Adt(a, _)

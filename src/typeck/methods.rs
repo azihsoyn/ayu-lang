@@ -248,6 +248,13 @@ const METHODS: &[Method] = &[
 
 impl<'g, 'a> FnChecker<'g, 'a> {
     /// The built-in type `ty` is, if it has methods.
+    /// Whether the ADT `a` is the prelude's `List`, not a program's own.
+    fn is_prelude_list(&self, a: usize) -> bool {
+        let name = &self.g.adts[a].name;
+        let renamed = format!("{}List", crate::PRELUDE_PREFIX);
+        *name == renamed || (name == "List" && !self.g.type_names.contains_key(&renamed))
+    }
+
     fn receiver(&self, ty: Ty) -> Option<Receiver> {
         Some(match ty {
             Types::INT => R::Int,
@@ -264,10 +271,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 TyKind::Adt(a, _) if *a == CHAN => R::Chan,
                 TyKind::Adt(a, _) if *a == OPTION => R::Option,
                 TyKind::Adt(a, _) if *a == RESULT => R::Result,
-                // The prelude's `List`, while the prelude has its methods: a
-                // program may define its own, or functions with their names.
+                // The prelude's `List` (`prelude:List` where the program has a
+                // `List` of its own), while the prelude has its methods: a
+                // program may define functions with their names.
                 TyKind::Adt(a, _)
-                    if self.g.adts[*a].name == "List"
+                    if self.is_prelude_list(*a)
                         && self.g.sigs.iter().any(|sig| {
                             sig.decl.name.starts_with("list_")
                                 && self.prelude_fn(&sig.decl.name).is_some()

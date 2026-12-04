@@ -925,6 +925,12 @@ fn is_tuple(name: &str) -> bool {
         .is_some_and(|n| (2..=crate::parser::MAX_TUPLE).contains(&n))
 }
 
+/// A type's name without the prefix the prelude's types take where the
+/// program has its own of the same name: `prelude:List` is `List`.
+pub(crate) fn prelude_name(name: &str) -> &str {
+    name.strip_prefix(crate::PRELUDE_PREFIX).unwrap_or(name)
+}
+
 /// Looks up a global name used in package `pkg` (empty for the main package).
 /// A plain name means the package's own item if there is one (public or
 /// not), else the main package's or the prelude's; `path.name` is an item of
@@ -938,6 +944,11 @@ fn find<'m, V>(map: &'m HashMap<String, V>, pkg: &str, name: &str) -> Option<&'m
             if let Some(v) = map.get(&format!("{pkg}{sep}{name}")) {
                 return Some(v);
             }
+        }
+        // The prelude's type, where the main package has one of the same
+        // name (see `add_prelude`): a package means the prelude's.
+        if let Some(v) = map.get(&format!("{}{name}", crate::PRELUDE_PREFIX)) {
+            return Some(v);
         }
     }
     map.get(name)
@@ -2810,7 +2821,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let ty = self.known(value.ty, iter.span)?;
         let kind = match self.types.kind(ty) {
             TyKind::Adt(a, xs) if *a == CHAN => Some(("chan", xs[0])),
-            TyKind::Adt(a, _) => match self.g.adts[*a].name.as_str() {
+            TyKind::Adt(a, _) => match prelude_name(&self.g.adts[*a].name) {
                 "List" => Some(("list", ty)),
                 "Array" if *a == ARRAY => Some(("array", ty)),
                 "Bytes" if *a == BYTES => Some(("array", ty)),
@@ -2946,6 +2957,32 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 ex(ExprKind::While(Box::new(cond), Vec::new(), each)),
             )
         } else {
+            // The list's own constructors: `Cons` and `Nil`, or the
+            // prelude's under their prefixed names.
+            let list_adt = if kind == "map" {
+                let prelude = format!("{}List", crate::PRELUDE_PREFIX);
+                self.g
+                    .type_names
+                    .get(&prelude)
+                    .or(self.g.type_names.get("List"))
+                    .copied()
+            } else {
+                match self.types.kind(ty) {
+                    TyKind::Adt(a, _) => Some(*a),
+                    _ => None,
+                }
+            };
+            let ctor = |short: &str| -> String {
+                let variants = match list_adt.map(|a| &self.g.adts[a].kind) {
+                    Some(AdtKind::Enum { variants }) => variants.as_slice(),
+                    _ => &[],
+                };
+                variants
+                    .iter()
+                    .map(|v| v.name.clone())
+                    .find(|n| prelude_name(n) == short)
+                    .unwrap_or_else(|| short.to_string())
+            };
             let list = if kind == "map" {
                 ex(ExprKind::Method(
                     Box::new(var("?for")),
@@ -2957,7 +2994,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             };
             let cons = Arm {
                 pat: mk(PatternKind::Ctor(
-                    "Cons".into(),
+                    ctor("Cons"),
                     vec![pat.clone(), mk(PatternKind::Bind("?tail".into()))],
                 )),
                 guard: None,
@@ -2968,7 +3005,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 span,
             };
             let nil = Arm {
-                pat: mk(PatternKind::Ctor("Nil".into(), Vec::new())),
+                pat: mk(PatternKind::Ctor(ctor("Nil"), Vec::new())),
                 guard: None,
                 body: assign("?going", ex(ExprKind::Bool(false))),
                 span,

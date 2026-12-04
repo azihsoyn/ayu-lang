@@ -1,0 +1,37 @@
+// Capabilities
+//
+// A function may only do what its signature says. `with Stdio` lets it
+// print. A function without `with` is **pure**: it computes a value and
+// touches nothing else.
+//
+// Try it: add `print(n)` inside `double`. The compiler refuses, and suggests
+// the `with` clause to add. Then add `with Stdio` to `double`: now `sum` is
+// refused, because it calls something that prints. A capability shows up in
+// every signature on the way up to `main`.
+//
+// A function that takes a function can need whatever its argument needs:
+// `each` below needs `e`, the capabilities of `f`. With a pure `f` it is
+// pure; with a printing one it needs `Stdio`.
+//
+// The compiled module imports only what its capabilities need, so reading
+// its imports tells you what a program can touch. This page gives a program
+// `Stdio`, `Random` and the `Clock`: change `with Stdio` on `main` to
+// `with Stdio, Fs` and call `read_file("notes.txt")`, and it will not load.
+
+fn double(n: Int) -> Int = n * 2
+
+fn sum(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + double(x) })
+
+fn each[e](xs: List[Int], f: fn(Int) with e) with e {
+  for x in xs {
+    f(x)
+  }
+}
+
+fn roll() -> Int with Random = random_int(1, 7)
+
+pub fn main() with Stdio, Random {
+  print(sum([1, 2, 3]))
+  each([1, 2, 3], fn(x) { print("item ${x}") })
+  print("a die shows ${roll()}")
+}

@@ -2,13 +2,14 @@
 
 The documentation site, built with [mdBook](https://rust-lang.github.io/mdBook/).
 
-**No page is written by hand.** The program in `gen/` makes the book's sources from the repository each
+**No page is written by hand** (the tour's lessons are Ayu programs, in `tour/`). The program in `gen/` makes the book's sources from the repository each
 time, so the site follows the language as `SPEC.md`, `README.md` and the examples change:
 
 | Pages | Made from |
 | --- | --- |
 | Introduction, the language at a glance, how the compiler works | `README.md` |
 | Specification, one page per section | `SPEC.md`, cut at its `##` and `###` headings; `§7.3` becomes a link |
+| Tour, one page per lesson | `tour/`: a lesson's leading comment is its text, the rest its program |
 | Examples, one page per program | `examples/` |
 | Command line | the usage text in `src/main.rs` |
 | Standard packages (`std/html`) | the `pub` items of `src/std/*.ayu`, with their comments |
@@ -27,6 +28,29 @@ site/build.sh serve      # http://localhost:3000
 `serve` rebuilds when a file under `site/` changes; after editing `SPEC.md` or an example,
 run `cargo run -p ayu-site-gen` again.
 
+## The tour
+
+A lesson is an Ayu program in `tour/`, named `NN-topic.ayu`. Its leading comment is the
+lesson: the first line is the title, the rest is Markdown. What follows is the program the
+page shows in an editor, beside the text.
+
+```
+// Hello, Ayu
+//
+// A program starts at `main`. ...
+
+pub fn main() with Stdio {
+  print("hello")
+}
+```
+
+- Lessons appear in the order of their names. To add one, add a file.
+- CI runs every lesson with `ayu run` and `ayu test`, and checks `ayu fmt`. After the site
+  is built, `site/playground/test.mjs` runs the lessons again as the page does. So a lesson
+  cannot fall behind the language unnoticed.
+- A lesson that needs what a page lacks (`Spawn`) is shown as plain code, with the command
+  to run it.
+
 ## The playground
 
 Programs on the site run in the reader's browser, with the real compiler:
@@ -39,7 +63,7 @@ Programs on the site run in the reader's browser, with the real compiler:
 - Both happen in a worker (`playground/worker.js`), which the page ends if a program runs
   for more than 5 seconds.
 - `theme/playground.js` turns a code block marked `ayu,run`, and the playground page, into
-  an editor with a Run button. The generator marks the examples whose capabilities a page
+  an editor with a Run button, and a Test button when the program has `test` blocks. The generator marks the examples whose capabilities a page
   has (`Stdio`, `Random`, `Clock`).
 
 `node site/playground/test.mjs` checks, after a build, that every example offered runs and

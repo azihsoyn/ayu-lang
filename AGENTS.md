@@ -26,4 +26,7 @@ CI runs these three, with warnings as errors.
 - A change to the language updates `SPEC.md` (and the README's table, if it shows there) in
   the same change. They are the documentation: the site under [site/](site) is generated
   from them, and nothing in it is written by hand.
+- The site's tour is the programs in [tour/](tour). CI runs them, so a change to the
+  language that breaks a lesson updates the lesson, and a new feature worth teaching gets one
+  (see [site/README.md](site/README.md)).
 - Write in English.

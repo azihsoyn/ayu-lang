@@ -1,0 +1,40 @@
+// Traits
+//
+// A trait names what a type can do. `impl Trait for Type` gives the type
+// those methods, and `[T: Score]` lets a generic function use them.
+//
+// Three standard traits stand behind the operators: `Eq` behind `==`, `Ord`
+// behind `<`, and `Show` behind `"${...}"`. `derives` writes them from a
+// type's fields.
+//
+// Methods of a type go in an `impl` block of their own. One without `self`
+// is called on the type: `Card.new(12, "♦")`.
+
+struct Card derives Eq, Show { rank: Int, suit: String }
+
+impl Card {
+  fn new(rank: Int, suit: String) -> Card = Card { rank: rank, suit: suit }
+  fn is_face(self) -> Bool = self.rank >= 11
+}
+
+trait Score {
+  fn points(self) -> Int
+  // A default: an impl may leave it out.
+  fn beats(self, other: Self) -> Bool = self.points() > other.points()
+}
+
+impl Score for Card {
+  fn points(self) -> Int = if self.is_face() { 10 } else { self.rank }
+}
+
+fn total[T: Score](xs: List[T]) -> Int =
+  xs.fold(0, fn(n: Int, x: T) -> Int { n + x.points() })
+
+pub fn main() with Stdio {
+  let queen = Card.new(12, "♦")
+  let three = Card.new(3, "♥")
+  print("${queen}")
+  print("the queen beats the three: ${queen.beats(three)}")
+  print("points: ${total([queen, three, Card.new(10, "♠")])}")
+  print("the same card: ${three == Card.new(3, "♥")}")
+}

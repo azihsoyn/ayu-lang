@@ -6,6 +6,7 @@
 //! | --- | --- |
 //! | `index.md`, `language.md`, `internals.md` | `README.md` |
 //! | `spec/*.md`, one per section and subsection | `SPEC.md` |
+//! | `tour/*.md`, one per lesson | `tour/`: a lesson's leading comment is its text |
 //! | `examples/*.md`, one per program | `examples/` |
 //! | `cli.md` | the usage text in `src/main.rs` |
 //! | `std/*.md` | the `pub` items of `src/std/*.ayu` |
@@ -95,6 +96,7 @@ fn main() -> io::Result<()> {
         sections,
     };
     site.readme()?;
+    site.tour()?;
     site.examples()?;
     site.spec(&preamble, &pages)?;
     site.summary.push("\n# Reference\n".into());
@@ -205,6 +207,46 @@ impl Site {
             }
         }
         self.summary.extend(summary);
+        Ok(())
+    }
+
+    // ----------------------------------------------------------------- tour
+
+    /// The tour: a page for each program in `tour/`, in the order of their
+    /// names. A lesson's leading comment is its text (its first line the
+    /// title), and the rest is the program, in an editor.
+    fn tour(&mut self) -> io::Result<()> {
+        let dir = self.root.join("tour");
+        if !dir.is_dir() {
+            return Ok(());
+        }
+        let mut summary = vec!["\n# Tour\n".to_string()];
+        let lessons = sorted_entries(&dir)?
+            .into_iter()
+            .filter(|path| has_extension(path, "ayu"));
+        for (i, path) in lessons.enumerate() {
+            let source = fs::read_to_string(&path)?;
+            let (name, stem) = (file_name(&path), file_stem(&path));
+            let (title, text, program) = lesson(&source);
+            let fence = if runs_in_a_page(program) {
+                "ayu,run"
+            } else {
+                "ayu"
+            };
+            let title = format!("{}. {title}", i + 1);
+            // The blank lines let Markdown go on inside the element.
+            let page = format!(
+                "# {title}\n\n<div class=\"tour-text\">\n\n{text}\n\n\
+                 <p class=\"tour-source\"><a href=\"{REPO}/blob/main/tour/{name}\">tour/{name}</a></p>\n\n\
+                 </div>\n\n```{fence}\n{}\n```",
+                program.trim_end()
+            );
+            self.write(&format!("tour/{stem}.md"), &page)?;
+            summary.push(format!("- [{title}](tour/{stem}.md)"));
+        }
+        if summary.len() > 1 {
+            self.summary.extend(summary);
+        }
         Ok(())
     }
 
@@ -405,7 +447,7 @@ impl Site {
             self.root.join("src").join("web").join("ayu.js"),
             dir.join("ayu.js"),
         )?;
-        for name in ["compiler.js", "worker.js"] {
+        for name in ["compiler.js", "runner.js", "worker.js"] {
             fs::copy(site_dir.join("playground").join(name), dir.join(name))?;
         }
         // The compiler, built by `site/build.sh`:
@@ -786,6 +828,22 @@ fn leading_comment(source: &str) -> String {
     lines.join("\n").trim().to_string()
 }
 
+/// A tour lesson: the title and the text of its leading comment, and the
+/// program after it.
+fn lesson(source: &str) -> (String, String, &str) {
+    let comment = leading_comment(source);
+    let (title, text) = comment.split_once('\n').unwrap_or((&comment, ""));
+    let lines = source
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with("//"));
+    let program = &source[lines.map(str::len).sum::<usize>()..];
+    (
+        title.trim().to_string(),
+        text.trim().to_string(),
+        program.trim_start_matches('\n'),
+    )
+}
+
 /// A comment as Markdown: its indented lines are code.
 fn comment_markdown(comment: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
@@ -988,6 +1046,16 @@ mod tests {
         assert!(!runs_in_a_page(
             "import \"std/html\"\npub fn main() with Dom {}"
         ));
+    }
+
+    #[test]
+    fn a_lesson_is_a_comment_and_a_program() {
+        let source =
+            "// Hello\n//\n// Say `hi`.\n//\n//     ayu run x\n\n// Greets.\nfn main() {}\n";
+        let (title, text, program) = lesson(source);
+        assert_eq!(title, "Hello");
+        assert_eq!(text, "Say `hi`.\n\n    ayu run x");
+        assert_eq!(program, "// Greets.\nfn main() {}\n");
     }
 
     #[test]

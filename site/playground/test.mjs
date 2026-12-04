@@ -5,7 +5,7 @@
 // the ways a program can go wrong must be reported as the page shows them.
 
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,26 +15,18 @@ const built = fileURLToPath(new URL("../src/playground/", import.meta.url));
 // The page loads these as modules; so does Node, from a directory that says so.
 const dir = mkdtempSync(join(tmpdir(), "ayu-playground-"));
 writeFileSync(join(dir, "package.json"), '{"type":"module"}');
-for (const name of ["ayu.js", "compiler.js"]) {
+for (const name of ["ayu.js", "compiler.js", "runner.js"]) {
   copyFileSync(join(built, name), join(dir, name));
 }
 const { loadCompiler } = await import(pathToFileURL(join(dir, "compiler.js")));
-const { run, AyuFailure } = await import(pathToFileURL(join(dir, "ayu.js")));
+const runner = await import(pathToFileURL(join(dir, "runner.js")));
 const compile = await loadCompiler(readFileSync(join(built, "compiler.wasm")));
 
-/** Compiles and runs `source`: what it printed, and how it ended. */
-async function play(source) {
-  const { wasm, error } = compile(source);
-  if (error) {
-    return { status: "error", message: error, lines: [] };
-  }
+/** Compiles and runs `source`, or its tests: what it printed, and how it ended. */
+async function play(source, mode = "run") {
   const lines = [];
-  try {
-    await run(wasm, { print: (line) => lines.push(line) });
-    return { status: "ok", lines };
-  } catch (e) {
-    return { status: e instanceof AyuFailure ? "failure" : "trap", message: e.message, lines };
-  }
+  const result = await runner.play(compile, source, mode, (line) => lines.push(line));
+  return { ...result, lines };
 }
 
 const examples = JSON.parse(readFileSync(join(built, "examples.json"), "utf8"));
@@ -80,3 +72,35 @@ const zero = await play("pub fn main() with Stdio {\n  var d = 0\n  print(1 / d)
 assert.equal(zero.status, "trap");
 
 console.log("ok  errors, failures and traps are reported");
+
+// The tour: every lesson with a Run button runs, and its tests pass.
+const tour = fileURLToPath(new URL("../src/tour/", import.meta.url));
+const lessons = readdirSync(tour).filter((name) => name.endsWith(".md")).sort();
+assert.ok(lessons.length > 0, "the tour has no lessons");
+let runnable = 0;
+for (const name of lessons) {
+  const page = readFileSync(join(tour, name), "utf8");
+  const block = /^```ayu,run\n([\s\S]*?)\n```$/m.exec(page);
+  if (!block) {
+    console.log(`--  tour/${name}: not run in a page`);
+    continue;
+  }
+  runnable++;
+  const ran = await play(block[1]);
+  assert.equal(ran.status, "ok", `tour/${name}: ${ran.message}`);
+  const tested = await play(block[1], "test");
+  assert.equal(tested.status, "ok", `tour/${name}: ${tested.lines.join("\n")}`);
+  console.log(`ok  tour/${name} (${tested.lines.at(-1)})`);
+}
+assert.ok(runnable > 0, "no lesson of the tour runs in a page");
+
+const failing = await play(
+  'test "right" {\n  assert_eq(1 + 1, 2)\n}\n\ntest "wrong" {\n  assert_eq(1 + 1, 3)\n}\n',
+  "test",
+);
+assert.equal(failing.status, "failure");
+assert.equal(failing.lines[0], "ok    right");
+assert.equal(failing.lines[1], "FAIL  wrong");
+assert.match(failing.lines[2], /left = 2, right = 3/);
+assert.equal(failing.lines.at(-1), "1 passed, 1 failed");
+console.log("ok  tests are run and reported");

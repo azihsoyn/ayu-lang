@@ -1,0 +1,16 @@
+// Hello, Ayu
+//
+// A program starts at `main`. `pub` exports it from the compiled module, and
+// `with Stdio` says it may print: more on that in the lesson on capabilities.
+//
+// A function with one expression can be written with `=`. Inside a string,
+// `${...}` holds any expression.
+//
+// Change the name, or what `greet` says, and press **Run**.
+
+fn greet(name: String) -> String = "hello, ${name}!"
+
+pub fn main() with Stdio {
+  print(greet("ayu"))
+  print("1 + 2 = ${1 + 2}")
+}

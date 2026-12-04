@@ -4,7 +4,8 @@
 //! wraps the exports below as `compile(source)`:
 //!
 //! 1. `alloc(len)` gives room for the source, which the page writes there;
-//! 2. `compile(ptr, len)` takes it, and returns 0 if it compiled;
+//! 2. `compile(ptr, len, tests)` takes it, and returns 0 if it compiled
+//!    (`tests` not 0: with its `test` blocks, each exported as `test:<name>`);
 //! 3. `result_ptr()` and `result_len()` say where the result is: the module
 //!    after a 0, and otherwise the error message.
 //!
@@ -35,12 +36,17 @@ pub extern "C" fn alloc(len: usize) -> *mut u8 {
 /// `ptr` must be the result of `alloc(len)`, with all `len` bytes written,
 /// and not passed to `compile` before.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn compile(ptr: *mut u8, len: usize) -> u32 {
+pub unsafe extern "C" fn compile(ptr: *mut u8, len: usize, tests: u32) -> u32 {
     // SAFETY: `alloc` made this buffer with capacity `len`, and the caller
     // filled it.
     let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
     let source = String::from_utf8_lossy(&bytes);
-    let (code, result) = match build(&source) {
+    let mode = if tests == 0 {
+        ayu::Mode::Build
+    } else {
+        ayu::Mode::Test
+    };
+    let (code, result) = match build(&source, mode) {
         Ok(wasm) => (0, wasm),
         Err(message) => (1, message.into_bytes()),
     };
@@ -48,8 +54,8 @@ pub unsafe extern "C" fn compile(ptr: *mut u8, len: usize) -> u32 {
     code
 }
 
-fn build(source: &str) -> Result<Vec<u8>, String> {
-    let typed = ayu::check(source).map_err(|e| e.to_string())?;
+fn build(source: &str, mode: ayu::Mode) -> Result<Vec<u8>, String> {
+    let typed = ayu::check_mode(source, mode).map_err(|e| e.to_string())?;
     let wasm = ayu::codegen::generate(
         &typed,
         ayu::codegen::Options {

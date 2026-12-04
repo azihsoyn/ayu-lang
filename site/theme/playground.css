@@ -29,3 +29,19 @@
 }
 .ayu-output .ayu-problem { color: #c0392b; }
 html.coal .ayu-output .ayu-problem, html.navy .ayu-output .ayu-problem, html.ayu .ayu-output .ayu-problem { color: #ff8f80; }
+
+/* A tour lesson: its text beside the editor, where the window is wide enough. */
+@media (min-width: 1300px) {
+  .content main:has(> .tour-text) {
+    max-width: 1400px;
+    display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); column-gap: 2.5em;
+    align-items: start;
+  }
+  .content main:has(> .tour-text) > * { grid-column: 2; }
+  .content main:has(> .tour-text) > h1 { grid-column: 1 / -1; }
+  .content main:has(> .tour-text) > .tour-text { grid-column: 1; grid-row: 2 / span 20; }
+  .content main:has(> .tour-text) > .ayu-play,
+  .content main:has(> .tour-text) > pre { margin-top: 0; }
+}
+.tour-text > :first-child { margin-top: 0; }
+.tour-source { font-size: 0.85em; opacity: 0.8; }

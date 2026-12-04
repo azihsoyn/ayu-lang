@@ -1,0 +1,37 @@
+// Values and expressions
+//
+// `let` names a value, and it stays that value. `var` is a variable that can
+// be assigned again.
+//
+// Everything is an expression: `if` gives a value, and so does a block, which
+// evaluates to its last expression. There is no `return` needed at the end of
+// a function.
+//
+// Ayu does not convert between types for you: `n.to_float()` and
+// `x.to_int()` do it where you ask.
+
+fn describe(n: Int) -> String =
+  if n < 0 { "negative" } else if n == 0 { "zero" } else { "positive" }
+
+fn sum_to(n: Int) -> Int {
+  var total = 0
+  for i in 1..=n {
+    total = total + i
+  }
+  total
+}
+
+pub fn main() with Stdio {
+  let x = 7
+  print("${x} is ${describe(x)}")
+  print("1 + ... + 10 = ${sum_to(10)}")
+
+  let average = sum_to(10).to_float() / 10.0
+  print("average: ${average}")
+
+  var countdown = 3
+  while countdown > 0 {
+    print(countdown)
+    countdown = countdown - 1
+  }
+}

@@ -2,9 +2,12 @@
 //
 //   const compile = await loadCompiler(new URL("./compiler.wasm", import.meta.url));
 //   const { wasm, error } = compile(source);
+//   const { wasm, error } = compile(source, { tests: true });
 //
 // `wasm` is the module `ayu build --target web` would make, which `ayu.js`
-// runs. `error` is the compiler's message, starting with `line:col:`.
+// runs. With `tests`, it has the program's `test` blocks instead, each
+// exported as `test:<name>`. `error` is the compiler's message, starting with
+// `line:col:`.
 
 /** Loads the compiler from a URL, or from its bytes. */
 export async function loadCompiler(source) {
@@ -18,11 +21,11 @@ export async function loadCompiler(source) {
   }
   const { instance } = await WebAssembly.instantiate(bytes, {});
   const compiler = instance.exports;
-  return function compile(text) {
+  return function compile(text, { tests = false } = {}) {
     const source = new TextEncoder().encode(text);
     const ptr = compiler.alloc(source.length);
     new Uint8Array(compiler.memory.buffer, ptr, source.length).set(source);
-    const failed = compiler.compile(ptr, source.length);
+    const failed = compiler.compile(ptr, source.length, tests ? 1 : 0);
     // A copy: the next `compile` reuses the memory.
     const result = new Uint8Array(
       compiler.memory.buffer,

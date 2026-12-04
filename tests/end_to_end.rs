@@ -626,6 +626,27 @@ fn loop_clauses_parse_on_one_line_and_check_their_types() {
 }
 
 #[test]
+fn a_hole_as_a_statement_is_unit() {
+    let src = "
+pub fn f(n: Int) -> Int {
+  var s = 0
+  ?work
+  s
+}";
+    let prog = ayu::check(src).unwrap();
+    assert_eq!(prog.holes[0].expected, "()");
+    assert_eq!(
+        prog.holes[0].bindings,
+        [
+            ("n".to_string(), "Int".to_string(), false),
+            ("s".to_string(), "Int".to_string(), true)
+        ]
+    );
+    let err = run_err(src, "f", &[3]);
+    assert!(err.contains("reached the unfinished hole ?work"), "{err}");
+}
+
+#[test]
 fn ensures_sees_early_returns() {
     let src = "
 pub fn f(x: Int) -> Int
@@ -762,7 +783,7 @@ fn hole_report() {
 #[test]
 fn hole_report_json() {
     let json = ayu::holes::json("x.ayu", &ayu::check(HOLE));
-    assert!(json.starts_with(r#"{"file":"x.ayu","ok":true,"holes":[{"name":"negate","function":"abs","line":5,"col":14,"expected":"Int","capabilities":[],"in_scope":[{"name":"x","type":"Int"}],"requires":[],"ensures":["result >= 0"]"#), "{json}");
+    assert!(json.starts_with(r#"{"file":"x.ayu","ok":true,"holes":[{"name":"negate","function":"abs","line":5,"col":14,"expected":"Int","capabilities":[],"in_scope":[{"name":"x","type":"Int","mutable":false}],"requires":[],"ensures":["result >= 0"]"#), "{json}");
     let json = ayu::holes::json("x.ayu", &ayu::check("fn f() -> Int = \"x\""));
     assert!(json.contains(r#""ok":false"#), "{json}");
 }

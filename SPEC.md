@@ -594,7 +594,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 
 `?name` marks a missing expression. A program with holes still type-checks, and `build`
 compiles each hole to a trap that reports the hole (§7.1). `build` and `run` warn about every
-hole. A hole takes its type from its context, so `let x = ?y` needs a type annotation.
+hole. A hole takes its type from its context, so `let x = ?y` needs a type annotation. A
+hole standing as a statement in a block has type `()`: it is code run for its effect, such as
+a loop over the block's `var`s, and the reports mark which variables in scope are `var`s
+(`var s: Int`; `"mutable": true` in JSON).
 
 ```
 fn sort(xs: Array[Int]) -> Array[Int]
@@ -637,6 +640,7 @@ with the prompt features in §11.
     - no goal of the enclosing function might fail
 
     The goals are checked once the function has no holes left. Without a solver, compiling is enough.
+  - **A statement hole** (type `()`) is answered with statements, one per line; the prompt says so.
   - **Feedback on a rejected try** is the compile error, or the failing goals as JSON with their counterexamples (§7.1).
   - **The expression replaces the hole in place**, in parentheses only where an operator next to the hole could bind into it. A file that was formatted is formatted again; others keep their layout.
   - **After `--tries` tries (3 by default)** without success, the file is left as it was, and so it is when the model command fails.

@@ -22,8 +22,9 @@ const MAX_INSTANCES: usize = 10_000;
 const MAX_TYPE_DEPTH: usize = 32;
 
 /// A function together with the type arguments it is instantiated with.
-/// A hole found while checking a body: (name, span, type, bindings in scope).
-type PendingHole = (String, Span, Ty, Vec<(String, Ty)>);
+/// A hole found while checking a body: (name, span, type, bindings in
+/// scope: name, type, mutable).
+type PendingHole = (String, Span, Ty, Vec<(String, Ty, bool)>);
 
 type Instance = (usize, Vec<Ty>);
 
@@ -473,7 +474,8 @@ pub struct HoleInfo {
     /// Capabilities the filled-in code may use (those of the enclosing function).
     pub effects: Effects,
     /// Variables in scope, innermost first: (name, type).
-    pub bindings: Vec<(String, String)>,
+    /// Variables in scope: name, type, and whether it is a `var`.
+    pub bindings: Vec<(String, String, bool)>,
     pub requires: Vec<String>,
     pub ensures: Vec<String>,
 }
@@ -2264,7 +2266,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let expected = self.name(ty);
             let bindings = bindings
                 .into_iter()
-                .map(|(n, t)| (n, self.name(t)))
+                .map(|(n, t, m)| (n, self.name(t), m))
                 .collect();
             self.holes.push(HoleInfo {
                 name,
@@ -3594,6 +3596,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         span: *span,
                     }
                 }
+                // A hole standing as a statement is code run for its effect.
+                Stmt::Expr(e) if matches!(e.kind, ExprKind::Hole(_)) => {
+                    let t = self.expr(e)?;
+                    self.expect(Types::UNIT, &t, e.span)?;
+                    t
+                }
                 Stmt::Expr(e) => self.expr(e)?,
             };
             diverges |= self.shallow(t.ty) == Types::NEVER;
@@ -4403,9 +4411,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                 }
                 visible.sort_by_key(|(_, v)| v.index);
-                let bindings: Vec<(String, Ty)> = visible
+                let bindings: Vec<(String, Ty, bool)> = visible
                     .into_iter()
-                    .map(|(n, v)| (n.clone(), v.ty))
+                    .map(|(n, v)| (n.clone(), v.ty, v.mutable))
                     .collect();
                 self.hole_list.push((name.clone(), span, ty, bindings));
                 (TExprKind::Hole(id), ty)

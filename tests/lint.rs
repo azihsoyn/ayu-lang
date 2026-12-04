@@ -1,0 +1,192 @@
+//! `ayu lint`: the built-in rules, their fixes, `@allow` and `[lint]` levels.
+
+use std::path::{Path, PathBuf};
+
+use ayu::lint::{self, Level};
+
+/// A fresh project directory holding `main.ayu` (and `ayu.toml`, if given).
+fn project(name: &str, src: &str, toml: Option<&str>) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("ayu-lint-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.ayu"), src).unwrap();
+    if let Some(toml) = toml {
+        std::fs::write(dir.join("ayu.toml"), toml).unwrap();
+    }
+    dir
+}
+
+/// `(line, col, rule)` of each finding.
+fn found(dir: &Path) -> Vec<(usize, usize, &'static str)> {
+    lint::lint(dir)
+        .unwrap()
+        .iter()
+        .map(|f| (f.span.line, f.span.col, f.rule.name))
+        .collect()
+}
+
+const SAMPLE: &str = "\
+fn helper(x: Int) -> Int = x + 1
+
+fn half(a: Int, b: Int) -> Int = a / 2
+
+fn greet(name: String) -> String with Stdio, Net {
+  print(name)
+  \"hi ${name}\"
+}
+
+fn quiet(x: Int) -> Int with Stdio = x
+
+fn count(n: Int) -> Int {
+  var total = 0
+  var step = 1
+  let unused = 3
+  for i in 0..n {
+    total = total + step
+  }
+  match Some(n) {
+    Some(v) => total
+    None => 0
+  }
+}
+
+pub fn main() with Stdio, Net {
+  print(half(1, 2))
+  print(greet(\"a\"))
+  print(quiet(1))
+  print(count(3))
+}
+";
+
+#[test]
+fn every_rule_finds_its_case() {
+    let dir = project("sample", SAMPLE, None);
+    assert_eq!(
+        found(&dir),
+        [
+            (1, 1, "unused_function"),
+            (3, 17, "unused_parameter"),
+            (5, 1, "unused_capability"),
+            (10, 1, "unused_capability"),
+            (14, 3, "needless_var"),
+            (15, 3, "unused_variable"),
+            (16, 7, "unused_variable"),
+            (20, 10, "unused_variable"),
+        ]
+    );
+}
+
+#[test]
+fn fixes_are_applied_until_none_is_left() {
+    let dir = project("fix", SAMPLE, None);
+    let findings = lint::lint(&dir).unwrap();
+    assert_eq!(lint::fix(&findings).unwrap(), 7);
+    let fixed = std::fs::read_to_string(dir.join("main.ayu")).unwrap();
+    for change in [
+        "fn half(a: Int, _b: Int) -> Int",
+        "fn greet(name: String) -> String with Stdio {",
+        "fn quiet(x: Int) -> Int = x",
+        "  let step = 1",
+        "  let _unused = 3",
+        "  for _i in 0..n {",
+        "    Some(_v) => total",
+    ] {
+        assert!(fixed.contains(change), "{change}\n{fixed}");
+    }
+    // `main` used `Net` only through `greet`: the next round finds that.
+    let findings = lint::lint(&dir).unwrap();
+    assert_eq!(lint::fix(&findings).unwrap(), 1);
+    let fixed = std::fs::read_to_string(dir.join("main.ayu")).unwrap();
+    assert!(fixed.contains("pub fn main() with Stdio {"), "{fixed}");
+    assert_eq!(found(&dir), [(1, 1, "unused_function")]);
+    // The program still compiles, and is still formatted.
+    assert_eq!(ayu::fmt::format(&fixed).unwrap(), fixed);
+}
+
+#[test]
+fn allow_turns_rules_off_for_a_function() {
+    let dir = project(
+        "allow",
+        "@allow(unused_parameter, unused_function)\nfn f(a: Int) -> Int = 1\n\nfn g(a: Int) -> Int = 1\n\npub fn main() -> Int = g(1)\n",
+        None,
+    );
+    assert_eq!(found(&dir), [(4, 6, "unused_parameter")]);
+    let dir = project(
+        "allow-typo",
+        "@allow(unused_param)\nfn f(a: Int) -> Int = 1\n",
+        None,
+    );
+    let err = lint::lint(&dir).unwrap_err();
+    assert!(
+        err.contains("`@allow(unused_param)` names no lint rule"),
+        "{err}"
+    );
+}
+
+#[test]
+fn the_manifest_sets_levels() {
+    let toml = "[package]\nname = \"p\"\n\n[lint]\nunused_variable = \"deny\" # strict\nunused_function = { level = \"allow\" }\n";
+    let dir = project(
+        "levels",
+        "fn f() -> Int {\n  let x = 1\n  2\n}\n",
+        Some(toml),
+    );
+    let findings = lint::lint(&dir).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].level, Level::Deny);
+    let json = lint::json(&findings);
+    assert!(
+        json.contains(r#""code":"L0001","rule":"unused-variable","severity":"error""#),
+        "{json}"
+    );
+    assert!(
+        json.contains(r#""edits":[{"line":2,"col":7,"end_line":2,"end_col":7,"text":"_"}]"#),
+        "{json}"
+    );
+
+    let dir = project(
+        "bad-level",
+        "fn main() {}\n",
+        Some("[lint]\nunused_variable = \"loud\"\n"),
+    );
+    assert!(lint::lint(&dir).unwrap_err().contains("ayu.toml:2"));
+}
+
+#[test]
+fn what_is_not_reported() {
+    let dir = project(
+        "quiet",
+        "\
+// Names starting with `_`, stubs with holes, methods, tests, exports and
+// code the compiler derives are left alone.
+struct P derives Eq, Ord { a: Int }
+
+impl P {
+  fn zero(self) -> Int = 0
+}
+
+fn later(a: Int) -> Int with Stdio = ?todo
+
+pub fn exported(_unused: Int) -> Int = P { a: 1 }.zero()
+
+test \"t\" {
+  assert(P { a: 1 } == P { a: 1 })
+}
+
+pub fn main() with Stdio = print(later(1))
+",
+        None,
+    );
+    assert_eq!(found(&dir), []);
+}
+
+#[test]
+fn capabilities_through_packages_count_as_used() {
+    // `html.app` needs `Dom`, so `main` uses it.
+    let dir = project(
+        "dom",
+        "import \"std/html\"\n\npub fn main() -> html.App[Int, Int] with Dom =\n  html.app(0, fn(s: Int, m: Int) -> Int { s + m }, fn(s: Int) -> html.Html[Int] { html.text(\"${s}\") })\n",
+        None,
+    );
+    assert_eq!(found(&dir), []);
+}

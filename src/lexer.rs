@@ -73,6 +73,8 @@ pub enum Tok {
     DotDotEq,
     /// Postfix `?`: return early with an `Err` or `None`.
     Question,
+    /// `@`, before an attribute: `@allow(unused_variable)`.
+    At,
     Arrow,
     FatArrow,
     // operators
@@ -516,6 +518,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
                 b';' => Tok::Semi,
                 b'.' => Tok::Dot,
                 b'?' => Tok::Question,
+                b'@' => Tok::At,
                 b'+' => Tok::Plus,
                 b'-' => Tok::Minus,
                 b'*' => Tok::Star,

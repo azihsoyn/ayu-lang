@@ -186,6 +186,8 @@ pub struct FnDecl {
     pub test: Option<String>,
     /// Defined in the prelude: compiled only if used, and not listed for holes.
     pub prelude: bool,
+    /// The lint rules `@allow(...)` turns off for it.
+    pub allow: Vec<String>,
     /// The import path of the package that defines it; empty for the main package.
     pub package: String,
     pub body: Expr,

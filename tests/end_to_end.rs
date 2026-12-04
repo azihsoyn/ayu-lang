@@ -315,7 +315,14 @@ fn syntax_errors_have_positions() {
     assert!(err.message.contains("expected a variable name"));
     let err = compile_err("fn f(x: Int) -> Int {\n  if x > 0 { 1 }\n  else { 2 }\n}");
     assert!(err.contains("`else` must be on the same line"), "{err}");
-    assert!(compile_err("fn f() { @ }").contains("unexpected character '@'"));
+    assert!(compile_err("fn f() { ` }").contains("unexpected character '`'"));
+    let err = compile_err("@allow(x)\nstruct S { a: Int }");
+    assert!(err.contains("`@allow` goes before a function"), "{err}");
+    let err = compile_err("@deny(x)\nfn f() {}");
+    assert!(
+        err.contains("the only attribute is `@allow(rule, ...)`"),
+        "{err}"
+    );
     assert!(compile_err("fn f() { let x = 1 let y = 2 }").contains("expected a new line or ';'"));
 }
 
@@ -483,6 +490,12 @@ fn capabilities_propagate_through_calls() {
     // Declaring it fixes the error, and extra capabilities are allowed.
     let ok = "fn log(x: Int) with Stdio { print(x) }\npub fn compute(x: Int) -> Int with Stdio, Clock {\n  log(x)\n  x * 2\n}";
     assert_eq!(call(ok, "compute", &[21]), Some(42));
+    // Every capability propagates, the last one listed too.
+    let err = compile_err("fn draw() -> Int with Dom = 1\nfn page() -> Int = draw()");
+    assert!(
+        err.contains("calling 'draw' needs the capability Dom"),
+        "{err}"
+    );
 }
 
 #[test]

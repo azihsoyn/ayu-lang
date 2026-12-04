@@ -532,6 +532,43 @@ impl Parser<'_> {
     // ---------------------------------------------------------------- items
 
     fn item(&mut self) -> PResult<Item> {
+        // `@allow(rule, ...)`, on its own line before a function.
+        if self.peek() == &Tok::At {
+            let span = self.bump().span;
+            match self.bump().tok {
+                Tok::Lower(w) if w == "allow" => {}
+                _ => {
+                    return Err(CompileError::new(
+                        span,
+                        "the only attribute is `@allow(rule, ...)`",
+                    ));
+                }
+            }
+            self.expect(Tok::LParen, "'('")?;
+            let mut rules = Vec::new();
+            loop {
+                match self.bump().tok {
+                    Tok::Lower(rule) => rules.push(rule),
+                    _ => {
+                        return Err(CompileError::new(
+                            span,
+                            "`@allow` takes lint rule names, such as `@allow(unused_variable)`",
+                        ));
+                    }
+                }
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "')'")?;
+            self.skip_semis();
+            let mut item = self.item()?;
+            match &mut item {
+                Item::Fn(f) => f.allow.extend(rules),
+                _ => return Err(CompileError::new(span, "`@allow` goes before a function")),
+            }
+            return Ok(item);
+        }
         match self.peek() {
             Tok::Struct => self.struct_decl().map(Item::Struct),
             Tok::Enum => self.enum_decl().map(Item::Enum),
@@ -585,6 +622,7 @@ impl Parser<'_> {
         let block = self.block()?;
         Ok(FnDecl {
             prelude: false,
+            allow: Vec::new(),
             package: String::new(),
             name: format!("test {name:?}"),
             generics: Vec::new(),
@@ -836,6 +874,7 @@ impl Parser<'_> {
         Ok(FnDecl {
             package: String::new(),
             prelude: false,
+            allow: Vec::new(),
             name,
             generics,
             bounds,

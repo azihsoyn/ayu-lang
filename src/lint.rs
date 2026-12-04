@@ -1,0 +1,563 @@
+//! `ayu lint`: built-in rules over the typed program (SPEC §12.3).
+//!
+//! | code  | rule              | finds                                         | fix                 |
+//! |-------|-------------------|-----------------------------------------------|---------------------|
+//! | L0001 | unused-variable   | a `let`, `var` or pattern binding never read  | rename it to `_x`   |
+//! | L0002 | unused-parameter  | a parameter never read                        | rename it to `_x`   |
+//! | L0003 | unused-function   | a private function nothing calls              |                     |
+//! | L0004 | needless-var      | a `var` never assigned after its declaration  | `var` → `let`       |
+//! | L0005 | unused-capability | a capability in `with` the body never uses    | drop it from `with` |
+//!
+//! A name starting with `_` is never reported as unused. `@allow(rule, ...)`
+//! before a function turns rules off for it, and `[lint]` in `ayu.toml` sets a
+//! rule's level: `unused_variable = "allow" | "warn" | "deny"`. Every rule
+//! warns by default; `deny` makes `ayu lint` fail.
+//!
+//! Only the main package's files are linted, not its dependencies or the
+//! prelude. A generic function is linted through its instances, so one that
+//! is never used is not linted at all.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+use crate::error::Span;
+use crate::typeck::{Callee, TExpr, TExprKind, TFunc, TProgram, for_each_child_ref};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Allow,
+    Warn,
+    Deny,
+}
+
+/// A rule: its code and name (`unused_variable` in `@allow` and `ayu.toml`;
+/// `unused-variable` in reports).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rule {
+    pub code: &'static str,
+    pub name: &'static str,
+}
+
+pub const UNUSED_VARIABLE: Rule = Rule {
+    code: "L0001",
+    name: "unused_variable",
+};
+pub const UNUSED_PARAMETER: Rule = Rule {
+    code: "L0002",
+    name: "unused_parameter",
+};
+pub const UNUSED_FUNCTION: Rule = Rule {
+    code: "L0003",
+    name: "unused_function",
+};
+pub const NEEDLESS_VAR: Rule = Rule {
+    code: "L0004",
+    name: "needless_var",
+};
+pub const UNUSED_CAPABILITY: Rule = Rule {
+    code: "L0005",
+    name: "unused_capability",
+};
+pub const RULES: [Rule; 5] = [
+    UNUSED_VARIABLE,
+    UNUSED_PARAMETER,
+    UNUSED_FUNCTION,
+    NEEDLESS_VAR,
+    UNUSED_CAPABILITY,
+];
+
+/// A text edit: replace bytes `start..end` of `file` with `text`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Edit {
+    pub file: PathBuf,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Finding {
+    pub rule: Rule,
+    pub level: Level,
+    pub file: PathBuf,
+    pub span: Span,
+    pub message: String,
+    /// What the fix does, and its edits; empty when there is none.
+    pub fix: Option<(String, Vec<Edit>)>,
+}
+
+/// Lints the program at `path`.
+pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
+    let mut files = Vec::new();
+    let prog = crate::check_path(path, crate::Mode::Test, &mut files)
+        .map_err(|e| crate::package::describe(&files, &e))?;
+    let levels = levels(path)?;
+    let main = main_files(path, &files);
+    let mut sources = HashMap::new();
+    for &i in &main {
+        let text = std::fs::read_to_string(&files[i])
+            .map_err(|e| format!("{}: {e}", files[i].display()))?;
+        sources.insert(i, text);
+    }
+    let cx = Cx {
+        prog: &prog,
+        files: &files,
+        sources: &sources,
+        levels: &levels,
+    };
+    for f in &prog.funcs {
+        if let Some(bad) = f
+            .allow
+            .iter()
+            .find(|a| !RULES.iter().any(|r| r.name == a.as_str()))
+        {
+            let names: Vec<&str> = RULES.iter().map(|r| r.name).collect();
+            return Err(format!(
+                "{}:{}:{}: `@allow({bad})` names no lint rule; the rules are {}",
+                files[f.span.file as usize].display(),
+                f.span.line,
+                f.span.col,
+                names.join(", ")
+            ));
+        }
+    }
+    let mut out = Vec::new();
+    cx.unused_functions(&mut out);
+    for f in &prog.funcs {
+        if f.prelude || f.closure || !sources.contains_key(&(f.span.file as usize)) {
+            continue;
+        }
+        cx.locals(f, &mut out);
+        cx.capabilities(f, &mut out);
+    }
+    // Instances of a generic function find the same things.
+    let mut seen = HashSet::new();
+    out.retain(|f: &Finding| {
+        f.level != Level::Allow && seen.insert((f.rule.code, f.file.clone(), f.span))
+    });
+    out.sort_by(|a, b| (&a.file, a.span.line, a.span.col).cmp(&(&b.file, b.span.line, b.span.col)));
+    Ok(out)
+}
+
+/// Applies the fixes of `findings`, file by file; returns how many.
+pub fn fix(findings: &[Finding]) -> Result<usize, String> {
+    let mut by_file: HashMap<&Path, Vec<&Edit>> = HashMap::new();
+    let mut fixed = 0;
+    for f in findings {
+        if let Some((_, edits)) = &f.fix {
+            fixed += 1;
+            for e in edits {
+                by_file.entry(&e.file).or_default().push(e);
+            }
+        }
+    }
+    for (file, mut edits) in by_file {
+        let mut text =
+            std::fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        // From the end, so earlier offsets stay right; overlapping edits
+        // (two fixes of one spot) apply once.
+        edits.sort_by_key(|e| std::cmp::Reverse((e.start, e.end)));
+        let mut limit = usize::MAX;
+        for e in edits {
+            if e.end <= limit {
+                text.replace_range(e.start..e.end, &e.text);
+                limit = e.start;
+            }
+        }
+        std::fs::write(file, text).map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    Ok(fixed)
+}
+
+/// The findings as JSON: the diagnostic schema of SPEC §12, with each fix's
+/// edits given by line and column (1-based, the end exclusive).
+pub fn json(findings: &[Finding]) -> String {
+    use crate::json::quote;
+    let items: Vec<String> = findings
+        .iter()
+        .map(|f| {
+            let fixes = match &f.fix {
+                None => String::new(),
+                Some((what, edits)) => {
+                    let edits: Vec<String> = edits
+                        .iter()
+                        .map(|e| {
+                            let src = std::fs::read_to_string(&e.file).unwrap_or_default();
+                            let (l, c) = line_col(&src, e.start);
+                            let (el, ec) = line_col(&src, e.end);
+                            format!(
+                                "{{\"line\":{l},\"col\":{c},\"end_line\":{el},\"end_col\":{ec},\"text\":{}}}",
+                                quote(&e.text)
+                            )
+                        })
+                        .collect();
+                    format!(
+                        "{{\"message\":{},\"edits\":[{}]}}",
+                        quote(what),
+                        edits.join(",")
+                    )
+                }
+            };
+            format!(
+                "{{\"code\":{},\"rule\":{},\"severity\":{},\"file\":{},\"line\":{},\"col\":{},\"message\":{},\"fixes\":[{fixes}]}}",
+                quote(f.rule.code),
+                quote(&f.rule.name.replace('_', "-")),
+                quote(match f.level {
+                    Level::Deny => "error",
+                    _ => "warning",
+                }),
+                quote(&f.file.display().to_string()),
+                f.span.line,
+                f.span.col,
+                quote(&f.message),
+            )
+        })
+        .collect();
+    format!("{{\"diagnostics\":[{}]}}\n", items.join(","))
+}
+
+fn line_col(src: &str, at: usize) -> (usize, usize) {
+    let before = &src[..at.min(src.len())];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
+    (line, col)
+}
+
+struct Cx<'a> {
+    prog: &'a TProgram,
+    files: &'a [PathBuf],
+    sources: &'a HashMap<usize, String>,
+    levels: &'a HashMap<String, Level>,
+}
+
+impl Cx<'_> {
+    fn finding(
+        &self,
+        f: &TFunc,
+        rule: Rule,
+        span: Span,
+        message: String,
+        fix: Option<(String, Vec<Edit>)>,
+    ) -> Option<Finding> {
+        if f.allow.iter().any(|a| a == rule.name) {
+            return None;
+        }
+        Some(Finding {
+            rule,
+            level: self.levels.get(rule.name).copied().unwrap_or(Level::Warn),
+            file: self.files[span.file as usize].clone(),
+            span,
+            message,
+            fix,
+        })
+    }
+
+    fn source(&self, span: Span) -> Option<&str> {
+        self.sources.get(&(span.file as usize)).map(String::as_str)
+    }
+
+    /// The edit renaming `name`, declared at `span`, to `_name`.
+    fn underscore(&self, span: Span, name: &str) -> Option<(String, Vec<Edit>)> {
+        let src = self.source(span)?;
+        let at = find_name(src, offset(src, span)?, name)?;
+        Some((
+            format!("rename it to '_{name}'"),
+            vec![Edit {
+                file: self.files[span.file as usize].clone(),
+                start: at,
+                end: at,
+                text: "_".into(),
+            }],
+        ))
+    }
+
+    /// Unused variables and parameters, and `var`s never assigned.
+    fn locals(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        let mut reads = vec![0usize; f.local_names.len()];
+        let mut writes = vec![0usize; f.local_names.len()];
+        let mut count = |e: &TExpr| match &e.kind {
+            TExprKind::Local(i) | TExprKind::Move(i) => {
+                if let Some(r) = reads.get_mut(*i as usize) {
+                    *r += 1;
+                }
+            }
+            TExprKind::SetLocal(i, _) => {
+                if let Some(w) = writes.get_mut(*i as usize) {
+                    *w += 1;
+                }
+            }
+            _ => {}
+        };
+        for e in std::iter::once(&f.body).chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
+        {
+            each(e, &mut count);
+        }
+        // A stub's parameters are unused until it is written.
+        let stub = self.prog.holes.iter().any(|h| f.name.starts_with(&h.func));
+        for (i, (name, span, mutable)) in f.local_names.iter().enumerate() {
+            let Some(name) = name else { continue };
+            if name.starts_with(['_', '?']) || name == "result" {
+                continue;
+            }
+            // Code the compiler writes (`derives`, desugarings) has no
+            // declaration of its own in the source.
+            let written = self
+                .source(*span)
+                .and_then(|src| find_name(src, offset(src, *span)?, name))
+                .is_some();
+            if !written {
+                continue;
+            }
+            let param = i < f.params.len();
+            if reads[i] == 0 {
+                if param && (stub || f.method) {
+                    continue;
+                }
+                let (rule, what) = if param {
+                    (UNUSED_PARAMETER, "parameter")
+                } else {
+                    (UNUSED_VARIABLE, "variable")
+                };
+                let message = format!("{what} '{name}' is never used");
+                out.extend(self.finding(f, rule, *span, message, self.underscore(*span, name)));
+            } else if *mutable && writes[i] <= 1 {
+                let fix = self.source(*span).and_then(|src| {
+                    let at = find_name(src, offset(src, *span)?, name)?;
+                    let var = src[..at].rfind("var")?;
+                    src[var..at]
+                        .trim_start_matches("var")
+                        .trim()
+                        .is_empty()
+                        .then(|| {
+                            (
+                                "declare it with `let`".to_string(),
+                                vec![Edit {
+                                    file: self.files[span.file as usize].clone(),
+                                    start: var,
+                                    end: var + 3,
+                                    text: "let".into(),
+                                }],
+                            )
+                        })
+                });
+                let message =
+                    format!("'{name}' is never assigned after its declaration; use `let`");
+                out.extend(self.finding(f, NEEDLESS_VAR, *span, message, fix));
+            }
+        }
+    }
+
+    /// Capabilities in `with` that the body does not use.
+    fn capabilities(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        let Some(used) = f.used_effects else { return };
+        let unused = f.effects.minus(used);
+        if unused.is_empty()
+            || f.method
+            || self.prog.holes.iter().any(|h| f.name.starts_with(&h.func))
+        {
+            return;
+        }
+        let fix = self.source(f.span).and_then(|src| {
+            let start = offset(src, f.span)?;
+            let end = offset(src, f.body.span).filter(|e| *e > start)?;
+            let sig = &src[start..end];
+            let with = find_word(sig, "with")?;
+            // The names after `with`, up to what follows them.
+            let list_start = with + 4;
+            let rest = &sig[list_start..];
+            let list_len = rest
+                .find(|c: char| !(c.is_alphanumeric() || c == ',' || c == ' '))
+                .unwrap_or(rest.len());
+            let list = rest[..list_len].trim_end();
+            let kept: Vec<&str> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|c| !unused.iter().any(|u| u.name() == *c))
+                .collect();
+            let (from, text) = if kept.is_empty() {
+                // Drop ` with ...` altogether.
+                let from = sig[..with].trim_end().len();
+                (from, String::new())
+            } else {
+                (with, format!("with {}", kept.join(", ")))
+            };
+            Some((
+                if kept.is_empty() {
+                    "drop the `with` clause".to_string()
+                } else {
+                    format!("change it to `with {}`", kept.join(", "))
+                },
+                vec![Edit {
+                    file: self.files[f.span.file as usize].clone(),
+                    start: start + from,
+                    end: start + list_start + list.len(),
+                    text,
+                }],
+            ))
+        });
+        let name = f.name.split('[').next().unwrap_or(&f.name);
+        let message = format!(
+            "'{name}' declares {unused} but never uses it; a function should ask only for what it needs"
+        );
+        out.extend(self.finding(f, UNUSED_CAPABILITY, f.span, message, fix));
+    }
+
+    /// Private functions that no other function calls.
+    fn unused_functions(&self, out: &mut Vec<Finding>) {
+        let mut called = BTreeSet::new();
+        for (fi, f) in self.prog.funcs.iter().enumerate() {
+            each(&f.body, &mut |e| match &e.kind {
+                TExprKind::Call(Callee::Func(g), _)
+                | TExprKind::Spawn {
+                    callee: Callee::Func(g),
+                    ..
+                }
+                | TExprKind::MakeClosure { func: g, .. }
+                    if *g != fi =>
+                {
+                    called.insert(*g);
+                }
+                _ => {}
+            });
+        }
+        for (fi, f) in self.prog.funcs.iter().enumerate() {
+            let candidate = !f.export
+                && !f.prelude
+                && !f.closure
+                && !f.method
+                && f.test.is_none()
+                && f.name != "main"
+                && !f.name.contains(['[', '.'])
+                && self.sources.contains_key(&(f.span.file as usize));
+            if candidate && !called.contains(&fi) {
+                let message = format!("function '{}' is never called", f.name);
+                out.extend(self.finding(f, UNUSED_FUNCTION, f.span, message, None));
+            }
+        }
+    }
+}
+
+/// The byte offset of `span` in `src`.
+fn offset(src: &str, span: Span) -> Option<usize> {
+    let line_start: usize = src
+        .split_inclusive('\n')
+        .take(span.line.checked_sub(1)?)
+        .map(str::len)
+        .sum();
+    src[line_start..]
+        .char_indices()
+        .nth(span.col.checked_sub(1)?)
+        .map(|(i, _)| line_start + i)
+}
+
+/// Where the identifier `name` first appears at or after `from`, on the
+/// same line.
+fn find_name(src: &str, from: usize, name: &str) -> Option<usize> {
+    let line_end = src[from..].find('\n').map_or(src.len(), |n| from + n);
+    let at = find_word(&src[from..line_end], name)?;
+    Some(from + at)
+}
+
+/// Where `word` appears in `s` as a whole identifier.
+fn find_word(s: &str, word: &str) -> Option<usize> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut from = 0;
+    while let Some(i) = s[from..].find(word) {
+        let at = from + i;
+        let before = s[..at].chars().next_back();
+        let after = s[at + word.len()..].chars().next();
+        if !before.is_some_and(ident) && !after.is_some_and(ident) {
+            return Some(at);
+        }
+        from = at + word.len();
+    }
+    None
+}
+
+fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
+    f(e);
+    for_each_child_ref(e, &mut |c| each(c, f));
+}
+
+/// The files of the main package: the file given, or the `.ayu` files of the
+/// directory given (not of the packages below it).
+fn main_files(path: &Path, files: &[PathBuf]) -> Vec<usize> {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let root = canon(path);
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            let f = canon(f);
+            f == root || f.parent() == Some(root.as_path())
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The levels set in the `[lint]` table of the project's `ayu.toml`, if any:
+/// `rule = "level"` or `rule = { level = "level" }`.
+fn levels(path: &Path) -> Result<HashMap<String, Level>, String> {
+    let dir = if path.is_dir() {
+        path.to_path_buf()
+    } else {
+        path.parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    };
+    let mut out = HashMap::new();
+    let Ok(toml) = std::fs::read_to_string(dir.join("ayu.toml")) else {
+        return Ok(out);
+    };
+    let mut in_lint = false;
+    for (n, line) in toml.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_lint = line == "[lint]";
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=').filter(|_| in_lint) else {
+            continue;
+        };
+        let key = key.trim();
+        let value = value.trim();
+        let value = value
+            .strip_prefix('{')
+            .and_then(|v| v.split_once("level"))
+            .and_then(|(_, v)| v.trim_start().strip_prefix('='))
+            .unwrap_or(value);
+        let level = match value
+            .trim()
+            .trim_matches(['"', '}', ' ', ','])
+            .split('"')
+            .next()
+        {
+            Some("allow") => Level::Allow,
+            Some("warn") => Level::Warn,
+            Some("deny") => Level::Deny,
+            _ => {
+                return Err(format!(
+                    "ayu.toml:{}: a lint level is \"allow\", \"warn\" or \"deny\"",
+                    n + 1
+                ));
+            }
+        };
+        if !RULES.iter().any(|r| r.name == key) {
+            // Rules of later versions and plugins: not an error.
+            continue;
+        }
+        out.insert(key.to_string(), level);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_words() {
+        assert_eq!(find_word("fn f() with Stdio, Net", "with"), Some(7));
+        assert_eq!(find_word("withdraw with", "with"), Some(9));
+        assert_eq!(find_word("x_with", "with"), None);
+    }
+}

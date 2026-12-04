@@ -405,7 +405,7 @@ impl Formatter {
             (
                 _,
                 RParen | RBracket | Comma | Colon | Dot | Question | Semi | DotDot | DotDotEq
-            ) | (LParen | LBracket | Dot | DotDot | DotDotEq, _)
+            ) | (LParen | LBracket | Dot | DotDot | DotDotEq | At, _)
                 | (Lower(_) | Upper(_) | RParen | RBracket | Fn, LParen)
                 | (Lower(_) | Upper(_) | RBracket, LBracket)
                 | (LBrace, RBrace)

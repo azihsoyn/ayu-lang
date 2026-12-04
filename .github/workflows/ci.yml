@@ -49,3 +49,9 @@ jobs:
           for f in examples/*.ayu examples/*/main.ayu; do
             cargo run --quiet --locked -- test "$f" --explore 20
           done
+      - name: Site generator (site/gen)
+        run: |
+          cargo fmt --check -p ayu-site-gen
+          cargo clippy --all-targets --locked -p ayu-site-gen
+          cargo test --locked -p ayu-site-gen
+          cargo run --quiet --locked -p ayu-site-gen

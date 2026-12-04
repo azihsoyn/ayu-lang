@@ -3,6 +3,12 @@ name = "ayu-lang"
 version = "0.1.0"
 edition = "2024"
 
+# site/gen writes the documentation site's sources. Plain `cargo build`, `run` and
+# `test` still mean the compiler; the generator is `cargo run -p ayu-site-gen`.
+[workspace]
+members = [".", "site/gen"]
+default-members = ["."]
+
 [dependencies]
 anyhow = "1.0.105"
 # ^C during `ayu run --record`: write out the recording before exiting.

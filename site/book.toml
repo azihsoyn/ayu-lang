@@ -1,0 +1,17 @@
+[book]
+title = "Ayu"
+description = "Ayu: a functional, verification-oriented language that compiles to WebAssembly"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+no-section-label = true
+git-repository-url = "https://github.com/azihsoyn/ayu-lang"
+additional-css = ["theme/ayu.css"]
+additional-js = ["theme/ayu-keywords.js", "theme/ayu-highlight.js"]

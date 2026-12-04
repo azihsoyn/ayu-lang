@@ -1,0 +1,28 @@
+# For agents working on Ayu
+
+Ayu is a programming language that compiles to WebAssembly. The compiler is written in Rust.
+
+## Where things are
+
+| To learn | Read |
+| --- | --- |
+| The language, its design and what is implemented | [SPEC.md](SPEC.md): one file, meant to fit in a context window |
+| What works today, with commands to try | [README.md](README.md) |
+| Ayu code | [examples/](examples), and [src/prelude.ayu](src/prelude.ayu) (the standard library written in Ayu) |
+| The compiler's stages | README.md, "How it works": lexer, parser, typeck, codegen |
+| The commands | `cargo run --` prints the usage |
+
+## Working on it
+
+```sh
+cargo fmt --check
+cargo clippy --all-targets --locked
+cargo test --locked
+```
+
+CI runs these three, with warnings as errors.
+
+- A change to the language updates `SPEC.md` (and the README's table, if it shows there) in
+  the same change. They are the documentation: the site under [site/](site) is generated
+  from them, and nothing in it is written by hand.
+- Write in English.

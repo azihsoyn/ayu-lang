@@ -68,6 +68,19 @@ pub fn check_path(
     check_program(program, mode)
 }
 
+/// [`check_path`], letting `before` change the typed program before the
+/// Perceus pass (which plans memory for exactly the code that remains):
+/// `ayu build --verify` drops proved checks there.
+pub fn check_path_with(
+    path: &std::path::Path,
+    mode: Mode,
+    files: &mut Vec<std::path::PathBuf>,
+    before: impl FnOnce(&mut typeck::TProgram),
+) -> Result<typeck::TProgram, CompileError> {
+    let program = phase("load and parse", || package::load(path, files))?;
+    check_program_with(program, mode, before)
+}
+
 /// Runs one phase of the compiler; with `AYU_TIMINGS` set, prints how long
 /// it took to stderr.
 pub fn phase<T>(name: &str, f: impl FnOnce() -> T) -> T {
@@ -86,7 +99,15 @@ pub fn phase<T>(name: &str, f: impl FnOnce() -> T) -> T {
 }
 
 /// Type-checks a loaded program.
-fn check_program(mut program: ast::Program, mode: Mode) -> Result<typeck::TProgram, CompileError> {
+fn check_program(program: ast::Program, mode: Mode) -> Result<typeck::TProgram, CompileError> {
+    check_program_with(program, mode, |_| {})
+}
+
+fn check_program_with(
+    mut program: ast::Program,
+    mode: Mode,
+    before: impl FnOnce(&mut typeck::TProgram),
+) -> Result<typeck::TProgram, CompileError> {
     add_prelude(&mut program);
     let mut seen = std::collections::HashMap::new();
     for item in &program.items {
@@ -109,6 +130,7 @@ fn check_program(mut program: ast::Program, mode: Mode) -> Result<typeck::TProgr
             .retain(|item| !matches!(item, ast::Item::Fn(f) if f.test.is_some()));
     }
     let mut typed = phase("type check", || typeck::check(&program))?;
+    before(&mut typed);
     phase("perceus", || perceus::optimize(&mut typed));
     Ok(typed)
 }

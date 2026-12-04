@@ -378,6 +378,7 @@ fn goal_parts() {
         func: "f".into(),
         what: what.into(),
         overflow: false,
+        site: None,
         span: Default::default(),
         outcome: Outcome::Proved,
     };
@@ -438,4 +439,39 @@ fn neg(x: Int) -> Int
         "{json}"
     );
     assert!(json.contains(r#""holes":[{"name":"todo""#), "{json}");
+}
+
+/// `ayu build --verify`: the checks a proof covers go, the others stay.
+#[test]
+fn proved_checks_are_left_out() {
+    if !has_z3() {
+        return;
+    }
+    let src = "fn inner(x: Int) -> Int
+  requires x >= 0 && x < 1000
+  ensures result >= 1
+= x + 1
+pub fn guarded(x: Int) -> Int = if x >= 0 && x < 1000 { inner(x) } else { 1 }
+fn strict(x: Int) -> Int
+  requires x > 0
+= x
+pub fn unguarded(x: Int) -> Int = strict(x)
+pub fn exported(x: Int) -> Int
+  requires x > 0
+= x
+";
+    let mut prog = ayu::check(src).unwrap();
+    let goals = verify(&prog).unwrap();
+    let (erased, all) = ayu::verify::erase_proved(&mut prog, &goals);
+    // `inner`'s two clauses go. (Without `x < 1000`, `x + 1` might
+    // overflow, and `inner` would keep both.) `strict`'s `requires` stays: `unguarded`
+    // does not prove it. `exported` is called from outside.
+    assert_eq!((erased, all), (2, 4));
+    let wasm = ayu::generate(&prog);
+    let run = |name: &str, x: i64| ayu::runtime::run(&wasm, name, &[x], false);
+    assert_eq!(run("guarded", 4).unwrap().0, Some(5));
+    let err = run("unguarded", -1).unwrap_err().to_string();
+    assert!(err.contains("precondition failed"), "{err}");
+    let err = run("exported", -1).unwrap_err().to_string();
+    assert!(err.contains("precondition failed"), "{err}");
 }

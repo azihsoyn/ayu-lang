@@ -499,8 +499,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   checked whenever the condition is about to be tested: on entry, and after each pass or
   `continue`. The `decreases` measure, an `Int`, is checked when a pass starts: it must be
   at least 0, and smaller than at the start of the pass before.
-- `ayu check --verify` runs the verifier. *(later)* A clause it proves is no longer checked
-  at run time. Clauses it cannot prove keep their checks, unless the build asks to erase them.
+- `ayu check --verify` runs the verifier. With `ayu build --verify` (or `ayu run --verify`),
+  a clause it proves is no longer checked at run time. Clauses it cannot prove keep their
+  checks. *(later)* A build that asks to erase those too.
 - **Implemented:** `ayu check --verify` with Z3 (the `z3` command, or `$AYU_SMT`), fed
   SMT-LIB 2. It reports each goal as proved, as *might fail* with values of the
   parameters that break it, or as not checked, and exits non-zero if any might fail.
@@ -542,6 +543,18 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     of values.
   - `AYU_SMT_DUMP=1` prints each SMT-LIB script sent to the solver.
   - The proved overflow goals are counted, not listed.
+  - `ayu build --verify` and `ayu run --verify` verify the program and leave out the
+    run-time checks that are proved, and say how many of how many:
+    - every `ensures`, `assert` / `assert_eq`, `invariant` and `decreases` of a function
+      whose goals are all proved (a proof leans on the function's `requires`, its
+      callees' contracts and the absence of overflow, so one goal not proved keeps all
+      of the function's checks)
+    - a `requires` that every call proves, in such functions, unless the function is
+      exported (the host may pass anything) or called from code the verifier does not
+      check (closures)
+
+    The checks go before the Perceus pass, so memory is planned for the code that
+    remains. Plain builds keep every check and do not need Z3.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
     if any might fail:
 
@@ -1638,8 +1651,8 @@ shows what makes the language different. The features are then deepened afterwar
    trait (after associated types), and `lint`.
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
    for `Int` / `Bool` code, structs, enums and `match`, with loop invariants and
-   measures). Remaining: strings and lists' sizes, erasing proved run-time checks, and
-   JSON counterexamples. `Panic` and `Diverge`
+   measures; JSON counterexamples; `build --verify` leaves out proved checks).
+   Remaining: strings and lists' sizes. `Panic` and `Diverge`
    become tracked effects.
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.

@@ -1,0 +1,570 @@
+//! `obj.method(args)` on the built-in types: one table of the methods the
+//! compiler implements, then the prelude's, found by name.
+//!
+//! A method is looked up in this order:
+//!
+//! 1. an `impl` of the type, or a trait bound of a type parameter;
+//! 2. [`METHODS`], the methods the compiler implements;
+//! 3. the prelude's function `<prefix>_<method>`, where the prefix is the
+//!    receiver's ([`Receiver::prefix`]): `string_split(s, sep)` is
+//!    `s.split(sep)`. The prelude's helpers that are not methods have other
+//!    names.
+//!
+//! What an error says a type has is made from the same two sources, so it
+//! lists every method there is.
+
+use super::*;
+
+/// A built-in type that has methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Receiver {
+    Int,
+    Float,
+    Char,
+    Bool,
+    String,
+    Array,
+    Bytes,
+    List,
+    Listener,
+    Conn,
+    Task,
+    Chan,
+}
+
+impl Receiver {
+    /// The prefix of its methods in the prelude, if it has any there.
+    fn prefix(self) -> Option<&'static str> {
+        Some(match self {
+            Receiver::Int => "int",
+            Receiver::Float => "float",
+            Receiver::Char => "char",
+            Receiver::String => "string",
+            Receiver::Array => "array",
+            Receiver::Bytes => "bytes",
+            Receiver::List => "list",
+            _ => return None,
+        })
+    }
+
+    /// Whether `x.to_string()` is the compiler's (`Show` has it elsewhere).
+    fn primitive(self) -> bool {
+        matches!(
+            self,
+            Receiver::Int | Receiver::Float | Receiver::Char | Receiver::Bool | Receiver::String
+        )
+    }
+}
+
+/// Who may call a method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// Any program.
+    Public,
+    /// The prelude, which checks what the method assumes.
+    Prelude,
+    /// Code the type checker writes (`?get` in a `for` loop).
+    Compiler,
+}
+
+/// How the compiler implements a method.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Op {
+    /// A numeric conversion or operation with these arguments after the
+    /// receiver.
+    Num(NumOp, &'static [Ty], Ty),
+    /// `s.len()`.
+    StrLen,
+    /// `s.byte_at(i)`.
+    StrByte,
+    /// `s.to_bytes()`.
+    ToBytes,
+    /// One of the string methods of `string_method`.
+    Str,
+    /// An array primitive (see `array_primitive`): `len`, `at`, `?get`, ...
+    Array(&'static str),
+    /// A network call: the builtin of the same name with this receiver.
+    Net,
+    /// `task.join()`.
+    Join,
+    /// `ch.send(x)`, `ch.recv()` and `ch.close()`.
+    Chan,
+}
+
+/// A method the compiler implements.
+struct Method {
+    on: Receiver,
+    name: &'static str,
+    /// How errors list it: `find(s)`.
+    shown: &'static str,
+    access: Access,
+    op: Op,
+}
+
+const fn m(on: Receiver, name: &'static str, shown: &'static str, op: Op) -> Method {
+    Method {
+        on,
+        name,
+        shown,
+        access: Access::Public,
+        op,
+    }
+}
+
+const fn private(on: Receiver, name: &'static str, access: Access, op: Op) -> Method {
+    Method {
+        on,
+        name,
+        shown: "",
+        access,
+        op,
+    }
+}
+
+const INT: &[Ty] = &[Types::INT];
+const FLOAT: &[Ty] = &[Types::FLOAT];
+
+use Receiver as R;
+
+/// The methods the compiler implements, in the order errors list them.
+/// (`to_string()` on a primitive is listed last, after the prelude's.)
+const METHODS: &[Method] = &[
+    m(
+        R::Int,
+        "to_float",
+        "to_float()",
+        Op::Num(NumOp::IntToFloat, &[], Types::FLOAT),
+    ),
+    private(
+        R::Int,
+        "to_char_unchecked",
+        Access::Prelude,
+        Op::Num(NumOp::IntToChar, &[], Types::CHAR),
+    ),
+    m(
+        R::Float,
+        "to_int",
+        "to_int()",
+        Op::Num(NumOp::FloatToInt, &[], Types::INT),
+    ),
+    m(
+        R::Float,
+        "floor",
+        "floor()",
+        Op::Num(NumOp::Floor, &[], Types::FLOAT),
+    ),
+    m(
+        R::Float,
+        "ceil",
+        "ceil()",
+        Op::Num(NumOp::Ceil, &[], Types::FLOAT),
+    ),
+    m(
+        R::Float,
+        "trunc",
+        "trunc()",
+        Op::Num(NumOp::Trunc, &[], Types::FLOAT),
+    ),
+    m(
+        R::Float,
+        "sqrt",
+        "sqrt()",
+        Op::Num(NumOp::Sqrt, &[], Types::FLOAT),
+    ),
+    m(
+        R::Float,
+        "abs",
+        "abs()",
+        Op::Num(NumOp::Abs, &[], Types::FLOAT),
+    ),
+    m(
+        R::Float,
+        "min",
+        "min(y)",
+        Op::Num(NumOp::Min, FLOAT, Types::FLOAT),
+    ),
+    m(
+        R::Float,
+        "max",
+        "max(y)",
+        Op::Num(NumOp::Max, FLOAT, Types::FLOAT),
+    ),
+    m(
+        R::Char,
+        "to_int",
+        "to_int()",
+        Op::Num(NumOp::CharToInt, &[], Types::INT),
+    ),
+    m(R::String, "len", "len()", Op::StrLen),
+    m(R::String, "find", "find(s)", Op::Str),
+    m(R::String, "contains", "contains(s)", Op::Str),
+    m(R::String, "starts_with", "starts_with(s)", Op::Str),
+    m(R::String, "ends_with", "ends_with(s)", Op::Str),
+    m(R::String, "slice", "slice(from, to)", Op::Str),
+    m(R::String, "trim", "trim()", Op::Str),
+    m(R::String, "to_int", "to_int()", Op::Str),
+    m(R::String, "to_bytes", "to_bytes()", Op::ToBytes),
+    private(R::String, "byte_at", Access::Prelude, Op::StrByte),
+    // Arrays: the primitives. The prelude's `raw_` forms trap instead of
+    // failing a contract; `?get` and `?set` are what `for` loops use.
+    m(R::Array, "len", "len()", Op::Array("len")),
+    m(R::Array, "at", "at(i)", Op::Array("at")),
+    m(R::Array, "set", "set(i, x)", Op::Array("set")),
+    m(R::Array, "push", "push(x)", Op::Array("push")),
+    m(R::Array, "pop", "pop()", Op::Array("pop")),
+    private(R::Array, "raw_get", Access::Prelude, Op::Array("?get")),
+    private(R::Array, "raw_set", Access::Prelude, Op::Array("?set")),
+    private(R::Array, "raw_push", Access::Prelude, Op::Array("?push")),
+    private(R::Array, "raw_pop", Access::Prelude, Op::Array("?pop")),
+    private(R::Array, "?get", Access::Compiler, Op::Array("?get")),
+    private(R::Array, "?set", Access::Compiler, Op::Array("?set")),
+    m(R::Bytes, "len", "len()", Op::Array("len")),
+    m(R::Bytes, "at", "at(i)", Op::Array("at")),
+    m(R::Bytes, "set", "set(i, b)", Op::Array("set")),
+    m(R::Bytes, "push", "push(b)", Op::Array("push")),
+    m(R::Bytes, "pop", "pop()", Op::Array("pop")),
+    private(R::Bytes, "raw_get", Access::Prelude, Op::Array("?get")),
+    private(R::Bytes, "raw_set", Access::Prelude, Op::Array("?set")),
+    private(R::Bytes, "raw_push", Access::Prelude, Op::Array("?push")),
+    private(R::Bytes, "raw_pop", Access::Prelude, Op::Array("?pop")),
+    private(R::Bytes, "raw_string", Access::Prelude, Op::Array("string")),
+    private(R::Bytes, "?get", Access::Compiler, Op::Array("?get")),
+    private(R::Bytes, "?set", Access::Compiler, Op::Array("?set")),
+    m(R::Listener, "accept", "accept()", Op::Net),
+    m(R::Listener, "port", "port()", Op::Net),
+    m(R::Listener, "close", "close()", Op::Net),
+    m(R::Conn, "read", "read()", Op::Net),
+    m(R::Conn, "write", "write(text)", Op::Net),
+    m(R::Conn, "close", "close()", Op::Net),
+    m(R::Task, "join", "join()", Op::Join),
+    m(R::Chan, "send", "send(value)", Op::Chan),
+    m(R::Chan, "recv", "recv()", Op::Chan),
+    m(R::Chan, "close", "close()", Op::Chan),
+];
+
+impl<'g, 'a> FnChecker<'g, 'a> {
+    /// The built-in type `ty` is, if it has methods.
+    fn receiver(&self, ty: Ty) -> Option<Receiver> {
+        Some(match ty {
+            Types::INT => R::Int,
+            Types::FLOAT => R::Float,
+            Types::CHAR => R::Char,
+            Types::BOOL => R::Bool,
+            Types::STRING => R::String,
+            Types::LISTENER => R::Listener,
+            Types::CONN => R::Conn,
+            _ => match self.types.kind(ty) {
+                TyKind::Adt(a, _) if *a == ARRAY => R::Array,
+                TyKind::Adt(a, _) if *a == BYTES => R::Bytes,
+                TyKind::Adt(a, _) if *a == TASK => R::Task,
+                TyKind::Adt(a, _) if *a == CHAN => R::Chan,
+                // The prelude's `List`, while the prelude has its methods: a
+                // program may define its own, or functions with their names.
+                TyKind::Adt(a, _)
+                    if self.g.adts[*a].name == "List"
+                        && self.g.sigs.iter().any(|sig| {
+                            sig.decl.name.starts_with("list_")
+                                && self.prelude_fn(&sig.decl.name).is_some()
+                        }) =>
+                {
+                    R::List
+                }
+                _ => return None,
+            },
+        })
+    }
+
+    /// `obj.method(args)`, with `obj` checked.
+    pub(super) fn method(
+        &mut self,
+        obj: TExpr,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let oty = self.known(obj.ty, span)?;
+        if let Some(fi) = self.find_method(oty, method) {
+            return self.call_method(fi, obj, method, args, span);
+        }
+        let Some(on) = self.receiver(oty) else {
+            return self.no_method(oty, method, span);
+        };
+        let allowed = |a: Access| match a {
+            Access::Public => true,
+            Access::Prelude => self.decl.prelude,
+            Access::Compiler => method.starts_with('?'),
+        };
+        if let Some(found) = METHODS
+            .iter()
+            .find(|m| m.on == on && m.name == method && allowed(m.access))
+        {
+            return self.builtin_method(found.op, obj, oty, method, args, span);
+        }
+        if on.primitive() && method == "to_string" {
+            self.args(method, &[], args, span)?;
+            return self.stringify(obj, span);
+        }
+        if let Some(prefix) = on.prefix() {
+            let name = format!("{prefix}_{method}");
+            if self.prelude_fn(&name).is_some() {
+                return self.prelude_method(&name, obj, method, args, span);
+            }
+        }
+        let n = self.name(oty);
+        let has = self.methods_of(on);
+        self.err(
+            span,
+            format!("type {n} has no method '{method}'; it has {has}"),
+        )
+    }
+
+    /// What a type has, for an error: `len(), find(s) and to_string()`.
+    fn methods_of(&self, on: Receiver) -> String {
+        let mut has: Vec<String> = METHODS
+            .iter()
+            .filter(|m| m.on == on && m.access == Access::Public)
+            .map(|m| m.shown.to_string())
+            .collect();
+        if let Some(prefix) = on.prefix() {
+            let prefix = format!("{prefix}_");
+            for sig in &self.g.sigs {
+                let Some(name) = sig.decl.name.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if !sig.decl.prelude || name == "to_string" {
+                    continue;
+                }
+                let params: Vec<&str> = sig
+                    .decl
+                    .params
+                    .iter()
+                    .skip(1)
+                    .map(|p| p.name.as_str())
+                    .collect();
+                has.push(format!("{name}({})", params.join(", ")));
+            }
+        }
+        if on.primitive() {
+            has.push("to_string()".into());
+        }
+        match has.split_last() {
+            Some((last, [])) => last.clone(),
+            Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+            None => "no methods".into(),
+        }
+    }
+
+    /// The error for a type without methods of its own, with a hint.
+    fn no_method(&mut self, oty: Ty, method: &str, span: Span) -> Result<TExpr, CompileError> {
+        let n = self.name(oty);
+        // A trait that has the method, to suggest.
+        let has = self
+            .g
+            .traits
+            .iter()
+            .find(|t| t.methods.iter().any(|(m, _)| m == method))
+            .map(|t| t.name.clone());
+        let hint = match (self.types.kind(oty), has) {
+            (TyKind::Param(_), Some(t)) => {
+                format!("; to call it, bound the type parameter: `[{n}: {t}]`")
+            }
+            (TyKind::Param(_), None) => String::new(),
+            (_, Some(t)) => format!("; trait '{t}' has it: add `impl {t} for {n} {{ ... }}`"),
+            (_, None) => format!("; methods are defined in `impl {n} {{ ... }}`"),
+        };
+        self.err(span, format!("type {n} has no method '{method}'{hint}"))
+    }
+
+    /// A method of [`METHODS`].
+    fn builtin_method(
+        &mut self,
+        op: Op,
+        obj: TExpr,
+        oty: Ty,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let e = |kind, ty| Ok(TExpr { kind, ty, span });
+        match op {
+            Op::Num(op, params, ret) => {
+                let mut all = vec![obj];
+                all.extend(self.args(method, params, args, span)?);
+                e(TExprKind::Num(op, all), ret)
+            }
+            Op::StrLen => {
+                self.args(method, &[], args, span)?;
+                e(TExprKind::StrLen(Box::new(obj)), Types::INT)
+            }
+            Op::StrByte => {
+                let mut all = vec![obj];
+                all.extend(self.args(method, INT, args, span)?);
+                e(TExprKind::StrOp(StrOp::Byte, all), Types::INT)
+            }
+            Op::ToBytes => {
+                self.args(method, &[], args, span)?;
+                let bytes = self.types.intern(TyKind::Adt(BYTES, Vec::new()));
+                let tmps = vec![
+                    self.new_local(Types::STRING, None, span),
+                    self.new_local(bytes, None, span),
+                ];
+                e(
+                    TExprKind::ArrayOp(ArrayOp::FromString, vec![obj], tmps),
+                    bytes,
+                )
+            }
+            Op::Str => self.string_method(obj, method, args, span),
+            Op::Array(primitive) => {
+                let elem = match self.types.kind(oty) {
+                    TyKind::Adt(a, xs) if *a == ARRAY => xs[0],
+                    _ => Types::INT,
+                };
+                self.array_primitive(obj, oty, elem, primitive, args, span)
+            }
+            Op::Net => {
+                let b = Builtin::ALL
+                    .into_iter()
+                    .find(|b| b.receiver() == Some(oty) && b.source_name() == method)
+                    .expect("a network method is a builtin");
+                if self.in_contract {
+                    return self.err(span, "network calls are not allowed in contracts");
+                }
+                let params = b.params();
+                let mut all = vec![obj];
+                all.extend(self.args(method, &params[1..], args, span)?);
+                self.require(Effects::one(b.effect()), method, span)?;
+                let call = TExpr {
+                    kind: TExprKind::Call(Callee::Builtin(b), all),
+                    ty: b.ret(),
+                    span,
+                };
+                Ok(self.net_result(b, call, span))
+            }
+            Op::Join => {
+                self.args(method, &[], args, span)?;
+                let tmp = self.new_local(oty, None, span);
+                let ret = match self.types.kind(oty) {
+                    TyKind::Adt(_, xs) => xs[0],
+                    _ => unreachable!("a task"),
+                };
+                e(
+                    TExprKind::Join {
+                        task: Box::new(obj),
+                        tmp,
+                    },
+                    ret,
+                )
+            }
+            Op::Chan => self.chan_method(obj, oty, method, args, span),
+        }
+    }
+
+    /// `ch.send(x)`, `ch.recv()` and `ch.close()`, each with a `requires`
+    /// site of its own.
+    fn chan_method(
+        &mut self,
+        obj: TExpr,
+        oty: Ty,
+        method: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        if self.in_contract {
+            return self.err(span, "channels are not allowed in contracts");
+        }
+        self.require(Effects::one(Effect::Spawn), method, span)?;
+        let elem = match self.types.kind(oty) {
+            TyKind::Adt(_, xs) => xs[0],
+            _ => unreachable!("a channel"),
+        };
+        let chan = Box::new(obj);
+        let e = |kind, ty| Ok(TExpr { kind, ty, span });
+        if method == "close" {
+            self.args(method, &[], args, span)?;
+            let site = self
+                .sites
+                .id(SiteKind::Requires, "close", "the channel is open", span);
+            let tmp = self.new_local(oty, None, span);
+            return e(TExprKind::Close { chan, site, tmp }, Types::UNIT);
+        }
+        let text = if method == "send" {
+            "the channel is open"
+        } else {
+            "the channel is open or has values"
+        };
+        let site = self.sites.id(SiteKind::Requires, method, text, span);
+        let tmps = [
+            self.new_local(oty, None, span),
+            self.new_local(elem, None, span),
+            self.new_local(Types::INT, None, span),
+        ];
+        if method == "send" {
+            let mut args = self.args(method, &[elem], args, span)?;
+            let value = Box::new(args.remove(0));
+            e(
+                TExprKind::Send {
+                    chan,
+                    value,
+                    tmps,
+                    site,
+                },
+                Types::UNIT,
+            )
+        } else {
+            self.args(method, &[], args, span)?;
+            e(TExprKind::Recv { chan, tmps, site }, elem)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every network builtin called on a value is in the table, and the
+    /// table's network methods are builtins.
+    #[test]
+    fn network_methods_are_builtins() {
+        for b in Builtin::ALL {
+            let on = match b.receiver() {
+                Some(Types::LISTENER) => R::Listener,
+                Some(Types::CONN) => R::Conn,
+                _ => continue,
+            };
+            assert!(
+                METHODS
+                    .iter()
+                    .any(|m| m.on == on && m.name == b.source_name() && m.op == Op::Net),
+                "{b:?} is not in METHODS"
+            );
+        }
+        for m in METHODS.iter().filter(|m| m.op == Op::Net) {
+            let ty = if m.on == R::Listener {
+                Types::LISTENER
+            } else {
+                Types::CONN
+            };
+            assert!(
+                Builtin::ALL
+                    .into_iter()
+                    .any(|b| b.receiver() == Some(ty) && b.source_name() == m.name),
+                "{} is not a builtin",
+                m.name
+            );
+        }
+    }
+
+    /// Only public methods are shown, and they are shown with parentheses.
+    #[test]
+    fn shown_methods_are_public() {
+        for m in METHODS {
+            assert_eq!(
+                m.access == Access::Public,
+                !m.shown.is_empty(),
+                "{}",
+                m.name
+            );
+            assert!(m.shown.is_empty() || m.shown.ends_with(')'), "{}", m.shown);
+        }
+    }
+}

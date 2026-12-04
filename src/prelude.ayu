@@ -4,7 +4,9 @@
 //
 // `xs.len()` on a List calls `list_len(xs)`, and `s.split(sep)` on a String
 // calls `string_split(s, sep)`: methods of built-in types are the prelude
-// functions named `<type>_<method>`.
+// functions named `<type>_<method>` (see `src/typeck/methods.rs`), so a
+// helper that is not a method must not start with `list_`, `string_`,
+// `int_`, `float_`, `char_`, `array_` or `bytes_`.
 
 enum List[T] {
   Nil
@@ -211,7 +213,7 @@ fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
 fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
 
 // `Array.filled(n, x)`: `n` copies of `x`.
-fn array_filled[T](n: Int, x: T) -> Array[T]
+fn filled_array[T](n: Int, x: T) -> Array[T]
   ensures result.len() == if n > 0 { n } else { 0 }
 {
   var out: Array[T] = Array.with_capacity(n)
@@ -275,7 +277,7 @@ fn bytes_get(b: Bytes, i: Int) -> Option[Int]
 fn bytes_is_empty(b: Bytes) -> Bool = b.len() == 0
 
 // `Bytes.filled(n, x)`: `n` copies of the byte `x` (which must be one).
-fn bytes_filled(n: Int, x: Int) -> Bytes
+fn filled_bytes(n: Int, x: Int) -> Bytes
   requires 0 <= x && x <= 255
   ensures result.len() == if n > 0 { n } else { 0 }
 {
@@ -482,7 +484,7 @@ fn dd_div(x: DoubleDouble, p: Float) -> DoubleDouble {
 }
 
 // `a * 10^k` for a > 0, in steps of 10^22 (the largest exact power of ten).
-fn float_scale(a: Float, k: Int) -> DoubleDouble {
+fn fmt_scale(a: Float, k: Int) -> DoubleDouble {
   // Powers of two scale exactly: keep the split in dd_two_prod from
   // overflowing or losing bits to subnormals.
   let two64 = 18446744073709551616.0
@@ -517,8 +519,8 @@ fn float_scale(a: Float, k: Int) -> DoubleDouble {
 }
 
 // `a * 10^k` rounded to a whole number, ties to even.
-fn float_digits(a: Float, k: Int) -> Float {
-  let x = float_scale(a, k)
+fn fmt_digits(a: Float, k: Int) -> Float {
+  let x = fmt_scale(a, k)
   var m = x.hi.floor()
   var r = (x.hi - m) + x.lo
   if r < 0.0 {
@@ -529,7 +531,7 @@ fn float_digits(a: Float, k: Int) -> Float {
   if r > 0.5 || r == 0.5 && odd { m + 1.0 } else { m }
 }
 
-fn float_zeros(n: Int) -> String {
+fn fmt_zeros(n: Int) -> String {
   var s = ""
   var i = 0
   while i < n {
@@ -568,14 +570,14 @@ fn float_to_string(x: Float) -> String {
   }
   // 15 significant digits as a whole number. The estimate of `e` may be one
   // off after rounding; correct it.
-  var m = float_digits(a, 14 - e)
+  var m = fmt_digits(a, 14 - e)
   while m < 100000000000000.0 {
     e = e - 1
-    m = float_digits(a, 14 - e)
+    m = fmt_digits(a, 14 - e)
   }
   while m >= 1000000000000000.0 {
     e = e + 1
-    m = float_digits(a, 14 - e)
+    m = fmt_digits(a, 14 - e)
   }
   let all = m.to_int().to_string()
   var n = all.len()
@@ -590,10 +592,10 @@ fn float_to_string(x: Float) -> String {
     if n > e + 1 {
       d.slice(0, e + 1) + "." + d.slice(e + 1, n)
     } else {
-      d + float_zeros(e + 1 - n) + ".0"
+      d + fmt_zeros(e + 1 - n) + ".0"
     }
   } else {
-    "0." + float_zeros(-e - 1) + d
+    "0." + fmt_zeros(-e - 1) + d
   }
   sign + body
 }

@@ -164,9 +164,12 @@ imports stay exactly the program's capabilities. Not yet: parsing text to `Float
 
 **The prelude (implemented).** Part of the standard library is written in Ayu, in
 `src/prelude.ayu`, and added to every program: `enum List[T] { Nil, Cons(T, List[T]) }` and
-the functions behind methods of built-in types. `xs.m(args)` on a `List` calls the prelude
-function `list_m(xs, args)`, and `s.m(args)` on a `String` that the compiler does not
-implement itself calls `string_m(s, args)`. So far: `xs.len()`, `reverse()`, `get(i) ->
+the functions behind methods of built-in types. A method of a built-in type that the
+compiler does not implement itself is the prelude function `<type>_<method>`: `xs.m(args)`
+on a `List` calls `list_m(xs, args)`, and `s.m(args)` on a `String` calls `string_m(s,
+args)` (likewise `int_`, `float_`, `char_`, `array_` and `bytes_`). The prelude's helpers
+that are not methods have other names, and an error for a method that does not exist lists
+the type's methods from both sources. So far: `xs.len()`, `reverse()`, `get(i) ->
 Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
 `s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
 stack.

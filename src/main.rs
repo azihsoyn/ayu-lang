@@ -593,6 +593,9 @@ fn real_main() -> Result<()> {
                     std::fs::write(file, profile.folded)
                         .with_context(|| format!("writing {file}"))?;
                     eprintln!("folded stacks written to {file} (for flame graph tools)");
+                    if !replaying {
+                        eprint!("{}", perf_hints(Path::new(input), &spans));
+                    }
                 }
                 if let Some(url) = &otlp {
                     let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| {
@@ -739,4 +742,76 @@ fn ayu_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The performance lint findings of the program at `input` (§12.3), with
+/// what this run spent on each, most first. Those under 1% of the run are
+/// only counted. Empty when the program has none, or does not lint.
+fn perf_hints(input: &Path, spans: &[ayu::trace::Span]) -> String {
+    let Ok(findings) = ayu::lint::lint(input) else {
+        return String::new();
+    };
+    let total = ayu::trace::run_time(spans).max(1);
+    let mut measured: Vec<(ayu::trace::Cost, &ayu::lint::Finding)> = findings
+        .iter()
+        .filter_map(|f| {
+            let w = f.watch.as_ref()?;
+            let c = ayu::trace::cost(spans, &w.func, w.callee.as_deref());
+            let ran = c.calls > 0 && (w.callee.is_none() || c.inner > 0);
+            ran.then_some((c, f))
+        })
+        .collect();
+    if measured.is_empty() {
+        return String::new();
+    }
+    measured.sort_by_key(|m| std::cmp::Reverse(m.0.ns));
+    let ms = |ns: u64| format!("{:.3}ms", ns as f64 / 1e6);
+    let mut out = String::from(
+        "performance hints (lint rules that found these, with what this run spent on them):\n",
+    );
+    let mut small = 0;
+    for (c, f) in &measured {
+        let share = c.ns as f64 * 100.0 / total as f64;
+        if share < 1.0 {
+            small += 1;
+            continue;
+        }
+        let w = f.watch.as_ref().expect("measured");
+        let calls = |n: u64| {
+            if n == 1 {
+                "1 call".to_string()
+            } else {
+                format!("{n} calls")
+            }
+        };
+        let what = match &w.callee {
+            Some(callee) => format!(
+                "'{callee}' ran {} inside {} of '{}' (at most {} in one), {}",
+                calls(c.inner).replace("call", "time"),
+                calls(c.calls),
+                w.func,
+                c.most,
+                ms(c.ns)
+            ),
+            None => format!(
+                "'{}' spent {} in its own code in {}",
+                w.func,
+                ms(c.ns),
+                calls(c.calls)
+            ),
+        };
+        out.push_str(&format!(
+            "  {}:{}:{}: [{} {}] {what}, {share:.0}% of the run\n    {}\n",
+            f.file.display(),
+            f.span.line,
+            f.span.col,
+            f.rule.code,
+            f.rule.name.replace('_', "-"),
+            f.message
+        ));
+    }
+    if small > 0 {
+        out.push_str(&format!("  ... and {small} more under 1% of the run\n"));
+    }
+    out
 }

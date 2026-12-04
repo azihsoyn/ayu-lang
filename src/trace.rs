@@ -339,6 +339,91 @@ pub fn profile(spans: &[Span]) -> Profile {
 }
 
 /// OpenTelemetry spans in the OTLP/JSON encoding.
+/// What a run spent on one pattern a performance lint rule found (see
+/// `lint::Watch`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cost {
+    /// Calls of the function the pattern is in.
+    pub calls: u64,
+    /// Calls of the callee made inside them, in all and at most in one.
+    pub inner: u64,
+    pub most: u64,
+    /// Time spent: in the callee's calls, or with no callee, in the
+    /// function's own code (its self time).
+    pub ns: u64,
+}
+
+/// Measures the calls of `callee` inside each call of `func` (at any depth,
+/// as `map` calls the function it is given; not inside a nested call of
+/// `func`, which is measured for itself), or with no callee, `func`'s self
+/// time. Names are compared without type arguments.
+pub fn cost(spans: &[Span], func: &str, callee: Option<&str>) -> Cost {
+    let base = |n: &str| n.split('[').next().unwrap_or(n).to_string();
+    let names: Vec<String> = spans.iter().map(|s| base(&s.name)).collect();
+    let dur = |s: &Span| s.end - s.start;
+    // The innermost call of `func` around each span (the span itself counts).
+    let mut owner: Vec<Option<usize>> = Vec::with_capacity(spans.len());
+    for (i, s) in spans.iter().enumerate() {
+        let o = if names[i] == func {
+            Some(i)
+        } else {
+            s.parent
+                .filter(|p| spans[*p].tid == s.tid)
+                .and_then(|p| owner[p])
+        };
+        owner.push(o);
+    }
+    let mut c = Cost::default();
+    let mut per_call: HashMap<usize, u64> = HashMap::new();
+    let mut child_time: HashMap<usize, u64> = HashMap::new();
+    for (i, s) in spans.iter().enumerate() {
+        if names[i] == func {
+            c.calls += 1;
+        }
+        match callee {
+            Some(callee) => {
+                // Only the outermost call of the callee counts its time.
+                let outer = s.parent.is_none_or(|p| names[p] != callee);
+                if names[i] == callee
+                    && outer
+                    && let Some(o) = s.parent.and_then(|p| owner[p])
+                {
+                    c.inner += 1;
+                    c.ns += dur(s);
+                    *per_call.entry(o).or_default() += 1;
+                }
+            }
+            None => {
+                if let Some(p) = s.parent
+                    && names[p] == func
+                    && spans[p].tid == s.tid
+                {
+                    *child_time.entry(p).or_default() += dur(s);
+                }
+            }
+        }
+    }
+    if callee.is_none() {
+        c.ns = spans
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| names[*i] == func)
+            .map(|(i, s)| dur(s).saturating_sub(child_time.get(&i).copied().unwrap_or(0)))
+            .sum();
+    }
+    c.most = per_call.values().copied().max().unwrap_or(0);
+    c
+}
+
+/// The time of the whole run: its outermost spans, on the calling thread.
+pub fn run_time(spans: &[Span]) -> u64 {
+    spans
+        .iter()
+        .filter(|s| s.parent.is_none() && s.tid == 0)
+        .map(|s| s.end - s.start)
+        .sum()
+}
+
 pub fn otlp_json(spans: &[Span], service: &str, file: &str, start_unix_nanos: u64) -> String {
     let ids = std::collections::hash_map::RandomState::new();
     let trace_id = format!(

@@ -160,9 +160,16 @@ fn item_names(item: &ast::Item) -> Vec<&str> {
 }
 
 /// Adds the prelude's items. Where the program defines a name the prelude
-/// defines too (its own `List`, `Node` or `args`), the program's definition
-/// is used: the prelude's item is left out, and so is every prelude item that
-/// refers to a name it leaves out. The rest of the prelude stays.
+/// defines too (its own `List`, `Range` or `args`), the program's definition
+/// is what the program's own name means:
+///
+/// - The prelude's type of that name (and its constructors) stays, as
+///   `prelude:Range`, a name no program can write. The prelude's items refer
+///   to it so, and imported packages find it before the program's (see
+///   `typeck::find`): their `0..n` and `[a, b]` mean the prelude's types,
+///   whatever the program calls its own.
+/// - The prelude's function of that name is left out, and so is every
+///   prelude item that refers to a name left out.
 fn add_prelude(program: &mut ast::Program) {
     use std::collections::HashSet;
     let tokens = lexer::lex(PRELUDE).expect("the prelude lexes");
@@ -191,14 +198,36 @@ fn add_prelude(program: &mut ast::Program) {
             names
         })
         .collect();
+    // A type is one unit: the struct or the enum.
+    let is_type =
+        |u: &Vec<&ast::Item>| matches!(u.as_slice(), [ast::Item::Struct(_)] | [ast::Item::Enum(_)]);
+    let mut renamed: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for (u, unit) in units.iter().enumerate() {
+        if is_type(unit) && defines[u].iter().any(|n| ours.contains(n)) {
+            for n in &defines[u] {
+                renamed.insert(n.to_string(), format!("{PRELUDE_PREFIX}{n}"));
+            }
+        }
+    }
     let mut out: Vec<bool> = defines
         .iter()
-        .map(|d| d.iter().any(|n| ours.contains(n)))
+        .zip(&units)
+        .map(|(d, u)| {
+            // A method of a renamed type (`Range.len`) is renamed with it.
+            let collides = |n: &&str| {
+                ours.contains(n)
+                    && !n
+                        .split_once('.')
+                        .is_some_and(|(owner, _)| renamed.contains_key(owner))
+            };
+            !is_type(u) && d.iter().any(collides)
+        })
         .collect();
     loop {
         let gone: HashSet<&str> = (0..units.len())
             .filter(|&u| out[u])
             .flat_map(|u| defines[u].iter().copied())
+            .filter(|n| !renamed.contains_key(*n))
             .collect();
         let mut changed = false;
         for u in 0..units.len() {
@@ -220,8 +249,111 @@ fn add_prelude(program: &mut ast::Program) {
             if let ast::Item::Fn(f) = &mut item {
                 f.prelude = true;
             }
+            if !renamed.is_empty() {
+                rename_types(&mut item, &renamed);
+            }
             program.items.push(item);
         }
+    }
+}
+
+/// How the prelude's type `Name` is called where the program has a type of
+/// its own by that name: `prelude:Name`.
+pub const PRELUDE_PREFIX: &str = "prelude:";
+
+/// Renames the types and constructors `to` names, wherever `item` defines
+/// or mentions them: `Range` -> `prelude:Range`, and a method `Range.len`
+/// -> `prelude:Range.len`.
+fn rename_types(item: &mut ast::Item, to: &std::collections::HashMap<String, String>) {
+    use ast::{ExprKind, PatternKind, Stmt, TypeExpr};
+    fn name(n: &mut String, to: &std::collections::HashMap<String, String>) {
+        if let Some(new) = to.get(n.as_str()) {
+            *n = new.clone();
+        }
+    }
+    fn ty(t: &mut TypeExpr, to: &std::collections::HashMap<String, String>) {
+        match t {
+            TypeExpr::Named(n, args, _) => {
+                name(n, to);
+                args.iter_mut().for_each(|a| ty(a, to));
+            }
+            TypeExpr::Unit(_) => {}
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter_mut().for_each(|p| ty(p, to));
+                if let Some(r) = ret {
+                    ty(r, to);
+                }
+            }
+        }
+    }
+    fn pattern(p: &mut ast::Pattern, to: &std::collections::HashMap<String, String>) {
+        if let PatternKind::Ctor(n, subs) = &mut p.kind {
+            name(n, to);
+            subs.iter_mut().for_each(|s| pattern(s, to));
+        }
+    }
+    fn expr(e: &mut ast::Expr, to: &std::collections::HashMap<String, String>) {
+        e.walk_mut(&mut |e| match &mut e.kind {
+            ExprKind::Ctor(n, _) | ExprKind::StructLit(n, _) => name(n, to),
+            ExprKind::Lambda { params, ret, .. } => {
+                params
+                    .iter_mut()
+                    .flat_map(|p| &mut p.1)
+                    .for_each(|t| ty(t, to));
+                if let Some(r) = ret {
+                    ty(r, to);
+                }
+            }
+            ExprKind::Block(b) | ExprKind::While(_, _, b) | ExprKind::If(_, b, _) => {
+                for s in &mut b.stmts {
+                    if let Stmt::Let { ty: Some(t), .. } = s {
+                        ty(t, to);
+                    }
+                }
+            }
+            ExprKind::Match(_, arms) => arms.iter_mut().for_each(|a| pattern(&mut a.pat, to)),
+            ExprKind::For(p, _, b) => {
+                pattern(p, to);
+                for s in &mut b.stmts {
+                    if let Stmt::Let { ty: Some(t), .. } = s {
+                        ty(t, to);
+                    }
+                }
+            }
+            _ => {}
+        });
+    }
+    fn func(f: &mut ast::FnDecl, to: &std::collections::HashMap<String, String>) {
+        if let Some((owner, method)) = f.name.split_once('.')
+            && let Some(new) = to.get(owner)
+        {
+            f.name = format!("{new}.{method}");
+        }
+        f.params.iter_mut().for_each(|p| ty(&mut p.ty, to));
+        if let Some(r) = &mut f.ret {
+            ty(r, to);
+        }
+        if let Some(o) = &mut f.owner {
+            ty(&mut o.self_ty, to);
+        }
+        f.contracts.iter_mut().for_each(|c| expr(&mut c.expr, to));
+        expr(&mut f.body, to);
+    }
+    match item {
+        ast::Item::Fn(f) => func(f, to),
+        ast::Item::Struct(s) => {
+            name(&mut s.name, to);
+            s.fields.iter_mut().for_each(|f| ty(&mut f.ty, to));
+        }
+        ast::Item::Enum(e) => {
+            name(&mut e.name, to);
+            for v in &mut e.variants {
+                name(&mut v.name, to);
+                v.fields.iter_mut().for_each(|(_, t)| ty(t, to));
+            }
+        }
+        ast::Item::Trait(t) => t.methods.iter_mut().for_each(|m| func(m, to)),
+        ast::Item::Impl(i) => ty(&mut i.self_ty, to),
     }
 }
 
@@ -290,13 +422,11 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
             }
             ExprKind::Match(_, arms) => arms.iter().for_each(|a| pattern(&a.pat, names)),
             ExprKind::Block(b) | ExprKind::While(_, _, b) => block(b, names),
+            // A `for` loop needs no names of its own: the list, map or range
+            // it walks comes from something that names its type.
             ExprKind::For(p, _, b) => {
                 pattern(p, names);
                 block(b, names);
-                // `for` over a list, a map or a range is a loop over these.
-                for n in ["Cons", "Nil", "Range"] {
-                    names.insert(n.to_string());
-                }
             }
             ExprKind::If(_, b, _) => block(b, names),
             _ => {}

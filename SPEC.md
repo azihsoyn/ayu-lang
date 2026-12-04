@@ -176,12 +176,16 @@ Option[T]`, `find(f) -> Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(in
 stack.
 - Prelude functions are instantiated only when called, so a program pays only for what it
   uses, and typed holes do not list them.
-- A program may define a name the prelude defines (a `List` or `Map` of its own, `Nil`,
-  `args`). Its definition is used, and the prelude leaves out its own, along with every
-  prelude item that refers to a name it left out: with its own `Map`, the prelude's
-  `Map` and its impls go, and `List` stays; with its own `List`, the list methods go too.
-  (A method call `x.len()` counts as a reference to every `<type>_len`, and an operator
-  or `"${}"` to the trait behind it.)
+- A program may define a name the prelude defines (a `List`, `Map` or `Range` of its own,
+  `Nil`, `args`). The name then means the program's definition, in the program:
+  - The prelude's type of that name stays, for the prelude itself and for imported
+    packages, which keep the prelude's meaning: a package's `0..n`, `[a, b]` and `for`
+    work whatever types the program defines. It is shown as `prelude:Range`, a name a
+    program cannot write. The prelude's methods are not the program's type's: with its
+    own `List`, `xs.len()` is a method of its own or none.
+  - The prelude's function of that name is left out, along with every prelude item that
+    refers to a name left out. (A method call `x.len()` counts as a reference to every
+    `<type>_len`, and an operator or `"${}"` to the trait behind it.)
 - `map`, `filter` and `fold` are generic over capabilities (§5): they need what their
   function argument needs.
 - With traits (step 9) these become trait methods, and the prelude grows into the

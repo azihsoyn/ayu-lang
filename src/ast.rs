@@ -393,3 +393,92 @@ pub enum PatternKind {
     Str(String),
     Ctor(String, Vec<Pattern>),
 }
+
+impl Expr {
+    /// Calls `f` on this expression and then on every expression inside
+    /// it, each of which `f` may change.
+    pub fn walk_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        f(self);
+        let block = |b: &mut Block, f: &mut dyn FnMut(&mut Expr)| {
+            for s in &mut b.stmts {
+                match s {
+                    Stmt::Let { value, .. } => value.walk_mut(f),
+                    Stmt::Expr(e) => e.walk_mut(f),
+                }
+            }
+            if let Some(t) = &mut b.tail {
+                t.walk_mut(f);
+            }
+        };
+        match &mut self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Var(_)
+            | ExprKind::Hole(_)
+            | ExprKind::Break
+            | ExprKind::Continue
+            | ExprKind::Str(_)
+            | ExprKind::Return(None) => {}
+            ExprKind::Ctor(_, args)
+            | ExprKind::Call(_, args)
+            | ExprKind::Spawn(_, args)
+            | ExprKind::Template(args) => args.iter_mut().for_each(|a| a.walk_mut(f)),
+            ExprKind::StructLit(_, fields) => fields.iter_mut().for_each(|(_, v, _)| v.walk_mut(f)),
+            ExprKind::Field(x, _)
+            | ExprKind::Unary(_, x)
+            | ExprKind::Assign(_, x)
+            | ExprKind::Try(x)
+            | ExprKind::School(x)
+            | ExprKind::Return(Some(x))
+            | ExprKind::Lambda { body: x, .. } => x.walk_mut(f),
+            ExprKind::Apply(x, args) | ExprKind::Method(x, _, args) => {
+                x.walk_mut(f);
+                args.iter_mut().for_each(|a| a.walk_mut(f));
+            }
+            ExprKind::Binary(_, a, b) => {
+                a.walk_mut(f);
+                b.walk_mut(f);
+            }
+            ExprKind::Block(b) => block(b, f),
+            ExprKind::If(c, then, other) => {
+                c.walk_mut(f);
+                block(then, f);
+                if let Some(o) = other {
+                    o.walk_mut(f);
+                }
+            }
+            ExprKind::Match(x, arms) => {
+                x.walk_mut(f);
+                for arm in arms {
+                    if let Some(g) = &mut arm.guard {
+                        g.walk_mut(f);
+                    }
+                    arm.body.walk_mut(f);
+                }
+            }
+            ExprKind::While(c, contracts, b) => {
+                c.walk_mut(f);
+                for k in contracts {
+                    k.expr.walk_mut(f);
+                }
+                block(b, f);
+            }
+            ExprKind::For(_, c, b) => {
+                c.walk_mut(f);
+                block(b, f);
+            }
+            ExprKind::Select { arms, default } => {
+                for arm in arms {
+                    arm.chan.walk_mut(f);
+                    arm.body.walk_mut(f);
+                }
+                if let Some(d) = default {
+                    d.walk_mut(f);
+                }
+            }
+        }
+    }
+}

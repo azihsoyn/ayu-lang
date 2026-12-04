@@ -1,0 +1,13 @@
+/* The logo follows the book's theme: light and rust are light, the rest dark. */
+.logo-dark { display: none; }
+html.coal .logo-light, html.navy .logo-light, html.ayu .logo-light { display: none; }
+html.coal .logo-dark, html.navy .logo-dark, html.ayu .logo-dark { display: inline; }
+
+/* The specification's tables are wide. */
+.content table { display: block; overflow-x: auto; }
+
+/* Typed holes stand out: they are unfinished code. */
+.hljs .ayu-hole { font-weight: bold; text-decoration: underline dotted; }
+
+/* The dark themes' highlight styles leave type names uncolored. */
+html.coal .hljs-type, html.navy .hljs-type, html.ayu .hljs-type { color: #de935f; }

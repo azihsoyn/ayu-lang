@@ -511,6 +511,10 @@ pub struct TFunc {
     pub name: String,
     pub export: bool,
     pub params: Vec<Ty>,
+    /// The parameters' names (empty for closures).
+    pub param_names: Vec<String>,
+    /// Defined in the prelude.
+    pub prelude: bool,
     pub ret: Ty,
     /// Capabilities declared with `with`.
     pub effects: Effects,
@@ -2155,6 +2159,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 export: false,
                 locals: c.frame.local_types[params.len()..].to_vec(),
                 params,
+                param_names: Vec::new(),
+                prelude: self.decl.prelude,
                 ret: self.zonk(c.ret),
                 effects: c.effects,
                 body: c.body,
@@ -2219,6 +2225,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 && self.decl.package.is_empty()
                 && self.decl.generics.is_empty(),
             params: self.params,
+            param_names: self.decl.params.iter().map(|p| p.name.clone()).collect(),
+            prelude: self.decl.prelude,
             ret: self.cur.ret,
             effects: self.effects,
             locals,

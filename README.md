@@ -50,6 +50,7 @@ cargo run -- run examples/fib.ayu fib 30    # => 832040
 cargo run -- run examples/shapes.ayu        # structs, enums and pattern matching
 cargo run -- run examples/generics.ayu      # generic types and functions
 cargo run -- run examples/contracts.ayu     # requires / ensures, checked at run time
+cargo run -- check --verify examples/contracts.ayu   # ...or proved with Z3 (it finds that `fact` overflows)
 cargo run -- run examples/spawn.ayu         # `spawn f(x)` runs on a thread; functions and `school { }` wait for their tasks
 cargo run -- run examples/chan.ayu          # channels: a pipeline, ping-pong, `for v in ch` and a worker stopped with `select`
 cargo run -- run examples/echo.ayu          # TCP echo server on localhost:8080, one task per connection (try `nc localhost 8080`)
@@ -112,7 +113,25 @@ abs.ayu: ok, with 1 unfinished hole(s)
 `abs(3)` runs normally. `abs(-3)` stops with
 `reached the unfinished hole ?negate in 'abs' at 4:14`. A broken contract stops the program
 the same way, for example `postcondition failed at 2:3: 'abs' ensures result >= 0, but its
-result breaks it`. The verifier that proves contracts before the program runs comes later.
+result breaks it`.
+
+`ayu check --verify` proves contracts before the program runs, with [Z3](https://github.com/Z3Prover/z3).
+`Int` is 64-bit there too, so it finds overflow:
+
+```
+fn abs(x: Int) -> Int
+  ensures result >= 0
+= if x < 0 { -x } else { x }
+```
+
+```
+$ ayu check --verify abs.ayu
+abs.ayu:2:3: might fail: ensures result >= 0 (abs), e.g. when x = -9223372036854775808
+```
+
+It handles `Int`, `Bool`, `if`, `return`, `let` / `var`, calls (through the callee's
+contract) and `assert`. A function with loops, `match` on its values, or strings is
+reported as not checked yet.
 
 Every program can be traced without changing its source. The compiler puts a trace point at
 the entry and exit of each function. They stay off until the host turns them on:

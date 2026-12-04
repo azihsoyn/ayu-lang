@@ -161,14 +161,22 @@ fn real_main() -> Result<()> {
             let [input] = inputs[..] else {
                 bail!("{USAGE}")
             };
-            if json && verify {
-                bail!("`--verify` has no JSON output yet");
-            }
             let mut files = Vec::new();
             let result = ayu::check_path(Path::new(input), ayu::Mode::Test, &mut files);
             if json {
-                print!("{}", ayu::holes::json(input, &result));
-                if result.is_err() {
+                let goals = match (&result, verify) {
+                    (Ok(program), true) => Some(ayu::verify::verify(program)),
+                    _ => None,
+                };
+                print!("{}", ayu::holes::json_with(input, &result, goals.as_ref()));
+                let failed = match &goals {
+                    Some(Ok(goals)) => goals
+                        .iter()
+                        .any(|g| matches!(g.outcome, ayu::verify::Outcome::Refuted(_))),
+                    Some(Err(_)) => true,
+                    None => false,
+                };
+                if result.is_err() || failed {
                     ayu::runtime::finish_compile_cache();
                     std::process::exit(1);
                 }

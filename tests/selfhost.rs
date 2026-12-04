@@ -172,6 +172,12 @@ fn lexer_agrees_on_edge_cases() {
         "\"unterminated",
         "\"line\nbreak\"",
         "\"\\x\"",
+        // `\u{...}` in strings, at each UTF-8 length
+        "\"a\\u{41}\\u{7F}\\u{80}\\u{7FF}\\u{800}\\u{FFFF}\\u{10000}\\u{10FFFF}\\u{1F41F}z\" \"${x}\\u{e9}\"",
+        "\"\\u{D800}\"",
+        "\"\\u{}\"",
+        "\"\\u{12\"",
+        "\"\\u{1234567}\"",
         // statements, brackets and continued lines
         "let x = f(\n  1,\n  2\n)\nlet y = [\n1\n]\nx\n  |> g\n  .h()\n  . i\nreturn\nbreak\ncontinue\n_\n?hole\nr?\n",
         "a.b..c..=d -> => == != <= >= && || |> ! = < > + - * / % @ ? ; :",

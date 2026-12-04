@@ -5066,7 +5066,7 @@ fn method_errors_list_every_method() {
             "\"a\".to_bytes().foo()",
             "pop(), get(i), is_empty(), slice(from, to), concat(other), fold(init, f), to_list() and decode_utf8()",
         ),
-        ("[1].foo()", "to_array() and join(sep)"),
+        ("[1].foo()", "to_array(), find(f) and join(sep)"),
     ] {
         let err = compile_err(&format!("pub fn f() -> Int {{\n  let x = {body}\n  0\n}}"));
         assert!(err.contains(want), "{body}: {err}");
@@ -5125,4 +5125,38 @@ pub fn main() with Stdio {
         err.contains("type parameter T has no function 'make'; to call it, bound the type parameter: `[T: Make]`"),
         "{err}"
     );
+}
+
+#[test]
+fn option_result_and_find() {
+    let src = r#"
+fn parse(s: String) -> Result[Int, String] = match s.to_int() {
+  Some(n) => Ok(n),
+  None => Err("not a number: ${s}"),
+}
+
+pub fn main() with Stdio {
+  let xs = [3, 8, 5, 12]
+  print("${xs.find(fn(x: Int) -> Bool { x > 4 })} ${xs.find(fn(x: Int) -> Bool { x > 99 })}")
+  let o: Option[Int] = None
+  print("${Some(1).unwrap_or(9)} ${o.unwrap_or(9)} ${o.is_none()} ${Some(2).is_some()} ${Some(2).map(fn(x: Int) -> Int { x * 10 })}")
+  print("${o.ok_or("missing")} ${parse("7").ok()} ${parse("x").err()} ${parse("x").unwrap_or(0)}")
+  print("${parse("4").map(fn(n: Int) -> Int { n + 1 })} ${parse("q").map_err(fn(e: String) -> Int { e.len() })} ${parse("1").is_ok()} ${parse("z").is_err()}")
+  print("\u{1F41F} caf\u{e9} \u{41}")
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "Some(8) None",
+            "1 9 true true Some(20)",
+            "Err(missing) Some(7) Some(not a number: x) 0",
+            "Ok(5) Err(15) true true",
+            "🐟 café A",
+        ]
+    );
+    // A program's own method of the same name comes first.
+    let src = "impl[T] Option[T] {\n  fn is_some(self) -> Bool = false\n}\npub fn f() -> Bool = Some(1).is_some()";
+    assert_eq!(call(src, "f", &[]), Some(0));
 }

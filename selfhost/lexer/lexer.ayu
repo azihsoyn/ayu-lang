@@ -175,7 +175,7 @@ fn text_of(bytes: Bytes) -> String = match bytes.decode_utf8() {
 // Scans string text from byte `i` (just after `"` or the `}` of an
 // interpolation) up to the closing `"` or the next `${`: the text, the
 // index after what was consumed, and whether an interpolation follows.
-fn scan_string(b: Bytes, i0: Int, line: Int, col: Int) -> Result[(String, Int, Bool), LexError] {
+fn scan_string(src: String, b: Bytes, i0: Int, line: Int, col: Int) -> Result[(String, Int, Bool), LexError] {
   var text = Bytes.new()
   var i = i0
   while true {
@@ -208,11 +208,16 @@ fn scan_string(b: Bytes, i0: Int, line: Int, col: Int) -> Result[(String, Int, B
       } else {
         -1
       }
-      if esc == -1 {
-        return fail(line, col, "unknown escape in string literal; use \\\", \\\\, \\n, \\r, \\t, \\0 or \\$")
+      if esc != -1 {
+        text = text.push(esc)
+        i = i + 2
+      } else if e == code('u') && at(b, i + 2) == code('{') {
+        let (cp, next) = unicode_escape(src, b, i, line, col)?
+        text = push_utf8(text, cp)
+        i = next
+      } else {
+        return fail(line, col, "unknown escape in string literal; use \\\", \\\\, \\n, \\r, \\t, \\0, \\$ or \\u{hex}")
       }
-      text = text.push(esc)
-      i = i + 2
     } else {
       text = text.push(c)
       i = i + 1
@@ -268,6 +273,33 @@ fn find_close(b: Bytes, i: Int) -> Int {
   - 1
 }
 
+// `\\u{1F41F}` at byte `i` (its backslash), in a string or a character
+// literal: the code point, and the index after the `}`.
+fn unicode_escape(src: String, b: Bytes, i: Int, line: Int, col: Int) -> Result[(Int, Int), LexError] {
+  let close = find_close(b, i + 3)
+  if close == -1 {
+    return fail(line, col, "unterminated \\u{...} escape")
+  }
+  let n = hex(src.slice(i + 3, close))
+  if n == -1 || !scalar(n) {
+    return fail(line, col, "\\u{...} needs 1 to 6 hex digits naming a Unicode scalar value")
+  }
+  Ok((n, close + 1))
+}
+
+// `out` with the UTF-8 encoding of the code point `cp`.
+fn push_utf8(out: Bytes, cp: Int) -> Bytes {
+  if cp < 128 {
+    out.push(cp)
+  } else if cp < 2048 {
+    out.push(192 + cp / 64).push(128 + cp % 64)
+  } else if cp < 65536 {
+    out.push(224 + cp / 4096).push(128 + cp / 64 % 64).push(128 + cp % 64)
+  } else {
+    out.push(240 + cp / 262144).push(128 + cp / 4096 % 64).push(128 + cp / 64 % 64).push(128 + cp % 64)
+  }
+}
+
 // Scans a character literal from byte `i` (just after the opening `'`): the
 // code point and the index after the closing `'`.
 fn scan_char(src: String, b: Bytes, i: Int, line: Int, col: Int) -> Result[(Int, Int), LexError] {
@@ -297,16 +329,9 @@ fn scan_char(src: String, b: Bytes, i: Int, line: Int, col: Int) -> Result[(Int,
       ch = simple
       next = i + 2
     } else if e == code('u') && at(b, i + 2) == code('{') {
-      let close = find_close(b, i + 3)
-      if close == -1 {
-        return fail(line, col, "unterminated \\u{...} escape")
-      }
-      let n = hex(src.slice(i + 3, close))
-      if n == -1 || !scalar(n) {
-        return fail(line, col, "\\u{...} needs 1 to 6 hex digits naming a Unicode scalar value")
-      }
+      let (n, after) = unicode_escape(src, b, i, line, col)?
       ch = n
-      next = close + 1
+      next = after
     } else {
       return fail(line, col, "unknown escape in character literal; use \\n, \\r, \\t, \\0, \\\\, \\', \\\" or \\u{hex}")
     }
@@ -548,7 +573,7 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
         if !opens {
           brackets = brackets.pop()
         }
-        let (text, next, interp) = scan_string(b, i + 1, line, col)?
+        let (text, next, interp) = scan_string(src, b, i + 1, line, col)?
         i = next
         if interp {
           brackets = brackets.push(code('$'))

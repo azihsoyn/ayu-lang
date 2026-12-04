@@ -179,11 +179,13 @@ test "text for people" {
 test "a long array and a wide object" {
   var numbers: List[Int] = []
   var fields: Map[String, Int] = Map.new()
-  for i in 0..200000 {
+  var i = 0
+  while i < 200000 {
     numbers = Cons(i, numbers)
-  }
-  for i in 0..20000 {
-    fields = fields.insert("k${i}", i)
+    if i < 20000 {
+      fields = fields.insert("k${i}", i)
+    }
+    i = i + 1
   }
   let back: Result[List[Int], json.Error] = json.read(json.write(numbers))
   assert(got(back) == Some(numbers))
@@ -230,4 +232,33 @@ test "bytes, as they come from the network" {
   // Bytes that are not UTF-8 are refused.
   let bad: Result[String, json.Error] = json.read_bytes(Bytes.new().push(34).push(255).push(34))
   assert_eq(why(bad), "1:2: the string is not UTF-8")
+}
+
+// A program's own types do not get in the package's way, whatever their
+// names: this one hides the prelude's `Range` (of `0..n`) in this file, and
+// the package goes on using the prelude's.
+enum Range derives Eq, Show {
+  Near
+  Far
+}
+
+impl json.Json for Range {
+  fn to_json(self) -> json.Value = json.value(if self == Near { "near" } else { "far" })
+
+  fn from_json(v: json.Value) -> Result[Range, json.Error] {
+    let name: String = json.from(v)?
+    if name == "near" {
+      Ok(Near)
+    } else if name == "far" {
+      Ok(Far)
+    } else {
+      json.error("expected \"near\" or \"far\"")
+    }
+  }
+}
+
+test "a type of the program named as one of the prelude's" {
+  assert_eq(json.write([Near, Far]), "[\"near\",\"far\"]")
+  let back: Result[List[Range], json.Error] = json.read("[\"far\", \"wide\"]")
+  assert_eq(why(back), "[1]: expected \"near\" or \"far\"")
 }

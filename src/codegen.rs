@@ -80,6 +80,12 @@ const STATIC_START: u32 = FREE_LISTS + 4 * 130;
 /// In modules with threads: the number of sends so far (wrapping), which a
 /// `select` with no ready channel sleeps on. In the free-list slot after the last.
 const SEND_COUNT: u32 = FREE_LISTS + 4 * 129;
+/// Array layout: `[0] len | [4] capacity | [8..] one 8-byte slot per element`.
+const ARR_LEN: u32 = 0;
+const ARR_CAP: u32 = 4;
+const ARR_SLOTS: u32 = 8;
+/// The largest array capacity: its slots must fit in 32-bit memory.
+const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
@@ -646,6 +652,17 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             functions.function(ptr);
             codes.function(&rc.env_drop_function(program, c));
         }
+        if rc.arrays {
+            functions.function(add_type(&mut types, &[Types::INT], Types::BOOL));
+            codes.function(&array_alloc_function(alloc_index));
+            let own = add_type(
+                &mut types,
+                &[Types::BOOL, Types::BOOL, Types::BOOL],
+                Types::BOOL,
+            );
+            functions.function(own);
+            codes.function(&array_own_function(rc, threaded));
+        }
     }
     for (ty, body, _) in &inner_bodies {
         functions.function(*ty);
@@ -712,6 +729,10 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         }
         for f in &program.funcs[first_closure..] {
             name(&format!("{}.drop", f.name));
+        }
+        if rc.arrays {
+            name("ayu.array_alloc");
+            name("ayu.array_own");
         }
     }
     for (_, _, n) in &inner_bodies {
@@ -1327,6 +1348,178 @@ fn alloc_function() -> Function {
 }
 
 /// `ayu.free(object)`: puts it on the free list of its size.
+/// `ayu.array_alloc(capacity: i64) -> array`: an empty array. A negative
+/// capacity is 0; one beyond [`ARR_MAX`] traps.
+fn array_alloc_function(alloc_index: u32) -> Function {
+    // param 0: capacity; local 1: the array
+    let mut f = Function::new([(1, ValType::I32)]);
+    let mut s = f.instructions();
+    s.local_get(0)
+        .i64_const(0)
+        .i64_lt_s()
+        .if_(BlockType::Empty)
+        .i64_const(0)
+        .local_set(0)
+        .end();
+    s.local_get(0)
+        .i64_const(ARR_MAX)
+        .i64_gt_s()
+        .if_(BlockType::Empty)
+        .unreachable()
+        .end();
+    s.local_get(0)
+        .i32_wrap_i64()
+        .i32_const(3)
+        .i32_shl()
+        .i32_const(ARR_SLOTS as i32)
+        .i32_add()
+        .call(alloc_index)
+        .local_tee(1)
+        .i32_const(0)
+        .i32_store(mem(ARR_LEN, 2));
+    s.local_get(1)
+        .local_get(0)
+        .i32_wrap_i64()
+        .i32_store(mem(ARR_CAP, 2));
+    s.local_get(1).end();
+    f
+}
+
+/// `ayu.array_own(array, capacity, managed) -> array`: takes a reference to
+/// the array and returns one to an array with the same elements that the
+/// caller owns alone, with room for `capacity` elements. That is the array
+/// itself when it is uniquely owned and has the room (an update in place);
+/// otherwise a copy, with the capacity doubled if it must grow. A uniquely
+/// owned array is freed after its elements move to the copy; a shared one
+/// keeps them, so each gets a reference more (when `managed`, the elements
+/// are reference counted).
+fn array_own_function(rc: &RcPlan, atomic: bool) -> Function {
+    // params 0: array, 1: capacity, 2: managed
+    // locals 3: copy, 4: unique, 5: new capacity, 6: index, 7: length, 8: element
+    let mut f = Function::new([(6, ValType::I32)]);
+    let mut s = f.instructions();
+    let rc_cell = |s: &mut InstructionSink<'_>, local: u32| {
+        s.local_get(local).i32_const(HEADER as i32).i32_sub();
+    };
+    // For each element of the array in `arr`, with the element in local 8.
+    let each = |s: &mut InstructionSink<'_>, arr: u32, body: &dyn Fn(&mut InstructionSink<'_>)| {
+        s.i32_const(0).local_set(6);
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(6).local_get(7).i32_ge_u().br_if(1);
+        s.local_get(arr)
+            .local_get(6)
+            .i32_const(3)
+            .i32_shl()
+            .i32_add()
+            .i32_load(mem(ARR_SLOTS, 2))
+            .local_set(8);
+        body(s);
+        s.local_get(6).i32_const(1).i32_add().local_set(6);
+        s.br(0).end().end();
+    };
+    rc_cell(&mut s, 0);
+    if atomic {
+        s.i32_atomic_load(mem(HDR_RC, 2));
+    } else {
+        s.i32_load(mem(HDR_RC, 2));
+    }
+    s.i32_const(1).i32_eq().local_tee(4);
+    s.if_(BlockType::Empty)
+        .local_get(1)
+        .local_get(0)
+        .i32_load(mem(ARR_CAP, 2))
+        .i32_le_u()
+        .if_(BlockType::Empty)
+        .local_get(0)
+        .return_()
+        .end()
+        .end();
+    // The new capacity: the old one, or max(need, 2 * old, 4) to grow.
+    s.local_get(0).i32_load(mem(ARR_CAP, 2)).local_set(5);
+    s.local_get(1).local_get(5).i32_gt_u().if_(BlockType::Empty);
+    s.local_get(5).i32_const(1).i32_shl().local_set(5);
+    s.local_get(1)
+        .local_get(5)
+        .local_get(1)
+        .local_get(5)
+        .i32_gt_u()
+        .select()
+        .local_set(5);
+    s.local_get(5)
+        .i32_const(4)
+        .local_get(5)
+        .i32_const(4)
+        .i32_gt_u()
+        .select()
+        .local_set(5);
+    s.end();
+    s.local_get(5)
+        .i64_extend_i32_u()
+        .call(rc.array_alloc_index())
+        .local_set(3);
+    s.local_get(0).i32_load(mem(ARR_LEN, 2)).local_set(7);
+    s.local_get(3).local_get(7).i32_store(mem(ARR_LEN, 2));
+    s.local_get(3)
+        .i32_const(ARR_SLOTS as i32)
+        .i32_add()
+        .local_get(0)
+        .i32_const(ARR_SLOTS as i32)
+        .i32_add()
+        .local_get(7)
+        .i32_const(3)
+        .i32_shl()
+        .memory_copy(0, 0);
+    s.local_get(4).if_(BlockType::Empty);
+    // The elements moved: free the old array without dropping them.
+    s.local_get(0).call(rc.free_index());
+    s.else_();
+    s.local_get(2).if_(BlockType::Empty);
+    each(&mut s, 3, &|s| {
+        s.local_get(8).call(rc.dup_index()).drop();
+    });
+    s.end();
+    if atomic {
+        // Other threads may have dropped theirs meanwhile: if this was the
+        // last reference, the copy holds every element, so each loses one
+        // reference without reaching zero, and the old array is freed.
+        rc_cell(&mut s, 0);
+        s.i32_const(1)
+            .i32_atomic_rmw_sub(mem(HDR_RC, 2))
+            .i32_const(1)
+            .i32_eq()
+            .if_(BlockType::Empty);
+        s.local_get(2).if_(BlockType::Empty);
+        each(&mut s, 0, &|s| {
+            s.local_get(8).if_(BlockType::Empty);
+            rc_cell(s, 8);
+            s.i32_atomic_load(mem(HDR_RC, 2))
+                .i32_const(0)
+                .i32_gt_s()
+                .if_(BlockType::Empty);
+            rc_cell(s, 8);
+            s.i32_const(1)
+                .i32_atomic_rmw_sub(mem(HDR_RC, 2))
+                .drop()
+                .end()
+                .end();
+        });
+        s.end();
+        s.local_get(0).call(rc.free_index());
+        s.end();
+    } else {
+        // Shared: the count is at least 2.
+        rc_cell(&mut s, 0);
+        rc_cell(&mut s, 0);
+        s.i32_load(mem(HDR_RC, 2))
+            .i32_const(1)
+            .i32_sub()
+            .i32_store(mem(HDR_RC, 2));
+    }
+    s.end();
+    s.local_get(3).end();
+    f
+}
+
 fn free_function(lock: bool) -> Function {
     // param 0: object; local 1: size, then the list head cell
     let mut f = Function::new([(1, ValType::I32)]);
@@ -1989,6 +2182,183 @@ impl Ctx<'_> {
     /// Pushes the object `e` evaluates to, for reading only. A local is read
     /// without a new reference. Anything else is held in the scratch local,
     /// and the function returns true: the caller drops it when done.
+    /// An `Array` primitive (see [`ArrayOp`]).
+    fn array_op(
+        &self,
+        s: &mut InstructionSink<'_>,
+        op: ArrayOp,
+        args: &[TExpr],
+        tmps: &[u32],
+        ty: Ty,
+    ) {
+        let rc = self.rc.expect("arrays are reference counted");
+        let elem = |arr: Ty| match self.types.kind(arr) {
+            TyKind::Adt(_, xs) => xs[0],
+            _ => unreachable!("an array"),
+        };
+        match op {
+            ArrayOp::New => {
+                self.expr(s, &args[0]);
+                s.call(rc.array_alloc_index());
+            }
+            ArrayOp::Len => {
+                let release = self.borrow(s, &args[0]);
+                s.i32_load(mem(ARR_LEN, 2)).i64_extend_i32_u();
+                if release {
+                    s.local_get(self.rc_scratch);
+                    self.drop_value(s, args[0].ty);
+                }
+            }
+            ArrayOp::Get => {
+                let (ta, ti) = (self.local(tmps[0]), self.local(tmps[1]));
+                // A variable is read without a reference, as a field is.
+                let owned = !matches!(args[0].kind, TExprKind::Local(_));
+                match args[0].kind {
+                    TExprKind::Local(l) => {
+                        s.local_get(self.local(l));
+                    }
+                    _ => self.expr(s, &args[0]),
+                }
+                s.local_set(ta);
+                self.expr(s, &args[1]);
+                s.local_set(ti);
+                self.array_bounds(s, ta, ti);
+                self.array_slot(s, ta, ti);
+                self.load(s, ty, ARR_SLOTS);
+                self.dup(s, ty);
+                if owned {
+                    s.local_get(ta);
+                    self.drop_value(s, args[0].ty);
+                }
+            }
+            ArrayOp::Set => {
+                let t = elem(args[0].ty);
+                let (ta, ti, tx) = (
+                    self.local(tmps[0]),
+                    self.local(tmps[1]),
+                    self.local(tmps[2]),
+                );
+                self.expr(s, &args[0]);
+                s.local_set(ta);
+                self.expr(s, &args[1]);
+                s.local_set(ti);
+                self.expr(s, &args[2]);
+                if self.vt(t).is_some() {
+                    s.local_set(tx);
+                }
+                self.array_bounds(s, ta, ti);
+                s.local_get(ta).local_get(ta).i32_load(mem(ARR_LEN, 2));
+                self.array_own(s, ta, t);
+                if self.managed(t) {
+                    self.array_slot(s, ta, ti);
+                    self.load(s, t, ARR_SLOTS);
+                    self.drop_value(s, t);
+                }
+                if self.vt(t).is_some() {
+                    self.array_slot(s, ta, ti);
+                    s.local_get(tx);
+                    self.store(s, t, ARR_SLOTS);
+                }
+                s.local_get(ta);
+            }
+            ArrayOp::Push => {
+                let t = elem(args[0].ty);
+                let (ta, tx) = (self.local(tmps[0]), self.local(tmps[1]));
+                self.expr(s, &args[0]);
+                s.local_set(ta);
+                self.expr(s, &args[1]);
+                if self.vt(t).is_some() {
+                    s.local_set(tx);
+                }
+                s.local_get(ta)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i32_const(1)
+                    .i32_add();
+                self.array_own(s, ta, t);
+                if self.vt(t).is_some() {
+                    s.local_get(ta)
+                        .local_get(ta)
+                        .i32_load(mem(ARR_LEN, 2))
+                        .i32_const(3)
+                        .i32_shl()
+                        .i32_add()
+                        .local_get(tx);
+                    self.store(s, t, ARR_SLOTS);
+                }
+                s.local_get(ta)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i32_const(1)
+                    .i32_add()
+                    .i32_store(mem(ARR_LEN, 2));
+                s.local_get(ta);
+            }
+            ArrayOp::Pop => {
+                let t = elem(args[0].ty);
+                let ta = self.local(tmps[0]);
+                self.expr(s, &args[0]);
+                s.local_set(ta);
+                s.local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .if_(BlockType::Empty);
+                s.local_get(ta).local_get(ta).i32_load(mem(ARR_LEN, 2));
+                self.array_own(s, ta, t);
+                s.local_get(ta)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_LEN, 2))
+                    .i32_const(1)
+                    .i32_sub()
+                    .i32_store(mem(ARR_LEN, 2));
+                if self.managed(t) {
+                    s.local_get(ta)
+                        .local_get(ta)
+                        .i32_load(mem(ARR_LEN, 2))
+                        .i32_const(3)
+                        .i32_shl()
+                        .i32_add();
+                    self.load(s, t, ARR_SLOTS);
+                    self.drop_value(s, t);
+                }
+                s.end();
+                s.local_get(ta);
+            }
+        }
+    }
+
+    /// With the array and the capacity it needs on the stack: makes local
+    /// `ta` an array it owns alone with that capacity (see
+    /// `array_own_function`).
+    fn array_own(&self, s: &mut InstructionSink<'_>, ta: u32, elem: Ty) {
+        let rc = self.rc.expect("arrays are reference counted");
+        s.i32_const(self.managed(elem) as i32)
+            .call(rc.array_own_index())
+            .local_set(ta);
+    }
+
+    /// Traps unless the index in local `ti` (an i64) is within the array in
+    /// local `ta`.
+    fn array_bounds(&self, s: &mut InstructionSink<'_>, ta: u32, ti: u32) {
+        s.local_get(ti)
+            .local_get(ta)
+            .i32_load(mem(ARR_LEN, 2))
+            .i64_extend_i32_u()
+            .i64_ge_u()
+            .if_(BlockType::Empty)
+            .unreachable()
+            .end();
+    }
+
+    /// The address of slot `ti` of the array in `ta`, less [`ARR_SLOTS`].
+    fn array_slot(&self, s: &mut InstructionSink<'_>, ta: u32, ti: u32) {
+        s.local_get(ta)
+            .local_get(ti)
+            .i32_wrap_i64()
+            .i32_const(3)
+            .i32_shl()
+            .i32_add();
+    }
+
     fn borrow(&self, s: &mut InstructionSink<'_>, e: &TExpr) -> bool {
         if !self.managed(e.ty) {
             self.expr(s, e);
@@ -2269,6 +2639,7 @@ impl Ctx<'_> {
                 }
                 s.call(self.str_base + str_op_index(*op));
             }
+            TExprKind::ArrayOp(op, args, tmps) => self.array_op(s, *op, args, tmps, e.ty),
             TExprKind::StrLen(x) => {
                 let release = self.borrow(s, x);
                 s.i32_load(mem(STR_LEN, 2)).i64_extend_i32_u();
@@ -3036,7 +3407,9 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
             uses_builtin(l, b) || uses_builtin(r, b)
         }
         TExprKind::Call(c, args) => *c == Callee::Builtin(b) || any(args),
-        TExprKind::StrOp(_, args) | TExprKind::Num(_, args) => any(args),
+        TExprKind::StrOp(_, args) | TExprKind::Num(_, args) | TExprKind::ArrayOp(_, args, _) => {
+            any(args)
+        }
         TExprKind::Alloc { fields, .. } => any(fields),
         TExprKind::Block(stmts, tail) => {
             any(stmts) || tail.as_ref().is_some_and(|t| uses_builtin(t, b))
@@ -3765,6 +4138,9 @@ struct RcPlan {
     tasks: bool,
     /// Types of each closure's captured values, by closure number.
     captures: Vec<Vec<Ty>>,
+    /// Whether the program uses arrays: then `ayu.array_alloc` and
+    /// `ayu.array_own` follow the closures' drop functions.
+    arrays: bool,
 }
 
 impl RcPlan {
@@ -3780,23 +4156,37 @@ impl RcPlan {
         let closures = program.funcs.len() - first_closure;
         let mut captures = vec![Vec::new(); closures];
         let mut work: Vec<Ty> = Vec::new();
-        fn walk(e: &TExpr, work: &mut Vec<Ty>, captures: &mut [Vec<Ty>], first: usize) {
+        let mut arrays = false;
+        fn walk(
+            e: &TExpr,
+            work: &mut Vec<Ty>,
+            captures: &mut [Vec<Ty>],
+            first: usize,
+            arrays: &mut bool,
+        ) {
             work.push(e.ty);
+            *arrays |= matches!(e.kind, TExprKind::ArrayOp(..));
             if let TExprKind::MakeClosure {
                 func, captures: c, ..
             } = &e.kind
             {
                 captures[func - first] = c.iter().map(|x| x.ty).collect();
             }
-            for_each_child_ref(e, &mut |c| walk(c, work, captures, first));
+            for_each_child_ref(e, &mut |c| walk(c, work, captures, first, arrays));
         }
         for f in &program.funcs {
             work.extend(&f.params);
             work.extend(&f.locals);
             work.push(f.ret);
-            walk(&f.body, &mut work, &mut captures, first_closure);
+            walk(
+                &f.body,
+                &mut work,
+                &mut captures,
+                first_closure,
+                &mut arrays,
+            );
             for (_, c) in f.requires.iter().chain(&f.ensures) {
-                walk(c, &mut work, &mut captures, first_closure);
+                walk(c, &mut work, &mut captures, first_closure, &mut arrays);
             }
         }
         let mut task_types = Vec::new();
@@ -3805,7 +4195,7 @@ impl RcPlan {
                 continue;
             }
             if let TyKind::Adt(a, args) = types.kind(ty).clone()
-                && (a == TASK || a == CHAN)
+                && (a == TASK || a == CHAN || a == ARRAY)
             {
                 work.extend(args);
                 if a == TASK {
@@ -3838,11 +4228,25 @@ impl RcPlan {
             atomic,
             tasks,
             captures,
+            arrays,
         }
     }
 
     fn function_count(&self) -> u32 {
-        2 + self.order.len() as u32 + self.tasks as u32 + self.closures as u32
+        2 + self.order.len() as u32
+            + self.tasks as u32
+            + self.closures as u32
+            + 2 * self.arrays as u32
+    }
+
+    /// Index of `ayu.array_alloc(capacity: i64) -> array`.
+    fn array_alloc_index(&self) -> u32 {
+        self.env_drop_base() + self.closures as u32
+    }
+
+    /// Index of `ayu.array_own(array, capacity, managed) -> array`.
+    fn array_own_index(&self) -> u32 {
+        self.array_alloc_index() + 1
     }
 
     /// Index of `ayu.drop[Task]`, if the program has tasks.
@@ -3949,6 +4353,27 @@ impl RcPlan {
                     .local_get(0)
                     .i32_load(mem(4, 2))
                     .call_indirect(0, ptr_type);
+            }
+            TyKind::Adt(a, args) if a == ARRAY => {
+                // The elements, then the array.
+                if managed(types, args[0]) {
+                    s.i32_const(0).local_set(3);
+                    s.block(BlockType::Empty).loop_(BlockType::Empty);
+                    s.local_get(3)
+                        .local_get(0)
+                        .i32_load(mem(ARR_LEN, 2))
+                        .i32_ge_u()
+                        .br_if(1);
+                    s.local_get(0)
+                        .local_get(3)
+                        .i32_const(3)
+                        .i32_shl()
+                        .i32_add()
+                        .i32_load(mem(ARR_SLOTS, 2))
+                        .call(self.drops[&args[0]]);
+                    s.local_get(3).i32_const(1).i32_add().local_set(3);
+                    s.br(0).end().end();
+                }
             }
             TyKind::Adt(a, args) if a == CHAN => {
                 // Values sent but never received: counters head..tail.

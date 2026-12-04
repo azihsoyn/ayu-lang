@@ -1,0 +1,49 @@
+// Arrays: reference counting of their elements, copies of shared arrays,
+// and updates in place. Memory must not grow with the number of rounds.
+
+fn words(n: Int) -> Array[String] {
+  var out: Array[String] = Array.new()
+  var i = 0
+  while i < n {
+    out = out.push("w${i}")
+    i = i + 1
+  }
+  out
+}
+
+fn total(a: Array[String]) -> Int = a.fold(0, fn(acc: Int, w: String) -> Int { acc + w.len() })
+
+pub fn churn(rounds: Int) -> Int {
+  var sum = 0
+  var r = 0
+  while r < rounds {
+    var a = words(20)
+    // A copy that shares the old array, then is changed on its own.
+    let shared = a
+    a = a.set(0, "changed")
+    a = a.pop().pop()
+    // Nested arrays, and arrays in lists.
+    let grid = Array.filled(3, a)
+    let rows = [a, shared].to_array()
+    sum = sum + total(a) + total(shared) + grid.len() + rows.at(1).len()
+    sum = sum + a.to_list().len() + shared.map(fn(w: String) -> Int { w.len() }).len()
+    r = r + 1
+  }
+  sum
+}
+
+// `set` in place: a copy per call would take far too long.
+pub fn fill(n: Int) -> Int {
+  var a = Array.filled(n, 0)
+  var i = 0
+  while i < n {
+    a = a.set(i, i)
+    i = i + 1
+  }
+  var j = 0
+  while j < n {
+    a = a.set(j, a.at(j) * 2)
+    j = j + 1
+  }
+  a.at(n - 1) + a.len()
+}

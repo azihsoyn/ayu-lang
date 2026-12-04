@@ -21,7 +21,9 @@
 use std::collections::HashSet;
 
 use crate::codegen::{managed, owners};
-use crate::typeck::{Callee, TExpr, TExprKind, TPat, TProgram, for_each_child, for_each_child_ref};
+use crate::typeck::{
+    ArrayOp, Callee, TExpr, TExprKind, TPat, TProgram, for_each_child, for_each_child_ref,
+};
 use crate::types::Types;
 
 type Live = HashSet<u32>;
@@ -37,6 +39,27 @@ pub fn optimize(prog: &mut TProgram) {
         .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
         .collect();
     for f in &mut prog.funcs {
+        // `ensures` clauses run when the function returns and may read any
+        // variable, so those stay live to the end.
+        let mut exit = Live::new();
+        for (_, c) in &f.ensures {
+            reads(c, &mut exit);
+        }
+        if let Some(r) = f.result_local {
+            exit.insert(r);
+        }
+        {
+            let first = f.params.len() as u32;
+            let locals = &mut f.locals;
+            let mut new_local = |ty| {
+                locals.push(ty);
+                first + locals.len() as u32 - 1
+            };
+            defer_reads(&mut f.body, &mut new_local);
+            if !f.borrowed.is_empty() {
+                f.borrowed.resize(f.params.len() + f.locals.len(), false);
+            }
+        }
         let owners = owners(f);
         let candidates: Vec<bool> = (0..owners.len())
             .map(|i| {
@@ -48,15 +71,6 @@ pub fn optimize(prog: &mut TProgram) {
                 owners[i] && managed(types, ty)
             })
             .collect();
-        // `ensures` clauses run when the function returns and may read any
-        // variable, so those stay live to the end.
-        let mut exit = Live::new();
-        for (_, c) in &f.ensures {
-            reads(c, &mut exit);
-        }
-        if let Some(r) = f.result_local {
-            exit.insert(r);
-        }
         let pass = Pass {
             candidates: &candidates,
             exit: &exit,
@@ -226,6 +240,12 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
     match &e.kind {
         TExprKind::Local(i) | TExprKind::Move(i) => mine[*i as usize] = false,
         TExprKind::Load { obj, .. } | TExprKind::StrLen(obj) if var(obj).is_some() => {}
+        // An array's length and elements are read without a reference.
+        TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get, xs, _) if var(&xs[0]).is_some() => {
+            for x in &xs[1..] {
+                demote(x, mine, all);
+            }
+        }
         TExprKind::Match { scrut, arms, .. } => {
             if !borrows_scrutinee(scrut, arms, mine) {
                 demote(scrut, mine, all);
@@ -295,6 +315,73 @@ fn hoist(
     let span = e.span;
     let mut stmts = Vec::new();
     for a in args.iter_mut() {
+        let t = new_local(a.ty);
+        let ty = a.ty;
+        let value = std::mem::replace(
+            a,
+            TExpr {
+                kind: TExprKind::Local(t),
+                ty,
+                span,
+            },
+        );
+        stmts.push(TExpr {
+            kind: TExprKind::SetLocal(t, Box::new(value)),
+            ty: Types::UNIT,
+            span,
+        });
+    }
+    let call = std::mem::replace(
+        e,
+        TExpr {
+            kind: TExprKind::Unit,
+            ty: Types::UNIT,
+            span,
+        },
+    );
+    *e = TExpr {
+        ty: call.ty,
+        kind: TExprKind::Block(stmts, Some(Box::new(call))),
+        span,
+    };
+}
+
+/// Lets a variable passed to a call move there when other arguments read it
+/// too, as in `a.set(i, a.at(i) + 1)`: arguments run left to right, so the
+/// variable's read is not its last use, and it would be passed with a
+/// reference more (for an array, a copy instead of an update in place).
+/// Then the arguments that are not variables are first stored in new
+/// variables, in order, and the variables are read when the call is made.
+/// Reading a variable has no effect, so only an assignment to it in another
+/// argument could tell the difference; then nothing changes.
+fn defer_reads(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) -> u32) {
+    for_each_child(e, &mut |c| defer_reads(c, new_local));
+    let args = match &mut e.kind {
+        TExprKind::Call(_, xs) => xs,
+        TExprKind::ArrayOp(ArrayOp::Set | ArrayOp::Push, xs, _) => xs,
+        _ => return,
+    };
+    let mut read_elsewhere = false;
+    let mut assigned = false;
+    for (k, a) in args.iter().enumerate() {
+        let Some(x) = var(a) else { continue };
+        for (j, b) in args.iter().enumerate() {
+            if j == k {
+                continue;
+            }
+            each(b, &mut |e| match e.kind {
+                TExprKind::Local(i) | TExprKind::Move(i) if i == x => read_elsewhere = true,
+                TExprKind::SetLocal(i, _) if i == x => assigned = true,
+                _ => {}
+            });
+        }
+    }
+    if !read_elsewhere || assigned {
+        return;
+    }
+    let span = e.span;
+    let mut stmts = Vec::new();
+    for a in args.iter_mut().filter(|a| var(a).is_none()) {
         let t = new_local(a.ty);
         let ty = a.ty;
         let value = std::mem::replace(
@@ -434,8 +521,20 @@ impl Pass<'_> {
                 }
                 live
             }
-            // Evaluated left to right.
-            TExprKind::Alloc { fields: xs, .. }
+            // `len()` and `get(i)` read a variable without a reference.
+            TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get, xs, _)
+                if matches!(xs[0].kind, TExprKind::Local(_)) =>
+            {
+                // The array is read after the index: it stays alive while
+                // the index is computed (`a.get(f(a))` must not move `a`).
+                let a = var(&xs[0]).expect("a variable");
+                let live = self.seq(xs[1..].iter_mut(), &with(after, a), mark);
+                with(&live, a)
+            }
+            // Evaluated left to right. `set`, `push` and `pop` take the
+            // array: moved there at its last use, they update it in place.
+            TExprKind::ArrayOp(_, xs, _)
+            | TExprKind::Alloc { fields: xs, .. }
             | TExprKind::StrOp(_, xs)
             | TExprKind::Num(_, xs)
             | TExprKind::MakeClosure { captures: xs, .. } => self.seq(xs.iter_mut(), after, mark),

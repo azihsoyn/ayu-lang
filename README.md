@@ -224,11 +224,12 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
 | Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`, `zip(ys)`, `enumerate()`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |
+| Arrays | `Array.new().push(1)`, `Array.filled(n, x)`, `xs.to_array()`; `a.len()`, `at(i)` (checked by a contract), `get(i)` (`Option[T]`), `set(i, x)`, `push(x)`, `pop()`, `last()`, `map(f)`, `fold(init, f)`, `to_list()`, `for x in a`, `==` and `"${a}"`. Indexing and `push` take constant time. An array is a value: `set` returns a new array, but when nothing else refers to the old one (`a = a.set(i, x)`) it is changed in place instead of copied |
 | Maps | `Map.new().insert("a", 1)`, `m.get(k)` (`Option[V]`), `get_or(k, default)`, `contains(k)`, `remove(k)`, `len()`, `keys()`, `values()`, `entries()` (`List[(K, V)]`), `Map.from_list(pairs)`, `fold(init, f)`; `==` and `"${m}"` (`{a: 1}`). Keys of any `Ord` type, walked in order. A map is a value: `insert` returns a new map (an AVL tree in the prelude, O(log n)) |
 | Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match |
 | Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`, or a capability variable: `fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e` needs what `f` needs. Named functions are values too: `map(xs, double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |
-| Loops | `for x in xs { ... }` over a list, `for (k, v) in m` over a map (in key order), `for i in 0..n` (or `1..=n`) over a range, and `for v in ch` over a channel. The pattern may be a tuple: `for (i, x) in xs.enumerate()`. `while cond { ... }`. `break` and `continue` work in both |
+| Loops | `for x in xs { ... }` over a list or an array, `for (k, v) in m` over a map (in key order), `for i in 0..n` (or `1..=n`) over a range, and `for v in ch` over a channel. The pattern may be a tuple: `for (i, x) in xs.enumerate()`. `while cond { ... }`. `break` and `continue` work in both |
 | Channels | `let ch = chan(16)` (`chan(0)` is unbuffered), `ch.send(v)`, `ch.recv()`, `ch.close()`. `for v in ch { ... }` receives until the channel is closed and empty. Sending on a closed channel, closing it twice, or `recv()` on a closed, empty one fails. Need `Spawn` |
 | Select | `select { v = jobs.recv() => handle(v), quit.closed() => stop(), else => idle() }` receives from the first channel that has a value (`closed()`: is closed and empty). Arms are tried in order; without `else` it waits. Needs `Spawn` |
 | Network | `listen(port)` gives a `Listener` on localhost (`accept()`, `port()`, `close()`); a `Conn` has `read()` (up to 4 KiB, `""` at the end), `write(text)` and `close()`. `listen`, `accept`, `read` and `write` return `Result[_, String]` (`let conn = server.accept()?`). They need `Net`, block only the calling task, and are imported from `ayu:net` |
@@ -268,14 +269,17 @@ benchmark     compile   wasmtime    ayu run       rust    ratio
 fib            3.0 ms     3.8 ms   181.3 ms    56.2 ms     3.2x
 collatz        1.5 ms     0.7 ms   167.9 ms    99.1 ms     1.7x
 lists          2.5 ms     2.4 ms   160.5 ms     1.2 ms   130.8x
+sieve          1.7 ms     1.1 ms    60.9 ms     4.4 ms    13.8x
 trees          1.5 ms     0.8 ms   203.4 ms   250.6 ms     0.8x
 maps           1.7 ms     1.6 ms   148.1 ms     7.7 ms    19.2x
 strings        1.6 ms     4.8 ms    32.3 ms     8.8 ms     3.7x
 ```
 
 Plain loops are within 2x of Rust, and allocating trees is as fast (freed cells go on a
-free list for their size and are reused, against Rust's general-purpose `malloc`). The gaps are linked lists against `Vec` (`Array[T]` is
-next), the persistent `Map` against `BTreeMap`, and function calls, where the trace points
+free list for their size and are reused, against Rust's general-purpose `malloc`). The gaps are linked lists against `Vec`, which
+`Array[T]` narrows to 14x (`sieve` updates an array in place two million times; each
+`at` and `set` is still a function call with a contract check), the persistent `Map`
+against `BTreeMap`, and function calls, where the trace points
 cost even when they are off (`fib` takes 125 ms without them).
 
 ## Development

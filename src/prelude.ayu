@@ -179,6 +179,104 @@ fn list_fold[T, A, e](xs: List[T], init: A, f: fn(A, T) -> A with e) -> A with e
   acc
 }
 
+// `xs` as an `Array`, which reads any element in constant time.
+fn list_to_array[T](xs: List[T]) -> Array[T]
+  ensures result.len() == xs.len()
+{
+  var out: Array[T] = Array.with_capacity(xs.len())
+  for x in xs {
+    out = out.raw_push(x)
+  }
+  out
+}
+
+// Arrays. `Array[T]` is built in: its primitives are `len()` and, here only,
+// `raw_get(i)`, `raw_set(i, x)`, `raw_push(x)` and `raw_pop()`, which check
+// an index only to stay memory safe (one out of range traps). The methods
+// below check first, with contracts. An array is a value like any other:
+// `set`, `push` and `pop` give a new array, but when the caller holds the
+// only reference to the old one, they change it in place instead of copying.
+
+// The element at `i`, or `None` outside the array.
+fn array_get[T](a: Array[T], i: Int) -> Option[T]
+  ensures match result {
+    Some(_) => 0 <= i && i < a.len(),
+    None => i < 0 || i >= a.len(),
+  }
+  = if i >= 0 && i < a.len() { Some(a.raw_get(i)) } else { None }
+
+// The element at `i`, which must be in the array.
+fn array_at[T](a: Array[T], i: Int) -> T
+  requires 0 <= i && i < a.len()
+  = a.raw_get(i)
+
+// The array with the element at `i` replaced by `x`.
+fn array_set[T](a: Array[T], i: Int, x: T) -> Array[T]
+  requires 0 <= i && i < a.len()
+  ensures result.len() == a.len()
+  = a.raw_set(i, x)
+
+// The array with `x` added at the end.
+fn array_push[T](a: Array[T], x: T) -> Array[T]
+  ensures result.len() == a.len() + 1
+  = a.raw_push(x)
+
+// The array without its last element (an empty one stays empty).
+fn array_pop[T](a: Array[T]) -> Array[T]
+  ensures result.len() == if a.len() > 0 { a.len() - 1 } else { 0 }
+  = a.raw_pop()
+
+fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
+
+fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
+
+// `Array.filled(n, x)`: `n` copies of `x`.
+fn array_filled[T](n: Int, x: T) -> Array[T]
+  ensures result.len() == if n > 0 { n } else { 0 }
+{
+  var out: Array[T] = Array.with_capacity(n)
+  var i = 0
+  while i < n {
+    out = out.raw_push(x)
+    i = i + 1
+  }
+  out
+}
+
+fn array_map[T, U, e](a: Array[T], f: fn(T) -> U with e) -> Array[U] with e
+  ensures result.len() == a.len()
+{
+  var out: Array[U] = Array.with_capacity(a.len())
+  var i = 0
+  while i < a.len() {
+    out = out.raw_push(f(a.raw_get(i)))
+    i = i + 1
+  }
+  out
+}
+
+fn array_fold[T, A, e](a: Array[T], init: A, f: fn(A, T) -> A with e) -> A with e {
+  var acc = init
+  var i = 0
+  while i < a.len() {
+    acc = f(acc, a.raw_get(i))
+    i = i + 1
+  }
+  acc
+}
+
+fn array_to_list[T](a: Array[T]) -> List[T]
+  ensures result.len() == a.len()
+{
+  var out: List[T] = Nil
+  var i = a.len() - 1
+  while i >= 0 {
+    out = Cons(a.raw_get(i), out)
+    i = i - 1
+  }
+  out
+}
+
 // The strings of `xs`, with `sep` between them.
 fn list_join(xs: List[String], sep: String) -> String {
   var out = ""
@@ -656,6 +754,27 @@ impl[T: Show] Show for List[T] {
 // building anything.
 
 pub struct Range derives Eq { start: Int, end: Int }
+
+impl[T: Eq] Eq for Array[T] {
+  fn eq(self, other: Array[T]) -> Bool {
+    if self.len() != other.len() {
+      return false
+    }
+    var i = 0
+    while i < self.len() {
+      if self.raw_get(i) != other.raw_get(i) {
+        return false
+      }
+      i = i + 1
+    }
+    true
+  }
+}
+
+// `[1, 2, 3]`, as a list shows.
+impl[T: Show] Show for Array[T] {
+  fn to_string(self) -> String = self.to_list().to_string()
+}
 
 impl Range {
   fn len(self) -> Int = if self.end > self.start { self.end - self.start } else { 0 }

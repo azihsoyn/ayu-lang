@@ -48,6 +48,31 @@ pub fn lists() -> i64 {
     total
 }
 
+pub fn sieve() -> i64 {
+    let n = black_box(2_000_000usize);
+    let mut composite = vec![false; n + 1];
+    let mut i = 2;
+    while i * i <= n {
+        if !composite[i] {
+            let mut j = i * i;
+            while j <= n {
+                composite[j] = true;
+                j += i;
+            }
+        }
+        i += 1;
+    }
+    let mut counts = Vec::with_capacity(n + 1);
+    let mut seen = 0i64;
+    for (k, c) in composite.iter().enumerate() {
+        if k >= 2 && !c {
+            seen += 1;
+        }
+        counts.push(seen);
+    }
+    counts[n] + counts[n / 2] + counts.len() as i64
+}
+
 pub fn trees() -> i64 {
     enum Tree {
         Leaf,

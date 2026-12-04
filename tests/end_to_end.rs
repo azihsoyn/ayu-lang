@@ -2759,7 +2759,7 @@ test "recv" with Spawn {
     let cases = [
         (
             "fn f(xs: Int) with Spawn { for x in xs { } }",
-            "`for` iterates over a list, a map, a range (`0..n`) or a channel, found Int",
+            "`for` iterates over a list, an array, a map, a range (`0..n`) or a channel, found Int",
         ),
         (
             "fn f(c: Chan[Int]) { for x in c { } }",
@@ -4696,6 +4696,11 @@ fn get(xs: List[Int], i: Int) -> Int = match xs.get(i) {
   None => -1,
 }
 
+fn at(a: Array[Int], i: Int) -> Int = match a.get(i) {
+  Some(v) => v,
+  None => -1,
+}
+
 pub fn main() -> Int {
   let none: List[Int] = Nil
   let xs = [3, 1, 2]
@@ -4709,10 +4714,124 @@ pub fn main() -> Int {
   n = n + xs.enumerate().len() + none.enumerate().len()
   n = n + "a,b,,c".split(",").len() + "".split(",").len() + "ab".split("").len()
   n = n + "añ🐟".chars().len() + "".chars().len()
+  let a = [5, 6].to_array()
+  let empty: Array[Int] = Array.new()
+  n = n + a.len() + at(a, 1) + at(a, 2) + at(a, -1)
+  n = n + a.set(0, 9).len() + a.push(7).len() + a.pop().len() + empty.pop().len()
+  n = n + Array.filled(3, 0).len() + Array.filled(-2, 0).len()
+  n = n + a.map(fn(x: Int) -> Int { x }).len() + a.to_list().len() + empty.to_list().len()
   n
 }
 "#;
     // reverse 3, get 3 + 2 - 3, map 3, append 5, filter 2, zip 2, enumerate 3,
-    // split 4 + 1 + 1, chars 3
-    assert_eq!(call(src, "main", &[]), Some(29));
+    // split 4 + 1 + 1, chars 3; arrays: to_array and get 2 + 6 - 1 - 1, set,
+    // push and pop 2 + 3 + 1 + 0, filled 3 + 0, map and to_list 2 + 2 + 0
+    assert_eq!(call(src, "main", &[]), Some(29 + 19));
+}
+
+#[test]
+fn arrays() {
+    let src = "
+pub fn main() with Stdio {
+  var a: Array[Int] = Array.new()
+  for i in 0..5 {
+    a = a.push(i * i)
+  }
+  let b = a
+  let c = a.set(0, -1)
+  print(\"${a} ${b} ${c}\")
+  print(\"${a.get(4)} ${a.get(5)} ${a.get(-1)} ${a.last()} ${Array.filled(0, 1).pop().len()}\")
+  var sum = 0
+  for x in c {
+    sum = sum + x
+  }
+  print(sum)
+  let words = [\"a\", \"bb\"].to_array()
+  print(\"${words.map(fn(w: String) -> Int { w.len() })} ${words.push(\"c\").to_list()} ${words == [\"a\", \"bb\"].to_array()}\")
+}";
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "[0, 1, 4, 9, 16] [0, 1, 4, 9, 16] [-1, 1, 4, 9, 16]",
+            "Some(16) None None Some(16) 0",
+            "29",
+            "[1, 2] [a, bb, c] true"
+        ]
+    );
+    // An index out of range fails `at`'s contract.
+    let err = run(
+        &wasm("pub fn f() -> Int = Array.filled(2, 7).at(2)"),
+        "f",
+        &[],
+        false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("'array_at' requires 0 <= i && i < a.len()"),
+        "{err}"
+    );
+    let err = compile_err("pub fn f() -> Int = Array.filled(2, 7).raw_get(0)");
+    assert!(err.contains("has no method 'raw_get'"), "{err}");
+}
+
+#[test]
+fn arrays_count_references_and_update_in_place() {
+    let wasm = wasm(&std::fs::read_to_string("tests/data/arrays.ayu").unwrap());
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 10);
+    let (_, pages_large) = run_and_measure(&wasm, "churn", 3_000);
+    // Each round: the changed words (50 - 2 + 7 - 3 - 3), the shared ones
+    // (50), the grid (3), the shared row (20), and 18 and 20 again.
+    assert_eq!(small, 10 * (49 + 50 + 3 + 20 + 18 + 20));
+    assert_eq!(pages_small, pages_large, "memory grew with the rounds");
+    // 400,000 `set`s on an array of 200,000, some as `a.set(j, a.at(j) * 2)`:
+    // in place they take a fraction of a second; copying 80 billion
+    // elements would take minutes.
+    let start = std::time::Instant::now();
+    let (n, _) = run_and_measure(&wasm, "fill", 200_000);
+    assert_eq!(n, 2 * 199_999 + 200_000);
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+}
+
+#[test]
+fn arrays_shared_across_threads() {
+    // Tasks change their own copies of a shared array of strings while the
+    // parent keeps reading it: counts change atomically, and the elements
+    // outlive every copy.
+    let src = r#"
+fn change(a: Array[String], k: Int) -> Int {
+  var b = a
+  var i = 0
+  while i < 50 {
+    b = b.set(i % b.len(), "t${k}-${i}").push("x")
+    i = i + 1
+  }
+  b.fold(0, fn(n: Int, s: String) -> Int { n + s.len() })
+}
+
+pub fn stress(rounds: Int) -> Int with Spawn {
+  var total = 0
+  var r = 0
+  while r < rounds {
+    let a = Array.filled(8, "shared")
+    let t1 = spawn change(a, 1)
+    let t2 = spawn change(a, 2)
+    total = total + a.fold(0, fn(n: Int, s: String) -> Int { n + s.len() })
+    total = total + t1.join() + t2.join()
+    r = r + 1
+  }
+  total
+}
+"#;
+    let wasm = wasm(src);
+    let pages = |rounds: i64| {
+        let (result, host) = run(&wasm, "stress", &[rounds], false).unwrap();
+        (result.unwrap(), host.memory_pages)
+    };
+    let (one, _) = pages(1);
+    let (small, pages_small) = pages(5);
+    let (large, pages_large) = pages(300);
+    assert_eq!((small, large), (5 * one, 300 * one));
+    assert_eq!(pages_small, pages_large, "memory grew with the rounds");
 }

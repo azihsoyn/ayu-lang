@@ -1,0 +1,68 @@
+// A web app
+//
+// The same language draws a page. `import "std/html"` brings in the
+// standard package for it, and its names are used as `html.div`,
+// `html.text`, and so on.
+//
+// An app is three things. The **state** is a value. `update` takes the
+// state and a message, and gives the next state. `view` turns the state into
+// the page, and says which message each button sends. `main` returns
+// `html.app(state, update, view)`, and the page does the rest.
+//
+// `update` and `view` have no `with`: they are pure, so they can be tested
+// without a browser. Only `main` needs `Dom`, the capability to draw.
+//
+// Press **Run**, then use the page under the editor. Add a `Double` button:
+// the compiler will not let `update` forget the new message.
+
+import "std/html"
+
+enum Msg {
+  Inc
+  Dec
+  Reset
+  Typed(String)
+}
+
+struct Model {
+  count: Int
+  name: String
+}
+
+fn update(m: Model, msg: Msg) -> Model =
+  match msg {
+    Inc => Model { count: m.count + 1, name: m.name }
+    Dec => Model { count: m.count - 1, name: m.name }
+    Reset => Model { count: 0, name: m.name }
+    Typed(text) => Model { count: m.count, name: text }
+  }
+
+fn greeting(m: Model) -> String =
+  if m.name.trim() == "" { "Count: ${m.count}" } else { "${m.name.trim()} counted to ${m.count}" }
+
+fn view(m: Model) -> html.Html[Msg] =
+  html.div([], [
+    html.p([], [html.text(greeting(m))]),
+    html.button([html.on_click(Dec)], [html.text("-")]),
+    html.button([html.on_click(Inc)], [html.text("+")]),
+    html.button([html.on_click(Reset)], [html.text("reset")]),
+    html.input([
+      html.value(m.name),
+      html.placeholder("your name"),
+      html.on_input(fn(text: String) -> Msg { Typed(text) }),
+    ]),
+  ])
+
+pub fn main() -> html.App[Model, Msg] with Dom =
+  html.app(Model { count: 0, name: "" }, update, view)
+
+test "counting" {
+  let m = update(update(Model { count: 0, name: "" }, Inc), Inc)
+  assert_eq(m.count, 2)
+  assert_eq(update(m, Reset).count, 0)
+}
+
+test "the greeting uses the name" {
+  let m = update(Model { count: 3, name: "" }, Typed(" Ayu "))
+  assert_eq(greeting(m), "Ayu counted to 3")
+}

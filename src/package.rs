@@ -34,6 +34,7 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
         deps,
         fetcher: Fetcher::from_env(),
         files,
+        text: false,
         done: HashSet::new(),
         stack: Vec::new(),
         items: Vec::new(),
@@ -41,6 +42,28 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
     let sources = read_all(&sources, Span::default())?;
     loader.package("", "", &sources)?;
     crate::budget::check(&loader.items, &loader.deps)?;
+    Ok(Program {
+        imports: Vec::new(),
+        items: loader.items,
+    })
+}
+
+/// Loads a program given as text, which has no directory: it can import the
+/// standard packages, which are built into the compiler, and no others.
+pub fn load_text(src: &str) -> Result<Program, CompileError> {
+    let mut files = Vec::new();
+    let mut loader = Loader {
+        root: PathBuf::new(),
+        modules: Vec::new(),
+        deps: Vec::new(),
+        fetcher: Fetcher::from_env(),
+        files: &mut files,
+        text: true,
+        done: HashSet::new(),
+        stack: Vec::new(),
+        items: Vec::new(),
+    };
+    loader.package("", "", &[(PathBuf::from("<text>"), src.to_string())])?;
     Ok(Program {
         imports: Vec::new(),
         items: loader.items,
@@ -100,6 +123,8 @@ struct Loader<'a> {
     deps: Vec<Dependency>,
     fetcher: Fetcher,
     files: &'a mut Vec<PathBuf>,
+    /// The program was given as text: only standard packages can be imported.
+    text: bool,
     /// Packages already loaded, by import path.
     done: HashSet<String>,
     /// The packages being loaded, outermost first, to report import cycles.
@@ -179,6 +204,12 @@ impl Loader<'_> {
                 .map(|(f, text)| (PathBuf::from(format!("<std>/{name}/{f}")), text.to_string()))
                 .collect();
             return self.package(path, "", &sources);
+        }
+        if self.text {
+            return Err(CompileError::new(
+                at,
+                "a program given as text cannot import packages, except the standard ones (\"std/html\"); compile its file or directory",
+            ));
         }
         let (dir, module) = match module::module_of(path) {
             None if parser::is_remote(path) => {
@@ -338,5 +369,32 @@ fn qualify(item: &mut Item, path: &str) {
                 f.package = path.to_string();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_program_given_as_text_imports_standard_packages_only() {
+        let app = "import \"std/html\"\n\
+                   fn view(n: Int) -> html.Html[Int] = html.text(\"${n}\")\n\
+                   fn update(n: Int, by: Int) -> Int = n + by\n\
+                   pub fn main() -> html.App[Int, Int] with Dom = html.app(0, update, view)\n";
+        let typed = crate::check(app).expect("std/html is built in");
+        // A web app gets the entry the page calls for each event.
+        let wasm = crate::codegen::generate(&typed, crate::codegen::Options::default());
+        assert!(crate::web::is_app(&wasm));
+
+        let fails = |src: &str| crate::check(src).err().expect("an error");
+        let other = fails("import \"lib\"\npub fn main() {}\n");
+        assert!(
+            other.message.contains("cannot import packages, except"),
+            "{other}"
+        );
+        let unknown = fails("import \"std/nothing\"\npub fn main() {}\n");
+        assert!(
+            unknown.message.contains("there is no standard package"),
+            "{unknown}"
+        );
     }
 }

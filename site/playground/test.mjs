@@ -177,3 +177,23 @@ assert.ok(report.startsWith(expected), report);
 assert.match(report, /a spawned task failed: /);
 assert.match(report, /ok    two tasks \(20 schedules\)\n1 passed, 4 failed$/);
 console.log("ok  threads run under the scheduler, and a seed fixes the run");
+
+// A web app is started, and handles events: its buttons are numbered in the
+// order they appear in the page.
+const counter = await play(examples.find((e) => e.name === "counter").source);
+assert.equal(counter.status, "ok", counter.message);
+assert.match(counter.app.html(), /<span> 0 <\/span>/);
+counter.app.dispatch(1);
+counter.app.dispatch(1);
+assert.match(counter.app.html(), /<span> 2 <\/span>/);
+const typed = await play(
+  'import "std/html"\n\nfn view(s: String) -> html.Html[String] =\n  html.div([], [html.input([html.on_input(fn(t: String) -> String { t })]), html.text(s)])\n\nfn update(s: String, typed: String) -> String = typed\n\npub fn main() -> html.App[String, String] with Dom = html.app("", update, view)\n',
+);
+assert.equal(typed.status, "ok", typed.message);
+typed.app.dispatch(0, "ayu");
+assert.match(typed.app.html(), /<\/input>ayu<\/div>$/);
+
+const others = await play('import "util"\n\npub fn main() with Stdio {\n  print(1)\n}\n');
+assert.equal(others.status, "error");
+assert.match(others.message, /except the standard ones/);
+console.log("ok  web apps start and handle events");

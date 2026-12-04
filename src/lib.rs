@@ -52,18 +52,16 @@ pub fn check(src: &str) -> Result<typeck::TProgram, CompileError> {
     check_mode(src, Mode::Build)
 }
 
-/// Parses and type-checks source code. A program given as text cannot
-/// import packages; see [`check_path`].
+/// Parses and type-checks source code. A program given as text can import
+/// the standard packages, which are built into the compiler, and no others;
+/// see [`check_path`].
 pub fn check_mode(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileError> {
     let tokens = lexer::lex(src)?;
     let program = parser::parse(tokens, src)?;
-    if let Some(import) = program.imports.first() {
-        return Err(CompileError::new(
-            import.span,
-            "a program given as text cannot import packages; compile its file or directory",
-        ));
+    if program.imports.is_empty() {
+        return check_program(program, mode);
     }
-    check_program(program, mode)
+    check_program(package::load_text(src)?, mode)
 }
 
 /// Loads the program at `path` (a file, or a directory: the main package)

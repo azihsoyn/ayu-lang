@@ -1,0 +1,34 @@
+// Allocation and reference counting: build and walk complete binary trees.
+enum Tree {
+  Leaf
+  Node(Tree, Tree)
+}
+
+fn make(depth: Int) -> Tree = if depth == 0 { Leaf } else { Node(make(depth - 1), make(depth - 1)) }
+
+fn count(t: Tree) -> Int = match t {
+  Leaf => 1,
+  Node(l, r) => 1 + count(l) + count(r),
+}
+
+pub fn main() -> Int {
+  let max = 20
+  let long_lived = make(max)
+  var total = 0
+  var depth = 4
+  while depth <= max {
+    var i = 0
+    var rounds = 1
+    var d = depth
+    while d < max {
+      rounds = rounds * 2
+      d = d + 1
+    }
+    while i < rounds {
+      total = total + count(make(depth))
+      i = i + 1
+    }
+    depth = depth + 2
+  }
+  total + count(long_lived)
+}

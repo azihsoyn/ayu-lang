@@ -1,0 +1,17 @@
+// Strings: interpolation, concatenation, `split` and `len`.
+pub fn main() -> Int {
+  var total = 0
+  var round = 0
+  while round < 1000 {
+    var line = ""
+    var i = 0
+    while i < 200 {
+      line = line + "w${i * round},"
+      i = i + 1
+    }
+    let parts = line.split(",")
+    total = total + line.len() + parts.len() + parts.fold(0, fn(acc: Int, p: String) -> Int { acc + p.len() })
+    round = round + 1
+  }
+  total
+}

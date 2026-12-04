@@ -1,0 +1,9 @@
+[package]
+name = "ayu-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Benchmarks: Ayu programs against the same algorithms in Rust"
+
+[dependencies]
+ayu-lang = { path = ".." }

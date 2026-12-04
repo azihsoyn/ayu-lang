@@ -41,6 +41,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ayu-bench"
+version = "0.1.0"
+dependencies = [
+ "ayu-lang",
+]
+
+[[package]]
 name = "ayu-lang"
 version = "0.1.0"
 dependencies = [

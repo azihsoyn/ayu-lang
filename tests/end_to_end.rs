@@ -4755,6 +4755,11 @@ fn at(a: Array[Int], i: Int) -> Int = match a.get(i) {
   None => -1,
 }
 
+fn byte(b: Bytes, i: Int) -> Int = match b.get(i) {
+  Some(v) => v,
+  None => -1,
+}
+
 pub fn main() -> Int {
   let none: List[Int] = Nil
   let xs = [3, 1, 2]
@@ -4774,13 +4779,17 @@ pub fn main() -> Int {
   n = n + a.set(0, 9).len() + a.push(7).len() + a.pop().len() + empty.pop().len()
   n = n + Array.filled(3, 0).len() + Array.filled(-2, 0).len()
   n = n + a.map(fn(x: Int) -> Int { x }).len() + a.to_list().len() + empty.to_list().len()
+  let b = "ab".to_bytes()
+  n = n + byte(b, 1) + byte(b, 2) + Bytes.filled(2, 7).len() + Bytes.filled(-1, 7).len()
+  n = n + b.slice(1, 9).len() + b.slice(2, 1).len() + b.concat(b).len() + b.to_list().len()
   n
 }
 "#;
     // reverse 3, get 3 + 2 - 3, map 3, append 5, filter 2, zip 2, enumerate 3,
     // split 4 + 1 + 1, chars 3; arrays: to_array and get 2 + 6 - 1 - 1, set,
-    // push and pop 2 + 3 + 1 + 0, filled 3 + 0, map and to_list 2 + 2 + 0
-    assert_eq!(call(src, "main", &[]), Some(29 + 19));
+    // push and pop 2 + 3 + 1 + 0, filled 3 + 0, map and to_list 2 + 2 + 0;
+    // bytes: get 98 - 1, filled 2 + 0, slice 1 + 0, concat 4, to_list 2
+    assert_eq!(call(src, "main", &[]), Some(29 + 19 + 106));
 }
 
 #[test]
@@ -4925,4 +4934,120 @@ pub fn main() -> Int = sum((0..2000).to_list())
         "{err}"
     );
     assert!(err.contains("compute it once before the loop"), "{err}");
+}
+
+#[test]
+fn bytes() {
+    let src = r#"
+fn show(o: Option[String]) -> String = match o {
+  Some(s) => "Some(${s})",
+  None => "None",
+}
+
+pub fn main() with Stdio {
+  let b = "héllo, 鮎🐟".to_bytes()
+  print("${b.len()} ${b.slice(0, 3)} ${b.slice(-5, 1)} ${b.slice(20, 30).len()}")
+  print("${show(b.decode_utf8())} ${show(b.slice(0, 2).decode_utf8())}")
+  var c = Bytes.new()
+  for x in "abc".to_bytes() {
+    c = c.push(x + 1)
+  }
+  let d = c
+  c = c.set(0, 65)
+  print("${show(c.decode_utf8())} ${show(d.decode_utf8())} ${c == "Acd".to_bytes()}")
+  print("${c.get(5)} ${c.get(1)} ${c.at(2)} ${Bytes.filled(2, 255)} ${c.to_list().len()}")
+  print("${show(c.concat("!".to_bytes()).pop().decode_utf8())} ${c.fold(0, fn(a: Int, x: Int) -> Int { a + x })}")
+  // Not UTF-8: overlong, a surrogate, a lone continuation, cut short, too large.
+  let bad = [[192, 128], [237, 160, 128], [128], [226, 130], [244, 144, 128, 128]]
+  for xs in bad {
+    var e = Bytes.new()
+    for x in xs {
+      e = e.push(x)
+    }
+    print(show(e.decode_utf8()))
+  }
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "15 [104, 195, 169] [104] 0",
+            "Some(héllo, 鮎🐟) None",
+            "Some(Acd) Some(bcd) true",
+            "None Some(99) 100 [255, 255] 3",
+            "Some(Acd) 264",
+            "None",
+            "None",
+            "None",
+            "None",
+            "None",
+        ]
+    );
+    // A value that is not a byte fails `set` or `push`; an index out of
+    // range fails `at`.
+    for (body, want) in [
+        (
+            "Bytes.filled(2, 0).set(0, 256).len()",
+            "'set' requires 0 <= index < len() && 0 <= byte <= 255",
+        ),
+        (
+            "Bytes.new().push(-1).len()",
+            "'push' requires 0 <= byte <= 255",
+        ),
+        (
+            "\"ab\".to_bytes().at(2)",
+            "'at' requires 0 <= index < len()",
+        ),
+    ] {
+        let err = run(
+            &wasm(&format!("pub fn f() -> Int = {body}")),
+            "f",
+            &[],
+            false,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains(want), "{body}: {err}");
+    }
+}
+
+#[test]
+fn bytes_count_references_and_update_in_place() {
+    let src = "
+pub fn churn(rounds: Int) -> Int {
+  var sum = 0
+  var r = 0
+  while r < rounds {
+    var b = \"some text, ${r}\".to_bytes()
+    let kept = b
+    b = b.set(0, 83).push(33).concat(kept)
+    sum = sum + b.len() + kept.slice(1, 4).len()
+    sum = sum + match b.decode_utf8() {
+      Some(s) => s.len(),
+      None => 0,
+    }
+    r = r + 1
+  }
+  sum
+}
+
+pub fn fill(n: Int) -> Int {
+  var b = Bytes.filled(n, 0)
+  var i = 0
+  while i < n {
+    b = b.set(i, (b.at(i) + i) % 256)
+    i = i + 1
+  }
+  b.at(n - 1) + b.len()
+}
+";
+    let wasm = wasm(src);
+    let (_, pages_small) = run_and_measure(&wasm, "churn", 10);
+    let (_, pages_large) = run_and_measure(&wasm, "churn", 3_000);
+    assert_eq!(pages_small, pages_large, "memory grew with the rounds");
+    let start = std::time::Instant::now();
+    let (n, _) = run_and_measure(&wasm, "fill", 300_000);
+    assert_eq!(n, 299_999 % 256 + 300_000);
+    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
 }

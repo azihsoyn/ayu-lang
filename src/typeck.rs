@@ -53,7 +53,8 @@ pub enum AdtKind {
     /// A host resource: `Listener` or `Conn`. Values are handles (i32),
     /// closed explicitly, not reference counted.
     Handle,
-    /// The builtin `Array[T]`: `[0] len | [4] capacity | [8..] slots`.
+    /// The builtin `Array[T]`: `[0] len | [4] capacity | [8..] slots`, and
+    /// `Bytes`, whose slots are one byte each.
     Array,
 }
 
@@ -71,6 +72,8 @@ pub const CONN: usize = 4;
 pub const RESULT: usize = 5;
 /// The index of the built-in `Array[T]`.
 pub const ARRAY: usize = 6;
+/// The index of the built-in `Bytes`: an array of bytes, one byte each.
+pub const BYTES: usize = 7;
 /// The largest channel capacity.
 pub const MAX_CHAN_CAPACITY: i64 = 1 << 24;
 
@@ -591,10 +594,16 @@ pub enum ArrayOp {
     Get(u32),
     /// `(a, i, x) -> Array[T]`.
     Set(u32),
-    /// `(a, x) -> Array[T]`, one longer.
-    Push,
+    /// `(a, x) -> Array[T]`, one longer. For `Bytes`, `x` must be a byte,
+    /// or the site fails.
+    Push(u32),
     /// `(a) -> Array[T]` without its last element (unchanged when empty).
     Pop,
+    /// `(s: String) -> Bytes`: its UTF-8 bytes.
+    FromString,
+    /// `(b: Bytes) -> String`, its bytes as they are: the prelude checks
+    /// that they are UTF-8 first (`decode_utf8`).
+    RawString,
 }
 
 /// The string helpers behind `String` methods. `find` and `to_int`, which
@@ -1467,6 +1476,12 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         params: vec!["T".to_string()],
         kind: AdtKind::Array,
     });
+    g.type_names.insert("Bytes".to_string(), BYTES);
+    g.adts.push(AdtDef {
+        name: "Bytes".to_string(),
+        params: Vec::new(),
+        kind: AdtKind::Array,
+    });
 
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
@@ -1513,6 +1528,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 | "Listener"
                 | "Conn"
                 | "Array"
+                | "Bytes"
         ) {
             let builtin = match name.as_str() {
                 "Option" => " (`enum Option[T] { None, Some(T) }`)",
@@ -2817,6 +2833,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             TyKind::Adt(a, _) => match self.g.adts[*a].name.as_str() {
                 "List" => Some(("list", ty)),
                 "Array" if *a == ARRAY => Some(("array", ty)),
+                "Bytes" if *a == BYTES => Some(("array", ty)),
                 "Map" => Some(("map", ty)),
                 "Range" => Some(("range", ty)),
                 _ => None,
@@ -3417,9 +3434,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// `obj.method(args)` as a call of the prelude function `name(obj, args)`.
-    /// `a.method(args)` on an `Array[T]`: `len()`, the primitives (in the
-    /// prelude as `raw_get` and the like, and as `?get` in the loops the type
-    /// checker writes), or the prelude's `array_<method>`.
+    /// `a.method(args)` on an `Array[T]` or `Bytes` (whose elements are
+    /// `Int`s that must be bytes): `len()`, the primitives (in the prelude as
+    /// `raw_get` and the like, and as `?get` in the loops the type checker
+    /// writes), or the prelude's `array_<method>` (`bytes_<method>`).
     fn array_method(
         &mut self,
         obj: TExpr,
@@ -3429,12 +3447,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         args: &[Expr],
         span: Span,
     ) -> Result<TExpr, CompileError> {
+        let bytes = matches!(self.types.kind(ty), TyKind::Adt(a, _) if *a == BYTES);
         let primitive = match method {
             "len" | "at" | "set" | "push" | "pop" => method,
             _ if method.starts_with('?') => method,
             _ if self.decl.prelude => match method.strip_prefix("raw_") {
                 Some("get") => "?get",
                 Some("set") => "?set",
+                Some("push") => "?push",
+                Some("pop") => "?pop",
                 Some(m) => m,
                 None => "",
             },
@@ -3442,38 +3463,51 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         // `at` and `set` check their index against a `requires` site of
         // their own; the raw forms only trap.
-        let mut site = |name: &str| {
-            let text = "0 <= index < len()";
-            self.sites.id(SiteKind::Requires, name, text, span)
-        };
+        // `at` and `set` check their index against a `requires` site of
+        // their own, and for `Bytes`, `set` and `push` check the byte; the
+        // raw forms only trap.
+        let mut site = |name: &str, text: &str| self.sites.id(SiteKind::Requires, name, text, span);
         let op = match primitive {
             "len" => Some(ArrayOp::Len),
-            "at" => Some(ArrayOp::Get(site("at"))),
-            "set" => Some(ArrayOp::Set(site("set"))),
+            "at" => Some(ArrayOp::Get(site("at", "0 <= index < len()"))),
+            "set" if bytes => Some(ArrayOp::Set(site(
+                "set",
+                "0 <= index < len() && 0 <= byte <= 255",
+            ))),
+            "set" => Some(ArrayOp::Set(site("set", "0 <= index < len()"))),
             "?get" => Some(ArrayOp::Get(0)),
             "?set" => Some(ArrayOp::Set(0)),
-            "push" => Some(ArrayOp::Push),
-            "pop" => Some(ArrayOp::Pop),
+            "push" if bytes => Some(ArrayOp::Push(site("push", "0 <= byte <= 255"))),
+            "push" | "?push" => Some(ArrayOp::Push(0)),
+            "pop" | "?pop" => Some(ArrayOp::Pop),
+            "string" if bytes => Some(ArrayOp::RawString),
             _ => None,
         };
         let Some(op) = op else {
-            let name = format!("array_{method}");
+            let prefix = if bytes { "bytes" } else { "array" };
+            let name = format!("{prefix}_{method}");
             if self.prelude_fn(&name).is_some() {
                 return self.prelude_method(&name, obj, method, args, span);
             }
             let n = self.name(ty);
+            let has = if bytes {
+                "len(), get(i), at(i), set(i, b), push(b), pop(), slice(from, to), concat(other), decode_utf8(), fold(init, f) and to_list()"
+            } else {
+                "len(), get(i), at(i), set(i, x), push(x), pop(), last(), is_empty(), map(f), fold(init, f) and to_list()"
+            };
             return self.err(
                 span,
-                format!("type {n} has no method '{method}'; it has len(), get(i), at(i), set(i, x), push(x), pop(), last(), is_empty(), map(f), fold(init, f) and to_list()"),
+                format!("type {n} has no method '{method}'; it has {has}"),
             );
         };
         let (params, ret): (Vec<Ty>, Ty) = match op {
             ArrayOp::Len => (vec![], Types::INT),
             ArrayOp::Get(_) => (vec![Types::INT], elem),
             ArrayOp::Set(_) => (vec![Types::INT, elem], ty),
-            ArrayOp::Push => (vec![elem], ty),
+            ArrayOp::Push(_) => (vec![elem], ty),
             ArrayOp::Pop => (vec![], ty),
-            ArrayOp::New => unreachable!("not a method"),
+            ArrayOp::RawString => (vec![], Types::STRING),
+            ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
         };
         let mut all = vec![obj];
         all.extend(self.args(method, &params, args, span)?);
@@ -3481,8 +3515,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Len => vec![],
             ArrayOp::Get(_) => vec![ty, Types::INT],
             ArrayOp::Set(_) => vec![ty, Types::INT, elem],
-            ArrayOp::Push => vec![ty, elem],
-            ArrayOp::Pop | ArrayOp::New => vec![ty],
+            ArrayOp::Push(_) => vec![ty, elem],
+            ArrayOp::RawString => vec![ty, Types::STRING],
+            ArrayOp::Pop | ArrayOp::New | ArrayOp::FromString => vec![ty],
         };
         let tmps = tmp_types
             .into_iter()
@@ -3495,9 +3530,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
-    /// `Array.new()`, `Array.with_capacity(n)` and `Array.filled(n, x)`.
+    /// `Array.new()`, `Array.with_capacity(n)` and `Array.filled(n, x)`, and
+    /// the same of `Bytes`.
     fn array_assoc(
         &mut self,
+        adt: usize,
         method: &str,
         args: &[Expr],
         span: Span,
@@ -3513,21 +3550,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             "with_capacity" => self.args(method, &[Types::INT], args, span)?.remove(0),
             "filled" => {
+                let name = if adt == BYTES {
+                    "bytes_filled"
+                } else {
+                    "array_filled"
+                };
                 let call = Expr {
-                    kind: ExprKind::Call("array_filled".into(), args.to_vec()),
+                    kind: ExprKind::Call(name.into(), args.to_vec()),
                     span,
                 };
                 return self.expr(&call);
             }
             _ => {
+                let n = &self.g.adts[adt].name;
                 return self.err(
                     span,
-                    format!("`Array` has no function '{method}'; it has new(), with_capacity(n) and filled(n, x)"),
+                    format!("`{n}` has no function '{method}'; it has new(), with_capacity(n) and filled(n, x)"),
                 );
             }
         };
-        let elem = self.fresh();
-        let ty = self.types.intern(TyKind::Adt(ARRAY, vec![elem]));
+        let ty = if adt == BYTES {
+            self.types.intern(TyKind::Adt(BYTES, Vec::new()))
+        } else {
+            let elem = self.fresh();
+            self.types.intern(TyKind::Adt(ARRAY, vec![elem]))
+        };
         Ok(TExpr {
             kind: TExprKind::ArrayOp(ArrayOp::New, vec![capacity], Vec::new()),
             ty,
@@ -4100,10 +4147,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 )
             }
             ExprKind::Method(obj, method, args)
-                if matches!(&obj.kind, ExprKind::Ctor(t, none) if t == "Array" && none.is_empty())
-                    && find(&self.g.type_names, &self.decl.package, "Array") == Some(&ARRAY) =>
+                if let ExprKind::Ctor(t, none) = &obj.kind
+                    && none.is_empty()
+                    && let Some(&adt) = find(&self.g.type_names, &self.decl.package, t)
+                    && (adt == ARRAY || adt == BYTES) =>
             {
-                return self.array_assoc(method, args, span);
+                return self.array_assoc(adt, method, args, span);
             }
             ExprKind::Method(obj, method, args)
                 if let ExprKind::Ctor(type_name, none) = &obj.kind
@@ -4225,6 +4274,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         let e = self.stringify(obj, span)?;
                         return Ok(e);
                     }
+                    "to_bytes" if oty == Types::STRING => {
+                        self.args(method, &[], args, span)?;
+                        let bytes = self.types.intern(TyKind::Adt(BYTES, Vec::new()));
+                        let tmps = vec![
+                            self.new_local(Types::STRING, None, span),
+                            self.new_local(bytes, None, span),
+                        ];
+                        return Ok(TExpr {
+                            kind: TExprKind::ArrayOp(ArrayOp::FromString, vec![obj], tmps),
+                            ty: bytes,
+                            span,
+                        });
+                    }
                     "len" if oty == Types::STRING => {
                         self.args("len", &[], args, span)?;
                         return Ok(TExpr {
@@ -4253,7 +4315,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     _ if primitive => {
                         let n = self.name(oty);
                         let has = if oty == Types::STRING {
-                            "len(), find(s), contains(s), starts_with(s), ends_with(s), slice(from, to), split(sep), trim(), chars(), to_int() and to_string()"
+                            "len(), find(s), contains(s), starts_with(s), ends_with(s), slice(from, to), split(sep), trim(), chars(), to_bytes(), to_int() and to_string()"
                         } else if oty == Types::FLOAT {
                             "to_int(), floor(), ceil(), trunc(), round(), sqrt(), abs(), min(y), max(y) and to_string()"
                         } else if oty == Types::INT {
@@ -4304,6 +4366,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     && a == ARRAY
                 {
                     return self.array_method(obj, oty, targs[0], method, args, span);
+                }
+                if let TyKind::Adt(a, _) = self.types.kind(oty)
+                    && *a == BYTES
+                {
+                    return self.array_method(obj, oty, Types::INT, method, args, span);
                 }
                 if let TyKind::Adt(a, _) = self.types.kind(oty)
                     && self.g.adts[*a].name == "List"

@@ -43,7 +43,8 @@ use std::process::{Command, Stdio};
 use crate::ast::{BinOp, UnOp};
 use crate::error::Span;
 use crate::typeck::{
-    ARRAY, AdtKind, ArrayOp, Callee, SLOT, SiteKind, TArm, TExpr, TExprKind, TFunc, TPat, TProgram,
+    ARRAY, AdtKind, ArrayOp, BYTES, Callee, SLOT, SiteKind, TArm, TExpr, TExprKind, TFunc, TPat,
+    TProgram,
 };
 use crate::types::{Ty, TyKind, Types};
 
@@ -380,10 +381,12 @@ impl<'p> Cx<'p> {
         }
     }
 
-    /// The element type of an `Array[T]`.
+    /// The element type of an `Array[T]`; `Bytes` is an array of `Int`s
+    /// that are bytes.
     fn array_elem(&self, ty: Ty) -> Option<Ty> {
         match self.types.borrow().kind(ty) {
             TyKind::Adt(a, args) if *a == ARRAY => Some(args[0]),
+            TyKind::Adt(a, _) if *a == BYTES => Some(Types::INT),
             _ => None,
         }
     }
@@ -407,10 +410,16 @@ impl<'p> Cx<'p> {
             returns.extend(v.returns);
             terms.push(v.term);
         }
-        let arr_ty = if op == ArrayOp::New { ty } else { args[0].ty };
+        let arr_ty = if matches!(op, ArrayOp::New | ArrayOp::FromString) {
+            ty
+        } else {
+            args[0].ty
+        };
         let sort = self.sort(arr_ty).ok_or("arrays")?;
         let elem = self.array_elem(arr_ty).ok_or("arrays")?;
         let elem_sort = self.field_sort(elem);
+        let bytes = matches!(self.types.borrow().kind(arr_ty), TyKind::Adt(a, _) if *a == BYTES);
+        let byte = |v: &str| format!("(and (<= 0 {v}) (<= {v} 255))");
         let a = match op {
             ArrayOp::New => String::new(),
             _ => self.need(terms[0].clone(), &args[0])?,
@@ -419,10 +428,17 @@ impl<'p> Cx<'p> {
         let elems = format!("({sort}_0_1 {a})");
         let mk = |len: String, elems: String| format!("({sort}_0 {len} {elems})");
         let value = |k: usize| terms[k].clone().unwrap_or_else(|| "unit".into());
-        // The index check of `at` and `set`; past it, the index was in range.
+        // The index check of `at` and `set` (and for `Bytes`, the byte check
+        // of `set` and `push`); past it, they held.
         let check = |cx: &mut Self, site: u32, k: usize| -> Result<String, Unsupported> {
             let i = cx.need(terms[k].clone(), &args[k])?;
-            let cond = format!("(and (<= 0 {i}) (< {i} {len}))");
+            let mut cond = format!("(and (<= 0 {i}) (< {i} {len}))");
+            if bytes && op == ArrayOp::Set(site) {
+                cond = format!("(and {cond} {})", byte(&value(2)));
+            }
+            if bytes && op == ArrayOp::Push(site) {
+                cond = byte(&i);
+            }
             if site != 0 && !cx.in_contract {
                 let s = &cx.prog.sites[site as usize - 1];
                 let what = format!("'{}' requires {}", s.func, s.text);
@@ -451,16 +467,34 @@ impl<'p> Cx<'p> {
                 if let Some(b) = bounds(&es, &c) {
                     self.facts.push(b);
                 }
+                if bytes {
+                    self.facts.push(byte(&c));
+                }
                 c
             }
             ArrayOp::Set(site) => {
                 let i = check(self, site, 1)?;
                 mk(len.clone(), format!("(store {elems} {i} {})", value(2)))
             }
-            ArrayOp::Push => mk(
-                format!("(+ {len} 1)"),
-                format!("(store {elems} {len} {})", value(1)),
-            ),
+            ArrayOp::Push(site) => {
+                if bytes {
+                    check(self, site, 1)?;
+                }
+                mk(
+                    format!("(+ {len} 1)"),
+                    format!("(store {elems} {len} {})", value(1)),
+                )
+            }
+            // A string's UTF-8 bytes: as many as its byte length.
+            ArrayOp::FromString => {
+                let any = self.declare(&format!("(Array Int {elem_sort})"));
+                mk(byte_len(&a), any)
+            }
+            ArrayOp::RawString => {
+                let s = self.new_const(STRING);
+                self.facts.push(format!("(= {} {len})", byte_len(&s)));
+                s
+            }
             ArrayOp::Pop => format!(
                 "(ite (> {len} 0) {} {a})",
                 mk(format!("(- {len} 1)"), elems.clone())

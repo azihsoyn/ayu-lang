@@ -7,14 +7,21 @@
 // `json.read` has no argument that says what to read. The type its result is
 // used as decides: here, the `List[Todo]` that `load` returns.
 //
+// A type says how it is read and written where it is declared, with `@json`:
+// `name` gives a field another name in the JSON, and `strict` refuses the
+// keys that are not fields (without it they are left unread).
+//
 // Reading gives a `Result`, and its error says where the text did not fit.
 // Run the program, then try the Test button: the second test reads text
-// whose third todo has a `done` that is not a Bool.
+// whose third todo has a `done` that is not a Bool, and the third a todo
+// with a key that `Todo` does not have.
 
 import "std/json"
 
+@json(strict)
 struct Todo derives Eq, Show, Json {
   id: Int
+  @json(name: "title")
   text: String
   done: Bool
   note: Option[String]
@@ -28,11 +35,11 @@ pub fn main() with Stdio {
   print(json.write([milk, call]))
   print(json.pretty(call))
 
-  match load("[{\"id\": 3, \"text\": \"sleep\", \"done\": false}]") {
+  match load("[{\"id\": 3, \"title\": \"sleep\", \"done\": false}]") {
     Ok(read) => print("read: ${read}")
     Err(e) => print("not read: ${e}")
   }
-  match load("[{\"id\": 3, \"text\": \"sleep\", \"done\": \"soon\"}]") {
+  match load("[{\"id\": 3, \"title\": \"sleep\", \"done\": \"soon\"}]") {
     Ok(read) => print("read: ${read}")
     Err(e) => print("not read: ${e}")
   }
@@ -44,6 +51,11 @@ test "what is written reads back" {
 }
 
 test "an error says where" {
-  let text = "[{\"id\": 1, \"text\": \"a\", \"done\": true}, {\"id\": 2, \"text\": \"b\", \"done\": true}, {\"id\": 3, \"text\": \"c\", \"done\": 0}]"
+  let text = "[{\"id\": 1, \"title\": \"a\", \"done\": true}, {\"id\": 2, \"title\": \"b\", \"done\": true}, {\"id\": 3, \"title\": \"c\", \"done\": 0}]"
   assert_eq(load(text), Err(json.Error { path: "[2].done", message: "expected a Bool, found 0" }))
+}
+
+test "a strict type refuses a key it does not have" {
+  let text = "[{\"id\": 1, \"title\": \"a\", \"done\": true, \"colour\": \"red\"}]"
+  assert_eq(load(text), Err(json.Error { path: "[0].colour", message: "not a field of Todo" }))
 }

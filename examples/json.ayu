@@ -288,3 +288,31 @@ test "derived readers say where and what" {
   let bare: Result[Shape, json.Error] = json.read("\"Dot\"")
   assert_eq(why(bare), "expected an object, found \"Dot\"")
 }
+
+// A type says how it is read and written where it is declared: a field or a
+// constructor under another name, and a struct that refuses the keys it does
+// not know.
+@json(strict)
+struct Event derives Eq, Show, Json {
+  id: Int
+  @json(name: "created_at")
+  created: String
+  status: Status
+}
+
+enum Status derives Eq, Show, Json {
+  @json(name: "in_progress")
+  InProgress
+  Done
+}
+
+test "names in the JSON, and a strict type" {
+  let event = Event { id: 1, created: "2026-01-02", status: InProgress }
+  let text = json.write(event)
+  assert_eq(text, "{\"id\":1,\"created_at\":\"2026-01-02\",\"status\":\"in_progress\"}")
+  assert_eq(json.read(text), Ok(event))
+  let extra: Result[List[Event], json.Error] = json.read("[{\"id\": 1, \"created_at\": \"\", \"status\": \"Done\", \"colour\": 2}]")
+  assert_eq(why(extra), "[0].colour: not a field of Event")
+  let own: Result[Event, json.Error] = json.read("{\"id\": 1, \"created_at\": \"\", \"status\": \"InProgress\"}")
+  assert_eq(why(own), "status: expected \"in_progress\" or \"Done\", found \"InProgress\"")
+}

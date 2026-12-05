@@ -286,9 +286,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
 - *(later)* Trait objects; supertraits; associated types; `Hash`.
 
-**Attributes** *(implemented, except what `@json` says, which `derives Json` does not read
-yet: §13.6)*. An attribute says
-something about the declaration that follows it, for the compiler or for a derive to read:
+**Attributes** *(implemented)*. An attribute says something about the declaration that
+follows it, for the compiler or for a derive to read:
 
 ```
 @json(strict)
@@ -1856,6 +1855,41 @@ enum Shape derives Json { Dot, Circle(Float), Rect(Float, Float), Label(text: St
 - `Json` is the trait of this package, so the file imports `std/json`, under any name;
   without the import, `derives Json` is an error that says so.
 
+**Choices are made on the type, not at the call.** `json.read` takes no options: a type
+that derives `Json` says how it is read and written where it is declared, with the
+attribute `@json` (§4, attributes).
+
+```
+@json(strict)
+struct Todo derives Json {
+  id: Int
+  @json(name: "created_at")
+  created: String
+}
+
+enum Status derives Json {
+  @json(name: "in_progress")
+  InProgress
+  Done
+}
+```
+
+| Written | Before | Says |
+| --- | --- | --- |
+| `@json(name: "created_at")` | a field, or a constructor | its name in the JSON, in place of the one in Ayu, both read and written |
+| `@json(strict)` | a struct | a key that is not one of the fields is an error: `todos[0].colour: not a field of Todo` |
+
+- A name is any string without control characters; it need not be an identifier.
+- With `name`, the name in Ayu is no longer read: `created` in the JSON is not the
+  field `created`, and under `strict` it is an error like any other unknown key.
+- Two fields of a struct, or two constructors of an enum, with the same name in the JSON
+  are an error where the type is declared.
+- Anything else in `@json` is an error: an argument it does not take, `strict` with a
+  value or before an enum (which already refuses a constructor it does not have), `name`
+  without a string.
+- An impl written by hand reads no attributes, so `@json` in a type without
+  `derives Json` is an error.
+
 Or by implementing the trait, for JSON of another shape: what the type is as a JSON
 value, and how it is read from one.
 
@@ -1897,6 +1931,8 @@ impl json.Json for Todo {
     the array if it has exactly `n` items. `json.inside(name, result)` adds a field's name
     to where an error is, for a field that is read in steps:
     `json.inside("size", size.nth(0))?`.
+  - `v.only(names, of)` is the object if every key is one of `names`, and otherwise the
+    error of a strict type named `of`: what `@json(strict)` reads first.
 - **An error says where.** `json.Error` has a `path` and a `message`, and shows as
   `todos[0].tags[1]: expected a String, found 2`. Each reader adds the field or the index
   it was reading as the error passes through it. Text that is not JSON is an error with
@@ -1922,7 +1958,7 @@ understand one text differently, since what is accepted cannot be taken back lat
 | `1.0` or `1e2`, read as an `Int` | an error. An `Int` is read as a `Float` (`20` is `20.0`) |
 | `null`, read as anything but an `Option` | an error. So a NaN, which is written as `null`, is not read back as a `Float` |
 | `null`, read as an `Option[Option[T]]` | `None`: `Some(None)` is written as `null` too, and is not told apart |
-| a field the reader does not ask for | left unread |
+| a field the reader does not ask for | left unread; an error for a type that is `@json(strict)` |
 
 **What is written.** Strings escape only what JSON requires (`"`, `\` and the characters
 below U+0020). An `Int` is written as it is, whatever its size: a reader in JavaScript
@@ -1937,22 +1973,9 @@ of an array or an object, only on how deep they nest.
 
 **The plan from here** *(planned)*.
 
-- **Choices are made on the type, not at the call.** `json.read` takes no options: a type
-  says how it is read and written where it is declared, with the attribute `@json` (§4,
-  attributes). The first two:
-
-  | Written | Before | Says |
-  | --- | --- | --- |
-  | `@json(name: "created_at")` | a field, or a constructor | its name in the JSON, in place of the one in Ayu, both read and written |
-  | `@json(strict)` | a struct | a key that is not one of the fields is an error (`todos[0].colour: not a field of Todo`) |
-
-  - Two fields of a struct, or two constructors of an enum, with the same name in the
-    JSON are an error where the type is declared.
-  - An impl written by hand reads no attributes, so `@json` in a type without
-    `derives Json` is an error.
-  - Later, as they are needed: leaving a `None` out when written, one rule for the names
-    of every field (`snake_case`, `camelCase`), and both for the named values of a
-    constructor, which are written on one line today.
+- **More that a type can say with `@json`**, as it is needed: leaving a `None` out when
+  written, one rule for the names of every field (`snake_case`, `camelCase`), and both
+  for the named values of a constructor, which are written on one line today.
 - **Speed.** `to_json` and `from_json` go through a `Value`, which is the easy thing to
   write by hand and not the fastest to run. The trait can later gain functions that write
   straight to text and read straight from it, with defaults that go through the `Value`:

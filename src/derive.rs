@@ -84,15 +84,103 @@ fn json_omits(attrs: &[Attribute], ty: &TypeExpr) -> Result<bool, CompileError> 
     Ok(false)
 }
 
+/// The rules for the names of a type's fields or constructors in the JSON.
+const RULES: [&str; 5] = [
+    "camelCase",
+    "PascalCase",
+    "snake_case",
+    "kebab-case",
+    "SCREAMING_SNAKE_CASE",
+];
+
+/// The rule a type's `@json(names: "...")` gives, with the argument.
+fn json_rule(attrs: &[Attribute]) -> Result<Option<(&str, &AttrArg)>, CompileError> {
+    for arg in json_args(attrs)? {
+        if arg.name != "names" {
+            continue;
+        }
+        return match &arg.value {
+            Some(AttrValue::Str(rule)) if RULES.contains(&rule.as_str()) => {
+                Ok(Some((rule.as_str(), arg)))
+            }
+            _ => Err(CompileError::new(
+                arg.span,
+                "`names` takes a rule: \"camelCase\", \"PascalCase\", \"snake_case\", \"kebab-case\" or \"SCREAMING_SNAKE_CASE\"",
+            )),
+        };
+    }
+    Ok(None)
+}
+
+/// A name of Ayu, `created_at` or `InProgress`, by a rule of `RULES`.
+///
+/// Its words are what `_` separates and what an upper-case letter starts,
+/// after a lower-case letter or a digit, or before a lower-case letter
+/// (`HTTPServer` is `HTTP` and `Server`). Only ASCII letters have a case
+/// here; the rest of a name is kept as it is.
+fn cased(own: &str, rule: &str) -> String {
+    let bytes = own.as_bytes();
+    let between: &[u8] = match rule {
+        "snake_case" | "SCREAMING_SNAKE_CASE" => b"_",
+        "kebab-case" => b"-",
+        _ => b"",
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let mut words = 0;
+    let mut pending = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'_' {
+            pending = true;
+            continue;
+        }
+        let before = if i > 0 { bytes[i - 1] } else { 0 };
+        let after = bytes.get(i + 1).copied().unwrap_or(0);
+        let starts = words == 0
+            || pending
+            || (b.is_ascii_uppercase()
+                && (before.is_ascii_lowercase()
+                    || before.is_ascii_digit()
+                    || (before.is_ascii_uppercase() && after.is_ascii_lowercase())));
+        pending = false;
+        if starts {
+            if words > 0 {
+                out.extend_from_slice(between);
+            }
+            words += 1;
+        }
+        let upper = match rule {
+            "SCREAMING_SNAKE_CASE" => true,
+            "PascalCase" => starts,
+            "camelCase" => starts && words > 1,
+            _ => false,
+        };
+        out.push(if upper {
+            b.to_ascii_uppercase()
+        } else {
+            b.to_ascii_lowercase()
+        });
+    }
+    if out.is_empty() {
+        return own.to_string();
+    }
+    // (Only ASCII bytes were changed, and added.)
+    String::from_utf8(out).unwrap_or_else(|_| own.to_string())
+}
+
 /// The name in the JSON of a field or a constructor: the one its
-/// `@json(name: "...")` gives, or its own. With the argument that gave it.
+/// `@json(name: "...")` gives, or its own, by the type's rule if it has one.
+/// With the argument that gave it.
 fn json_name<'a>(
     attrs: &'a [Attribute],
     own: &str,
     what: &str,
+    rule: Option<(&str, &'a AttrArg)>,
 ) -> Result<(String, Option<&'a AttrArg>), CompileError> {
     let field = what == "a field";
-    let mut name = (own.to_string(), None);
+    let mut name = match rule {
+        Some((rule, arg)) => (cased(own, rule), Some(arg)),
+        None => (own.to_string(), None),
+    };
     for arg in json_args(attrs)? {
         if field && arg.name == "omit_none" {
             continue;
@@ -130,14 +218,16 @@ fn json_names<'a>(
     of: impl Iterator<Item = (&'a str, &'a [Attribute])>,
     what: &str,
     plural: &str,
+    rule: Option<(&str, &'a AttrArg)>,
 ) -> Result<Vec<String>, CompileError> {
     let mut seen: Vec<(String, &str, Option<&AttrArg>)> = Vec::new();
     for (own, attrs) in of {
-        let (name, arg) = json_name(attrs, own, what)?;
+        let (name, arg) = json_name(attrs, own, what, rule)?;
         if let Some((_, other, first)) = seen.iter().find(|(n, _, _)| *n == name) {
-            // The error is at the later of the two that was renamed. Two with
-            // the same name in Ayu are the type checker's to report, whether
-            // or not the type derives `Json`.
+            // The error is at the later of the two that was renamed, or at
+            // the rule that renamed them. Two with the same name in Ayu are
+            // the type checker's to report, whether or not the type derives
+            // `Json`.
             if let Some(renamed) = arg.or(*first) {
                 return Err(CompileError::new(
                     renamed.span,
@@ -150,16 +240,19 @@ fn json_names<'a>(
     Ok(seen.into_iter().map(|(name, _, _)| name).collect())
 }
 
-/// What the `@json` of a type says: `strict`, and `omit_none` for all its
-/// fields. A struct's may say them, and an enum's nothing.
+/// What the `@json` of a type says, but for `names` (see `json_rule`):
+/// `strict`, and `omit_none` for all its fields. A struct's may say them.
 fn json_of_type(attrs: &[Attribute], is_struct: bool) -> Result<(bool, bool), CompileError> {
     let (mut strict, mut omit) = (false, false);
     for arg in json_args(attrs)? {
+        if arg.name == "names" {
+            continue;
+        }
         let message = if arg.name != "strict" && arg.name != "omit_none" {
             let (kind, takes) = if is_struct {
-                ("a struct", "`strict` and `omit_none`")
+                ("a struct", "`strict`, `omit_none` and `names: \"...\"`")
             } else {
-                ("an enum", "nothing")
+                ("an enum", "`names: \"...\"`")
             };
             format!(
                 "`@json` before {kind} takes {takes}, not '{}'; `name: \"...\"` goes before a field or a constructor",
@@ -208,6 +301,7 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
             .map(|f| (f.name.as_str(), f.attrs.as_slice())),
         "a field",
         "fields",
+        json_rule(&s.attrs)?,
     )?
     .iter()
     .map(|k| literal(k))
@@ -332,6 +426,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
             .map(|v| (v.name.as_str(), v.attrs.as_slice())),
         "a constructor",
         "constructors",
+        json_rule(&e.attrs)?,
     )?;
     json_of_type(&e.attrs, false)?;
     expand(

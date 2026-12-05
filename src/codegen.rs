@@ -2349,9 +2349,20 @@ impl Ctx<'_> {
     fn release_local(&self, s: &mut InstructionSink<'_>, i: u32) {
         let ty = self.local_ty(i);
         if self.owners.get(i as usize) == Some(&true) && self.managed(ty) {
-            s.local_get(self.local(i));
-            self.drop_value(s, ty);
+            self.drop_local(s, self.local(i), ty);
         }
+    }
+
+    /// Drops the reference in Wasm local `local`, if it holds one. Most
+    /// locals are empty when this runs (not yet assigned, or moved from), so
+    /// the test for that, which the drop function would make first, is made
+    /// here, without the call.
+    fn drop_local(&self, s: &mut InstructionSink<'_>, local: u32, ty: Ty) {
+        s.local_get(local);
+        s.if_(BlockType::Empty);
+        s.local_get(local);
+        self.drop_value(s, ty);
+        s.end();
     }
 
     /// In a `match` arm about to build a value the size of the scrutinee in
@@ -2480,8 +2491,7 @@ impl Ctx<'_> {
         for (i, owned) in self.owners.iter().enumerate() {
             let ty = self.local_ty(i as u32);
             if *owned && self.managed(ty) {
-                s.local_get(self.local(i as u32));
-                self.drop_value(s, ty);
+                self.drop_local(s, self.local(i as u32), ty);
             }
         }
     }

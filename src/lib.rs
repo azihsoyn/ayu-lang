@@ -21,6 +21,8 @@ pub mod holes;
 pub mod json;
 pub mod lexer;
 pub mod lint;
+#[cfg(feature = "runner")]
+pub mod mcp;
 pub mod module;
 pub mod package;
 pub mod parser;

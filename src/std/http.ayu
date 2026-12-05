@@ -563,14 +563,19 @@ fn reason(status: Int) -> String = match status {
 
 // ----------------------------------------------------------- the server
 
-// Serves requests on a port of this machine, each in its own task, until the
-// listener fails: `handle` answers each. The error is why it could not
-// listen, or why it stopped.
+// Serves requests on a port, each in its own task, until the listener fails:
+// `handle` answers each. The error is why it could not listen, or why it
+// stopped. Only this machine can reach it (`serve_on` says otherwise).
 //
 // A request whose `handle` fails (a contract, an `assert`) is answered with
 // a 500, and the server goes on. `serve_with` says what else to do then.
 pub fn serve[e](port: Int, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
-  serve_with(port, handle, fn(req: Request, why: String) -> Response { failure() })
+  serve_on("127.0.0.1", port, handle)
+
+// As `serve`, on an address of this machine: `"0.0.0.0"` is every one it
+// has, which is what a container needs to be reached from outside.
+pub fn serve_on[e](host: String, port: Int, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
+  serve_on_with(host, port, handle, fn(req: Request, why: String) -> Response { failure() })
 
 // As `serve`, with what to answer when `handle` fails: `on_failure` is given
 // the request and the failure as the host would print it, to write it down
@@ -580,8 +585,16 @@ pub fn serve_with[e](
   port: Int,
   handle: fn(Request) -> Response with e,
   on_failure: fn(Request, String) -> Response with e,
+) -> Result[(), String] with Net, Spawn, e = serve_on_with("127.0.0.1", port, handle, on_failure)
+
+// As `serve_with`, on an address of this machine.
+pub fn serve_on_with[e](
+  host: String,
+  port: Int,
+  handle: fn(Request) -> Response with e,
+  on_failure: fn(Request, String) -> Response with e,
 ) -> Result[(), String] with Net, Spawn, e {
-  let server = listen(port)?
+  let server = listen_on(host, port)?
   while true {
     spawn answer(server.accept()?, handle, on_failure)
   }
@@ -687,9 +700,9 @@ fn receive(conn: Conn) -> Result[Request, Response] with Net {
   if length > max_body() {
     return Err(text(413, "the request's body is too large\n"))
   }
-  // The body: what came after the head, and what is still to come. (Each
-  // piece is copied once, into room made for the whole.)
-  var body = add(Bytes.with_capacity(length), all.slice(head_end + 4, head_end + 4 + length), length)
+  // The body: what came after the head, and what is still to come. (`body`
+  // is this function's alone, so `concat` adds to it where it is.)
+  var body = Bytes.with_capacity(length).concat(all.slice(head_end + 4, head_end + 4 + length))
   while body.len() < length {
     let chunk = match conn.read_bytes() {
       Ok(c) => c
@@ -698,20 +711,9 @@ fn receive(conn: Conn) -> Result[Request, Response] with Net {
     if chunk.len() == 0 {
       return Err(text(400, "bad request: the connection closed before the body ended\n"))
     }
-    body = add(body, chunk, length)
+    body = body.concat(chunk.slice(0, length - body.len()))
   }
   Ok(req.with_bytes(body))
-}
-
-// A body with a piece added, up to the length the body is to have.
-fn add(body: Bytes, piece: Bytes, length: Int) -> Bytes {
-  var all = body
-  for b in piece {
-    if all.len() < length {
-      all = all.push(b)
-    }
-  }
-  all
 }
 
 // Where the first `\r\n\r\n` at or after `from` begins, or -1.

@@ -1001,9 +1001,13 @@ underneath them. That makes a whole-program schedule observable and controllable
   `ayu test --replay <trace>` reproduces the same interleaving exactly, including
   `select` choices and `Clock` and `Random` results, because those effects are routed
   through the shim.
-- **Exploration.** `ayu test --explore N` runs N schedules. It uses randomized
-  priority scheduling (PCT) to find bugs that only occur at shallow interleaving depth,
-  with a bounded systematic mode for small tests.
+- **Exploration.** `ayu test --explore N` runs N schedules, each chosen at random from
+  its seed (implemented). *(later)* Randomized priority scheduling (PCT), to find bugs
+  that only occur at shallow interleaving depth, and a bounded systematic mode for small
+  tests: dynamic partial-order reduction (DPOR) explores one schedule per order of the
+  dependent operations, and reports whether it covered every one within its bounds.
+  Threads share no mutable memory (§8.3), so two operations depend on each other only if
+  they act on the same channel or task, which makes the reduction exact.
 - **Built-in checks.** It detects deadlocks (every thread blocked), tasks left running when
   a school ends (which should be impossible by construction), and contract violations
   reached on any explored schedule.
@@ -1493,6 +1497,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
+| `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
 | `ayu lsp` *(later)* | Language server over stdio (§12.6) |
 | `ayu deps` / `why` / `impact` | Dependency graph and impact of changes (§13.4) |
 | `ayu mod verify` / `vendor` | Dependency integrity and vendoring (§13.2) |
@@ -1883,6 +1888,41 @@ the file to put in a container image, with nothing else to install.
 - *(later)* Compiled code in the executable, for a larger program's startup; a smaller
   runner without the compiler; `--target` to fetch a released runner for another platform;
   stopping on SIGTERM (graceful shutdown) and health checks, with the cloud-native chapter.
+
+### 12.10 `ayu mcp`: the toolchain for AI agents
+
+`ayu mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server: an agent
+starts it and calls the toolchain as tools, instead of running commands and reading their
+text. It speaks JSON-RPC 2.0 over stdin and stdout, one message per line (the stdio
+transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
+
+```json
+{"mcpServers": {"ayu": {"command": "ayu", "args": ["mcp"]}}}
+```
+
+| Tool | Arguments | Answers |
+| --- | --- | --- |
+| `check` | `path` | `ayu check --json`: errors, and each typed hole with its type and what is in scope |
+| `verify` | `path` | `ayu check --verify --json`: each goal proved, refuted with a counterexample, or unchecked |
+| `test` | `path`, `filter` | `ayu test --json` |
+| `lint` | `path` | `ayu lint --json` |
+| `caps` | `path` | `ayu caps` |
+| `symbols` | `path` | each function: signature, capabilities, `requires` and `ensures`, where it is declared |
+| `methods` | `type` | the methods of a built-in type (`String`, `Array[Int]`, `Conn`, ...) |
+| `docs` | `query` | the sections of this specification that mention the query's words, best first; without one, the list of sections |
+| `fmt` | `source` | the source, formatted |
+
+- **Always current.** The specification is compiled into `ayu`, and `methods` asks the
+  type checker, through the same table its errors list methods from. A new feature is in
+  the answers as soon as SPEC.md and the compiler have it, with nothing else to update.
+- **Isolated.** `check`, `verify`, `test`, `lint` and `caps` run as their own `ayu`
+  process, so a test that never ends is stopped after 120 s and the server goes on. A
+  command that finds problems still answers with them; the tool result is an error only
+  when the command printed nothing.
+- Paths are relative to the directory the server was started in. `ayu mcp` runs no
+  program itself and writes no file.
+- *(later)* `ayu api`, `holes` with the conditions a hole's value must meet (§7.3), and
+  structural queries and rewrites over the syntax tree.
 
 ## 13. Packages, builds and caching
 
@@ -2317,6 +2357,10 @@ pub fn main() with Net, Spawn, Stdio {
   needs `Net`, `Spawn` and what the function has, and no more: a server that reads files
   says `with Fs` on its function and on `main`, and one that does not, does not have it.
   The error is why it could not listen, or why it stopped.
+  - `serve` listens on localhost: only this machine reaches it.
+    `http.serve_on(host, port, handle)` listens on an address of this machine, and
+    `"0.0.0.0"` is every one it has: what a server in a container needs to be reached
+    from outside. (`serve_on_with` is `serve_with` there.)
 - **A handler that fails is a 500, and the server goes on.** The handler runs in a task
   whose failure (a contract, an `assert`, a hole) is taken as a value (`try_join`, §8.2).
   - `http.serve_with(port, handle, on_failure)` says what to do then: `on_failure` is
@@ -2462,8 +2506,8 @@ pub fn main() with Net, Spawn, Stdio {
   - The list does not say which endpoints a server gives a handler, nor the statuses a
     handler answers with besides 200.
   - What is sent with a `GET` is its path only: the query is not read as `Req`.
-  - Also: more than one request to a connection, time limits on a slow sender, a limit
-    on the connections open at once, and the port of another machine than this one.
+  - Also: more than one request to a connection, time limits on a slow sender, and a
+    limit on the connections open at once.
 
 ## 14. Roadmap
 

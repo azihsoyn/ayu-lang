@@ -120,11 +120,27 @@ fn differences_with(
     rust: fn(&str) -> String,
     files: &[PathBuf],
 ) -> Vec<String> {
+    differences_at(
+        dir,
+        args,
+        |path| rust(&std::fs::read_to_string(path).unwrap()),
+        files,
+    )
+}
+
+/// `differences_with`, where `rust` reads the file itself (and what it
+/// imports).
+fn differences_at(
+    dir: &str,
+    args: &[&str],
+    rust: impl Fn(&Path) -> String,
+    files: &[PathBuf],
+) -> Vec<String> {
     let ours = run_selfhost(dir, args, files);
     assert_eq!(ours.len(), files.len());
     let mut diffs = Vec::new();
     for (path, got) in files.iter().zip(&ours) {
-        let want = rust(&std::fs::read_to_string(path).unwrap());
+        let want = rust(path);
         if *got != want {
             let (n, (w, g)) = want
                 .lines()
@@ -348,10 +364,11 @@ fn rust_prepared(src: &str) -> String {
     dump_program(&program)
 }
 
-/// The declarations the Rust type checker collects from `src`, as
-/// `typeck::declarations` prints them; or the error.
-fn rust_declared(src: &str) -> String {
-    let mut program = match lex(src).and_then(|tokens| ayu::parser::parse(tokens, src)) {
+/// The declarations the Rust type checker collects from the program at
+/// `path` and the packages it imports, as `typeck::declarations` prints
+/// them; or the error, without its file (the Ayu spans do not have one yet).
+fn rust_declared(path: &Path) -> String {
+    let mut program = match ayu::package::load(path, &mut Vec::new()) {
         Ok(program) => program,
         Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
     };
@@ -882,12 +899,12 @@ fn prelude_agrees_on_edge_cases() {
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
 
-/// Every Ayu file in the repository has the same declarations in Ayu as in
-/// Rust (each file on its own: packages are not loaded).
+/// Every Ayu file in the repository, with the packages it imports, has the
+/// same declarations in Ayu as in Rust.
 #[test]
 fn declarations_agree_on_the_repository() {
     let files = repository_files();
-    let diffs = differences_with("typeck", &["declare"], rust_declared, &files);
+    let diffs = differences_at("typeck", &["declare"], rust_declared, &files);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
 
@@ -979,7 +996,82 @@ fn declarations_agree_on_edge_cases() {
         "trait T { fn g(self) -> Int = 1 }\nstruct P {}\nimpl P { fn g(self) -> Int = 2 }\nimpl T for P {}",
     ];
     let diffs = with_case_files("declare", &cases, |files| {
-        differences_with("typeck", &["declare"], rust_declared, files)
+        differences_at("typeck", &["declare"], rust_declared, files)
     });
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Programs with packages of their own: what the loader reads and renames,
+/// and each error it gives.
+#[test]
+fn declarations_agree_with_packages() {
+    let root = std::env::temp_dir().join(format!("ayu-selfhost-packages-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("ayu.toml", "");
+    // two files, a private type, a trait, an impl, a test, and an import of
+    // its own
+    write(
+        "shapes/a.ayu",
+        "import \"util\"\npub struct Point { x: Int, y: Int }\nstruct Secret { s: Int }\npub trait Shape { fn area(self) -> Int }\nimpl Shape for Point { fn area(self) -> Int = util.twice(self.x) }\ntest \"inside\" {}\n",
+    );
+    write(
+        "shapes/b.ayu",
+        "pub enum Kind { Round, Square(Point) }\nfn helper(s: Secret) -> Int = s.s\nimpl Point { fn sum(self) -> Int = self.x + self.y }\n",
+    );
+    write("util/util.ayu", "pub fn twice(x: Int) -> Int = x * 2\n");
+    write("deep/inner/inner.ayu", "pub fn here() -> Int = 1\n");
+    write("cyc_a/a.ayu", "import \"cyc_b\"\npub fn fa() -> Int = 1\n");
+    write("cyc_b/b.ayu", "import \"cyc_a\"\npub fn fb() -> Int = 1\n");
+    write("empty/readme.txt", "");
+    write("broken/broken.ayu", "pub fn f( = 1\n");
+    write(
+        "dir_main/one.ayu",
+        "pub fn main() with Stdio { print(two()) }\n",
+    );
+    write(
+        "dir_main/two.ayu",
+        "import \"util\"\nfn two() -> Int = util.twice(1)\n",
+    );
+    let cases = [
+        "import \"shapes\"\nimport \"util\"\nstruct Point { z: Int }\nstruct Sq { side: Int }\nimpl shapes.Shape for Sq { fn area(self) -> Int = self.side }\npub fn main() -> Int = shapes.Point { x: 1, y: 2 }.sum() + util.twice(1)",
+        "import \"shapes\" as s\nfn f(p: s.Point, k: s.Kind) -> Int = 1",
+        "import \"shapes\"\nfn f(x: shapes.Secret) = 1",
+        "import \"shapes\"\nfn f[T: shapes.Nope](x: T) = 1",
+        "import \"deep/inner\"\npub fn main() -> Int = inner.here()",
+        "import \"cyc_a\"\npub fn main() = 1",
+        "import \"nope\"",
+        "import \"empty\"",
+        "import \"broken\"",
+        "import \"std/nothing\"",
+        "import \"github.com/x\"",
+        "import \"github.com/someone/ayu-thing/sub\"",
+        "import \"std/json\"\nstruct Todo derives Json { title: String, done: Bool }",
+        "import \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"${n}\")\nfn update(n: Int, by: Int) -> Int = n + by\npub fn main() -> html.App[Int, Int] with Dom = html.app(0, update, view)",
+        "import \"util\"\nimport \"util\"\nfn twice() = 1",
+    ];
+    let mut files: Vec<PathBuf> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, src)| {
+            let path = root.join(format!("case{i}.ayu"));
+            std::fs::write(&path, src).unwrap();
+            path
+        })
+        .collect();
+    // a program below the project root imports from the root
+    write(
+        "app/main.ayu",
+        "import \"util\"\npub fn main() -> Int = util.twice(2)\n",
+    );
+    files.push(root.join("app/main.ayu"));
+    files.push(root.join("dir_main"));
+    files.push(root.join("missing.ayu"));
+    let diffs = differences_at("typeck", &["declare"], rust_declared, &files);
+    std::fs::remove_dir_all(&root).unwrap();
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }

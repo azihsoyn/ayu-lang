@@ -600,6 +600,7 @@ fn with_attrs(f: FnDecl, attrs: List[Attribute]) -> FnDecl = FnDecl {
   owner: f.owner,
   effect_params: f.effect_params,
   public: f.public,
+  package: f.package,
   params: f.params,
   ret: f.ret,
   effects: f.effects,
@@ -649,6 +650,7 @@ fn test_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
     owner: None,
     effect_params: Nil,
     public: false,
+    package: "",
     params: Nil,
     ret: None,
     effects: effects.to_list(),
@@ -851,6 +853,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool) -> Result[(
     owner: None,
     effect_params: effect_params,
     public: public,
+    package: "",
     params: params.to_list(),
     ret: ret,
     effects: effects.to_list(),
@@ -966,6 +969,7 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
   let d = StructDecl {
     name: name,
     public: public,
+    package: "",
     generics: generics,
     derives: derived,
     fields: fields.to_list(),
@@ -1019,6 +1023,7 @@ fn enum_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(Enu
   let d = EnumDecl {
     name: name,
     public: public,
+    package: "",
     generics: generics,
     derives: derived,
     variants: variants.to_list(),
@@ -1038,6 +1043,7 @@ fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds:
     effect_params: f.effect_params,
     // A method is wherever its type is.
     public: false,
+    package: f.package,
     params: f.params,
     ret: f.ret,
     effects: f.effects,
@@ -1086,7 +1092,7 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
     methods = methods.push(method(f, owner, "${name}.${f.name}", ["Self"], [[bound]]))
     j = skip_separators(c, k)
   }
-  Ok((TraitDecl { name: name, public: public, methods: methods.to_list(), span: s }, j + 1))
+  Ok((TraitDecl { name: name, public: public, package: "", methods: methods.to_list(), span: s }, j + 1))
 }
 
 // `impl[T: Show] Show for Box[T] { fn ... }` or `impl Point { fn ... }`, at
@@ -1115,7 +1121,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
     other => return fail(type_span(other), "methods can be defined for named types only"),
   }
   j = skip_separators(c, expect(c, j, "{", "'{'")?)
-  let header = ImplDecl { generics: generics, bounds: bounds, trait_name: trait_name, self_ty: self_ty, span: s }
+  let header = ImplDecl { generics: generics, bounds: bounds, trait_name: trait_name, self_ty: self_ty, package: "", span: s }
   var items: Array[Item] = [ImplItem(header)].to_array()
   while !punct(c, j, "}") {
     let (attrs, at_fn) = attributes(c, j)?

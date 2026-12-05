@@ -314,6 +314,7 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
   parser.StructItem(d) => parser.StructItem(parser.StructDecl {
     name: rename(d.name, to),
     public: d.public,
+    package: d.package,
     generics: d.generics,
     derives: d.derives,
     fields: d.fields.map(fn(f: parser.Field) -> parser.Field {
@@ -325,6 +326,7 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
   parser.EnumItem(d) => parser.EnumItem(parser.EnumDecl {
     name: rename(d.name, to),
     public: d.public,
+    package: d.package,
     generics: d.generics,
     derives: d.derives,
     variants: d.variants.map(fn(v: parser.Variant) -> parser.Variant {
@@ -340,6 +342,7 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
   parser.TraitItem(d) => parser.TraitItem(parser.TraitDecl {
     name: d.name,
     public: d.public,
+    package: d.package,
     methods: d.methods.map(fn(f: parser.FnDecl) -> parser.FnDecl { rename_fn(f, to) }),
     span: d.span,
   }),
@@ -348,6 +351,7 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
     bounds: d.bounds,
     trait_name: d.trait_name,
     self_ty: rename_ty(d.self_ty, to),
+    package: d.package,
     span: d.span,
   }),
 }
@@ -379,6 +383,7 @@ fn rename_fn(f: parser.FnDecl, to: Map[String, String]) -> parser.FnDecl {
     owner: owner,
     effect_params: f.effect_params,
     public: f.public,
+    package: f.package,
     params: f.params.map(fn(p: parser.Param) -> parser.Param {
       parser.Param { name: p.name, ty: rename_ty(p.ty, to), span: p.span }
     }),

@@ -11,6 +11,7 @@ pub mod budget;
 pub mod caps;
 pub mod codegen;
 pub mod derive;
+pub mod diff;
 pub mod effects;
 pub mod error;
 pub mod exe;

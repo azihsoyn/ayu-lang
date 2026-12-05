@@ -25,6 +25,10 @@ usage:
                                                  --verify proves contracts with Z3;
                                                  --coverage finds contracts that leave
                                                  a function's result open)
+  ayu diff <old-rev> [<new-rev>] [<program>] [--json] [--all]
+                                                (how each function's behavior changed since a
+                                                 git revision, proved with Z3; the new version
+                                                 is the working tree unless given)
   ayu caps <program>                            (capabilities of every function)
   ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
                                                  fixes; the program defaults to `.`)
@@ -578,6 +582,64 @@ fn real_main() -> Result<()> {
             ayu::mcp::serve(stdin.lock(), std::io::stdout())?;
             Ok(())
         }
+        Some("diff") => {
+            let json = args[1..].iter().any(|a| a == "--json");
+            let all = args[1..].iter().any(|a| a == "--all");
+            let rest: Vec<&String> = args[1..].iter().filter(|a| !a.starts_with("--")).collect();
+            if let Some(f) = args[1..]
+                .iter()
+                .find(|a| a.starts_with("--") && *a != "--json" && *a != "--all")
+            {
+                bail!("unknown flag {f}\n{USAGE}");
+            }
+            // <old-rev> [<new-rev>] [<program>]: a program is a path that exists.
+            let (old_rev, new_rev, program) = match rest.as_slice() {
+                [old] => (old.as_str(), None, "."),
+                [old, p] if Path::new(p).exists() => (old.as_str(), None, p.as_str()),
+                [old, new] => (old.as_str(), Some(new.as_str()), "."),
+                [old, new, p] => (old.as_str(), Some(new.as_str()), p.as_str()),
+                _ => bail!("{USAGE}"),
+            };
+            let old_tree = GitTree::extract(old_rev)?;
+            let new_tree = new_rev.map(GitTree::extract).transpose()?;
+            let load_at = |root: Option<&GitTree>| -> Result<ayu::typeck::TProgram> {
+                let path = match root {
+                    Some(t) => t.path_of(program),
+                    None => PathBuf::from(program),
+                };
+                let mut files = Vec::new();
+                ayu::check_path(&path, ayu::Mode::Build, &mut files)
+                    .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
+            };
+            let old = load_at(Some(&old_tree)).with_context(|| format!("at {old_rev}"))?;
+            let new = load_at(new_tree.as_ref())
+                .with_context(|| format!("at {}", new_rev.unwrap_or("the working tree")))?;
+            let entries = ayu::diff::compare(&old, &new).map_err(|e| anyhow::anyhow!(e))?;
+            if json {
+                let es: Vec<String> = entries.iter().map(|e| e.json()).collect();
+                println!("[{}]", es.join(","));
+                return Ok(());
+            }
+            let mut counts = std::collections::BTreeMap::new();
+            for e in &entries {
+                let kind = e.describe().split(':').next().unwrap_or("").to_string();
+                *counts.entry(kind).or_insert(0) += 1;
+                if all || e.changed() {
+                    println!("{}", e.describe());
+                }
+            }
+            let summary: Vec<String> = counts.iter().map(|(k, n)| format!("{n} {k}")).collect();
+            println!(
+                "diff {old_rev}..{}: {}",
+                new_rev.unwrap_or("working tree"),
+                if summary.is_empty() {
+                    "no functions".to_string()
+                } else {
+                    summary.join(", ")
+                }
+            );
+            Ok(())
+        }
         Some("caps") => {
             let [_, input] = args.as_slice() else {
                 bail!("{USAGE}")
@@ -859,6 +921,77 @@ fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
         println!("proved: {overflow} operation(s) do not overflow");
     }
     failed
+}
+
+/// A git revision's tree, extracted into a temporary directory, which is
+/// removed when it is dropped.
+struct GitTree {
+    dir: PathBuf,
+    /// Where the current directory is, relative to the repository's root.
+    prefix: PathBuf,
+}
+
+impl GitTree {
+    fn extract(rev: &str) -> Result<GitTree> {
+        use std::process::{Command, Stdio};
+        let git = |args: &[&str]| -> Result<String> {
+            let out = Command::new("git")
+                .args(args)
+                .output()
+                .context("running git")?;
+            if !out.status.success() {
+                bail!(
+                    "git {}: {}",
+                    args.join(" "),
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+            }
+            Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+        };
+        let root = git(&["rev-parse", "--show-toplevel"])?;
+        let prefix = PathBuf::from(git(&["rev-parse", "--show-prefix"])?);
+        git(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{rev}^{{tree}}"),
+        ])
+        .with_context(|| format!("'{rev}' is not a revision of this repository"))?;
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "ayu-diff-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let tree = GitTree { dir, prefix };
+        let archive = Command::new("git")
+            .args(["-C", &root, "archive", "--format=tar", rev])
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("running git archive")?;
+        let status = Command::new("tar")
+            .args(["-x", "-C"])
+            .arg(&tree.dir)
+            .stdin(archive.stdout.context("git archive's output")?)
+            .status()
+            .context("running tar")?;
+        if !status.success() {
+            bail!("extracting {rev} with git archive and tar failed");
+        }
+        Ok(tree)
+    }
+
+    /// `path`, relative to the current directory, in this tree.
+    fn path_of(&self, path: &str) -> PathBuf {
+        self.dir.join(&self.prefix).join(path)
+    }
+}
+
+impl Drop for GitTree {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// What `ayu check --coverage` prints: the functions whose contract leaves

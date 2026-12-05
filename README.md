@@ -170,6 +170,16 @@ range (`might fail: 'at' requires 0 <= index < len() (second), e.g. when a = []`
 `ensures` leave the result open, with an example (`ensures result >= 0` allows both 0 and
 1 for `x = 0`), and counts those whose contract fully determines the result.
 
+`ayu diff <git-revision>` checks a change instead of a program: for each pure function it
+proves that the new version behaves as the old one (the same failures, the same results), or
+shows an input where they differ:
+
+```
+$ ayu diff HEAD
+different: 'sign' when x = 0: the old version returns 0, the new one returns 1
+diff HEAD..working tree: 1 different, 1 same
+```
+
 `ayu lint` finds unused variables, parameters and functions, `var`s that could be `let`, and
 capabilities a function declares but does not use; `ayu lint --fix` fixes what it can. Two
 rules read performance from capabilities and types: `n-plus-one` (a `Net` call for each

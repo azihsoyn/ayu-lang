@@ -1118,7 +1118,8 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
   }
   let type_name = match self_ty {
     TNamed(n, _, _) => n,
-    other => return fail(type_span(other), "methods can be defined for named types only"),
+    TUnit(_) => "()",
+    other => return fail(type_span(other), "methods can be defined for named types and () only"),
   }
   j = skip_separators(c, expect(c, j, "{", "'{'")?)
   let header = ImplDecl { generics: generics, bounds: bounds, trait_name: trait_name, self_ty: self_ty, package: "", span: s }

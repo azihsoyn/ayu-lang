@@ -244,8 +244,9 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 - **Methods.** An `impl` block's functions are methods of its type when their first
   parameter is `self`, and associated functions (`Card.new(...)`) otherwise. Inside the
   block, `Self` is the type. A generic type's impl names its parameters: `impl[T] Box[T]`.
-  Methods can be defined for any named type, including `Int` and `String`, but not for a
-  type parameter or a function type. Methods are visible wherever their type is.
+  Methods can be defined for any named type, including `Int` and `String`, and for `()`
+  (`impl Json for ()`, so that `()` can stand for "nothing" in a generic type), but not
+  for a type parameter or a function type. Methods are visible wherever their type is.
 - **Traits** declare methods. A method with a body is a default, which an impl may leave
   out. `impl Trait for Type` must give every other method, with the trait's signature
   (`Self` replaced by the type); its capabilities may be fewer than the trait's. A type

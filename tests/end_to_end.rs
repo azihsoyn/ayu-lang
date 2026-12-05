@@ -3752,6 +3752,39 @@ pub fn mixed(n: Int) -> Int {
     assert_eq!(pages_small, pages_large);
 }
 
+#[test]
+fn closure_bodies_borrow_the_closure() {
+    let src = std::fs::read_to_string("tests/data/closure_calls.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "20", "14", "15011", "18", "9", "123", "n7m8", "15", "#1#2#3"
+        ]
+    );
+    assert!(failures(&src).is_empty());
+    // The test block spawns, so this is a module with threads (atomic counts).
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(3);
+    let (_, pages_large) = pages(5_000);
+    assert_eq!(small, Some(45450));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    // Every closure body borrows its first parameter, the closure.
+    let typed = ayu::check(&src).unwrap();
+    let closures: Vec<_> = typed.funcs.iter().filter(|f| f.closure).collect();
+    assert!(closures.len() >= 5);
+    for f in closures {
+        assert_eq!(f.borrowed.first(), Some(&true), "{}", f.name);
+    }
+}
+
 /// Loads a program from disk, as `ayu run` does; errors name their file.
 fn load(path: &std::path::Path, mode: ayu::Mode) -> Result<ayu::typeck::TProgram, String> {
     let mut files = Vec::new();

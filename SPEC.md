@@ -1227,6 +1227,12 @@ Ordinary builds do not include the shim and pay nothing for it.
     the call. With these two, `length`, `sum` and `contains` on a list, and `size` on a
     tree, change no reference count at all; a benchmark of list and tree functions runs
     in less than half the time (0.61 s to 0.28 s).
+  - **Closure calls.** A closure's body borrows the closure: it reads the captured
+    values from it and does not drop it. A call through a variable (`f(x)`, in a loop
+    of `map`) adds no reference, as the variable holds the closure until the call
+    returns: its reads in the arguments are then not moves (`f(f(x))`), and if an
+    argument assigns it, the call takes a reference of its own. A closure that is not
+    in a variable (`make_adder(7)(1)`, a field) is dropped after the call.
   - **Arguments that read the same variable.** Arguments run left to right, so in
     `a.set(i, a.at(i) + 1)` the first `a` is not its last use, and `set` would get a
     shared array and copy it. When a variable passed to a call is read by another of its

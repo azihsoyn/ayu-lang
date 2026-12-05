@@ -130,6 +130,32 @@ const TOOLS: &[Tool] = &[
         &[PATH],
     ),
     (
+        "coverage",
+        "Find contracts that leave a function's result open: Z3 looks for two different results both `ensures` allow for the same arguments. Returns JSON like `check`, with a `coverage` list: each function determined, open (with the arguments and two results), or unchecked.",
+        &[PATH],
+    ),
+    (
+        "diff",
+        "Compare each function's behavior with a git revision of the program, proved with Z3: same, different (with arguments on which the versions differ and what each does), added, removed, signature or contract changed, or not compared with a reason. Returns JSON.",
+        &[
+            (
+                "old",
+                "The git revision to compare with, such as `HEAD` or `main`",
+                true,
+            ),
+            (
+                "new",
+                "Another revision to compare instead of the working tree",
+                false,
+            ),
+            (
+                "path",
+                "A .ayu file or a package directory, relative to the server's working directory (default: the directory itself)",
+                false,
+            ),
+        ],
+    ),
+    (
         "test",
         "Run the program's `test` blocks under the deterministic scheduler. Returns JSON results; a failing concurrent test gives the seed that replays it.",
         &[
@@ -221,6 +247,17 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
     match name {
         "check" => command(&["check", "--json", path()?]),
         "verify" => command(&["check", "--verify", "--json", path()?]),
+        "coverage" => command(&["check", "--coverage", "--json", path()?]),
+        "diff" => {
+            let mut a = vec![
+                "diff",
+                "--json",
+                arg("old").ok_or("'diff' needs an `old` revision")?,
+            ];
+            a.extend(arg("new"));
+            a.push(arg("path").unwrap_or("."));
+            command(&a)
+        }
         "test" => match arg("filter") {
             Some(f) => command(&["test", "--json", path()?, f]),
             None => command(&["test", "--json", path()?]),

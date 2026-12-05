@@ -1,0 +1,109 @@
+// A server with std/http: one function from a request to a response.
+//   cargo run -- run examples/server.ayu    then, in another terminal:
+//   curl localhost:8080/square/12
+//   curl localhost:8080/sum -d '{"numbers": [1, 2, 3]}'
+//   cargo run -- test examples/server.ayu   (the tests need no network)
+
+import "std/http"
+import "std/json"
+
+struct Numbers derives Json {
+  numbers: List[Int]
+}
+
+struct Sum derives Eq, Show, Json {
+  count: Int
+  total: Int
+}
+
+fn square(arg: String) -> http.Response = match arg.to_int() {
+  Some(n) => http.text(200, "${n * n}\n")
+  None => http.text(400, "not a number: ${arg}\n")
+}
+
+// The body is read as the type the result is used as. What does not fit is
+// answered with where it did not.
+fn sum(req: http.Request) -> http.Response {
+  let read: Result[Numbers, json.Error] = req.json()
+  match read {
+    Ok(n) => http.json(200, Sum { count: n.numbers.len(), total: n.numbers.fold(0, fn(a: Int, x: Int) -> Int { a + x }) })
+    Err(e) => http.text(422, "${e}\n")
+  }
+}
+
+// Pure: it has no capabilities, so `main` needs only what serving does.
+fn app(req: http.Request) -> http.Response {
+  let at = req.route(["GET /", "GET /square/:n", "GET /greet", "POST /sum"])
+  match at.pattern {
+    "GET /" => http.text(200, "hello from Ayu\n")
+    "GET /square/:n" => square(at.param("n"))
+    "GET /greet" => http.text(200, "hello, ${req.query_value("name").unwrap_or("you")}\n")
+    "POST /sum" => sum(req)
+    _ => at.unmatched()
+  }
+}
+
+// For tests: serves `n` connections; 0, or -1 if it could not.
+pub fn serve(port: Int, n: Int) -> Int with Net, Spawn = match http.serve_for(port, n, app) {
+  Ok(_) => 0
+  Err(_) => -1
+}
+
+pub fn main() with Net, Spawn, Stdio {
+  print("listening on http://localhost:8080")
+  match http.serve(8080, app) {
+    Ok(_) => {}
+    Err(e) => print("cannot serve: ${e}")
+  }
+}
+
+fn get(target: String) -> http.Response = app(http.request("GET", target))
+
+test "routes" {
+  assert_eq(get("/").body, "hello from Ayu\n")
+  assert_eq(get("/square/12").body, "144\n")
+  assert_eq(get("/square/x").status, 400)
+  assert_eq(get("/square/").status, 404)
+  assert_eq(get("/nope").status, 404)
+}
+
+test "a path that is there under another method" {
+  let res = app(http.request("DELETE", "/sum"))
+  assert_eq(res.status, 405)
+  assert_eq(res.headers.get(1), Some(("Allow", "POST")))
+}
+
+test "the query, decoded" {
+  assert_eq(get("/greet").body, "hello, you\n")
+  assert_eq(get("/greet?name=Ayu+%E9%AE%8E&x=1").body, "hello, Ayu 鮎\n")
+}
+
+test "a body of JSON, and one that does not fit" {
+  let post = fn(body: String) -> http.Response { app(http.request("POST", "/sum").with_body(body)) }
+  let ok = post("{\"numbers\": [1, 2, 3]}")
+  assert_eq(ok.status, 200)
+  assert_eq(ok.body, "{\"count\":3,\"total\":6}")
+  assert_eq(ok.headers, [("Content-Type", "application/json")])
+  let bad = post("{\"numbers\": [1, \"two\"]}")
+  assert_eq(bad.status, 422)
+  assert_eq(bad.body, "numbers[1]: expected an Int, found \"two\"\n")
+}
+
+test "what is sent, and what is read" {
+  let sent = http.render(http.text(200, "鮎\n").header("X-Trace", "a\r\nSet-Cookie: x"))
+  assert_eq(sent, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 4\r\nConnection: close\r\n\r\n鮎\n")
+  match http.parse("POST /sum?x=1 HTTP/1.1\r\nHost: localhost\r\ncontent-length: 2\r\n\r\n{}") {
+    Ok(req) => {
+      assert_eq(req.method, "POST")
+      assert_eq(req.path, "/sum")
+      assert_eq(req.query, "x=1")
+      assert_eq(req.header("Content-Length"), Some("2"))
+      assert_eq(req.body, "{}")
+    }
+    Err(res) => assert_eq(res.body, "")
+  }
+  match http.parse("nonsense\r\n\r\n") {
+    Ok(req) => assert_eq(req.method, "")
+    Err(res) => assert_eq(res.status, 400)
+  }
+}

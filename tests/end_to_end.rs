@@ -2410,6 +2410,112 @@ fn http_example_serves_requests() {
     assert_eq!(result, Some(n));
 }
 
+/// `std/http` over real connections: `examples/server.ayu`.
+#[test]
+fn http_package_serves_requests() {
+    use std::io::{Read, Write};
+    let wasm = wasm(&std::fs::read_to_string("examples/server.ayu").unwrap());
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let big = "a".repeat(200_000);
+    let requests: Vec<(String, &str, String)> = vec![
+        (
+            "GET /square/12 HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+            "200 OK",
+            "144\n".into(),
+        ),
+        (
+            "GET /greet?name=a%20b HTTP/1.1\r\n\r\n".into(),
+            "200 OK",
+            "hello, a b\n".into(),
+        ),
+        (
+            "POST /sum HTTP/1.1\r\ncontent-length: 22\r\n\r\n{\"numbers\": [1, 2, 3]}".into(),
+            "200 OK",
+            "{\"count\":3,\"total\":6}".into(),
+        ),
+        // A body that comes in many pieces, and is not JSON.
+        (
+            format!(
+                "POST /sum HTTP/1.1\r\nContent-Length: {}\r\n\r\n{big}",
+                big.len()
+            ),
+            "422 Unprocessable Content",
+            "1:1: expected a value\n".into(),
+        ),
+        (
+            "DELETE /sum HTTP/1.1\r\n\r\n".into(),
+            "405 Method Not Allowed",
+            "method not allowed\n".into(),
+        ),
+        (
+            "GET /nope HTTP/1.1\r\n\r\n".into(),
+            "404 Not Found",
+            "not found\n".into(),
+        ),
+        (
+            "nonsense\r\n\r\n".into(),
+            "400 Bad Request",
+            "bad request: the first line is not `METHOD /path HTTP/1.1`\n".into(),
+        ),
+        (
+            "POST /sum HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n".into(),
+            "413 Content Too Large",
+            "the request's body is too large\n".into(),
+        ),
+        (
+            "POST /sum HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".into(),
+            "411 Length Required",
+            "a request's body needs a Content-Length\n".into(),
+        ),
+        (
+            format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "h".repeat(20_000)),
+            "431 Request Header Fields Too Large",
+            "the request's head is too large\n".into(),
+        ),
+    ];
+    let n = requests.len() as i64;
+    let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64, n], false));
+    let clients: Vec<_> = requests
+        .into_iter()
+        .map(|(req, status, body)| {
+            std::thread::spawn(move || {
+                let mut c = loop {
+                    match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                        Ok(c) => break c,
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    }
+                };
+                // The request arrives in two pieces, as it may over a network.
+                let (a, b) = req.split_at(req.len() / 2);
+                c.write_all(a.as_bytes()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                // (A server that has answered already may have closed.)
+                let _ = c.write_all(b.as_bytes());
+                let mut reply = String::new();
+                c.read_to_string(&mut reply).unwrap();
+                assert!(
+                    reply.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+                    "{reply}"
+                );
+                assert!(
+                    reply.contains(&format!("Content-Length: {}\r\n", body.len())),
+                    "{reply}"
+                );
+                assert!(reply.ends_with(&format!("\r\n\r\n{body}")), "{reply}");
+            })
+        })
+        .collect();
+    for c in clients {
+        c.join().unwrap();
+    }
+    let (result, _) = server.join().unwrap().unwrap();
+    assert_eq!(result, Some(0));
+}
+
 #[test]
 fn threads_that_end_after_a_deadlock_do_not_panic() {
     // The deadlock stops the run while two tasks are still there. They end

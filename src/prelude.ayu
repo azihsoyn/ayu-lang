@@ -4,7 +4,9 @@
 //
 // `xs.len()` on a List calls `list_len(xs)`, and `s.split(sep)` on a String
 // calls `string_split(s, sep)`: methods of built-in types are the prelude
-// functions named `<type>_<method>`.
+// functions named `<type>_<method>` (see `src/typeck/methods.rs`), so a
+// helper that is not a method must not start with `list_`, `string_`,
+// `int_`, `float_`, `char_`, `array_`, `bytes_`, `option_` or `result_`.
 
 enum List[T] {
   Nil
@@ -211,7 +213,7 @@ fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
 fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
 
 // `Array.filled(n, x)`: `n` copies of `x`.
-fn array_filled[T](n: Int, x: T) -> Array[T]
+fn filled_array[T](n: Int, x: T) -> Array[T]
   ensures result.len() == if n > 0 { n } else { 0 }
 {
   var out: Array[T] = Array.with_capacity(n)
@@ -275,7 +277,7 @@ fn bytes_get(b: Bytes, i: Int) -> Option[Int]
 fn bytes_is_empty(b: Bytes) -> Bool = b.len() == 0
 
 // `Bytes.filled(n, x)`: `n` copies of the byte `x` (which must be one).
-fn bytes_filled(n: Int, x: Int) -> Bytes
+fn filled_bytes(n: Int, x: Int) -> Bytes
   requires 0 <= x && x <= 255
   ensures result.len() == if n > 0 { n } else { 0 }
 {
@@ -389,27 +391,112 @@ fn bytes_decode_utf8(b: Bytes) -> Option[String] {
   Some(b.raw_string())
 }
 
-// The strings of `xs`, with `sep` between them.
+// The first element for which `f` is true, or `None`.
+fn list_find[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Option[T] with e {
+  var rest = xs
+  while true {
+    match rest {
+      Cons(x, tail) => {
+        if f(x) {
+          return Some(x)
+        }
+        rest = tail
+      }
+      Nil => return None,
+    }
+  }
+  None
+}
+
+// Option and Result: `o.unwrap_or(d)` calls `option_unwrap_or(o, d)`.
+
+fn option_is_some[T](o: Option[T]) -> Bool = match o {
+  Some(_) => true,
+  None => false,
+}
+
+fn option_is_none[T](o: Option[T]) -> Bool = !option_is_some(o)
+
+// The value, or `default` for `None`.
+fn option_unwrap_or[T](o: Option[T], default: T) -> T = match o {
+  Some(x) => x,
+  None => default,
+}
+
+fn option_map[T, U, e](o: Option[T], f: fn(T) -> U with e) -> Option[U] with e = match o {
+  Some(x) => Some(f(x)),
+  None => None,
+}
+
+// `Ok` with the value, or `Err(e)` for `None`.
+fn option_ok_or[T, E](o: Option[T], e: E) -> Result[T, E] = match o {
+  Some(x) => Ok(x),
+  None => Err(e),
+}
+
+fn result_is_ok[T, E](r: Result[T, E]) -> Bool = match r {
+  Ok(_) => true,
+  Err(_) => false,
+}
+
+fn result_is_err[T, E](r: Result[T, E]) -> Bool = !result_is_ok(r)
+
+// The value of `Ok`, as an Option.
+fn result_ok[T, E](r: Result[T, E]) -> Option[T] = match r {
+  Ok(x) => Some(x),
+  Err(_) => None,
+}
+
+// The error of `Err`, as an Option.
+fn result_err[T, E](r: Result[T, E]) -> Option[E] = match r {
+  Ok(_) => None,
+  Err(e) => Some(e),
+}
+
+// The value, or `default` for an error.
+fn result_unwrap_or[T, E](r: Result[T, E], default: T) -> T = match r {
+  Ok(x) => x,
+  Err(_) => default,
+}
+
+fn result_map[T, U, E, e](r: Result[T, E], f: fn(T) -> U with e) -> Result[U, E] with e = match r {
+  Ok(x) => Ok(f(x)),
+  Err(e) => Err(e),
+}
+
+fn result_map_err[T, E, F, e](r: Result[T, E], f: fn(E) -> F with e) -> Result[T, F] with e = match r {
+  Ok(x) => Ok(x),
+  Err(e) => Err(f(e)),
+}
+
+// The strings of `xs`, with `sep` between them. The bytes go into one
+// `Bytes` of the length of the result, so joining takes time in proportion
+// to it; `out + sep + x` would copy what came before for each element.
 fn list_join(xs: List[String], sep: String) -> String {
-  var out = ""
-  var first = true
+  let sep_bytes = sep.to_bytes()
+  let (total, count) = xs.fold((0, 0), fn(acc: (Int, Int), x: String) -> (Int, Int) {
+    let (n, k) = acc
+    (n + x.len(), k + 1)
+  })
+  var out = Bytes.with_capacity(total + if count > 1 { (count - 1) * sep.len() } else { 0 })
+  // A loop, not `for`, as elsewhere in the prelude: see `list_len`.
   var rest = xs
   var going = true
   while going {
     match rest {
       Cons(x, tail) => {
-        if first {
-          out = x
-          first = false
-        } else {
-          out = out + sep + x
+        out = out.concat(x.to_bytes())
+        match tail {
+          Cons(_, _) => out = out.concat(sep_bytes),
+          Nil => {}
         }
         rest = tail
       }
       Nil => going = false
     }
   }
-  out
+  // The bytes of strings, so they are UTF-8.
+  out.raw_string()
 }
 
 // The parts of `s` between occurrences of `sep`: "a,b,,c" gives "a", "b",
@@ -482,7 +569,7 @@ fn dd_div(x: DoubleDouble, p: Float) -> DoubleDouble {
 }
 
 // `a * 10^k` for a > 0, in steps of 10^22 (the largest exact power of ten).
-fn float_scale(a: Float, k: Int) -> DoubleDouble {
+fn fmt_scale(a: Float, k: Int) -> DoubleDouble {
   // Powers of two scale exactly: keep the split in dd_two_prod from
   // overflowing or losing bits to subnormals.
   let two64 = 18446744073709551616.0
@@ -517,8 +604,8 @@ fn float_scale(a: Float, k: Int) -> DoubleDouble {
 }
 
 // `a * 10^k` rounded to a whole number, ties to even.
-fn float_digits(a: Float, k: Int) -> Float {
-  let x = float_scale(a, k)
+fn fmt_digits(a: Float, k: Int) -> Float {
+  let x = fmt_scale(a, k)
   var m = x.hi.floor()
   var r = (x.hi - m) + x.lo
   if r < 0.0 {
@@ -529,7 +616,7 @@ fn float_digits(a: Float, k: Int) -> Float {
   if r > 0.5 || r == 0.5 && odd { m + 1.0 } else { m }
 }
 
-fn float_zeros(n: Int) -> String {
+fn fmt_zeros(n: Int) -> String {
   var s = ""
   var i = 0
   while i < n {
@@ -568,14 +655,14 @@ fn float_to_string(x: Float) -> String {
   }
   // 15 significant digits as a whole number. The estimate of `e` may be one
   // off after rounding; correct it.
-  var m = float_digits(a, 14 - e)
+  var m = fmt_digits(a, 14 - e)
   while m < 100000000000000.0 {
     e = e - 1
-    m = float_digits(a, 14 - e)
+    m = fmt_digits(a, 14 - e)
   }
   while m >= 1000000000000000.0 {
     e = e + 1
-    m = float_digits(a, 14 - e)
+    m = fmt_digits(a, 14 - e)
   }
   let all = m.to_int().to_string()
   var n = all.len()
@@ -590,10 +677,10 @@ fn float_to_string(x: Float) -> String {
     if n > e + 1 {
       d.slice(0, e + 1) + "." + d.slice(e + 1, n)
     } else {
-      d + float_zeros(e + 1 - n) + ".0"
+      d + fmt_zeros(e + 1 - n) + ".0"
     }
   } else {
-    "0." + float_zeros(-e - 1) + d
+    "0." + fmt_zeros(-e - 1) + d
   }
   sign + body
 }
@@ -674,6 +761,19 @@ fn read_file(path: String) -> Result[String, String] with Fs {
 fn write_file(path: String, text: String) -> Result[(), String] with Fs {
   let n = fs_write(path, text)
   if n >= 0 { Ok(()) } else { Err(fs_take(-1 - n)) }
+}
+
+// The names in the directory at `path`, files and directories alike, sorted
+// by their bytes.
+fn read_dir(path: String) -> Result[List[String], String] with Fs {
+  let n = fs_list(path)
+  if n < 0 {
+    Err(fs_take(-1 - n))
+  } else if n == 0 {
+    Ok(Nil)
+  } else {
+    Ok(fs_take(n).split("\n"))
+  }
 }
 
 // The program's arguments: `ayu run prog.ayu -- a b` gives `["a", "b"]`.

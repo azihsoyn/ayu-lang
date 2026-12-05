@@ -1,0 +1,1000 @@
+//! The parts of the compiler written in Ayu (`selfhost/`) against the Rust
+//! ones they stand for: the same input must give the same output.
+
+use ayu::ast::*;
+use ayu::error::Span;
+use ayu::lexer::{Tok, lex};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A string token's text on one line, as `selfhost/lexer` writes it.
+fn escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        match c {
+            '\\' => out += "\\\\",
+            '\n' => out += "\\n",
+            '\t' => out += "\\t",
+            '\r' => out += "\\r",
+            '\0' => out += "\\0",
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// What the Rust lexer gives for `src`, in the format of `selfhost/lexer`:
+/// `line:col start-end kind text` for each token, or the error.
+fn rust_tokens(src: &str) -> String {
+    let tokens = match lex(src) {
+        Ok(tokens) => tokens,
+        Err(e) => {
+            return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message);
+        }
+    };
+    let mut out = String::new();
+    for t in tokens {
+        let text = &src[t.start..t.end];
+        let shown = match &t.tok {
+            Tok::Int(n) => format!("int {n}"),
+            // The Ayu lexer keeps a Float's text: it cannot read the value.
+            Tok::Float(_) => format!("float {}", text.replace('_', "")),
+            Tok::Char(c) => format!("char {c}"),
+            Tok::Lower(s) => format!("lower {s}"),
+            Tok::Upper(s) => format!("upper {s}"),
+            Tok::Hole(s) => format!("hole {s}"),
+            Tok::Str(s) => format!("str {}", escape(s)),
+            Tok::StrStart(s) => format!("str_start {}", escape(s)),
+            Tok::StrMid(s) => format!("str_mid {}", escape(s)),
+            Tok::StrEnd(s) => format!("str_end {}", escape(s)),
+            Tok::Eof => "eof".into(),
+            // An inserted `;` has no text.
+            Tok::Semi => "punct ;".into(),
+            tok if text.chars().all(|c| c.is_ascii_alphabetic() || c == '_') => {
+                assert!(!text.is_empty(), "{tok:?}");
+                format!("kw {text}")
+            }
+            _ => format!("punct {text}"),
+        };
+        out += &format!(
+            "{}:{} {}-{} {shown}\n",
+            t.span.line, t.span.col, t.start, t.end
+        );
+    }
+    out
+}
+
+/// Every `.ayu` file under `dir`.
+fn ayu_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            ayu_files(&path, out);
+        } else if path.extension().is_some_and(|x| x == "ayu") {
+            out.push(path);
+        }
+    }
+}
+
+/// Runs the program in `selfhost/<dir>` with `args`, then `files`: its
+/// output for each file, in order.
+fn run_selfhost(dir: &str, args: &[&str], files: &[PathBuf]) -> Vec<String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .current_dir(root)
+        .args(["run", &format!("selfhost/{dir}"), "--"])
+        .args(args)
+        .args(files)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    // Each file's part starts with a line `== path`.
+    let mut parts: Vec<String> = Vec::new();
+    for line in stdout.lines() {
+        if line.starts_with("== ") {
+            parts.push(String::new());
+        } else if let Some(part) = parts.last_mut() {
+            *part += line;
+            *part += "\n";
+        }
+    }
+    parts
+}
+
+/// Compares the program in `selfhost/<dir>` with `rust` (the Rust
+/// compiler's output in the same format) over `files`; returns the first
+/// difference in each file that has one.
+fn differences(dir: &str, rust: fn(&str) -> String, files: &[PathBuf]) -> Vec<String> {
+    differences_with(dir, &[], rust, files)
+}
+
+/// `differences`, with `args` before the files.
+fn differences_with(
+    dir: &str,
+    args: &[&str],
+    rust: fn(&str) -> String,
+    files: &[PathBuf],
+) -> Vec<String> {
+    let ours = run_selfhost(dir, args, files);
+    assert_eq!(ours.len(), files.len());
+    let mut diffs = Vec::new();
+    for (path, got) in files.iter().zip(&ours) {
+        let want = rust(&std::fs::read_to_string(path).unwrap());
+        if *got != want {
+            let (n, (w, g)) = want
+                .lines()
+                .chain(std::iter::repeat("(end)"))
+                .zip(got.lines().chain(std::iter::repeat("(end)")))
+                .enumerate()
+                .find(|(_, (w, g))| w != g)
+                .unwrap();
+            diffs.push(format!(
+                "{}: line {n}:\n  rust: {w}\n  ayu:  {g}",
+                path.display()
+            ));
+        }
+    }
+    diffs
+}
+
+/// Every Ayu file in the repository.
+fn repository_files() -> Vec<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    for dir in [
+        "src",
+        "examples",
+        "tour",
+        "bench/programs",
+        "tests",
+        "selfhost",
+    ] {
+        ayu_files(&root.join(dir), &mut files);
+    }
+    files.sort();
+    assert!(files.len() > 50, "{}", files.len());
+    files
+}
+
+/// Writes `cases` to files of their own, runs `f` over them, and removes
+/// them.
+fn with_case_files<R>(name: &str, cases: &[&str], f: impl FnOnce(&[PathBuf]) -> R) -> R {
+    let dir = std::env::temp_dir().join(format!("ayu-selfhost-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files: Vec<PathBuf> = cases
+        .iter()
+        .enumerate()
+        .map(|(i, src)| {
+            let path = dir.join(format!("case{i}.ayu"));
+            std::fs::write(&path, src).unwrap();
+            path
+        })
+        .collect();
+    let out = f(&files);
+    std::fs::remove_dir_all(&dir).unwrap();
+    out
+}
+
+/// Every Ayu file in the repository lexes the same in Ayu as in Rust.
+#[test]
+fn lexer_agrees_on_the_repository() {
+    let files = repository_files();
+    let diffs = differences("lexer", rust_tokens, &files);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Literals, layout and errors at their edges.
+#[test]
+fn lexer_agrees_on_edge_cases() {
+    let cases = [
+        // numbers
+        "1_000 0 9223372036854775807 9223372036854775808 5.to_string() 1.5 1_0.2_5 6.02e23 1e9 2E-3 1e+5 3e 4e+",
+        "1e308 1e309 0.0001e312 1e-400 00012.5e305 0.0",
+        // characters
+        "'a' '鮎' '🐟' '\\n' '\\t' '\\r' '\\0' '\\\\' '\\'' '\\\"' '\\u{1F41F}' '\\u{+41}'",
+        "'\\u{D800}'",
+        "'\\u{110000}'",
+        "'\\u{}'",
+        "'\\u{1234567}'",
+        "'\\u{41'",
+        "'\\q'",
+        "''",
+        "'ab'",
+        "'a",
+        // strings
+        "\"tab\\there\" \"quote\\\" back\\\\slash \\$ \\0 \\r\" \"鮎 🐟\"",
+        "\"a${b}c${ \"d${e}f\" }g\" \"${}\" \"x${(1 + 2)}\"",
+        "\"unterminated",
+        "\"line\nbreak\"",
+        "\"\\x\"",
+        // `\u{...}` in strings, at each UTF-8 length
+        "\"a\\u{41}\\u{7F}\\u{80}\\u{7FF}\\u{800}\\u{FFFF}\\u{10000}\\u{10FFFF}\\u{1F41F}z\" \"${x}\\u{e9}\"",
+        "\"\\u{D800}\"",
+        "\"\\u{}\"",
+        "\"\\u{12\"",
+        "\"\\u{1234567}\"",
+        // statements, brackets and continued lines
+        "let x = f(\n  1,\n  2\n)\nlet y = [\n1\n]\nx\n  |> g\n  .h()\n  . i\nreturn\nbreak\ncontinue\n_\n?hole\nr?\n",
+        "a.b..c..=d -> => == != <= >= && || |> ! = < > + - * / % @ ? ; :",
+        "x // comment\n// whole line\ny",
+        "a\r\nb\tc\u{000C}d",
+        "{ \"${ { x } }\" }",
+        "a # b",
+        "é",
+        "",
+    ];
+    let diffs = with_case_files("lexer", &cases, |files| {
+        differences("lexer", rust_tokens, files)
+    });
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+// ------------------------------------------------------------------ parser
+
+/// What the Rust parser gives for `src`, in the format of
+/// `selfhost/parser/dump.ayu`: one item a line, or the error.
+fn rust_tree(src: &str) -> String {
+    let program = match lex(src).and_then(|tokens| ayu::parser::parse(tokens, src)) {
+        Ok(program) => program,
+        Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    };
+    dump_program(&program)
+}
+
+fn dump_item(item: &Item) -> String {
+    match item {
+        Item::Fn(f) => dump_fn(f),
+        Item::Struct(d) => {
+            let fields = list(&d.fields, |f| {
+                format!(
+                    "({}{} {} {})",
+                    f.name,
+                    at(f.span),
+                    dump_ty(&f.ty),
+                    list(&f.attrs, dump_attr)
+                )
+            });
+            format!(
+                "(struct{} {} {} {} {} {fields} {})",
+                at(d.span),
+                d.name,
+                d.public,
+                list(&d.generics, String::clone),
+                list(&d.derives, name),
+                list(&d.attrs, dump_attr)
+            )
+        }
+        Item::Enum(d) => {
+            let variants = list(&d.variants, |v| {
+                let fields = list(&v.fields, |(n, t)| {
+                    format!("({} {})", opt(n.as_ref(), String::clone), dump_ty(t))
+                });
+                format!(
+                    "({}{} {fields} {})",
+                    v.name,
+                    at(v.span),
+                    list(&v.attrs, dump_attr)
+                )
+            });
+            format!(
+                "(enum{} {} {} {} {} {variants} {})",
+                at(d.span),
+                d.name,
+                d.public,
+                list(&d.generics, String::clone),
+                list(&d.derives, name),
+                list(&d.attrs, dump_attr)
+            )
+        }
+        Item::Trait(d) => format!(
+            "(trait{} {} {} {})",
+            at(d.span),
+            d.name,
+            d.public,
+            list(&d.methods, dump_fn)
+        ),
+        Item::Impl(d) => format!(
+            "(impl{} {} {} {} {})",
+            at(d.span),
+            list(&d.generics, String::clone),
+            list(&d.bounds, |b| list(b, name)),
+            opt(d.trait_name.as_ref(), name),
+            dump_ty(&d.self_ty)
+        ),
+    }
+}
+
+fn dump_attr(a: &Attribute) -> String {
+    let args = list(&a.args, |x| {
+        let value = opt(x.value.as_ref(), |v| match v {
+            AttrValue::Str(s) => format!("(str {})", text(s)),
+            AttrValue::Int(n) => format!("(int {n})"),
+            // As for a float expression: the Ayu parser keeps the text.
+            AttrValue::Float(_) => "(float)".to_string(),
+            AttrValue::Bool(b) => format!("(bool {b})"),
+        });
+        format!("({}{} {value})", x.name, at(x.span))
+    });
+    format!("(@{}{} {args})", a.name, at(a.span))
+}
+
+fn dump_owner(o: &Owner) -> String {
+    format!(
+        "(owner{} {} {} {} {} {})",
+        at(o.impl_span),
+        dump_ty(&o.self_ty),
+        opt(o.trait_name.as_ref(), name),
+        o.method,
+        o.has_self,
+        o.required
+    )
+}
+
+/// What the Rust compiler gives the type checker for `src`: the program
+/// with the prelude, in the format of `rust_tree`; or the error.
+fn rust_prepared(src: &str) -> String {
+    let mut program = match lex(src).and_then(|tokens| ayu::parser::parse(tokens, src)) {
+        Ok(program) => program,
+        Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    };
+    if let Err(e) = ayu::prepare(&mut program) {
+        return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message);
+    }
+    dump_program(&program)
+}
+
+/// The declarations the Rust type checker collects from `src`, as
+/// `typeck::declarations` prints them; or the error.
+fn rust_declared(src: &str) -> String {
+    let mut program = match lex(src).and_then(|tokens| ayu::parser::parse(tokens, src)) {
+        Ok(program) => program,
+        Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    };
+    match ayu::prepare(&mut program).and_then(|()| ayu::typeck::declarations(&program)) {
+        Ok(text) => text,
+        Err(e) => format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    }
+}
+
+fn dump_program(program: &Program) -> String {
+    let mut out = String::new();
+    for i in &program.imports {
+        out += &format!("(import{} {} {})\n", at(i.span), text(&i.path), i.alias);
+    }
+    for item in &program.items {
+        out += &dump_item(item);
+        out += "\n";
+    }
+    out
+}
+
+fn at(s: Span) -> String {
+    format!("@{}:{}", s.line, s.col)
+}
+
+fn text(s: &str) -> String {
+    format!("\"{}\"", escape(s))
+}
+
+fn list<T>(xs: &[T], f: impl Fn(&T) -> String) -> String {
+    format!("[{}]", xs.iter().map(f).collect::<Vec<_>>().join(" "))
+}
+
+fn opt<T>(x: Option<&T>, f: impl Fn(&T) -> String) -> String {
+    x.map_or("_".to_string(), f)
+}
+
+fn name((n, s): &(String, Span)) -> String {
+    format!("{n}{}", at(*s))
+}
+
+fn dump_fn(f: &FnDecl) -> String {
+    let bounds = list(&f.bounds, |b| list(b, name));
+    let params = list(&f.params, |p| {
+        format!("({}{} {})", p.name, at(p.span), dump_ty(&p.ty))
+    });
+    format!(
+        "(fn{} {} {} {} {} {} {} {} {} {} {} {} {} {})",
+        at(f.span),
+        f.name,
+        opt(f.owner.as_ref(), dump_owner),
+        f.public,
+        list(&f.generics, String::clone),
+        bounds,
+        list(&f.effect_params, String::clone),
+        params,
+        opt(f.ret.as_ref(), dump_ty),
+        list(&f.effects, name),
+        list(&f.contracts, dump_contract),
+        opt(f.test.as_ref(), |t| text(t)),
+        list(&f.attrs, dump_attr),
+        dump_expr(&f.body),
+    )
+}
+
+fn dump_contract(c: &Contract) -> String {
+    let kind = match c.kind {
+        ContractKind::Requires => "requires",
+        ContractKind::Ensures => "ensures",
+        ContractKind::Invariant => "invariant",
+        ContractKind::Decreases => "decreases",
+    };
+    format!(
+        "({kind}{} {} {} {})",
+        at(c.span),
+        text(&c.text),
+        dump_expr(&c.expr),
+        opt(c.visible_params.as_ref(), |n| n.to_string())
+    )
+}
+
+fn dump_ty(t: &TypeExpr) -> String {
+    match t {
+        TypeExpr::Named(n, args, s) => format!("(named{} {n} {})", at(*s), list(args, dump_ty)),
+        TypeExpr::Unit(s) => format!("(unit{})", at(*s)),
+        TypeExpr::Fn {
+            params,
+            ret,
+            effects,
+            span,
+        } => format!(
+            "(fnty{} {} {} {})",
+            at(*span),
+            list(params, dump_ty),
+            opt(ret.as_deref(), dump_ty),
+            list(effects, name)
+        ),
+    }
+}
+
+fn dump_pattern(p: &Pattern) -> String {
+    let a = at(p.span);
+    match &p.kind {
+        PatternKind::Wild => format!("(wild{a})"),
+        PatternKind::Bind(x) => format!("(bind{a} {x})"),
+        PatternKind::Int(n) => format!("(int{a} {n})"),
+        PatternKind::Char(c) => format!("(char{a} {c})"),
+        PatternKind::Bool(b) => format!("(bool{a} {b})"),
+        PatternKind::Str(s) => format!("(str{a} {})", text(s)),
+        PatternKind::Ctor(n, subs) => format!("(ctor{a} {n} {})", list(subs, dump_pattern)),
+    }
+}
+
+fn dump_block(b: &Block) -> String {
+    format!(
+        "(block{} {} {})",
+        at(b.span),
+        list(&b.stmts, dump_stmt),
+        opt(b.tail.as_deref(), dump_expr)
+    )
+}
+
+fn dump_stmt(s: &Stmt) -> String {
+    match s {
+        Stmt::Let {
+            name,
+            mutable,
+            ty,
+            value,
+            span,
+        } => format!(
+            "(let{} {name} {mutable} {} {})",
+            at(*span),
+            opt(ty.as_ref(), dump_ty),
+            dump_expr(value)
+        ),
+        Stmt::Expr(e) => dump_expr(e),
+    }
+}
+
+fn dump_exprs(es: &[Expr]) -> String {
+    list(es, dump_expr)
+}
+
+fn dump_expr(e: &Expr) -> String {
+    let a = at(e.span);
+    match &e.kind {
+        ExprKind::Int(n) => format!("(int{a} {n})"),
+        ExprKind::Float(_) => format!("(float{a})"),
+        ExprKind::Char(c) => format!("(char{a} {c})"),
+        ExprKind::Bool(b) => format!("(bool{a} {b})"),
+        ExprKind::Unit => format!("(unit{a})"),
+        ExprKind::Var(x) => format!("(var{a} {x})"),
+        ExprKind::Ctor(n, args) => format!("(ctor{a} {n} {})", dump_exprs(args)),
+        ExprKind::StructLit(n, fields) => {
+            let shown = list(fields, |(f, v, s)| {
+                format!("({f}{} {})", at(*s), dump_expr(v))
+            });
+            format!("(struct{a} {n} {shown})")
+        }
+        ExprKind::Field(obj, f) => format!("(field{a} {} {f})", dump_expr(obj)),
+        ExprKind::Call(f, args) => format!("(call{a} {f} {})", dump_exprs(args)),
+        ExprKind::Lambda { params, ret, body } => {
+            let shown = list(params, |(p, t, s)| {
+                format!("({p}{} {})", at(*s), opt(t.as_ref(), dump_ty))
+            });
+            format!(
+                "(lambda{a} {shown} {} {})",
+                opt(ret.as_ref(), dump_ty),
+                dump_expr(body)
+            )
+        }
+        ExprKind::Apply(f, args) => format!("(apply{a} {} {})", dump_expr(f), dump_exprs(args)),
+        ExprKind::Unary(op, x) => {
+            let op = match op {
+                UnOp::Neg => "-",
+                UnOp::Not => "!",
+            };
+            format!("({op}{a} {})", dump_expr(x))
+        }
+        ExprKind::Binary(op, l, r) => {
+            format!("({}{a} {} {})", op.symbol(), dump_expr(l), dump_expr(r))
+        }
+        ExprKind::Block(b) => dump_block(b),
+        ExprKind::If(cond, then, els) => format!(
+            "(if{a} {} {} {})",
+            dump_expr(cond),
+            dump_block(then),
+            opt(els.as_deref(), dump_expr)
+        ),
+        ExprKind::Match(x, arms) => {
+            let shown = list(arms, |arm| {
+                format!(
+                    "(arm{} {} {} {})",
+                    at(arm.span),
+                    dump_pattern(&arm.pat),
+                    opt(arm.guard.as_ref(), dump_expr),
+                    dump_expr(&arm.body)
+                )
+            });
+            format!("(match{a} {} {shown})", dump_expr(x))
+        }
+        ExprKind::While(cond, contracts, body) => format!(
+            "(while{a} {} {} {})",
+            dump_expr(cond),
+            list(contracts, dump_contract),
+            dump_block(body)
+        ),
+        ExprKind::For(p, iter, body) => format!(
+            "(for{a} {} {} {})",
+            dump_pattern(p),
+            dump_expr(iter),
+            dump_block(body)
+        ),
+        ExprKind::Return(x) => format!("(return{a} {})", opt(x.as_deref(), dump_expr)),
+        ExprKind::Break => format!("(break{a})"),
+        ExprKind::Continue => format!("(continue{a})"),
+        ExprKind::Assign(x, value) => format!("(assign{a} {x} {})", dump_expr(value)),
+        ExprKind::Hole(x) => format!("(hole{a} {x})"),
+        ExprKind::Try(x) => format!("(try{a} {})", dump_expr(x)),
+        ExprKind::Select { arms, default } => {
+            let shown = list(arms, |arm| {
+                format!(
+                    "(arm{} {} {} {} {})",
+                    at(arm.span),
+                    opt(arm.bind.as_ref(), String::clone),
+                    arm.closed,
+                    dump_expr(&arm.chan),
+                    dump_expr(&arm.body)
+                )
+            });
+            format!("(select{a} {shown} {})", opt(default.as_deref(), dump_expr))
+        }
+        ExprKind::Str(s) => format!("(str{a} {})", text(s)),
+        ExprKind::Template(parts) => format!("(template{a} {})", dump_exprs(parts)),
+        ExprKind::Method(obj, m, args) => {
+            format!("(method{a} {} {m} {})", dump_expr(obj), dump_exprs(args))
+        }
+        ExprKind::School(body) => format!("(school{a} {})", dump_expr(body)),
+        ExprKind::Spawn(f, args) => format!("(spawn{a} {f} {})", dump_exprs(args)),
+    }
+}
+
+/// Every Ayu file in the repository that `selfhost/parser` reads parses
+/// to the same tree in Ayu as in Rust.
+#[test]
+fn parser_agrees_on_the_repository() {
+    let files = repository_files();
+    let diffs = differences("parser", rust_tree, &files);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Each construct, and each error, at its edges.
+#[test]
+fn parser_agrees_on_edge_cases() {
+    let cases = [
+        // expressions
+        "fn f() = a |> g(1) |> h |> Some |> (fn(x) { x })(2)",
+        "fn f() = 1..n + 1..=m",
+        "fn f() = -a * !b + c % d / e - f == g != h < i <= j > k >= l && m || n",
+        "fn f() = a - b * c - d",
+        "fn f() = spawn g(1)",
+        "fn f() = spawn x.g()",
+        "fn f() = t.0.1.x.m(1)(2)?.y?",
+        "fn f() = x.1e5",
+        "fn f() = x 1_000.5",
+        "fn f() = (1, 'a', \"s\", 2.5, true, false, ())",
+        "fn f() = ((1), (2,), (1, 2, 3, 4, 5, 6, 7))",
+        "fn f() = [1, [2, 3], []]",
+        "fn f() = P { x, y: 1, z: Q { w } }",
+        "fn f() = P {\n  x: 1\n  y\n}",
+        "fn f() = P { x 1 }",
+        "fn f() = if P { x } { 1 } else if a { 2 } else { P { x } }",
+        "fn f() = if a { 1 }\nelse { 2 }",
+        "fn f() = match x { P { a } => 1 }",
+        "fn f() = match P { x } { _ => 1 }",
+        "fn f() = match x {\n  Some(y) if y > 1 => y,\n  -3 => 0\n  (a, (b, c)) => a\n  \"s\" => 1, 'c' => 2, true => 3, _ => 4\n}",
+        "fn f() = match x { 1 => 2 3 }",
+        "fn f() = match x { - a => 1 }",
+        "fn f() = match x { 1 + 2 => 1 }",
+        "fn f() = while i < n invariant i >= 0\n  decreases n - i\n{ i = i + 1 }",
+        "fn f() = while P { x } {}",
+        "fn f() { for (a, _) in P { x } { continue }; break }",
+        "fn f() = for x on xs {}",
+        "fn f() { return }\nfn g() { return 1 }\nfn h() = match x { _ => return, }",
+        "fn f() = ?todo + ?_x",
+        "fn f() = select {\n  v = a.recv() => v\n  b.recv() => 1, c.closed() => 2\n  else => 3\n}",
+        "fn f() = select { else => 1, else => 2 }",
+        "fn f() = select { v = c.closed() => 1 }",
+        "fn f() = select { c.send(1) => 1 }",
+        "fn f() = school { let t = spawn g() }",
+        "fn f() = \"a${b}c${ \"d${e}\" }${f.g(1)}\"",
+        "fn f() = \"${a b}\"",
+        "fn f() = fn(a, b: Int) -> Int { a } |> fn() { 1 }",
+        "fn f() = fn(x: fn(Int) -> Int with Stdio, e, y: Int) {}",
+        // blocks and statements
+        "fn f() {\n  let x = 1\n  var y: Int = 2; let _ = 3\n  let (a, (b, c)) = t\n  a\n}",
+        "fn f() { let (a, b) = t; }",
+        "fn f() { let (a, b) = t a }",
+        "fn f() { x = y = 1 }",
+        "fn f() { 1 2 }",
+        "fn f() { let 1 = 2 }",
+        "fn f() { let x }",
+        "fn f() {",
+        // functions
+        "pub fn f[T: Show + Eq, U, e](x: T where x > 0, y: fn(T) -> U with e) -> U where result > x\n  with Stdio, e\n  requires x < 10\n  ensures result != x\n= y(x)",
+        "fn f() -> Int\n  requires a\n{\n  1\n}",
+        "fn f[A, A]() = 1",
+        "fn f[a, a]() = 1",
+        "fn f[a, b, c, d, e, g, h, i]() = 1",
+        "fn f[T: ]() = 1",
+        "fn f(self) = 1",
+        "fn f(x) = 1",
+        "fn f() with Stdio requires a with Net = 1",
+        "fn f() -> (A, B, C) = 1\nfn g() -> (Int) = 1\nfn h() -> () = ()\nfn k(x: Map[String, List[(Int, Bool)]]) = x",
+        "fn f() -> (A, B, C, D, E, F, G) = 1",
+        "fn f(x: fn() with A, B, y: Int) = 1",
+        "fn f(x: Int) -> lower = 1",
+        "test \"adds\" { assert(1 + 1 == 2) }\ntest \"io\" with Stdio, Fs { print(\"\\\"q\\\"\") }",
+        "test adds {}",
+        "@allow(unused_variable, shadowing)\n@allow(x)\nfn f() = 1",
+        "@deny(x) fn f() = 1",
+        "@allow(1) fn f() = 1",
+        // types
+        "pub struct P[A, B] derives Eq, Ord, Show {\n  x: A, y: List[B]\n  z: fn(A) -> B\n}\nstruct E {}\nstruct Q derives Show { s: String }",
+        "struct P { x: Int y: Int }",
+        "struct P { X: Int }",
+        "struct P { x Int }",
+        "struct P[A, A] { x: A }",
+        "struct P[a] { x: a }",
+        "struct p { x: Int }",
+        "struct P",
+        "struct P { x: Int",
+        "struct P derives { x: Int }",
+        "struct P derives Hash { x: Int }",
+        "struct P derives Json { x: Int }",
+        "import \"std/json\" as j\nstruct E derives Json {}\nstruct P[A] derives Eq, Json { x: A, json: Option[List[A]] }",
+        "import \"std/json\"\nenum C derives Json { Red, Green }\nenum One derives Json { Only }",
+        "import \"std/json\"\nenum S[T] derives Json { Dot, Circle(Float), Maybe(Option[T]), Rect(Float, T), Label(text: String, size: Option[Int]), Half(Int, name: String) }",
+        "struct P derives Eq, Show, Eq { x: Int }",
+        "pub enum T[A] derives Eq, Ord, Show {\n  Leaf, Node(left: T[A], A, right: T[A])\n  Pair((A, A))\n}\nenum One derives Eq, Ord { Only(Int) }\nenum Unit derives Ord, Show { U }\nenum Empty derives Eq {}",
+        "enum E { A(x: Int,), B() }",
+        "enum E { A B }",
+        "enum E { a }",
+        "enum E { A(Int }",
+        "enum E { A(x Int) }",
+        "struct P derives Show { q: String }\nenum Q derives Show { A(Int, String) }",
+        // traits and impls
+        "pub trait Show {\n  fn to_string(self) -> String\n  fn show(self) -> String = self.to_string()\n  fn make(x: Int) -> Self; fn both(self, other: Self) -> Bool { true }\n}\ntrait Empty {}",
+        "trait Show { fn f[T](self) -> T }",
+        "trait Show { fn f(self) -> Int 1 }",
+        "trait Show { f(self) }",
+        "trait show {}",
+        "trait Show",
+        "impl[T: Show, U] Show for Box[T, U] {\n  fn to_string(self) -> String = \"box\"\n  pub fn new(x: T, y: Self) -> Self where result == y = Box(x)\n  fn id(self, f: fn(Self) -> List[Self]) -> Self { self }\n}\nimpl Point { fn origin() -> Point = Point { x: 0 }, fn norm(self) -> Int = 0 }\nimpl Empty {}",
+        "import \"a\"\nimpl a.Show for a.Box { fn f(self: Int) = 1 }",
+        "impl Point { fn f(x: Int, self) = 1 }",
+        "impl Point { fn f(self, self) = 1 }",
+        "impl[e] Point {}",
+        "impl Box[T] for Point {}",
+        "impl Show for () {}",
+        "impl () {}",
+        "impl fn() -> Int {}",
+        "impl Point { let x = 1 }",
+        "impl Point { fn f() = 1",
+        "impl",
+        "@allow(x) struct P {}",
+        "@allow(x) impl P {}",
+        "@allow(x) trait T {}",
+        // attributes
+        "@json(strict)\nstruct T derives Json {\n  id: Int\n  @json(name: \"created_at\")\n  created: String\n}",
+        "enum S derives Json {\n  @json(name: \"in_progress\", n: 1, x: 1.5, y: true, z: false)\n  InProgress\n  Done\n}",
+        "pub struct P derives Json { @json(a) x: Int, @json(b) y: Int }",
+        "@json(strict) pub enum E derives Eq, Json { A }",
+        "@allow(unused_variable)\npub fn f() = 1",
+        "@allow(x) test \"t\" {}",
+        "struct P {}\nimpl P {\n  @allow(x)\n  fn f(self) = 1\n}",
+        "trait T {\n  @allow(x)\n  fn f(self) -> Int\n}",
+        "@foo(x) fn f() = 1",
+        "@Foo(x) fn f() = 1",
+        "@ fn f() = 1",
+        "@json fn f() = 1",
+        "@json() struct P derives Json {}",
+        "@json(1) struct P derives Json {}",
+        "@json(a,) struct P derives Json {}",
+        "@json(a b) struct P derives Json {}",
+        "@json(a: x) struct P derives Json {}",
+        "@json(a: -1) struct P derives Json {}",
+        "@json(a: \"x${1}\") struct P derives Json {}",
+        "@json(a, b, a) struct P derives Json {}",
+        "@json(a: 1, a) struct P derives Json {}",
+        "@allow(a: 1) fn f() = 1",
+        "@allow(a, a) fn f() = 1",
+        "@json(strict) fn f() = 1",
+        "@json(strict) struct P { x: Int }",
+        "struct P { @json(name: \"a\") x: Int }",
+        "enum E derives Eq { @json(name: \"a\") A }",
+        "@allow(x) enum E { A }",
+        "struct P derives Json { @allow(x) x: Int }",
+        "enum E derives Json { @allow(x) A }",
+        "@json(strict) impl P {}",
+        "@json(strict) trait T {}",
+        "struct P {}\nimpl P {\n  @json(x)\n  fn f(self) = 1\n}",
+        "trait T {\n  @json(x)\n  fn f(self) -> Int\n}",
+        "@json(x) struct P derives Json { @json(name: 1) x: Int\n  @json(y) }",
+        "@json(x) @json(y) struct P derives Json {}",
+        "@allow(x) struct P derives Json { @json(a, a) x: Int }",
+        "import \"std/json\"\n@json(strict)\nstruct T derives Json {\n  id: Int\n  @json(name: \"created_at\")\n  created: String\n  @json(name: \"a \\\"b\\\" \\\\ $c \\${d}\")\n  odd: Option[Int]\n}",
+        "import \"std/json\"\n@json(strict) struct E derives Json {}\nstruct P[A] derives Json { @json(name: \"\") x: A }",
+        "import \"std/json\"\nenum S derives Eq, Json {\n  @json(name: \"in_progress\")\n  InProgress\n  Done\n}",
+        "import \"std/json\"\nenum S derives Json {\n  @json(name: \"dot \\\"d\\\"\")\n  Dot\n  @json(name: \"circle\")\n  Circle(Float)\n  @json(name: \"$\")\n  Rect(Float, Float)\n  @json(name: \"l\")\n  Label(text: String)\n}",
+        "import \"std/json\"\n@json(strict)\n@json(strict)\nstruct P derives Json { x: Int }",
+        "import \"std/json\"\nstruct P derives Json {\n  @json(name: \"a\")\n  @json(name: \"b\")\n  x: Int\n}",
+        "import \"std/json\"\n@json(name: \"p\") struct P derives Json { x: Int }",
+        "import \"std/json\"\n@json(strict: true) struct P derives Json { x: Int }",
+        "import \"std/json\"\n@json(strict) enum E derives Json { A }",
+        "import \"std/json\"\n@json(name: \"e\") enum E derives Json { A }",
+        "import \"std/json\"\nstruct P derives Json { @json(strict) x: Int }",
+        "import \"std/json\"\nstruct P derives Json { @json(name) x: Int }",
+        "import \"std/json\"\nstruct P derives Json { @json(name: 1) x: Int }",
+        "import \"std/json\"\nstruct P derives Json { @json(name: \"a\\tb\") x: Int }",
+        "import \"std/json\"\nenum E derives Json { @json(strict) A }",
+        "import \"std/json\"\nenum E derives Json { @json(name: true) A }",
+        "import \"std/json\"\nstruct P derives Json { @json(name: \"y\") x: Int, y: Int }",
+        "import \"std/json\"\nstruct P derives Json { y: Int, @json(name: \"y\") x: Int }",
+        "import \"std/json\"\nstruct P derives Json { @json(name: \"z\") x: Int, @json(name: \"z\") y: Int }",
+        "import \"std/json\"\nenum E derives Json { @json(name: \"B\") A, B }",
+        "import \"std/json\"\nenum E derives Json { B(Int), @json(name: \"B\") A }",
+        "import \"std/json\"\n@json(omit_none)\nstruct P derives Json { id: Int, note: Option[String], @json(name: \"n\") count: Option[Int] }",
+        "import \"std/json\"\n@json(strict)\nstruct P derives Json {\n  @json(omit_none)\n  a: Option[Int]\n  b: Option[Int]\n  @json(omit_none, name: \"c d\")\n  c: Option[List[Int]]\n}",
+        "import \"std/json\"\n@json(strict, omit_none) struct P derives Json { a: Int }",
+        "import \"std/json\"\n@json(omit_none: true) struct P derives Json { a: Int }",
+        "import \"std/json\"\nstruct P derives Json { @json(omit_none: 1) a: Option[Int] }",
+        "import \"std/json\"\nstruct P derives Json { @json(omit_none) a: Int }",
+        "import \"std/json\"\nstruct P derives Json { @json(omit_none) @json(omit_none) a: Option[Int] }",
+        "import \"std/json\"\n@json(omit_none) enum E derives Json { A }",
+        "import \"std/json\"\nenum E derives Json { @json(omit_none) A(Option[Int]) }",
+        "import \"std/json\"\n@json(omit) struct P derives Json { a: Int }",
+        "import \"std/json\"\nstruct P derives Json { @json(omit) a: Int }",
+        "import \"std/json\"\n@json(names: \"camelCase\", omit_none)\nstruct A derives Json { created_at: String, v2_api_url: Option[Int], @json(name: \"ID\") user_id: Int, _x__y_: Int, x: Int }",
+        "import \"std/json\"\n@json(names: \"PascalCase\") struct B derives Json { created_at: Int, x9y: Int }\n@json(names: \"kebab-case\") struct C derives Json { created_at: Int, x9y: Int }\n@json(names: \"SCREAMING_SNAKE_CASE\", strict) struct D derives Json { created_at: Int }\n@json(names: \"snake_case\") struct E derives Json { created_at: Int, _: Int }",
+        "import \"std/json\"\n@json(names: \"snake_case\")\nenum E derives Json { InProgress, HTTPServer, Sha256Sum, @json(name: \"DONE\") Done, X }",
+        "import \"std/json\"\n@json(names: \"kebab-case\") enum F derives Json { InFlight(Int), ABTest }\n@json(names: \"camelCase\") enum G derives Json { GoingOn, ABTest2, HTTPServer2Go }\n@json(names: \"SCREAMING_SNAKE_CASE\") enum H derives Json { StillOn, Ok2 }\n@json(names: \"PascalCase\") enum I derives Json { Still_On, A1b }",
+        "import \"std/json\"\n@json(names: \"camel\") struct P derives Json { a: Int }",
+        "import \"std/json\"\n@json(names: 1) struct P derives Json { a: Int }",
+        "import \"std/json\"\n@json(names) enum E derives Json { A }",
+        "import \"std/json\"\n@json(names: \"camelCase\") @json(names: \"snake_case\") struct P derives Json { a: Int }",
+        "import \"std/json\"\nstruct P derives Json { @json(names: \"camelCase\") a: Int }",
+        "import \"std/json\"\nenum E derives Json { @json(names: \"camelCase\") A }",
+        "import \"std/json\"\n@json(names: \"camelCase\") struct P derives Json { a_b: Int, a__b: Int }",
+        "import \"std/json\"\n@json(names: \"camelCase\") struct P derives Json { a_b: Int, @json(name: \"aB\") c: Int }",
+        "import \"std/json\"\n@json(names: \"snake_case\") enum E derives Json { AB, Ab }",
+        "import \"std/json\"\n@json(names: \"snake_case\", strict) enum E derives Json { A }",
+        "import \"std/json\"\n@json(names: \"snake_case\", x) struct P derives Json { a: Int }",
+        // (two with one name in Ayu are the type checker's to report)
+        "struct P { a: Int, a: Bool }",
+        "enum E { A, A }",
+        "import \"std/json\"\nstruct P derives Json { a: Int, a: Bool }",
+        "import \"std/json\"\nenum E derives Eq, Json { A, A(Int) }",
+        "@json(x) pub fn f() = 1",
+        "@json(x) import \"a\"",
+        "@allow(x)",
+        "pub impl P {}",
+        "pub let x = 1",
+        // imports and packages
+        "import \"a/b\"\nimport \"c\" as d\nfn f(x: b.T) -> d.U[b.V] = b.g(d.h, b.K(1), d.S { x })\nfn g[T: b.Show]() = match x { b.K(y) => y, d.L => 1 }",
+        "import \"a\"\nfn f() = a.1",
+        "import \"a\"\nfn f() = match x { a.b => 1 }",
+        "import \"a\"\nfn f(a: Int) = 1",
+        "import \"a\"\nfn f() { let a = 1 }",
+        "import \"a\"\nimport \"b/a\"",
+        "import \"\"",
+        "import \"/a\"",
+        "import \"a//b\"",
+        "import \"a/../b\"",
+        "import \"a\\\\b\"",
+        "import \"Abc\"",
+        "import \"9a\"",
+        "import a",
+        "fn f() = 1\nimport \"a\"",
+        // the top level
+        "let x = 1",
+        "",
+        "\n\n// only comments\n",
+        "fn f() = 1 fn g() = 2",
+        "fn f() = \"\\t\\n\\\\ é 🐟\"",
+        "fn f() = x\n  |> g\n  .h()",
+        "fn f() = )",
+        "fn f() = '\\n'\nfn g() = 1 'x'",
+        "fn f() = 1 '\\''",
+        "fn f() = 1 ?h",
+        "fn f() = 1 \"s\\\"\"",
+        "fn f() = 1 fn",
+        "fn f() = 1 _",
+    ];
+    let diffs = with_case_files("parser", &cases, |files| {
+        differences("parser", rust_tree, files)
+    });
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+// ------------------------------------------------------------- type checker
+
+/// Every Ayu file in the repository, with the prelude added, is the same
+/// program in Ayu as in Rust.
+#[test]
+fn prelude_agrees_on_the_repository() {
+    let files = repository_files();
+    let diffs = differences_with("typeck", &["prepare"], rust_prepared, &files);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Programs that define names the prelude has, and tests by one name.
+#[test]
+fn prelude_agrees_on_edge_cases() {
+    let cases = [
+        "fn main() {}",
+        // a type of the prelude's name: the prelude's is renamed, with its
+        // constructors, methods and what mentions it
+        "enum Range { Empty, Span(Int, Int) }\nfn main() = for i in 0..3 {}",
+        "enum List[T] { Nil, Cons(T, List[T]) }\nfn f(xs: List[Int]) = xs",
+        "struct Map { x: Int }",
+        "enum Option2 { Cons }",
+        "struct Tuple2 { a: Int }",
+        // a function of the prelude's name: the prelude's is left out, and
+        // so is what calls it, until nothing more is
+        "fn args() -> Int = 1",
+        "fn list_len(x: Int) -> Int = x",
+        "fn string_split() = 1",
+        "fn map_insert() = 1",
+        "trait Show { fn to_string(self) -> String }",
+        "trait Eq { fn eq(self, other: Self) -> Bool }",
+        "struct Cons { x: Int }",
+        // tests
+        "test \"a\" {}\ntest \"b\" {}\ntest \"a\" {}",
+        "test \"a\\\"b\" {}\ntest \"a\\\"b\" {}",
+        // errors before the prelude
+        "fn f( = 1",
+    ];
+    let diffs = with_case_files("typeck", &cases, |files| {
+        differences_with("typeck", &["prepare"], rust_prepared, files)
+    });
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Every Ayu file in the repository has the same declarations in Ayu as in
+/// Rust (each file on its own: packages are not loaded).
+#[test]
+fn declarations_agree_on_the_repository() {
+    let files = repository_files();
+    let diffs = differences_with("typeck", &["declare"], rust_declared, &files);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Declarations that the repository does not have: each error, and the
+/// types and signatures that are rare in it.
+#[test]
+fn declarations_agree_on_edge_cases() {
+    let cases = [
+        // types
+        "struct P[A, B] { a: A, b: List[B], f: fn(A, Int) -> B with Stdio, Net, g: fn() }",
+        "enum E[T] { A, B(T, (Int, T)), C(x: Option[T], y: Result[Int, String]) }",
+        "struct P { a: Float, b: Char, c: Bool, d: String, e: (), f: Bytes, g: Array[Int], h: Task[Int], i: Chan[Int], j: Listener, k: Conn }",
+        "struct P { a: (Int, Bool, String, Char, Float, Int) }",
+        "struct P { a: Float[Int], b: String[Bool] }",
+        "struct P { a: Int[Bool] }",
+        "struct P { a: Bool[Int] }",
+        "struct P[T] { a: T[Int] }",
+        "struct P { a: Q }",
+        "import \"lib\"\nstruct P { a: lib.Q }",
+        "struct P { a: Option }",
+        "struct P { a: Option[Int, Int] }",
+        "struct P { a: Int, a: Bool }",
+        "struct P { a: Int, b: Nope, a: Bool }",
+        "struct P {}\nstruct P {}",
+        "struct P {}\nenum P { A }",
+        "struct Int {}",
+        "struct Float {}",
+        "enum Option { A }",
+        "enum Result { A }",
+        "struct Task {}",
+        "struct Bytes {}",
+        "enum E {}",
+        "enum E { None }",
+        "enum E { Ok }",
+        "enum E { A }\nenum F { A }",
+        "enum E { A, A }",
+        "enum E { A(Nope) }",
+        "struct P { f: fn() with Nope }",
+        "struct P { f: fn() with stdio }",
+        // functions
+        "fn f[T, U](x: T, g: fn(T) -> U) -> List[U] = Nil",
+        "fn f[T, e](g: fn(T) with e) with Stdio, e = 1",
+        "fn f[e, e2](g: fn() with e, h: fn() with e2) with e, e2 = 1",
+        "fn f[T: Eq + Ord, U: Show](x: T, y: U) = 1",
+        "fn f() with Stdio, Stdio = 1",
+        "fn f[e](g: fn() with e) with e, e = 1",
+        "fn f() with Nope = 1",
+        "fn f() with nope = 1",
+        "fn f[T: Nope](x: T) = 1",
+        "import \"lib\"\nfn f[T: lib.Nope](x: T) = 1",
+        "fn f() = 1\nfn f() = 2",
+        "fn print() = 1",
+        "fn close() = 1",
+        "fn failed() = 1",
+        "fn arg_count() = 1",
+        "fn fs_take() = 1",
+        "fn fs_list() = 1",
+        "fn assert() = 1",
+        "fn chan() = 1",
+        "fn f(x: Nope) = 1",
+        "fn f() -> Nope = 1",
+        "test \"a\" {}\ntest \"b\" with Stdio {}",
+        // traits and impls
+        "trait T { fn f(self) -> Int\n fn g(self, x: Self) -> Self = self }\nstruct P {}\nimpl T for P { fn f(self) -> Int = 1 }",
+        "trait T {}\ntrait T {}",
+        "trait T { fn f(self)\n fn f(self) }",
+        "trait T { fn f(self) -> Nope }",
+        "trait T { fn f(self) }\nstruct P {}\nimpl T for P {}",
+        "trait T { fn f(self) }\nstruct P {}\nimpl T for P { fn f(self) = 1 }\nimpl T for P { fn f(self) = 1 }",
+        "trait T { fn f(self) }\nstruct P {}\nimpl T for P { fn g(self) = 1 }",
+        "trait T { fn f(self) -> Int }\nstruct P {}\nimpl T for P { fn f(self) -> Bool = true }",
+        "trait T { fn f(self, x: Self, y: Int) -> Self with Stdio }\nstruct P {}\nimpl T for P { fn f(self, x: P, y: Int) -> P with Net = self }",
+        "trait T { fn f(x: Self) }\nstruct P {}\nimpl T for P { fn f(x: Int) = 1 }",
+        "trait T { fn f(self) with Stdio, Net }\nstruct P {}\nimpl T for P { fn f(self) with Net = 1 }",
+        "trait T { fn f(self) }\nimpl T for Nope { fn f(self) = 1 }",
+        "impl Nope for Int { fn f(self) = 1 }",
+        "import \"lib\"\nimpl lib.Nope for Int { fn f(self) = 1 }",
+        "impl[A: Nope] Show for List[A] { fn to_string(self) -> String = \"\" }",
+        "impl[A] Show for A { fn to_string(self) -> String = \"\" }",
+        "impl Show for fn() { fn to_string(self) -> String = \"\" }",
+        "struct P {}\nimpl P { fn f(self) = 1\n fn f(self) = 2 }",
+        "struct P {}\nimpl P { fn f(self) = 1 }\nimpl P { fn f(self) = 2 }",
+        "impl Int { fn twice(self) -> Int = self * 2 }\nimpl Bool { fn flip(self) -> Bool = !self }",
+        "impl Int { fn to_string(self) -> String = \"\" }",
+        "struct P[T] {}\nimpl[T: Show] Show for P[T] { fn to_string(self) -> String = \"\" }\nimpl[T] P[T] { fn new() -> P[T] = P {} }",
+        "struct P derives Eq, Ord, Show { x: Int }\nenum E[T] derives Eq, Show { A, B(T) }",
+        "struct P {}\nimpl Eq for P { fn eq(self, other: P) -> Bool = true }\nimpl Ord for P { fn compare(self, other: P) -> Int = 0 }",
+        // a default does not replace the type's own method of its name
+        "trait T { fn g(self) -> Int = 1 }\nstruct P {}\nimpl P { fn g(self) -> Int = 2 }\nimpl T for P {}",
+    ];
+    let diffs = with_case_files("declare", &cases, |files| {
+        differences_with("typeck", &["declare"], rust_declared, files)
+    });
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}

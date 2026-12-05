@@ -1,0 +1,18 @@
+// Proves loops with invariants.
+
+fn sum_to(n: Int) -> Int
+  requires n >= 0 && n <= 1000000
+  ensures result == n * (n + 1) / 2
+{
+  var i = 0
+  var s = 0
+  while i < n
+    invariant 0 <= i && i <= n
+    invariant s == i * (i + 1) / 2
+    decreases n - i
+  {
+    i = i + 1
+    s = s + i
+  }
+  s
+}

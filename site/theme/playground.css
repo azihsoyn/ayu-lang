@@ -45,3 +45,11 @@ html.coal .ayu-output .ayu-problem, html.navy .ayu-output .ayu-problem, html.ayu
 }
 .tour-text > :first-child { margin-top: 0; }
 .tour-source { font-size: 0.85em; opacity: 0.8; }
+
+/* The page of a web app (std/html), drawn under its editor. */
+.ayu-preview {
+  padding: 1em; border-top: 1px solid var(--table-border-color, #ddd);
+  font-family: system-ui, sans-serif;
+}
+.ayu-preview button, .ayu-preview input { font: inherit; padding: 0.2em 0.6em; margin: 0.15em; }
+.ayu-preview.ayu-ended { opacity: 0.5; pointer-events: none; }

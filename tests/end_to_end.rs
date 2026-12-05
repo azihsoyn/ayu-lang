@@ -318,12 +318,51 @@ fn syntax_errors_have_positions() {
     assert!(compile_err("fn f() { ` }").contains("unexpected character '`'"));
     let err = compile_err("@allow(x)\nstruct S { a: Int }");
     assert!(err.contains("`@allow` goes before a function"), "{err}");
-    let err = compile_err("@deny(x)\nfn f() {}");
-    assert!(
-        err.contains("the only attribute is `@allow(rule, ...)`"),
-        "{err}"
-    );
     assert!(compile_err("fn f() { let x = 1 let y = 2 }").contains("expected a new line or ';'"));
+}
+
+/// Attributes (SPEC §4): a fixed set, each in the places it may stand, and
+/// nothing about them ignored.
+#[test]
+fn attributes_are_checked_where_they_stand() {
+    let json = "import \"std/json\"\n";
+    let ok = format!(
+        "{json}@json(strict)\npub struct T derives Json {{\n  @json(name: \"created_at\")\n  created: String\n}}\nenum S derives Json {{\n  @json(name: \"in_progress\")\n  InProgress\n}}\nstruct P {{}}\nimpl P {{\n  @allow(unused_variable)\n  fn f(self) -> Int = 1\n}}\npub fn main() {{}}"
+    );
+    compile(&ok).unwrap_or_else(|e| panic!("{e}"));
+    for (src, want) in [
+        (
+            "@deny(x)\nfn f() {}",
+            "1:1: unknown attribute '@deny'; the attributes are @allow and @json",
+        ),
+        (
+            "@json(strict)\nfn f() {}",
+            "1:1: `@json` goes before a type that derives Json, or one of its fields or constructors",
+        ),
+        (
+            "struct P {\n  @json(name: \"a\")\n  x: Int\n}",
+            "2:3: `@json` is read by `derives Json`, which 'P' does not have",
+        ),
+        (
+            "@json(a, b, a) struct P {}",
+            "1:13: 'a' is given twice in `@json`",
+        ),
+        (
+            "@allow(a: 1) fn f() {}",
+            "1:8: `@allow` takes lint rule names, such as `@allow(unused_variable)`",
+        ),
+        (
+            "@json(a: x) struct P {}",
+            "1:10: expected a value: a string, an integer, a float, true or false, found 'x'",
+        ),
+        (
+            "struct P {}\nimpl P {\n  @json(x)\n  fn f(self) = 1\n}",
+            "3:3: `@json` goes before a type",
+        ),
+    ] {
+        let err = compile_err(src);
+        assert!(err.contains(want), "{src}: {err}");
+    }
 }
 
 // ------------------------------------------------------------- runtime
@@ -440,6 +479,31 @@ fn generic_errors() {
     let opt = "";
     let err = compile_err(&format!("{opt}fn f() {{ let x = None }}"));
     assert!(err.contains("cannot infer the type of 'x'"), "{err}");
+    // A type argument nothing decides: the error names the call.
+    let parse = "fn parse[T](s: String) -> Option[T] = None\n";
+    let err = compile_err(&format!("{parse}fn f() {{\n  let n = parse(\"1\")\n}}"));
+    assert!(
+        err.ends_with(
+            "cannot infer the type of 'n': the call of 'parse' at 3:11 does not decide its type parameter T; add a type annotation"
+        ),
+        "{err}"
+    );
+    let err = compile_err(&format!(
+        "{parse}fn f() -> Int = match parse(\"1\") {{ Some(x) => x.len(), None => 0 }}"
+    ));
+    assert!(
+        err.contains(
+            "must be known here: the call of 'parse' at 2:23 does not decide its type parameter T"
+        ),
+        "{err}"
+    );
+    let err = compile_err("fn empty[T]() -> List[T] = Nil\nfn f() -> Int = empty().len()");
+    assert!(err.contains("the call of 'empty' at 2:17"), "{err}");
+    // A method: its own name.
+    let err = compile_err(
+        "struct B { x: Int }\nimpl B { fn make[T](self) -> Option[T] = None }\nfn f() { let y = B { x: 1 }.make() }",
+    );
+    assert!(err.contains("the call of 'make' at"), "{err}");
     let err = compile_err("enum L[T] { N, C(T, L[T]) }\nfn f() -> L[Int] = C(1, C(true, N))");
     assert!(err.contains("expected L[Int], found L[Bool]"), "{err}");
     let err = compile_err("fn bad[T](x: T) -> Int = x + 1");
@@ -3930,6 +3994,14 @@ pub fn main() with Stdio, Fs, Env, Clock, Random {
     Ok(_) => print("??")
     Err(e) => print("missing ${e.contains("missing")}")
   }
+  match read_dir(path + ".d") {
+    Ok(names) => print("listed ${names.join(",")}")
+    Err(e) => print(e)
+  }
+  match read_dir(path + ".missing") {
+    Ok(_) => print("??")
+    Err(e) => print("no dir ${e.contains("missing")}")
+  }
   let t = monotonic_ns()
   sleep_ms(5)
   print("slept ${monotonic_ns() - t >= 5000000} ${now_ms() > 1700000000000}")
@@ -3939,6 +4011,12 @@ pub fn main() with Stdio, Fs, Env, Clock, Random {
     )
     .unwrap();
     let data = dir.join("data.txt");
+    // A directory to list: files and a directory, sorted by their bytes.
+    let listed = dir.join("data.txt.d");
+    std::fs::create_dir_all(listed.join("sub")).unwrap();
+    for f in ["b.ayu", "a.txt", "B"] {
+        std::fs::write(listed.join(f), "").unwrap();
+    }
     let rec = dir.join("io.ayurec");
     let run = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
@@ -3966,21 +4044,24 @@ pub fn main() with Stdio, Fs, Env, Clock, Random {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], format!("args {}|two words", data.display()));
     assert_eq!(
-        &lines[1..6],
+        &lines[1..8],
         [
             "var ✓ set",
             "wrote true",
             "read héllo",
             "missing true",
+            "listed B,a.txt,b.ayu,sub",
+            "no dir true",
             "slept true true"
         ]
     );
-    let roll: i64 = lines[6].strip_prefix("rolled ").unwrap().parse().unwrap();
+    let roll: i64 = lines[8].strip_prefix("rolled ").unwrap().parse().unwrap();
     assert!((1..7).contains(&roll), "{roll}");
     assert_eq!(std::fs::read_to_string(&data).unwrap(), "héllo\n");
     // A replay answers from the recording: the same roll and the same file,
     // which it neither reads nor writes.
     std::fs::remove_file(&data).unwrap();
+    std::fs::remove_dir_all(&listed).unwrap();
     let (ok, replayed, err) = ayu_cli(&["replay", rec.to_str().unwrap()]);
     assert!(ok && err.contains("the run matched the recording"), "{err}");
     assert_eq!(replayed, out);
@@ -4124,6 +4205,53 @@ pub fn main() with Stdio {
             "Err(bad) [apple, fig, pear]"
         ]
     );
+}
+
+/// A method belongs to the impl block it is written in, even where another
+/// block starts at the same line and column: one of the prelude's, or one in
+/// another file of the package.
+#[test]
+fn impl_blocks_are_told_apart_by_place() {
+    let line = ayu::PRELUDE
+        .lines()
+        .position(|l| l.starts_with("impl Eq for Int "))
+        .expect("the prelude implements Eq for Int");
+    let src = format!(
+        "struct Foo {{ x: Int }}\n{}impl Show for Foo {{ fn to_string(self) -> String = \"foo\" }}\npub fn main() with Stdio {{ print(Foo {{ x: 1 }}.to_string()) }}",
+        "\n".repeat(line - 1)
+    );
+    assert_eq!(lines(&src), ["foo"]);
+
+    let root = std::env::temp_dir().join(format!("ayu-impl-place-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("ayu.toml", "");
+    write(
+        "shapes/a.ayu",
+        "impl Show for Square { fn to_string(self) -> String = \"square\" }\npub struct Square { side: Int }\n",
+    );
+    write(
+        "shapes/b.ayu",
+        "impl Eq for Square { fn eq(self, other: Square) -> Bool = self.side == other.side }\n",
+    );
+    write(
+        "main.ayu",
+        "import \"shapes\"\npub fn main() with Stdio {\n  let s = shapes.Square { side: 1 }\n  print(s.to_string())\n  print(if s == s { \"same\" } else { \"different\" })\n}\n",
+    );
+    let program = load(&root.join("main.ayu"), ayu::Mode::Build);
+    std::fs::remove_dir_all(&root).unwrap();
+    let out: Vec<String> = run(&ayu::generate(&program.unwrap()), "main", &[], false)
+        .unwrap()
+        .1
+        .output
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert_eq!(out, ["square", "same"]);
 }
 
 #[test]
@@ -4321,10 +4449,9 @@ pub fn main() with Stdio {
         compile_err("struct Q derives Show { f: fn() -> Int }")
             .contains("1:18: cannot turn a function (fn() -> Int) into text")
     );
-    assert!(
-        compile_err("struct Q derives Hash { x: Int }")
-            .contains("cannot derive 'Hash'; the traits that can be derived are Eq, Ord and Show")
-    );
+    assert!(compile_err("struct Q derives Hash { x: Int }").contains(
+        "cannot derive 'Hash'; the traits that can be derived are Eq, Ord, Show and Json"
+    ));
     assert!(compile_err("struct Q derives Eq, Eq { x: Int }").contains("'Eq' is derived twice"));
     assert!(
         compile_err(
@@ -4332,6 +4459,381 @@ pub fn main() with Stdio {
         )
         .contains("trait 'Eq' is already implemented for type Q (line 1)")
     );
+}
+
+#[test]
+fn derived_json() {
+    // The package is found by its path, whatever the file calls it, and the
+    // impl's own names do not meet the program's (`json`, `value`, `name`).
+    let out = lines(
+        "import \"std/json\" as j\n\
+         enum Kind derives Eq, Show, Json { Plain, Sized(Int), Named(name: String, value: Option[Int]) }\n\
+         struct Box[T] derives Eq, Show, Json { json: T, value: List[Kind], name: Option[String] }\n\
+         pub fn main() with Stdio {\n\
+           let b = Box { json: 1, value: [Plain, Sized(2), Named(\"n\", None)], name: None }\n\
+           print(j.write(b))\n\
+           let back: Result[Box[Int], j.Error] = j.read(j.write(b))\n\
+           print(\"${back == Ok(b)}\")\n\
+           let bad: Result[Box[Int], j.Error] = j.read(\"{\\\"json\\\": 1, \\\"value\\\": [{\\\"type\\\": \\\"Big\\\"}]}\")\n\
+           print(\"${bad}\")\n\
+         }",
+    );
+    assert_eq!(
+        out,
+        [
+            r#"{"json":1,"value":[{"type":"Plain"},{"type":"Sized","value":2},{"type":"Named","value":{"name":"n","value":null}}],"name":null}"#,
+            "true",
+            r#"Err(value[0].type: expected "Plain", "Sized" or "Named", found "Big")"#,
+        ]
+    );
+    assert!(compile_err("struct Q derives Json { x: Int }").contains(
+        "1:18: `Json` is the trait of the standard package: to derive it, add `import \"std/json\"`"
+    ));
+    assert!(
+        compile_err("import \"std/json\"\nstruct P { x: Int }\nstruct Q derives Json { p: P }")
+            .contains("3:18: type P does not implement trait 'std/json.Json'")
+    );
+}
+
+#[test]
+fn json_attributes() {
+    // A field and a constructor under another name, and a type that refuses
+    // the keys it does not know.
+    let src = r##"
+import "std/json"
+
+@json(strict)
+struct Todo derives Eq, Show, Json {
+  id: Int
+  @json(name: "created_at")
+  created: String
+  @json(name: "a \"b\" \\ $c \${d}")
+  odd: Option[Int]
+}
+
+@json(strict)
+struct Nothing derives Json {}
+
+struct Loose derives Json {
+  @json(name: "ID")
+  id: Int
+}
+
+enum Status derives Eq, Show, Json {
+  @json(name: "in_progress")
+  InProgress
+  Done
+}
+
+enum Shape derives Eq, Show, Json {
+  @json(name: "dot")
+  Dot
+  @json(name: "circle \"c\"")
+  Circle(Float)
+  Rect(Float, Float)
+}
+
+fn out[T: json.Json](r: Result[T, json.Error]) -> String = match r {
+  Ok(x) => json.write(x),
+  Err(e) => "error ${e}",
+}
+
+pub fn main() with Stdio {
+  let t = Todo { id: 1, created: "now", odd: Some(2) }
+  print(json.write(t))
+  let back: Result[Todo, json.Error] = json.read(json.write(t))
+  print("${back == Ok(t)}")
+  let old: Result[Todo, json.Error] = json.read("{\"id\": 1, \"created\": \"x\"}")
+  print(out(old))
+  let more: Result[List[Todo], json.Error] = json.read("[{\"id\": 1, \"created_at\": \"x\", \"colour\": 1}]")
+  print(out(more))
+  let array: Result[Todo, json.Error] = json.read("[1]")
+  print(out(array))
+  let nothing: Result[Nothing, json.Error] = json.read("{\"a b\": 1}")
+  print(out(nothing))
+  let none: Result[Nothing, json.Error] = json.read("{}")
+  print(out(none))
+  let loose: Result[Loose, json.Error] = json.read("{\"ID\": 1, \"id\": 2, \"x\": 3}")
+  print(out(loose))
+  let missing: Result[Loose, json.Error] = json.read("{\"id\": 2}")
+  print(out(missing))
+  print(json.write([InProgress, Done]))
+  let all: Result[List[Status], json.Error] = json.read("[\"in_progress\", \"Done\"]")
+  print("${all == Ok([InProgress, Done])}")
+  let own: Result[List[Status], json.Error] = json.read("[\"InProgress\"]")
+  print(out(own))
+  let shapes = [Dot, Circle(1.5), Rect(1.0, 2.0)]
+  print(json.write(shapes))
+  let same: Result[List[Shape], json.Error] = json.read(json.write(shapes))
+  print("${same == Ok(shapes)}")
+  let shape: Result[Shape, json.Error] = json.read("{\"type\": \"Dot\"}")
+  print(out(shape))
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            r#"{"id":1,"created_at":"now","a \"b\" \\ $c ${d}":2}"#,
+            "true",
+            "error created: not a field of Todo",
+            "error [0].colour: not a field of Todo",
+            "error expected an object, found an array",
+            r#"error ["a b"]: not a field of Nothing"#,
+            "{}",
+            r#"{"ID":1}"#,
+            "error ID: the field is missing",
+            r#"["in_progress","Done"]"#,
+            "true",
+            r#"error [0]: expected "in_progress" or "Done", found "InProgress""#,
+            r#"[{"type":"dot"},{"type":"circle \"c\"","value":1.5},{"type":"Rect","value":[1.0,2.0]}]"#,
+            "true",
+            r#"error type: expected "dot", "circle \"c\"" or "Rect", found "Dot""#,
+        ]
+    );
+    // What `@json` may say is checked where it is written.
+    let errors = [
+        (
+            "@json(name: \"p\")\nstruct P derives Json { x: Int }",
+            r#"2:7: `@json` before a struct takes `strict`, `omit_none` and `names: "..."`, not 'name'; `name: "..."` goes before a field or a constructor"#,
+        ),
+        (
+            "@json(strict: true)\nstruct P derives Json { x: Int }",
+            "2:7: `strict` takes no value: `@json(strict)`",
+        ),
+        (
+            "@json(strict)\n@json(strict)\nstruct P derives Json { x: Int }",
+            "3:7: 'strict' is given twice",
+        ),
+        (
+            "@json(strict)\nenum E derives Json { A }",
+            "2:7: `strict` is for a struct: an enum already refuses a constructor it does not have",
+        ),
+        (
+            "struct P derives Json {\n  @json(strict)\n  x: Int\n}",
+            r#"3:9: `@json` before a field takes `name: "..."` and `omit_none`, not 'strict'"#,
+        ),
+        (
+            "enum E derives Json {\n  @json(name: 1)\n  A\n}",
+            r#"3:9: `name` takes a string: `@json(name: "created_at")`"#,
+        ),
+        (
+            "struct P derives Json {\n  @json(name: \"a\\tb\")\n  x: Int\n}",
+            "3:9: a name in the JSON cannot hold a control character",
+        ),
+        (
+            "struct P derives Json {\n  y: Int\n  @json(name: \"y\")\n  x: Int\n}",
+            r#"4:9: two fields are "y" in the JSON: 'y' and 'x'"#,
+        ),
+        (
+            "enum E derives Json {\n  @json(name: \"B\")\n  A\n  B\n}",
+            r#"3:9: two constructors are "B" in the JSON: 'A' and 'B'"#,
+        ),
+    ];
+    for (src, message) in errors {
+        let found = compile_err(&format!("import \"std/json\"\n{src}"));
+        assert!(found.contains(message), "{src}: {found}");
+    }
+    // Two with one name in Ayu are the type checker's to report, as they are
+    // for a type that does not derive `Json`.
+    for (src, message) in [
+        ("struct P { a: Int, a: Bool }", "1:20: duplicate field 'a'"),
+        ("enum E { A, A }", "1:13: constructor 'A' is defined twice"),
+        (
+            "import \"std/json\"\nstruct P derives Json { a: Int, a: Bool }",
+            "2:33: duplicate field 'a'",
+        ),
+        (
+            "import \"std/json\"\nenum E derives Json { A, A }",
+            "2:26: constructor 'A' is defined twice",
+        ),
+    ] {
+        let found = compile_err(src);
+        assert!(found.contains(message), "{src}: {found}");
+    }
+}
+
+#[test]
+fn json_omit_none() {
+    // `omit_none` before a struct is for each of its fields that is an
+    // `Option`, and before a field for that one: a `None` is left out, and
+    // read back as it always was.
+    let src = r##"
+import "std/json"
+
+@json(omit_none)
+struct A derives Eq, Show, Json {
+  id: Int
+  note: Option[String]
+  @json(name: "n")
+  count: Option[Int]
+}
+
+@json(strict)
+struct B derives Eq, Show, Json {
+  @json(omit_none)
+  a: Option[Int]
+  b: Option[Int]
+  @json(omit_none, name: "c d")
+  c: Option[List[Int]]
+}
+
+pub fn main() with Stdio {
+  print(json.write([A { id: 1, note: None, count: None }, A { id: 2, note: Some("x"), count: Some(0) }]))
+  let b = B { a: None, b: None, c: None }
+  print(json.write(b))
+  let back: Result[B, json.Error] = json.read(json.write(b))
+  print("${back == Ok(b)}")
+  print(json.write(B { a: Some(1), b: Some(2), c: Some([]) }))
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            r#"[{"id":1},{"id":2,"note":"x","n":0}]"#,
+            r#"{"b":null}"#,
+            "true",
+            r#"{"a":1,"b":2,"c d":[]}"#,
+        ]
+    );
+    let errors = [
+        (
+            "struct P derives Json {\n  @json(omit_none)\n  a: Int\n}",
+            "3:9: `omit_none` is for a field whose type is written `Option[...]`",
+        ),
+        (
+            "@json(omit_none: true)\nstruct P derives Json { a: Int }",
+            "2:7: `omit_none` takes no value: `@json(omit_none)`",
+        ),
+        (
+            "@json(omit_none)\nenum E derives Json { A }",
+            "2:7: `omit_none` is for a struct and its fields",
+        ),
+        (
+            "enum E derives Json {\n  @json(omit_none)\n  A(Option[Int])\n}",
+            r#"3:9: `@json` before a constructor takes `name: "..."`, not 'omit_none'"#,
+        ),
+        (
+            "@json(omit)\nstruct P derives Json { a: Int }",
+            r#"2:7: `@json` before a struct takes `strict`, `omit_none` and `names: "..."`, not 'omit'; `name: "..."` goes before a field or a constructor"#,
+        ),
+        (
+            "struct P derives Json {\n  @json(omit)\n  a: Int\n}",
+            r#"3:9: `@json` before a field takes `name: "..."` and `omit_none`, not 'omit'"#,
+        ),
+    ];
+    for (src, message) in errors {
+        let found = compile_err(&format!("import \"std/json\"\n{src}"));
+        assert!(found.contains(message), "{src}: {found}");
+    }
+}
+
+#[test]
+fn json_names_rule() {
+    // `names` before a type is the rule for the names of its fields or its
+    // constructors in the JSON; a `name` of their own comes first.
+    let src = r##"
+import "std/json"
+
+@json(names: "camelCase", omit_none)
+struct A derives Eq, Show, Json {
+  created_at: String
+  v2_api_url: Option[Int]
+  @json(name: "ID")
+  user_id: Int
+  _x__y_: Int
+}
+
+@json(names: "PascalCase")
+struct B derives Json { created_at: Int, x: Int }
+
+@json(names: "kebab-case")
+struct C derives Json { created_at: Int, x9y: Int }
+
+@json(names: "SCREAMING_SNAKE_CASE")
+struct D derives Json { created_at: Int }
+
+@json(names: "snake_case")
+enum E derives Eq, Show, Json {
+  InProgress
+  HTTPServer
+  Sha256Sum
+  @json(name: "DONE")
+  Done
+  X
+}
+
+@json(names: "kebab-case")
+enum F derives Json { InFlight(Int), ABTest }
+
+@json(names: "camelCase")
+enum G derives Json { GoingOn, ABTest2, HTTPServer2Go }
+
+@json(names: "SCREAMING_SNAKE_CASE")
+enum H derives Json { StillOn, Ok2 }
+
+pub fn main() with Stdio {
+  let a = A { created_at: "t", v2_api_url: None, user_id: 3, _x__y_: 1 }
+  print(json.write(a))
+  let back: Result[A, json.Error] = json.read(json.write(a))
+  print("${back == Ok(a)}")
+  print(json.write(B { created_at: 1, x: 2 }))
+  print(json.write(C { created_at: 1, x9y: 2 }))
+  print(json.write(D { created_at: 1 }))
+  let es = [InProgress, HTTPServer, Sha256Sum, Done, X]
+  print(json.write(es))
+  let eb: Result[List[E], json.Error] = json.read(json.write(es))
+  print("${eb == Ok(es)}")
+  let bad: Result[E, json.Error] = json.read("\"InProgress\"")
+  print("${bad}")
+  print(json.write([InFlight(1), ABTest]))
+  let g: List[G] = [GoingOn, ABTest2, HTTPServer2Go]
+  print(json.write(g))
+  let h: List[H] = [StillOn, Ok2]
+  print(json.write(h))
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            r#"{"createdAt":"t","ID":3,"xY":1}"#,
+            "true",
+            r#"{"CreatedAt":1,"X":2}"#,
+            r#"{"created-at":1,"x9y":2}"#,
+            r#"{"CREATED_AT":1}"#,
+            r#"["in_progress","http_server","sha256_sum","DONE","x"]"#,
+            "true",
+            r#"Err(expected "in_progress", "http_server", "sha256_sum", "DONE" or "x", found "InProgress")"#,
+            r#"[{"type":"in-flight","value":1},{"type":"ab-test"}]"#,
+            r#"["goingOn","abTest2","httpServer2Go"]"#,
+            r#"["STILL_ON","OK2"]"#,
+        ]
+    );
+    let errors = [
+        (
+            "@json(names: \"camel\")\nstruct P derives Json { a: Int }",
+            r#"2:7: `names` takes a rule: "camelCase", "PascalCase", "snake_case", "kebab-case" or "SCREAMING_SNAKE_CASE""#,
+        ),
+        (
+            "struct P derives Json {\n  @json(names: \"camelCase\")\n  a: Int\n}",
+            r#"3:9: `@json` before a field takes `name: "..."` and `omit_none`, not 'names'"#,
+        ),
+        (
+            "@json(names: \"camelCase\")\nstruct P derives Json { a_b: Int, a__b: Int }",
+            r#"2:7: two fields are "aB" in the JSON: 'a_b' and 'a__b'"#,
+        ),
+        (
+            "@json(names: \"camelCase\")\nstruct P derives Json {\n  a_b: Int\n  @json(name: \"aB\")\n  c: Int\n}",
+            r#"5:9: two fields are "aB" in the JSON: 'a_b' and 'c'"#,
+        ),
+        (
+            "@json(x)\nenum E derives Json { A }",
+            r#"2:7: `@json` before an enum takes `names: "..."`, not 'x'; `name: "..."` goes before a field or a constructor"#,
+        ),
+    ];
+    for (src, message) in errors {
+        let found = compile_err(&format!("import \"std/json\"\n{src}"));
+        assert!(found.contains(message), "{src}: {found}");
+    }
 }
 
 #[test]
@@ -5050,4 +5552,180 @@ pub fn fill(n: Int) -> Int {
     let (n, _) = run_and_measure(&wasm, "fill", 300_000);
     assert_eq!(n, 299_999 % 256 + 300_000);
     assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+}
+
+#[test]
+fn method_errors_list_every_method() {
+    // The lists come from the compiler's table and the prelude, so a prelude
+    // method (`round`, `to_char`, `decode_utf8`) is listed with the rest.
+    for (body, want) in [
+        (
+            "1.5.foo()",
+            "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), min(y), max(y), round() and to_string()",
+        ),
+        ("1.foo()", "it has to_float(), to_char() and to_string()"),
+        (
+            "\"a\".to_bytes().foo()",
+            "pop(), get(i), is_empty(), slice(from, to), concat(other), fold(init, f), to_list() and decode_utf8()",
+        ),
+        ("[1].foo()", "to_array(), find(f) and join(sep)"),
+    ] {
+        let err = compile_err(&format!("pub fn f() -> Int {{\n  let x = {body}\n  0\n}}"));
+        assert!(err.contains(want), "{body}: {err}");
+    }
+    // The prelude's helpers are not methods.
+    for body in [
+        "1.5.scale(2)",
+        "1.5.zeros()",
+        "Array.filled(1, 0).filled(2, 0)",
+    ] {
+        let err = compile_err(&format!("pub fn f() -> Int {{\n  let x = {body}\n  0\n}}"));
+        assert!(err.contains("has no method"), "{body}: {err}");
+    }
+    // Nor are the primitives only the prelude may call.
+    let err = compile_err("pub fn f() -> Int = \"ab\".to_bytes().raw_get(0)");
+    assert!(err.contains("has no method 'raw_get'"), "{err}");
+}
+
+#[test]
+fn trait_functions_on_type_parameters() {
+    // A trait's function without `self`, called on a type parameter, on
+    // `Self` in a default, and on a named type through the default.
+    let src = "
+trait Make {
+  fn make(n: Int) -> Self
+  fn twice(n: Int) -> Self = Self.make(n * 2)
+}
+
+struct Box { v: Int }
+
+impl Make for Box {
+  fn make(n: Int) -> Box = Box { v: n }
+}
+
+impl Make for Int {
+  fn make(n: Int) -> Int = n + 100
+}
+
+fn build[T: Make](n: Int) -> T = T.make(n)
+
+fn both[T: Make](n: Int) -> List[T] = [T.make(n), T.twice(n)]
+
+pub fn main() with Stdio {
+  let b: Box = build(1)
+  let i: Int = build(2)
+  let xs: List[Box] = both(3)
+  let ys: List[Int] = both(4)
+  print(\"${b.v} ${i} ${xs.map(fn(x: Box) -> Int { x.v })} ${ys} ${Box.twice(5).v}\")
+}
+";
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["1 102 [3, 6] [104, 108] 10"]);
+    let err =
+        compile_err("trait Make {\n  fn make(n: Int) -> Self\n}\nfn f[T](n: Int) -> T = T.make(n)");
+    assert!(
+        err.contains("type parameter T has no function 'make'; to call it, bound the type parameter: `[T: Make]`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn option_result_and_find() {
+    let src = r#"
+fn parse(s: String) -> Result[Int, String] = match s.to_int() {
+  Some(n) => Ok(n),
+  None => Err("not a number: ${s}"),
+}
+
+pub fn main() with Stdio {
+  let xs = [3, 8, 5, 12]
+  print("${xs.find(fn(x: Int) -> Bool { x > 4 })} ${xs.find(fn(x: Int) -> Bool { x > 99 })}")
+  let o: Option[Int] = None
+  print("${Some(1).unwrap_or(9)} ${o.unwrap_or(9)} ${o.is_none()} ${Some(2).is_some()} ${Some(2).map(fn(x: Int) -> Int { x * 10 })}")
+  print("${o.ok_or("missing")} ${parse("7").ok()} ${parse("x").err()} ${parse("x").unwrap_or(0)}")
+  print("${parse("4").map(fn(n: Int) -> Int { n + 1 })} ${parse("q").map_err(fn(e: String) -> Int { e.len() })} ${parse("1").is_ok()} ${parse("z").is_err()}")
+  print("\u{1F41F} caf\u{e9} \u{41}")
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "Some(8) None",
+            "1 9 true true Some(20)",
+            "Err(missing) Some(7) Some(not a number: x) 0",
+            "Ok(5) Err(15) true true",
+            "🐟 café A",
+        ]
+    );
+    // A program's own method of the same name comes first.
+    let src = "impl[T] Option[T] {\n  fn is_some(self) -> Bool = false\n}\npub fn f() -> Bool = Some(1).is_some()";
+    assert_eq!(call(src, "f", &[]), Some(0));
+}
+
+/// A program's own `Range` or `List` is what its own names mean; the
+/// prelude's functions and imported packages keep the prelude's.
+#[test]
+fn a_program_may_define_names_the_prelude_has() {
+    // `to_array` walks the list with `for`, and the prelude's `Range`
+    // stays for it.
+    let src = r#"
+enum Range { A, B }
+fn size(r: Range) -> Int = match r { A => 1, B => 2 }
+pub fn f() -> Int {
+  let m: Map[String, Int] = Map.new().insert("a", 10)
+  var t = 0
+  for (_, v) in m {
+    t = t + v
+  }
+  t + [1, 2, 3].to_array().len() + size(B)
+}
+"#;
+    assert_eq!(call(src, "f", &[]), Some(15));
+
+    let dir = std::env::temp_dir().join(format!("ayu-own-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"t\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("lib/lib.ayu"),
+        r#"
+pub fn total(n: Int) -> Int {
+  var t = 0
+  for i in 0..n {
+    t = t + i
+  }
+  for x in [10, 20] {
+    t = t + x
+  }
+  let r: Range = 0..3
+  t + r.len() + [1, 2, 3].to_array().len()
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.ayu"),
+        r#"
+import "lib"
+
+enum Range { A, B }
+enum List { Nil, Cons(Int, List) }
+
+pub fn main() with Stdio {
+  print(lib.total(4))
+  print(match Cons(1, Nil) { Cons(n, _) => n, Nil => 0 })
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["run", dir.join("main.ayu").to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ok, "{err}");
+    // 0 + 1 + 2 + 3, 10 + 20, 3 and 3.
+    assert_eq!(out, "42\n1\n");
 }

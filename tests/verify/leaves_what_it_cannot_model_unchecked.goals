@@ -1,0 +1,1 @@
+4:3: not checked: ensures result >= 2 (tag): the verifier does not handle closures yet

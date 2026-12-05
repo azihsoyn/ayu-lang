@@ -15,6 +15,29 @@ pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
     parse_in(tokens, src, "")
 }
 
+/// Parses items the compiler wrote for a file (a derived impl), in which
+/// `name.` stands for the package at `path` whatever the file's own imports
+/// call it.
+pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> PResult<Program> {
+    let mut p = Parser {
+        src,
+        tokens,
+        pos: 0,
+        no_struct: false,
+        packages: HashMap::from([(name.to_string(), path.to_string())]),
+    };
+    p.skip_semis();
+    let mut items = Vec::new();
+    while p.peek() != &Tok::Eof {
+        items.extend(p.impl_decl()?);
+        p.skip_semis();
+    }
+    Ok(Program {
+        imports: Vec::new(),
+        items,
+    })
+}
+
 /// Parses a file of a package in the module `module` (empty for the main
 /// project). The module's own packages are imported by their directory in
 /// it; [`Import::path`] and qualified names use the full path,
@@ -45,8 +68,8 @@ pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program>
         } else {
             let item = p.item()?;
             let derived = match &item {
-                Item::Struct(s) => crate::derive::for_struct(s)?,
-                Item::Enum(e) => crate::derive::for_enum(e)?,
+                Item::Struct(s) => crate::derive::for_struct(s, &p.packages)?,
+                Item::Enum(e) => crate::derive::for_enum(e, &p.packages)?,
                 _ => Vec::new(),
             };
             items.push(item);
@@ -55,6 +78,42 @@ pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program>
         p.skip_semis();
     }
     Ok(Program { imports, items })
+}
+
+/// The attributes there are (SPEC §4, attributes).
+const ATTRIBUTES: [&str; 2] = ["allow", "json"];
+
+/// Where attributes stand, for checking that they may.
+enum Place<'a> {
+    Function,
+    /// A type, or a field or constructor of one: the type's name, and
+    /// whether it derives `Json`.
+    Type(&'a str, bool),
+    Elsewhere,
+}
+
+fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
+    for a in attrs {
+        match (a.name.as_str(), &place) {
+            ("allow", Place::Function) | ("json", Place::Type(_, true)) => {}
+            ("allow", _) => {
+                return Err(CompileError::new(a.span, "`@allow` goes before a function"));
+            }
+            ("json", Place::Type(name, false)) => {
+                return Err(CompileError::new(
+                    a.span,
+                    format!("`@json` is read by `derives Json`, which '{name}' does not have"),
+                ));
+            }
+            _ => {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@json` goes before a type that derives Json, or one of its fields or constructors",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Whether an import path names a package on another host (`github.com/...`)
@@ -145,10 +204,15 @@ impl Parser<'_> {
     }
 
     fn unexpected(&self, what: &str) -> CompileError {
-        CompileError::new(
-            self.span(),
-            format!("expected {what}, found {}", describe(self.peek())),
-        )
+        let found = match self.peek() {
+            // As written: `1e5`, not `100000.0`.
+            Tok::Float(_) => {
+                let t = &self.tokens[self.pos];
+                format!("float {}", &self.src[t.start..t.end])
+            }
+            tok => describe(tok),
+        };
+        CompileError::new(self.span(), format!("expected {what}, found {found}"))
     }
 
     fn lower(&mut self, what: &str) -> PResult<(String, Span)> {
@@ -443,7 +507,10 @@ impl Parser<'_> {
         })];
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
+            let attrs = self.attributes()?;
+            check_places(&attrs, Place::Function)?;
             let mut f = self.fn_decl_in(Some(&self_ty), false)?;
+            f.attrs = attrs;
             let has_self = f.params.first().is_some_and(|p| p.name == "self");
             f.owner = Some(Owner {
                 self_ty: self_ty.clone(),
@@ -475,7 +542,10 @@ impl Parser<'_> {
         let mut methods = Vec::new();
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
+            let attrs = self.attributes()?;
+            check_places(&attrs, Place::Function)?;
             let mut f = self.fn_decl_in(Some(&self_ty), true)?;
+            f.attrs = attrs;
             if !f.generics.is_empty() {
                 return Err(CompileError::new(
                     f.span,
@@ -531,56 +601,109 @@ impl Parser<'_> {
 
     // ---------------------------------------------------------------- items
 
-    fn item(&mut self) -> PResult<Item> {
-        // `@allow(rule, ...)`, on its own line before a function.
-        if self.peek() == &Tok::At {
+    /// The `@name(argument, ...)` lines before a declaration (SPEC §4,
+    /// attributes).
+    fn attributes(&mut self) -> PResult<Vec<Attribute>> {
+        let mut out: Vec<Attribute> = Vec::new();
+        while self.peek() == &Tok::At {
             let span = self.bump().span;
-            match self.bump().tok {
-                Tok::Lower(w) if w == "allow" => {}
-                _ => {
-                    return Err(CompileError::new(
-                        span,
-                        "the only attribute is `@allow(rule, ...)`",
-                    ));
-                }
+            let (name, _) = self.lower("an attribute name, such as `@allow`")?;
+            if !ATTRIBUTES.contains(&name.as_str()) {
+                return Err(CompileError::new(
+                    span,
+                    format!("unknown attribute '@{name}'; the attributes are @allow and @json"),
+                ));
             }
             self.expect(Tok::LParen, "'('")?;
-            let mut rules = Vec::new();
+            let mut args: Vec<AttrArg> = Vec::new();
             loop {
-                match self.bump().tok {
-                    Tok::Lower(rule) => rules.push(rule),
-                    _ => {
-                        return Err(CompileError::new(
-                            span,
-                            "`@allow` takes lint rule names, such as `@allow(unused_variable)`",
-                        ));
-                    }
+                let (arg, arg_span) = self.lower("an argument name")?;
+                let value = if self.eat(&Tok::Colon) {
+                    let value = match self.peek().clone() {
+                        Tok::Str(s) => AttrValue::Str(s),
+                        Tok::Int(n) => AttrValue::Int(n),
+                        Tok::Float(x) => AttrValue::Float(x),
+                        Tok::True => AttrValue::Bool(true),
+                        Tok::False => AttrValue::Bool(false),
+                        _ => {
+                            return Err(self.unexpected(
+                                "a value: a string, an integer, a float, true or false",
+                            ));
+                        }
+                    };
+                    self.bump();
+                    Some(value)
+                } else {
+                    None
+                };
+                if args.iter().any(|a| a.name == arg) {
+                    return Err(CompileError::new(
+                        arg_span,
+                        format!("'{arg}' is given twice in `@{name}`"),
+                    ));
                 }
+                args.push(AttrArg {
+                    name: arg,
+                    value,
+                    span: arg_span,
+                });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
             }
             self.expect(Tok::RParen, "')'")?;
-            self.skip_semis();
-            let mut item = self.item()?;
-            match &mut item {
-                Item::Fn(f) => f.allow.extend(rules),
-                _ => return Err(CompileError::new(span, "`@allow` goes before a function")),
+            if name == "allow"
+                && let Some(a) = args.iter().find(|a| a.value.is_some())
+            {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@allow` takes lint rule names, such as `@allow(unused_variable)`",
+                ));
             }
-            return Ok(item);
+            self.skip_semis();
+            out.push(Attribute { name, args, span });
         }
+        Ok(out)
+    }
+
+    fn item(&mut self) -> PResult<Item> {
+        let attrs = self.attributes()?;
+        let function = match self.peek() {
+            Tok::Pub => {
+                !matches!(self.peek_at(1), Tok::Struct | Tok::Enum)
+                    && !matches!(self.peek_at(1), Tok::Lower(w) if w == "trait")
+            }
+            Tok::Fn => true,
+            Tok::Lower(w) => w == "test" && matches!(self.peek_at(1), Tok::Str(_)),
+            _ => false,
+        };
         match self.peek() {
-            Tok::Struct => self.struct_decl().map(Item::Struct),
-            Tok::Enum => self.enum_decl().map(Item::Enum),
+            Tok::Struct | Tok::Enum => {}
+            Tok::Pub if matches!(self.peek_at(1), Tok::Struct | Tok::Enum) => {}
+            _ if function => check_places(&attrs, Place::Function)?,
+            _ => check_places(&attrs, Place::Elsewhere)?,
+        }
+        let mut item = self.declaration(attrs.clone())?;
+        if let Item::Fn(f) = &mut item {
+            f.attrs = attrs;
+        }
+        Ok(item)
+    }
+
+    /// A declaration after its attributes; a type checks and keeps them.
+    fn declaration(&mut self, attrs: Vec<Attribute>) -> PResult<Item> {
+        match self.peek() {
+            Tok::Struct => self.struct_decl(attrs).map(Item::Struct),
+            Tok::Enum => self.enum_decl(attrs).map(Item::Enum),
             Tok::Pub if self.peek_at(1) == &Tok::Struct => {
                 self.bump();
-                let mut s = self.struct_decl()?;
+                let mut s = self.struct_decl(attrs)?;
                 s.public = true;
                 Ok(Item::Struct(s))
             }
             Tok::Pub if self.peek_at(1) == &Tok::Enum => {
                 self.bump();
-                let mut e = self.enum_decl()?;
+                let mut e = self.enum_decl(attrs)?;
                 e.public = true;
                 Ok(Item::Enum(e))
             }
@@ -622,7 +745,7 @@ impl Parser<'_> {
         let block = self.block()?;
         Ok(FnDecl {
             prelude: false,
-            allow: Vec::new(),
+            attrs: Vec::new(),
             package: String::new(),
             name: format!("test {name:?}"),
             generics: Vec::new(),
@@ -658,21 +781,26 @@ impl Parser<'_> {
         Ok(out)
     }
 
-    fn struct_decl(&mut self) -> PResult<StructDecl> {
+    fn struct_decl(&mut self, attrs: Vec<Attribute>) -> PResult<StructDecl> {
         let span = self.expect(Tok::Struct, "'struct'")?;
         let (name, _) = self.upper("a struct name")?;
         let generics = self.generics()?;
         let derives = self.derives()?;
+        let json = derives.iter().any(|(d, _)| d == "Json");
+        check_places(&attrs, Place::Type(&name, json))?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut fields = Vec::new();
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
+            let field_attrs = self.attributes()?;
+            check_places(&field_attrs, Place::Type(&name, json))?;
             let (fname, fspan) = self.lower("a field name")?;
             self.expect(Tok::Colon, "':'")?;
             let ty = self.ty()?;
             fields.push(Field {
                 name: fname,
                 ty,
+                attrs: field_attrs,
                 span: fspan,
             });
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
@@ -688,19 +816,24 @@ impl Parser<'_> {
             generics,
             derives,
             fields,
+            attrs,
             span,
         })
     }
 
-    fn enum_decl(&mut self) -> PResult<EnumDecl> {
+    fn enum_decl(&mut self, attrs: Vec<Attribute>) -> PResult<EnumDecl> {
         let span = self.expect(Tok::Enum, "'enum'")?;
         let (name, _) = self.upper("an enum name")?;
         let generics = self.generics()?;
         let derives = self.derives()?;
+        let json = derives.iter().any(|(d, _)| d == "Json");
+        check_places(&attrs, Place::Type(&name, json))?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut variants = Vec::new();
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
+            let variant_attrs = self.attributes()?;
+            check_places(&variant_attrs, Place::Type(&name, json))?;
             let (vname, vspan) = self.upper("a variant name")?;
             let mut fields = Vec::new();
             if self.eat(&Tok::LParen) {
@@ -724,6 +857,7 @@ impl Parser<'_> {
             variants.push(Variant {
                 name: vname,
                 fields,
+                attrs: variant_attrs,
                 span: vspan,
             });
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
@@ -739,6 +873,7 @@ impl Parser<'_> {
             generics,
             derives,
             variants,
+            attrs,
             span,
         })
     }
@@ -874,7 +1009,7 @@ impl Parser<'_> {
         Ok(FnDecl {
             package: String::new(),
             prelude: false,
-            allow: Vec::new(),
+            attrs: Vec::new(),
             name,
             generics,
             bounds,
@@ -1727,7 +1862,6 @@ fn binop(tok: &Tok) -> Option<(BinOp, u8)> {
 fn describe(tok: &Tok) -> String {
     match tok {
         Tok::Int(n) => format!("integer {n}"),
-        Tok::Float(x) => format!("float {x:?}"),
         Tok::Char(c) => format!("character {:?}", char::from_u32(*c).unwrap_or('?')),
         Tok::Lower(s) | Tok::Upper(s) => format!("'{s}'"),
         Tok::Semi => "end of line (or ';')".to_string(),

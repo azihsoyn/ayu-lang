@@ -8,7 +8,7 @@ Ayu is a programming language that compiles to WebAssembly. The compiler is writ
 | --- | --- |
 | The language, its design and what is implemented | [SPEC.md](SPEC.md): one file, meant to fit in a context window |
 | What works today, with commands to try | [README.md](README.md) |
-| Ayu code | [examples/](examples), and [src/prelude.ayu](src/prelude.ayu) (the standard library written in Ayu) |
+| Ayu code | [examples/](examples), [src/prelude.ayu](src/prelude.ayu) (the standard library written in Ayu), and [selfhost/](selfhost) (the compiler's stages written in Ayu) |
 | How fast it is | [bench/](bench): `cargo run --release -p ayu-bench` compares each program with the same algorithm in Rust |
 | The compiler's stages | README.md, "How it works": lexer, parser, typeck, codegen |
 | The commands | `cargo run --` prints the usage |
@@ -30,3 +30,21 @@ CI runs these three, with warnings as errors.
   language that breaks a lesson updates the lesson, and a new feature worth teaching gets one
   (see [site/README.md](site/README.md)).
 - Write in English.
+- The verifier's tests are programs in `tests/verify/`, each with what `ayu check --verify`
+  reports for it in a `.goals` file. A change to what is proved updates them:
+  `AYU_BLESS=1 cargo test --test verify` writes them, and their diff is part of the review. Where Z3's
+  version decides which counterexample it finds, the line ends `e.g. when ...` instead.
+- A change to `src/lexer.rs` or `src/parser.rs` changes `selfhost/lexer` or
+  `selfhost/parser` the same way: `tests/selfhost.rs` compares them over every Ayu file in
+  the repository. A change to `src/ast.rs` also changes `selfhost/parser/ast.ayu` and the
+  tree printers on both sides (`dump.ayu`, and `rust_tree` in the test); one to
+  `src/derive.rs` changes `selfhost/parser/derive.ayu`, one to `add_prelude` in
+  `src/lib.rs` changes `selfhost/typeck/prelude.ayu`, and one to `declare` (or what it
+  calls: `add_sig`, `link_impls`, `resolve_type`) in `src/typeck.rs` changes
+  `selfhost/typeck/declare.ayu`, and `declarations` if what it collects changes.
+- Methods of built-in types are listed in one place, `src/typeck/methods.rs`: the table of
+  those the compiler implements, and the rule that finds the prelude's (`string_split` is
+  `s.split(sep)`). A new one goes there or in the prelude, and the errors list it.
+- In `src/codegen.rs`, a helper function written instruction by instruction names its locals
+  with `Locals` (`let ([text, from], mut l) = Locals::params(); let len = l.i32();`), never
+  by number, so adding a parameter or a local cannot shift the others.

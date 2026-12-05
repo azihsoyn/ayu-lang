@@ -74,6 +74,27 @@ pub struct Goal {
 }
 
 impl Goal {
+    /// The goal and what became of it, as `ayu check --verify` prints it
+    /// after the position: `might fail: ensures result >= 0 (abs), e.g. when
+    /// x = -1`.
+    pub fn describe(&self) -> String {
+        let (what, func) = (&self.what, &self.func);
+        match &self.outcome {
+            Outcome::Proved => format!("proved: {what} ({func})"),
+            Outcome::Refuted(values) => {
+                let values: Vec<String> =
+                    values.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+                let with = if values.is_empty() {
+                    String::new()
+                } else {
+                    format!(", e.g. when {}", values.join(", "))
+                };
+                format!("might fail: {what} ({func}){with}")
+            }
+            Outcome::Unchecked(why) => format!("not checked: {what} ({func}): {why}"),
+        }
+    }
+
     /// The goal's parts, for JSON: its kind (`ensures`, `requires`,
     /// `assert`, `assert_eq`, `invariant`, `decreases` or `overflow`), the
     /// callee whose `requires` it is, the clause (or the operator, for
@@ -1663,7 +1684,7 @@ impl<'p> Cx<'p> {
                 heads.push(format!("({name} 0)"));
                 bodies.push(format!("({})", ctors.join(" ")));
                 // `List`'s length: `Nil` is variant 0, `Cons(head, tail)` 1.
-                if shape.name == "List" && shape.variants.len() == 2 {
+                if crate::typeck::prelude_name(&shape.name) == "List" && shape.variants.len() == 2 {
                     valid.push((
                         format!("(len_{name} ((x {name})) Int)"),
                         format!("(ite ((_ is {name}_1) x) (+ 1 (len_{name} ({name}_1_1 x))) 0)"),

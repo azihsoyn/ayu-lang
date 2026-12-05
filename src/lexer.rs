@@ -153,10 +153,16 @@ fn scan_string(src: &str, mut i: usize, span: Span) -> Result<(String, usize, bo
                     Some(b'r') => '\r',
                     Some(b'0') => '\0',
                     Some(b'$') => '$',
+                    Some(b'u') if bytes.get(i + 2) == Some(&b'{') => {
+                        let (ch, next) = unicode_escape(src, i, span)?;
+                        text.push(ch);
+                        i = next;
+                        continue;
+                    }
                     _ => {
                         return Err(CompileError::new(
                             span,
-                            "unknown escape in string literal; use \\\", \\\\, \\n, \\r, \\t, \\0 or \\$",
+                            "unknown escape in string literal; use \\\", \\\\, \\n, \\r, \\t, \\0, \\$ or \\u{hex}",
                         ));
                     }
                 };
@@ -169,6 +175,21 @@ fn scan_string(src: &str, mut i: usize, span: Span) -> Result<(String, usize, bo
                 i += ch.len_utf8();
             }
         }
+    }
+}
+
+/// `\\u{1F41F}` at byte `i` (its backslash), in a string or a character
+/// literal: the character, and the index after the `}`.
+fn unicode_escape(src: &str, i: usize, span: Span) -> Result<(char, usize), CompileError> {
+    let bad = |msg: &str| Err(CompileError::new(span, msg.to_string()));
+    let Some(close) = src[i + 3..].find('}') else {
+        return bad("unterminated \\u{...} escape");
+    };
+    let hex = &src[i + 3..i + 3 + close];
+    let ch = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+    match ch {
+        Some(ch) if !hex.is_empty() && hex.len() <= 6 => Ok((ch, i + 4 + close)),
+        _ => bad("\\u{...} needs 1 to 6 hex digits naming a Unicode scalar value"),
     }
 }
 
@@ -189,21 +210,7 @@ fn scan_char(src: &str, i: usize, span: Span) -> Result<(char, usize), CompileEr
             Some(b'\\') => ('\\', i + 2),
             Some(b'\'') => ('\'', i + 2),
             Some(b'"') => ('"', i + 2),
-            Some(b'u') if bytes.get(i + 2) == Some(&b'{') => {
-                let Some(close) = src[i + 3..].find('}') else {
-                    return bad("unterminated \\u{...} escape");
-                };
-                let hex = &src[i + 3..i + 3 + close];
-                let ch = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
-                match ch {
-                    Some(ch) if !hex.is_empty() && hex.len() <= 6 => (ch, i + 4 + close),
-                    _ => {
-                        return bad(
-                            "\\u{...} needs 1 to 6 hex digits naming a Unicode scalar value",
-                        );
-                    }
-                }
-            }
+            Some(b'u') if bytes.get(i + 2) == Some(&b'{') => unicode_escape(src, i, span)?,
             _ => {
                 return bad(
                     "unknown escape in character literal; use \\n, \\r, \\t, \\0, \\\\, \\', \\\" or \\u{hex}",

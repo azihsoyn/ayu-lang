@@ -186,6 +186,16 @@ export function hostImports(print = console.log, view = null) {
 
 // ------------------------------------------------------------ the document
 
+/**
+ * Draws the page `tree` (an app's `app.tree`) into the element `mount`,
+ * which shows the page `old` (`[]` at first); only what changed is updated.
+ * `dispatch(handler, value)` gets the page's events. (For a host that runs
+ * the app somewhere else, a worker for one, and draws it here.)
+ */
+export function draw(mount, old, tree, dispatch) {
+  patchChildren(mount, old, tree, { dispatch });
+}
+
 /** Updates the children of `parent` from the page `olds` to `news`. */
 function patchChildren(parent, olds, news, view) {
   const nodes = Array.from(parent.childNodes);

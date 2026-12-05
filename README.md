@@ -74,6 +74,7 @@ cargo run -- run examples/contracts.ayu --verify   # leave out the run-time chec
 cargo run -- build examples/fib.ayu -o fib.wasm
 cargo run -- build examples/fib.ayu --target web   # a page: examples/fib-web/index.html, ayu.js, fib.wasm
 cargo run -- build examples/todo.ayu --target web  # a web app in the style of Elm (std/html); `ayu test` runs its logic
+cargo run -- run examples/json.ayu          # std/json: values to JSON text, and text to typed values, with errors that say where
 AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase
 ```
 
@@ -238,11 +239,12 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Contracts | `requires cond` and `ensures cond` after the signature (`result` is the return value), or on a single parameter or the result: `fn fact(n: Int where n >= 0) -> Int where result >= 1`. Loops take `invariant cond` and `decreases measure`. They are checked at run time, `ayu check --verify` proves them, and contracts may call only pure functions |
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
-| Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`, `zip(ys)`, `enumerate()`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |
+| Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `find(f)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`, `zip(ys)`, `enumerate()`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |
 | Arrays | `Array.new().push(1)`, `Array.filled(n, x)`, `xs.to_array()`; `a.len()`, `at(i)` (checked by a contract), `get(i)` (`Option[T]`), `set(i, x)`, `push(x)`, `pop()`, `last()`, `map(f)`, `fold(init, f)`, `to_list()`, `for x in a`, `==` and `"${a}"`. Indexing and `push` take constant time. An array is a value: `set` returns a new array, but when nothing else refers to the old one (`a = a.set(i, x)`) it is changed in place instead of copied |
 | Bytes | `"text".to_bytes()`, `Bytes.new().push(255)`, `Bytes.filled(n, b)`; the same methods as an array (`set` and `push` check the value is a byte, 0 to 255), and `slice(from, to)`, `concat(other)`, `decode_utf8()` (`Option[String]`: `None` unless the bytes are UTF-8) |
 | Maps | `Map.new().insert("a", 1)`, `m.get(k)` (`Option[V]`), `get_or(k, default)`, `contains(k)`, `remove(k)`, `len()`, `keys()`, `values()`, `entries()` (`List[(K, V)]`), `Map.from_list(pairs)`, `fold(init, f)`; `==` and `"${m}"` (`{a: 1}`). Keys of any `Ord` type, walked in order. A map is a value: `insert` returns a new map (an AVL tree in the prelude, O(log n)) |
-| Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match |
+| JSON | `import "std/json"`: `struct Todo derives Json { ... }`, then `json.write(todos)` and `let todos: List[Todo] = json.read(text)?`; enums derive it too (`"Red"`, `{"type": "Circle", "value": 1.5}`); `@json(name: "created_at")` before a field or a constructor names it in the JSON, `@json(strict)` before a struct refuses keys that are not its fields, `@json(omit_none)` leaves a `None` out, and `@json(names: "camelCase")` names every field by a rule; `trait Json` (`to_json`, `from_json`) by hand for another shape; `json.parse(text)` and `json.Value` for JSON whose shape is not known; errors that say where: `todos[0].done: expected a Bool, found "yes"` (SPEC §13.6) |
+| Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match. `o.unwrap_or(d)`, `is_some()`, `map(f)`, `ok_or(e)`; `r.ok()`, `err()`, `is_ok()`, `unwrap_or(d)`, `map(f)`, `map_err(f)` |
 | Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`, or a capability variable: `fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e` needs what `f` needs. Named functions are values too: `map(xs, double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |
 | Loops | `for x in xs { ... }` over a list or an array, `for (k, v) in m` over a map (in key order), `for i in 0..n` (or `1..=n`) over a range, and `for v in ch` over a channel. The pattern may be a tuple: `for (i, x) in xs.enumerate()`. `while cond { ... }`. `break` and `continue` work in both |
@@ -264,9 +266,9 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
           tokens    AST       typed IR   wasm-encoder
 ```
 
-- `src/lexer.rs` — hand-written lexer with line/column positions
-- `src/parser.rs` — recursive descent parser with precedence climbing for binary operators
-- `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices
+- `src/lexer.rs` — hand-written lexer with line/column positions; `selfhost/lexer` is the same lexer written in Ayu, the first step to self-hosting (`ayu run selfhost/lexer -- file.ayu` prints the tokens, and `tests/selfhost.rs` checks that both agree)
+- `src/parser.rs` — recursive descent parser with precedence climbing for binary operators; `selfhost/parser` is the parser written in Ayu (`ayu run selfhost/parser -- file.ayu` prints the syntax tree)
+- `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices; `selfhost/typeck` is its rewrite in Ayu, begun with the steps before function bodies: adding the prelude to the program and collecting its declarations
 - `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
 - `src/effects.rs` — capability sets; `src/caps.rs` — the `ayu caps` report
 - `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers

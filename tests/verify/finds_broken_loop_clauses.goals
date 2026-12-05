@@ -1,0 +1,7 @@
+5:15: proved: invariant i < 3: on entry (up)
+5:15: might fail: invariant i < 3: kept by each pass (up), e.g. when n = 3
+12:15: proved: invariant i >= 0: on entry (down)
+12:15: proved: invariant i >= 0: kept by each pass (down)
+12:32: proved: decreases i: at least 0 (down)
+12:32: might fail: decreases i: goes down (down), e.g. when n = 1
+proved: 2 operation(s) do not overflow

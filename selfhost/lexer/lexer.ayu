@@ -1,0 +1,698 @@
+// Ayu's lexer, written in Ayu: the first part of the compiler to be written
+// in the language it compiles. It does what `src/lexer.rs` does, token for
+// token and error for error, and a test holds them to that
+// (`tests/selfhost.rs` runs both over every Ayu file in the repository).
+//
+// The source is read as bytes (`s.to_bytes()`): Ayu text is ASCII but for
+// what string and character literals and comments hold. Text is cut out of
+// the source with `slice`, or built in `Bytes` where escapes change it.
+
+pub enum Tok {
+  // `42`, `1_000`
+  Num(Int)
+  // `1.5`, `6.02e23`: the literal's text, without `_`. (Ayu cannot read a
+  // Float from text yet, so the value is left to the compiler.)
+  Real(String)
+  // `'a'`, `'\u{1F41F}'`: the code point.
+  Ch(Int)
+  // `snake_case` and `UpperCamel` names
+  Lower(String)
+  Upper(String)
+  // `?name`, a typed hole
+  Hole(String)
+  // `"text"`, and the parts of an interpolated string: `"text${` starts it,
+  // `}text${` continues it and `}text"` ends it, with the tokens of each
+  // expression in between.
+  Text(String)
+  TextStart(String)
+  TextMid(String)
+  TextEnd(String)
+  // `fn`, `let`, `true`, `_`, ...
+  Keyword(String)
+  // `(`, `->`, `..=`, ...; also `;`, written or put in at the end of a line
+  Punct(String)
+  Eof
+}
+
+pub struct Token {
+  tok: Tok
+  line: Int
+  col: Int
+  // byte offsets in the source
+  start: Int
+  end: Int
+}
+
+pub struct LexError {
+  line: Int
+  col: Int
+  message: String
+}
+
+fn keyword(word: String) -> Bool = match word {
+  "fn" => true,
+  "pub" => true,
+  "let" => true,
+  "var" => true,
+  "if" => true,
+  "else" => true,
+  "match" => true,
+  "while" => true,
+  "return" => true,
+  "with" => true,
+  "requires" => true,
+  "ensures" => true,
+  "invariant" => true,
+  "decreases" => true,
+  "where" => true,
+  "spawn" => true,
+  "school" => true,
+  "select" => true,
+  "for" => true,
+  "break" => true,
+  "continue" => true,
+  "in" => true,
+  "true" => true,
+  "false" => true,
+  "struct" => true,
+  "enum" => true,
+  "_" => true,
+  _ => false,
+}
+
+// Whether a line that ends with `t` ends a statement, so a newline after it
+// is a `;`.
+fn ends_statement(t: Tok) -> Bool = match t {
+  Num(_) => true,
+  Real(_) => true,
+  Ch(_) => true,
+  Lower(_) => true,
+  Upper(_) => true,
+  Hole(_) => true,
+  Text(_) => true,
+  TextEnd(_) => true,
+  Keyword(k) => k == "true" || k == "false" || k == "_" || k == "return" || k == "break" || k == "continue",
+  Punct(p) => p == "?" || p == ")" || p == "]" || p == "}",
+  _ => false,
+}
+
+// The byte at `i`, or -1 past the end.
+fn at(b: Bytes, i: Int) -> Int = match b.get(i) {
+  Some(x) => x,
+  None => -1,
+}
+
+fn code(c: Char) -> Int = c.to_int()
+
+fn is_digit(c: Int) -> Bool = c >= 48 && c <= 57
+
+fn is_lower(c: Int) -> Bool = c >= 97 && c <= 122
+
+fn is_upper(c: Int) -> Bool = c >= 65 && c <= 90
+
+fn is_word_start(c: Int) -> Bool = is_lower(c) || is_upper(c) || c == code('_')
+
+fn is_word(c: Int) -> Bool = is_word_start(c) || is_digit(c)
+
+// The ASCII whitespace of Rust's `is_ascii_whitespace`: space, tab, line
+// feed, form feed and carriage return.
+fn is_space(c: Int) -> Bool = c == 32 || c == 9 || c == 10 || c == 12 || c == 13
+
+// How many characters the bytes `from` to `to` hold: the bytes that do not
+// continue a UTF-8 sequence.
+fn chars_in(b: Bytes, from: Int, to: Int) -> Int {
+  var n = 0
+  var i = from
+  while i < to {
+    let c = b.at(i)
+    if c < 128 || c >= 192 {
+      n = n + 1
+    }
+    i = i + 1
+  }
+  n
+}
+
+// How many bytes the UTF-8 sequence that starts with byte `c` has.
+fn utf8_len(c: Int) -> Int {
+  if c < 128 {
+    1
+  } else if c < 224 {
+    2
+  } else if c < 240 {
+    3
+  } else {
+    4
+  }
+}
+
+// The code point of the UTF-8 sequence at `i` (the source is valid UTF-8).
+fn code_point(b: Bytes, i: Int) -> Int {
+  let c = b.at(i)
+  let n = utf8_len(c)
+  if n == 1 {
+    return c
+  }
+  var cp = if n == 2 { c - 192 } else if n == 3 { c - 224 } else { c - 240 }
+  var k = 1
+  while k < n {
+    cp = cp * 64 + (b.at(i + k) - 128)
+    k = k + 1
+  }
+  cp
+}
+
+fn fail[T](line: Int, col: Int, message: String) -> Result[T, LexError] =
+  Err(LexError { line: line, col: col, message: message })
+
+// The text of `bytes`, which hold valid UTF-8: cut from the source, with
+// ASCII escapes in place.
+fn text_of(bytes: Bytes) -> String = match bytes.decode_utf8() {
+  Some(s) => s,
+  None => "",
+}
+
+// Scans string text from byte `i` (just after `"` or the `}` of an
+// interpolation) up to the closing `"` or the next `${`: the text, the
+// index after what was consumed, and whether an interpolation follows.
+fn scan_string(src: String, b: Bytes, i0: Int, line: Int, col: Int) -> Result[(String, Int, Bool), LexError] {
+  var text = Bytes.new()
+  var i = i0
+  while true {
+    let c = at(b, i)
+    if c == -1 || c == 10 {
+      return fail(line, col, "unterminated string literal")
+    }
+    if c == code('"') {
+      return Ok((text_of(text), i + 1, false))
+    }
+    if c == code('$') && at(b, i + 1) == code('{') {
+      return Ok((text_of(text), i + 2, true))
+    }
+    if c == code('\\') {
+      let e = at(b, i + 1)
+      let esc = if e == code('"') {
+        code('"')
+      } else if e == code('\\') {
+        code('\\')
+      } else if e == code('n') {
+        10
+      } else if e == code('t') {
+        9
+      } else if e == code('r') {
+        13
+      } else if e == code('0') {
+        0
+      } else if e == code('$') {
+        code('$')
+      } else {
+        -1
+      }
+      if esc != -1 {
+        text = text.push(esc)
+        i = i + 2
+      } else if e == code('u') && at(b, i + 2) == code('{') {
+        let (cp, next) = unicode_escape(src, b, i, line, col)?
+        text = push_utf8(text, cp)
+        i = next
+      } else {
+        return fail(line, col, "unknown escape in string literal; use \\\", \\\\, \\n, \\r, \\t, \\0, \\$ or \\u{hex}")
+      }
+    } else {
+      text = text.push(c)
+      i = i + 1
+    }
+  }
+  fail(line, col, "unreachable")
+}
+
+// The value of hex digits, or -1 if `s` is not 1 to 6 of them (an optional
+// leading `+` counts, as Rust's `from_str_radix` takes it).
+fn hex(s: String) -> Int {
+  let b = s.to_bytes()
+  if b.len() == 0 || b.len() > 6 {
+    return -1
+  }
+  var i = if b.at(0) == code('+') { 1 } else { 0 }
+  if i == b.len() {
+    return -1
+  }
+  var n = 0
+  while i < b.len() {
+    let c = b.at(i)
+    let d = if is_digit(c) {
+      c - 48
+    } else if c >= 97 && c <= 102 {
+      c - 87
+    } else if c >= 65 && c <= 70 {
+      c - 55
+    } else {
+      -1
+    }
+    if d == -1 {
+      return -1
+    }
+    n = n * 16 + d
+    i = i + 1
+  }
+  n
+}
+
+// Whether `n` is a Unicode scalar value: a code point but a surrogate.
+fn scalar(n: Int) -> Bool = n >= 0 && n <= 1114111 && (n < 55296 || n > 57343)
+
+// The index of the first `}` from byte `i`, or -1.
+fn find_close(b: Bytes, i: Int) -> Int {
+  var j = i
+  while j < b.len() {
+    if b.at(j) == code('}') {
+      return j
+    }
+    j = j + 1
+  }
+  - 1
+}
+
+// `\\u{1F41F}` at byte `i` (its backslash), in a string or a character
+// literal: the code point, and the index after the `}`.
+fn unicode_escape(src: String, b: Bytes, i: Int, line: Int, col: Int) -> Result[(Int, Int), LexError] {
+  let close = find_close(b, i + 3)
+  if close == -1 {
+    return fail(line, col, "unterminated \\u{...} escape")
+  }
+  let n = hex(src.slice(i + 3, close))
+  if n == -1 || !scalar(n) {
+    return fail(line, col, "\\u{...} needs 1 to 6 hex digits naming a Unicode scalar value")
+  }
+  Ok((n, close + 1))
+}
+
+// `out` with the UTF-8 encoding of the code point `cp`.
+fn push_utf8(out: Bytes, cp: Int) -> Bytes {
+  if cp < 128 {
+    out.push(cp)
+  } else if cp < 2048 {
+    out.push(192 + cp / 64).push(128 + cp % 64)
+  } else if cp < 65536 {
+    out.push(224 + cp / 4096).push(128 + cp / 64 % 64).push(128 + cp % 64)
+  } else {
+    out.push(240 + cp / 262144).push(128 + cp / 4096 % 64).push(128 + cp / 64 % 64).push(128 + cp % 64)
+  }
+}
+
+// Scans a character literal from byte `i` (just after the opening `'`): the
+// code point and the index after the closing `'`.
+fn scan_char(src: String, b: Bytes, i: Int, line: Int, col: Int) -> Result[(Int, Int), LexError] {
+  let one = "a character literal holds one character, as in 'a'"
+  let c = at(b, i)
+  if c == -1 || c == 10 || c == code('\'') {
+    return fail(line, col, one)
+  }
+  var ch = 0
+  var next = 0
+  if c == code('\\') {
+    let e = at(b, i + 1)
+    let simple = if e == code('n') {
+      10
+    } else if e == code('t') {
+      9
+    } else if e == code('r') {
+      13
+    } else if e == code('0') {
+      0
+    } else if e == code('\\') || e == code('\'') || e == code('"') {
+      e
+    } else {
+      -1
+    }
+    if simple != -1 {
+      ch = simple
+      next = i + 2
+    } else if e == code('u') && at(b, i + 2) == code('{') {
+      let (n, after) = unicode_escape(src, b, i, line, col)?
+      ch = n
+      next = after
+    } else {
+      return fail(line, col, "unknown escape in character literal; use \\n, \\r, \\t, \\0, \\\\, \\', \\\" or \\u{hex}")
+    }
+  } else {
+    ch = code_point(b, i)
+    next = i + utf8_len(c)
+  }
+  if at(b, next) != code('\'') {
+    return fail(line, col, one + "; use \"...\" for text")
+  }
+  Ok((ch, next + 1))
+}
+
+// Whether the line from byte `i` continues the expression before it: it
+// starts with `|>` or with `.name`, a method call.
+fn continues(b: Bytes, i0: Int) -> Bool {
+  var i = i0
+  while at(b, i) == 32 || at(b, i) == 9 || at(b, i) == 13 {
+    i = i + 1
+  }
+  let c = at(b, i)
+  let pipe = c == code('|') && at(b, i + 1) == code('>')
+  let method = c == code('.') && (is_lower(at(b, i + 1)) || at(b, i + 1) == code('_'))
+  pipe || method
+}
+
+// The text from `from` to `to` without `_`: `1_000` is `1000`.
+fn digits(src: String, from: Int, to: Int) -> String {
+  let b = src.to_bytes()
+  var out = Bytes.new()
+  var i = from
+  while i < to {
+    if b.at(i) != code('_') {
+      out = out.push(b.at(i))
+    }
+    i = i + 1
+  }
+  text_of(out)
+}
+
+// Whether a float literal's value is beyond the largest Float. Ayu cannot
+// read a Float from text yet, so this compares decimal magnitudes: the
+// literal is out of range when its first significant digit stands for 10^309
+// or more. (So literals from about 1.8e308 to 1e309 are taken, where Rust
+// rejects them.)
+fn too_large(text: String) -> Bool {
+  let b = text.to_bytes()
+  let n = b.len()
+  var i = 0
+  // Digits before the point, from the first one that is not 0.
+  var whole = 0
+  while i < n && is_digit(b.at(i)) {
+    if whole > 0 || b.at(i) != 48 {
+      whole = whole + 1
+    }
+    i = i + 1
+  }
+  // Zeros after the point before the first other digit, if `whole` is 0.
+  var zeros = 0
+  var nonzero = whole > 0
+  if i < n && b.at(i) == code('.') {
+    i = i + 1
+    while i < n && is_digit(b.at(i)) {
+      if !nonzero && b.at(i) == 48 {
+        zeros = zeros + 1
+      } else {
+        nonzero = true
+      }
+      i = i + 1
+    }
+  }
+  if !nonzero {
+    return false
+  }
+  // The exponent: one too large to be an Int is beyond any Float, or 0.
+  let e = if i < n {
+    let rest = text.slice(i + 1, n)
+    match rest.to_int() {
+      Some(x) => x,
+      None => if rest.starts_with("-") { -1000 } else { 1000 },
+    }
+  } else {
+    0
+  }
+  let magnitude = if whole > 0 { whole - 1 + e } else { e - zeros - 1 }
+  magnitude >= 309
+}
+
+// The text of a string token, on one line: `\`, `\n`, `\t`, `\r` and `\0`
+// stand for those characters.
+fn escape(s: String) -> String {
+  let b = s.to_bytes()
+  var out = Bytes.new()
+  var i = 0
+  while i < b.len() {
+    let c = b.at(i)
+    let e = if c == code('\\') {
+      code('\\')
+    } else if c == 10 {
+      code('n')
+    } else if c == 9 {
+      code('t')
+    } else if c == 13 {
+      code('r')
+    } else if c == 0 {
+      code('0')
+    } else {
+      -1
+    }
+    if e == -1 {
+      out = out.push(c)
+    } else {
+      out = out.push(code('\\')).push(e)
+    }
+    i = i + 1
+  }
+  text_of(out)
+}
+
+// A token as `tests/selfhost.rs` prints the Rust lexer's: its kind, then
+// what it holds.
+pub fn show(t: Tok) -> String = match t {
+  Num(n) => "int ${n}",
+  Real(s) => "float ${s}",
+  Ch(c) => "char ${c}",
+  Lower(s) => "lower ${s}",
+  Upper(s) => "upper ${s}",
+  Hole(s) => "hole ${s}",
+  Text(s) => "str ${escape(s)}",
+  TextStart(s) => "str_start ${escape(s)}",
+  TextMid(s) => "str_mid ${escape(s)}",
+  TextEnd(s) => "str_end ${escape(s)}",
+  Keyword(k) => "kw ${k}",
+  Punct(p) => "punct ${p}",
+  Eof => "eof",
+}
+
+pub fn lex(src: String) -> Result[Array[Token], LexError] {
+  let b = src.to_bytes()
+  var out: Array[Token] = Array.new()
+  // The open brackets: `(`, `[` or `{`, and `$` for `${`.
+  var brackets: Array[Int] = Array.new()
+  var last = Eof
+  var i = 0
+  var line = 1
+  var col = 1
+  while i < b.len() {
+    let c = b.at(i)
+    let top = match brackets.last() {
+      Some(t) => t,
+      None => 0,
+    }
+    if c == 10 {
+      let significant = top != code('(') && top != code('[') && top != code('$')
+      if significant && ends_statement(last) && !continues(b, i + 1) {
+        out = out.push(Token { tok: Punct(";"), line: line, col: col, start: i, end: i })
+        last = Punct(";")
+      }
+      i = i + 1
+      line = line + 1
+      col = 1
+    } else if is_space(c) {
+      i = i + 1
+      col = col + 1
+    } else if c == code('/') && at(b, i + 1) == code('/') {
+      while i < b.len() && b.at(i) != 10 {
+        i = i + 1
+      }
+    } else {
+      let start = i
+      var tok = Eof
+      if is_digit(c) {
+        while is_digit(at(b, i)) || at(b, i) == code('_') {
+          i = i + 1
+        }
+        // A point followed by a digit (`1.5`) or an exponent (`1e9`) makes
+        // a Float; `5.to_string()` stays an Int.
+        let point = at(b, i) == code('.') && is_digit(at(b, i + 1))
+        let exponent = fn(j: Int) -> Bool {
+          let e = at(b, j)
+          let s = at(b, j + 1)
+          let signed = (s == code('+') || s == code('-')) && is_digit(at(b, j + 2))
+          (e == code('e') || e == code('E')) && (is_digit(s) || signed)
+        }
+        if point || exponent(i) {
+          if point {
+            i = i + 1
+            while is_digit(at(b, i)) || at(b, i) == code('_') {
+              i = i + 1
+            }
+          }
+          if exponent(i) {
+            var j = i + 1
+            if at(b, j) == code('+') || at(b, j) == code('-') {
+              j = j + 1
+            }
+            i = j
+            while is_digit(at(b, i)) {
+              i = i + 1
+            }
+          }
+          let text = digits(src, start, i)
+          if too_large(text) {
+            return fail(line, col, "float literal out of range: ${text}")
+          }
+          tok = Real(text)
+        } else {
+          let text = digits(src, start, i)
+          tok = match text.to_int() {
+            Some(n) => Num(n),
+            None => return fail(line, col, "integer literal out of range: ${text}"),
+          }
+        }
+        out = out.push(Token { tok: tok, line: line, col: col, start: start, end: i })
+        col = col + (i - start)
+      } else if is_word_start(c) {
+        while is_word(at(b, i)) {
+          i = i + 1
+        }
+        let word = src.slice(start, i)
+        tok = if keyword(word) {
+          Keyword(word)
+        } else if is_upper(c) {
+          Upper(word)
+        } else {
+          Lower(word)
+        }
+        out = out.push(Token { tok: tok, line: line, col: col, start: start, end: i })
+        col = col + (i - start)
+      } else if c == code('\'') {
+        let (ch, next) = scan_char(src, b, i + 1, line, col)?
+        i = next
+        tok = Ch(ch)
+        out = out.push(Token { tok: tok, line: line, col: col, start: start, end: i })
+        col = col + chars_in(b, start, i)
+      } else if c == code('"') || (c == code('}') && top == code('$')) {
+        // A string, or the `}` that ends an interpolation and continues one.
+        let opens = c == code('"')
+        if !opens {
+          brackets = brackets.pop()
+        }
+        let (text, next, interp) = scan_string(src, b, i + 1, line, col)?
+        i = next
+        if interp {
+          brackets = brackets.push(code('$'))
+        }
+        tok = if opens && interp {
+          TextStart(text)
+        } else if opens {
+          Text(text)
+        } else if interp {
+          TextMid(text)
+        } else {
+          TextEnd(text)
+        }
+        out = out.push(Token { tok: tok, line: line, col: col, start: start, end: i })
+        col = col + chars_in(b, start, i)
+      } else if c == code('?') && (is_lower(at(b, i + 1)) || at(b, i + 1) == code('_')) {
+        i = i + 1
+        while is_word(at(b, i)) {
+          i = i + 1
+        }
+        tok = Hole(src.slice(start + 1, i))
+        out = out.push(Token { tok: tok, line: line, col: col, start: start, end: i })
+        col = col + (i - start)
+      } else {
+        let p = punct(b, i)
+        if p == "" {
+          let ch = src.slice(i, i + utf8_len(c))
+          return fail(line, col, "unexpected character '${ch}'")
+        }
+        if p == "(" || p == "[" || p == "{" {
+          brackets = brackets.push(c)
+        } else if p == ")" || p == "]" || p == "}" {
+          brackets = brackets.pop()
+        }
+        let n = p.len()
+        tok = Punct(p)
+        out = out.push(Token { tok: tok, line: line, col: col, start: i, end: i + n })
+        i = i + n
+        col = col + n
+      }
+      last = tok
+    }
+  }
+  if ends_statement(last) {
+    out = out.push(Token { tok: Punct(";"), line: line, col: col, start: b.len(), end: b.len() })
+  }
+  Ok(out.push(Token { tok: Eof, line: line, col: col, start: b.len(), end: b.len() }))
+}
+
+// The punctuation at `i`, longest first, or "" if there is none.
+fn punct(b: Bytes, i: Int) -> String {
+  let c = at(b, i)
+  let d = at(b, i + 1)
+  let two = fn(x: Char, y: Char) -> Bool { c == code(x) && d == code(y) }
+  if two('-', '>') {
+    "->"
+  } else if two('=', '>') {
+    "=>"
+  } else if two('=', '=') {
+    "=="
+  } else if two('!', '=') {
+    "!="
+  } else if two('<', '=') {
+    "<="
+  } else if two('>', '=') {
+    ">="
+  } else if two('&', '&') {
+    "&&"
+  } else if two('|', '>') {
+    "|>"
+  } else if two('|', '|') {
+    "||"
+  } else if two('.', '.') && at(b, i + 2) == code('=') {
+    "..="
+  } else if two('.', '.') {
+    ".."
+  } else {
+    one(c)
+  }
+}
+
+fn one(c: Int) -> String {
+  let singles = "()[]{},:;.?@+-*/%!=<>"
+  let s = singles.to_bytes()
+  var k = 0
+  while k < s.len() {
+    if s.at(k) == c {
+      return singles.slice(k, k + 1)
+    }
+    k = k + 1
+  }
+  ""
+}
+
+test "statements end at line ends" {
+  let toks = match lex("let x = 1\nx") {
+    Ok(ts) => ts.to_list().map(fn(t: Token) -> String { show(t.tok) }),
+    Err(_) => Nil,
+  }
+  assert_eq(toks.join(" "), "kw let lower x punct = int 1 punct ; lower x punct ; eof")
+}
+
+test "interpolation" {
+  let toks = match lex("\"a\${b}c\${d}\"") {
+    Ok(ts) => ts.to_list().map(fn(t: Token) -> String { show(t.tok) }),
+    Err(_) => Nil,
+  }
+  assert_eq(toks.join(" "), "str_start a lower b str_mid c lower d str_end  punct ; eof")
+}
+
+test "errors" {
+  let message = fn(src: String) -> String {
+    match lex(src) {
+      Ok(_) => "ok",
+      Err(e) => "${e.line}:${e.col}: ${e.message}",
+    }
+  }
+  assert_eq(message("x = \"abc"), "1:5: unterminated string literal")
+  assert_eq(message("'ab'"), "1:1: a character literal holds one character, as in 'a'; use \"...\" for text")
+  assert_eq(message("99999999999999999999"), "1:1: integer literal out of range: 99999999999999999999")
+  assert_eq(message("a # b"), "1:3: unexpected character '#'")
+}

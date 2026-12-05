@@ -134,6 +134,7 @@ pub struct StructDecl {
     /// `derives Eq, Show`: traits to implement from the fields.
     pub derives: Vec<(String, Span)>,
     pub fields: Vec<Field>,
+    pub attrs: Vec<Attribute>,
     pub span: Span,
 }
 
@@ -141,6 +142,7 @@ pub struct StructDecl {
 pub struct Field {
     pub name: String,
     pub ty: TypeExpr,
+    pub attrs: Vec<Attribute>,
     pub span: Span,
 }
 
@@ -154,6 +156,7 @@ pub struct EnumDecl {
     /// `derives Eq, Show`: traits to implement from the variants.
     pub derives: Vec<(String, Span)>,
     pub variants: Vec<Variant>,
+    pub attrs: Vec<Attribute>,
     pub span: Span,
 }
 
@@ -162,7 +165,38 @@ pub struct Variant {
     pub name: String,
     /// Payload fields. Names are optional and currently documentation only.
     pub fields: Vec<(Option<String>, TypeExpr)>,
+    pub attrs: Vec<Attribute>,
     pub span: Span,
+}
+
+/// `@json(name: "created_at")`, on its own line before a declaration
+/// (SPEC §4, attributes). The parser checks that the attribute exists, that
+/// it may stand where it does, and that no argument is given twice; what its
+/// arguments mean is up to what reads it.
+#[derive(Debug, Clone)]
+pub struct Attribute {
+    /// `json`, without the `@`.
+    pub name: String,
+    pub args: Vec<AttrArg>,
+    /// The `@`.
+    pub span: Span,
+}
+
+/// `strict`, or `name: "created_at"`.
+#[derive(Debug, Clone)]
+pub struct AttrArg {
+    pub name: String,
+    pub value: Option<AttrValue>,
+    /// The argument's name.
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AttrValue {
+    Str(String),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -186,12 +220,22 @@ pub struct FnDecl {
     pub test: Option<String>,
     /// Defined in the prelude: compiled only if used, and not listed for holes.
     pub prelude: bool,
-    /// The lint rules `@allow(...)` turns off for it.
-    pub allow: Vec<String>,
+    /// `@allow(rule, ...)`, the lint rules it turns off.
+    pub attrs: Vec<Attribute>,
     /// The import path of the package that defines it; empty for the main package.
     pub package: String,
     pub body: Expr,
     pub span: Span,
+}
+
+impl FnDecl {
+    /// The lint rules its `@allow` attributes turn off.
+    pub fn allowed(&self) -> impl Iterator<Item = &str> {
+        self.attrs
+            .iter()
+            .filter(|a| a.name == "allow")
+            .flat_map(|a| a.args.iter().map(|x| x.name.as_str()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,4 +436,93 @@ pub enum PatternKind {
     Bool(bool),
     Str(String),
     Ctor(String, Vec<Pattern>),
+}
+
+impl Expr {
+    /// Calls `f` on this expression and then on every expression inside
+    /// it, each of which `f` may change.
+    pub fn walk_mut(&mut self, f: &mut dyn FnMut(&mut Expr)) {
+        f(self);
+        let block = |b: &mut Block, f: &mut dyn FnMut(&mut Expr)| {
+            for s in &mut b.stmts {
+                match s {
+                    Stmt::Let { value, .. } => value.walk_mut(f),
+                    Stmt::Expr(e) => e.walk_mut(f),
+                }
+            }
+            if let Some(t) = &mut b.tail {
+                t.walk_mut(f);
+            }
+        };
+        match &mut self.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Char(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Var(_)
+            | ExprKind::Hole(_)
+            | ExprKind::Break
+            | ExprKind::Continue
+            | ExprKind::Str(_)
+            | ExprKind::Return(None) => {}
+            ExprKind::Ctor(_, args)
+            | ExprKind::Call(_, args)
+            | ExprKind::Spawn(_, args)
+            | ExprKind::Template(args) => args.iter_mut().for_each(|a| a.walk_mut(f)),
+            ExprKind::StructLit(_, fields) => fields.iter_mut().for_each(|(_, v, _)| v.walk_mut(f)),
+            ExprKind::Field(x, _)
+            | ExprKind::Unary(_, x)
+            | ExprKind::Assign(_, x)
+            | ExprKind::Try(x)
+            | ExprKind::School(x)
+            | ExprKind::Return(Some(x))
+            | ExprKind::Lambda { body: x, .. } => x.walk_mut(f),
+            ExprKind::Apply(x, args) | ExprKind::Method(x, _, args) => {
+                x.walk_mut(f);
+                args.iter_mut().for_each(|a| a.walk_mut(f));
+            }
+            ExprKind::Binary(_, a, b) => {
+                a.walk_mut(f);
+                b.walk_mut(f);
+            }
+            ExprKind::Block(b) => block(b, f),
+            ExprKind::If(c, then, other) => {
+                c.walk_mut(f);
+                block(then, f);
+                if let Some(o) = other {
+                    o.walk_mut(f);
+                }
+            }
+            ExprKind::Match(x, arms) => {
+                x.walk_mut(f);
+                for arm in arms {
+                    if let Some(g) = &mut arm.guard {
+                        g.walk_mut(f);
+                    }
+                    arm.body.walk_mut(f);
+                }
+            }
+            ExprKind::While(c, contracts, b) => {
+                c.walk_mut(f);
+                for k in contracts {
+                    k.expr.walk_mut(f);
+                }
+                block(b, f);
+            }
+            ExprKind::For(_, c, b) => {
+                c.walk_mut(f);
+                block(b, f);
+            }
+            ExprKind::Select { arms, default } => {
+                for arm in arms {
+                    arm.chan.walk_mut(f);
+                    arm.body.walk_mut(f);
+                }
+                if let Some(d) = default {
+                    d.walk_mut(f);
+                }
+            }
+        }
+    }
 }

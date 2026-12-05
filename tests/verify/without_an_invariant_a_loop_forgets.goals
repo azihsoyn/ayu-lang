@@ -1,0 +1,2 @@
+6:3: might fail: ensures result == n (count), e.g. when n = 0
+proved: 1 operation(s) do not overflow

@@ -1,0 +1,4 @@
+8:10: proved: 'at' requires 0 <= index < len() (peek)
+12:7: proved: 'at' requires 0 <= index < len() (grid)
+14:42: might fail: 'at' requires 0 <= index < len() (bad), e.g. when s = Stack { items: [], top: -1 }
+proved: 1 operation(s) do not overflow

@@ -1,0 +1,484 @@
+// The program as the type checker sees it: with the prelude's items, as
+// `add_prelude` in `src/lib.rs` adds them.
+//
+// Where the program defines a name the prelude defines too, the program's
+// definition is what the name means. The prelude's type of that name (and
+// its constructors) stays, renamed `prelude:Name`; the prelude's function
+// of that name is left out, and so is every prelude item that refers to a
+// name left out.
+
+import "parser"
+
+fn prefix() -> String = "prelude:"
+
+// The names an item defines: its own, and its constructors.
+fn item_names(item: parser.Item) -> List[String] = match item {
+  parser.FnItem(f) => [f.name],
+  parser.StructItem(d) => [d.name],
+  parser.EnumItem(d) => Cons(d.name, d.variants.map(fn(v: parser.Variant) -> String { v.name })),
+  parser.TraitItem(d) => [d.name],
+  parser.ImplItem(_) => Nil,
+}
+
+fn add(names: Map[String, Bool], n: String) -> Map[String, Bool] = names.insert(n, true)
+
+fn add_all(names: Map[String, Bool], ns: List[String]) -> Map[String, Bool] = ns.fold(names, add)
+
+fn same_span(a: parser.Span, b: parser.Span) -> Bool = a.line == b.line && a.col == b.col
+
+// The program's items, then the prelude's that it keeps.
+pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.Program {
+  let ours = program.items.fold(Map.new(), fn(acc: Map[String, Bool], it: parser.Item) -> Map[String, Bool] { add_all(acc, item_names(it)) })
+  let units = impl_units(prelude.items)
+  let defines = units.map(fn(u: List[parser.Item]) -> List[String] {
+    u.fold(Nil, fn(acc: List[String], it: parser.Item) -> List[String] { cat(acc, item_names(it)) })
+  })
+  let refers = units.map(fn(u: List[parser.Item]) -> Map[String, Bool] {
+    u.fold(Map.new(), fn(acc: Map[String, Bool], it: parser.Item) -> Map[String, Bool] { item_refs(it, acc) })
+  })
+  let pairs = units.zip(defines)
+  // A type that collides is renamed, with its constructors.
+  let renamed = pairs.fold(Map.new(), fn(acc: Map[String, String], p: (List[parser.Item], List[String])) -> Map[String, String] {
+    let (u, ns) = p
+    if is_type(u) && ns.find(fn(n: String) -> Bool { ours.contains(n) }).is_some() {
+      ns.fold(acc, fn(m: Map[String, String], n: String) -> Map[String, String] { m.insert(n, prefix() + n) })
+    } else {
+      acc
+    }
+  })
+  // Anything else that collides is left out. A method of a renamed type
+  // (`Range.len`) is renamed with it.
+  let collides = fn(n: String) -> Bool {
+    let owner_renamed = match owner_of(n) {
+      Some(owner) => renamed.contains(owner),
+      None => false,
+    }
+    ours.contains(n) && !owner_renamed
+  }
+  var out = pairs.map(fn(p: (List[parser.Item], List[String])) -> Bool {
+    let (u, ns) = p
+    !is_type(u) && ns.find(collides).is_some()
+  }).to_array()
+  // And so is what refers to something left out, until nothing more is.
+  let defs = defines.to_array()
+  let refs = refers.to_array()
+  var changed = true
+  while changed {
+    changed = false
+    var gone: Map[String, Bool] = Map.new()
+    var u = 0
+    while u < out.len() {
+      if out.at(u) {
+        gone = defs.at(u).fold(gone, fn(acc: Map[String, Bool], n: String) -> Map[String, Bool] {
+          if renamed.contains(n) {
+            acc
+          } else {
+            add(acc, n)
+          }
+        })
+      }
+      u = u + 1
+    }
+    u = 0
+    while u < out.len() {
+      let now_gone = gone
+      if !out.at(u) && refs.at(u).keys().find(fn(n: String) -> Bool { now_gone.contains(n) }).is_some() {
+        out = out.set(u, true)
+        changed = true
+      }
+      u = u + 1
+    }
+  }
+  var items = program.items.to_array()
+  var u = 0
+  for unit in units {
+    if !out.at(u) {
+      for it in unit {
+        items = items.push(if renamed.is_empty() {
+          it
+        } else {
+          rename_item(it, renamed)
+        })
+      }
+    }
+    u = u + 1
+  }
+  parser.Program { imports: program.imports, items: items.to_list() }
+}
+
+// `Owner` of a method's name `Owner.method`.
+fn owner_of(n: String) -> Option[String] = match n.split(".") {
+  Cons(owner, Cons(_, _)) => Some(owner),
+  _ => None,
+}
+
+fn is_type(u: List[parser.Item]) -> Bool = match u {
+  Cons(parser.StructItem(_), Nil) => true,
+  Cons(parser.EnumItem(_), Nil) => true,
+  _ => false,
+}
+
+// The items in units that stay or go as a whole: an `impl` block's header
+// and its methods; each other item alone.
+fn impl_units(items: List[parser.Item]) -> List[List[parser.Item]] {
+  var units: Array[Array[parser.Item]] = Array.new()
+  for it in items {
+    let in_impl = match it {
+      parser.FnItem(f) => match f.owner {
+        Some(o) => match units.last() {
+          Some(last) => match last.get(0) {
+            Some(parser.ImplItem(i)) => same_span(i.span, o.impl_span),
+            _ => false,
+          },
+          None => false,
+        },
+        None => false,
+      },
+      _ => false,
+    }
+    units = if in_impl {
+      let n = units.len() - 1
+      units.set(n, units.at(n).push(it))
+    } else {
+      units.push([it].to_array())
+    }
+  }
+  units.to_list().map(fn(u: Array[parser.Item]) -> List[parser.Item] { u.to_list() })
+}
+
+// ------------------------------------------------------------- references
+
+// Adds the names `item` refers to: types, traits, functions and
+// constructors. A method call `x.len()` may call `list_len` or
+// `string_len`, and an operator may call a trait's method, so those count.
+fn item_refs(item: parser.Item, acc: Map[String, Bool]) -> Map[String, Bool] {
+  let names = match item {
+    parser.FnItem(f) => fn_refs(f, Map.new()),
+    parser.StructItem(d) => d.fields.fold(Map.new(), fn(a: Map[String, Bool], f: parser.Field) -> Map[String, Bool] { ty_refs(f.ty, a) }),
+    parser.EnumItem(d) => d.variants.fold(Map.new(), fn(a: Map[String, Bool], v: parser.Variant) -> Map[String, Bool] {
+      v.fields.fold(a, fn(b: Map[String, Bool], f: (Option[String], parser.TypeExpr)) -> Map[String, Bool] {
+        let (_, t) = f
+        ty_refs(t, b)
+      })
+    }),
+    parser.TraitItem(d) => d.methods.fold(Map.new(), fn(a: Map[String, Bool], f: parser.FnDecl) -> Map[String, Bool] { fn_refs(f, a) }),
+    parser.ImplItem(d) => {
+      let a = bounds_refs(d.bounds, ty_refs(d.self_ty, Map.new()))
+      match d.trait_name {
+        Some(t) => add(a, t.text),
+        None => a,
+      }
+    },
+  }
+  // A type's own name and `Self` are not dependencies.
+  let own = item_names(item).fold(names, fn(a: Map[String, Bool], n: String) -> Map[String, Bool] { a.remove(n) })
+  add_all(acc, own.remove("Self").keys())
+}
+
+fn bounds_refs(bounds: List[List[parser.Name]], acc: Map[String, Bool]) -> Map[String, Bool] =
+  bounds.fold(acc, fn(a: Map[String, Bool], b: List[parser.Name]) -> Map[String, Bool] {
+    b.fold(a, fn(x: Map[String, Bool], n: parser.Name) -> Map[String, Bool] { add(x, n.text) })
+  })
+
+fn fn_refs(f: parser.FnDecl, acc: Map[String, Bool]) -> Map[String, Bool] {
+  var a = f.params.fold(acc, fn(x: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { ty_refs(p.ty, x) })
+  a = opt_ty_refs(f.ret, a)
+  a = bounds_refs(f.bounds, a)
+  match f.owner {
+    Some(o) => {
+      a = ty_refs(o.self_ty, a)
+      match o.trait_name {
+        Some(t) => a = add(a, t.text),
+        None => {},
+      }
+    },
+    None => {},
+  }
+  a = f.contracts.fold(a, fn(x: Map[String, Bool], c: parser.Contract) -> Map[String, Bool] { expr_refs(c.expr, x) })
+  expr_refs(f.body, a)
+}
+
+fn ty_refs(t: parser.TypeExpr, acc: Map[String, Bool]) -> Map[String, Bool] = match t {
+  parser.TNamed(n, args, _) => args.fold(add(acc, n), fn(a: Map[String, Bool], x: parser.TypeExpr) -> Map[String, Bool] { ty_refs(x, a) }),
+  parser.TUnit(_) => acc,
+  parser.TFn(params, ret, _, _) => opt_ty_refs(ret, params.fold(acc, fn(a: Map[String, Bool], x: parser.TypeExpr) -> Map[String, Bool] { ty_refs(x, a) })),
+}
+
+fn opt_ty_refs(t: Option[parser.TypeExpr], acc: Map[String, Bool]) -> Map[String, Bool] = match t {
+  Some(x) => ty_refs(x, acc),
+  None => acc,
+}
+
+fn pattern_refs(p: parser.Pattern, acc: Map[String, Bool]) -> Map[String, Bool] = match p.kind {
+  parser.PCtor(n, subs) => subs.fold(add(acc, n), fn(a: Map[String, Bool], s: parser.Pattern) -> Map[String, Bool] { pattern_refs(s, a) }),
+  _ => acc,
+}
+
+// The types of a block's `let`s.
+fn block_refs(b: parser.Block, acc: Map[String, Bool]) -> Map[String, Bool] =
+  b.stmts.fold(acc, fn(a: Map[String, Bool], s: parser.Stmt) -> Map[String, Bool] {
+    match s {
+      parser.SLet(l) => opt_ty_refs(l.ty, a),
+      parser.SExpr(_) => a,
+    }
+  })
+
+fn expr_refs(e: parser.Expr, acc: Map[String, Bool]) -> Map[String, Bool] {
+  let here = match e.kind {
+    parser.EVar(n) => add(acc, n),
+    parser.ECall(n, _) => add(acc, n),
+    parser.ESpawn(n, _) => add(acc, n),
+    parser.ECtor(n, _) => add(acc, n),
+    parser.EStruct(n, _) => add(acc, n),
+    parser.EMethod(_, m, _) => add_all(acc, ["list", "string", "float", "int", "char"].map(fn(p: String) -> String { "${p}_${m}" })),
+    parser.EBinary(op, _, _) => if op == "==" || op == "!=" {
+      add(acc, "Eq")
+    } else if op == "<" || op == "<=" || op == ">" || op == ">=" {
+      add(acc, "Ord")
+    } else {
+      acc
+    },
+    parser.ETemplate(_) => add(acc, "Show"),
+    parser.ELambda(params, ret, _) => opt_ty_refs(ret, params.fold(acc, fn(a: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { opt_ty_refs(p.ty, a) })),
+    parser.EMatch(_, arms) => arms.fold(acc, fn(a: Map[String, Bool], arm: parser.Arm) -> Map[String, Bool] { pattern_refs(arm.pat, a) }),
+    parser.EBlock(b) => block_refs(b, acc),
+    parser.EWhile(_, _, b) => block_refs(b, acc),
+    // A `for` loop needs no names of its own: the list, map or range it
+    // walks comes from something that names its type.
+    parser.EFor(p, _, b) => block_refs(b, pattern_refs(p, acc)),
+    parser.EIf(_, b, _) => block_refs(b, acc),
+    _ => acc,
+  }
+  children(e).fold(here, fn(a: Map[String, Bool], c: parser.Expr) -> Map[String, Bool] { expr_refs(c, a) })
+}
+
+// The expressions directly inside `e`.
+fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
+  parser.ECtor(_, args) => args,
+  parser.ECall(_, args) => args,
+  parser.ESpawn(_, args) => args,
+  parser.ETemplate(parts) => parts,
+  parser.EStruct(_, fields) => fields.map(fn(f: parser.FieldInit) -> parser.Expr { f.value }),
+  parser.EField(x, _) => [x],
+  parser.EUnary(_, x) => [x],
+  parser.EAssign(_, x) => [x],
+  parser.ETry(x) => [x],
+  parser.ESchool(x) => [x],
+  parser.ELambda(_, _, body) => [body],
+  parser.EApply(x, args) => Cons(x, args),
+  parser.EMethod(x, _, args) => Cons(x, args),
+  parser.EBinary(_, a, b) => [a, b],
+  parser.EBlock(b) => block_exprs(b),
+  parser.EIf(c, then, other) => cat(Cons(c, block_exprs(then)), opt_list(other)),
+  parser.EMatch(x, arms) => Cons(x, arms.fold(Nil, fn(acc: List[parser.Expr], arm: parser.Arm) -> List[parser.Expr] {
+    cat(cat(acc, opt_list(arm.guard)), [arm.body])
+  })),
+  parser.EWhile(c, contracts, b) => cat(Cons(c, contracts.map(fn(k: parser.Contract) -> parser.Expr { k.expr })), block_exprs(b)),
+  parser.EFor(_, c, b) => Cons(c, block_exprs(b)),
+  parser.EReturn(x) => opt_list(x),
+  parser.ESelect(arms, default) => {
+    let parts = arms.fold(Nil, fn(acc: List[parser.Expr], arm: parser.SelectArm) -> List[parser.Expr] {
+      cat(acc, [arm.chan, arm.body])
+    })
+    cat(parts, opt_list(default))
+  },
+  _ => Nil,
+}
+
+// `xs`, then `ys`.
+fn cat[T](xs: List[T], ys: List[T]) -> List[T] =
+  xs.reverse().fold(ys, fn(acc: List[T], x: T) -> List[T] { Cons(x, acc) })
+
+fn opt_list[T](x: Option[T]) -> List[T] = match x {
+  Some(v) => [v],
+  None => Nil,
+}
+
+fn block_exprs(b: parser.Block) -> List[parser.Expr] {
+  let stmts = b.stmts.map(fn(s: parser.Stmt) -> parser.Expr {
+    match s {
+      parser.SLet(l) => l.value,
+      parser.SExpr(x) => x,
+    }
+  })
+  cat(stmts, opt_list(b.tail))
+}
+
+// ---------------------------------------------------------------- renaming
+
+// `item` with the types and constructors `to` names renamed, wherever it
+// defines or mentions them: `Range` -> `prelude:Range`, and a method
+// `Range.len` -> `prelude:Range.len`.
+fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = match item {
+  parser.FnItem(f) => parser.FnItem(rename_fn(f, to)),
+  parser.StructItem(d) => parser.StructItem(parser.StructDecl {
+    name: rename(d.name, to),
+    public: d.public,
+    generics: d.generics,
+    derives: d.derives,
+    fields: d.fields.map(fn(f: parser.Field) -> parser.Field {
+      parser.Field { name: f.name, ty: rename_ty(f.ty, to), attrs: f.attrs, span: f.span }
+    }),
+    attrs: d.attrs,
+    span: d.span,
+  }),
+  parser.EnumItem(d) => parser.EnumItem(parser.EnumDecl {
+    name: rename(d.name, to),
+    public: d.public,
+    generics: d.generics,
+    derives: d.derives,
+    variants: d.variants.map(fn(v: parser.Variant) -> parser.Variant {
+      let fields = v.fields.map(fn(f: (Option[String], parser.TypeExpr)) -> (Option[String], parser.TypeExpr) {
+        let (n, t) = f
+        (n, rename_ty(t, to))
+      })
+      parser.Variant { name: rename(v.name, to), fields: fields, attrs: v.attrs, span: v.span }
+    }),
+    attrs: d.attrs,
+    span: d.span,
+  }),
+  parser.TraitItem(d) => parser.TraitItem(parser.TraitDecl {
+    name: d.name,
+    public: d.public,
+    methods: d.methods.map(fn(f: parser.FnDecl) -> parser.FnDecl { rename_fn(f, to) }),
+    span: d.span,
+  }),
+  parser.ImplItem(d) => parser.ImplItem(parser.ImplDecl {
+    generics: d.generics,
+    bounds: d.bounds,
+    trait_name: d.trait_name,
+    self_ty: rename_ty(d.self_ty, to),
+    span: d.span,
+  }),
+}
+
+fn rename(n: String, to: Map[String, String]) -> String = to.get_or(n, n)
+
+fn rename_fn(f: parser.FnDecl, to: Map[String, String]) -> parser.FnDecl {
+  let name = match owner_of(f.name) {
+    Some(owner) => match to.get(owner) {
+      Some(new) => new + f.name.slice(owner.to_bytes().len(), f.name.to_bytes().len()),
+      None => f.name,
+    },
+    None => f.name,
+  }
+  let owner = f.owner.map(fn(o: parser.Owner) -> parser.Owner {
+    parser.Owner {
+      self_ty: rename_ty(o.self_ty, to),
+      trait_name: o.trait_name,
+      method: o.method,
+      has_self: o.has_self,
+      required: o.required,
+      impl_span: o.impl_span,
+    }
+  })
+  parser.FnDecl {
+    name: name,
+    generics: f.generics,
+    bounds: f.bounds,
+    owner: owner,
+    effect_params: f.effect_params,
+    public: f.public,
+    params: f.params.map(fn(p: parser.Param) -> parser.Param {
+      parser.Param { name: p.name, ty: rename_ty(p.ty, to), span: p.span }
+    }),
+    ret: f.ret.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }),
+    effects: f.effects,
+    contracts: f.contracts.map(fn(c: parser.Contract) -> parser.Contract { rename_contract(c, to) }),
+    test: f.test,
+    attrs: f.attrs,
+    body: rename_expr(f.body, to),
+    span: f.span,
+  }
+}
+
+fn rename_contract(c: parser.Contract, to: Map[String, String]) -> parser.Contract =
+  parser.Contract { kind: c.kind, expr: rename_expr(c.expr, to), text: c.text, span: c.span, visible: c.visible }
+
+fn rename_ty(t: parser.TypeExpr, to: Map[String, String]) -> parser.TypeExpr {
+  let each = fn(x: parser.TypeExpr) -> parser.TypeExpr { rename_ty(x, to) }
+  match t {
+    parser.TNamed(n, args, s) => parser.TNamed(rename(n, to), args.map(each), s),
+    parser.TUnit(s) => parser.TUnit(s),
+    parser.TFn(params, ret, effects, s) => parser.TFn(params.map(each), ret.map(each), effects, s),
+  }
+}
+
+fn rename_pattern(p: parser.Pattern, to: Map[String, String]) -> parser.Pattern = match p.kind {
+  parser.PCtor(n, subs) => {
+    let kind = parser.PCtor(rename(n, to), subs.map(fn(s: parser.Pattern) -> parser.Pattern { rename_pattern(s, to) }))
+    parser.Pattern { kind: kind, span: p.span }
+  },
+  _ => p,
+}
+
+fn rename_block(b: parser.Block, to: Map[String, String]) -> parser.Block {
+  let stmts = b.stmts.map(fn(s: parser.Stmt) -> parser.Stmt {
+    match s {
+      parser.SLet(l) => parser.SLet(parser.LetStmt {
+        name: l.name,
+        mutable: l.mutable,
+        ty: l.ty.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }),
+        value: rename_expr(l.value, to),
+        span: l.span,
+      }),
+      parser.SExpr(x) => parser.SExpr(rename_expr(x, to)),
+    }
+  })
+  let tail = b.tail.map(fn(x: parser.Expr) -> parser.Expr { rename_expr(x, to) })
+  parser.Block { stmts: stmts, tail: tail, span: b.span }
+}
+
+fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
+  let x = fn(c: parser.Expr) -> parser.Expr { rename_expr(c, to) }
+  let block = fn(b: parser.Block) -> parser.Block { rename_block(b, to) }
+  let kind = match e.kind {
+    parser.ECtor(n, args) => parser.ECtor(rename(n, to), args.map(x)),
+    parser.EStruct(n, fields) => parser.EStruct(
+      rename(n, to),
+      fields.map(fn(f: parser.FieldInit) -> parser.FieldInit {
+        parser.FieldInit { name: f.name, value: x(f.value), span: f.span }
+      }),
+    ),
+    parser.EField(o, f) => parser.EField(x(o), f),
+    parser.ECall(f, args) => parser.ECall(f, args.map(x)),
+    parser.ELambda(params, ret, body) => {
+      let ps = params.map(fn(p: parser.LambdaParam) -> parser.LambdaParam {
+        parser.LambdaParam { name: p.name, ty: p.ty.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }), span: p.span }
+      })
+      parser.ELambda(ps, ret.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }), x(body))
+    },
+    parser.EApply(f, args) => parser.EApply(x(f), args.map(x)),
+    parser.EUnary(op, a) => parser.EUnary(op, x(a)),
+    parser.EBinary(op, a, b) => parser.EBinary(op, x(a), x(b)),
+    parser.EBlock(b) => parser.EBlock(block(b)),
+    parser.EIf(c, then, other) => parser.EIf(x(c), block(then), other.map(x)),
+    parser.EMatch(s, arms) => parser.EMatch(
+      x(s),
+      arms.map(fn(a: parser.Arm) -> parser.Arm {
+        parser.Arm { pat: rename_pattern(a.pat, to), guard: a.guard.map(x), body: x(a.body), span: a.span }
+      }),
+    ),
+    parser.EWhile(c, contracts, b) => parser.EWhile(
+      x(c),
+      contracts.map(fn(k: parser.Contract) -> parser.Contract { rename_contract(k, to) }),
+      block(b),
+    ),
+    parser.EFor(p, c, b) => parser.EFor(rename_pattern(p, to), x(c), block(b)),
+    parser.EReturn(v) => parser.EReturn(v.map(x)),
+    parser.EAssign(n, v) => parser.EAssign(n, x(v)),
+    parser.ETry(a) => parser.ETry(x(a)),
+    parser.ESelect(arms, default) => parser.ESelect(
+      arms.map(fn(a: parser.SelectArm) -> parser.SelectArm {
+        parser.SelectArm { bind: a.bind, closed: a.closed, chan: x(a.chan), body: x(a.body), span: a.span }
+      }),
+      default.map(x),
+    ),
+    parser.ETemplate(parts) => parser.ETemplate(parts.map(x)),
+    parser.EMethod(o, m, args) => parser.EMethod(x(o), m, args.map(x)),
+    parser.ESchool(b) => parser.ESchool(x(b)),
+    parser.ESpawn(f, args) => parser.ESpawn(f, args.map(x)),
+    other => other,
+  }
+  parser.Expr { kind: kind, span: e.span }
+}

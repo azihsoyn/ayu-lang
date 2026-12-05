@@ -111,6 +111,13 @@ fn allow_turns_rules_off_for_a_function() {
         None,
     );
     assert_eq!(found(&dir), [(4, 6, "unused_parameter")]);
+    // A method's `@allow` is its own.
+    let dir = project(
+        "allow-method",
+        "struct P {}\n\nimpl P {\n  @allow(unused_variable)\n  fn f(self) -> Int {\n    let x = 1\n    2\n  }\n\n  fn g(self) -> Int {\n    let y = 1\n    2\n  }\n}\n\npub fn main() -> Int = P {}.f() + P {}.g()\n",
+        None,
+    );
+    assert_eq!(found(&dir), [(11, 5, "unused_variable")]);
     let dir = project(
         "allow-typo",
         "@allow(unused_param)\nfn f(a: Int) -> Int = 1\n",

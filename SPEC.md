@@ -85,7 +85,8 @@ toolchain command is `ayu`.
 | `Chan[T]`, `Mutex[T]`, `Atomic[T]`, `Task[T]` | Concurrency primitives (§8) | RC heap object in shared memory |
 
 **`String` implemented so far:** literals with interpolation of `Int`, `Bool` and `String`
-values; `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on `Int`,
+values, and the escapes `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{1F41F}` (1 to 6 hex
+digits naming a Unicode scalar value, as in a `Char`); `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on `Int`,
 `Bool` and `String`; `print(String)`; and `assert_eq` on strings, which shows both sides
 as quoted text. Methods for parsing text: `find(p) -> Option[Int]`, `contains(p)`,
 `starts_with(p)`, `ends_with(p)`, `slice(from, to)` (byte offsets, clamped to the string,
@@ -164,20 +165,27 @@ imports stay exactly the program's capabilities. Not yet: parsing text to `Float
 
 **The prelude (implemented).** Part of the standard library is written in Ayu, in
 `src/prelude.ayu`, and added to every program: `enum List[T] { Nil, Cons(T, List[T]) }` and
-the functions behind methods of built-in types. `xs.m(args)` on a `List` calls the prelude
-function `list_m(xs, args)`, and `s.m(args)` on a `String` that the compiler does not
-implement itself calls `string_m(s, args)`. So far: `xs.len()`, `reverse()`, `get(i) ->
-Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
+the functions behind methods of built-in types. A method of a built-in type that the
+compiler does not implement itself is the prelude function `<type>_<method>`: `xs.m(args)`
+on a `List` calls `list_m(xs, args)`, and `s.m(args)` on a `String` calls `string_m(s,
+args)` (likewise `int_`, `float_`, `char_`, `array_` and `bytes_`). The prelude's helpers
+that are not methods have other names, and an error for a method that does not exist lists
+the type's methods from both sources. So far: `xs.len()`, `reverse()`, `get(i) ->
+Option[T]`, `find(f) -> Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
 `s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
 stack.
 - Prelude functions are instantiated only when called, so a program pays only for what it
   uses, and typed holes do not list them.
-- A program may define a name the prelude defines (a `List` or `Map` of its own, `Nil`,
-  `args`). Its definition is used, and the prelude leaves out its own, along with every
-  prelude item that refers to a name it left out: with its own `Map`, the prelude's
-  `Map` and its impls go, and `List` stays; with its own `List`, the list methods go too.
-  (A method call `x.len()` counts as a reference to every `<type>_len`, and an operator
-  or `"${}"` to the trait behind it.)
+- A program may define a name the prelude defines (a `List`, `Map` or `Range` of its own,
+  `Nil`, `args`). The name then means the program's definition, in the program:
+  - The prelude's type of that name stays, for the prelude itself and for imported
+    packages, which keep the prelude's meaning: a package's `0..n`, `[a, b]` and `for`
+    work whatever types the program defines. It is shown as `prelude:Range`, a name a
+    program cannot write. The prelude's methods are not the program's type's: with its
+    own `List`, `xs.len()` is a method of its own or none.
+  - The prelude's function of that name is left out, along with every prelude item that
+    refers to a name left out. (A method call `x.len()` counts as a reference to every
+    `<type>_len`, and an operator or `"${}"` to the trait behind it.)
 - `map`, `filter` and `fold` are generic over capabilities (§5): they need what their
   function argument needs.
 - With traits (step 9) these become trait methods, and the prelude grows into the
@@ -244,7 +252,10 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   implements a trait at most once. A trait's methods cannot yet have type parameters of
   their own.
 - **Bounds.** `[T: Show + Eq]` lets a generic function call the traits' methods on `T`
-  (and use the operators below). Every call is checked: the type argument must implement
+  (and use the operators below), and their functions without `self` on the type itself:
+  with `trait Make { fn make(n: Int) -> Self }`, `fn build[T: Make](n: Int) -> T =
+  T.make(n)` makes a value of whatever type `T` is. Likewise `Self.make(n)` in a trait's
+  default method, and `Box.make(n)` calls a trait's default function for `Box`. Every call is checked: the type argument must implement
   the traits, or for a type parameter, be bounded by them. A generic impl can require
   bounds too: `impl[T: Show] Show for List[T]`.
 - **Static dispatch.** Generic functions are instantiated for each type (§9), so a trait
@@ -265,6 +276,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   and the prelude items that use it (§4, the prelude).
 - **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
   derives ...`) writes the impls from the fields:
+  - `Json`, the trait of `std/json`: see §13.6.
   - `Eq`: equal when the variants are the same and every field is equal.
   - `Ord`: by the variants' order, then field by field, lexicographically.
   - `Show`: `Card { rank: 3, suit: ♥ }` for a struct, `Rect(2.0, 3.0)` and `Dot` for
@@ -273,6 +285,45 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     `impl[A: Eq, B: Eq] Eq for Pair[A, B]`.
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
 - *(later)* Trait objects; supertraits; associated types; `Hash`.
+
+**Attributes** *(implemented)*. An attribute says something about the declaration that
+follows it, for the compiler or for a derive to read:
+
+```
+@json(strict)
+struct Todo derives Json {
+  id: Int
+  @json(name: "created_at")
+  created: String
+}
+
+enum Status derives Json {
+  @json(name: "in_progress")
+  InProgress
+  Done
+}
+```
+
+- It is `@name(arguments)`, on its own line before what it is about: a function, a struct
+  or an enum, a field of a struct, or a constructor of an enum. Several may precede one
+  declaration, one to a line.
+- An argument is a word (`strict`, `unused_variable`) or a word with a value
+  (`name: "created_at"`). A value is a literal: a string, an integer, a float, `true` or
+  `false`. Arguments are separated by commas, and there is at least one.
+- The attributes are a fixed set, each with the places it may stand and the arguments it
+  takes:
+
+  | Attribute | Before | Says |
+  | --- | --- | --- |
+  | `@allow(rule, ...)` | a function | these lint rules do not report here (§12.3) |
+  | `@json(...)` | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
+
+- Anything else is an error, never ignored, so that a misspelling cannot silently do
+  nothing: an attribute that is not in the table, one in a place it may not stand, an
+  argument it does not take, the same argument twice, and `@json` in a type that does not
+  derive `Json`.
+- An attribute does not change what a program means beyond what its row says: there are
+  none that a program defines, and none that run code at compile time.
 
 **Maps (implemented).** `Map[K, V]`, in the prelude, maps keys of an `Ord` type to values.
 It is an AVL tree written in Ayu, and a value like any other: `insert` and `remove`
@@ -403,6 +454,10 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     `{ let t = e; match t { Ok(v) => v, Err(err) => return Err(err) } }` (or with
     `Some` / `None`), so it returns from the innermost function or closure. The error
     types must be the same; conversions between error types come with traits (step 9).
+  - Their methods are prelude functions (`option_<name>`, `result_<name>`): on an
+    `Option`, `is_some()`, `is_none()`, `unwrap_or(default)`, `map(f)` and `ok_or(e)`; on
+    a `Result`, `is_ok()`, `is_err()`, `ok()` and `err()` (each side as an `Option`),
+    `unwrap_or(default)`, `map(f)` and `map_err(f)`.
 - `panic("msg")` aborts the whole program. There is no exception handling.
 
 ## 6. Functions and effects
@@ -461,7 +516,10 @@ Rules:
 - **What each capability offers so far:**
   - `Stdio`: `print`.
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
-    `write_file(path, text) -> Result[(), String]`, `file_exists(path)`.
+    `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
+    `read_dir(path) -> Result[List[String], String]`: the names in a directory, files and
+    directories alike, sorted by their bytes (what a compiler written in Ayu needs to read
+    a package).
   - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`) and
     `env_var(name) -> Option[String]`.
   - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`.
@@ -1445,7 +1503,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 - Built-in rules have stable codes and short names, such as `L0001 unused-variable`. Each
   rule has a default severity, and many come with an automatic fix (`lint --fix`).
 - A finding can be suppressed at the item it applies to with `@allow(unused_variable)`,
-  on the line before a function. The suppression must name the rule: an unknown name is
+  on the line before a function or a method. The suppression must name the rule: an unknown name is
   an error, so a typo cannot silently suppress nothing.
 - Rules, severities and plugins are configured in the project manifest (§12.5). A level is
   `"allow"`, `"warn"` or `"deny"`; a `deny` finding makes `ayu lint` fail. Names of rules
@@ -1730,8 +1788,9 @@ Implemented (`src/package.rs`):
   struct's fields are public with it.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `import "std/html"` (§10.4). So a project's own directory `std` cannot be imported. An
-  unknown `std/` path is an error that lists the standard packages.
+  `import "std/html"` (§10.4) and `import "std/json"` (§13.6). So a project's own
+  directory `std` cannot be imported. An unknown `std/` path is an error that lists the
+  standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
   - **A file** is a package of one file, as in `go run file.go`, so `examples/*.ayu` stay
     independent programs.
@@ -1905,6 +1964,194 @@ construction (compare `go test` caching, which relies on heuristics):
 - Tests that use `Spawn` and run with `--explore N` are cached together with the seeds
   they explored.
 
+### 13.6 Standard packages
+
+Written in Ayu, in the compiler's `src/std/`. `std/html` is described with the web
+(§10.4).
+
+**`std/json`** reads and writes JSON. It is pure: no function in it has a capability.
+
+```
+import "std/json"
+
+let text = json.write(todos)                  // any value whose type has `Json`
+let todos: List[Todo] = json.read(text)?      // the type asked for says what to read
+```
+
+A type has `Json` by deriving it:
+
+```
+struct Todo derives Json { id: Int, text: String, done: Bool, note: Option[String] }
+enum Color derives Json { Red, Green, Blue }
+enum Shape derives Json { Dot, Circle(Float), Rect(Float, Float), Label(text: String, size: Int) }
+```
+
+- **A struct** is an object, with the fields' names as they are written in Ayu. Reading
+  matches them exactly, upper case and lower distinct.
+  - A field whose type is written `Option[...]` may be missing when read, and is written
+    as `null`. Any other field that is missing is an error.
+- **An enum none of whose constructors holds a value** is a string, the constructor's
+  name: `"Red"`.
+- **Any other enum** is an object with the constructor's name in `"type"` and what it
+  holds in `"value"`:
+
+  | The constructor | Its JSON |
+  | --- | --- |
+  | `Dot` | `{"type": "Dot"}` |
+  | `Circle(1.5)`: one value | `{"type": "Circle", "value": 1.5}` |
+  | `Rect(1.0, 2.0)`: several | `{"type": "Rect", "value": [1.0, 2.0]}`, an array of exactly as many |
+  | `Label("a", 3)`: named values | `{"type": "Label", "value": {"text": "a", "size": 3}}` |
+
+  A name that is not a constructor's is an error that lists them: `shapes[0].type:
+  expected "Dot", "Circle", "Rect" or "Label", found "Oval"`.
+- A generic type's impl bounds every parameter, as the other derives do (§4).
+- A field whose type lacks `Json` is an error at `Json` in `derives`.
+- `Json` is the trait of this package, so the file imports `std/json`, under any name;
+  without the import, `derives Json` is an error that says so.
+
+**Choices are made on the type, not at the call.** `json.read` takes no options: a type
+that derives `Json` says how it is read and written where it is declared, with the
+attribute `@json` (§4, attributes).
+
+```
+@json(strict)
+struct Todo derives Json {
+  id: Int
+  @json(name: "created_at")
+  created: String
+}
+
+enum Status derives Json {
+  @json(name: "in_progress")
+  InProgress
+  Done
+}
+```
+
+| Written | Before | Says |
+| --- | --- | --- |
+| `@json(name: "created_at")` | a field, or a constructor | its name in the JSON, in place of the one in Ayu, both read and written |
+| `@json(strict)` | a struct | a key that is not one of the fields is an error: `todos[0].colour: not a field of Todo` |
+| `@json(names: "camelCase")` | a struct, or an enum | the rule for the names of its fields, or of its constructors, in the JSON: `created_at` is `createdAt`. A `name` of their own comes first |
+| `@json(omit_none)` | a struct, or a field whose type is written `Option[...]` | a field that is `None` is left out when written, in place of `null`: before a struct, each of its fields that is an `Option` |
+
+- A name is any string without control characters; it need not be an identifier.
+- With `name`, the name in Ayu is no longer read: `created` in the JSON is not the
+  field `created`, and under `strict` it is an error like any other unknown key.
+- Two fields of a struct, or two constructors of an enum, with the same name in the JSON
+  are an error where the type is declared.
+- The rules of `names` are `"camelCase"`, `"PascalCase"`, `"snake_case"`, `"kebab-case"`
+  and `"SCREAMING_SNAKE_CASE"`. A name's words are what `_` separates and what an
+  upper-case letter starts, after a lower-case letter or a digit, or before a lower-case
+  letter: `v2_api_url` is `v2ApiUrl`, and `HTTPServer` is `http_server`.
+- `omit_none` changes only what is written: a field that is an `Option` may be missing
+  when read, with it or without.
+- Anything else in `@json` is an error: an argument it does not take, a rule that is not
+  one of the five, `strict` or
+  `omit_none` with a value or before an enum (which already refuses a constructor it does
+  not have, and has no fields), `omit_none` before a field that is not an `Option`, `name`
+  without a string.
+- An impl written by hand reads no attributes, so `@json` in a type without
+  `derives Json` is an error.
+
+Or by implementing the trait, for JSON of another shape: what the type is as a JSON
+value, and how it is read from one.
+
+```
+struct Todo { id: Int, text: String, done: Bool, note: Option[String] }
+
+impl json.Json for Todo {
+  fn to_json(self) -> json.Value = json.Object([
+    ("id", json.value(self.id)),
+    ("text", json.value(self.text)),
+    ("done", json.value(self.done)),
+    ("note", json.value(self.note)),
+  ])
+  fn from_json(v: json.Value) -> Result[Todo, json.Error] =
+    Ok(Todo { id: v.field("id")?, text: v.field("text")?, done: v.field("done")?, note: v.maybe("note")? })
+}
+```
+
+- **`trait Json`** has `to_json(self) -> Value` and `from_json(v: Value) -> Result[Self,
+  Error]`. `Bool`, `Int`, `Float`, `String`, `Value`, `List[T]`, `Option[T]` (`None` is
+  `null`) and `Map[String, T]` (an object, in the order of the keys) implement it.
+- **Through the trait**, for any `T: Json`:
+  - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
+  - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result
+    is used as, so no reader is named: `let n: Int = json.read(text)?`.
+  - `json.value(x)` is `x` as a `Value`, and `json.from(v) -> Result[T, Error]` reads one.
+  - `json.read_bytes(b)` and `json.write_bytes(x)` are `read` and `write` for text that is
+    `Bytes`, as it comes from and goes to a file or the network (and `json.parse_bytes`).
+- **`json.Value`** is JSON whose shape is not known, or not yet read: `Null`, `Bool(Bool)`,
+  `Int(Int)`, `Float(Float)`, `String(String)`, `Array(List[Value])` or
+  `Object(List[(String, Value)])`. An object keeps its fields in the order they were
+  written. It derives `Eq`, and its `Show` is the JSON text.
+  - `json.parse(text) -> Result[Value, Error]`.
+  - `v.field(name) -> Result[T, Error]` reads a field of an object as a `T`, and a missing
+    field is an error. `v.maybe(name) -> Result[Option[T], Error]` gives `None` for a field
+    that is missing or `null`.
+  - `v.get(name)` and `v.item(i)` are a field's and an item's `Value`, if there is one.
+  - `v.nth(i) -> Result[T, Error]` reads an item of an array as a `T`, and `v.tuple(n)` is
+    the array if it has exactly `n` items. `json.inside(name, result)` adds a field's name
+    to where an error is, for a field that is read in steps:
+    `json.inside("size", size.nth(0))?`.
+  - `json.omit_nulls(fields, names)` is an object's fields without those of `names` that
+    are null: what `@json(omit_none)` writes.
+  - `v.only(names, of)` is the object if every key is one of `names`, and otherwise the
+    error of a strict type named `of`: what `@json(strict)` reads first.
+- **An error says where.** `json.Error` has a `path` and a `message`, and shows as
+  `todos[0].tags[1]: expected a String, found 2`. Each reader adds the field or the index
+  it was reading as the error passes through it. Text that is not JSON is an error with
+  its line and column: `2:3: expected a field name in quotes`.
+  - A field's name that would read as more than one part is in brackets and quotes:
+    `["a.b"][1]`.
+  - An array or an object that was found is named (`found an array`), not written out.
+  - `json.Error` derives `Eq`, so a test compares a result with `Err(...)`.
+  - `json.error(message)` is the `Err` for a `from_json` written by hand that refuses a
+    value of the right shape: `json.error("the end is before the start")`.
+
+**What is read, and what is refused.** Reading is strict where two programs could
+understand one text differently, since what is accepted cannot be taken back later.
+
+| The text has | Reading it |
+| --- | --- |
+| anything after the value, a trailing comma, a comment | an error (RFC 8259) |
+| one field name twice in an object | an error: which is meant differs between programs |
+| bytes that are not UTF-8, or half of a `\u` surrogate pair | an error: a `String` is always UTF-8 |
+| arrays and objects nested deeper than 200 | an error, not followed |
+| a number without a fraction or an exponent, that fits an `Int` | `Int`, exactly: every `Int` that is written is read back |
+| any other number | the `Float` nearest to it, however many digits it has. One too large for a `Float` is an error |
+| `1.0` or `1e2`, read as an `Int` | an error. An `Int` is read as a `Float` (`20` is `20.0`) |
+| `null`, read as anything but an `Option` | an error. So a NaN, which is written as `null`, is not read back as a `Float` |
+| `null`, read as an `Option[Option[T]]` | `None`: `Some(None)` is written as `null` too, and is not told apart |
+| a field the reader does not ask for | left unread; an error for a type that is `@json(strict)` |
+
+**What is written.** Strings escape only what JSON requires (`"`, `\` and the characters
+below U+0020). An `Int` is written as it is, whatever its size: a reader in JavaScript
+loses the digits of one beyond 2^53. NaN and infinity, which JSON lacks, are written as
+`null`, as JavaScript does. Any other `Float` is written so that it is read back as the
+same `Float`: as it is shown (§4, 15 digits) where that is enough, and otherwise with the
+fewest digits that are, up to 17 (`0.1 + 0.2` is `0.30000000000000004`). It always has a
+point or an exponent, so that it is read as a `Float` and not as an `Int`.
+
+Reading and writing take time in proportion to the text. Nothing recurses on the length
+of an array or an object, only on how deep they nest.
+
+**The plan from here** *(planned)*.
+
+- **More that a type can say with `@json`**, as it is needed: what a field can say, for
+  the named values of a constructor, which are written on one line today.
+- **Speed.** `to_json` and `from_json` go through a `Value`, which is the easy thing to
+  write by hand and not the fastest to run. The trait can later gain functions that write
+  straight to text and read straight from it, with defaults that go through the `Value`:
+  a derived impl overrides them, and an impl written by hand keeps working unchanged.
+  `json.write` and `json.read` are the only calls most programs make, so they get faster
+  without a change to the programs.
+  - What those functions write to and read from is then public, and the language has no
+    type whose inside is hidden yet: it is to be one type, settled with them.
+  - Two ways to read must refuse the same texts, so they come with a test that runs both
+    over the same inputs and compares.
+
 ## 14. Roadmap
 
 The order puts each distinguishing feature in early, in a small form, so that real Ayu code
@@ -1968,7 +2215,7 @@ shows what makes the language different. The features are then deepened afterwar
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
    `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
    `for` over lists, maps and ranges, `ayu fmt`, and `ayu lint` with its first rules
-   (done). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
+   (done). `std/json` and `derives Json` (done, §13.6). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
    and lint plugins (§12.4).
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
    for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, arrays, with
@@ -1988,6 +2235,19 @@ shows what makes the language different. The features are then deepened afterwar
        the page (§10.6): `std/json` and `derives Json`, `std/http`, commands,
        `Endpoint[Req, Res]`, the `Fetch` capability, and `ayu dev`.
 14. **Proofs.** Theorems and tactics *(later)*.
+15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.
+    Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over
+    every Ayu file in the repository and over edge cases, and their output must match.
+     - done: the lexer (`selfhost/lexer`), token for token and error for error. It keeps a
+       Float literal's text, as Ayu cannot read a Float from text yet;
+     - done: the parser (`selfhost/parser`), tree for tree and error for error, with the
+       impls a `derives` clause writes;
+     - in progress: the type checker (`selfhost/typeck`). So far it adds the prelude to a
+       program, as the Rust compiler does before type checking, and collects the
+       declarations: types, constructors, signatures, traits and which types implement
+       them, with the errors in them. Packages are not loaded yet;
+     - remaining: the rest of the type checker, the code generator, and then the compiler compiling
+       itself.
 
 ## 15. Open questions
 

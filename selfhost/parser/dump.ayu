@@ -1,0 +1,190 @@
+// The syntax tree as text, one item a line: `(kind@line:col ...)` for each
+// node, `[...]` for lists and `_` for an absent part. `tests/selfhost.rs`
+// writes the Rust parser's tree the same way and compares the two.
+
+fn at(s: Span) -> String = "@${s.line}:${s.col}"
+
+// Text in quotes, with `\`, new lines, tabs, returns and NULs escaped.
+fn text(s: String) -> String {
+  let b = s.to_bytes()
+  var out = "\""
+  var from = 0
+  var k = 0
+  while k < b.len() {
+    let x = b.at(k)
+    let e = if x == 92 {
+      "\\\\"
+    } else if x == 10 {
+      "\\n"
+    } else if x == 9 {
+      "\\t"
+    } else if x == 13 {
+      "\\r"
+    } else if x == 0 {
+      "\\0"
+    } else {
+      ""
+    }
+    if e != "" {
+      out = out + s.slice(from, k) + e
+      from = k + 1
+    }
+    k = k + 1
+  }
+  out + s.slice(from, b.len()) + "\""
+}
+
+fn list[T](xs: List[T], f: fn(T) -> String) -> String = "[${xs.map(f).join(" ")}]"
+
+fn opt[T](x: Option[T], f: fn(T) -> String) -> String = match x {
+  Some(v) => f(v),
+  None => "_",
+}
+
+fn name(n: Name) -> String = "${n.text}${at(n.span)}"
+
+fn plain(s: String) -> String = s
+
+pub fn dump_program(p: Program) -> String {
+  let imports = p.imports.map(fn(i: Import) -> String { "(import${at(i.span)} ${text(i.path)} ${i.alias})" })
+  let items = p.items.map(fn(it: Item) -> String {
+    match it {
+      FnItem(f) => dump_fn(f),
+      StructItem(d) => dump_struct(d),
+      EnumItem(d) => dump_enum(d),
+      TraitItem(d) => "(trait${at(d.span)} ${d.name} ${d.public} ${list(d.methods, dump_fn)})",
+      ImplItem(d) => {
+        let bounds = list(d.bounds, fn(b: List[Name]) -> String { list(b, name) })
+        "(impl${at(d.span)} ${list(d.generics, plain)} ${bounds} ${opt(d.trait_name, name)} ${dump_ty(d.self_ty)})"
+      },
+    }
+  })
+  concat(imports, items).join("\n")
+}
+
+fn dump_struct(d: StructDecl) -> String {
+  let fields = list(d.fields, fn(f: Field) -> String { "(${f.name}${at(f.span)} ${dump_ty(f.ty)} ${list(f.attrs, dump_attr)})" })
+  "(struct${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${fields} ${list(d.attrs, dump_attr)})"
+}
+
+fn dump_attr(a: Attribute) -> String {
+  let args = list(a.args, fn(x: AttrArg) -> String {
+    let value = opt(x.value, fn(v: AttrValue) -> String {
+      match v {
+        AStr(s) => "(str ${text(s)})",
+        AInt(n) => "(int ${n})",
+        AFloat(_) => "(float)",
+        ABool(b) => "(bool ${b})",
+      }
+    })
+    "(${x.name}${at(x.span)} ${value})"
+  })
+  "(@${a.name}${at(a.span)} ${args})"
+}
+
+fn dump_enum(d: EnumDecl) -> String {
+  let variants = list(d.variants, fn(v: Variant) -> String {
+    let fields = list(v.fields, fn(f: (Option[String], TypeExpr)) -> String {
+      let (n, t) = f
+      "(${opt(n, plain)} ${dump_ty(t)})"
+    })
+    "(${v.name}${at(v.span)} ${fields} ${list(v.attrs, dump_attr)})"
+  })
+  "(enum${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${variants} ${list(d.attrs, dump_attr)})"
+}
+
+fn dump_owner(o: Owner) -> String =
+  "(owner${at(o.impl_span)} ${dump_ty(o.self_ty)} ${opt(o.trait_name, name)} ${o.method} ${o.has_self} ${o.required})"
+
+fn dump_fn(f: FnDecl) -> String {
+  let bounds = list(f.bounds, fn(b: List[Name]) -> String { list(b, name) })
+  let params = list(f.params, fn(p: Param) -> String { "(${p.name}${at(p.span)} ${dump_ty(p.ty)})" })
+  let header = "${f.name} ${opt(f.owner, dump_owner)} ${f.public} ${list(f.generics, plain)} ${bounds} ${list(f.effect_params, plain)} ${params}"
+  let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test, text)} ${list(f.attrs, dump_attr)}"
+  "(fn${at(f.span)} ${header} ${rest} ${dump_expr(f.body)})"
+}
+
+fn dump_contract(c: Contract) -> String =
+  "(${c.kind}${at(c.span)} ${text(c.text)} ${dump_expr(c.expr)} ${opt(c.visible, fn(n: Int) -> String { "${n}" })})"
+
+fn dump_ty(t: TypeExpr) -> String = match t {
+  TNamed(n, args, s) => "(named${at(s)} ${n} ${list(args, dump_ty)})",
+  TUnit(s) => "(unit${at(s)})",
+  TFn(params, ret, effects, s) => "(fnty${at(s)} ${list(params, dump_ty)} ${opt(ret, dump_ty)} ${list(effects, name)})",
+}
+
+fn dump_pattern(p: Pattern) -> String {
+  let a = at(p.span)
+  match p.kind {
+    PWild => "(wild${a})",
+    PBind(x) => "(bind${a} ${x})",
+    PInt(n) => "(int${a} ${n})",
+    PChar(ch) => "(char${a} ${ch})",
+    PBool(b) => "(bool${a} ${b})",
+    PStr(s) => "(str${a} ${text(s)})",
+    PCtor(n, subs) => "(ctor${a} ${n} ${list(subs, dump_pattern)})",
+  }
+}
+
+fn dump_block(b: Block) -> String = "(block${at(b.span)} ${list(b.stmts, dump_stmt)} ${opt(b.tail, dump_expr)})"
+
+fn dump_stmt(s: Stmt) -> String = match s {
+  SLet(l) => "(let${at(l.span)} ${l.name} ${l.mutable} ${opt(l.ty, dump_ty)} ${dump_expr(l.value)})",
+  SExpr(e) => dump_expr(e),
+}
+
+fn dump_exprs(es: List[Expr]) -> String = list(es, dump_expr)
+
+fn dump_expr(e: Expr) -> String {
+  let a = at(e.span)
+  match e.kind {
+    EInt(n) => "(int${a} ${n})",
+    // The Rust tree holds the value, not the text.
+    EFloat(_) => "(float${a})",
+    EChar(ch) => "(char${a} ${ch})",
+    EBool(b) => "(bool${a} ${b})",
+    EUnit => "(unit${a})",
+    EVar(x) => "(var${a} ${x})",
+    ECtor(n, args) => "(ctor${a} ${n} ${dump_exprs(args)})",
+    EStruct(n, fields) => {
+      let shown = list(fields, fn(f: FieldInit) -> String { "(${f.name}${at(f.span)} ${dump_expr(f.value)})" })
+      "(struct${a} ${n} ${shown})"
+    },
+    EField(obj, f) => "(field${a} ${dump_expr(obj)} ${f})",
+    ECall(f, args) => "(call${a} ${f} ${dump_exprs(args)})",
+    ELambda(params, ret, body) => {
+      let shown = list(params, fn(p: LambdaParam) -> String { "(${p.name}${at(p.span)} ${opt(p.ty, dump_ty)})" })
+      "(lambda${a} ${shown} ${opt(ret, dump_ty)} ${dump_expr(body)})"
+    },
+    EApply(f, args) => "(apply${a} ${dump_expr(f)} ${dump_exprs(args)})",
+    EUnary(op, x) => "(${op}${a} ${dump_expr(x)})",
+    EBinary(op, l, r) => "(${op}${a} ${dump_expr(l)} ${dump_expr(r)})",
+    EBlock(b) => dump_block(b),
+    EIf(cond, then, els) => "(if${a} ${dump_expr(cond)} ${dump_block(then)} ${opt(els, dump_expr)})",
+    EMatch(x, arms) => {
+      let shown = list(arms, fn(arm: Arm) -> String {
+        "(arm${at(arm.span)} ${dump_pattern(arm.pat)} ${opt(arm.guard, dump_expr)} ${dump_expr(arm.body)})"
+      })
+      "(match${a} ${dump_expr(x)} ${shown})"
+    },
+    EWhile(cond, contracts, body) => "(while${a} ${dump_expr(cond)} ${list(contracts, dump_contract)} ${dump_block(body)})",
+    EFor(p, iter, body) => "(for${a} ${dump_pattern(p)} ${dump_expr(iter)} ${dump_block(body)})",
+    EReturn(x) => "(return${a} ${opt(x, dump_expr)})",
+    EBreak => "(break${a})",
+    EContinue => "(continue${a})",
+    EAssign(x, value) => "(assign${a} ${x} ${dump_expr(value)})",
+    EHole(x) => "(hole${a} ${x})",
+    ETry(x) => "(try${a} ${dump_expr(x)})",
+    ESelect(arms, default) => {
+      let shown = list(arms, fn(arm: SelectArm) -> String {
+        "(arm${at(arm.span)} ${opt(arm.bind, plain)} ${arm.closed} ${dump_expr(arm.chan)} ${dump_expr(arm.body)})"
+      })
+      "(select${a} ${shown} ${opt(default, dump_expr)})"
+    },
+    EStr(s) => "(str${a} ${text(s)})",
+    ETemplate(parts) => "(template${a} ${dump_exprs(parts)})",
+    EMethod(obj, m, args) => "(method${a} ${dump_expr(obj)} ${m} ${dump_exprs(args)})",
+    ESchool(body) => "(school${a} ${dump_expr(body)})",
+    ESpawn(f, args) => "(spawn${a} ${f} ${dump_exprs(args)})",
+  }
+}

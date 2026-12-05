@@ -58,6 +58,15 @@ jobs:
           cargo fmt --check -p ayu-bench
           cargo clippy --all-targets --locked -p ayu-bench
           cargo test --locked -p ayu-bench
+      - name: The compiler's stages written in Ayu (selfhost)
+        # `tests/selfhost.rs` checks them against the Rust ones; here they must
+        # be formatted, lint-clean and pass their own tests.
+        run: |
+          cargo run --quiet --locked -- fmt --check selfhost
+          for d in selfhost/*/; do
+            cargo run --quiet --locked -- lint "$d"
+            cargo run --quiet --locked -- test "$d"
+          done
       - name: Run the tour's lessons (tour)
         # The lessons are the site's tour. Each must run, pass its tests and be
         # formatted, so a change to the language cannot leave one out of date.

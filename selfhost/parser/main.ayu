@@ -1,0 +1,52 @@
+// `ayu run selfhost/parser -- file.ayu...` prints the syntax tree of each
+// file (see `dump.ayu`), or the error that stops it. `tests/selfhost.rs`
+// compares that with the Rust parser's tree.
+
+pub fn main() with Stdio, Fs, Env {
+  for path in args() {
+    print("== ${path}")
+    match read_file(path) {
+      Ok(src) => {
+        let t = tree(src)
+        if t != "" {
+          print(t)
+        }
+      },
+      Err(e) => print("error: ${e}"),
+    }
+  }
+}
+
+fn tree(src: String) -> String = match parse(src) {
+  Ok(p) => dump_program(p),
+  Err(e) => "error ${e.line}:${e.col}: ${e.message}",
+}
+
+test "precedence and pipes" {
+  assert_eq(
+    tree("fn f() = a + b * c |> g"),
+    "(fn@1:1 f _ false [] [] [] [] _ [] [] _ [] (call@1:23 g [(+@1:12 (var@1:10 a) (*@1:16 (var@1:14 b) (var@1:18 c)))]))",
+  )
+}
+
+test "let with a tuple is a match" {
+  let t = tree("fn f() {\n  let (a, b) = p\n  a\n}")
+  assert(t.contains("(match@2:3 (var@2:16 p) [(arm@2:3 (ctor@2:7 Tuple2 [(bind@2:8 a) (bind@2:11 b)]) _ (block@2:3 [] (var@3:3 a)))])"))
+}
+
+test "errors" {
+  assert_eq(tree("fn f() = )"), "error 1:10: expected an expression, found RParen")
+  assert_eq(tree("fn f() = x.1e5"), "error 1:12: expected a field or method name, found float 1e5")
+}
+
+test "types and impls" {
+  assert_eq(
+    tree("struct P[T] derives Eq { x: T }"),
+    [
+      "(struct@1:1 P false [T] [Eq@1:21] [(x@1:26 (named@1:29 T []) [])] [])",
+      "(impl@1:21 [T] [[Eq@1:21]] Eq@1:21 (named@1:21 P [(named@1:21 T [])]))",
+      "(fn@1:21 P.eq (owner@1:21 (named@1:21 P [(named@1:21 T [])]) Eq@1:21 eq true false) false [T] [[Eq@1:21]] [] [(self@1:21 (named@1:21 P [(named@1:21 T [])])) (other@1:21 (named@1:21 P [(named@1:21 T [])]))] (named@1:21 Bool []) [] [] _ [] (==@1:21 (field@1:21 (var@1:21 self) x) (field@1:21 (var@1:21 other) x)))",
+    ].join("\n"),
+  )
+  assert_eq(tree("struct P { x: Int } derives Eq"), "error 1:21: expected 'fn', 'struct', 'enum', 'trait', 'impl' or 'test', found 'derives'")
+}

@@ -1,0 +1,350 @@
+// JSON with std/json: writing values, and reading text into typed values.
+//   cargo run -- run examples/json.ayu
+//   cargo run -- test examples/json.ayu
+
+import "std/json"
+
+// `derives Json` is all a type needs: a struct is an object with its fields'
+// names, and a field that is an Option may be missing.
+struct Todo derives Eq, Show, Json {
+  id: Int
+  text: String
+  done: Bool
+  tags: List[String]
+  note: Option[String]
+}
+
+// The type asked for says what to read.
+fn load(text: String) -> Result[List[Todo], json.Error] = json.read(text)
+
+fn show(r: Result[List[Todo], json.Error]) -> String = match r {
+  Ok(todos) => "${todos.len()} to do: ${todos}"
+  Err(e) => "not read: ${e}"
+}
+
+pub fn main() with Stdio {
+  let milk = Todo { id: 1, text: "buy \"oat\" milk", done: false, tags: ["shop"], note: None }
+  print(json.write(milk))
+  print(json.pretty([milk]))
+
+  print(show(load("[{\"id\": 2, \"text\": \"call 鮎\", \"done\": true, \"tags\": []}]")))
+  print(show(load("[{\"id\": 3, \"text\": \"x\", \"done\": \"yes\", \"tags\": []}]")))
+  print(show(load("[{\"id\": 3,]")))
+}
+
+// What was read, for the tests below.
+fn got[T](r: Result[T, json.Error]) -> Option[T] = match r {
+  Ok(x) => Some(x)
+  Err(_) => None
+}
+
+// Why it was not read.
+fn why[T](r: Result[T, json.Error]) -> String = match r {
+  Ok(_) => "read"
+  Err(e) => "${e}"
+}
+
+fn parsed(text: String) -> String = match json.parse(text) {
+  Ok(v) => json.write(v)
+  Err(e) => "error ${e}"
+}
+
+test "what is written reads back" {
+  let t = Todo { id: 7, text: "tab\there, \"quotes\", a \\ and 鮎", done: true, tags: ["a", "b"], note: Some("n") }
+  let compact: Result[Todo, json.Error] = json.read(json.write(t))
+  let pretty: Result[List[Todo], json.Error] = json.read(json.pretty([t, t]))
+  assert_eq(got(compact), Some(t))
+  assert_eq(got(pretty), Some([t, t]))
+}
+
+test "values" {
+  assert_eq(parsed(" [1, -2, 3.5, 1e3, true, false, null, \"a\"] "), "[1,-2,3.5,1000.0,true,false,null,\"a\"]")
+  assert_eq(parsed("{\"a\": {\"b\": []}, \"c\": {}}"), "{\"a\":{\"b\":[]},\"c\":{}}")
+  assert_eq(parsed("0.1"), "0.1")
+  assert_eq(parsed("-0"), "0")
+  assert_eq(parsed("2.5e-3"), "0.0025")
+}
+
+test "every Int is read as it was written" {
+  assert_eq(parsed("9223372036854775807"), "9223372036854775807")
+  assert_eq(parsed("-9223372036854775808"), "-9223372036854775808")
+  let most: Result[Int, json.Error] = json.read(json.write(9223372036854775807))
+  assert_eq(got(most), Some(9223372036854775807))
+  // One more is not an Int: it is read as a Float, and not as an Int.
+  assert_eq(parsed("9223372036854775808"), "9.223372036854776e18")
+  let over: Result[Int, json.Error] = json.read("9223372036854775808")
+  assert_eq(why(over), "expected an Int, found 9.223372036854776e18")
+  let fraction: Result[Int, json.Error] = json.read("1.0")
+  assert_eq(why(fraction), "expected an Int, found 1.0")
+  let number: Result[Float, json.Error] = json.read("20")
+  assert_eq(got(number), Some(20.0))
+}
+
+test "every Float is read as it was written" {
+  // As few digits as will do, and as many as it takes.
+  assert_eq(json.write([0.1, 2.5, 100.0, 1.0e21, 1.0 / 3.0, 0.1 + 0.2]), "[0.1,2.5,100.0,1.0e21,0.3333333333333333,0.30000000000000004]")
+  let sum: Result[Float, json.Error] = json.read(json.write(0.1 + 0.2))
+  assert(sum.ok() == Some(0.1 + 0.2))
+  assert(sum.ok() != Some(0.3))
+  // Text is read as the Float nearest to it, however many digits it has.
+  assert_eq(parsed("[0.30000000000000004, 9007199254740993.0, 1.7976931348623157e308, 5e-324, 1e-400]"), "[0.30000000000000004,9.007199254740992e15,1.7976931348623157e308,4.94065645841247e-324,0.0]")
+  assert_eq(parsed("0.1000000000000000055511151231257827021181583404541015625"), "0.1")
+  assert_eq(parsed("1.7976931348623159e308"), "error 1:1: the number is too large for a Float")
+  // Halfway between two Floats is read as the even one, and a digit past it,
+  // however far, as the one above.
+  assert_eq(parsed("[9007199254740993.0, 9007199254740993.00000000000000000001, 9007199254740995.0]"), "[9.007199254740992e15,9.007199254740994e15,9.007199254740996e15]")
+  // A power of two is nearer to the Float below it than to the one above.
+  assert_eq(parsed("[9007199254740992.0, 9007199254740991.0, 1e23, 8.98846567431158e307]"), "[9.007199254740992e15,9.007199254740991e15,1.0e23,8.98846567431158e307]")
+  // JSON has no NaN and no infinity.
+  assert_eq(json.write([0.0 / 0.0, 1.0 / 0.0, -0.0]), "[null,null,-0.0]")
+}
+
+test "escapes" {
+  let s: Result[String, json.Error] = json.read("\"a\\n\\t\\\"\\\\\\/\\u0041\\u00e9\\u9b8e\"")
+  assert_eq(got(s), Some("a\n\t\"\\/Aé鮎"))
+  // A character above U+FFFF is a pair of escapes.
+  let fish: Result[String, json.Error] = json.read("\"\\ud83d\\udc1f\"")
+  assert_eq(got(fish), Some("🐟"))
+  assert_eq(json.write("line\nend\0"), "\"line\\nend\\u0000\"")
+}
+
+test "text that is not JSON says where" {
+  assert_eq(parsed("[1, 2"), "error 1:6: expected ',' or ']'")
+  assert_eq(parsed("{\"a\": 1,\n  b: 2}"), "error 2:3: expected a field name in quotes")
+  assert_eq(parsed("[1] 2"), "error 1:5: unexpected text after the value")
+  assert_eq(parsed("01"), "error 1:1: a number cannot start with 0")
+  assert_eq(parsed("\"abc"), "error 1:1: the text ends inside a string")
+  assert_eq(parsed("\"\\ud83d\""), "error 1:2: the first half of a surrogate pair without the second")
+  assert_eq(parsed("1e999"), "error 1:1: the number is too large for a Float")
+  assert_eq(parsed(""), "error 1:1: the text ends where a value is expected")
+  // Two fields with one name: programs disagree on which is meant.
+  assert_eq(parsed("{\"a\": 1, \"a\": 2}"), "error 1:10: the field \"a\" is in this object twice")
+}
+
+test "a value that does not fit says where" {
+  let bad: Result[Map[String, List[Todo]], json.Error] = json.read("{\"mine\": [{\"id\": 1, \"text\": \"a\", \"done\": false, \"tags\": [\"x\", 2]}]}")
+  assert_eq(why(bad), "mine[0].tags[1]: expected a String, found 2")
+  let missing: Result[Todo, json.Error] = json.read("{\"id\": 1}")
+  assert_eq(why(missing), "text: the field is missing")
+  let null: Result[Todo, json.Error] = json.read("{\"id\": null}")
+  assert_eq(why(null), "id: expected an Int, found null")
+}
+
+test "JSON whose shape is not known is a Value" {
+  match json.parse("{\"name\": \"ayu\", \"nick\": null, \"sizes\": [20, 30], \"scores\": {\"a\": 1, \"b\": 2}}") {
+    Err(e) => assert_eq("${e}", "")
+    Ok(v) => {
+      let name: Result[String, json.Error] = v.field("name")
+      let nick: Result[Option[String], json.Error] = v.maybe("nick")
+      let age: Result[Option[Int], json.Error] = v.maybe("age")
+      let scores: Result[Map[String, Int], json.Error] = v.field("scores")
+      assert_eq(got(name), Some("ayu"))
+      assert_eq(got(nick), Some(None))
+      assert_eq(got(age), Some(None))
+      assert_eq("${got(scores)}", "Some({a: 1, b: 2})")
+      assert_eq("${v.get("sizes")}", "Some([20,30])")
+      match v.get("sizes") {
+        Some(sizes) => assert_eq(sizes.item(1), Some(json.Int(30)))
+        None => assert(false)
+      }
+    }
+  }
+  assert_eq(json.write(Map.new().insert("b", 2).insert("a", 1)), "{\"a\":1,\"b\":2}")
+  assert_eq(json.write([Some(1.5), None]), "[1.5,null]")
+}
+
+test "text for people" {
+  assert_eq(json.pretty([Some(1), None]), "[\n  1,\n  null\n]")
+  let nested: Result[json.Value, json.Error] = json.parse("{\"a\": [], \"b\": {\"c\": [1]}}")
+  assert_eq(json.pretty(got(nested)), "{\n  \"a\": [],\n  \"b\": {\n    \"c\": [\n      1\n    ]\n  }\n}")
+}
+
+// Long arrays and objects are read in a loop, and written in time in
+// proportion to their size.
+test "a long array and a wide object" {
+  var numbers: List[Int] = []
+  var fields: Map[String, Int] = Map.new()
+  var i = 0
+  while i < 200000 {
+    numbers = Cons(i, numbers)
+    if i < 20000 {
+      fields = fields.insert("k${i}", i)
+    }
+    i = i + 1
+  }
+  let back: Result[List[Int], json.Error] = json.read(json.write(numbers))
+  assert(got(back) == Some(numbers))
+  let wide: Result[Map[String, Int], json.Error] = json.read(json.write(fields))
+  match wide {
+    Ok(m) => assert_eq(m.len(), 20000)
+    Err(e) => assert_eq("${e}", "")
+  }
+}
+
+// The trait can be implemented by hand, for JSON of another shape: here an
+// array of two numbers. A `from_json` written by hand can also refuse a value
+// of the right shape.
+struct Span derives Eq, Show {
+  from: Int
+  to: Int
+}
+
+impl json.Json for Span {
+  fn to_json(self) -> json.Value = json.value([self.from, self.to])
+
+  fn from_json(v: json.Value) -> Result[Span, json.Error] {
+    let ends: List[Int] = json.from(v)?
+    match ends {
+      Cons(from, Cons(to, Nil)) => if from <= to { Ok(Span { from: from, to: to }) } else { json.error("the end is before the start") }
+      _ => json.error("expected [from, to]")
+    }
+  }
+}
+
+test "errors are values, and name their place" {
+  let spans: Result[Map[String, List[Span]], json.Error] = json.read("{\"a.b\": [[1, 2], [5, 3]]}")
+  assert_eq(spans, Err(json.Error { path: "[\"a.b\"][1]", message: "the end is before the start" }))
+  let good: Result[List[Span], json.Error] = json.read("[[1, 2]]")
+  assert_eq(good, Ok([Span { from: 1, to: 2 }]))
+  // What was found is named, not written out.
+  let n: Result[Int, json.Error] = json.read("[[1, 2], [3, 4]]")
+  assert_eq(why(n), "expected an Int, found an array")
+}
+
+test "bytes, as they come from the network" {
+  let sent = json.write_bytes([1, 2])
+  assert_eq(sent, "[1,2]".to_bytes())
+  let back: Result[List[Int], json.Error] = json.read_bytes(sent)
+  assert_eq(back, Ok([1, 2]))
+  // Bytes that are not UTF-8 are refused.
+  let bad: Result[String, json.Error] = json.read_bytes(Bytes.new().push(34).push(255).push(34))
+  assert_eq(why(bad), "1:2: the string is not UTF-8")
+}
+
+// A program's own types do not get in the package's way, whatever their
+// names: this one hides the prelude's `Range` (of `0..n`) in this file, and
+// the package goes on using the prelude's.
+enum Range derives Eq, Show {
+  Near
+  Far
+}
+
+impl json.Json for Range {
+  fn to_json(self) -> json.Value = json.value(if self == Near { "near" } else { "far" })
+
+  fn from_json(v: json.Value) -> Result[Range, json.Error] {
+    let name: String = json.from(v)?
+    if name == "near" {
+      Ok(Near)
+    } else if name == "far" {
+      Ok(Far)
+    } else {
+      json.error("expected \"near\" or \"far\"")
+    }
+  }
+}
+
+test "a type of the program named as one of the prelude's" {
+  assert_eq(json.write([Near, Far]), "[\"near\",\"far\"]")
+  let back: Result[List[Range], json.Error] = json.read("[\"far\", \"wide\"]")
+  assert_eq(why(back), "[1]: expected \"near\" or \"far\"")
+}
+
+// An enum whose constructors hold nothing is a string; any other is an object
+// with the constructor in "type" and what it holds in "value".
+enum Color derives Eq, Show, Json {
+  Red
+  Green
+  Blue
+}
+
+enum Shape derives Eq, Show, Json {
+  Dot
+  Circle(Float)
+  Rect(Float, Float)
+  Label(text: String, size: Option[Int])
+}
+
+struct Drawing[T] derives Eq, Show, Json {
+  color: Color
+  shapes: List[T]
+}
+
+test "derived for enums and generic types" {
+  let d = Drawing { color: Green, shapes: [Dot, Circle(1.5), Rect(1.0, 2.0), Label("hi", None)] }
+  let shapes = "[{\"type\":\"Dot\"},{\"type\":\"Circle\",\"value\":1.5},{\"type\":\"Rect\",\"value\":[1.0,2.0]},{\"type\":\"Label\",\"value\":{\"text\":\"hi\",\"size\":null}}]"
+  assert_eq(json.write(d), "{\"color\":\"Green\",\"shapes\":${shapes}}")
+  let back: Result[Drawing[Shape], json.Error] = json.read(json.write(d))
+  assert_eq(back, Ok(d))
+  // A value that is named may be missing, if it is an Option.
+  let label: Result[Shape, json.Error] = json.read("{\"type\": \"Label\", \"value\": {\"text\": \"x\"}}")
+  assert_eq(label, Ok(Label("x", None)))
+}
+
+test "derived readers say where and what" {
+  let color: Result[Color, json.Error] = json.read("\"Pink\"")
+  assert_eq(why(color), "expected \"Red\", \"Green\" or \"Blue\", found \"Pink\"")
+  let shape: Result[List[Shape], json.Error] = json.read("[{\"type\": \"Oval\"}]")
+  assert_eq(why(shape), "[0].type: expected \"Dot\", \"Circle\", \"Rect\" or \"Label\", found \"Oval\"")
+  let short: Result[Shape, json.Error] = json.read("{\"type\": \"Rect\", \"value\": [1.0]}")
+  assert_eq(why(short), "value: expected an array of 2 items, found one of 1")
+  let wrong: Result[Shape, json.Error] = json.read("{\"type\": \"Rect\", \"value\": [1.0, \"x\"]}")
+  assert_eq(why(wrong), "value[1]: expected a number, found \"x\"")
+  let bare: Result[Shape, json.Error] = json.read("\"Dot\"")
+  assert_eq(why(bare), "expected an object, found \"Dot\"")
+}
+
+// A type says how it is read and written where it is declared: a field or a
+// constructor under another name, and a struct that refuses the keys it does
+// not know.
+@json(strict)
+struct Event derives Eq, Show, Json {
+  id: Int
+  @json(name: "created_at")
+  created: String
+  status: Status
+  // Left out when it is None, where it would be written as null.
+  @json(omit_none)
+  note: Option[String]
+}
+
+enum Status derives Eq, Show, Json {
+  @json(name: "in_progress")
+  InProgress
+  Done
+}
+
+// One rule for every name: the fields are written in the JSON as JavaScript
+// writes them, and the constructors as a database might.
+@json(names: "camelCase")
+struct Account derives Eq, Show, Json {
+  user_id: Int
+  created_at: String
+  plan: Plan
+}
+
+@json(names: "SCREAMING_SNAKE_CASE")
+enum Plan derives Eq, Show, Json {
+  FreeTrial
+  Paid
+}
+
+test "names by a rule" {
+  let account = Account { user_id: 7, created_at: "2026-01-02", plan: FreeTrial }
+  let text = json.write(account)
+  assert_eq(text, "{\"userId\":7,\"createdAt\":\"2026-01-02\",\"plan\":\"FREE_TRIAL\"}")
+  assert_eq(json.read(text), Ok(account))
+}
+
+test "names in the JSON, and a strict type" {
+  let event = Event { id: 1, created: "2026-01-02", status: InProgress, note: None }
+  let text = json.write(event)
+  assert_eq(text, "{\"id\":1,\"created_at\":\"2026-01-02\",\"status\":\"in_progress\"}")
+  assert_eq(json.read(text), Ok(event))
+  let noted = Event { id: 2, created: "", status: Done, note: Some("late") }
+  assert_eq(json.write(noted), "{\"id\":2,\"created_at\":\"\",\"status\":\"Done\",\"note\":\"late\"}")
+  let extra: Result[List[Event], json.Error] = json.read("[{\"id\": 1, \"created_at\": \"\", \"status\": \"Done\", \"colour\": 2}]")
+  assert_eq(why(extra), "[0].colour: not a field of Event")
+  let own: Result[Event, json.Error] = json.read("{\"id\": 1, \"created_at\": \"\", \"status\": \"InProgress\"}")
+  assert_eq(why(own), "status: expected \"in_progress\" or \"Done\", found \"InProgress\"")
+}

@@ -1,0 +1,4 @@
+5:3: proved: ensures result >= 0 (get_or)
+11:3: might fail: ensures result >= 0 (get), e.g. when o = Some(-1)
+18:3: proved: ensures result > 0 (head)
+24:3: might fail: ensures result != 7 (second), e.g. when xs = Cons(0, Cons(7, Nil))

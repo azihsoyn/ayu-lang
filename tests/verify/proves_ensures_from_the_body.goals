@@ -1,0 +1,2 @@
+5:3: proved: ensures lo <= result && result <= hi (clamp)
+10:31: proved: ensures result >= a && result >= b (max)

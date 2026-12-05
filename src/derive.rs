@@ -4,56 +4,406 @@
 //! Each impl is generated as Ayu source and parsed, with every span set to
 //! the trait's name in the `derives` clause, so that an error in it (a field
 //! whose type does not implement the trait) points there.
+//!
+//! `Json` is the trait of the standard package `std/json` (SPEC §13.6), which
+//! the file imports under any name: the impl names the package by its path.
 
-use crate::ast::{EnumDecl, Item, StructDecl};
+use crate::ast::{AttrArg, AttrValue, Attribute, EnumDecl, Item, StructDecl, TypeExpr};
 use crate::error::{CompileError, Span};
+use std::collections::HashMap;
 
 /// The traits that can be derived.
-pub const DERIVABLE: [&str; 3] = ["Eq", "Ord", "Show"];
+pub const DERIVABLE: [&str; 4] = ["Eq", "Ord", "Show", "Json"];
+
+/// The package of the `Json` trait, and the name the derived impl has for it.
+const JSON: (&str, &str) = ("json", "std/json");
+
+/// A file's imported packages: the name the file uses -> the import path.
+type Packages = HashMap<String, String>;
+
+/// Whether a field's type is written `Option[...]`: such a field may be
+/// missing from the JSON.
+fn optional(ty: &TypeExpr) -> bool {
+    matches!(ty, TypeExpr::Named(name, _, _) if name == "Option")
+}
+
+/// Reads the field `name` (the text of a string literal) of the JSON object `of`.
+fn read_field(of: &str, name: &str, ty: &TypeExpr) -> String {
+    let how = if optional(ty) { "maybe" } else { "field" };
+    format!("{of}.{how}(\"{name}\")")
+}
+
+/// The arguments of a declaration's `@json` attributes, which may be several
+/// lines: an argument given on two of them is an error, as on one.
+fn json_args(attrs: &[Attribute]) -> Result<Vec<&AttrArg>, CompileError> {
+    let mut args: Vec<&AttrArg> = Vec::new();
+    for arg in attrs
+        .iter()
+        .filter(|a| a.name == "json")
+        .flat_map(|a| &a.args)
+    {
+        if args.iter().any(|other| other.name == arg.name) {
+            return Err(CompileError::new(
+                arg.span,
+                format!("'{}' is given twice", arg.name),
+            ));
+        }
+        args.push(arg);
+    }
+    Ok(args)
+}
+
+/// An argument that takes no value, such as `strict`: whether `arg` is it.
+fn flag(arg: &AttrArg, name: &str) -> Result<bool, CompileError> {
+    if arg.name != name {
+        return Ok(false);
+    }
+    if arg.value.is_some() {
+        return Err(CompileError::new(
+            arg.span,
+            format!("`{name}` takes no value: `@json({name})`"),
+        ));
+    }
+    Ok(true)
+}
+
+/// Whether a field's `@json` says `omit_none`, which one whose type is
+/// written `Option[...]` may.
+fn json_omits(attrs: &[Attribute], ty: &TypeExpr) -> Result<bool, CompileError> {
+    for arg in json_args(attrs)? {
+        if flag(arg, "omit_none")? {
+            if !optional(ty) {
+                return Err(CompileError::new(
+                    arg.span,
+                    "`omit_none` is for a field whose type is written `Option[...]`",
+                ));
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The rules for the names of a type's fields or constructors in the JSON.
+const RULES: [&str; 5] = [
+    "camelCase",
+    "PascalCase",
+    "snake_case",
+    "kebab-case",
+    "SCREAMING_SNAKE_CASE",
+];
+
+/// The rule a type's `@json(names: "...")` gives, with the argument.
+fn json_rule(attrs: &[Attribute]) -> Result<Option<(&str, &AttrArg)>, CompileError> {
+    for arg in json_args(attrs)? {
+        if arg.name != "names" {
+            continue;
+        }
+        return match &arg.value {
+            Some(AttrValue::Str(rule)) if RULES.contains(&rule.as_str()) => {
+                Ok(Some((rule.as_str(), arg)))
+            }
+            _ => Err(CompileError::new(
+                arg.span,
+                "`names` takes a rule: \"camelCase\", \"PascalCase\", \"snake_case\", \"kebab-case\" or \"SCREAMING_SNAKE_CASE\"",
+            )),
+        };
+    }
+    Ok(None)
+}
+
+/// A name of Ayu, `created_at` or `InProgress`, by a rule of `RULES`.
+///
+/// Its words are what `_` separates and what an upper-case letter starts,
+/// after a lower-case letter or a digit, or before a lower-case letter
+/// (`HTTPServer` is `HTTP` and `Server`). Only ASCII letters have a case
+/// here; the rest of a name is kept as it is.
+fn cased(own: &str, rule: &str) -> String {
+    let bytes = own.as_bytes();
+    let between: &[u8] = match rule {
+        "snake_case" | "SCREAMING_SNAKE_CASE" => b"_",
+        "kebab-case" => b"-",
+        _ => b"",
+    };
+    let mut out: Vec<u8> = Vec::new();
+    let mut words = 0;
+    let mut pending = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'_' {
+            pending = true;
+            continue;
+        }
+        let before = if i > 0 { bytes[i - 1] } else { 0 };
+        let after = bytes.get(i + 1).copied().unwrap_or(0);
+        let starts = words == 0
+            || pending
+            || (b.is_ascii_uppercase()
+                && (before.is_ascii_lowercase()
+                    || before.is_ascii_digit()
+                    || (before.is_ascii_uppercase() && after.is_ascii_lowercase())));
+        pending = false;
+        if starts {
+            if words > 0 {
+                out.extend_from_slice(between);
+            }
+            words += 1;
+        }
+        let upper = match rule {
+            "SCREAMING_SNAKE_CASE" => true,
+            "PascalCase" => starts,
+            "camelCase" => starts && words > 1,
+            _ => false,
+        };
+        out.push(if upper {
+            b.to_ascii_uppercase()
+        } else {
+            b.to_ascii_lowercase()
+        });
+    }
+    if out.is_empty() {
+        return own.to_string();
+    }
+    // (Only ASCII bytes were changed, and added.)
+    String::from_utf8(out).unwrap_or_else(|_| own.to_string())
+}
+
+/// The name in the JSON of a field or a constructor: the one its
+/// `@json(name: "...")` gives, or its own, by the type's rule if it has one.
+/// With the argument that gave it.
+fn json_name<'a>(
+    attrs: &'a [Attribute],
+    own: &str,
+    what: &str,
+    rule: Option<(&str, &'a AttrArg)>,
+) -> Result<(String, Option<&'a AttrArg>), CompileError> {
+    let field = what == "a field";
+    let mut name = match rule {
+        Some((rule, arg)) => (cased(own, rule), Some(arg)),
+        None => (own.to_string(), None),
+    };
+    for arg in json_args(attrs)? {
+        if field && arg.name == "omit_none" {
+            continue;
+        }
+        if arg.name != "name" {
+            let takes = if field {
+                "`name: \"...\"` and `omit_none`"
+            } else {
+                "`name: \"...\"`"
+            };
+            return Err(CompileError::new(
+                arg.span,
+                format!("`@json` before {what} takes {takes}, not '{}'", arg.name),
+            ));
+        }
+        let Some(AttrValue::Str(text)) = &arg.value else {
+            return Err(CompileError::new(
+                arg.span,
+                "`name` takes a string: `@json(name: \"created_at\")`",
+            ));
+        };
+        if text.chars().any(|c| c < ' ') {
+            return Err(CompileError::new(
+                arg.span,
+                "a name in the JSON cannot hold a control character",
+            ));
+        }
+        name = (text.clone(), Some(arg));
+    }
+    Ok(name)
+}
+
+/// The names in the JSON of a type's fields or constructors, each once.
+fn json_names<'a>(
+    of: impl Iterator<Item = (&'a str, &'a [Attribute])>,
+    what: &str,
+    plural: &str,
+    rule: Option<(&str, &'a AttrArg)>,
+) -> Result<Vec<String>, CompileError> {
+    let mut seen: Vec<(String, &str, Option<&AttrArg>)> = Vec::new();
+    for (own, attrs) in of {
+        let (name, arg) = json_name(attrs, own, what, rule)?;
+        if let Some((_, other, first)) = seen.iter().find(|(n, _, _)| *n == name) {
+            // The error is at the later of the two that was renamed, or at
+            // the rule that renamed them. Two with the same name in Ayu are
+            // the type checker's to report, whether or not the type derives
+            // `Json`.
+            if let Some(renamed) = arg.or(*first) {
+                return Err(CompileError::new(
+                    renamed.span,
+                    format!("two {plural} are \"{name}\" in the JSON: '{other}' and '{own}'"),
+                ));
+            }
+        }
+        seen.push((name, own, arg));
+    }
+    Ok(seen.into_iter().map(|(name, _, _)| name).collect())
+}
+
+/// What the `@json` of a type says, but for `names` (see `json_rule`):
+/// `strict`, and `omit_none` for all its fields. A struct's may say them.
+fn json_of_type(attrs: &[Attribute], is_struct: bool) -> Result<(bool, bool), CompileError> {
+    let (mut strict, mut omit) = (false, false);
+    for arg in json_args(attrs)? {
+        if arg.name == "names" {
+            continue;
+        }
+        let message = if arg.name != "strict" && arg.name != "omit_none" {
+            let (kind, takes) = if is_struct {
+                ("a struct", "`strict`, `omit_none` and `names: \"...\"`")
+            } else {
+                ("an enum", "`names: \"...\"`")
+            };
+            format!(
+                "`@json` before {kind} takes {takes}, not '{}'; `name: \"...\"` goes before a field or a constructor",
+                arg.name
+            )
+        } else if !is_struct && arg.name == "strict" {
+            "`strict` is for a struct: an enum already refuses a constructor it does not have"
+                .to_string()
+        } else if !is_struct {
+            "`omit_none` is for a struct and its fields".to_string()
+        } else {
+            strict |= flag(arg, "strict")?;
+            omit |= flag(arg, "omit_none")?;
+            continue;
+        };
+        return Err(CompileError::new(arg.span, message));
+    }
+    Ok((strict, omit))
+}
+
+/// A name in the JSON as the text of an Ayu string literal.
+fn literal(s: &str) -> String {
+    escape(s).replace('$', "\\$")
+}
+
+/// `"A", "B" or "C"`, as the text of a string literal.
+fn one_of(names: &[String]) -> String {
+    // Each as a JSON string, inside an Ayu string.
+    let quoted: Vec<String> = names
+        .iter()
+        .map(|n| format!("\\\"{}\\\"", literal(&escape(n))))
+        .collect();
+    match quoted.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => quoted.join(""),
+    }
+}
 
 /// The impls a struct's `derives` clause asks for.
-pub fn for_struct(s: &StructDecl) -> Result<Vec<Item>, CompileError> {
+pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
     let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
-    expand(&s.name, &s.generics, &s.derives, |name| match name {
-        "Eq" => {
-            let same: Vec<String> = fields
-                .iter()
-                .map(|f| format!("self.{f} == other.{f}"))
-                .collect();
-            let body = if same.is_empty() {
-                "true".to_string()
-            } else {
-                same.join(" && ")
-            };
-            format!("fn eq(self, other: Self) -> Bool = {body}")
+    // The fields' names in the JSON, as the text of string literals.
+    let keys: Vec<String> = json_names(
+        s.fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.attrs.as_slice())),
+        "a field",
+        "fields",
+        json_rule(&s.attrs)?,
+    )?
+    .iter()
+    .map(|k| literal(k))
+    .collect();
+    let (strict, omit_all) = json_of_type(&s.attrs, true)?;
+    // The fields that are left out when they are `None`.
+    let mut omitted: Vec<String> = Vec::new();
+    for (f, k) in s.fields.iter().zip(&keys) {
+        if json_omits(&f.attrs, &f.ty)? || (omit_all && optional(&f.ty)) {
+            omitted.push(format!("\"{k}\""));
         }
-        "Ord" => {
-            let pairs: Vec<(String, String)> = fields
-                .iter()
-                .map(|f| (format!("self.{f}"), format!("other.{f}")))
-                .collect();
-            format!(
-                "fn compare(self, other: Self) -> Int {{\n{}\n}}",
-                lexicographic(&pairs)
-            )
-        }
-        _ => {
-            let shown: Vec<String> = fields
-                .iter()
-                .map(|f| format!("{f}: ${{self.{f}}}"))
-                .collect();
-            let text = if shown.is_empty() {
-                s.name.clone()
-            } else {
-                format!("{} {{ {} }}", s.name, shown.join(", "))
-            };
-            format!("fn to_string(self) -> String = \"{}\"", escape(&text))
-        }
-    })
+    }
+    expand(
+        &s.name,
+        &s.generics,
+        &s.derives,
+        packages,
+        |name, ty| match name {
+            "Json" => {
+                // An object with the fields' names.
+                let written: Vec<String> = fields
+                    .iter()
+                    .zip(&keys)
+                    .map(|(f, k)| format!("(\"{k}\", json.value(self.{f}))"))
+                    .collect();
+                let read: Vec<String> = s
+                    .fields
+                    .iter()
+                    .zip(&keys)
+                    .map(|(f, k)| format!("{}: {}?", f.name, read_field("v", k, &f.ty)))
+                    .collect();
+                let from = if read.is_empty() {
+                    format!(
+                        "match v {{\n    json.Object(_) => Ok({} {{}})\n    _ => json.error(\"expected an object\")\n  }}",
+                        s.name
+                    )
+                } else {
+                    format!("Ok({} {{ {} }})", s.name, read.join(", "))
+                };
+                // The fields left out when `None` are the ones written as null.
+                let object = if omitted.is_empty() {
+                    format!("json.Object([{}])", written.join(", "))
+                } else {
+                    format!(
+                        "json.Object(json.omit_nulls([{}], [{}]))",
+                        written.join(", "),
+                        omitted.join(", ")
+                    )
+                };
+                if !strict {
+                    return format!(
+                        "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] = {from}"
+                    );
+                }
+                // A strict type first refuses the keys that are not its fields.
+                let known: Vec<String> = keys.iter().map(|k| format!("\"{k}\"")).collect();
+                format!(
+                    "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}], \"{}\")?\n    {from}\n  }}",
+                    known.join(", "),
+                    s.name
+                )
+            }
+            "Eq" => {
+                let same: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("self.{f} == other.{f}"))
+                    .collect();
+                let body = if same.is_empty() {
+                    "true".to_string()
+                } else {
+                    same.join(" && ")
+                };
+                format!("fn eq(self, other: Self) -> Bool = {body}")
+            }
+            "Ord" => {
+                let pairs: Vec<(String, String)> = fields
+                    .iter()
+                    .map(|f| (format!("self.{f}"), format!("other.{f}")))
+                    .collect();
+                format!(
+                    "fn compare(self, other: Self) -> Int {{\n{}\n}}",
+                    lexicographic(&pairs)
+                )
+            }
+            _ => {
+                let shown: Vec<String> = fields
+                    .iter()
+                    .map(|f| format!("{f}: ${{self.{f}}}"))
+                    .collect();
+                let text = if shown.is_empty() {
+                    s.name.clone()
+                } else {
+                    format!("{} {{ {} }}", s.name, shown.join(", "))
+                };
+                format!("fn to_string(self) -> String = \"{}\"", escape(&text))
+            }
+        },
+    )
 }
 
 /// The impls an enum's `derives` clause asks for.
-pub fn for_enum(e: &EnumDecl) -> Result<Vec<Item>, CompileError> {
+pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
     // Each variant with its fields' count.
     let variants: Vec<(&str, usize)> = e
         .variants
@@ -69,71 +419,175 @@ pub fn for_enum(e: &EnumDecl) -> Result<Vec<Item>, CompileError> {
         }
     };
     let several = variants.len() > 1;
-    expand(&e.name, &e.generics, &e.derives, |name| match name {
-        "Eq" => {
-            let mut arms = String::new();
-            for &(v, n) in &variants {
-                let same: Vec<String> = (0..n).map(|i| format!("a{i} == b{i}")).collect();
-                let same = if same.is_empty() {
-                    "true".to_string()
-                } else {
-                    same.join(" && ")
+    // The constructors' names in the JSON.
+    let names = json_names(
+        e.variants
+            .iter()
+            .map(|v| (v.name.as_str(), v.attrs.as_slice())),
+        "a constructor",
+        "constructors",
+        json_rule(&e.attrs)?,
+    )?;
+    json_of_type(&e.attrs, false)?;
+    expand(
+        &e.name,
+        &e.generics,
+        &e.derives,
+        packages,
+        |name, ty| match name {
+            "Json" => enum_json(e, &names, ty),
+            "Eq" => {
+                let mut arms = String::new();
+                for &(v, n) in &variants {
+                    let same: Vec<String> = (0..n).map(|i| format!("a{i} == b{i}")).collect();
+                    let same = if same.is_empty() {
+                        "true".to_string()
+                    } else {
+                        same.join(" && ")
+                    };
+                    let other = if several { ", _ => false" } else { "" };
+                    arms += &format!(
+                        "    {} => match other {{ {} => {same}{other} }}\n",
+                        pattern(v, n, "a"),
+                        pattern(v, n, "b")
+                    );
+                }
+                format!("fn eq(self, other: Self) -> Bool = match self {{\n{arms}  }}")
+            }
+            "Ord" => {
+                // By the variants' order, then by their fields.
+                let index = |of: &str| {
+                    let arms: Vec<String> = variants
+                        .iter()
+                        .enumerate()
+                        .map(|(i, &(v, n))| format!("{} => {i}", pattern(v, n, "_")))
+                        .collect();
+                    format!("match {of} {{ {} }}", arms.join(", "))
                 };
-                let other = if several { ", _ => false" } else { "" };
-                arms += &format!(
-                    "    {} => match other {{ {} => {same}{other} }}\n",
-                    pattern(v, n, "a"),
-                    pattern(v, n, "b")
-                );
+                let mut arms = String::new();
+                for &(v, n) in &variants {
+                    let pairs: Vec<(String, String)> =
+                        (0..n).map(|i| (format!("a{i}"), format!("b{i}"))).collect();
+                    let other = if several { ", _ => 0" } else { "" };
+                    arms += &format!(
+                        "    {} => match other {{ {} => {{\n{}\n}}{other} }}\n",
+                        pattern(v, n, "a"),
+                        pattern(v, n, "b"),
+                        lexicographic(&pairs)
+                    );
+                }
+                if several {
+                    format!(
+                        "fn compare(self, other: Self) -> Int {{\n  let i = {}\n  let j = {}\n  if i != j {{ i - j }} else {{ match self {{\n{arms}  }} }}\n}}",
+                        wild(&index("self")),
+                        wild(&index("other"))
+                    )
+                } else {
+                    format!("fn compare(self, other: Self) -> Int = match self {{\n{arms}  }}")
+                }
             }
-            format!("fn eq(self, other: Self) -> Bool = match self {{\n{arms}  }}")
-        }
-        "Ord" => {
-            // By the variants' order, then by their fields.
-            let index = |of: &str| {
-                let arms: Vec<String> = variants
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &(v, n))| format!("{} => {i}", pattern(v, n, "_")))
-                    .collect();
-                format!("match {of} {{ {} }}", arms.join(", "))
-            };
-            let mut arms = String::new();
-            for &(v, n) in &variants {
-                let pairs: Vec<(String, String)> =
-                    (0..n).map(|i| (format!("a{i}"), format!("b{i}"))).collect();
-                let other = if several { ", _ => 0" } else { "" };
-                arms += &format!(
-                    "    {} => match other {{ {} => {{\n{}\n}}{other} }}\n",
-                    pattern(v, n, "a"),
-                    pattern(v, n, "b"),
-                    lexicographic(&pairs)
-                );
+            _ => {
+                let mut arms = String::new();
+                for &(v, n) in &variants {
+                    let shown: Vec<String> = (0..n).map(|i| format!("${{a{i}}}")).collect();
+                    let text = if n == 0 {
+                        v.to_string()
+                    } else {
+                        format!("{v}({})", shown.join(", "))
+                    };
+                    arms += &format!("    {} => \"{}\"\n", pattern(v, n, "a"), escape(&text));
+                }
+                format!("fn to_string(self) -> String = match self {{\n{arms}  }}")
             }
-            if several {
-                format!(
-                    "fn compare(self, other: Self) -> Int {{\n  let i = {}\n  let j = {}\n  if i != j {{ i - j }} else {{ match self {{\n{arms}  }} }}\n}}",
-                    wild(&index("self")),
-                    wild(&index("other"))
-                )
+        },
+    )
+}
+
+/// `to_json` and `from_json` for an enum.
+///
+/// An enum none of whose constructors holds a value is a string, the
+/// constructor's name. Any other is an object with the name in `"type"` and
+/// what the constructor holds in `"value"`: the value itself if it holds
+/// one, an object if its values are named, and an array otherwise.
+fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
+    let plain = e.variants.iter().all(|v| v.fields.is_empty());
+    let mut write = String::new();
+    let mut read = String::new();
+    for (v, key) in e.variants.iter().zip(names) {
+        // The name in the JSON, as the text of a string literal.
+        let key = literal(key);
+        let name = &v.name;
+        let n = v.fields.len();
+        let vars: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        let named: Option<Vec<&str>> = v.fields.iter().map(|(f, _)| f.as_deref()).collect();
+        if n == 0 {
+            let written = if plain {
+                format!("json.String(\"{key}\")")
             } else {
-                format!("fn compare(self, other: Self) -> Int = match self {{\n{arms}  }}")
-            }
+                format!("json.Object([(\"type\", json.String(\"{key}\"))])")
+            };
+            write += &format!("    {name} => {written}\n");
+            read += &format!("    if name == \"{key}\" {{ return Ok({name}) }}\n");
+            continue;
         }
-        _ => {
-            let mut arms = String::new();
-            for &(v, n) in &variants {
-                let shown: Vec<String> = (0..n).map(|i| format!("${{a{i}}}")).collect();
-                let text = if n == 0 {
-                    v.to_string()
-                } else {
-                    format!("{v}({})", shown.join(", "))
-                };
-                arms += &format!("    {} => \"{}\"\n", pattern(v, n, "a"), escape(&text));
-            }
-            format!("fn to_string(self) -> String = match self {{\n{arms}  }}")
-        }
-    })
+        // What the constructor holds, as JSON, and each of its values read
+        // from `value`, the JSON of the object's field "value".
+        let (held, before, values): (String, String, Vec<String>) = if let Some(fields) = named {
+            let pairs: Vec<String> = fields
+                .iter()
+                .zip(&vars)
+                .map(|(f, a)| format!("(\"{f}\", json.value({a}))"))
+                .collect();
+            let values = fields
+                .iter()
+                .zip(&v.fields)
+                .map(|(f, (_, t))| {
+                    format!("json.inside(\"value\", {})?", read_field("value", f, t))
+                })
+                .collect();
+            (
+                format!("json.Object([{}])", pairs.join(", ")),
+                "let value: json.Value = v.field(\"value\")?".to_string(),
+                values,
+            )
+        } else if n == 1 {
+            (
+                "json.value(a0)".to_string(),
+                String::new(),
+                vec![format!("{}?", read_field("v", "value", &v.fields[0].1))],
+            )
+        } else {
+            let items: Vec<String> = vars.iter().map(|a| format!("json.value({a})")).collect();
+            let values = (0..n)
+                .map(|i| format!("json.inside(\"value\", value.nth({i}))?"))
+                .collect();
+            (
+                format!("json.Array([{}])", items.join(", ")),
+                format!(
+                    "let all: json.Value = v.field(\"value\")?\n      let value: json.Value = json.inside(\"value\", all.tuple({n}))?"
+                ),
+                values,
+            )
+        };
+        write += &format!(
+            "    {name}({}) => json.Object([(\"type\", json.String(\"{key}\")), (\"value\", {held})])\n",
+            vars.join(", ")
+        );
+        read += &format!(
+            "    if name == \"{key}\" {{\n      {before}\n      return Ok({name}({}))\n    }}\n",
+            values.join(", ")
+        );
+    }
+    let (name, unknown) = if plain {
+        ("json.from(v)?", "json.error")
+    } else {
+        ("v.field(\"type\")?", "json.inside(\"type\", json.error")
+    };
+    let close = if plain { "" } else { ")" };
+    format!(
+        "fn to_json(self) -> json.Value = match self {{\n{write}  }}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let name: String = {name}\n{read}    {unknown}(\"expected {}, found ${{json.write(name)}}\"){close}\n  }}",
+        one_of(names)
+    )
 }
 
 /// A pattern's numbered wildcards (`_0`) as plain `_`.
@@ -174,7 +628,8 @@ fn expand(
     type_name: &str,
     generics: &[String],
     derives: &[(String, Span)],
-    method: impl Fn(&str) -> String,
+    packages: &Packages,
+    method: impl Fn(&str, &str) -> String,
 ) -> Result<Vec<Item>, CompileError> {
     let mut items = Vec::new();
     for (i, (name, span)) in derives.iter().enumerate() {
@@ -182,7 +637,7 @@ fn expand(
             return Err(CompileError::new(
                 *span,
                 format!(
-                    "cannot derive '{name}'; the traits that can be derived are Eq, Ord and Show"
+                    "cannot derive '{name}'; the traits that can be derived are Eq, Ord, Show and Json"
                 ),
             ));
         }
@@ -192,6 +647,15 @@ fn expand(
                 format!("'{name}' is derived twice"),
             ));
         }
+        let json = name == "Json";
+        if json && !packages.values().any(|path| path == JSON.1) {
+            return Err(CompileError::new(
+                *span,
+                "`Json` is the trait of the standard package: to derive it, add `import \"std/json\"`",
+            ));
+        }
+        // The trait as the impl names it.
+        let name = if json { "json.Json" } else { name.as_str() };
         let (params, ty) = if generics.is_empty() {
             (String::new(), type_name.to_string())
         } else {
@@ -201,12 +665,20 @@ fn expand(
                 format!("{type_name}[{}]", generics.join(", ")),
             )
         };
-        let src = format!("impl{params} {name} for {ty} {{\n  {}\n}}\n", method(name));
+        let src = format!(
+            "impl{params} {name} for {ty} {{\n  {}\n}}\n",
+            method(if json { "Json" } else { name }, &ty)
+        );
         let mut tokens = crate::lexer::lex(&src).map_err(|e| internal(*span, &src, e))?;
         for t in &mut tokens {
             t.span = *span;
         }
-        let program = crate::parser::parse(tokens, &src).map_err(|e| internal(*span, &src, e))?;
+        let program = if json {
+            crate::parser::parse_written(tokens, &src, JSON.0, JSON.1)
+        } else {
+            crate::parser::parse(tokens, &src)
+        }
+        .map_err(|e| internal(*span, &src, e))?;
         items.extend(program.items);
     }
     Ok(items)

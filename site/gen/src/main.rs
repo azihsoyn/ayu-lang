@@ -57,7 +57,9 @@ A page has fewer capabilities than a terminal:
   Promise Integration): Chrome and Edge can.
 - `Fs`, `Env` and `Net` do not work. A program that uses one is rejected when it is
   compiled, and the error names the capability.
-- A program is one file: it cannot `import`.
+- A web app (`import "std/html"`, and a `main` that returns an `html.App`) is drawn under
+  the editor, and its buttons and inputs work.
+- A program is one file: it can `import` the standard packages, and no others.
 - Contracts are checked as the program runs. Proving them before it runs
   (`ayu check --verify`) needs the Z3 solver, which the page does not have.
 - A program that runs for more than 5 seconds is stopped.
@@ -729,15 +731,17 @@ fn replace_logo(intro: &str) -> String {
 
 // ---------------------------------------------------------------- Ayu source
 
-/// Whether the site's playground can run `source`: it imports nothing, and
-/// every capability its functions declare (`with Stdio, Spawn`) is one a
+/// Whether the site's playground can run `source`: it imports only standard
+/// packages, and every capability its functions declare (`with Stdio, Spawn`) is one a
 /// page has. The compiler decides in the end; this only chooses which
 /// examples get a Run button.
 fn runs_in_a_page(source: &str) -> bool {
     source.lines().all(|line| {
         let code = line.split("//").next().unwrap_or_default();
-        if starts_with_word(code.trim_start(), "import") {
-            return false;
+        let code = code.trim_start();
+        if starts_with_word(code, "import") {
+            // A page has the standard packages, and no directory for others.
+            return code["import".len()..].trim_start().starts_with("\"std/");
         }
         let mut rest = code;
         while let Some(at) = rest.find("with ") {
@@ -1050,8 +1054,11 @@ mod tests {
         ));
         assert!(runs_in_a_page("pub fn main() with Stdio, Spawn {\n}"));
         assert!(!runs_in_a_page("test \"reads\" with Fs {\n}"));
-        assert!(!runs_in_a_page(
+        assert!(runs_in_a_page(
             "import \"std/html\"\npub fn main() with Dom {}"
+        ));
+        assert!(!runs_in_a_page(
+            "import \"util\"\npub fn main() with Stdio {}"
         ));
     }
 

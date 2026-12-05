@@ -98,12 +98,15 @@ fn json_names<'a>(
     for (own, attrs) in of {
         let (name, arg) = json_name(attrs, own, what)?;
         if let Some((_, other, first)) = seen.iter().find(|(n, _, _)| *n == name) {
-            // One of the two was renamed: the error is at the later one that was.
-            let at = arg.or(*first).map(|a| a.span).unwrap_or_default();
-            return Err(CompileError::new(
-                at,
-                format!("two {plural} are \"{name}\" in the JSON: '{other}' and '{own}'"),
-            ));
+            // The error is at the later of the two that was renamed. Two with
+            // the same name in Ayu are the type checker's to report, whether
+            // or not the type derives `Json`.
+            if let Some(renamed) = arg.or(*first) {
+                return Err(CompileError::new(
+                    renamed.span,
+                    format!("two {plural} are \"{name}\" in the JSON: '{other}' and '{own}'"),
+                ));
+            }
         }
         seen.push((name, own, arg));
     }

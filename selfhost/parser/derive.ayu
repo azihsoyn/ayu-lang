@@ -217,7 +217,9 @@ fn json_names(of: List[(String, List[Attribute])], what: String, plural: String)
     while k < seen.len() {
       let (taken, other, first) = seen.at(k)
       if taken == name {
-        // One of the two was renamed: the error is at the later one that was.
+        // The error is at the later of the two that was renamed. Two with
+        // the same name in Ayu are the type checker's to report, whether or
+        // not the type derives `Json`.
         let message = "two ${plural} are \"${name}\" in the JSON: '${other}' and '${own}'"
         match arg {
           Some(a) => return fail(a.span, message),

@@ -756,6 +756,11 @@ fn parser_agrees_on_edge_cases() {
         "import \"std/json\"\nstruct P derives Json { @json(name: \"z\") x: Int, @json(name: \"z\") y: Int }",
         "import \"std/json\"\nenum E derives Json { @json(name: \"B\") A, B }",
         "import \"std/json\"\nenum E derives Json { B(Int), @json(name: \"B\") A }",
+        // (two with one name in Ayu are the type checker's to report)
+        "struct P { a: Int, a: Bool }",
+        "enum E { A, A }",
+        "import \"std/json\"\nstruct P derives Json { a: Int, a: Bool }",
+        "import \"std/json\"\nenum E derives Eq, Json { A, A(Int) }",
         "@json(x) pub fn f() = 1",
         "@json(x) import \"a\"",
         "@allow(x)",

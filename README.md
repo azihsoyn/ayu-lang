@@ -58,6 +58,7 @@ cargo run -- run examples/http.ayu          # HTTP server: parsing, routing with
 cargo run -- run examples/traits.ayu        # traits: `impl Ord` makes `<` and sorting work
 cargo run -- run examples/words.ayu        # `Map`: counts words, groups them by count
 cargo run -- run examples/wc.ayu -- README.md   # files and arguments (`Fs`, `Env`); counts like `wc`
+cargo run -- build examples/wc.ayu --exe -o wc && ./wc README.md   # one executable, e.g. for a container image
 cargo run -- run examples/packages/main.ayu # packages: `import "geometry"` loads the directory geometry/
 cargo run -- get github.com/owner/repo      # add a dependency (a git repo with v1.2.3 tags) to ayu.toml / ayu.lock
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks

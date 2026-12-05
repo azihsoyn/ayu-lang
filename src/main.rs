@@ -9,6 +9,9 @@ usage:
                                                 (--verify: leave out the contract checks
                                                  that `ayu check --verify` proves)
   ayu build <program> --target web [-o <dir>]  (a page: <dir>/index.html, ayu.js, the module)
+  ayu build <program> --exe [-o <file>] [--runner <ayu binary>]
+                                                (one executable that runs `main`; the runner,
+                                                 by default this `ayu`, decides the platform)
   ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map] [--verify]
                                                 (function defaults to `main`)
           [--record[=file.ayurec]]              (record the run, to replay it exactly)
@@ -34,6 +37,67 @@ usage:
 
 <program> is a .ayu file, or a directory: its .ayu files form one package.";
 
+/// The module this executable carries, if `ayu build --exe` made it. Only
+/// the end of the file is read unless the magic number is there.
+fn embedded_module() -> Option<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
+    let size = file.seek(SeekFrom::End(0)).ok()?;
+    if size < 16 {
+        return None;
+    }
+    let mut trailer = [0u8; 16];
+    file.seek(SeekFrom::End(-16)).ok()?;
+    file.read_exact(&mut trailer).ok()?;
+    if &trailer[8..] != ayu::exe::MAGIC {
+        return None;
+    }
+    let len = u64::from_le_bytes(trailer[..8].try_into().ok()?);
+    let start = (size - 16).checked_sub(len)?;
+    let mut wasm = vec![0u8; usize::try_from(len).ok()?];
+    file.seek(SeekFrom::Start(start)).ok()?;
+    file.read_exact(&mut wasm).ok()?;
+    Some(wasm)
+}
+
+/// Runs the module of an executable made by `ayu build --exe`: its `main`,
+/// with every argument as the program's (`args()`). Spans go to OTLP when
+/// `OTEL_EXPORTER_OTLP_ENDPOINT` is set, as with `ayu run`. A failure is
+/// printed and the exit status is 1.
+fn run_embedded(wasm: &[u8]) -> Result<()> {
+    let otlp = ayu::trace::otlp_endpoint();
+    let options = ayu::runtime::RunOptions {
+        echo: true,
+        trace: otlp.is_some(),
+        perf_map: false,
+        seed: None,
+        replay: None,
+        args: std::sync::Arc::new(std::env::args().skip(1).collect()),
+    };
+    let (host, failure) = match ayu::runtime::run_with(wasm, "main", &[], options) {
+        Ok((_, host)) => (host, None),
+        Err(e) => {
+            let f = e.downcast::<ayu::runtime::Failure>()?;
+            (f.host, Some(f.message))
+        }
+    };
+    if let (Some(rec), Some(url)) = (&host.trace, &otlp) {
+        let name = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "ayu".into());
+        let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| name.clone());
+        let sites = ayu::runtime::sites(wasm);
+        let spans = ayu::trace::all_spans(rec, &sites, rec.now(), failure.as_deref());
+        let body = ayu::trace::otlp_json(&spans, &service, &name, rec.start_unix_nanos);
+        ayu::trace::export_otlp(url, &body)?;
+    }
+    if let Some(msg) = failure {
+        bail!("{msg}");
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let result = real_main();
     ayu::runtime::finish_compile_cache();
@@ -47,6 +111,10 @@ fn main() -> ExitCode {
 }
 
 fn real_main() -> Result<()> {
+    // An executable made by `ayu build --exe` runs the module it carries.
+    if let Some(wasm) = embedded_module() {
+        return run_embedded(&wasm);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Compiled machine code is kept between runs (see `runtime::load_module`).
     if std::env::var_os("AYU_NO_CACHE").is_none() {
@@ -60,8 +128,8 @@ fn real_main() -> Result<()> {
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
                 match (a.as_str(), it.clone().next()) {
-                    ("--target", Some(t)) => {
-                        joined.push(format!("--target={t}"));
+                    ("--target" | "--runner", Some(t)) => {
+                        joined.push(format!("{a}={t}"));
                         it.next();
                     }
                     _ => joined.push(a.clone()),
@@ -71,8 +139,15 @@ fn real_main() -> Result<()> {
             let mut trace = true;
             let mut web = false;
             let mut verify = false;
+            let mut exe = false;
+            let mut runner = None;
             for f in flags {
+                if let Some(path) = f.strip_prefix("--runner=") {
+                    runner = Some(PathBuf::from(path));
+                    continue;
+                }
                 match f.as_str() {
+                    "--exe" => exe = true,
                     "--no-trace" => trace = false,
                     "--target=web" => web = true,
                     "--target=wasi" => web = false,
@@ -80,8 +155,28 @@ fn real_main() -> Result<()> {
                     _ => bail!("unknown flag {f}\n{USAGE}"),
                 }
             }
+            if web && exe {
+                bail!("--exe and --target web do not go together\n{USAGE}");
+            }
+            if runner.is_some() && !exe {
+                bail!("--runner goes with --exe\n{USAGE}");
+            }
             let (input, rest) = rest.split_first().context(USAGE)?;
             let output = match rest {
+                [] if exe => {
+                    let out = PathBuf::from(
+                        Path::new(input)
+                            .file_stem()
+                            .map_or("main".into(), |s| s.to_string_lossy().into_owned()),
+                    );
+                    if out.is_dir() {
+                        bail!(
+                            "{} is a directory; name the executable with -o",
+                            out.display()
+                        );
+                    }
+                    out
+                }
                 [] if web => {
                     let stem = Path::new(input).with_extension("");
                     PathBuf::from(format!("{}-web", stem.display()))
@@ -109,6 +204,27 @@ fn real_main() -> Result<()> {
                 eprintln!(
                     "web: {}/index.html runs `main`; serve the directory (e.g. `python3 -m http.server -d {}`) and open it",
                     output.display(),
+                    output.display()
+                );
+                return Ok(());
+            }
+            if exe {
+                let runner = match runner {
+                    Some(r) => r,
+                    None => std::env::current_exe().context("finding this ayu executable")?,
+                };
+                let base = std::fs::read(&runner)
+                    .with_context(|| format!("reading the runner {}", runner.display()))?;
+                std::fs::write(&output, ayu::exe::pack(&base, &wasm))
+                    .with_context(|| format!("writing {}", output.display()))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o755))
+                        .with_context(|| format!("making {} executable", output.display()))?;
+                }
+                eprintln!(
+                    "exe: {} runs `main` (its arguments are what `args()` returns)",
                     output.display()
                 );
                 return Ok(());

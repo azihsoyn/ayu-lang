@@ -1469,6 +1469,45 @@ pub fn many_unjoined(n: Int) -> Int with Spawn {
   while i < n { spawn slow(i); i = i + 1 }
   n
 }
+fn said(r: Result[Int, String]) -> Int = match r {
+  Ok(v) => v,
+  Err(m) => if m == \"precondition failed at 3:15: 'pos' requires n > 0; the caller passed arguments that break it\" { -1 } else { -2 },
+}
+pub fn caught(n: Int) -> Int with Spawn = said((spawn bad(n)).try_join())
+pub fn caught_twice() -> Int with Spawn {
+  let t = spawn bad(0)
+  said(t.try_join()) + said(t.try_join())
+}
+pub fn joined_after_caught() -> Int with Spawn {
+  let t = spawn bad(0)
+  let _ = t.try_join()
+  t.join()
+}
+pub fn guarded(n: Int) -> Int with Spawn {
+  var i = 0
+  var failed = 0
+  while i < n {
+    let t = spawn bad(i % 2)
+    spawn slow(i)
+    if said(t.try_join()) < 0 { failed = failed + 1 }
+    i = i + 1
+  }
+  failed
+}
+// Never ends unless a failure stops it: the school throws it at a spawn.
+pub fn endless() -> Int with Spawn {
+  var i = 0
+  while true {
+    spawn bad(0)
+    i = i + 1
+  }
+  i
+}
+pub fn caught_text() -> Result[Int, String] with Spawn = (spawn half(3)).try_join()
+fn half(n: Int) -> Int {
+  assert(n % 2 == 0)
+  n / 2
+}
 ";
 
 #[test]
@@ -1517,6 +1556,22 @@ fn school_blocks() {
         compile_err("fn f() -> Int = 1\npub fn g() -> Int with Spawn { school { return 1 } }"),
         "2:41: `return` inside a `school` block is not supported yet; let the block end instead"
     );
+}
+
+#[test]
+fn try_join_turns_a_failure_into_a_value() {
+    assert_eq!(call(THREADS, "caught", &[5]), Some(5));
+    assert_eq!(call(THREADS, "caught", &[0]), Some(-1));
+    // The same result again; the school does not throw a handled failure.
+    assert_eq!(call(THREADS, "caught_twice", &[]), Some(-2));
+    // `join` still fails with it.
+    let err = run_err(THREADS, "joined_after_caught", &[]);
+    assert!(err.starts_with("precondition failed at 3:15"), "{err}");
+    // Handled tasks are pruned from a long-running school like finished ones.
+    assert_eq!(call(THREADS, "guarded", &[2000]), Some(1000));
+    // A failure nobody can handle any more still stops a loop that never ends.
+    let err = run_err(THREADS, "endless", &[]);
+    assert!(err.starts_with("precondition failed at 3:15"), "{err}");
 }
 
 #[test]

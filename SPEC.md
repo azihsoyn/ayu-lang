@@ -827,10 +827,25 @@ Go has no such construct: the same code there needs a `sync.WaitGroup` or
 **Failures.** A task that fails (a broken contract, an assertion, a hole) records the
 failure instead of ending the program. `join` fails in the joining task with the same
 failure, and so does the end of the school if nobody joined the task. A school also
-reports a failed task the next time it spawns, so a loop that never ends still sees it.
+reports a failed task the next time it spawns, once nothing but the school holds the task
+(code that still has it may handle the failure), so a loop that never ends still sees it.
 A failure therefore travels up through schools to `main`, unless code in between handles
-it. Handling it needs `Result` (step 9): a library such as `http.serve` will run each
-request in a guard task that turns a failure into a 500 response.
+it: `task.try_join()` waits like `join` but gives `Result[T, String]`, `Err` with the text
+the failure would end the program with (an `assert_eq` without its two values). The
+failure is then handled: the school does not throw it again, though `join` on the task
+still fails with it. A library such as `http.serve` runs each request in a guard task
+that turns a failure into a 500 response:
+
+```
+fn handle(conn: Conn) with Net, Spawn {
+  let t = spawn respond(conn)
+  match t.try_join() {
+    Ok(_) => {},
+    Err(why) => { let _ = conn.write(internal_error(why)) },
+  }
+  conn.close()
+}
+```
 
 Tasks are started freely inside loops; waiting happens only where the school ends. An
 HTTP server is therefore written as in Go, with one task per request (the `http` package,
@@ -891,7 +906,8 @@ goroutine.
 - **Implemented so far:**
   - `spawn f(args)` on a call to a function of the program, giving a `Task[T]`, and
     `task.join()`. Joining a task again returns the same result. `spawn` needs `Spawn`;
-    `join` needs no capability.
+    `join` needs no capability. `task.try_join()` gives the task's failure as `Err`
+    (§8.2).
   - `chan(capacity)`, `ch.send(v)` and `ch.recv()`, all needing `Spawn`. A capacity
     outside `0..=16777216` fails like a broken `requires` of `chan`.
   - `Task` and `Chan` have the only methods so far; methods on user types come with
@@ -937,7 +953,9 @@ goroutine.
 - **Failures in threaded modules** throw the Wasm exception `ayu.fail` instead of trapping,
   because wasi-threads ends the whole program when any thread traps.
   `wasi_thread_start` catches it and stores the site and values in the task, and `join`
-  or the school's end throws it again in the parent. Other traps (division by zero, stack
+  or the school's end throws it again in the parent. `try_join` marks it as handled
+  instead (task state 3) and finds its text in a table of the sites' texts, which the
+  module has only when it uses `try_join`. Other traps (division by zero, stack
   exhaustion) still end the run with `a spawned task failed: ...`; turning them into
   failures comes later.
 - **Channels** are ring buffers behind a lock: `[0] lock | [4] slots | [8] unbuffered |
@@ -2043,6 +2061,7 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `Chan` with `chan(capacity)`, `send` and `recv`, buffered and unbuffered
    - done: schools (functions and `school { }`), handing over returned tasks, and
      failures that travel through `join` and schools as Wasm exceptions
+   - done: `task.try_join()`, which turns a task's failure into an `Err`
    - done: `select` over `recv` and `closed()` arms, with an optional `else`
    - done: `close` and `for v in ch`
    - `select` on `send` and timeouts, `Mutex` and `Atomic`

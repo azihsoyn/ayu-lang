@@ -239,7 +239,11 @@ pub fn borrows_scrutinee(scrut: &TExpr, arms: &[crate::typeck::TArm], borrowed: 
 fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
     match &e.kind {
         TExprKind::Local(i) | TExprKind::Move(i) => mine[*i as usize] = false,
-        TExprKind::Load { obj, .. } | TExprKind::StrLen(obj) if var(obj).is_some() => {}
+        TExprKind::Load { obj, .. }
+        | TExprKind::StrLen(obj)
+        | TExprKind::TaskFailed(obj)
+        | TExprKind::TaskFailure(obj)
+            if var(obj).is_some() => {}
         // An array's length and elements are read without a reference.
         TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _) if var(&xs[0]).is_some() => {
             for x in &xs[1..] {
@@ -543,8 +547,12 @@ impl Pass<'_> {
                 self.walk(callee, &live, mark)
             }
             TExprKind::Unary(_, x) | TExprKind::ToStr(x) => self.walk(x, after, mark),
-            // A field read or a length borrows a variable without a reference.
-            TExprKind::Load { obj: x, .. } | TExprKind::StrLen(x) => {
+            // A field read, a length or a look at a task's end borrows a
+            // variable without a reference.
+            TExprKind::Load { obj: x, .. }
+            | TExprKind::StrLen(x)
+            | TExprKind::TaskFailed(x)
+            | TExprKind::TaskFailure(x) => {
                 if let TExprKind::Local(i) = x.kind {
                     with(after, i)
                 } else {

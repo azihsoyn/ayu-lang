@@ -608,6 +608,10 @@ pub struct TFunc {
     /// their own (see `perceus::borrow`). Indexed like locals; empty when
     /// none are. Set by the Perceus pass.
     pub borrowed: Vec<bool>,
+    /// `extern "module" fn name`: the Wasm import (module, name) the host
+    /// provides. The function calls it in place of a body, between its
+    /// `requires` and `ensures` checks.
+    pub import: Option<(String, String)>,
 }
 
 #[derive(Debug)]
@@ -2457,7 +2461,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
         }
 
-        let mut body = self.expr(&self.decl.body)?;
+        let extern_module = match &self.decl.body.kind {
+            ExprKind::Hole(h) => h.strip_prefix(crate::parser::EXTERN_BODY).map(String::from),
+            _ => None,
+        };
+        let mut body = if extern_module.is_some() {
+            self.check_extern()?;
+            self.used_effects = self.effects;
+            TExpr {
+                kind: TExprKind::Unit,
+                ty: self.cur.ret,
+                span: self.decl.body.span,
+            }
+        } else {
+            self.expr(&self.decl.body)?
+        };
         if self.decl.test.is_some()
             && self
                 .known(body.ty, body.span)
@@ -2501,6 +2519,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 span: c.span,
                 closure: true,
                 borrowed: Vec::new(),
+                import: None,
             });
         }
         self.report_holes();
@@ -2583,8 +2602,48 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             span: self.decl.span,
             closure: false,
             borrowed: Vec::new(),
+            import: extern_module.map(|m| (m, self.decl.name.clone())),
         };
         Ok((func, closures, pending))
+    }
+
+    /// The rules of an `extern` function's header: one signature of
+    /// scalars, which cross to the host as Wasm values (§10.1), and no
+    /// capability but `Ffi`.
+    fn check_extern(&mut self) -> Result<(), CompileError> {
+        let d = self.decl;
+        if !d.generics.is_empty() || !d.effect_params.is_empty() {
+            return self.err(
+                d.span,
+                "an `extern` function cannot be generic: the host's function has one signature",
+            );
+        }
+        if let Some((e, span)) = d.effects.iter().find(|(e, _)| e != "Ffi") {
+            return self.err(
+                *span,
+                format!("an `extern` function needs only `Ffi`, not `{e}`: what the host's code does is up to the host"),
+            );
+        }
+        let crosses = |t: Ty| t == Types::INT || t == Types::FLOAT || t == Types::BOOL;
+        for (p, ty) in d.params.iter().zip(self.params.clone()) {
+            if !crosses(ty) {
+                let n = self.name(ty);
+                return self.err(
+                    p.span,
+                    format!("a `{n}` cannot cross to the host yet: an `extern` function takes `Int`, `Float` and `Bool`"),
+                );
+            }
+        }
+        let ret = self.cur.ret;
+        if !crosses(ret) && ret != Types::UNIT {
+            let n = self.name(ret);
+            let span = d.ret.as_ref().map_or(d.span, |t| t.span());
+            return self.err(
+                span,
+                format!("a `{n}` cannot cross from the host yet: an `extern` function returns `Int`, `Float`, `Bool` or nothing"),
+            );
+        }
+        Ok(())
     }
 
     /// Records the holes of this body. Generic functions report them once, from

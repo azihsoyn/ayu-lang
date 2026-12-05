@@ -6463,3 +6463,63 @@ fn a_signal_shuts_a_server_down_gracefully() {
     assert_eq!(status.code(), Some(130));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// `extern "module" fn` is a Wasm import the host provides: its `requires`
+/// are checked before the call and its `ensures` after, at run time.
+#[test]
+fn extern_functions_call_the_host_and_check_its_contract() {
+    use ayu::runtime::{HostFn, RunOptions, Runner};
+    use wasmtime::Val;
+    let src = "extern \"math\" fn twice(n: Int) -> Int\n  requires n >= 0\n  ensures result == n * 2\n\npub fn go(n: Int) -> Int with Ffi = twice(n) + 1\n";
+    let wasm = wasm(src);
+    let host = |factor: i64| {
+        vec![HostFn {
+            module: "math".into(),
+            name: "twice".into(),
+            call: Box::new(move |args: &[Val]| Some(Val::I64(args[0].unwrap_i64() * factor))),
+        }]
+    };
+    let run = |externs: Vec<HostFn>, n: i64| {
+        Runner::with_externs(&wasm, externs)
+            .unwrap()
+            .call("go", &[n], RunOptions::default())
+            .map(|(v, _)| v)
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(run(host(2), 20), Ok(Some(41)));
+    let broken = run(host(3), 20).unwrap_err();
+    assert!(broken.contains("ensures result == n * 2"), "{broken}");
+    let refused = run(host(2), -1).unwrap_err();
+    assert!(refused.contains("requires n >= 0"), "{refused}");
+    let missing = run(Vec::new(), 1).unwrap_err();
+    assert!(
+        missing.contains("extern \"math\" fn twice: this host does not provide it"),
+        "{missing}"
+    );
+    // The import is the module's only way out, and it is listed.
+    let file = std::env::temp_dir().join(format!("ayu-extern-{}.ayu", std::process::id()));
+    std::fs::write(&file, src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["caps", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    let caps = String::from_utf8_lossy(&out.stdout);
+    assert!(caps.contains("math.twice  (Ffi"), "{caps}");
+}
+
+#[test]
+fn extern_functions_take_scalars_and_have_no_body() {
+    let e = compile_err(
+        "extern \"m\" fn f(s: String) -> Int\npub fn main() with Ffi { let _ = f(\"a\") }\n",
+    );
+    assert!(e.contains("a `String` cannot cross to the host yet"), "{e}");
+    let e = compile_err("extern \"m\" fn f(n: Int) -> Int\npub fn main() { let _ = f(1) }\n");
+    assert!(e.contains("needs the capability Ffi"), "{e}");
+    let e = compile_err("extern \"m\" fn f(n: Int) -> Int = n\n");
+    assert!(e.contains("an `extern` function has no body"), "{e}");
+    let e = compile_err("extern \"m\" fn f(n: Int) with Net\n");
+    assert!(e.contains("needs only `Ffi`, not `Net`"), "{e}");
+    let e = compile_err("extern \"m\" fn f[T](n: T)\n");
+    assert!(e.contains("cannot be generic"), "{e}");
+}

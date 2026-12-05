@@ -536,6 +536,7 @@ Rules:
     `read`, `write`, `read_bytes`, `write_bytes`).
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
+  - `Ffi`: calling `extern` functions (§10.1).
   - These are prelude functions over builtins that leave a string of any length with the
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
@@ -1268,6 +1269,35 @@ Only *ABI-safe* types may cross the boundary:
 
 This stage works with any host (greent's Rust code, wasmtime, a browser) and with any other
 Wasm module that is linked at instantiation time.
+
+**Implemented so far** (`extern fn`; `@export` and `String`, `Bytes` and `Ptr[T]` are next):
+
+```
+extern "math" fn twice(n: Int) -> Int
+  requires n >= 0
+  ensures result == n * 2
+
+pub fn four(n: Int) -> Int with Ffi
+  requires n >= 0
+  ensures result == n * 4
+= twice(twice(n))                         // proved: from what `twice` ensures
+```
+
+- `extern "module" fn name(params) -> T` is the Wasm import `module.name`. It has no body,
+  and it may have `requires` and `ensures` (the line after the header, as for any function).
+- Its parameters are `Int`, `Float` and `Bool`, and so is its result, or it has none. It
+  cannot be generic, and it needs `Ffi` (written or not), and nothing else: what the host's
+  code does is the host's business, so calling it needs `Ffi`, and `ayu caps` lists the
+  import (`math.twice  (Ffi: an extern function)`).
+- **The contract is checked where the host's code meets Ayu's.** The verifier cannot read
+  the host's code, so it does not prove an `extern` function's `ensures`: `ayu check
+  --verify` reports it as checked at run time. Its `requires` are checked before the
+  import is called, and its `ensures` after, as any function's are. Callers rely on the
+  `ensures`, as on any function's, so the boundary is where a host that breaks its
+  promise is caught, not somewhere downstream.
+- A host provides the imports. `ayu run` provides none: calling one fails with `extern
+  "math" fn twice: this host does not provide it`. A Rust host that embeds the runner
+  gives them as `HostFn`s (`Runner::with_externs`).
 
 ### 10.2 Static linking with C and Rust (stage 2)
 
@@ -2690,7 +2720,8 @@ shows what makes the language different. The features are then deepened afterwar
    - the query-based compiler with a content-addressed cache
    - `ayu deps` / `ayu why` / `ayu impact` (§13)
    - done: capability budgets for dependencies (§13.2)
-8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
+8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types (`extern fn` over
+   scalars, with its contract checked at the boundary, is done).
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
    `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
    `for` over lists, maps and ranges, `ayu fmt`, and `ayu lint` with its first rules

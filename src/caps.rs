@@ -34,6 +34,7 @@ pub fn report(program: &TProgram) -> String {
         .unwrap();
     }
     let mut imports = BTreeSet::new();
+    let mut externs = Vec::new();
     let mut spawns = false;
     let mut threaded = false;
     // Only what can run is compiled, so only its imports are in the module.
@@ -45,10 +46,13 @@ pub fn report(program: &TProgram) -> String {
         .map(|(f, _)| f)
     {
         collect_builtins(&f.body, &mut imports);
+        if let Some((module, name)) = &f.import {
+            externs.push(format!("{module}.{name}"));
+        }
         spawns |= uses_spawn(&f.body);
         threaded |= crate::codegen::uses_threads(&f.body);
     }
-    if imports.is_empty() && !threaded {
+    if imports.is_empty() && externs.is_empty() && !threaded {
         out.push_str("\nimports: none (the module cannot touch the outside world)\n");
     } else {
         out.push_str("\nimports:\n");
@@ -61,6 +65,9 @@ pub fn report(program: &TProgram) -> String {
                 b.effect().name()
             )
             .unwrap();
+        }
+        for e in &externs {
+            writeln!(out, "  {e}  (Ffi: an `extern` function)").unwrap();
         }
         // wasi-threads fixes these names, so any wasi-threads host can run the module.
         if spawns {

@@ -374,6 +374,17 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     if trace.is_some() {
         import_count += 2;
     }
+    // `extern` functions (§10.1): one import each, called from the
+    // function in place of a body.
+    let mut extern_imports: HashMap<usize, u32> = HashMap::new();
+    for (i, f) in program.funcs.iter().enumerate() {
+        if let (Some((module, name)), true) = (&f.import, live[i]) {
+            let ty = add_type(&mut types, &f.params, f.ret);
+            imports.import(module, name, EntityType::Function(ty));
+            extern_imports.insert(i, import_count);
+            import_count += 1;
+        }
+    }
     let alloc_index = import_count + program.funcs.len() as u32;
     let helper_count = if threaded { HELPERS.len() as u32 } else { 0 };
     let strings = Strings::collect(program);
@@ -549,7 +560,28 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             for (site, cond) in &f.requires {
                 ctx.check(&mut sink, *site, cond);
             }
-            if f.ensures.is_empty() {
+            if let Some(&import) = extern_imports.get(&i) {
+                // Scalars only: no references to count.
+                for (p, ty) in f.params.iter().enumerate() {
+                    if val_type(tys, *ty).is_some() {
+                        sink.local_get(ctx.local(p as u32));
+                    }
+                }
+                sink.call(import);
+                if !f.ensures.is_empty() {
+                    let result = ctx.local(f.result_local.expect("ensures without a result local"));
+                    let has_value = val_type(tys, f.ret).is_some();
+                    if has_value {
+                        sink.local_set(result);
+                    }
+                    for (site, cond) in &f.ensures {
+                        ctx.check(&mut sink, *site, cond);
+                    }
+                    if has_value {
+                        sink.local_get(result);
+                    }
+                }
+            } else if f.ensures.is_empty() {
                 ctx.expr(&mut sink, &f.body);
                 ctx.end_function_school(&mut sink);
             } else {
@@ -751,6 +783,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     if trace.is_some() {
         name(&format!("{TRACE_MODULE}.enter"));
         name(&format!("{TRACE_MODULE}.exit"));
+    }
+    for (i, f) in program.funcs.iter().enumerate() {
+        if let (Some((module, n)), true) = (&f.import, extern_imports.contains_key(&i)) {
+            name(&format!("{module}.{n}"));
+        }
     }
     for f in &program.funcs {
         name(&f.name);

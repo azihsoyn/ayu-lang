@@ -855,9 +855,9 @@ fn handle(conn: http.Conn) with Net { // no Spawn: leaves nothing running
 }
 ```
 
-Today's built-in TCP layer runs the same shape without the `http` package
-(`examples/echo.ayu`, and `examples/http.ayu`, which parses requests and routes them with
-string patterns): `listen(port)`, `server.accept()`, `conn.read()`, `conn.write(text)`
+Today's built-in TCP layer runs the same shape (`examples/echo.ayu`, and
+`examples/http.ayu`, which parses requests and routes them by hand; `std/http`, §13.6,
+is the package that does it): `listen(port)`, `server.accept()`, `conn.read()`, `conn.write(text)`
 and `close()`, imported from `ayu:net`. `listen`, `accept`, `read` and `write` return
 `Result[_, String]` with the host's message (`listen on port 8080: Address already in
 use`), so a task can pass an error on with `?` and end without stopping the server. The
@@ -1637,7 +1637,7 @@ Implemented (`src/package.rs`):
   struct's fields are public with it.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `import "std/html"` (§10.4) and `import "std/json"` (§13.6). So a project's own
+  `import "std/html"` (§10.4), `import "std/http"` and `import "std/json"` (§13.6). So a project's own
   directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -2000,6 +2000,80 @@ of an array or an object, only on how deep they nest.
     type whose inside is hidden yet: it is to be one type, settled with them.
   - Two ways to read must refuse the same texts, so they come with a test that runs both
     over the same inputs and compares.
+
+**`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
+response.
+
+```
+import "std/http"
+
+fn app(req: http.Request) -> http.Response {
+  let at = req.route(["GET /", "GET /square/:n", "POST /sum"])
+  match at.pattern {
+    "GET /" => http.text(200, "hello\n")
+    "GET /square/:n" => square(at.param("n"))
+    "POST /sum" => sum(req)
+    _ => at.unmatched()
+  }
+}
+
+pub fn main() with Net, Spawn, Stdio {
+  match http.serve(8080, app) {
+    Ok(_) => {}
+    Err(e) => print("cannot serve: ${e}")
+  }
+}
+```
+
+- **`http.serve(port, handle) -> Result[(), String] with Net, Spawn, e`** answers each
+  connection in its own task (§8.2) with `handle: fn(Request) -> Response with e`. It
+  needs `Net`, `Spawn` and what the function has, and no more: a server that reads files
+  says `with Fs` on its function and on `main`, and one that does not, does not have it.
+  The error is why it could not listen, or why it stopped.
+- **Everything else is pure**, so a server is tested without a network:
+  `assert_eq(app(http.request("GET", "/square/12")).body, "144\n")` (`examples/server.ayu`).
+- **A `Request`** has `method`, `path` (as sent, without the query), `query`, `headers`
+  (in the order sent) and `body`.
+  - `req.header(name)` is the first header of that name, whatever its letters' case.
+  - `req.query_value(name)` is the first value of that name in the query, decoded.
+  - `req.json() -> Result[T, json.Error]` reads the body as the type it is used as (§13.6,
+    `std/json`).
+  - `http.request(method, target)`, `req.with_body(text)` and `req.with_header(name,
+    value)` make one, for a test.
+- **Routing.** `req.route(patterns)` is the first pattern the request matches. A pattern
+  is a method and a path, and a part of the path that starts with `:` stands for any one
+  part: `"GET /todos/:id"`.
+  - The `Route` has the `pattern` that matched, `""` if none did, so a `match` on it
+    lists the same strings; `at.param("id")` is what `:id` stood for, decoded.
+  - `at.unmatched()` is the response when none did: 404, or 405 with an `Allow` header
+    if the path is a pattern's under another method.
+  - A path is matched as it was sent: `%2F` in it is not a `/`, and is one in the
+    `param` it is part of.
+- **A `Response`** has `status`, `headers` and `body`. `http.text(status, body)`,
+  `http.html(status, body)` and `http.json(status, x)` (any `x` whose type has `Json`)
+  set the `Content-Type`; `http.empty(status)` has no body; `res.header(name, value)`
+  adds a header.
+- **What is refused**, before `handle` is called:
+
+  | The request | The answer |
+  | --- | --- |
+  | a first line that is not `METHOD /path HTTP/1.1`, a header without a colon or with a name that is not a word (a space before the colon among them) | 400 |
+  | a head of more than 16 KiB | 431 |
+  | a `Content-Length` that is not digits | 400 |
+  | a body of more than 1 MiB | 413 |
+  | a `Transfer-Encoding` (a body in chunks) | 411 |
+
+- **What is sent.** `Content-Length` and `Connection: close` are the server's: each
+  connection carries one request. A header whose name is not a word or whose value has a
+  line break is left out, so that what a program puts in a value cannot become a second
+  header. `http.render(res)` is the text, and `http.parse(text)` reads a request.
+- **Not yet**, each waiting for the language (§10.6):
+  - A handler's failure (a contract, an `assert`) ends the server; it is to be a 500.
+  - A body is a `String`: bytes that are not UTF-8 are not carried.
+  - A table of routes with a handler each, `http.routes([...])`: a list cannot hold
+    functions that each have their own capabilities (§4), so routing is a `match`.
+  - Also: more than one request to a connection, time limits on a slow sender, a limit
+    on the connections open at once, and the port of another machine than this one.
 
 ## 14. Roadmap
 

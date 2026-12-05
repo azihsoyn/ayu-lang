@@ -1,0 +1,27 @@
+// The API of a small server: its endpoints, and the types that go to them and
+// come back. The server (`../main.ayu`) imports this package, and so does
+// anything else written in Ayu that calls it: change a type here, and both
+// stop compiling until they agree.
+import "std/http"
+import "std/json"
+
+pub struct Todo derives Eq, Show, Json {
+  id: Int
+  text: String
+  done: Bool
+}
+
+// What is sent to add one. A key the server does not know is an error, so a
+// misspelled one is not lost.
+@json(strict)
+pub struct NewTodo derives Json {
+  text: String
+}
+
+// An endpoint is a method and a path, with the type of what is sent and of
+// what comes back. (There are no top-level values, so it is a function.)
+pub fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
+
+pub fn one_todo() -> http.Endpoint[(), Todo] = http.get("/todos/:id")
+
+pub fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")

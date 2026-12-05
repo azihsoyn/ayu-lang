@@ -1286,6 +1286,15 @@ impl Json for Value {
   fn from_json(v: Value) -> Result[Value, Error] = Ok(v)
 }
 
+// Nothing: `null`. (What an endpoint that takes or gives nothing has.)
+impl Json for () {
+  fn to_json(self) -> Value = Null
+  fn from_json(v: Value) -> Result[(), Error] = match v {
+    Null => Ok(())
+    other => expected("null", other)
+  }
+}
+
 impl Json for Bool {
   fn to_json(self) -> Value = Bool(self)
   fn from_json(v: Value) -> Result[Bool, Error] = match v {

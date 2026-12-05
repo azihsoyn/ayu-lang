@@ -77,6 +77,7 @@ cargo run -- build examples/fib.ayu --target web   # a page: examples/fib-web/in
 cargo run -- build examples/todo.ayu --target web  # a web app in the style of Elm (std/html); `ayu test` runs its logic
 cargo run -- run examples/json.ayu          # std/json: values to JSON text, and text to typed values, with errors that say where
 cargo run -- run examples/server.ayu        # std/http: a server as one function from a request to a response; curl localhost:8080/square/12
+cargo run -- run examples/api/main.ayu      # typed endpoints: the package api/ holds them and their types, the server gives each a handler; curl localhost:8080/todos
 AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase
 ```
 

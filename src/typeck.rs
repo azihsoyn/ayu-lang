@@ -1409,10 +1409,9 @@ fn add_sig<'a>(
     Ok(g.sigs.len() - 1)
 }
 
-pub fn check(program: &Program) -> Result<TProgram, CompileError> {
-    let mut types = Types::new();
-    let mut sites = Sites::default();
-    let mut holes = Vec::new();
+/// The program's declarations: its types, constructors, functions' signatures,
+/// traits, and which types implement them.
+fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, CompileError> {
     let mut g = Globals {
         adts: Vec::new(),
         type_names: HashMap::new(),
@@ -1572,7 +1571,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     for item in &program.items {
         match item {
             Item::Struct(s) => {
-                let ptys = param_tys(&mut types, s.generics.len());
+                let ptys = param_tys(types, s.generics.len());
                 let mut fields: Vec<(String, Ty)> = Vec::new();
                 for f in &s.fields {
                     if fields.iter().any(|(n, _)| n == &f.name) {
@@ -1582,7 +1581,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                         ));
                     }
                     let ty = resolve_type(
-                        &mut types,
+                        types,
                         &g.adts,
                         &g.type_names,
                         &s.package,
@@ -1597,7 +1596,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 g.adts[idx].kind = AdtKind::Struct { fields };
             }
             Item::Enum(e) => {
-                let ptys = param_tys(&mut types, e.generics.len());
+                let ptys = param_tys(types, e.generics.len());
                 let idx = g.type_names[&e.name];
                 let mut variants = Vec::new();
                 for (vi, v) in e.variants.iter().enumerate() {
@@ -1617,7 +1616,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                         .iter()
                         .map(|(_, t)| {
                             resolve_type(
-                                &mut types,
+                                types,
                                 &g.adts,
                                 &g.type_names,
                                 &e.package,
@@ -1642,13 +1641,13 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 g.adts[idx].kind = AdtKind::Enum { variants };
             }
             Item::Fn(f) => {
-                add_sig(&mut g, &mut types, f)?;
+                add_sig(&mut g, types, f)?;
             }
             Item::Impl(_) => {}
             Item::Trait(t) => {
                 let ti = g.trait_names[&t.name];
                 for f in &t.methods {
-                    let fi = add_sig(&mut g, &mut types, f)?;
+                    let fi = add_sig(&mut g, types, f)?;
                     let name = f.owner.as_ref().expect("a trait method").method.clone();
                     if g.traits[ti].methods.iter().any(|(m, _)| *m == name) {
                         return Err(CompileError::new(
@@ -1661,7 +1660,125 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             }
         }
     }
-    link_impls(&mut g, &mut types, program)?;
+    link_impls(&mut g, types, program)?;
+    Ok(g)
+}
+
+/// The program's declarations as `selfhost/typeck` prints them, one a line,
+/// for `tests/selfhost.rs` to compare: each type, constructor, signature
+/// and trait, then each type's methods and the traits it implements.
+#[doc(hidden)]
+pub fn declarations(program: &Program) -> Result<String, CompileError> {
+    let mut types = Types::new();
+    let g = declare(program, &mut types)?;
+    let head = |h: &Head| match h {
+        Head::Int => "Int".to_string(),
+        Head::Float => "Float".to_string(),
+        Head::Char => "Char".to_string(),
+        Head::Bool => "Bool".to_string(),
+        Head::Str => "String".to_string(),
+        Head::Unit => "()".to_string(),
+        Head::Adt(a) => g.adts[*a].name.clone(),
+    };
+    let mut out = Vec::new();
+    for (i, a) in g.adts.iter().enumerate() {
+        let shown = |ts: &[Ty]| -> Vec<String> {
+            ts.iter()
+                .map(|t| show(&types, &g.adts, &a.params, *t))
+                .collect()
+        };
+        let kind = match &a.kind {
+            AdtKind::Struct { fields } => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(n, t)| format!("{n}: {}", shown(&[*t])[0]))
+                    .collect();
+                format!("struct {}", fields.join(", "))
+            }
+            AdtKind::Enum { variants } => {
+                let variants: Vec<String> = variants
+                    .iter()
+                    .map(|v| format!("{}({})", v.name, shown(&v.fields).join(", ")))
+                    .collect();
+                format!("enum {}", variants.join(" | "))
+            }
+            AdtKind::Task => "task".to_string(),
+            AdtKind::Chan => "chan".to_string(),
+            AdtKind::Handle => "handle".to_string(),
+            AdtKind::Array => "array".to_string(),
+        };
+        out.push(format!(
+            "adt {i} {}[{}] {kind}",
+            a.name,
+            a.params.join(", ")
+        ));
+    }
+    let mut ctors: Vec<String> = g
+        .ctors
+        .iter()
+        .map(|(n, (a, v))| format!("ctor {n} {a} {v}"))
+        .collect();
+    ctors.sort();
+    out.extend(ctors);
+    for (i, sig) in g.sigs.iter().enumerate() {
+        let d = sig.decl;
+        let params: Vec<String> = sig
+            .params
+            .iter()
+            .map(|t| show(&types, &g.adts, &d.generics, *t))
+            .collect();
+        let bounds: Vec<String> = sig
+            .bounds
+            .iter()
+            .map(|b| {
+                let names: Vec<&str> = b.iter().map(|t| g.traits[*t].name.as_str()).collect();
+                format!("[{}]", names.join(", "))
+            })
+            .collect();
+        out.push(format!(
+            "fn {i} {}[{}]({}) -> {} with [{}] bounds {}",
+            d.name,
+            d.generics.join(", "),
+            params.join(", "),
+            show(&types, &g.adts, &d.generics, sig.ret),
+            sig.effects,
+            bounds.join(" ")
+        ));
+    }
+    for (i, t) in g.traits.iter().enumerate() {
+        let methods: Vec<String> = t.methods.iter().map(|(m, f)| format!("{m}={f}")).collect();
+        out.push(format!("trait {i} {} {}", t.name, methods.join(" ")));
+    }
+    let mut methods: Vec<String> = g
+        .methods
+        .iter()
+        .map(|((h, m), f)| format!("method {} {m} {f}", head(h)))
+        .collect();
+    methods.sort();
+    out.extend(methods);
+    let mut impls: Vec<String> = g
+        .impls
+        .iter()
+        .map(|((t, h), s)| {
+            format!(
+                "impl {} {} {}:{}",
+                g.traits[*t].name,
+                head(h),
+                s.line,
+                s.col
+            )
+        })
+        .collect();
+    impls.sort();
+    out.extend(impls);
+    Ok(out.join("\n") + "\n")
+}
+
+pub fn check(program: &Program) -> Result<TProgram, CompileError> {
+    let mut types = Types::new();
+    let mut sites = Sites::default();
+    let mut holes = Vec::new();
+    let g = declare(program, &mut types)?;
 
     // Check generic functions once with abstract type parameters, so errors are
     // reported even for functions that are never instantiated.

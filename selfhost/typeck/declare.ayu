@@ -1,0 +1,846 @@
+// The program's declarations, as `declare` in `src/typeck.rs` collects them
+// before any function's body is checked: its types and their constructors,
+// each function's signature, the traits, and which types implement them.
+//
+// Packages are not loaded yet, so every item is the main package's.
+
+import "parser"
+
+// A type. `TyParam(i)` is the i-th type parameter of the declaration it is
+// in; a function type's capabilities are a set (see `union`).
+pub enum Ty derives Eq {
+  TyInt
+  TyFloat
+  TyChar
+  TyBool
+  TyStr
+  TyUnit
+  TyParam(Int)
+  TyAdt(Int, List[Ty])
+  TyFn(List[Ty], Ty, List[Int])
+}
+
+pub struct AdtDef {
+  name: String
+  params: List[String]
+  kind: AdtKind
+}
+
+// Field types may say `TyParam(i)`, the type's own parameters.
+pub enum AdtKind {
+  KStruct(List[(String, Ty)])
+  KEnum(List[VariantDef])
+  // The built-in `Task[T]`, `Chan[T]`, `Listener` and `Conn`, and `Array[T]`
+  // and `Bytes`.
+  KTask
+  KChan
+  KHandle
+  KArray
+}
+
+pub struct VariantDef {
+  name: String
+  fields: List[Ty]
+}
+
+pub struct FnSig {
+  decl: parser.FnDecl
+  // May say `TyParam(i)` for the function's type parameters.
+  params: List[Ty]
+  ret: Ty
+  effects: List[Int]
+  // The traits each type parameter must implement: indices into `traits`.
+  bounds: List[List[Int]]
+}
+
+pub struct TraitDef {
+  name: String
+  // Each method's function: its first type parameter is `Self`.
+  methods: List[(String, Int)]
+}
+
+pub struct Globals {
+  adts: Array[AdtDef]
+  type_names: Map[String, Int]
+  // A constructor's enum and variant.
+  ctors: Map[String, (Int, Int)]
+  fn_names: Map[String, Int]
+  sigs: Array[FnSig]
+  traits: Array[TraitDef]
+  trait_names: Map[String, Int]
+  // `Head method` -> its function: a type's own methods, those of the traits
+  // it implements, and their defaults. A head is a type's name without its
+  // arguments (see `head_of`).
+  methods: Map[String, Int]
+  // `Trait Head` -> where it is implemented.
+  impls: Map[String, parser.Span]
+}
+
+pub struct TypeError {
+  span: parser.Span
+  message: String
+}
+
+fn err[T](s: parser.Span, message: String) -> Result[T, TypeError] = Err(TypeError { span: s, message: message })
+
+// The indices of the built-in types.
+fn option_index() -> Int = 2
+
+fn result_index() -> Int = 5
+
+// ------------------------------------------------------------ capabilities
+
+// A set of capabilities is a sorted list: capability `i` of these, and
+// after them the function's capability variables (`with e`).
+fn capabilities() -> List[String] = ["Stdio", "Fs", "Net", "Clock", "Random", "Env", "Spawn", "Ffi", "Dom"]
+
+fn variables_from() -> Int = 9
+
+fn union(a: List[Int], b: List[Int]) -> List[Int] = match a {
+  Nil => b,
+  Cons(x, xs) => match b {
+    Nil => a,
+    Cons(y, ys) => if x < y {
+      Cons(x, union(xs, b))
+    } else if y < x {
+      Cons(y, union(a, ys))
+    } else {
+      Cons(x, union(xs, ys))
+    },
+  },
+}
+
+fn has_int(xs: List[Int], x: Int) -> Bool {
+  for y in xs {
+    if y == x {
+      return true
+    }
+  }
+  false
+}
+
+// What `a` has that `b` does not.
+fn minus(a: List[Int], b: List[Int]) -> List[Int] = a.filter(fn(x: Int) -> Bool { !has_int(b, x) })
+
+fn show_effects(e: List[Int]) -> String =
+  e.map(fn(i: Int) -> String {
+    if i < variables_from() {
+      capabilities().get(i).unwrap_or("?")
+    } else {
+      var_name(i - variables_from())
+    }
+  }).join(", ")
+
+// The name a capability variable is shown with: `e`, `e2`, `e3`, ...
+fn var_name(i: Int) -> String =
+  if i == 0 {
+    "e"
+  } else {
+    "e${i + 1}"
+  }
+
+fn position(xs: List[String], x: String) -> Option[Int] {
+  var i = 0
+  for y in xs {
+    if y == x {
+      return Some(i)
+    }
+    i = i + 1
+  }
+  None
+}
+
+// A capability, or one of the function's capability variables.
+fn resolve_effect(name: String, effect_params: List[String], s: parser.Span) -> Result[List[Int], TypeError] {
+  match position(effect_params, name) {
+    Some(i) => return Ok([variables_from() + i]),
+    None => {},
+  }
+  match position(capabilities(), name) {
+    Some(i) => Ok([i]),
+    None => {
+      let first = name.to_bytes().get(0).unwrap_or(0)
+      let hint = if first >= 97 && first <= 122 {
+        ", or a capability variable declared with the function's type parameters, as in `fn f[${name}](...)`"
+      } else {
+        ""
+      }
+      err(s, "unknown capability '${name}'; expected one of: ${capabilities().join(", ")}${hint}")
+    },
+  }
+}
+
+// ------------------------------------------------------------------- types
+
+// Whether the type is a tuple: the prelude's `Tuple2` to `Tuple6`.
+fn is_tuple(name: String) -> Bool =
+  name == "Tuple2" || name == "Tuple3" || name == "Tuple4" || name == "Tuple5" || name == "Tuple6"
+
+// A type as error messages show it; `params` names the type parameters.
+fn show(adts: Array[AdtDef], params: List[String], t: Ty) -> String {
+  let all = fn(ts: List[Ty]) -> String { ts.map(fn(x: Ty) -> String { show(adts, params, x) }).join(", ") }
+  match t {
+    TyInt => "Int",
+    TyFloat => "Float",
+    TyChar => "Char",
+    TyBool => "Bool",
+    TyStr => "String",
+    TyUnit => "()",
+    TyParam(i) => params.get(i).unwrap_or("T${i}"),
+    TyAdt(a, args) => {
+      let name = adts.at(a).name
+      if args == Nil {
+        name
+      } else if is_tuple(name) {
+        "(${all(args)})"
+      } else {
+        "${name}[${all(args)}]"
+      }
+    },
+    TyFn(ps, r, e) => {
+      let ret = if r == TyUnit {
+        ""
+      } else {
+        " -> ${show(adts, params, r)}"
+      }
+      let with_e = if e == Nil {
+        ""
+      } else {
+        " with ${show_effects(e)}"
+      }
+      "fn(${all(ps)})${ret}${with_e}"
+    },
+  }
+}
+
+// What methods are looked up by: a type's name, without its arguments.
+fn head_of(adts: Array[AdtDef], t: Ty) -> Option[String] = match t {
+  TyInt => Some("Int"),
+  TyFloat => Some("Float"),
+  TyChar => Some("Char"),
+  TyBool => Some("Bool"),
+  TyStr => Some("String"),
+  TyUnit => Some("()"),
+  TyAdt(a, _) => Some(adts.at(a).name),
+  _ => None,
+}
+
+// `t` with `Self` (the first type parameter) as `by`.
+fn subst_self(t: Ty, by: Ty) -> Ty = match t {
+  TyParam(0) => by,
+  TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { subst_self(x, by) })),
+  TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { subst_self(x, by) }), subst_self(r, by), e),
+  other => other,
+}
+
+// For an unknown `path.name`: a note if the package has the item but it is
+// not public. (Without packages, there is none.)
+fn hidden(name: String, exists: fn(String) -> Bool) -> String {
+  let b = name.to_bytes()
+  var dot = -1
+  var k = 0
+  while k < b.len() {
+    if b.at(k) == 46 {
+      dot = k
+    }
+    k = k + 1
+  }
+  if dot < 0 {
+    return ""
+  }
+  let path = name.slice(0, dot)
+  let item = name.slice(dot + 1, b.len())
+  if exists("${path}:${item}") {
+    " ('${item}' is not `pub` in the package ${parser.quote(path)})"
+  } else {
+    ""
+  }
+}
+
+// A written type. `params` are the type parameters in scope, as
+// `TyParam(i)`; `effect_params` the capability variables.
+fn resolve_type(
+  adts: Array[AdtDef],
+  type_names: Map[String, Int],
+  params: List[String],
+  effect_params: List[String],
+  t: parser.TypeExpr,
+) -> Result[Ty, TypeError] {
+  let all = fn(ts: List[parser.TypeExpr]) -> Result[List[Ty], TypeError] {
+    var out: Array[Ty] = Array.new()
+    for x in ts {
+      out = out.push(resolve_type(adts, type_names, params, effect_params, x)?)
+    }
+    Ok(out.to_list())
+  }
+  match t {
+    parser.TUnit(_) => Ok(TyUnit),
+    parser.TNamed(name, args, s) => {
+      let arity = fn(n: Int) -> Result[Ty, TypeError] {
+        err(s, "type '${name}' takes ${n} type argument(s), but ${args.len()} were given")
+      }
+      match position(params, name) {
+        Some(i) => return if args.len() == 0 {
+          Ok(TyParam(i))
+        } else {
+          arity(0)
+        },
+        None => {},
+      }
+      if (name == "Int" || name == "Bool") && args.len() != 0 {
+        arity(0)
+      } else if name == "Int" {
+        Ok(TyInt)
+      } else if name == "Float" {
+        Ok(TyFloat)
+      } else if name == "Char" {
+        Ok(TyChar)
+      } else if name == "Bool" {
+        Ok(TyBool)
+      } else if name == "String" {
+        Ok(TyStr)
+      } else {
+        match type_names.get(name) {
+          None => err(s, "unknown type '${name}'${hidden(name, fn(n: String) -> Bool { type_names.contains(n) })}"),
+          Some(idx) => {
+            let n = adts.at(idx).params.len()
+            if n != args.len() {
+              arity(n)
+            } else {
+              Ok(TyAdt(idx, all(args)?))
+            }
+          },
+        }
+      }
+    },
+    parser.TFn(ps, ret, effects, _) => {
+      let pts = all(ps)?
+      let r = match ret {
+        Some(x) => resolve_type(adts, type_names, params, effect_params, x)?,
+        None => TyUnit,
+      }
+      var e: List[Int] = Nil
+      for n in effects {
+        e = union(e, resolve_effect(n.text, effect_params, n.span)?)
+      }
+      Ok(TyFn(pts, r, e))
+    },
+  }
+}
+
+fn type_span(t: parser.TypeExpr) -> parser.Span = match t {
+  parser.TNamed(_, _, s) => s,
+  parser.TUnit(s) => s,
+  parser.TFn(_, _, _, s) => s,
+}
+
+// --------------------------------------------------------------- declaring
+
+fn builtin_adts() -> Array[AdtDef] {
+  let t = TyParam(0)
+  [
+    AdtDef { name: "Task", params: ["T"], kind: KTask },
+    AdtDef { name: "Chan", params: ["T"], kind: KChan },
+    AdtDef {
+      name: "Option",
+      params: ["T"],
+      kind: KEnum([VariantDef { name: "None", fields: Nil }, VariantDef { name: "Some", fields: [t] }]),
+    },
+    AdtDef { name: "Listener", params: Nil, kind: KHandle },
+    AdtDef { name: "Conn", params: Nil, kind: KHandle },
+    AdtDef {
+      name: "Result",
+      params: ["T", "E"],
+      kind: KEnum([VariantDef { name: "Ok", fields: [t] }, VariantDef { name: "Err", fields: [TyParam(1)] }]),
+    },
+    AdtDef { name: "Array", params: ["T"], kind: KArray },
+    AdtDef { name: "Bytes", params: Nil, kind: KArray },
+  ].to_array()
+}
+
+// The names a program cannot give its own function.
+fn builtin_fns() -> List[String] = [
+  "print", "listen", "accept", "port", "close", "read", "write", "failed", "error", "dom_open", "dom_attr", "dom_on",
+  "dom_text", "dom_close", "dom_commit", "dom_value", "now_ms", "monotonic_ns", "sleep_ms", "random_bits", "arg_count",
+  "env_arg", "env_lookup", "env_take", "fs_read", "fs_write", "file_exists", "fs_take", "assert", "assert_eq", "chan",
+]
+
+// The types a program cannot define.
+fn built_in_type(name: String) -> Bool =
+  name == "Int" || name == "Bool" || name == "String" || name == "Task" || name == "Chan" || name == "Option" ||
+    name == "Result" || name == "Listener" || name == "Conn" || name == "Array" || name == "Bytes"
+
+pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
+  var adts = builtin_adts()
+  var type_names: Map[String, Int] = Map.new()
+  var i = 0
+  for a in adts {
+    type_names = type_names.insert(a.name, i)
+    i = i + 1
+  }
+  var ctors: Map[String, (Int, Int)] = Map.new()
+  ctors = ctors.insert("None", (option_index(), 0)).insert("Some", (option_index(), 1))
+  ctors = ctors.insert("Ok", (result_index(), 0)).insert("Err", (result_index(), 1))
+  var traits: Array[TraitDef] = Array.new()
+  var trait_names: Map[String, Int] = Map.new()
+
+  // Pass 1: the names of types and traits, so that they can refer to each
+  // other.
+  for it in p.items {
+    let named = match it {
+      parser.StructItem(d) => Some((d.name, d.generics, d.span, KStruct(Nil))),
+      parser.EnumItem(d) => Some((d.name, d.generics, d.span, KEnum(Nil))),
+      parser.TraitItem(t) => {
+        if trait_names.contains(t.name) {
+          return err(t.span, "trait '${t.name}' is defined twice")
+        }
+        trait_names = trait_names.insert(t.name, traits.len())
+        traits = traits.push(TraitDef { name: t.name, methods: Nil })
+        None
+      },
+      _ => None,
+    }
+    match named {
+      Some(n) => {
+        let (name, generics, s, kind) = n
+        if built_in_type(name) {
+          let builtin = if name == "Option" {
+            " (`enum Option[T] { None, Some(T) }`)"
+          } else if name == "Result" {
+            " (`enum Result[T, E] { Ok(T), Err(E) }`)"
+          } else {
+            ""
+          }
+          return err(s, "type '${name}' is built in${builtin}; remove this definition")
+        }
+        if type_names.contains(name) {
+          return err(s, "type '${name}' is defined twice")
+        }
+        type_names = type_names.insert(name, adts.len())
+        adts = adts.push(AdtDef { name: name, params: generics, kind: kind })
+      },
+      None => {},
+    }
+  }
+
+  // Pass 2: fields and variants, and the functions' signatures.
+  var fn_names: Map[String, Int] = Map.new()
+  var sigs: Array[FnSig] = Array.new()
+  for it in p.items {
+    match it {
+      parser.StructItem(d) => {
+        var fields: Array[(String, Ty)] = Array.new()
+        for f in d.fields {
+          for g in fields {
+            let (other, _) = g
+            if other == f.name {
+              return err(f.span, "duplicate field '${f.name}'")
+            }
+          }
+          fields = fields.push((f.name, resolve_type(adts, type_names, d.generics, Nil, f.ty)?))
+        }
+        let idx = type_names.get_or(d.name, 0)
+        adts = adts.set(idx, AdtDef { name: d.name, params: d.generics, kind: KStruct(fields.to_list()) })
+      },
+      parser.EnumItem(d) => {
+        let idx = type_names.get_or(d.name, 0)
+        var variants: Array[VariantDef] = Array.new()
+        for v in d.variants {
+          match ctors.get(v.name) {
+            Some(owner) => {
+              let (other, _) = owner
+              let why = if other == option_index() {
+                " (it belongs to the built-in Option)"
+              } else if other == result_index() {
+                " (it belongs to the built-in Result)"
+              } else {
+                ""
+              }
+              return err(v.span, "constructor '${v.name}' is defined twice${why}")
+            },
+            None => {},
+          }
+          ctors = ctors.insert(v.name, (idx, variants.len()))
+          var fields: Array[Ty] = Array.new()
+          for f in v.fields {
+            let (_, t) = f
+            fields = fields.push(resolve_type(adts, type_names, d.generics, Nil, t)?)
+          }
+          variants = variants.push(VariantDef { name: v.name, fields: fields.to_list() })
+        }
+        if variants.is_empty() {
+          return err(d.span, "enum '${d.name}' has no variants")
+        }
+        adts = adts.set(idx, AdtDef { name: d.name, params: d.generics, kind: KEnum(variants.to_list()) })
+      },
+      parser.FnItem(f) => {
+        let (names, all) = add_sig(adts, type_names, trait_names, fn_names, sigs, f)?
+        fn_names = names
+        sigs = all
+      },
+      parser.TraitItem(t) => {
+        let ti = trait_names.get_or(t.name, 0)
+        var methods: Array[(String, Int)] = Array.new()
+        for f in t.methods {
+          let fi = sigs.len()
+          let (names, all) = add_sig(adts, type_names, trait_names, fn_names, sigs, f)?
+          fn_names = names
+          sigs = all
+          let name = match f.owner {
+            Some(o) => o.method,
+            None => f.name,
+          }
+          for m in methods {
+            let (other, _) = m
+            if other == name {
+              return err(f.span, "method '${name}' is declared twice in trait '${t.name}'")
+            }
+          }
+          methods = methods.push((name, fi))
+        }
+        traits = traits.set(ti, TraitDef { name: t.name, methods: methods.to_list() })
+      },
+      parser.ImplItem(_) => {},
+    }
+  }
+  let g = Globals {
+    adts: adts,
+    type_names: type_names,
+    ctors: ctors,
+    fn_names: fn_names,
+    sigs: sigs,
+    traits: traits,
+    trait_names: trait_names,
+    methods: Map.new(),
+    impls: Map.new(),
+  }
+  link_impls(g, p)
+}
+
+// A function's signature, added to `sigs`.
+fn add_sig(
+  adts: Array[AdtDef],
+  type_names: Map[String, Int],
+  trait_names: Map[String, Int],
+  fn_names: Map[String, Int],
+  sigs: Array[FnSig],
+  f: parser.FnDecl,
+) -> Result[(Map[String, Int], Array[FnSig]), TypeError] {
+  let method = match f.owner {
+    Some(_) => true,
+    None => false,
+  }
+  if !method && position(builtin_fns(), f.name) != None {
+    return err(f.span, "'${f.name}' is a builtin function")
+  }
+  var params: Array[Ty] = Array.new()
+  for x in f.params {
+    params = params.push(resolve_type(adts, type_names, f.generics, f.effect_params, x.ty)?)
+  }
+  let ret = match f.ret {
+    Some(t) => resolve_type(adts, type_names, f.generics, f.effect_params, t)?,
+    None => TyUnit,
+  }
+  var effects: List[Int] = Nil
+  for n in f.effects {
+    let e = resolve_effect(n.text, f.effect_params, n.span)?
+    if union(effects, e) == effects {
+      return err(n.span, "capability '${n.text}' is listed twice")
+    }
+    effects = union(effects, e)
+  }
+  var bounds: Array[List[Int]] = Array.new()
+  for traits in f.bounds {
+    var found: Array[Int] = Array.new()
+    for n in traits {
+      match trait_names.get(n.text) {
+        Some(ti) => found = found.push(ti),
+        None => return err(n.span, "unknown trait '${n.text}'${hidden(n.text, fn(x: String) -> Bool { trait_names.contains(x) })}"),
+      }
+    }
+    bounds = bounds.push(found.to_list())
+  }
+  // Methods are found through their type, not by name.
+  var names = fn_names
+  if !method {
+    if names.contains(f.name) {
+      return err(f.span, "function '${f.name}' is defined twice")
+    }
+    names = names.insert(f.name, sigs.len())
+  }
+  let sig = FnSig { decl: f, params: params.to_list(), ret: ret, effects: effects, bounds: bounds.to_list() }
+  Ok((names, sigs.push(sig)))
+}
+
+// An `impl Trait for Type` block: the trait, the type's head and name, and
+// the methods it gives.
+struct Block {
+  trait_index: Int
+  head: String
+  type_name: String
+  given: List[String]
+  span: parser.Span
+}
+
+fn named_types_only() -> String = "methods can be defined for named types only, not for a type parameter or a function type"
+
+// Which types implement which traits, and the methods of each type; checks
+// each impl against its trait.
+fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
+  // Each block by its place among the items, and the block of each method
+  // by its function's index: the parser puts a block's methods right after
+  // it. (Spans tell blocks apart only within a file.)
+  var blocks: Map[Int, Block] = Map.new()
+  var order: Array[Int] = Array.new()
+  var block_of: Map[Int, Int] = Map.new()
+  var impls = g.impls
+  var current: Option[(Int, parser.Span)] = None
+  var place = 0
+  var fi = 0
+  for it in p.items {
+    match it {
+      parser.FnItem(f) => {
+        match (f.owner, current) {
+          (Some(o), Some(c)) => {
+            let (b, s) = c
+            if same_span(o.impl_span, s) {
+              block_of = block_of.insert(fi, b)
+            }
+          },
+          _ => {},
+        }
+        fi = fi + 1
+      },
+      parser.TraitItem(t) => {
+        fi = t.methods.fold(fi, fn(n: Int, _m: parser.FnDecl) -> Int { n + 1 })
+        current = None
+      },
+      parser.ImplItem(imp) => {
+        current = Some((place, imp.span))
+        let self_ty = resolve_type(g.adts, g.type_names, imp.generics, Nil, imp.self_ty)?
+        let head = match head_of(g.adts, self_ty) {
+          Some(h) => h,
+          None => return err(type_span(imp.self_ty), named_types_only()),
+        }
+        for traits in imp.bounds {
+          for n in traits {
+            if !g.trait_names.contains(n.text) {
+              return err(n.span, "unknown trait '${n.text}'")
+            }
+          }
+        }
+        match imp.trait_name {
+          Some(tn) => {
+            let ti = match g.trait_names.get(tn.text) {
+              Some(ti) => ti,
+              None => {
+                let names = g.trait_names
+                return err(tn.span, "unknown trait '${tn.text}'${hidden(tn.text, fn(x: String) -> Bool { names.contains(x) })}")
+              },
+            }
+            let tname = show(g.adts, imp.generics, self_ty)
+            let key = "${tn.text} ${head}"
+            match impls.get(key) {
+              Some(first) => return err(imp.span, "trait '${g.traits.at(ti).name}' is already implemented for type ${tname} (line ${first.line})"),
+              None => {},
+            }
+            impls = impls.insert(key, imp.span)
+            blocks = blocks.insert(place, Block { trait_index: ti, head: head, type_name: tname, given: Nil, span: imp.span })
+            order = order.push(place)
+          },
+          None => {},
+        }
+      },
+      _ => current = None,
+    }
+    place = place + 1
+  }
+  var in_trait: Map[Int, Bool] = Map.new()
+  for t in g.traits {
+    for m in t.methods {
+      let (_, tfi) = m
+      in_trait = in_trait.insert(tfi, true)
+    }
+  }
+  var methods = g.methods
+  var k = 0
+  for sig in g.sigs {
+    let index = k
+    k = k + 1
+    let decl = sig.decl
+    let owner = match decl.owner {
+      Some(o) => o,
+      None => continue,
+    }
+    if in_trait.contains(index) {
+      continue
+    }
+    let self_ty = resolve_type(g.adts, g.type_names, decl.generics, decl.effect_params, owner.self_ty)?
+    let head = match head_of(g.adts, self_ty) {
+      Some(h) => h,
+      None => return err(type_span(owner.self_ty), named_types_only()),
+    }
+    let tname = show(g.adts, decl.generics, self_ty)
+    let key = "${head} ${owner.method}"
+    if methods.contains(key) {
+      return err(decl.span, "method '${owner.method}' is defined twice for type ${tname}")
+    }
+    methods = methods.insert(key, index)
+    let b = match block_of.get(index) {
+      Some(b) => b,
+      None => continue,
+    }
+    let block = match blocks.get(b) {
+      Some(x) => x,
+      None => continue,
+    }
+    blocks = blocks.insert(b, Block {
+      trait_index: block.trait_index,
+      head: block.head,
+      type_name: block.type_name,
+      given: Cons(owner.method, block.given),
+      span: block.span,
+    })
+    let tr = g.traits.at(block.trait_index)
+    let found = tr.methods.find(fn(m: (String, Int)) -> Bool {
+      let (name, _) = m
+      name == owner.method
+    })
+    let tfi = match found {
+      Some(m) => {
+        let (_, x) = m
+        x
+      },
+      None => {
+        let names = tr.methods.map(fn(m: (String, Int)) -> String {
+          let (name, _) = m
+          "'${name}'"
+        })
+        return err(decl.span, "trait '${tr.name}' has no method '${owner.method}'; it has ${names.join(", ")}")
+      },
+    }
+    // The trait's signature, with `Self` as this type.
+    let want = g.sigs.at(tfi)
+    let want_params = want.params.map(fn(t: Ty) -> Ty { subst_self(t, self_ty) })
+    let want_ret = subst_self(want.ret, self_ty)
+    if want_params != sig.params || want_ret != sig.ret || minus(sig.effects, want.effects) != Nil {
+      let generics = decl.generics
+      let shown = want_params.enumerate().map(fn(e: (Int, Ty)) -> String {
+        let (i, t) = e
+        if i == 0 && owner.has_self {
+          "self"
+        } else {
+          show(g.adts, generics, t)
+        }
+      })
+      let ret = if want_ret == TyUnit {
+        ""
+      } else {
+        " -> ${show(g.adts, generics, want_ret)}"
+      }
+      let with_e = if want.effects == Nil {
+        ""
+      } else {
+        " with ${show_effects(want.effects)}"
+      }
+      let text = "fn ${owner.method}(${shown.join(", ")})${ret}${with_e}"
+      return err(decl.span, "method '${owner.method}' does not match its declaration in trait '${tr.name}': expected `${text}`")
+    }
+  }
+  // What a block leaves out: a default, or an error.
+  for b in order {
+    let block = match blocks.get(b) {
+      Some(x) => x,
+      None => continue,
+    }
+    let tr = g.traits.at(block.trait_index)
+    for m in tr.methods {
+      let (name, tfi) = m
+      if block.given.find(fn(x: String) -> Bool { x == name }) != None {
+        continue
+      }
+      let required = match g.sigs.at(tfi).decl.owner {
+        Some(o) => o.required,
+        None => false,
+      }
+      if required {
+        return err(block.span, "the impl of trait '${tr.name}' for type ${block.type_name} is missing the method '${name}'")
+      }
+      let key = "${block.head} ${name}"
+      if !methods.contains(key) {
+        methods = methods.insert(key, tfi)
+      }
+    }
+  }
+  Ok(Globals {
+    adts: g.adts,
+    type_names: g.type_names,
+    ctors: g.ctors,
+    fn_names: g.fn_names,
+    sigs: g.sigs,
+    traits: g.traits,
+    trait_names: g.trait_names,
+    methods: methods,
+    impls: impls,
+  })
+}
+
+// ---------------------------------------------------------------- printing
+
+// The declarations one a line, as `typeck::declarations` prints them.
+pub fn dump_globals(g: Globals) -> String {
+  var out: Array[String] = Array.new()
+  var i = 0
+  for a in g.adts {
+    let ps = a.params
+    let all = fn(ts: List[Ty]) -> String { ts.map(fn(t: Ty) -> String { show(g.adts, ps, t) }).join(", ") }
+    let kind = match a.kind {
+      KStruct(fields) => {
+        let shown = fields.map(fn(f: (String, Ty)) -> String {
+          let (n, t) = f
+          "${n}: ${show(g.adts, ps, t)}"
+        })
+        "struct ${shown.join(", ")}"
+      },
+      KEnum(variants) => "enum ${variants.map(fn(v: VariantDef) -> String { "${v.name}(${all(v.fields)})" }).join(" | ")}",
+      KTask => "task",
+      KChan => "chan",
+      KHandle => "handle",
+      KArray => "array",
+    }
+    out = out.push("adt ${i} ${a.name}[${a.params.join(", ")}] ${kind}")
+    i = i + 1
+  }
+  for n in g.ctors.keys() {
+    let (a, v) = g.ctors.get(n).unwrap_or((0, 0))
+    out = out.push("ctor ${n} ${a} ${v}")
+  }
+  i = 0
+  for sig in g.sigs {
+    let d = sig.decl
+    let params = sig.params.map(fn(t: Ty) -> String { show(g.adts, d.generics, t) })
+    let bounds = sig.bounds.map(fn(b: List[Int]) -> String {
+      "[${b.map(fn(t: Int) -> String { g.traits.at(t).name }).join(", ")}]"
+    })
+    let ret = show(g.adts, d.generics, sig.ret)
+    out = out.push("fn ${i} ${d.name}[${d.generics.join(", ")}](${params.join(", ")}) -> ${ret} with [${show_effects(sig.effects)}] bounds ${bounds.join(" ")}")
+    i = i + 1
+  }
+  i = 0
+  for t in g.traits {
+    let methods = t.methods.map(fn(m: (String, Int)) -> String {
+      let (name, f) = m
+      "${name}=${f}"
+    })
+    out = out.push("trait ${i} ${t.name} ${methods.join(" ")}")
+    i = i + 1
+  }
+  for key in g.methods.keys() {
+    out = out.push("method ${key} ${g.methods.get_or(key, 0)}")
+  }
+  for key in g.impls.keys() {
+    let s = g.impls.get_or(key, parser.Span { line: 0, col: 0 })
+    out = out.push("impl ${key} ${s.line}:${s.col}")
+  }
+  out.to_list().join("\n")
+}

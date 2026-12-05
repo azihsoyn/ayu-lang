@@ -2457,6 +2457,18 @@ pub fn main() with Net, Spawn, Stdio {
     `String`, `None` unless it is UTF-8.
   - `req.header(name)` is the first header of that name, whatever its letters' case.
   - `req.query_value(name)` is the first value of that name in the query, decoded.
+  - `req.query_as() -> Result[T, json.Error]` reads the whole query as the type it is
+    used as, each name as a field: `?done=true&limit=10` as
+    `Search { done: Some(true), limit: 10 }`.
+    - A query does not say whether `10` is a number or text, and the type does: a value
+      is a number, or `true` or `false`, where the field takes one, and text where it
+      takes text.
+    - A name written more than once is a list (`?tag=a&tag=b`), and so is one written
+      once whose field is a list.
+    - A name that is not written is a field that is missing, which an `Option` reads as
+      `None`. A type that is not a struct or a map (`()`, an `Option` of one) reads
+      any query as `null`.
+    - A query of more than 64 names is an error: it is refused, not read.
   - `req.json() -> Result[T, json.Error]` reads the body as the type it is used as (§13.6,
     `std/json`).
   - `http.request(method, target)`, `req.with_body(text)`, `req.with_bytes(bytes)` and
@@ -2510,8 +2522,10 @@ pub fn main() with Net, Spawn, Stdio {
     their capabilities; the function that chains them has them all.
   - `.handle_at(endpoint, f)` is for a path with `:name` parts: `f` is given the
     `Route` first, and `at.param("id")` is what `:id` stood for.
-  - What is sent is the body, read as `Req`; no body at all is read as `null`, which is
-    what `()` and an `Option` read. What comes back is a 200 with `Res` as JSON.
+  - What is sent is read as `Req`: the query of a `GET` and of a `DELETE`, as
+    `req.query_as()` reads it, and the body of the others. No body at all is read as
+    `null`, which is what `()` and an `Option` read. What comes back is a 200 with
+    `Res` as JSON.
   - Every other answer is a problem as RFC 9457 writes one, `application/problem+json`:
     `{"title": "Not Found", "status": 404, "detail": "there is no todo 9"}`. The
     `title` is the status's own words and the `detail` is the message; `type` is left
@@ -2519,7 +2533,7 @@ pub fn main() with Net, Spawn, Stdio {
 
     | When | The answer |
     | --- | --- |
-    | the body does not read as `Req` | 422, and its `detail` says where: `text: expected a String, found 3` |
+    | the body, or the query, does not read as `Req` | 422, and its `detail` says where: `text: expected a String, found 3` |
     | the handler gives `Err(http.error(status, message))` | that status, and the message as `detail` |
     | no endpoint has the path | 404 |
     | one has, under another method | 405, with `Allow` |
@@ -2534,6 +2548,7 @@ pub fn main() with Net, Spawn, Stdio {
       {
         "name": "add_todo", "package": "api",
         "method": "POST", "path": "/todos", "params": [],
+        "request_in": "body",
         "request": {"kind": "ref", "name": "api.NewTodo", "args": []},
         "response": {"kind": "ref", "name": "api.Todo", "args": []}
       }
@@ -2551,7 +2566,8 @@ pub fn main() with Net, Spawn, Stdio {
 
   - **An endpoint** is a function without parameters that gives an `http.Endpoint[Req,
     Res]`: any of the main package, and the public ones of the others. `params` are the
-    `:name` parts of its path.
+    `:name` parts of its path, and `request_in` is where `Req` is read from: `"query"`
+    for a `GET` and a `DELETE`, `"body"` for the others.
   - **Its method and path are read from its body**, which is `http.get("/path")` (or
     `post`, `put`, `patch`, `delete`) with the path written out, and no more. The
     program is not run; an endpoint written another way is an error that names it.
@@ -2582,7 +2598,6 @@ pub fn main() with Net, Spawn, Stdio {
 - **Not yet**:
   - The list does not say which endpoints a server gives a handler, nor the statuses a
     handler answers with besides 200.
-  - What is sent with a `GET` is its path only: the query is not read as `Req`.
   - Also: more than one request to a connection, time limits on a slow sender, and a
     limit on the connections open at once.
 

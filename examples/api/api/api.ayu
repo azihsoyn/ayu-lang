@@ -18,9 +18,15 @@ pub struct NewTodo derives Json {
   text: String
 }
 
+// What is asked of the list: `/todos?done=false` is those still to do. (What
+// is sent to a GET is its query, each name a field.)
+pub struct Filter derives Json {
+  done: Option[Bool]
+}
+
 // An endpoint is a method and a path, with the type of what is sent and of
 // what comes back. (There are no top-level values, so it is a function.)
-pub fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
+pub fn list_todos() -> http.Endpoint[Filter, List[Todo]] = http.get("/todos")
 
 pub fn one_todo() -> http.Endpoint[(), Todo] = http.get("/todos/:id")
 

@@ -6,7 +6,8 @@
       "method": "GET",
       "path": "/todos",
       "params": [],
-      "request": {"kind": "null"},
+      "request_in": "query",
+      "request": {"kind": "ref", "name": "api.Filter", "args": []},
       "response": {"kind": "list", "items": {"kind": "ref", "name": "api.Todo", "args": []}}
     },
     {
@@ -15,6 +16,7 @@
       "method": "GET",
       "path": "/todos/:id",
       "params": ["id"],
+      "request_in": "query",
       "request": {"kind": "null"},
       "response": {"kind": "ref", "name": "api.Todo", "args": []}
     },
@@ -24,11 +26,20 @@
       "method": "POST",
       "path": "/todos",
       "params": [],
+      "request_in": "body",
       "request": {"kind": "ref", "name": "api.NewTodo", "args": []},
       "response": {"kind": "ref", "name": "api.Todo", "args": []}
     }
   ],
   "types": {
+    "api.Filter": {
+      "kind": "object",
+      "params": [],
+      "strict": false,
+      "fields": [
+        {"name": "done", "type": {"kind": "option", "of": {"kind": "bool"}}, "required": false, "omitted_when_none": false}
+      ]
+    },
     "api.Todo": {
       "kind": "object",
       "params": [],

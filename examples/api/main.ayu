@@ -5,6 +5,7 @@
 //
 //   ayu run examples/api/main.ayu
 //   curl localhost:8080/todos
+//   curl 'localhost:8080/todos?done=false'
 //   curl localhost:8080/todos/2
 //   curl localhost:8080/todos -d '{"text": "tie a fly"}'
 //   curl localhost:8080/todos -d '{"txt": "tie a fly"}'      (422: it says where)
@@ -19,7 +20,10 @@ fn todos() -> List[api.Todo] = [
   api.Todo { id: 2, text: "wade upstream", done: false },
 ]
 
-fn list(_nothing: ()) -> Result[List[api.Todo], http.Error] = Ok(todos())
+fn list(only: api.Filter) -> Result[List[api.Todo], http.Error] = match only.done {
+  Some(done) => Ok(todos().filter(fn(t: api.Todo) -> Bool { t.done == done }))
+  None => Ok(todos())
+}
 
 fn one(at: http.Route, _nothing: ()) -> Result[api.Todo, http.Error] {
   let id = at.param("id")
@@ -64,6 +68,37 @@ test "what is sent is read as the endpoint's type" {
   let res = post("/todos", "{\"text\": \" tie a fly \"}")
   assert_eq(res.status, 200)
   assert_eq(res.text(), Some("{\"id\":3,\"text\":\"tie a fly\",\"done\":false}"))
+}
+
+test "what is sent to a GET is its query" {
+  assert_eq(get("/todos?done=false").text(), Some("[{\"id\":2,\"text\":\"wade upstream\",\"done\":false}]"))
+  let wrong = get("/todos?done=later")
+  assert_eq(wrong.status, 422)
+  assert_eq(wrong.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"done: expected a Bool, found \\\"later\\\"\"}"))
+  // (A name the type does not have is not its concern.)
+  assert_eq(get("/todos/2?from=mail").status, 200)
+}
+
+// A query does not say whether `10` is a number or text: the type does.
+struct Search derives Eq, Show, Json {
+  q: String
+  limit: Int
+  tags: List[String]
+  ids: List[Int]
+}
+
+fn search(target: String) -> Result[Search, String] {
+  let read: Result[Search, json.Error] = http.request("GET", target).query_as()
+  read.map_err(fn(e: json.Error) -> String { "${e}" })
+}
+
+test "a query's values are read as what the fields take" {
+  assert_eq(search("/?q=10&limit=10&tags=1&ids=1"), Ok(Search { q: "10", limit: 10, tags: ["1"], ids: [1] }))
+  assert_eq(search("/?q=a+b%21&limit=2&tags=x&tags=true&ids=3&ids=4"), Ok(Search { q: "a b!", limit: 2, tags: ["x", "true"], ids: [3, 4] }))
+  assert_eq(search("/?q=&limit=ten&tags=x&ids=1"), Err("limit: expected an Int, found \"ten\""))
+  assert_eq(search("/?q=&limit=1&tags=x&ids=one"), Err("ids[0]: expected an Int, found \"one\""))
+  assert_eq(search("/?q=&limit=1&limit=2&tags=x&ids=1"), Err("limit: expected an Int, found an array"))
+  assert_eq(search("/?limit=1&tags=x&ids=1"), Err("q: the field is missing"))
 }
 
 test "what does not fit is refused, and the answer says why" {

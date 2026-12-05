@@ -9,6 +9,7 @@
 //   curl localhost:8080/todos/2
 //   curl localhost:8080/todos -d '{"text": "tie a fly"}'
 //   curl localhost:8080/todos -d '{"txt": "tie a fly"}'      (422: it says where)
+//   curl -X PUT localhost:8080/todos/2 -d '{"text": "wade downstream"}'
 import "api"
 import "std/http"
 import "std/json"
@@ -20,29 +21,41 @@ fn todos() -> List[api.Todo] = [
   api.Todo { id: 2, text: "wade upstream", done: false },
 ]
 
-fn list(only: api.Filter) -> Result[List[api.Todo], http.Error] = match only.done {
+fn list(only: http.Query[api.Filter]) -> Result[List[api.Todo], http.Error] = match only.value.done {
   Some(done) => Ok(todos().filter(fn(t: api.Todo) -> Bool { t.done == done }))
   None => Ok(todos())
 }
 
-fn one(at: http.Route, _nothing: ()) -> Result[api.Todo, http.Error] {
-  let id = at.param("id")
-  match todos().find(fn(t: api.Todo) -> Bool { "${t.id}" == id }) {
-    Some(t) => Ok(t)
-    None => Err(http.error(404, "there is no todo ${id}"))
-  }
+fn one(at: http.Path[api.TodoAt]) -> Result[api.Todo, http.Error] = find(at.value.id)
+
+fn find(id: Int) -> Result[api.Todo, http.Error] = match todos().find(fn(t: api.Todo) -> Bool { t.id == id }) {
+  Some(t) => Ok(t)
+  None => Err(http.error(404, "there is no todo ${id}"))
 }
 
-fn add(new: api.NewTodo) -> Result[api.Todo, http.Error] =
-  if new.text.trim() == "" {
-    Err(http.error(422, "text: a todo needs some"))
-  } else {
-    Ok(api.Todo { id: todos().len() + 1, text: new.text.trim(), done: false })
-  }
+fn add(new: http.Body[api.NewTodo]) -> Result[api.Todo, http.Error] {
+  let text = written(new.value)?
+  Ok(api.Todo { id: todos().len() + 1, text: text, done: false })
+}
+
+fn rename(sent: (http.Path[api.TodoAt], http.Body[api.NewTodo])) -> Result[api.Todo, http.Error] {
+  let (at, new) = sent
+  let todo = find(at.value.id)?
+  let text = written(new.value)?
+  Ok(api.Todo { id: todo.id, text: text, done: todo.done })
+}
+
+fn written(new: api.NewTodo) -> Result[String, http.Error] =
+  if new.text.trim() == "" { Err(http.error(422, "text: a todo needs some")) } else { Ok(new.text.trim()) }
 
 // Pure: the handlers have no capabilities, so the server's are `http.serve`'s.
 fn app(req: http.Request) -> http.Response =
-  http.router(req).handle(api.list_todos(), list).handle_at(api.one_todo(), one).handle(api.add_todo(), add).response()
+  http.router(req)
+    .handle(api.list_todos(), list)
+    .handle(api.one_todo(), one)
+    .handle(api.add_todo(), add)
+    .handle(api.rename_todo(), rename)
+    .response()
 
 pub fn main() with Net, Spawn, Stdio {
   print("listening on http://localhost:8080")
@@ -70,13 +83,19 @@ test "what is sent is read as the endpoint's type" {
   assert_eq(res.text(), Some("{\"id\":3,\"text\":\"tie a fly\",\"done\":false}"))
 }
 
-test "what is sent to a GET is its query" {
+test "what is sent is read from where the endpoint says" {
   assert_eq(get("/todos?done=false").text(), Some("[{\"id\":2,\"text\":\"wade upstream\",\"done\":false}]"))
   let wrong = get("/todos?done=later")
   assert_eq(wrong.status, 422)
-  assert_eq(wrong.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"done: expected a Bool, found \\\"later\\\"\"}"))
+  assert_eq(wrong.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"in the query, done: expected a Bool, found \\\"later\\\"\"}"))
   // (A name the type does not have is not its concern.)
   assert_eq(get("/todos/2?from=mail").status, 200)
+  // The path's `:id` and the body, each as its type.
+  let renamed = app(http.request("PUT", "/todos/2").with_body("{\"text\": \"wade downstream\"}"))
+  assert_eq(renamed.text(), Some("{\"id\":2,\"text\":\"wade downstream\",\"done\":false}"))
+  let nowhere = get("/todos/two")
+  assert_eq(nowhere.status, 422)
+  assert_eq(nowhere.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"in the path, id: expected an Int, found \\\"two\\\"\"}"))
 }
 
 // A query does not say whether `10` is a number or text: the type does.
@@ -114,4 +133,5 @@ test "what does not fit is refused, and the answer says why" {
   let wrong = app(http.request("DELETE", "/todos"))
   assert_eq(wrong.status, 405)
   assert_eq(wrong.headers.get(1), Some(("Allow", "GET, POST")))
+  assert_eq(app(http.request("POST", "/todos/2")).headers.get(1), Some(("Allow", "GET, PUT")))
 }

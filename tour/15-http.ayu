@@ -8,7 +8,9 @@
 // that calls `http.serve` needs `Net`.
 //
 // An API's shape is written once, as an **endpoint**: a method and a path,
-// with the type of what is sent and of what comes back. `router` takes a
+// with the type of what is sent and of what comes back. What is sent says
+// where it is read from: `http.Path` is the path's `:name` parts, each a
+// field of that name; `http.Body` is the body, as JSON. `router` takes a
 // request through the endpoints, and `handle` gives each a function of its
 // types. Reading the request's JSON and writing the response's are the
 // package's, and so are the answers to what does not fit.
@@ -33,12 +35,17 @@ struct NewTodo derives Json {
   text: String
 }
 
+// Which todo: the `:id` of a path, as a number.
+struct TodoAt derives Json {
+  id: Int
+}
+
 // The endpoints. `()` is "nothing is sent".
 fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
 
-fn one_todo() -> http.Endpoint[(), Todo] = http.get("/todos/:id")
+fn one_todo() -> http.Endpoint[http.Path[TodoAt], Todo] = http.get("/todos/:id")
 
-fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
+fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
 
 fn todos() -> List[Todo] = [
   Todo { id: 1, text: "mend the net", done: true },
@@ -48,19 +55,19 @@ fn todos() -> List[Todo] = [
 // The handlers: functions of the endpoints' types.
 fn list(_nothing: ()) -> Result[List[Todo], http.Error] = Ok(todos())
 
-fn one(at: http.Route, _nothing: ()) -> Result[Todo, http.Error] {
-  let id = at.param("id")
-  match todos().find(fn(t: Todo) -> Bool { "${t.id}" == id }) {
+fn one(at: http.Path[TodoAt]) -> Result[Todo, http.Error] {
+  let id = at.value.id
+  match todos().find(fn(t: Todo) -> Bool { t.id == id }) {
     Some(t) => Ok(t)
     None => Err(http.error(404, "there is no todo ${id}"))
   }
 }
 
-fn add(new: NewTodo) -> Result[Todo, http.Error] = Ok(Todo { id: 3, text: new.text, done: false })
+fn add(new: http.Body[NewTodo]) -> Result[Todo, http.Error] = Ok(Todo { id: 3, text: new.value.text, done: false })
 
 // The server. It has no capabilities, because its handlers have none.
 fn app(req: http.Request) -> http.Response =
-  http.router(req).handle(list_todos(), list).handle_at(one_todo(), one).handle(add_todo(), add).response()
+  http.router(req).handle(list_todos(), list).handle(one_todo(), one).handle(add_todo(), add).response()
 
 fn show(req: http.Request) with Stdio {
   let res = app(req)

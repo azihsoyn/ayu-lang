@@ -208,25 +208,98 @@ impl Route {
 // ------------------------------------------------------------ endpoints
 
 // An endpoint: a method and a path, with the type of what is sent to it and
-// of what comes back, both as JSON. It is a value that the server and what
-// calls it share:
+// of what comes back. It is a value that the server and what calls it share:
 //
-//   pub fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
+//   pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
+//
+// `Req` says where what is sent is read from: `http.Path[T]` is the path's
+// `:name` parts, `http.Query[T]` the query, `http.Body[T]` the body as JSON,
+// and `()` nothing. A tuple of them is each of them:
+//
+//   pub fn rename_todo() -> http.Endpoint[(http.Path[TodoAt], http.Body[NewTodo]), Todo] =
+//     http.put("/todos/:id")
 pub struct Endpoint[Req, Res] {
   method: String
   // As a pattern of `route`: `/todos/:id`.
   path: String
 }
 
-pub fn get[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "GET", path: path }
+pub fn get[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "GET", path: path }
 
-pub fn post[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "POST", path: path }
+pub fn post[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "POST", path: path }
 
-pub fn put[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PUT", path: path }
+pub fn put[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PUT", path: path }
 
-pub fn patch[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PATCH", path: path }
+pub fn patch[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PATCH", path: path }
 
-pub fn delete[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "DELETE", path: path }
+pub fn delete[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "DELETE", path: path }
+
+// The `:name` parts of an endpoint's path, each the field of that name:
+// for `/todos/:todo/comments/:id`, a `T` with the fields `todo` and `id`. A
+// part is read as what its field takes, as a query's value is.
+pub struct Path[T] {
+  value: T
+}
+
+// The query, each name a field of `T`: as `Request.query_as` reads it.
+pub struct Query[T] {
+  value: T
+}
+
+// The body, read as JSON. No body at all is `null`, which an `Option` reads.
+pub struct Body[T] {
+  value: T
+}
+
+// What an endpoint can take: something read from a request. `at` is the
+// route, for the path's parts. A type of the program can be one too: one
+// that is read from a header, say.
+pub trait Sent {
+  fn read(req: Request, at: Route) -> Result[Self, Error]
+}
+
+impl Sent for () {
+  fn read(_req: Request, _at: Route) -> Result[(), Error] = Ok(())
+}
+
+impl[T: json.Json] Sent for Path[T] {
+  fn read(_req: Request, at: Route) -> Result[Path[T], Error] {
+    let parts = at.params.map(fn(p: (String, String)) -> Asked { Asked { name: p.0, values: [p.1], form: 0, why: None } })
+    let read: Result[T, json.Error] = named(parts)
+    match read {
+      Ok(x) => Ok(Path { value: x })
+      Err(why) => Err(error(422, "in the path, ${why}"))
+    }
+  }
+}
+
+impl[T: json.Json] Sent for Query[T] {
+  fn read(req: Request, _at: Route) -> Result[Query[T], Error] {
+    let read: Result[T, json.Error] = asked(req.query)
+    match read {
+      Ok(x) => Ok(Query { value: x })
+      Err(why) => Err(error(422, "in the query, ${why}"))
+    }
+  }
+}
+
+impl[T: json.Json] Sent for Body[T] {
+  fn read(req: Request, _at: Route) -> Result[Body[T], Error] {
+    let read: Result[T, json.Error] = if req.body.len() == 0 { json.read("null") } else { json.read_bytes(req.body) }
+    match read {
+      Ok(x) => Ok(Body { value: x })
+      Err(why) => Err(error(422, "${why}"))
+    }
+  }
+}
+
+impl[A: Sent, B: Sent] Sent for (A, B) {
+  fn read(req: Request, at: Route) -> Result[(A, B), Error] = Ok((A.read(req, at)?, B.read(req, at)?))
+}
+
+impl[A: Sent, B: Sent, C: Sent] Sent for (A, B, C) {
+  fn read(req: Request, at: Route) -> Result[(A, B, C), Error] = Ok((A.read(req, at)?, B.read(req, at)?, C.read(req, at)?))
+}
 
 // Why a handler did not answer: the status, and words for the one who asked.
 // It is sent as RFC 9457 has it: `{"title": "Not Found", "status": 404,
@@ -258,26 +331,15 @@ pub struct Router {
 pub fn router(req: Request) -> Router = Router { req: req, answer: None, allowed: Nil }
 
 impl Router {
-  // Answers the request with `f` if it is this endpoint's: the body is read
-  // as `Req` (an empty one as `null`), and what `f` gives is written as
-  // JSON. A body that does not read is a 422 that says where.
-  pub fn handle[Req: json.Json, Res: json.Json, e](
+  // Answers the request with `f` if it is this endpoint's: what is sent is
+  // read as `Req`, and what `f` gives is written as JSON. A request that
+  // does not read is a 422 that says where.
+  pub fn handle[Req: Sent, Res: json.Json, e](
     self,
     to: Endpoint[Req, Res],
     f: fn(Req) -> Result[Res, Error] with e,
   ) -> Router with e = match self.at(to.method, to.path) {
-    Ok(_) => self.answered(called(self.req, f))
-    Err(next) => next
-  }
-
-  // As `handle`, for an endpoint whose path has `:name` parts: `f` is given
-  // the route too, and `at.param("id")` is what `:id` stood for.
-  pub fn handle_at[Req: json.Json, Res: json.Json, e](
-    self,
-    to: Endpoint[Req, Res],
-    f: fn(Route, Req) -> Result[Res, Error] with e,
-  ) -> Router with e = match self.at(to.method, to.path) {
-    Ok(at) => self.answered(called_at(self.req, at, f))
+    Ok(at) => self.answered(called(self.req, at, f))
     Err(next) => next
   }
 
@@ -313,37 +375,33 @@ impl Router {
   fn answered(self, res: Response) -> Router = Router { req: self.req, answer: Some(res), allowed: Nil }
 }
 
-fn called[Req: json.Json, Res: json.Json, e](req: Request, f: fn(Req) -> Result[Res, Error] with e) -> Response with e {
-  let sent: Result[Req, json.Error] = sent_to(req)
+fn called[Req: Sent, Res: json.Json, e](req: Request, at: Route, f: fn(Req) -> Result[Res, Error] with e) -> Response with e {
+  let sent: Result[Req, Error] = Req.read(req, at)
   match sent {
-    Err(why) => failure_of(error(422, "${why}"))
+    Err(why) => failure_of(why)
     Ok(x) => outcome(f(x))
   }
 }
 
-fn called_at[Req: json.Json, Res: json.Json, e](
-  req: Request,
-  at: Route,
-  f: fn(Route, Req) -> Result[Res, Error] with e,
-) -> Response with e {
-  let sent: Result[Req, json.Error] = sent_to(req)
-  match sent {
-    Err(why) => failure_of(error(422, "${why}"))
-    Ok(x) => outcome(f(at, x))
-  }
+fn outcome[Res: json.Json](result: Result[Res, Error]) -> Response = match result {
+  Ok(x) => json(200, x)
+  Err(e) => failure_of(e)
 }
 
-// What was sent, as the type the endpoint takes: the query of a GET and of
-// a DELETE, which have no body, and the body of the others. No body at all
-// is `null`: what an endpoint that takes nothing, or something optional,
-// reads.
-fn sent_to[Req: json.Json](req: Request) -> Result[Req, json.Error] =
-  if req.method == "GET" || req.method == "DELETE" {
-    asked(req.query)
-  } else if req.body.len() == 0 {
-    json.read("null")
-  } else {
-    json.read_bytes(req.body)
+// An answer that is not the endpoint's `Res`, as RFC 9457 writes one
+// ("problem details"). Its `type` is left out, which stands for "the status
+// says it all".
+struct Problem derives Json {
+  title: String
+  status: Int
+  detail: String
+}
+
+fn failure_of(e: Error) -> Response =
+  Response {
+    status: e.status,
+    headers: [("Content-Type", "application/problem+json")],
+    body: json.write_bytes(Problem { title: reason(e.status), status: e.status, detail: e.message }),
   }
 
 // One name of a query.
@@ -363,8 +421,11 @@ fn max_names() -> Int = 64
 // The query as a `T`: an object with a field for each name. A query does
 // not say whether `10` is a number or text, and the type does: each value is
 // read in the forms it may have, in turn, until the type takes one.
-fn asked[T: json.Json](query: String) -> Result[T, json.Error] {
-  var names = names_of(query)?
+fn asked[T: json.Json](query: String) -> Result[T, json.Error] = named(names_of(query)?)
+
+// Names and their values as a `T`.
+fn named[T: json.Json](given: List[Asked]) -> Result[T, json.Error] {
+  var names = given
   // (Each turn moves one name to its next form, and there are few of both.)
   while true {
     let fields = names.map(fn(a: Asked) -> (String, json.Value) { (a.name, form_of(a)) })
@@ -477,27 +538,6 @@ fn is_inside(path: String, name: String) -> Bool {
   }
   path == key || path.starts_with(key + ".") || path.starts_with(key + "[")
 }
-
-fn outcome[Res: json.Json](result: Result[Res, Error]) -> Response = match result {
-  Ok(x) => json(200, x)
-  Err(e) => failure_of(e)
-}
-
-// An answer that is not the endpoint's `Res`, as RFC 9457 writes one
-// ("problem details"). Its `type` is left out, which stands for "the status
-// says it all".
-struct Problem derives Json {
-  title: String
-  status: Int
-  detail: String
-}
-
-fn failure_of(e: Error) -> Response =
-  Response {
-    status: e.status,
-    headers: [("Content-Type", "application/problem+json")],
-    body: json.write_bytes(Problem { title: reason(e.status), status: e.status, detail: e.message }),
-  }
 
 // The parts of a pattern's path against a path's: what each `:name` stands
 // for, if they match.

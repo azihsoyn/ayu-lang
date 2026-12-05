@@ -1398,12 +1398,13 @@ struct Todo derives Eq, Json { id: Int, text: String, done: Bool }
 struct NewTodo derives Json { text: String } where text.trim().len() > 0
 
 pub fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
-pub fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
+pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
 ```
 
 `Endpoint[Req, Res]` holds a method and a path; its type parameters are what is sent and
-what comes back. Both must implement `Json` (`Endpoint[Req: Json, Res: Json]`). There are
-no top-level values, so an endpoint is a function without parameters.
+what comes back. `Req` says where what is sent is read from (`http.Path[T]`,
+`http.Query[T]`, `http.Body[T]`, or a tuple of them; §13.6), and `Res` must implement
+`Json`. There are no top-level values, so an endpoint is a function without parameters.
 
 **The server** gives each endpoint a handler of its types, and `http.serve` (§13.6) runs
 them: one task per request, and a failure in a handler becomes a 500 response.
@@ -1460,8 +1461,8 @@ What it is built from, in order:
    | --- | --- |
    | a capability variable inside a type (§4), so that each handler has its own | every handler has the same capabilities, which the package fixes |
 
-3. **`Endpoint[Req, Res]`** and `handle` *(done, §13.6)*, which reads the request's
-   body as `Req`, calls the handler and writes its `Res`: a thin layer over 1 and 2
+3. **`Endpoint[Req, Res]`** and `handle` *(done, §13.6)*, which reads the request
+   as `Req`, calls the handler and writes its `Res`: a thin layer over 1 and 2
    (`examples/api`).
 4. **The list of endpoints** *(done, §13.6)*: `ayu endpoints`.
 
@@ -2538,14 +2539,38 @@ pub fn main() with Net, Spawn, Stdio {
   header. `http.render(res)` is the bytes sent, and `http.parse(text)` reads a request written
   as text.
 - **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
-  of what comes back, both with `Json` (§10.6). It is a value in a package that the
-  server and what calls it share (`examples/api`):
+  of what comes back (§10.6). It is a value in a package that the server and what calls
+  it share (`examples/api`):
 
   ```
-  pub fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
-  pub fn one_todo() -> http.Endpoint[(), Todo] = http.get("/todos/:id")
-  pub fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
+  pub struct Filter derives Json { done: Option[Bool] }
+  pub struct TodoAt derives Json { id: Int }
+
+  pub fn list_todos() -> http.Endpoint[http.Query[Filter], List[Todo]] = http.get("/todos")
+  pub fn one_todo() -> http.Endpoint[http.Path[TodoAt], Todo] = http.get("/todos/:id")
+  pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
+  pub fn rename_todo() -> http.Endpoint[(http.Path[TodoAt], http.Body[NewTodo]), Todo] =
+    http.put("/todos/:id")
   ```
+
+  - **`Req` says where what is sent is read from**, and the handler is given it:
+    `fn one(at: http.Path[TodoAt])` reads `at.value.id`, an `Int`.
+
+    | `Req` | Is read from |
+    | --- | --- |
+    | `()` | nothing |
+    | `http.Path[T]` | the path's `:name` parts, each the field of that name of `T`: `/todos/:todo/comments/:id` is a `T` with `todo` and `id`. A part is read as what its field takes, as a query's value is |
+    | `http.Query[T]` | the query, as `req.query_as()` reads it |
+    | `http.Body[T]` | the body, as JSON. No body at all is read as `null`, which an `Option` reads |
+    | a tuple of two or three of them | each of them |
+
+    - Each has one field, `value`. `T` has `Json`: it is what says how a struct is
+      read by its fields' names, in a path and a query as in JSON.
+    - They are the impls of a trait, `http.Sent` (`fn read(req: Request, at: Route) ->
+      Result[Self, http.Error]`). A type of the program may implement it too: one read
+      from a header, say.
+    - That a path's `:name` parts are the fields of its `http.Path[T]` is not checked
+      when the program is compiled: the path is a value. `ayu endpoints` checks it.
 
   - `http.get`, `post`, `put`, `patch` and `delete` make one. The types come from what
     the function says it gives.
@@ -2553,12 +2578,7 @@ pub fn main() with Net, Spawn, Stdio {
     `.handle(endpoint, f)` answers it with `f: fn(Req) -> Result[Res, http.Error]` if it
     is that endpoint's, and `.response()` is the answer. The handlers may differ in
     their capabilities; the function that chains them has them all.
-  - `.handle_at(endpoint, f)` is for a path with `:name` parts: `f` is given the
-    `Route` first, and `at.param("id")` is what `:id` stood for.
-  - What is sent is read as `Req`: the query of a `GET` and of a `DELETE`, as
-    `req.query_as()` reads it, and the body of the others. No body at all is read as
-    `null`, which is what `()` and an `Option` read. What comes back is a 200 with
-    `Res` as JSON.
+  - What comes back is a 200 with `Res` as JSON.
   - Every other answer is a problem as RFC 9457 writes one, `application/problem+json`:
     `{"title": "Not Found", "status": 404, "detail": "there is no todo 9"}`. The
     `title` is the status's own words and the `detail` is the message; `type` is left
@@ -2566,7 +2586,7 @@ pub fn main() with Net, Spawn, Stdio {
 
     | When | The answer |
     | --- | --- |
-    | the body, or the query, does not read as `Req` | 422, and its `detail` says where: `text: expected a String, found 3` |
+    | the request does not read as `Req` | 422, and its `detail` says where: `text: expected a String, found 3` for a body, `in the path, id: expected an Int, found "two"`, `in the query, done: expected a Bool, found "later"` |
     | the handler gives `Err(http.error(status, message))` | that status, and the message as `detail` |
     | no endpoint has the path | 404 |
     | one has, under another method | 405, with `Allow` |
@@ -2581,8 +2601,7 @@ pub fn main() with Net, Spawn, Stdio {
       {
         "name": "add_todo", "package": "api",
         "method": "POST", "path": "/todos", "params": [],
-        "request_in": "body",
-        "request": {"kind": "ref", "name": "api.NewTodo", "args": []},
+        "request": {"path": null, "query": null, "body": {"kind": "ref", "name": "api.NewTodo", "args": []}},
         "response": {"kind": "ref", "name": "api.Todo", "args": []}
       }
     ],
@@ -2599,8 +2618,13 @@ pub fn main() with Net, Spawn, Stdio {
 
   - **An endpoint** is a function without parameters that gives an `http.Endpoint[Req,
     Res]`: any of the main package, and the public ones of the others. `params` are the
-    `:name` parts of its path, and `request_in` is where `Req` is read from: `"query"`
-    for a `GET` and a `DELETE`, `"body"` for the others.
+    `:name` parts of its path.
+  - **`request`** is what is sent, by where it is read from: the type of its `path`,
+    of its `query` and of its `body`, each `null` if the endpoint does not take it. A
+    type of the program with its own `http.Sent` is listed under `other`.
+  - **A path and what reads it must agree**, or the command fails and says which
+    endpoint: each `:name` is a field of the `http.Path[T]`'s struct, each field of it
+    that is not an `Option` is a `:name`, and a path with `:name` parts has one.
   - **Its method and path are read from its body**, which is `http.get("/path")` (or
     `post`, `put`, `patch`, `delete`) with the path written out, and no more. The
     program is not run; an endpoint written another way is an error that names it.

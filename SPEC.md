@@ -1323,10 +1323,13 @@ fn update(m: Model, msg: Msg) -> (Model, html.Cmd[Msg]) = match msg {
 
 What it is built from, in the order it has to be built:
 
-1. **`std/json` and `derives Json`.** `trait Json` turns a value into JSON and back.
-   Reading reports where it failed (`todos[2].done: expected a Bool, found "yes"`), never
-   a bare parse error. `derives Json` writes the impl from the fields, as `derives Eq`
-   does. A body travels as `Bytes`.
+1. **`std/json` and `derives Json`** *(done, §13.6)*. `trait Json` turns a value into
+   JSON and back. Reading reports where it failed (`todos[2].done: expected a Bool, found
+   "yes"`), never a bare parse error. `derives Json` writes the impl from the fields, as
+   `derives Eq` does, and `@json` on the type says what the other side expects: its
+   names for the fields (`@json(names: "camelCase")`), and whether a key it does not
+   know is an error (`@json(strict)`). A body travels as `Bytes` (`json.read_bytes`,
+   `json.write_bytes`).
 2. **`std/http`, the server.** Reading a request and writing a response (what
    `examples/http.ayu` does by hand), `http.serve` (§8.2), routing by method and path,
    and `handle`, which reads the request's body as `Req`, calls the handler and writes
@@ -1338,7 +1341,8 @@ What it is built from, in the order it has to be built:
    then: `fn(r) { Added(r) }`.
 5. **A public type with private insides** (an opaque type, or `pub` on single fields),
    so that only `std/http` makes an `Endpoint` and a `Cmd`. This is a change to the
-   language of its own.
+   language of its own, and `std/json` waits for the same one (§13.6, the plan for
+   speed).
 6. **`Endpoint[Req, Res]`**, `http.handle` and `http.call`: a thin layer over 1 to 5.
 7. **Building both.** One command builds the server for the command line and the page
    for the browser from one project.
@@ -2232,7 +2236,7 @@ shows what makes the language different. The features are then deepened afterwar
      - remaining: a `Js` capability, commands and subscriptions, keyed children, and a
        model of waiting that suits the main thread.
      - planned: full-stack apps, with the types of an API shared between the server and
-       the page (§10.6): `std/json` and `derives Json`, `std/http`, commands,
+       the page (§10.6): `std/json` and `derives Json` (done), `std/http`, commands,
        `Endpoint[Req, Res]`, the `Fetch` capability, and `ayu dev`.
 14. **Proofs.** Theorems and tactics *(later)*.
 15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.

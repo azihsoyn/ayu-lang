@@ -1245,6 +1245,211 @@ Generating WIT bindings is a natural fit for AI-friendly interop, but components
 support threads yet. This is revisited once shared-everything-threads lands in the
 component model.
 
+### 10.6 Full-stack apps *(planned)*
+
+An app's server is written in Ayu, and what calls it shares the types of what goes between
+them. Nothing here is implemented yet but `std/json`; this section fixes the direction.
+
+**The goal** is what makes this pleasant elsewhere (Hono's RPC client, tRPC): change the
+shape of an API, and both sides stop compiling until they agree.
+
+It comes in two stages. The first is useful alone, and everything in it is used by the
+second.
+
+| Stage | The server | What calls it | Needs of the language |
+| --- | --- | --- | --- |
+| 1 | Ayu | any language: the API is written out for its tools | nothing new |
+| 2 | Ayu | a page written in Ayu, which imports the API's package | a type with private insides, a constructor as a function |
+
+**An endpoint is a typed value in a package**, in both stages.
+
+```
+// api/api.ayu
+import "std/http"
+
+struct Todo derives Eq, Json { id: Int, text: String, done: Bool }
+
+struct NewTodo derives Json { text: String } where text.trim().len() > 0
+
+pub fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
+pub fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
+```
+
+`Endpoint[Req, Res]` holds a method and a path; its type parameters are what is sent and
+what comes back. Both must implement `Json` (`Endpoint[Req: Json, Res: Json]`). There are
+no top-level values, so an endpoint is a function without parameters.
+
+**The server** gives each endpoint a handler of its types. The handlers make a routing
+table, which `http.serve` of §8.2 runs: one task per request, and a failure in a handler
+becomes a 500 response.
+
+```
+// server/main.ayu
+fn add(new: NewTodo) -> Result[Todo, http.Error] with Fs { ... }
+
+pub fn main() with Net, Fs, Spawn =
+  http.serve(":8080", http.routes([
+    http.handle(api.list_todos(), list),
+    http.handle(api.add_todo(), add),
+  ]))
+```
+
+#### Stage 1: the server in Ayu, the API written out
+
+What calls the server is written in whatever its authors write: TypeScript with React, a
+mobile app in Swift, another service. Ayu does not generate their code. It writes the API
+out as data, and the tools they already use make typed clients from that.
+
+- **One command lists the endpoints and their types**, as JSON: each endpoint's method
+  and path, and the shape of its `Req` and `Res` as their `Json` impls read and write
+  them (the names `@json` gives, which fields may be missing, an enum's `"type"`).
+- **OpenAPI is made from that list by a tool outside the compiler**, not by `ayu`
+  itself: the standard has versions to follow, and that is not the language's work. The
+  list holds what such a tool needs and no more.
+- A `where` on a type is checked by the server when it reads a request (§7.1, also
+  planned). In the list it is text: a tool may turn the simple ones into the limits
+  OpenAPI has (`minLength`, `minimum`).
+- An `Int` beyond 2^53 is written as it is (§13.6). The list says which fields are
+  `Int`, so that a client in JavaScript can choose how to read them.
+
+What it is built from, in order:
+
+1. **`std/json` and `derives Json`** *(done, §13.6)*. `trait Json` turns a value into
+   JSON and back. Reading reports where it failed (`todos[2].done: expected a Bool, found
+   "yes"`), never a bare parse error. `derives Json` writes the impl from the fields, as
+   `derives Eq` does, and `@json` on the type says what the other side expects: its
+   names for the fields (`@json(names: "camelCase")`), and whether a key it does not
+   know is an error (`@json(strict)`). A body travels as `Bytes` (`json.read_bytes`,
+   `json.write_bytes`).
+2. **`std/http`, the server.** Reading a request and writing a response (what
+   `examples/http.ayu` does by hand), routing by method and path, and `http.serve`
+   (§8.2). Three things it waits for in the language, and what it does until then:
+
+   | Not yet | Until then |
+   | --- | --- |
+   | a task's failure as a value, so that a handler's failure is a 500 | a failure in a handler ends the server |
+   | reading and writing `Bytes` on a connection | a body is a `String` |
+   | a capability variable inside a type (§4), so that each handler has its own | every handler has the same capabilities, which the package fixes |
+
+3. **`Endpoint[Req, Res]`** and `http.handle`, which reads the request's body as `Req`,
+   calls the handler and writes its `Res`: a thin layer over 1 and 2.
+4. **The list of endpoints**, as a command.
+
+#### Stage 2: the page in Ayu too
+
+The page imports the package of the API, as the server does: the types are the same
+ones, with nothing written out between. This is for an app whose page is mostly state and
+logic (§10.4). A page that is mostly markup, or that is built on what exists for
+JavaScript, is better served by stage 1.
+
+**The page** calls the same endpoint. `update` stays pure: it returns the next state and
+a *command*, a value that describes a call. `ayu.js` makes the call with `fetch` and sends
+the result back as a message. So the page's code never has `Net`: the rule "`Net`, `Fs`
+and `Spawn` are the server's, `Dom` is the page's" holds as it does today.
+
+**A page that calls its server says so, with `Fetch`** (the name is not settled). The
+commands are performed where the app is started, not in `update`:
+
+```
+pub fn main() -> html.App[Model, Msg] with Dom, Fetch = html.program(init, update, view)
+```
+
+- `Fetch` is a narrow capability of pages: calling the endpoints of the page's own
+  server. It is one more effect (import module `ayu:fetch`), so `ayu caps` and the
+  capability budgets of dependencies (§13.2) see it with no more work. An app without
+  commands is `html.app`, `with Dom` alone, as now.
+- `std/html` performs a command in Ayu code that has `Fetch`, by calling `ayu:fetch`.
+  The answer comes back through an export the compiler generates, as it generates
+  `ayu_dispatch`. Answers are recorded for replay, as `Net` results are (§12.8).
+- A failed call (the network, or a body that does not read as `Res`) reaches the app as
+  the `Err` of a `Result[Res, http.Error]`, in a message like any other.
+- Capabilities do not include one another. A server that calls another service uses
+  `Net`; `Fetch` is not for servers.
+
+**A page can only call its own server's endpoints.** `update` is pure, yet it returns
+commands, so pure code (a dependency, or code a model wrote into a hole) decides what is
+called. What it can decide is kept small:
+
+- A command is made only by `http.call`, from an `Endpoint`. For that, code outside
+  `std/html` and `std/http` must not be able to build a `Cmd` or an `Endpoint` by hand.
+  Today a public type's constructors and fields are public with it (§13.1), so this needs
+  a type whose insides are private (see below). Until then, `ayu.js` refuses a call that
+  is not in the list of endpoints made when the page was built.
+- An endpoint's path is on the page's own server: it starts with `/`, does not start
+  with `//` (which names another host) and has no `\`. This is checked where the endpoint
+  is made.
+- Which endpoints a page calls can then be listed, by `ayu caps`.
+- Calling any other address is a different feature, for later, that asks for a
+  capability where the command is made, or lists the hosts in `ayu.toml`.
+
+```
+// web/main.ayu
+enum Msg { Add, Added(Result[Todo, http.Error]), ... }
+
+fn update(m: Model, msg: Msg) -> (Model, html.Cmd[Msg]) = match msg {
+  Add => (m, http.call(api.add_todo(), NewTodo { text: m.draft }, Added))
+  Added(Ok(todo)) => (Model { items: m.items.append(todo), draft: "" }, html.none())
+  ...
+}
+```
+
+What it is built from, after stage 1:
+
+1. **Commands in `std/html`** (§10.4 lists them as not done), and the `Fetch`
+   capability. An app whose `update` returns `(S, Cmd[M])`; `std/html` performs the
+   commands through `ayu:fetch`, which `ayu.js` implements with `fetch`.
+2. **A constructor used as a function** (also in §10.4's list), for `Added` above. Until
+   then: `fn(r) { Added(r) }`.
+3. **A public type with private insides** (an opaque type, or `pub` on single fields),
+   so that only `std/http` makes an `Endpoint` and a `Cmd`. This is a change to the
+   language of its own, and `std/json` waits for the same one (§13.6, the plan for
+   speed).
+4. **`http.call`**: a thin layer over 1 to 3.
+5. **Building both.** One command builds the server for the command line and the page
+   for the browser from one project.
+
+What it gives beyond types that agree:
+
+- **A capability says where code runs.** A package both sides import can hold only what
+  both can do: pure functions and types. A function `with Fs` is not in the page's build,
+  and one `with Dom` is not in the server's. Putting a server's secret into the page is a
+  compile error, and the error says so in those words ("`read_secret` needs `Fs`, which a
+  page does not have; it can only run on the server").
+- **A contract is the validation, written once.** A `where` on a shared type (§7.1, also
+  planned) is checked whenever a value of it is built. So it is checked when the server
+  reads a request, and the page checks the same condition before it sends one. There is
+  no second schema.
+- **The page is tested without a server, and the two together without a browser.** In a
+  test, a command is answered by a function: the server's own handlers, or stand-ins.
+  Under the deterministic scheduler (§8.5) the answers to two calls arrive in an order
+  the seed chooses, so "the second answer came back first" is a test that fails the same
+  way every time.
+- **Errors in both sides' terms.** One `ayu check` of the project reports a changed
+  endpoint at its handler and at its calls. At run time, a page built against an older
+  API gets an answer that names the endpoint and the field that did not match.
+- **`ayu dev`.** One command runs the server, builds the page, and rebuilds and reloads
+  on save. An app's state is one value and `update` is pure, so a reload can keep the
+  state (when its type derives `Json` and did not change): the page changes under a form
+  that stays filled in.
+
+#### Not decided
+
+- Stage 1:
+  - The command's name, and the exact shape of the list.
+  - Whether a path's parameters (`/todos/:id`) are part of `Req` or a third type
+    parameter.
+  - Streaming and server-sent events; authentication; anything but JSON on the wire.
+- Stage 2:
+  - How markup is written in Ayu. Today a view is function calls (§10.4), which is plain
+    and not what JSX, Svelte or Vue feel like; whether that wants a notation of its own
+    is open, and stage 1 does not wait for it.
+  - How `ayu caps` learns an endpoint's path: `http.post` takes only a literal (a
+    function the compiler knows), or the list is made as the page runs.
+  - The name of `Fetch`.
+  - The layout of a project with a server and a page, and how `ayu.toml` names the two.
+  - Later: running both sides in the site's playground, the server as a function call in
+    the page.
+
 ## 11. Prompts *(draft, see note)*
 
 Reserved for native, injection-safe LLM prompting. The design is under discussion.
@@ -2099,6 +2304,11 @@ shows what makes the language different. The features are then deepened afterwar
        and `view` are pure by their types (§10.4);
      - remaining: a `Js` capability, commands and subscriptions, keyed children, and a
        model of waiting that suits the main thread.
+     - planned: full-stack apps, with the types of an API shared between the server and
+       what calls it (§10.6). Stage 1, the server: `std/json` and `derives Json` (done),
+       `std/http`, `Endpoint[Req, Res]`, and the list of endpoints for other languages'
+       tools. Stage 2, the page in Ayu too: commands, the `Fetch` capability, and
+       `ayu dev`.
 14. **Proofs.** Theorems and tactics *(later)*.
 15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.
     Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over

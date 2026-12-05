@@ -707,6 +707,27 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     `invariant`, `decreases` or `overflow` (the `clause` is the operator). `part` says,
     for loop clauses, which half of the proof it is: `on entry` / `kept by each pass`,
     `at least 0` / `goes down`. If the solver cannot run, `verify_error` says why.
+- **Spec coverage.** A contract can be proved and still say too little: `ensures result
+  >= 0` holds of `abs`, and of a function that always returns 0. `ayu check --coverage`
+  measures the specification instead of the code. For each function with `ensures`, it
+  asks the solver for arguments that meet `requires` and two *different* results that
+  both meet every `ensures`, without reading the body:
+
+  ```
+  abs.ayu:1:1: open: the contract of 'weak_abs' allows more than one result; e.g. when x = 0, both result = 0 and result = 1 meet it
+  coverage: the contracts of 4 of 5 function(s) with `ensures` determine their result
+  ```
+
+  - A function is *determined* when no such pair exists: its contract is a complete
+    specification, and any body that meets it computes the same function. *Open* is not
+    an error; a contract may leave choices to the code on purpose (which element of a
+    set to return). The example shows where the specification has room.
+  - Callees in a clause are uninterpreted functions, as in `--verify`, and the same
+    things are unchecked. Instances of a generic function are reported once.
+  - `--json` adds `"coverage"`: per function, `outcome` (`determined`, `open` or
+    `unchecked`), and for `open` the `arguments` and the two `results`.
+  - A determined contract is what `ayu diff` (*later*) needs to compare two versions of
+    a function by their contracts alone.
 - **How failures are reported.** Contract clauses and holes are *sites*. A failing site
   stores its id in the exported global `ayu_fail` and traps. The custom section `ayu:sites`
   describes every site, one per line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`,
@@ -1490,7 +1511,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | --- | --- |
 | `ayu build` | Compile to `.wasm`; `--exe` makes one executable (§12.9); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile] [--perf-map]` | Build and run with the bundled runner, optionally traced (§12.7) |
-| `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1) |
+| `ayu check [--verify] [--coverage] [--json]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |

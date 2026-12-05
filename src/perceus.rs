@@ -616,6 +616,7 @@ impl Pass<'_> {
             } => {
                 // A failed pattern or guard falls through to the next arm.
                 let mut next = Live::new();
+                let mut entry = Vec::with_capacity(arms.len());
                 for arm in arms.iter_mut().rev() {
                     let body = self.walk(&mut arm.body, after, mark);
                     let mut live = match &mut arm.guard {
@@ -624,8 +625,29 @@ impl Pass<'_> {
                     };
                     kill_binds(&arm.pat, &mut live);
                     next = union(&live, &next);
+                    entry.push(live);
                 }
+                entry.reverse();
                 next.remove(local);
+                // A variable matched on that only some arms read again (in
+                // a loop, `match rest { Cons(x, t) => rest = t, Nil => ... }`)
+                // moves into the match, so that the others own the scrutinee
+                // and can take it apart or reuse it; the arms that read it
+                // give it a reference back.
+                if mark
+                    && let TExprKind::Local(v) = scrut.kind
+                    && self.candidates.get(v as usize) == Some(&true)
+                    && next.contains(&v)
+                    && entry.iter().any(|l| !l.contains(&v))
+                {
+                    scrut.kind = TExprKind::Move(v);
+                    for (arm, live) in arms.iter_mut().zip(&entry) {
+                        if live.contains(&v) {
+                            arm.restore = Some(v);
+                        }
+                    }
+                    return next;
+                }
                 self.walk(scrut, &next, mark)
             }
             TExprKind::Return(v) => match v {

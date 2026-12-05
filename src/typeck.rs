@@ -830,6 +830,11 @@ pub struct TArm {
     pub pat: TPat,
     pub guard: Option<TExpr>,
     pub body: TExpr,
+    /// Set by [`crate::perceus`] when the scrutinee, a variable, was moved
+    /// into the `match` because some arms never read it again: this arm
+    /// still reads it, so once its pattern matches the variable gets a
+    /// reference of its own to the scrutinee.
+    pub restore: Option<u32>,
 }
 
 #[derive(Debug)]
@@ -5238,7 +5243,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             None => None,
         };
         let body = self.expr(&arm.body)?;
-        Ok(TArm { pat, guard, body })
+        Ok(TArm {
+            pat,
+            guard,
+            body,
+            restore: None,
+        })
     }
 
     fn pattern(&mut self, p: &Pattern, ty: Ty) -> Result<TPat, CompileError> {

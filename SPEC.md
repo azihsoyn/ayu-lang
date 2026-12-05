@@ -1180,6 +1180,16 @@ Ordinary builds do not include the shim and pay nothing for it.
     references of their own and the object's count goes down by one. So no reference is
     added to a field only to be dropped again when the cell goes, and the cell goes as
     soon as the arm starts rather than at the function's exit.
+  - **A matched variable that only some arms read again** moves into the `match`. In the
+    usual loop over a list, `match rest { Cons(x, tail) => { ...; rest = tail }, Nil =>
+    going = false }`, the `Cons` arm assigns `rest` before anything reads it, but the
+    `Nil` arm leaves it for the loop's next test, so the read is not a last use, and the
+    scrutinee would be a second reference: never unique, never reused. Instead the
+    variable moves, and each arm that still reads it (in its guard, its body, or after
+    the `match`) gives it a reference back once its pattern matches. The other arms own
+    the value alone, so they take it apart without counting and reuse its memory:
+    `map`, `filter` and `reverse` on a list that is not shared change it in place (the
+    list benchmark: 146 ms to 105 ms).
   - **Borrowed parameters.** A parameter that is only inspected is passed without a
     reference: the caller neither adds one nor gives one up, and the callee drops
     nothing. Inspecting means a `match` (unless an arm reuses the memory, which needs

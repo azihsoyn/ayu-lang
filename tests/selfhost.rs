@@ -933,6 +933,7 @@ fn declarations_agree_on_edge_cases() {
         "fn failed() = 1",
         "fn arg_count() = 1",
         "fn fs_take() = 1",
+        "fn fs_list() = 1",
         "fn assert() = 1",
         "fn chan() = 1",
         "fn f(x: Nope) = 1",

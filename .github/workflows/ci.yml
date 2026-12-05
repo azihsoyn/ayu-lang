@@ -44,7 +44,7 @@ jobs:
         run: |
           for f in examples/*.ayu examples/*/main.ayu; do
             # Servers run until stopped; the end-to-end tests drive them.
-            if grep -qE "listen\(|http\.serve\(" "$f"; then echo "== $f (server, skipped)"; continue; fi
+            if grep -qE "listen\(|http\.serve" "$f"; then echo "== $f (server, skipped)"; continue; fi
             echo "== $f"
             cargo run --quiet --locked -- run "$f"
           done

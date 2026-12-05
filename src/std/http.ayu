@@ -394,10 +394,24 @@ fn reason(status: Int) -> String = match status {
 // Serves requests on a port of this machine, each in its own task, until the
 // listener fails: `handle` answers each. The error is why it could not
 // listen, or why it stopped.
-pub fn serve[e](port: Int, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e {
+//
+// A request whose `handle` fails (a contract, an `assert`) is answered with
+// a 500, and the server goes on. `serve_with` says what else to do then.
+pub fn serve[e](port: Int, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
+  serve_with(port, handle, fn(req: Request, why: String) -> Response { failure() })
+
+// As `serve`, with what to answer when `handle` fails: `on_failure` is given
+// the request and the failure as the host would print it, to write it down
+// and to choose the response. The text is for the server's own eyes: it
+// names the program's lines, so it does not belong in the response.
+pub fn serve_with[e](
+  port: Int,
+  handle: fn(Request) -> Response with e,
+  on_failure: fn(Request, String) -> Response with e,
+) -> Result[(), String] with Net, Spawn, e {
   let server = listen(port)?
   while true {
-    spawn answer(server.accept()?, handle)
+    spawn answer(server.accept()?, handle, on_failure)
   }
   Ok(())
 }
@@ -407,23 +421,58 @@ pub fn serve_for[e](port: Int, connections: Int, handle: fn(Request) -> Response
   let server = listen(port)?
   var served = 0
   while served < connections {
-    spawn answer(server.accept()?, handle)
+    spawn answer(server.accept()?, handle, fn(req: Request, why: String) -> Response { failure() })
     served = served + 1
   }
   server.close()
   Ok(())
 }
 
+// The answer to a request whose handler failed, when nothing else is said.
+fn failure() -> Response = text(500, "internal server error\n")
+
 // One connection: its request is read and answered, and it is closed. A
 // connection that breaks ends only its own task.
-fn answer[e](conn: Conn, handle: fn(Request) -> Response with e) with Net, e {
+fn answer[e](
+  conn: Conn,
+  handle: fn(Request) -> Response with e,
+  on_failure: fn(Request, String) -> Response with e,
+) with Net, Spawn, e {
   let res = match receive(conn) {
-    Ok(req) => handle(req)
+    Ok(req) => guarded(req, handle, on_failure)
     Err(refused) => refused
   }
   let _ = conn.write(render(res))
   conn.close()
 }
+
+// The handler's response; if it fails, what `on_failure` says; and if that fails
+// too, a plain 500. Each runs in a task of its own, whose failure is taken
+// here as a value (§8.2), so that it ends neither the connection's task nor
+// the server.
+fn guarded[e](
+  req: Request,
+  handle: fn(Request) -> Response with e,
+  on_failure: fn(Request, String) -> Response with e,
+) -> Response with Spawn, e {
+  let first = spawn handled(req, handle)
+  match first.try_join() {
+    Ok(res) => res
+    Err(why) => {
+      let second = spawn handled_failure(req, why, on_failure)
+      match second.try_join() {
+        Ok(res) => res
+        Err(_) => failure()
+      }
+    }
+  }
+}
+
+// (`spawn` runs a function of the program, so the two are called from one.)
+fn handled[e](req: Request, handle: fn(Request) -> Response with e) -> Response with e = handle(req)
+
+fn handled_failure[e](req: Request, why: String, on_failure: fn(Request, String) -> Response with e) -> Response with e =
+  on_failure(req, why)
 
 // Reads one request: its head, then as much body as `Content-Length` says.
 fn receive(conn: Conn) -> Result[Request, Response] with Net {

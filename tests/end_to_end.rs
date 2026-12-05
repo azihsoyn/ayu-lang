@@ -2578,6 +2578,12 @@ fn http_package_serves_requests() {
             "422 Unprocessable Content",
             "1:1: expected a value\n".into(),
         ),
+        // A handler that fails (a contract) is a 500, and the rest are served.
+        (
+            "GET /percent/1/0 HTTP/1.1\r\n\r\n".into(),
+            "500 Internal Server Error",
+            "internal server error\n".into(),
+        ),
         (
             "DELETE /sum HTTP/1.1\r\n\r\n".into(),
             "405 Method Not Allowed",

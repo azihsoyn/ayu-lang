@@ -1328,13 +1328,13 @@ What it is built from, in order:
    names for the fields (`@json(names: "camelCase")`), and whether a key it does not
    know is an error (`@json(strict)`). A body travels as `Bytes` (`json.read_bytes`,
    `json.write_bytes`).
-2. **`std/http`, the server.** Reading a request and writing a response (what
+2. **`std/http`, the server** *(done, §13.6)*. Reading a request and writing a response (what
    `examples/http.ayu` does by hand), routing by method and path, and `http.serve`
-   (§8.2). Three things it waits for in the language, and what it does until then:
+   (§8.2); a handler's failure is a 500. Two things it waits for in the language, and
+   what it does until then:
 
    | Not yet | Until then |
    | --- | --- |
-   | a task's failure as a value, so that a handler's failure is a 500 | a failure in a handler ends the server |
    | reading and writing `Bytes` on a connection | a body is a `String` |
    | a capability variable inside a type (§4), so that each handler has its own | every handler has the same capabilities, which the package fixes |
 
@@ -2260,6 +2260,16 @@ pub fn main() with Net, Spawn, Stdio {
   needs `Net`, `Spawn` and what the function has, and no more: a server that reads files
   says `with Fs` on its function and on `main`, and one that does not, does not have it.
   The error is why it could not listen, or why it stopped.
+- **A handler that fails is a 500, and the server goes on.** The handler runs in a task
+  whose failure (a contract, an `assert`, a hole) is taken as a value (`try_join`, §8.2).
+  - `http.serve_with(port, handle, on_failure)` says what to do then: `on_failure` is
+    given the request and the failure as the host would print it (`precondition failed
+    at 36:3: 'percent' requires whole > 0; ...`), to write it down and to choose the
+    response. The text names the program's lines, so `serve` alone answers `internal
+    server error` and no more.
+  - If `on_failure` fails too, the answer is the plain 500.
+  - A trap of the machine (a division by zero, a stack too deep, memory that ran out) is
+    not a failure of this kind yet, and still ends the program (§8.4).
 - **Everything else is pure**, so a server is tested without a network:
   `assert_eq(app(http.request("GET", "/square/12")).body, "144\n")` (`examples/server.ayu`).
 - **A `Request`** has `method`, `path` (as sent, without the query), `query`, `headers`
@@ -2298,7 +2308,6 @@ pub fn main() with Net, Spawn, Stdio {
   line break is left out, so that what a program puts in a value cannot become a second
   header. `http.render(res)` is the text, and `http.parse(text)` reads a request.
 - **Not yet**, each waiting for the language (§10.6):
-  - A handler's failure (a contract, an `assert`) ends the server; it is to be a 500.
   - A body is a `String`: bytes that are not UTF-8 are not carried.
   - A table of routes with a handler each, `http.routes([...])`: a list cannot hold
     functions that each have their own capabilities (§4), so routing is a `match`.

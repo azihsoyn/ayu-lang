@@ -516,7 +516,10 @@ Rules:
 - **What each capability offers so far:**
   - `Stdio`: `print`.
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
-    `write_file(path, text) -> Result[(), String]`, `file_exists(path)`.
+    `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
+    `read_dir(path) -> Result[List[String], String]`: the names in a directory, files and
+    directories alike, sorted by their bytes (what a compiler written in Ayu needs to read
+    a package).
   - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`) and
     `env_var(name) -> Option[String]`.
   - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`.

@@ -1121,6 +1121,16 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             },
         )
         .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:fs",
+            "list",
+            |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i64> {
+                let path = string_arg(&mut caller, path);
+                leaving_call(&mut caller, "fs.list", || left(list_dir(&path)))
+            },
+        )
+        .map_err(e)?;
     for m in ["ayu:env", "ayu:fs"] {
         linker
             .func_wrap(
@@ -1136,6 +1146,25 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             .map_err(e)?;
     }
     Ok(())
+}
+
+/// The names in the directory at `path`, sorted, one a line.
+fn list_dir(path: &str) -> Result<Vec<u8>, String> {
+    let entries = std::fs::read_dir(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{path}: {e}"))?;
+        let name = entry
+            .file_name()
+            .into_string()
+            .map_err(|n| format!("{path}: the name {n:?} is not UTF-8 text"))?;
+        if name.contains('\n') {
+            return Err(format!("{path}: the name {name:?} has a line break"));
+        }
+        names.push(name);
+    }
+    names.sort();
+    Ok(names.join("\n").into_bytes())
 }
 
 /// 64 random bits: SipHash with the process's random keys over a counter.

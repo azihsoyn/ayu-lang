@@ -763,6 +763,19 @@ fn write_file(path: String, text: String) -> Result[(), String] with Fs {
   if n >= 0 { Ok(()) } else { Err(fs_take(-1 - n)) }
 }
 
+// The names in the directory at `path`, files and directories alike, sorted
+// by their bytes.
+fn read_dir(path: String) -> Result[List[String], String] with Fs {
+  let n = fs_list(path)
+  if n < 0 {
+    Err(fs_take(-1 - n))
+  } else if n == 0 {
+    Ok(Nil)
+  } else {
+    Ok(fs_take(n).split("\n"))
+  }
+}
+
 // The program's arguments: `ayu run prog.ayu -- a b` gives `["a", "b"]`.
 fn args() -> List[String] with Env {
   var out: List[String] = Nil

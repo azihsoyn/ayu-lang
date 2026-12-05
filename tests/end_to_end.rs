@@ -3994,6 +3994,14 @@ pub fn main() with Stdio, Fs, Env, Clock, Random {
     Ok(_) => print("??")
     Err(e) => print("missing ${e.contains("missing")}")
   }
+  match read_dir(path + ".d") {
+    Ok(names) => print("listed ${names.join(",")}")
+    Err(e) => print(e)
+  }
+  match read_dir(path + ".missing") {
+    Ok(_) => print("??")
+    Err(e) => print("no dir ${e.contains("missing")}")
+  }
   let t = monotonic_ns()
   sleep_ms(5)
   print("slept ${monotonic_ns() - t >= 5000000} ${now_ms() > 1700000000000}")
@@ -4003,6 +4011,12 @@ pub fn main() with Stdio, Fs, Env, Clock, Random {
     )
     .unwrap();
     let data = dir.join("data.txt");
+    // A directory to list: files and a directory, sorted by their bytes.
+    let listed = dir.join("data.txt.d");
+    std::fs::create_dir_all(listed.join("sub")).unwrap();
+    for f in ["b.ayu", "a.txt", "B"] {
+        std::fs::write(listed.join(f), "").unwrap();
+    }
     let rec = dir.join("io.ayurec");
     let run = |args: &[&str]| {
         let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
@@ -4030,21 +4044,24 @@ pub fn main() with Stdio, Fs, Env, Clock, Random {
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], format!("args {}|two words", data.display()));
     assert_eq!(
-        &lines[1..6],
+        &lines[1..8],
         [
             "var ✓ set",
             "wrote true",
             "read héllo",
             "missing true",
+            "listed B,a.txt,b.ayu,sub",
+            "no dir true",
             "slept true true"
         ]
     );
-    let roll: i64 = lines[6].strip_prefix("rolled ").unwrap().parse().unwrap();
+    let roll: i64 = lines[8].strip_prefix("rolled ").unwrap().parse().unwrap();
     assert!((1..7).contains(&roll), "{roll}");
     assert_eq!(std::fs::read_to_string(&data).unwrap(), "héllo\n");
     // A replay answers from the recording: the same roll and the same file,
     // which it neither reads nor writes.
     std::fs::remove_file(&data).unwrap();
+    std::fs::remove_dir_all(&listed).unwrap();
     let (ok, replayed, err) = ayu_cli(&["replay", rec.to_str().unwrap()]);
     assert!(ok && err.contains("the run matched the recording"), "{err}");
     assert_eq!(replayed, out);

@@ -157,6 +157,9 @@ pub enum Builtin {
     FsWrite,
     /// `file_exists(path)`
     FsExists,
+    /// `fs_list(path)`: the names in the directory, sorted, one a line; their
+    /// length, or `-1 - length` of an error message.
+    FsList,
     /// `fs_take(n)`: the string the last `Fs` call left, of length `n`.
     FsTake,
 }
@@ -168,7 +171,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 30] = [
+    pub const ALL: [Builtin; 31] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -198,6 +201,7 @@ impl Builtin {
         Builtin::FsRead,
         Builtin::FsWrite,
         Builtin::FsExists,
+        Builtin::FsList,
         Builtin::FsTake,
     ];
 
@@ -233,6 +237,7 @@ impl Builtin {
             Builtin::FsRead => "read",
             Builtin::FsWrite => "write",
             Builtin::FsExists => "exists",
+            Builtin::FsList => "list",
         }
     }
 
@@ -303,6 +308,7 @@ impl Builtin {
             Builtin::FsRead => "fs_read",
             Builtin::FsWrite => "fs_write",
             Builtin::FsExists => "file_exists",
+            Builtin::FsList => "fs_list",
             Builtin::FsTake => "fs_take",
             b => b.name(),
         }
@@ -328,7 +334,9 @@ impl Builtin {
             Builtin::ClockSleep | Builtin::EnvArg | Builtin::EnvTake | Builtin::FsTake => {
                 vec![Types::INT]
             }
-            Builtin::EnvLookup | Builtin::FsRead | Builtin::FsExists => vec![Types::STRING],
+            Builtin::EnvLookup | Builtin::FsRead | Builtin::FsExists | Builtin::FsList => {
+                vec![Types::STRING]
+            }
             Builtin::FsWrite => vec![Types::STRING, Types::STRING],
         }
     }
@@ -359,7 +367,8 @@ impl Builtin {
             | Builtin::EnvArg
             | Builtin::EnvLookup
             | Builtin::FsRead
-            | Builtin::FsWrite => Types::INT,
+            | Builtin::FsWrite
+            | Builtin::FsList => Types::INT,
             Builtin::FsExists => Types::BOOL,
             Builtin::EnvTake | Builtin::FsTake => Types::STRING,
         }
@@ -381,7 +390,11 @@ impl Builtin {
             Builtin::EnvArgCount | Builtin::EnvArg | Builtin::EnvLookup | Builtin::EnvTake => {
                 Effect::Env
             }
-            Builtin::FsRead | Builtin::FsWrite | Builtin::FsExists | Builtin::FsTake => Effect::Fs,
+            Builtin::FsRead
+            | Builtin::FsWrite
+            | Builtin::FsExists
+            | Builtin::FsList
+            | Builtin::FsTake => Effect::Fs,
             _ => Effect::Net,
         }
     }

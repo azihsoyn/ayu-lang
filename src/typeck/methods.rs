@@ -237,6 +237,7 @@ const METHODS: &[Method] = &[
     private(R::Bytes, "?set", Access::Compiler, Op::Array("?set")),
     m(R::Listener, "accept", "accept()", Op::Net),
     m(R::Listener, "port", "port()", Op::Net),
+    m(R::Listener, "is_open", "is_open()", Op::Net),
     m(R::Listener, "close", "close()", Op::Net),
     m(R::Conn, "read", "read()", Op::Net),
     m(R::Conn, "write", "write(text)", Op::Net),

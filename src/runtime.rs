@@ -926,6 +926,82 @@ struct Sockets {
 
 static SOCKETS: LazyLock<Mutex<Sockets>> = LazyLock::new(Mutex::default);
 
+/// The signal that began a graceful shutdown, once one has.
+static SHUTDOWN: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// Begins a graceful shutdown, because of `signal`: every listener closes, so
+/// a server's `accept` loop ends and the requests in flight finish (the
+/// program waits for its tasks). Returns whether a listener was open.
+pub fn shut_down(signal: &'static str) -> bool {
+    *SHUTDOWN.lock().unwrap() = Some(signal);
+    let listeners: Vec<TcpListener> = SOCKETS
+        .lock()
+        .unwrap()
+        .listeners
+        .drain()
+        .map(|(_, l)| l)
+        .collect();
+    for l in &listeners {
+        // An `accept` waiting on the listener holds a handle of its own:
+        // a connection wakes it, and it finds the listener closed.
+        if let Ok(mut addr) = l.local_addr() {
+            if addr.ip().is_unspecified() {
+                addr.set_ip(match addr.ip() {
+                    std::net::IpAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+                    std::net::IpAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+                });
+            }
+            let _ = TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500));
+        }
+    }
+    !listeners.is_empty()
+}
+
+/// Why `accept` found listener `h` closed.
+fn closed_listener() -> String {
+    match *SHUTDOWN.lock().unwrap() {
+        Some(signal) => format!("accept: the listener was closed: the program got {signal}"),
+        None => "accept: the listener was closed".to_string(),
+    }
+}
+
+/// Handles SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT for `ayu run` and an
+/// executable. The first one begins a graceful shutdown ([`shut_down`]) if a
+/// listener is open; otherwise, and on a second one, the process exits at
+/// once, with the status a shell gives a signal (128 + its number), after
+/// `before_exit`.
+#[cfg(unix)]
+pub fn handle_signals(before_exit: impl Fn() + Send + 'static) {
+    use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGINT, SIGHUP, SIGQUIT])
+    else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let mut stopping = false;
+        for signal in signals.forever() {
+            let name = match signal {
+                SIGTERM => "SIGTERM",
+                SIGINT => "SIGINT",
+                SIGHUP => "SIGHUP",
+                _ => "SIGQUIT",
+            };
+            if !stopping && shut_down(name) {
+                stopping = true;
+                eprintln!(
+                    "\n{name}: stopping: the listeners are closed, and the requests in flight finish (another signal stops at once)"
+                );
+                continue;
+            }
+            before_exit();
+            std::process::exit(128 + signal);
+        }
+    });
+}
+
+#[cfg(not(unix))]
+pub fn handle_signals(_before_exit: impl Fn() + Send + 'static) {}
+
 impl Sockets {
     fn add_conn(&mut self, c: TcpStream) -> i32 {
         self.next += 1;
@@ -1389,7 +1465,12 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
                     outcome((|| {
                         let listener = Sockets::listener(l).map_err(|e| e.to_string())?;
                         let (c, _) = listener.accept().map_err(|err| format!("accept: {err}"))?;
-                        Ok(SOCKETS.lock().unwrap().add_conn(c) as i64)
+                        let mut table = SOCKETS.lock().unwrap();
+                        // Closed while waiting: by `close`, or a shutdown.
+                        if !table.listeners.contains_key(&l) {
+                            return Err(closed_listener());
+                        }
+                        Ok(table.add_conn(c) as i64)
                     })())
                 })?;
                 Ok(o.ret as i32)
@@ -1413,6 +1494,18 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
                     Some(msg) => Err(err!("{msg}")),
                     None => Ok(o.ret),
                 }
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "is_open",
+            |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i32> {
+                let o = net_call(&mut caller, "is_open", || {
+                    outcome(Ok(SOCKETS.lock().unwrap().listeners.contains_key(&l) as i64))
+                })?;
+                Ok(o.ret as i32)
             },
         )
         .map_err(e)?;

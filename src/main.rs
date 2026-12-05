@@ -79,6 +79,7 @@ fn embedded_module() -> Option<Vec<u8>> {
 /// `OTEL_EXPORTER_OTLP_ENDPOINT` is set, as with `ayu run`. A failure is
 /// printed and the exit status is 1.
 fn run_embedded(wasm: &[u8]) -> Result<()> {
+    ayu::runtime::handle_signals(|| {});
     let otlp = ayu::trace::otlp_endpoint();
     let options = ayu::runtime::RunOptions {
         echo: true,
@@ -755,7 +756,10 @@ fn real_main() -> Result<()> {
                 };
                 let wasm = compile_file(input, options, verify)?;
                 match record {
-                    None => (wasm, name, int_args, None, None),
+                    None => {
+                        ayu::runtime::handle_signals(|| {});
+                        (wasm, name, int_args, None, None)
+                    }
                     Some(file) => {
                         let file = file
                             .map(PathBuf::from)
@@ -769,15 +773,14 @@ fn real_main() -> Result<()> {
                             .with_context(|| format!("writing {}", file.display()))?;
                         let r = std::sync::Arc::new(r);
                         ayu::replay::Replay::keep_flushed(&r);
-                        // ^C ends a recorded server: keep what was recorded.
+                        // A signal that ends the run at once keeps what was recorded.
                         let (on_stop, shown) = (r.clone(), file.display().to_string());
-                        let _ = ctrlc::set_handler(move || {
+                        ayu::runtime::handle_signals(move || {
                             on_stop.flush();
                             eprintln!(
                                 "\nrecording: stopped; {} events written to {shown}; `ayu replay {shown}` runs it again up to here",
                                 on_stop.events()
                             );
-                            std::process::exit(130);
                         });
                         (wasm, name, int_args, Some(r), Some(file))
                     }

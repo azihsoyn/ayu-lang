@@ -6381,3 +6381,85 @@ fn only_what_can_run_is_compiled() {
     assert!(imports(&wasm).is_empty(), "{:?}", imports(&wasm));
     assert!(ayu::check("fn spare() -> Int = true\npub fn main() -> Int = 1\n").is_err());
 }
+
+/// SIGTERM closes a server's listener: `http.serve` returns `Ok` once the
+/// request in flight is answered, and the process exits normally. Without a
+/// listener (a CLI), a signal ends the run at once with the shell's status.
+#[cfg(unix)]
+#[test]
+fn a_signal_shuts_a_server_down_gracefully() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("ayu-shutdown-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let port = 18734;
+    let server = dir.join("server.ayu");
+    std::fs::write(
+        &server,
+        format!(
+            "import \"std/http\"\n\
+             fn slow(req: http.Request) -> http.Response with Clock {{\n  sleep_ms(1000)\n  http.text(200, \"done\\n\")\n}}\n\
+             pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, slow) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", server.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let kill = |signal: &str, pid: u32| {
+        Command::new("kill")
+            .args([signal, &pid.to_string()])
+            .status()
+            .unwrap();
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut conn = loop {
+        if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            break c;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    kill("-TERM", child.id());
+    let mut response = String::new();
+    conn.read_to_string(&mut response).unwrap();
+    assert!(response.ends_with("done\n"), "{response}");
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("stopped cleanly"), "{stdout}{stderr}");
+    assert!(stderr.contains("SIGTERM: stopping"), "{stderr}");
+
+    let cli = dir.join("cli.ayu");
+    std::fs::write(
+        &cli,
+        "pub fn main() with Clock, Stdio {\n  print(\"started\")\n  sleep_ms(30000)\n}\n",
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", cli.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut first = [0u8; 7];
+    child
+        .stdout
+        .as_mut()
+        .unwrap()
+        .read_exact(&mut first)
+        .unwrap();
+    kill("-INT", child.id());
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(130));
+    let _ = std::fs::remove_dir_all(&dir);
+}

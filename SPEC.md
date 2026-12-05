@@ -532,8 +532,8 @@ Rules:
   - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`.
   - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
     `random_float()`.
-  - `Net`: TCP (`listen` on localhost, `listen_on` on any address, `accept`, `read`,
-    `write`, `read_bytes`, `write_bytes`).
+  - `Net`: TCP (`listen` on localhost, `listen_on` on any address, `accept`, `is_open`,
+    `read`, `write`, `read_bytes`, `write_bytes`).
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
   - These are prelude functions over builtins that leave a string of any length with the
@@ -938,7 +938,7 @@ fn handle(conn: http.Conn) with Net { // no Spawn: leaves nothing running
 Today's built-in TCP layer runs the same shape (`examples/echo.ayu`, and
 `examples/http.ayu`, which parses requests and routes them by hand; `std/http`, §13.6,
 is the package that does it): `listen(port)` (on localhost) or `listen_on(host, port)`
-(`"0.0.0.0"` for every interface), `server.accept()`, `conn.read()`, `conn.write(text)`,
+(`"0.0.0.0"` for every interface), `server.accept()`, `server.is_open()`, `conn.read()`, `conn.write(text)`,
 `conn.read_bytes()`, `conn.write_bytes(bytes)` and `close()`, imported from `ayu:net`.
 `read` gives UTF-8 text and never ends inside a character: a character cut off at the
 end of what arrived waits for the next `read`, and bytes that are not UTF-8 are an error
@@ -954,6 +954,23 @@ With function values the loop moves into the library: `http.serve(":8080", handl
 school keeps only its live tasks, so the list does not grow with finished requests. On
 plain Wasmtime every request is an OS thread; under greent it is a fiber, as cheap as a
 goroutine.
+
+**Signals and graceful shutdown** *(implemented under `ayu run` and in executables, on
+Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
+
+- **The first one closes every listener**, which is all a shutdown needs: an `accept`
+  waiting on one returns `Err` (`accept: the listener was closed: the program got
+  SIGTERM`), `listener.is_open()` is false, so the loop above ends, and the school waits
+  for the requests in flight. `http.serve` returns `Ok(())` then. The run prints
+  `SIGTERM: stopping: ...` to stderr and ends as it normally would, with status 0.
+- **A program with no listener open** (a command-line tool) stops at once, as a signal
+  stops any process, with the status a shell gives it (128 + the signal's number: 130
+  for ^C). So does any program on a second signal, when a request does not finish.
+- `ayu run --record` writes out what it recorded before such an exit.
+- *(next)* A program that handles the signals itself (a tool that cleans up on ^C, a
+  server that reloads on SIGHUP); readiness, which reports "not ready" once the shutdown
+  begins, with health checks the program defines; a deadline after which the requests
+  still in flight are cancelled.
 
 ### 8.3 Sharing rules (no data races by construction)
 
@@ -1971,7 +1988,8 @@ the file to put in a container image, with nothing else to install.
   runs; Linux has no such check.
 - *(later)* Compiled code in the executable, for a larger program's startup; a smaller
   runner without the compiler; `--target` to fetch a released runner for another platform;
-  stopping on SIGTERM (graceful shutdown) and health checks, with the cloud-native chapter.
+  health checks, with the cloud-native chapter. SIGTERM already stops a server
+  gracefully (§8.2).
 
 ### 12.10 `ayu mcp`: the toolchain for AI agents
 
@@ -2443,7 +2461,8 @@ pub fn main() with Net, Spawn, Stdio {
   connection in its own task (§8.2) with `handle: fn(Request) -> Response with e`. It
   needs `Net`, `Spawn` and what the function has, and no more: a server that reads files
   says `with Fs` on its function and on `main`, and one that does not, does not have it.
-  The error is why it could not listen, or why it stopped.
+  The error is why it could not listen, or why it stopped. A signal (SIGTERM, ^C) closes
+  the listener: then it returns `Ok(())` once the requests in flight are answered (§8.2).
   - `serve` listens on localhost: only this machine reaches it.
     `http.serve_on(host, port, handle)` listens on an address of this machine, and
     `"0.0.0.0"` is every one it has: what a server in a container needs to be reached

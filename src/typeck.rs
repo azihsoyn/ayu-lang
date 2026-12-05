@@ -4158,7 +4158,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     self.expect(Types::UNIT, &t, e.span)?;
                     t
                 }
-                Stmt::Expr(e) => self.expr(e)?,
+                Stmt::Expr(e) => {
+                    let t = self.expr(e)?;
+                    // An error must not pass unnoticed.
+                    if let TyKind::Adt(RESULT, _) = self.types.kind(self.shallow(t.ty)) {
+                        let n = self.name(t.ty);
+                        return self.err(
+                            e.span,
+                            format!("this {n} is ignored, so an error would pass unnoticed; handle it (`?`, `match`), or discard it with `let _ = ...`"),
+                        );
+                    }
+                    t
+                }
             };
             diverges |= self.shallow(t.ty) == Types::NEVER;
             stmts.push(t);

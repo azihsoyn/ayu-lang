@@ -1983,6 +1983,7 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 | `test` | `path`, `filter`, `preemptions` | `ayu test --json`; with `preemptions`, `--systematic` (§8.5) |
 | `lint` | `path` | `ayu lint --json` |
 | `caps` | `path` | `ayu caps` |
+| `endpoints` | `path` | `ayu endpoints`: the typed endpoints and their request and response types (§10.6) |
 | `symbols` | `path` | each function: signature, capabilities, `requires` and `ensures`, where it is declared |
 | `methods` | `type` | the methods of a built-in type (`String`, `Array[Int]`, `Conn`, ...) |
 | `docs` | `query` | the sections of this specification that mention the query's words, best first; without one, the list of sections |

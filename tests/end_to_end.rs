@@ -4167,6 +4167,8 @@ test "abs" { assert_eq(abs(0 - 3), 3) }
     assert!(test.contains(r#""result":"pass""#), "{test}");
     let caps = ask(4, "caps", r#"{"path":"m.ayu"}"#);
     assert!(caps.contains("with Stdio"), "{caps}");
+    let endpoints = ask(6, "endpoints", r#"{"path":"m.ayu"}"#);
+    assert!(endpoints.contains(r#""endpoints""#), "{endpoints}");
     let z3 = std::process::Command::new("z3")
         .arg("--version")
         .output()

@@ -183,6 +183,11 @@ const TOOLS: &[Tool] = &[
         &[PATH],
     ),
     (
+        "endpoints",
+        "List the program's typed HTTP endpoints (std/http): method, path, and the JSON request and response types each one takes, as JSON.",
+        &[PATH],
+    ),
+    (
         "symbols",
         "List the program's functions: signature, capabilities, contracts (requires and ensures), and where each is declared.",
         &[PATH],
@@ -273,6 +278,7 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
         }
         "lint" => command(&["lint", "--json", path()?]),
         "caps" => command(&["caps", path()?]),
+        "endpoints" => command(&["endpoints", path()?]),
         "symbols" => symbols(path()?),
         "methods" => methods(arg("type").ok_or("'methods' needs a `type`")?),
         "docs" => Ok(docs(arg("query").unwrap_or(""))),

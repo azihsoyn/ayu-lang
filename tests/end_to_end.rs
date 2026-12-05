@@ -4022,6 +4022,74 @@ fn square(n: Int) -> Int = n * n
 }
 
 #[test]
+fn mcp_runs_the_commands_as_tools() {
+    use std::io::{BufRead, Write};
+    let dir = std::env::temp_dir().join(format!("ayu-mcp-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("m.ayu"),
+        r#"
+fn abs(x: Int) -> Int
+  requires x > -100
+  ensures result >= 0
+= if x < 0 { 0 - x } else { x }
+
+pub fn main() with Stdio {
+  let y: Int = ?later
+  print(abs(y))
+}
+
+test "abs" { assert_eq(abs(0 - 3), 3) }
+"#,
+    )
+    .unwrap();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .arg("mcp")
+        .current_dir(&dir)
+        .env("AYU_NO_CACHE", "1")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut ask = |id: u32, tool: &str, args: &str| -> String {
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{tool}","arguments":{args}}}}}"#
+        )
+        .unwrap();
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        let reply = ayu::json::parse(&line).unwrap();
+        let result = reply.get("result").expect(&line);
+        let Some(ayu::json::Value::Arr(content)) = result.get("content") else {
+            panic!("{line}")
+        };
+        content[0]
+            .get("text")
+            .and_then(|t| t.as_str())
+            .unwrap()
+            .to_string()
+    };
+    let check = ask(1, "check", r#"{"path":"m.ayu"}"#);
+    assert!(check.contains(r#""name":"later""#), "{check}");
+    let symbols = ask(2, "symbols", r#"{"path":"m.ayu"}"#);
+    assert!(
+        symbols.starts_with(r#"[{"name":"abs","signature":"fn abs(x: Int) -> Int requires x > -100 ensures result >= 0","capabilities":[],"requires":["x > -100"],"ensures":["result >= 0"]"#),
+        "{symbols}"
+    );
+    assert!(!symbols.contains("Eq.eq"), "{symbols}");
+    let test = ask(3, "test", r#"{"path":"m.ayu","filter":"abs"}"#);
+    assert!(test.contains(r#""result":"pass""#), "{test}");
+    let caps = ask(4, "caps", r#"{"path":"m.ayu"}"#);
+    assert!(caps.contains("with Stdio"), "{caps}");
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn replays_reproduce_thread_interleavings() {
     let dir = std::env::temp_dir().join(format!("ayu-replay-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

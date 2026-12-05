@@ -32,6 +32,9 @@ usage:
   ayu fmt [--check] [path...]                   (format .ayu files in place; directories
                                                  recursively, `.` by default; --check only
                                                  lists the files that would change)
+  ayu mcp                                       (a Model Context Protocol server on stdio:
+                                                 check, verify, test, lint, caps, symbols,
+                                                 methods, docs and fmt as tools for AI agents)
   ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                  fetch them, and write ayu.lock)
 
@@ -544,6 +547,14 @@ fn real_main() -> Result<()> {
             } else {
                 println!("{input}: filled {} hole(s)", filled.len());
             }
+            Ok(())
+        }
+        Some("mcp") => {
+            if args.len() > 1 {
+                bail!("{USAGE}");
+            }
+            let stdin = std::io::stdin();
+            ayu::mcp::serve(stdin.lock(), std::io::stdout())?;
             Ok(())
         }
         Some("caps") => {

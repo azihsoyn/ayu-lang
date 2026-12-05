@@ -1437,7 +1437,9 @@ fn collect_spawns(e: &TExpr, out: &mut Vec<usize>) {
 
 /// Pops a free object of the size in local `size` (already rounded) and
 /// returns it from the enclosing function. Locals `object` and `cell` are
-/// scratch. With `lock`, the lists are shared between threads and guarded by
+/// scratch. The object still holds what the freed one held: the code that
+/// allocates writes every field it will read, or fills the object with
+/// zeros first (tasks and channels, whose states and counters start at 0). With `lock`, the lists are shared between threads and guarded by
 /// a spin lock.
 fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, cell: u32) {
     if lock {
@@ -1468,12 +1470,6 @@ fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32
         if lock {
             unlock(s);
         }
-        // Reused memory holds the old object; code that allocates may rely
-        // on zeroed memory, as fresh memory is (task states, channel counters).
-        s.local_get(object)
-            .i32_const(0)
-            .local_get(size)
-            .memory_fill(0);
         s.local_get(object).return_();
         s.end();
     }
@@ -1507,12 +1503,6 @@ fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32
         if lock {
             unlock(s);
         }
-        // Reused memory holds the old object; code that allocates may rely
-        // on zeroed memory, as fresh memory is (task states, channel counters).
-        s.local_get(object)
-            .i32_const(0)
-            .local_get(size)
-            .memory_fill(0);
         s.local_get(object).return_();
         s.end();
         s.local_get(object).local_set(cell);
@@ -3336,9 +3326,11 @@ impl Ctx<'_> {
                 s.local_get(list)
                     .call(self.helper(SCHOOL_PRUNE))
                     .local_set(list);
-                s.i32_const((TASK_ARGS + SLOT * args.len() as u32) as i32)
-                    .call(self.alloc_index)
-                    .local_set(tmp);
+                let size = (TASK_ARGS + SLOT * args.len() as u32) as i32;
+                s.i32_const(size).call(self.alloc_index).local_set(tmp);
+                // The task's state, result and links start at zero, and the
+                // memory may be a freed object's.
+                s.local_get(tmp).i32_const(0).i32_const(size).memory_fill(0);
                 if self.rc.is_some() {
                     // References: the spawn's value, the school's list, and the
                     // thread running the task, until it finishes.
@@ -3400,7 +3392,17 @@ impl Ctx<'_> {
                     .i32_const(CHAN_BUF as i32)
                     .i32_add()
                     .call(self.alloc_index)
-                    .local_tee(tmp);
+                    .local_set(tmp);
+                // The lock, the state and the counters start at zero, and
+                // the memory may be a freed object's.
+                s.local_get(tmp).i32_const(0);
+                slots(s);
+                s.i32_const(3)
+                    .i32_shl()
+                    .i32_const(CHAN_BUF as i32)
+                    .i32_add()
+                    .memory_fill(0);
+                s.local_get(tmp);
                 slots(s);
                 s.i32_store(mem(CHAN_SLOTS, 2));
                 s.local_get(tmp)

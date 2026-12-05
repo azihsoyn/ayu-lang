@@ -1131,8 +1131,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     count`. A negative count marks a static object.
   - Allocation pops a free list per size class (multiples of 8 up to 1 KiB; larger objects
     share one first-fit list) and bumps the heap otherwise. Freed objects go back on their
-    list. Reused memory is zeroed, because some objects (task states, channel counters)
-    rely on starting at zero, as fresh memory does.
+    list. Reused memory still holds the freed object: whoever allocates writes
+    every field it will read. Only tasks and channels, whose states and counters start
+    at zero, are filled with zeros first.
   - The compiler inserts the counting. Every expression yields an owned reference.
     Reading a variable adds a reference. Functions own their parameters and drop them on
     return, with the variables, pattern bindings and `match` scrutinees they own.

@@ -8,7 +8,7 @@
 //! `Json` is the trait of the standard package `std/json` (SPEC §13.6), which
 //! the file imports under any name: the impl names the package by its path.
 
-use crate::ast::{EnumDecl, Item, StructDecl, TypeExpr};
+use crate::ast::{AttrArg, AttrValue, Attribute, EnumDecl, Item, StructDecl, TypeExpr};
 use crate::error::{CompileError, Span};
 use std::collections::HashMap;
 
@@ -27,15 +27,129 @@ fn optional(ty: &TypeExpr) -> bool {
     matches!(ty, TypeExpr::Named(name, _, _) if name == "Option")
 }
 
-/// Reads the field `name` of the JSON object `of`.
+/// Reads the field `name` (the text of a string literal) of the JSON object `of`.
 fn read_field(of: &str, name: &str, ty: &TypeExpr) -> String {
     let how = if optional(ty) { "maybe" } else { "field" };
     format!("{of}.{how}(\"{name}\")")
 }
 
+/// The arguments of a declaration's `@json` attributes, which may be several
+/// lines: an argument given on two of them is an error, as on one.
+fn json_args(attrs: &[Attribute]) -> Result<Vec<&AttrArg>, CompileError> {
+    let mut args: Vec<&AttrArg> = Vec::new();
+    for arg in attrs
+        .iter()
+        .filter(|a| a.name == "json")
+        .flat_map(|a| &a.args)
+    {
+        if args.iter().any(|other| other.name == arg.name) {
+            return Err(CompileError::new(
+                arg.span,
+                format!("'{}' is given twice", arg.name),
+            ));
+        }
+        args.push(arg);
+    }
+    Ok(args)
+}
+
+/// The name in the JSON of a field or a constructor: the one its
+/// `@json(name: "...")` gives, or its own. With the argument that gave it.
+fn json_name<'a>(
+    attrs: &'a [Attribute],
+    own: &str,
+    what: &str,
+) -> Result<(String, Option<&'a AttrArg>), CompileError> {
+    let mut name = (own.to_string(), None);
+    for arg in json_args(attrs)? {
+        if arg.name != "name" {
+            return Err(CompileError::new(
+                arg.span,
+                format!(
+                    "`@json` before {what} takes `name: \"...\"`, not '{}'",
+                    arg.name
+                ),
+            ));
+        }
+        let Some(AttrValue::Str(text)) = &arg.value else {
+            return Err(CompileError::new(
+                arg.span,
+                "`name` takes a string: `@json(name: \"created_at\")`",
+            ));
+        };
+        if text.chars().any(|c| c < ' ') {
+            return Err(CompileError::new(
+                arg.span,
+                "a name in the JSON cannot hold a control character",
+            ));
+        }
+        name = (text.clone(), Some(arg));
+    }
+    Ok(name)
+}
+
+/// The names in the JSON of a type's fields or constructors, each once.
+fn json_names<'a>(
+    of: impl Iterator<Item = (&'a str, &'a [Attribute])>,
+    what: &str,
+    plural: &str,
+) -> Result<Vec<String>, CompileError> {
+    let mut seen: Vec<(String, &str, Option<&AttrArg>)> = Vec::new();
+    for (own, attrs) in of {
+        let (name, arg) = json_name(attrs, own, what)?;
+        if let Some((_, other, first)) = seen.iter().find(|(n, _, _)| *n == name) {
+            // One of the two was renamed: the error is at the later one that was.
+            let at = arg.or(*first).map(|a| a.span).unwrap_or_default();
+            return Err(CompileError::new(
+                at,
+                format!("two {plural} are \"{name}\" in the JSON: '{other}' and '{own}'"),
+            ));
+        }
+        seen.push((name, own, arg));
+    }
+    Ok(seen.into_iter().map(|(name, _, _)| name).collect())
+}
+
+/// Whether a type's `@json` says `strict`, which a struct's may.
+fn json_strict(attrs: &[Attribute], is_struct: bool) -> Result<bool, CompileError> {
+    let mut strict = false;
+    for arg in json_args(attrs)? {
+        let message = if arg.name != "strict" {
+            let (kind, takes) = if is_struct {
+                ("a struct", "`strict`")
+            } else {
+                ("an enum", "nothing")
+            };
+            format!(
+                "`@json` before {kind} takes {takes}, not '{}'; `name: \"...\"` goes before a field or a constructor",
+                arg.name
+            )
+        } else if !is_struct {
+            "`strict` is for a struct: an enum already refuses a constructor it does not have"
+                .to_string()
+        } else if arg.value.is_some() {
+            "`strict` takes no value: `@json(strict)`".to_string()
+        } else {
+            strict = true;
+            continue;
+        };
+        return Err(CompileError::new(arg.span, message));
+    }
+    Ok(strict)
+}
+
+/// A name in the JSON as the text of an Ayu string literal.
+fn literal(s: &str) -> String {
+    escape(s).replace('$', "\\$")
+}
+
 /// `"A", "B" or "C"`, as the text of a string literal.
-fn one_of(names: &[&str]) -> String {
-    let quoted: Vec<String> = names.iter().map(|n| format!("\\\"{n}\\\"")).collect();
+fn one_of(names: &[String]) -> String {
+    // Each as a JSON string, inside an Ayu string.
+    let quoted: Vec<String> = names
+        .iter()
+        .map(|n| format!("\\\"{}\\\"", literal(&escape(n))))
+        .collect();
     match quoted.split_last() {
         Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
         _ => quoted.join(""),
@@ -45,6 +159,18 @@ fn one_of(names: &[&str]) -> String {
 /// The impls a struct's `derives` clause asks for.
 pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, CompileError> {
     let fields: Vec<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+    // The fields' names in the JSON, as the text of string literals.
+    let keys: Vec<String> = json_names(
+        s.fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.attrs.as_slice())),
+        "a field",
+        "fields",
+    )?
+    .iter()
+    .map(|k| literal(k))
+    .collect();
+    let strict = json_strict(&s.attrs, true)?;
     expand(
         &s.name,
         &s.generics,
@@ -55,12 +181,14 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                 // An object with the fields' names.
                 let written: Vec<String> = fields
                     .iter()
-                    .map(|f| format!("(\"{f}\", json.value(self.{f}))"))
+                    .zip(&keys)
+                    .map(|(f, k)| format!("(\"{k}\", json.value(self.{f}))"))
                     .collect();
                 let read: Vec<String> = s
                     .fields
                     .iter()
-                    .map(|f| format!("{}: {}?", f.name, read_field("v", &f.name, &f.ty)))
+                    .zip(&keys)
+                    .map(|(f, k)| format!("{}: {}?", f.name, read_field("v", k, &f.ty)))
                     .collect();
                 let from = if read.is_empty() {
                     format!(
@@ -70,9 +198,19 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                 } else {
                     format!("Ok({} {{ {} }})", s.name, read.join(", "))
                 };
+                if !strict {
+                    return format!(
+                        "fn to_json(self) -> json.Value = json.Object([{}])\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] = {from}",
+                        written.join(", ")
+                    );
+                }
+                // A strict type first refuses the keys that are not its fields.
+                let known: Vec<String> = keys.iter().map(|k| format!("\"{k}\"")).collect();
                 format!(
-                    "fn to_json(self) -> json.Value = json.Object([{}])\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] = {from}",
-                    written.join(", ")
+                    "fn to_json(self) -> json.Value = json.Object([{}])\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}], \"{}\")?\n    {from}\n  }}",
+                    written.join(", "),
+                    known.join(", "),
+                    s.name
                 )
             }
             "Eq" => {
@@ -130,13 +268,22 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         }
     };
     let several = variants.len() > 1;
+    // The constructors' names in the JSON.
+    let names = json_names(
+        e.variants
+            .iter()
+            .map(|v| (v.name.as_str(), v.attrs.as_slice())),
+        "a constructor",
+        "constructors",
+    )?;
+    json_strict(&e.attrs, false)?;
     expand(
         &e.name,
         &e.generics,
         &e.derives,
         packages,
         |name, ty| match name {
-            "Json" => enum_json(e, ty),
+            "Json" => enum_json(e, &names, ty),
             "Eq" => {
                 let mut arms = String::new();
                 for &(v, n) in &variants {
@@ -210,24 +357,25 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
 /// constructor's name. Any other is an object with the name in `"type"` and
 /// what the constructor holds in `"value"`: the value itself if it holds
 /// one, an object if its values are named, and an array otherwise.
-fn enum_json(e: &EnumDecl, ty: &str) -> String {
-    let names: Vec<&str> = e.variants.iter().map(|v| v.name.as_str()).collect();
+fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
     let plain = e.variants.iter().all(|v| v.fields.is_empty());
     let mut write = String::new();
     let mut read = String::new();
-    for v in &e.variants {
+    for (v, key) in e.variants.iter().zip(names) {
+        // The name in the JSON, as the text of a string literal.
+        let key = literal(key);
         let name = &v.name;
         let n = v.fields.len();
         let vars: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
         let named: Option<Vec<&str>> = v.fields.iter().map(|(f, _)| f.as_deref()).collect();
         if n == 0 {
             let written = if plain {
-                format!("json.String(\"{name}\")")
+                format!("json.String(\"{key}\")")
             } else {
-                format!("json.Object([(\"type\", json.String(\"{name}\"))])")
+                format!("json.Object([(\"type\", json.String(\"{key}\"))])")
             };
             write += &format!("    {name} => {written}\n");
-            read += &format!("    if name == \"{name}\" {{ return Ok({name}) }}\n");
+            read += &format!("    if name == \"{key}\" {{ return Ok({name}) }}\n");
             continue;
         }
         // What the constructor holds, as JSON, and each of its values read
@@ -270,11 +418,11 @@ fn enum_json(e: &EnumDecl, ty: &str) -> String {
             )
         };
         write += &format!(
-            "    {name}({}) => json.Object([(\"type\", json.String(\"{name}\")), (\"value\", {held})])\n",
+            "    {name}({}) => json.Object([(\"type\", json.String(\"{key}\")), (\"value\", {held})])\n",
             vars.join(", ")
         );
         read += &format!(
-            "    if name == \"{name}\" {{\n      {before}\n      return Ok({name}({}))\n    }}\n",
+            "    if name == \"{key}\" {{\n      {before}\n      return Ok({name}({}))\n    }}\n",
             values.join(", ")
         );
     }
@@ -286,7 +434,7 @@ fn enum_json(e: &EnumDecl, ty: &str) -> String {
     let close = if plain { "" } else { ")" };
     format!(
         "fn to_json(self) -> json.Value = match self {{\n{write}  }}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let name: String = {name}\n{read}    {unknown}(\"expected {}, found ${{json.write(name)}}\"){close}\n  }}",
-        one_of(&names)
+        one_of(names)
     )
 }
 

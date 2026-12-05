@@ -2311,7 +2311,7 @@ fn net_errors() {
     );
     let err = compile_err("fn f(c: Conn) with Net { c.send(1) }");
     assert!(
-        err.contains("type Conn has no method 'send'; it has read(), write(text) and close()"),
+        err.contains("type Conn has no method 'send'; it has read(), write(text), read_bytes(), write_bytes(bytes) and close()"),
         "{err}"
     );
     let err = compile_err("fn f(c: Conn) with Net { accept(c) }");
@@ -2341,7 +2341,7 @@ pub fn main() with Net, Stdio {
 "#;
     let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
     assert_eq!(out.len(), 3, "{out:?}");
-    assert!(out[0].starts_with("listen on port "), "{out:?}");
+    assert!(out[0].starts_with("listen on 127.0.0.1:"), "{out:?}");
     assert!(out[0].contains("in use"), "{out:?}");
     assert_eq!(out[1], "bad port -1");
     assert_eq!(out[2], "use of a closed listener");
@@ -2397,6 +2397,83 @@ fn string_methods() {
     assert!(err.contains("expected String, found Int"), "{err}");
     let err = compile_err(r#"fn f() -> Int = "a".size()"#);
     assert!(err.contains("it has len(), find(s)"), "{err}");
+}
+
+#[test]
+fn connections_carry_bytes_and_whole_characters() {
+    use std::io::{Read, Write};
+    let src = r#"
+fn echo(l: Listener) -> Result[String, String] with Net {
+  let c = l.accept()?
+  // Bytes as they come, written back reversed.
+  let b = c.read_bytes()?
+  var out = Bytes.new()
+  var i = b.len()
+  while i > 0 {
+    i = i - 1
+    out = out.push(b.at(i))
+  }
+  c.write_bytes(out)?
+  // Text never ends inside a character: "é" arrives in two pieces.
+  let first = c.read()?
+  let second = c.read()?
+  c.write("${first.len()} ${second.len()}")?
+  // Bytes that are not UTF-8 are an error for `read`, and are left for
+  // `read_bytes`.
+  let bad = match c.read() {
+    Ok(t) => "read ${t.len()}",
+    Err(e) => e,
+  }
+  let rest = c.read_bytes()?
+  c.write("${bad}|${rest.len()}")?
+  c.close()
+  Ok("done")
+}
+pub fn serve(port: Int) -> Int with Net {
+  match listen_on("127.0.0.1", port) {
+    Ok(l) => match echo(l) {
+      Ok(_) => 1,
+      Err(_) => -1,
+    },
+    Err(_) => -2,
+  }
+}
+"#;
+    let wasm = wasm(src);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64], false));
+    let mut c = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(c) => break c,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    };
+    let pause = || std::thread::sleep(std::time::Duration::from_millis(100));
+    let mut got = vec![0; 64];
+    c.write_all(&[0, 255, 7]).unwrap();
+    let n = c.read(&mut got).unwrap();
+    assert_eq!(&got[..n], &[7, 255, 0]);
+    let e = "aé".as_bytes();
+    c.write_all(&e[..2]).unwrap();
+    pause();
+    c.write_all(&e[2..]).unwrap();
+    let n = c.read(&mut got).unwrap();
+    assert_eq!(std::str::from_utf8(&got[..n]).unwrap(), "1 2");
+    c.write_all(&[0xff, 0xfe]).unwrap();
+    pause();
+    c.write_all(&[1, 2, 3]).unwrap();
+    let mut text = String::new();
+    c.read_to_string(&mut text).unwrap();
+    assert_eq!(
+        text,
+        "read: the connection sent bytes that are not UTF-8 text; use read_bytes()|5"
+    );
+    let (result, _) = server.join().unwrap().unwrap();
+    assert_eq!(result, Some(1));
 }
 
 #[test]

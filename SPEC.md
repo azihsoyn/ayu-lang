@@ -1151,6 +1151,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     list. Reused memory still holds the freed object: whoever allocates writes
     every field it will read. Only tasks and channels, whose states and counters start
     at zero, are filled with zeros first.
+  - A value without fields (`Nil`, `None`, a struct with no fields) is a static object,
+    one per constructor tag for the whole program, since such a value is only its tag.
+    Building one allocates nothing, and counting ignores it.
   - The compiler inserts the counting. Every expression yields an owned reference.
     Reading a variable adds a reference. Functions own their parameters and drop them on
     return, with the variables, pattern bindings and `match` scrutinees they own.

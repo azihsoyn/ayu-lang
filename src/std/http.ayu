@@ -712,9 +712,10 @@ fn reason(status: Int) -> String = match status {
 
 // ----------------------------------------------------------- the server
 
-// Serves requests on a port, each in its own task, until the listener fails:
-// `handle` answers each. The error is why it could not listen, or why it
-// stopped. Only this machine can reach it (`serve_on` says otherwise).
+// Serves requests on a port, each in its own task, until the program is
+// asked to stop (SIGTERM, ^C: then it returns `Ok` once the requests in
+// flight are answered) or the listener fails: `handle` answers each. The
+// error is why it could not listen, or why it stopped. Only this machine can reach it (`serve_on` says otherwise).
 //
 // A request whose `handle` fails (a contract, an `assert`) is answered with
 // a 500, and the server goes on. `serve_with` says what else to do then.
@@ -744,8 +745,16 @@ pub fn serve_on_with[e](
   on_failure: fn(Request, String) -> Response with e,
 ) -> Result[(), String] with Net, Spawn, e {
   let server = listen_on(host, port)?
-  while true {
-    spawn answer(server.accept()?, handle, on_failure)
+  // A shutdown (SIGTERM, ^C) closes the listener: the loop ends, and the
+  // function returns once the requests in flight are answered.
+  while server.is_open() {
+    match server.accept() {
+      Ok(conn) => {
+        spawn answer(conn, handle, on_failure)
+        ()
+      }
+      Err(why) => if server.is_open() { return Err(why) }
+    }
   }
   Ok(())
 }

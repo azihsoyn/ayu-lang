@@ -101,6 +101,8 @@ pub enum Builtin {
     Accept,
     /// `listener.port()`: the port it listens on (useful after `listen(0)`).
     Port,
+    /// `listener.is_open()`: false once it is closed, by `close` or a shutdown.
+    IsOpen,
     /// `listener.close()`
     CloseListener,
     /// `conn.read()`: up to `READ_CAP` bytes; `""` at the end of input.
@@ -177,7 +179,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 34] = [
+    pub const ALL: [Builtin; 35] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -186,6 +188,7 @@ impl Builtin {
         Builtin::WriteBytes,
         Builtin::Accept,
         Builtin::Port,
+        Builtin::IsOpen,
         Builtin::CloseListener,
         Builtin::Read,
         Builtin::Write,
@@ -222,6 +225,7 @@ impl Builtin {
             Builtin::Listen => "listen",
             Builtin::Accept => "accept",
             Builtin::Port => "port",
+            Builtin::IsOpen => "is_open",
             Builtin::CloseListener => "close_listener",
             Builtin::Read => "read",
             Builtin::Write => "write",
@@ -283,7 +287,9 @@ impl Builtin {
     /// The type a method builtin is called on, if it is one.
     pub fn receiver(self) -> Option<Ty> {
         match self {
-            Builtin::Accept | Builtin::Port | Builtin::CloseListener => Some(Types::LISTENER),
+            Builtin::Accept | Builtin::Port | Builtin::IsOpen | Builtin::CloseListener => {
+                Some(Types::LISTENER)
+            }
             Builtin::Read
             | Builtin::Write
             | Builtin::ReadBytes
@@ -347,7 +353,9 @@ impl Builtin {
             Builtin::ListenOn => vec![Types::STRING, Types::INT],
             Builtin::ReadBytes => vec![Types::CONN],
             Builtin::WriteBytes => vec![Types::CONN, Types::BYTES],
-            Builtin::Accept | Builtin::Port | Builtin::CloseListener => vec![Types::LISTENER],
+            Builtin::Accept | Builtin::Port | Builtin::IsOpen | Builtin::CloseListener => {
+                vec![Types::LISTENER]
+            }
             Builtin::Read | Builtin::Close => vec![Types::CONN],
             Builtin::Write => vec![Types::CONN, Types::STRING],
             Builtin::NetFailed | Builtin::NetError => Vec::new(),
@@ -382,7 +390,7 @@ impl Builtin {
             Builtin::Accept => Types::CONN,
             Builtin::Port => Types::INT,
             Builtin::Read | Builtin::NetError | Builtin::DomValue => Types::STRING,
-            Builtin::NetFailed => Types::BOOL,
+            Builtin::NetFailed | Builtin::IsOpen => Types::BOOL,
             Builtin::DomOpen
             | Builtin::DomAttr
             | Builtin::DomOn

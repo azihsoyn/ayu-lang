@@ -16,14 +16,15 @@ default-members = ["."]
 default = ["runner"]
 # Running programs: `ayu run`, `test` and `replay`, with Wasmtime. Without it
 # the library only compiles, and builds for wasm32 (the site's playground).
-runner = ["dep:wasmtime", "dep:ctrlc"]
+runner = ["dep:wasmtime", "dep:signal-hook"]
 
 [dependencies]
 anyhow = "1.0.105"
-# ^C during `ayu run --record`: write out the recording before exiting.
-ctrlc = { version = "3.5.3", optional = true }
 # Content hashes of fetched modules (ayu.lock).
 sha2 = "0.10.9"
+# SIGTERM, SIGINT, SIGHUP and SIGQUIT: a graceful shutdown (and a recording
+# written out before exiting).
+signal-hook = { version = "0.3.18", optional = true }
 wasm-encoder = "0.263.0"
 wasmparser = "0.263.0"
 # The runner. Only what it needs: compiling with Cranelift and running. Threads

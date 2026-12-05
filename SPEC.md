@@ -1333,12 +1333,11 @@ What it is built from, in order:
    `json.write_bytes`).
 2. **`std/http`, the server** *(done, §13.6)*. Reading a request and writing a response (what
    `examples/http.ayu` does by hand), routing by method and path, and `http.serve`
-   (§8.2); a handler's failure is a 500. Two things it waits for in the language, and
-   what it does until then:
+   (§8.2); a handler's failure is a 500, and a body is `Bytes`. One thing it waits for
+   in the language, and what it does until then:
 
    | Not yet | Until then |
    | --- | --- |
-   | reading and writing `Bytes` on a connection | a body is a `String` |
    | a capability variable inside a type (§4), so that each handler has its own | every handler has the same capabilities, which the package fixes |
 
 3. **`Endpoint[Req, Res]`** and `http.handle`, which reads the request's body as `Req`,
@@ -2274,15 +2273,18 @@ pub fn main() with Net, Spawn, Stdio {
   - A trap of the machine (a division by zero, a stack too deep, memory that ran out) is
     not a failure of this kind yet, and still ends the program (§8.4).
 - **Everything else is pure**, so a server is tested without a network:
-  `assert_eq(app(http.request("GET", "/square/12")).body, "144\n")` (`examples/server.ayu`).
+  `assert_eq(app(http.request("GET", "/square/12")).text(), Some("144\n"))`
+  (`examples/server.ayu`).
 - **A `Request`** has `method`, `path` (as sent, without the query), `query`, `headers`
   (in the order sent) and `body`.
+  - The `body` is `Bytes`, as it came: it need not be text. `req.text()` is it as a
+    `String`, `None` unless it is UTF-8.
   - `req.header(name)` is the first header of that name, whatever its letters' case.
   - `req.query_value(name)` is the first value of that name in the query, decoded.
   - `req.json() -> Result[T, json.Error]` reads the body as the type it is used as (§13.6,
     `std/json`).
-  - `http.request(method, target)`, `req.with_body(text)` and `req.with_header(name,
-    value)` make one, for a test.
+  - `http.request(method, target)`, `req.with_body(text)`, `req.with_bytes(bytes)` and
+    `req.with_header(name, value)` make one, for a test.
 - **Routing.** `req.route(patterns)` is the first pattern the request matches. A pattern
   is a method and a path, and a part of the path that starts with `:` stands for any one
   part: `"GET /todos/:id"`.
@@ -2292,15 +2294,18 @@ pub fn main() with Net, Spawn, Stdio {
     if the path is a pattern's under another method.
   - A path is matched as it was sent: `%2F` in it is not a `/`, and is one in the
     `param` it is part of.
-- **A `Response`** has `status`, `headers` and `body`. `http.text(status, body)`,
-  `http.html(status, body)` and `http.json(status, x)` (any `x` whose type has `Json`)
-  set the `Content-Type`; `http.empty(status)` has no body; `res.header(name, value)`
-  adds a header.
+- **A `Response`** has `status`, `headers` and `body`, which is `Bytes` too.
+  - `http.text(status, body)`, `http.html(status, body)` and `http.json(status, x)` (any
+    `x` whose type has `Json`) set the `Content-Type`.
+  - `http.bytes(status, content_type, body)` sends bytes of any kind: `http.bytes(200,
+    "image/png", picture)`.
+  - `http.empty(status)` has no body; `res.header(name, value)` adds a header;
+    `res.text()` is the body as a `String` if it is UTF-8, which a test compares.
 - **What is refused**, before `handle` is called:
 
   | The request | The answer |
   | --- | --- |
-  | a first line that is not `METHOD /path HTTP/1.1`, a header without a colon or with a name that is not a word (a space before the colon among them) | 400 |
+  | a head that is not UTF-8, a first line that is not `METHOD /path HTTP/1.1`, a header without a colon or with a name that is not a word (a space before the colon among them) | 400 |
   | a head of more than 16 KiB | 431 |
   | a `Content-Length` that is not digits | 400 |
   | a body of more than 1 MiB | 413 |
@@ -2309,9 +2314,9 @@ pub fn main() with Net, Spawn, Stdio {
 - **What is sent.** `Content-Length` and `Connection: close` are the server's: each
   connection carries one request. A header whose name is not a word or whose value has a
   line break is left out, so that what a program puts in a value cannot become a second
-  header. `http.render(res)` is the text, and `http.parse(text)` reads a request.
+  header. `http.render(res)` is the bytes sent, and `http.parse(text)` reads a request written
+  as text.
 - **Not yet**, each waiting for the language (§10.6):
-  - A body is a `String`: bytes that are not UTF-8 are not carried.
   - A table of routes with a handler each, `http.routes([...])`: a list cannot hold
     functions that each have their own capabilities (§4), so routing is a `match`.
   - Also: more than one request to a connection, time limits on a slow sender, a limit

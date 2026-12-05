@@ -2615,8 +2615,41 @@ fn http_package_serves_requests() {
             "the request's head is too large\n".into(),
         ),
     ];
-    let n = requests.len() as i64;
+    // One more, whose body is not text: every byte there is, many times over.
+    let n = requests.len() as i64 + 1;
     let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64, n], false));
+    let binary = std::thread::spawn(move || {
+        let body: Vec<u8> = (0..10_000u32).map(|i| (i % 256) as u8).collect();
+        let mut req = format!(
+            "POST /echo HTTP/1.1\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(&body);
+        let mut c = loop {
+            match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                Ok(c) => break c,
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        };
+        // Cut in the middle of the body, at a byte that is no character's end.
+        let (a, b) = req.split_at(req.len() - 4_999);
+        c.write_all(a).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        c.write_all(b).unwrap();
+        let mut reply = Vec::new();
+        c.read_to_end(&mut reply).unwrap();
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n";
+        assert!(
+            reply.starts_with(head),
+            "{}",
+            String::from_utf8_lossy(&reply[..reply.len().min(200)])
+        );
+        assert!(
+            reply[head.len()..] == body[..],
+            "the body came back changed"
+        );
+    });
     let clients: Vec<_> = requests
         .into_iter()
         .map(|(req, status, body)| {
@@ -2650,6 +2683,7 @@ fn http_package_serves_requests() {
     for c in clients {
         c.join().unwrap();
     }
+    binary.join().unwrap();
     let (result, _) = server.join().unwrap().unwrap();
     assert_eq!(result, Some(0));
 }

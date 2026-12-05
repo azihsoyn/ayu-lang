@@ -34,14 +34,15 @@ pub struct Request {
   path: String
   query: String
   headers: List[(String, String)]
-  body: String
+  // As it came: `req.text()` and `req.json()` read it.
+  body: Bytes
 }
 
 // A response. `serve` adds `Content-Length` and `Connection`.
 pub struct Response {
   status: Int
   headers: List[(String, String)]
-  body: String
+  body: Bytes
 }
 
 // Which of a list of patterns a request matched: see `Request.route`.
@@ -58,23 +59,31 @@ pub struct Route {
 
 // A response with a body of plain text.
 pub fn text(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")], body: body }
+  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")], body: body.to_bytes() }
 
 // A response with a body of HTML.
 pub fn html(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")], body: body }
+  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")], body: body.to_bytes() }
 
 // A response whose body is `x` as JSON.
 pub fn json[T: json.Json](status: Int, x: T) -> Response =
-  Response { status: status, headers: [("Content-Type", "application/json")], body: json.write(x) }
+  Response { status: status, headers: [("Content-Type", "application/json")], body: json.write_bytes(x) }
+
+// A response whose body is those bytes, of that type: `http.bytes(200,
+// "image/png", picture)`.
+pub fn bytes(status: Int, content_type: String, body: Bytes) -> Response =
+  Response { status: status, headers: [("Content-Type", content_type)], body: body }
 
 // A response without a body: `http.empty(204)`.
-pub fn empty(status: Int) -> Response = Response { status: status, headers: Nil, body: "" }
+pub fn empty(status: Int) -> Response = Response { status: status, headers: Nil, body: Bytes.new() }
 
 impl Response {
   // The response with one more header.
   pub fn header(self, name: String, value: String) -> Response =
     Response { status: self.status, headers: self.headers.append((name, value)), body: self.body }
+
+  // The body as text, if it is UTF-8: what a test compares.
+  pub fn text(self) -> Option[String] = self.body.decode_utf8()
 }
 
 // ------------------------------------------------------------- requests
@@ -82,13 +91,19 @@ impl Response {
 // A request as a test makes it: `http.request("GET", "/todos?done=true")`.
 pub fn request(method: String, target: String) -> Request {
   let (path, query) = split_target(target)
-  Request { method: method, path: path, query: query, headers: Nil, body: "" }
+  Request { method: method, path: path, query: query, headers: Nil, body: Bytes.new() }
 }
 
 impl Request {
-  // The request with a body, for a test.
-  pub fn with_body(self, body: String) -> Request =
+  // The request with a body of text, for a test.
+  pub fn with_body(self, body: String) -> Request = self.with_bytes(body.to_bytes())
+
+  // The request with a body of bytes.
+  pub fn with_bytes(self, body: Bytes) -> Request =
     Request { method: self.method, path: self.path, query: self.query, headers: self.headers, body: body }
+
+  // The body as text, if it is UTF-8.
+  pub fn text(self) -> Option[String] = self.body.decode_utf8()
 
   // The request with one more header, for a test.
   pub fn with_header(self, name: String, value: String) -> Request =
@@ -122,7 +137,7 @@ impl Request {
   }
 
   // The body read as JSON: `let new: NewTodo = req.json()?`.
-  pub fn json[T: json.Json](self) -> Result[T, json.Error] = json.read(self.body)
+  pub fn json[T: json.Json](self) -> Result[T, json.Error] = json.read_bytes(self.body)
 
   // The first of `patterns` that the request matches. A pattern is a method
   // and a path, `"GET /todos/:id"`: a part that starts with `:` stands for
@@ -305,7 +320,7 @@ pub fn parse(source: String) -> Result[Request, Response] {
     }
   }
   let (path, query) = split_target(target)
-  Ok(Request { method: method, path: path, query: query, headers: headers, body: body })
+  Ok(Request { method: method, path: path, query: query, headers: headers, body: body.to_bytes() })
 }
 
 // A method's and a header name's characters: letters, digits and a few
@@ -345,7 +360,7 @@ fn length_of(s: String) -> Int {
 
 // The response as it is sent. A header whose name or value holds a line
 // break is left out: it would be read as two.
-pub fn render(res: Response) -> String {
+pub fn render(res: Response) -> Bytes {
   var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"]
   for h in res.headers {
     let (name, value) = h
@@ -355,7 +370,7 @@ pub fn render(res: Response) -> String {
     }
   }
   lines = lines.append("Content-Length: ${res.body.len()}").append("Connection: close")
-  lines.join("\r\n") + "\r\n\r\n" + res.body
+  (lines.join("\r\n") + "\r\n\r\n").to_bytes().concat(res.body)
 }
 
 fn has_break(s: String) -> Bool = s.contains("\r") || s.contains("\n")
@@ -442,7 +457,7 @@ fn answer[e](
     Ok(req) => guarded(req, handle, on_failure)
     Err(refused) => refused
   }
-  let _ = conn.write(render(res))
+  let _ = conn.write_bytes(render(res))
   conn.close()
 }
 
@@ -476,33 +491,32 @@ fn handled_failure[e](req: Request, why: String, on_failure: fn(Request, String)
 
 // Reads one request: its head, then as much body as `Content-Length` says.
 fn receive(conn: Conn) -> Result[Request, Response] with Net {
-  var chunks: List[String] = Nil
-  var size = 0
-  var all = ""
+  var all = Bytes.new()
   var head_end = -1
   // The head, up to its blank line.
   while head_end < 0 {
-    let chunk = match conn.read() {
+    let chunk = match conn.read_bytes() {
       Ok(c) => c
-      Err(_) => ""
+      Err(_) => Bytes.new()
     }
-    if chunk == "" {
+    if chunk.len() == 0 {
       return Err(text(400, "bad request: the connection closed before the head ended\n"))
     }
-    chunks = chunks.append(chunk)
-    size = size + chunk.len()
-    all = chunks.join("")
-    head_end = match all.find("\r\n\r\n") {
-      Some(i) => i
-      None => -1
-    }
+    // (The blank line may begin in what was read before.)
+    let from = if all.len() < 3 { 0 } else { all.len() - 3 }
+    all = all.concat(chunk)
+    head_end = blank_line(all, from)
     // Whether the head is too large must not depend on the pieces it came in:
     // one that ends past the limit is refused like one that has not ended.
-    if head_end > max_head() || (head_end < 0 && size > max_head()) {
+    if head_end > max_head() || (head_end < 0 && all.len() > max_head()) {
       return Err(text(431, "the request's head is too large\n"))
     }
   }
-  let req = parse(all.slice(0, head_end + 4))?
+  let head = match all.slice(0, head_end + 4).decode_utf8() {
+    Some(written) => written
+    None => return Err(text(400, "bad request: the head is not UTF-8\n"))
+  }
+  let req = parse(head)?
   if !req.header("Transfer-Encoding").is_none() {
     return Err(text(411, "a request's body needs a Content-Length\n"))
   }
@@ -516,19 +530,41 @@ fn receive(conn: Conn) -> Result[Request, Response] with Net {
   if length > max_body() {
     return Err(text(413, "the request's body is too large\n"))
   }
-  // The body: what came after the head, and what is still to come.
-  let wanted = head_end + 4 + length
-  while size < wanted {
-    let chunk = match conn.read() {
+  // The body: what came after the head, and what is still to come. (Each
+  // piece is copied once, into room made for the whole.)
+  var body = add(Bytes.with_capacity(length), all.slice(head_end + 4, head_end + 4 + length), length)
+  while body.len() < length {
+    let chunk = match conn.read_bytes() {
       Ok(c) => c
-      Err(_) => ""
+      Err(_) => Bytes.new()
     }
-    if chunk == "" {
+    if chunk.len() == 0 {
       return Err(text(400, "bad request: the connection closed before the body ended\n"))
     }
-    chunks = chunks.append(chunk)
-    size = size + chunk.len()
+    body = add(body, chunk, length)
   }
-  all = chunks.join("")
-  Ok(req.with_body(all.slice(head_end + 4, wanted)))
+  Ok(req.with_bytes(body))
+}
+
+// A body with a piece added, up to the length the body is to have.
+fn add(body: Bytes, piece: Bytes, length: Int) -> Bytes {
+  var all = body
+  for b in piece {
+    if all.len() < length {
+      all = all.push(b)
+    }
+  }
+  all
+}
+
+// Where the first `\r\n\r\n` at or after `from` begins, or -1.
+fn blank_line(b: Bytes, from: Int) -> Int {
+  var i = from
+  while i + 3 < b.len() {
+    if byte(b, i) == 13 && byte(b, i + 1) == 10 && byte(b, i + 2) == 13 && byte(b, i + 3) == 10 {
+      return i
+    }
+    i = i + 1
+  }
+  - 1
 }

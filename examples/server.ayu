@@ -45,13 +45,15 @@ fn share(part: String, whole: String) -> http.Response = match (part.to_int(), w
 
 // Pure: it has no capabilities, so `main` needs only what serving does.
 fn app(req: http.Request) -> http.Response {
-  let at = req.route(["GET /", "GET /square/:n", "GET /greet", "POST /sum", "GET /percent/:part/:whole"])
+  let at = req.route(["GET /", "GET /square/:n", "GET /greet", "POST /sum", "GET /percent/:part/:whole", "POST /echo"])
   match at.pattern {
     "GET /" => http.text(200, "hello from Ayu\n")
     "GET /square/:n" => square(at.param("n"))
     "GET /greet" => http.text(200, "hello, ${req.query_value("name").unwrap_or("you")}\n")
     "POST /sum" => sum(req)
     "GET /percent/:part/:whole" => share(at.param("part"), at.param("whole"))
+    // A body is bytes, and need not be text: this one goes back as it came.
+    "POST /echo" => http.bytes(200, req.header("Content-Type").unwrap_or("application/octet-stream"), req.body)
     _ => at.unmatched()
   }
 }
@@ -80,12 +82,12 @@ pub fn main() with Net, Spawn, Stdio {
 fn get(target: String) -> http.Response = app(http.request("GET", target))
 
 test "routes" {
-  assert_eq(get("/").body, "hello from Ayu\n")
-  assert_eq(get("/square/12").body, "144\n")
+  assert_eq(get("/").text(), Some("hello from Ayu\n"))
+  assert_eq(get("/square/12").text(), Some("144\n"))
   assert_eq(get("/square/x").status, 400)
   assert_eq(get("/square/").status, 404)
   assert_eq(get("/nope").status, 404)
-  assert_eq(get("/percent/1/4").body, "25%\n")
+  assert_eq(get("/percent/1/4").text(), Some("25%\n"))
 }
 
 test "a path that is there under another method" {
@@ -95,33 +97,46 @@ test "a path that is there under another method" {
 }
 
 test "the query, decoded" {
-  assert_eq(get("/greet").body, "hello, you\n")
-  assert_eq(get("/greet?name=Ayu+%E9%AE%8E&x=1").body, "hello, Ayu 鮎\n")
+  assert_eq(get("/greet").text(), Some("hello, you\n"))
+  assert_eq(get("/greet?name=Ayu+%E9%AE%8E&x=1").text(), Some("hello, Ayu 鮎\n"))
 }
 
 test "a body of JSON, and one that does not fit" {
   let post = fn(body: String) -> http.Response { app(http.request("POST", "/sum").with_body(body)) }
   let ok = post("{\"numbers\": [1, 2, 3]}")
   assert_eq(ok.status, 200)
-  assert_eq(ok.body, "{\"count\":3,\"total\":6}")
+  assert_eq(ok.text(), Some("{\"count\":3,\"total\":6}"))
   assert_eq(ok.headers, [("Content-Type", "application/json")])
   let bad = post("{\"numbers\": [1, \"two\"]}")
   assert_eq(bad.status, 422)
-  assert_eq(bad.body, "numbers[1]: expected an Int, found \"two\"\n")
+  assert_eq(bad.text(), Some("numbers[1]: expected an Int, found \"two\"\n"))
+}
+
+test "a body that is not text" {
+  let picture = Bytes.new().push(137).push(80).push(255).push(0)
+  let req = http.request("POST", "/echo").with_bytes(picture).with_header("content-type", "image/png")
+  assert_eq(req.text(), None)
+  let res = app(req)
+  assert_eq(res.body, picture)
+  assert_eq(res.headers, [("Content-Type", "image/png")])
+  let sent = http.render(res)
+  assert_eq(sent.slice(sent.len() - 4, sent.len()), picture)
+  // Read as JSON, it is an error and not a failure.
+  assert_eq(sum(req).status, 422)
 }
 
 test "what is sent, and what is read" {
   let sent = http.render(http.text(200, "鮎\n").header("X-Trace", "a\r\nSet-Cookie: x"))
-  assert_eq(sent, "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 4\r\nConnection: close\r\n\r\n鮎\n")
+  assert_eq(sent.decode_utf8().unwrap_or(""), "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 4\r\nConnection: close\r\n\r\n鮎\n")
   match http.parse("POST /sum?x=1 HTTP/1.1\r\nHost: localhost\r\ncontent-length: 2\r\n\r\n{}") {
     Ok(req) => {
       assert_eq(req.method, "POST")
       assert_eq(req.path, "/sum")
       assert_eq(req.query, "x=1")
       assert_eq(req.header("Content-Length"), Some("2"))
-      assert_eq(req.body, "{}")
+      assert_eq(req.text(), Some("{}"))
     }
-    Err(res) => assert_eq(res.body, "")
+    Err(res) => assert_eq(res.text(), Some(""))
   }
   match http.parse("nonsense\r\n\r\n") {
     Ok(req) => assert_eq(req.method, "")

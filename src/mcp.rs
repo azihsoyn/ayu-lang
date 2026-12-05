@@ -112,9 +112,13 @@ fn tool_result(text: &str, is_error: bool) -> String {
     )
 }
 
-/// Each tool: name, description, and its arguments (name, description,
-/// required).
-const TOOLS: &[(&str, &str, &[(&str, &str, bool)])] = &[
+/// A tool's argument: name, description, and whether it is required.
+type Arg = (&'static str, &'static str, bool);
+
+/// A tool: name, description, and its arguments.
+type Tool = (&'static str, &'static str, &'static [Arg]);
+
+const TOOLS: &[Tool] = &[
     (
         "check",
         "Type-check an Ayu program (a .ayu file or a package directory). Returns JSON: errors with spans, and every typed hole with its expected type and what is in scope.",
@@ -177,7 +181,7 @@ const TOOLS: &[(&str, &str, &[(&str, &str, bool)])] = &[
     ),
 ];
 
-const PATH: (&str, &str, bool) = (
+const PATH: Arg = (
     "path",
     "A .ayu file or a package directory, relative to the server's working directory",
     true,

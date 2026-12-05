@@ -218,6 +218,285 @@ pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
     Ok(out)
 }
 
+/// Whether a function's contract decides its result (`ayu check
+/// --coverage`).
+#[derive(Debug, Clone)]
+pub struct Coverage {
+    pub func: String,
+    /// The function's declaration.
+    pub span: Span,
+    pub outcome: Covered,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Covered {
+    /// For any arguments that meet `requires`, one result at most meets
+    /// every `ensures`.
+    Determined,
+    /// Arguments, and two different results that both meet the contract.
+    Open {
+        args: Vec<(String, String)>,
+        results: (String, String),
+    },
+    /// Not checked, and why.
+    Unchecked(String),
+}
+
+impl Coverage {
+    /// As `ayu check --coverage` prints it after the position.
+    pub fn describe(&self) -> String {
+        let func = &self.func;
+        match &self.outcome {
+            Covered::Determined => format!("determined: the contract of '{func}' fixes its result"),
+            Covered::Open { args, results } => {
+                let args: Vec<String> = args.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+                let when = if args.is_empty() {
+                    String::new()
+                } else {
+                    format!(" when {}", args.join(", "))
+                };
+                format!(
+                    "open: the contract of '{func}' allows more than one result; e.g.{when}, both {} and {} meet it",
+                    results.0, results.1
+                )
+            }
+            Covered::Unchecked(why) => format!("not checked: '{func}': {why}"),
+        }
+    }
+
+    pub fn json(&self) -> String {
+        use crate::json::quote;
+        let pairs = |xs: &[(String, String)]| -> String {
+            let xs: Vec<String> = xs
+                .iter()
+                .map(|(n, v)| format!("{{\"name\":{},\"value\":{}}}", quote(n), quote(v)))
+                .collect();
+            format!("[{}]", xs.join(","))
+        };
+        let (outcome, extra) = match &self.outcome {
+            Covered::Determined => ("determined", String::new()),
+            Covered::Open { args, results } => (
+                "open",
+                format!(
+                    ",\"arguments\":{},\"results\":[{},{}]",
+                    pairs(args),
+                    quote(&results.0),
+                    quote(&results.1)
+                ),
+            ),
+            Covered::Unchecked(why) => ("unchecked", format!(",\"reason\":{}", quote(why))),
+        };
+        format!(
+            "{{\"function\":{},\"line\":{},\"col\":{},\"outcome\":{}{extra}}}",
+            quote(&self.func),
+            self.span.line,
+            self.span.col,
+            quote(outcome)
+        )
+    }
+}
+
+/// For each function with `ensures` (the prelude's aside), whether its
+/// contract alone decides its result: whether two different results can
+/// both meet every `ensures` for the same arguments, under `requires`. The
+/// body is not read: this measures the specification, not the code.
+pub fn coverage(prog: &TProgram) -> Result<Vec<Coverage>, String> {
+    let solver = std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string());
+    let types = RefCell::new(prog.types.clone());
+    let mut out: Vec<Coverage> = Vec::new();
+    for (fi, f) in prog.funcs.iter().enumerate() {
+        if f.closure || f.prelude || f.test.is_some() || f.ensures.is_empty() {
+            continue;
+        }
+        // Instances of a generic function share their contract.
+        if out.iter().any(|c| c.span == f.span) {
+            continue;
+        }
+        let mut cx = Cx::new(prog, fi, &types);
+        let outcome = match cx.contract_pair() {
+            Ok(query) => cx.solve_open(&solver, &query)?,
+            Err(why) => Covered::Unchecked(format!("the verifier does not handle {why} yet")),
+        };
+        let name = f.name.split('[').next().unwrap_or(&f.name).to_string();
+        out.push(Coverage {
+            func: name,
+            span: f.span,
+            outcome,
+        });
+    }
+    out.sort_by_key(|c| (c.span.file, c.span.line, c.span.col));
+    Ok(out)
+}
+
+/// How two versions of a pure function compare ([`relate`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Relation {
+    /// For every argument both versions accept (their `requires`), they
+    /// fail on the same arguments, and return the same result otherwise.
+    Same,
+    /// Arguments where they differ, and what each version does there: its
+    /// result, or `fails`.
+    Different {
+        args: Vec<(String, String)>,
+        old: String,
+        new: String,
+    },
+    Unchecked(String),
+}
+
+/// Compares function `fo` of `old` with `fnew` of `new`, which take the
+/// same parameter types and return the same type. Calls to functions of the
+/// same name are assumed to give the same results in both (each is
+/// compared on its own), so for recursion this is partial equivalence.
+/// `Int` is a mathematical integer here: whether either overflows is for
+/// `--verify`.
+pub fn relate(old: &TProgram, fo: usize, new: &TProgram, fnew: usize) -> Result<Relation, String> {
+    let solver = std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string());
+    let (to, tn) = (
+        RefCell::new(old.types.clone()),
+        RefCell::new(new.types.clone()),
+    );
+    let mut a = Cx::new(old, fo, &to);
+    a.prefix = "o_";
+    let mut b = Cx::new(new, fnew, &tn);
+    b.prefix = "n_";
+    let (ra, rb) = match (a.body_result(), b.body_result()) {
+        (Ok(ra), Ok(rb)) => (ra, rb),
+        (Err(why), _) | (_, Err(why)) => {
+            return Ok(Relation::Unchecked(format!(
+                "the verifier does not handle {why} yet"
+            )));
+        }
+    };
+    let (Some(sort), Some(ra), Some(rb)) = (a.sort(a.f.ret), ra, rb) else {
+        return Ok(Relation::Unchecked(
+            "its result is of a type the verifier does not model".into(),
+        ));
+    };
+    let ((da, shapes), (db, _)) = (a.datatypes(), b.datatypes());
+    let datatypes = match (da.is_empty(), db.is_empty()) {
+        (true, _) => db,
+        (_, true) => da,
+        _ if da == db => da,
+        _ => {
+            return Ok(Relation::Unchecked(
+                "the versions use different structs or enums".into(),
+            ));
+        }
+    };
+    let mut script = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
+    script += "(declare-sort Unit 0)\n(declare-const unit Unit)\n(declare-fun blen (String) Int)\n";
+    let opaque: BTreeSet<String> = a
+        .opaque
+        .borrow()
+        .iter()
+        .chain(b.opaque.borrow().iter())
+        .cloned()
+        .collect();
+    for sort in &opaque {
+        script += &format!("(declare-sort {sort} 0)\n");
+    }
+    script += &datatypes;
+    let mut seen = BTreeSet::new();
+    for d in a.decls.iter().chain(&b.decls) {
+        if seen.insert(d.clone()) {
+            script += d;
+            script.push('\n');
+        }
+    }
+    for fact in a.facts.iter().chain(&b.facts) {
+        script += &format!("(assert {fact})\n");
+    }
+    // The first assumptions are the `requires`; the rest say that no
+    // failure (a division by zero, a broken assertion or callee
+    // precondition) happened.
+    let (ka, kb) = (a.f.requires.len(), b.f.requires.len());
+    for r in a.assumptions[..ka].iter().chain(&b.assumptions[..kb]) {
+        script += &format!("(assert {r})\n");
+    }
+    let ok = |xs: &[String]| match xs {
+        [] => "true".to_string(),
+        [x] => x.clone(),
+        xs => format!("(and {})", xs.join(" ")),
+    };
+    script += &format!(
+        "(declare-const o_ok Bool)\n(declare-const n_ok Bool)\n(assert (= o_ok {}))\n(assert (= n_ok {}))\n",
+        ok(&a.assumptions[ka..]),
+        ok(&b.assumptions[kb..])
+    );
+    script += &format!(
+        "(declare-const o_res {sort})\n(declare-const n_res {sort})\n(assert (= o_res {ra}))\n(assert (= n_res {rb}))\n"
+    );
+    script += "(assert (not (and (= o_ok n_ok) (=> o_ok (= o_res n_res)))))\n(check-sat)\n";
+    let params: Vec<(String, String)> =
+        b.f.param_names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| b.env.contains_key(&(*i as u32)))
+            .map(|(i, n)| (n.clone(), format!("p{i}")))
+            .collect();
+    let mut wanted: Vec<&str> = params.iter().map(|(_, p)| p.as_str()).collect();
+    wanted.extend(["o_res", "n_res", "o_ok", "n_ok"]);
+    script += &format!("(get-value ({}))\n", wanted.join(" "));
+    if std::env::var_os("AYU_SMT_DUMP").is_some() {
+        eprintln!("; diff {}\n{script}", b.f.name);
+    }
+    let text = run_smt(&solver, &script)?;
+    let mut lines = text.lines();
+    Ok(match lines.next().map(str::trim) {
+        Some("unsat") => Relation::Same,
+        Some("sat") if a.approx || b.approx => Relation::Unchecked(
+            "they may differ, but the verifier only approximates some of the values (past a loop, or from an operation it does not compute), so the difference it found may not be real".into(),
+        ),
+        Some("sat") => {
+            let rest: String = lines.collect::<Vec<_>>().join(" ");
+            let value = |p: &str| value_of(&rest, p, &shapes);
+            let does = |ok: &str, res: &str| {
+                if value(ok) == "false" {
+                    "fails".to_string()
+                } else {
+                    format!("returns {}", value(res))
+                }
+            };
+            Relation::Different {
+                args: params.iter().map(|(n, p)| (n.clone(), value(p))).collect(),
+                old: does("o_ok", "o_res"),
+                new: does("n_ok", "n_res"),
+            }
+        }
+        Some("unknown") | Some("timeout") => {
+            Relation::Unchecked("the solver could not decide it in time".into())
+        }
+        _ => Relation::Unchecked(format!(
+            "the solver did not take it: {}",
+            text.lines().next().unwrap_or("").trim()
+        )),
+    })
+}
+
+/// Runs the solver on `script`: what it printed.
+fn run_smt(solver: &str, script: &str) -> Result<String, String> {
+    let mut child = Command::new(solver)
+        .args(["-in", "-smt2"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            format!("could not run the SMT solver `{solver}` ({e}); install Z3 (`brew install z3`, `apt install z3`) or set AYU_SMT")
+        })?;
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(script.as_bytes())
+        .map_err(|e| format!("writing to {solver}: {e}"))?;
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("running {solver}: {e}"))?;
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// A goal before solving: `assert (not goal)` under the function's facts.
 struct Pending {
     what: String,
@@ -282,6 +561,13 @@ struct Cx<'p> {
     overflow: bool,
     /// The uninterpreted sorts that stand for the types not modeled.
     opaque: RefCell<BTreeSet<String>>,
+    /// Starts the names of fresh constants, so that two versions of a
+    /// function can share one script ([`relate`]).
+    prefix: &'static str,
+    /// Some value was only approximated: an arbitrary value stands for it
+    /// (past a loop, say), so a model of the script may be one the program
+    /// cannot reach.
+    approx: bool,
 }
 
 const INT: &str = "Int";
@@ -367,6 +653,8 @@ impl<'p> Cx<'p> {
             in_contract: false,
             overflow: false,
             opaque: RefCell::new(BTreeSet::new()),
+            prefix: "",
+            approx: false,
         }
     }
 
@@ -508,6 +796,7 @@ impl<'p> Cx<'p> {
             }
             // A string's UTF-8 bytes: as many as its byte length.
             ArrayOp::FromString => {
+                self.approx = true;
                 let any = self.declare(&format!("(Array Int {elem_sort})"));
                 mk(byte_len(&a), any)
             }
@@ -640,18 +929,44 @@ impl<'p> Cx<'p> {
 
     fn declare(&mut self, sort: &str) -> String {
         self.fresh += 1;
-        let n = format!("v{}", self.fresh);
+        let n = format!("{}v{}", self.prefix, self.fresh);
         self.decls.push(format!("(declare-const {n} {sort})"));
         n
     }
 
-    /// An arbitrary value of the sort.
+    /// An arbitrary value of the sort, standing for one the verifier does
+    /// not compute.
     fn new_const(&mut self, sort: &str) -> String {
+        self.approx = true;
         let n = self.declare(sort);
         if let Some(b) = bounds(sort, &n) {
             self.facts.push(b);
         }
         n
+    }
+
+    /// The result of a deterministic operation the verifier does not
+    /// compute, as an uninterpreted function of its arguments (term, sort):
+    /// equal arguments give equal results, here and in the other version
+    /// of a function ([`relate`]).
+    fn op_value(&mut self, op: &str, args: &[(String, String)], sort: &str) -> String {
+        let sorts: Vec<&str> = args.iter().map(|(_, s)| s.as_str()).collect();
+        let name = format!("|op {op} : {} -> {sort}|", sorts.join(" ")).replace('\\', "_");
+        let decl = format!("(declare-fun {name} ({}) {sort})", sorts.join(" "));
+        if !self.decls.contains(&decl) {
+            self.decls.push(decl);
+        }
+        let term = if args.is_empty() {
+            name
+        } else {
+            let terms: Vec<&str> = args.iter().map(|(t, _)| t.as_str()).collect();
+            format!("({name} {})", terms.join(" "))
+        };
+        // What the operation returns is a value the program could make.
+        if let Some(b) = bounds(sort, &term) {
+            self.facts.push(b);
+        }
+        term
     }
 
     /// A constant equal to `term`, so that terms stay small.
@@ -662,6 +977,13 @@ impl<'p> Cx<'p> {
     }
 
     fn function(&mut self) -> Result<(), Unsupported> {
+        let result = self.body_result()?;
+        self.ensures_goals(result)
+    }
+
+    /// Declares the parameters, assumes `requires`, and translates the
+    /// body: its result (`None` for `()` and what is not modeled).
+    fn body_result(&mut self) -> Result<Option<String>, Unsupported> {
         let f = self.f;
         for (i, ty) in f.params.iter().enumerate() {
             if let Some(sort) = self.sort(*ty) {
@@ -694,6 +1016,12 @@ impl<'p> Cx<'p> {
                 (None, r) => r,
             };
         }
+        Ok(result)
+    }
+
+    /// The goals that each `ensures` holds of `result`.
+    fn ensures_goals(&mut self, result: Option<String>) -> Result<(), Unsupported> {
+        let f = self.f;
         if f.ensures.is_empty() {
             return Ok(());
         }
@@ -721,6 +1049,51 @@ impl<'p> Cx<'p> {
         }
         self.in_contract = false;
         Ok(())
+    }
+
+    /// For [`coverage`]: the parameters and `requires` as in [`Self::function`],
+    /// then two results that both meet every `ensures`. Returns the
+    /// assertion that they differ, and the two results' names.
+    fn contract_pair(&mut self) -> Result<(String, String, String), Unsupported> {
+        let f = self.f;
+        for (i, ty) in f.params.iter().enumerate() {
+            if let Some(sort) = self.sort(*ty) {
+                let n = format!("p{i}");
+                self.decls.push(format!("(declare-const {n} {sort})"));
+                if let Some(b) = bounds(&sort, &n) {
+                    self.facts.push(b);
+                }
+                self.env.insert(i as u32, n);
+            }
+        }
+        self.in_contract = true;
+        for (_, c) in &f.requires {
+            let t = self.clause(c, "true")?;
+            self.facts.push(t);
+        }
+        let sort = self
+            .sort(f.ret)
+            .ok_or("a result of a type it does not model")?;
+        let r = f.result_local.expect("ensures has a result local");
+        let mut results = Vec::new();
+        for name in ["r1", "r2"] {
+            self.decls.push(format!("(declare-const {name} {sort})"));
+            if let Some(b) = bounds(&sort, name) {
+                self.facts.push(b);
+            }
+            self.env.insert(r, name.to_string());
+            for (_, c) in &f.ensures {
+                let t = self.clause(c, "true")?;
+                self.facts.push(t);
+            }
+            results.push(name.to_string());
+        }
+        self.in_contract = false;
+        Ok((
+            "(not (= r1 r2))".to_string(),
+            results[0].clone(),
+            results[1].clone(),
+        ))
     }
 
     /// Translates `e`, evaluated when `pc` holds.
@@ -933,7 +1306,14 @@ impl<'p> Cx<'p> {
                         self.facts.push(format!("(= {} 5)", byte_len("\"false\"")));
                         format!("(ite {t} \"true\" \"false\")")
                     }
-                    // The digits of an `Int`: one to twenty bytes.
+                    // The digits of an `Int`: one to twenty bytes, the same
+                    // for the same number.
+                    Some(t) if x.ty == Types::INT => {
+                        let s = self.op_value("int to_string", &[(t, INT.into())], STRING);
+                        self.facts
+                            .push(format!("(and (<= 1 {0}) (<= {0} 20))", byte_len(&s)));
+                        s
+                    }
                     _ => {
                         let s = self.new_const(STRING);
                         self.facts
@@ -1258,7 +1638,18 @@ impl<'p> Cx<'p> {
             (S::EndsWith, Some(s), Some(p)) => format!("(str.suffixof {p} {s})"),
             _ => {
                 let sort = self.sort(*ty).ok_or("this string operation")?;
-                let r = self.new_const(&sort);
+                // The same operation on the same values gives the same
+                // result: a function of them, when they are all known.
+                let sorts: Vec<Option<String>> = args.iter().map(|a| self.sort(a.ty)).collect();
+                let known: Option<Vec<(String, String)>> = terms
+                    .iter()
+                    .zip(sorts)
+                    .map(|(t, s)| Some((t.clone()?, s?)))
+                    .collect();
+                let r = match known {
+                    Some(known) => self.op_value(&format!("str {op:?}"), &known, &sort),
+                    None => self.new_const(&sort),
+                };
                 let fact = match (op, arg(0), arg(1)) {
                     // A byte offset, or -1 when `p` is not in `s`.
                     (S::Find, Some(s), Some(p)) => Some(format!(
@@ -1518,7 +1909,25 @@ impl<'p> Cx<'p> {
         if sorts.len() != args.len() {
             return None;
         }
-        let n = format!("f{g}");
+        // Named by the callee and its contract, so that the two versions of
+        // a function in [`relate`] call the same one only if both versions
+        // of the callee promise the same (two different contracts assumed of
+        // one function could contradict each other, and prove anything).
+        let base = callee.name.split('[').next().unwrap_or(&callee.name);
+        let contract = self
+            .prog
+            .signatures
+            .iter()
+            .find(|s| s.name == base)
+            .map_or("", |s| s.signature.as_str());
+        let n = format!(
+            "|f {} : {} -> {sort} / {}|",
+            callee.name,
+            sorts.join(" "),
+            contract
+        )
+        .replace(['|', '\\'], "_");
+        let n = format!("|{}|", &n[1..n.len() - 1]);
         self.decls
             .push(format!("(declare-fun {n} ({}) {sort})", sorts.join(" ")));
         self.ufs.insert(g, n.clone());
@@ -1527,6 +1936,12 @@ impl<'p> Cx<'p> {
 
     /// Asks the solver whether the goal can fail.
     fn solve(&self, solver: &str, g: &Pending) -> Result<Outcome, String> {
+        self.run_solver(solver, g, &[])
+    }
+
+    /// Solves `g`; a counterexample gives the parameters' values, then those
+    /// of the constants named in `extra`.
+    fn run_solver(&self, solver: &str, g: &Pending, extra: &[String]) -> Result<Outcome, String> {
         let mut script = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
         let (datatypes, shapes) = self.datatypes();
         script +=
@@ -1557,6 +1972,7 @@ impl<'p> Cx<'p> {
                     || self.array_elem(ty).is_some()
             })
             .map(|(i, n)| (n.clone(), format!("p{i}")))
+            .chain(extra.iter().map(|c| (c.clone(), c.clone())))
             .collect();
         if !params.is_empty() {
             let names: Vec<&str> = params.iter().map(|(_, p)| p.as_str()).collect();
@@ -1604,6 +2020,36 @@ impl<'p> Cx<'p> {
                 text.lines().next().unwrap_or("").trim(),
                 String::from_utf8_lossy(&out.stderr).trim()
             )),
+        })
+    }
+
+    /// For [`coverage`]: whether the results of [`Self::contract_pair`] can
+    /// differ.
+    fn solve_open(
+        &self,
+        solver: &str,
+        (differ, r1, r2): &(String, String, String),
+    ) -> Result<Covered, String> {
+        let g = Pending {
+            what: "the contract decides the result".into(),
+            site: None,
+            span: self.f.span,
+            path: "true".into(),
+            goal: format!("(not {differ})"),
+            assumed: self.assumptions.len(),
+        };
+        let extra = [r1.clone(), r2.clone()];
+        Ok(match self.run_solver(solver, &g, &extra)? {
+            Outcome::Proved => Covered::Determined,
+            Outcome::Unchecked(why) => Covered::Unchecked(why),
+            Outcome::Refuted(mut values) => {
+                let b = values.pop().map(|(_, v)| v).unwrap_or_default();
+                let a = values.pop().map(|(_, v)| v).unwrap_or_default();
+                Covered::Open {
+                    args: values,
+                    results: (format!("result = {a}"), format!("result = {b}")),
+                }
+            }
         })
     }
 

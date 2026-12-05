@@ -208,3 +208,70 @@ pub fn exported(x: Int) -> Int
     let err = run("exported", -1).unwrap_err().to_string();
     assert!(err.contains("precondition failed"), "{err}");
 }
+
+/// `ayu check --coverage`: which contracts decide their function's result.
+#[test]
+fn coverage_finds_contracts_that_leave_the_result_open() {
+    if !has_z3() {
+        return;
+    }
+    use ayu::verify::{Covered, coverage};
+    let prog = ayu::check(
+        "
+fn abs(x: Int) -> Int
+  ensures result >= 0
+  ensures result == x || result == 0 - x
+= if x < 0 { 0 - x } else { x }
+
+fn weak_abs(x: Int) -> Int
+  ensures result >= 0
+= if x < 0 { 0 - x } else { x }
+
+fn is_pos(x: Int) -> Bool
+  ensures result == (x > 0)
+= x > 0
+
+fn half(n: Int) -> Int
+  requires n % 2 == 0
+  ensures result * 2 == n
+= n / 2
+
+fn id[T: Eq](x: T) -> T
+  ensures result == x
+= x
+
+pub fn main() -> Int = id(half(4)) + weak_abs(abs(1)) + if is_pos(1) { 1 } else { 0 }
+",
+    )
+    .unwrap();
+    let cs = coverage(&prog).unwrap();
+    let outcome = |f: &str| {
+        cs.iter()
+            .find(|c| c.func == f)
+            .map(|c| c.outcome.clone())
+            .unwrap_or_else(|| panic!("no {f} in {cs:?}"))
+    };
+    assert_eq!(outcome("abs"), Covered::Determined);
+    assert_eq!(outcome("is_pos"), Covered::Determined);
+    assert_eq!(outcome("half"), Covered::Determined);
+    assert_eq!(outcome("id"), Covered::Determined);
+    let Covered::Open { args, results } = outcome("weak_abs") else {
+        panic!("{cs:?}")
+    };
+    assert_eq!(args[0].0, "x");
+    assert_ne!(results.0, results.1);
+    // Functions without `ensures` are not listed.
+    assert!(cs.iter().all(|c| c.func != "main"));
+    let weak = cs.iter().find(|c| c.func == "weak_abs").unwrap();
+    assert!(
+        weak.describe().starts_with(
+            "open: the contract of 'weak_abs' allows more than one result; e.g. when x = "
+        ),
+        "{}",
+        weak.describe()
+    );
+    assert!(
+        weak.json()
+            .contains(r#""outcome":"open","arguments":[{"name":"x","#)
+    );
+}

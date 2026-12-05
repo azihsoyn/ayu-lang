@@ -76,6 +76,16 @@ pub fn json_with(
     result: &Result<TProgram, CompileError>,
     goals: Option<&Result<Vec<crate::verify::Goal>, String>>,
 ) -> String {
+    json_with_coverage(path, result, goals, None)
+}
+
+/// [`json_with`], and what `--coverage` found (`"coverage"`).
+pub fn json_with_coverage(
+    path: &str,
+    result: &Result<TProgram, CompileError>,
+    goals: Option<&Result<Vec<crate::verify::Goal>, String>>,
+    coverage: Option<&Result<Vec<crate::verify::Coverage>, String>>,
+) -> String {
     match result {
         Err(e) => format!(
             "{{\"file\":{},\"ok\":false,\"error\":{{\"line\":{},\"col\":{},\"message\":{}}}}}\n",
@@ -118,8 +128,16 @@ pub fn json_with(
                     )
                 }
             };
+            let coverage = match coverage {
+                None => String::new(),
+                Some(Err(e)) => format!(",\"coverage_error\":{}", quote(e)),
+                Some(Ok(cs)) => {
+                    let cs: Vec<String> = cs.iter().map(|c| c.json()).collect();
+                    format!(",\"coverage\":[{}]", cs.join(","))
+                }
+            };
             format!(
-                "{{\"file\":{},\"ok\":true,\"holes\":[{}]{verify}}}\n",
+                "{{\"file\":{},\"ok\":true,\"holes\":[{}]{verify}{coverage}}}\n",
                 quote(path),
                 holes.join(",")
             )

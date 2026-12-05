@@ -166,6 +166,10 @@ too, so `ensures result.len() == name.len() + 7` on `"hello, " + name` is proved
 are modeled exactly, and every `a.at(i)` and `a.set(i, x)` gets a goal that `i` is in
 range (`might fail: 'at' requires 0 <= index < len() (second), e.g. when a = []`).
 
+`ayu check --coverage` measures the contracts themselves: it finds the functions whose
+`ensures` leave the result open, with an example (`ensures result >= 0` allows both 0 and
+1 for `x = 0`), and counts those whose contract fully determines the result.
+
 `ayu lint` finds unused variables, parameters and functions, `var`s that could be `let`, and
 capabilities a function declares but does not use; `ayu lint --fix` fixes what it can. Two
 rules read performance from capabilities and types: `n-plus-one` (a `Net` call for each

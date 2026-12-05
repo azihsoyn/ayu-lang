@@ -20,8 +20,11 @@ usage:
                                                 (replay a recorded run, without the network)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
                                                 (run the program's `test` blocks)
-  ayu check <program> [--json] [--verify]       (type-check, and report typed holes;
-                                                 --verify proves contracts with Z3)
+  ayu check <program> [--json] [--verify] [--coverage]
+                                                (type-check, and report typed holes;
+                                                 --verify proves contracts with Z3;
+                                                 --coverage finds contracts that leave
+                                                 a function's result open)
   ayu caps <program>                            (capabilities of every function)
   ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
                                                  fixes; the program defaults to `.`)
@@ -277,11 +280,13 @@ fn real_main() -> Result<()> {
         Some("check") => {
             let mut json = false;
             let mut verify = false;
+            let mut coverage = false;
             let mut inputs = Vec::new();
             for a in &args[1..] {
                 match a.as_str() {
                     "--json" => json = true,
                     "--verify" => verify = true,
+                    "--coverage" => coverage = true,
                     _ => inputs.push(a),
                 }
             }
@@ -295,7 +300,19 @@ fn real_main() -> Result<()> {
                     (Ok(program), true) => Some(ayu::verify::verify(program)),
                     _ => None,
                 };
-                print!("{}", ayu::holes::json_with(input, &result, goals.as_ref()));
+                let covered = match (&result, coverage) {
+                    (Ok(program), true) => Some(ayu::verify::coverage(program)),
+                    _ => None,
+                };
+                print!(
+                    "{}",
+                    ayu::holes::json_with_coverage(
+                        input,
+                        &result,
+                        goals.as_ref(),
+                        covered.as_ref()
+                    )
+                );
                 let failed = match &goals {
                     Some(Ok(goals)) => goals
                         .iter()
@@ -318,6 +335,10 @@ fn real_main() -> Result<()> {
                 if failed > 0 {
                     bail!("{failed} contract goal(s) might not hold");
                 }
+            }
+            if coverage {
+                let covered = ayu::verify::coverage(&program).map_err(|e| anyhow::anyhow!(e))?;
+                report_coverage(&files, &covered);
             }
             if program.holes.is_empty() {
                 println!("{input}: ok");
@@ -827,6 +848,30 @@ fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
         println!("proved: {overflow} operation(s) do not overflow");
     }
     failed
+}
+
+/// What `ayu check --coverage` prints: the functions whose contract leaves
+/// their result open, or could not be checked, then a count.
+fn report_coverage(files: &[PathBuf], covered: &[ayu::verify::Coverage]) {
+    use ayu::verify::Covered;
+    let determined = covered
+        .iter()
+        .filter(|c| c.outcome == Covered::Determined)
+        .count();
+    for c in covered {
+        if c.outcome == Covered::Determined {
+            continue;
+        }
+        let at = match files.get(c.span.file as usize) {
+            Some(f) => format!("{}:{}:{}", f.display(), c.span.line, c.span.col),
+            None => format!("{}:{}", c.span.line, c.span.col),
+        };
+        println!("{at}: {}", c.describe());
+    }
+    println!(
+        "coverage: the contracts of {determined} of {} function(s) with `ensures` determine their result",
+        covered.len()
+    );
 }
 
 fn ayu_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<()> {

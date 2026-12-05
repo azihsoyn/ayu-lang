@@ -218,6 +218,116 @@ pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
     Ok(out)
 }
 
+/// Whether a function's contract decides its result (`ayu check
+/// --coverage`).
+#[derive(Debug, Clone)]
+pub struct Coverage {
+    pub func: String,
+    /// The function's declaration.
+    pub span: Span,
+    pub outcome: Covered,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Covered {
+    /// For any arguments that meet `requires`, one result at most meets
+    /// every `ensures`.
+    Determined,
+    /// Arguments, and two different results that both meet the contract.
+    Open {
+        args: Vec<(String, String)>,
+        results: (String, String),
+    },
+    /// Not checked, and why.
+    Unchecked(String),
+}
+
+impl Coverage {
+    /// As `ayu check --coverage` prints it after the position.
+    pub fn describe(&self) -> String {
+        let func = &self.func;
+        match &self.outcome {
+            Covered::Determined => format!("determined: the contract of '{func}' fixes its result"),
+            Covered::Open { args, results } => {
+                let args: Vec<String> = args.iter().map(|(n, v)| format!("{n} = {v}")).collect();
+                let when = if args.is_empty() {
+                    String::new()
+                } else {
+                    format!(" when {}", args.join(", "))
+                };
+                format!(
+                    "open: the contract of '{func}' allows more than one result; e.g.{when}, both {} and {} meet it",
+                    results.0, results.1
+                )
+            }
+            Covered::Unchecked(why) => format!("not checked: '{func}': {why}"),
+        }
+    }
+
+    pub fn json(&self) -> String {
+        use crate::json::quote;
+        let pairs = |xs: &[(String, String)]| -> String {
+            let xs: Vec<String> = xs
+                .iter()
+                .map(|(n, v)| format!("{{\"name\":{},\"value\":{}}}", quote(n), quote(v)))
+                .collect();
+            format!("[{}]", xs.join(","))
+        };
+        let (outcome, extra) = match &self.outcome {
+            Covered::Determined => ("determined", String::new()),
+            Covered::Open { args, results } => (
+                "open",
+                format!(
+                    ",\"arguments\":{},\"results\":[{},{}]",
+                    pairs(args),
+                    quote(&results.0),
+                    quote(&results.1)
+                ),
+            ),
+            Covered::Unchecked(why) => ("unchecked", format!(",\"reason\":{}", quote(why))),
+        };
+        format!(
+            "{{\"function\":{},\"line\":{},\"col\":{},\"outcome\":{}{extra}}}",
+            quote(&self.func),
+            self.span.line,
+            self.span.col,
+            quote(outcome)
+        )
+    }
+}
+
+/// For each function with `ensures` (the prelude's aside), whether its
+/// contract alone decides its result: whether two different results can
+/// both meet every `ensures` for the same arguments, under `requires`. The
+/// body is not read: this measures the specification, not the code.
+pub fn coverage(prog: &TProgram) -> Result<Vec<Coverage>, String> {
+    let solver = std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string());
+    let types = RefCell::new(prog.types.clone());
+    let mut out: Vec<Coverage> = Vec::new();
+    for (fi, f) in prog.funcs.iter().enumerate() {
+        if f.closure || f.prelude || f.test.is_some() || f.ensures.is_empty() {
+            continue;
+        }
+        // Instances of a generic function share their contract.
+        if out.iter().any(|c| c.span == f.span) {
+            continue;
+        }
+        let mut cx = Cx::new(prog, fi, &types);
+        let outcome = match cx.contract_pair() {
+            Ok(query) => cx.solve_open(&solver, &query)?,
+            Err(why) => Covered::Unchecked(format!("the verifier does not handle {why} yet")),
+        };
+        let name = f.name.split('[').next().unwrap_or(&f.name).to_string();
+        out.push(Coverage {
+            func: name,
+            span: f.span,
+            outcome,
+        });
+    }
+    out.sort_by_key(|c| (c.span.file, c.span.line, c.span.col));
+    Ok(out)
+}
+
 /// A goal before solving: `assert (not goal)` under the function's facts.
 struct Pending {
     what: String,
@@ -721,6 +831,51 @@ impl<'p> Cx<'p> {
         }
         self.in_contract = false;
         Ok(())
+    }
+
+    /// For [`coverage`]: the parameters and `requires` as in [`Self::function`],
+    /// then two results that both meet every `ensures`. Returns the
+    /// assertion that they differ, and the two results' names.
+    fn contract_pair(&mut self) -> Result<(String, String, String), Unsupported> {
+        let f = self.f;
+        for (i, ty) in f.params.iter().enumerate() {
+            if let Some(sort) = self.sort(*ty) {
+                let n = format!("p{i}");
+                self.decls.push(format!("(declare-const {n} {sort})"));
+                if let Some(b) = bounds(&sort, &n) {
+                    self.facts.push(b);
+                }
+                self.env.insert(i as u32, n);
+            }
+        }
+        self.in_contract = true;
+        for (_, c) in &f.requires {
+            let t = self.clause(c, "true")?;
+            self.facts.push(t);
+        }
+        let sort = self
+            .sort(f.ret)
+            .ok_or("a result of a type it does not model")?;
+        let r = f.result_local.expect("ensures has a result local");
+        let mut results = Vec::new();
+        for name in ["r1", "r2"] {
+            self.decls.push(format!("(declare-const {name} {sort})"));
+            if let Some(b) = bounds(&sort, name) {
+                self.facts.push(b);
+            }
+            self.env.insert(r, name.to_string());
+            for (_, c) in &f.ensures {
+                let t = self.clause(c, "true")?;
+                self.facts.push(t);
+            }
+            results.push(name.to_string());
+        }
+        self.in_contract = false;
+        Ok((
+            "(not (= r1 r2))".to_string(),
+            results[0].clone(),
+            results[1].clone(),
+        ))
     }
 
     /// Translates `e`, evaluated when `pc` holds.
@@ -1527,6 +1682,12 @@ impl<'p> Cx<'p> {
 
     /// Asks the solver whether the goal can fail.
     fn solve(&self, solver: &str, g: &Pending) -> Result<Outcome, String> {
+        self.run_solver(solver, g, &[])
+    }
+
+    /// Solves `g`; a counterexample gives the parameters' values, then those
+    /// of the constants named in `extra`.
+    fn run_solver(&self, solver: &str, g: &Pending, extra: &[String]) -> Result<Outcome, String> {
         let mut script = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
         let (datatypes, shapes) = self.datatypes();
         script +=
@@ -1557,6 +1718,7 @@ impl<'p> Cx<'p> {
                     || self.array_elem(ty).is_some()
             })
             .map(|(i, n)| (n.clone(), format!("p{i}")))
+            .chain(extra.iter().map(|c| (c.clone(), c.clone())))
             .collect();
         if !params.is_empty() {
             let names: Vec<&str> = params.iter().map(|(_, p)| p.as_str()).collect();
@@ -1604,6 +1766,36 @@ impl<'p> Cx<'p> {
                 text.lines().next().unwrap_or("").trim(),
                 String::from_utf8_lossy(&out.stderr).trim()
             )),
+        })
+    }
+
+    /// For [`coverage`]: whether the results of [`Self::contract_pair`] can
+    /// differ.
+    fn solve_open(
+        &self,
+        solver: &str,
+        (differ, r1, r2): &(String, String, String),
+    ) -> Result<Covered, String> {
+        let g = Pending {
+            what: "the contract decides the result".into(),
+            site: None,
+            span: self.f.span,
+            path: "true".into(),
+            goal: format!("(not {differ})"),
+            assumed: self.assumptions.len(),
+        };
+        let extra = [r1.clone(), r2.clone()];
+        Ok(match self.run_solver(solver, &g, &extra)? {
+            Outcome::Proved => Covered::Determined,
+            Outcome::Unchecked(why) => Covered::Unchecked(why),
+            Outcome::Refuted(mut values) => {
+                let b = values.pop().map(|(_, v)| v).unwrap_or_default();
+                let a = values.pop().map(|(_, v)| v).unwrap_or_default();
+                Covered::Open {
+                    args: values,
+                    results: (format!("result = {a}"), format!("result = {b}")),
+                }
+            }
         })
     }
 

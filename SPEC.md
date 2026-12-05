@@ -2316,6 +2316,10 @@ pub fn main() with Net, Spawn, Stdio {
   needs `Net`, `Spawn` and what the function has, and no more: a server that reads files
   says `with Fs` on its function and on `main`, and one that does not, does not have it.
   The error is why it could not listen, or why it stopped.
+  - `serve` listens on localhost: only this machine reaches it.
+    `http.serve_on(host, port, handle)` listens on an address of this machine, and
+    `"0.0.0.0"` is every one it has: what a server in a container needs to be reached
+    from outside. (`serve_on_with` is `serve_with` there.)
 - **A handler that fails is a 500, and the server goes on.** The handler runs in a task
   whose failure (a contract, an `assert`, a hole) is taken as a value (`try_join`, §8.2).
   - `http.serve_with(port, handle, on_failure)` says what to do then: `on_failure` is
@@ -2404,8 +2408,8 @@ pub fn main() with Net, Spawn, Stdio {
 
 - **Not yet**:
   - What is sent with a `GET` is its path only: the query is not read as `Req`.
-  - Also: more than one request to a connection, time limits on a slow sender, a limit
-    on the connections open at once, and the port of another machine than this one.
+  - Also: more than one request to a connection, time limits on a slow sender, and a
+    limit on the connections open at once.
 
 ## 14. Roadmap
 

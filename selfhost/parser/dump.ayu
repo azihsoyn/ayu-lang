@@ -63,8 +63,23 @@ pub fn dump_program(p: Program) -> String {
 }
 
 fn dump_struct(d: StructDecl) -> String {
-  let fields = list(d.fields, fn(f: Field) -> String { "(${f.name}${at(f.span)} ${dump_ty(f.ty)})" })
-  "(struct${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${fields})"
+  let fields = list(d.fields, fn(f: Field) -> String { "(${f.name}${at(f.span)} ${dump_ty(f.ty)} ${list(f.attrs, dump_attr)})" })
+  "(struct${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${fields} ${list(d.attrs, dump_attr)})"
+}
+
+fn dump_attr(a: Attribute) -> String {
+  let args = list(a.args, fn(x: AttrArg) -> String {
+    let value = opt(x.value, fn(v: AttrValue) -> String {
+      match v {
+        AStr(s) => "(str ${text(s)})",
+        AInt(n) => "(int ${n})",
+        AFloat(_) => "(float)",
+        ABool(b) => "(bool ${b})",
+      }
+    })
+    "(${x.name}${at(x.span)} ${value})"
+  })
+  "(@${a.name}${at(a.span)} ${args})"
 }
 
 fn dump_enum(d: EnumDecl) -> String {
@@ -73,9 +88,9 @@ fn dump_enum(d: EnumDecl) -> String {
       let (n, t) = f
       "(${opt(n, plain)} ${dump_ty(t)})"
     })
-    "(${v.name}${at(v.span)} ${fields})"
+    "(${v.name}${at(v.span)} ${fields} ${list(v.attrs, dump_attr)})"
   })
-  "(enum${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${variants})"
+  "(enum${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.derives, name)} ${variants} ${list(d.attrs, dump_attr)})"
 }
 
 fn dump_owner(o: Owner) -> String =
@@ -85,7 +100,7 @@ fn dump_fn(f: FnDecl) -> String {
   let bounds = list(f.bounds, fn(b: List[Name]) -> String { list(b, name) })
   let params = list(f.params, fn(p: Param) -> String { "(${p.name}${at(p.span)} ${dump_ty(p.ty)})" })
   let header = "${f.name} ${opt(f.owner, dump_owner)} ${f.public} ${list(f.generics, plain)} ${bounds} ${list(f.effect_params, plain)} ${params}"
-  let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test, text)} ${list(f.allow, plain)}"
+  let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test, text)} ${list(f.attrs, dump_attr)}"
   "(fn${at(f.span)} ${header} ${rest} ${dump_expr(f.body)})"
 }
 

@@ -44,12 +44,14 @@ pub struct StructDecl {
   // `derives Eq, Show`: traits to implement from the fields.
   derives: List[Name]
   fields: List[Field]
+  attrs: List[Attribute]
   span: Span
 }
 
 pub struct Field {
   name: String
   ty: TypeExpr
+  attrs: List[Attribute]
   span: Span
 }
 
@@ -59,6 +61,7 @@ pub struct EnumDecl {
   generics: List[String]
   derives: List[Name]
   variants: List[Variant]
+  attrs: List[Attribute]
   span: Span
 }
 
@@ -66,7 +69,35 @@ pub struct Variant {
   name: String
   // Payload fields; a name is optional, and documentation only.
   fields: List[(Option[String], TypeExpr)]
+  attrs: List[Attribute]
   span: Span
+}
+
+// `@json(name: "created_at")`, on its own line before a declaration. The
+// parser checks that the attribute exists, that it may stand where it does,
+// and that no argument is given twice; what the arguments mean is up to what
+// reads them.
+pub struct Attribute {
+  // `json`, without the `@`
+  name: String
+  args: List[AttrArg]
+  // the `@`
+  span: Span
+}
+
+// `strict`, or `name: "created_at"`; the span is the name's.
+pub struct AttrArg {
+  name: String
+  value: Option[AttrValue]
+  span: Span
+}
+
+pub enum AttrValue {
+  AStr(String)
+  AInt(Int)
+  // The literal's text, as for `EFloat`.
+  AFloat(String)
+  ABool(Bool)
 }
 
 // `trait Show { fn to_string(self) -> String }`. Each method is a function
@@ -120,8 +151,8 @@ pub struct FnDecl {
   contracts: List[Contract]
   // For `test "name" { ... }`: the test's name.
   test: Option[String]
-  // The lint rules `@allow(...)` turns off.
-  allow: List[String]
+  // `@allow(rule, ...)`, the lint rules it turns off.
+  attrs: List[Attribute]
   body: Expr
   span: Span
 }

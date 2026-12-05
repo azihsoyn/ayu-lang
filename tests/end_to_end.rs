@@ -318,12 +318,51 @@ fn syntax_errors_have_positions() {
     assert!(compile_err("fn f() { ` }").contains("unexpected character '`'"));
     let err = compile_err("@allow(x)\nstruct S { a: Int }");
     assert!(err.contains("`@allow` goes before a function"), "{err}");
-    let err = compile_err("@deny(x)\nfn f() {}");
-    assert!(
-        err.contains("the only attribute is `@allow(rule, ...)`"),
-        "{err}"
-    );
     assert!(compile_err("fn f() { let x = 1 let y = 2 }").contains("expected a new line or ';'"));
+}
+
+/// Attributes (SPEC §4): a fixed set, each in the places it may stand, and
+/// nothing about them ignored.
+#[test]
+fn attributes_are_checked_where_they_stand() {
+    let json = "import \"std/json\"\n";
+    let ok = format!(
+        "{json}@json(strict)\npub struct T derives Json {{\n  @json(name: \"created_at\")\n  created: String\n}}\nenum S derives Json {{\n  @json(name: \"in_progress\")\n  InProgress\n}}\nstruct P {{}}\nimpl P {{\n  @allow(unused_variable)\n  fn f(self) -> Int = 1\n}}\npub fn main() {{}}"
+    );
+    compile(&ok).unwrap_or_else(|e| panic!("{e}"));
+    for (src, want) in [
+        (
+            "@deny(x)\nfn f() {}",
+            "1:1: unknown attribute '@deny'; the attributes are @allow and @json",
+        ),
+        (
+            "@json(strict)\nfn f() {}",
+            "1:1: `@json` goes before a type that derives Json, or one of its fields or constructors",
+        ),
+        (
+            "struct P {\n  @json(name: \"a\")\n  x: Int\n}",
+            "2:3: `@json` is read by `derives Json`, which 'P' does not have",
+        ),
+        (
+            "@json(a, b, a) struct P {}",
+            "1:13: 'a' is given twice in `@json`",
+        ),
+        (
+            "@allow(a: 1) fn f() {}",
+            "1:8: `@allow` takes lint rule names, such as `@allow(unused_variable)`",
+        ),
+        (
+            "@json(a: x) struct P {}",
+            "1:10: expected a value: a string, an integer, a float, true or false, found 'x'",
+        ),
+        (
+            "struct P {}\nimpl P {\n  @json(x)\n  fn f(self) = 1\n}",
+            "3:3: `@json` goes before a type",
+        ),
+    ] {
+        let err = compile_err(src);
+        assert!(err.contains(want), "{src}: {err}");
+    }
 }
 
 // ------------------------------------------------------------- runtime

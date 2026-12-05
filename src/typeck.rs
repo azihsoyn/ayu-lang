@@ -2383,7 +2383,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 .is_empty()
                 .then_some(self.used_effects),
             method: self.decl.owner.is_some(),
-            allow: self.decl.allow.clone(),
+            allow: self.decl.allowed().map(String::from).collect(),
             prelude: self.decl.prelude,
             ret: self.cur.ret,
             effects: self.effects,

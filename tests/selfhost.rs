@@ -240,15 +240,22 @@ fn dump_item(item: &Item) -> String {
         Item::Fn(f) => dump_fn(f),
         Item::Struct(d) => {
             let fields = list(&d.fields, |f| {
-                format!("({}{} {})", f.name, at(f.span), dump_ty(&f.ty))
+                format!(
+                    "({}{} {} {})",
+                    f.name,
+                    at(f.span),
+                    dump_ty(&f.ty),
+                    list(&f.attrs, dump_attr)
+                )
             });
             format!(
-                "(struct{} {} {} {} {} {fields})",
+                "(struct{} {} {} {} {} {fields} {})",
                 at(d.span),
                 d.name,
                 d.public,
                 list(&d.generics, String::clone),
-                list(&d.derives, name)
+                list(&d.derives, name),
+                list(&d.attrs, dump_attr)
             )
         }
         Item::Enum(d) => {
@@ -256,15 +263,21 @@ fn dump_item(item: &Item) -> String {
                 let fields = list(&v.fields, |(n, t)| {
                     format!("({} {})", opt(n.as_ref(), String::clone), dump_ty(t))
                 });
-                format!("({}{} {fields})", v.name, at(v.span))
+                format!(
+                    "({}{} {fields} {})",
+                    v.name,
+                    at(v.span),
+                    list(&v.attrs, dump_attr)
+                )
             });
             format!(
-                "(enum{} {} {} {} {} {variants})",
+                "(enum{} {} {} {} {} {variants} {})",
                 at(d.span),
                 d.name,
                 d.public,
                 list(&d.generics, String::clone),
-                list(&d.derives, name)
+                list(&d.derives, name),
+                list(&d.attrs, dump_attr)
             )
         }
         Item::Trait(d) => format!(
@@ -283,6 +296,20 @@ fn dump_item(item: &Item) -> String {
             dump_ty(&d.self_ty)
         ),
     }
+}
+
+fn dump_attr(a: &Attribute) -> String {
+    let args = list(&a.args, |x| {
+        let value = opt(x.value.as_ref(), |v| match v {
+            AttrValue::Str(s) => format!("(str {})", text(s)),
+            AttrValue::Int(n) => format!("(int {n})"),
+            // As for a float expression: the Ayu parser keeps the text.
+            AttrValue::Float(_) => "(float)".to_string(),
+            AttrValue::Bool(b) => format!("(bool {b})"),
+        });
+        format!("({}{} {value})", x.name, at(x.span))
+    });
+    format!("(@{}{} {args})", a.name, at(a.span))
 }
 
 fn dump_owner(o: &Owner) -> String {
@@ -361,7 +388,7 @@ fn dump_fn(f: &FnDecl) -> String {
         list(&f.effects, name),
         list(&f.contracts, dump_contract),
         opt(f.test.as_ref(), |t| text(t)),
-        list(&f.allow, String::clone),
+        list(&f.attrs, dump_attr),
         dump_expr(&f.body),
     )
 }
@@ -670,6 +697,47 @@ fn parser_agrees_on_edge_cases() {
         "@allow(x) struct P {}",
         "@allow(x) impl P {}",
         "@allow(x) trait T {}",
+        // attributes
+        "@json(strict)\nstruct T derives Json {\n  id: Int\n  @json(name: \"created_at\")\n  created: String\n}",
+        "enum S derives Json {\n  @json(name: \"in_progress\", n: 1, x: 1.5, y: true, z: false)\n  InProgress\n  Done\n}",
+        "pub struct P derives Json { @json(a) x: Int, @json(b) y: Int }",
+        "@json(strict) pub enum E derives Eq, Json { A }",
+        "@allow(unused_variable)\npub fn f() = 1",
+        "@allow(x) test \"t\" {}",
+        "struct P {}\nimpl P {\n  @allow(x)\n  fn f(self) = 1\n}",
+        "trait T {\n  @allow(x)\n  fn f(self) -> Int\n}",
+        "@foo(x) fn f() = 1",
+        "@Foo(x) fn f() = 1",
+        "@ fn f() = 1",
+        "@json fn f() = 1",
+        "@json() struct P derives Json {}",
+        "@json(1) struct P derives Json {}",
+        "@json(a,) struct P derives Json {}",
+        "@json(a b) struct P derives Json {}",
+        "@json(a: x) struct P derives Json {}",
+        "@json(a: -1) struct P derives Json {}",
+        "@json(a: \"x${1}\") struct P derives Json {}",
+        "@json(a, b, a) struct P derives Json {}",
+        "@json(a: 1, a) struct P derives Json {}",
+        "@allow(a: 1) fn f() = 1",
+        "@allow(a, a) fn f() = 1",
+        "@json(strict) fn f() = 1",
+        "@json(strict) struct P { x: Int }",
+        "struct P { @json(name: \"a\") x: Int }",
+        "enum E derives Eq { @json(name: \"a\") A }",
+        "@allow(x) enum E { A }",
+        "struct P derives Json { @allow(x) x: Int }",
+        "enum E derives Json { @allow(x) A }",
+        "@json(strict) impl P {}",
+        "@json(strict) trait T {}",
+        "struct P {}\nimpl P {\n  @json(x)\n  fn f(self) = 1\n}",
+        "trait T {\n  @json(x)\n  fn f(self) -> Int\n}",
+        "@json(x) struct P derives Json { @json(name: 1) x: Int\n  @json(y) }",
+        "@json(x) @json(y) struct P derives Json {}",
+        "@allow(x) struct P derives Json { @json(a, a) x: Int }",
+        "@json(x) pub fn f() = 1",
+        "@json(x) import \"a\"",
+        "@allow(x)",
         "pub impl P {}",
         "pub let x = 1",
         // imports and packages

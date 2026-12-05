@@ -286,7 +286,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
 - *(later)* Trait objects; supertraits; associated types; `Hash`.
 
-**Attributes** *(planned; today only `@allow`, before a function)*. An attribute says
+**Attributes** *(implemented, except what `@json` says, which `derives Json` does not read
+yet: §13.6)*. An attribute says
 something about the declaration that follows it, for the compiler or for a derive to read:
 
 ```
@@ -1349,7 +1350,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 - Built-in rules have stable codes and short names, such as `L0001 unused-variable`. Each
   rule has a default severity, and many come with an automatic fix (`lint --fix`).
 - A finding can be suppressed at the item it applies to with `@allow(unused_variable)`,
-  on the line before a function. The suppression must name the rule: an unknown name is
+  on the line before a function or a method. The suppression must name the rule: an unknown name is
   an error, so a typo cannot silently suppress nothing.
 - Rules, severities and plugins are configured in the project manifest (§12.5). A level is
   `"allow"`, `"warn"` or `"deny"`; a `deny` finding makes `ayu lint` fail. Names of rules

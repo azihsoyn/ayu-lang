@@ -48,6 +48,8 @@ impl Types {
     pub const CONN: Ty = Ty(6);
     pub const FLOAT: Ty = Ty(7);
     pub const CHAR: Ty = Ty(8);
+    /// The built-in `Bytes` (ADT 7 in the type checker).
+    pub const BYTES: Ty = Ty(9);
 
     pub fn new() -> Self {
         let mut t = Types {
@@ -64,6 +66,7 @@ impl Types {
             TyKind::Adt(4, Vec::new()),
             TyKind::Float,
             TyKind::Char,
+            TyKind::Adt(7, Vec::new()),
         ] {
             t.intern(k);
         }

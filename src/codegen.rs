@@ -2641,6 +2641,29 @@ impl Ctx<'_> {
                     .i32_store(mem(STR_LEN, 2));
                 s.local_get(text);
             }
+            TExprKind::Call(Callee::Builtin(Builtin::ReadBytes), args) => {
+                // As `read`, into a `Bytes` the guest allocates with room
+                // for `READ_CAP` bytes.
+                let conn = self.rc_scratch + 1;
+                let bytes = self.rc_scratch;
+                self.expr(s, &args[0]);
+                s.local_set(conn);
+                s.i32_const((ARR_SLOTS + READ_CAP) as i32)
+                    .call(self.alloc_index)
+                    .local_set(bytes);
+                s.local_get(bytes)
+                    .i32_const(READ_CAP as i32)
+                    .i32_store(mem(ARR_CAP, 2));
+                s.local_get(bytes)
+                    .local_get(conn)
+                    .local_get(bytes)
+                    .i32_const(ARR_SLOTS as i32)
+                    .i32_add()
+                    .i32_const(READ_CAP as i32)
+                    .call(self.func_index(Callee::Builtin(Builtin::ReadBytes)))
+                    .i32_store(mem(ARR_LEN, 2));
+                s.local_get(bytes);
+            }
             TExprKind::Call(Callee::Builtin(b), args) if b.takes() => {
                 // The host holds a string of `n` bytes: allocate it, and the
                 // host copies the bytes in.

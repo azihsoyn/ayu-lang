@@ -107,6 +107,12 @@ pub enum Builtin {
     Read,
     /// `conn.write(text)`
     Write,
+    /// `conn.read_bytes()`: up to `READ_CAP` bytes as they came; empty at the end.
+    ReadBytes,
+    /// `conn.write_bytes(bytes)`
+    WriteBytes,
+    /// `listen_on(host, port)`: a TCP listener on the given address.
+    ListenOn,
     /// `conn.close()`
     Close,
     /// Whether this thread's last `Net` call failed (for building `Err`).
@@ -171,10 +177,13 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 31] = [
+    pub const ALL: [Builtin; 34] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
+        Builtin::ListenOn,
+        Builtin::ReadBytes,
+        Builtin::WriteBytes,
         Builtin::Accept,
         Builtin::Port,
         Builtin::CloseListener,
@@ -216,6 +225,9 @@ impl Builtin {
             Builtin::CloseListener => "close_listener",
             Builtin::Read => "read",
             Builtin::Write => "write",
+            Builtin::ReadBytes => "read_bytes",
+            Builtin::WriteBytes => "write_bytes",
+            Builtin::ListenOn => "listen_on",
             Builtin::Close => "close",
             Builtin::NetFailed => "failed",
             Builtin::NetError => "error",
@@ -250,6 +262,7 @@ impl Builtin {
     /// its references and drops them after the call.
     pub fn borrows(self) -> bool {
         matches!(self.effect(), Effect::Dom | Effect::Env | Effect::Fs)
+            || matches!(self, Builtin::WriteBytes | Builtin::ListenOn)
     }
 
     /// Whether the call may fail: the type checker wraps its result in a
@@ -257,7 +270,13 @@ impl Builtin {
     pub fn fallible(self) -> bool {
         matches!(
             self,
-            Builtin::Listen | Builtin::Accept | Builtin::Read | Builtin::Write
+            Builtin::Listen
+                | Builtin::ListenOn
+                | Builtin::Accept
+                | Builtin::Read
+                | Builtin::Write
+                | Builtin::ReadBytes
+                | Builtin::WriteBytes
         )
     }
 
@@ -265,8 +284,12 @@ impl Builtin {
     pub fn receiver(self) -> Option<Ty> {
         match self {
             Builtin::Accept | Builtin::Port | Builtin::CloseListener => Some(Types::LISTENER),
-            Builtin::Read | Builtin::Write | Builtin::Close => Some(Types::CONN),
-            Builtin::Print | Builtin::PrintStr | Builtin::Listen => None,
+            Builtin::Read
+            | Builtin::Write
+            | Builtin::ReadBytes
+            | Builtin::WriteBytes
+            | Builtin::Close => Some(Types::CONN),
+            Builtin::Print | Builtin::PrintStr | Builtin::Listen | Builtin::ListenOn => None,
             // Not callable from source: a receiver no value has.
             Builtin::NetFailed | Builtin::NetError => Some(Types::NEVER),
             _ => None,
@@ -278,7 +301,9 @@ impl Builtin {
     /// allocated. (i32 values are written as `Bool`.)
     pub fn import_sig(self) -> (Vec<Ty>, Ty) {
         match self {
-            Builtin::Read => (vec![Types::CONN, Types::BOOL, Types::BOOL], Types::BOOL),
+            Builtin::Read | Builtin::ReadBytes => {
+                (vec![Types::CONN, Types::BOOL, Types::BOOL], Types::BOOL)
+            }
             Builtin::NetError | Builtin::DomValue => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
             // `take(buffer, length)`
             Builtin::EnvTake | Builtin::FsTake => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
@@ -319,6 +344,9 @@ impl Builtin {
             Builtin::Print => vec![Types::INT],
             Builtin::PrintStr => vec![Types::STRING],
             Builtin::Listen => vec![Types::INT],
+            Builtin::ListenOn => vec![Types::STRING, Types::INT],
+            Builtin::ReadBytes => vec![Types::CONN],
+            Builtin::WriteBytes => vec![Types::CONN, Types::BYTES],
             Builtin::Accept | Builtin::Port | Builtin::CloseListener => vec![Types::LISTENER],
             Builtin::Read | Builtin::Close => vec![Types::CONN],
             Builtin::Write => vec![Types::CONN, Types::STRING],
@@ -347,8 +375,10 @@ impl Builtin {
             | Builtin::PrintStr
             | Builtin::CloseListener
             | Builtin::Write
+            | Builtin::WriteBytes
             | Builtin::Close => Types::UNIT,
-            Builtin::Listen => Types::LISTENER,
+            Builtin::Listen | Builtin::ListenOn => Types::LISTENER,
+            Builtin::ReadBytes => Types::BYTES,
             Builtin::Accept => Types::CONN,
             Builtin::Port => Types::INT,
             Builtin::Read | Builtin::NetError | Builtin::DomValue => Types::STRING,

@@ -525,7 +525,8 @@ Rules:
   - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`.
   - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
     `random_float()`.
-  - `Net`: TCP on localhost (`listen`, `accept`, `read`, `write`).
+  - `Net`: TCP (`listen` on localhost, `listen_on` on any address, `accept`, `read`,
+    `write`, `read_bytes`, `write_bytes`).
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
   - These are prelude functions over builtins that leave a string of any length with the
@@ -857,10 +858,16 @@ fn handle(conn: http.Conn) with Net { // no Spawn: leaves nothing running
 
 Today's built-in TCP layer runs the same shape without the `http` package
 (`examples/echo.ayu`, and `examples/http.ayu`, which parses requests and routes them with
-string patterns): `listen(port)`, `server.accept()`, `conn.read()`, `conn.write(text)`
-and `close()`, imported from `ayu:net`. `listen`, `accept`, `read` and `write` return
-`Result[_, String]` with the host's message (`listen on port 8080: Address already in
-use`), so a task can pass an error on with `?` and end without stopping the server. The
+string patterns): `listen(port)` (on localhost) or `listen_on(host, port)` (`"0.0.0.0"`
+for every interface), `server.accept()`, `conn.read()`, `conn.write(text)`,
+`conn.read_bytes()`, `conn.write_bytes(bytes)` and `close()`, imported from `ayu:net`.
+`read` gives UTF-8 text and never ends inside a character: a character cut off at the
+end of what arrived waits for the next `read`, and bytes that are not UTF-8 are an error
+(they are left for `read_bytes`). `read_bytes` gives the bytes as they came, as `Bytes`.
+Both give at most 4 KiB, and nothing at the end of input. Every call but `close`
+returns `Result[_, String]` with the host's message (`listen on 127.0.0.1:8080: Address
+already in use`), so a task can pass an error on with `?` and end without stopping the
+server. The
 host keeps the error of each thread's last call; the guest asks for it (`failed()`,
 `error(buffer, capacity)`) to build the `Err`. A typed `NetError` comes with traits.
 

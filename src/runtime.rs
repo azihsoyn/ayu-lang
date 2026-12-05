@@ -66,12 +66,24 @@ fn read_string(
     memory: Option<wasmtime::Extern>,
     ptr: i64,
 ) -> Option<String> {
+    let bytes = read_object(caller, memory, ptr, 4)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Reads the bytes of an object at `ptr` whose length is at `[0]` and whose
+/// bytes start at `[start]`: 4 for a string, 8 for `Bytes`.
+fn read_object(
+    caller: &mut impl wasmtime::AsContextMut,
+    memory: Option<wasmtime::Extern>,
+    ptr: i64,
+    start: usize,
+) -> Option<Vec<u8>> {
     let ptr = usize::try_from(ptr).ok()?;
     let bytes: Vec<u8> = match memory? {
         wasmtime::Extern::Memory(m) => {
             let data = m.data(&*caller);
             let len = u32::from_le_bytes(data.get(ptr..ptr + 4)?.try_into().ok()?) as usize;
-            data.get(ptr + 4..ptr + 4 + len)?.to_vec()
+            data.get(ptr + start..ptr + start + len)?.to_vec()
         }
         wasmtime::Extern::SharedMemory(m) => {
             let data = m.data();
@@ -81,13 +93,13 @@ fn read_string(
             let len =
                 u32::from_le_bytes([cell(ptr)?, cell(ptr + 1)?, cell(ptr + 2)?, cell(ptr + 3)?])
                     as usize;
-            (ptr + 4..ptr + 4 + len)
+            (ptr + start..ptr + start + len)
                 .map(cell)
                 .collect::<Option<Vec<u8>>>()?
         }
         _ => return None,
     };
-    Some(String::from_utf8_lossy(&bytes).into_owned())
+    Some(bytes)
 }
 
 /// Host state: everything the program printed, in order, and the trace.
@@ -838,6 +850,9 @@ struct Sockets {
     next: i32,
     listeners: HashMap<i32, TcpListener>,
     conns: HashMap<i32, TcpStream>,
+    /// Bytes read from a connection but not handed out yet: the start of a
+    /// character that `read` will finish.
+    pending: HashMap<i32, Vec<u8>>,
 }
 
 static SOCKETS: LazyLock<Mutex<Sockets>> = LazyLock::new(Mutex::default);
@@ -860,6 +875,62 @@ impl Sockets {
         c.try_clone().map_err(|e| err!("{e}"))
     }
 
+    /// Reads from connection `h`: the bytes left over from the last call
+    /// first, then at most what fills `cap`. Also says how many bytes came
+    /// from the connection now (0 at the end of input).
+    fn read(h: i32, cap: usize) -> Result<(Vec<u8>, usize), String> {
+        let mut bytes = SOCKETS
+            .lock()
+            .unwrap()
+            .pending
+            .remove(&h)
+            .unwrap_or_default();
+        let start = bytes.len();
+        if start >= cap {
+            return Ok((bytes, 0));
+        }
+        let mut conn = Sockets::conn(h).map_err(|e| e.to_string())?;
+        bytes.resize(cap, 0);
+        let n = conn
+            .read(&mut bytes[start..])
+            .map_err(|err| format!("read: {err}"))?;
+        bytes.truncate(start + n);
+        Ok((bytes, n))
+    }
+
+    /// `conn.read()`: UTF-8 text, never part of a character. A character cut
+    /// off at the end waits for the next call. `""` at the end of input.
+    /// `conn.read_bytes()`: whatever came, after what `read` left.
+    fn read_bytes(h: i32, cap: usize) -> Result<Vec<u8>, String> {
+        Sockets::read(h, cap).map(|(bytes, _)| bytes)
+    }
+
+    fn read_text(h: i32, cap: usize) -> Result<Vec<u8>, String> {
+        loop {
+            let (mut bytes, n) = Sockets::read(h, cap)?;
+            match std::str::from_utf8(&bytes) {
+                Ok(_) => return Ok(bytes),
+                // A character cut off at the end: keep it for the next call.
+                Err(e) if e.error_len().is_none() && (n > 0 || e.valid_up_to() > 0) => {
+                    let rest = bytes.split_off(e.valid_up_to());
+                    SOCKETS.lock().unwrap().pending.insert(h, rest);
+                    if !bytes.is_empty() {
+                        return Ok(bytes);
+                    }
+                    // Nothing whole yet: read on.
+                }
+                Err(_) => {
+                    // Left for `read_bytes`.
+                    SOCKETS.lock().unwrap().pending.insert(h, bytes);
+                    return Err(
+                        "read: the connection sent bytes that are not UTF-8 text; use read_bytes()"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+    }
+
     fn listener(h: i32) -> wasmtime::Result<TcpListener> {
         let table = SOCKETS.lock().unwrap();
         let l = table
@@ -868,6 +939,20 @@ impl Sockets {
             .ok_or_else(|| err!("use of a closed listener"))?;
         l.try_clone().map_err(|e| err!("{e}"))
     }
+}
+
+/// `listen(port)` (on localhost) and `listen_on(host, port)`: a listener's handle.
+fn listen_at(host: &str, port: i64) -> Outcome {
+    outcome((|| {
+        let port = u16::try_from(port).map_err(|_| format!("bad port {port}"))?;
+        let l = TcpListener::bind((host, port))
+            .map_err(|err| format!("listen on {host}:{port}: {err}"))?;
+        let mut table = SOCKETS.lock().unwrap();
+        table.next += 1;
+        let h = table.next;
+        table.listeners.insert(h, l);
+        Ok(h as i64)
+    })())
 }
 
 /// Copies `bytes` into linear memory at `ptr`.
@@ -1209,18 +1294,19 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             m,
             "listen",
             |mut caller: Caller<'_, Host>, port: i64| -> wasmtime::Result<i32> {
-                let o = net_call(&mut caller, "listen", || {
-                    outcome((|| {
-                        let port = u16::try_from(port).map_err(|_| format!("bad port {port}"))?;
-                        let l = TcpListener::bind(("127.0.0.1", port))
-                            .map_err(|err| format!("listen on port {port}: {err}"))?;
-                        let mut table = SOCKETS.lock().unwrap();
-                        table.next += 1;
-                        let h = table.next;
-                        table.listeners.insert(h, l);
-                        Ok(h as i64)
-                    })())
-                })?;
+                let o = net_call(&mut caller, "listen", || listen_at("127.0.0.1", port))?;
+                Ok(o.ret as i32)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "listen_on",
+            |mut caller: Caller<'_, Host>, host: i32, port: i64| -> wasmtime::Result<i32> {
+                let memory = caller.get_export("memory");
+                let host = read_string(&mut caller, memory, host as u32 as i64).unwrap_or_default();
+                let o = net_call(&mut caller, "listen_on", || listen_at(&host, port))?;
                 Ok(o.ret as i32)
             },
         )
@@ -1274,17 +1360,30 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             "read",
             |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
                 let o = net_call(&mut caller, "read", || {
-                    let mut bytes = vec![0; cap.max(0) as usize];
-                    let r = Sockets::conn(c)
-                        .map_err(|e| e.to_string())
-                        .and_then(|mut conn| {
-                            conn.read(&mut bytes).map_err(|err| format!("read: {err}"))
-                        });
-                    let n = r.as_ref().copied().unwrap_or(0);
-                    bytes.truncate(n);
+                    let r = Sockets::read_text(c, cap.max(0) as usize);
                     Outcome {
-                        ret: n as i64,
-                        bytes,
+                        ret: r.as_ref().map_or(0, |b| b.len() as i64),
+                        bytes: r.as_ref().cloned().unwrap_or_default(),
+                        error: r.err(),
+                    }
+                })?;
+                let n = o.bytes.len().min(cap.max(0) as usize);
+                let memory = caller.get_export("memory");
+                write_bytes(&mut caller, memory, buf as u32 as usize, &o.bytes[..n])?;
+                Ok(n as i32)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "read_bytes",
+            |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
+                let o = net_call(&mut caller, "read_bytes", || {
+                    let r = Sockets::read_bytes(c, cap.max(0) as usize);
+                    Outcome {
+                        ret: r.as_ref().map_or(0, |b| b.len() as i64),
+                        bytes: r.as_ref().cloned().unwrap_or_default(),
                         error: r.err(),
                     }
                 })?;
@@ -1308,6 +1407,29 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
                             .map_err(|e| e.to_string())
                             .and_then(|mut conn| {
                                 conn.write_all(text.as_bytes())
+                                    .map_err(|err| format!("write: {err}"))
+                            })
+                            .map(|()| 0),
+                    )
+                })?;
+                Ok(())
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "write_bytes",
+            |mut caller: Caller<'_, Host>, c: i32, ptr: i32| -> wasmtime::Result<()> {
+                let memory = caller.get_export("memory");
+                let bytes =
+                    read_object(&mut caller, memory, ptr as u32 as i64, 8).unwrap_or_default();
+                net_call(&mut caller, "write_bytes", || {
+                    outcome(
+                        Sockets::conn(c)
+                            .map_err(|e| e.to_string())
+                            .and_then(|mut conn| {
+                                conn.write_all(&bytes)
                                     .map_err(|err| format!("write: {err}"))
                             })
                             .map(|()| 0),
@@ -1349,7 +1471,9 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             if replaying(&caller) {
                 return;
             }
-            if let Some(c) = SOCKETS.lock().unwrap().conns.remove(&c) {
+            let mut table = SOCKETS.lock().unwrap();
+            table.pending.remove(&c);
+            if let Some(c) = table.conns.remove(&c) {
                 let _ = c.shutdown(std::net::Shutdown::Both);
             }
         })

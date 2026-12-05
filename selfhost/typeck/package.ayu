@@ -1,0 +1,378 @@
+// Packages (SPEC §13.1), as `src/package.rs` loads them. A directory of
+// `.ayu` files is a package, and a file imports one by its directory,
+// relative to the project root: the nearest directory above the program with
+// an `ayu.toml`, or else the program's own directory.
+//
+// The loader reads the main package and everything it imports, and merges
+// their items into one program, each package's after those of the packages
+// it imports. An imported package's items are renamed `path.name` when public
+// and `path:name` when not (see `find` in `declare.ayu`).
+//
+// Not yet: modules (`import "github.com/owner/repo"`), which a project lists
+// in its `ayu.toml` and fetches with `ayu get`. An import of one is the error
+// a project without dependencies gets.
+
+import "parser"
+
+pub struct LoadError {
+  span: parser.Span
+  message: String
+}
+
+fn no_span() -> parser.Span = parser.Span { line: 0, col: 0 }
+
+fn load_fail[T](s: parser.Span, message: String) -> Result[T, LoadError] = Err(LoadError { span: s, message: message })
+
+// ------------------------------------------------------------------- paths
+
+// A path's parent, as Rust's `Path::parent` gives it: `a/b` -> `a`, `a` ->
+// ``, `/a` -> `/`; none for `` and `/`.
+fn parent(p: String) -> Option[String] {
+  if p == "" || p == "/" {
+    return None
+  }
+  let b = p.to_bytes()
+  var slash = -1
+  var k = 0
+  while k < b.len() {
+    if b.at(k) == 47 {
+      slash = k
+    }
+    k = k + 1
+  }
+  Some(if slash < 0 {
+    ""
+  } else if slash == 0 {
+    "/"
+  } else {
+    p.slice(0, slash)
+  })
+}
+
+// `dir/name`, as Rust's `Path::join` makes it.
+fn join(dir: String, name: String) -> String =
+  if dir == "" {
+    name
+  } else if dir.ends_with("/") {
+    dir + name
+  } else {
+    "${dir}/${name}"
+  }
+
+// The project root for a program in `dir`: the nearest directory with an
+// `ayu.toml`, or `dir` itself.
+fn project_root(dir: String) -> String with Fs {
+  let start = if dir == "" {
+    "."
+  } else {
+    dir
+  }
+  var at: Option[String] = Some(start)
+  while true {
+    match at {
+      Some(d) => {
+        if file_exists(join(d, "ayu.toml")) {
+          return d
+        }
+        at = parent(d)
+      },
+      None => break,
+    }
+  }
+  start
+}
+
+// Whether an import path names a package on another host
+// (`github.com/...`): its first segment has a dot.
+fn is_remote(path: String) -> Bool = path.split("/").get(0).unwrap_or("").contains(".")
+
+// The `.ayu` files in `dir`, sorted by name; an error at `at` if there are
+// none.
+fn ayu_files(dir: String, names: List[String], at: parser.Span) -> Result[List[String], LoadError] {
+  let files = names.filter(fn(n: String) -> Bool { n.ends_with(".ayu") }).map(fn(n: String) -> String { join(dir, n) })
+  if files.len() == 0 {
+    load_fail(at, "${dir} has no .ayu files")
+  } else {
+    Ok(files)
+  }
+}
+
+// Each of `files` with its text.
+fn read_all(files: List[String], at: parser.Span) -> Result[List[(String, String)], LoadError] with Fs {
+  var out: Array[(String, String)] = Array.new()
+  for f in files {
+    match read_file(f) {
+      Ok(text) => out = out.push((f, text)),
+      // The host's message starts with the path, which this one has too.
+      Err(e) => {
+        let why = if e.starts_with("${f}: ") {
+          e.slice(f.to_bytes().len() + 2, e.to_bytes().len())
+        } else {
+          e
+        }
+        return load_fail(at, "cannot read ${f}: ${why}")
+      },
+    }
+  }
+  Ok(out.to_list())
+}
+
+// ------------------------------------------------------------------ loader
+
+struct Loader {
+  root: String
+  // Packages already loaded, by import path.
+  done: Map[String, Bool]
+  // The packages being loaded, outermost first, to report import cycles.
+  stack: List[String]
+  items: Array[parser.Item]
+}
+
+// The standard packages, in `src/std` (read from the repository root).
+fn standard() -> List[String] = ["std/html", "std/json"]
+
+// Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
+// files form the main package.
+pub fn load(path: String) -> Result[parser.Program, LoadError] with Fs {
+  let (dir, files) = match read_dir(path) {
+    Ok(names) => (path, ayu_files(path, names, no_span())?),
+    Err(_) => (parent(path).unwrap_or(""), [path]),
+  }
+  let l = Loader { root: project_root(dir), done: Map.new(), stack: Nil, items: Array.new() }
+  let loaded = package(l, "", read_all(files, no_span())?)?
+  Ok(parser.Program { imports: Nil, items: loaded.items.to_list() })
+}
+
+// Loads the package `path` (empty for the main package) from `sources`,
+// after the packages it imports.
+fn package(l: Loader, path: String, sources: List[(String, String)]) -> Result[Loader, LoadError] with Fs {
+  let outer = l.stack
+  var now = Loader { root: l.root, done: l.done, stack: outer.append(path), items: l.items }
+  var items: Array[parser.Item] = Array.new()
+  for source in sources {
+    let (_, text) = source
+    let p = match parser.parse(text) {
+      Ok(p) => p,
+      Err(e) => return load_fail(parser.Span { line: e.line, col: e.col }, e.message),
+    }
+    for imp in p.imports {
+      now = import(now, imp.path, imp.span)?
+    }
+    for it in p.items {
+      items = items.push(it)
+    }
+  }
+  let own = if path == "" {
+    add_app_dispatch(items.to_list())
+  } else {
+    // Tests run only for the package being tested.
+    items.to_list().filter(fn(it: parser.Item) -> Bool {
+      match it {
+        parser.FnItem(f) => f.test == None,
+        _ => true,
+      }
+    }).map(fn(it: parser.Item) -> parser.Item { qualify(it, path) })
+  }
+  var all = now.items
+  for it in own {
+    all = all.push(it)
+  }
+  Ok(Loader { root: now.root, done: now.done.insert(path, true), stack: outer, items: all })
+}
+
+// Loads the package `path`, imported at `at`.
+fn import(l: Loader, path: String, at: parser.Span) -> Result[Loader, LoadError] with Fs {
+  var chain: Array[String] = Array.new()
+  var cycle = false
+  for p in l.stack {
+    if p == path {
+      cycle = true
+    }
+    if cycle {
+      chain = chain.push(parser.quote(p))
+    }
+  }
+  if cycle {
+    let shown = chain.push(parser.quote(path)).to_list().join(" imports ")
+    return load_fail(at, "import cycle: ${shown}; packages may not import each other")
+  }
+  if l.done.contains(path) {
+    return Ok(l)
+  }
+  if path.starts_with("std/") {
+    let name = path.slice(4, path.to_bytes().len())
+    if standard().find(fn(p: String) -> Bool { p == path }) == None {
+      return load_fail(at, "there is no standard package ${parser.quote(path)}; the standard packages are ${standard().join(", ")}")
+    }
+    let text = match read_file("src/std/${name}.ayu") {
+      Ok(t) => t,
+      Err(e) => return load_fail(at, e),
+    }
+    return package(l, path, [("<std>/${name}/${name}.ayu", text)])
+  }
+  if is_remote(path) {
+    let segments = path.split("/")
+    if segments.len() < 3 {
+      return load_fail(at, "${parser.quote(path)} is not a package path: a module path is host/owner/repo, as in \"github.com/owner/repo\"")
+    }
+    let module = [segments.get(0).unwrap_or(""), segments.get(1).unwrap_or(""), segments.get(2).unwrap_or("")].join("/")
+    return load_fail(at, "${module} is not a dependency of this project: run `ayu get ${module}`")
+  }
+  let dir = join(l.root, path)
+  let names = match read_dir(dir) {
+    Ok(n) => n,
+    Err(_) => return load_fail(at, "package ${parser.quote(path)} not found: there is no directory ${dir}"),
+  }
+  package(l, path, read_all(ayu_files(dir, names, at)?, at)?)
+}
+
+// Renames an imported package's item, and its constructors, to the names
+// other packages see.
+fn qualify(it: parser.Item, path: String) -> parser.Item {
+  let name = fn(public: Bool, n: String) -> String {
+    if public {
+      "${path}.${n}"
+    } else {
+      "${path}:${n}"
+    }
+  }
+  match it {
+    parser.FnItem(f) => parser.FnItem(fn_in(f, name(f.public, f.name), path)),
+    parser.StructItem(s) => parser.StructItem(parser.StructDecl {
+      name: name(s.public, s.name),
+      public: s.public,
+      package: path,
+      generics: s.generics,
+      derives: s.derives,
+      fields: s.fields,
+      attrs: s.attrs,
+      span: s.span,
+    }),
+    parser.EnumItem(e) => parser.EnumItem(parser.EnumDecl {
+      name: name(e.public, e.name),
+      public: e.public,
+      package: path,
+      generics: e.generics,
+      derives: e.derives,
+      variants: e.variants.map(fn(v: parser.Variant) -> parser.Variant {
+        parser.Variant { name: name(e.public, v.name), fields: v.fields, attrs: v.attrs, span: v.span }
+      }),
+      attrs: e.attrs,
+      span: e.span,
+    }),
+    parser.ImplItem(i) => parser.ImplItem(parser.ImplDecl {
+      generics: i.generics,
+      bounds: i.bounds,
+      trait_name: i.trait_name,
+      self_ty: i.self_ty,
+      package: path,
+      span: i.span,
+    }),
+    parser.TraitItem(t) => parser.TraitItem(parser.TraitDecl {
+      name: name(t.public, t.name),
+      public: t.public,
+      package: path,
+      methods: t.methods.map(fn(f: parser.FnDecl) -> parser.FnDecl { fn_in(f, f.name, path) }),
+      span: t.span,
+    }),
+  }
+}
+
+// `f` named `name`, in the package `path`.
+fn fn_in(f: parser.FnDecl, name: String, path: String) -> parser.FnDecl = parser.FnDecl {
+  name: name,
+  generics: f.generics,
+  bounds: f.bounds,
+  owner: f.owner,
+  effect_params: f.effect_params,
+  public: f.public,
+  package: path,
+  params: f.params,
+  ret: f.ret,
+  effects: f.effects,
+  contracts: f.contracts,
+  test: f.test,
+  attrs: f.attrs,
+  body: f.body,
+  span: f.span,
+}
+
+// For a web app: `main` returns the `std/html.App` it starts, and the page
+// calls `ayu_dispatch(app, handler)` for each event (see `std/html`). That
+// function is written here, for `main`'s own types.
+fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
+  var app: Option[parser.TypeExpr] = None
+  var found = false
+  for it in items {
+    match it {
+      parser.FnItem(f) => if f.name == "main" && !found {
+        match f.ret {
+          Some(t) => match t {
+            parser.TNamed(n, _, _) => if n == "std/html.App" {
+              app = Some(t)
+              found = true
+            },
+            _ => {},
+          },
+          None => {},
+        }
+      },
+      _ => {},
+    }
+  }
+  let ret = match app {
+    Some(t) => t,
+    None => return items,
+  }
+  let src = "pub fn ayu_dispatch(app: Int, handler: Int) -> Int with Dom = dispatch(app, handler)\n"
+  let f = match parser.parse(src) {
+    Ok(p) => match p.items {
+      Cons(parser.FnItem(f), _) => f,
+      _ => return items,
+    },
+    Err(_) => return items,
+  }
+  let body = match f.body.kind {
+    parser.ECall(callee, args) => if callee == "dispatch" {
+      parser.Expr { kind: parser.ECall("std/html.dispatch", args), span: f.body.span }
+    } else {
+      f.body
+    },
+    _ => f.body,
+  }
+  let params = match f.params {
+    Cons(first, rest) => Cons(parser.Param { name: first.name, ty: ret, span: first.span }, rest),
+    Nil => Nil,
+  }
+  let dispatch = parser.FnDecl {
+    name: f.name,
+    generics: f.generics,
+    bounds: f.bounds,
+    owner: f.owner,
+    effect_params: f.effect_params,
+    public: f.public,
+    package: f.package,
+    params: params,
+    ret: Some(ret),
+    effects: f.effects,
+    contracts: f.contracts,
+    test: f.test,
+    attrs: f.attrs,
+    body: body,
+    span: f.span,
+  }
+  items.append(parser.FnItem(dispatch))
+}
+
+test "paths split and join as Rust's Path does" {
+  assert_eq(parent("a/b"), Some("a"))
+  assert_eq(parent("a"), Some(""))
+  assert_eq(parent("/a"), Some("/"))
+  assert_eq(parent("/"), None)
+  assert_eq(parent(""), None)
+  assert_eq(join("", "x"), "x")
+  assert_eq(join("a/", "x"), "a/x")
+  assert_eq(join("a", "x"), "a/x")
+  assert(is_remote("github.com/a/b"))
+  assert(!is_remote("lib/sub"))
+}

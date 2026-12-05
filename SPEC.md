@@ -2249,7 +2249,8 @@ shows what makes the language different. The features are then deepened afterwar
      - in progress: the type checker (`selfhost/typeck`). So far it adds the prelude to a
        program, as the Rust compiler does before type checking, and collects the
        declarations: types, constructors, signatures, traits and which types implement
-       them, with the errors in them. Packages are not loaded yet;
+       them, with the errors in them. It loads the packages a program imports, its own and
+       the standard ones (not yet modules fetched with `ayu get`);
      - remaining: the rest of the type checker, the code generator, and then the compiler compiling
        itself.
 

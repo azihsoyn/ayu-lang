@@ -41,7 +41,8 @@ CI runs these three, with warnings as errors.
   `src/derive.rs` changes `selfhost/parser/derive.ayu`, one to `add_prelude` in
   `src/lib.rs` changes `selfhost/typeck/prelude.ayu`, and one to `declare` (or what it
   calls: `add_sig`, `link_impls`, `resolve_type`) in `src/typeck.rs` changes
-  `selfhost/typeck/declare.ayu`, and `declarations` if what it collects changes.
+  `selfhost/typeck/declare.ayu`, and `declarations` if what it collects changes; one to
+  `src/package.rs` changes `selfhost/typeck/package.ayu`.
 - Methods of built-in types are listed in one place, `src/typeck/methods.rs`: the table of
   those the compiler implements, and the rule that finds the prelude's (`string_split` is
   `s.split(sep)`). A new one goes there or in the prelude, and the errors list it.

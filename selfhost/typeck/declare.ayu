@@ -2,7 +2,8 @@
 // before any function's body is checked: its types and their constructors,
 // each function's signature, the traits, and which types implement them.
 //
-// Packages are not loaded yet, so every item is the main package's.
+// An item knows its package (`package.ayu` loads them), and a plain name is
+// looked up in the package that uses it first (`find`).
 
 import "parser"
 
@@ -257,11 +258,28 @@ fn hidden(name: String, exists: fn(String) -> Bool) -> String {
   }
 }
 
-// A written type. `params` are the type parameters in scope, as
+// Looks up a global name used in package `pkg` (empty for the main
+// package). A plain name means the package's own item if there is one
+// (public or not), else the main package's or the prelude's; `path.name` is
+// an item of an imported package, already qualified by the parser.
+fn find[V](m: Map[String, V], pkg: String, name: String) -> Option[V] {
+  if pkg != "" && !name.contains(".") {
+    for key in ["${pkg}.${name}", "${pkg}:${name}", "prelude:${name}"] {
+      match m.get(key) {
+        Some(v) => return Some(v),
+        None => {},
+      }
+    }
+  }
+  m.get(name)
+}
+
+// A written type in package `pkg`. `params` are the type parameters in scope, as
 // `TyParam(i)`; `effect_params` the capability variables.
 fn resolve_type(
   adts: Array[AdtDef],
   type_names: Map[String, Int],
+  pkg: String,
   params: List[String],
   effect_params: List[String],
   t: parser.TypeExpr,
@@ -269,7 +287,7 @@ fn resolve_type(
   let all = fn(ts: List[parser.TypeExpr]) -> Result[List[Ty], TypeError] {
     var out: Array[Ty] = Array.new()
     for x in ts {
-      out = out.push(resolve_type(adts, type_names, params, effect_params, x)?)
+      out = out.push(resolve_type(adts, type_names, pkg, params, effect_params, x)?)
     }
     Ok(out.to_list())
   }
@@ -300,7 +318,7 @@ fn resolve_type(
       } else if name == "String" {
         Ok(TyStr)
       } else {
-        match type_names.get(name) {
+        match find(type_names, pkg, name) {
           None => err(s, "unknown type '${name}'${hidden(name, fn(n: String) -> Bool { type_names.contains(n) })}"),
           Some(idx) => {
             let n = adts.at(idx).params.len()
@@ -316,7 +334,7 @@ fn resolve_type(
     parser.TFn(ps, ret, effects, _) => {
       let pts = all(ps)?
       let r = match ret {
-        Some(x) => resolve_type(adts, type_names, params, effect_params, x)?,
+        Some(x) => resolve_type(adts, type_names, pkg, params, effect_params, x)?,
         None => TyUnit,
       }
       var e: List[Int] = Nil
@@ -391,7 +409,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
       parser.StructItem(d) => Some((d.name, d.generics, d.span, KStruct(Nil))),
       parser.EnumItem(d) => Some((d.name, d.generics, d.span, KEnum(Nil))),
       parser.TraitItem(t) => {
-        if trait_names.contains(t.name) {
+        if find(trait_names, t.package, t.name) != None {
           return err(t.span, "trait '${t.name}' is defined twice")
         }
         trait_names = trait_names.insert(t.name, traits.len())
@@ -437,7 +455,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
               return err(f.span, "duplicate field '${f.name}'")
             }
           }
-          fields = fields.push((f.name, resolve_type(adts, type_names, d.generics, Nil, f.ty)?))
+          fields = fields.push((f.name, resolve_type(adts, type_names, d.package, d.generics, Nil, f.ty)?))
         }
         let idx = type_names.get_or(d.name, 0)
         adts = adts.set(idx, AdtDef { name: d.name, params: d.generics, kind: KStruct(fields.to_list()) })
@@ -464,7 +482,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
           var fields: Array[Ty] = Array.new()
           for f in v.fields {
             let (_, t) = f
-            fields = fields.push(resolve_type(adts, type_names, d.generics, Nil, t)?)
+            fields = fields.push(resolve_type(adts, type_names, d.package, d.generics, Nil, t)?)
           }
           variants = variants.push(VariantDef { name: v.name, fields: fields.to_list() })
         }
@@ -535,10 +553,10 @@ fn add_sig(
   }
   var params: Array[Ty] = Array.new()
   for x in f.params {
-    params = params.push(resolve_type(adts, type_names, f.generics, f.effect_params, x.ty)?)
+    params = params.push(resolve_type(adts, type_names, f.package, f.generics, f.effect_params, x.ty)?)
   }
   let ret = match f.ret {
-    Some(t) => resolve_type(adts, type_names, f.generics, f.effect_params, t)?,
+    Some(t) => resolve_type(adts, type_names, f.package, f.generics, f.effect_params, t)?,
     None => TyUnit,
   }
   var effects: List[Int] = Nil
@@ -553,7 +571,7 @@ fn add_sig(
   for traits in f.bounds {
     var found: Array[Int] = Array.new()
     for n in traits {
-      match trait_names.get(n.text) {
+      match find(trait_names, f.package, n.text) {
         Some(ti) => found = found.push(ti),
         None => return err(n.span, "unknown trait '${n.text}'${hidden(n.text, fn(x: String) -> Bool { trait_names.contains(x) })}"),
       }
@@ -617,21 +635,21 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       },
       parser.ImplItem(imp) => {
         current = Some((place, imp.span))
-        let self_ty = resolve_type(g.adts, g.type_names, imp.generics, Nil, imp.self_ty)?
+        let self_ty = resolve_type(g.adts, g.type_names, imp.package, imp.generics, Nil, imp.self_ty)?
         let head = match head_of(g.adts, self_ty) {
           Some(h) => h,
           None => return err(type_span(imp.self_ty), named_types_only()),
         }
         for traits in imp.bounds {
           for n in traits {
-            if !g.trait_names.contains(n.text) {
+            if find(g.trait_names, imp.package, n.text) == None {
               return err(n.span, "unknown trait '${n.text}'")
             }
           }
         }
         match imp.trait_name {
           Some(tn) => {
-            let ti = match g.trait_names.get(tn.text) {
+            let ti = match find(g.trait_names, imp.package, tn.text) {
               Some(ti) => ti,
               None => {
                 let names = g.trait_names
@@ -639,7 +657,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
               },
             }
             let tname = show(g.adts, imp.generics, self_ty)
-            let key = "${tn.text} ${head}"
+            let key = "${g.traits.at(ti).name} ${head}"
             match impls.get(key) {
               Some(first) => return err(imp.span, "trait '${g.traits.at(ti).name}' is already implemented for type ${tname} (line ${first.line})"),
               None => {},
@@ -675,7 +693,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
     if in_trait.contains(index) {
       continue
     }
-    let self_ty = resolve_type(g.adts, g.type_names, decl.generics, decl.effect_params, owner.self_ty)?
+    let self_ty = resolve_type(g.adts, g.type_names, decl.package, decl.generics, decl.effect_params, owner.self_ty)?
     let head = match head_of(g.adts, self_ty) {
       Some(h) => h,
       None => return err(type_span(owner.self_ty), named_types_only()),

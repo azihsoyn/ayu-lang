@@ -142,6 +142,15 @@ impl Request {
   // The body read as JSON: `let new: NewTodo = req.json()?`.
   pub fn json[T: json.Json](self) -> Result[T, json.Error] = json.read_bytes(self.body)
 
+  // The query read as a type, each name as a field: for `?done=true&limit=10`,
+  // `let search: Search = req.query_as()?` is `Search { done: Some(true),
+  // limit: 10 }`. A value is read as what its field takes: a number or
+  // `true` or `false` where the field is one, and text where it is text. A
+  // name written more than once is a list (`?tag=a&tag=b`), and so is one
+  // written once whose field is a list. A name that is not written is a
+  // field that is missing: an `Option` reads it as `None`.
+  pub fn query_as[T: json.Json](self) -> Result[T, json.Error] = asked(self.query)
+
   // The first of `patterns` that the request matches. A pattern is a method
   // and a path, `"GET /todos/:id"`: a part that starts with `:` stands for
   // any one part of the path, and `Route.param` gives what it stood for.
@@ -324,10 +333,150 @@ fn called_at[Req: json.Json, Res: json.Json, e](
   }
 }
 
-// What was sent, as the type the endpoint takes. No body at all is `null`:
-// what an endpoint that takes nothing, or something optional, reads.
+// What was sent, as the type the endpoint takes: the query of a GET and of
+// a DELETE, which have no body, and the body of the others. No body at all
+// is `null`: what an endpoint that takes nothing, or something optional,
+// reads.
 fn sent_to[Req: json.Json](req: Request) -> Result[Req, json.Error] =
-  if req.body.len() == 0 { json.read("null") } else { json.read_bytes(req.body) }
+  if req.method == "GET" || req.method == "DELETE" {
+    asked(req.query)
+  } else if req.body.len() == 0 {
+    json.read("null")
+  } else {
+    json.read_bytes(req.body)
+  }
+
+// One name of a query.
+struct Asked {
+  name: String
+  // Its values, the last one written first.
+  values: List[String]
+  // Which of its forms is being read (`forms`), and why those before it did
+  // not fit: the error of the one that was read furthest.
+  form: Int
+  why: Option[json.Error]
+}
+
+// How many names a query may have: one of more is refused, not read.
+fn max_names() -> Int = 64
+
+// The query as a `T`: an object with a field for each name. A query does
+// not say whether `10` is a number or text, and the type does: each value is
+// read in the forms it may have, in turn, until the type takes one.
+fn asked[T: json.Json](query: String) -> Result[T, json.Error] {
+  var names = names_of(query)?
+  // (Each turn moves one name to its next form, and there are few of both.)
+  while true {
+    let fields = names.map(fn(a: Asked) -> (String, json.Value) { (a.name, form_of(a)) })
+    let read: Result[T, json.Error] = json.from(json.Object(fields))
+    let why = match read {
+      Ok(x) => return Ok(x)
+      Err(e) => e
+    }
+    match names.find(fn(a: Asked) -> Bool { is_inside(why.path, a.name) }) {
+      None => return without_query(why)
+      Some(a) => {
+        // (`ids[0]: expected an Int` says more than `ids: expected an array`.)
+        let furthest = match a.why {
+          Some(e) => if why.path.len() > e.path.len() { why } else { e }
+          None => why
+        }
+        if a.form + 1 >= forms(a).len() {
+          return Err(furthest)
+        }
+        let name = a.name
+        names = names.map(fn(b: Asked) -> Asked {
+          if b.name == name {
+            Asked { name: b.name, values: b.values, form: b.form + 1, why: Some(furthest) }
+          } else {
+            b
+          }
+        })
+      }
+    }
+  }
+  Err(json.Error { path: "", message: "the query could not be read" })
+}
+
+// A type that is not an object's (nothing, or something optional) reads
+// `null` whatever the query says: a link may carry names of its own.
+fn without_query[T: json.Json](why: json.Error) -> Result[T, json.Error] {
+  if why.path != "" {
+    return Err(why)
+  }
+  let nothing: Result[T, json.Error] = json.from(json.Null)
+  match nothing {
+    Ok(x) => Ok(x)
+    Err(_) => Err(why)
+  }
+}
+
+// The names of a query, in the order they are first written.
+fn names_of(query: String) -> Result[List[Asked], json.Error] {
+  var names: List[Asked] = Nil
+  for pair in query.split("&") {
+    if pair != "" {
+      let (key, written) = match pair.find("=") {
+        Some(i) => (pair.slice(0, i), pair.slice(i + 1, pair.len()))
+        None => (pair, "")
+      }
+      let name = decoded(key, true)
+      let value = decoded(written, true)
+      if names.find(fn(a: Asked) -> Bool { a.name == name }).is_none() {
+        if names.len() >= max_names() {
+          return json.error("the query has more than ${max_names()} names")
+        }
+        names = names.append(Asked { name: name, values: [value], form: 0, why: None })
+      } else {
+        names = names.map(fn(a: Asked) -> Asked {
+          if a.name == name {
+            Asked { name: a.name, values: Cons(value, a.values), form: a.form, why: a.why }
+          } else {
+            a
+          }
+        })
+      }
+    }
+  }
+  Ok(names)
+}
+
+fn form_of(a: Asked) -> json.Value = match forms(a).get(a.form) {
+  Some(v) => v
+  None => json.Null
+}
+
+// What the values of a name may be read as, the most likely first: one value
+// as a number or a Bool if it is written as one, as text, and as a list of
+// one; several as a list.
+fn forms(a: Asked) -> List[json.Value] {
+  let written = a.values.reverse()
+  let plain = written.map(fn(v: String) -> json.Value { json.String(v) })
+  let read = written.map(fn(v: String) -> json.Value { scalar(v) })
+  match (read, plain) {
+    (Cons(r, Nil), Cons(p, Nil)) =>
+      if r == p { [p, json.Array(plain)] } else { [r, p, json.Array(read), json.Array(plain)] }
+    _ => if read == plain { [json.Array(plain)] } else { [json.Array(read), json.Array(plain)] }
+  }
+}
+
+// A value as the number or the Bool it writes, or as the text it is.
+fn scalar(v: String) -> json.Value = match json.parse(v) {
+  Ok(json.Int(n)) => json.Int(n)
+  Ok(json.Float(x)) => json.Float(x)
+  Ok(json.Bool(b)) => json.Bool(b)
+  _ => json.String(v)
+}
+
+// Whether a path of a `json.Error` is in the field `name`.
+fn is_inside(path: String, name: String) -> Bool {
+  let field: Result[(), json.Error] = json.inside(name, json.error(""))
+  let key = match field {
+    Err(e) => e.path
+    Ok(_) => name
+  }
+  path == key || path.starts_with(key + ".") || path.starts_with(key + "[")
+}
 
 fn outcome[Res: json.Json](result: Result[Res, Error]) -> Response = match result {
   Ok(x) => json(200, x)

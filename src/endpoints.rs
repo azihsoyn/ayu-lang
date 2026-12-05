@@ -43,12 +43,14 @@ pub fn report(program: &Program) -> Result<String, CompileError> {
         let request = list.shape(req, &f.package, &[])?;
         let response = list.shape(res, &f.package, &[])?;
         endpoints.push(format!(
-            "    {{\n      \"name\": {},\n      \"package\": {},\n      \"method\": {},\n      \"path\": {},\n      \"params\": [{}],\n      \"request\": {request},\n      \"response\": {response}\n    }}",
+            "    {{\n      \"name\": {},\n      \"package\": {},\n      \"method\": {},\n      \"path\": {},\n      \"params\": [{}],\n      \"request_in\": {},\n      \"request\": {request},\n      \"response\": {response}\n    }}",
             quote(own(&f.name)),
             quote(&f.package),
             quote(method),
             quote(&path),
             params.join(", "),
+            // (As `std/http` reads it: a GET and a DELETE have no body.)
+            quote(if method == "GET" || method == "DELETE" { "query" } else { "body" }),
         ));
     }
     let types: Vec<String> = list

@@ -12,6 +12,7 @@ pub mod caps;
 pub mod codegen;
 pub mod derive;
 pub mod effects;
+pub mod endpoints;
 pub mod error;
 pub mod exe;
 pub mod fill;

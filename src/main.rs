@@ -23,6 +23,7 @@ usage:
   ayu check <program> [--json] [--verify]       (type-check, and report typed holes;
                                                  --verify proves contracts with Z3)
   ayu caps <program>                            (capabilities of every function)
+  ayu endpoints <program>                       (its typed endpoints and their types, as JSON)
   ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
                                                  fixes; the program defaults to `.`)
   ayu fill <program> [--tries N]                (have a model fill in the holes until the
@@ -552,6 +553,19 @@ fn real_main() -> Result<()> {
             };
             let program = load(input, ayu::Mode::Build)?;
             print!("{}", ayu::caps::report(&program));
+            Ok(())
+        }
+        Some("endpoints") => {
+            let [_, input] = args.as_slice() else {
+                bail!("{USAGE}")
+            };
+            // What is listed is a program that compiles.
+            load(input, ayu::Mode::Build)?;
+            let mut files = Vec::new();
+            let list = ayu::package::load(Path::new(input), &mut files)
+                .and_then(|program| ayu::endpoints::report(&program))
+                .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
+            print!("{list}");
             Ok(())
         }
         Some(cmd @ ("run" | "replay")) => {

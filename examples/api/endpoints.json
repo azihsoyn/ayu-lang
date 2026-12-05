@@ -1,0 +1,51 @@
+{
+  "endpoints": [
+    {
+      "name": "list_todos",
+      "package": "api",
+      "method": "GET",
+      "path": "/todos",
+      "params": [],
+      "request": {"kind": "null"},
+      "response": {"kind": "list", "items": {"kind": "ref", "name": "api.Todo", "args": []}}
+    },
+    {
+      "name": "one_todo",
+      "package": "api",
+      "method": "GET",
+      "path": "/todos/:id",
+      "params": ["id"],
+      "request": {"kind": "null"},
+      "response": {"kind": "ref", "name": "api.Todo", "args": []}
+    },
+    {
+      "name": "add_todo",
+      "package": "api",
+      "method": "POST",
+      "path": "/todos",
+      "params": [],
+      "request": {"kind": "ref", "name": "api.NewTodo", "args": []},
+      "response": {"kind": "ref", "name": "api.Todo", "args": []}
+    }
+  ],
+  "types": {
+    "api.Todo": {
+      "kind": "object",
+      "params": [],
+      "strict": false,
+      "fields": [
+        {"name": "id", "type": {"kind": "int"}, "required": true, "omitted_when_none": false},
+        {"name": "text", "type": {"kind": "string"}, "required": true, "omitted_when_none": false},
+        {"name": "done", "type": {"kind": "bool"}, "required": true, "omitted_when_none": false}
+      ]
+    },
+    "api.NewTodo": {
+      "kind": "object",
+      "params": [],
+      "strict": true,
+      "fields": [
+        {"name": "text", "type": {"kind": "string"}, "required": true, "omitted_when_none": false}
+      ]
+    }
+  }
+}

@@ -1322,7 +1322,7 @@ What calls the server is written in whatever its authors write: TypeScript with 
 mobile app in Swift, another service. Ayu does not generate their code. It writes the API
 out as data, and the tools they already use make typed clients from that.
 
-- **One command lists the endpoints and their types**, as JSON: each endpoint's method
+- **One command lists the endpoints and their types**, as JSON (`ayu endpoints`): each endpoint's method
   and path, and the shape of its `Req` and `Res` as their `Json` impls read and write
   them (the names `@json` gives, which fields may be missing, an enum's `"type"`).
 - **OpenAPI is made from that list by a tool outside the compiler**, not by `ayu`
@@ -1355,7 +1355,7 @@ What it is built from, in order:
 3. **`Endpoint[Req, Res]`** and `handle` *(done, §13.6)*, which reads the request's
    body as `Req`, calls the handler and writes its `Res`: a thin layer over 1 and 2
    (`examples/api`).
-4. **The list of endpoints**, as a command.
+4. **The list of endpoints** *(done, §13.6)*: `ayu endpoints`.
 
 #### Stage 2: the page in Ayu too
 
@@ -1488,6 +1488,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu run [--trace[=file]] [--profile] [--perf-map]` | Build and run with the bundled runner, optionally traced (§12.7) |
 | `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1) |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
+| `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
@@ -2402,7 +2403,64 @@ pub fn main() with Net, Spawn, Stdio {
     | no endpoint has the path | 404 |
     | one has, under another method | 405, with `Allow` |
 
+- **`ayu endpoints <program>` writes the endpoints out**, as JSON, for the tools of
+  other languages (§10.6, stage 1): `examples/api/endpoints.json` is what it prints for
+  `examples/api`.
+
+  ```
+  {
+    "endpoints": [
+      {
+        "name": "add_todo", "package": "api",
+        "method": "POST", "path": "/todos", "params": [],
+        "request": {"kind": "ref", "name": "api.NewTodo", "args": []},
+        "response": {"kind": "ref", "name": "api.Todo", "args": []}
+      }
+    ],
+    "types": {
+      "api.NewTodo": {
+        "kind": "object", "params": [], "strict": true,
+        "fields": [
+          {"name": "text", "type": {"kind": "string"}, "required": true, "omitted_when_none": false}
+        ]
+      }
+    }
+  }
+  ```
+
+  - **An endpoint** is a function without parameters that gives an `http.Endpoint[Req,
+    Res]`: any of the main package, and the public ones of the others. `params` are the
+    `:name` parts of its path.
+  - **Its method and path are read from its body**, which is `http.get("/path")` (or
+    `post`, `put`, `patch`, `delete`) with the path written out, and no more. The
+    program is not run; an endpoint written another way is an error that names it.
+  - **A type is described as its `Json` impl reads and writes it**:
+
+    | `kind` | Stands for | With |
+    | --- | --- | --- |
+    | `int`, `float`, `bool`, `string` | the JSON of that type | |
+    | `null` | `()` | |
+    | `any` | `json.Value`: any JSON | |
+    | `list` | `List[T]`, an array | `items` |
+    | `option` | `Option[T]`: `null`, or the value | `of` |
+    | `map` | `Map[String, T]`, an object with any keys | `values` |
+    | `ref` | a type of the program, by its name in `types` | `name`, and `args` for its type parameters |
+    | `param` | a type parameter of the type it is in | `name` |
+
+  - **`types`** has each struct and enum that is reached, once, under its package's
+    path and its name (`api.Todo`), with its type parameters in `params`:
+
+    | `kind` | Stands for | With |
+    | --- | --- | --- |
+    | `object` | a struct | `strict` (`@json(strict)`), and `fields`: each `name` as it is in the JSON (after `@json(name)` and `names`), its `type`, `required` (false for an `Option`, which may be missing), `omitted_when_none` (`omit_none`) |
+    | `strings` | an enum none of whose constructors holds a value | `values`, the names in the JSON |
+    | `tagged` | any other enum | `cases`: each `type`, the name in the JSON, and its `value` if it holds any: the type of the one it holds, a `tuple` with `items`, or an `object` with `fields` if they are named |
+    | `custom` | a type whose `Json` is written by hand | nothing: its shape is the program's to say |
+
+  - The program must compile: the list is of what would be served.
 - **Not yet**:
+  - The list does not say which endpoints a server gives a handler, nor the statuses a
+    handler answers with besides 200.
   - What is sent with a `GET` is its path only: the query is not read as `Req`.
   - Also: more than one request to a connection, time limits on a slow sender, a limit
     on the connections open at once, and the port of another machine than this one.

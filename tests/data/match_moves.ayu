@@ -1,0 +1,125 @@
+// A variable matched on moves into the `match` when only some arms read it
+// again: the other arms own the value, and can take it apart or reuse it.
+// These cases check that an arm that still reads the variable finds it, that
+// a shared value is never overwritten, and that nothing leaks.
+
+fn build(n: Int) -> List[Int] {
+  var xs = Nil
+  var i = n
+  while i > 0 {
+    xs = Cons(i, xs)
+    i = i - 1
+  }
+  xs
+}
+
+fn sum(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+
+// The usual loop over a list: `Cons` assigns `rest` before reading it again,
+// `Nil` leaves it for the next test of the loop.
+fn bump(xs: List[Int]) -> List[Int] {
+  var out: List[Int] = Nil
+  var rest = xs
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        out = Cons(x + 1, out)
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  out
+}
+
+// One arm returns the variable itself.
+fn rest_or_self(xs: List[Int]) -> List[Int] = match xs {
+  Cons(_, Nil) => Nil
+  Cons(_, _) => xs
+  Nil => Nil
+}
+
+// A guard reads the variable and fails; the next arm does not read it.
+fn guarded(xs: List[Int]) -> Int {
+  var rest = xs
+  var n = 0
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) if x > sum(rest) / 2 => {
+        n = n + 100
+        rest = tail
+      }
+      Cons(x, tail) => {
+        n = n + x
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  n
+}
+
+// An arm whose guard fails read the variable; the arm that runs reads it
+// again, after the first gave it a reference back.
+fn twice(xs: List[Int]) -> Int {
+  var rest = xs
+  var n = 0
+  var going = true
+  while going {
+    match rest {
+      Cons(x, _) if x + sum(rest) < 0 => going = false
+      Cons(x, Nil) => {
+        n = n + x + sum(rest)
+        rest = Nil
+      }
+      Cons(_, tail) => rest = tail
+      Nil => going = false
+    }
+  }
+  n
+}
+
+// A string: no arm takes it apart.
+fn words(n: Int) -> Int {
+  var s = "go"
+  var total = 0
+  var i = 0
+  while i < n {
+    match s {
+      "stop" => s = "go"
+      _ => {
+        total = total + s.len()
+        s = if i % 3 == 0 { "stop" } else { s + "!" }
+      }
+    }
+    i = i + 1
+  }
+  total
+}
+
+pub fn main() with Stdio {
+  let xs = build(5)
+  // `xs` is still used below, so `bump` must not change its cells.
+  print(sum(bump(xs)) * 100 + sum(xs))
+  print(sum(bump(bump(build(4)))))
+  print(sum(rest_or_self(xs)) * 10 + sum(rest_or_self(build(1))))
+  print(guarded(xs))
+  print(twice(xs))
+  print(words(8))
+}
+
+// Memory must not grow with the number of rounds.
+pub fn churn(rounds: Int) -> Int {
+  var xs = build(40)
+  let shared = build(40)
+  var total = 0
+  var i = 0
+  while i < rounds {
+    xs = bump(bump(xs))
+    total = total + sum(bump(shared)) + sum(rest_or_self(build(3))) + guarded(shared) + twice(build(6)) + words(7)
+    i = i + 1
+  }
+  total + sum(shared) + sum(xs) % 1000
+}

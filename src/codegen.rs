@@ -3261,6 +3261,17 @@ impl Ctx<'_> {
                         self.test(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
                         s.i32_eqz().br_if(0);
                     }
+                    // The scrutinee moved here from a variable this arm
+                    // still reads: give the variable a reference back. It
+                    // may hold one already, if an earlier arm's guard failed.
+                    if let Some(v) = arm.restore {
+                        let ty = self.local_ty(v);
+                        s.local_get(self.local(v));
+                        self.drop_value(s, ty);
+                        s.local_get(self.local(*local));
+                        self.dup(s, ty);
+                        s.local_set(self.local(v));
+                    }
                     // Drop specialization: an arm that takes the owned
                     // scrutinee apart (with no guard, which could still send
                     // it to the next arm) releases it right away.

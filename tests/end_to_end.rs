@@ -3651,6 +3651,45 @@ fn cells_are_reused_in_place() {
     }
 }
 
+#[test]
+fn a_matched_variable_moves_when_some_arms_drop_it() {
+    let src = std::fs::read_to_string("tests/data/match_moves.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["2015", "18", "150", "110", "10", "12"]);
+    let wasm = wasm(&src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 3);
+    let (_, pages_large) = run_and_measure(&wasm, "churn", 5_000);
+    assert_eq!(small, 6190);
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    // For each `match` on a variable in the function: whether the variable
+    // moves in, and which arms give it a reference back.
+    let typed = ayu::check(&src).unwrap();
+    let matches = |name: &str| {
+        let f = typed.funcs.iter().find(|f| f.name == name).unwrap();
+        let mut found = Vec::new();
+        fn walk(e: &ayu::typeck::TExpr, found: &mut Vec<(bool, Vec<bool>)>) {
+            if let ayu::typeck::TExprKind::Match { scrut, arms, .. } = &e.kind {
+                found.push((
+                    matches!(scrut.kind, ayu::typeck::TExprKind::Move(_)),
+                    arms.iter().map(|a| a.restore.is_some()).collect(),
+                ));
+            }
+            ayu::typeck::for_each_child_ref(e, &mut |c| walk(c, found));
+        }
+        walk(&f.body, &mut found);
+        found
+    };
+    assert_eq!(matches("bump"), [(true, vec![false, true])]);
+    assert_eq!(matches("rest_or_self"), [(true, vec![false, true, false])]);
+    // The first arm's guard reads `rest`, and may send it on to the second.
+    assert_eq!(matches("guarded"), [(true, vec![true, false, true])]);
+    assert_eq!(matches("twice"), [(true, vec![true, true, false, true])]);
+    assert_eq!(matches("words"), [(true, vec![false, true])]);
+}
+
 /// Loads a program from disk, as `ayu run` does; errors name their file.
 fn load(path: &std::path::Path, mode: ayu::Mode) -> Result<ayu::typeck::TProgram, String> {
     let mut files = Vec::new();

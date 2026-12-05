@@ -568,7 +568,14 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
     // Both are Floats exactly, so the one operation rounds once, to the nearest.
     if e < 0 { mantissa.to_float() / power_of_ten(-e) } else { mantissa.to_float() * power_of_ten(e) }
   } else {
-    nearest(decimal_of(b, digits_from, exponent), scale(mantissa.to_float(), e))
+    // With digits past the 18, the number is between this mantissa and the
+    // next: it is the Float that both are read as, if they agree.
+    let quick = settled(mantissa, e)
+    if quick == quick && (!(dropped > 0 || more) || settled(mantissa + 1, e) == quick) {
+      quick
+    } else {
+      nearest(decimal_of(b, digits_from, exponent), scale(mantissa.to_float(), e))
+    }
   }
   if x - x != 0.0 {
     return syntax(b, start, "the number is too large for a Float")
@@ -608,8 +615,88 @@ fn power_of_ten(n: Int) -> Float {
 //
 // A Float is written with the fewest digits that read back as the same Float,
 // and a number in the text is read as the Float nearest to it. Where a
-// Float's own arithmetic would round, both are decided exactly, on the
-// numbers written out in full as decimal digits.
+// Float's own arithmetic would round, both are decided in two steps: first
+// with twice a Float's digits, which settles all but the numbers that lie
+// almost halfway between two Floats, and for those exactly, on the numbers
+// written out in full as decimal digits.
+
+// A number as the sum of two Floats, the nearest Float to it and what is
+// left: about 32 digits, where a Float has 16. The arithmetic on it uses
+// only that a Float operation gives the nearest Float (Dekker 1971).
+struct Wide {
+  hi: Float
+  lo: Float
+}
+
+// a + b, exactly.
+fn wide_sum(a: Float, b: Float) -> Wide {
+  let s = a + b
+  let bb = s - a
+  Wide { hi: s, lo: (a - (s - bb)) + (b - bb) }
+}
+
+// a + b, exactly, for an `a` that is the larger.
+fn wide_sum_of_larger(a: Float, b: Float) -> Wide {
+  let s = a + b
+  Wide { hi: s, lo: b - (s - a) }
+}
+
+// a * b, exactly: each is split in two halves of 26 bits, whose products are
+// Floats exactly.
+fn wide_product(a: Float, b: Float) -> Wide {
+  let p = a * b
+  let ca = 134217729.0 * a
+  let ah = ca - (ca - a)
+  let al = a - ah
+  let cb = 134217729.0 * b
+  let bh = cb - (cb - b)
+  let bl = b - bh
+  Wide { hi: p, lo: ((ah * bh - p) + ah * bl + al * bh) + al * bl }
+}
+
+fn wide_times(a: Wide, b: Wide) -> Wide {
+  let p = wide_product(a.hi, b.hi)
+  wide_sum_of_larger(p.hi, p.lo + (a.hi * b.lo + a.lo * b.hi))
+}
+
+fn wide_over(a: Wide, b: Wide) -> Wide {
+  let q = a.hi / b.hi
+  let p = wide_product(q, b.hi)
+  wide_sum_of_larger(q, (((a.hi - p.hi) - p.lo) + a.lo - q * b.lo) / b.hi)
+}
+
+// `w` times 10^e, for an e from -290 to 290. 10^22 is the largest power of
+// ten that is a Float exactly.
+fn wide_scaled(w: Wide, e: Int) -> Wide {
+  let n = if e < 0 { -e } else { e }
+  var ten = Wide { hi: power_of_ten(n % 22), lo: 0.0 }
+  var left = n / 22
+  while left > 0 {
+    ten = wide_times(ten, Wide { hi: 1.0e22, lo: 0.0 })
+    left = left - 1
+  }
+  if e < 0 { wide_over(w, ten) } else { wide_times(w, ten) }
+}
+
+// The Float nearest to the number `w` stands for, or NaN where `w` cannot
+// tell. `w` is off by less than one part in 2^95 after the few operations
+// that made it; the number is taken to be anywhere within one part in 2^85,
+// and it is told only if all of that is nearest to the one Float.
+fn wide_nearest(w: Wide) -> Float {
+  let off = w.hi * 2.5849394142282115e-26
+  if w.hi + (w.lo + off) == w.hi && w.hi + (w.lo - off) == w.hi { w.hi } else { 0.0 / 0.0 }
+}
+
+// The Float nearest to m * 10^e, for an m above zero and below 2^62, or NaN
+// where twice a Float's digits do not settle it: that is for `nearest`.
+fn settled(m: Int, e: Int) -> Float {
+  // Near the ends of a Float's range the halves above lose digits.
+  if e < -270 || e > 270 {
+    return 0.0 / 0.0
+  }
+  let high = (m / 2147483648).to_float() * 2147483648.0
+  wide_nearest(wide_scaled(wide_sum(high, (m % 2147483648).to_float()), e))
+}
 
 // A number above zero as decimal digits: 0.d1d2d3... * 10^point, where d1 is
 // not 0. Each of `digits` is 0 to 9.
@@ -856,6 +943,100 @@ fn rounded(v: Decimal, n: Int) -> Decimal {
 // zero: the first of `a` rounded to 1, 2, ... digits that is nearer to `a`
 // than to the Floats beside it. 17 digits always are.
 fn shortest(a: Float) -> String {
+  let quick = shortest_settled(a)
+  if quick == "" { shortest_in_full(a) } else { quick }
+}
+
+// As `shortest`, with twice a Float's digits; "" where they do not settle a
+// rounding, or which Float a text is read as.
+fn shortest_settled(a: Float) -> String {
+  if a < 1.0e-250 || a > 1.0e250 {
+    return ""
+  }
+  // `a` as 17 digits and what follows them: a * 10^(16 - d), where d is the
+  // place of a's first digit, found from a guess.
+  let wide = Wide { hi: a, lo: 0.0 }
+  var d = (parts(a).q + 52) * 30103 / 100000
+  var s = wide_scaled(wide, 16 - d)
+  var tries = 0
+  while (s.hi < 1.0e16 || s.hi >= 1.0e17) && tries < 3 {
+    d = if s.hi < 1.0e16 { d - 1 } else { d + 1 }
+    s = wide_scaled(wide, 16 - d)
+    tries = tries + 1
+  }
+  if s.hi < 1.0e16 || s.hi >= 1.0e17 || (s.hi == 1.0e16 && s.lo < 0.0) {
+    return ""
+  }
+  // Above 2^53 a Float is a whole number, so the fraction is all in `lo`.
+  var below = s.lo.to_int()
+  if below.to_float() > s.lo {
+    below = below - 1
+  }
+  let whole = s.hi.to_int() + below
+  let fraction = s.lo - below.to_float()
+  // Where n digits are read back as `a`, more are too, so the fewest are
+  // found by halving. (Not for a power of two, whose neighbours are not
+  // equally far: there each n is tried.)
+  let even_sides = parts(a).m != 4503599627370496
+  var low = 1
+  var high = 17
+  while low < high {
+    let n = if even_sides { (low + high) / 2 } else { low }
+    let r = to_digits(whole, fraction, n)
+    let back = if r < 0 { 0.0 / 0.0 } else { settled(r, d - n + 1) }
+    if back != back {
+      return ""
+    }
+    if back == a {
+      high = n
+    } else {
+      low = n + 1
+    }
+  }
+  let r = to_digits(whole, fraction, low)
+  if r < 0 {
+    return ""
+  }
+  var digits = Bytes.new()
+  var place = 1
+  var count = 1
+  while r / place >= 10 {
+    place = place * 10
+    count = count + 1
+  }
+  while place > 0 {
+    digits = digits.push(r / place % 10)
+    place = place / 10
+  }
+  decimal_text(Decimal { digits: digits, point: count + d - low + 1 })
+}
+
+// A number of 17 digits, `whole`, and a fraction after them, as the nearest
+// of n digits; -1 where it is too near to halfway between two to tell, since
+// the fraction is not exact (it is off by far less than what is called near).
+fn to_digits(whole: Int, fraction: Float, n: Int) -> Int {
+  let close = 0.000001
+  if n == 17 {
+    if fraction > 0.5 - close && fraction < 0.5 + close {
+      return -1
+    }
+    return if fraction > 0.5 { whole + 1 } else { whole }
+  }
+  var unit = 1
+  for k in n..17 {
+    unit = unit * 10
+  }
+  // The digits dropped are `rest` and the fraction.
+  let rest = whole % unit
+  let half = unit / 2
+  if (rest == half && fraction < close) || (rest == half - 1 && fraction > 1.0 - close) {
+    return -1
+  }
+  whole / unit + (if rest >= half { 1 } else { 0 })
+}
+
+// As `shortest`, exactly.
+fn shortest_in_full(a: Float) -> String {
   let p = parts(a)
   let even = p.m % 2 == 0
   let value = in_full(p.m, p.q)

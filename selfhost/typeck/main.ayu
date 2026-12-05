@@ -5,8 +5,9 @@
 //
 // - `prepare`: the program as the type checker sees it, with the prelude's
 //   items added and its tests checked for duplicate names (`prelude.ayu`);
-// - `declare`: its declarations: types, constructors, signatures, traits
-//   and impls (`declare.ayu`).
+// - `declare`: the declarations of the program and the packages it imports
+//   (`package.ayu`): types, constructors, signatures, traits and impls
+//   (`declare.ayu`).
 //
 // `ayu run selfhost/typeck -- prepare|declare file.ayu...`, from the
 // repository root (it reads `src/prelude.ayu`), prints for each file what
@@ -31,18 +32,18 @@ pub fn main() with Stdio, Fs, Env {
   }
   for path in paths {
     print("== ${path}")
-    match read_file(path) {
-      Ok(src) => {
-        let t = if stage == "declare" {
-          declarations(src, prelude)
-        } else {
-          program(src, prelude)
-        }
-        if t != "" {
-          print(t)
-        }
-      },
-      Err(e) => print("error: ${e}"),
+    if stage == "declare" {
+      print(declarations_at(path, prelude))
+    } else {
+      match read_file(path) {
+        Ok(src) => {
+          let t = program(src, prelude)
+          if t != "" {
+            print(t)
+          }
+        },
+        Err(e) => print("error: ${e}"),
+      }
     }
   }
 }
@@ -59,11 +60,22 @@ fn program(src: String, prelude: parser.Program) -> String {
   }
 }
 
-fn declarations(src: String, prelude: parser.Program) -> String {
-  let p = match parser.parse(src) {
-    Ok(p) => p,
-    Err(e) => return "error ${e.line}:${e.col}: ${e.message}",
+// The declarations of the program at `path` (a file or a directory) and the
+// packages it imports.
+fn declarations_at(path: String, prelude: parser.Program) -> String with Fs =
+  match load(path) {
+    Ok(p) => declared(p, prelude),
+    Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
   }
+
+// The declarations of a program given as text, which imports nothing.
+fn declarations(src: String, prelude: parser.Program) -> String =
+  match parser.parse(src) {
+    Ok(p) => declared(p, prelude),
+    Err(e) => "error ${e.line}:${e.col}: ${e.message}",
+  }
+
+fn declared(p: parser.Program, prelude: parser.Program) -> String {
   let all = add_prelude(p, prelude)
   match duplicate_test(all) {
     Some(e) => return "error ${e.line}:${e.col}: ${e.message}",

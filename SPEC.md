@@ -1959,6 +1959,8 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 | --- | --- | --- |
 | `check` | `path` | `ayu check --json`: errors, and each typed hole with its type and what is in scope |
 | `verify` | `path` | `ayu check --verify --json`: each goal proved, refuted with a counterexample, or unchecked |
+| `coverage` | `path` | `ayu check --coverage --json`: contracts that leave a result open, with two results they both allow (§7) |
+| `diff` | `old`, `new`, `path` | `ayu diff --json`: how each function's behavior changed since a git revision (§7) |
 | `test` | `path`, `filter` | `ayu test --json` |
 | `lint` | `path` | `ayu lint --json` |
 | `caps` | `path` | `ayu caps` |

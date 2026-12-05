@@ -4084,6 +4084,14 @@ test "abs" { assert_eq(abs(0 - 3), 3) }
     assert!(test.contains(r#""result":"pass""#), "{test}");
     let caps = ask(4, "caps", r#"{"path":"m.ayu"}"#);
     assert!(caps.contains("with Stdio"), "{caps}");
+    let z3 = std::process::Command::new("z3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if z3 {
+        let coverage = ask(5, "coverage", r#"{"path":"m.ayu"}"#);
+        assert!(coverage.contains(r#""coverage":["#), "{coverage}");
+    }
     drop(stdin);
     assert!(child.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&dir);

@@ -84,6 +84,9 @@ impl Response {
 
   // The body as text, if it is UTF-8: what a test compares.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
+
+  // The body read as JSON: what a test of an endpoint compares.
+  pub fn json[T: json.Json](self) -> Result[T, json.Error] = json.read_bytes(self.body)
 }
 
 // ------------------------------------------------------------- requests
@@ -192,6 +195,160 @@ impl Route {
       text(405, "method not allowed\n").header("Allow", self.allowed.join(", "))
     }
 }
+
+// ------------------------------------------------------------ endpoints
+
+// An endpoint: a method and a path, with the type of what is sent to it and
+// of what comes back, both as JSON. It is a value that the server and what
+// calls it share:
+//
+//   pub fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
+pub struct Endpoint[Req, Res] {
+  method: String
+  // As a pattern of `route`: `/todos/:id`.
+  path: String
+}
+
+pub fn get[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "GET", path: path }
+
+pub fn post[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "POST", path: path }
+
+pub fn put[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PUT", path: path }
+
+pub fn patch[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PATCH", path: path }
+
+pub fn delete[Req: json.Json, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "DELETE", path: path }
+
+// Why a handler did not answer: the status, and words for the one who asked.
+// It is sent as RFC 9457 has it: `{"title": "Not Found", "status": 404,
+// "detail": "there is no todo 9"}`, as `application/problem+json`.
+pub struct Error {
+  status: Int
+  message: String
+}
+
+pub fn error(status: Int, message: String) -> Error = Error { status: status, message: message }
+
+// A request on its way through the endpoints of a server: each `handle`
+// answers it if it is that endpoint's, and `response` is the answer.
+//
+//   fn app(req: http.Request) -> http.Response with Fs =
+//     http.router(req)
+//       .handle(api.list_todos(), list)
+//       .handle(api.add_todo(), add)
+//       .response()
+//
+// The capabilities of `app` are those of the handlers, and no more.
+pub struct Router {
+  req: Request
+  answer: Option[Response]
+  // The methods of the endpoints whose path matched under another method.
+  allowed: List[String]
+}
+
+pub fn router(req: Request) -> Router = Router { req: req, answer: None, allowed: Nil }
+
+impl Router {
+  // Answers the request with `f` if it is this endpoint's: the body is read
+  // as `Req` (an empty one as `null`), and what `f` gives is written as
+  // JSON. A body that does not read is a 422 that says where.
+  pub fn handle[Req: json.Json, Res: json.Json, e](
+    self,
+    to: Endpoint[Req, Res],
+    f: fn(Req) -> Result[Res, Error] with e,
+  ) -> Router with e = match self.at(to.method, to.path) {
+    Ok(_) => self.answered(called(self.req, f))
+    Err(next) => next
+  }
+
+  // As `handle`, for an endpoint whose path has `:name` parts: `f` is given
+  // the route too, and `at.param("id")` is what `:id` stood for.
+  pub fn handle_at[Req: json.Json, Res: json.Json, e](
+    self,
+    to: Endpoint[Req, Res],
+    f: fn(Route, Req) -> Result[Res, Error] with e,
+  ) -> Router with e = match self.at(to.method, to.path) {
+    Ok(at) => self.answered(called_at(self.req, at, f))
+    Err(next) => next
+  }
+
+  // The answer: what a handler gave, or 404, or 405 with the methods there
+  // are if the path is an endpoint's under another method.
+  pub fn response(self) -> Response = match self.answer {
+    Some(res) => res
+    None =>
+      if self.allowed == Nil {
+        failure_of(error(404, "not found"))
+      } else {
+        failure_of(error(405, "method not allowed")).header("Allow", self.allowed.join(", "))
+      }
+  }
+
+  // The route if the request is that endpoint's and is not answered yet;
+  // otherwise the router to go on with.
+  fn at(self, method: String, path: String) -> Result[Route, Router] {
+    if !self.answer.is_none() {
+      return Err(self)
+    }
+    match matched(path.split("/"), self.req.path.split("/")) {
+      None => Err(self)
+      Some(params) =>
+        if method == self.req.method {
+          Ok(Route { pattern: "${method} ${path}", params: params, allowed: Nil })
+        } else {
+          Err(Router { req: self.req, answer: None, allowed: self.allowed.append(method) })
+        }
+    }
+  }
+
+  fn answered(self, res: Response) -> Router = Router { req: self.req, answer: Some(res), allowed: Nil }
+}
+
+fn called[Req: json.Json, Res: json.Json, e](req: Request, f: fn(Req) -> Result[Res, Error] with e) -> Response with e {
+  let sent: Result[Req, json.Error] = sent_to(req)
+  match sent {
+    Err(why) => failure_of(error(422, "${why}"))
+    Ok(x) => outcome(f(x))
+  }
+}
+
+fn called_at[Req: json.Json, Res: json.Json, e](
+  req: Request,
+  at: Route,
+  f: fn(Route, Req) -> Result[Res, Error] with e,
+) -> Response with e {
+  let sent: Result[Req, json.Error] = sent_to(req)
+  match sent {
+    Err(why) => failure_of(error(422, "${why}"))
+    Ok(x) => outcome(f(at, x))
+  }
+}
+
+// What was sent, as the type the endpoint takes. No body at all is `null`:
+// what an endpoint that takes nothing, or something optional, reads.
+fn sent_to[Req: json.Json](req: Request) -> Result[Req, json.Error] =
+  if req.body.len() == 0 { json.read("null") } else { json.read_bytes(req.body) }
+
+fn outcome[Res: json.Json](result: Result[Res, Error]) -> Response = match result {
+  Ok(x) => json(200, x)
+  Err(e) => failure_of(e)
+}
+
+// An answer that is not the endpoint's `Res`, as RFC 9457 writes one
+// ("problem details"). Its `type` is left out, which stands for "the status
+// says it all".
+struct Problem derives Json {
+  title: String
+  status: Int
+  detail: String
+}
+
+fn failure_of(e: Error) -> Response =
+  Response {
+    status: e.status,
+    headers: [("Content-Type", "application/problem+json")],
+    body: json.write_bytes(Problem { title: reason(e.status), status: e.status, detail: e.message }),
+  }
 
 // The parts of a pattern's path against a path's: what each `:name` stands
 // for, if they match.

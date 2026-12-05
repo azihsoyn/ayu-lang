@@ -1,0 +1,82 @@
+// A server whose API is typed: each endpoint of the package `api` gets a
+// handler of its types. Reading the request's JSON, writing the response's,
+// and the answers to what does not fit (404, 405, 422, each as RFC 9457's
+// "problem details") are `std/http`'s.
+//
+//   ayu run examples/api/main.ayu
+//   curl localhost:8080/todos
+//   curl localhost:8080/todos/2
+//   curl localhost:8080/todos -d '{"text": "tie a fly"}'
+//   curl localhost:8080/todos -d '{"txt": "tie a fly"}'      (422: it says where)
+import "api"
+import "std/http"
+import "std/json"
+
+// (A real server would keep them in a file or a database. That is not what
+// this example is about.)
+fn todos() -> List[api.Todo] = [
+  api.Todo { id: 1, text: "mend the net", done: true },
+  api.Todo { id: 2, text: "wade upstream", done: false },
+]
+
+fn list(_nothing: ()) -> Result[List[api.Todo], http.Error] = Ok(todos())
+
+fn one(at: http.Route, _nothing: ()) -> Result[api.Todo, http.Error] {
+  let id = at.param("id")
+  match todos().find(fn(t: api.Todo) -> Bool { "${t.id}" == id }) {
+    Some(t) => Ok(t)
+    None => Err(http.error(404, "there is no todo ${id}"))
+  }
+}
+
+fn add(new: api.NewTodo) -> Result[api.Todo, http.Error] =
+  if new.text.trim() == "" {
+    Err(http.error(422, "text: a todo needs some"))
+  } else {
+    Ok(api.Todo { id: todos().len() + 1, text: new.text.trim(), done: false })
+  }
+
+// Pure: the handlers have no capabilities, so the server's are `http.serve`'s.
+fn app(req: http.Request) -> http.Response =
+  http.router(req).handle(api.list_todos(), list).handle_at(api.one_todo(), one).handle(api.add_todo(), add).response()
+
+pub fn main() with Net, Spawn, Stdio {
+  print("listening on http://localhost:8080")
+  match http.serve(8080, app) {
+    Ok(_) => {}
+    Err(e) => print("cannot serve: ${e}")
+  }
+}
+
+fn get(target: String) -> http.Response = app(http.request("GET", target))
+
+fn post(target: String, body: String) -> http.Response = app(http.request("POST", target).with_body(body))
+
+test "what comes back is the endpoint's type, as JSON" {
+  let res = get("/todos")
+  assert_eq(res.status, 200)
+  let back: Result[List[api.Todo], json.Error] = res.json()
+  assert_eq(back.unwrap_or(Nil), todos())
+  assert_eq(get("/todos/2").text(), Some("{\"id\":2,\"text\":\"wade upstream\",\"done\":false}"))
+}
+
+test "what is sent is read as the endpoint's type" {
+  let res = post("/todos", "{\"text\": \" tie a fly \"}")
+  assert_eq(res.status, 200)
+  assert_eq(res.text(), Some("{\"id\":3,\"text\":\"tie a fly\",\"done\":false}"))
+}
+
+test "what does not fit is refused, and the answer says why" {
+  let misspelled = post("/todos", "{\"txt\": \"tie a fly\"}")
+  assert_eq(misspelled.status, 422)
+  assert_eq(misspelled.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"txt: not a field of NewTodo\"}"))
+  assert_eq(post("/todos", "").status, 422)
+  assert_eq(misspelled.headers, [("Content-Type", "application/problem+json")])
+  assert_eq(post("/todos", "{\"text\": \" \"}").status, 422)
+  assert_eq(get("/todos/9").status, 404)
+  assert_eq(get("/todos/9").text(), Some("{\"title\":\"Not Found\",\"status\":404,\"detail\":\"there is no todo 9\"}"))
+  assert_eq(get("/nope").status, 404)
+  let wrong = app(http.request("DELETE", "/todos"))
+  assert_eq(wrong.status, 405)
+  assert_eq(wrong.headers.get(1), Some(("Allow", "GET, POST")))
+}

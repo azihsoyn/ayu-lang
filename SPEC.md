@@ -1297,20 +1297,24 @@ pub fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
 what comes back. Both must implement `Json` (`Endpoint[Req: Json, Res: Json]`). There are
 no top-level values, so an endpoint is a function without parameters.
 
-**The server** gives each endpoint a handler of its types. The handlers make a routing
-table, which `http.serve` of §8.2 runs: one task per request, and a failure in a handler
-becomes a 500 response.
+**The server** gives each endpoint a handler of its types, and `http.serve` (§13.6) runs
+them: one task per request, and a failure in a handler becomes a 500 response.
 
 ```
-// server/main.ayu
-fn add(new: NewTodo) -> Result[Todo, http.Error] with Fs { ... }
+// main.ayu
+fn add(new: api.NewTodo) -> Result[api.Todo, http.Error] with Fs { ... }
 
-pub fn main() with Net, Fs, Spawn =
-  http.serve(":8080", http.routes([
-    http.handle(api.list_todos(), list),
-    http.handle(api.add_todo(), add),
-  ]))
+fn app(req: http.Request) -> http.Response with Fs =
+  http.router(req).handle(api.list_todos(), list).handle(api.add_todo(), add).response()
+
+pub fn main() with Net, Fs, Spawn, Stdio {
+  match http.serve(8080, app) { ... }
+}
 ```
+
+The request goes from one `handle` to the next until one answers it. So the capabilities
+of `app` are those of its handlers and no more, with no table of functions to hold
+them.
 
 #### Stage 1: the server in Ayu, the API written out
 
@@ -1348,8 +1352,9 @@ What it is built from, in order:
    | --- | --- |
    | a capability variable inside a type (§4), so that each handler has its own | every handler has the same capabilities, which the package fixes |
 
-3. **`Endpoint[Req, Res]`** and `http.handle`, which reads the request's body as `Req`,
-   calls the handler and writes its `Res`: a thin layer over 1 and 2.
+3. **`Endpoint[Req, Res]`** and `handle` *(done, §13.6)*, which reads the request's
+   body as `Req`, calls the handler and writes its `Res`: a thin layer over 1 and 2
+   (`examples/api`).
 4. **The list of endpoints**, as a command.
 
 #### Stage 2: the page in Ayu too
@@ -2163,7 +2168,8 @@ impl json.Json for Todo {
 
 - **`trait Json`** has `to_json(self) -> Value` and `from_json(v: Value) -> Result[Self,
   Error]`. `Bool`, `Int`, `Float`, `String`, `Value`, `List[T]`, `Option[T]` (`None` is
-  `null`) and `Map[String, T]` (an object, in the order of the keys) implement it.
+  `null`), `Map[String, T]` (an object, in the order of the keys) and `()` (`null`: what
+  an endpoint that takes nothing is sent, §13.6 `std/http`) implement it.
 - **Through the trait**, for any `T: Json`:
   - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
   - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result
@@ -2324,9 +2330,40 @@ pub fn main() with Net, Spawn, Stdio {
   line break is left out, so that what a program puts in a value cannot become a second
   header. `http.render(res)` is the bytes sent, and `http.parse(text)` reads a request written
   as text.
-- **Not yet**, each waiting for the language (§10.6):
-  - A table of routes with a handler each, `http.routes([...])`: a list cannot hold
-    functions that each have their own capabilities (§4), so routing is a `match`.
+- **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
+  of what comes back, both with `Json` (§10.6). It is a value in a package that the
+  server and what calls it share (`examples/api`):
+
+  ```
+  pub fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
+  pub fn one_todo() -> http.Endpoint[(), Todo] = http.get("/todos/:id")
+  pub fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
+  ```
+
+  - `http.get`, `post`, `put`, `patch` and `delete` make one. The types come from what
+    the function says it gives.
+  - **`http.router(req)`** takes a request through the endpoints:
+    `.handle(endpoint, f)` answers it with `f: fn(Req) -> Result[Res, http.Error]` if it
+    is that endpoint's, and `.response()` is the answer. The handlers may differ in
+    their capabilities; the function that chains them has them all.
+  - `.handle_at(endpoint, f)` is for a path with `:name` parts: `f` is given the
+    `Route` first, and `at.param("id")` is what `:id` stood for.
+  - What is sent is the body, read as `Req`; no body at all is read as `null`, which is
+    what `()` and an `Option` read. What comes back is a 200 with `Res` as JSON.
+  - Every other answer is a problem as RFC 9457 writes one, `application/problem+json`:
+    `{"title": "Not Found", "status": 404, "detail": "there is no todo 9"}`. The
+    `title` is the status's own words and the `detail` is the message; `type` is left
+    out, which stands for "the status says it all".
+
+    | When | The answer |
+    | --- | --- |
+    | the body does not read as `Req` | 422, and its `detail` says where: `text: expected a String, found 3` |
+    | the handler gives `Err(http.error(status, message))` | that status, and the message as `detail` |
+    | no endpoint has the path | 404 |
+    | one has, under another method | 405, with `Allow` |
+
+- **Not yet**:
+  - What is sent with a `GET` is its path only: the query is not read as `Req`.
   - Also: more than one request to a connection, time limits on a slow sender, a limit
     on the connections open at once, and the port of another machine than this one.
 

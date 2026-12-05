@@ -329,6 +329,14 @@ enum Plan derives Eq, Show, Json {
   Paid
 }
 
+test "nothing is null" {
+  assert_eq(json.write(()), "null")
+  let nothing: Result[(), json.Error] = json.read("null")
+  assert(nothing.is_ok())
+  let something: Result[(), json.Error] = json.read("1")
+  assert_eq("${something.err()}", "Some(expected null, found 1)")
+}
+
 test "names by a rule" {
   let account = Account { user_id: 7, created_at: "2026-01-02", plan: FreeTrial }
   let text = json.write(account)

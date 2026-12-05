@@ -4594,7 +4594,7 @@ pub fn main() with Stdio {
     let errors = [
         (
             "@json(name: \"p\")\nstruct P derives Json { x: Int }",
-            r#"2:7: `@json` before a struct takes `strict` and `omit_none`, not 'name'; `name: "..."` goes before a field or a constructor"#,
+            r#"2:7: `@json` before a struct takes `strict`, `omit_none` and `names: "..."`, not 'name'; `name: "..."` goes before a field or a constructor"#,
         ),
         (
             "@json(strict: true)\nstruct P derives Json { x: Int }",
@@ -4714,11 +4714,120 @@ pub fn main() with Stdio {
         ),
         (
             "@json(omit)\nstruct P derives Json { a: Int }",
-            r#"2:7: `@json` before a struct takes `strict` and `omit_none`, not 'omit'; `name: "..."` goes before a field or a constructor"#,
+            r#"2:7: `@json` before a struct takes `strict`, `omit_none` and `names: "..."`, not 'omit'; `name: "..."` goes before a field or a constructor"#,
         ),
         (
             "struct P derives Json {\n  @json(omit)\n  a: Int\n}",
             r#"3:9: `@json` before a field takes `name: "..."` and `omit_none`, not 'omit'"#,
+        ),
+    ];
+    for (src, message) in errors {
+        let found = compile_err(&format!("import \"std/json\"\n{src}"));
+        assert!(found.contains(message), "{src}: {found}");
+    }
+}
+
+#[test]
+fn json_names_rule() {
+    // `names` before a type is the rule for the names of its fields or its
+    // constructors in the JSON; a `name` of their own comes first.
+    let src = r##"
+import "std/json"
+
+@json(names: "camelCase", omit_none)
+struct A derives Eq, Show, Json {
+  created_at: String
+  v2_api_url: Option[Int]
+  @json(name: "ID")
+  user_id: Int
+  _x__y_: Int
+}
+
+@json(names: "PascalCase")
+struct B derives Json { created_at: Int, x: Int }
+
+@json(names: "kebab-case")
+struct C derives Json { created_at: Int, x9y: Int }
+
+@json(names: "SCREAMING_SNAKE_CASE")
+struct D derives Json { created_at: Int }
+
+@json(names: "snake_case")
+enum E derives Eq, Show, Json {
+  InProgress
+  HTTPServer
+  Sha256Sum
+  @json(name: "DONE")
+  Done
+  X
+}
+
+@json(names: "kebab-case")
+enum F derives Json { InFlight(Int), ABTest }
+
+@json(names: "camelCase")
+enum G derives Json { GoingOn, ABTest2, HTTPServer2Go }
+
+@json(names: "SCREAMING_SNAKE_CASE")
+enum H derives Json { StillOn, Ok2 }
+
+pub fn main() with Stdio {
+  let a = A { created_at: "t", v2_api_url: None, user_id: 3, _x__y_: 1 }
+  print(json.write(a))
+  let back: Result[A, json.Error] = json.read(json.write(a))
+  print("${back == Ok(a)}")
+  print(json.write(B { created_at: 1, x: 2 }))
+  print(json.write(C { created_at: 1, x9y: 2 }))
+  print(json.write(D { created_at: 1 }))
+  let es = [InProgress, HTTPServer, Sha256Sum, Done, X]
+  print(json.write(es))
+  let eb: Result[List[E], json.Error] = json.read(json.write(es))
+  print("${eb == Ok(es)}")
+  let bad: Result[E, json.Error] = json.read("\"InProgress\"")
+  print("${bad}")
+  print(json.write([InFlight(1), ABTest]))
+  let g: List[G] = [GoingOn, ABTest2, HTTPServer2Go]
+  print(json.write(g))
+  let h: List[H] = [StillOn, Ok2]
+  print(json.write(h))
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            r#"{"createdAt":"t","ID":3,"xY":1}"#,
+            "true",
+            r#"{"CreatedAt":1,"X":2}"#,
+            r#"{"created-at":1,"x9y":2}"#,
+            r#"{"CREATED_AT":1}"#,
+            r#"["in_progress","http_server","sha256_sum","DONE","x"]"#,
+            "true",
+            r#"Err(expected "in_progress", "http_server", "sha256_sum", "DONE" or "x", found "InProgress")"#,
+            r#"[{"type":"in-flight","value":1},{"type":"ab-test"}]"#,
+            r#"["goingOn","abTest2","httpServer2Go"]"#,
+            r#"["STILL_ON","OK2"]"#,
+        ]
+    );
+    let errors = [
+        (
+            "@json(names: \"camel\")\nstruct P derives Json { a: Int }",
+            r#"2:7: `names` takes a rule: "camelCase", "PascalCase", "snake_case", "kebab-case" or "SCREAMING_SNAKE_CASE""#,
+        ),
+        (
+            "struct P derives Json {\n  @json(names: \"camelCase\")\n  a: Int\n}",
+            r#"3:9: `@json` before a field takes `name: "..."` and `omit_none`, not 'names'"#,
+        ),
+        (
+            "@json(names: \"camelCase\")\nstruct P derives Json { a_b: Int, a__b: Int }",
+            r#"2:7: two fields are "aB" in the JSON: 'a_b' and 'a__b'"#,
+        ),
+        (
+            "@json(names: \"camelCase\")\nstruct P derives Json {\n  a_b: Int\n  @json(name: \"aB\")\n  c: Int\n}",
+            r#"5:9: two fields are "aB" in the JSON: 'a_b' and 'c'"#,
+        ),
+        (
+            "@json(x)\nenum E derives Json { A }",
+            r#"2:7: `@json` before an enum takes `names: "..."`, not 'x'; `name: "..."` goes before a field or a constructor"#,
         ),
     ];
     for (src, message) in errors {

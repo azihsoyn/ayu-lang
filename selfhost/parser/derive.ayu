@@ -13,7 +13,7 @@ import "lexer"
 fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
   let fields = d.fields.map(fn(f: Field) -> String { f.name })
   // The fields' names in the JSON, as the text of string literals.
-  let keys = json_names(d.fields.map(fn(f: Field) -> (String, List[Attribute]) { (f.name, f.attrs) }), "a field", "fields")?.map(literal)
+  let keys = json_names(d.fields.map(fn(f: Field) -> (String, List[Attribute]) { (f.name, f.attrs) }), "a field", "fields", json_rule(d.attrs)?)?.map(literal)
   let (strict, omit_all) = json_of_type(d.attrs, true)?
   // The fields that are left out when they are `None`.
   var left_out: Array[String] = Array.new()
@@ -76,7 +76,7 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
   let variants = d.variants.map(fn(v: Variant) -> (String, Int) { (v.name, v.fields.len()) })
   let several = variants.len() > 1
   // The constructors' names in the JSON.
-  let names = json_names(d.variants.map(fn(v: Variant) -> (String, List[Attribute]) { (v.name, v.attrs) }), "a constructor", "constructors")?
+  let names = json_names(d.variants.map(fn(v: Variant) -> (String, List[Attribute]) { (v.name, v.attrs) }), "a constructor", "constructors", json_rule(d.attrs)?)?
   let _ = json_of_type(d.attrs, false)?
   derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
     if trait_name == "Json" {
@@ -218,12 +218,112 @@ fn json_omits(attrs: List[Attribute], t: TypeExpr) -> Result[Bool, ParseError] {
   Ok(false)
 }
 
+// The rule of an argument `names: "..."`, or "" if it is not one of them.
+fn rule_of(arg: AttrArg) -> String = match arg.value {
+  Some(AStr(rule)) => if rule == "camelCase" || rule == "PascalCase" || rule == "snake_case" || rule == "kebab-case" || rule == "SCREAMING_SNAKE_CASE" {
+    rule
+  } else {
+    ""
+  },
+  _ => "",
+}
+
+// The argument of a type's `@json(names: "...")`, which gives the rule for
+// the names of its fields or constructors in the JSON.
+fn json_rule(attrs: List[Attribute]) -> Result[Option[AttrArg], ParseError] {
+  for arg in json_args(attrs)? {
+    if arg.name == "names" {
+      if rule_of(arg) == "" {
+        return fail(arg.span, "`names` takes a rule: \"camelCase\", \"PascalCase\", \"snake_case\", \"kebab-case\" or \"SCREAMING_SNAKE_CASE\"")
+      }
+      return Ok(Some(arg))
+    }
+  }
+  Ok(None)
+}
+
+// A name of Ayu, `created_at` or `InProgress`, by a rule.
+//
+// Its words are what `_` separates and what an upper-case letter starts,
+// after a lower-case letter or a digit, or before a lower-case letter
+// (`HTTPServer` is `HTTP` and `Server`). Only ASCII letters have a case
+// here; the rest of a name is kept as it is.
+fn cased(own: String, rule: String) -> String {
+  let b = own.to_bytes()
+  let is_upper = fn(x: Int) -> Bool { x >= 65 && x <= 90 }
+  let is_lower = fn(x: Int) -> Bool { x >= 97 && x <= 122 }
+  let is_digit = fn(x: Int) -> Bool { x >= 48 && x <= 57 }
+  // What stands between two words: `_`, `-` or nothing.
+  let between = if rule == "snake_case" || rule == "SCREAMING_SNAKE_CASE" {
+    95
+  } else if rule == "kebab-case" {
+    45
+  } else {
+    0
+  }
+  var out = Bytes.new()
+  var words = 0
+  var pending = false
+  var i = 0
+  while i < b.len() {
+    let x = b.at(i)
+    if x == 95 {
+      pending = true
+    } else {
+      let before = if i > 0 {
+        b.at(i - 1)
+      } else {
+        0
+      }
+      let after = if i + 1 < b.len() {
+        b.at(i + 1)
+      } else {
+        0
+      }
+      let starts = words == 0 || pending || (is_upper(x) && (is_lower(before) || is_digit(before) || (is_upper(before) && is_lower(after))))
+      pending = false
+      if starts {
+        if words > 0 && between != 0 {
+          out = out.push(between)
+        }
+        words = words + 1
+      }
+      let upper = if rule == "SCREAMING_SNAKE_CASE" {
+        true
+      } else if rule == "PascalCase" {
+        starts
+      } else if rule == "camelCase" {
+        starts && words > 1
+      } else {
+        false
+      }
+      out = out.push(if upper && is_lower(x) {
+        x - 32
+      } else if !upper && is_upper(x) {
+        x + 32
+      } else {
+        x
+      })
+    }
+    i = i + 1
+  }
+  if out.len() == 0 {
+    return own
+  }
+  // (Only ASCII bytes were changed, and added.)
+  out.decode_utf8().unwrap_or(own)
+}
+
 // The name in the JSON of a field or a constructor: the one its
-// `@json(name: "...")` gives, or its own. With the argument that gave it.
-fn json_name(attrs: List[Attribute], own: String, what: String) -> Result[(String, Option[AttrArg]), ParseError] {
+// `@json(name: "...")` gives, or its own, by the type's rule if it has one.
+// With the argument that gave it.
+fn json_name(attrs: List[Attribute], own: String, what: String, rule: Option[AttrArg]) -> Result[(String, Option[AttrArg]), ParseError] {
   let field = what == "a field"
-  var name = own
-  var from: Option[AttrArg] = None
+  var name = match rule {
+    Some(arg) => cased(own, rule_of(arg)),
+    None => own,
+  }
+  var from = rule
   for arg in json_args(attrs)? {
     if field && arg.name == "omit_none" {
       continue
@@ -251,18 +351,18 @@ fn json_name(attrs: List[Attribute], own: String, what: String) -> Result[(Strin
 
 // The names in the JSON of a type's fields or constructors (each with its
 // own name and its attributes), each once.
-fn json_names(of: List[(String, List[Attribute])], what: String, plural: String) -> Result[List[String], ParseError] {
+fn json_names(of: List[(String, List[Attribute])], what: String, plural: String, rule: Option[AttrArg]) -> Result[List[String], ParseError] {
   var seen: Array[(String, String, Option[AttrArg])] = Array.new()
   for item in of {
     let (own, attrs) = item
-    let (name, arg) = json_name(attrs, own, what)?
+    let (name, arg) = json_name(attrs, own, what, rule)?
     var k = 0
     while k < seen.len() {
       let (taken, other, first) = seen.at(k)
       if taken == name {
-        // The error is at the later of the two that was renamed. Two with
-        // the same name in Ayu are the type checker's to report, whether or
-        // not the type derives `Json`.
+        // The error is at the later of the two that was renamed, or at the
+        // rule that renamed them. Two with the same name in Ayu are the type
+        // checker's to report, whether or not the type derives `Json`.
         let message = "two ${plural} are \"${name}\" in the JSON: '${other}' and '${own}'"
         match arg {
           Some(a) => return fail(a.span, message),
@@ -283,12 +383,15 @@ fn json_names(of: List[(String, List[Attribute])], what: String, plural: String)
   }))
 }
 
-// What the `@json` of a type says: `strict`, and `omit_none` for all its
-// fields. A struct's may say them, and an enum's nothing.
+// What the `@json` of a type says, but for `names` (see `json_rule`):
+// `strict`, and `omit_none` for all its fields. A struct's may say them.
 fn json_of_type(attrs: List[Attribute], is_struct: Bool) -> Result[(Bool, Bool), ParseError] {
   var strict = false
   var omit = false
   for arg in json_args(attrs)? {
+    if arg.name == "names" {
+      continue
+    }
     if arg.name != "strict" && arg.name != "omit_none" {
       let kind = if is_struct {
         "a struct"
@@ -296,9 +399,9 @@ fn json_of_type(attrs: List[Attribute], is_struct: Bool) -> Result[(Bool, Bool),
         "an enum"
       }
       let takes = if is_struct {
-        "`strict` and `omit_none`"
+        "`strict`, `omit_none` and `names: \"...\"`"
       } else {
-        "nothing"
+        "`names: \"...\"`"
       }
       return fail(arg.span, "`@json` before ${kind} takes ${takes}, not '${arg.name}'; `name: \"...\"` goes before a field or a constructor")
     }

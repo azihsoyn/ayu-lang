@@ -157,6 +157,8 @@ pub enum Builtin {
     EnvArg,
     /// `env_lookup(name)`: an environment variable's length, or -1 if unset.
     EnvLookup,
+    /// `env_list()`: every variable as `name\0value\0...`, sorted by name (prelude only).
+    EnvList,
     /// `env_take(n)`: the string the last `Env` call left, of length `n`.
     EnvTake,
     /// `fs_read(path)`: the file's length, or `-1 - length` of an error message.
@@ -179,7 +181,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 35] = [
+    pub const ALL: [Builtin; 36] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -209,6 +211,7 @@ impl Builtin {
         Builtin::EnvArgCount,
         Builtin::EnvArg,
         Builtin::EnvLookup,
+        Builtin::EnvList,
         Builtin::EnvTake,
         Builtin::FsRead,
         Builtin::FsWrite,
@@ -249,6 +252,7 @@ impl Builtin {
             Builtin::EnvArgCount => "arg_count",
             Builtin::EnvArg => "arg",
             Builtin::EnvLookup => "lookup",
+            Builtin::EnvList => "list",
             Builtin::EnvTake | Builtin::FsTake => "take",
             Builtin::FsRead => "read",
             Builtin::FsWrite => "write",
@@ -335,6 +339,7 @@ impl Builtin {
             Builtin::RandomBits => "random_bits",
             Builtin::EnvArg => "env_arg",
             Builtin::EnvLookup => "env_lookup",
+            Builtin::EnvList => "env_list",
             Builtin::EnvTake => "env_take",
             Builtin::FsRead => "fs_read",
             Builtin::FsWrite => "fs_write",
@@ -366,7 +371,8 @@ impl Builtin {
             Builtin::ClockNow
             | Builtin::ClockMonotonic
             | Builtin::RandomBits
-            | Builtin::EnvArgCount => Vec::new(),
+            | Builtin::EnvArgCount
+            | Builtin::EnvList => Vec::new(),
             Builtin::ClockSleep | Builtin::EnvArg | Builtin::EnvTake | Builtin::FsTake => {
                 vec![Types::INT]
             }
@@ -404,6 +410,7 @@ impl Builtin {
             | Builtin::EnvArgCount
             | Builtin::EnvArg
             | Builtin::EnvLookup
+            | Builtin::EnvList
             | Builtin::FsRead
             | Builtin::FsWrite
             | Builtin::FsList => Types::INT,
@@ -425,9 +432,11 @@ impl Builtin {
             | Builtin::DomValue => Effect::Dom,
             Builtin::ClockNow | Builtin::ClockMonotonic | Builtin::ClockSleep => Effect::Clock,
             Builtin::RandomBits => Effect::Random,
-            Builtin::EnvArgCount | Builtin::EnvArg | Builtin::EnvLookup | Builtin::EnvTake => {
-                Effect::Env
-            }
+            Builtin::EnvArgCount
+            | Builtin::EnvArg
+            | Builtin::EnvLookup
+            | Builtin::EnvList
+            | Builtin::EnvTake => Effect::Env,
             Builtin::FsRead
             | Builtin::FsWrite
             | Builtin::FsExists

@@ -6585,3 +6585,23 @@ fn extern_functions_take_scalars_and_have_no_body() {
     let e = compile_err("extern \"m\" fn f[T](n: T)\n");
     assert!(e.contains("cannot be generic"), "{e}");
 }
+
+/// `env_vars()` lists every environment variable, sorted by name.
+#[test]
+fn env_vars_lists_the_environment() {
+    let file = std::env::temp_dir().join(format!("ayu-env-vars-{}.ayu", std::process::id()));
+    std::fs::write(
+        &file,
+        "pub fn main() with Env, Stdio {\n  for (k, v) in env_vars() {\n    if k.starts_with(\"AYU_TEST_\") { print(k + \"=\" + v) }\n  }\n}\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", file.to_str().unwrap()])
+        .env("AYU_TEST_B", "two words")
+        .env("AYU_TEST_A", "line\nbreak")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout, "AYU_TEST_A=line\nbreak\nAYU_TEST_B=two words\n");
+}

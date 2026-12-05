@@ -1001,9 +1001,13 @@ underneath them. That makes a whole-program schedule observable and controllable
   `ayu test --replay <trace>` reproduces the same interleaving exactly, including
   `select` choices and `Clock` and `Random` results, because those effects are routed
   through the shim.
-- **Exploration.** `ayu test --explore N` runs N schedules. It uses randomized
-  priority scheduling (PCT) to find bugs that only occur at shallow interleaving depth,
-  with a bounded systematic mode for small tests.
+- **Exploration.** `ayu test --explore N` runs N schedules, each chosen at random from
+  its seed (implemented). *(later)* Randomized priority scheduling (PCT), to find bugs
+  that only occur at shallow interleaving depth, and a bounded systematic mode for small
+  tests: dynamic partial-order reduction (DPOR) explores one schedule per order of the
+  dependent operations, and reports whether it covered every one within its bounds.
+  Threads share no mutable memory (§8.3), so two operations depend on each other only if
+  they act on the same channel or task, which makes the reduction exact.
 - **Built-in checks.** It detects deadlocks (every thread blocked), tasks left running when
   a school ends (which should be impossible by construction), and contract violations
   reached on any explored schedule.

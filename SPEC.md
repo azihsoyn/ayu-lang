@@ -1492,6 +1492,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
+| `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
 | `ayu lsp` *(later)* | Language server over stdio (§12.6) |
 | `ayu deps` / `why` / `impact` | Dependency graph and impact of changes (§13.4) |
 | `ayu mod verify` / `vendor` | Dependency integrity and vendoring (§13.2) |
@@ -1882,6 +1883,41 @@ the file to put in a container image, with nothing else to install.
 - *(later)* Compiled code in the executable, for a larger program's startup; a smaller
   runner without the compiler; `--target` to fetch a released runner for another platform;
   stopping on SIGTERM (graceful shutdown) and health checks, with the cloud-native chapter.
+
+### 12.10 `ayu mcp`: the toolchain for AI agents
+
+`ayu mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server: an agent
+starts it and calls the toolchain as tools, instead of running commands and reading their
+text. It speaks JSON-RPC 2.0 over stdin and stdout, one message per line (the stdio
+transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
+
+```json
+{"mcpServers": {"ayu": {"command": "ayu", "args": ["mcp"]}}}
+```
+
+| Tool | Arguments | Answers |
+| --- | --- | --- |
+| `check` | `path` | `ayu check --json`: errors, and each typed hole with its type and what is in scope |
+| `verify` | `path` | `ayu check --verify --json`: each goal proved, refuted with a counterexample, or unchecked |
+| `test` | `path`, `filter` | `ayu test --json` |
+| `lint` | `path` | `ayu lint --json` |
+| `caps` | `path` | `ayu caps` |
+| `symbols` | `path` | each function: signature, capabilities, `requires` and `ensures`, where it is declared |
+| `methods` | `type` | the methods of a built-in type (`String`, `Array[Int]`, `Conn`, ...) |
+| `docs` | `query` | the sections of this specification that mention the query's words, best first; without one, the list of sections |
+| `fmt` | `source` | the source, formatted |
+
+- **Always current.** The specification is compiled into `ayu`, and `methods` asks the
+  type checker, through the same table its errors list methods from. A new feature is in
+  the answers as soon as SPEC.md and the compiler have it, with nothing else to update.
+- **Isolated.** `check`, `verify`, `test`, `lint` and `caps` run as their own `ayu`
+  process, so a test that never ends is stopped after 120 s and the server goes on. A
+  command that finds problems still answers with them; the tool result is an error only
+  when the command printed nothing.
+- Paths are relative to the directory the server was started in. `ayu mcp` runs no
+  program itself and writes no file.
+- *(later)* `ayu api`, `holes` with the conditions a hole's value must meet (§7.3), and
+  structural queries and rewrites over the syntax tree.
 
 ## 13. Packages, builds and caching
 

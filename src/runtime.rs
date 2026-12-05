@@ -211,6 +211,11 @@ struct Threads {
     output: Mutex<Vec<Value>>,
     /// The first failure in a spawned task.
     failure: Mutex<Option<String>>,
+    /// The shared memory, to record a task that stopped on a trap.
+    memory: SharedMemory,
+    /// Why tasks stopped on a Wasm trap, first first: they failed with
+    /// [`codegen::TRAP_SITE`], which names no site of the program.
+    traps: Mutex<Vec<String>>,
     /// Set when the run is ending: no new threads start.
     stopping: AtomicBool,
     handles: Mutex<Vec<JoinHandle<()>>>,
@@ -314,10 +319,61 @@ impl Threads {
             ),
             Err(e) => {
                 let msg = explain(&self.core.wasm, &instance, store, &e);
-                self.fail(format!("a spawned task failed: {msg}"));
+                // A failure of the task, as a broken contract would be: it
+                // reaches `join`, `try_join` and the school. (Under the
+                // deterministic scheduler, which tracks waiting itself, it
+                // still ends the run.)
+                // Only a trap of the module's own code: a host function's
+                // error (a replay that diverged, say) still ends the run.
+                let trap = matches!(
+                    e.downcast_ref::<wasmtime::Trap>(),
+                    Some(t) if *t != wasmtime::Trap::Interrupt
+                );
+                if trap && self.sched.is_none() && self.fail_task(arg) {
+                    self.traps.lock().unwrap().push(msg.clone());
+                } else {
+                    self.fail(format!("a spawned task failed: {msg}"));
+                }
                 Some(msg)
             }
         }
+    }
+
+    /// Marks the task at `task` as failed on a trap, as `wasi_thread_start`
+    /// does for a failure it catches, and wakes whoever waits for it.
+    fn fail_task(&self, task: i32) -> bool {
+        use crate::codegen::{HDR_RC, HEADER, TASK_SITE, TASK_STATE, TRAP_SITE};
+        use std::sync::atomic::AtomicI32;
+        let data = self.memory.data();
+        let cell = |offset: i64| {
+            let at = usize::try_from(i64::from(task) + offset).ok()?;
+            let cells = data.get(at..at + 4)?;
+            // SAFETY: the fields are naturally aligned i32s, and other
+            // threads only touch them atomically (the task's own thread has
+            // stopped).
+            Some(unsafe { &*(cells[0].get() as *const AtomicI32) })
+        };
+        let (Some(state), Some(site), Some(rc)) = (
+            cell(i64::from(TASK_STATE)),
+            cell(i64::from(TASK_SITE)),
+            cell(i64::from(HDR_RC) - i64::from(HEADER)),
+        ) else {
+            return false;
+        };
+        site.store(TRAP_SITE, Ordering::SeqCst);
+        state.store(2, Ordering::SeqCst);
+        // The thread's own reference, which it would have dropped. Its
+        // memory is not freed: the task's result was never written.
+        rc.fetch_sub(1, Ordering::SeqCst);
+        let addr = u64::try_from(i64::from(task) + i64::from(TASK_STATE)).unwrap_or(0);
+        let _ = self.memory.atomic_notify(addr, u32::MAX);
+        true
+    }
+
+    /// Why the first task that stopped on a trap did, for a failure with
+    /// [`crate::codegen::TRAP_SITE`].
+    fn trap(&self) -> Option<String> {
+        self.traps.lock().unwrap().first().cloned()
     }
 
     /// Records the first failure and stops every thread.
@@ -740,7 +796,7 @@ impl Runner {
                     SharedMemory::new(&core.engine, ty.clone()).map_err(|e| anyhow!("{e}"))?;
                 let mut linker = core.linker.clone();
                 linker
-                    .define(&store, "env", "memory", memory)
+                    .define(&store, "env", "memory", memory.clone())
                     .map_err(|e| anyhow!("{e}"))?;
                 store.set_epoch_deadline(1);
                 store.epoch_deadline_trap();
@@ -750,6 +806,8 @@ impl Runner {
                     echo: options.echo,
                     output: Mutex::new(Vec::new()),
                     failure: Mutex::new(None),
+                    memory: memory.clone(),
+                    traps: Mutex::new(Vec::new()),
                     stopping: AtomicBool::new(false),
                     handles: Mutex::new(Vec::new()),
                     next_tid: AtomicI32::new(1),
@@ -814,7 +872,15 @@ impl Runner {
         if let Err(e) = &result
             && failure.is_none()
         {
-            failure = Some(explain(&core.wasm, &instance, &mut store, e));
+            // A trap in a task, thrown again in this thread.
+            let trapped = instance
+                .get_global(&mut store, "ayu_fail")
+                .and_then(|g| g.get(&mut store).i32())
+                == Some(crate::codegen::TRAP_SITE);
+            failure = match threads.as_ref().and_then(|t| t.trap()) {
+                Some(msg) if trapped => Some(format!("a spawned task failed: {msg}")),
+                _ => Some(explain(&core.wasm, &instance, &mut store, e)),
+            };
         }
         let pages = match instance.get_export(&mut store, "memory") {
             Some(wasmtime::Extern::Memory(m)) => m.size(&store),

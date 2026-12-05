@@ -67,7 +67,13 @@ assert.equal(files.status, "error");
 assert.match(files.message, /capability Fs/);
 
 const zero = await play("pub fn main() with Stdio {\n  var d = 0\n  print(1 / d)\n}\n");
-assert.equal(zero.status, "trap");
+assert.equal(zero.status, "failure");
+assert.match(zero.message, /division by zero at 3:11/);
+
+const deep = await play(
+  "fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }\n\npub fn main() with Stdio {\n  print(deep(100000000))\n}\n",
+);
+assert.equal(deep.status, "trap");
 
 console.log("ok  errors, failures and traps are reported");
 
@@ -144,7 +150,7 @@ test "waits for a failed task" with Spawn {
   assert_eq(c.recv(), 1)
 }
 
-test "a task that traps" with Spawn {
+test "a task that divides by zero" with Spawn {
   let t = spawn half(0)
   assert_eq(t.join(), 0)
 }
@@ -172,9 +178,9 @@ FAIL  deadlock
 FAIL  waits for a failed task
       deadlock: every task is waiting (main waits to receive from an empty channel in test "waits for a failed task"; task 1 failed: assertion failed at 5:3 in 'bad')
       schedule seed 1: \`ayu test --seed 1\` replays it
-FAIL  a task that traps`;
+FAIL  a task that divides by zero`;
 assert.ok(report.startsWith(expected), report);
-assert.match(report, /a spawned task failed: /);
+assert.match(report, /division by zero at 9:29 in 'half'/);
 assert.match(report, /ok    two tasks \(20 schedules\)\n1 passed, 4 failed$/);
 console.log("ok  threads run under the scheduler, and a seed fixes the run");
 

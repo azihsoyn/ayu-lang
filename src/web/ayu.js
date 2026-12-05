@@ -351,6 +351,8 @@ export function explain(module, instance) {
       return `postcondition failed at ${at}: ${who} ensures ${text}, but its result breaks it`;
     case "assert":
       return `assertion failed at ${at} in ${who}`;
+    case "divide":
+      return `division by zero at ${at} in ${who}`;
     case "invariant":
       return `loop invariant failed at ${at} in ${who}: ${text} does not hold`;
     case "decreases":

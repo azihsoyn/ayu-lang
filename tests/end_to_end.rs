@@ -1032,7 +1032,7 @@ test \"trap\" { let _ = 1 / 0 }";
         f[1].1.contains("unfinished hole ?todo in test \"hole\""),
         "{f:?}"
     );
-    assert!(f[2].1.starts_with("runtime error"), "{f:?}");
+    assert_eq!(f[2].1, "division by zero at 5:25 in test \"trap\"", "{f:?}");
 }
 
 #[test]
@@ -1374,11 +1374,9 @@ pub fn main() -> Int = a(1)
 pub fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }
 fn id[T](x: T) -> T = x
 pub fn generic() -> Int = id(1) / 0";
+    // Division by zero is a failure of the division's site.
     let err = run(&wasm(src), "main", &[], false).unwrap_err().to_string();
-    assert_eq!(
-        err,
-        "runtime error: wasm trap: integer divide by zero in b <- a <- b <- a <- main"
-    );
+    assert_eq!(err, "division by zero at 3:37 in 'b'");
     let err = run(&wasm(src), "deep", &[100_000_000], false)
         .unwrap_err()
         .to_string();
@@ -1389,7 +1387,7 @@ pub fn generic() -> Int = id(1) / 0";
     let err = run(&wasm(src), "generic", &[], false)
         .unwrap_err()
         .to_string();
-    assert!(err.ends_with("in generic"), "{err}");
+    assert_eq!(err, "division by zero at 7:33 in 'generic'");
 }
 
 // -------------------------------------------------------------- threads
@@ -1572,6 +1570,42 @@ fn try_join_turns_a_failure_into_a_value() {
     // A failure nobody can handle any more still stops a loop that never ends.
     let err = run_err(THREADS, "endless", &[]);
     assert!(err.starts_with("precondition failed at 3:15"), "{err}");
+}
+
+#[test]
+fn traps_in_tasks_are_failures() {
+    let src = "
+fn ratio(a: Int, b: Int) -> Int = a / b
+fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }
+fn said(r: Result[Int, String]) -> Int = match r {
+  Ok(v) => v,
+  Err(m) => if m == \"division by zero at 2:37 in 'ratio'\" { -1 } else if m.starts_with(\"the task stopped on a Wasm trap\") { -2 } else { -3 },
+}
+pub fn divided(b: Int) -> Int with Spawn = said((spawn ratio(7, b)).try_join())
+pub fn overflowed() -> Int with Spawn = said((spawn deep(100000000)).try_join())
+// A task that ran out of stack does not stop the others.
+pub fn others_go_on() -> Int with Spawn {
+  let t = spawn deep(100000000)
+  let u = spawn deep(1000)
+  said(t.try_join()) * 10000 + u.join()
+}
+pub fn unhandled() -> Int with Spawn {
+  let t = spawn deep(100000000)
+  1
+}
+pub fn wraps(a: Int, b: Int) -> Int = a / b
+";
+    assert_eq!(call(src, "divided", &[2]), Some(3));
+    assert_eq!(call(src, "divided", &[0]), Some(-1));
+    assert_eq!(call(src, "overflowed", &[]), Some(-2));
+    assert_eq!(call(src, "others_go_on", &[]), Some(-20000 + 1000));
+    let err = run_err(src, "unhandled", &[]);
+    assert!(
+        err.starts_with("a spawned task failed: runtime error: wasm trap: call stack exhausted"),
+        "{err}"
+    );
+    // MIN / -1 wraps around, as `+`, `-` and `*` do; MIN % -1 is 0.
+    assert_eq!(call(src, "wraps", &[i64::MIN, -1]), Some(i64::MIN));
 }
 
 #[test]

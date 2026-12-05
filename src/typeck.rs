@@ -489,6 +489,8 @@ pub enum SiteKind {
     Invariant,
     /// A loop's `decreases` clause.
     Decreases,
+    /// An `Int` division or remainder, which fails when the divisor is 0.
+    Divide,
 }
 
 /// A place in the source that can stop the program at run time on purpose:
@@ -4299,6 +4301,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         let t = self.numeric(&lhs, &rhs);
                         self.expect(t, &lhs, span)?;
                         self.expect(t, &rhs, span)?;
+                        // An Int divisor of 0 is a failure at this site (codegen finds it by
+                        // the operator's position).
+                        if t == Types::INT && matches!(op, BinOp::Div | BinOp::Rem) {
+                            self.sites
+                                .id(SiteKind::Divide, &self.decl.name, op.symbol(), span);
+                        }
                         t
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge if self.by_trait(lhs.ty) => {

@@ -91,6 +91,7 @@ enum Op {
     Net,
     /// `task.join()`.
     Join,
+    TryJoin,
     /// `ch.send(x)`, `ch.recv()` and `ch.close()`.
     Chan,
 }
@@ -243,6 +244,7 @@ const METHODS: &[Method] = &[
     m(R::Conn, "write_bytes", "write_bytes(bytes)", Op::Net),
     m(R::Conn, "close", "close()", Op::Net),
     m(R::Task, "join", "join()", Op::Join),
+    m(R::Task, "try_join", "try_join()", Op::TryJoin),
     m(R::Chan, "send", "send(value)", Op::Chan),
     m(R::Chan, "recv", "recv()", Op::Chan),
     m(R::Chan, "close", "close()", Op::Chan),
@@ -470,6 +472,54 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     },
                     ret,
                 )
+            }
+            // `{ let t = task; if failed(t) { Err(failure(t)) } else { Ok(t.join()) } }`
+            Op::TryJoin => {
+                self.args(method, &[], args, span)?;
+                let ret = match self.types.kind(oty) {
+                    TyKind::Adt(_, xs) => xs[0],
+                    _ => unreachable!("a task"),
+                };
+                let &(result, _) = self.g.ctors.get("Ok").expect("the prelude's Result");
+                let ty = self
+                    .types
+                    .intern(TyKind::Adt(result, vec![ret, Types::STRING]));
+                let t = self.new_local(oty, None, span);
+                let tmp = self.new_local(oty, None, span);
+                let x = |kind, ty| TExpr { kind, ty, span };
+                let task = || x(TExprKind::Local(t), oty);
+                let alloc = |this: &mut Self, tag: i32, field: TExpr| {
+                    let tmp = this.new_local(ty, None, span);
+                    TExpr {
+                        kind: TExprKind::Alloc {
+                            tmp,
+                            tag: Some(tag),
+                            fields: vec![field],
+                        },
+                        ty,
+                        span,
+                    }
+                };
+                let err = alloc(
+                    self,
+                    1,
+                    x(TExprKind::TaskFailure(Box::new(task())), Types::STRING),
+                );
+                let joined = x(
+                    TExprKind::Join {
+                        task: Box::new(task()),
+                        tmp,
+                    },
+                    ret,
+                );
+                let ok = alloc(self, 0, joined);
+                let failed = x(TExprKind::TaskFailed(Box::new(task())), Types::BOOL);
+                let set = x(TExprKind::SetLocal(t, Box::new(obj)), Types::UNIT);
+                let choose = x(
+                    TExprKind::If(Box::new(failed), Box::new(err), Some(Box::new(ok))),
+                    ty,
+                );
+                e(TExprKind::Block(vec![set], Some(Box::new(choose))), ty)
             }
             Op::Chan => self.chan_method(obj, oty, method, args, span),
         }

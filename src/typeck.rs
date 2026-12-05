@@ -791,6 +791,13 @@ pub enum TExprKind {
         body: Box<TExpr>,
         list: u32,
     },
+    /// Waits until a task has ended, without failing: whether it failed.
+    /// The failure is then handled, and its school does not throw it again.
+    /// Reads the task without a reference. Part of `task.try_join()`.
+    TaskFailed(Box<TExpr>),
+    /// What a failed task's failure says (see `codegen::failure_text`).
+    /// Reads the task without a reference.
+    TaskFailure(Box<TExpr>),
     /// `task.join()`: waits until the task has finished and yields its result.
     Join {
         task: Box<TExpr>,
@@ -2019,7 +2026,9 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Unary(_, x)
         | TExprKind::Load { obj: x, .. }
         | TExprKind::ToStr(x)
-        | TExprKind::StrLen(x) => f(x),
+        | TExprKind::StrLen(x)
+        | TExprKind::TaskFailed(x)
+        | TExprKind::TaskFailure(x) => f(x),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             f(l);
             f(r);
@@ -2108,7 +2117,9 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
         | TExprKind::Unary(_, x)
         | TExprKind::Load { obj: x, .. }
         | TExprKind::ToStr(x)
-        | TExprKind::StrLen(x) => f(x),
+        | TExprKind::StrLen(x)
+        | TExprKind::TaskFailed(x)
+        | TExprKind::TaskFailure(x) => f(x),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             f(l);
             f(r);

@@ -1469,6 +1469,45 @@ pub fn many_unjoined(n: Int) -> Int with Spawn {
   while i < n { spawn slow(i); i = i + 1 }
   n
 }
+fn said(r: Result[Int, String]) -> Int = match r {
+  Ok(v) => v,
+  Err(m) => if m == \"precondition failed at 3:15: 'pos' requires n > 0; the caller passed arguments that break it\" { -1 } else { -2 },
+}
+pub fn caught(n: Int) -> Int with Spawn = said((spawn bad(n)).try_join())
+pub fn caught_twice() -> Int with Spawn {
+  let t = spawn bad(0)
+  said(t.try_join()) + said(t.try_join())
+}
+pub fn joined_after_caught() -> Int with Spawn {
+  let t = spawn bad(0)
+  let _ = t.try_join()
+  t.join()
+}
+pub fn guarded(n: Int) -> Int with Spawn {
+  var i = 0
+  var failed = 0
+  while i < n {
+    let t = spawn bad(i % 2)
+    spawn slow(i)
+    if said(t.try_join()) < 0 { failed = failed + 1 }
+    i = i + 1
+  }
+  failed
+}
+// Never ends unless a failure stops it: the school throws it at a spawn.
+pub fn endless() -> Int with Spawn {
+  var i = 0
+  while true {
+    spawn bad(0)
+    i = i + 1
+  }
+  i
+}
+pub fn caught_text() -> Result[Int, String] with Spawn = (spawn half(3)).try_join()
+fn half(n: Int) -> Int {
+  assert(n % 2 == 0)
+  n / 2
+}
 ";
 
 #[test]
@@ -1517,6 +1556,22 @@ fn school_blocks() {
         compile_err("fn f() -> Int = 1\npub fn g() -> Int with Spawn { school { return 1 } }"),
         "2:41: `return` inside a `school` block is not supported yet; let the block end instead"
     );
+}
+
+#[test]
+fn try_join_turns_a_failure_into_a_value() {
+    assert_eq!(call(THREADS, "caught", &[5]), Some(5));
+    assert_eq!(call(THREADS, "caught", &[0]), Some(-1));
+    // The same result again; the school does not throw a handled failure.
+    assert_eq!(call(THREADS, "caught_twice", &[]), Some(-2));
+    // `join` still fails with it.
+    let err = run_err(THREADS, "joined_after_caught", &[]);
+    assert!(err.starts_with("precondition failed at 3:15"), "{err}");
+    // Handled tasks are pruned from a long-running school like finished ones.
+    assert_eq!(call(THREADS, "guarded", &[2000]), Some(1000));
+    // A failure nobody can handle any more still stops a loop that never ends.
+    let err = run_err(THREADS, "endless", &[]);
+    assert!(err.starts_with("precondition failed at 3:15"), "{err}");
 }
 
 #[test]
@@ -2485,6 +2540,112 @@ fn http_example_serves_requests() {
     }
     let (result, _) = server.join().unwrap().unwrap();
     assert_eq!(result, Some(n));
+}
+
+/// `std/http` over real connections: `examples/server.ayu`.
+#[test]
+fn http_package_serves_requests() {
+    use std::io::{Read, Write};
+    let wasm = wasm(&std::fs::read_to_string("examples/server.ayu").unwrap());
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let big = "a".repeat(200_000);
+    let requests: Vec<(String, &str, String)> = vec![
+        (
+            "GET /square/12 HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+            "200 OK",
+            "144\n".into(),
+        ),
+        (
+            "GET /greet?name=a%20b HTTP/1.1\r\n\r\n".into(),
+            "200 OK",
+            "hello, a b\n".into(),
+        ),
+        (
+            "POST /sum HTTP/1.1\r\ncontent-length: 22\r\n\r\n{\"numbers\": [1, 2, 3]}".into(),
+            "200 OK",
+            "{\"count\":3,\"total\":6}".into(),
+        ),
+        // A body that comes in many pieces, and is not JSON.
+        (
+            format!(
+                "POST /sum HTTP/1.1\r\nContent-Length: {}\r\n\r\n{big}",
+                big.len()
+            ),
+            "422 Unprocessable Content",
+            "1:1: expected a value\n".into(),
+        ),
+        (
+            "DELETE /sum HTTP/1.1\r\n\r\n".into(),
+            "405 Method Not Allowed",
+            "method not allowed\n".into(),
+        ),
+        (
+            "GET /nope HTTP/1.1\r\n\r\n".into(),
+            "404 Not Found",
+            "not found\n".into(),
+        ),
+        (
+            "nonsense\r\n\r\n".into(),
+            "400 Bad Request",
+            "bad request: the first line is not `METHOD /path HTTP/1.1`\n".into(),
+        ),
+        (
+            "POST /sum HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n".into(),
+            "413 Content Too Large",
+            "the request's body is too large\n".into(),
+        ),
+        (
+            "POST /sum HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".into(),
+            "411 Length Required",
+            "a request's body needs a Content-Length\n".into(),
+        ),
+        (
+            format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "h".repeat(20_000)),
+            "431 Request Header Fields Too Large",
+            "the request's head is too large\n".into(),
+        ),
+    ];
+    let n = requests.len() as i64;
+    let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64, n], false));
+    let clients: Vec<_> = requests
+        .into_iter()
+        .map(|(req, status, body)| {
+            std::thread::spawn(move || {
+                let mut c = loop {
+                    match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                        Ok(c) => break c,
+                        Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                    }
+                };
+                // The request arrives in two pieces, as it may over a network.
+                let (a, b) = req.split_at(req.len() / 2);
+                c.write_all(a.as_bytes()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                // (A server that has answered already may have closed.)
+                let _ = c.write_all(b.as_bytes());
+                let mut reply = String::new();
+                c.read_to_string(&mut reply).unwrap();
+                assert!(
+                    reply.starts_with(&format!("HTTP/1.1 {status}\r\n")),
+                    "{reply}"
+                );
+                assert!(
+                    reply.contains(&format!("Content-Length: {}\r\n", body.len())),
+                    "{reply}"
+                );
+                assert!(reply.ends_with(&format!("\r\n\r\n{body}")), "{reply}");
+            })
+        })
+        .collect();
+    for c in clients {
+        c.join().unwrap();
+    }
+    let (result, _) = server.join().unwrap().unwrap();
+    assert_eq!(result, Some(0));
 }
 
 #[test]

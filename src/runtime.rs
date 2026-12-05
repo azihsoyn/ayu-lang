@@ -1837,29 +1837,9 @@ fn failed_site(
     let s = sites(wasm).into_iter().nth(index)?;
     let at = format!("{}:{}", s.line, s.col);
     Some(match s.kind.as_str() {
-        "requires" => format!(
-            "precondition failed at {at}: '{}' requires {}; the caller passed arguments that break it",
-            s.func, s.text
-        ),
-        "ensures" => format!(
-            "postcondition failed at {at}: {} ensures {}, but its result breaks it",
-            quoted(&s.func),
-            s.text
-        ),
-        "assert" => format!("assertion failed at {at} in {}", quoted(&s.func)),
-        "invariant" => format!(
-            "loop invariant failed at {at} in {}: {} does not hold",
-            quoted(&s.func),
-            s.text
-        ),
-        "decreases" => format!(
-            "loop measure failed at {at} in {}: decreases {}, but it went below 0 or did not decrease",
-            quoted(&s.func),
-            s.text
-        ),
         "assert_eq" if s.text == "unshown" => format!(
             "assertion failed at {at} in {}: the two sides differ (implement Show for their type to see them)",
-            quoted(&s.func)
+            crate::codegen::quoted(&s.func)
         ),
         "assert_eq" => {
             let mut show = |v: i64| match s.text.as_str() {
@@ -1872,24 +1852,11 @@ fn failed_site(
             };
             format!(
                 "assertion failed at {at} in {}: left = {}, right = {}",
-                quoted(&s.func),
+                crate::codegen::quoted(&s.func),
                 show(values[0]),
                 show(values[1])
             )
         }
-        _ => format!(
-            "reached the unfinished hole {} in {} at {at}; fill it in (`ayu check` shows what it needs)",
-            s.text,
-            quoted(&s.func)
-        ),
+        kind => crate::codegen::failure_text(kind, &s.func, s.line, s.col, &s.text),
     })
-}
-
-/// `'name'` for functions; test names are already quoted (`test "name"`).
-fn quoted(func: &str) -> String {
-    if func.starts_with("test ") {
-        func.to_string()
-    } else {
-        format!("'{func}'")
-    }
 }

@@ -828,10 +828,25 @@ Go has no such construct: the same code there needs a `sync.WaitGroup` or
 **Failures.** A task that fails (a broken contract, an assertion, a hole) records the
 failure instead of ending the program. `join` fails in the joining task with the same
 failure, and so does the end of the school if nobody joined the task. A school also
-reports a failed task the next time it spawns, so a loop that never ends still sees it.
+reports a failed task the next time it spawns, once nothing but the school holds the task
+(code that still has it may handle the failure), so a loop that never ends still sees it.
 A failure therefore travels up through schools to `main`, unless code in between handles
-it. Handling it needs `Result` (step 9): a library such as `http.serve` will run each
-request in a guard task that turns a failure into a 500 response.
+it: `task.try_join()` waits like `join` but gives `Result[T, String]`, `Err` with the text
+the failure would end the program with (an `assert_eq` without its two values). The
+failure is then handled: the school does not throw it again, though `join` on the task
+still fails with it. A library such as `http.serve` runs each request in a guard task
+that turns a failure into a 500 response:
+
+```
+fn handle(conn: Conn) with Net, Spawn {
+  let t = spawn respond(conn)
+  match t.try_join() {
+    Ok(_) => {},
+    Err(why) => { let _ = conn.write(internal_error(why)) },
+  }
+  conn.close()
+}
+```
 
 Tasks are started freely inside loops; waiting happens only where the school ends. An
 HTTP server is therefore written as in Go, with one task per request (the `http` package,
@@ -856,10 +871,10 @@ fn handle(conn: http.Conn) with Net { // no Spawn: leaves nothing running
 }
 ```
 
-Today's built-in TCP layer runs the same shape without the `http` package
-(`examples/echo.ayu`, and `examples/http.ayu`, which parses requests and routes them with
-string patterns): `listen(port)` (on localhost) or `listen_on(host, port)` (`"0.0.0.0"`
-for every interface), `server.accept()`, `conn.read()`, `conn.write(text)`,
+Today's built-in TCP layer runs the same shape (`examples/echo.ayu`, and
+`examples/http.ayu`, which parses requests and routes them by hand; `std/http`, §13.6,
+is the package that does it): `listen(port)` (on localhost) or `listen_on(host, port)`
+(`"0.0.0.0"` for every interface), `server.accept()`, `conn.read()`, `conn.write(text)`,
 `conn.read_bytes()`, `conn.write_bytes(bytes)` and `close()`, imported from `ayu:net`.
 `read` gives UTF-8 text and never ends inside a character: a character cut off at the
 end of what arrived waits for the next `read`, and bytes that are not UTF-8 are an error
@@ -898,7 +913,8 @@ goroutine.
 - **Implemented so far:**
   - `spawn f(args)` on a call to a function of the program, giving a `Task[T]`, and
     `task.join()`. Joining a task again returns the same result. `spawn` needs `Spawn`;
-    `join` needs no capability.
+    `join` needs no capability. `task.try_join()` gives the task's failure as `Err`
+    (§8.2).
   - `chan(capacity)`, `ch.send(v)` and `ch.recv()`, all needing `Spawn`. A capacity
     outside `0..=16777216` fails like a broken `requires` of `chan`.
   - `Task` and `Chan` have the only methods so far; methods on user types come with
@@ -944,7 +960,9 @@ goroutine.
 - **Failures in threaded modules** throw the Wasm exception `ayu.fail` instead of trapping,
   because wasi-threads ends the whole program when any thread traps.
   `wasi_thread_start` catches it and stores the site and values in the task, and `join`
-  or the school's end throws it again in the parent. Other traps (division by zero, stack
+  or the school's end throws it again in the parent. `try_join` marks it as handled
+  instead (task state 3) and finds its text in a table of the sites' texts, which the
+  module has only when it uses `try_join`. Other traps (division by zero, stack
   exhaustion) still end the run with `a spawned task failed: ...`; turning them into
   failures comes later.
 - **Channels** are ring buffers behind a lock: `[0] lock | [4] slots | [8] unbuffered |
@@ -1849,7 +1867,7 @@ Implemented (`src/package.rs`):
   struct's fields are public with it.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `import "std/html"` (§10.4) and `import "std/json"` (§13.6). So a project's own
+  `import "std/html"` (§10.4), `import "std/http"` and `import "std/json"` (§13.6). So a project's own
   directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -2213,6 +2231,80 @@ of an array or an object, only on how deep they nest.
   - Two ways to read must refuse the same texts, so they come with a test that runs both
     over the same inputs and compares.
 
+**`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
+response.
+
+```
+import "std/http"
+
+fn app(req: http.Request) -> http.Response {
+  let at = req.route(["GET /", "GET /square/:n", "POST /sum"])
+  match at.pattern {
+    "GET /" => http.text(200, "hello\n")
+    "GET /square/:n" => square(at.param("n"))
+    "POST /sum" => sum(req)
+    _ => at.unmatched()
+  }
+}
+
+pub fn main() with Net, Spawn, Stdio {
+  match http.serve(8080, app) {
+    Ok(_) => {}
+    Err(e) => print("cannot serve: ${e}")
+  }
+}
+```
+
+- **`http.serve(port, handle) -> Result[(), String] with Net, Spawn, e`** answers each
+  connection in its own task (§8.2) with `handle: fn(Request) -> Response with e`. It
+  needs `Net`, `Spawn` and what the function has, and no more: a server that reads files
+  says `with Fs` on its function and on `main`, and one that does not, does not have it.
+  The error is why it could not listen, or why it stopped.
+- **Everything else is pure**, so a server is tested without a network:
+  `assert_eq(app(http.request("GET", "/square/12")).body, "144\n")` (`examples/server.ayu`).
+- **A `Request`** has `method`, `path` (as sent, without the query), `query`, `headers`
+  (in the order sent) and `body`.
+  - `req.header(name)` is the first header of that name, whatever its letters' case.
+  - `req.query_value(name)` is the first value of that name in the query, decoded.
+  - `req.json() -> Result[T, json.Error]` reads the body as the type it is used as (§13.6,
+    `std/json`).
+  - `http.request(method, target)`, `req.with_body(text)` and `req.with_header(name,
+    value)` make one, for a test.
+- **Routing.** `req.route(patterns)` is the first pattern the request matches. A pattern
+  is a method and a path, and a part of the path that starts with `:` stands for any one
+  part: `"GET /todos/:id"`.
+  - The `Route` has the `pattern` that matched, `""` if none did, so a `match` on it
+    lists the same strings; `at.param("id")` is what `:id` stood for, decoded.
+  - `at.unmatched()` is the response when none did: 404, or 405 with an `Allow` header
+    if the path is a pattern's under another method.
+  - A path is matched as it was sent: `%2F` in it is not a `/`, and is one in the
+    `param` it is part of.
+- **A `Response`** has `status`, `headers` and `body`. `http.text(status, body)`,
+  `http.html(status, body)` and `http.json(status, x)` (any `x` whose type has `Json`)
+  set the `Content-Type`; `http.empty(status)` has no body; `res.header(name, value)`
+  adds a header.
+- **What is refused**, before `handle` is called:
+
+  | The request | The answer |
+  | --- | --- |
+  | a first line that is not `METHOD /path HTTP/1.1`, a header without a colon or with a name that is not a word (a space before the colon among them) | 400 |
+  | a head of more than 16 KiB | 431 |
+  | a `Content-Length` that is not digits | 400 |
+  | a body of more than 1 MiB | 413 |
+  | a `Transfer-Encoding` (a body in chunks) | 411 |
+
+- **What is sent.** `Content-Length` and `Connection: close` are the server's: each
+  connection carries one request. A header whose name is not a word or whose value has a
+  line break is left out, so that what a program puts in a value cannot become a second
+  header. `http.render(res)` is the text, and `http.parse(text)` reads a request.
+- **Not yet**, each waiting for the language (§10.6):
+  - A handler's failure (a contract, an `assert`) ends the server; it is to be a 500.
+  - A body is a `String`: bytes that are not UTF-8 are not carried.
+  - A table of routes with a handler each, `http.routes([...])`: a list cannot hold
+    functions that each have their own capabilities (§4), so routing is a `match`.
+  - Also: more than one request to a connection, time limits on a slow sender, a limit
+    on the connections open at once, and the port of another machine than this one.
+
 ## 14. Roadmap
 
 The order puts each distinguishing feature in early, in a small form, so that real Ayu code
@@ -2255,6 +2347,7 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `Chan` with `chan(capacity)`, `send` and `recv`, buffered and unbuffered
    - done: schools (functions and `school { }`), handing over returned tasks, and
      failures that travel through `join` and schools as Wasm exceptions
+   - done: `task.try_join()`, which turns a task's failure into an `Err`
    - done: `select` over `recv` and `closed()` arms, with an optional `else`
    - done: `close` and `for v in ch`
    - `select` on `send` and timeouts, `Mutex` and `Atomic`

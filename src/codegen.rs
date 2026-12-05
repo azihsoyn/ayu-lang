@@ -22,7 +22,7 @@
 //! `wasi_thread_start`. Every thread is a separate instance, so per-instance
 //! globals cannot hold shared state: the heap's bump offset lives at address 0
 //! and is advanced with an atomic add. A task is a heap object:
-//! `[0] state (0 running, 1 done, 2 failed) | [4] failed site | [8] which function |
+//! `[0] state (0 running, 1 done, 2 failed, 3 failed and handled by `try_join`) | [4] failed site | [8] which function |
 //! [12] next task in its school | [16] result | [24] [32] failed values | [40..] arguments`.
 //! `wasi_thread_start` calls the function, stores the result, sets the state
 //! and wakes any `join` waiting on it.
@@ -141,16 +141,18 @@ const TASK_ARGS: u32 = 40;
 /// The `ayu.fail` exception tag, in modules with threads.
 const FAIL_TAG: u32 = 0;
 /// Helper functions that follow `ayu.alloc` in modules with threads.
-const HELPERS: [&str; 4] = [
+const HELPERS: [&str; 5] = [
     "ayu.task_wait",
     "ayu.school_end",
     "ayu.school_prune",
     "ayu.adopt",
+    "ayu.task_settle",
 ];
 const TASK_WAIT: u32 = 0;
 const SCHOOL_END: u32 = 1;
 const SCHOOL_PRUNE: u32 = 2;
 const ADOPT: u32 = 3;
+const TASK_SETTLE: u32 = 4;
 /// Locals that codegen adds to every function in a threaded module, after the
 /// type checker's: the function's school, then scratch values.
 const SCRATCH_I32: u32 = 2;
@@ -574,6 +576,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::UNIT),
             add_type(&mut types, &[Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
+            add_type(&mut types, &[Types::BOOL], Types::BOOL),
         ];
         // Schools hold a reference to each task in their list.
         let task_drop = rc.as_ref().and_then(|r| r.task_drop_index());
@@ -582,6 +585,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             school_end_function(alloc_index + 1 + TASK_WAIT, task_drop),
             school_prune_function(alloc_index + 1 + TASK_WAIT, task_drop),
             adopt_function(),
+            task_settle_function(sched),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -868,25 +872,72 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     module.finish()
 }
 
+/// What a failure of a site says, as the host reports it (and as
+/// `task.try_join()` gives it): `kind` is the site's kind as `ayu:sites`
+/// names it. An `assert_eq` is described without the values it compared.
+pub fn failure_text(kind: &str, func: &str, line: usize, col: usize, text: &str) -> String {
+    let at = format!("{line}:{col}");
+    match kind {
+        "requires" => format!(
+            "precondition failed at {at}: '{func}' requires {text}; the caller passed arguments that break it"
+        ),
+        "ensures" => format!(
+            "postcondition failed at {at}: {} ensures {text}, but its result breaks it",
+            quoted(func)
+        ),
+        "assert" => format!("assertion failed at {at} in {}", quoted(func)),
+        "assert_eq" => format!(
+            "assertion failed at {at} in {}: the two sides differ",
+            quoted(func)
+        ),
+        "invariant" => format!(
+            "loop invariant failed at {at} in {}: {text} does not hold",
+            quoted(func)
+        ),
+        "decreases" => format!(
+            "loop measure failed at {at} in {}: decreases {text}, but it went below 0 or did not decrease",
+            quoted(func)
+        ),
+        _ => format!(
+            "reached the unfinished hole {text} in {} at {at}; fill it in (`ayu check` shows what it needs)",
+            quoted(func)
+        ),
+    }
+}
+
+/// `'name'` for functions; test names are already quoted (`test "name"`).
+pub fn quoted(func: &str) -> String {
+    if func.starts_with("test ") {
+        func.to_string()
+    } else {
+        format!("'{func}'")
+    }
+}
+
 pub const SITES_SECTION: &str = "ayu:sites";
 /// Test blocks are exported as `test:<name>` when compiling for `ayu test`.
 pub const TEST_PREFIX: &str = "test:";
+
+/// A site's kind, as `ayu:sites` names it.
+fn site_kind_name(kind: SiteKind) -> &'static str {
+    match kind {
+        SiteKind::Requires => "requires",
+        SiteKind::Ensures => "ensures",
+        SiteKind::Hole => "hole",
+        SiteKind::Assert => "assert",
+        SiteKind::AssertEq => "assert_eq",
+        SiteKind::Function => "fn",
+        SiteKind::Invariant => "invariant",
+        SiteKind::Decreases => "decreases",
+    }
+}
 
 fn sites_data(sites: &[Site]) -> String {
     let clean = |t: &str| t.replace(['\t', '\n', '\r'], " ");
     sites
         .iter()
         .map(|site| {
-            let kind = match site.kind {
-                SiteKind::Requires => "requires",
-                SiteKind::Ensures => "ensures",
-                SiteKind::Hole => "hole",
-                SiteKind::Assert => "assert",
-                SiteKind::AssertEq => "assert_eq",
-                SiteKind::Function => "fn",
-                SiteKind::Invariant => "invariant",
-                SiteKind::Decreases => "decreases",
-            };
+            let kind = site_kind_name(site.kind);
             format!(
                 "{kind}\t{}\t{}\t{}\t{}\n",
                 clean(&site.func),
@@ -1131,12 +1182,44 @@ fn task_wait_function(sched: Option<SchedImports>) -> Function {
     emit_wait(&mut s, sched, TASK_STATE, false, WaitFor::Task);
     s.drop().br(0);
     s.end().end();
+    // Failed, handled by `try_join` or not.
     s.local_get(task)
         .i32_atomic_load(mem(TASK_STATE, 2))
         .i32_const(2)
-        .i32_eq();
+        .i32_ge_u();
     s.if_(BlockType::Empty);
     rethrow(&mut s, 0);
+    s.end();
+    s.end();
+    f
+}
+
+/// `ayu.task_settle(task) -> failed`: waits until the task has ended, without
+/// throwing its failure. A failure is marked as handled (state 3), so its
+/// school does not throw it again.
+fn task_settle_function(sched: Option<SchedImports>) -> Function {
+    let ([task], l) = Locals::params();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(task)
+        .i32_atomic_load(mem(TASK_STATE, 2))
+        .br_if(1);
+    s.local_get(task).i32_const(0).i64_const(JOIN_WAIT_NS);
+    emit_wait(&mut s, sched, TASK_STATE, false, WaitFor::Task);
+    s.drop().br(0);
+    s.end().end();
+    s.local_get(task)
+        .i32_atomic_load(mem(TASK_STATE, 2))
+        .i32_const(2)
+        .i32_ge_u();
+    s.if_(BlockType::Result(ValType::I32));
+    s.local_get(task)
+        .i32_const(3)
+        .i32_atomic_store(mem(TASK_STATE, 2));
+    s.i32_const(1);
+    s.else_();
+    s.i32_const(0);
     s.end();
     s.end();
     f
@@ -1158,7 +1241,14 @@ fn school_end_function(task_wait: u32, task_drop: Option<u32>) -> Function {
     s.if_(BlockType::Empty);
     s.local_get(task).i32_const(-1).i32_store(mem(TASK_NEXT, 2));
     s.else_();
+    // A failure `try_join` handled is not thrown again.
+    s.local_get(task)
+        .i32_atomic_load(mem(TASK_STATE, 2))
+        .i32_const(3)
+        .i32_ne();
+    s.if_(BlockType::Empty);
     s.local_get(task).call(task_wait);
+    s.end();
     if let Some(d) = task_drop {
         s.local_get(task).call(d);
     }
@@ -1171,7 +1261,7 @@ fn school_end_function(task_wait: u32, task_drop: Option<u32>) -> Function {
 
 /// `ayu.school_prune(list) -> list`: unlinks the tasks that have finished, so a
 /// long-running school (a server's accept loop) only keeps live tasks, and
-/// throws the failure of any task that failed.
+/// throws the failure of any task that failed and that only the school holds.
 fn school_prune_function(task_wait: u32, task_drop: Option<u32>) -> Function {
     let ([task], mut l) = Locals::params();
     let head = l.i32();
@@ -1191,10 +1281,23 @@ fn school_prune_function(task_wait: u32, task_drop: Option<u32>) -> Function {
         .local_tee(state)
         .i32_const(2)
         .i32_eq();
+    if task_drop.is_some() {
+        // Only once the school holds the last reference: while code still
+        // has the task, it may handle the failure with `try_join`. (The end
+        // of the school throws it if nobody does.)
+        s.local_get(task)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_atomic_load(mem(HDR_RC, 2))
+            .i32_const(1)
+            .i32_eq()
+            .i32_and();
+    }
     s.if_(BlockType::Empty);
     s.local_get(task).call(task_wait); // throws
     s.end();
-    s.local_get(state).i32_const(1).i32_eq();
+    // Done (1), or failed and handled (3).
+    s.local_get(state).i32_const(1).i32_and();
     s.if_(BlockType::Empty);
     s.local_get(prev).i32_eqz();
     s.if_(BlockType::Empty);
@@ -2873,6 +2976,33 @@ impl Ctx<'_> {
                 s.call(self.str_base + str_op_index(*op));
             }
             TExprKind::ArrayOp(op, args, tmps) => self.array_op(s, *op, args, tmps, e.ty),
+            TExprKind::TaskFailed(x) => {
+                let release = self.borrow(s, x);
+                emit_yield(s, self.sched);
+                s.call(self.helper(TASK_SETTLE));
+                if release {
+                    s.local_get(self.rc_scratch);
+                    self.drop_value(s, x.ty);
+                }
+            }
+            TExprKind::TaskFailure(x) => {
+                let table = self.strings.failures.expect("failure texts");
+                let site = self.scratch + 1;
+                let release = self.borrow(s, x);
+                // The text of the failed site, or a general one for a site
+                // the table does not have.
+                s.i32_load(mem(TASK_SITE, 2)).local_tee(site);
+                s.i32_const(0);
+                s.local_get(site)
+                    .i32_const(self.strings.failure_count as i32)
+                    .i32_le_u();
+                s.select();
+                s.i32_const(4).i32_mul().i32_load(mem(table, 2));
+                if release {
+                    s.local_get(self.rc_scratch);
+                    self.drop_value(s, x.ty);
+                }
+            }
             TExprKind::StrLen(x) => {
                 let release = self.borrow(s, x);
                 s.i32_load(mem(STR_LEN, 2)).i64_extend_i32_u();
@@ -3635,7 +3765,9 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Unary(_, x)
         | TExprKind::Load { obj: x, .. }
         | TExprKind::ToStr(x)
-        | TExprKind::StrLen(x) => uses_builtin(x, b),
+        | TExprKind::StrLen(x)
+        | TExprKind::TaskFailed(x)
+        | TExprKind::TaskFailure(x) => uses_builtin(x, b),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             uses_builtin(l, b) || uses_builtin(r, b)
         }
@@ -3694,6 +3826,11 @@ struct Strings {
     /// The segment, placed at [`STATIC_START`].
     data: Vec<u8>,
     heap_start: i32,
+    /// For `try_join`: the address of a table of the texts that describe
+    /// failures (`failure_text`), indexed by site id; entry 0 is a general one.
+    failures: Option<u32>,
+    /// The number of sites in that table.
+    failure_count: u32,
 }
 
 impl Strings {
@@ -3735,6 +3872,30 @@ impl Strings {
                 walk(c, &mut texts, &mut used);
             }
         }
+        // `try_join` describes failures with the texts of their sites.
+        fn handles_failures(e: &TExpr) -> bool {
+            let mut found = matches!(e.kind, TExprKind::TaskFailure(_));
+            crate::typeck::for_each_child_ref(e, &mut |c| found |= handles_failures(c));
+            found
+        }
+        let failure_texts: Option<Vec<String>> = program
+            .funcs
+            .iter()
+            .any(|f| handles_failures(&f.body))
+            .then(|| {
+                std::iter::once("the task failed".to_string())
+                    .chain(program.sites.iter().map(|site| {
+                        failure_text(
+                            site_kind_name(site.kind),
+                            &site.func,
+                            site.span.line,
+                            site.span.col,
+                            &site.text,
+                        )
+                    }))
+                    .collect()
+            });
+        texts.extend(failure_texts.iter().flatten().cloned());
         let mut addrs = HashMap::new();
         let mut data = Vec::new();
         for t in texts {
@@ -3751,12 +3912,24 @@ impl Strings {
                 data.push(0);
             }
         }
+        let failures = failure_texts.as_ref().map(|list| {
+            let table = STATIC_START + data.len() as u32;
+            for t in list {
+                data.extend_from_slice(&addrs[t].to_le_bytes());
+            }
+            while data.len() % 8 != 0 {
+                data.push(0);
+            }
+            table
+        });
         let heap_start = (STATIC_START as usize + data.len()) as i32;
         Strings {
             used,
             addrs,
             data,
             heap_start,
+            failures,
+            failure_count: program.sites.len() as u32,
         }
     }
 

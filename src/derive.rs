@@ -53,6 +53,37 @@ fn json_args(attrs: &[Attribute]) -> Result<Vec<&AttrArg>, CompileError> {
     Ok(args)
 }
 
+/// An argument that takes no value, such as `strict`: whether `arg` is it.
+fn flag(arg: &AttrArg, name: &str) -> Result<bool, CompileError> {
+    if arg.name != name {
+        return Ok(false);
+    }
+    if arg.value.is_some() {
+        return Err(CompileError::new(
+            arg.span,
+            format!("`{name}` takes no value: `@json({name})`"),
+        ));
+    }
+    Ok(true)
+}
+
+/// Whether a field's `@json` says `omit_none`, which one whose type is
+/// written `Option[...]` may.
+fn json_omits(attrs: &[Attribute], ty: &TypeExpr) -> Result<bool, CompileError> {
+    for arg in json_args(attrs)? {
+        if flag(arg, "omit_none")? {
+            if !optional(ty) {
+                return Err(CompileError::new(
+                    arg.span,
+                    "`omit_none` is for a field whose type is written `Option[...]`",
+                ));
+            }
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The name in the JSON of a field or a constructor: the one its
 /// `@json(name: "...")` gives, or its own. With the argument that gave it.
 fn json_name<'a>(
@@ -60,15 +91,21 @@ fn json_name<'a>(
     own: &str,
     what: &str,
 ) -> Result<(String, Option<&'a AttrArg>), CompileError> {
+    let field = what == "a field";
     let mut name = (own.to_string(), None);
     for arg in json_args(attrs)? {
+        if field && arg.name == "omit_none" {
+            continue;
+        }
         if arg.name != "name" {
+            let takes = if field {
+                "`name: \"...\"` and `omit_none`"
+            } else {
+                "`name: \"...\"`"
+            };
             return Err(CompileError::new(
                 arg.span,
-                format!(
-                    "`@json` before {what} takes `name: \"...\"`, not '{}'",
-                    arg.name
-                ),
+                format!("`@json` before {what} takes {takes}, not '{}'", arg.name),
             ));
         }
         let Some(AttrValue::Str(text)) = &arg.value else {
@@ -113,13 +150,14 @@ fn json_names<'a>(
     Ok(seen.into_iter().map(|(name, _, _)| name).collect())
 }
 
-/// Whether a type's `@json` says `strict`, which a struct's may.
-fn json_strict(attrs: &[Attribute], is_struct: bool) -> Result<bool, CompileError> {
-    let mut strict = false;
+/// What the `@json` of a type says: `strict`, and `omit_none` for all its
+/// fields. A struct's may say them, and an enum's nothing.
+fn json_of_type(attrs: &[Attribute], is_struct: bool) -> Result<(bool, bool), CompileError> {
+    let (mut strict, mut omit) = (false, false);
     for arg in json_args(attrs)? {
-        let message = if arg.name != "strict" {
+        let message = if arg.name != "strict" && arg.name != "omit_none" {
             let (kind, takes) = if is_struct {
-                ("a struct", "`strict`")
+                ("a struct", "`strict` and `omit_none`")
             } else {
                 ("an enum", "nothing")
             };
@@ -127,18 +165,19 @@ fn json_strict(attrs: &[Attribute], is_struct: bool) -> Result<bool, CompileErro
                 "`@json` before {kind} takes {takes}, not '{}'; `name: \"...\"` goes before a field or a constructor",
                 arg.name
             )
-        } else if !is_struct {
+        } else if !is_struct && arg.name == "strict" {
             "`strict` is for a struct: an enum already refuses a constructor it does not have"
                 .to_string()
-        } else if arg.value.is_some() {
-            "`strict` takes no value: `@json(strict)`".to_string()
+        } else if !is_struct {
+            "`omit_none` is for a struct and its fields".to_string()
         } else {
-            strict = true;
+            strict |= flag(arg, "strict")?;
+            omit |= flag(arg, "omit_none")?;
             continue;
         };
         return Err(CompileError::new(arg.span, message));
     }
-    Ok(strict)
+    Ok((strict, omit))
 }
 
 /// A name in the JSON as the text of an Ayu string literal.
@@ -173,7 +212,14 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
     .iter()
     .map(|k| literal(k))
     .collect();
-    let strict = json_strict(&s.attrs, true)?;
+    let (strict, omit_all) = json_of_type(&s.attrs, true)?;
+    // The fields that are left out when they are `None`.
+    let mut omitted: Vec<String> = Vec::new();
+    for (f, k) in s.fields.iter().zip(&keys) {
+        if json_omits(&f.attrs, &f.ty)? || (omit_all && optional(&f.ty)) {
+            omitted.push(format!("\"{k}\""));
+        }
+    }
     expand(
         &s.name,
         &s.generics,
@@ -201,17 +247,25 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                 } else {
                     format!("Ok({} {{ {} }})", s.name, read.join(", "))
                 };
+                // The fields left out when `None` are the ones written as null.
+                let object = if omitted.is_empty() {
+                    format!("json.Object([{}])", written.join(", "))
+                } else {
+                    format!(
+                        "json.Object(json.omit_nulls([{}], [{}]))",
+                        written.join(", "),
+                        omitted.join(", ")
+                    )
+                };
                 if !strict {
                     return format!(
-                        "fn to_json(self) -> json.Value = json.Object([{}])\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] = {from}",
-                        written.join(", ")
+                        "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] = {from}"
                     );
                 }
                 // A strict type first refuses the keys that are not its fields.
                 let known: Vec<String> = keys.iter().map(|k| format!("\"{k}\"")).collect();
                 format!(
-                    "fn to_json(self) -> json.Value = json.Object([{}])\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}], \"{}\")?\n    {from}\n  }}",
-                    written.join(", "),
+                    "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}], \"{}\")?\n    {from}\n  }}",
                     known.join(", "),
                     s.name
                 )
@@ -279,7 +333,7 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         "a constructor",
         "constructors",
     )?;
-    json_strict(&e.attrs, false)?;
+    json_of_type(&e.attrs, false)?;
     expand(
         &e.name,
         &e.generics,

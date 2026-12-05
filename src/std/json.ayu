@@ -1137,6 +1137,14 @@ pub fn inside[T](name: String, r: Result[T, Error]) -> Result[T, Error] = match 
 // `x` as a JSON value.
 pub fn value[T: Json](x: T) -> Value = x.to_json()
 
+// The fields of an object without those of `names` that are null: what a
+// type that leaves a `None` out (`@json(omit_none)`) writes.
+pub fn omit_nulls(fields: List[(String, Value)], names: List[String]) -> List[(String, Value)] =
+  fields.filter(fn(f: (String, Value)) -> Bool {
+    let (name, v) = f
+    v != Null || names.find(fn(n: String) -> Bool { n == name }).is_none()
+  })
+
 // Reads a JSON value as a `T`.
 pub fn from[T: Json](v: Value) -> Result[T, Error] = T.from_json(v)
 

@@ -1878,14 +1878,18 @@ enum Status derives Json {
 | --- | --- | --- |
 | `@json(name: "created_at")` | a field, or a constructor | its name in the JSON, in place of the one in Ayu, both read and written |
 | `@json(strict)` | a struct | a key that is not one of the fields is an error: `todos[0].colour: not a field of Todo` |
+| `@json(omit_none)` | a struct, or a field whose type is written `Option[...]` | a field that is `None` is left out when written, in place of `null`: before a struct, each of its fields that is an `Option` |
 
 - A name is any string without control characters; it need not be an identifier.
 - With `name`, the name in Ayu is no longer read: `created` in the JSON is not the
   field `created`, and under `strict` it is an error like any other unknown key.
 - Two fields of a struct, or two constructors of an enum, with the same name in the JSON
   are an error where the type is declared.
-- Anything else in `@json` is an error: an argument it does not take, `strict` with a
-  value or before an enum (which already refuses a constructor it does not have), `name`
+- `omit_none` changes only what is written: a field that is an `Option` may be missing
+  when read, with it or without.
+- Anything else in `@json` is an error: an argument it does not take, `strict` or
+  `omit_none` with a value or before an enum (which already refuses a constructor it does
+  not have, and has no fields), `omit_none` before a field that is not an `Option`, `name`
   without a string.
 - An impl written by hand reads no attributes, so `@json` in a type without
   `derives Json` is an error.
@@ -1931,6 +1935,8 @@ impl json.Json for Todo {
     the array if it has exactly `n` items. `json.inside(name, result)` adds a field's name
     to where an error is, for a field that is read in steps:
     `json.inside("size", size.nth(0))?`.
+  - `json.omit_nulls(fields, names)` is an object's fields without those of `names` that
+    are null: what `@json(omit_none)` writes.
   - `v.only(names, of)` is the object if every key is one of `names`, and otherwise the
     error of a strict type named `of`: what `@json(strict)` reads first.
 - **An error says where.** `json.Error` has a `path` and a `message`, and shows as
@@ -1973,9 +1979,9 @@ of an array or an object, only on how deep they nest.
 
 **The plan from here** *(planned)*.
 
-- **More that a type can say with `@json`**, as it is needed: leaving a `None` out when
-  written, one rule for the names of every field (`snake_case`, `camelCase`), and both
-  for the named values of a constructor, which are written on one line today.
+- **More that a type can say with `@json`**, as it is needed: one rule for the names of
+  every field (`camelCase`), and what a field can say for the named values of a
+  constructor, which are written on one line today.
 - **Speed.** `to_json` and `from_json` go through a `Value`, which is the easy thing to
   write by hand and not the fastest to run. The trait can later gain functions that write
   straight to text and read straight from it, with defaults that go through the `Value`:

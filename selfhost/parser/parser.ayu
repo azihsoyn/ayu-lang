@@ -546,7 +546,7 @@ fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
   let function = if kw(c, i, "pub") {
     !word(c, i + 1, "trait")
   } else {
-    kw(c, i, "fn") || word(c, i, "test") && is_text(c, i + 1)
+    kw(c, i, "fn") || (word(c, i, "test") || word(c, i, "extern")) && is_text(c, i + 1)
   }
   if !typed {
     check_places(attrs, if function { PFunction } else { PElsewhere })?
@@ -573,7 +573,17 @@ fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), Par
     let (d, j) = trait_decl(c, k, at_pub)?
     Ok((TraitItem(d), j))
   } else if at_pub || kw(c, i, "fn") {
-    let (f, j) = fn_decl(c, i, None, false)?
+    let (f, j) = fn_decl(c, i, None, false, None)?
+    Ok((FnItem(f), j))
+  } else if word(c, i, "extern") && is_text(c, i + 1) {
+    if !kw(c, i + 2, "fn") {
+      return unexpected(c, i + 2, "'fn' after `extern \"module\"`")
+    }
+    let module = match tok(c, i + 1) {
+      lexer.Text(m) => m,
+      _ => "",
+    }
+    let (f, j) = fn_decl(c, i + 2, None, false, Some(module))?
     Ok((FnItem(f), j))
   } else if word(c, i, "import") {
     fail(span(c, i), "imports come first in a file, before any function or type")
@@ -734,8 +744,9 @@ fn trait_name(c: Cx, i: Int) -> Result[(Name, Int), ParseError] {
 
 // A function; in an `impl` or a trait, a method of `self_ty`, whose first
 // parameter may be `self` and whose types may say `Self`. In a trait, the
-// body may be left out.
-fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool) -> Result[(FnDecl, Int), ParseError] {
+// body may be left out. A function `extern` from `module` has none: the
+// host provides it.
+fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Option[String]) -> Result[(FnDecl, Int), ParseError] {
   let s = span(c, i)
   // In an `impl`, `Self` in a parameter's or the result's type is the type.
   let resolve = fn(t: TypeExpr) -> TypeExpr {
@@ -838,7 +849,16 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool) -> Result[(
       break
     }
   }
-  let (body, end) = if punct(c, j, "=") {
+  let (body, end) = if module.is_some() {
+    // Calling the host's code is what `Ffi` allows (§4).
+    if effects.to_list().find(fn(e: Name) -> Bool { e.text == "Ffi" }).is_none() {
+      effects = effects.push(Name { text: "Ffi", span: s })
+    }
+    if punct(c, j, "=") || punct(c, j, "{") {
+      return fail(span(c, j), "an `extern` function has no body: the host provides it")
+    }
+    (Expr { kind: EHole(" extern " + module.unwrap_or("")), span: s }, j)
+  } else if punct(c, j, "=") {
     expr(c, skip_semis(c, j + 1), false)?
   } else if in_trait && (semi(c, j) || punct(c, j, "}")) {
     (Expr { kind: EHole(no_body()), span: s }, j)
@@ -1072,7 +1092,7 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
   while !punct(c, j, "}") {
     let (attrs, at_fn) = attributes(c, j)?
     check_places(attrs, PFunction)?
-    let (f0, k) = fn_decl(c, at_fn, Some(self_ty), true)?
+    let (f0, k) = fn_decl(c, at_fn, Some(self_ty), true, None)?
     let f = with_attrs(f0, attrs)
     if f.generics != Nil {
       return fail(f.span, "a trait's methods cannot have type parameters of their own yet")
@@ -1127,7 +1147,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
   while !punct(c, j, "}") {
     let (attrs, at_fn) = attributes(c, j)?
     check_places(attrs, PFunction)?
-    let (f0, k) = fn_decl(c, at_fn, Some(self_ty), false)?
+    let (f0, k) = fn_decl(c, at_fn, Some(self_ty), false, None)?
     let f = with_attrs(f0, attrs)
     let owner = Owner {
       self_ty: self_ty,

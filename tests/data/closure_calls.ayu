@@ -1,0 +1,89 @@
+// Calls through closure values: the body borrows the closure. A variable
+// called through holds it until the call returns; any other closure value
+// is dropped after the call. These cases check that the closure is alive
+// while its body runs, dropped exactly once, and that nothing leaks.
+
+struct Op { name: String, run: fn(Int) -> Int }
+
+fn adder(label: String, n: Int) -> fn(Int) -> Int = fn(x) { x + n + label.len() }
+
+fn namer(prefix: String) -> fn(Int) -> String = fn(x: Int) -> String { "${prefix}${x}" }
+
+fn compose(f: fn(Int) -> Int, g: fn(Int) -> Int) -> fn(Int) -> Int = fn(x) { g(f(x)) }
+
+// The variable is called on every iteration, and holds the closure.
+fn repeat(f: fn(Int) -> Int, times: Int, start: Int) -> Int {
+  var x = start
+  var i = 0
+  while i < times {
+    x = f(x)
+    i = i + 1
+  }
+  x
+}
+
+// The inner call is the variable's last read, but the outer call still
+// needs the closure.
+fn twice(f: fn(Int) -> Int, x: Int) -> Int = f(f(x))
+
+// An argument assigns the variable being called: the call uses the closure
+// the variable held before.
+fn swapped(a: fn(Int) -> Int, b: fn(Int) -> Int) -> Int {
+  var f = a
+  let first = f({
+    f = b
+    10
+  })
+  first * 1000 + f(10)
+}
+
+// A closure that is not in a variable: a call's result, a field.
+fn direct(n: Int) -> Int = adder("ab", n)(1) + adder("abc", n)(adder("", 1)(1))
+
+fn through(op: Op, x: Int) -> Int = (op.run)(x) + op.name.len()
+
+// A closure that returns a closure, called at once.
+fn curried(a: Int) -> fn(Int) -> fn(Int) -> Int = fn(b) { fn(c) { a * 100 + b * 10 + c } }
+
+pub fn main() with Stdio {
+  let add = adder("xy", 3)
+  print(repeat(add, 4, 0))
+  print(twice(add, 1) + twice(adder("", 1), 1))
+  print(swapped(add, adder("q", 0)))
+  print(direct(5))
+  print(through(Op { name: "inc", run: add }, 1))
+  print(curried(1)(2)(3))
+  print(namer("n")(7) + namer("m")(8))
+  print(compose(add, compose(add, add))(0))
+  print([1, 2, 3].map(namer("#")).join(""))
+}
+
+// Memory must not grow with the number of rounds.
+pub fn churn(rounds: Int) -> Int {
+  let add = adder("xy", 3)
+  var total = 0
+  var i = 0
+  while i < rounds {
+    let local = adder("round ${i}", i % 3)
+    total = total + repeat(local, 3, i % 5) + twice(local, 1) + twice(adder("z", 1), 1)
+    total = total + swapped(add, local) + direct(i % 4) + through(Op { name: "op", run: local }, 2)
+    total = total + curried(i % 2)(1)(1) + namer("k${i}")(i).len() + compose(add, local)(1)
+    i = i + 1
+  }
+  total + add(0)
+}
+
+fn worker(input: Chan[fn(Int) -> Int], out: Chan[Int]) with Spawn {
+  let f = input.recv()
+  out.send(repeat(f, 3, 0) + twice(f, 0))
+}
+
+test "closures called on another thread" with Spawn {
+  let input = chan(1)
+  let out = chan(1)
+  spawn worker(input, out)
+  let add = adder("xy", 3)
+  input.send(add)
+  assert_eq(out.recv(), 15 + 10)
+  assert_eq(add(0), 5)
+}

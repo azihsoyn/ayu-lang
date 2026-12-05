@@ -793,6 +793,15 @@ fn env_var(name: String) -> Option[String] with Env {
   if n < 0 { None } else { Some(env_take(n)) }
 }
 
+// Every environment variable, as (name, value), sorted by name. One whose
+// name or value is not UTF-8 text is left out.
+fn env_vars() -> List[(String, String)] with Env = env_pairs(env_take(env_list()).split("\0"))
+
+fn env_pairs(xs: List[String]) -> List[(String, String)] = match xs {
+  Cons(name, Cons(value, rest)) => Cons((name, value), env_pairs(rest)),
+  _ => Nil,
+}
+
 // A random Int from `lo` up to, but not including, `hi`.
 fn random_int(lo: Int, hi: Int) -> Int with Random
   requires lo < hi

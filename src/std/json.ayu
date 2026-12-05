@@ -1392,3 +1392,99 @@ fn read_fields[T: Json](fields: List[(String, Value)]) -> Result[Map[String, T],
   }
   Ok(done)
 }
+
+// ------------------------------------------------------- names and texts
+
+// Reads names, each with one text or more, as a `T`: an object with a field
+// for each name. It is how what is not JSON is read as a type: a query
+// (`?done=true&limit=10`), the parts of a path, the environment.
+//
+// A text does not say whether `10` is a number or text, and the type does:
+// each is read in the forms it may have, in turn, until the type takes one.
+// One text is a number or a Bool if it is written as one, or text, or a list
+// of one; several are a list. A type that is not an object's (`()`, or an
+// `Option`) reads `null` whatever the names are.
+pub fn from_texts[T: Json](names: List[(String, List[String])]) -> Result[T, Error] {
+  var given = names.map(fn(n: (String, List[String])) -> Given { Given { name: n.0, texts: n.1, form: 0, why: None } })
+  // (Each turn moves one name to its next form, and a name has four at most.)
+  while true {
+    let fields = given.map(fn(g: Given) -> (String, Value) { (g.name, form_of(g)) })
+    let read: Result[T, Error] = T.from_json(Object(fields))
+    let why = match read {
+      Ok(x) => return Ok(x)
+      Err(e) => e
+    }
+    match given.find(fn(g: Given) -> Bool { is_inside(why.path, g.name) }) {
+      None => return without_names(why)
+      Some(g) => {
+        // (`ids[0]: expected an Int` says more than `ids: expected an array`.)
+        let furthest = match g.why {
+          Some(e) => if why.path.len() > e.path.len() { why } else { e }
+          None => why
+        }
+        if g.form + 1 >= forms(g).len() {
+          return Err(furthest)
+        }
+        let name = g.name
+        given = given.map(fn(b: Given) -> Given {
+          if b.name == name {
+            Given { name: b.name, texts: b.texts, form: b.form + 1, why: Some(furthest) }
+          } else {
+            b
+          }
+        })
+      }
+    }
+  }
+  error("the names could not be read")
+}
+
+// One name and its texts.
+struct Given {
+  name: String
+  texts: List[String]
+  // Which of its forms is being read (`forms`), and why those before it did
+  // not fit: the error of the one that was read furthest.
+  form: Int
+  why: Option[Error]
+}
+
+fn without_names[T: Json](why: Error) -> Result[T, Error] {
+  if why.path != "" {
+    return Err(why)
+  }
+  match T.from_json(Null) {
+    Ok(x) => Ok(x)
+    Err(_) => Err(why)
+  }
+}
+
+fn form_of(g: Given) -> Value = match forms(g).get(g.form) {
+  Some(v) => v
+  None => Null
+}
+
+// What the texts of a name may be read as, the most likely first.
+fn forms(g: Given) -> List[Value] {
+  let plain = g.texts.map(fn(t: String) -> Value { String(t) })
+  let read = g.texts.map(fn(t: String) -> Value { scalar(t) })
+  match (read, plain) {
+    (Cons(r, Nil), Cons(p, Nil)) =>
+      if r == p { [p, Array(plain)] } else { [r, p, Array(read), Array(plain)] }
+    _ => if read == plain { [Array(plain)] } else { [Array(read), Array(plain)] }
+  }
+}
+
+// A text as the number or the Bool it writes, or as the text it is.
+fn scalar(t: String) -> Value = match parse(t) {
+  Ok(Int(n)) => Int(n)
+  Ok(Float(x)) => Float(x)
+  Ok(Bool(b)) => Bool(b)
+  _ => String(t)
+}
+
+// Whether a path of an `Error` is in the field `name`.
+fn is_inside(path: String, name: String) -> Bool {
+  let part = key(name)
+  path == part || path.starts_with(part + ".") || path.starts_with(part + "[")
+}

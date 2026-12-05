@@ -1,0 +1,10 @@
+// An `extern` function's `ensures` cannot be proved (the host computes the
+// result), but callers assume it.
+extern "math" fn twice(n: Int) -> Int
+  requires n >= 0
+  ensures result == n * 2
+
+pub fn four(n: Int) -> Int with Ffi
+  requires n >= 0
+  ensures result == n * 4
+= twice(twice(n))

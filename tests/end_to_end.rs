@@ -3752,6 +3752,39 @@ pub fn mixed(n: Int) -> Int {
     assert_eq!(pages_small, pages_large);
 }
 
+#[test]
+fn closure_bodies_borrow_the_closure() {
+    let src = std::fs::read_to_string("tests/data/closure_calls.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "20", "14", "15011", "18", "9", "123", "n7m8", "15", "#1#2#3"
+        ]
+    );
+    assert!(failures(&src).is_empty());
+    // The test block spawns, so this is a module with threads (atomic counts).
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(3);
+    let (_, pages_large) = pages(5_000);
+    assert_eq!(small, Some(45450));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    // Every closure body borrows its first parameter, the closure.
+    let typed = ayu::check(&src).unwrap();
+    let closures: Vec<_> = typed.funcs.iter().filter(|f| f.closure).collect();
+    assert!(closures.len() >= 5);
+    for f in closures {
+        assert_eq!(f.borrowed.first(), Some(&true), "{}", f.name);
+    }
+}
+
 /// Loads a program from disk, as `ayu run` does; errors name their file.
 fn load(path: &std::path::Path, mode: ayu::Mode) -> Result<ayu::typeck::TProgram, String> {
     let mut files = Vec::new();
@@ -4583,7 +4616,7 @@ fn web_apps_draw_pages_and_handle_events() {
     let (ok, _, err) = ayu_cli(&["check", dir.join("std.ayu").to_str().unwrap()]);
     assert!(
         !ok && err.contains(
-            "there is no standard package \"std/nope\"; the standard packages are std/html"
+            "there is no standard package \"std/nope\"; the standard packages are std/config, std/html"
         ),
         "{err}"
     );
@@ -6524,4 +6557,84 @@ fn a_signal_shuts_a_server_down_gracefully() {
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(130));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `extern "module" fn` is a Wasm import the host provides: its `requires`
+/// are checked before the call and its `ensures` after, at run time.
+#[test]
+fn extern_functions_call_the_host_and_check_its_contract() {
+    use ayu::runtime::{HostFn, RunOptions, Runner};
+    use wasmtime::Val;
+    let src = "extern \"math\" fn twice(n: Int) -> Int\n  requires n >= 0\n  ensures result == n * 2\n\npub fn go(n: Int) -> Int with Ffi = twice(n) + 1\n";
+    let wasm = wasm(src);
+    let host = |factor: i64| {
+        vec![HostFn {
+            module: "math".into(),
+            name: "twice".into(),
+            call: Box::new(move |args: &[Val]| Some(Val::I64(args[0].unwrap_i64() * factor))),
+        }]
+    };
+    let run = |externs: Vec<HostFn>, n: i64| {
+        Runner::with_externs(&wasm, externs)
+            .unwrap()
+            .call("go", &[n], RunOptions::default())
+            .map(|(v, _)| v)
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(run(host(2), 20), Ok(Some(41)));
+    let broken = run(host(3), 20).unwrap_err();
+    assert!(broken.contains("ensures result == n * 2"), "{broken}");
+    let refused = run(host(2), -1).unwrap_err();
+    assert!(refused.contains("requires n >= 0"), "{refused}");
+    let missing = run(Vec::new(), 1).unwrap_err();
+    assert!(
+        missing.contains("extern \"math\" fn twice: this host does not provide it"),
+        "{missing}"
+    );
+    // The import is the module's only way out, and it is listed.
+    let file = std::env::temp_dir().join(format!("ayu-extern-{}.ayu", std::process::id()));
+    std::fs::write(&file, src).unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["caps", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    let caps = String::from_utf8_lossy(&out.stdout);
+    assert!(caps.contains("math.twice  (Ffi"), "{caps}");
+}
+
+#[test]
+fn extern_functions_take_scalars_and_have_no_body() {
+    let e = compile_err(
+        "extern \"m\" fn f(s: String) -> Int\npub fn main() with Ffi { let _ = f(\"a\") }\n",
+    );
+    assert!(e.contains("a `String` cannot cross to the host yet"), "{e}");
+    let e = compile_err("extern \"m\" fn f(n: Int) -> Int\npub fn main() { let _ = f(1) }\n");
+    assert!(e.contains("needs the capability Ffi"), "{e}");
+    let e = compile_err("extern \"m\" fn f(n: Int) -> Int = n\n");
+    assert!(e.contains("an `extern` function has no body"), "{e}");
+    let e = compile_err("extern \"m\" fn f(n: Int) with Net\n");
+    assert!(e.contains("needs only `Ffi`, not `Net`"), "{e}");
+    let e = compile_err("extern \"m\" fn f[T](n: T)\n");
+    assert!(e.contains("cannot be generic"), "{e}");
+}
+
+/// `env_vars()` lists every environment variable, sorted by name.
+#[test]
+fn env_vars_lists_the_environment() {
+    let file = std::env::temp_dir().join(format!("ayu-env-vars-{}.ayu", std::process::id()));
+    std::fs::write(
+        &file,
+        "pub fn main() with Env, Stdio {\n  for (k, v) in env_vars() {\n    if k.starts_with(\"AYU_TEST_\") { print(k + \"=\" + v) }\n  }\n}\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", file.to_str().unwrap()])
+        .env("AYU_TEST_B", "two words")
+        .env("AYU_TEST_A", "line\nbreak")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout, "AYU_TEST_A=line\nbreak\nAYU_TEST_B=two words\n");
 }

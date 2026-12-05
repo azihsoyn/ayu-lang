@@ -527,8 +527,9 @@ Rules:
     `read_dir(path) -> Result[List[String], String]`: the names in a directory, files and
     directories alike, sorted by their bytes (what a compiler written in Ayu needs to read
     a package).
-  - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`) and
-    `env_var(name) -> Option[String]`.
+  - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
+    `env_var(name) -> Option[String]`, and `env_vars() -> List[(String, String)]`: every
+    variable, sorted by name (one that is not UTF-8 text is left out).
   - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`.
   - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
     `random_float()`.
@@ -536,6 +537,7 @@ Rules:
     `read`, `write`, `read_bytes`, `write_bytes`).
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
+  - `Ffi`: calling `extern` functions (§10.1).
   - These are prelude functions over builtins that leave a string of any length with the
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
@@ -1225,6 +1227,12 @@ Ordinary builds do not include the shim and pay nothing for it.
     the call. With these two, `length`, `sum` and `contains` on a list, and `size` on a
     tree, change no reference count at all; a benchmark of list and tree functions runs
     in less than half the time (0.61 s to 0.28 s).
+  - **Closure calls.** A closure's body borrows the closure: it reads the captured
+    values from it and does not drop it. A call through a variable (`f(x)`, in a loop
+    of `map`) adds no reference, as the variable holds the closure until the call
+    returns: its reads in the arguments are then not moves (`f(f(x))`), and if an
+    argument assigns it, the call takes a reference of its own. A closure that is not
+    in a variable (`make_adder(7)(1)`, a field) is dropped after the call.
   - **Arguments that read the same variable.** Arguments run left to right, so in
     `a.set(i, a.at(i) + 1)` the first `a` is not its last use, and `set` would get a
     shared array and copy it. When a variable passed to a call is read by another of its
@@ -1272,6 +1280,35 @@ Only *ABI-safe* types may cross the boundary:
 
 This stage works with any host (greent's Rust code, wasmtime, a browser) and with any other
 Wasm module that is linked at instantiation time.
+
+**Implemented so far** (`extern fn`; `@export` and `String`, `Bytes` and `Ptr[T]` are next):
+
+```
+extern "math" fn twice(n: Int) -> Int
+  requires n >= 0
+  ensures result == n * 2
+
+pub fn four(n: Int) -> Int with Ffi
+  requires n >= 0
+  ensures result == n * 4
+= twice(twice(n))                         // proved: from what `twice` ensures
+```
+
+- `extern "module" fn name(params) -> T` is the Wasm import `module.name`. It has no body,
+  and it may have `requires` and `ensures` (the line after the header, as for any function).
+- Its parameters are `Int`, `Float` and `Bool`, and so is its result, or it has none. It
+  cannot be generic, and it needs `Ffi` (written or not), and nothing else: what the host's
+  code does is the host's business, so calling it needs `Ffi`, and `ayu caps` lists the
+  import (`math.twice  (Ffi: an extern function)`).
+- **The contract is checked where the host's code meets Ayu's.** The verifier cannot read
+  the host's code, so it does not prove an `extern` function's `ensures`: `ayu check
+  --verify` reports it as checked at run time. Its `requires` are checked before the
+  import is called, and its `ensures` after, as any function's are. Callers rely on the
+  `ensures`, as on any function's, so the boundary is where a host that breaks its
+  promise is caught, not somewhere downstream.
+- A host provides the imports. `ayu run` provides none: calling one fails with `extern
+  "math" fn twice: this host does not provide it`. A Rust host that embeds the runner
+  gives them as `HostFn`s (`Runner::with_externs`).
 
 ### 10.2 Static linking with C and Rust (stage 2)
 
@@ -2437,6 +2474,56 @@ of an array or an object, only on how deep they nest.
     type whose inside is hidden yet: it is to be one type, settled with them.
   - Two ways to read must refuse the same texts, so they come with a test that runs both
     over the same inputs and compares.
+- **`json.from_texts(names) -> Result[T, json.Error]`** reads what is not JSON as a
+  type: names, each with one text or more (`List[(String, List[String])]`), as an
+  object with a field for each name. A query, the parts of a path (`std/http`) and the
+  environment (`std/config`) are read with it.
+  - A text does not say whether `10` is a number or text, and the type does: each is
+    read in the forms it may have, in turn, until the type takes one. One text is a
+    number, or `true` or `false`, if it is written as one; or text; or a list of
+    one. Several are a list.
+  - A name that is not given is a field that is missing, which an `Option` reads as
+    `None`. A type that is not a struct or a map (`()`, an `Option` of one) reads
+    `null`, whatever the names.
+  - The error for a name is that of the form that was read furthest:
+    `ids[0]: expected an Int, found "x"`, not `ids: expected an array`.
+
+**`std/config`** reads a program's settings from the environment, as a type
+(`examples/config.ayu`).
+
+```
+import "std/config"
+import "std/json"
+
+struct Settings derives Json {
+  port: Int
+  database_url: String
+  debug: Option[Bool]
+}
+
+pub fn main() with Env, Stdio {
+  let read: Result[Settings, json.Error] = config.read()
+  match read {
+    Ok(settings) => print("on port ${settings.port}")
+    Err(why) => print("cannot start: ${why}")        // PORT: expected an Int, found "http"
+  }
+}
+```
+
+- **A field is the variable of its name in upper case**: `database_url` is
+  `DATABASE_URL`. Its value is read as what the field takes (`json.from_texts`), and
+  one that is not set is a field that is missing.
+- `config.read()` needs `Env` (it calls `env_vars()`, §4). `config.from(vars)` makes
+  the settings from variables given as `List[(String, String)]`, and is pure: it is
+  what a test calls.
+- `config.read_prefixed("APP_")` and `config.from_prefixed("APP_", vars)` read only
+  the variables whose names start so, without the prefix: `port` is `APP_PORT`. A
+  type with `@json(strict)` then refuses a misspelled variable, which it cannot among
+  all of the environment's.
+- **An error names the variable**: `PORT: expected an Int, found "http"`,
+  `DATABASE_URL: is not set`. It is the first that does not fit, not all of them.
+- **Not yet**: a struct inside a struct (`db: Database` from `DB_URL`), a list from
+  one variable (`HOSTS=a,b`), and settings from a file.
 
 **`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
 response.
@@ -2494,14 +2581,10 @@ pub fn main() with Net, Spawn, Stdio {
   - `req.query_as() -> Result[T, json.Error]` reads the whole query as the type it is
     used as, each name as a field: `?done=true&limit=10` as
     `Search { done: Some(true), limit: 10 }`.
-    - A query does not say whether `10` is a number or text, and the type does: a value
-      is a number, or `true` or `false`, where the field takes one, and text where it
-      takes text.
+    - Each value is read as what its field takes, as `json.from_texts` reads names
+      and texts (`std/json`): a number where the field is one, text where it is text.
     - A name written more than once is a list (`?tag=a&tag=b`), and so is one written
       once whose field is a list.
-    - A name that is not written is a field that is missing, which an `Option` reads as
-      `None`. A type that is not a struct or a map (`()`, an `Option` of one) reads
-      any query as `null`.
     - A query of more than 64 names is an error: it is refused, not read.
   - `req.json() -> Result[T, json.Error]` reads the body as the type it is used as (§13.6,
     `std/json`).
@@ -2658,6 +2741,8 @@ pub fn main() with Net, Spawn, Stdio {
     | `custom` | a type whose `Json` is written by hand | nothing: its shape is the program's to say |
 
   - The program must compile: the list is of what would be served.
+  - What reads the list is not part of the language. `x/openapi` is one such tool,
+    written in Ayu: it makes an OpenAPI document from it.
 - **Not yet**:
   - The list does not say which endpoints a server gives a handler, nor the statuses a
     handler answers with when it gives an `Err`.
@@ -2724,7 +2809,8 @@ shows what makes the language different. The features are then deepened afterwar
    - the query-based compiler with a content-addressed cache
    - `ayu deps` / `ayu why` / `ayu impact` (§13)
    - done: capability budgets for dependencies (§13.2)
-8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types.
+8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types (`extern fn` over
+   scalars, with its contract checked at the boundary, is done).
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
    `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
    `for` over lists, maps and ranges, `ayu fmt`, and `ayu lint` with its first rules

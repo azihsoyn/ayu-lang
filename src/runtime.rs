@@ -409,6 +409,56 @@ impl Threads {
     }
 }
 
+/// The imports of the program's `extern` functions: those of a module that
+/// is not the runner's own. Each is one of `externs`; any other fails when
+/// called, saying that this host does not provide it.
+fn define_externs(linker: &mut Linker<Host>, module: &Module, externs: Vec<HostFn>) -> Result<()> {
+    let ours = |m: &str| {
+        m.starts_with("ayu:")
+            || m == "wasi"
+            || m == "env"
+            || m == crate::codegen::SCHED_MODULE
+            || m == crate::codegen::REPLAY_MODULE
+            || m == crate::codegen::TRACE_MODULE
+    };
+    let mut externs: HashMap<(String, String), HostFn> = externs
+        .into_iter()
+        .map(|f| ((f.module.clone(), f.name.clone()), f))
+        .collect();
+    for import in module.imports() {
+        let (m, name) = (import.module(), import.name());
+        let wasmtime::ExternType::Func(ty) = import.ty() else {
+            continue;
+        };
+        if ours(m) {
+            continue;
+        }
+        let f = externs.remove(&(m.to_string(), name.to_string()));
+        let shown = format!("extern \"{m}\" fn {name}");
+        linker
+            .func_new(m, name, ty, move |_, args, results| match &f {
+                Some(f) => {
+                    let out = (f.call)(args);
+                    match (out, results.first_mut()) {
+                        (Some(v), Some(r)) => *r = v,
+                        (None, None) => {}
+                        _ => {
+                            return Err(wasmtime::Error::msg(format!(
+                                "{shown}: the host gave a result of the wrong kind"
+                            )));
+                        }
+                    }
+                    Ok(())
+                }
+                None => Err(wasmtime::Error::msg(format!(
+                    "{shown}: this host does not provide it"
+                ))),
+            })
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    Ok(())
+}
+
 /// The host side of the `ayu:sched` imports (see [`crate::sched`]).
 fn define_sched(linker: &mut Linker<Host>) -> Result<()> {
     fn sched_of(caller: &Caller<'_, Host>) -> Option<(Arc<Sched>, u32)> {
@@ -637,15 +687,36 @@ fn prune_cache(dir: &std::path::Path) {
     }
 }
 
+/// A host function for an `extern` function (§10.1): what a host that
+/// embeds the runner provides. It gets the arguments and gives the result,
+/// if the function has one.
+pub struct HostFn {
+    pub module: String,
+    pub name: String,
+    pub call: HostCall,
+}
+
+/// What a [`HostFn`] does: from the arguments to the result.
+pub type HostCall = Box<dyn Fn(&[Val]) -> Option<Val> + Send + Sync>;
+
 impl Runner {
     pub fn new(wasm: &[u8]) -> Result<Runner> {
         Self::with_perf_map(wasm, false)
+    }
+
+    /// A runner that provides `externs` to the program's `extern` functions.
+    pub fn with_externs(wasm: &[u8], externs: Vec<HostFn>) -> Result<Runner> {
+        Self::build(wasm, false, externs)
     }
 
     /// With `perf_map`, Wasmtime writes `/tmp/perf-<pid>.map`, which names the
     /// compiled code after the module's functions. `perf` (Linux), samply and
     /// eBPF-based profilers read it, so samples show Ayu function names.
     pub fn with_perf_map(wasm: &[u8], perf_map: bool) -> Result<Runner> {
+        Self::build(wasm, perf_map, Vec::new())
+    }
+
+    fn build(wasm: &[u8], perf_map: bool, externs: Vec<HostFn>) -> Result<Runner> {
         let threaded = uses_threads(wasm);
         let mut config = Config::new();
         config.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
@@ -758,6 +829,7 @@ impl Runner {
         {
             define_replay(&mut linker)?;
         }
+        define_externs(&mut linker, &module, externs)?;
         Ok(Runner {
             core: Arc::new(Core {
                 engine,
@@ -1287,6 +1359,24 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                     .and_then(|i| caller.data().args.get(i).cloned())
                     .unwrap_or_default();
                 leaving_call(&mut caller, "env.arg", || left(Ok(arg.into_bytes())))
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "list",
+            |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                leaving_call(&mut caller, "env.list", || {
+                    // Only what is UTF-8 text, as `String`s are; sorted, so
+                    // the order is the same on every host.
+                    let mut vars: Vec<(String, String)> = std::env::vars_os()
+                        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                        .collect();
+                    vars.sort();
+                    let text: Vec<String> = vars.into_iter().flat_map(|(k, v)| [k, v]).collect();
+                    left(Ok(text.join("\0").into_bytes()))
+                })
             },
         )
         .map_err(e)?;

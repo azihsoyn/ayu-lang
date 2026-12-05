@@ -5,4 +5,4 @@
 11:5: proved: invariant s == i * (i + 1) / 2: kept by each pass (sum_to)
 12:5: proved: decreases n - i: at least 0 (sum_to)
 12:5: proved: decreases n - i: goes down (sum_to)
-proved: 7 operation(s) do not overflow
+proved: 9 operation(s) do not overflow

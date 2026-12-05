@@ -1,5 +1,6 @@
 // Asserts and division.
-// Division truncates: -1 / 2 is 0. Past `a / b`, `b` was not zero.
+// Division truncates: -1 / 2 is 0. Past `a / b`, `b` was not zero (a divisor of
+// 0 fails). MIN / -1 wraps around, which the verifier reports as an overflow.
 
 fn half(x: Int) -> Int {
   let y = x / 2

@@ -65,9 +65,9 @@ const HEAP_PTR: u32 = 0;
 /// Every heap object is preceded by an 8-byte header: `[-8] size | [-4] rc`.
 /// `size` is the object's size rounded up to 8 bytes; `rc` is its reference
 /// count, or negative for static objects (string literals), which are never freed.
-const HEADER: u32 = 8;
+pub const HEADER: u32 = 8;
 const HDR_SIZE: u32 = 0;
-const HDR_RC: u32 = 4;
+pub const HDR_RC: u32 = 4;
 /// Free lists, in modules without threads: the head of the list for objects
 /// of size `8 * k` is at `FREE_LISTS + 4 * k` (k = 1..=128). Slot 0 heads
 /// the list of larger objects, which is searched first-fit.
@@ -130,8 +130,11 @@ fn str_op_index(op: StrOp) -> u32 {
 const HEAP_CELL: u32 = 0;
 /// The largest shared memory, in 64 KiB pages (1 GiB). Shared memories need a maximum.
 const MAX_SHARED_PAGES: u64 = 16384;
-const TASK_STATE: u32 = 0;
-const TASK_SITE: u32 = 4;
+pub const TASK_STATE: u32 = 0;
+pub const TASK_SITE: u32 = 4;
+/// The failed site the host records for a task that stopped on a Wasm trap
+/// (running out of stack, say): no site of the program.
+pub const TRAP_SITE: i32 = -1;
 const TASK_CASE: u32 = 8;
 const TASK_NEXT: u32 = 12;
 const TASK_RESULT: u32 = 16;
@@ -402,6 +405,18 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         .iter()
         .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
         .collect();
+    let divides: HashMap<(u32, usize, usize), u32> = program
+        .sites
+        .iter()
+        .enumerate()
+        .filter(|(_, site)| site.kind == SiteKind::Divide)
+        .map(|(i, site)| {
+            (
+                (site.span.file, site.span.line, site.span.col),
+                i as u32 + 1,
+            )
+        })
+        .collect();
     let base_labels = Labels::default();
     let base = Ctx {
         labels: &base_labels,
@@ -415,6 +430,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         borrowed_params: &borrowed_params,
         locals: &[],
         rc_scratch: 0,
+        divides: &divides,
         threaded,
         school: None,
         scratch: 0,
@@ -475,6 +491,8 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         }
         // Another scratch i32, after `rc_scratch`, for `conn.read()`.
         locals.push((1, ValType::I32));
+        // Two scratch i64s after it, for the operands of an Int division.
+        locals.push((2, ValType::I64));
         let owners = owners(f);
         let fn_site = if trace.is_some() {
             sites.push(Site {
@@ -890,6 +908,7 @@ pub fn failure_text(kind: &str, func: &str, line: usize, col: usize, text: &str)
             "assertion failed at {at} in {}: the two sides differ",
             quoted(func)
         ),
+        "divide" => format!("division by zero at {at} in {}", quoted(func)),
         "invariant" => format!(
             "loop invariant failed at {at} in {}: {text} does not hold",
             quoted(func)
@@ -929,6 +948,7 @@ fn site_kind_name(kind: SiteKind) -> &'static str {
         SiteKind::Function => "fn",
         SiteKind::Invariant => "invariant",
         SiteKind::Decreases => "decreases",
+        SiteKind::Divide => "divide",
     }
 }
 
@@ -1762,6 +1782,8 @@ struct Ctx<'a> {
     locals: &'a [Ty],
     /// A Wasm i32 local for reference counting.
     rc_scratch: u32,
+    /// The sites of the program's Int divisions, by the operator's position.
+    divides: &'a HashMap<(u32, usize, usize), u32>,
     /// Index in `funcs` of the first closure body; table slots count from it.
     first_closure: usize,
     /// The `call_indirect` type of each closure type that is called.
@@ -3023,6 +3045,36 @@ impl Ctx<'_> {
                         .end();
                 }
             }
+            TExprKind::Binary(op @ (BinOp::Div | BinOp::Rem), l, r) if l.ty == Types::INT => {
+                // A divisor of 0 fails at the division's site. MIN / -1
+                // wraps around to MIN, as `+`, `-` and `*` wrap, instead of
+                // trapping.
+                let (lhs, rhs) = (self.rc_scratch + 2, self.rc_scratch + 3);
+                self.expr(s, l);
+                self.expr(s, r);
+                s.local_set(rhs).local_set(lhs);
+                s.local_get(rhs).i64_eqz().if_(BlockType::Empty);
+                self.labels.open(1);
+                match self.divides.get(&(e.span.file, e.span.line, e.span.col)) {
+                    Some(&site) => self.fail(s, site),
+                    None => {
+                        s.unreachable();
+                    }
+                }
+                self.labels.close(1);
+                s.end();
+                if *op == BinOp::Div {
+                    s.local_get(rhs).i64_const(-1).i64_eq();
+                    s.if_(BlockType::Result(ValType::I64));
+                    s.i64_const(0).local_get(lhs).i64_sub();
+                    s.else_();
+                    s.local_get(lhs).local_get(rhs).i64_div_s();
+                    s.end();
+                } else {
+                    // MIN % -1 is 0 in Wasm.
+                    s.local_get(lhs).local_get(rhs).i64_rem_s();
+                }
+            }
             TExprKind::Binary(op, l, r) => {
                 self.expr(s, l);
                 self.expr(s, r);
@@ -3883,17 +3935,19 @@ impl Strings {
             .iter()
             .any(|f| handles_failures(&f.body))
             .then(|| {
-                std::iter::once("the task failed".to_string())
-                    .chain(program.sites.iter().map(|site| {
-                        failure_text(
-                            site_kind_name(site.kind),
-                            &site.func,
-                            site.span.line,
-                            site.span.col,
-                            &site.text,
-                        )
-                    }))
-                    .collect()
+                std::iter::once(
+                    "the task stopped on a Wasm trap (such as running out of stack)".to_string(),
+                )
+                .chain(program.sites.iter().map(|site| {
+                    failure_text(
+                        site_kind_name(site.kind),
+                        &site.func,
+                        site.span.line,
+                        site.span.col,
+                        &site.text,
+                    )
+                }))
+                .collect()
             });
         texts.extend(failure_texts.iter().flatten().cloned());
         let mut addrs = HashMap::new();

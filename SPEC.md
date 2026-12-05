@@ -71,7 +71,7 @@ toolchain command is `ayu`.
 
 | Type | Meaning | Wasm representation |
 | --- | --- | --- |
-| `Int` | 64-bit signed integer; overflow traps | `i64` |
+| `Int` | 64-bit signed integer; `+`, `-`, `*` and `MIN / -1` wrap around (`ayu check --verify` finds where), and division by zero fails | `i64` |
 | `Float` | IEEE 754 double | `f64` |
 | `Bool` | `true` / `false` | `i32` |
 | `Char` | Unicode scalar value | `i32` |
@@ -626,8 +626,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - `Int` is a mathematical integer, and the overflow goals make sure the 64-bit program
     agrees with it. (Bit-vectors would model the wrap-around directly, but Z3 gives up on
     their multiplication: `s == i * (i + 1) / 2` timed out.) Division rounds toward zero,
-    as Wasm does. Paths that trap (division by zero, `MIN / -1`) or fail an `assert` stop
-    there, and later goals assume they did not.
+    as Wasm does, and `MIN / -1` is an overflow goal like `+`, `-` and `*`. Paths that
+    fail (division by zero) or fail an `assert` stop there, and later goals assume they
+    did not.
   - A loop is checked once for any pass: the locals it sets may hold any values that
     satisfy its invariants and its condition. Past the loop, the invariants hold and the
     condition does not; without an invariant, nothing else is known of those locals.
@@ -829,8 +830,9 @@ let total = school {
 Go has no such construct: the same code there needs a `sync.WaitGroup` or
 `errgroup.Group`, and forgetting `Wait()` compiles and leaks goroutines.
 
-**Failures.** A task that fails (a broken contract, an assertion, a hole) records the
-failure instead of ending the program. `join` fails in the joining task with the same
+**Failures.** A task that fails (a broken contract, an assertion, a hole, a division by
+zero, a trap of the machine such as a stack too deep) records the failure instead of
+ending the program. `join` fails in the joining task with the same
 failure, and so does the end of the school if nobody joined the task. A school also
 reports a failed task the next time it spawns, once nothing but the school holds the task
 (code that still has it may handle the failure), so a loop that never ends still sees it.
@@ -966,9 +968,14 @@ goroutine.
   `wasi_thread_start` catches it and stores the site and values in the task, and `join`
   or the school's end throws it again in the parent. `try_join` marks it as handled
   instead (task state 3) and finds its text in a table of the sites' texts, which the
-  module has only when it uses `try_join`. Other traps (division by zero, stack
-  exhaustion) still end the run with `a spawned task failed: ...`; turning them into
-  failures comes later.
+  module has only when it uses `try_join`. An `Int` division checks its divisor and
+  fails at its own site (`division by zero at 3:12 in 'ratio'`). A trap of the machine
+  in a task (stack exhaustion, an out-of-bounds access) cannot be caught in Wasm, so the
+  host does what `wasi_thread_start` would: it marks the task failed with site -1, drops
+  the thread's reference and wakes the waiters. The other tasks go on; `try_join` gives
+  `Err("the task stopped on a Wasm trap ...")`, and `join` or the school ends the run
+  with `a spawned task failed:` and the trap's message. The task's memory is not freed.
+  Under the deterministic scheduler (`ayu test`) such a trap still ends the run.
 - **Channels** are ring buffers behind a lock: `[0] lock | [4] slots | [8] unbuffered |
   [16] received | [24] sent | [32..] slots`. The two 64-bit counters only grow, so a
   waiter sleeps with `memory.atomic.wait64` until the counter it watches changes. An
@@ -1772,7 +1779,7 @@ sampling costs nothing until it is used, so Ayu also works with external profile
 - Every module has a name section, so any tool that reads it (Wasmtime backtraces, browser
   devtools, debuggers) shows Ayu names such as `length[Int]`. Imports are named
   `ayu:stdio.print`, and helper functions `ayu.alloc` and `<name>.body`. Trap messages use
-  these names too: `integer divide by zero in pos <- go <- main`.
+  these names too: `call stack exhausted in deep x16351 <- main`.
 - `ayu run --perf-map` makes Wasmtime write `/tmp/perf-<pid>.map`, which maps compiled code
   to those names. `perf` on Linux, samply on macOS and Linux, and eBPF-based continuous
   profilers (Parca, Pyroscope) read it, so samples are attributed to Ayu functions
@@ -2271,8 +2278,8 @@ pub fn main() with Net, Spawn, Stdio {
     response. The text names the program's lines, so `serve` alone answers `internal
     server error` and no more.
   - If `on_failure` fails too, the answer is the plain 500.
-  - A trap of the machine (a division by zero, a stack too deep, memory that ran out) is
-    not a failure of this kind yet, and still ends the program (§8.4).
+  - A division by zero, and a trap of the machine in the request's task (a stack too
+    deep), are failures like these (§8.4). Memory that ran out still ends the program.
 - **Everything else is pure**, so a server is tested without a network:
   `assert_eq(app(http.request("GET", "/square/12")).text(), Some("144\n"))`
   (`examples/server.ayu`).
@@ -2426,7 +2433,7 @@ shows what makes the language different. The features are then deepened afterwar
 
 ## 15. Open questions
 
-- Integer overflow: trap (current choice) or wrap?
+- Integer overflow: wrap (current choice, found by `ayu check --verify`) or trap?
 - Should `Int` be arbitrary precision, like Lean's `Nat` and `Int`, for easier proofs, with
   a separate `I64`?
 - Generics: monomorphization (current choice) or uniform representation?

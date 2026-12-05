@@ -1,3 +1,4 @@
-6:3: might fail: assert (half), e.g. when x = -1
-11:3: proved: assert (ratio)
-proved: 1 operation(s) do not overflow
+7:3: might fail: assert (half), e.g. when x = -1
+11:13: might fail: `/` does not overflow (ratio), e.g. when a = -9223372036854775808, b = -1
+12:3: proved: assert (ratio)
+proved: 2 operation(s) do not overflow

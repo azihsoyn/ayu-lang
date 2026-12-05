@@ -2682,6 +2682,8 @@ pub fn main() with Net, Spawn, Stdio {
     | `custom` | a type whose `Json` is written by hand | nothing: its shape is the program's to say |
 
   - The program must compile: the list is of what would be served.
+  - What reads the list is not part of the language. `x/openapi` is one such tool,
+    written in Ayu: it makes an OpenAPI document from it.
 - **Not yet**:
   - The list does not say which endpoints a server gives a handler, nor the statuses a
     handler answers with besides 200.

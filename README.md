@@ -80,6 +80,7 @@ cargo run -- run examples/json.ayu          # std/json: values to JSON text, and
 cargo run -- run examples/server.ayu        # std/http: a server as one function from a request to a response; curl localhost:8080/square/12
 cargo run -- run examples/api/main.ayu      # typed endpoints: the package api/ holds them and their types, the server gives each a handler; curl localhost:8080/todos
 cargo run -- endpoints examples/api/main.ayu # the same endpoints and the shape of their types, as JSON for the tools of other languages
+cargo run -- run x/openapi/main.ayu -- examples/api/endpoints.json # one such tool, written in Ayu: an OpenAPI document from that list (x/ holds tools that are not part of the language)
 AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase
 ```
 

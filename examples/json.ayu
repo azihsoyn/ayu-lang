@@ -90,6 +90,11 @@ test "every Float is read as it was written" {
   assert_eq(parsed("[0.30000000000000004, 9007199254740993.0, 1.7976931348623157e308, 5e-324, 1e-400]"), "[0.30000000000000004,9.007199254740992e15,1.7976931348623157e308,4.94065645841247e-324,0.0]")
   assert_eq(parsed("0.1000000000000000055511151231257827021181583404541015625"), "0.1")
   assert_eq(parsed("1.7976931348623159e308"), "error 1:1: the number is too large for a Float")
+  // Halfway between two Floats is read as the even one, and a digit past it,
+  // however far, as the one above.
+  assert_eq(parsed("[9007199254740993.0, 9007199254740993.00000000000000000001, 9007199254740995.0]"), "[9.007199254740992e15,9.007199254740994e15,9.007199254740996e15]")
+  // A power of two is nearer to the Float below it than to the one above.
+  assert_eq(parsed("[9007199254740992.0, 9007199254740991.0, 1e23, 8.98846567431158e307]"), "[9.007199254740992e15,9.007199254740991e15,1.0e23,8.98846567431158e307]")
   // JSON has no NaN and no infinity.
   assert_eq(json.write([0.0 / 0.0, 1.0 / 0.0, -0.0]), "[null,null,-0.0]")
 }

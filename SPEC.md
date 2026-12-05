@@ -726,8 +726,42 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     things are unchecked. Instances of a generic function are reported once.
   - `--json` adds `"coverage"`: per function, `outcome` (`determined`, `open` or
     `unchecked`), and for `open` the `arguments` and the two `results`.
-  - A determined contract is what `ayu diff` (*later*) needs to compare two versions of
-    a function by their contracts alone.
+  - A determined contract is what `ayu diff` needs to compare two versions of a function
+    by their contracts alone *(later)*.
+- **Behavioral diff.** `ayu diff <old-rev> [<new-rev>] [<program>]` says how each
+  function's behavior changed since a git revision (the new version is the working tree
+  unless a second revision is given). It checks the change, not the program: a refactoring
+  is proved to change nothing, and a change in behavior comes with an input that shows it.
+
+  ```
+  $ ayu diff HEAD
+  different: 'sign' when x = 0: the old version returns 0, the new one returns 1
+  different: 'ratio' when a = 0, b = 0: the old version fails, the new one returns 0
+  diff HEAD..working tree: 2 different, 1 not compared, 9 same
+  ```
+
+  - Functions are matched by name. For two versions of a pure function with the same
+    signature, the solver looks for arguments that both versions' `requires` accept on
+    which one fails (a division by zero, an assertion, a callee's `requires`) and the other
+    does not, or both return and the results differ. None: `same`.
+  - A call is assumed to give the same result in both versions when the callee has the same
+    signature and contract in both, and the callee is compared on its own; so the report as
+    a whole covers every function, and for recursion it is partial equivalence. A callee
+    whose contract changed is not shared (two different contracts of one function could
+    contradict each other and prove anything).
+  - Operations the verifier does not compute (string searches, `Int` to text) are
+    functions of their arguments, so the same code compares the same. Where it only
+    approximates a value (past a loop, it knows the invariants), a difference it finds may
+    not be real: the function is reported as not compared, with that reason. `same` is
+    always a proof.
+  - `Int` is a mathematical integer, as in `--verify`, which checks overflow.
+  - Also reported: `added`, `removed`, `signature changed` (parameters, result or
+    capabilities), and `contract changed`, with the comparison of the bodies under both
+    versions' `requires`. Functions with capabilities are not compared: their behavior is
+    the effects they perform, for a replay against a recording *(later)*.
+  - Only what changed is printed, then a count; `--all` prints every function, and `--json`
+    gives a list of `{"function", "change", ...}` with `arguments`, `old` and `new` for
+    `different`. The old version is read with `git archive`.
 - **How failures are reported.** Contract clauses and holes are *sites*. A failing site
   stores its id in the exported global `ayu_fail` and traps. The custom section `ayu:sites`
   describes every site, one per line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`,
@@ -1513,6 +1547,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu run [--trace[=file]] [--profile] [--perf-map]` | Build and run with the bundled runner, optionally traced (§12.7) |
 | `ayu check [--verify] [--coverage] [--json]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
+| `ayu diff <old-rev> [<new-rev>]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |

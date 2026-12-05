@@ -165,6 +165,11 @@ const TOOLS: &[Tool] = &[
                 "Run only tests whose name contains this text",
                 false,
             ),
+            (
+                "preemptions",
+                "Run every thread schedule with at most this many preemptions (such as 2), instead of one; the answer says whether all ran, and a failure gives the schedule that replays it",
+                false,
+            ),
         ],
     ),
     (
@@ -258,10 +263,14 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
             a.push(arg("path").unwrap_or("."));
             command(&a)
         }
-        "test" => match arg("filter") {
-            Some(f) => command(&["test", "--json", path()?, f]),
-            None => command(&["test", "--json", path()?]),
-        },
+        "test" => {
+            let mut a = vec!["test", "--json", path()?];
+            if let Some(k) = arg("preemptions") {
+                a.extend(["--systematic", "--preemptions", k]);
+            }
+            a.extend(arg("filter"));
+            command(&a)
+        }
         "lint" => command(&["lint", "--json", path()?]),
         "caps" => command(&["caps", path()?]),
         "symbols" => symbols(path()?),

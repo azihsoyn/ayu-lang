@@ -1879,8 +1879,15 @@ test "interleaving" with Spawn, Stdio {
 
 fn scheduled(filter: &str, seed: u64, explore: u64) -> TestResult {
     let wasm = ayu::compile_tests(SCHEDULED).unwrap();
-    let mut results =
-        ayu::runtime::run_tests_with(&wasm, filter, ayu::runtime::TestOptions { seed, explore });
+    let mut results = ayu::runtime::run_tests_with(
+        &wasm,
+        filter,
+        ayu::runtime::TestOptions {
+            seed,
+            explore,
+            ..Default::default()
+        },
+    );
     assert_eq!(results.len(), 1);
     results.remove(0)
 }
@@ -1925,6 +1932,78 @@ fn deadlocks_are_reported() {
             "deadlock: every task is waiting (main waits to receive from an empty channel in test \"deadlock\"; task 1 waits for a receiver to take its value in send_one)"
         )
     );
+}
+
+fn systematic(filter: &str, preemptions: u32) -> TestResult {
+    let wasm = ayu::compile_tests(SCHEDULED).unwrap();
+    let mut results = ayu::runtime::run_tests_with(
+        &wasm,
+        filter,
+        ayu::runtime::TestOptions {
+            preemptions: Some(preemptions),
+            ..Default::default()
+        },
+    );
+    assert_eq!(results.len(), 1);
+    results.remove(0)
+}
+
+#[test]
+fn systematic_runs_find_the_fewest_preemptions_and_replay_them() {
+    // When main waits, which sender runs first is a free choice: no
+    // preemption is needed to find the bug.
+    let r = systematic("order", 2);
+    assert!(r.failure.unwrap().contains("left = 21, right = 12"));
+    let key = r.schedule.expect("a failing path");
+    assert_eq!(r.complete, None);
+    // The path replays the failure.
+    let wasm = ayu::compile_tests(SCHEDULED).unwrap();
+    let again = ayu::runtime::run_tests_with(
+        &wasm,
+        "order",
+        ayu::runtime::TestOptions {
+            schedule: Some(ayu::sched::Path::parse(&key).unwrap()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(again[0].schedule.as_deref(), Some(key.as_str()));
+    let r = systematic("deadlock", 2);
+    assert!(r.failure.unwrap().starts_with("deadlock"));
+}
+
+#[test]
+fn systematic_runs_say_whether_they_covered_every_schedule() {
+    let src = r#"
+fn send_one(c: Chan[Int], v: Int) with Spawn { c.send(v) }
+test "sum" with Spawn {
+  let c = chan(2)
+  spawn send_one(c, 1)
+  spawn send_one(c, 2)
+  assert_eq(c.recv() + c.recv(), 3)
+}
+"#;
+    let wasm = ayu::compile_tests(src).unwrap();
+    let run = |preemptions, explore| {
+        ayu::runtime::run_tests_with(
+            &wasm,
+            "",
+            ayu::runtime::TestOptions {
+                preemptions: Some(preemptions),
+                explore,
+                ..Default::default()
+            },
+        )
+        .remove(0)
+    };
+    let all = run(2, 1);
+    assert_eq!((all.failure.as_deref(), all.complete), (None, Some(true)));
+    assert!(all.schedules > 1);
+    // More preemptions, more schedules.
+    assert!(run(4, 1).schedules > all.schedules);
+    // A limit below that stops early, and says so.
+    let some = run(2, 2);
+    assert_eq!(some.complete, Some(false));
+    assert!(some.to_json().contains(r#""complete":false"#));
 }
 
 #[test]
@@ -2218,6 +2297,7 @@ fn reference_counting_on_explored_schedules() {
         ayu::runtime::TestOptions {
             seed: 1,
             explore: 50,
+            ..Default::default()
         },
     );
     assert_eq!(r.len(), 1);
@@ -2792,6 +2872,7 @@ test "waits for a failed task" with Spawn {
         ayu::runtime::TestOptions {
             seed: 1,
             explore: 10,
+            ..Default::default()
         },
     )
     .remove(0);
@@ -3119,6 +3200,7 @@ fn select_receives_from_whichever_channel_is_ready() {
         ayu::runtime::TestOptions {
             seed: 1,
             explore: 100,
+            ..Default::default()
         },
     );
     assert!(results.iter().all(|r| r.failure.is_none()), "{results:?}");
@@ -3192,6 +3274,7 @@ fn closing_channels() {
         ayu::runtime::TestOptions {
             seed: 1,
             explore: 200,
+            ..Default::default()
         },
     );
     assert!(results.iter().all(|r| r.failure.is_none()), "{results:?}");

@@ -8,11 +8,17 @@
 //! fully determined by its seed: rerunning a seed replays the same
 //! interleaving, and running many seeds explores different interleavings.
 //!
+//! A systematic run instead follows a [`Path`]: the option to take at each
+//! point where more than one thread can run, option 0 being the thread that
+//! is running (no preemption) and the others in order. [`next_path`] walks
+//! every path depth first, up to a number of preemptions: a preemption
+//! takes the processor from a thread that could go on.
+//!
 //! When no thread can run and some are waiting, the run is deadlocked; the
 //! scheduler reports what each thread waits for, and where.
 
 use std::collections::BTreeMap;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 #[derive(Debug, Clone)]
 enum State {
@@ -40,6 +46,8 @@ struct Inner {
     current: u32,
     threads: BTreeMap<u32, State>,
     rng: u64,
+    /// For a systematic run: the path to follow, and the choices made.
+    path: Option<Arc<Path>>,
     deadlock: Option<String>,
     /// Set when the run is over: every waiting thread returns an error.
     aborted: bool,
@@ -53,11 +61,19 @@ impl Sched {
                 current: 0,
                 threads: BTreeMap::from([(0, State::Runnable)]),
                 rng: seed,
+                path: None,
                 deadlock: None,
                 aborted: false,
             }),
             turn: Condvar::new(),
         }
+    }
+
+    /// A scheduler that follows `path` (see [`next_path`]).
+    pub fn along(path: Arc<Path>) -> Sched {
+        let s = Sched::new(1);
+        s.lock().path = Some(path);
+        s
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
@@ -157,6 +173,33 @@ impl Sched {
                     g.aborted = true;
                 }
             }
+        } else if let Some(path) = g.path.clone() {
+            // The running thread first, if it can go on: option 0 never
+            // preempts.
+            let current = g.current;
+            let preemptive = runnable.contains(&current);
+            let mut options = runnable;
+            if preemptive {
+                options.retain(|t| *t != current);
+                options.insert(0, current);
+            }
+            if options.len() > 1 {
+                let mut taken = path.taken.lock().unwrap_or_else(|e| e.into_inner());
+                let i = path
+                    .prefix
+                    .get(taken.len())
+                    .copied()
+                    .unwrap_or(0)
+                    .min(options.len() as u32 - 1);
+                taken.push(Choice {
+                    taken: i,
+                    options: options.len() as u32,
+                    preemptive,
+                });
+                g.current = options[i as usize];
+            } else {
+                g.current = options[0];
+            }
         } else {
             let i = (next_random(&mut g.rng) % runnable.len() as u64) as usize;
             g.current = runnable[i];
@@ -176,6 +219,81 @@ impl Sched {
         }
         Ok(())
     }
+}
+
+/// What a systematic run follows, and what it chose.
+#[derive(Debug, Default)]
+pub struct Path {
+    /// The option to take at each choice point; past its end, option 0.
+    pub prefix: Vec<u32>,
+    /// The choices made, in order.
+    pub taken: Mutex<Vec<Choice>>,
+}
+
+impl Path {
+    pub fn new(prefix: Vec<u32>) -> Path {
+        Path {
+            prefix,
+            taken: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// The choices made, as `ayu test --schedule` takes them: the options
+    /// taken, joined by dots, without the trailing zeros (option 0 is the
+    /// default).
+    pub fn key(&self) -> String {
+        let taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
+        let mut options: Vec<u32> = taken.iter().map(|c| c.taken).collect();
+        while options.last() == Some(&0) {
+            options.pop();
+        }
+        if options.is_empty() {
+            return "0".into();
+        }
+        options
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+
+    /// Parses a key made by [`Path::key`].
+    pub fn parse(key: &str) -> Option<Vec<u32>> {
+        key.split('.').map(|n| n.parse().ok()).collect()
+    }
+}
+
+/// One point where more than one thread could run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice {
+    pub taken: u32,
+    pub options: u32,
+    /// Whether the running thread could go on, so that any option but 0
+    /// preempts it.
+    pub preemptive: bool,
+}
+
+/// The path to run after one that made the choices `taken`, depth first: the
+/// last choice point with an option left, within `preemptions`. `None` when
+/// every path within the bound has run.
+pub fn next_path(taken: &[Choice], preemptions: u32) -> Option<Vec<u32>> {
+    let mut before = Vec::with_capacity(taken.len());
+    let mut n = 0;
+    for c in taken {
+        before.push(n);
+        if c.preemptive && c.taken > 0 {
+            n += 1;
+        }
+    }
+    (0..taken.len()).rev().find_map(|i| {
+        let c = taken[i];
+        let cost = before[i] + u32::from(c.preemptive);
+        (c.taken + 1 < c.options && cost <= preemptions).then(|| {
+            let mut p: Vec<u32> = taken[..i].iter().map(|c| c.taken).collect();
+            p.push(c.taken + 1);
+            p
+        })
+    })
 }
 
 pub fn thread_name(tid: u32) -> String {
@@ -213,6 +331,56 @@ mod tests {
         );
         sched.finish(0, Some("deadlock"));
         assert!(sched.is_aborted());
+    }
+
+    #[test]
+    fn paths_are_walked_depth_first_within_the_bound() {
+        let c = |taken, options, preemptive| Choice {
+            taken,
+            options,
+            preemptive,
+        };
+        // Two points of two options, the first preemptive.
+        let run = [c(0, 2, true), c(0, 2, false)];
+        assert_eq!(next_path(&run, 1), Some(vec![0, 1]));
+        let run = [c(0, 2, true), c(1, 2, false)];
+        assert_eq!(next_path(&run, 1), Some(vec![1]));
+        let run = [c(1, 2, true), c(0, 2, false)];
+        assert_eq!(next_path(&run, 1), Some(vec![1, 1]));
+        let run = [c(1, 2, true), c(1, 2, false)];
+        assert_eq!(next_path(&run, 1), None);
+        // With no preemptions allowed, only the second point varies.
+        let run = [c(0, 2, true), c(1, 2, false)];
+        assert_eq!(next_path(&run, 0), None);
+        // A preemption already taken counts against later ones.
+        let run = [c(1, 2, true), c(0, 2, true)];
+        assert_eq!(next_path(&run, 1), None);
+    }
+
+    #[test]
+    fn keys_drop_the_default_options() {
+        let p = Path::new(Vec::new());
+        assert_eq!(p.key(), "0");
+        p.taken.lock().unwrap().extend([
+            Choice {
+                taken: 0,
+                options: 2,
+                preemptive: true,
+            },
+            Choice {
+                taken: 1,
+                options: 3,
+                preemptive: false,
+            },
+            Choice {
+                taken: 0,
+                options: 2,
+                preemptive: false,
+            },
+        ]);
+        assert_eq!(p.key(), "0.1");
+        assert_eq!(Path::parse("0.1"), Some(vec![0, 1]));
+        assert_eq!(Path::parse("x"), None);
     }
 
     #[test]

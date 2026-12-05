@@ -1369,19 +1369,17 @@ impl<'p> Cx<'p> {
                 term
             }
             BinOp::Div | BinOp::Rem => {
-                // Division by zero, and MIN / -1, trap: past here they did not happen.
+                // Division by zero fails: past here it did not happen.
                 self.assumptions
                     .push(format!("(=> {pc_r} (not (= {rt} 0)))"));
-                if op == BinOp::Div {
-                    self.assumptions.push(format!(
-                        "(=> {pc_r} (not (and (= {lt} {MIN}) (= {rt} (- 1)))))"
-                    ));
-                }
                 // Wasm rounds toward zero; SMT-LIB's `div` and `mod` do not.
                 let q = format!("(div (abs {lt}) (abs {rt}))");
                 let m = format!("(mod (abs {lt}) (abs {rt}))");
                 if op == BinOp::Div {
-                    format!("(ite (= (>= {lt} 0) (>= {rt} 0)) {q} (- {q}))")
+                    // MIN / -1 wraps around, as `+`, `-` and `*` do.
+                    let term = format!("(ite (= (>= {lt} 0) (>= {rt} 0)) {q} (- {q}))");
+                    self.no_overflow("/", span, &pc_r, &term);
+                    term
                 } else {
                     format!("(ite (>= {lt} 0) {m} (- {m}))")
                 }

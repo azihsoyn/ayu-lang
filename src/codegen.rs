@@ -3080,13 +3080,28 @@ impl Ctx<'_> {
                 s.local_get(self.local(*tmp));
             }
             TExprKind::CallClosure { callee, args, tmp } => {
-                self.expr(s, callee);
+                // The body borrows the closure. A variable holds it until
+                // the call returns; any other value is dropped after it.
+                let held = match callee.kind {
+                    TExprKind::Local(v) if crate::perceus::borrows_callee(callee, args) => {
+                        s.local_get(self.local(v));
+                        true
+                    }
+                    _ => {
+                        self.expr(s, callee);
+                        false
+                    }
+                };
                 s.local_tee(self.local(*tmp));
                 for a in args {
                     self.expr(s, a);
                 }
                 s.local_get(self.local(*tmp)).i32_load(mem(0, 2));
                 s.call_indirect(0, self.closure_types[&callee.ty]);
+                if !held && self.managed(callee.ty) {
+                    s.local_get(self.local(*tmp));
+                    self.drop_value(s, callee.ty);
+                }
             }
             TExprKind::StrOp(op, args) => {
                 for a in args {

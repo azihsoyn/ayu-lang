@@ -176,6 +176,13 @@ pub fn borrow(prog: &mut TProgram) {
             break;
         }
     }
+    // A closure's body borrows the closure: whoever calls it holds it until
+    // the call returns (see `borrows_callee`).
+    for (f, b) in prog.funcs.iter().zip(&mut borrowed) {
+        if f.closure && managed(types, f.params[0]) {
+            b[0] = true;
+        }
+    }
     // Arguments for borrowed parameters must be variables, which hold their
     // value until the call returns.
     let params: Vec<Vec<bool>> = prog
@@ -233,6 +240,25 @@ fn var(e: &TExpr) -> Option<u32> {
 pub fn borrows_scrutinee(scrut: &TExpr, arms: &[crate::typeck::TArm], borrowed: &[bool]) -> bool {
     var(scrut).is_some_and(|w| borrowed.get(w as usize) == Some(&true))
         && arms.iter().all(|a| reuse_size(a).is_none())
+}
+
+/// Whether a call through the closure value `callee` reads it without a
+/// reference: it is a variable, which holds the closure until the call
+/// returns, as no argument assigns it. (The body does not drop the closure;
+/// when `callee` is anything else, the caller drops it after the call.)
+pub fn borrows_callee(callee: &TExpr, args: &[TExpr]) -> bool {
+    let TExprKind::Local(v) = callee.kind else {
+        return false;
+    };
+    !args.iter().any(|a| {
+        let mut assigned = false;
+        each(a, &mut |e| {
+            if let TExprKind::SetLocal(i, _) = e.kind {
+                assigned |= i == v;
+            }
+        });
+        assigned
+    })
 }
 
 /// Clears `mine` for the locals `e` reads in a way that needs a reference.
@@ -544,7 +570,22 @@ impl Pass<'_> {
             | TExprKind::Num(_, xs)
             | TExprKind::MakeClosure { captures: xs, .. } => self.seq(xs.iter_mut(), after, mark),
             TExprKind::CallClosure { callee, args, .. } => {
-                let live = self.seq(args.iter_mut(), after, mark);
+                // A variable called through holds the closure until the call
+                // returns (`borrows_callee`): `f(f(x))` must not move `f`
+                // into the inner call, which would drop it before the outer
+                // one runs.
+                let held = match callee.kind {
+                    TExprKind::Local(v) if borrows_callee(callee, args) => {
+                        let mut read = Live::new();
+                        args.iter().for_each(|a| reads(a, &mut read));
+                        read.contains(&v).then_some(v)
+                    }
+                    _ => None,
+                };
+                let live = match held {
+                    Some(v) => self.seq(args.iter_mut(), &with(after, v), mark),
+                    None => self.seq(args.iter_mut(), after, mark),
+                };
                 self.walk(callee, &live, mark)
             }
             TExprKind::Unary(_, x) | TExprKind::ToStr(x) => self.walk(x, after, mark),

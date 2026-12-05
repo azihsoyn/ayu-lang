@@ -3690,6 +3690,68 @@ fn a_matched_variable_moves_when_some_arms_drop_it() {
     assert_eq!(matches("words"), [(true, vec![false, true])]);
 }
 
+#[test]
+fn values_without_fields_are_not_allocated() {
+    // `Dot`, `None` and `Unit {}` are static objects: an array of 200,000
+    // of them takes the memory of the array alone, as one of integers does.
+    let src = r#"
+enum Shape { Dot, Sq(Int) }
+struct Unit {}
+pub fn ints(n: Int) -> Int {
+  var a: Array[Int] = Array.with_capacity(n)
+  var i = 0
+  while i < n {
+    a = a.push(i)
+    i = i + 1
+  }
+  a.len()
+}
+pub fn dots(n: Int) -> Int {
+  var a: Array[Shape] = Array.with_capacity(n)
+  var i = 0
+  while i < n {
+    a = a.push(Dot)
+    i = i + 1
+  }
+  var dots = 0
+  var k = 0
+  while k < n {
+    dots = dots + match a.at(k) { Dot => 1, Sq(side) => side }
+    k = k + 1
+  }
+  dots
+}
+fn second(a: Unit, b: Unit) -> Unit = b
+fn size(xs: List[Int]) -> Int = xs.len()
+pub fn mixed(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    let u = second(Unit {}, Unit {})
+    let o: Option[Int] = if i % 2 == 0 { None } else { Some(i) }
+    total = total + size(Nil) + match o { None => 1, Some(v) => v % 3 } + match Sq(i) { Dot => 0, Sq(side) => side % 2 }
+    i = i + 1
+  }
+  total
+}
+"#;
+    let wasm = wasm(src);
+    let (ints, pages_ints) = run_and_measure(&wasm, "ints", 200_000);
+    let (dots, pages_dots) = run_and_measure(&wasm, "dots", 200_000);
+    assert_eq!((ints, dots), (200_000, 200_000));
+    assert_eq!(pages_ints, pages_dots);
+    // Static objects are neither freed nor reused, and the others still are.
+    let expected = |n: i64| {
+        (0..n)
+            .map(|i| if i % 2 == 0 { 1 } else { i % 3 } + i % 2)
+            .sum::<i64>()
+    };
+    let (small, pages_small) = run_and_measure(&wasm, "mixed", 100);
+    let (large, pages_large) = run_and_measure(&wasm, "mixed", 100_000);
+    assert_eq!((small, large), (expected(100), expected(100_000)));
+    assert_eq!(pages_small, pages_large);
+}
+
 /// Loads a program from disk, as `ayu run` does; errors name their file.
 fn load(path: &std::path::Path, mode: ayu::Mode) -> Result<ayu::typeck::TProgram, String> {
     let mut files = Vec::new();

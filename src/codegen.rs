@@ -3151,6 +3151,10 @@ impl Ctx<'_> {
                     (BinOp::And | BinOp::Or, _) => unreachable!(),
                 };
             }
+            // A value without fields is a static object: nothing to allocate.
+            TExprKind::Alloc { tag, fields, .. } if fields.is_empty() => {
+                s.i32_const(self.strings.nullary[tag] as i32);
+            }
             TExprKind::Alloc { tmp, tag, fields } => {
                 let header = if tag.is_some() { ENUM_HEADER } else { 0 };
                 let size = header + SLOT * fields.len() as u32;
@@ -3166,7 +3170,7 @@ impl Ctx<'_> {
                         s.end();
                     }
                     _ => {
-                        s.i32_const(size.max(1) as i32).call(self.alloc_index);
+                        s.i32_const(size as i32).call(self.alloc_index);
                     }
                 }
                 s.local_set(self.local(*tmp));
@@ -3948,6 +3952,10 @@ struct Strings {
     /// Whether the program uses strings at all; then the helpers are emitted.
     used: bool,
     addrs: HashMap<String, u32>,
+    /// Constructors without fields (`Nil`, `None`), by tag, or `None` for a
+    /// struct without fields: one static object each, whatever the type, as
+    /// such a value is only its tag. So building one allocates nothing.
+    nullary: HashMap<Option<i32>, u32>,
     /// The segment, placed at [`STATIC_START`].
     data: Vec<u8>,
     heap_start: i32,
@@ -3962,7 +3970,13 @@ impl Strings {
     fn collect(program: &TProgram) -> Strings {
         let mut texts: Vec<String> = Vec::new();
         let mut used = false;
-        fn walk(e: &TExpr, texts: &mut Vec<String>, used: &mut bool) {
+        let mut tags: std::collections::BTreeSet<Option<i32>> = Default::default();
+        fn walk(
+            e: &TExpr,
+            texts: &mut Vec<String>,
+            used: &mut bool,
+            tags: &mut std::collections::BTreeSet<Option<i32>>,
+        ) {
             if e.ty == Types::STRING {
                 *used = true;
             }
@@ -3983,18 +3997,21 @@ impl Strings {
             }
             match &e.kind {
                 TExprKind::Str(t) => texts.push(t.clone()),
+                TExprKind::Alloc { tag, fields, .. } if fields.is_empty() => {
+                    tags.insert(*tag);
+                }
                 TExprKind::ToStr(x) if x.ty == Types::BOOL => {
                     texts.push("true".into());
                     texts.push("false".into());
                 }
                 _ => {}
             }
-            crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used));
+            crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used, tags));
         }
         for f in &program.funcs {
-            walk(&f.body, &mut texts, &mut used);
+            walk(&f.body, &mut texts, &mut used, &mut tags);
             for (_, c) in f.requires.iter().chain(&f.ensures) {
-                walk(c, &mut texts, &mut used);
+                walk(c, &mut texts, &mut used, &mut tags);
             }
         }
         // `try_join` describes failures with the texts of their sites.
@@ -4039,6 +4056,14 @@ impl Strings {
                 data.push(0);
             }
         }
+        // As a static string: the size, a negative count, then the object.
+        let mut nullary = HashMap::new();
+        for tag in tags {
+            data.extend_from_slice(&8u32.to_le_bytes());
+            data.extend_from_slice(&(-1i32).to_le_bytes());
+            nullary.insert(tag, STATIC_START + data.len() as u32);
+            data.extend_from_slice(&(tag.unwrap_or(0) as i64).to_le_bytes());
+        }
         let failures = failure_texts.as_ref().map(|list| {
             let table = STATIC_START + data.len() as u32;
             for t in list {
@@ -4053,6 +4078,7 @@ impl Strings {
         Strings {
             used,
             addrs,
+            nullary,
             data,
             heap_start,
             failures,

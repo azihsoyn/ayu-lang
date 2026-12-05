@@ -12,9 +12,12 @@ import "lexer"
 // The impls a struct's `derives` clause asks for.
 fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
   let fields = d.fields.map(fn(f: Field) -> String { f.name })
+  // The fields' names in the JSON, as the text of string literals.
+  let keys = json_names(d.fields.map(fn(f: Field) -> (String, List[Attribute]) { (f.name, f.attrs) }), "a field", "fields")?.map(literal)
+  let strict = json_strict(d.attrs, true)?
   derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
     if trait_name == "Json" {
-      struct_json(d, t)
+      struct_json(d, keys, strict, t)
     } else if trait_name == "Eq" {
       let same = fields.map(fn(f: String) -> String { "self.${f} == other.${f}" })
       let body = if same.len() == 0 {
@@ -63,9 +66,12 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
   // Each variant with its fields' count.
   let variants = d.variants.map(fn(v: Variant) -> (String, Int) { (v.name, v.fields.len()) })
   let several = variants.len() > 1
+  // The constructors' names in the JSON.
+  let names = json_names(d.variants.map(fn(v: Variant) -> (String, List[Attribute]) { (v.name, v.attrs) }), "a constructor", "constructors")?
+  let _ = json_strict(d.attrs, false)?
   derive_expand(d.name, d.generics, d.derives, packages, fn(trait_name: String, t: String) -> String {
     if trait_name == "Json" {
-      enum_json(d, t)
+      enum_json(d, names, t)
     } else if trait_name == "Eq" {
       let other = if several {
         ", _ => false"
@@ -136,7 +142,7 @@ fn optional(t: TypeExpr) -> Bool = match t {
   _ => false,
 }
 
-// Reads the field `name` of the JSON object `of`.
+// Reads the field `name` (the text of a string literal) of the JSON object `of`.
 fn read_field(of: String, name: String, t: TypeExpr) -> String {
   let how = if optional(t) {
     "maybe"
@@ -146,12 +152,129 @@ fn read_field(of: String, name: String, t: TypeExpr) -> String {
   "${of}.${how}(\"${name}\")"
 }
 
+// The arguments of a declaration's `@json` attributes, which may be several
+// lines: an argument given on two of them is an error, as on one.
+fn json_args(attrs: List[Attribute]) -> Result[List[AttrArg], ParseError] {
+  var args: Array[AttrArg] = Array.new()
+  var given: Array[String] = Array.new()
+  for a in attrs {
+    if a.name == "json" {
+      for arg in a.args {
+        if has(given, arg.name) {
+          return fail(arg.span, "'${arg.name}' is given twice")
+        }
+        given = given.push(arg.name)
+        args = args.push(arg)
+      }
+    }
+  }
+  Ok(args.to_list())
+}
+
+// Whether a text holds a control character.
+fn has_control(s: String) -> Bool {
+  let b = s.to_bytes()
+  var k = 0
+  while k < b.len() {
+    if b.at(k) < 32 {
+      return true
+    }
+    k = k + 1
+  }
+  false
+}
+
+// The name in the JSON of a field or a constructor: the one its
+// `@json(name: "...")` gives, or its own. With the argument that gave it.
+fn json_name(attrs: List[Attribute], own: String, what: String) -> Result[(String, Option[AttrArg]), ParseError] {
+  var name = own
+  var from: Option[AttrArg] = None
+  for arg in json_args(attrs)? {
+    if arg.name != "name" {
+      return fail(arg.span, "`@json` before ${what} takes `name: \"...\"`, not '${arg.name}'")
+    }
+    let text = match arg.value {
+      Some(AStr(text)) => text,
+      _ => return fail(arg.span, "`name` takes a string: `@json(name: \"created_at\")`"),
+    }
+    if has_control(text) {
+      return fail(arg.span, "a name in the JSON cannot hold a control character")
+    }
+    name = text
+    from = Some(arg)
+  }
+  Ok((name, from))
+}
+
+// The names in the JSON of a type's fields or constructors (each with its
+// own name and its attributes), each once.
+fn json_names(of: List[(String, List[Attribute])], what: String, plural: String) -> Result[List[String], ParseError] {
+  var seen: Array[(String, String, Option[AttrArg])] = Array.new()
+  for item in of {
+    let (own, attrs) = item
+    let (name, arg) = json_name(attrs, own, what)?
+    var k = 0
+    while k < seen.len() {
+      let (taken, other, first) = seen.at(k)
+      if taken == name {
+        // The error is at the later of the two that was renamed. Two with
+        // the same name in Ayu are the type checker's to report, whether or
+        // not the type derives `Json`.
+        let message = "two ${plural} are \"${name}\" in the JSON: '${other}' and '${own}'"
+        match arg {
+          Some(a) => return fail(a.span, message),
+          None => {}
+        }
+        match first {
+          Some(a) => return fail(a.span, message),
+          None => {}
+        }
+      }
+      k = k + 1
+    }
+    seen = seen.push((name, own, arg))
+  }
+  Ok(seen.to_list().map(fn(s: (String, String, Option[AttrArg])) -> String {
+    let (name, _, _) = s
+    name
+  }))
+}
+
+// Whether a type's `@json` says `strict`, which a struct's may.
+fn json_strict(attrs: List[Attribute], is_struct: Bool) -> Result[Bool, ParseError] {
+  var strict = false
+  for arg in json_args(attrs)? {
+    if arg.name != "strict" {
+      let kind = if is_struct {
+        "a struct"
+      } else {
+        "an enum"
+      }
+      let takes = if is_struct {
+        "`strict`"
+      } else {
+        "nothing"
+      }
+      return fail(arg.span, "`@json` before ${kind} takes ${takes}, not '${arg.name}'; `name: \"...\"` goes before a field or a constructor")
+    }
+    if !is_struct {
+      return fail(arg.span, "`strict` is for a struct: an enum already refuses a constructor it does not have")
+    }
+    if !arg.value.is_none() {
+      return fail(arg.span, "`strict` takes no value: `@json(strict)`")
+    }
+    strict = true
+  }
+  Ok(strict)
+}
+
 // `"A", "B" or "C"`, as the text of a string literal.
 fn one_of(names: List[String]) -> String {
   let last = names.len() - 1
   names.enumerate().fold("", fn(out: String, e: (Int, String)) -> String {
     let (i, name) = e
-    let quoted = "\\\"${name}\\\""
+    // As a JSON string, inside an Ayu string.
+    let quoted = "\\\"${literal(derive_escape(name))}\\\""
     if i == 0 {
       quoted
     } else if i == last {
@@ -162,16 +285,28 @@ fn one_of(names: List[String]) -> String {
   })
 }
 
-// `to_json` and `from_json` for a struct: an object with the fields' names.
-fn struct_json(d: StructDecl, t: String) -> String {
-  let written = d.fields.map(fn(f: Field) -> String { "(\"${f.name}\", json.value(self.${f.name}))" })
-  let read = d.fields.map(fn(f: Field) -> String { "${f.name}: ${read_field("v", f.name, f.ty)}?" })
+// `to_json` and `from_json` for a struct: an object with the fields' names
+// in the JSON, `keys`.
+fn struct_json(d: StructDecl, keys: List[String], strict: Bool, t: String) -> String {
+  let written = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
+    let (f, k) = p
+    "(\"${k}\", json.value(self.${f.name}))"
+  })
+  let read = d.fields.zip(keys).map(fn(p: (Field, String)) -> String {
+    let (f, k) = p
+    "${f.name}: ${read_field("v", k, f.ty)}?"
+  })
   let from = if read.len() == 0 {
     "match v {\n    json.Object(_) => Ok(${d.name} {})\n    _ => json.error(\"expected an object\")\n  }"
   } else {
     "Ok(${d.name} { ${read.join(", ")} })"
   }
-  "fn to_json(self) -> json.Value = json.Object([${written.join(", ")}])\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] = ${from}"
+  if !strict {
+    return "fn to_json(self) -> json.Value = json.Object([${written.join(", ")}])\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] = ${from}"
+  }
+  // A strict type first refuses the keys that are not its fields.
+  let known = keys.map(fn(k: String) -> String { "\"${k}\"" })
+  "fn to_json(self) -> json.Value = json.Object([${written.join(", ")}])\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] {\n    let v: json.Value = v.only([${known.join(", ")}], \"${d.name}\")?\n    ${from}\n  }"
 }
 
 // `to_json` and `from_json` for an enum.
@@ -180,23 +315,25 @@ fn struct_json(d: StructDecl, t: String) -> String {
 // constructor's name. Any other is an object with the name in `"type"` and
 // what the constructor holds in `"value"`: the value itself if it holds
 // one, an object if its values are named, and an array otherwise.
-fn enum_json(d: EnumDecl, t: String) -> String {
-  let names = d.variants.map(fn(v: Variant) -> String { v.name })
+fn enum_json(d: EnumDecl, names: List[String], t: String) -> String {
   let plain = d.variants.filter(fn(v: Variant) -> Bool { v.fields.len() > 0 }).len() == 0
   var write = ""
   var read = ""
-  for v in d.variants {
+  for p in d.variants.zip(names) {
+    let (v, own) = p
     let name = v.name
+    // The name in the JSON, as the text of a string literal.
+    let key = literal(own)
     let n = v.fields.len()
     let vars = numbered("a", n)
     if n == 0 {
       let written = if plain {
-        "json.String(\"${name}\")"
+        "json.String(\"${key}\")"
       } else {
-        "json.Object([(\"type\", json.String(\"${name}\"))])"
+        "json.Object([(\"type\", json.String(\"${key}\"))])"
       }
       write = write + "    ${name} => ${written}\n"
-      read = read + "    if name == \"${name}\" { return Ok(${name}) }\n"
+      read = read + "    if name == \"${key}\" { return Ok(${name}) }\n"
     } else {
       // What the constructor holds, as JSON, and each of its values read
       // from `value`, the JSON of the object's field "value".
@@ -231,8 +368,8 @@ fn enum_json(d: EnumDecl, t: String) -> String {
         held = "json.Array([${items.join(", ")}])"
         before = "let all: json.Value = v.field(\"value\")?\n      let value: json.Value = json.inside(\"value\", all.tuple(${n}))?"
       }
-      write = write + "    ${name}(${vars.join(", ")}) => json.Object([(\"type\", json.String(\"${name}\")), (\"value\", ${held})])\n"
-      read = read + "    if name == \"${name}\" {\n      ${before}\n      return Ok(${name}(${values.join(", ")}))\n    }\n"
+      write = write + "    ${name}(${vars.join(", ")}) => json.Object([(\"type\", json.String(\"${key}\")), (\"value\", ${held})])\n"
+      read = read + "    if name == \"${key}\" {\n      ${before}\n      return Ok(${name}(${values.join(", ")}))\n    }\n"
     }
   }
   let name_from = if plain {
@@ -299,6 +436,24 @@ fn derive_escape(s: String) -> String {
   while k < b.len() {
     let x = b.at(k)
     if x == 92 || x == 34 {
+      out = out + s.slice(from, k) + "\\"
+      from = k
+    }
+    k = k + 1
+  }
+  out + s.slice(from, b.len())
+}
+
+// A name in the JSON as the text of a string literal: `\`, `"` and `$`
+// escaped.
+fn literal(s: String) -> String {
+  let b = s.to_bytes()
+  var out = ""
+  var from = 0
+  var k = 0
+  while k < b.len() {
+    let x = b.at(k)
+    if x == 92 || x == 34 || x == 36 {
       out = out + s.slice(from, k) + "\\"
       from = k
     }

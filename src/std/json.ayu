@@ -1066,6 +1066,30 @@ impl Value {
     }
     other => expected("an array of ${n} items", other)
   }
+
+  // The object itself, if each of its keys is one of `names`: what a type
+  // that refuses the fields it does not know (`@json(strict)`) checks before
+  // it reads its own. `of` is the type's name, for the error.
+  pub fn only(self, names: List[String], of: String) -> Result[Value, Error] = match self {
+    Object(fields) => {
+      var rest = fields
+      var found: Option[String] = None
+      while found.is_none() {
+        match rest {
+          Nil => break
+          Cons((k, _), tail) => {
+            if names.find(fn(n: String) -> Bool { n == k }).is_none() { found = Some(k) }
+            rest = tail
+          }
+        }
+      }
+      match found {
+        Some(k) => Err(Error { path: key(k), message: "not a field of ${of}" })
+        None => Ok(Object(fields))
+      }
+    }
+    other => expected("an object", other)
+  }
 }
 
 impl Json for Value {

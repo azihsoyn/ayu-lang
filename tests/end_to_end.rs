@@ -4479,6 +4479,163 @@ fn derived_json() {
 }
 
 #[test]
+fn json_attributes() {
+    // A field and a constructor under another name, and a type that refuses
+    // the keys it does not know.
+    let src = r##"
+import "std/json"
+
+@json(strict)
+struct Todo derives Eq, Show, Json {
+  id: Int
+  @json(name: "created_at")
+  created: String
+  @json(name: "a \"b\" \\ $c \${d}")
+  odd: Option[Int]
+}
+
+@json(strict)
+struct Nothing derives Json {}
+
+struct Loose derives Json {
+  @json(name: "ID")
+  id: Int
+}
+
+enum Status derives Eq, Show, Json {
+  @json(name: "in_progress")
+  InProgress
+  Done
+}
+
+enum Shape derives Eq, Show, Json {
+  @json(name: "dot")
+  Dot
+  @json(name: "circle \"c\"")
+  Circle(Float)
+  Rect(Float, Float)
+}
+
+fn out[T: json.Json](r: Result[T, json.Error]) -> String = match r {
+  Ok(x) => json.write(x),
+  Err(e) => "error ${e}",
+}
+
+pub fn main() with Stdio {
+  let t = Todo { id: 1, created: "now", odd: Some(2) }
+  print(json.write(t))
+  let back: Result[Todo, json.Error] = json.read(json.write(t))
+  print("${back == Ok(t)}")
+  let old: Result[Todo, json.Error] = json.read("{\"id\": 1, \"created\": \"x\"}")
+  print(out(old))
+  let more: Result[List[Todo], json.Error] = json.read("[{\"id\": 1, \"created_at\": \"x\", \"colour\": 1}]")
+  print(out(more))
+  let array: Result[Todo, json.Error] = json.read("[1]")
+  print(out(array))
+  let nothing: Result[Nothing, json.Error] = json.read("{\"a b\": 1}")
+  print(out(nothing))
+  let none: Result[Nothing, json.Error] = json.read("{}")
+  print(out(none))
+  let loose: Result[Loose, json.Error] = json.read("{\"ID\": 1, \"id\": 2, \"x\": 3}")
+  print(out(loose))
+  let missing: Result[Loose, json.Error] = json.read("{\"id\": 2}")
+  print(out(missing))
+  print(json.write([InProgress, Done]))
+  let all: Result[List[Status], json.Error] = json.read("[\"in_progress\", \"Done\"]")
+  print("${all == Ok([InProgress, Done])}")
+  let own: Result[List[Status], json.Error] = json.read("[\"InProgress\"]")
+  print(out(own))
+  let shapes = [Dot, Circle(1.5), Rect(1.0, 2.0)]
+  print(json.write(shapes))
+  let same: Result[List[Shape], json.Error] = json.read(json.write(shapes))
+  print("${same == Ok(shapes)}")
+  let shape: Result[Shape, json.Error] = json.read("{\"type\": \"Dot\"}")
+  print(out(shape))
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            r#"{"id":1,"created_at":"now","a \"b\" \\ $c ${d}":2}"#,
+            "true",
+            "error created: not a field of Todo",
+            "error [0].colour: not a field of Todo",
+            "error expected an object, found an array",
+            r#"error ["a b"]: not a field of Nothing"#,
+            "{}",
+            r#"{"ID":1}"#,
+            "error ID: the field is missing",
+            r#"["in_progress","Done"]"#,
+            "true",
+            r#"error [0]: expected "in_progress" or "Done", found "InProgress""#,
+            r#"[{"type":"dot"},{"type":"circle \"c\"","value":1.5},{"type":"Rect","value":[1.0,2.0]}]"#,
+            "true",
+            r#"error type: expected "dot", "circle \"c\"" or "Rect", found "Dot""#,
+        ]
+    );
+    // What `@json` may say is checked where it is written.
+    let errors = [
+        (
+            "@json(name: \"p\")\nstruct P derives Json { x: Int }",
+            r#"2:7: `@json` before a struct takes `strict`, not 'name'; `name: "..."` goes before a field or a constructor"#,
+        ),
+        (
+            "@json(strict: true)\nstruct P derives Json { x: Int }",
+            "2:7: `strict` takes no value: `@json(strict)`",
+        ),
+        (
+            "@json(strict)\n@json(strict)\nstruct P derives Json { x: Int }",
+            "3:7: 'strict' is given twice",
+        ),
+        (
+            "@json(strict)\nenum E derives Json { A }",
+            "2:7: `strict` is for a struct: an enum already refuses a constructor it does not have",
+        ),
+        (
+            "struct P derives Json {\n  @json(strict)\n  x: Int\n}",
+            r#"3:9: `@json` before a field takes `name: "..."`, not 'strict'"#,
+        ),
+        (
+            "enum E derives Json {\n  @json(name: 1)\n  A\n}",
+            r#"3:9: `name` takes a string: `@json(name: "created_at")`"#,
+        ),
+        (
+            "struct P derives Json {\n  @json(name: \"a\\tb\")\n  x: Int\n}",
+            "3:9: a name in the JSON cannot hold a control character",
+        ),
+        (
+            "struct P derives Json {\n  y: Int\n  @json(name: \"y\")\n  x: Int\n}",
+            r#"4:9: two fields are "y" in the JSON: 'y' and 'x'"#,
+        ),
+        (
+            "enum E derives Json {\n  @json(name: \"B\")\n  A\n  B\n}",
+            r#"3:9: two constructors are "B" in the JSON: 'A' and 'B'"#,
+        ),
+    ];
+    for (src, message) in errors {
+        let found = compile_err(&format!("import \"std/json\"\n{src}"));
+        assert!(found.contains(message), "{src}: {found}");
+    }
+    // Two with one name in Ayu are the type checker's to report, as they are
+    // for a type that does not derive `Json`.
+    for (src, message) in [
+        ("struct P { a: Int, a: Bool }", "1:20: duplicate field 'a'"),
+        ("enum E { A, A }", "1:13: constructor 'A' is defined twice"),
+        (
+            "import \"std/json\"\nstruct P derives Json { a: Int, a: Bool }",
+            "2:33: duplicate field 'a'",
+        ),
+        (
+            "import \"std/json\"\nenum E derives Json { A, A }",
+            "2:26: constructor 'A' is defined twice",
+        ),
+    ] {
+        let found = compile_err(src);
+        assert!(found.contains(message), "{src}: {found}");
+    }
+}
+
+#[test]
 fn maps() {
     let src = r#"
 pub fn main() with Stdio {

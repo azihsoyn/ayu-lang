@@ -33,6 +33,45 @@ fn read_field(of: &str, name: &str, ty: &TypeExpr) -> String {
     format!("{of}.{how}(\"{name}\")")
 }
 
+/// How a struct that derives `Json` is written: whether a key that is not a
+/// field's is an error, and for each field its name in the JSON and whether
+/// it is left out when `None`. (`ayu endpoints` writes it out.)
+pub fn json_struct(s: &StructDecl) -> Result<(bool, Vec<(String, bool)>), CompileError> {
+    let keys = json_names(
+        s.fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.attrs.as_slice())),
+        "a field",
+        "fields",
+        json_rule(&s.attrs)?,
+    )?;
+    let (strict, omit_all) = json_of_type(&s.attrs, true)?;
+    let mut fields = Vec::new();
+    for (f, key) in s.fields.iter().zip(keys) {
+        let omitted = json_omits(&f.attrs, &f.ty)? || (omit_all && optional(&f.ty));
+        fields.push((key, omitted));
+    }
+    Ok((strict, fields))
+}
+
+/// The names in the JSON of the constructors of an enum that derives `Json`,
+/// given their names in Ayu (which a package's loader has since qualified).
+pub fn json_constructors(e: &EnumDecl, own: &[&str]) -> Result<Vec<String>, CompileError> {
+    json_names(
+        own.iter()
+            .zip(&e.variants)
+            .map(|(name, v)| (*name, v.attrs.as_slice())),
+        "a constructor",
+        "constructors",
+        json_rule(&e.attrs)?,
+    )
+}
+
+/// Whether a field's type is written `Option[...]`, so that it may be missing.
+pub fn may_be_missing(ty: &TypeExpr) -> bool {
+    optional(ty)
+}
+
 /// The arguments of a declaration's `@json` attributes, which may be several
 /// lines: an argument given on two of them is an error, as on one.
 fn json_args(attrs: &[Attribute]) -> Result<Vec<&AttrArg>, CompileError> {

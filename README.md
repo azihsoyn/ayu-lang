@@ -78,6 +78,7 @@ cargo run -- build examples/todo.ayu --target web  # a web app in the style of E
 cargo run -- run examples/json.ayu          # std/json: values to JSON text, and text to typed values, with errors that say where
 cargo run -- run examples/server.ayu        # std/http: a server as one function from a request to a response; curl localhost:8080/square/12
 cargo run -- run examples/api/main.ayu      # typed endpoints: the package api/ holds them and their types, the server gives each a handler; curl localhost:8080/todos
+cargo run -- endpoints examples/api/main.ayu # the same endpoints and the shape of their types, as JSON for the tools of other languages
 AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase
 ```
 
@@ -294,6 +295,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 - `src/typeck.rs` — type checking and name resolution into a typed IR with resolved local indices; `selfhost/typeck` is its rewrite in Ayu, begun with the steps before function bodies: loading the packages a program imports, adding the prelude, and collecting the declarations
 - `src/codegen.rs` — Wasm emission via [`wasm-encoder`](https://crates.io/crates/wasm-encoder)
 - `src/effects.rs` — capability sets; `src/caps.rs` — the `ayu caps` report
+- `src/endpoints.rs` — the `ayu endpoints` list: typed endpoints and the shape of their types, as JSON
 - `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers
 - `src/prelude.ayu` — the part of the standard library written in Ayu (`List`, `Map`, methods of built-in types, the standard traits)
 - `src/runtime.rs` — runs modules with [Wasmtime](https://wasmtime.dev) for `run` and `test` (the same engine greent builds on, and one that supports wasi-threads)

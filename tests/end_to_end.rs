@@ -3956,6 +3956,72 @@ fn ayu_cli(args: &[&str]) -> (bool, String, String) {
 }
 
 #[test]
+fn executables_run_main_with_their_arguments() {
+    let dir = std::env::temp_dir().join(format!("ayu-exe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("hello.ayu");
+    std::fs::write(
+        &program,
+        r#"
+pub fn main() with Stdio, Env, Spawn {
+  for a in args() { print("arg ${a}") }
+  let t = spawn square(7)
+  print(t.join())
+  if args().len() > 2 { assert(false) }
+}
+fn square(n: Int) -> Int = n * n
+"#,
+    )
+    .unwrap();
+    let exe = dir.join("hello");
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        program.to_str().unwrap(),
+        "--exe",
+        "-o",
+        exe.to_str().unwrap(),
+    ]);
+    assert!(ok && err.contains("runs `main`"), "{err}");
+    // Run from elsewhere, with arguments that look like ayu's own.
+    let run = |args: &[&str]| {
+        std::process::Command::new(&exe)
+            .args(args)
+            .current_dir(std::env::temp_dir())
+            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .output()
+            .unwrap()
+    };
+    let out = run(&["run", "two words"]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "arg run\narg two words\n49\n"
+    );
+    let out = run(&["a", "b", "c"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("error: assertion failed at 6:25 in 'main'"),
+        "{out:?}"
+    );
+    // Building from an executable replaces the module it carries.
+    let (ok, _, err) = ayu_cli(&[
+        "build",
+        program.to_str().unwrap(),
+        "--exe",
+        "--runner",
+        exe.to_str().unwrap(),
+        "-o",
+        dir.join("again").to_str().unwrap(),
+    ]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        std::fs::metadata(dir.join("again")).unwrap().len(),
+        std::fs::metadata(&exe).unwrap().len()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn replays_reproduce_thread_interleavings() {
     let dir = std::env::temp_dir().join(format!("ayu-replay-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

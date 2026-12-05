@@ -1479,7 +1479,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 
 | Command | Purpose |
 | --- | --- |
-| `ayu build` | Compile to `.wasm` (`--obj` emits a relocatable object, stage 2) |
+| `ayu build` | Compile to `.wasm`; `--exe` makes one executable (§12.9); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile] [--perf-map]` | Build and run with the bundled runner, optionally traced (§12.7) |
 | `ayu check [--verify] [--json]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1) |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
@@ -1837,6 +1837,46 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
   on a machine without them.
 - *(later)* `ayu test` failures save a recording. Replay under greent's M:N scheduler (§8.5). A
   replay can be paused and inspected at a recorded event.
+
+### 12.9 Executables
+
+`ayu build app.ayu --exe [-o app]` writes one executable that runs the program's `main`:
+the file to put in a container image, with nothing else to install.
+
+- **What it is.** A copy of a runner, an `ayu` binary, with the compiled module appended,
+  then its length and the magic number `AYUEXE01` (`src/exe.rs`). At start, `ayu` reads
+  the end of its own file: if the magic is there, it runs the module instead of reading a
+  command line. The runner is not changed, so the module is still checked by Wasmtime as
+  in `ayu run`, with the same capabilities and the same host.
+- **The platform** is the runner's. It is the `ayu` that builds, unless `--runner <file>`
+  names another `ayu` binary, such as one built for Linux. In a container build, the
+  usual way is to build in the target's own image:
+
+  ```dockerfile
+  FROM rust:1 AS build
+  RUN cargo install --git https://github.com/azihsoyn/ayu-lang --locked ayu-lang
+  COPY . /app
+  RUN ayu build /app/main.ayu --exe -o /app/server
+
+  FROM debian:stable-slim
+  COPY --from=build /app/server /server
+  ENTRYPOINT ["/server"]
+  ```
+
+- **Running.** Every argument is the program's (`args()`); the executable takes no flags
+  of its own. Output goes to stdout as with `ayu run`, but `main`'s result is not printed.
+  A failure is printed to stderr (`error: assertion failed at 3:5 in 'main'`) and the exit
+  status is 1. With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the run is traced and its spans are
+  exported at the end, named by `OTEL_SERVICE_NAME` or the executable's name. Trace points
+  are kept, as `ayu build` keeps them; `--no-trace` leaves them out.
+- **Startup.** The module is compiled when the executable starts (about 10 ms for a
+  small server on an arm64 laptop). The executable is the size of `ayu` (about 15 MB in a
+  release build) plus the module.
+- **On macOS**, the appended bytes make `codesign --verify` fail, though the executable
+  runs; Linux has no such check.
+- *(later)* Compiled code in the executable, for a larger program's startup; a smaller
+  runner without the compiler; `--target` to fetch a released runner for another platform;
+  stopping on SIGTERM (graceful shutdown) and health checks, with the cloud-native chapter.
 
 ## 13. Packages, builds and caching
 
@@ -2405,7 +2445,8 @@ shows what makes the language different. The features are then deepened afterwar
 11. **Interop stage 2.** Relocatable objects, linking with `wasm-ld`, and `bindgen`.
 12. **Language server.** `ayu lsp`.
 13. **The browser**:
-     - done: a JS host for the imports, `ayu build --target web` (§10.4);
+     - done: a JS host for the imports, `ayu build --target web` (§10.4); `ayu build --exe`,
+       one executable for servers and containers (§12.9);
      - done: the `Dom` capability and `std/html`, an Elm-style framework whose `update`
        and `view` are pure by their types (§10.4);
      - remaining: a `Js` capability, commands and subscriptions, keyed children, and a

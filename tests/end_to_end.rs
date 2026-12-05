@@ -1366,6 +1366,23 @@ fn functions_are_named_in_the_module() {
 }
 
 #[test]
+fn unit_takes_methods_and_traits() {
+    let src = r#"
+trait Name { fn name(self) -> String }
+impl Name for () { fn name(self) -> String = "nothing" }
+impl Name for Int { fn name(self) -> String = "int" }
+fn say[T: Name](x: T) -> String = x.name()
+pub fn main() -> Int = say(()).len() * 10 + ().name().len() - say(1).len()
+"#;
+    assert_eq!(call(src, "main", &[]), Some(7 * 10 + 7 - 3));
+    let err = compile_err("impl fn(Int) -> Int { fn f(self) -> Int = 1 }");
+    assert!(
+        err.contains("methods can be defined for named types and () only"),
+        "{err}"
+    );
+}
+
+#[test]
 fn traps_say_where_they_happened() {
     let src = "
 fn a(n: Int) -> Int = b(n) + 1

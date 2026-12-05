@@ -489,10 +489,11 @@ impl Parser<'_> {
         };
         let type_name = match &self_ty {
             TypeExpr::Named(name, _, _) => name.clone(),
+            TypeExpr::Unit(_) => "()".to_string(),
             other => {
                 return Err(CompileError::new(
                     other.span(),
-                    "methods can be defined for named types only",
+                    "methods can be defined for named types and () only",
                 ));
             }
         };

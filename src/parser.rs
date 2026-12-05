@@ -10,6 +10,9 @@ type Bounds = Vec<Vec<(String, Span)>>;
 
 /// The body of a trait method that has none: a hole no program can write.
 pub const TRAIT_NO_BODY: &str = " required";
+/// The body of `extern "module" fn ...`: a hole no program can write, named
+/// after the import's module (the text after this prefix).
+pub const EXTERN_BODY: &str = " extern ";
 
 pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
     parse_in(tokens, src, "")
@@ -510,7 +513,7 @@ impl Parser<'_> {
         while self.peek() != &Tok::RBrace {
             let attrs = self.attributes()?;
             check_places(&attrs, Place::Function)?;
-            let mut f = self.fn_decl_in(Some(&self_ty), false)?;
+            let mut f = self.fn_decl_in(Some(&self_ty), false, None)?;
             f.attrs = attrs;
             let has_self = f.params.first().is_some_and(|p| p.name == "self");
             f.owner = Some(Owner {
@@ -545,7 +548,7 @@ impl Parser<'_> {
         while self.peek() != &Tok::RBrace {
             let attrs = self.attributes()?;
             check_places(&attrs, Place::Function)?;
-            let mut f = self.fn_decl_in(Some(&self_ty), true)?;
+            let mut f = self.fn_decl_in(Some(&self_ty), true, None)?;
             f.attrs = attrs;
             if !f.generics.is_empty() {
                 return Err(CompileError::new(
@@ -675,7 +678,9 @@ impl Parser<'_> {
                     && !matches!(self.peek_at(1), Tok::Lower(w) if w == "trait")
             }
             Tok::Fn => true,
-            Tok::Lower(w) => w == "test" && matches!(self.peek_at(1), Tok::Str(_)),
+            Tok::Lower(w) => {
+                (w == "test" || w == "extern") && matches!(self.peek_at(1), Tok::Str(_))
+            }
             _ => false,
         };
         match self.peek() {
@@ -716,6 +721,16 @@ impl Parser<'_> {
                 Ok(Item::Trait(t))
             }
             Tok::Pub | Tok::Fn => self.fn_decl().map(Item::Fn),
+            Tok::Lower(w) if w == "extern" && matches!(self.peek_at(1), Tok::Str(_)) => {
+                self.bump();
+                let Tok::Str(module) = self.bump().tok else {
+                    unreachable!("the token after `extern` is a string")
+                };
+                if self.peek() != &Tok::Fn {
+                    return Err(self.unexpected("'fn' after `extern \"module\"`"));
+                }
+                self.fn_decl_in(None, false, Some(module)).map(Item::Fn)
+            }
             Tok::Lower(w) if w == "import" => Err(CompileError::new(
                 self.span(),
                 "imports come first in a file, before any function or type",
@@ -880,13 +895,19 @@ impl Parser<'_> {
     }
 
     fn fn_decl(&mut self) -> PResult<FnDecl> {
-        self.fn_decl_in(None, false)
+        self.fn_decl_in(None, false, None)
     }
 
     /// A function; in an `impl` or a trait, a method of `self_ty`, whose
     /// first parameter may be `self` and whose types may say `Self`. In a
-    /// trait, the body may be left out.
-    fn fn_decl_in(&mut self, self_ty: Option<&TypeExpr>, in_trait: bool) -> PResult<FnDecl> {
+    /// trait, the body may be left out. A function `extern` from `module`
+    /// has none: the host provides it.
+    fn fn_decl_in(
+        &mut self,
+        self_ty: Option<&TypeExpr>,
+        in_trait: bool,
+        module: Option<String>,
+    ) -> PResult<FnDecl> {
         let span = self.span();
         let public = self.eat(&Tok::Pub);
         self.expect(Tok::Fn, "'fn'")?;
@@ -992,7 +1013,22 @@ impl Parser<'_> {
                 _ => break,
             }
         }
-        let body = if self.eat(&Tok::Assign) {
+        let body = if let Some(module) = module {
+            // Calling the host's code is what `Ffi` allows (§4).
+            if !effects.iter().any(|(e, _)| e == "Ffi") {
+                effects.push(("Ffi".to_string(), span));
+            }
+            if matches!(self.peek(), Tok::Assign | Tok::LBrace) {
+                return Err(CompileError::new(
+                    self.span(),
+                    "an `extern` function has no body: the host provides it",
+                ));
+            }
+            Expr {
+                span,
+                kind: ExprKind::Hole(format!("{EXTERN_BODY}{module}")),
+            }
+        } else if self.eat(&Tok::Assign) {
             self.skip_semis();
             self.expr()?
         } else if in_trait && matches!(self.peek(), Tok::Semi | Tok::RBrace) {

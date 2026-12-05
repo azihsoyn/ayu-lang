@@ -1,0 +1,5 @@
+5:3: not checked: ensures result == n * 2 (twice): an `extern` function: the host computes the result, so this is checked at run time
+9:3: proved: ensures result == n * 4 (four)
+10:3: proved: 'twice' requires n >= 0 (four)
+10:9: proved: 'twice' requires n >= 0 (four)
+proved: 1 operation(s) do not overflow

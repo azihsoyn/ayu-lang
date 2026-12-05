@@ -170,6 +170,23 @@ pub fn verify(prog: &TProgram) -> Result<Vec<Goal>, String> {
             continue;
         }
         let mut cx = Cx::new(prog, fi, &types);
+        if f.import.is_some() {
+            // The host's code is not Ayu: its `ensures` are checked at run
+            // time, and callers assume them (§10.1).
+            for (what, span, site) in cx.goal_sites() {
+                goals.push(Goal {
+                    func: f.name.clone(),
+                    overflow: false,
+                    site: Some(site),
+                    what,
+                    span,
+                    outcome: Outcome::Unchecked(
+                        "an `extern` function: the host computes the result, so this is checked at run time".to_string(),
+                    ),
+                });
+            }
+            continue;
+        }
         match cx.function() {
             Ok(()) => {
                 for g in std::mem::take(&mut cx.goals) {

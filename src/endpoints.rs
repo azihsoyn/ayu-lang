@@ -5,6 +5,8 @@
 //! An endpoint is a function without parameters that returns an
 //! `http.Endpoint[Req, Res]`. Its method and path are read from its body,
 //! which is to be `http.get("/path")` and no more: the program is not run.
+//! `Req` says where what is sent is read from (`http.Path[T]`,
+//! `http.Query[T]`, `http.Body[T]`), and the list has each apart.
 //! The shape of a type is what its derived `Json` impl reads and writes, with
 //! what `@json` says of it (see `derive`).
 
@@ -13,6 +15,13 @@ use crate::error::CompileError;
 use crate::json::quote;
 
 const ENDPOINT: &str = "std/http.Endpoint";
+/// The types that say where what is sent is read from, and their names in
+/// the list.
+const SENT: [(&str, &str); 3] = [
+    ("std/http.Path", "path"),
+    ("std/http.Query", "query"),
+    ("std/http.Body", "body"),
+];
 const METHODS: [(&str, &str); 5] = [
     ("std/http.get", "GET"),
     ("std/http.post", "POST"),
@@ -35,22 +44,20 @@ pub fn report(program: &Program) -> Result<String, CompileError> {
             continue;
         };
         let (method, path) = method_and_path(f)?;
-        let params: Vec<String> = path
+        let names: Vec<&str> = path
             .split('/')
             .filter_map(|part| part.strip_prefix(':'))
-            .map(quote)
             .collect();
-        let request = list.shape(req, &f.package, &[])?;
+        let params: Vec<String> = names.iter().map(|name| quote(name)).collect();
+        let request = list.request(req, f, &names)?;
         let response = list.shape(res, &f.package, &[])?;
         endpoints.push(format!(
-            "    {{\n      \"name\": {},\n      \"package\": {},\n      \"method\": {},\n      \"path\": {},\n      \"params\": [{}],\n      \"request_in\": {},\n      \"request\": {request},\n      \"response\": {response}\n    }}",
+            "    {{\n      \"name\": {},\n      \"package\": {},\n      \"method\": {},\n      \"path\": {},\n      \"params\": [{}],\n      \"request\": {request},\n      \"response\": {response}\n    }}",
             quote(own(&f.name)),
             quote(&f.package),
             quote(method),
             quote(&path),
             params.join(", "),
-            // (As `std/http` reads it: a GET and a DELETE have no body.)
-            quote(if method == "GET" || method == "DELETE" { "query" } else { "body" }),
         ));
     }
     let types: Vec<String> = list
@@ -155,6 +162,111 @@ impl<'a> Lister<'a> {
             Item::Enum(e) if wanted.contains(&e.name) => Some(Decl::Enum(e)),
             _ => None,
         })
+    }
+
+    /// What an endpoint takes, by where it is read from: `Req` is `()`, an
+    /// `http.Path[T]`, `http.Query[T]` or `http.Body[T]`, or a tuple of them.
+    /// A type that is none of them reads the request its own way (`other`).
+    fn request(
+        &mut self,
+        req: &TypeExpr,
+        f: &FnDecl,
+        names: &[&str],
+    ) -> Result<String, CompileError> {
+        let parts: Vec<&TypeExpr> = match req {
+            TypeExpr::Unit(_) => Vec::new(),
+            TypeExpr::Named(name, args, _) if name.starts_with("Tuple") => args.iter().collect(),
+            one => vec![one],
+        };
+        let mut found: [Option<String>; 3] = [None, None, None];
+        let mut other = Vec::new();
+        for part in parts {
+            let from = match part {
+                TypeExpr::Named(name, args, _) if args.len() == 1 => SENT
+                    .iter()
+                    .position(|(ty, _)| ty == name)
+                    .map(|at| (at, &args[0])),
+                _ => None,
+            };
+            let Some((at, of)) = from else {
+                other.push(self.shape(part, &f.package, &[])?);
+                continue;
+            };
+            if found[at].is_some() {
+                return Err(CompileError::new(
+                    part.span(),
+                    format!(
+                        "the endpoint '{}' takes the {} twice",
+                        own(&f.name),
+                        SENT[at].1
+                    ),
+                ));
+            }
+            if at == 0 {
+                self.path_fits(of, f, names)?;
+            }
+            found[at] = Some(self.shape(of, &f.package, &[])?);
+        }
+        if found[0].is_none() && other.is_empty() && !names.is_empty() {
+            return Err(CompileError::new(
+                req.span(),
+                format!(
+                    "the path of the endpoint '{}' has ':{}', and what is sent to it has no `http.Path[...]` to read it",
+                    own(&f.name),
+                    names[0]
+                ),
+            ));
+        }
+        let mut out: Vec<String> = SENT
+            .iter()
+            .zip(&found)
+            .map(|((_, key), shape)| format!("\"{key}\": {}", shape.as_deref().unwrap_or("null")))
+            .collect();
+        if !other.is_empty() {
+            out.push(format!("\"other\": [{}]", other.join(", ")));
+        }
+        Ok(format!("{{{}}}", out.join(", ")))
+    }
+
+    /// A path's `:name` parts are the fields of the struct they are read as:
+    /// each part a field, and each field that must be there a part.
+    fn path_fits(&self, of: &TypeExpr, f: &FnDecl, names: &[&str]) -> Result<(), CompileError> {
+        let TypeExpr::Named(name, _, span) = of else {
+            return Ok(());
+        };
+        let Some(Decl::Struct(s)) = self.find(name, &f.package) else {
+            return Ok(());
+        };
+        if !s.derives.iter().any(|(d, _)| d == "Json") {
+            return Ok(());
+        }
+        let (_, keys) = crate::derive::json_struct(s)?;
+        let fields: Vec<(&str, bool)> = keys
+            .iter()
+            .zip(&s.fields)
+            .map(|((key, _), field)| (key.as_str(), !crate::derive::may_be_missing(&field.ty)))
+            .collect();
+        let problem =
+            if let Some(part) = names.iter().find(|n| !fields.iter().any(|(k, _)| k == *n)) {
+                format!(
+                    "its path has ':{part}', which is not a field of {}",
+                    own(&s.name)
+                )
+            } else if let Some((field, _)) = fields
+                .iter()
+                .find(|(k, needed)| *needed && !names.contains(k))
+            {
+                format!(
+                    "{} has the field '{field}', and its path has no ':{field}'",
+                    own(&s.name)
+                )
+            } else {
+                return Ok(());
+            };
+        Err(CompileError::new(
+            *span,
+            format!("the endpoint '{}': {problem}", own(&f.name)),
+        ))
     }
 
     /// The shape of a type in JSON. `generics` are the type parameters of the
@@ -380,11 +492,12 @@ mod tests {
              @json(names: \"camelCase\", omit_none)\n\
              struct Page[T] derives Json {\n  items: List[T]\n  next_page: Option[Int]\n  @json(name: \"total\")\n  total_count: Int\n}\n\
              enum Color derives Json {\n  @json(name: \"r\")\n  Red\n  Green\n}\n\
-             fn colors() -> h.Endpoint[Option[Color], Page[Color]] { h.put(\"/colors/:id/of/:kind\") }\n\
+             struct At derives Json { id: Int, kind: String }\n\
+             fn colors() -> h.Endpoint[(h.Path[At], h.Body[Option[Color]]), Page[Color]] { h.put(\"/colors/:id/of/:kind\") }\n\
              pub fn main() {}",
         );
         assert!(out.contains("\"method\": \"PUT\",\"path\": \"/colors/:id/of/:kind\",\"params\": [\"id\", \"kind\"]"), "{out}");
-        assert!(out.contains("\"request\": {\"kind\": \"option\", \"of\": {\"kind\": \"ref\", \"name\": \"Color\", \"args\": []}}"), "{out}");
+        assert!(out.contains("\"request\": {\"path\": {\"kind\": \"ref\", \"name\": \"At\", \"args\": []}, \"query\": null, \"body\": {\"kind\": \"option\", \"of\": {\"kind\": \"ref\", \"name\": \"Color\", \"args\": []}}}"), "{out}");
         assert!(out.contains("\"response\": {\"kind\": \"ref\", \"name\": \"Page\", \"args\": [{\"kind\": \"ref\", \"name\": \"Color\", \"args\": []}]}"), "{out}");
         assert!(
             out.contains(
@@ -413,7 +526,7 @@ mod tests {
              struct Tree derives Json { children: List[Tree], extra: Map[String, json.Value] }\n\
              struct Stamp { at: Int }\n\
              impl json.Json for Stamp {\n  fn to_json(self) -> json.Value = json.value(self.at)\n  fn from_json(v: json.Value) -> Result[Stamp, json.Error] = Ok(Stamp { at: 0 })\n}\n\
-             fn shape() -> http.Endpoint[Shape, Tree] = http.post(\"/shape\")\n\
+             fn shape() -> http.Endpoint[http.Body[Shape], Tree] = http.post(\"/shape\")\n\
              fn stamp() -> http.Endpoint[(), Stamp] = http.delete(\"/stamp\")\n\
              pub fn main() {}",
         );
@@ -430,7 +543,10 @@ mod tests {
         assert!(out.contains("{\"name\": \"children\", \"type\": {\"kind\": \"list\", \"items\": {\"kind\": \"ref\", \"name\": \"Tree\", \"args\": []}}"), "{out}");
         assert!(out.contains("{\"name\": \"extra\", \"type\": {\"kind\": \"map\", \"values\": {\"kind\": \"any\"}}"), "{out}");
         // `Json` written by hand: its shape is the program's to say.
-        assert!(out.contains("\"request\": {\"kind\": \"null\"}"), "{out}");
+        assert!(
+            out.contains("\"request\": {\"path\": null, \"query\": null, \"body\": null}"),
+            "{out}"
+        );
         assert!(
             out.contains("\"Stamp\": {\"kind\": \"custom\", \"params\": []}"),
             "{out}"
@@ -451,5 +567,37 @@ mod tests {
             e.message
         );
         assert_eq!((e.span.line, e.span.col), (3, 38));
+    }
+
+    /// The message for a program whose endpoint `bad` takes `req` at `path`.
+    fn refused(types: &str, req: &str, path: &str) -> String {
+        let src = format!(
+            "import \"std/http\"\nimport \"std/json\"\n{types}\n\
+             fn bad() -> http.Endpoint[{req}, Int] = http.get(\"{path}\")\npub fn main() {{}}"
+        );
+        list(&src).unwrap_err().message
+    }
+
+    #[test]
+    fn a_path_and_what_reads_it_agree() {
+        let at = "struct At derives Json { id: Int, page: Option[Int] }";
+        assert_eq!(
+            refused(at, "http.Path[At]", "/x/:di"),
+            "the endpoint 'bad': its path has ':di', which is not a field of At"
+        );
+        assert_eq!(
+            refused(at, "http.Path[At]", "/x"),
+            "the endpoint 'bad': At has the field 'id', and its path has no ':id'"
+        );
+        assert_eq!(
+            refused(at, "http.Query[At]", "/x/:id"),
+            "the path of the endpoint 'bad' has ':id', and what is sent to it has no `http.Path[...]` to read it"
+        );
+        assert_eq!(
+            refused(at, "(http.Query[At], http.Query[At])", "/x"),
+            "the endpoint 'bad' takes the query twice"
+        );
+        // A field that may be missing need not be in the path.
+        assert!(list(&format!("import \"std/http\"\nimport \"std/json\"\n{at}\nfn ok() -> http.Endpoint[http.Path[At], Int] = http.get(\"/x/:id\")\npub fn main() {{}}")).is_ok());
     }
 }

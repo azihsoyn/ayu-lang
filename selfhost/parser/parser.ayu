@@ -431,21 +431,39 @@ fn package_name(s: String) -> Bool {
 
 // ----------------------------------------------------------------- items
 
-fn item(c: Cx, i: Int) -> Result[(Item, Int), ParseError] {
-  // `@allow(rule, ...)`, on its own line before a function.
-  if punct(c, i, "@") {
-    let s = span(c, i)
-    if !word(c, i + 1, "allow") {
-      return fail(s, "the only attribute is `@allow(rule, ...)`")
+// The `@name(argument, ...)` lines before a declaration, at the first `@`
+// if any (SPEC §4, attributes).
+fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
+  var out: Array[Attribute] = Array.new()
+  var j = i
+  while punct(c, j, "@") {
+    let s = span(c, j)
+    let (name, k0) = lower(c, j + 1, "an attribute name, such as `@allow`")?
+    if name != "allow" && name != "json" {
+      return fail(s, "unknown attribute '@${name}'; the attributes are @allow and @json")
     }
-    var j = expect(c, i + 2, "(", "'('")?
-    var rules: Array[String] = Array.new()
+    j = expect(c, k0, "(", "'('")?
+    var args: Array[AttrArg] = Array.new()
     while true {
-      match tok(c, j) {
-        lexer.Lower(rule) => rules = rules.push(rule),
-        _ => return fail(s, "`@allow` takes lint rule names, such as `@allow(unused_variable)`"),
+      let arg_span = span(c, j)
+      let (arg, k1) = lower(c, j, "an argument name")?
+      j = k1
+      var value: Option[AttrValue] = None
+      if punct(c, j, ":") {
+        value = Some(match tok(c, j + 1) {
+          lexer.Text(t) => AStr(t),
+          lexer.Num(n) => AInt(n),
+          lexer.Real(r) => AFloat(r),
+          lexer.Keyword(w) if w == "true" => ABool(true),
+          lexer.Keyword(w) if w == "false" => ABool(false),
+          _ => return unexpected(c, j + 1, "a value: a string, an integer, a float, true or false"),
+        })
+        j = j + 2
       }
-      j = j + 1
+      if given_arg(args, arg) {
+        return fail(arg_span, "'${arg}' is given twice in `@${name}`")
+      }
+      args = args.push(AttrArg { name: arg, value: value, span: arg_span })
       if punct(c, j, ",") {
         j = j + 1
       } else {
@@ -453,20 +471,103 @@ fn item(c: Cx, i: Int) -> Result[(Item, Int), ParseError] {
       }
     }
     j = expect(c, j, ")", "')'")?
-    let (it, k) = item(c, skip_semis(c, j))?
-    return match it {
-      FnItem(f) => Ok((FnItem(allowing(f, concat(f.allow, rules.to_list()))), k)),
-      _ => fail(s, "`@allow` goes before a function"),
+    let given = args.to_list()
+    if name == "allow" {
+      let valued = fn(a: AttrArg) -> Bool {
+        match a.value {
+          Some(_) => true,
+          None => false,
+        }
+      }
+      match given.find(valued) {
+        Some(a) => return fail(a.span, "`@allow` takes lint rule names, such as `@allow(unused_variable)`"),
+        None => {},
+      }
+    }
+    out = out.push(Attribute { name: name, args: given, span: s })
+    j = skip_semis(c, j)
+  }
+  Ok((out.to_list(), j))
+}
+
+// Where attributes stand, for checking that they may.
+enum Place {
+  PFunction
+  // A type, or a field or constructor of one: the type's name, and whether
+  // it derives `Json`.
+  PType(String, Bool)
+  PElsewhere
+}
+
+fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] {
+  for a in attrs {
+    let ok = match place {
+      PFunction => a.name == "allow",
+      PType(_, json) => a.name == "json" && json,
+      PElsewhere => false,
+    }
+    if !ok {
+      return if a.name == "allow" {
+        fail(a.span, "`@allow` goes before a function")
+      } else {
+        match place {
+          PType(name, _) => fail(a.span, "`@json` is read by `derives Json`, which '${name}' does not have"),
+          _ => fail(a.span, "`@json` goes before a type that derives Json, or one of its fields or constructors"),
+        }
+      }
     }
   }
+  Ok(())
+}
+
+// Whether an argument of that name is among `args`.
+fn given_arg(args: Array[AttrArg], name: String) -> Bool {
+  for a in args {
+    if a.name == name {
+      return true
+    }
+  }
+  false
+}
+
+// Whether the type's `derives` clause has `Json`.
+fn derives_json(derived: List[Name]) -> Bool {
+  for d in derived {
+    if d.text == "Json" {
+      return true
+    }
+  }
+  false
+}
+
+fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
+  let (attrs, i) = attributes(c, at_attrs)?
+  let typed = kw(c, i, "struct") || kw(c, i, "enum") || kw(c, i, "pub") && (kw(c, i + 1, "struct") || kw(c, i + 1, "enum"))
+  let function = if kw(c, i, "pub") {
+    !word(c, i + 1, "trait")
+  } else {
+    kw(c, i, "fn") || word(c, i, "test") && is_text(c, i + 1)
+  }
+  if !typed {
+    check_places(attrs, if function { PFunction } else { PElsewhere })?
+  }
+  let (it, k) = declaration(c, i, attrs)?
+  Ok((match it {
+    FnItem(f) => FnItem(with_attrs(f, attrs)),
+    other => other,
+  }, k))
+}
+
+// A declaration after its attributes; a type checks and keeps them.
+fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), ParseError] {
   // After `pub`, the item it makes public.
   let at_pub = kw(c, i, "pub")
   let k = if at_pub { i + 1 } else { i }
   if kw(c, k, "struct") {
-    let (d, j) = struct_decl(c, k, at_pub)?
+    let (d, j) = struct_decl(c, k, at_pub, attrs)?
     Ok((StructItem(d), j))
   } else if kw(c, k, "enum") {
-    let (d, j) = enum_decl(c, k, at_pub)?
+    let (d, j) = enum_decl(c, k, at_pub, attrs)?
     Ok((EnumItem(d), j))
   } else if word(c, k, "trait") {
     let (d, j) = trait_decl(c, k, at_pub)?
@@ -492,7 +593,7 @@ fn is_text(c: Cx, i: Int) -> Bool = match tok(c, i) {
 fn concat[T](xs: List[T], ys: List[T]) -> List[T] =
   xs.reverse().fold(ys, fn(acc: List[T], x: T) -> List[T] { Cons(x, acc) })
 
-fn allowing(f: FnDecl, allow: List[String]) -> FnDecl = FnDecl {
+fn with_attrs(f: FnDecl, attrs: List[Attribute]) -> FnDecl = FnDecl {
   name: f.name,
   generics: f.generics,
   bounds: f.bounds,
@@ -504,7 +605,7 @@ fn allowing(f: FnDecl, allow: List[String]) -> FnDecl = FnDecl {
   effects: f.effects,
   contracts: f.contracts,
   test: f.test,
-  allow: allow,
+  attrs: attrs,
   body: f.body,
   span: f.span,
 }
@@ -553,7 +654,7 @@ fn test_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
     effects: effects.to_list(),
     contracts: Nil,
     test: Some(name),
-    allow: Nil,
+    attrs: Nil,
     body: Expr { kind: EBlock(b), span: b.span },
     span: s,
   }
@@ -755,7 +856,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool) -> Result[(
     effects: effects.to_list(),
     contracts: contracts.to_list(),
     test: None,
-    allow: Nil,
+    attrs: Nil,
     body: body,
     span: s,
   }
@@ -844,18 +945,22 @@ fn element_end(c: Cx, i: Int) -> Result[Int, ParseError] =
   }
 
 // `struct Name[T] derives Eq { field: Type, ... }`, at `struct`.
-fn struct_decl(c: Cx, i: Int, public: Bool) -> Result[(StructDecl, Int), ParseError] {
+fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(StructDecl, Int), ParseError] {
   let s = span(c, i)
   let (name, k0) = upper(c, i + 1, "a struct name")?
   let (generics, k1) = type_params(c, k0)?
   let (derived, k2) = derives(c, k1)?
+  let place = PType(name, derives_json(derived))
+  check_places(attrs, place)?
   var j = skip_separators(c, expect(c, k2, "{", "'{'")?)
   var fields: Array[Field] = Array.new()
   while !punct(c, j, "}") {
-    let fs = span(c, j)
-    let (fname, k3) = lower(c, j, "a field name")?
+    let (field_attrs, at_name) = attributes(c, j)?
+    check_places(field_attrs, place)?
+    let fs = span(c, at_name)
+    let (fname, k3) = lower(c, at_name, "a field name")?
     let (t, k4) = ty(c, expect(c, k3, ":", "':'")?)?
-    fields = fields.push(Field { name: fname, ty: t, span: fs })
+    fields = fields.push(Field { name: fname, ty: t, attrs: field_attrs, span: fs })
     j = element_end(c, k4)?
   }
   let d = StructDecl {
@@ -864,22 +969,27 @@ fn struct_decl(c: Cx, i: Int, public: Bool) -> Result[(StructDecl, Int), ParseEr
     generics: generics,
     derives: derived,
     fields: fields.to_list(),
+    attrs: attrs,
     span: s,
   }
   Ok((d, j + 1))
 }
 
 // `enum Name[T] derives Eq { A, B(Type, name: Type), ... }`, at `enum`.
-fn enum_decl(c: Cx, i: Int, public: Bool) -> Result[(EnumDecl, Int), ParseError] {
+fn enum_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(EnumDecl, Int), ParseError] {
   let s = span(c, i)
   let (name, k0) = upper(c, i + 1, "an enum name")?
   let (generics, k1) = type_params(c, k0)?
   let (derived, k2) = derives(c, k1)?
+  let place = PType(name, derives_json(derived))
+  check_places(attrs, place)?
   var j = skip_separators(c, expect(c, k2, "{", "'{'")?)
   var variants: Array[Variant] = Array.new()
   while !punct(c, j, "}") {
-    let vs = span(c, j)
-    let (vname, k3) = upper(c, j, "a variant name")?
+    let (variant_attrs, at_name) = attributes(c, j)?
+    check_places(variant_attrs, place)?
+    let vs = span(c, at_name)
+    let (vname, k3) = upper(c, at_name, "a variant name")?
     j = k3
     var fields: Array[(Option[String], TypeExpr)] = Array.new()
     if punct(c, j, "(") {
@@ -903,7 +1013,7 @@ fn enum_decl(c: Cx, i: Int, public: Bool) -> Result[(EnumDecl, Int), ParseError]
       }
       j = expect(c, j, ")", "')'")?
     }
-    variants = variants.push(Variant { name: vname, fields: fields.to_list(), span: vs })
+    variants = variants.push(Variant { name: vname, fields: fields.to_list(), attrs: variant_attrs, span: vs })
     j = element_end(c, j)?
   }
   let d = EnumDecl {
@@ -912,6 +1022,7 @@ fn enum_decl(c: Cx, i: Int, public: Bool) -> Result[(EnumDecl, Int), ParseError]
     generics: generics,
     derives: derived,
     variants: variants.to_list(),
+    attrs: attrs,
     span: s,
   }
   Ok((d, j + 1))
@@ -932,7 +1043,7 @@ fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds:
     effects: f.effects,
     contracts: f.contracts,
     test: f.test,
-    allow: f.allow,
+    attrs: f.attrs,
     body: f.body,
     span: f.span,
   }
@@ -953,7 +1064,10 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
   var j = skip_separators(c, expect(c, k0, "{", "'{'")?)
   var methods: Array[FnDecl] = Array.new()
   while !punct(c, j, "}") {
-    let (f, k) = fn_decl(c, j, Some(self_ty), true)?
+    let (attrs, at_fn) = attributes(c, j)?
+    check_places(attrs, PFunction)?
+    let (f0, k) = fn_decl(c, at_fn, Some(self_ty), true)?
+    let f = with_attrs(f0, attrs)
     if f.generics != Nil {
       return fail(f.span, "a trait's methods cannot have type parameters of their own yet")
     }
@@ -1004,7 +1118,10 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
   let header = ImplDecl { generics: generics, bounds: bounds, trait_name: trait_name, self_ty: self_ty, span: s }
   var items: Array[Item] = [ImplItem(header)].to_array()
   while !punct(c, j, "}") {
-    let (f, k) = fn_decl(c, j, Some(self_ty), false)?
+    let (attrs, at_fn) = attributes(c, j)?
+    check_places(attrs, PFunction)?
+    let (f0, k) = fn_decl(c, at_fn, Some(self_ty), false)?
+    let f = with_attrs(f0, attrs)
     let owner = Owner {
       self_ty: self_ty,
       trait_name: trait_name,

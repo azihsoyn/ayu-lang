@@ -134,6 +134,7 @@ pub struct StructDecl {
     /// `derives Eq, Show`: traits to implement from the fields.
     pub derives: Vec<(String, Span)>,
     pub fields: Vec<Field>,
+    pub attrs: Vec<Attribute>,
     pub span: Span,
 }
 
@@ -141,6 +142,7 @@ pub struct StructDecl {
 pub struct Field {
     pub name: String,
     pub ty: TypeExpr,
+    pub attrs: Vec<Attribute>,
     pub span: Span,
 }
 
@@ -154,6 +156,7 @@ pub struct EnumDecl {
     /// `derives Eq, Show`: traits to implement from the variants.
     pub derives: Vec<(String, Span)>,
     pub variants: Vec<Variant>,
+    pub attrs: Vec<Attribute>,
     pub span: Span,
 }
 
@@ -162,7 +165,38 @@ pub struct Variant {
     pub name: String,
     /// Payload fields. Names are optional and currently documentation only.
     pub fields: Vec<(Option<String>, TypeExpr)>,
+    pub attrs: Vec<Attribute>,
     pub span: Span,
+}
+
+/// `@json(name: "created_at")`, on its own line before a declaration
+/// (SPEC §4, attributes). The parser checks that the attribute exists, that
+/// it may stand where it does, and that no argument is given twice; what its
+/// arguments mean is up to what reads it.
+#[derive(Debug, Clone)]
+pub struct Attribute {
+    /// `json`, without the `@`.
+    pub name: String,
+    pub args: Vec<AttrArg>,
+    /// The `@`.
+    pub span: Span,
+}
+
+/// `strict`, or `name: "created_at"`.
+#[derive(Debug, Clone)]
+pub struct AttrArg {
+    pub name: String,
+    pub value: Option<AttrValue>,
+    /// The argument's name.
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum AttrValue {
+    Str(String),
+    Int(i64),
+    Float(f64),
+    Bool(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -186,12 +220,22 @@ pub struct FnDecl {
     pub test: Option<String>,
     /// Defined in the prelude: compiled only if used, and not listed for holes.
     pub prelude: bool,
-    /// The lint rules `@allow(...)` turns off for it.
-    pub allow: Vec<String>,
+    /// `@allow(rule, ...)`, the lint rules it turns off.
+    pub attrs: Vec<Attribute>,
     /// The import path of the package that defines it; empty for the main package.
     pub package: String,
     pub body: Expr,
     pub span: Span,
+}
+
+impl FnDecl {
+    /// The lint rules its `@allow` attributes turn off.
+    pub fn allowed(&self) -> impl Iterator<Item = &str> {
+        self.attrs
+            .iter()
+            .filter(|a| a.name == "allow")
+            .flat_map(|a| a.args.iter().map(|x| x.name.as_str()))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

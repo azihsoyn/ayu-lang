@@ -317,8 +317,9 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
     generics: d.generics,
     derives: d.derives,
     fields: d.fields.map(fn(f: parser.Field) -> parser.Field {
-      parser.Field { name: f.name, ty: rename_ty(f.ty, to), span: f.span }
+      parser.Field { name: f.name, ty: rename_ty(f.ty, to), attrs: f.attrs, span: f.span }
     }),
+    attrs: d.attrs,
     span: d.span,
   }),
   parser.EnumItem(d) => parser.EnumItem(parser.EnumDecl {
@@ -331,8 +332,9 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
         let (n, t) = f
         (n, rename_ty(t, to))
       })
-      parser.Variant { name: rename(v.name, to), fields: fields, span: v.span }
+      parser.Variant { name: rename(v.name, to), fields: fields, attrs: v.attrs, span: v.span }
     }),
+    attrs: d.attrs,
     span: d.span,
   }),
   parser.TraitItem(d) => parser.TraitItem(parser.TraitDecl {
@@ -384,7 +386,7 @@ fn rename_fn(f: parser.FnDecl, to: Map[String, String]) -> parser.FnDecl {
     effects: f.effects,
     contracts: f.contracts.map(fn(c: parser.Contract) -> parser.Contract { rename_contract(c, to) }),
     test: f.test,
-    allow: f.allow,
+    attrs: f.attrs,
     body: rename_expr(f.body, to),
     span: f.span,
   }

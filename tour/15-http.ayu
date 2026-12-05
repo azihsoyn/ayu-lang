@@ -1,0 +1,89 @@
+// A server
+//
+// `std/http` is an HTTP server, and a server is one function: from a request
+// to a response. `http.serve(8080, app)` runs it, a task for each connection.
+//
+// Everything but `serve` is pure. So this lesson needs no network: `main`
+// calls `app` with requests made by hand, as the tests do. Only a program
+// that calls `http.serve` needs `Net`.
+//
+// An API's shape is written once, as an **endpoint**: a method and a path,
+// with the type of what is sent and of what comes back. `router` takes a
+// request through the endpoints, and `handle` gives each a function of its
+// types. Reading the request's JSON and writing the response's are the
+// package's, and so are the answers to what does not fit.
+//
+// For a client in another language, `ayu endpoints` writes the endpoints and
+// the shape of their types out as JSON.
+//
+// Run the program and read what the last three requests are answered with.
+// Then change `Todo` (give it a field) and see what stops compiling.
+
+import "std/http"
+import "std/json"
+
+struct Todo derives Eq, Show, Json {
+  id: Int
+  text: String
+  done: Bool
+}
+
+@json(strict)
+struct NewTodo derives Json {
+  text: String
+}
+
+// The endpoints. `()` is "nothing is sent".
+fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
+
+fn one_todo() -> http.Endpoint[(), Todo] = http.get("/todos/:id")
+
+fn add_todo() -> http.Endpoint[NewTodo, Todo] = http.post("/todos")
+
+fn todos() -> List[Todo] = [
+  Todo { id: 1, text: "mend the net", done: true },
+  Todo { id: 2, text: "wade upstream", done: false },
+]
+
+// The handlers: functions of the endpoints' types.
+fn list(_nothing: ()) -> Result[List[Todo], http.Error] = Ok(todos())
+
+fn one(at: http.Route, _nothing: ()) -> Result[Todo, http.Error] {
+  let id = at.param("id")
+  match todos().find(fn(t: Todo) -> Bool { "${t.id}" == id }) {
+    Some(t) => Ok(t)
+    None => Err(http.error(404, "there is no todo ${id}"))
+  }
+}
+
+fn add(new: NewTodo) -> Result[Todo, http.Error] = Ok(Todo { id: 3, text: new.text, done: false })
+
+// The server. It has no capabilities, because its handlers have none.
+fn app(req: http.Request) -> http.Response =
+  http.router(req).handle(list_todos(), list).handle_at(one_todo(), one).handle(add_todo(), add).response()
+
+fn show(req: http.Request) with Stdio {
+  let res = app(req)
+  print("${req.method} ${req.path} -> ${res.status} ${res.text().unwrap_or("")}")
+}
+
+pub fn main() with Stdio {
+  show(http.request("GET", "/todos"))
+  show(http.request("GET", "/todos/2"))
+  show(http.request("POST", "/todos").with_body("{\"text\": \"tie a fly\"}"))
+  // What does not fit: no such todo, a misspelled key, a method no endpoint has.
+  show(http.request("GET", "/todos/9"))
+  show(http.request("POST", "/todos").with_body("{\"txt\": \"tie a fly\"}"))
+  show(http.request("DELETE", "/todos"))
+}
+
+test "what comes back is the endpoint's type" {
+  let back: Result[List[Todo], json.Error] = app(http.request("GET", "/todos")).json()
+  assert_eq(back, Ok(todos()))
+}
+
+test "what does not fit is refused" {
+  assert_eq(app(http.request("GET", "/todos/9")).status, 404)
+  assert_eq(app(http.request("POST", "/todos").with_body("{\"text\": 3}")).status, 422)
+  assert_eq(app(http.request("PUT", "/todos")).status, 405)
+}

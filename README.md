@@ -95,6 +95,9 @@ imports:
   ayu:stdio.print  (Stdio)
 ```
 
+Only the functions an export or a test can reach are compiled, so a package's unused
+server code adds no imports.
+
 Functions can state contracts, and unfinished code can be left as a typed hole. The
 program still compiles, `ayu check` says what each hole needs, and `ayu fill` has a model
 fill it in until the contracts are proved (`AYU_FILL_CMD="claude -p" ayu fill abs.ayu`;

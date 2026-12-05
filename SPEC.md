@@ -527,8 +527,9 @@ Rules:
     `read_dir(path) -> Result[List[String], String]`: the names in a directory, files and
     directories alike, sorted by their bytes (what a compiler written in Ayu needs to read
     a package).
-  - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`) and
-    `env_var(name) -> Option[String]`.
+  - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
+    `env_var(name) -> Option[String]`, and `env_vars() -> List[(String, String)]`: every
+    variable, sorted by name (one that is not UTF-8 text is left out).
   - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`.
   - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
     `random_float()`.

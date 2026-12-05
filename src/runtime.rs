@@ -1365,6 +1365,24 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
     linker
         .func_wrap(
             "ayu:env",
+            "list",
+            |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                leaving_call(&mut caller, "env.list", || {
+                    // Only what is UTF-8 text, as `String`s are; sorted, so
+                    // the order is the same on every host.
+                    let mut vars: Vec<(String, String)> = std::env::vars_os()
+                        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                        .collect();
+                    vars.sort();
+                    let text: Vec<String> = vars.into_iter().flat_map(|(k, v)| [k, v]).collect();
+                    left(Ok(text.join("\0").into_bytes()))
+                })
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
             "lookup",
             |mut caller: Caller<'_, Host>, name: i32| -> wasmtime::Result<i64> {
                 let name = string_arg(&mut caller, name);

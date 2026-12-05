@@ -512,11 +512,14 @@ Rules:
 - **Restricting a call.** `restrict Net { call_plugin(x) }` runs code with the effect taken
   away. This is how untrusted or AI-generated code is sandboxed in a single process.
 - **Minimal imports.** The compiler emits only the host imports needed by the calls that are
-  actually made. Each import lives in a module named after its capability (`ayu:stdio`,
+  actually made. Only the functions an export or a test can reach (through calls, spawns and
+  closures) are compiled; the type checker still checks every function. So importing a
+  package whose server needs `Net` and `Spawn` costs nothing when only its pure functions
+  are called: no `ayu:net` imports, no shared memory. Each import lives in a module named after its capability (`ayu:stdio`,
   `ayu:net`, ...). Reading a `.wasm` file's import section is therefore an exact list of what
   the program can touch. A host such as greent can enforce that list. The one other import
   module is `ayu:trace` (§12.7), which only observes and cannot affect the program. `ayu caps` prints the
-  capabilities of every function and the resulting imports.
+  capabilities of every compiled function and the resulting imports.
 - **What each capability offers so far:**
   - `Stdio`: `print`.
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),

@@ -254,9 +254,18 @@ fn mem(offset: u32, align: u32) -> MemArg {
 }
 
 pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
+    let live = reachable(program);
+    let live_funcs = || {
+        program
+            .funcs
+            .iter()
+            .zip(&live)
+            .filter(|(_, l)| **l)
+            .map(|(f, _)| f)
+    };
     let used_builtins: Vec<Builtin> = Builtin::ALL
         .into_iter()
-        .filter(|b| program.funcs.iter().any(|f| uses_builtin(&f.body, *b)))
+        .filter(|b| live_funcs().any(|f| uses_builtin(&f.body, *b)))
         .collect();
 
     let mut types = TypeSection::new();
@@ -289,11 +298,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
 
     // Threads: one `wasi_thread_start` case per spawned function.
     let mut spawn_targets: Vec<usize> = Vec::new();
-    for f in &program.funcs {
+    for f in live_funcs() {
         collect_spawns(&f.body, &mut spawn_targets);
     }
     let spawns = !spawn_targets.is_empty();
-    let threaded = program.funcs.iter().any(|f| uses_threads(&f.body));
+    let threaded = live_funcs().any(|f| uses_threads(&f.body));
     let thread_spawn = spawns.then(|| {
         // Bool is an i32, so this is the type (i32) -> i32.
         let ty = add_type(&mut types, &[Types::BOOL], Types::BOOL);
@@ -465,6 +474,14 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                 ExportKind::Func,
                 import_count + i as u32,
             );
+        }
+        // A function nothing calls keeps its index, with a body that is
+        // never run, and brings in nothing it would use.
+        if !live[i] {
+            let mut func = Function::new([]);
+            func.instructions().unreachable().end();
+            codes.function(&func);
+            continue;
         }
         // The type checker only creates locals for value-carrying types.
         let mut locals: Vec<(u32, ValType)> = f
@@ -1082,6 +1099,49 @@ fn shared_alloc_function(heap_start: i32) -> Function {
 }
 
 /// True if `e` needs the shared memory: it spawns, joins or uses a channel.
+/// Which functions can run: those the module's exports and tests reach
+/// through calls, spawns and closures. A package's functions, and the
+/// main package's private ones, are compiled only if they can run, as the
+/// prelude's are only if called (the type checker checks them all); so
+/// the capabilities' imports and the shared memory a module asks for are
+/// those of what it can do.
+pub fn reachable(program: &TProgram) -> Vec<bool> {
+    let mut live = vec![false; program.funcs.len()];
+    let mut work: Vec<usize> = (0..program.funcs.len())
+        .filter(|&i| program.funcs[i].export || program.funcs[i].test.is_some())
+        .collect();
+    for &i in &work {
+        live[i] = true;
+    }
+    fn walk(e: &TExpr, out: &mut Vec<usize>) {
+        match &e.kind {
+            TExprKind::Call(Callee::Func(i), _)
+            | TExprKind::Spawn {
+                callee: Callee::Func(i),
+                ..
+            } => out.push(*i),
+            TExprKind::MakeClosure { func, .. } => out.push(*func),
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| walk(c, out));
+    }
+    let mut found = Vec::new();
+    while let Some(i) = work.pop() {
+        let f = &program.funcs[i];
+        walk(&f.body, &mut found);
+        for (_, c) in f.requires.iter().chain(&f.ensures) {
+            walk(c, &mut found);
+        }
+        for j in found.drain(..) {
+            if !live[j] {
+                live[j] = true;
+                work.push(j);
+            }
+        }
+    }
+    live
+}
+
 pub fn uses_threads(e: &TExpr) -> bool {
     let mut found = matches!(
         e.kind,

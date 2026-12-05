@@ -14,8 +14,9 @@ pub fn report(program: &TProgram) -> String {
         .map(|f| f.name.len())
         .max()
         .unwrap_or(0);
+    let live = crate::codegen::reachable(program);
     let mut out = String::new();
-    for f in &program.funcs {
+    for (f, _) in program.funcs.iter().zip(&live).filter(|(_, l)| **l) {
         let caps = if f.effects == Effects::NONE {
             "pure".to_string()
         } else {
@@ -24,10 +25,25 @@ pub fn report(program: &TProgram) -> String {
         let export = if f.export { "  (exported)" } else { "" };
         writeln!(out, "{:width$}  {caps}{export}", f.name).unwrap();
     }
+    let dead = live.iter().filter(|l| !**l).count();
+    if dead > 0 {
+        writeln!(
+            out,
+            "({dead} more function(s) are never called from an export or a test, so they are not compiled)"
+        )
+        .unwrap();
+    }
     let mut imports = BTreeSet::new();
     let mut spawns = false;
     let mut threaded = false;
-    for f in &program.funcs {
+    // Only what can run is compiled, so only its imports are in the module.
+    for f in program
+        .funcs
+        .iter()
+        .zip(&live)
+        .filter(|(_, l)| **l)
+        .map(|(f, _)| f)
+    {
         collect_builtins(&f.body, &mut imports);
         spawns |= uses_spawn(&f.body);
         threaded |= crate::codegen::uses_threads(&f.body);

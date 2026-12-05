@@ -6224,3 +6224,28 @@ pub fn main() with Stdio {
     // 0 + 1 + 2 + 3, 10 + 20, 3 and 3.
     assert_eq!(out, "42\n1\n");
 }
+
+#[test]
+fn only_what_can_run_is_compiled() {
+    // `std/http`'s server needs Net and Spawn; calling its pure functions
+    // does not bring them in.
+    let src = "import \"std/http\"\npub fn main() with Stdio { print(\"${http.text(200, \"x\").status}\") }\n";
+    let program = ayu::check(src).unwrap();
+    let wasm = ayu::generate(&program);
+    assert_eq!(
+        imports(&wasm)
+            .into_iter()
+            .filter(|(m, _)| m != "ayu:trace")
+            .collect::<Vec<_>>(),
+        [pair("ayu:stdio", "print_str")]
+    );
+    let report = ayu::caps::report(&program);
+    assert!(report.contains("never called"), "{report}");
+    assert!(!report.contains("ayu:net"), "{report}");
+    assert_eq!(printed(src), vec![ayu::runtime::Value::Str("200".into())]);
+    // A private function nothing calls is not compiled either, but is checked.
+    let unused = "fn spare() with Stdio { print(1) }\npub fn main() -> Int = 1\n";
+    let wasm = wasm_no_trace(unused);
+    assert!(imports(&wasm).is_empty(), "{:?}", imports(&wasm));
+    assert!(ayu::check("fn spare() -> Int = true\npub fn main() -> Int = 1\n").is_err());
+}

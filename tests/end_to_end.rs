@@ -2662,6 +2662,38 @@ fn result_and_question_mark() {
 }
 
 #[test]
+fn an_ignored_result_is_an_error() {
+    let g = "fn g() -> Result[Int, String] = Ok(1)\n";
+    let msg = "this Result[Int, String] is ignored, so an error would pass unnoticed; handle it (`?`, `match`), or discard it with `let _ = ...`";
+    assert_eq!(
+        compile_err(&format!("{g}fn f() -> Int {{\n  g()\n  1\n}}")),
+        format!("3:3: {msg}")
+    );
+    // Also a method's, and one in a closure's body.
+    assert_eq!(
+        compile_err(&format!(
+            "{g}fn f() -> Int {{\n  let h = fn() -> Int {{\n    g().map(fn(x: Int) -> Int {{ x }})\n    2\n  }}\n  h()\n}}"
+        )),
+        format!("4:8: {msg}")
+    );
+    // Discarded on purpose, handled, or a value: all fine.
+    for body in [
+        "let _ = g()\n  1",
+        "g()?\n  Ok(1)",
+        "match g() { Ok(_) => {}, Err(_) => {} }\n  1",
+        "g()",
+    ] {
+        let ret = if body.contains('?') || body == "g()" {
+            "Result[Int, String]"
+        } else {
+            "Int"
+        };
+        compile(&format!("{g}fn f() -> {ret} {{\n  {body}\n}}"))
+            .unwrap_or_else(|e| panic!("{body}: {e}"));
+    }
+}
+
+#[test]
 fn question_mark_errors() {
     let g = "fn g() -> Result[Int, String] = Ok(1)\n";
     let cases = [

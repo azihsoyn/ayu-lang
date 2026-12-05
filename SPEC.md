@@ -454,6 +454,9 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     `{ let t = e; match t { Ok(v) => v, Err(err) => return Err(err) } }` (or with
     `Some` / `None`), so it returns from the innermost function or closure. The error
     types must be the same; conversions between error types come with traits (step 9).
+  - A `Result` must not be ignored: one standing as a statement (`write_file(p, t)` on a
+    line of its own) is a compile error, as an error would pass unnoticed. Handle it with
+    `?` or `match`, or discard it on purpose with `let _ = ...`.
   - Their methods are prelude functions (`option_<name>`, `result_<name>`): on an
     `Option`, `is_some()`, `is_none()`, `unwrap_or(default)`, `map(f)` and `ok_or(e)`; on
     a `Result`, `is_ok()`, `is_err()`, `ok()` and `err()` (each side as an `Option`),

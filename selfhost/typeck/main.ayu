@@ -1,13 +1,19 @@
 // The type checker, written in Ayu: what `src/typeck.rs` does, stage by
 // stage (SPEC §14, step 15).
 //
-// So far: the program as the type checker sees it, with the prelude's items
-// added and its tests checked for duplicate names.
+// So far:
 //
-// `ayu run selfhost/typeck -- file.ayu...`, from the repository root (it
-// reads `src/prelude.ayu`), prints each file's program, one item a line as
-// `selfhost/parser` prints them, or the error that stops it.
-// `tests/selfhost.rs` compares that with the Rust compiler's.
+// - `prepare`: the program as the type checker sees it, with the prelude's
+//   items added and its tests checked for duplicate names (`prelude.ayu`);
+// - `declare`: its declarations: types, constructors, signatures, traits
+//   and impls (`declare.ayu`).
+//
+// `ayu run selfhost/typeck -- prepare|declare file.ayu...`, from the
+// repository root (it reads `src/prelude.ayu`), prints for each file what
+// that stage makes of it, or the error that stops it: the program one item
+// a line as `selfhost/parser` prints it, or the declarations as
+// `dump_globals` does. `tests/selfhost.rs` compares that with the Rust
+// compiler's.
 
 import "parser"
 
@@ -19,11 +25,19 @@ pub fn main() with Stdio, Fs, Env {
     },
     Err(e) => return print("error: ${e}"),
   }
-  for path in args() {
+  let (stage, paths) = match args() {
+    Cons(s, rest) => (s, rest),
+    Nil => return print("usage: ayu run selfhost/typeck -- prepare|declare file.ayu..."),
+  }
+  for path in paths {
     print("== ${path}")
     match read_file(path) {
       Ok(src) => {
-        let t = program(src, prelude)
+        let t = if stage == "declare" {
+          declarations(src, prelude)
+        } else {
+          program(src, prelude)
+        }
         if t != "" {
           print(t)
         }
@@ -42,6 +56,22 @@ fn program(src: String, prelude: parser.Program) -> String {
   match duplicate_test(all) {
     Some(e) => "error ${e.line}:${e.col}: ${e.message}",
     None => parser.dump_program(all),
+  }
+}
+
+fn declarations(src: String, prelude: parser.Program) -> String {
+  let p = match parser.parse(src) {
+    Ok(p) => p,
+    Err(e) => return "error ${e.line}:${e.col}: ${e.message}",
+  }
+  let all = add_prelude(p, prelude)
+  match duplicate_test(all) {
+    Some(e) => return "error ${e.line}:${e.col}: ${e.message}",
+    None => {},
+  }
+  match declare(all) {
+    Ok(g) => dump_globals(g),
+    Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
   }
 }
 
@@ -89,5 +119,17 @@ test "tests by one name" with Fs {
   assert_eq(
     program("test \"a\" {}\ntest \"a\" {}", the_prelude()),
     "error 2:1: there is already a test named \"a\" (line 1)",
+  )
+}
+
+test "declarations" with Fs {
+  let d = declarations("trait Area { fn area(self) -> Int }\nstruct Sq { side: Int }\nimpl Area for Sq { fn area(self) -> Int = self.side * self.side }", the_prelude())
+  assert(d.contains("\nadt 8 Sq[] struct side: Int\n"))
+  assert(d.contains("\ntrait 0 Area area=0\n"))
+  assert(d.contains("\nmethod Sq area 1\n"))
+  assert(d.contains("\nimpl Area Sq 3:1"))
+  assert_eq(
+    declarations("trait Area { fn area(self) -> Int }\nstruct Sq {}\nimpl Area for Sq {}", the_prelude()),
+    "error 3:1: the impl of trait 'Area' for type Sq is missing the method 'area'",
   )
 }

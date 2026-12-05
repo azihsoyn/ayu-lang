@@ -76,13 +76,14 @@ fn ayu_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Runs the program in `selfhost/<dir>` over `files`: its output for each,
-/// in order.
-fn run_selfhost(dir: &str, files: &[PathBuf]) -> Vec<String> {
+/// Runs the program in `selfhost/<dir>` with `args`, then `files`: its
+/// output for each file, in order.
+fn run_selfhost(dir: &str, args: &[&str], files: &[PathBuf]) -> Vec<String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new(env!("CARGO_BIN_EXE_ayu"))
         .current_dir(root)
         .args(["run", &format!("selfhost/{dir}"), "--"])
+        .args(args)
         .args(files)
         .output()
         .unwrap();
@@ -109,7 +110,17 @@ fn run_selfhost(dir: &str, files: &[PathBuf]) -> Vec<String> {
 /// compiler's output in the same format) over `files`; returns the first
 /// difference in each file that has one.
 fn differences(dir: &str, rust: fn(&str) -> String, files: &[PathBuf]) -> Vec<String> {
-    let ours = run_selfhost(dir, files);
+    differences_with(dir, &[], rust, files)
+}
+
+/// `differences`, with `args` before the files.
+fn differences_with(
+    dir: &str,
+    args: &[&str],
+    rust: fn(&str) -> String,
+    files: &[PathBuf],
+) -> Vec<String> {
+    let ours = run_selfhost(dir, args, files);
     assert_eq!(ours.len(), files.len());
     let mut diffs = Vec::new();
     for (path, got) in files.iter().zip(&ours) {
@@ -335,6 +346,19 @@ fn rust_prepared(src: &str) -> String {
         return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message);
     }
     dump_program(&program)
+}
+
+/// The declarations the Rust type checker collects from `src`, as
+/// `typeck::declarations` prints them; or the error.
+fn rust_declared(src: &str) -> String {
+    let mut program = match lex(src).and_then(|tokens| ayu::parser::parse(tokens, src)) {
+        Ok(program) => program,
+        Err(e) => return format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    };
+    match ayu::prepare(&mut program).and_then(|()| ayu::typeck::declarations(&program)) {
+        Ok(text) => text,
+        Err(e) => format!("error {}:{}: {}\n", e.span.line, e.span.col, e.message),
+    }
 }
 
 fn dump_program(program: &Program) -> String {
@@ -784,7 +808,7 @@ fn parser_agrees_on_edge_cases() {
 #[test]
 fn prelude_agrees_on_the_repository() {
     let files = repository_files();
-    let diffs = differences("typeck", rust_prepared, &files);
+    let diffs = differences_with("typeck", &["prepare"], rust_prepared, &files);
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
 
@@ -816,7 +840,108 @@ fn prelude_agrees_on_edge_cases() {
         "fn f( = 1",
     ];
     let diffs = with_case_files("typeck", &cases, |files| {
-        differences("typeck", rust_prepared, files)
+        differences_with("typeck", &["prepare"], rust_prepared, files)
+    });
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Every Ayu file in the repository has the same declarations in Ayu as in
+/// Rust (each file on its own: packages are not loaded).
+#[test]
+fn declarations_agree_on_the_repository() {
+    let files = repository_files();
+    let diffs = differences_with("typeck", &["declare"], rust_declared, &files);
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Declarations that the repository does not have: each error, and the
+/// types and signatures that are rare in it.
+#[test]
+fn declarations_agree_on_edge_cases() {
+    let cases = [
+        // types
+        "struct P[A, B] { a: A, b: List[B], f: fn(A, Int) -> B with Stdio, Net, g: fn() }",
+        "enum E[T] { A, B(T, (Int, T)), C(x: Option[T], y: Result[Int, String]) }",
+        "struct P { a: Float, b: Char, c: Bool, d: String, e: (), f: Bytes, g: Array[Int], h: Task[Int], i: Chan[Int], j: Listener, k: Conn }",
+        "struct P { a: (Int, Bool, String, Char, Float, Int) }",
+        "struct P { a: Float[Int], b: String[Bool] }",
+        "struct P { a: Int[Bool] }",
+        "struct P { a: Bool[Int] }",
+        "struct P[T] { a: T[Int] }",
+        "struct P { a: Q }",
+        "import \"lib\"\nstruct P { a: lib.Q }",
+        "struct P { a: Option }",
+        "struct P { a: Option[Int, Int] }",
+        "struct P { a: Int, a: Bool }",
+        "struct P { a: Int, b: Nope, a: Bool }",
+        "struct P {}\nstruct P {}",
+        "struct P {}\nenum P { A }",
+        "struct Int {}",
+        "struct Float {}",
+        "enum Option { A }",
+        "enum Result { A }",
+        "struct Task {}",
+        "struct Bytes {}",
+        "enum E {}",
+        "enum E { None }",
+        "enum E { Ok }",
+        "enum E { A }\nenum F { A }",
+        "enum E { A, A }",
+        "enum E { A(Nope) }",
+        "struct P { f: fn() with Nope }",
+        "struct P { f: fn() with stdio }",
+        // functions
+        "fn f[T, U](x: T, g: fn(T) -> U) -> List[U] = Nil",
+        "fn f[T, e](g: fn(T) with e) with Stdio, e = 1",
+        "fn f[e, e2](g: fn() with e, h: fn() with e2) with e, e2 = 1",
+        "fn f[T: Eq + Ord, U: Show](x: T, y: U) = 1",
+        "fn f() with Stdio, Stdio = 1",
+        "fn f[e](g: fn() with e) with e, e = 1",
+        "fn f() with Nope = 1",
+        "fn f() with nope = 1",
+        "fn f[T: Nope](x: T) = 1",
+        "import \"lib\"\nfn f[T: lib.Nope](x: T) = 1",
+        "fn f() = 1\nfn f() = 2",
+        "fn print() = 1",
+        "fn close() = 1",
+        "fn failed() = 1",
+        "fn arg_count() = 1",
+        "fn fs_take() = 1",
+        "fn assert() = 1",
+        "fn chan() = 1",
+        "fn f(x: Nope) = 1",
+        "fn f() -> Nope = 1",
+        "test \"a\" {}\ntest \"b\" with Stdio {}",
+        // traits and impls
+        "trait T { fn f(self) -> Int\n fn g(self, x: Self) -> Self = self }\nstruct P {}\nimpl T for P { fn f(self) -> Int = 1 }",
+        "trait T {}\ntrait T {}",
+        "trait T { fn f(self)\n fn f(self) }",
+        "trait T { fn f(self) -> Nope }",
+        "trait T { fn f(self) }\nstruct P {}\nimpl T for P {}",
+        "trait T { fn f(self) }\nstruct P {}\nimpl T for P { fn f(self) = 1 }\nimpl T for P { fn f(self) = 1 }",
+        "trait T { fn f(self) }\nstruct P {}\nimpl T for P { fn g(self) = 1 }",
+        "trait T { fn f(self) -> Int }\nstruct P {}\nimpl T for P { fn f(self) -> Bool = true }",
+        "trait T { fn f(self, x: Self, y: Int) -> Self with Stdio }\nstruct P {}\nimpl T for P { fn f(self, x: P, y: Int) -> P with Net = self }",
+        "trait T { fn f(x: Self) }\nstruct P {}\nimpl T for P { fn f(x: Int) = 1 }",
+        "trait T { fn f(self) with Stdio, Net }\nstruct P {}\nimpl T for P { fn f(self) with Net = 1 }",
+        "trait T { fn f(self) }\nimpl T for Nope { fn f(self) = 1 }",
+        "impl Nope for Int { fn f(self) = 1 }",
+        "import \"lib\"\nimpl lib.Nope for Int { fn f(self) = 1 }",
+        "impl[A: Nope] Show for List[A] { fn to_string(self) -> String = \"\" }",
+        "impl[A] Show for A { fn to_string(self) -> String = \"\" }",
+        "impl Show for fn() { fn to_string(self) -> String = \"\" }",
+        "struct P {}\nimpl P { fn f(self) = 1\n fn f(self) = 2 }",
+        "struct P {}\nimpl P { fn f(self) = 1 }\nimpl P { fn f(self) = 2 }",
+        "impl Int { fn twice(self) -> Int = self * 2 }\nimpl Bool { fn flip(self) -> Bool = !self }",
+        "impl Int { fn to_string(self) -> String = \"\" }",
+        "struct P[T] {}\nimpl[T: Show] Show for P[T] { fn to_string(self) -> String = \"\" }\nimpl[T] P[T] { fn new() -> P[T] = P {} }",
+        "struct P derives Eq, Ord, Show { x: Int }\nenum E[T] derives Eq, Show { A, B(T) }",
+        "struct P {}\nimpl Eq for P { fn eq(self, other: P) -> Bool = true }\nimpl Ord for P { fn compare(self, other: P) -> Int = 0 }",
+        // a default does not replace the type's own method of its name
+        "trait T { fn g(self) -> Int = 1 }\nstruct P {}\nimpl P { fn g(self) -> Int = 2 }\nimpl T for P {}",
+    ];
+    let diffs = with_case_files("declare", &cases, |files| {
+        differences_with("typeck", &["declare"], rust_declared, files)
     });
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }

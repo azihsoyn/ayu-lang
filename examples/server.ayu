@@ -2,6 +2,7 @@
 //   cargo run -- run examples/server.ayu    then, in another terminal:
 //   curl localhost:8080/square/12
 //   curl localhost:8080/sum -d '{"numbers": [1, 2, 3]}'
+//   curl -i localhost:8080/percent/1/0     (a bug: answered with a 500, and the server goes on)
 //   cargo run -- test examples/server.ayu   (the tests need no network)
 
 import "std/http"
@@ -31,14 +32,26 @@ fn sum(req: http.Request) -> http.Response {
   }
 }
 
+fn percent(part: Int, whole: Int) -> Int
+  requires whole > 0
+  = part * 100 / whole
+
+// A bug: nothing here checks that the whole is above zero, so `/percent/1/0`
+// breaks `percent`'s contract. That request is answered with a 500.
+fn share(part: String, whole: String) -> http.Response = match (part.to_int(), whole.to_int()) {
+  (Some(p), Some(w)) => http.text(200, "${percent(p, w)}%\n")
+  _ => http.text(400, "not numbers: ${part}, ${whole}\n")
+}
+
 // Pure: it has no capabilities, so `main` needs only what serving does.
 fn app(req: http.Request) -> http.Response {
-  let at = req.route(["GET /", "GET /square/:n", "GET /greet", "POST /sum"])
+  let at = req.route(["GET /", "GET /square/:n", "GET /greet", "POST /sum", "GET /percent/:part/:whole"])
   match at.pattern {
     "GET /" => http.text(200, "hello from Ayu\n")
     "GET /square/:n" => square(at.param("n"))
     "GET /greet" => http.text(200, "hello, ${req.query_value("name").unwrap_or("you")}\n")
     "POST /sum" => sum(req)
+    "GET /percent/:part/:whole" => share(at.param("part"), at.param("whole"))
     _ => at.unmatched()
   }
 }
@@ -49,9 +62,16 @@ pub fn serve(port: Int, n: Int) -> Int with Net, Spawn = match http.serve_for(po
   Err(_) => -1
 }
 
+// What a request that failed is answered with, after the failure is written
+// down: it names the program's lines, which are not for the one who asked.
+fn report(req: http.Request, why: String) -> http.Response with Stdio {
+  print("${req.method} ${req.path}: ${why}")
+  http.text(500, "internal server error\n")
+}
+
 pub fn main() with Net, Spawn, Stdio {
   print("listening on http://localhost:8080")
-  match http.serve(8080, app) {
+  match http.serve_with(8080, app, report) {
     Ok(_) => {}
     Err(e) => print("cannot serve: ${e}")
   }
@@ -65,6 +85,7 @@ test "routes" {
   assert_eq(get("/square/x").status, 400)
   assert_eq(get("/square/").status, 404)
   assert_eq(get("/nope").status, 404)
+  assert_eq(get("/percent/1/4").body, "25%\n")
 }
 
 test "a path that is there under another method" {

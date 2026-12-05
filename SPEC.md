@@ -2474,6 +2474,56 @@ of an array or an object, only on how deep they nest.
     type whose inside is hidden yet: it is to be one type, settled with them.
   - Two ways to read must refuse the same texts, so they come with a test that runs both
     over the same inputs and compares.
+- **`json.from_texts(names) -> Result[T, json.Error]`** reads what is not JSON as a
+  type: names, each with one text or more (`List[(String, List[String])]`), as an
+  object with a field for each name. A query, the parts of a path (`std/http`) and the
+  environment (`std/config`) are read with it.
+  - A text does not say whether `10` is a number or text, and the type does: each is
+    read in the forms it may have, in turn, until the type takes one. One text is a
+    number, or `true` or `false`, if it is written as one; or text; or a list of
+    one. Several are a list.
+  - A name that is not given is a field that is missing, which an `Option` reads as
+    `None`. A type that is not a struct or a map (`()`, an `Option` of one) reads
+    `null`, whatever the names.
+  - The error for a name is that of the form that was read furthest:
+    `ids[0]: expected an Int, found "x"`, not `ids: expected an array`.
+
+**`std/config`** reads a program's settings from the environment, as a type
+(`examples/config.ayu`).
+
+```
+import "std/config"
+import "std/json"
+
+struct Settings derives Json {
+  port: Int
+  database_url: String
+  debug: Option[Bool]
+}
+
+pub fn main() with Env, Stdio {
+  let read: Result[Settings, json.Error] = config.read()
+  match read {
+    Ok(settings) => print("on port ${settings.port}")
+    Err(why) => print("cannot start: ${why}")        // PORT: expected an Int, found "http"
+  }
+}
+```
+
+- **A field is the variable of its name in upper case**: `database_url` is
+  `DATABASE_URL`. Its value is read as what the field takes (`json.from_texts`), and
+  one that is not set is a field that is missing.
+- `config.read()` needs `Env` (it calls `env_vars()`, §4). `config.from(vars)` makes
+  the settings from variables given as `List[(String, String)]`, and is pure: it is
+  what a test calls.
+- `config.read_prefixed("APP_")` and `config.from_prefixed("APP_", vars)` read only
+  the variables whose names start so, without the prefix: `port` is `APP_PORT`. A
+  type with `@json(strict)` then refuses a misspelled variable, which it cannot among
+  all of the environment's.
+- **An error names the variable**: `PORT: expected an Int, found "http"`,
+  `DATABASE_URL: is not set`. It is the first that does not fit, not all of them.
+- **Not yet**: a struct inside a struct (`db: Database` from `DB_URL`), a list from
+  one variable (`HOSTS=a,b`), and settings from a file.
 
 **`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
 response.
@@ -2531,14 +2581,10 @@ pub fn main() with Net, Spawn, Stdio {
   - `req.query_as() -> Result[T, json.Error]` reads the whole query as the type it is
     used as, each name as a field: `?done=true&limit=10` as
     `Search { done: Some(true), limit: 10 }`.
-    - A query does not say whether `10` is a number or text, and the type does: a value
-      is a number, or `true` or `false`, where the field takes one, and text where it
-      takes text.
+    - Each value is read as what its field takes, as `json.from_texts` reads names
+      and texts (`std/json`): a number where the field is one, text where it is text.
     - A name written more than once is a list (`?tag=a&tag=b`), and so is one written
       once whose field is a list.
-    - A name that is not written is a field that is missing, which an `Option` reads as
-      `None`. A type that is not a struct or a map (`()`, an `Option` of one) reads
-      any query as `null`.
     - A query of more than 64 names is an error: it is refused, not read.
   - `req.json() -> Result[T, json.Error]` reads the body as the type it is used as (§13.6,
     `std/json`).

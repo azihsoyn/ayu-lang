@@ -264,8 +264,7 @@ impl Sent for () {
 
 impl[T: json.Json] Sent for Path[T] {
   fn read(_req: Request, at: Route) -> Result[Path[T], Error] {
-    let parts = at.params.map(fn(p: (String, String)) -> Asked { Asked { name: p.0, values: [p.1], form: 0, why: None } })
-    let read: Result[T, json.Error] = named(parts)
+    let read: Result[T, json.Error] = json.from_texts(at.params.map(fn(p: (String, String)) -> (String, List[String]) { (p.0, [p.1]) }))
     match read {
       Ok(x) => Ok(Path { value: x })
       Err(why) => Err(error(422, "in the path, ${why}"))
@@ -404,77 +403,18 @@ fn failure_of(e: Error) -> Response =
     body: json.write_bytes(Problem { title: reason(e.status), status: e.status, detail: e.message }),
   }
 
-// One name of a query.
-struct Asked {
-  name: String
-  // Its values, the last one written first.
-  values: List[String]
-  // Which of its forms is being read (`forms`), and why those before it did
-  // not fit: the error of the one that was read furthest.
-  form: Int
-  why: Option[json.Error]
-}
-
 // How many names a query may have: one of more is refused, not read.
 fn max_names() -> Int = 64
 
-// The query as a `T`: an object with a field for each name. A query does
-// not say whether `10` is a number or text, and the type does: each value is
-// read in the forms it may have, in turn, until the type takes one.
-fn asked[T: json.Json](query: String) -> Result[T, json.Error] = named(names_of(query)?)
+// The query as a `T`: an object with a field for each name, each read as
+// what the field takes (`json.from_texts`).
+fn asked[T: json.Json](query: String) -> Result[T, json.Error] = json.from_texts(names_of(query)?)
 
-// Names and their values as a `T`.
-fn named[T: json.Json](given: List[Asked]) -> Result[T, json.Error] {
-  var names = given
-  // (Each turn moves one name to its next form, and there are few of both.)
-  while true {
-    let fields = names.map(fn(a: Asked) -> (String, json.Value) { (a.name, form_of(a)) })
-    let read: Result[T, json.Error] = json.from(json.Object(fields))
-    let why = match read {
-      Ok(x) => return Ok(x)
-      Err(e) => e
-    }
-    match names.find(fn(a: Asked) -> Bool { is_inside(why.path, a.name) }) {
-      None => return without_query(why)
-      Some(a) => {
-        // (`ids[0]: expected an Int` says more than `ids: expected an array`.)
-        let furthest = match a.why {
-          Some(e) => if why.path.len() > e.path.len() { why } else { e }
-          None => why
-        }
-        if a.form + 1 >= forms(a).len() {
-          return Err(furthest)
-        }
-        let name = a.name
-        names = names.map(fn(b: Asked) -> Asked {
-          if b.name == name {
-            Asked { name: b.name, values: b.values, form: b.form + 1, why: Some(furthest) }
-          } else {
-            b
-          }
-        })
-      }
-    }
-  }
-  Err(json.Error { path: "", message: "the query could not be read" })
-}
-
-// A type that is not an object's (nothing, or something optional) reads
-// `null` whatever the query says: a link may carry names of its own.
-fn without_query[T: json.Json](why: json.Error) -> Result[T, json.Error] {
-  if why.path != "" {
-    return Err(why)
-  }
-  let nothing: Result[T, json.Error] = json.from(json.Null)
-  match nothing {
-    Ok(x) => Ok(x)
-    Err(_) => Err(why)
-  }
-}
-
-// The names of a query, in the order they are first written.
-fn names_of(query: String) -> Result[List[Asked], json.Error] {
-  var names: List[Asked] = Nil
+// The names of a query, in the order they are first written, each with its
+// values in theirs.
+fn names_of(query: String) -> Result[List[(String, List[String])], json.Error] {
+  // (A name's values are kept the last first while they are gathered.)
+  var names: List[(String, List[String])] = Nil
   for pair in query.split("&") {
     if pair != "" {
       let (key, written) = match pair.find("=") {
@@ -483,60 +423,19 @@ fn names_of(query: String) -> Result[List[Asked], json.Error] {
       }
       let name = decoded(key, true)
       let value = decoded(written, true)
-      if names.find(fn(a: Asked) -> Bool { a.name == name }).is_none() {
+      if names.find(fn(n: (String, List[String])) -> Bool { n.0 == name }).is_none() {
         if names.len() >= max_names() {
           return json.error("the query has more than ${max_names()} names")
         }
-        names = names.append(Asked { name: name, values: [value], form: 0, why: None })
+        names = names.append((name, [value]))
       } else {
-        names = names.map(fn(a: Asked) -> Asked {
-          if a.name == name {
-            Asked { name: a.name, values: Cons(value, a.values), form: a.form, why: a.why }
-          } else {
-            a
-          }
+        names = names.map(fn(n: (String, List[String])) -> (String, List[String]) {
+          if n.0 == name { (n.0, Cons(value, n.1)) } else { n }
         })
       }
     }
   }
-  Ok(names)
-}
-
-fn form_of(a: Asked) -> json.Value = match forms(a).get(a.form) {
-  Some(v) => v
-  None => json.Null
-}
-
-// What the values of a name may be read as, the most likely first: one value
-// as a number or a Bool if it is written as one, as text, and as a list of
-// one; several as a list.
-fn forms(a: Asked) -> List[json.Value] {
-  let written = a.values.reverse()
-  let plain = written.map(fn(v: String) -> json.Value { json.String(v) })
-  let read = written.map(fn(v: String) -> json.Value { scalar(v) })
-  match (read, plain) {
-    (Cons(r, Nil), Cons(p, Nil)) =>
-      if r == p { [p, json.Array(plain)] } else { [r, p, json.Array(read), json.Array(plain)] }
-    _ => if read == plain { [json.Array(plain)] } else { [json.Array(read), json.Array(plain)] }
-  }
-}
-
-// A value as the number or the Bool it writes, or as the text it is.
-fn scalar(v: String) -> json.Value = match json.parse(v) {
-  Ok(json.Int(n)) => json.Int(n)
-  Ok(json.Float(x)) => json.Float(x)
-  Ok(json.Bool(b)) => json.Bool(b)
-  _ => json.String(v)
-}
-
-// Whether a path of a `json.Error` is in the field `name`.
-fn is_inside(path: String, name: String) -> Bool {
-  let field: Result[(), json.Error] = json.inside(name, json.error(""))
-  let key = match field {
-    Err(e) => e.path
-    Ok(_) => name
-  }
-  path == key || path.starts_with(key + ".") || path.starts_with(key + "[")
+  Ok(names.map(fn(n: (String, List[String])) -> (String, List[String]) { (n.0, n.1.reverse()) }))
 }
 
 // The parts of a pattern's path against a path's: what each `:name` stands

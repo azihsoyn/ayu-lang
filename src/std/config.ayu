@@ -1,0 +1,88 @@
+// std/config: a program's settings, read from the environment as a type
+// (SPEC §13.6).
+//
+//   import "std/config"
+//   import "std/json"
+//
+//   struct Settings derives Json {
+//     port: Int
+//     database_url: String
+//     debug: Option[Bool]
+//   }
+//
+//   pub fn main() with Env, Stdio {
+//     let read: Result[Settings, json.Error] = config.read()
+//     match read {
+//       Ok(settings) => print("on port ${settings.port}")
+//       Err(why) => print("cannot start: ${why}")
+//     }
+//   }
+//
+// A field is the variable of its name in upper case: `database_url` is
+// `DATABASE_URL`. A variable does not say whether `8080` is a number or
+// text, and the field does (`json.from_texts`). A variable that is not set
+// is a field that is missing: an `Option` reads it as `None`.
+//
+// Reading the variables needs `Env`. Making the settings from them is pure:
+// a test gives `config.from` the variables it wants.
+
+import "std/json"
+
+// The environment as a `T`.
+pub fn read[T: json.Json]() -> Result[T, json.Error] with Env = from(env_vars())
+
+// As `read`, of the variables whose names start with `prefix`, without it:
+// with `"APP_"`, the field `port` is `APP_PORT`. A type that refuses the
+// fields it does not know (`@json(strict)`) then refuses a misspelled
+// variable too, which it cannot among all of the environment's.
+pub fn read_prefixed[T: json.Json](prefix: String) -> Result[T, json.Error] with Env = from_prefixed(prefix, env_vars())
+
+// Variables, each a name and its value, as a `T`: what `read` does with the
+// environment's.
+pub fn from[T: json.Json](vars: List[(String, String)]) -> Result[T, json.Error] = from_prefixed("", vars)
+
+// As `from`, of the variables whose names start with `prefix`.
+pub fn from_prefixed[T: json.Json](prefix: String, vars: List[(String, String)]) -> Result[T, json.Error] {
+  let names = vars.filter(fn(v: (String, String)) -> Bool { v.0.starts_with(prefix) }).map(fn(v: (String, String)) -> (String, List[String]) {
+    (cased(v.0.slice(prefix.len(), v.0.len()), false), [v.1])
+  })
+  let read: Result[T, json.Error] = json.from_texts(names)
+  match read {
+    Ok(x) => Ok(x)
+    Err(why) => Err(of_variable(prefix, why))
+  }
+}
+
+// An error of a field as one of its variable: `PORT: expected an Int, found
+// "http"`, `DATABASE_URL: is not set`.
+fn of_variable(prefix: String, why: json.Error) -> json.Error {
+  let b = why.path.to_bytes()
+  // The field's name is the path up to its first `.` or `[`.
+  var end = 0
+  while end < b.len() && b.get(end) != Some(46) && b.get(end) != Some(91) {
+    end = end + 1
+  }
+  if end == 0 {
+    return why
+  }
+  let name = prefix + cased(why.path.slice(0, end), true)
+  json.Error {
+    path: name + why.path.slice(end, why.path.len()),
+    message: if why.message == "the field is missing" { "is not set" } else { why.message },
+  }
+}
+
+// ASCII letters in upper case, or in lower case.
+fn cased(s: String, upper: Bool) -> String {
+  var out = Bytes.new()
+  for c in s.to_bytes() {
+    out = out.push(if upper && c >= 97 && c <= 122 {
+      c - 32
+    } else if !upper && c >= 65 && c <= 90 {
+      c + 32
+    } else {
+      c
+    })
+  }
+  out.decode_utf8().unwrap_or(s)
+}

@@ -43,7 +43,7 @@ pub fn report(program: &Program) -> Result<String, CompileError> {
         let Some((req, res)) = endpoint_types(f) else {
             continue;
         };
-        let (method, path) = method_and_path(f)?;
+        let (method, path, status) = method_and_path(f)?;
         let names: Vec<&str> = path
             .split('/')
             .filter_map(|part| part.strip_prefix(':'))
@@ -52,7 +52,7 @@ pub fn report(program: &Program) -> Result<String, CompileError> {
         let request = list.request(req, f, &names)?;
         let response = list.shape(res, &f.package, &[])?;
         endpoints.push(format!(
-            "    {{\n      \"name\": {},\n      \"package\": {},\n      \"method\": {},\n      \"path\": {},\n      \"params\": [{}],\n      \"request\": {request},\n      \"response\": {response}\n    }}",
+            "    {{\n      \"name\": {},\n      \"package\": {},\n      \"method\": {},\n      \"path\": {},\n      \"params\": [{}],\n      \"request\": {request},\n      \"status\": {status},\n      \"response\": {response}\n    }}",
             quote(own(&f.name)),
             quote(&f.package),
             quote(method),
@@ -103,7 +103,7 @@ fn endpoint_types(f: &FnDecl) -> Option<(&TypeExpr, &TypeExpr)> {
 }
 
 /// The method and the path of an endpoint, from its body.
-fn method_and_path(f: &FnDecl) -> Result<(&'static str, String), CompileError> {
+fn method_and_path(f: &FnDecl) -> Result<(&'static str, String, i64), CompileError> {
     let mut body = &f.body;
     // `{ http.get("/path") }` is the same as `= http.get("/path")`.
     while let ExprKind::Block(block) = &body.kind {
@@ -112,7 +112,25 @@ fn method_and_path(f: &FnDecl) -> Result<(&'static str, String), CompileError> {
             _ => break,
         }
     }
-    if let ExprKind::Call(name, args) = &body.kind {
+    // `http.post("/path").status(201)`: the status of what it gives.
+    let mut status = 200;
+    let mut made = body;
+    if let ExprKind::Method(of, name, args) = &body.kind
+        && let (
+            "status",
+            [
+                Expr {
+                    kind: ExprKind::Int(n),
+                    ..
+                },
+            ],
+        ) = (name.as_str(), &args[..])
+        && (200..300).contains(n)
+    {
+        status = *n;
+        made = of;
+    }
+    if let ExprKind::Call(name, args) = &made.kind {
         let method = METHODS.iter().find(|(f, _)| f == name);
         if let (
             Some((_, method)),
@@ -124,13 +142,13 @@ fn method_and_path(f: &FnDecl) -> Result<(&'static str, String), CompileError> {
             ],
         ) = (method, &args[..])
         {
-            return Ok((method, path.clone()));
+            return Ok((method, path.clone(), status));
         }
     }
     Err(CompileError::new(
         body.span,
         format!(
-            "the endpoint '{}' is to be `http.get(\"/path\")` (or `post`, `put`, `patch`, `delete`) with the path written out, and no more: its method and path are read here, without running the program",
+            "the endpoint '{}' is to be `http.get(\"/path\")` (or `post`, `put`, `patch`, `delete`) with the path written out, then `.status(201)` if it is not 200, and no more: its method and path are read here, without running the program",
             own(&f.name)
         ),
     ))
@@ -567,6 +585,27 @@ mod tests {
             e.message
         );
         assert_eq!((e.span.line, e.span.col), (3, 38));
+    }
+
+    #[test]
+    fn an_endpoint_says_the_status_of_what_it_gives() {
+        let out = flat(
+            "import \"std/http\"\n\
+             fn made() -> http.Endpoint[(), Int] = http.post(\"/x\").status(201)\n\
+             fn plain() -> http.Endpoint[(), Int] = http.get(\"/x\")\npub fn main() {}",
+        );
+        assert!(out.contains("\"name\": \"made\",\"package\": \"\",\"method\": \"POST\",\"path\": \"/x\",\"params\": [],\"request\": {\"path\": null, \"query\": null, \"body\": null},\"status\": 201,"), "{out}");
+        assert!(out.contains("\"status\": 200,"), "{out}");
+        // A status that is not a success's is not an endpoint's to give.
+        let e = list(
+            "import \"std/http\"\nfn bad() -> http.Endpoint[(), Int] = http.get(\"/x\").status(404)\npub fn main() {}",
+        )
+        .unwrap_err();
+        assert!(
+            e.message.starts_with("the endpoint 'bad' is to be"),
+            "{}",
+            e.message
+        );
     }
 
     /// The message for a program whose endpoint `bad` takes `req` at `path`.

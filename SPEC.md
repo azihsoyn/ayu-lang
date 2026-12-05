@@ -2578,7 +2578,10 @@ pub fn main() with Net, Spawn, Stdio {
     `.handle(endpoint, f)` answers it with `f: fn(Req) -> Result[Res, http.Error]` if it
     is that endpoint's, and `.response()` is the answer. The handlers may differ in
     their capabilities; the function that chains them has them all.
-  - What comes back is a 200 with `Res` as JSON.
+  - What comes back is `Res` as JSON, with the status 200, or the one the endpoint
+    says: `http.post("/todos").status(201)`. It is one of a success (200 to 299; a
+    contract of `status`). With 204 nothing is sent back, whatever `Res` is: it is for
+    an endpoint that gives `()`.
   - Every other answer is a problem as RFC 9457 writes one, `application/problem+json`:
     `{"title": "Not Found", "status": 404, "detail": "there is no todo 9"}`. The
     `title` is the status's own words and the `detail` is the message; `type` is left
@@ -2602,6 +2605,7 @@ pub fn main() with Net, Spawn, Stdio {
         "name": "add_todo", "package": "api",
         "method": "POST", "path": "/todos", "params": [],
         "request": {"path": null, "query": null, "body": {"kind": "ref", "name": "api.NewTodo", "args": []}},
+        "status": 201,
         "response": {"kind": "ref", "name": "api.Todo", "args": []}
       }
     ],
@@ -2622,11 +2626,13 @@ pub fn main() with Net, Spawn, Stdio {
   - **`request`** is what is sent, by where it is read from: the type of its `path`,
     of its `query` and of its `body`, each `null` if the endpoint does not take it. A
     type of the program with its own `http.Sent` is listed under `other`.
+  - **`status`** is the status of an answer that is a `response`.
   - **A path and what reads it must agree**, or the command fails and says which
     endpoint: each `:name` is a field of the `http.Path[T]`'s struct, each field of it
     that is not an `Option` is a `:name`, and a path with `:name` parts has one.
   - **Its method and path are read from its body**, which is `http.get("/path")` (or
-    `post`, `put`, `patch`, `delete`) with the path written out, and no more. The
+    `post`, `put`, `patch`, `delete`) with the path written out, then `.status(201)`
+    if it has one, and no more. The
     program is not run; an endpoint written another way is an error that names it.
   - **A type is described as its `Json` impl reads and writes it**:
 
@@ -2654,7 +2660,7 @@ pub fn main() with Net, Spawn, Stdio {
   - The program must compile: the list is of what would be served.
 - **Not yet**:
   - The list does not say which endpoints a server gives a handler, nor the statuses a
-    handler answers with besides 200.
+    handler answers with when it gives an `Err`.
   - Also: more than one request to a connection, time limits on a slow sender, and a
     limit on the connections open at once.
 

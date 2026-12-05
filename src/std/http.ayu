@@ -222,17 +222,30 @@ pub struct Endpoint[Req, Res] {
   method: String
   // As a pattern of `route`: `/todos/:id`.
   path: String
+  // The status of an answer that is a `Res`.
+  status: Int
 }
 
-pub fn get[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "GET", path: path }
+impl[Req, Res] Endpoint[Req, Res] {
+  // The endpoint with another status for what it gives than 200:
+  // `http.post("/todos").status(201)`. With 204 ("no content") nothing is
+  // sent back, whatever `Res` is: it is for an endpoint that gives `()`.
+  pub fn status(self, status: Int) -> Endpoint[Req, Res]
+    requires 200 <= status && status < 300
+  {
+    Endpoint { method: self.method, path: self.path, status: status }
+  }
+}
 
-pub fn post[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "POST", path: path }
+pub fn get[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "GET", path: path, status: 200 }
 
-pub fn put[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PUT", path: path }
+pub fn post[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "POST", path: path, status: 200 }
 
-pub fn patch[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PATCH", path: path }
+pub fn put[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PUT", path: path, status: 200 }
 
-pub fn delete[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "DELETE", path: path }
+pub fn patch[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PATCH", path: path, status: 200 }
+
+pub fn delete[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "DELETE", path: path, status: 200 }
 
 // The `:name` parts of an endpoint's path, each the field of that name:
 // for `/todos/:todo/comments/:id`, a `T` with the fields `todo` and `id`. A
@@ -339,7 +352,7 @@ impl Router {
     to: Endpoint[Req, Res],
     f: fn(Req) -> Result[Res, Error] with e,
   ) -> Router with e = match self.at(to.method, to.path) {
-    Ok(at) => self.answered(called(self.req, at, f))
+    Ok(at) => self.answered(called(self.req, at, to.status, f))
     Err(next) => next
   }
 
@@ -375,16 +388,21 @@ impl Router {
   fn answered(self, res: Response) -> Router = Router { req: self.req, answer: Some(res), allowed: Nil }
 }
 
-fn called[Req: Sent, Res: json.Json, e](req: Request, at: Route, f: fn(Req) -> Result[Res, Error] with e) -> Response with e {
+fn called[Req: Sent, Res: json.Json, e](
+  req: Request,
+  at: Route,
+  status: Int,
+  f: fn(Req) -> Result[Res, Error] with e,
+) -> Response with e {
   let sent: Result[Req, Error] = Req.read(req, at)
   match sent {
     Err(why) => failure_of(why)
-    Ok(x) => outcome(f(x))
+    Ok(x) => outcome(status, f(x))
   }
 }
 
-fn outcome[Res: json.Json](result: Result[Res, Error]) -> Response = match result {
-  Ok(x) => json(200, x)
+fn outcome[Res: json.Json](status: Int, result: Result[Res, Error]) -> Response = match result {
+  Ok(x) => if status == 204 { empty(204) } else { json(status, x) }
   Err(e) => failure_of(e)
 }
 

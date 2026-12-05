@@ -7,6 +7,7 @@
       "path": "/todos",
       "params": [],
       "request": {"path": null, "query": {"kind": "ref", "name": "api.Filter", "args": []}, "body": null},
+      "status": 200,
       "response": {"kind": "list", "items": {"kind": "ref", "name": "api.Todo", "args": []}}
     },
     {
@@ -16,6 +17,7 @@
       "path": "/todos/:id",
       "params": ["id"],
       "request": {"path": {"kind": "ref", "name": "api.TodoAt", "args": []}, "query": null, "body": null},
+      "status": 200,
       "response": {"kind": "ref", "name": "api.Todo", "args": []}
     },
     {
@@ -25,6 +27,7 @@
       "path": "/todos",
       "params": [],
       "request": {"path": null, "query": null, "body": {"kind": "ref", "name": "api.NewTodo", "args": []}},
+      "status": 201,
       "response": {"kind": "ref", "name": "api.Todo", "args": []}
     },
     {
@@ -34,7 +37,18 @@
       "path": "/todos/:id",
       "params": ["id"],
       "request": {"path": {"kind": "ref", "name": "api.TodoAt", "args": []}, "query": null, "body": {"kind": "ref", "name": "api.NewTodo", "args": []}},
+      "status": 200,
       "response": {"kind": "ref", "name": "api.Todo", "args": []}
+    },
+    {
+      "name": "remove_todo",
+      "package": "api",
+      "method": "DELETE",
+      "path": "/todos/:id",
+      "params": ["id"],
+      "request": {"path": {"kind": "ref", "name": "api.TodoAt", "args": []}, "query": null, "body": null},
+      "status": 204,
+      "response": {"kind": "null"}
     }
   ],
   "types": {

@@ -36,6 +36,10 @@ pub fn list_todos() -> http.Endpoint[http.Query[Filter], List[Todo]] = http.get(
 
 pub fn one_todo() -> http.Endpoint[http.Path[TodoAt], Todo] = http.get("/todos/:id")
 
-pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
+// (What it gives is a 201, "created", and not the 200 of the others.)
+pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos").status(201)
 
 pub fn rename_todo() -> http.Endpoint[(http.Path[TodoAt], http.Body[NewTodo]), Todo] = http.put("/todos/:id")
+
+// (A 204, "no content": nothing comes back.)
+pub fn remove_todo() -> http.Endpoint[http.Path[TodoAt], ()] = http.delete("/todos/:id").status(204)

@@ -4616,6 +4616,23 @@ pub fn main() with Stdio {
         let found = compile_err(&format!("import \"std/json\"\n{src}"));
         assert!(found.contains(message), "{src}: {found}");
     }
+    // Two with one name in Ayu are the type checker's to report, as they are
+    // for a type that does not derive `Json`.
+    for (src, message) in [
+        ("struct P { a: Int, a: Bool }", "1:20: duplicate field 'a'"),
+        ("enum E { A, A }", "1:13: constructor 'A' is defined twice"),
+        (
+            "import \"std/json\"\nstruct P derives Json { a: Int, a: Bool }",
+            "2:33: duplicate field 'a'",
+        ),
+        (
+            "import \"std/json\"\nenum E derives Json { A, A }",
+            "2:26: constructor 'A' is defined twice",
+        ),
+    ] {
+        let found = compile_err(src);
+        assert!(found.contains(message), "{src}: {found}");
+    }
 }
 
 #[test]

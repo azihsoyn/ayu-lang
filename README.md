@@ -63,6 +63,7 @@ cargo run -- run examples/packages/main.ayu # packages: `import "geometry"` load
 cargo run -- get github.com/owner/repo      # add a dependency (a git repo with v1.2.3 tags) to ayu.toml / ayu.lock
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
 cargo run -- test examples/chan.ayu --explore 100   # threads run deterministically; try 100 schedules
+cargo run -- test examples/chan.ayu --systematic    # every schedule with at most 2 preemptions, depth first
 cargo run -- run examples/http.ayu --record  # serve, ^C, then `ayu replay examples/http.ayurec`: same threads, same requests, no network
 cargo run -- run examples/fib.ayu --trace   # write trace.json; open it at ui.perfetto.dev
 cargo run -- run examples/fib.ayu fib 25 --profile   # time per function, and folded stacks

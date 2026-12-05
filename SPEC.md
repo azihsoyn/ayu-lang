@@ -1060,10 +1060,11 @@ underneath them. That makes a whole-program schedule observable and controllable
   `select` choices and `Clock` and `Random` results, because those effects are routed
   through the shim.
 - **Exploration.** `ayu test --explore N` runs N schedules, each chosen at random from
-  its seed (implemented). *(later)* Randomized priority scheduling (PCT), to find bugs
-  that only occur at shallow interleaving depth, and a bounded systematic mode for small
-  tests: dynamic partial-order reduction (DPOR) explores one schedule per order of the
-  dependent operations, and reports whether it covered every one within its bounds.
+  its seed (implemented). `ayu test --systematic` runs every schedule with at most K
+  preemptions, and says whether it covered them all (implemented). *(later)* Randomized
+  priority scheduling (PCT), to find bugs that only occur at shallow interleaving depth,
+  and dynamic partial-order reduction (DPOR): one schedule per order of the dependent
+  operations, rather than per order of all of them.
   Threads share no mutable memory (§8.3), so two operations depend on each other only if
   they act on the same channel or task, which makes the reduction exact.
 - **Built-in checks.** It detects deadlocks (every thread blocked), tasks left running when
@@ -1086,6 +1087,20 @@ Ordinary builds do not include the shim and pay nothing for it.
   and stops at the first failure. A failure prints its seed, and rerunning that
   seed replays it; the seed is the replay key, so no trace file is needed yet. `--json`
   includes `"seed"`.
+- `ayu test --systematic [--preemptions K]` (K is 2 by default) runs schedules depth first
+  instead of by seed. Where more than one thread can run, option 0 is the thread that was
+  running, if it can go on, and the others follow in order; a schedule is the list of
+  options taken. Taking any option but 0 from a thread that could go on is a preemption.
+  It runs every schedule with no preemption, then every one with at most one, and so on
+  up to K (as CHESS does), so a failure found is one with the fewest preemptions. It
+  stops at the first failure, and prints its schedule: options joined by dots, without
+  trailing zeros, which `ayu test --schedule 0.0.1` replays. A test that passes says
+  whether it ran every schedule within K (`all 65 schedule(s) with at most 2
+  preemption(s)`) or stopped at the limit, 10,000 schedules or `--explore N`; `--json`
+  adds `"schedules"` and `"complete"`, and `"schedule"` for a failure.
+  - Without DPOR, two switch points whose operations are independent still make two
+    schedules, so the count grows quickly with the number of switch points: the mode is
+    for small tests.
 - Deadlocks: when no thread can run, the test fails with what each thread waits for and
   where, e.g. `deadlock: every task is waiting (main waits to receive from an empty
   channel in test "t"; task 1 waits for a receiver to take its value in send_one)`.
@@ -1965,7 +1980,7 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 | `verify` | `path` | `ayu check --verify --json`: each goal proved, refuted with a counterexample, or unchecked |
 | `coverage` | `path` | `ayu check --coverage --json`: contracts that leave a result open, with two results they both allow (§7) |
 | `diff` | `old`, `new`, `path` | `ayu diff --json`: how each function's behavior changed since a git revision (§7) |
-| `test` | `path`, `filter` | `ayu test --json` |
+| `test` | `path`, `filter`, `preemptions` | `ayu test --json`; with `preemptions`, `--systematic` (§8.5) |
 | `lint` | `path` | `ayu lint --json` |
 | `caps` | `path` | `ayu caps` |
 | `symbols` | `path` | each function: signature, capabilities, `requires` and `ensures`, where it is declared |

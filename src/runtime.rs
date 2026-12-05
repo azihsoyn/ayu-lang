@@ -153,6 +153,8 @@ pub struct RunOptions {
     /// The schedule seed for test builds, whose threads run under the
     /// deterministic scheduler (see [`crate::sched`]). Defaults to 1.
     pub seed: Option<u64>,
+    /// Follow this path instead of a seed (`ayu test --systematic`).
+    pub path: Option<Arc<crate::sched::Path>>,
     /// Record the run, or replay a recording (see [`crate::replay`]).
     pub replay: Option<Arc<Replay>>,
     /// The program's arguments, which `args()` returns.
@@ -812,9 +814,10 @@ impl Runner {
                     handles: Mutex::new(Vec::new()),
                     next_tid: AtomicI32::new(1),
                     recordings: Mutex::new(Vec::new()),
-                    sched: core
-                        .sched
-                        .then(|| Arc::new(Sched::new(options.seed.unwrap_or(1)))),
+                    sched: core.sched.then(|| match &options.path {
+                        Some(p) => Arc::new(Sched::along(p.clone())),
+                        None => Arc::new(Sched::new(options.seed.unwrap_or(1))),
+                    }),
                     replay: options.replay.clone(),
                     args: options.args.clone(),
                 }))
@@ -1739,8 +1742,14 @@ pub struct TestResult {
     /// For a failure under the deterministic scheduler: the schedule seed that
     /// reproduces it with `ayu test --seed`.
     pub seed: Option<u64>,
+    /// For a failure in a systematic run: the path that reproduces it with
+    /// `ayu test --schedule`.
+    pub schedule: Option<String>,
     /// How many schedules ran.
     pub schedules: u64,
+    /// For a systematic run that passed: whether it ran every schedule
+    /// within the bound (or stopped at the limit).
+    pub complete: Option<bool>,
 }
 
 impl TestResult {
@@ -1754,6 +1763,15 @@ impl TestResult {
         };
         if let Some(seed) = r.seed {
             failure.push_str(&format!(",\"seed\":{seed}"));
+        }
+        if let Some(path) = &r.schedule {
+            failure.push_str(&format!(",\"schedule\":{}", crate::json::quote(path)));
+        }
+        if let Some(complete) = r.complete {
+            failure.push_str(&format!(
+                ",\"schedules\":{},\"complete\":{complete}",
+                r.schedules
+            ));
         }
         format!(
             "{{\"test\":{},\"result\":\"{}\",\"elapsed_ms\":{:.3},\"output\":[{}]{failure}}}",
@@ -1788,12 +1806,18 @@ pub fn run_tests(wasm: &[u8], filter: &str) -> Vec<TestResult> {
 }
 
 /// How `ayu test` runs tests that use threads.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct TestOptions {
     /// The first schedule seed.
     pub seed: u64,
-    /// How many schedules to try: seeds `seed`, `seed + 1`, ...
+    /// How many schedules to try: seeds `seed`, `seed + 1`, ...; in a
+    /// systematic run, the most to run.
     pub explore: u64,
+    /// Run every schedule with at most this many preemptions, instead of
+    /// seeds (`ayu test --systematic`).
+    pub preemptions: Option<u32>,
+    /// Run the one schedule this path gives (`ayu test --schedule`).
+    pub schedule: Option<Vec<u32>>,
 }
 
 impl Default for TestOptions {
@@ -1801,9 +1825,14 @@ impl Default for TestOptions {
         TestOptions {
             seed: 1,
             explore: 1,
+            preemptions: None,
+            schedule: None,
         }
     }
 }
+
+/// The most schedules a systematic run tries unless `--explore` says.
+pub const SYSTEMATIC_LIMIT: u64 = 10_000;
 
 /// Runs the tests whose names contain `filter`. In a test build with threads,
 /// each test runs under the deterministic scheduler once per seed, and stops
@@ -1820,6 +1849,9 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
             let export = format!("{}{name}", crate::codegen::TEST_PREFIX);
             let mut failure = None;
             let mut output = Vec::new();
+            if scheduled && (options.preemptions.is_some() || options.schedule.is_some()) {
+                return run_systematic(runner.as_ref().ok(), name, &export, &options, start);
+            }
             let mut failed_seed = None;
             for seed in options.seed..options.seed.saturating_add(seeds) {
                 let run = RunOptions {
@@ -1848,10 +1880,86 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                 output,
                 elapsed: start.elapsed(),
                 seed: failed_seed,
+                schedule: None,
                 schedules: failed_seed.map_or(seeds, |s| s - options.seed + 1),
+                complete: None,
             }
         })
         .collect()
+}
+
+/// Runs a test along every path within the preemption bound, depth first,
+/// with no preemption first, then one, and so on, so that a failure found
+/// is one with the fewest preemptions; or along the one path `--schedule`
+/// gives. Stops at the first failure.
+fn run_systematic(
+    runner: Option<&Runner>,
+    name: String,
+    export: &str,
+    options: &TestOptions,
+    start: std::time::Instant,
+) -> TestResult {
+    use crate::sched::{Path, next_path};
+    let runner = runner.expect("a scheduled test has a runner");
+    let limit = if options.explore > 1 {
+        options.explore
+    } else {
+        SYSTEMATIC_LIMIT
+    };
+    let run_one = |prefix: Vec<u32>| {
+        let path = Arc::new(Path::new(prefix));
+        let run = RunOptions {
+            path: Some(path.clone()),
+            ..RunOptions::default()
+        };
+        let (failure, output) = match runner.call(export, &[], run) {
+            Ok((_, host)) => (None, host.output),
+            Err(e) => match e.downcast::<Failure>() {
+                Ok(f) => (Some(f.message), f.host.output),
+                Err(e) => (Some(e.to_string()), Vec::new()),
+            },
+        };
+        (path, failure, output)
+    };
+    let result = |failure: Option<String>, output, path: &Path, schedules, complete| TestResult {
+        name: name.clone(),
+        schedule: failure.is_some().then(|| path.key()),
+        failure,
+        output,
+        elapsed: start.elapsed(),
+        seed: None,
+        schedules,
+        complete,
+    };
+    if let Some(prefix) = &options.schedule {
+        let (path, failure, output) = run_one(prefix.clone());
+        return result(failure, output, &path, 1, None);
+    }
+    let bound = options.preemptions.unwrap_or(0);
+    let mut runs = 0;
+    for k in 0..=bound {
+        // Paths with fewer preemptions run again: they lead to the others.
+        let mut schedules = 0;
+        let mut prefix = Vec::new();
+        loop {
+            let (path, failure, output) = run_one(prefix);
+            runs += 1;
+            schedules += 1;
+            if failure.is_some() {
+                return result(failure, output, &path, runs, None);
+            }
+            let taken = path.taken.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            match next_path(&taken, k) {
+                Some(p) if runs < limit => prefix = p,
+                Some(_) => return result(None, output, &path, runs, Some(false)),
+                None if k == bound => {
+                    return result(None, output, &path, schedules, Some(true));
+                }
+                None => break,
+            }
+        }
+    }
+    unreachable!("the last bound returns")
 }
 
 /// One entry of the `ayu:sites` custom section.

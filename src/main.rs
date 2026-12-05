@@ -19,7 +19,10 @@ usage:
   ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
                                                 (replay a recorded run, without the network)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
-                                                (run the program's `test` blocks)
+          [--systematic [--preemptions K]] [--schedule S]
+                                                (run the program's `test` blocks;
+                                                 --systematic runs every thread schedule
+                                                 with at most K preemptions, 2 by default)
   ayu check <program> [--json] [--verify] [--coverage]
                                                 (type-check, and report typed holes;
                                                  --verify proves contracts with Z3;
@@ -82,6 +85,7 @@ fn run_embedded(wasm: &[u8]) -> Result<()> {
         trace: otlp.is_some(),
         perf_map: false,
         seed: None,
+        path: None,
         replay: None,
         args: std::sync::Arc::new(std::env::args().skip(1).collect()),
     };
@@ -375,6 +379,19 @@ fn real_main() -> Result<()> {
                     "--json" => json = true,
                     "--seed" => options.seed = number("--seed")?,
                     "--explore" => options.explore = number("--explore")?.max(1),
+                    "--systematic" => options.preemptions = Some(options.preemptions.unwrap_or(2)),
+                    "--preemptions" => {
+                        options.preemptions =
+                            Some(number("--preemptions")?.min(u32::MAX as u64) as u32)
+                    }
+                    "--schedule" => {
+                        let key = it
+                            .next()
+                            .context("--schedule needs a schedule, such as 0.1.2")?;
+                        options.schedule = Some(ayu::sched::Path::parse(key).with_context(|| {
+                            format!("--schedule needs numbers joined by dots, such as 0.1.2, not {key}")
+                        })?);
+                    }
                     _ => rest.push(a.as_str()),
                 }
             }
@@ -384,8 +401,11 @@ fn real_main() -> Result<()> {
                 _ => bail!("{USAGE}"),
             };
             let program = load(input, ayu::Mode::Test)?;
-            let results =
-                ayu::runtime::run_tests_with(&ayu::generate_tests(&program), filter, options);
+            let results = ayu::runtime::run_tests_with(
+                &ayu::generate_tests(&program),
+                filter,
+                options.clone(),
+            );
             let failed = results.iter().filter(|r| r.failure.is_some()).count();
             if json {
                 for r in &results {
@@ -394,16 +414,28 @@ fn real_main() -> Result<()> {
             } else {
                 for r in &results {
                     let ms = r.elapsed.as_secs_f64() * 1000.0;
-                    let schedules = if r.schedules > 1 {
-                        format!(", {} schedules", r.schedules)
-                    } else {
-                        String::new()
+                    let schedules = match (r.complete, options.preemptions) {
+                        (Some(true), Some(k)) => format!(
+                            ", all {} schedule(s) with at most {k} preemption(s)",
+                            r.schedules
+                        ),
+                        (Some(false), _) => format!(
+                            ", stopped after {} schedules: more remain (raise the limit with --explore N)",
+                            r.schedules
+                        ),
+                        _ if r.schedules > 1 => format!(", {} schedules", r.schedules),
+                        _ => String::new(),
                     };
                     match &r.failure {
                         None => println!("ok    {} ({ms:.1}ms{schedules})", r.name),
                         Some(msg) => {
                             println!("FAIL  {} ({ms:.1}ms{schedules})", r.name);
                             println!("      {msg}");
+                            if let Some(path) = &r.schedule {
+                                println!(
+                                    "      schedule {path}: `ayu test {input} --schedule {path}` replays it"
+                                );
+                            }
                             if let Some(seed) = r.seed {
                                 println!(
                                     "      schedule seed {seed}: `ayu test {input} --seed {seed}` replays it"
@@ -757,6 +789,7 @@ fn real_main() -> Result<()> {
                 trace: tracing,
                 perf_map,
                 seed: None,
+                path: None,
                 replay: replay.clone(),
                 args: std::sync::Arc::new(program_args),
             };

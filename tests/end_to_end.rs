@@ -4577,7 +4577,7 @@ pub fn main() with Stdio {
     let errors = [
         (
             "@json(name: \"p\")\nstruct P derives Json { x: Int }",
-            r#"2:7: `@json` before a struct takes `strict`, not 'name'; `name: "..."` goes before a field or a constructor"#,
+            r#"2:7: `@json` before a struct takes `strict` and `omit_none`, not 'name'; `name: "..."` goes before a field or a constructor"#,
         ),
         (
             "@json(strict: true)\nstruct P derives Json { x: Int }",
@@ -4593,7 +4593,7 @@ pub fn main() with Stdio {
         ),
         (
             "struct P derives Json {\n  @json(strict)\n  x: Int\n}",
-            r#"3:9: `@json` before a field takes `name: "..."`, not 'strict'"#,
+            r#"3:9: `@json` before a field takes `name: "..."` and `omit_none`, not 'strict'"#,
         ),
         (
             "enum E derives Json {\n  @json(name: 1)\n  A\n}",
@@ -4631,6 +4631,81 @@ pub fn main() with Stdio {
         ),
     ] {
         let found = compile_err(src);
+        assert!(found.contains(message), "{src}: {found}");
+    }
+}
+
+#[test]
+fn json_omit_none() {
+    // `omit_none` before a struct is for each of its fields that is an
+    // `Option`, and before a field for that one: a `None` is left out, and
+    // read back as it always was.
+    let src = r##"
+import "std/json"
+
+@json(omit_none)
+struct A derives Eq, Show, Json {
+  id: Int
+  note: Option[String]
+  @json(name: "n")
+  count: Option[Int]
+}
+
+@json(strict)
+struct B derives Eq, Show, Json {
+  @json(omit_none)
+  a: Option[Int]
+  b: Option[Int]
+  @json(omit_none, name: "c d")
+  c: Option[List[Int]]
+}
+
+pub fn main() with Stdio {
+  print(json.write([A { id: 1, note: None, count: None }, A { id: 2, note: Some("x"), count: Some(0) }]))
+  let b = B { a: None, b: None, c: None }
+  print(json.write(b))
+  let back: Result[B, json.Error] = json.read(json.write(b))
+  print("${back == Ok(b)}")
+  print(json.write(B { a: Some(1), b: Some(2), c: Some([]) }))
+}
+"##;
+    assert_eq!(
+        lines(src),
+        [
+            r#"[{"id":1},{"id":2,"note":"x","n":0}]"#,
+            r#"{"b":null}"#,
+            "true",
+            r#"{"a":1,"b":2,"c d":[]}"#,
+        ]
+    );
+    let errors = [
+        (
+            "struct P derives Json {\n  @json(omit_none)\n  a: Int\n}",
+            "3:9: `omit_none` is for a field whose type is written `Option[...]`",
+        ),
+        (
+            "@json(omit_none: true)\nstruct P derives Json { a: Int }",
+            "2:7: `omit_none` takes no value: `@json(omit_none)`",
+        ),
+        (
+            "@json(omit_none)\nenum E derives Json { A }",
+            "2:7: `omit_none` is for a struct and its fields",
+        ),
+        (
+            "enum E derives Json {\n  @json(omit_none)\n  A(Option[Int])\n}",
+            r#"3:9: `@json` before a constructor takes `name: "..."`, not 'omit_none'"#,
+        ),
+        (
+            "@json(omit)\nstruct P derives Json { a: Int }",
+            r#"2:7: `@json` before a struct takes `strict` and `omit_none`, not 'omit'; `name: "..."` goes before a field or a constructor"#,
+        ),
+        (
+            "struct P derives Json {\n  @json(omit)\n  a: Int\n}",
+            r#"3:9: `@json` before a field takes `name: "..."` and `omit_none`, not 'omit'"#,
+        ),
+    ];
+    for (src, message) in errors {
+        let found = compile_err(&format!("import \"std/json\"\n{src}"));
         assert!(found.contains(message), "{src}: {found}");
     }
 }

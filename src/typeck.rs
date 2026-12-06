@@ -920,6 +920,17 @@ struct Globals<'a> {
     methods: HashMap<(Head, String), usize>,
     /// The traits each type implements: (trait, type) -> where.
     impls: HashMap<(usize, Head), Span>,
+    /// What other packages may not see of a type, by its index.
+    insides: HashMap<usize, Insides>,
+}
+
+/// What packages other than a type's own may not do with it: build it, read
+/// its fields, or name its constructors if it is `opaque`; build it or read
+/// a field if it has `private` fields.
+struct Insides {
+    package: String,
+    opaque: bool,
+    private: Vec<String>,
 }
 
 struct TraitDef {
@@ -1534,6 +1545,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         adts: Vec::new(),
         type_names: HashMap::new(),
         ctors: HashMap::new(),
+        insides: HashMap::new(),
         fn_names: HashMap::new(),
         sigs: Vec::new(),
         traits: Vec::new(),
@@ -1706,6 +1718,41 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
             ));
         }
         g.type_names.insert(name.clone(), g.adts.len());
+        let (package, attrs, private) = match item {
+            Item::Struct(s) => (
+                &s.package,
+                &s.attrs,
+                s.fields
+                    .iter()
+                    .filter(|f| {
+                        f.attrs
+                            .iter()
+                            .any(|a| a.name == crate::parser::PRIVATE_ATTR)
+                    })
+                    .map(|f| f.name.clone())
+                    .collect(),
+            ),
+            Item::Enum(e) => (&e.package, &e.attrs, Vec::new()),
+            _ => unreachable!("a type"),
+        };
+        let opaque = attrs.iter().any(|a| a.name == crate::parser::OPAQUE_ATTR);
+        if opaque && !private.is_empty() {
+            return Err(CompileError::new(
+                span,
+                format!(
+                    "'{name}' is opaque, so its field '{}' is hidden already; remove `private`",
+                    private[0]
+                ),
+            ));
+        }
+        if opaque || !private.is_empty() {
+            let insides = Insides {
+                package: package.clone(),
+                opaque,
+                private,
+            };
+            g.insides.insert(g.adts.len(), insides);
+        }
         g.adts.push(AdtDef {
             name: name.clone(),
             params: generics.clone(),
@@ -3057,6 +3104,30 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ty: Types::STRING,
             span,
         })
+    }
+
+    /// What the function being checked may not see of type `adt`: its
+    /// hidden insides, if it belongs to another package.
+    fn foreign_insides(&self, adt: usize) -> Option<&Insides> {
+        self.g
+            .insides
+            .get(&adt)
+            .filter(|ins| ins.package != self.decl.package)
+    }
+
+    /// An error if constructor `name` of `adt` is hidden here: the enum is
+    /// opaque and belongs to another package.
+    fn check_ctor_visible(&self, adt: usize, name: &str, span: Span) -> Result<(), CompileError> {
+        match self.foreign_insides(adt) {
+            Some(ins) if ins.opaque => {
+                let owner = &self.g.adts[adt].name;
+                self.err(
+                    span,
+                    format!("'{name}' is a constructor of '{owner}', which is opaque: it is hidden outside its package {:?}; use the package's functions", ins.package),
+                )
+            }
+            _ => Ok(()),
+        }
     }
 
     fn known(&mut self, ty: Ty, span: Span) -> Result<Ty, CompileError> {
@@ -4742,6 +4813,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let why = hidden(name, |n| self.g.ctors.contains_key(n));
                     return self.err(span, format!("unknown constructor '{name}'{why}"));
                 };
+                self.check_ctor_visible(adt, name, span)?;
                 let (targs, ty) = self.instantiate_adt(adt);
                 let AdtKind::Enum { variants } = &self.g.adts[adt].kind else {
                     unreachable!()
@@ -4770,6 +4842,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(span, format!("unknown struct '{name}'{why}"));
                     }
                 };
+                if let Some(ins) = self.foreign_insides(adt) {
+                    let why = if ins.opaque {
+                        "it is opaque".to_string()
+                    } else {
+                        format!("its field '{}' is private", ins.private[0])
+                    };
+                    return self.err(
+                        span,
+                        format!("'{name}' cannot be built outside its package {:?}: {why}; use a function of the package that makes one", ins.package),
+                    );
+                }
                 let (targs, ty) = self.instantiate_adt(adt);
                 let AdtKind::Struct { fields } = &self.g.adts[adt].kind else {
                     unreachable!()
@@ -4839,6 +4922,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let n = self.name(oty);
                     return self.err(span, format!("struct '{n}' has no field '{fname}'"));
                 };
+                if let Some(ins) = self.foreign_insides(adt)
+                    && (ins.opaque || ins.private.contains(fname))
+                {
+                    let (opaque, package) = (ins.opaque, ins.package.clone());
+                    let n = self.name(oty);
+                    let why = if opaque {
+                        format!("'{n}' is opaque, so its fields are hidden")
+                    } else {
+                        format!("field '{fname}' of '{n}' is private")
+                    };
+                    return self.err(
+                        span,
+                        format!("{why} outside its package {package:?}; use its methods"),
+                    );
+                }
                 let fty = fields[i].1;
                 let ty = self.types.subst(fty, &targs);
                 (
@@ -5464,6 +5562,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let why = hidden(name, |n| self.g.ctors.contains_key(n));
                     return self.err(span, format!("unknown constructor '{name}'{why}"));
                 };
+                self.check_ctor_visible(adt, name, span)?;
                 let (targs, cty) = self.instantiate_adt(adt);
                 if !self.unify(ty, cty) {
                     let t = self.name(ty);

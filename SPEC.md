@@ -1664,7 +1664,7 @@ called. What it can decide is kept small:
 - A command is made only by `http.call`, from an `Endpoint`. For that, code outside
   `std/html` and `std/http` must not be able to build a `Cmd` or an `Endpoint` by hand.
   Today a public type's constructors and fields are public with it (§13.1), so this needs
-  a type whose insides are private (see below). Until then, `ayu.js` refuses a call that
+  a type whose insides are private (`opaque`, §13.1, which `std/http` is to use). Until then, `ayu.js` refuses a call that
   is not in the list of endpoints made when the page was built.
 - An endpoint's path is on the page's own server: it starts with `/`, does not start
   with `//` (which names another host) and has no `\`. This is checked where the endpoint
@@ -1691,10 +1691,9 @@ What it is built from, after stage 1:
    commands through `ayu:fetch`, which `ayu.js` implements with `fetch`.
 2. **A constructor used as a function** (also in §10.4's list), for `Added` above. Until
    then: `fn(r) { Added(r) }`.
-3. **A public type with private insides** (an opaque type, or `pub` on single fields),
-   so that only `std/http` makes an `Endpoint` and a `Cmd`. This is a change to the
-   language of its own, and `std/json` waits for the same one (§13.6, the plan for
-   speed).
+3. **A public type with private insides** (done: `opaque` and `private`, §13.1), so
+   that only `std/http` makes an `Endpoint` and a `Cmd`; `std/json` can use the same
+   (§13.6, the plan for speed).
 4. **`http.call`**: a thin layer over 1 to 3.
 5. **Building both.** One command builds the server for the command line and the page
    for the browser from one project.
@@ -2238,7 +2237,17 @@ Implemented (`src/package.rs`):
 - Items of another package are written `name.item`: `geometry.area(s)`, `geometry.Shape`,
   `geometry.Circle(1.0)`, `geometry.Named { ... }`, and in patterns `geometry.Rect(w, h)`.
 - `pub` marks functions, structs and enums. A public enum's constructors and a public
-  struct's fields are public with it.
+  struct's fields are public with it, unless the type hides them:
+  - `pub opaque struct Admin { id: Int }` and `pub opaque enum Role { ... }`: outside the
+    package the type is a name and its methods. Another package cannot build one, read
+    its fields or name its constructors, in an expression or a pattern; the package's
+    own functions make them. So holding an `Admin` proves the check that made it ran,
+    and a handle scoped to one tenant can only come from the code that checks it.
+  - `private name: T` before a field: other packages cannot read that field, nor build
+    the struct (they could not give the field), but read the others.
+  - `opaque` comes after `pub` and before `linear` (`pub opaque linear struct Tx`).
+    Within a package everything is visible. On an opaque struct `private` is an error, as
+    every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
   `import "std/html"` (§10.4), `import "std/http"` and `import "std/json"` (§13.6). So a project's own

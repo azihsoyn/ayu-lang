@@ -19,6 +19,11 @@ pub const PARAM_PREFIX: &str = " param ";
 /// `linear struct` and `linear enum` are kept as this attribute, which no
 /// program can write (see `crate::linear`).
 pub const LINEAR_ATTR: &str = " linear";
+/// `opaque struct` and `opaque enum`, kept as an attribute no program can
+/// write: outside its package, the type's insides are hidden.
+pub const OPAQUE_ATTR: &str = " opaque";
+/// `private name: T`, a field hidden outside its package, kept the same way.
+pub const PRIVATE_ATTR: &str = " private";
 
 /// `body` with the parameters written as patterns matched, first first:
 /// `fn f((a, b): (Int, Int)) = a + b` is `fn f(p: (Int, Int)) = match p { (a, b) => a + b }`.
@@ -128,7 +133,7 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
     for a in attrs {
         match (a.name.as_str(), &place) {
             ("allow", Place::Function) | ("json", Place::Type(_, true)) => {}
-            (n, Place::Type(..)) if n == LINEAR_ATTR => {}
+            (n, Place::Type(..)) if n == LINEAR_ATTR || n == OPAQUE_ATTR => {}
             ("allow", _) => {
                 return Err(CompileError::new(a.span, "`@allow` goes before a function"));
             }
@@ -754,7 +759,7 @@ impl Parser<'_> {
         match self.peek() {
             Tok::Struct | Tok::Enum => {}
             Tok::Pub if matches!(self.peek_at(1), Tok::Struct | Tok::Enum) => {}
-            _ if self.linear_at().is_some() => {}
+            _ if self.type_modifiers().is_some() => {}
             _ if function => check_places(&attrs, Place::Function)?,
             _ => check_places(&attrs, Place::Elsewhere)?,
         }
@@ -777,33 +782,37 @@ impl Parser<'_> {
         }))
     }
 
-    /// Where `linear` is, if a linear type is declared here: `linear struct`
-    /// (0) or `pub linear enum` (1).
-    fn linear_at(&self) -> Option<usize> {
-        let linear = |t: &Tok| matches!(t, Tok::Lower(w) if w == "linear");
-        let typed = |t: &Tok| matches!(t, Tok::Struct | Tok::Enum);
-        if linear(self.peek()) && typed(self.peek_at(1)) {
-            Some(0)
-        } else if self.peek() == &Tok::Pub && linear(self.peek_at(1)) && typed(self.peek_at(2)) {
-            Some(1)
-        } else {
-            None
+    /// If a type is declared here with modifiers (`pub opaque linear
+    /// struct`, in that order): whether it is public, and the attributes
+    /// its modifiers are kept as.
+    fn type_modifiers(&self) -> Option<(bool, Vec<&'static str>)> {
+        let public = self.peek() == &Tok::Pub;
+        let mut i = public as usize;
+        let mut mods = Vec::new();
+        for (word, attr) in [("opaque", OPAQUE_ATTR), ("linear", LINEAR_ATTR)] {
+            if matches!(self.peek_at(i), Tok::Lower(w) if w == word) {
+                mods.push(attr);
+                i += 1;
+            }
         }
+        let typed = matches!(self.peek_at(i), Tok::Struct | Tok::Enum);
+        (typed && !mods.is_empty()).then_some((public, mods))
     }
 
     /// A declaration after its attributes; a type checks and keeps them.
     fn declaration(&mut self, mut attrs: Vec<Attribute>) -> PResult<Item> {
-        if let Some(at) = self.linear_at() {
-            let public = at == 1;
+        if let Some((public, mods)) = self.type_modifiers() {
             if public {
                 self.bump();
             }
-            let span = self.bump().span;
-            attrs.push(Attribute {
-                name: LINEAR_ATTR.to_string(),
-                args: Vec::new(),
-                span,
-            });
+            for attr in mods {
+                let span = self.bump().span;
+                attrs.push(Attribute {
+                    name: attr.to_string(),
+                    args: Vec::new(),
+                    span,
+                });
+            }
             return Ok(if self.peek() == &Tok::Struct {
                 let mut s = self.struct_decl(attrs)?;
                 s.public = public;
@@ -936,8 +945,18 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
-            let field_attrs = self.attributes()?;
+            let mut field_attrs = self.attributes()?;
             check_places(&field_attrs, Place::Type(&name, json))?;
+            if matches!(self.peek(), Tok::Lower(w) if w == "private")
+                && matches!(self.peek_at(1), Tok::Lower(_))
+            {
+                let span = self.bump().span;
+                field_attrs.push(Attribute {
+                    name: PRIVATE_ATTR.to_string(),
+                    args: Vec::new(),
+                    span,
+                });
+            }
             let (fname, fspan) = self.lower("a field name")?;
             self.expect(Tok::Colon, "':'")?;
             let ty = self.ty()?;

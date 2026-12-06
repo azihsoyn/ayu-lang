@@ -626,6 +626,10 @@ fn parser_agrees_on_the_repository() {
 #[test]
 fn parser_agrees_on_edge_cases() {
     let cases = [
+        // insides hidden from other packages
+        "pub opaque struct Admin { id: Int }\nopaque enum Role { Owner }\npub opaque linear struct Tx { id: Int }",
+        "pub struct User { name: String, private hash: Int, @json(rename = \"p\") private private: Int }",
+        "struct P { private: Int }\nopaque fn f() = 1",
         // capabilities of the program's own
         "pub capability AllTenants\ncapability Audit\nfn f() with AllTenants, Audit, e = ()",
         "import \"lib\"\nfn f() with lib.AllTenants = ()",

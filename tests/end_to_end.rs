@@ -7520,3 +7520,72 @@ fn declared_capabilities_propagate_like_built_in_ones() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// `opaque` hides a type's insides from other packages, and `private` one
+/// field: only the package's own functions build it or read what is hidden.
+#[test]
+fn opaque_types_and_private_fields_are_hidden_outside_their_package() {
+    let root = std::env::temp_dir().join(format!("ayu-opaque-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("ayu.toml", "");
+    write(
+        "auth/auth.ayu",
+        "pub opaque struct Admin { id: Int }\npub struct User { name: String, private hash: Int }\npub opaque enum Role { Owner, Member }\n\
+         pub fn login(token: String) -> Option[Admin] = if token == \"ok\" { Some(Admin { id: 7 }) } else { None }\n\
+         pub fn user(name: String) -> User = User { name: name, hash: 42 }\n\
+         pub fn owner() -> Role = Owner\n\
+         impl Admin {\n  pub fn id(self) -> Int = self.id\n}\n",
+    );
+    write(
+        "main.ayu",
+        "import \"auth\"\npub fn main() -> Int = match auth.login(\"ok\") { Some(a) => a.id() + auth.user(\"x\").name.len(), None => 0 }\n",
+    );
+    let program = load(&root.join("main.ayu"), ayu::Mode::Build).unwrap();
+    assert_eq!(
+        run(&ayu::generate(&program), "main", &[], false).unwrap().0,
+        Some(8)
+    );
+    for (body, error) in [
+        (
+            "pub fn main() -> Int = auth.Admin { id: 1 }.id()",
+            "'auth.Admin' cannot be built outside its package \"auth\": it is opaque",
+        ),
+        (
+            "pub fn main() -> Int = match auth.login(\"ok\") { Some(a) => a.id, None => 0 }",
+            "'auth.Admin' is opaque, so its fields are hidden outside its package \"auth\"; use its methods",
+        ),
+        (
+            "pub fn main() -> Int = auth.User { name: \"x\", hash: 1 }.name.len()",
+            "its field 'hash' is private",
+        ),
+        (
+            "pub fn main() -> Int = auth.user(\"x\").hash",
+            "field 'hash' of 'auth.User' is private outside its package \"auth\"",
+        ),
+        (
+            "pub fn main() -> Int = match auth.owner() { auth.Owner => 1, _ => 0 }",
+            "'auth.Owner' is a constructor of 'auth.Role', which is opaque",
+        ),
+        (
+            "fn f() -> auth.Role = auth.Member",
+            "'auth.Member' is a constructor of 'auth.Role', which is opaque",
+        ),
+    ] {
+        write("main.ayu", &format!("import \"auth\"\n{body}\n"));
+        let Err(e) = load(&root.join("main.ayu"), ayu::Mode::Build) else {
+            panic!("{body}: expected an error")
+        };
+        assert!(e.contains(error), "{body}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+    let e = compile_err("opaque struct A { private id: Int }\n");
+    assert!(
+        e.contains("'A' is opaque, so its field 'id' is hidden already; remove `private`"),
+        "{e}"
+    );
+}

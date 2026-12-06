@@ -702,60 +702,72 @@ fn reason(status: Int) -> String = match status {
 // Serves requests on a port, each in its own task, until the program is
 // asked to stop (SIGTERM, ^C: then it returns `Ok` once the requests in
 // flight are answered) or the listener fails: `handle` answers each. The
-// error is why it could not listen, or why it stopped. Only this machine can reach it (`serve_on` says otherwise).
+// error is why it could not listen, or why it stopped. Only this machine can
+// reach it. It is `http.server().on("127.0.0.1", port).run(handle)`: a
+// server that is set up another way is written so.
 //
 // A request whose `handle` fails (a contract, an `assert`) is answered with
-// a 500, and the server goes on. `serve_with` says what else to do then.
+// a 500, and the server goes on. `run_with` says what else to do then.
 pub fn serve[e](port: Int, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
-  serve_on("127.0.0.1", port, handle)
+  server().on("127.0.0.1", port).run(handle)
 
-// As `serve`, on an address of this machine: `"0.0.0.0"` is every one it
-// has, which is what a container needs to be reached from outside.
-pub fn serve_on[e](host: String, port: Int, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
-  serve_on_with(host, port, handle, fn(req: Request, why: String) -> Response { failure() })
-
-// As `serve`, with what to answer when `handle` fails: `on_failure` is given
-// the request and the failure as the host would print it, to write it down
-// and to choose the response. The text is for the server's own eyes: it
-// names the program's lines, so it does not belong in the response.
-pub fn serve_with[e](
-  port: Int,
-  handle: fn(Request) -> Response with e,
-  on_failure: fn(Request, String) -> Response with e,
-) -> Result[(), String] with Net, Spawn, e = serve_on_with("127.0.0.1", port, handle, on_failure)
-
-// As `serve_with`, on an address of this machine.
-pub fn serve_on_with[e](
-  host: String,
-  port: Int,
-  handle: fn(Request) -> Response with e,
-  on_failure: fn(Request, String) -> Response with e,
-) -> Result[(), String] with Net, Spawn, e {
-  let server = listen_on(host, port)?
-  // A shutdown (SIGTERM, ^C) closes the listener: the loop ends, and the
-  // function returns once the requests in flight are answered.
-  while server.is_open() {
-    match server.accept() {
-      Ok(conn) => {
-        spawn answer(conn, handle, on_failure)
-        ()
-      }
-      Err(why) => if server.is_open() { return Err(why) }
-    }
-  }
-  Ok(())
+// How a server is set up: what it listens on, and when it stops. Each method
+// gives the server with one thing changed, and `run` starts it:
+//
+//   http.server().on("0.0.0.0", 8080).run(app)
+//
+// What is not said is the careful choice: only this machine reaches it.
+pub struct Server {
+  host: String
+  port: Int
+  // How many connections it takes before it stops; 0 is no such number.
+  stop_after: Int
 }
 
-// As `serve`, for that many connections and no more: for a test.
-pub fn serve_for[e](port: Int, connections: Int, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e {
-  let server = listen(port)?
-  var served = 0
-  while served < connections {
-    spawn answer(server.accept()?, handle, fn(req: Request, why: String) -> Response { failure() })
-    served = served + 1
+// A server on port 8080 of this machine alone.
+pub fn server() -> Server = Server { host: "127.0.0.1", port: 8080, stop_after: 0 }
+
+impl Server {
+  // On an address of this machine and a port: `"0.0.0.0"` is every address
+  // it has, which is what a container needs to be reached from outside.
+  pub fn on(self, host: String, port: Int) -> Server = Server { host: host, port: port, stop_after: self.stop_after }
+
+  // Stopping once that many connections were taken: for a test.
+  pub fn stop_after(self, connections: Int) -> Server
+    requires connections > 0
+    = Server { host: self.host, port: self.port, stop_after: connections }
+
+  // Serves, as `http.serve` does.
+  pub fn run[e](self, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
+    self.run_with(handle, fn(req: Request, why: String) -> Response { failure() })
+
+  // As `run`, with what to answer when `handle` fails: `on_failure` is given
+  // the request and the failure as the host would print it, to write it down
+  // and to choose the response. The text is for the server's own eyes: it
+  // names the program's lines, so it does not belong in the response.
+  pub fn run_with[e](
+    self,
+    handle: fn(Request) -> Response with e,
+    on_failure: fn(Request, String) -> Response with e,
+  ) -> Result[(), String] with Net, Spawn, e {
+    let listener = listen_on(self.host, self.port)?
+    var taken = 0
+    // A shutdown (SIGTERM, ^C) closes the listener: the loop ends, and the
+    // function returns once the requests in flight are answered.
+    while listener.is_open() {
+      match listener.accept() {
+        Ok(conn) => {
+          spawn answer(conn, handle, on_failure)
+          taken = taken + 1
+          if taken == self.stop_after {
+            listener.close()
+          }
+        }
+        Err(why) => if listener.is_open() { return Err(why) }
+      }
+    }
+    Ok(())
   }
-  server.close()
-  Ok(())
 }
 
 // The answer to a request whose handler failed, when nothing else is said.

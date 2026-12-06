@@ -2694,12 +2694,28 @@ pub fn main() with Net, Spawn, Stdio {
   The error is why it could not listen, or why it stopped. A signal (SIGTERM, ^C) closes
   the listener: then it returns `Ok(())` once the requests in flight are answered (§8.2).
   - `serve` listens on localhost: only this machine reaches it.
-    `http.serve_on(host, port, handle)` listens on an address of this machine, and
-    `"0.0.0.0"` is every one it has: what a server in a container needs to be reached
-    from outside. (`serve_on_with` is `serve_with` there.)
+- **A server set up another way is a `Server` and its methods**, each giving the server
+  with one thing changed, and `run` starting it:
+
+  ```
+  http.server().on("0.0.0.0", 8080).run(app)
+  ```
+
+  | Method | Says |
+  | --- | --- |
+  | `http.server()` | a server on port 8080 of this machine alone: what is not said is the careful choice |
+  | `.on(host, port)` | the address and the port. `"0.0.0.0"` is every address the machine has: what a server in a container needs to be reached from outside |
+  | `.stop_after(n)` | to stop once `n` connections were taken: for a test |
+  | `.run(handle)` | serve, as `http.serve` does. `http.serve(port, handle)` is `http.server().on("127.0.0.1", port).run(handle)` |
+  | `.run_with(handle, on_failure)` | serve, and say what a handler's failure is answered with (below) |
+
+  - A new setting is a new method, so a program that does not use it does not change:
+    there is one way to write a server, not a function for each combination.
+  - The handler is given to `run`, not to `server`: a struct cannot yet hold a function
+    with a capability variable (§5), and `run` is where its capabilities are needed.
 - **A handler that fails is a 500, and the server goes on.** The handler runs in a task
   whose failure (a contract, an `assert`, a hole) is taken as a value (`try_join`, §8.2).
-  - `http.serve_with(port, handle, on_failure)` says what to do then: `on_failure` is
+  - `.run_with(handle, on_failure)` says what to do then: `on_failure` is
     given the request and the failure as the host would print it (`precondition failed
     at 36:3: 'percent' requires whole > 0; ...`), to write it down and to choose the
     response. The text names the program's lines, so `serve` alone answers `internal

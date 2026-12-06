@@ -8314,12 +8314,23 @@ fn a_signal_shuts_a_server_down_gracefully() {
         &server,
         format!(
             "import \"std/http\"\n\
-             fn slow(req: http.Request) -> http.Response with Clock {{\n  let _ = sleep_ms(1000)\n  http.text(200, \"done\\n\")\n}}\n\
+             fn slow(req: http.Request) -> http.Response with Clock, Stdio {{\n  print(\"handling\")\n  let _ = sleep_ms(1000)\n  http.text(200, \"done\\n\")\n}}\n\
              pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, slow) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
         ),
     )
     .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
+    // Waits until the handler has the request (it prints "handling"): a
+    // signal sent before the server accepts the connection would close the
+    // listener with the connection still in its queue. Returns the reader,
+    // for the rest of stdout.
+    let handling = |child: &mut std::process::Child| {
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut out, &mut line).unwrap();
+        assert_eq!(line, "handling\n");
+        out
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ayu"))
         .args(["run", server.to_str().unwrap()])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -8344,13 +8355,17 @@ fn a_signal_shuts_a_server_down_gracefully() {
     };
     conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut stdout = handling(&mut child);
     kill("-TERM", child.id());
     let mut response = String::new();
     conn.read_to_string(&mut response).unwrap();
     assert!(response.ends_with("done\n"), "{response}");
+    let stdout = {
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
+        rest
+    };
     let out = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("stopped cleanly"), "{stdout}{stderr}");
@@ -8364,12 +8379,12 @@ fn a_signal_shuts_a_server_down_gracefully() {
         &stuck,
         format!(
             "import \"std/http\"\n\
-             fn stuck(req: http.Request) -> http.Response with Clock {{\n  match sleep_ms(60000) {{\n    Ok(_) => http.text(200, \"done\\n\")\n    Err(why) => http.text(503, \"${{why}}\\n\")\n  }}\n}}\n\
+             fn stuck(req: http.Request) -> http.Response with Clock, Stdio {{\n  print(\"handling\")\n  match sleep_ms(60000) {{\n    Ok(_) => http.text(200, \"done\\n\")\n    Err(why) => http.text(503, \"${{why}}\\n\")\n  }}\n}}\n\
              pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, stuck) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
         ),
     )
     .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ayu"))
         .args(["run", stuck.to_str().unwrap()])
         .env("AYU_GRACE_MS", "500")
         .stdout(Stdio::piped())
@@ -8389,7 +8404,7 @@ fn a_signal_shuts_a_server_down_gracefully() {
     };
     conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(300));
+    let mut stdout = handling(&mut child);
     let signalled = std::time::Instant::now();
     kill("-TERM", child.id());
     let mut response = String::new();
@@ -8400,8 +8415,12 @@ fn a_signal_shuts_a_server_down_gracefully() {
         took >= std::time::Duration::from_millis(450) && took < std::time::Duration::from_secs(20),
         "{took:?}"
     );
+    let stdout = {
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
+        rest
+    };
     let out = child.wait_with_output().unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("stopped cleanly"), "{stdout}{stderr}");
@@ -8546,7 +8565,7 @@ fn probes_and_the_drain_on_the_admin_port() {
         "{stderr}"
     );
     assert!(
-        stderr.contains("SIGTERM: the drain is over: the listeners are closed"),
+        stderr.contains("SIGTERM: the drain is over: closing the listeners"),
         "{stderr}"
     );
     // The program's port is closed once the drain is over.
@@ -8563,7 +8582,7 @@ fn probes_and_the_drain_on_the_admin_port() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
     assert!(
-        stderr.contains("SIGTERM: stopping: the listeners are closed"),
+        stderr.contains("SIGTERM: stopping: closing the listeners"),
         "{stderr}"
     );
     assert!(!stderr.contains("drain"), "{stderr}");

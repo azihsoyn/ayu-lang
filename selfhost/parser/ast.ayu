@@ -334,6 +334,8 @@ pub enum ExprKind {
   EMethod(Expr, String, List[Expr])
   // `school { ... }`, and the deadline of `school(deadline_ms: ms) { ... }`.
   ESchool(Expr, Option[Expr])
+  // `measure { ... }`, in a `bench` block: the part `ayu bench` times.
+  EMeasure(Expr)
   ESpawn(String, List[Expr])
 }
 

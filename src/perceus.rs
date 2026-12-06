@@ -636,6 +636,7 @@ impl Pass<'_> {
             | TExprKind::Alloc { fields: xs, .. }
             | TExprKind::StrOp(_, xs)
             | TExprKind::Num(_, xs)
+            | TExprKind::Bench(_, xs)
             | TExprKind::MakeClosure { captures: xs, .. } => self.seq(xs.iter_mut(), after, mark),
             TExprKind::CallClosure { callee, args, .. } => {
                 // A variable called through holds the closure until the call

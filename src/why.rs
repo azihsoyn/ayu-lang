@@ -514,9 +514,11 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         | K::Continue
         | K::Hole(_)
         | K::Cancelled(_) => Vec::new(),
-        K::Num(_, xs) | K::StrOp(_, xs) | K::ArrayOp(_, xs, _) | K::Call(_, xs) => {
-            xs.iter().collect()
-        }
+        K::Num(_, xs)
+        | K::StrOp(_, xs)
+        | K::ArrayOp(_, xs, _)
+        | K::Call(_, xs)
+        | K::Bench(_, xs) => xs.iter().collect(),
         K::Alloc { fields, .. } => fields.iter().collect(),
         K::Spawn { args, .. } => args.iter().collect(),
         K::MakeClosure { captures, .. } => captures.iter().collect(),

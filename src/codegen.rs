@@ -113,7 +113,10 @@ const CACHE_SPARE: u32 = 8;
 const BATCH: i32 = 32;
 const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
-const STATIC_START: u32 = FREE_LISTS + 4 * 132;
+const STATIC_START: u32 = FREE_LISTS + 4 * 136;
+/// In modules with threads built for `ayu bench`: two i64s, the objects and
+/// the bytes that tasks which have ended allocated (see [`BenchGen`]).
+const BENCH_COUNTS: u32 = FREE_LISTS + 4 * 132;
 /// In modules with threads: 1 once every task is cancelled, which the host
 /// sets when a shutdown's grace period is over (SPEC §8.2).
 pub const SHUTDOWN_CELL: u32 = FREE_LISTS + 4 * 130;
@@ -324,6 +327,42 @@ fn why_instrumented(f: &TFunc) -> bool {
     !f.prelude && !f.name.starts_with("std/") && f.import.is_none() && f.test.is_none() && !derived
 }
 
+/// The import module of a `bench` block's `measure` (SPEC §12.11): `start`
+/// returns how many times to run what is measured, and `stop` takes what
+/// those runs allocated (objects, then bytes) and a word made of their values.
+pub const BENCH_MODULE: &str = "ayu:bench";
+/// Bench blocks are exported as `bench:<name>` when compiling for `ayu bench`.
+pub const BENCH_PREFIX: &str = "bench:";
+
+/// What a module with a `bench` block has for its `measure`.
+#[derive(Clone, Copy)]
+struct BenchGen {
+    /// The `ayu:bench` imports.
+    start: u32,
+    stop: u32,
+    /// The first of three i64 globals: the objects and the bytes this thread
+    /// has allocated, which `ayu.alloc` counts, and the word that every
+    /// measured value is mixed into, so that none is computed for nothing.
+    /// A task adds its counts to [`BENCH_COUNTS`] when it ends.
+    globals: u32,
+}
+
+impl BenchGen {
+    /// At the start of `ayu.alloc`, with the size rounded up: counts the
+    /// object.
+    fn count(self, s: &mut InstructionSink<'_>, size: u32) {
+        s.global_get(self.globals)
+            .i64_const(1)
+            .i64_add()
+            .global_set(self.globals);
+        s.global_get(self.globals + 1)
+            .local_get(size)
+            .i64_extend_i32_u()
+            .i64_add()
+            .global_set(self.globals + 1);
+    }
+}
+
 /// The module of the record and replay hooks.
 pub const REPLAY_MODULE: &str = "ayu:replay";
 
@@ -519,6 +558,21 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     if why_imports.is_some() {
         import_count += 5;
     }
+    let bench = live_funcs().any(|f| f.bench).then(|| {
+        let start = add_type(&mut types, &[], Types::INT);
+        let stop = add_type(&mut types, &[Types::INT; 3], Types::UNIT);
+        imports.import(BENCH_MODULE, "start", EntityType::Function(start));
+        imports.import(BENCH_MODULE, "stop", EntityType::Function(stop));
+        BenchGen {
+            start: import_count,
+            stop: import_count + 1,
+            // After every other global (see where they are declared).
+            globals: task_global(options.trace) + if threaded { 2 } else { 0 },
+        }
+    });
+    if bench.is_some() {
+        import_count += 2;
+    }
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -628,6 +682,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         ret: Types::UNIT,
         sched,
         replay,
+        bench,
         types: &program.types,
         import_count,
         alloc_index,
@@ -655,8 +710,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             exports.export(READY_EXPORT, ExportKind::Func, import_count + i as u32);
         }
         if let Some(test) = &f.test {
+            let prefix = if f.bench { BENCH_PREFIX } else { TEST_PREFIX };
             exports.export(
-                &format!("{TEST_PREFIX}{test}"),
+                &format!("{prefix}{test}"),
                 ExportKind::Func,
                 import_count + i as u32,
             );
@@ -851,9 +907,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     types.ty().function([ValType::I32], [ValType::I32]);
     functions.function(alloc_ty);
     codes.function(&if threaded {
-        shared_alloc_function(strings.heap_start)
+        shared_alloc_function(strings.heap_start, bench)
     } else {
-        alloc_function()
+        alloc_function(bench)
     });
     if threaded {
         let tys = [
@@ -1168,6 +1224,18 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             &ConstExpr::i64_const(0),
         );
     }
+    if bench.is_some() {
+        for _ in 0..3 {
+            globals.global(
+                GlobalType {
+                    val_type: ValType::I64,
+                    mutable: true,
+                    shared: false,
+                },
+                &ConstExpr::i64_const(0),
+            );
+        }
+    }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
     exports.export("ayu_fail_right", ExportKind::Global, FAIL_VALUES[1]);
@@ -1374,7 +1442,7 @@ impl Locals {
 /// Bump allocator for modules with threads: the offset lives in shared memory
 /// and is advanced atomically. Racing threads may both grow memory; that only
 /// wastes a page.
-fn shared_alloc_function(heap_start: i32) -> Function {
+fn shared_alloc_function(heap_start: i32, bench: Option<BenchGen>) -> Function {
     let ([size], mut l) = Locals::params();
     let object = l.i32();
     let end = l.i32(); // the size with the header, then the new end
@@ -1394,6 +1462,9 @@ fn shared_alloc_function(heap_start: i32) -> Function {
         .i32_gt_u()
         .select()
         .local_set(size);
+    if let Some(b) = bench {
+        b.count(&mut s, size);
+    }
     pop_shared(&mut s, size, object, end, cell);
     s.local_get(size)
         .i32_const(HEADER as i32)
@@ -2202,7 +2273,7 @@ fn unlock(s: &mut InstructionSink<'_>) {
 
 /// Bump allocator: rounds `size` up to 8 bytes, reuses a freed object of that
 /// size if there is one, and grows memory as needed.
-fn alloc_function() -> Function {
+fn alloc_function(bench: Option<BenchGen>) -> Function {
     let ([size], mut l) = Locals::params();
     let object = l.i32();
     let cell = l.i32(); // a link cell, then the new heap end
@@ -2221,6 +2292,9 @@ fn alloc_function() -> Function {
         .i32_gt_u()
         .select()
         .local_set(size);
+    if let Some(b) = bench {
+        b.count(&mut s, size);
+    }
     pop_free_list(&mut s, size, object, cell);
     // Bump: object = heap + 8, end = object + size.
     s.global_get(HEAP_PTR)
@@ -2630,6 +2704,8 @@ struct Ctx<'a> {
     sched: Option<SchedImports>,
     /// The record and replay hooks, in recording builds with threads.
     replay: Option<ReplayImports>,
+    /// What `measure` uses, in a module with a `bench` block.
+    bench: Option<BenchGen>,
     /// Inside a `match` arm that may reuse its scrutinee: the reuse local and
     /// the number of fields of a constructor that fits in its memory.
     reuse: Option<(u32, usize)>,
@@ -2703,6 +2779,12 @@ impl Ctx<'_> {
         let list = (FREE_LISTS + rounded / 2) as i32;
         s.i32_const(list).i32_load(mem(0, 2)).local_tee(tmp);
         s.if_(BlockType::Result(ValType::I32));
+        if let Some(b) = self.bench {
+            // An object taken from its list here does not reach `ayu.alloc`.
+            for (g, by) in [(b.globals, 1), (b.globals + 1, rounded as i64)] {
+                s.global_get(g).i64_const(by).i64_add().global_set(g);
+            }
+        }
         s.i32_const(list).local_get(tmp).i32_load(mem(0, 2));
         s.i32_store(mem(0, 2));
         s.local_get(tmp)
@@ -3005,6 +3087,7 @@ impl Ctx<'_> {
         s.drop();
         self.drop_task_ref(&mut s, task);
         leave_cache(&mut s, cache);
+        self.bench_leave(&mut s);
         s.return_();
         s.end(); // try_table
         s.end(); // block: the task failed
@@ -3025,6 +3108,7 @@ impl Ctx<'_> {
         s.drop();
         self.drop_task_ref(&mut s, task);
         leave_cache(&mut s, cache);
+        self.bench_leave(&mut s);
         s.end();
         f
     }
@@ -3982,8 +4066,74 @@ impl Ctx<'_> {
         }
     }
 
+    /// A part of `measure { ... }` (see [`BenchOp`]).
+    fn bench_op(&self, s: &mut InstructionSink<'_>, op: BenchOp, args: &[TExpr]) {
+        let b = self.bench.expect("a module with a bench block");
+        let (objects, bytes, word) = (b.globals, b.globals + 1, b.globals + 2);
+        match op {
+            // The counts start at zero, then the clock.
+            BenchOp::Start => {
+                for (i, g) in [objects, bytes].into_iter().enumerate() {
+                    s.i64_const(0).global_set(g);
+                    if self.threaded {
+                        s.i32_const((BENCH_COUNTS + 8 * i as u32) as i32)
+                            .i64_const(0)
+                            .i64_atomic_store(mem(0, 3));
+                    }
+                }
+                s.call(b.start);
+            }
+            // A value that is counted is dropped, which reads it. Any other
+            // is mixed into the word that `stop` takes.
+            BenchOp::Keep => {
+                let x = &args[0];
+                self.expr(s, x);
+                let Some(v) = val_type(self.types, x.ty) else {
+                    return;
+                };
+                if self.rc.is_some() && managed(self.types, x.ty) {
+                    return self.drop_value(s, x.ty);
+                }
+                match v {
+                    ValType::I32 => {
+                        s.i64_extend_i32_u();
+                    }
+                    ValType::F64 => {
+                        s.i64_reinterpret_f64();
+                    }
+                    _ => {}
+                }
+                s.global_get(word).i64_xor().global_set(word);
+            }
+            // This thread's counts and those of the tasks that have ended.
+            BenchOp::Stop => {
+                for (i, g) in [objects, bytes].into_iter().enumerate() {
+                    s.global_get(g);
+                    if self.threaded {
+                        s.i32_const((BENCH_COUNTS + 8 * i as u32) as i32)
+                            .i64_atomic_load(mem(0, 3))
+                            .i64_add();
+                    }
+                }
+                s.global_get(word).call(b.stop);
+            }
+        }
+    }
+
+    /// At the end of a task: adds what it allocated to the module's counts.
+    fn bench_leave(&self, s: &mut InstructionSink<'_>) {
+        let Some(b) = self.bench else { return };
+        for i in 0..2 {
+            s.i32_const((BENCH_COUNTS + 8 * i) as i32)
+                .global_get(b.globals + i)
+                .i64_atomic_rmw_add(mem(0, 3))
+                .drop();
+        }
+    }
+
     fn expr_inner(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         match &e.kind {
+            TExprKind::Bench(op, args) => self.bench_op(s, *op, args),
             TExprKind::Int(n) => {
                 s.i64_const(*n);
             }
@@ -5674,9 +5824,10 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
             uses_builtin(l, b) || uses_builtin(r, b)
         }
         TExprKind::Call(c, args) => *c == Callee::Builtin(b) || any(args),
-        TExprKind::StrOp(_, args) | TExprKind::Num(_, args) | TExprKind::ArrayOp(_, args, _) => {
-            any(args)
-        }
+        TExprKind::StrOp(_, args)
+        | TExprKind::Num(_, args)
+        | TExprKind::ArrayOp(_, args, _)
+        | TExprKind::Bench(_, args) => any(args),
         TExprKind::Alloc { fields, .. } => any(fields),
         TExprKind::Block(stmts, tail) => {
             any(stmts) || tail.as_ref().is_some_and(|t| uses_builtin(t, b))

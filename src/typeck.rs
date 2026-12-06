@@ -744,8 +744,10 @@ pub struct TFunc {
     pub trusted: Vec<TExpr>,
     /// The local that holds the return value while `ensures` clauses run.
     pub result_local: Option<u32>,
-    /// The name of a `test` block.
+    /// The name of a `test` block, or of a `bench` block.
     pub test: Option<String>,
+    /// A `bench` block: exported for `ayu bench`, which times its `measure`.
+    pub bench: bool,
     /// Where the function is declared.
     pub span: Span,
     /// A closure body. Its first parameter is the closure object, and it is
@@ -844,6 +846,19 @@ pub enum StrOp {
     Compare,
 }
 
+/// What a `bench` block's `measure { ... }` is made of, around a loop
+/// (see `FnChecker::measure`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BenchOp {
+    /// `() -> Int`: starts the measurement, and yields how many times to
+    /// run what is measured.
+    Start,
+    /// `(x) -> ()`: uses a value, so that what computes it stays, and drops it.
+    Keep,
+    /// `() -> ()`: ends the measurement.
+    Stop,
+}
+
 #[derive(Debug)]
 pub enum TExprKind {
     Int(i64),
@@ -860,6 +875,8 @@ pub enum TExprKind {
     Move(u32),
     SetLocal(u32, Box<TExpr>),
     Call(Callee, Vec<TExpr>),
+    /// Part of a `measure { ... }` (see [`BenchOp`]).
+    Bench(BenchOp, Vec<TExpr>),
     Unary(UnOp, Box<TExpr>),
     Binary(BinOp, Box<TExpr>, Box<TExpr>),
     /// Allocates an object, writes `tag` (enums only) and the fields, and yields the pointer.
@@ -2723,6 +2740,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             f(r);
         }
         TExprKind::Call(_, xs)
+        | TExprKind::Bench(_, xs)
         | TExprKind::Alloc { fields: xs, .. }
         | TExprKind::StrOp(_, xs)
         | TExprKind::ArrayOp(_, xs, _)
@@ -2844,6 +2862,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
             f(r);
         }
         TExprKind::Call(_, xs)
+        | TExprKind::Bench(_, xs)
         | TExprKind::Alloc { fields: xs, .. }
         | TExprKind::StrOp(_, xs)
         | TExprKind::ArrayOp(_, xs, _)
@@ -3070,6 +3089,8 @@ struct FnChecker<'g, 'a> {
     fi: usize,
     /// True while checking a `requires` / `ensures` clause.
     in_contract: bool,
+    /// A `bench` block's `measure` has been seen.
+    measured: bool,
     /// Holes seen in this body: (name, span, type, bindings in scope). Reported after inference.
     hole_list: Vec<PendingHole>,
     decl: &'a FnDecl,
@@ -3127,6 +3148,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             decided,
             fi,
             in_contract: false,
+            measured: false,
             hole_list: Vec::new(),
             decl: sig.decl,
             type_args,
@@ -3264,6 +3286,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         } else {
             self.expr(&self.decl.body)?
         };
+        if self.decl.is_bench() && !self.measured {
+            return self.err(
+                self.decl.span,
+                "a bench block needs a `measure { ... }`: the part that is timed, after what prepares it",
+            );
+        }
         if self.decl.test.is_some()
             && self
                 .known(body.ty, body.span)
@@ -3272,7 +3300,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let n = self.name(body.ty);
             return self.err(
                 body.span,
-                format!("a test block must not produce a value, but this one ends with a value of type {n}; use `let _ = ...` or `assert(...)`"),
+                format!("a {} block must not produce a value, but this one ends with a value of type {n}; use `let _ = ...` or `assert(...)`", if self.decl.is_bench() { "bench" } else { "test" }),
             );
         }
         self.expect(self.cur.ret, &body, self.decl.body.span)?;
@@ -3316,6 +3344,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 trusted: Vec::new(),
                 result_local: None,
                 test: None,
+                bench: false,
                 span: c.span,
                 closure: true,
                 borrowed: Vec::new(),
@@ -3442,6 +3471,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             trusted: trusted_ensures,
             result_local,
             test: self.decl.test.clone(),
+            bench: self.decl.is_bench(),
             span: self.decl.span,
             closure: false,
             borrowed: Vec::new(),
@@ -5659,6 +5689,80 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
+    /// `measure { body }`: asks how many times to run `body`, runs it that
+    /// many times, using and dropping its value each time, and says it is
+    /// done. Only the loop is between the two, so only it is measured.
+    fn measure(&mut self, body: &Expr, span: Span) -> Result<TExpr, CompileError> {
+        if !self.decl.is_bench() {
+            return self.err(
+                span,
+                "`measure` belongs in a `bench \"name\" { ... }` block: it is the part `ayu bench` times",
+            );
+        }
+        if self.in_contract || self.cur.closure.is_some() || !self.cur.loops.is_empty() {
+            return self.err(
+                span,
+                "`measure` goes directly in the bench block, not in a loop or a function value: it runs its body as many times as `ayu bench` asks",
+            );
+        }
+        if std::mem::replace(&mut self.measured, true) {
+            return self.err(
+                span,
+                "a bench block has one `measure`; write another bench for another measurement",
+            );
+        }
+        let mk = |kind, ty| TExpr { kind, ty, span };
+        let (n, i) = (
+            self.new_local(Types::INT, None, span),
+            self.new_local(Types::INT, None, span),
+        );
+        // The body is in a loop: `break` and `continue` in it would be this loop's.
+        self.cur.loops.push(self.cur.school_depth);
+        let body = self.expr(body);
+        self.cur.loops.pop();
+        let body = body?;
+        let local = |l| mk(TExprKind::Local(l), Types::INT);
+        let set = |l, e| mk(TExprKind::SetLocal(l, Box::new(e)), Types::UNIT);
+        let bin = |op, l, r, ty| mk(TExprKind::Binary(op, Box::new(l), Box::new(r)), ty);
+        let next = bin(
+            BinOp::Add,
+            local(i),
+            mk(TExprKind::Int(1), Types::INT),
+            Types::INT,
+        );
+        let round = mk(
+            TExprKind::Block(
+                vec![
+                    set(i, next),
+                    mk(TExprKind::Bench(BenchOp::Keep, vec![body]), Types::UNIT),
+                ],
+                None,
+            ),
+            Types::UNIT,
+        );
+        let more = bin(BinOp::Lt, local(i), local(n), Types::BOOL);
+        Ok(mk(
+            TExprKind::Block(
+                vec![
+                    set(i, mk(TExprKind::Int(0), Types::INT)),
+                    set(
+                        n,
+                        mk(TExprKind::Bench(BenchOp::Start, Vec::new()), Types::INT),
+                    ),
+                    mk(
+                        TExprKind::While(Box::new(more), Box::new(round)),
+                        Types::UNIT,
+                    ),
+                ],
+                Some(Box::new(mk(
+                    TExprKind::Bench(BenchOp::Stop, Vec::new()),
+                    Types::UNIT,
+                ))),
+            ),
+            Types::UNIT,
+        ))
+    }
+
     fn new_local(&mut self, ty: Ty, name: Option<&str>, span: Span) -> u32 {
         self.cur.local_types.push(ty);
         self.cur.local_info.push((name.map(str::to_string), span));
@@ -6517,6 +6621,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     "`return` inside a `school` block is not supported yet; let the block end instead",
                 );
             }
+            ExprKind::Measure(body) => return self.measure(body, span),
             ExprKind::School(body, deadline) => {
                 if self.in_contract {
                     return self.err(span, "`school` is not allowed in contracts");

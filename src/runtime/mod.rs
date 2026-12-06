@@ -51,6 +51,9 @@ macro_rules! err {
     };
 }
 
+mod bench;
+#[cfg(feature = "runner")]
+mod benching;
 #[cfg(feature = "runner")]
 mod cache;
 mod cancel;
@@ -72,6 +75,11 @@ mod sys;
 mod testing;
 mod threads;
 
+pub use bench::Measured;
+#[cfg(feature = "runner")]
+pub use benching::{
+    BenchOptions, BenchResult, Sample, bench_names, report as bench_report, run_benches, time_text,
+};
 #[cfg(feature = "runner")]
 pub use cache::{enable_compile_cache, finish_compile_cache};
 pub use failure::{Failure, SiteRecord, sites};
@@ -159,6 +167,8 @@ pub struct Host {
     /// The log of an `ayu why` build, and this thread's calls in it.
     pub why: Option<Arc<crate::why::Log>>,
     why_thread: crate::why::Thread,
+    /// What a `bench` block's `measure` measured (see [`bench`]).
+    pub bench: Measured,
 }
 
 impl Host {
@@ -429,6 +439,7 @@ impl Runner {
         net::link(&mut linker)?;
         dom::link(&mut linker)?;
         sys::link(&mut linker)?;
+        bench::link(&mut linker)?;
         fs::link(&mut linker)?;
         db::link(&mut linker)?;
         log::link(&mut linker)?;
@@ -477,6 +488,18 @@ impl Runner {
         args: &[i64],
         options: RunOptions,
     ) -> Result<(Option<i64>, Host)> {
+        self.call_rounds(name, args, options, 0)
+    }
+
+    /// [`Runner::call`] of a `bench` block, whose `measure` runs its body
+    /// `rounds` times (at least once).
+    fn call_rounds(
+        &self,
+        name: &str,
+        args: &[i64],
+        options: RunOptions,
+        rounds: i64,
+    ) -> Result<(Option<i64>, Host)> {
         let core = &self.core;
         let mut store = Store::new(
             &core.engine,
@@ -486,6 +509,10 @@ impl Runner {
                 replay: options.replay.clone(),
                 args: options.args.clone(),
                 why: options.why.clone(),
+                bench: Measured {
+                    rounds,
+                    ..Measured::default()
+                },
                 ..Host::default()
             },
         );

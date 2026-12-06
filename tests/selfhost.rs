@@ -652,6 +652,7 @@ fn dump_expr(e: &Expr) -> String {
         ExprKind::Method(obj, m, args) => {
             format!("(method{a} {} {m} {})", dump_expr(obj), dump_exprs(args))
         }
+        ExprKind::Measure(body) => format!("(measure{a} {})", dump_expr(body)),
         ExprKind::School(body, deadline) => format!(
             "(school{a} {} {})",
             dump_expr(body),
@@ -771,6 +772,10 @@ fn parser_agrees_on_edge_cases() {
         "fn f(x: Int) -> lower = 1",
         "test \"adds\" { assert(1 + 1 == 2) }\ntest \"io\" with Stdio, Fs { print(\"\\\"q\\\"\") }",
         "test adds {}",
+        "bench \"sum\" with Spawn { let xs = [1, 2]\n measure { xs.len() } }",
+        "bench sum {}",
+        "fn f(measure: Bool) -> Int { if measure { 1 } else { 2 } }",
+        "fn f(measure: Int) -> Int { let x = measure\n { 1 } }",
         "@allow(unused_variable, shadowing)\n@allow(x)\nfn f() = 1",
         "@deny(x) fn f() = 1",
         "@allow(1) fn f() = 1",
@@ -1040,6 +1045,7 @@ fn prelude_agrees_on_edge_cases() {
         // tests
         "test \"a\" {}\ntest \"b\" {}\ntest \"a\" {}",
         "test \"a\\\"b\" {}\ntest \"a\\\"b\" {}",
+        "bench \"a\" { measure { 1 } }\ntest \"a\" {}\nbench \"a\" { measure { 2 } }",
         // errors before the prelude
         "fn f( = 1",
     ];

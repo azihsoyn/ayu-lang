@@ -40,6 +40,13 @@ usage:
                                                 (run the program's `test` blocks;
                                                  --systematic runs every thread schedule
                                                  with at most K preemptions, 2 by default)
+  ayu bench <program> [--json] [--time MS] [--samples N] [filter]
+          [--save DIR | --compare DIR]          (measure the program's `bench` blocks: the
+                                                 time, objects and bytes of one run of each
+                                                 `measure`, the median of N samples (5)
+                                                 that take MS together (1000); --save keeps
+                                                 the module, and --compare measures it in
+                                                 turn with the one built now)
   ayu check <program> [--json] [--verify] [--coverage] [--db [<url>]]
                                                 (type-check, and report typed holes;
                                                  --verify proves contracts with Z3;
@@ -460,6 +467,93 @@ fn real_main() -> Result<()> {
                     "{input}: ok, with {} unfinished hole(s)",
                     program.holes.len()
                 );
+            }
+            Ok(())
+        }
+        Some("bench") => {
+            let mut json = false;
+            let mut options = ayu::runtime::BenchOptions::default();
+            let (mut save, mut compare) = (None, None);
+            let mut rest = Vec::new();
+            let mut it = args[1..].iter();
+            while let Some(a) = it.next() {
+                let mut value = |flag: &str, what: &str| -> Result<String> {
+                    it.next()
+                        .cloned()
+                        .with_context(|| format!("{flag} needs {what}"))
+                };
+                let number = |flag: &str, v: String| -> Result<u64> {
+                    v.parse()
+                        .with_context(|| format!("{flag} needs a number, not {v}"))
+                };
+                match a.as_str() {
+                    "--json" => json = true,
+                    "--time" => {
+                        let ms = number("--time", value("--time", "a number of milliseconds")?)?;
+                        options.time = std::time::Duration::from_millis(ms.max(1));
+                    }
+                    "--samples" => {
+                        let n = number("--samples", value("--samples", "a number")?)?;
+                        options.samples = n.clamp(1, 1000) as usize;
+                    }
+                    "--save" => save = Some(value("--save", "a directory")?),
+                    "--compare" => compare = Some(value("--compare", "a directory")?),
+                    _ => rest.push(a.as_str()),
+                }
+            }
+            let (input, filter) = match rest.as_slice() {
+                [input] => (*input, ""),
+                [input, filter] => (*input, *filter),
+                _ => bail!("{USAGE}"),
+            };
+            if save.is_some() && compare.is_some() {
+                bail!(
+                    "--save keeps this module and --compare measures against a saved one: give one of them"
+                );
+            }
+            let wasm = ayu::generate_benches(&load(input, ayu::Mode::Bench)?);
+            if ayu::runtime::bench_names(&wasm).is_empty() {
+                bail!("{input} has no `bench \"name\" {{ ... }}` block");
+            }
+            // One module to a directory: the program's benches.
+            let saved = |dir: &str| Path::new(dir).join("bench.wasm");
+            if let Some(dir) = &save {
+                std::fs::create_dir_all(dir).with_context(|| format!("creating {dir}"))?;
+                let path = saved(dir);
+                std::fs::write(&path, &wasm)
+                    .with_context(|| format!("writing {}", path.display()))?;
+            }
+            let before = match &compare {
+                Some(dir) => {
+                    let path = saved(dir);
+                    Some(std::fs::read(&path).with_context(|| {
+                        format!(
+                            "reading {}: `ayu bench {input} --save {dir}` writes it",
+                            path.display()
+                        )
+                    })?)
+                }
+                None => None,
+            };
+            let results = ayu::runtime::run_benches(&wasm, before.as_deref(), filter, options)?;
+            if json {
+                for r in &results {
+                    println!("{}", r.to_json());
+                }
+            } else {
+                let same = before.as_deref() == Some(&wasm[..]);
+                print!(
+                    "{}",
+                    ayu::runtime::bench_report(&results, before.is_some(), same)
+                );
+                if let Some(dir) = &save {
+                    println!(
+                        "saved in {dir}: `ayu bench {input} --compare {dir}` measures against it"
+                    );
+                }
+            }
+            if results.iter().any(|r| r.now.is_err()) {
+                std::process::exit(1);
             }
             Ok(())
         }

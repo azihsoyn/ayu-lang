@@ -290,6 +290,8 @@ pub struct FnDecl {
     /// `requires` and `ensures` clauses, in source order.
     pub contracts: Vec<Contract>,
     /// For `test "name" { ... }`: the test's name. Tests are compiled only by `ayu test`.
+    /// For `bench "name" { ... }` too: the function's own name says which
+    /// (see [`FnDecl::is_bench`]), and `ayu bench` compiles those.
     pub test: Option<String>,
     /// Defined in the prelude: compiled only if used, and not listed for holes.
     pub prelude: bool,
@@ -302,6 +304,12 @@ pub struct FnDecl {
 }
 
 impl FnDecl {
+    /// A `bench "name" { ... }` block: its name starts with `bench `, which
+    /// no function's can.
+    pub fn is_bench(&self) -> bool {
+        self.test.is_some() && self.name.starts_with("bench ")
+    }
+
     /// The lint rules its `@allow` attributes turn off.
     pub fn allowed(&self) -> impl Iterator<Item = &str> {
         self.attrs
@@ -479,6 +487,9 @@ pub enum ExprKind {
     /// With `school(deadline_ms: ms) { ... }`, the deadline: its tasks are
     /// cancelled when it passes.
     School(Box<Expr>, Option<Box<Expr>>),
+    /// `measure { ... }`, in a `bench` block: the part `ayu bench` times,
+    /// run as many times as it asks for.
+    Measure(Box<Expr>),
     /// `spawn f(args)`: runs the call on a new thread and yields a `Task`.
     Spawn(String, Vec<Expr>),
 }
@@ -561,6 +572,7 @@ impl Expr {
             | ExprKind::Assign(_, x)
             | ExprKind::Try(x)
             | ExprKind::School(x, None)
+            | ExprKind::Measure(x)
             | ExprKind::Return(Some(x))
             | ExprKind::Lambda { body: x, .. } => x.walk_mut(f),
             ExprKind::Apply(x, args) | ExprKind::Method(x, _, args) => {

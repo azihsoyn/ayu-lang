@@ -1,0 +1,284 @@
+//! `ayu bench`: the runs that decide how many times a `measure { ... }` goes
+//! round, and what they report (SPEC §12.11).
+
+use super::bench::Measured;
+use super::{RunOptions, Runner};
+use anyhow::Result;
+use std::time::Duration;
+
+/// The names of the `bench` blocks in a module compiled with
+/// [`crate::compile_benches`], in source order.
+pub fn bench_names(wasm: &[u8]) -> Vec<String> {
+    let prefix = crate::codegen::BENCH_PREFIX;
+    let mut names = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let Ok(wasmparser::Payload::ExportSection(r)) = payload {
+            for e in r.into_iter().flatten() {
+                if let Some(n) = e.name.strip_prefix(prefix) {
+                    names.push(n.to_string());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// How `ayu bench` measures.
+#[derive(Debug, Clone, Copy)]
+pub struct BenchOptions {
+    /// How long each bench is measured for, over all its samples.
+    pub time: Duration,
+    /// How many samples of each bench: the result is their median.
+    pub samples: usize,
+}
+
+impl Default for BenchOptions {
+    fn default() -> Self {
+        BenchOptions {
+            time: Duration::from_secs(1),
+            samples: 5,
+        }
+    }
+}
+
+/// One module's measurement of a bench: the median sample.
+#[derive(Debug, Clone, Copy)]
+pub struct Sample {
+    /// How many times each sample ran the body.
+    pub rounds: i64,
+    /// For one run of the body, in nanoseconds.
+    pub ns: f64,
+    pub objects: f64,
+    pub bytes: f64,
+    /// Half the range of the middle half of the samples, over the median:
+    /// a difference below it says nothing.
+    pub spread: f64,
+}
+
+/// A bench's result: in the module built now, and in the one compared with.
+#[derive(Debug)]
+pub struct BenchResult {
+    pub name: String,
+    pub now: Result<Sample, String>,
+    /// With `--compare`: `None` if the saved module has no bench by the name.
+    pub before: Option<Result<Sample, String>>,
+}
+
+/// One call of the bench, its body run `rounds` times.
+fn once(runner: &Runner, name: &str, rounds: i64) -> Result<Measured, String> {
+    let export = format!("{}{name}", crate::codegen::BENCH_PREFIX);
+    let (_, host) = runner
+        .call_rounds(&export, &[], RunOptions::default(), rounds)
+        .map_err(|e| format!("{e}"))?;
+    Ok(host.bench)
+}
+
+/// Finds how many rounds take `goal`, as Go's `testing` does: from one
+/// round, each run's time says how many the next one tries.
+fn calibrate(runner: &Runner, name: &str, goal: Duration) -> Result<i64, String> {
+    let mut rounds = 1i64;
+    loop {
+        let m = once(runner, name, rounds)?;
+        if m.time >= goal || rounds >= 1_000_000_000 {
+            return Ok(rounds);
+        }
+        let per = (m.time.as_nanos() as f64 / rounds as f64).max(0.5);
+        let want = (goal.as_nanos() as f64 / per * 1.2) as i64;
+        rounds = want.clamp(rounds + 1, rounds.saturating_mul(100));
+    }
+}
+
+fn summarize(rounds: i64, mut samples: Vec<Measured>) -> Sample {
+    samples.sort_by_key(|m| m.time);
+    let per = |m: &Measured| m.time.as_nanos() as f64 / rounds as f64;
+    let mid = &samples[samples.len() / 2];
+    let quartiles = per(&samples[samples.len() * 3 / 4]) - per(&samples[samples.len() / 4]);
+    Sample {
+        rounds,
+        ns: per(mid),
+        objects: mid.objects as f64 / rounds as f64,
+        bytes: mid.bytes as f64 / rounds as f64,
+        spread: quartiles / 2.0 / per(mid).max(1e-9),
+    }
+}
+
+/// Measures the benches whose names contain `filter`. With `before`, a
+/// module saved earlier, each sample of a bench is taken from both modules
+/// in turn, so that what else the machine does falls on both alike.
+pub fn run_benches(
+    wasm: &[u8],
+    before: Option<&[u8]>,
+    filter: &str,
+    options: BenchOptions,
+) -> Result<Vec<BenchResult>> {
+    let now = Runner::new(wasm)?;
+    let old = before.map(Runner::new).transpose()?;
+    let old_names = before.map(bench_names).unwrap_or_default();
+    let samples = options.samples.max(1);
+    let goal = options.time / samples as u32;
+    let mut out = Vec::new();
+    for name in bench_names(wasm) {
+        if !name.contains(filter) {
+            continue;
+        }
+        let old = old.as_ref().filter(|_| old_names.contains(&name));
+        let measure = || -> Result<(Sample, Option<Sample>), String> {
+            let rounds = calibrate(&now, &name, goal)?;
+            let old_rounds = old.map(|o| calibrate(o, &name, goal)).transpose()?;
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            for _ in 0..samples {
+                if let (Some(o), Some(r)) = (old, old_rounds) {
+                    b.push(once(o, &name, r)?);
+                }
+                a.push(once(&now, &name, rounds)?);
+            }
+            Ok((summarize(rounds, a), old_rounds.map(|r| summarize(r, b))))
+        };
+        out.push(match measure() {
+            Ok((a, b)) => BenchResult {
+                name,
+                now: Ok(a),
+                before: b.map(Ok),
+            },
+            Err(e) => BenchResult {
+                name,
+                now: Err(e),
+                before: None,
+            },
+        });
+    }
+    Ok(out)
+}
+
+/// A time for a person: `12.3 ns`, `4.56 µs`, `7.8 ms`.
+pub fn time_text(ns: f64) -> String {
+    match ns {
+        n if n < 1e3 => format!("{n:.1} ns"),
+        n if n < 1e6 => format!("{:.2} µs", n / 1e3),
+        n if n < 1e9 => format!("{:.2} ms", n / 1e6),
+        n => format!("{:.2} s", n / 1e9),
+    }
+}
+
+/// A count for one run of the body: whole, unless the runs differ.
+fn count_text(x: f64) -> String {
+    if (x - x.round()).abs() < 0.005 {
+        format!("{x:.0}")
+    } else {
+        format!("{x:.2}")
+    }
+}
+
+/// The table `ayu bench` prints. `same` says the module compared with is
+/// byte for byte the one built now.
+pub fn report(results: &[BenchResult], compared: bool, same: bool) -> String {
+    let width = results
+        .iter()
+        .map(|r| r.name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(5);
+    let mut out = String::new();
+    let pad = |name: &str| format!("{name}{}", " ".repeat(width - name.chars().count()));
+    if compared {
+        out += &format!(
+            "{}  {:>10}  {:>10}  {:>7}  {:>15}  {:>17}\n",
+            pad("bench"),
+            "before",
+            "after",
+            "change",
+            "objects",
+            "bytes"
+        );
+    } else {
+        out += &format!(
+            "{}  {:>10}  {:>6}  {:>9}  {:>9}  {:>11}\n",
+            pad("bench"),
+            "time",
+            "±",
+            "objects",
+            "bytes",
+            "rounds"
+        );
+    }
+    for r in results {
+        let a = match &r.now {
+            Ok(a) => a,
+            Err(e) => {
+                out += &format!("{}  failed: {e}\n", pad(&r.name));
+                continue;
+            }
+        };
+        if !compared {
+            out += &format!(
+                "{}  {:>10}  {:>5.1}%  {:>9}  {:>9}  {:>11}\n",
+                pad(&r.name),
+                time_text(a.ns),
+                a.spread * 100.0,
+                count_text(a.objects),
+                count_text(a.bytes),
+                a.rounds
+            );
+            continue;
+        }
+        let Some(Ok(b)) = &r.before else {
+            out += &format!(
+                "{}  {:>10}  {:>10}  {:>7}  {:>15}  {:>17}  not in the saved module\n",
+                pad(&r.name),
+                "",
+                time_text(a.ns),
+                "",
+                count_text(a.objects),
+                count_text(a.bytes)
+            );
+            continue;
+        };
+        let change = a.ns / b.ns.max(1e-9) - 1.0;
+        let arrow = |x: f64, y: f64| {
+            if count_text(x) == count_text(y) {
+                count_text(y)
+            } else {
+                format!("{} -> {}", count_text(x), count_text(y))
+            }
+        };
+        let note = if same {
+            "  the same module"
+        } else if change.abs() <= a.spread.max(b.spread) {
+            "  within the samples' spread"
+        } else {
+            ""
+        };
+        out += &format!(
+            "{}  {:>10}  {:>10}  {:>+6.1}%  {:>15}  {:>17}{note}\n",
+            pad(&r.name),
+            time_text(b.ns),
+            time_text(a.ns),
+            change * 100.0,
+            arrow(b.objects, a.objects),
+            arrow(b.bytes, a.bytes)
+        );
+    }
+    out
+}
+
+impl BenchResult {
+    /// One line of `ayu bench --json`.
+    pub fn to_json(&self) -> String {
+        let sample = |s: &Result<Sample, String>| match s {
+            Ok(s) => format!(
+                "{{\"ns\":{:.3},\"objects\":{:.3},\"bytes\":{:.3},\"rounds\":{},\"spread\":{:.4}}}",
+                s.ns, s.objects, s.bytes, s.rounds, s.spread
+            ),
+            Err(e) => format!("{{\"error\":{}}}", crate::json::quote(e)),
+        };
+        let before = match &self.before {
+            Some(b) => format!(",\"before\":{}", sample(b)),
+            None => String::new(),
+        };
+        format!(
+            "{{\"name\":{},\"now\":{}{before}}}",
+            crate::json::quote(&self.name),
+            sample(&self.now)
+        )
+    }
+}

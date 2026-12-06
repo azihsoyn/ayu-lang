@@ -58,6 +58,8 @@ fn tour(pool: db.Pool) -> Result[(), db.Error] with Db, Stdio {
   print("${found}")
   let free: List[Customer] = pool.rows(by_plan("free", 10))?
   print("${free.len()} on free")
+  let more = pool.run(signup_all([New { email: PII.new("tai@sea.example"), plan: "free" }, New { email: PII.new("unagi@lake.example"), plan: "pro" }]))?
+  print("${more} more")
   let _ = pool.run(t"drop table example_customers")?
   pool.close()
 }
@@ -84,6 +86,27 @@ test "a value is a parameter, and not a part of the statement" {
 test "SQL in SQL, and a name in quotes" {
   assert_eq(search(Some("pro"), "id").text(), "select id, email, plan from example_customers where plan = $1 order by \"id\"")
   assert_eq(search(None, "id\"; drop table x; --").text(), "select id, email, plan from example_customers order by \"id\"\"; drop table x; --\"")
+}
+
+struct New {
+  email: PII[String]
+  plan: String
+}
+
+// Many rows in one statement: each row is SQL with its own parameters.
+fn signup_all(customers: List[New]) -> db.Sql {
+  let rows = customers.map(fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" })
+  t"insert into example_customers (email, plan) values ${db.join(rows, t", ")}"
+}
+
+test "parts joined into one statement" {
+  let customers = [New { email: PII.new("a@x.example"), plan: "free" }, New { email: PII.new("b@x.example"), plan: "pro" }]
+  assert_eq(signup_all(customers).text(), "insert into example_customers (email, plan) values ($1, $2), ($3, $4)")
+  let conditions: List[db.Sql] = [t"plan = ${"pro"}", t"id > ${10}"]
+  let filtered: db.Sql = t"select id from example_customers where ${db.join(conditions, t" and ")}"
+  assert_eq(filtered.text(), "select id from example_customers where plan = $1 and id > $2")
+  let nothing: db.Sql = db.join(Nil, t", ")
+  assert_eq(nothing.text(), "")
 }
 
 test "a row is read by its columns' names, and one column as its value" {

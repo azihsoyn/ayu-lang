@@ -2564,7 +2564,7 @@ env: [{ name: AYU_ADMIN_PORT, value: "9000" }]
   ```
 
   It takes nothing, and Ayu has no global state, so it reaches what it checks itself
-  (reads a file, opens a connection of its own with `db.open`). *(later)* A value the
+  (reads a file, asks the database with `db.ping(url)`, §13.6). *(later)* A value the
   running program shares with it, such as its database pool.
 
 - **How the host calls it.** The module exports it as `ayu_ready` (and the drop of its
@@ -3374,6 +3374,24 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   `.statement_timeout_ms(30000)` and `.max_rows(10000)` to change them. More rows
   than that is `TooManyRows`, not a program out of memory. The URL is a
   `Secret[String]`, as `std/config` reads one.
+- **`db.ping(url)` says whether the database answers**: it connects, runs `select 1`
+  and closes, with 500 ms for connecting and 500 ms for the statement, and gives
+  `Result[(), db.Error]`. It is for a readiness check (`@health(ready)`, §12.9), which
+  takes nothing and so cannot ask the program's pool:
+
+  ```
+  @health(ready)
+  fn ready() -> Result[(), String] with Db, Env {
+    let settings: Settings = config.read().map_err(fn(e: json.Error) -> String { "${e}" })?
+    db.ping(settings.database_url).map_err(fn(e: db.Error) -> String { "${e}" })
+  }
+  ```
+
+  `db.pool(url).connect_timeout_ms(200).ping()` is the same with the pool's own limits.
+  It opens a connection each time, so it says that the database is reachable and takes
+  the password, not that the program's pool has a connection free; the pool is asked
+  when a readiness check can be given it (§12.9, *later*). An error is as any other of
+  `std/db`, and does not say the URL.
 - **One way to call any SQL database**, as Go's `database/sql` and Rust's sqlx are:
   the SQL is the database's own, and nothing translates it. The driver is in the host;
   Postgres is the first, and the URL's scheme says which.

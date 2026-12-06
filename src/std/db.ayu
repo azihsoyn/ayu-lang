@@ -458,6 +458,12 @@ pub fn pool(url: Secret[String]) -> Options = Options { url: url, connections: 1
 // A pool for the database at `url`, as `db.pool(url).open()`.
 pub fn open(url: Secret[String]) -> Result[Pool, Error] with Db = pool(url).open()
 
+// Whether the database at `url` answers, for a readiness check
+// (`@health(ready)`), which has no pool of the program's to ask: it connects,
+// runs `select 1` and closes. Connecting and the statement have 500 ms each,
+// as `db.pool(url).connect_timeout_ms(500).statement_timeout_ms(500).ping()`.
+pub fn ping(url: Secret[String]) -> Result[(), Error] with Db = pool(url).connect_timeout_ms(500).statement_timeout_ms(500).ping()
+
 impl Options {
   // How many connections the pool may hold at once: 10.
   pub fn max_connections(self, n: Int) -> Options = Options { url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows }
@@ -471,6 +477,18 @@ impl Options {
   // How many rows a statement may give: 10000. More is an error, not a
   // program out of memory.
   pub fn max_rows(self, n: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n }
+
+  // Whether the database answers: one connection, opened, asked `select 1`
+  // and closed, within the options' timeouts.
+  pub fn ping(self) -> Result[(), Error] with Db {
+    let pool = self.max_connections(1).open()?
+    let answered = pool.run(t"select 1")
+    let _ = pool.close()
+    match answered {
+      Ok(_) => Ok(())
+      Err(why) => Err(why)
+    }
+  }
 
   // Opens the pool. It connects once, so a wrong URL or password fails here.
   pub fn open(self) -> Result[Pool, Error] with Db {

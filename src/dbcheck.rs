@@ -57,7 +57,9 @@ pub fn check(prog: &TProgram, ast: &Program, url: &str) -> Result<Report, String
     // of parts.
     let mut found: Vec<(Span, String, String)> = Vec::new();
     for (fi, f) in prog.funcs.iter().enumerate() {
-        if f.prelude {
+        // The program's statements, not the standard library's own (the
+        // `select 1` of `db.ping`).
+        if f.prelude || f.name.starts_with("std/") {
             continue;
         }
         each(&f.body, &mut |e| {

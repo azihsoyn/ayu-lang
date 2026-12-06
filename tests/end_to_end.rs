@@ -9296,6 +9296,46 @@ pub fn main() with Db, Stdio {{
     );
 }
 
+/// `db.ping` against a real Postgres, when `AYU_DB_TEST_URL` names one: it
+/// says whether the database answers, and an error does not say the URL.
+#[test]
+fn std_db_ping_says_whether_the_database_answers() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+import "std/db"
+
+fn why(r: Result[(), db.Error]) -> String = match r {{
+  Ok(_) => "ok"
+  Err(db.Connect(_)) => "not reached"
+  Err(e) => "${{e}}"
+}}
+
+pub fn main() with Db, Stdio {{
+  print(why(db.ping(Secret.new("{url}"))))
+  print(why(db.pool(Secret.new("{url}")).connect_timeout_ms(300).ping()))
+  print(why(db.ping(Secret.new("postgres://nobody:hunter2@127.0.0.1:1/none"))))
+  print(match db.ping(Secret.new("postgres://nobody:hunter2@127.0.0.1:1/none")) {{
+    Err(e) => "${{e}}"
+    Ok(_) => "ok"
+  }})
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out[..3], ["ok", "ok", "not reached"]);
+    assert!(
+        out[3].starts_with("the database could not be reached: ")
+            && !out[3].contains("hunter2")
+            && !out[3].contains("127.0.0.1"),
+        "{}",
+        out[3]
+    );
+}
+
 #[test]
 fn sql_is_made_by_a_template_only() {
     let with = |body: &str| {

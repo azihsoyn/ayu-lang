@@ -77,10 +77,10 @@ fn show(req: http.Request) with Stdio {
 pub fn main() with Stdio {
   show(http.request("GET", "/todos"))
   show(http.request("GET", "/todos/2"))
-  show(http.request("POST", "/todos").with_body("{\"text\": \"tie a fly\"}"))
+  show(http.request("POST", "/todos").with_json_text("{\"text\": \"tie a fly\"}"))
   // What does not fit: no such todo, a misspelled key, a method no endpoint has.
   show(http.request("GET", "/todos/9"))
-  show(http.request("POST", "/todos").with_body("{\"txt\": \"tie a fly\"}"))
+  show(http.request("POST", "/todos").with_json_text("{\"txt\": \"tie a fly\"}"))
   show(http.request("DELETE", "/todos"))
 }
 
@@ -91,6 +91,6 @@ test "what comes back is the endpoint's type" {
 
 test "what does not fit is refused" {
   assert_eq(app(http.request("GET", "/todos/9")).status, 404)
-  assert_eq(app(http.request("POST", "/todos").with_body("{\"text\": 3}")).status, 422)
+  assert_eq(app(http.request("POST", "/todos").with_json_text("{\"text\": 3}")).status, 422)
   assert_eq(app(http.request("PUT", "/todos")).status, 405)
 }

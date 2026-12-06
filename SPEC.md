@@ -4687,16 +4687,28 @@ pub fn main() with Net, Spawn, Stdio {
   | --- | --- |
   | a head that is not UTF-8, a first line that is not `METHOD /path HTTP/1.1`, a header without a colon or with a name that is not a word (a space before the colon among them) | 400 |
   | a head of more than 16 KiB | 431 |
-  | a `Content-Length` that is not digits | 400 |
+  | a `Content-Length` that is not digits, or more than one `Content-Length` | 400 |
+  | a control character in the head: a line break that is not CR LF, a NUL | 400 |
+  | HTTP/1.1 without a `Host`, or with more than one | 400 |
   | a body of more than 1 MiB | 413 |
   | a head or a body that takes longer than the server's limit | 408 |
   | a connection more than the server may have at one time | 503 |
   | a `Transfer-Encoding` (a body in chunks) | 411 |
 
+  The rows that are about how a request is cut out of the connection's bytes are there
+  against **request smuggling**: where a proxy and the server behind it take one stream
+  for different requests (two lengths, a length and an encoding, a header that only one
+  of them sees), what one takes for a body the other answers as the next request, with
+  another user's. Each is refused and the connection closed, since what follows cannot
+  be trusted to be a request. `tests/end_to_end.rs` sends each over a connection.
+
 - **What is sent.** `Content-Length` and `Connection` are the server's (`Connection:
   close` on the last response of a connection). A header whose name is not a word or whose value has a
-  line break is left out, so that what a program puts in a value cannot become a second
-  header. `http.render(res)` is the bytes sent, and `http.parse(text)` reads a request written
+  line break (or any other control character) is left out, so that what a program puts
+  in a value cannot become a second header. A response with a body says
+  `X-Content-Type-Options: nosniff`, unless it says something else of it: the body is
+  what its `Content-Type` says, and a browser does not read text a user wrote as a
+  page. `http.render(res)` is the bytes sent, and `http.parse(text)` reads a request written
   as text.
   - **A `HEAD` is answered with the head alone**: the response's head as it is,
     `Content-Length` and all, and no body (RFC 9110). The handler is the program's:
@@ -4742,7 +4754,7 @@ pub fn main() with Net, Spawn, Stdio {
     | `()` | nothing |
     | `http.Path[T]` | the path's `:name` parts, each the field of that name of `T`: `/todos/:todo/comments/:id` is a `T` with `todo` and `id`. A part is read as what its field takes, as a query's value is |
     | `http.Query[T]` | the query, as `req.query_as()` reads it |
-    | `http.Body[T]` | the body, as JSON. No body at all is read as `null`, which an `Option` reads |
+    | `http.Body[T]` | the body, as JSON. No body at all is read as `null`, which an `Option` reads. A body is JSON only if its `Content-Type` says so (`application/json`, or one that ends `+json`): otherwise 415. A page of another site can make a browser send a body as text, as a form or with no type, with the user's cookies and without asking first; it cannot send one that says it is JSON, so an endpoint is not reached that way (CSRF by a "simple request") |
     | a tuple of two or three of them | each of them |
 
     - Each is an enum with one constructor of its name, `http.Path(x)`, so that a

@@ -1032,13 +1032,15 @@ pub fn main() -> Int { f((), 41) }";
 #[test]
 fn sites_section_describes_contracts() {
     let all = ayu::runtime::sites(&wasm(FACT));
-    // Each `Int` `+`, `-` and `*` is a site too, which fails on overflow.
+    // Each `Int` `+`, `-` and `*` is a site too, which fails on overflow,
+    // unless the range analysis proves it cannot: `n - 1` runs where `n >= 0`
+    // (the `requires`) and `n != 0`, an empty line.
     let ops: Vec<(usize, usize, &str)> = all
         .iter()
         .filter(|s| s.kind == "overflow" && s.func == "fact")
         .map(|s| (s.line, s.col, s.text.as_str()))
         .collect();
-    assert_eq!(ops, [(6, 37, "-"), (6, 28, "*")]);
+    assert_eq!(ops, [(6, 28, "*")]);
     // (The prelude's functions that are not compiled leave empty lines.)
     let sites: Vec<_> = all
         .iter()

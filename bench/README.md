@@ -34,7 +34,7 @@ On an arm64 laptop (`--runs 15`):
 
 ```
 benchmark     compile   wasmtime    ayu run       rust    ratio
-fib            4.5 ms     4.2 ms   186.4 ms    56.4 ms     3.3x
+fib            4.5 ms     4.2 ms   145.3 ms    56.4 ms     2.6x
 collatz        2.5 ms     0.6 ms   166.6 ms    96.3 ms     1.7x
 lists          2.9 ms     1.5 ms    77.3 ms     1.2 ms    66.6x
 sieve          2.3 ms     1.0 ms    12.6 ms     4.4 ms     2.9x
@@ -47,11 +47,11 @@ results        2.4 ms     1.3 ms    16.3 ms     1.2 ms    13.2x
 
 | program | what it does | what the number says |
 | --- | --- | --- |
-| `fib` | function calls and `Int` arithmetic | nothing here allocates: the difference is the code Cranelift makes for calls, and the overflow checks of `n - 1`, `n - 2` and `+` (SPEC §4), which Rust's release build leaves out (`fib` took 125 ms without them) |
+| `fib` | function calls and `Int` arithmetic | nothing here allocates: the difference is the code Cranelift makes for calls, and the overflow check of `+` (SPEC §4), which Rust's release build leaves out. `n - 1` and `n - 2` have none: in the `else` of `n < 2` the compiler proves they cannot overflow (`fib` took 186 ms with all three checks, 125 ms with none) |
 | `collatz` | a tight `while` loop | plain loops are within 2x |
 | `lists` | `map`, `filter`, `fold`, `reverse` on linked lists | the Rust version is two `Vec`s and iterators; a list is a cell per element, and `map` and `filter` build a new one |
 | `sieve` | an `Array` updated in place two million times | `at` and `set` check the index inline, and an array that is not shared is changed without a call |
-| `trees` | builds and walks complete binary trees | faster than Rust: freed cells go on a free list for their size and are reused, against a general-purpose `malloc`, and a leaf is a static object. The overflow checks of `depth - 1` and the two `+` of `count` cost a fifth (87 ms without them) |
+| `trees` | builds and walks complete binary trees | faster than Rust: freed cells go on a free list for their size and are reused, against a general-purpose `malloc`, and a leaf is a static object. The overflow checks of `depth - 1` and the two `+` of `count` cost a fifth (87 ms without them): `depth == 0` says nothing of a `depth` below it, and a count has no bound the compiler sees, so they stay; those of the loops' counters in `main` are proved away |
 | `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place, and a lookup counts no reference |
 | `strings` | interpolation, concatenation, `split`, `len` | each `+` makes a new string, where the Rust version writes into one buffer |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |

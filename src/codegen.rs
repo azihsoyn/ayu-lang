@@ -65,6 +65,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::ast::{BinOp, UnOp};
+use crate::range::Ranges;
 use crate::typeck::*;
 use crate::types::{Ty, TyKind, Types};
 use wasm_encoder::{
@@ -413,6 +414,18 @@ fn mem(offset: u32, align: u32) -> MemArg {
 }
 
 pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
+    let ranges = std::env::var_os("AYU_NO_RANGE").is_none_or(|v| v != "1");
+    emit(program, options, ranges)
+}
+
+/// Like [`generate`], with every overflow and division check the range
+/// analysis would leave out (as `AYU_NO_RANGE=1` does): for the tests that
+/// compare the two.
+pub fn generate_without_ranges(program: &TProgram, options: Options) -> Vec<u8> {
+    emit(program, options, false)
+}
+
+fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let live = reachable(program);
     let live_funcs = || {
         program
@@ -613,6 +626,17 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         .collect();
     // The arithmetic sites of code that is compiled: the others (those of
     // the prelude's functions the program does not call) take no room.
+    // Operations that the range analysis proves cannot fail have no check,
+    // so their sites are idle too.
+    let ranges = if ranges {
+        crate::phase("ranges", || {
+            Ranges::analyze(live_funcs(), &|e: &TExpr| {
+                arith.contains_key(&(SiteKind::Overflow, e.span.file, e.span.line, e.span.col))
+            })
+        })
+    } else {
+        Ranges::default()
+    };
     let mut idle = HashSet::new();
     for (i, site) in program.sites.iter().enumerate() {
         if matches!(site.kind, SiteKind::Divide | SiteKind::Overflow) {
@@ -622,7 +646,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     for f in live_funcs() {
         for e in std::iter::once(&f.body).chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
         {
-            arith_sites(e, &arith, &mut |site| {
+            arith_sites(e, &arith, &ranges, &mut |site| {
                 idle.remove(&site);
             });
         }
@@ -689,6 +713,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         locals: &[],
         rc_scratch: 0,
         arith: &arith,
+        ranges: &ranges,
         threaded,
         school: None,
         scratch: 0,
@@ -2728,6 +2753,8 @@ struct Ctx<'a> {
     /// The sites of the program's Int arithmetic (division by zero and
     /// overflow), by kind and the operator's position.
     arith: &'a HashMap<(SiteKind, u32, usize, usize), u32>,
+    /// The `Int` operations proved not to fail, which have no check.
+    ranges: &'a Ranges,
     /// Index in `funcs` of the first closure body; table slots count from it.
     first_closure: usize,
     /// The `call_indirect` type of each closure type that is called.
@@ -3196,24 +3223,17 @@ impl Ctx<'_> {
         s.end();
     }
 
-    /// The site of the `kind` check of the arithmetic at `span`, if it has one.
-    fn arith_site(&self, kind: SiteKind, span: crate::error::Span) -> Option<u32> {
-        self.arith
-            .get(&(kind, span.file, span.line, span.col))
-            .copied()
+    /// The site of the `kind` check of the arithmetic `e`, if it has one: an
+    /// operation the range analysis proved has none.
+    fn arith_site(&self, kind: SiteKind, e: &TExpr) -> Option<u32> {
+        arith_site(self.arith, self.ranges, kind, e)
     }
 
     /// `l / r` or `l % r` on Ints: a divisor of 0 fails at the division's
     /// site, and so does `MIN / -1` or `MIN % -1` at its overflow site. A
-    /// divisor known when compiling needs fewer checks, or none.
-    fn divide(
-        &self,
-        s: &mut InstructionSink<'_>,
-        op: BinOp,
-        l: &TExpr,
-        r: &TExpr,
-        span: crate::error::Span,
-    ) {
+    /// divisor known when compiling needs fewer checks, or none, and so does
+    /// one whose range excludes 0 (or a dividend that cannot be `MIN`).
+    fn divide(&self, s: &mut InstructionSink<'_>, op: BinOp, l: &TExpr, r: &TExpr, e: &TExpr) {
         let (lhs, rhs) = (self.rc_scratch + 2, self.rc_scratch + 3);
         let wasm_op = |s: &mut InstructionSink<'_>| {
             if op == BinOp::Div {
@@ -3222,7 +3242,7 @@ impl Ctx<'_> {
                 s.i64_rem_s();
             }
         };
-        let overflow = self.arith_site(SiteKind::Overflow, span);
+        let overflow = self.arith_site(SiteKind::Overflow, e);
         match const_int(r) {
             Some(c) if c != 0 && c != -1 => {
                 self.expr(s, l);
@@ -3247,15 +3267,22 @@ impl Ctx<'_> {
         }
         self.expr(s, l);
         self.expr(s, r);
-        s.local_set(rhs).local_set(lhs);
-        s.local_get(rhs).i64_eqz().if_(BlockType::Empty);
-        match self.arith_site(SiteKind::Divide, span) {
-            Some(site) => self.fail(s, site),
-            None => {
-                s.unreachable();
-            }
+        let zero = !self.ranges.nonzero_divisor(e);
+        if !zero && overflow.is_none() {
+            wasm_op(s);
+            return;
         }
-        s.end();
+        s.local_set(rhs).local_set(lhs);
+        if zero {
+            s.local_get(rhs).i64_eqz().if_(BlockType::Empty);
+            match self.arith_site(SiteKind::Divide, e) {
+                Some(site) => self.fail(s, site),
+                None => {
+                    s.unreachable();
+                }
+            }
+            s.end();
+        }
         if let Some(site) = overflow {
             s.local_get(rhs).i64_const(-1).i64_eq();
             s.local_get(lhs).i64_const(i64::MIN).i64_eq();
@@ -4424,7 +4451,7 @@ impl Ctx<'_> {
                 s.i64_const(0);
                 self.expr(s, x);
                 // `-MIN` does not fit in an Int.
-                if let Some(site) = self.arith_site(SiteKind::Overflow, e.span) {
+                if let Some(site) = self.arith_site(SiteKind::Overflow, e) {
                     let a = self.rc_scratch + 2;
                     s.local_tee(a).local_get(a).i64_const(i64::MIN).i64_eq();
                     s.if_(BlockType::Empty);
@@ -4633,11 +4660,11 @@ impl Ctx<'_> {
                 }
             }
             TExprKind::Binary(op @ (BinOp::Div | BinOp::Rem), l, r) if l.ty == Types::INT => {
-                self.divide(s, *op, l, r, e.span);
+                self.divide(s, *op, l, r, e);
             }
             TExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r)
                 if l.ty == Types::INT
-                    && let Some(site) = self.arith_site(SiteKind::Overflow, e.span) =>
+                    && let Some(site) = self.arith_site(SiteKind::Overflow, e) =>
             {
                 self.checked_arith(s, *op, l, r, site);
             }
@@ -6745,29 +6772,53 @@ pub(crate) fn managed(types: &Types, ty: Ty) -> bool {
 /// references), variables, pattern bindings, `match` scrutinees and the
 /// `ensures` result. Compiler temporaries only pass values along.
 /// The reuse locals of the `match` expressions in `e`.
-/// Whether calls of `f` are expanded in place: a function of numbers that
-/// only compares them and chooses (`Int.compare`, a `max`). Such a body
-/// cannot fail, allocates nothing and counts no reference, so the call
-/// leaves nothing behind but its result; and it is small, so the program
-/// does not grow.
 /// Calls `f` with the arithmetic site (division by zero, overflow) of each
 /// operator in `e` that has one.
 fn arith_sites(
     e: &TExpr,
     arith: &HashMap<(SiteKind, u32, usize, usize), u32>,
+    ranges: &Ranges,
     f: &mut dyn FnMut(u32),
 ) {
-    if matches!(
-        e.kind,
-        TExprKind::Binary(..) | TExprKind::Unary(UnOp::Neg, _)
-    ) {
-        for kind in [SiteKind::Divide, SiteKind::Overflow] {
-            if let Some(&site) = arith.get(&(kind, e.span.file, e.span.line, e.span.col)) {
-                f(site);
-            }
+    // Only the operators that check: a comparison made by the compiler
+    // may share its position with one (a `for` loop's `<` and `+`).
+    let kinds: &[SiteKind] = match &e.kind {
+        TExprKind::Binary(BinOp::Div | BinOp::Rem, l, _) if l.ty == Types::INT => {
+            &[SiteKind::Divide, SiteKind::Overflow]
+        }
+        TExprKind::Binary(BinOp::Add | BinOp::Sub | BinOp::Mul, l, _) if l.ty == Types::INT => {
+            &[SiteKind::Overflow]
+        }
+        TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::INT => &[SiteKind::Overflow],
+        _ => &[],
+    };
+    for kind in kinds {
+        if let Some(site) = arith_site(arith, ranges, *kind, e) {
+            f(site);
         }
     }
-    for_each_child_ref(e, &mut |c| arith_sites(c, arith, f));
+    for_each_child_ref(e, &mut |c| arith_sites(c, arith, ranges, f));
+}
+
+/// The site of the `kind` check (division by zero, overflow) of the
+/// arithmetic `e`, unless it has none: none was made for it, or the range
+/// analysis proved the check cannot fail.
+fn arith_site(
+    arith: &HashMap<(SiteKind, u32, usize, usize), u32>,
+    ranges: &Ranges,
+    kind: SiteKind,
+    e: &TExpr,
+) -> Option<u32> {
+    let proved = match kind {
+        SiteKind::Divide => ranges.nonzero_divisor(e),
+        _ => ranges.no_overflow(e),
+    };
+    if proved {
+        return None;
+    }
+    arith
+        .get(&(kind, e.span.file, e.span.line, e.span.col))
+        .copied()
 }
 
 /// An `Int` known when compiling: a literal, or the negation of one.
@@ -6806,6 +6857,14 @@ fn fitting_operand(op: BinOp, c: i64, left: bool) -> (i128, i128) {
     }
 }
 
+/// Whether calls of `f` are expanded in place: a function of numbers that
+/// only compares them, negates them and chooses (`Int.compare`, a `max`).
+/// Such a body allocates nothing and counts no reference, so the call
+/// leaves nothing behind but its result; and it is small, so the program
+/// does not grow. The one thing in it that can fail is a unary `-` of an
+/// `Int` that may be `MIN` (SPEC §4): expanded in place, it fails at its
+/// own site, which names `f`, as it would in a call of `f`. (Only a
+/// backtrace would show the call, and trace points turn expanding off.)
 fn inlinable(f: &TFunc) -> bool {
     let scalar = |t: Ty| [Types::INT, Types::FLOAT, Types::BOOL, Types::CHAR].contains(&t);
     fn simple(e: &TExpr, params: u32, size: &mut u32) -> bool {
@@ -6826,7 +6885,8 @@ fn inlinable(f: &TFunc) -> bool {
                     | BinOp::And
                     | BinOp::Or
             ),
-            // Negation wraps: it cannot fail either.
+            // `-x` fails only for `MIN`, at its own overflow site, which
+            // the failure reports the same when expanded in place.
             TExprKind::Unary(..) => true,
             TExprKind::If(_, _, Some(_)) => true,
             TExprKind::Block(stmts, Some(_)) => stmts.is_empty(),

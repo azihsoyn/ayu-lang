@@ -1,0 +1,436 @@
+//! The range analysis (`src/range.rs`) leaves out the overflow and
+//! division checks it proves cannot fail. A check left out wrongly would let
+//! arithmetic wrap around in silence, so these tests build programs with it
+//! and without it (`AYU_NO_RANGE=1`) and require the two to agree on every
+//! call: the same result, or the same failure at the same site.
+
+use ayu::runtime::{RunOptions, Runner};
+
+/// Builds `src` without trace points, with or without the range analysis.
+fn build(src: &str, ranges: bool) -> Vec<u8> {
+    let program = ayu::check(src).unwrap_or_else(|e| panic!("compile error: {e}\n{src}"));
+    let options = ayu::codegen::Options {
+        trace: false,
+        ..Default::default()
+    };
+    let wasm = if ranges {
+        ayu::codegen::generate(&program, options)
+    } else {
+        ayu::codegen::generate_without_ranges(&program, options)
+    };
+    wasmparser::validate(&wasm).expect("generated module must validate");
+    wasm
+}
+
+/// What a call gives: its value, or the failure's text.
+fn outcome(runner: &Runner, name: &str, args: &[i64]) -> Result<Option<i64>, String> {
+    runner
+        .call(name, args, RunOptions::default())
+        .map(|(v, _)| v)
+        .map_err(|e| e.to_string())
+}
+
+/// The overflow and division sites of a module: those of operations that
+/// kept their check.
+fn checked(wasm: &[u8]) -> Vec<String> {
+    ayu::runtime::sites(wasm)
+        .into_iter()
+        .filter(|s| s.kind == "overflow" || s.kind == "divide")
+        .map(|s| format!("{} {}:{} {}", s.func, s.line, s.col, s.text))
+        .collect()
+}
+
+const MIN: &str = "(-9223372036854775807 - 1)";
+
+/// The values around the edges of an `Int`, and a few in between.
+const EDGES: [i64; 13] = [
+    i64::MIN,
+    i64::MIN + 1,
+    -4294967296,
+    -3037000500,
+    -2,
+    -1,
+    0,
+    1,
+    2,
+    3037000500,
+    4294967296,
+    i64::MAX - 1,
+    i64::MAX,
+];
+
+fn literal(n: i64) -> String {
+    if n == i64::MIN {
+        MIN.to_string()
+    } else if n < 0 {
+        format!("({n})")
+    } else {
+        n.to_string()
+    }
+}
+
+/// A small random number generator (xorshift), so that a failure can be
+/// reproduced from its seed.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+
+    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+        &xs[self.below(xs.len())]
+    }
+}
+
+/// Writes random functions of two `Int`s around the edges: branches on
+/// comparisons, loops with a bounded number of rounds, `match` on `Int`s,
+/// early returns, and every operator that can fail.
+struct Gen {
+    rng: Rng,
+    /// Variables that can be read: the parameters, `x` and `y`, and the
+    /// counters of the loops around.
+    readable: Vec<String>,
+    fresh: usize,
+}
+
+impl Gen {
+    fn constant(&mut self) -> String {
+        match self.rng.below(4) {
+            0 => literal(*self.rng.pick(&EDGES)),
+            _ => literal(*self.rng.pick(&[-3, -1, 0, 1, 2, 3, 7, 10, 100])),
+        }
+    }
+
+    fn atom(&mut self) -> String {
+        if self.rng.below(3) == 0 {
+            self.constant()
+        } else {
+            let i = self.rng.below(self.readable.len());
+            self.readable[i].clone()
+        }
+    }
+
+    fn expr(&mut self, depth: usize) -> String {
+        if depth == 0 {
+            return self.atom();
+        }
+        let d = depth - 1;
+        match self.rng.below(12) {
+            0..=2 => self.atom(),
+            3 => format!("-{}", self.paren(d)),
+            4 => format!("{}.wrapping_add({})", self.paren(d), self.expr(d)),
+            5 => format!("{} % {}", self.paren(d), self.constant()),
+            6 => format!("\"{}\".len()", "ab".repeat(self.rng.below(3))),
+            _ => {
+                let op = self.rng.pick(&["+", "-", "*", "/", "%", "+", "-"]);
+                format!("{} {op} {}", self.paren(d), self.paren(d))
+            }
+        }
+    }
+
+    fn paren(&mut self, depth: usize) -> String {
+        format!("({})", self.expr(depth))
+    }
+
+    fn cond(&mut self, depth: usize) -> String {
+        let cmp = *self.rng.pick(&["<", "<=", ">", ">=", "==", "!="]);
+        match self.rng.below(if depth == 0 { 2 } else { 6 }) {
+            0 => {
+                let v = self.rng.pick(&self.readable).clone();
+                format!("{v} {cmp} {}", self.constant())
+            }
+            1 => format!("{} {cmp} {}", self.expr(1), self.expr(1)),
+            2 => format!("({}) && ({})", self.cond(depth - 1), self.cond(depth - 1)),
+            3 => format!("({}) || ({})", self.cond(depth - 1), self.cond(depth - 1)),
+            4 => format!("!({})", self.cond(depth - 1)),
+            _ => {
+                let v = self.rng.pick(&self.readable).clone();
+                format!("{} {cmp} {v}", self.constant())
+            }
+        }
+    }
+
+    fn block(&mut self, depth: usize, indent: &str) -> String {
+        let n = 1 + self.rng.below(3);
+        (0..n)
+            .map(|_| self.stmt(depth, indent))
+            .collect::<Vec<_>>()
+            .join("")
+    }
+
+    fn stmt(&mut self, depth: usize, ind: &str) -> String {
+        let var = *self.rng.pick(&["x", "y"]);
+        let inner = format!("{ind}  ");
+        let choice = if depth == 0 { 0 } else { self.rng.below(9) };
+        match choice {
+            0..=2 => format!("{ind}{var} = {}\n", self.expr(2)),
+            3 => format!(
+                "{ind}if {} {{\n{}{ind}}} else {{\n{}{ind}}}\n",
+                self.cond(2),
+                self.block(depth - 1, &inner),
+                self.block(depth - 1, &inner),
+            ),
+            4 => format!("{ind}if {} {{ return {} }}\n", self.cond(1), self.expr(1)),
+            5 => {
+                // At most three rounds, whatever the condition.
+                self.fresh += 1;
+                let k = format!("k{}", self.fresh);
+                let cond = self.cond(1);
+                self.readable.push(k.clone());
+                let body = self.block(depth - 1, &inner);
+                self.readable.pop();
+                format!(
+                    "{ind}var {k} = 0\n{ind}while ({cond}) && {k} < 3 {{\n{body}{inner}{k} = {k} + 1\n{ind}}}\n"
+                )
+            }
+            6 => {
+                self.fresh += 1;
+                let i = format!("i{}", self.fresh);
+                let (from, to) = *self.rng.pick(&[
+                    (0, 3),
+                    (-2, 1),
+                    (i64::MAX - 2, i64::MAX),
+                    (i64::MIN, i64::MIN + 2),
+                    (5, 5),
+                ]);
+                self.readable.push(i.clone());
+                let body = self.block(depth - 1, &inner);
+                self.readable.pop();
+                format!(
+                    "{ind}for {i} in {}..{} {{\n{body}{ind}}}\n",
+                    literal(from),
+                    literal(to)
+                )
+            }
+            7 => {
+                let v = self.rng.pick(&self.readable).clone();
+                // A pattern is a literal, which `MIN` cannot be.
+                let c = *self.rng.pick(&[i64::MIN + 1, -1, 0, 1, 2, 7, i64::MAX]);
+                let guard = self.cond(0);
+                format!(
+                    "{ind}match {v} {{\n{inner}{c} => {{\n{}{inner}}}\n{inner}_ if {guard} => {{\n{}{inner}}}\n{inner}_ => {{\n{}{inner}}}\n{ind}}}\n",
+                    self.block(depth - 1, &format!("{inner}  ")),
+                    self.block(depth - 1, &format!("{inner}  ")),
+                    self.block(depth - 1, &format!("{inner}  ")),
+                )
+            }
+            _ => {
+                // A match that binds the scrutinee.
+                self.fresh += 1;
+                let m = format!("m{}", self.fresh);
+                let scrut = self.expr(1);
+                self.readable.push(m.clone());
+                let body = self.block(depth - 1, &format!("{inner}  "));
+                self.readable.pop();
+                format!("{ind}match {scrut} {{\n{inner}{m} => {{\n{body}{inner}}}\n{ind}}}\n")
+            }
+        }
+    }
+
+    fn func(&mut self, name: &str) -> String {
+        self.readable = vec!["a".into(), "b".into(), "x".into(), "y".into()];
+        let body = self.block(3, "  ");
+        format!(
+            "pub fn {name}(a: Int, b: Int) -> Int {{\n  var x = a\n  var y = b\n{body}  x.wrapping_add(y.wrapping_mul(3))\n}}\n\n"
+        )
+    }
+}
+
+/// Random programs around the edges agree with and without the analysis on
+/// every pair of edge values, and the analysis leaves some checks out.
+#[test]
+fn random_programs_fail_where_they_did() {
+    let funcs = 20;
+    let mut dropped = 0;
+    // `AYU_RANGE_SEEDS=1000` tries more programs.
+    let seeds = std::env::var("AYU_RANGE_SEEDS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(8u64);
+    for seed in 1..=seeds {
+        let mut g = Gen {
+            rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1),
+            readable: Vec::new(),
+            fresh: 0,
+        };
+        let src: String = (0..funcs).map(|i| g.func(&format!("f{i}"))).collect();
+        let (on, off) = (build(&src, true), build(&src, false));
+        dropped += checked(&off).len() - checked(&on).len();
+        let (on, off) = (Runner::new(&on).unwrap(), Runner::new(&off).unwrap());
+        for i in 0..funcs {
+            let name = format!("f{i}");
+            for a in EDGES {
+                for b in EDGES {
+                    let (x, y) = (outcome(&on, &name, &[a, b]), outcome(&off, &name, &[a, b]));
+                    assert_eq!(
+                        x, y,
+                        "seed {seed}, {name}({a}, {b}): with the range analysis, without\n{src}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(dropped > 100, "only {dropped} checks left out");
+}
+
+/// Programs written to sit on the edge of what the analysis proves: each
+/// check it leaves out is one the program cannot fail, and each one a
+/// value away from failing stays.
+#[test]
+fn edges_of_what_is_proved() {
+    let src = format!(
+        "
+pub fn fib(n: Int) -> Int = if n < 2 {{ n }} else {{ fib(n - 1) + fib(n - 2) }}
+pub fn below(n: Int) -> Int = if n <= {max} {{ n + 0 }} else {{ 0 }}
+pub fn up(n: Int) -> Int = if n < {max} {{ n + 1 }} else {{ 0 }}
+pub fn up_le(n: Int) -> Int = if n <= {max} {{ n + 1 }} else {{ 0 }}
+pub fn down(n: Int) -> Int = if n > {min} {{ n - 1 }} else {{ 0 }}
+pub fn down_ge(n: Int) -> Int = if n >= {min} {{ n - 1 }} else {{ 0 }}
+pub fn neg(n: Int) -> Int = if n != {min} {{ -n }} else {{ 0 }}
+pub fn neg_any(n: Int) -> Int = -n
+pub fn early(n: Int) -> Int {{
+  if n >= 100 {{ return 0 }}
+  if n <= -100 {{ return 0 }}
+  n * n * n
+}}
+pub fn wide(n: Int) -> Int {{
+  if n >= 3037000500 || n <= -3037000500 {{ return 0 }}
+  n * n
+}}
+pub fn too_wide(n: Int) -> Int {{
+  if n >= 3037000501 || n <= -3037000501 {{ return 0 }}
+  n * n
+}}
+pub fn div(a: Int, b: Int) -> Int = if b > 0 {{ a / b + a % b }} else {{ 0 }}
+pub fn div_neg(a: Int, b: Int) -> Int = if b < 0 {{ a / b }} else {{ 0 }}
+pub fn div_safe(a: Int, b: Int) -> Int = if b < 0 && a > {min} {{ a / b + a % b }} else {{ 0 }}
+pub fn rem(a: Int) -> Int = a % 10 + a % -7
+pub fn sum(n: Int) -> Int {{
+  var total = 0
+  for i in 0..n {{
+    total = total.wrapping_add(i + 1)
+  }}
+  total
+}}
+pub fn count(n: Int) -> Int {{
+  var i = 0
+  while i < n {{
+    i = i + 1
+  }}
+  i
+}}
+pub fn grows(n: Int) -> Int {{
+  var i = 1
+  var k = 0
+  while k < n {{
+    i = i * 2
+    k = k + 1
+  }}
+  i
+}}
+pub fn arm(n: Int) -> Int = match n {{
+  0 => n - 1,
+  m if m > 0 => m - 1,
+  m => m + 1,
+}}
+pub fn length(n: Int) -> Int = \"abc\".len() + n % 3
+pub fn requires_it(n: Int) -> Int
+  requires n >= 0
+= n - 1 + (n % 5 - 5)
+fn pick(x: Int, *, low: Int, high: Int) -> Int = x.wrapping_add(low).wrapping_sub(high)
+pub fn labelled(n: Int) -> Int {{
+  var k = 5
+  if n > 0 {{ k = n }}
+  let a = pick(n % 10, low: k - 1, high: 0)
+  let b = pick(0, low: {{ k = n; k }}, high: k - 1)
+  a.wrapping_add(b)
+}}
+",
+        max = i64::MAX,
+        min = MIN,
+    );
+    let (on, off) = (build(&src, true), build(&src, false));
+    // Each kept check is one a value can fail, or one the analysis cannot
+    // see is safe (a sum of `a / b` and `a % b`; `m`, which the guard of the
+    // arm before showed is at most 0); `below`, `up`, `down`, `neg`,
+    // `early`, `wide`, `rem`, `sum`, `count`, `length` and `requires_it`
+    // keep none.
+    let expected = [
+        "arm 53:10 +",
+        "div 23:54 +",
+        "div_neg 24:54 /",
+        "div_safe 25:93 +",
+        "down_ge 7:72 -",
+        "fib 2:62 +",
+        "grows 45:11 *",
+        // Labelled arguments run in the order written, as positional ones:
+        // `k - 1` after `low:` set `k` to `n` can overflow; the first call's
+        // cannot.
+        "labelled 64:46 -",
+        "neg_any 9:33 -",
+        "too_wide 21:5 *",
+        "up_le 5:63 +",
+    ];
+    let mut kept = checked(&on);
+    kept.sort();
+    assert_eq!(kept, expected, "the checks kept");
+    let (on, off) = (Runner::new(&on).unwrap(), Runner::new(&off).unwrap());
+    let calls: &[(&str, usize)] = &[
+        ("fib", 1),
+        ("below", 1),
+        ("up", 1),
+        ("up_le", 1),
+        ("down", 1),
+        ("down_ge", 1),
+        ("neg", 1),
+        ("neg_any", 1),
+        ("early", 1),
+        ("wide", 1),
+        ("too_wide", 1),
+        ("div", 2),
+        ("div_neg", 2),
+        ("div_safe", 2),
+        ("rem", 1),
+        ("arm", 1),
+        ("length", 1),
+        ("requires_it", 1),
+        ("labelled", 1),
+    ];
+    for (name, arity) in calls {
+        for a in EDGES {
+            for b in EDGES {
+                if *name == "fib" && !(-3..=20).contains(&a) {
+                    continue;
+                }
+                let args = if *arity == 1 { vec![a] } else { vec![a, b] };
+                assert_eq!(
+                    outcome(&on, name, &args),
+                    outcome(&off, name, &args),
+                    "{name}{args:?}"
+                );
+                if *arity == 1 {
+                    break;
+                }
+            }
+        }
+    }
+    for n in [-1, 0, 1, 5] {
+        for name in ["sum", "count", "grows"] {
+            assert_eq!(
+                outcome(&on, name, &[n]),
+                outcome(&off, name, &[n]),
+                "{name}({n})"
+            );
+        }
+    }
+    assert!(outcome(&on, "too_wide", &[3037000500]).is_err());
+    assert!(outcome(&on, "grows", &[64]).is_err());
+}

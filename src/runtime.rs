@@ -261,6 +261,8 @@ impl Threads {
             },
         );
         let failure = self.run_in(&mut store, tid, arg);
+        // The task has ended: a transaction it left open rolls back.
+        crate::db::end_thread();
         if let Some(s) = &self.sched {
             s.finish(tid as u32, failure.as_deref());
         }
@@ -941,6 +943,8 @@ impl Runner {
             .collect();
         let mut outputs: Vec<Val> = ty.results().map(|_| Val::I64(0)).collect();
         let result = func.call(&mut store, &inputs, &mut outputs);
+        // The main task has ended: a transaction it left open rolls back.
+        crate::db::end_thread();
 
         let mut failure = None;
         if let Some(t) = &threads {
@@ -1107,21 +1111,91 @@ impl Sockets {
         c.try_clone().map_err(|e| err!("{e}"))
     }
 
-    /// Connection `h` for a read or a write (`what`), which waits at most
-    /// until its deadline: an error if that has passed.
-    fn conn_until(h: i32, what: &str) -> Result<TcpStream, String> {
+    /// Runs `op`, a read or a write (`what`) on `conn` (connection `h`),
+    /// until it gives something other than a time-out: up to the
+    /// connection's deadline (an error once that has passed), in slices in
+    /// a task that can be cancelled, whose cancellation ends it (SPEC §8.2).
+    fn wait<T>(
+        h: i32,
+        what: &str,
+        conn: &TcpStream,
+        interrupt: &Interrupt,
+        mut op: impl FnMut() -> std::io::Result<T>,
+    ) -> Result<T, String> {
+        use std::io::ErrorKind;
+        loop {
+            let deadline = SOCKETS.lock().unwrap().deadlines.get(&h).copied();
+            let left = match deadline {
+                None => None,
+                Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
+                    Some(left) if !left.is_zero() => Some(left),
+                    _ => return Err(deadline_passed(what)),
+                },
+            };
+            let slice = match (left, interrupt.slice()) {
+                (Some(left), Some(slice)) => Some(left.min(slice)),
+                (left, slice) => left.or(slice),
+            };
+            let _ = conn.set_read_timeout(slice);
+            let _ = conn.set_write_timeout(slice);
+            match op() {
+                Ok(v) => return Ok(v),
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                    if let Some(why) = interrupt.why() {
+                        return Err(why);
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(format!("{what}: {e}")),
+            }
+        }
+    }
+
+    /// `conn.write(text)` and `conn.write_bytes(bytes)`: all of `bytes`.
+    fn write(h: i32, bytes: &[u8], interrupt: &Interrupt) -> Result<(), String> {
         let conn = Sockets::conn(h).map_err(|e| e.to_string())?;
-        let deadline = SOCKETS.lock().unwrap().deadlines.get(&h).copied();
-        let left = match deadline {
-            None => None,
-            Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
-                Some(left) if !left.is_zero() => Some(left),
-                _ => return Err(deadline_passed(what)),
-            },
-        };
-        let _ = conn.set_read_timeout(left);
-        let _ = conn.set_write_timeout(left);
-        Ok(conn)
+        let mut done = 0;
+        while done < bytes.len() {
+            let n = Sockets::wait(h, "write", &conn, interrupt, || {
+                (&conn).write(&bytes[done..])
+            })?;
+            if n == 0 {
+                return Err("write: the connection takes no more bytes".to_string());
+            }
+            done += n;
+        }
+        Ok(())
+    }
+
+    /// `listener.accept()`. It waits in slices, so that the listener's
+    /// closing and the task's cancellation end it: the listener does not
+    /// block (see [`listen_at`]).
+    fn accept(l: i32, interrupt: &Interrupt) -> Result<i64, String> {
+        use std::io::ErrorKind;
+        let listener = Sockets::listener(l).map_err(|e| e.to_string())?;
+        loop {
+            match listener.accept() {
+                Ok((c, _)) => {
+                    // Some systems give it the listener's mode.
+                    let _ = c.set_nonblocking(false);
+                    let mut table = SOCKETS.lock().unwrap();
+                    // Closed while waiting: by `close`, or a shutdown.
+                    if !table.listeners.contains_key(&l) {
+                        return Err(closed_listener());
+                    }
+                    return Ok(table.add_conn(c) as i64);
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {}
+                Err(e) => return Err(format!("accept: {e}")),
+            }
+            if let Some(why) = interrupt.why() {
+                return Err(why);
+            }
+            if !SOCKETS.lock().unwrap().listeners.contains_key(&l) {
+                return Err(closed_listener());
+            }
+            wait_readable(&listener, std::time::Duration::from_millis(10));
+        }
     }
 
     /// `conn.set_deadline(ms)`: reads and writes stop waiting `ms`
@@ -1143,7 +1217,7 @@ impl Sockets {
     /// Reads from connection `h`: the bytes left over from the last call
     /// first, then at most what fills `cap`. Also says how many bytes came
     /// from the connection now (0 at the end of input).
-    fn read(h: i32, cap: usize) -> Result<(Vec<u8>, usize), String> {
+    fn read(h: i32, cap: usize, interrupt: &Interrupt) -> Result<(Vec<u8>, usize), String> {
         let mut bytes = SOCKETS
             .lock()
             .unwrap()
@@ -1154,11 +1228,11 @@ impl Sockets {
         if start >= cap {
             return Ok((bytes, 0));
         }
-        let mut conn = Sockets::conn_until(h, "read")?;
+        let conn = Sockets::conn(h).map_err(|e| e.to_string())?;
         bytes.resize(cap, 0);
-        let n = conn
-            .read(&mut bytes[start..])
-            .map_err(|err| io_error("read", err))?;
+        let n = Sockets::wait(h, "read", &conn, interrupt, || {
+            (&conn).read(&mut bytes[start..])
+        })?;
         bytes.truncate(start + n);
         Ok((bytes, n))
     }
@@ -1166,13 +1240,13 @@ impl Sockets {
     /// `conn.read()`: UTF-8 text, never part of a character. A character cut
     /// off at the end waits for the next call. `""` at the end of input.
     /// `conn.read_bytes()`: whatever came, after what `read` left.
-    fn read_bytes(h: i32, cap: usize) -> Result<Vec<u8>, String> {
-        Sockets::read(h, cap).map(|(bytes, _)| bytes)
+    fn read_bytes(h: i32, cap: usize, interrupt: &Interrupt) -> Result<Vec<u8>, String> {
+        Sockets::read(h, cap, interrupt).map(|(bytes, _)| bytes)
     }
 
-    fn read_text(h: i32, cap: usize) -> Result<Vec<u8>, String> {
+    fn read_text(h: i32, cap: usize, interrupt: &Interrupt) -> Result<Vec<u8>, String> {
         loop {
-            let (mut bytes, n) = Sockets::read(h, cap)?;
+            let (mut bytes, n) = Sockets::read(h, cap, interrupt)?;
             match std::str::from_utf8(&bytes) {
                 Ok(_) => return Ok(bytes),
                 // A character cut off at the end: keep it for the next call.
@@ -1211,19 +1285,32 @@ fn deadline_passed(what: &str) -> String {
     format!("{what}: the connection's deadline passed")
 }
 
-/// A read's or write's error: the deadline, if that is why it stopped.
-fn io_error(what: &str, err: std::io::Error) -> String {
-    match err.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => deadline_passed(what),
-        _ => format!("{what}: {err}"),
-    }
+/// Waits until `l` has a connection to accept, or `slice` has passed.
+#[cfg(unix)]
+fn wait_readable(l: &TcpListener, slice: std::time::Duration) {
+    use std::os::fd::AsRawFd;
+    let mut fd = libc::pollfd {
+        fd: l.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `fd` is one valid `pollfd`, and `l` keeps its socket open.
+    unsafe { libc::poll(&mut fd, 1, slice.as_millis() as libc::c_int) };
 }
 
-/// `listen(port)` (on localhost) and `listen_on(host, port)`: a listener's handle.
+#[cfg(not(unix))]
+fn wait_readable(_l: &TcpListener, slice: std::time::Duration) {
+    std::thread::sleep(slice)
+}
+
+/// `listen(port)` (on localhost) and `listen_on(host, port)`: a listener's
+/// handle. The listener does not block, so that `accept` can stop waiting.
 fn listen_at(host: &str, port: i64) -> Outcome {
     outcome((|| {
         let port = u16::try_from(port).map_err(|_| format!("bad port {port}"))?;
         let l = TcpListener::bind((host, port))
+            .map_err(|err| format!("listen on {host}:{port}: {err}"))?;
+        l.set_nonblocking(true)
             .map_err(|err| format!("listen on {host}:{port}: {err}"))?;
         let mut table = SOCKETS.lock().unwrap();
         table.next += 1;
@@ -1383,9 +1470,9 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                     return;
                 }
                 let stop = stopper(&caller);
-                let cancelled = cancel_watch(&mut caller);
+                let cancel = Cancel::of(&mut caller);
                 let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);
-                while !stop() && !cancelled() {
+                while !stop() && !cancel.is_set() {
                     let left = until.saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         break;
@@ -1548,14 +1635,17 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                       -> wasmtime::Result<i64> {
                     let sql = string_arg(&mut caller, sql);
                     let params = string_arg(&mut caller, params);
+                    let cancel = Cancel::of(&mut caller);
+                    let is_set = || cancel.is_set();
+                    let cancelled: crate::db::Cancelled = cancel.possible().then_some(&is_set);
                     leaving_call(&mut caller, call, || {
                         if name == "query" {
-                            match crate::db::query(h, &sql, &params) {
+                            match crate::db::query(h, &sql, &params, cancelled) {
                                 Ok(rows) => left(Ok(rows.into_bytes())),
                                 Err(e) => left(Err(e.text())),
                             }
                         } else {
-                            db_left(crate::db::exec(h, &sql, &params))
+                            db_left(crate::db::exec(h, &sql, &params, cancelled))
                         }
                     })
                 },
@@ -1573,9 +1663,15 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                 "ayu:db",
                 name,
                 move |mut caller: Caller<'_, Host>, h: i64| -> wasmtime::Result<i64> {
+                    // Only `begin` stops in a cancelled task: ending a
+                    // transaction, or a pool, is the clean-up its error
+                    // path does.
+                    let cancel = Cancel::of(&mut caller);
+                    let is_set = || cancel.is_set();
+                    let cancelled: crate::db::Cancelled = cancel.possible().then_some(&is_set);
                     leaving_call(&mut caller, call, || {
                         db_left(match name {
-                            "begin" => crate::db::begin(h),
+                            "begin" => crate::db::begin(h, cancelled),
                             "commit" => crate::db::end(h, true),
                             "rollback" => crate::db::end(h, false),
                             _ => crate::db::close(h),
@@ -1646,26 +1742,41 @@ fn outcome(r: Result<i64, String>) -> Outcome {
     }
 }
 
-/// Whether this run replays a recording: then nothing real happens.
-/// Whether the calling thread's task, or one above it, is cancelled (SPEC
-/// §8.2), read from the guest's memory as `ayu.cancelled` does: a long
-/// host call checks it between slices. Always false in the main thread and
-/// in modules without threads.
-fn cancel_watch(caller: &mut Caller<'_, Host>) -> impl Fn() -> bool + use<> {
-    use crate::codegen::{TASK_CANCEL, TASK_PARENT};
-    use std::sync::atomic::AtomicI32;
-    let task = match caller.get_export("ayu_task") {
-        Some(wasmtime::Extern::Global(g)) => g.get(&mut *caller).i32().unwrap_or(0),
-        _ => 0,
-    };
-    let memory = match caller.get_export("memory") {
-        Some(wasmtime::Extern::SharedMemory(m)) if task != 0 => Some(m),
-        _ => None,
-    };
-    move || {
-        let Some(memory) = &memory else {
+/// The calling thread's task, to ask whether it, or one above it, is
+/// cancelled (SPEC §8.2), read from the guest's memory as `ayu.cancelled`
+/// does: a long host call checks it between slices of its wait. Never
+/// cancelled in the main thread or in modules without threads.
+struct Cancel {
+    task: i32,
+    memory: Option<SharedMemory>,
+}
+
+impl Cancel {
+    fn of(caller: &mut Caller<'_, Host>) -> Cancel {
+        let task = match caller.get_export("ayu_task") {
+            Some(wasmtime::Extern::Global(g)) => g.get(&mut *caller).i32().unwrap_or(0),
+            _ => 0,
+        };
+        let memory = match caller.get_export("memory") {
+            Some(wasmtime::Extern::SharedMemory(m)) if task != 0 => Some(m),
+            _ => None,
+        };
+        Cancel { task, memory }
+    }
+
+    /// Whether the task can be cancelled at all: if not, a wait need not be
+    /// cut into slices.
+    fn possible(&self) -> bool {
+        self.memory.is_some()
+    }
+
+    fn is_set(&self) -> bool {
+        use crate::codegen::{TASK_CANCEL, TASK_PARENT};
+        use std::sync::atomic::AtomicI32;
+        let Some(memory) = &self.memory else {
             return false;
         };
+        let task = self.task;
         let data = memory.data();
         let cell = |addr: i64| -> Option<i32> {
             let at = usize::try_from(addr).ok()?;
@@ -1690,6 +1801,47 @@ fn cancel_watch(caller: &mut Caller<'_, Host>) -> impl Fn() -> bool + use<> {
     }
 }
 
+/// What ends a host call's wait early: its task's cancellation, or the run
+/// ending (then nobody sees the result).
+struct Interrupt {
+    cancel: Cancel,
+    threads: Option<Arc<Threads>>,
+}
+
+impl Interrupt {
+    fn of(caller: &mut Caller<'_, Host>) -> Interrupt {
+        Interrupt {
+            cancel: Cancel::of(caller),
+            threads: caller.data().threads.clone(),
+        }
+    }
+
+    /// Why the wait ends now, if it does: `cancelled`, the error of every
+    /// interrupted wait (SPEC §8.2).
+    fn why(&self) -> Option<String> {
+        let stopping = self
+            .threads
+            .as_ref()
+            .is_some_and(|t| t.stopping.load(Ordering::SeqCst));
+        (stopping || self.cancel.is_set()).then(|| "cancelled".to_string())
+    }
+
+    /// How long one slice of a wait is: none in a thread that cannot be
+    /// cancelled, and short once the task is, so that only a call that need
+    /// not wait completes.
+    fn slice(&self) -> Option<std::time::Duration> {
+        use std::time::Duration;
+        if !self.cancel.possible() {
+            None
+        } else if self.why().is_some() {
+            Some(Duration::from_millis(1))
+        } else {
+            Some(Duration::from_millis(10))
+        }
+    }
+}
+
+/// Whether this run replays a recording: then nothing real happens.
 fn replaying(caller: &Caller<'_, Host>) -> bool {
     caller.data().replay.as_ref().is_some_and(|r| r.is_replay())
 }
@@ -1728,17 +1880,9 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             m,
             "accept",
             |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i32> {
+                let interrupt = Interrupt::of(&mut caller);
                 let o = net_call(&mut caller, "accept", || {
-                    outcome((|| {
-                        let listener = Sockets::listener(l).map_err(|e| e.to_string())?;
-                        let (c, _) = listener.accept().map_err(|err| format!("accept: {err}"))?;
-                        let mut table = SOCKETS.lock().unwrap();
-                        // Closed while waiting: by `close`, or a shutdown.
-                        if !table.listeners.contains_key(&l) {
-                            return Err(closed_listener());
-                        }
-                        Ok(table.add_conn(c) as i64)
-                    })())
+                    outcome(Sockets::accept(l, &interrupt))
                 })?;
                 Ok(o.ret as i32)
             },
@@ -1788,8 +1932,9 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             m,
             "read",
             |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
+                let interrupt = Interrupt::of(&mut caller);
                 let o = net_call(&mut caller, "read", || {
-                    let r = Sockets::read_text(c, cap.max(0) as usize);
+                    let r = Sockets::read_text(c, cap.max(0) as usize, &interrupt);
                     Outcome {
                         ret: r.as_ref().map_or(0, |b| b.len() as i64),
                         bytes: r.as_ref().cloned().unwrap_or_default(),
@@ -1808,8 +1953,9 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             m,
             "read_bytes",
             |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
+                let interrupt = Interrupt::of(&mut caller);
                 let o = net_call(&mut caller, "read_bytes", || {
-                    let r = Sockets::read_bytes(c, cap.max(0) as usize);
+                    let r = Sockets::read_bytes(c, cap.max(0) as usize, &interrupt);
                     Outcome {
                         ret: r.as_ref().map_or(0, |b| b.len() as i64),
                         bytes: r.as_ref().cloned().unwrap_or_default(),
@@ -1830,15 +1976,9 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             |mut caller: Caller<'_, Host>, c: i32, ptr: i32| -> wasmtime::Result<()> {
                 let memory = caller.get_export("memory");
                 let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
+                let interrupt = Interrupt::of(&mut caller);
                 net_call(&mut caller, "write", || {
-                    outcome(
-                        Sockets::conn_until(c, "write")
-                            .and_then(|mut conn| {
-                                conn.write_all(text.as_bytes())
-                                    .map_err(|err| io_error("write", err))
-                            })
-                            .map(|()| 0),
-                    )
+                    outcome(Sockets::write(c, text.as_bytes(), &interrupt).map(|()| 0))
                 })?;
                 Ok(())
             },
@@ -1852,14 +1992,9 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
                 let memory = caller.get_export("memory");
                 let bytes =
                     read_object(&mut caller, memory, ptr as u32 as i64, 8).unwrap_or_default();
+                let interrupt = Interrupt::of(&mut caller);
                 net_call(&mut caller, "write_bytes", || {
-                    outcome(
-                        Sockets::conn_until(c, "write")
-                            .and_then(|mut conn| {
-                                conn.write_all(&bytes).map_err(|err| io_error("write", err))
-                            })
-                            .map(|()| 0),
-                    )
+                    outcome(Sockets::write(c, &bytes, &interrupt).map(|()| 0))
                 })?;
                 Ok(())
             },

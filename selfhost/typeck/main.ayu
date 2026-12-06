@@ -90,19 +90,20 @@ fn declared(p: parser.Program, prelude: parser.Program) -> String {
   }
 }
 
-// A test with the name of one before it.
+// A test with the name of one before it, or a bench with the name of a
+// bench: a block's own name (`test "a"`, `bench "a"`) says which it is.
 fn duplicate_test(p: parser.Program) -> Option[parser.ParseError] {
   var seen: Map[String, Int] = Map.new()
   for it in p.items {
     match it {
       parser.FnItem(f) => match f.test {
-        Some(name) => match seen.get(name) {
+        Some(name) => match seen.get(f.name) {
           Some(line) => return Some(parser.ParseError {
             line: f.span.line,
             col: f.span.col,
-            message: "there is already a test named ${parser.quote(name)} (line ${line})",
+            message: "there is already a ${if f.name.starts_with("bench ") { "bench" } else { "test" }} named ${parser.quote(name)} (line ${line})",
           }),
-          None => seen = seen.insert(name, f.span.line),
+          None => seen = seen.insert(f.name, f.span.line),
         },
         None => {},
       },

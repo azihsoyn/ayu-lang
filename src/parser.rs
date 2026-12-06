@@ -819,7 +819,8 @@ impl Parser<'_> {
             }
             Tok::Fn => true,
             Tok::Lower(w) => {
-                (w == "test" || w == "extern") && matches!(self.peek_at(1), Tok::Str(_))
+                (w == "test" || w == "bench" || w == "extern")
+                    && matches!(self.peek_at(1), Tok::Str(_))
             }
             _ => false,
         };
@@ -937,16 +938,20 @@ impl Parser<'_> {
                 self.span(),
                 "imports come first in a file, before any function or type",
             )),
-            Tok::Lower(w) if w == "test" && matches!(self.peek_at(1), Tok::Str(_)) => {
-                self.test_decl().map(Item::Fn)
+            Tok::Lower(w)
+                if (w == "test" || w == "bench") && matches!(self.peek_at(1), Tok::Str(_)) =>
+            {
+                let kind = if w == "test" { "test" } else { "bench" };
+                self.test_decl(kind).map(Item::Fn)
             }
-            _ => Err(self.unexpected("'fn', 'struct', 'enum', 'trait', 'impl' or 'test'")),
+            _ => Err(self.unexpected("'fn', 'struct', 'enum', 'trait', 'impl', 'test' or 'bench'")),
         }
     }
 
     /// `test "name" [with Caps] { ... }`: a function with no parameters that
-    /// returns `()`.
-    fn test_decl(&mut self) -> PResult<FnDecl> {
+    /// returns `()`. `bench "name" [with Caps] { ... }` is the same, under
+    /// the name `bench "name"`.
+    fn test_decl(&mut self, kind: &str) -> PResult<FnDecl> {
         let span = self.bump().span;
         let Tok::Str(name) = self.bump().tok else {
             unreachable!("checked by the caller")
@@ -965,7 +970,7 @@ impl Parser<'_> {
             prelude: false,
             attrs: Vec::new(),
             package: String::new(),
-            name: format!("test {name:?}"),
+            name: format!("{kind} {name:?}"),
             generics: Vec::new(),
             bounds: Vec::new(),
             owner: None,
@@ -1891,6 +1896,19 @@ impl Parser<'_> {
                 }
                 _ => return Err(self.unexpected(&format!("a name from the package {path:?}"))),
             },
+            // `measure { ... }`. Where a block would end the expression (a
+            // condition, a scrutinee), `measure` is a name as any other.
+            Tok::Lower(w)
+                if w == "measure" && !self.no_struct && self.peek_at(1) == &Tok::LBrace =>
+            {
+                self.bump();
+                let body_span = self.span();
+                let body = Expr {
+                    kind: ExprKind::Block(self.block()?),
+                    span: body_span,
+                };
+                ExprKind::Measure(Box::new(body))
+            }
             Tok::Lower(name) => {
                 self.bump();
                 self.call_or_var(name)?

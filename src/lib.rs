@@ -66,7 +66,11 @@ pub enum Mode {
     /// A normal build: tests are left out entirely.
     Build,
     /// `ayu test` and `ayu check`: tests are checked, and exported as `test:<name>`.
+    /// `bench` blocks are checked too, and left out of the module.
     Test,
+    /// `ayu bench`: the `bench` blocks are exported as `bench:<name>`, and
+    /// the tests left out.
+    Bench,
 }
 
 /// Parses and type-checks source code, without its tests.
@@ -150,11 +154,14 @@ fn check_program_with(
     before: impl FnOnce(&mut typeck::TProgram),
 ) -> Result<typeck::TProgram, CompileError> {
     prepare(&mut program)?;
-    if mode == Mode::Build {
-        program
-            .items
-            .retain(|item| !matches!(item, ast::Item::Fn(f) if f.test.is_some()));
-    }
+    program.items.retain(|item| match item {
+        ast::Item::Fn(f) if f.test.is_some() => match mode {
+            Mode::Build => false,
+            Mode::Test => true,
+            Mode::Bench => f.is_bench(),
+        },
+        _ => true,
+    });
     // The file names an error's provenance shows (SPEC §5): `config.ayu:12`.
     let names: Vec<String> = files
         .iter()
@@ -168,6 +175,12 @@ fn check_program_with(
     let mut typed = phase("type check", || {
         typeck::check_versioned(&program, &names, versions)
     })?;
+    if mode != Mode::Bench {
+        // Checked, and then nothing's root: codegen leaves it out.
+        for f in typed.funcs.iter_mut().filter(|f| f.bench) {
+            f.test = None;
+        }
+    }
     phase("linear types", || linear::check(&program, &typed))?;
     before(&mut typed);
     phase("perceus", || perceus::optimize(&mut typed));
@@ -175,7 +188,7 @@ fn check_program_with(
 }
 
 /// The program as the type checker sees it: with the prelude's items, and
-/// its tests checked for duplicate names. Public for `tests/selfhost.rs`,
+/// its tests, and its benches, checked for duplicate names. Public for `tests/selfhost.rs`,
 /// which holds `selfhost/typeck` to it.
 #[doc(hidden)]
 pub fn prepare(program: &mut ast::Program) -> Result<(), CompileError> {
@@ -184,12 +197,13 @@ pub fn prepare(program: &mut ast::Program) -> Result<(), CompileError> {
     for item in &program.items {
         if let ast::Item::Fn(f) = item
             && let Some(name) = &f.test
-            && let Some(first) = seen.insert(name.clone(), f.span)
+            && let Some(first) = seen.insert(f.name.clone(), f.span)
         {
+            let kind = if f.is_bench() { "bench" } else { "test" };
             return Err(CompileError::new(
                 f.span,
                 format!(
-                    "there is already a test named {name:?} (line {})",
+                    "there is already a {kind} named {name:?} (line {})",
                     first.line
                 ),
             ));
@@ -554,6 +568,23 @@ pub fn compile(src: &str) -> Result<Vec<u8>, CompileError> {
 /// Compiles source code together with its `test` blocks.
 pub fn compile_tests(src: &str) -> Result<Vec<u8>, CompileError> {
     Ok(generate_tests(&check_mode(src, Mode::Test)?))
+}
+
+/// Compiles source code together with its `bench` blocks.
+pub fn compile_benches(src: &str) -> Result<Vec<u8>, CompileError> {
+    Ok(generate_benches(&check_mode(src, Mode::Bench)?))
+}
+
+/// Generates a module for `ayu bench`: without trace points, which would
+/// be measured too.
+pub fn generate_benches(typed: &typeck::TProgram) -> Vec<u8> {
+    generate_with(
+        typed,
+        codegen::Options {
+            trace: false,
+            ..codegen::Options::default()
+        },
+    )
 }
 
 /// Generates a test build: threads run under the deterministic scheduler.

@@ -271,6 +271,7 @@ fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.EAssign(_, x) => [x],
   parser.ETry(x) => [x],
   parser.ESchool(x, deadline) => Cons(x, opt_list(deadline)),
+  parser.EMeasure(x) => [x],
   parser.ELambda(_, _, body) => [body],
   parser.EApply(x, args) => Cons(x, args),
   parser.EMethod(x, _, args) => Cons(x, args),
@@ -497,6 +498,7 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
     parser.ETemplate(parts) => parser.ETemplate(parts.map(x)),
     parser.EMethod(o, m, args) => parser.EMethod(x(o), m, args.map(x)),
     parser.ESchool(b, deadline) => parser.ESchool(x(b), deadline.map(x)),
+    parser.EMeasure(b) => parser.EMeasure(x(b)),
     parser.ESpawn(f, args) => parser.ESpawn(f, args.map(x)),
     other => other,
   }

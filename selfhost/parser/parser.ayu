@@ -566,7 +566,7 @@ fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
   let function = if kw(c, i, "pub") {
     !word(c, i + 1, "trait") && !word(c, i + 1, "capability")
   } else {
-    kw(c, i, "fn") || (word(c, i, "test") || word(c, i, "extern")) && is_text(c, i + 1)
+    kw(c, i, "fn") || (word(c, i, "test") || word(c, i, "bench") || word(c, i, "extern")) && is_text(c, i + 1)
   }
   if !typed {
     check_places(attrs, if function { PFunction } else { PElsewhere })?
@@ -662,11 +662,11 @@ fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), Par
     Ok((FnItem(f), j))
   } else if word(c, i, "import") {
     fail(span(c, i), "imports come first in a file, before any function or type")
-  } else if word(c, i, "test") && is_text(c, i + 1) {
-    let (f, j) = test_decl(c, i)?
+  } else if (word(c, i, "test") || word(c, i, "bench")) && is_text(c, i + 1) {
+    let (f, j) = test_decl(c, i, if word(c, i, "test") { "test" } else { "bench" })?
     Ok((FnItem(f), j))
   } else {
-    unexpected(c, i, "'fn', 'struct', 'enum', 'trait', 'impl' or 'test'")
+    unexpected(c, i, "'fn', 'struct', 'enum', 'trait', 'impl', 'test' or 'bench'")
   }
 }
 
@@ -713,8 +713,9 @@ fn with_list(c: Cx, i: Int) -> Result[(Array[Name], Int), ParseError] {
   Ok((out, j))
 }
 
-// `test "name" [with Caps] { ... }`: a function with no parameters.
-fn test_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
+// `test "name" [with Caps] { ... }`: a function with no parameters. A
+// `bench` block is the same, under the name `bench "name"`.
+fn test_decl(c: Cx, i: Int, kind: String) -> Result[(FnDecl, Int), ParseError] {
   let s = span(c, i)
   let name = match tok(c, i + 1) {
     lexer.Text(n) => n,
@@ -729,7 +730,7 @@ fn test_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
   }
   let (b, k) = block(c, j)?
   let f = FnDecl {
-    name: "test ${quote(name)}",
+    name: "${kind} ${quote(name)}",
     generics: Nil,
     bounds: Nil,
     owner: None,
@@ -1831,6 +1832,12 @@ fn primary(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
     lexer.TextStart(text) => {
       let (kind, j) = template(c, i, text)?
       done(kind, j)
+    },
+    // `measure { ... }`. Where a block would end the expression, `measure`
+    // is a name as any other.
+    lexer.Lower(name) if name == "measure" && !ns && punct(c, i + 1, "{") => {
+      let (b, j) = block(c, i + 1)?
+      done(EMeasure(Expr { kind: EBlock(b), span: b.span }), j)
     },
     lexer.Lower(name) => {
       let (kind, j) = match package_prefix(c, i) {

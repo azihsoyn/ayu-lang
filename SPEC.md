@@ -3178,6 +3178,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P]` | Run tests (§12.2, §8.5) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
+| `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3) |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
 | `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
@@ -4042,6 +4043,95 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 - *(later)* `ayu api` (the public API as JSON; `compat` compares two versions of it),
   `holes` with the conditions a hole's value must meet (§7.3), and structural queries and
   rewrites over the syntax tree.
+
+### 12.11 `bench`
+
+A `bench` block measures a piece of the program, and `ayu bench` says what one run of it
+costs: its time, and the objects and bytes it allocates.
+
+```ayu
+bench "sum a list" {
+  let xs = (0..10000).to_list()        // prepared once, and not measured
+  measure {
+    xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+  }
+}
+```
+
+```console
+$ ayu bench sum.ayu
+bench             time       ±    objects      bytes       rounds
+sum a list    15.36 µs    2.6%          1          8        14611
+```
+
+(The one object is the function value given to `fold`, made each round.)
+
+- **`bench "name" [with Caps] { ... }`** is written where a `test` block is, and is a
+  function with no parameters, as a test is: it declares the capabilities it uses, and
+  must not produce a value. A normal build and `ayu test` leave benches out (`ayu check`
+  checks them); `ayu bench` builds the benches without the tests, and without trace
+  points. Two benches may not share a name; a bench and a test may.
+- **`measure { ... }`** is what is measured. What comes before it prepares, and what comes
+  after it cleans up: neither is timed or counted. The body runs as many times in a row
+  as `ayu bench` asks for (*rounds*), and every result is divided by that number. So
+  there is no timer to reset after the preparation, and no loop to write.
+  - Its value is used and then dropped each round, so a computation whose result nothing
+    reads is not removed: `measure { a * b }` measures a multiplication.
+  - A bench has exactly one `measure`, written directly in the block: not in a loop, not
+    in a function value, and not in a function the bench calls. `measure` is an
+    expression of type `()`, and a name like any other where a block cannot follow it
+    (`if measure { ... }`).
+- **Rounds.** `ayu bench` first runs the body once, and from each run's time works out how
+  many rounds the next should take, until a run takes long enough (as Go's `testing`
+  does). It then takes `--samples N` runs of that many rounds (5), which together take
+  about `--time MS` (1000), and reports the median. `±` is half the range of the middle
+  half of the samples, as a share of the median: a difference smaller than that says
+  nothing. Each run is a fresh instance of the module, so the preparation runs again
+  each time, outside the measurement.
+- **Objects and bytes** are what one round allocates: every object the allocator hands
+  out, new or from a free list, and its size rounded up to 8 bytes, without its header
+  (§9). An object that is reused in place (§9) is not allocated, and is not counted. In
+  a program with tasks, what the tasks allocate is counted when they end, so a `measure`
+  that joins its tasks counts them; the counts are then not always whole numbers, since
+  a task's first allocations depend on what the tasks before it left (§9).
+  - Counting adds two additions to each allocation in the module `ayu bench` builds, so
+    its times are slightly above a normal build's where a bench allocates much. They
+    compare with each other, which is what they are for.
+  - A module with a task anywhere counts references atomically (§9). Benches are built
+    as one module, so if one bench of a program spawns, the others are measured as the
+    program with tasks would run them.
+- **Comparing.** `ayu bench prog.ayu --save DIR` also writes the module it measured to
+  `DIR/bench.wasm`. After a change, `ayu bench prog.ayu --compare DIR` measures that
+  module and the one built now in turn, sample by sample, so that whatever else the
+  machine is doing falls on both:
+
+  ```text
+  bench            before       after   change          objects              bytes
+  sum a list     15.36 µs     9.02 µs   -41.3%           1 -> 0             8 -> 0
+  build a list    1.58 µs     1.60 µs    +1.2%              100               2400  within the samples' spread
+  parse           3.10 µs     2.95 µs    -4.8%         12 -> 9         304 -> 232
+  ```
+
+  A row says `the same module` when the change did not reach what the compiler
+  generates, `within the samples' spread` when the difference is smaller than the
+  samples differ among themselves, and `not in the saved module` for a bench that is
+  new. The saved module is the program as it was compiled then: by the compiler of
+  that time too, so the same command shows what a change to the compiler does to a
+  program.
+- `ayu bench <program> [filter]` runs the benches whose names contain the filter.
+  `--json` prints one object per bench: `name`, and `now` (and `before`, when comparing)
+  with `ns`, `objects`, `bytes`, `rounds` and `spread`, or `error`. A bench that fails
+  (an assertion, a contract) is reported with its failure, and the command exits with 1.
+- **How it is compiled.** `measure { body }` is a loop between two imports, `ayu:bench`
+  `start() -> i64`, which returns the rounds, and `stop(objects, bytes, word)`. The host
+  reads the clock in them, so the two readings are as close to the loop as a call can be.
+  `word` is every round's value mixed together (a counted value is dropped instead):
+  passing it to the host is what makes the values used. The counts are two globals of
+  the instance, which is one per thread; a task adds its own to two words of the shared
+  memory when it ends. The imports are not a capability: like trace points (§12.7), they
+  only observe.
+- *(later)* Benches in test files (§12.2), a history of results (`ayu bench --history`),
+  and a bench per input size (`bench "sort" for n in [10, 100, 1000]`).
 
 ## 13. Packages, builds and caching
 
@@ -5645,8 +5735,8 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   Net'`), and rewrites on the tree (§12.6, §12.10).
 - **Debugging**: the call stack and locals at a failure, `dbg(x)` without a capability, a
   DAP debugger, and stepping back through a recording (§12.8).
-- **Performance**: benchmark history recorded in CI, Wasm tail calls, and inlining small
-  functions.
+- **Performance**: benchmark history recorded in CI (the compiler's own, and `ayu bench`'s,
+  §12.11), Wasm tail calls, and inlining small functions.
 - **Self-hosting is done** when the compiler built by itself builds itself again to the
   same bytes (§14, step 15).
 - **Around the language**: an ASCII-art logo in `ayu version` (in color on a terminal,

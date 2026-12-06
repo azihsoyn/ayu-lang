@@ -845,6 +845,7 @@ impl Cx<'_> {
                 && !f.method
                 && !f.ready
                 && f.test.is_none()
+                && !f.bench
                 && f.name != "main"
                 && !f.name.contains(['[', '.'])
                 && self.sources.contains_key(&(f.span.file as usize));

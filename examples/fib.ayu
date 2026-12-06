@@ -39,3 +39,14 @@ test "both versions agree" {
     n = n + 1
   }
 }
+
+// `ayu bench examples/fib.ayu` measures these: the time of one run of each
+// `measure`, and what it allocates.
+
+bench "fib(20), recursive" {
+  measure { fib(20) }
+}
+
+bench "fib(20), iterative" {
+  measure { fib_iter(20) }
+}

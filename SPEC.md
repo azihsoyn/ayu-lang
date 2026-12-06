@@ -4481,6 +4481,30 @@ features").
   - a pull request check that comments "behavior unchanged (proved)" on each function a
     change only restructures, so a reviewer of a large rewrite, often by an AI, reads only
     what really changed.
+- **Compatibility of versions, proved.** `ayu compat` compares a package's public API
+  with an earlier version and says, for each change, whether it is compatible, breaking or
+  unknown: a precondition that asks more, a postcondition that promises less (both with an
+  input that shows it, from Z3), a capability added to a `with` clause, a variant added to
+  an enum. It then gives the semver bump the changes need. Types of two versions stay
+  apart by their package, as they are today (`v1.Session`, `Session`), so versions need
+  no syntax of their own. Builds on `ayu diff` (§7.1).
+- **Counterfactual replay.** A recording replayed with one recorded answer changed:
+  `ayu replay --override` gives a call another result, and `--inject` a failure the
+  program must already handle (a timeout, a unique violation, a cancellation). A run that
+  leaves the recording, by making a call it does not have, stops there and says so: no
+  answer is invented and nothing real is touched.
+- **Where a value came from, for data.** `ayu why` (§12.8) answers for one value; next,
+  for an aggregate: which elements of which inputs a sum, a count or a filtered list was
+  made from, read back from a recording on demand, never recorded for every value.
+- **Further, measured first:**
+  - task-local heaps beyond the thread-local counts of §9 (a value that never leaves its
+    task, freed with the task), once atomic count updates are counted on real programs;
+  - checking the compiler's own transformations (translation validation) with the
+    machinery of `ayu diff`, starting with pure code;
+  - choosing among equivalent rewrites (equality saturation) with Perceus reuse in the
+    cost;
+  - what code needs of where it runs (SIMD, memory), checked against a host before it is
+    loaded, with plugins.
 
 **Decided against, and why**
 
@@ -4506,6 +4530,18 @@ features").
 - Images and manifests from the compiler (`ayu build --image`, Kubernetes manifests
   derived from capabilities): more than a language should own; existing tools build
   images, and `ayu caps` gives what a manifest needs.
+- Version-indexed types (`User@1`, functions generic over versions): a type already
+  belongs to its package, and two major versions are two modules (§13.2), so `v1.User`
+  and `User` are already apart; a migration is an ordinary function. `ayu compat`
+  (above) checks what such types would be for.
+- Lenses and other bidirectional transformations: derived structs (§4) give the narrowing
+  direction, and the other one is a struct literal, written out (the `{ ..x }` spread is
+  not planned either).
+- Steering a model's tokens with the type checker: models run elsewhere, so Ayu checks
+  their answers instead (holes, `ayu fill`, `ayu mcp`), and synthesis (above) fills small
+  holes without one.
+- Accuracy types for floating point and automatic differentiation: far from what Ayu is
+  for (services and their data).
 - Waiting: algebraic effects (capabilities and replay cover tests), retries in general
   (only those of idempotent service calls are planned, under "Cloud native"), `comptime`
   (with macros), full resource-bound analysis (too large), and a cache per package (a whole build of 80,000 lines takes under 0.4 s).

@@ -127,8 +127,9 @@ bitwise operators yet.
   `c` written in the code) check that `x` is in range; `a + b` and `a - b` test the
   operands' and the result's signs; `a * b` tests that both fit in 32 bits, and only if
   they do not, divides. A divisor written as a number other than 0 and -1 needs no check
-  at all. On the benchmarks of `bench/` the checks cost nothing measurable but in `fib`,
-  whose body is three checked operations around two calls (about 45%).
+  at all. On the benchmarks of `bench/` the checks cost little or nothing measurable
+  (`results` about 5%), but where a body is little else than checked operations around
+  recursive calls they show: `fib` takes about 50% longer, and `trees` about 25%.
 
 **`String` implemented so far:** literals with interpolation of `Int`, `Bool` and `String`
 values, and the escapes `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{1F41F}` (1 to 6 hex

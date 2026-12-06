@@ -34,24 +34,24 @@ On an arm64 laptop (`--runs 15`):
 
 ```
 benchmark     compile   wasmtime    ayu run       rust    ratio
-fib            3.5 ms     3.4 ms   125.1 ms    56.0 ms     2.2x
-collatz        2.6 ms     0.6 ms   166.2 ms    96.7 ms     1.7x
-lists          2.5 ms     1.4 ms    78.0 ms     1.2 ms    67.3x
-sieve          2.3 ms     1.0 ms    12.9 ms     4.4 ms     2.9x
-trees          2.5 ms     0.9 ms    85.9 ms   238.2 ms     0.4x
-maps           5.8 ms     1.6 ms    33.6 ms     7.8 ms     4.3x
-strings        2.5 ms     1.4 ms    12.8 ms     3.2 ms     4.0x
-words          2.8 ms     2.1 ms    18.8 ms     5.2 ms     3.6x
-results        2.3 ms     1.3 ms    15.3 ms     1.2 ms    12.5x
+fib            4.5 ms     4.2 ms   186.4 ms    56.4 ms     3.3x
+collatz        2.5 ms     0.6 ms   166.6 ms    96.3 ms     1.7x
+lists          2.9 ms     1.5 ms    77.3 ms     1.2 ms    66.6x
+sieve          2.3 ms     1.0 ms    12.6 ms     4.4 ms     2.9x
+trees          2.5 ms     0.8 ms   106.2 ms   238.4 ms     0.4x
+maps           6.1 ms     1.6 ms    32.4 ms     7.5 ms     4.3x
+strings        2.4 ms     1.3 ms    12.6 ms     3.3 ms     3.8x
+words          2.9 ms     2.3 ms    19.4 ms     5.0 ms     3.9x
+results        2.4 ms     1.3 ms    16.3 ms     1.2 ms    13.2x
 ```
 
 | program | what it does | what the number says |
 | --- | --- | --- |
-| `fib` | function calls and `Int` arithmetic | nothing here allocates: the difference is the code Cranelift makes for calls |
+| `fib` | function calls and `Int` arithmetic | nothing here allocates: the difference is the code Cranelift makes for calls, and the overflow checks of `n - 1`, `n - 2` and `+` (SPEC §4), which Rust's release build leaves out (`fib` took 125 ms without them) |
 | `collatz` | a tight `while` loop | plain loops are within 2x |
 | `lists` | `map`, `filter`, `fold`, `reverse` on linked lists | the Rust version is two `Vec`s and iterators; a list is a cell per element, and `map` and `filter` build a new one |
 | `sieve` | an `Array` updated in place two million times | `at` and `set` check the index inline, and an array that is not shared is changed without a call |
-| `trees` | builds and walks complete binary trees | faster than Rust: freed cells go on a free list for their size and are reused, against a general-purpose `malloc`, and a leaf is a static object |
+| `trees` | builds and walks complete binary trees | faster than Rust: freed cells go on a free list for their size and are reused, against a general-purpose `malloc`, and a leaf is a static object. The overflow checks of `depth - 1` and the two `+` of `count` cost a fifth (87 ms without them) |
 | `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place, and a lookup counts no reference |
 | `strings` | interpolation, concatenation, `split`, `len` | each `+` makes a new string, where the Rust version writes into one buffer |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
@@ -72,6 +72,8 @@ python3 bench/other/compare.py --runs 15 maps words
 
 Neither is part of `ayu-bench` or of CI, so building Ayu needs neither toolchain. On the
 same laptop (the best of three runs with `--runs 15`; Go 1.26, moon 0.1.20260629):
+
+Ayu's numbers here are from before `Int` arithmetic checked for overflow (above).
 
 | benchmark | ayu | rust | go | moonbit wasm-gc | moonbit native |
 | --- | ---: | ---: | ---: | ---: | ---: |

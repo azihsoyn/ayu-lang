@@ -38,7 +38,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      AYU_TEST_POSTGRES: postgres://ayu:ayu@localhost:5432/ayu
+      AYU_DB_TEST_URL: postgres://ayu:ayu@localhost:5432/ayu
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

@@ -7711,13 +7711,13 @@ fn opaque_types_and_private_fields_are_hidden_outside_their_package() {
     );
 }
 
-/// The `Db` capability against a real Postgres, when `AYU_TEST_POSTGRES` names
+/// The `Db` capability against a real Postgres, when `AYU_DB_TEST_URL` names
 /// one (`postgres://user@host:port/db`; CI runs a service). Rows come back as
 /// JSON keyed by column name, and errors as JSON with a kind and a code.
 #[test]
 fn db_runs_statements_against_postgres() {
-    let Ok(url) = std::env::var("AYU_TEST_POSTGRES") else {
-        eprintln!("skipped: AYU_TEST_POSTGRES is not set");
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
         return;
     };
     let src = format!(

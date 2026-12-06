@@ -10,6 +10,7 @@ cargo run --release -p ayu-bench -- maps words  # some of them
 cargo run --release -p ayu-bench -- --runs 9    # the median of 9 runs each (default 5)
 cargo run --release -p ayu-bench -- --json      # for tools
 cargo run --release -p ayu-bench -- --trace     # built with trace points, as `ayu build` does
+cargo run --release -p ayu-bench -- --compare DIR  # against modules saved with --save DIR (below)
 cargo test -p ayu-bench                         # the programs agree with their Rust versions
 ```
 
@@ -166,10 +167,34 @@ fibers on a few threads of the operating system, with 1 and with 18 of them:
 ## Comparing two versions of the compiler
 
 A change to the compiler is measured against the compiler before it, not only against
-Rust: build `ayu-bench` from both, run them in turn several times, and compare the best
-median of each. Times on a laptop move by a few percent between runs, so a difference
-that small on a program whose Wasm did not change is noise (`ayu build prog.ayu -o
-prog.wasm` from both and `cmp` tells).
+Rust:
+
+```sh
+cargo run --release -p ayu-bench -- --save /tmp/before     # before the change (or on main)
+# ... change the compiler ...
+cargo run --release -p ayu-bench -- --compare /tmp/before  # after it
+```
+
+`--save` writes the Wasm module of each program into the directory. `--compare` builds
+each program again and runs the saved module and the new one in turn (`--runs` times
+each, 5 by default), so that whatever else the machine is doing falls on both. Its output looks like this:
+
+```
+benchmark      before      after   change      bytes   change
+fib          125.3 ms   125.5 ms    +0.1%        419       +0  the same module
+trees         89.0 ms    83.3 ms    -6.4%       1073      +38
+maps          33.1 ms    33.0 ms    -0.3%       4310      +12  within the runs' spread
+```
+
+- `the same module`: the compiler's output did not change, so the difference is the
+  machine's. It shows how much to trust the other rows.
+- `within the runs' spread`: the difference is smaller than the runs of one module
+  differ among themselves (half the range of their middle half).
+- `bytes` is the size of the new module and how it changed.
+- It fails if the two modules return different numbers.
+
+It compares what the compiler generates, on the runtime of the `ayu-bench` that runs it:
+a change to the runtime itself needs two builds of `ayu-bench` run in turn.
 
 To see where a program spends its time, `ayu run prog.ayu --perf-map` writes the map a
 sampling profiler needs to name the functions of the module, the runtime's helpers

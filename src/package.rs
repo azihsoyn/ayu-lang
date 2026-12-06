@@ -41,6 +41,7 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
     };
     let sources = read_all(&sources, Span::default())?;
     loader.package("", "", &sources)?;
+    crate::derived::resolve(&mut loader.items)?;
     crate::budget::check(&loader.items, &loader.deps)?;
     Ok(Program {
         imports: Vec::new(),
@@ -64,6 +65,7 @@ pub fn load_text(src: &str) -> Result<Program, CompileError> {
         items: Vec::new(),
     };
     loader.package("", "", &[(PathBuf::from("<text>"), src.to_string())])?;
+    crate::derived::resolve(&mut loader.items)?;
     Ok(Program {
         imports: Vec::new(),
         items: loader.items,
@@ -354,7 +356,7 @@ fn ayu_files(dir: &Path, at: Span) -> Result<Vec<PathBuf>, CompileError> {
 
 /// Renames an imported package's item, and its constructors, to the names
 /// other packages see.
-fn qualify(item: &mut Item, path: &str) {
+pub(crate) fn qualify(item: &mut Item, path: &str) {
     let name = |public: bool, name: &str| {
         let sep = if public { '.' } else { ':' };
         format!("{path}{sep}{name}")

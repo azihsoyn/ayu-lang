@@ -17,6 +17,7 @@ pub mod db;
 #[cfg(feature = "runner")]
 pub mod dbcheck;
 pub mod derive;
+pub mod derived;
 pub mod diff;
 pub mod effects;
 pub mod endpoints;
@@ -71,8 +72,9 @@ pub fn check(src: &str) -> Result<typeck::TProgram, CompileError> {
 /// see [`check_path`].
 pub fn check_mode(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileError> {
     let tokens = lexer::lex(src)?;
-    let program = parser::parse(tokens, src)?;
+    let mut program = parser::parse(tokens, src)?;
     if program.imports.is_empty() {
+        derived::resolve(&mut program.items)?;
         return check_program(program, mode);
     }
     check_program(package::load_text(src)?, mode)

@@ -9801,3 +9801,281 @@ fn check_db_compares_statements_with_the_database() {
     );
     table("drop table ayu_check_db");
 }
+
+// ------------------------------------------------------- derived structs
+
+/// `struct NewUser = User omit(id)`: a struct whose fields are copied from
+/// another, with `from` to narrow one and a `derives` clause of its own.
+#[test]
+fn derived_structs_copy_the_fields_their_rule_keeps() {
+    let src = r#"
+import "std/json"
+
+struct User derives Json, Show {
+  id: Int
+  @json(name: "mail")
+  email: PII[String]
+  plan: String
+  note: Option[String]
+  created_at: String
+}
+
+struct NewUser = User omit(id, created_at) derives Json
+struct UserCard = User pick(id, plan) derives Json, Eq, Show
+struct UserPatch = User partial derives FromJson, Show
+struct Change = User omit(id, created_at) partial derives FromJson, Show
+struct Brief = User pick(plan, note) partial derives Show
+struct Plan = UserCard pick(plan) derives Eq, Show
+
+struct Paged[T] { items: List[T], total: Int, cursor: String }
+struct Page[T] = Paged[T] pick(items, total) derives Eq, Show
+struct Counts = Paged[Int] omit(cursor) partial derives Show
+
+pub fn main() with Stdio {
+  let u = User { id: 1, email: PII.new("a@x.example"), plan: "pro", note: None, created_at: "today" }
+  print(json.write(NewUser.from(u)))
+  print(json.write(UserCard.from(u)))
+  print("${UserCard.from(u)}")
+  print("${UserCard.from(u) == UserCard { id: 1, plan: "pro" }}")
+  print("${UserPatch.from(u)}")
+  print("${Brief.from(u)}")
+  print("${Plan.from(UserCard.from(u))}")
+  let p: Result[Change, json.Error] = json.read("{\"plan\": \"free\", \"mail\": \"b@x.example\"}")
+  print("${p}")
+  let q: Result[Change, json.Error] = json.read("{}")
+  print("${q}")
+  let page: Page[String] = Page.from(Paged { items: ["a", "b"], total: 2, cursor: "c" })
+  print("${page} ${page == Page { items: ["a", "b"], total: 2 }}")
+  print("${Counts.from(Paged { items: [1], total: 1, cursor: "" })}")
+  // Back to a `User` is a struct literal.
+  let n = NewUser.from(u)
+  let again = User { id: 2, email: n.email, plan: n.plan, note: n.note, created_at: "now" }
+  print("${again}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            r#"{"mail":"a@x.example","plan":"pro","note":null}"#,
+            r#"{"id":1,"plan":"pro"}"#,
+            "UserCard { id: 1, plan: pro }",
+            "true",
+            "UserPatch { id: Some(1), email: Some(***), plan: Some(pro), note: None, created_at: Some(today) }",
+            "Brief { plan: Some(pro), note: None }",
+            "Plan { plan: pro }",
+            "Ok(Change { email: Some(***), plan: Some(free), note: None })",
+            "Ok(Change { email: None, plan: None, note: None })",
+            "Page { items: [a, b], total: 2 } true",
+            "Counts { items: Some([1]), total: Some(1) }",
+            "User { id: 2, email: ***, plan: pro, note: None, created_at: now }",
+        ]
+    );
+    // A derived struct may come before the struct it is derived from.
+    assert_eq!(
+        lines(
+            "struct A = B pick(x) derives Show\nstruct B = C omit(y) derives Show\nstruct C { x: Int, y: Int }\npub fn main() with Stdio { print(\"${A.from(B.from(C { x: 1, y: 2 }))}\") }"
+        ),
+        ["A { x: 1 }"]
+    );
+    // `derives` is not copied: a derived struct has what it says.
+    let e = compile_err(
+        "struct U derives Show { a: Int }\nstruct A = U pick(a)\npub fn main() with Stdio { print(\"${A { a: 1 }}\") }",
+    );
+    assert!(e.contains("it does not implement trait 'Show'"), "{e}");
+    // A derived struct's `derives` checks its fields like any struct's.
+    let e = compile_err(
+        "struct U { s: Secret[String] }\nstruct A = U partial derives Show\npub fn main() {}",
+    );
+    assert!(e.contains("2:30:"), "{e}");
+    // `omit`, `pick` and `partial` are names elsewhere.
+    assert_eq!(
+        call(
+            "pub fn f(omit: Int, pick: Int, partial: Int) -> Int = omit + pick + partial",
+            "f",
+            &[1, 2, 3]
+        ),
+        Some(6)
+    );
+}
+
+/// Each error of a derived struct, where it points.
+#[test]
+fn derived_structs_report_what_they_cannot_copy() {
+    let user = "struct User { id: Int, name: String }\n";
+    for (src, error) in [
+        (
+            "struct A = User\n",
+            "2:16: expected `omit(...)`, `pick(...)` or `partial`",
+        ),
+        (
+            "struct A = User omit(id, id)\n",
+            "2:26: 'id' is named twice",
+        ),
+        (
+            "struct A = User pick(id) omit(name)\n",
+            "2:26: expected `partial`, `derives` or a new line",
+        ),
+        (
+            "struct A = User partial omit(id)\n",
+            "2:25: expected `derives` or a new line",
+        ),
+        (
+            "struct A = User pick(id) { x: Int }\n",
+            "2:26: expected `partial`, `derives` or a new line",
+        ),
+        (
+            "struct A = User pick(nope)\n",
+            "2:22: 'User' has no field 'nope'",
+        ),
+        (
+            "struct A = User omit(id, name)\n",
+            "2:1: 'A' would have no fields: a derived struct keeps at least one field of 'User'",
+        ),
+        (
+            "struct E {}\nstruct A = E partial\n",
+            "3:1: 'A' would have no fields",
+        ),
+        (
+            "struct A = Nope pick(id)\n",
+            "2:12: 'Nope' is not a struct of this program or of a package it imports, so 'A' cannot be derived from it",
+        ),
+        (
+            "struct A = Int pick(id)\n",
+            "2:12: 'Int' is not a struct of this program",
+        ),
+        (
+            "struct A = List[Int] partial\n",
+            "2:12: 'List' is not a struct of this program",
+        ),
+        (
+            "enum E { X }\nstruct A = E partial\n",
+            "3:12: 'E' is an enum: a struct is derived only from a struct",
+        ),
+        (
+            "struct A = User[Int] partial\n",
+            "2:12: type 'User' takes 0 type argument(s), but 1 were given",
+        ),
+        (
+            "struct P[T] { x: T }\nstruct A = P partial\n",
+            "3:12: type 'P' takes 1 type argument(s), but 0 were given",
+        ),
+        (
+            "struct A = A pick(id)\n",
+            "2:1: 'A' is derived from itself: A = A",
+        ),
+        (
+            "struct A = B pick(id)\nstruct B = A pick(id)\n",
+            "2:1: 'A' is derived from itself: A = B = A",
+        ),
+        (
+            "struct A = User pick(id) derives Hash\n",
+            "2:34: cannot derive 'Hash'",
+        ),
+        (
+            "struct A = User pick(id) derives Json\n",
+            "`Json` is the trait of the standard package: to derive it, add `import \"std/json\"`",
+        ),
+        (
+            "@json(strict) struct A = User pick(id)\n",
+            "`@json` is read by `derives Json`, which 'A' does not have",
+        ),
+        (
+            "struct A = User pick(id)\nstruct A { b: Int }\n",
+            "type 'A' is defined twice",
+        ),
+        (
+            "struct A = User pick(id)\nimpl A { fn from(x: Int) -> A = A { id: x } }\n",
+            "3:10: method 'from' is defined twice for type A",
+        ),
+    ] {
+        let e = compile_err(&format!("{user}{src}pub fn main() {{}}"));
+        assert!(e.contains(error), "{src}: {e}");
+    }
+}
+
+/// Across packages a derived struct keeps only what it may see: no private
+/// field, and nothing of an opaque struct. Its own package's keep `private`.
+#[test]
+fn derived_structs_keep_only_what_their_package_may_see() {
+    let root = std::env::temp_dir().join(format!("ayu-derived-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("ayu.toml", "");
+    write(
+        "acct/acct.ayu",
+        "pub enum Plan derives Show { Free, Pro }\nstruct Token derives Show { t: Int }\n\
+         pub struct Account { id: Int, plan: Plan, private hash: String, token: Token }\n\
+         pub opaque struct Admin { id: Int }\nstruct Hidden { x: Int }\n\
+         pub struct View = Account omit(hash) derives Show\n\
+         pub struct Mine = Account pick(id, hash)\n\
+         pub fn account() -> Account = Account { id: 7, plan: Pro, hash: \"h\", token: Token { t: 1 } }\n\
+         pub fn mine() -> Mine = Mine.from(account())\n\
+         pub fn hash(m: Mine) -> String = m.hash\n",
+    );
+    // The main package's own `Plan` and `Token` are not the package's.
+    write(
+        "main.ayu",
+        "import \"acct\"\nenum Plan { Mine }\nstruct Token { u: Int }\n\
+         struct Card = acct.Account pick(id, plan, token) derives Show\n\
+         struct Small = acct.View pick(plan) partial derives Show\n\
+         pub fn main() with Stdio {\n  print(\"${Card.from(acct.account())}\")\n  print(\"${acct.View.from(acct.account())}\")\n  print(\"${Small.from(acct.View.from(acct.account()))}\")\n  print(acct.hash(acct.mine()))\n}\n",
+    );
+    let program = load(&root.join("main.ayu"), ayu::Mode::Build).unwrap();
+    let out: Vec<String> = run(&ayu::generate(&program), "main", &[], false)
+        .unwrap()
+        .1
+        .output
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert_eq!(
+        out,
+        [
+            "Card { id: 7, plan: Pro, token: Token { t: 1 } }",
+            "View { id: 7, plan: Pro, token: Token { t: 1 } }",
+            "Small { plan: Some(Pro) }",
+            "h",
+        ]
+    );
+    for (body, error) in [
+        (
+            "struct C = acct.Account pick(id, hash)",
+            "2:34: 'hash' is a private field of 'acct.Account', hidden outside its package \"acct\"",
+        ),
+        (
+            "struct C = acct.Account omit(id)",
+            "2:1: 'C' would keep 'hash', a private field of 'acct.Account', hidden outside its package \"acct\"; leave it out with `omit(hash)`",
+        ),
+        ("struct C = acct.Account partial", "'C' would keep 'hash'"),
+        (
+            "struct C = acct.Admin pick(id)",
+            "2:17: 'acct.Admin' is opaque: its fields are hidden outside its package \"acct\", so no struct can be derived from it there",
+        ),
+        (
+            "struct C = acct.Hidden pick(x)",
+            "'acct.Hidden' is not a struct of this program or of a package it imports, so 'C' cannot be derived from it ('Hidden' is not `pub` in the package \"acct\")",
+        ),
+        (
+            "fn f(m: acct.Mine) -> String = m.hash",
+            "field 'hash' of 'acct.Mine' is private outside its package \"acct\"",
+        ),
+        (
+            "fn f() -> acct.Mine = acct.Mine { id: 1, hash: \"x\" }",
+            "its field 'hash' is private",
+        ),
+    ] {
+        write(
+            "main.ayu",
+            &format!("import \"acct\"\n{body}\npub fn main() {{}}\n"),
+        );
+        let Err(e) = load(&root.join("main.ayu"), ayu::Mode::Build) else {
+            panic!("{body}: expected an error")
+        };
+        assert!(e.contains(error), "{body}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

@@ -39,6 +39,7 @@ trait Score {
 }
 
 struct Card derives Eq, Ord, Show { rank: Int, suit: String }
+struct Rank = Card pick(rank) partial derives Show
 
 impl Score for Card {
   fn points(self) -> Int = self.rank

@@ -1,0 +1,58 @@
+// Derived structs
+//
+// A table's row, the values an `insert` takes, the few fields a list shows
+// and a change that may leave any field out are four types with the same
+// fields, give or take. Writing each out by hand lets them drift apart; one
+// type for all four lets an `id` be made up or a field be forgotten.
+//
+// A derived struct is declared as some fields of another: `omit(...)` keeps
+// every field but those, `pick(...)` only those, and `partial` makes each
+// field an `Option` (after `omit` or `pick`, too). The compiler copies the
+// fields with their types and their `@json`, `private` and `PII`. It is still
+// a struct with a name of its own: a `NewUser` is not a `User`.
+//
+// Its `derives` clause is its own, as for any struct, so a type read from a
+// request can derive only `FromJson`. `UserCard.from(user)` makes one from a
+// `User`; going back needs the fields it left out, so it is a struct literal.
+
+import "std/json"
+
+struct User derives Json, Show {
+  id: Int
+  @json(name: "mail")
+  email: PII[String]
+  plan: String
+  created_at: String
+}
+
+struct NewUser = User omit(id, created_at) derives Json
+struct UserCard = User pick(id, plan) derives Json, Eq, Show
+struct UserPatch = User omit(id, created_at) partial derives FromJson, Show
+
+fn apply(user: User, patch: UserPatch) -> User = User {
+  id: user.id
+  email: patch.email.unwrap_or(user.email)
+  plan: patch.plan.unwrap_or(user.plan)
+  created_at: user.created_at
+}
+
+pub fn main() with Stdio {
+  let user = User { id: 1, email: PII.new("ayu@example.com"), plan: "free", created_at: "2026-12-06" }
+  print(json.write(NewUser.from(user)))
+  print(json.write(UserCard.from(user)))
+
+  match json.read("{\"plan\": \"pro\"}") {
+    Ok(patch) => print("${apply(user, patch)}")
+    Err(e) => print("not read: ${e}")
+  }
+}
+
+test "a card has the user's id and plan" {
+  let user = User { id: 7, email: PII.new("a@example.com"), plan: "pro", created_at: "" }
+  assert_eq(UserCard.from(user), UserCard { id: 7, plan: "pro" })
+}
+
+test "a patch may leave every field out" {
+  let patch: Result[UserPatch, json.Error] = json.read("{}")
+  assert(patch.is_ok())
+}

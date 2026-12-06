@@ -122,6 +122,18 @@
           }
         },
         {
+          "comment": "A derived struct's rule: `struct NewUser = User omit(id) partial`",
+          "match": "\\b([A-Z][A-Za-z0-9_]*(?:\\[[^\\]\\n]*\\])?)\\s+(omit|pick|partial)\\b",
+          "captures": {
+            "1": { "patterns": [{ "include": "#types" }] },
+            "2": { "name": "keyword.other.$2.ayu" }
+          }
+        },
+        {
+          "match": "\\)\\s*(partial)\\b",
+          "captures": { "1": { "name": "keyword.other.partial.ayu" } }
+        },
+        {
           "match": "\\b(let|var)\\s+([a-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "keyword.other.$1.ayu" },

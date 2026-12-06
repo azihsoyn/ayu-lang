@@ -43,10 +43,21 @@ test "types and impls" {
   assert_eq(
     tree("struct P[T] derives Eq { x: T }"),
     [
-      "(struct@1:1 P false [T] [Eq@1:21] [(x@1:26 (named@1:29 T []) [])] [])",
+      "(struct@1:1 P false [T] [Eq@1:21] [(x@1:26 (named@1:29 T []) [])] [] _)",
       "(impl@1:21 [T] [[Eq@1:21[]]] Eq@1:21[] (named@1:21 P [(named@1:21 T [])]))",
       "(fn@1:21 P.eq (owner@1:21 (named@1:21 P [(named@1:21 T [])]) Eq@1:21 eq true false) false [T] [[Eq@1:21[]]] [] [(self@1:21 (named@1:21 P [(named@1:21 T [])])) (other@1:21 (named@1:21 P [(named@1:21 T [])]))] (named@1:21 Bool []) [] [] _ [] (==@1:21 (field@1:21 (var@1:21 self) x) (field@1:21 (var@1:21 other) x)))",
     ].join("\n"),
   )
   assert_eq(tree("struct P { x: Int } derives Eq"), "error 1:21: expected 'fn', 'struct', 'enum', 'trait', 'impl' or 'test', found 'derives'")
+}
+
+test "derived structs" {
+  // The source and the rule; the fields and the derived impls come once
+  // every package is loaded (`selfhost/typeck/derived.ayu`).
+  assert_eq(
+    tree("struct P[T] = Q[T] omit(a, b) partial derives Eq"),
+    "(struct@1:1 P false [T] [Eq@1:47] [] [] (from (named@1:15 Q [(named@1:17 T [])]) (omit [a@1:25 b@1:28]) true))",
+  )
+  assert_eq(tree("struct P = Q pick(a, a)"), "error 1:22: 'a' is named twice")
+  assert_eq(tree("struct P = Q"), "error 1:13: expected `omit(...)`, `pick(...)` or `partial`, found end of line (or ';')")
 }

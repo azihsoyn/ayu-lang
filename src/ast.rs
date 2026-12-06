@@ -162,7 +162,34 @@ pub struct StructDecl {
     pub derives: Vec<(String, Span)>,
     pub fields: Vec<Field>,
     pub attrs: Vec<Attribute>,
+    /// For `struct NewUser = User omit(id)`: where its fields come from. The
+    /// parser leaves `fields` empty; `crate::derived` fills them in once
+    /// every package is loaded, and then sets this to `None`.
+    pub derivation: Option<Derivation>,
     pub span: Span,
+}
+
+/// `= User omit(id, created_at) partial`: a struct whose fields are copied
+/// from another struct (SPEC §4, derived structs).
+#[derive(Debug, Clone)]
+pub struct Derivation {
+    /// The struct the fields come from, with its type arguments: `Paged[T]`.
+    pub source: TypeExpr,
+    /// Which of its fields are kept.
+    pub selection: Selection,
+    /// `partial`: each field kept becomes an `Option`.
+    pub partial: bool,
+}
+
+/// Which fields of the source a derived struct keeps.
+#[derive(Debug, Clone)]
+pub enum Selection {
+    /// Every field: `struct Patch = User partial`.
+    All,
+    /// `omit(id, created_at)`: every field but these.
+    Omit(Vec<(String, Span)>),
+    /// `pick(id, plan)`: only these.
+    Pick(Vec<(String, Span)>),
 }
 
 #[derive(Debug, Clone)]

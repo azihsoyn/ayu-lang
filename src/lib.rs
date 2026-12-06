@@ -332,9 +332,16 @@ fn rename_types(item: &mut ast::Item, to: &std::collections::HashMap<String, Str
         }
     }
     fn pattern(p: &mut ast::Pattern, to: &std::collections::HashMap<String, String>) {
-        if let PatternKind::Ctor(n, subs) = &mut p.kind {
-            name(n, to);
-            subs.iter_mut().for_each(|s| pattern(s, to));
+        match &mut p.kind {
+            PatternKind::Ctor(n, subs) => {
+                name(n, to);
+                subs.iter_mut().for_each(|s| pattern(s, to));
+            }
+            PatternKind::Struct(n, fields) => {
+                name(n, to);
+                fields.iter_mut().for_each(|(_, s, _)| pattern(s, to));
+            }
+            _ => {}
         }
     }
     fn expr(e: &mut ast::Expr, to: &std::collections::HashMap<String, String>) {
@@ -424,9 +431,16 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
         }
     }
     fn pattern(p: &ast::Pattern, names: &mut std::collections::HashSet<String>) {
-        if let ast::PatternKind::Ctor(n, args) = &p.kind {
-            names.insert(n.clone());
-            args.iter().for_each(|a| pattern(a, names));
+        match &p.kind {
+            ast::PatternKind::Ctor(n, args) => {
+                names.insert(n.clone());
+                args.iter().for_each(|a| pattern(a, names));
+            }
+            ast::PatternKind::Struct(n, fields) => {
+                names.insert(n.clone());
+                fields.iter().for_each(|(_, a, _)| pattern(a, names));
+            }
+            _ => {}
         }
     }
     fn block(b: &ast::Block, names: &mut std::collections::HashSet<String>) {

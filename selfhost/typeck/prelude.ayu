@@ -217,6 +217,7 @@ fn opt_ty_refs(t: Option[parser.TypeExpr], acc: Map[String, Bool]) -> Map[String
 
 fn pattern_refs(p: parser.Pattern, acc: Map[String, Bool]) -> Map[String, Bool] = match p.kind {
   parser.PCtor(n, subs) => subs.fold(add(acc, n), fn(a: Map[String, Bool], s: parser.Pattern) -> Map[String, Bool] { pattern_refs(s, a) }),
+  parser.PStruct(n, fields) => fields.fold(add(acc, n), fn(a: Map[String, Bool], f: parser.FieldPat) -> Map[String, Bool] { pattern_refs(f.pat, a) }),
   _ => acc,
 }
 
@@ -422,6 +423,10 @@ fn rename_pattern(p: parser.Pattern, to: Map[String, String]) -> parser.Pattern 
   parser.PCtor(n, subs) => {
     let kind = parser.PCtor(rename(n, to), subs.map(fn(s: parser.Pattern) -> parser.Pattern { rename_pattern(s, to) }))
     parser.Pattern { kind: kind, span: p.span }
+  },
+  parser.PStruct(n, fields) => {
+    let each = fn(f: parser.FieldPat) -> parser.FieldPat { parser.FieldPat { name: f.name, pat: rename_pattern(f.pat, to), span: f.span } }
+    parser.Pattern { kind: parser.PStruct(rename(n, to), fields.map(each)), span: p.span }
   },
   _ => p,
 }

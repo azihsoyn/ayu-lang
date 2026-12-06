@@ -2287,7 +2287,11 @@ fn pattern(c: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
     lexer.Lower(name) => match package_prefix(c, i) {
       Some((path, j)) => {
         let (n, k) = upper(c, j, "a constructor from the package ${quote(path)}")?
-        let (kind, k2) = ctor_pattern(c, k, "${path}.${n}")?
+        let (kind, k2) = if punct(c, k, "{") {
+          struct_pattern(c, k, "${path}.${n}")?
+        } else {
+          ctor_pattern(c, k, "${path}.${n}")?
+        }
         done(kind, k2)
       },
       None => {
@@ -2299,7 +2303,11 @@ fn pattern(c: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
     lexer.Text(text) => done(PStr(text), i + 1),
     lexer.Ch(ch) => done(PChar(ch), i + 1),
     lexer.Upper(name) => {
-      let (kind, j) = ctor_pattern(c, i + 1, name)?
+      let (kind, j) = if punct(c, i + 1, "{") {
+        struct_pattern(c, i + 1, name)?
+      } else {
+        ctor_pattern(c, i + 1, name)?
+      }
       done(kind, j)
     },
     lexer.Punct(p) => if p == "-" {
@@ -2353,3 +2361,36 @@ fn ctor_pattern(c: Cx, i: Int, name: String) -> Result[(PatternKind, Int), Parse
   j = expect(c, j, ")", "')'")?
   Ok((PCtor(name, subs.to_list()), j))
 }
+
+// `Name { a, b: p }`, at the `{`: a struct's fields, each written alone
+// (bound to a variable of its name) or with a pattern after a `:`.
+fn struct_pattern(c: Cx, i: Int, name: String) -> Result[(PatternKind, Int), ParseError] {
+  var j = skip_separators(c, expect(c, i, "{", "'{'")?)
+  var fields: Array[FieldPat] = Array.new()
+  while !punct(c, j, "}") {
+    if punct(c, j, "..") {
+      return fail(span(c, j), rest_pattern())
+    }
+    let fs = span(c, j)
+    let (field, k) = lower(c, j, "a field name")?
+    j = k
+    var pat = Pattern { kind: PBind(field), span: fs }
+    if punct(c, j, ":") {
+      let (p, k2) = pattern(c, j + 1)?
+      pat = p
+      j = k2
+    } else if c.packages.get(field).is_some() {
+      return fail(fs, "'${field}' is an imported package; bind the field to another name, as in `${field}: v`")
+    }
+    fields = fields.push(FieldPat { name: field, pat: pat, span: fs })
+    if !ends_element(c, j) {
+      return unexpected(c, j, "',' or '}'")
+    }
+    j = skip_separators(c, j)
+  }
+  Ok((PStruct(name, fields.to_list()), j + 1))
+}
+
+// Why a struct pattern has no `..` for the fields it does not name.
+fn rest_pattern() -> String =
+  "a struct pattern names every field, so that a field added to the struct is an error here rather than ignored: there is no `..`; name every field, with `f: _` for one left out on purpose"

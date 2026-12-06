@@ -138,6 +138,10 @@ fn dump_pattern(p: Pattern) -> String {
     PBool(b) => "(bool${a} ${b})",
     PStr(s) => "(str${a} ${text(s)})",
     PCtor(n, subs) => "(ctor${a} ${n} ${list(subs, dump_pattern)})",
+    PStruct(n, fields) => {
+      let shown = list(fields, fn(f: FieldPat) -> String { "(${f.name}${at(f.span)} ${dump_pattern(f.pat)})" })
+      "(struct${a} ${n} ${shown})"
+    },
   }
 }
 

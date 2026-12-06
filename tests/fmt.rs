@@ -178,3 +178,11 @@ fn formats_derived_structs() {
     assert_eq!(format(src).unwrap(), want);
     assert_eq!(format(want).unwrap(), want);
 }
+
+#[test]
+fn formats_struct_patterns() {
+    let src = "fn f(p: Patch) -> Int {\n  let Patch{plan,email :_}=p\n  match p {\n    Patch {plan:Some( n ),\n    email} => n\n    db.Row{ id , value:(a,_) } => a\n  }\n}\n";
+    let want = "fn f(p: Patch) -> Int {\n  let Patch { plan, email: _ } = p\n  match p {\n    Patch {\n      plan: Some(n),\n      email\n    } => n\n    db.Row { id, value: (a, _) } => a\n  }\n}\n";
+    assert_eq!(format(src).unwrap(), want);
+    assert_eq!(format(want).unwrap(), want);
+}

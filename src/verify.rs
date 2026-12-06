@@ -1485,9 +1485,13 @@ impl<'p> Cx<'p> {
                 let Some(sort) = sort else {
                     return Err("values of this type".into());
                 };
-                let ctor = format!("{sort}_{tag}");
-                let mut cond = format!("((_ is {ctor}) {s})");
-                let n = self.arity(ty, Some(*tag), fields.len());
+                let ctor = format!("{sort}_{}", tag.unwrap_or(0));
+                // A struct has one constructor, which every value has.
+                let mut cond = match tag {
+                    Some(_) => format!("((_ is {ctor}) {s})"),
+                    None => "true".to_string(),
+                };
+                let n = self.arity(ty, *tag, fields.len());
                 for (i, (fp, fty)) in fields[..n].iter().enumerate() {
                     let c = self.pattern(fp, &format!("({ctor}_{i} {s})"), *fty)?;
                     cond = and(&cond, &c);

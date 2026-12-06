@@ -2919,10 +2919,16 @@ impl Ctx<'_> {
 
     /// Binds the fields of the scrutinee in local `scrut`, as for
     /// [`Self::release_scrutinee`]: a field bound to a variable directly is
-    /// not given a reference yet.
-    fn bind_moving(&self, s: &mut InstructionSink<'_>, fields: &[(TPat, Ty)], scrut: u32) {
+    /// not given a reference yet. The fields start at `base` in the object.
+    fn bind_moving(
+        &self,
+        s: &mut InstructionSink<'_>,
+        base: u32,
+        fields: &[(TPat, Ty)],
+        scrut: u32,
+    ) {
         for (i, (sub, fty)) in fields.iter().enumerate() {
-            let offset = ENUM_HEADER + SLOT * i as u32;
+            let offset = base + SLOT * i as u32;
             match sub {
                 TPat::Bind(l) if self.vt(*fty).is_some() => {
                     self.value(s, scrut, &[offset], *fty);
@@ -2945,6 +2951,7 @@ impl Ctx<'_> {
         &self,
         s: &mut InstructionSink<'_>,
         scrut: u32,
+        base: u32,
         fields: &[(TPat, Ty)],
         token: Option<u32>,
     ) {
@@ -2961,7 +2968,7 @@ impl Ctx<'_> {
         for (i, (sub, ty)) in fields.iter().enumerate() {
             if self.managed(*ty) && !matches!(sub, TPat::Bind(_)) {
                 s.local_get(w);
-                self.load(s, *ty, ENUM_HEADER + SLOT * i as u32);
+                self.load(s, *ty, base + SLOT * i as u32);
                 self.drop_value(s, *ty);
             }
         }
@@ -4011,11 +4018,13 @@ impl Ctx<'_> {
                     // scrutinee apart (with no guard, which could still send
                     // it to the next arm) releases it right away.
                     let special = match &arm.pat {
-                        TPat::Ctor { fields, .. } if owned && arm.guard.is_none() => Some(fields),
+                        TPat::Ctor { tag, fields } if owned && arm.guard.is_none() => {
+                            Some((TPat::field_base(*tag), fields))
+                        }
                         _ => None,
                     };
                     match special {
-                        Some(fields) => self.bind_moving(s, fields, *local),
+                        Some((base, fields)) => self.bind_moving(s, base, fields, *local),
                         None => self.bind(s, &arm.pat, *local, &mut Vec::new(), scrut.ty),
                     }
                     if self.why.is_some() {
@@ -4033,8 +4042,8 @@ impl Ctx<'_> {
                         (Some(t), Some(_)) => Some(*t),
                         _ => None,
                     };
-                    if let Some(fields) = special {
-                        self.release_scrutinee(s, *local, fields, token);
+                    if let Some((base, fields)) = special {
+                        self.release_scrutinee(s, *local, base, fields, token);
                     }
                     match (reuse, crate::perceus::reuse_size(arm), &arm.pat) {
                         (Some(token), Some(n), TPat::Ctor { fields, .. }) if self.rc.is_some() => {
@@ -4992,15 +5001,24 @@ impl Ctx<'_> {
                 }
             }
             TPat::Ctor { tag, fields } => {
-                self.value(s, local, path, ty);
-                s.i32_load(mem(0, 2)).i32_const(*tag).i32_eq();
+                match tag {
+                    Some(tag) => {
+                        self.value(s, local, path, ty);
+                        s.i32_load(mem(0, 2)).i32_const(*tag).i32_eq();
+                    }
+                    // A struct: only its fields can fail to match.
+                    None => {
+                        s.i32_const(1);
+                    }
+                }
+                let base = TPat::field_base(*tag);
                 for (i, (sub, fty)) in fields.iter().enumerate() {
                     if sub.is_irrefutable() {
                         continue;
                     }
                     // Only look inside the fields once the tag is known to match.
                     s.if_(BlockType::Result(ValType::I32));
-                    path.push(ENUM_HEADER + SLOT * i as u32);
+                    path.push(base + SLOT * i as u32);
                     self.test(s, sub, local, path, *fty);
                     path.pop();
                     s.else_().i32_const(0).end();
@@ -5030,9 +5048,10 @@ impl Ctx<'_> {
                     s.local_set(self.local(*l));
                 }
             }
-            TPat::Ctor { fields, .. } => {
+            TPat::Ctor { tag, fields } => {
+                let base = TPat::field_base(*tag);
                 for (i, (sub, fty)) in fields.iter().enumerate() {
-                    path.push(ENUM_HEADER + SLOT * i as u32);
+                    path.push(base + SLOT * i as u32);
                     self.bind(s, sub, local, path, *fty);
                     path.pop();
                 }

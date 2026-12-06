@@ -521,9 +521,14 @@ fn add_reuse(e: &mut TExpr, next: &mut u32, added: &mut usize) {
 
 /// The number of fields of the constructor an arm takes apart, if its body
 /// builds a constructor value with as many (the same size of object). A
-/// constructor without fields is a static object, which nothing reuses.
+/// constructor without fields is a static object, which nothing reuses, and
+/// a struct's object has no tag, so it is not the size of a constructor's.
 pub fn reuse_size(arm: &crate::typeck::TArm) -> Option<usize> {
-    let TPat::Ctor { fields, .. } = &arm.pat else {
+    let TPat::Ctor {
+        tag: Some(_),
+        fields,
+    } = &arm.pat
+    else {
         return None;
     };
     let n = fields.len();

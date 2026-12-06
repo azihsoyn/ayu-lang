@@ -1063,14 +1063,22 @@ pub enum TPat {
     Char(u32),
     Bool(bool),
     Str(String),
-    /// An enum variant. Each field pattern comes with the field's type.
+    /// An enum variant (`tag` is its index), or a struct (no tag), as in
+    /// [`TExprKind::Alloc`]. Each field pattern comes with the field's type;
+    /// a struct's are all there, in the order the struct declares them.
     Ctor {
-        tag: i32,
+        tag: Option<i32>,
         fields: Vec<(TPat, Ty)>,
     },
 }
 
 impl TPat {
+    /// Where the fields of a constructor pattern's object start: after an
+    /// enum's tag, or at the start of a struct.
+    pub fn field_base(tag: Option<i32>) -> u32 {
+        if tag.is_some() { ENUM_HEADER } else { 0 }
+    }
+
     pub fn is_irrefutable(&self) -> bool {
         matches!(self, TPat::Wild | TPat::Bind(_))
     }
@@ -3969,13 +3977,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             match &p.kind {
                 PatternKind::Wild | PatternKind::Bind(_) => true,
                 PatternKind::Ctor(name, subs) => is_tuple(name) && subs.iter().all(irrefutable),
+                PatternKind::Struct(_, fields) => fields.iter().all(|(_, p, _)| irrefutable(p)),
                 _ => false,
             }
         }
         if !irrefutable(pat) {
             return self.err(
                 pat.span,
-                "a `for` pattern must match every element: a name, `_`, or a tuple of those; match on the element in the body instead",
+                "a `for` pattern must match every element: a name, `_`, or a tuple or struct pattern of those; match on the element in the body instead",
             );
         }
         let value = self.expr(iter)?;
@@ -6972,10 +6981,120 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     self.companion_field(&mut fields, span);
                 }
                 TPat::Ctor {
-                    tag: vi as i32,
+                    tag: Some(vi as i32),
                     fields,
                 }
             }
+            PatternKind::Struct(name, pats) => self.struct_pattern(name, pats, ty, span)?,
+        })
+    }
+
+    /// `Name { a, b: p }`: every field of the struct is named once, so that
+    /// a field the struct gains (a derived struct's, from its source) is an
+    /// error here and not ignored.
+    fn struct_pattern(
+        &mut self,
+        name: &str,
+        pats: &[(String, Pattern, Span)],
+        ty: Ty,
+        span: Span,
+    ) -> Result<TPat, CompileError> {
+        let adt = match find(&self.g.type_names, &self.decl.package, name) {
+            Some(&i) if matches!(self.g.adts[i].kind, AdtKind::Struct { .. }) => i,
+            _ if find(&self.g.ctors, &self.decl.package, name).is_some() => {
+                return self.err(
+                    span,
+                    format!("'{name}' is not a struct; a constructor's fields are matched in parentheses, as in `{name}(x)`"),
+                );
+            }
+            Some(_) => {
+                return self.err(span, format!("'{name}' is not a struct"));
+            }
+            None => {
+                let why = hidden(name, |n| self.g.type_names.contains_key(n));
+                return self.err(span, format!("unknown struct '{name}'{why}"));
+            }
+        };
+        if let Some(ins) = self.foreign_insides(adt) {
+            let why = if ins.opaque {
+                "it is opaque, so its fields are hidden".to_string()
+            } else {
+                format!("its field '{}' is private", ins.private[0])
+            };
+            return self.err(
+                span,
+                format!("'{name}' cannot be taken apart outside its package {:?}: {why}; use its methods", ins.package),
+            );
+        }
+        let (targs, cty) = self.instantiate_adt(adt);
+        if !self.unify(ty, cty) {
+            let t = self.name(ty);
+            return self.err(
+                span,
+                format!("a pattern for the struct '{name}', but the value has type {t}"),
+            );
+        }
+        let AdtKind::Struct { fields } = &self.g.adts[adt].kind else {
+            unreachable!()
+        };
+        let fields: Vec<(String, Ty)> = fields
+            .clone()
+            .into_iter()
+            .map(|(n, t)| (n, self.types.subst(t, &targs)))
+            .collect();
+        let mut named = vec![false; fields.len()];
+        for (fname, _, fspan) in pats {
+            let Some(i) = fields.iter().position(|(n, _)| n == fname) else {
+                let names: Vec<&str> = fields.iter().map(|(n, _)| n.as_str()).collect();
+                return self.err(
+                    *fspan,
+                    format!(
+                        "struct '{name}' has no field '{fname}'; its fields are {}",
+                        names.join(", ")
+                    ),
+                );
+            };
+            if named[i] {
+                return self.err(
+                    *fspan,
+                    format!("field '{fname}' is named twice in this pattern"),
+                );
+            }
+            named[i] = true;
+        }
+        let missing: Vec<&str> = fields
+            .iter()
+            .zip(&named)
+            .filter(|(_, named)| !**named)
+            .map(|((n, _), _)| n.as_str())
+            .collect();
+        if !missing.is_empty() {
+            let what = match missing.as_slice() {
+                [one] => format!("field '{one}'"),
+                many => format!("fields '{}'", many.join("', '")),
+            };
+            let fill: Vec<String> = missing.iter().map(|n| format!("{n}: _")).collect();
+            return self.err(
+                span,
+                format!(
+                    "this pattern for '{name}' does not name its {what}: a struct pattern names every field; write `{}` for one left out on purpose",
+                    fill.join(", ")
+                ),
+            );
+        }
+        // In the order they are written, so variables are bound in that order.
+        let mut subs: Vec<Option<(TPat, Ty)>> = (0..fields.len()).map(|_| None).collect();
+        for (fname, pat, _) in pats {
+            let i = fields
+                .iter()
+                .position(|(n, _)| n == fname)
+                .expect("a field");
+            let fty = fields[i].1;
+            subs[i] = Some((self.pattern(pat, fty)?, fty));
+        }
+        Ok(TPat::Ctor {
+            tag: None,
+            fields: subs.into_iter().map(|f| f.expect("every field")).collect(),
         })
     }
 
@@ -7036,12 +7155,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .map(|v| Witness::Ctor(*a, v, None))
                     .collect(),
             )
+        } else if let TyKind::Adt(a, _) = self.types.kind(ty)
+            && let AdtKind::Struct { .. } = &self.g.adts[*a].kind
+            && rows
+                .iter()
+                .any(|r| matches!(r[0], TPat::Ctor { tag: None, .. }))
+        {
+            // A struct has one constructor, which a struct pattern names.
+            Some(vec![Witness::Ctor(*a, 0, None)])
         } else {
             None
         };
         let head = |p: &TPat, w: &Witness| match (p, w) {
             (TPat::Bool(b), Witness::Bool(x)) => b == x,
-            (TPat::Ctor { tag, .. }, Witness::Ctor(_, v, _)) => *tag == *v as i32,
+            (TPat::Ctor { tag, .. }, Witness::Ctor(_, v, _)) => tag.unwrap_or(0) == *v as i32,
             _ => false,
         };
         let complete = signature
@@ -7120,6 +7247,26 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             Witness::Any => "_".to_string(),
             Witness::Bool(b) => b.to_string(),
             Witness::Ctor(a, v, fields) => {
+                if let AdtKind::Struct { fields: names } = &self.g.adts[*a].kind {
+                    // `Patch { plan: None, email: _ }`
+                    let parts: Vec<String> = names
+                        .iter()
+                        .enumerate()
+                        .map(|(i, (n, _))| {
+                            let w = fields
+                                .as_ref()
+                                .and_then(|fs| fs.get(i))
+                                .map_or_else(|| "_".to_string(), |w| self.show_witness(w));
+                            format!("{n}: {w}")
+                        })
+                        .collect();
+                    let name = prelude_name(&self.g.adts[*a].name);
+                    return if parts.is_empty() {
+                        format!("{name} {{}}")
+                    } else {
+                        format!("{name} {{ {} }}", parts.join(", "))
+                    };
+                }
                 let AdtKind::Enum { variants } = &self.g.adts[*a].kind else {
                     unreachable!("a witness constructor is an enum variant")
                 };

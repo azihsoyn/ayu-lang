@@ -505,6 +505,12 @@ fn dump_pattern(p: &Pattern) -> String {
         PatternKind::Bool(b) => format!("(bool{a} {b})"),
         PatternKind::Str(s) => format!("(str{a} {})", text(s)),
         PatternKind::Ctor(n, subs) => format!("(ctor{a} {n} {})", list(subs, dump_pattern)),
+        PatternKind::Struct(n, fields) => {
+            let shown = list(fields, |(f, p, s)| {
+                format!("({f}{} {})", at(*s), dump_pattern(p))
+            });
+            format!("(struct{a} {n} {shown})")
+        }
     }
 }
 
@@ -703,6 +709,18 @@ fn parser_agrees_on_edge_cases() {
         "fn f() = match x { 1 => 2 3 }",
         "fn f() = match x { - a => 1 }",
         "fn f() = match x { 1 + 2 => 1 }",
+        // struct patterns
+        "fn f() = match x { P { a, b: Some(c), d: Q { e: _ } } => 1, Some(P {}) => 2 }",
+        "fn f() {\n  let P { a, b: (c, d) } = x\n  for Q {\n    e\n    f: _\n  } in xs { e }\n}",
+        "import \"db\"\nfn f(db.Row { id, value: v }: db.Row, P { a }: P) = fn(Q { b }: Q) { b }",
+        "fn f() = match x { P { a, .. } => 1 }",
+        "fn f() = match x { P { .. } => 1 }",
+        "fn f() = match x { P { a b } => 1 }",
+        "fn f() = match x { P { 1 } => 1 }",
+        "fn f() = match x { P { a: } => 1 }",
+        "import \"db\"\nfn f() = match x { P { db } => 1 }",
+        "import \"db\"\nfn f() = match x { P { db: d } => d }",
+        "fn f() = match x { P[Int] { a } => 1 }",
         "fn f() = while i < n invariant i >= 0\n  decreases n - i\n{ i = i + 1 }",
         "fn f() = while P { x } {}",
         "fn f() { for (a, _) in P { x } { continue }; break }",
@@ -1007,6 +1025,7 @@ fn prelude_agrees_on_edge_cases() {
         "enum Range { Empty, Span(Int, Int) }\nfn main() = for i in 0..3 {}",
         "enum List[T] { Nil, Cons(T, List[T]) }\nfn f(xs: List[Int]) = xs",
         "struct Map { x: Int }",
+        "struct Map { x: Int }\nfn f(m: Map, r: Range) = match (m, r) { (Map { x }, Range { start, end: _ }) => x + start }",
         "enum Option2 { Cons }",
         "struct Tuple2 { a: Int }",
         // a function of the prelude's name: the prelude's is left out, and

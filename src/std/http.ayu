@@ -685,6 +685,7 @@ fn reason(status: Int) -> String = match status {
   404 => "Not Found"
   405 => "Method Not Allowed"
   409 => "Conflict"
+  408 => "Request Timeout"
   411 => "Length Required"
   413 => "Content Too Large"
   415 => "Unsupported Media Type"
@@ -722,20 +723,59 @@ pub struct Server {
   port: Int
   // How many connections it takes before it stops; 0 is no such number.
   stop_after: Int
+  limits: Limits
+}
+
+// How long a server waits, in milliseconds; 0 is without limit.
+struct Limits {
+  // For a request's head, from the connection's start.
+  head_ms: Int
+  // For its body, from the head's end.
+  body_ms: Int
+  // For the response to be taken.
+  write_ms: Int
 }
 
 // A server on port 8080 of this machine alone.
-pub fn server() -> Server = Server { host: "127.0.0.1", port: 8080, stop_after: 0 }
+// It waits 10 seconds for a request's head, 30 for its body, and 30 for the
+// response to be taken: a server without such limits is held by whoever
+// sends slowly.
+pub fn server() -> Server = Server {
+  host: "127.0.0.1",
+  port: 8080,
+  stop_after: 0,
+  limits: Limits { head_ms: 10000, body_ms: 30000, write_ms: 30000 },
+}
 
 impl Server {
   // On an address of this machine and a port: `"0.0.0.0"` is every address
   // it has, which is what a container needs to be reached from outside.
-  pub fn on(self, host: String, port: Int) -> Server = Server { host: host, port: port, stop_after: self.stop_after }
+  pub fn on(self, host: String, port: Int) -> Server = Server { host: host, port: port, stop_after: self.stop_after, limits: self.limits }
 
   // Stopping once that many connections were taken: for a test.
   pub fn stop_after(self, connections: Int) -> Server
     requires connections > 0
-    = Server { host: self.host, port: self.port, stop_after: connections }
+    = Server { host: self.host, port: self.port, stop_after: connections, limits: self.limits }
+
+  // How long a request's head may take to come, from the connection's start:
+  // one that takes longer is answered 408 and closed. 0 is without limit.
+  pub fn head_timeout_ms(self, ms: Int) -> Server
+    requires ms >= 0
+    = self.limited(Limits { head_ms: ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms })
+
+  // How long a request's body may take to come, from its head's end: one
+  // that takes longer is answered 408 and closed. 0 is without limit.
+  pub fn body_timeout_ms(self, ms: Int) -> Server
+    requires ms >= 0
+    = self.limited(Limits { head_ms: self.limits.head_ms, body_ms: ms, write_ms: self.limits.write_ms })
+
+  // How long the response may take to be taken: the connection of one who
+  // does not read is closed then. 0 is without limit.
+  pub fn write_timeout_ms(self, ms: Int) -> Server
+    requires ms >= 0
+    = self.limited(Limits { head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: ms })
+
+  fn limited(self, limits: Limits) -> Server = Server { host: self.host, port: self.port, stop_after: self.stop_after, limits: limits }
 
   // Serves, as `http.serve` does.
   pub fn run[e](self, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
@@ -757,7 +797,7 @@ impl Server {
     while listener.is_open() {
       match listener.accept() {
         Ok(conn) => {
-          spawn answer(conn, handle, on_failure)
+          spawn answer(conn, self.limits, handle, on_failure)
           taken = taken + 1
           if taken == self.stop_after {
             listener.close()
@@ -777,13 +817,16 @@ fn failure() -> Response = text(500, "internal server error\n")
 // connection that breaks ends only its own task.
 fn answer[e](
   conn: Conn,
+  limits: Limits,
   handle: fn(Request) -> Response with e,
   on_failure: fn(Request, String) -> Response with e,
 ) with Net, Spawn, e {
-  let res = match receive(conn) {
+  let res = match receive(conn, limits) {
     Ok(req) => guarded(req, handle, on_failure)
     Err(refused) => refused
   }
+  // (A deadline that passed fails every write after it: this one replaces it.)
+  conn.set_deadline(limits.write_ms)
   let _ = conn.write_bytes(render(res))
   conn.close()
 }
@@ -817,14 +860,15 @@ fn handled_failure[e](req: Request, why: String, on_failure: fn(Request, String)
   on_failure(req, why)
 
 // Reads one request: its head, then as much body as `Content-Length` says.
-fn receive(conn: Conn) -> Result[Request, Response] with Net {
+fn receive(conn: Conn, limits: Limits) -> Result[Request, Response] with Net {
   var all = Bytes.new()
   var head_end = -1
-  // The head, up to its blank line.
+  // The head, up to its blank line, all of it within its time.
+  conn.set_deadline(limits.head_ms)
   while head_end < 0 {
     let chunk = match conn.read_bytes() {
       Ok(c) => c
-      Err(_) => Bytes.new()
+      Err(why) => if too_late(why) { return Err(text(408, "the request's head took too long\n")) } else { Bytes.new() }
     }
     if chunk.len() == 0 {
       return Err(text(400, "bad request: the connection closed before the head ended\n"))
@@ -859,11 +903,12 @@ fn receive(conn: Conn) -> Result[Request, Response] with Net {
   }
   // The body: what came after the head, and what is still to come. (`body`
   // is this function's alone, so `concat` adds to it where it is.)
+  conn.set_deadline(limits.body_ms)
   var body = Bytes.with_capacity(length).concat(all.slice(head_end + 4, head_end + 4 + length))
   while body.len() < length {
     let chunk = match conn.read_bytes() {
       Ok(c) => c
-      Err(_) => Bytes.new()
+      Err(why) => if too_late(why) { return Err(text(408, "the request's body took too long\n")) } else { Bytes.new() }
     }
     if chunk.len() == 0 {
       return Err(text(400, "bad request: the connection closed before the body ended\n"))
@@ -872,6 +917,9 @@ fn receive(conn: Conn) -> Result[Request, Response] with Net {
   }
   Ok(req.with_bytes(body))
 }
+
+// Whether a read failed because the connection's deadline passed.
+fn too_late(why: String) -> Bool = !why.find("deadline passed").is_none()
 
 // Where the first `\r\n\r\n` at or after `from` begins, or -1.
 fn blank_line(b: Bytes, from: Int) -> Int {

@@ -2706,9 +2706,25 @@ pub fn main() with Net, Spawn, Stdio {
   | `http.server()` | a server on port 8080 of this machine alone: what is not said is the careful choice |
   | `.on(host, port)` | the address and the port. `"0.0.0.0"` is every address the machine has: what a server in a container needs to be reached from outside |
   | `.stop_after(n)` | to stop once `n` connections were taken: for a test |
+  | `.head_timeout_ms(ms)` | how long a request's head may take to come, from the connection's start. 10 seconds if not said |
+  | `.body_timeout_ms(ms)` | how long its body may take, from the head's end. 30 seconds if not said |
+  | `.write_timeout_ms(ms)` | how long the response may take to be taken. 30 seconds if not said |
   | `.run(handle)` | serve, as `http.serve` does. `http.serve(port, handle)` is `http.server().on("127.0.0.1", port).run(handle)` |
   | `.run_with(handle, on_failure)` | serve, and say what a handler's failure is answered with (below) |
 
+  - **The time limits are on unless the program says otherwise**, `http.serve`'s too: a
+    server without them is held by whoever sends slowly, one task for each such
+    connection. `0` is without limit, which a program has to write. Each is a deadline
+    for the whole of what it names (`conn.set_deadline`, §8.2), not for each read, so
+    sending a byte now and then does not extend it.
+
+    | | Go | Node.js | nginx | Cowboy (Erlang) | Ayu |
+    | --- | --- | --- | --- | --- | --- |
+    | The limits | head, read, write, idle | headers, request, keep-alive | header, body, send, keep-alive | request, idle | head, body, write |
+    | If not said | none | 60 s, 300 s, 5 s | 60 s each, 75 s | 5 s, 60 s | 10 s, 30 s, 30 s |
+
+    The names are split as Go's are; that they are on from the start is Node's, nginx's
+    and Cowboy's choice, since Go's servers without limits are a known trap.
   - A new setting is a new method, so a program that does not use it does not change:
     there is one way to write a server, not a function for each combination.
   - The handler is given to `run`, not to `server`: a struct cannot yet hold a function
@@ -2768,6 +2784,7 @@ pub fn main() with Net, Spawn, Stdio {
   | a head of more than 16 KiB | 431 |
   | a `Content-Length` that is not digits | 400 |
   | a body of more than 1 MiB | 413 |
+  | a head or a body that takes longer than the server's limit | 408 |
   | a `Transfer-Encoding` (a body in chunks) | 411 |
 
 - **What is sent.** `Content-Length` and `Connection: close` are the server's: each

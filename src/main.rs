@@ -161,7 +161,7 @@ fn real_main() -> Result<()> {
         return run_embedded(&wasm);
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Compiled machine code is kept between runs (see `runtime::load_module`).
+    // Compiled machine code is kept between runs (see `runtime/cache.rs`).
     if std::env::var_os("AYU_NO_CACHE").is_none() {
         let home = ayu::module::Fetcher::from_env().home;
         ayu::runtime::enable_compile_cache(home.join("cache").join("compiled"));

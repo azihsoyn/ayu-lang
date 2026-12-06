@@ -328,7 +328,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 - `src/endpoints.rs` — the `ayu endpoints` list: typed endpoints and the shape of their types, as JSON
 - `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers
 - `src/prelude.ayu` — the part of the standard library written in Ayu (`List`, `Map`, methods of built-in types, the standard traits)
-- `src/runtime.rs` — runs modules with [Wasmtime](https://wasmtime.dev) for `run` and `test` (the same engine greent builds on, and one that supports wasi-threads)
+- `src/runtime/` — runs modules with [Wasmtime](https://wasmtime.dev) for `run` and `test` (the same engine greent builds on, and one that supports wasi-threads)
 - `src/trace.rs` — spans from trace points, the profile, and Chrome trace / OTLP output
 
 ## Performance

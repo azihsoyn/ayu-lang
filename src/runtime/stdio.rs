@@ -1,0 +1,65 @@
+//! `print`: what the program prints, kept in order (and echoed with `echo`).
+
+use super::memory::read_string;
+use super::record::stopper;
+use super::{Host, Value};
+use anyhow::{Result, anyhow};
+use wasmtime::{Caller, Linker};
+
+/// Links the `ayu:stdio` imports.
+pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+    linker
+        .func_wrap(
+            "ayu:stdio",
+            "print",
+            |mut caller: Caller<'_, Host>, v: i64| -> wasmtime::Result<()> {
+                print_line(&mut caller, Value::Int(v))
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    linker
+        .func_wrap(
+            "ayu:stdio",
+            "print_str",
+            |mut caller: Caller<'_, Host>, ptr: i32| -> wasmtime::Result<()> {
+                let memory = caller.get_export("memory");
+                let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
+                print_line(&mut caller, Value::Str(text))
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(())
+}
+
+/// Prints a line; in a recorded or replayed run, as one step with its event.
+pub(super) fn print_line(caller: &mut Caller<'_, Host>, v: Value) -> wasmtime::Result<()> {
+    let Some(r) = caller.data().replay.clone() else {
+        print_value(caller.data_mut(), v);
+        return Ok(());
+    };
+    let stop = stopper(caller);
+    let thread = caller.data().thread().to_string();
+    let text = v.to_string();
+    let host = caller.data_mut();
+    r.print(&thread, &text, &stop, || print_value(host, v))
+        .map_err(|e| err!("{e}"))
+}
+
+/// Records (and with `echo`, prints) one printed value.
+fn print_value(host: &mut Host, v: Value) {
+    match &host.threads {
+        Some(t) => {
+            let mut out = t.output.lock().unwrap();
+            if t.echo {
+                println!("{v}");
+            }
+            out.push(v);
+        }
+        None => {
+            if host.echo {
+                println!("{v}");
+            }
+            host.output.push(v);
+        }
+    }
+}

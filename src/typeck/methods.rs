@@ -259,6 +259,21 @@ const METHODS: &[Method] = &[
 
 impl<'g, 'a> FnChecker<'g, 'a> {
     /// The built-in type `ty` is, if it has methods.
+    /// Whether `ty` is the prelude's `Secret[T]`, which is never shown: an
+    /// error about showing one says how to take the value out instead.
+    pub(crate) fn secret_hint(&self, ty: Ty) -> Option<String> {
+        let TyKind::Adt(a, _) = self.types.kind(ty) else {
+            return None;
+        };
+        let name = &self.g.adts[*a].name;
+        let renamed = format!("{}Secret", crate::PRELUDE_PREFIX);
+        let prelude =
+            *name == renamed || (name == "Secret" && !self.g.type_names.contains_key(&renamed));
+        prelude.then(|| {
+            "a Secret is never shown, printed or written as JSON; take the value out with `.expose()` where it is needed".to_string()
+        })
+    }
+
     /// Whether the ADT `a` is the prelude's `List`, not a program's own.
     fn is_prelude_list(&self, a: usize) -> bool {
         let name = &self.g.adts[a].name;

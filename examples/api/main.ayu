@@ -44,8 +44,8 @@ fn rename((http.Path(at), http.Body(new)): (http.Path[api.TodoAt], http.Body[api
   Ok(api.Todo { id: todo.id, text: text, done: todo.done })
 }
 
-fn remove(at: http.Path[api.TodoAt]) -> Result[(), http.Error] {
-  let _ = find(at.value.id)?
+fn remove(http.Path(at): http.Path[api.TodoAt]) -> Result[(), http.Error] {
+  let _ = find(at.id)?
   Ok(())
 }
 

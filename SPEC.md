@@ -4101,9 +4101,38 @@ let v: json.Value = yaml.parse(text)?         // or the value, as it is
   in blocks and between brackets (`[a, b]`, `{a: 1}`), strings in both quotes and
   without, over lines or not, `|` and `>` blocks with `-`, `+` and an indent,
   comments, one document with `---` and `...` or without.
-- **What it does not read is an error, never read as something else**: anchors and
-  aliases (`&a`, `*a`) and merge keys (`<<`), which are to come; tags (`!!str`),
-  which are not, as a tag is how a file makes the reader build what the file chooses;
+- **A value with a name is written once**: `&name` before a value names it, and
+  `*name` is that value again, for the settings several services share.
+
+  ```
+  defaults: &defaults
+    image: api
+    replicas: 2
+  web: *defaults
+  worker:
+    <<: *defaults        # the fields of defaults that worker does not write itself
+    replicas: 5
+  ```
+
+  - A name written again is the later value from there on. An alias names an anchor
+    written before it, so a value cannot hold itself.
+  - **`<<`** (the merge key, YAML 1.1's, which every reader of settings has) takes a
+    mapping, or a sequence of them, and gives the mapping it is in their fields that
+    it does not write itself; of several, the first that has the field. Written in
+    quotes (`"<<"`) it is a key like any other.
+  - The type says what a value is where it is read again, too: `version: 1.10` under
+    an anchor is the text `1.10` for each `String` field an alias puts it in.
+  - **Aliases cannot make a value larger than the text allows.** An alias is read as
+    the value again, and ten aliases to a value of ten aliases, twelve times over, is
+    a million million values in a few lines (the "billion laughs"). What a document's
+    aliases stand for is counted in bytes of the YAML they name, and more than
+    4,000,000 is an error where it is passed, before anything that large is made.
+    (Go's yaml.v3 refuses by the ratio of aliased to written nodes; PyYAML and
+    Psych's safe loaders do not expand, as their values are shared.)
+  - Not read: an anchor before a key (`&a key: value` names the key, not the
+    mapping; the error says where to write it) and an alias as a key.
+- **What it does not read is an error, never read as something else**: tags (`!!str`),
+  as a tag is how a file makes the reader build what the file chooses;
   keys that are not text (`? [a, b]`); a second document; directives. A key written
   twice in a mapping and a tab that indents are errors too.
 - Other languages: PyYAML and Ruby's Psych read YAML 1.1, where `NO` is false and
@@ -4112,7 +4141,7 @@ let v: json.Value = yaml.parse(text)?         // or the value, as it is
   here; StrictYAML reads a part of YAML and refuses the rest, as here.
 - Text that is not YAML is reported with its line and column, and never with what is
   written there.
-- **Not yet**: anchors and aliases; writing YAML.
+- **Not yet**: writing YAML.
 
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).

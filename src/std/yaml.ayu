@@ -17,9 +17,10 @@
 //
 // It reads the YAML that settings are written in: mappings and sequences in
 // blocks and between brackets, the three kinds of string, `|` and `>`
-// blocks, comments. What it does not read is an error, never read as
-// something else: anchors and aliases (`&a`, `*a`), tags (`!!str`), keys
-// that are not text (`? [a, b]`), and a second document.
+// blocks, comments, and a value with a name that is written once and read
+// again: anchors and aliases (`&a`, `*a`) and merge keys (`<<: *a`). What
+// it does not read is an error, never read as something else: tags
+// (`!!str`), keys that are not text (`? [a, b]`), and a second document.
 //
 // Text that is not YAML is reported with its line and column, and not with
 // what is written there: settings may hold a secret.
@@ -129,9 +130,9 @@ pub fn document(source: String) -> Result[Document, json.Error] {
   var plain: List[Plain] = Nil
   if i < b.len() && !marker(b, i, 45) && !marker(b, i, 46) {
     let here = Here { path: "", steps: Nil, depth: 0 }
-    let p = node(b, i, -1, here, Nil, false)?
+    let p = node(b, i, -1, here, Notes { plain: Nil, count: 0, anchors: Nil, spent: 0 }, false)?
     value = p.value
-    plain = p.plain
+    plain = p.plain.plain
     i = content(b, p.next)?
   }
   if marker(b, i, 46) {
@@ -302,17 +303,269 @@ struct Parsed {
   value: json.Value
   // After the last of it.
   next: Int
+  plain: Notes
+}
+
+// What has been noted of the document so far.
+struct Notes {
+  // The values written without quotes that a type may read as something
+  // else, the last first, and how many they are.
+  plain: List[Plain]
+  count: Int
+  // The anchors, the last first.
+  anchors: List[Anchor]
+  // How much YAML the aliases so far stand for, in bytes.
+  spent: Int
+}
+
+// A value with a name, `&name`, which `*name` is again.
+struct Anchor {
+  name: String
+  value: json.Value
+  // How many steps from the top it is, and what was noted in it.
+  depth: Int
+  plain: List[Plain]
+  count: Int
+  // How much YAML it is, in bytes, with what its own aliases stand for.
+  size: Int
+}
+
+// How much YAML a document's aliases may stand for: an alias is read as
+// the value again, and a few lines of aliases to aliases would be a
+// value larger than any memory.
+fn alias_budget() -> Int = 4000000
+
+// The first `n` of `xs`.
+fn first[T](xs: List[T], n: Int) -> List[T] {
+  var out: List[T] = Nil
+  var left = n
+  for x in xs {
+    if left <= 0 {
+      return out.reverse()
+    }
+    out = Cons(x, out)
+    left = left - 1
+  }
+  out.reverse()
+}
+
+// `xs` without its first `n`.
+fn after[T](xs: List[T], n: Int) -> List[T] {
+  var rest = xs
+  var left = n
+  while left > 0 {
+    match rest {
+      Cons(_, tail) => {
+        rest = tail
+        left = left - 1
+      }
+      Nil => return Nil
+    }
+  }
+  rest
+}
+
+// `xs` before `ys`.
+fn before[T](xs: List[T], ys: List[T]) -> List[T] {
+  var out = ys
+  for x in xs.reverse() {
+    out = Cons(x, out)
+  }
+  out
+}
+
+// What was noted `depth` steps down, as it is at `to`.
+fn moved(notes: List[Plain], depth: Int, to: Here) -> List[Plain] = notes.map(fn(p: Plain) -> Plain {
+  var path = to.path
+  var steps = to.steps
+  for step in after(p.steps, depth) {
+    path = match step {
+      Field(name) => json.path_field(path, name)
+      Item(index) => json.path_item(path, index)
+    }
+    steps = steps.append(step)
+  }
+  Plain { path: path, steps: steps, other: p.other }
+})
+
+// Where the name of an anchor or an alias ends, from `p`.
+fn name_end(b: Bytes, p: Int) -> Int {
+  var i = p
+  while !is_gap(byte(b, i)) && !closes(byte(b, i)) {
+    i = i + 1
+  }
+  i
+}
+
+// `r`, which starts at `p`, with the name `name`.
+fn anchored(name: String, here: Here, was: Notes, r: Parsed, p: Int) -> Parsed {
+  let count = r.plain.count - was.count
+  let a = Anchor { name: name, value: r.value, depth: here.steps.len(), plain: first(r.plain.plain, count), count: count, size: r.next - p + r.plain.spent - was.spent }
+  Parsed { value: r.value, next: r.next, plain: Notes { plain: r.plain.plain, count: r.plain.count, anchors: Cons(a, r.plain.anchors), spent: r.plain.spent } }
+}
+
+// The value of the anchor that the alias at `p` names, which ends at `end`.
+fn aliased(b: Bytes, p: Int, end: Int, here: Here, notes: Notes) -> Result[Parsed, json.Error] {
+  if end == p + 1 {
+    return syntax(b, p, "expected a name after '*'")
+  }
+  let name = b.slice(p + 1, end).decode_utf8().unwrap_or("")
+  let a = match notes.anchors.find(fn(a: Anchor) -> Bool { a.name == name }) {
+    Some(a) => a
+    None => return syntax(b, p, "the alias names no anchor ('&') written before it")
+  }
+  let spent = notes.spent + a.size
+  if spent > alias_budget() {
+    return syntax(b, p, "the aliases stand for more than ${alias_budget()} bytes of YAML")
+  }
+  Ok(Parsed { value: a.value, next: end, plain: Notes { plain: before(moved(a.plain, a.depth, here), notes.plain), count: notes.count + a.count, anchors: notes.anchors, spent: spent } })
+}
+
+// The name of the anchor at `p`, which ends at `end`.
+fn anchor_name(b: Bytes, p: Int, end: Int) -> Result[String, json.Error] {
+  if end == p + 1 {
+    return syntax(b, p, "expected a name after '&'")
+  }
+  Ok(b.slice(p + 1, end).decode_utf8().unwrap_or(""))
+}
+
+// Whether a key of a mapping in a block starts at `p`.
+fn starts_key(b: Bytes, p: Int) -> Bool {
+  let c = byte(b, p)
+  if c == 91 || c == 123 || c == 124 || c == 62 {
+    return false
+  }
+  if c == 34 || c == 39 {
+    return match quoted(b, p) {
+      Ok(s) => {
+        let after = gap(b, s.next)
+        byte(b, after) == 58 && (is_gap(byte(b, after + 1)) || is_break(byte(b, after + 1)))
+      }
+      Err(_) => false
+    }
+  }
+  key_end(b, p) >= 0
+}
+
+// The mappings a merge key (`<<`) takes: a mapping, or a sequence of them.
+struct Part {
+  fields: List[(String, json.Value)]
+  // Where it was read.
+  at: Here
+}
+
+fn parts(v: json.Value, at: Here) -> Option[List[Part]] = match v {
+  json.Object(fields) => Some([Part { fields: fields, at: at }])
+  json.Array(items) => {
+    var out: List[Part] = Nil
+    var i = 0
+    for item in items {
+      match item {
+        json.Object(fields) => {
+          out = Cons(Part { fields: fields, at: item_of(at, i) }, out)
+        }
+        _ => return None
+      }
+      i = i + 1
+    }
+    Some(out.reverse())
+  }
+  _ => None
+}
+
+// A field that a merge key gives a mapping, and what was noted in it, as
+// it is in the mapping.
+struct Merged {
+  name: String
+  value: json.Value
   plain: List[Plain]
 }
+
+// `so_far` and the fields of the merge key's value `v`, which was read at
+// `at` (the key's place in the mapping at `here`) and noted as `noted`.
+// A field that is there already stays: the first to give it wins.
+fn merge(so_far: List[Merged], v: json.Value, noted: List[Plain], at: Here, here: Here) -> Option[List[Merged]] {
+  var out = so_far
+  for part in parts(v, at)? {
+    let depth = part.at.steps.len()
+    for field in part.fields {
+      let name = field.0
+      if out.find(fn(m: Merged) -> Bool { m.name == name }).is_none() {
+        let inside = noted.filter(fn(p: Plain) -> Bool {
+          match after(p.steps, depth) {
+            Cons(Field(step), _) => step == name && p.path.starts_with(part.at.path)
+            _ => false
+          }
+        })
+        out = Cons(Merged { name: name, value: field.1, plain: moved(inside, depth, here) }, out)
+      }
+    }
+  }
+  Some(out)
+}
+
+// A mapping of the fields written in it, the last first, and of those its
+// merge keys gave that are not written in it.
+fn merged_into(fields: List[(String, json.Value)], merged: List[Merged], next: Int, notes: Notes) -> Parsed {
+  var all = fields
+  var plain = notes.plain
+  var count = notes.count
+  for m in merged.reverse() {
+    let name = m.name
+    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_none() {
+      all = Cons((name, m.value), all)
+      plain = before(m.plain, plain)
+      count = count + m.plain.len()
+    }
+  }
+  Parsed { value: json.Object(all.reverse()), next: next, plain: Notes { plain: plain, count: count, anchors: notes.anchors, spent: notes.spent } }
+}
+
+// `notes` without the last `n` values noted, and those.
+fn unnoted(notes: Notes, n: Int) -> (Notes, List[Plain]) =
+  (Notes { plain: after(notes.plain, n), count: notes.count - n, anchors: notes.anchors, spent: notes.spent }, first(notes.plain, n))
 
 // The node at `p`, in what is indented by `n` (-1 at the top): a mapping, a
 // sequence or one value. `inline` is after a key on its line, where a
 // mapping or a sequence in blocks cannot start.
-fn node(b: Bytes, p: Int, n: Int, here: Here, plain: List[Plain], inline: Bool) -> Result[Parsed, json.Error] {
+fn node(b: Bytes, p: Int, n: Int, here: Here, plain: Notes, inline: Bool) -> Result[Parsed, json.Error] {
   if here.depth > max_depth() {
     return syntax(b, p, "nested deeper than ${max_depth()} levels")
   }
   let c = byte(b, p)
+  if c == 38 {
+    let end = name_end(b, p + 1)
+    let name = anchor_name(b, p, end)?
+    let q = gap(b, end)
+    var r = Parsed { value: json.Null, next: q, plain: plain }
+    if is_break(byte(b, q)) || byte(b, q) == 35 {
+      // The value is on the lines below, as a key's is.
+      let m = content(b, q)?
+      if m < b.len() && !marker(b, m, 45) && !marker(b, m, 46) {
+        if col(b, m) > n {
+          r = node(b, m, n, here, plain, false)?
+        } else if inline && col(b, m) == n && is_dash(b, m) {
+          r = sequence(b, m, n, here, plain)?
+        }
+      }
+    } else {
+      if starts_key(b, q) {
+        return syntax(b, p, "an anchor ('&') before a key is the key's: write it after the key that holds the mapping, or on a line of its own")
+      }
+      r = node(b, q, n, here, plain, inline)?
+    }
+    return Ok(anchored(name, here, plain, r, p))
+  }
+  if c == 42 {
+    let end = name_end(b, p + 1)
+    let after = gap(b, end)
+    if byte(b, after) == 58 && (is_gap(byte(b, after + 1)) || is_break(byte(b, after + 1))) {
+      return syntax(b, p, "an alias ('*') as a key is not read")
+    }
+    let a = aliased(b, p, end, here, plain)?
+    line_done(b, a.next)?
+    return Ok(a)
+  }
   if is_dash(b, p) {
     if inline {
       return syntax(b, p, "a sequence starts on a line of its own")
@@ -355,10 +608,10 @@ fn node(b: Bytes, p: Int, n: Int, here: Here, plain: List[Plain], inline: Bool) 
 fn refused(b: Bytes, p: Int) -> Result[(), json.Error] {
   let c = byte(b, p)
   if c == 38 {
-    return syntax(b, p, "an anchor ('&') is not read yet")
+    return syntax(b, p, "an anchor ('&') before a key is not read")
   }
   if c == 42 {
-    return syntax(b, p, "an alias ('*') is not read yet")
+    return syntax(b, p, "an alias ('*') as a key is not read")
   }
   if c == 33 {
     return syntax(b, p, "a tag ('!') is not read")
@@ -377,7 +630,7 @@ fn refused(b: Bytes, p: Int) -> Result[(), json.Error] {
 
 // A value written without quotes as what YAML 1.2 says it is, and noted in
 // `plain` if a type may say otherwise.
-fn resolved(s: Text, here: Here, plain: List[Plain]) -> Parsed {
+fn resolved(s: Text, here: Here, plain: Notes) -> Parsed {
   let v = resolve(s.text)
   let other = match v {
     json.Bool(_) => Some(json.String(s.text))
@@ -390,7 +643,7 @@ fn resolved(s: Text, here: Here, plain: List[Plain]) -> Parsed {
     value: v,
     next: s.next,
     plain: match other {
-      Some(o) => Cons(Plain { path: here.path, steps: here.steps, other: o }, plain)
+      Some(o) => Notes { plain: Cons(Plain { path: here.path, steps: here.steps, other: o }, plain.plain), count: plain.count + 1, anchors: plain.anchors, spent: plain.spent }
       None => plain
     },
   }
@@ -452,21 +705,22 @@ fn key_at(b: Bytes, p: Int) -> Result[Key, json.Error] {
     return syntax(b, p, "expected a key and ':'")
   }
   let name = trimmed(b, p, end)
-  if name == "<<" {
-    return syntax(b, p, "a merge key ('<<') is not read")
-  }
   Ok(Key { name: name, next: end + 1 })
 }
 
 // A mapping in a block: its keys are at column `n`, the first at `start`.
-fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json.Error] {
+fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error] {
   var i = start
   var fields: List[(String, json.Value)] = Nil
+  var merged: List[Merged] = Nil
+  var merges = false
   var noted = plain
   while true {
     let k = key_at(b, i)?
     let name = k.name
-    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_some() {
+    // (Only a key written without quotes is the merge key.)
+    let merging = name == "<<" && byte(b, i) == 60
+    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_some() || (merging && merges) {
       return syntax(b, i, "the key is written twice in its mapping")
     }
     let inside = field_of(here, name)
@@ -486,11 +740,21 @@ fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: List[Plain]) -> Resu
     } else {
       v = node(b, after, n, inside, noted, true)?
     }
-    fields = Cons((name, v.value), fields)
-    noted = v.plain
+    if merging {
+      let (rest, inside_it) = unnoted(v.plain, v.plain.count - noted.count)
+      merged = match merge(merged, v.value, inside_it, inside, here) {
+        Some(all) => all
+        None => return syntax(b, i, "a merge key ('<<') takes a mapping, or a sequence of mappings")
+      }
+      merges = true
+      noted = rest
+    } else {
+      fields = Cons((name, v.value), fields)
+      noted = v.plain
+    }
     let m = content(b, v.next)?
     if m >= b.len() || marker(b, m, 45) || marker(b, m, 46) || col(b, m) < n {
-      return Ok(Parsed { value: json.Object(fields.reverse()), next: m, plain: noted })
+      return Ok(merged_into(fields, merged, m, noted))
     }
     if col(b, m) > n {
       return syntax(b, m, "expected a line that is indented as the keys before it")
@@ -501,7 +765,7 @@ fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: List[Plain]) -> Resu
 }
 
 // A sequence in a block: its `-` are at column `n`, the first at `start`.
-fn sequence(b: Bytes, start: Int, n: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json.Error] {
+fn sequence(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error] {
   var i = start
   var items: List[json.Value] = Nil
   var count = 0
@@ -1007,7 +1271,7 @@ fn flow_plain(b: Bytes, p: Int) -> Text {
 
 // A sequence `[a, b]` or a mapping `{a: 1}` at `p`. It may go over lines,
 // and a comma may follow its last item.
-fn flow(b: Bytes, p: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json.Error] {
+fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error] {
   if here.depth > max_depth() {
     return syntax(b, p, "nested deeper than ${max_depth()} levels")
   }
@@ -1033,9 +1297,11 @@ fn flow(b: Bytes, p: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json
     }
   }
   var fields: List[(String, json.Value)] = Nil
+  var merged: List[Merged] = Nil
+  var merges = false
   while true {
     if byte(b, i) == 125 {
-      return Ok(Parsed { value: json.Object(fields.reverse()), next: i + 1, plain: noted })
+      return Ok(merged_into(fields, merged, i + 1, noted))
     }
     let at = i
     refused(b, i)?
@@ -1044,21 +1310,34 @@ fn flow(b: Bytes, p: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json
     if k.next == i {
       return syntax(b, i, "expected a key")
     }
-    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_some() {
+    let merging = name == "<<" && byte(b, at) == 60
+    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_some() || (merging && merges) {
       return syntax(b, at, "the key is written twice in its mapping")
     }
     i = between(b, k.next)?
     var value = json.Null
+    let inside = field_of(here, name)
+    let was = noted
     if byte(b, i) == 58 {
       i = between(b, i + 1)?
       if byte(b, i) != 44 && byte(b, i) != 125 {
-        let v = flow_item(b, i, field_of(here, name), noted)?
+        let v = flow_item(b, i, inside, noted)?
         value = v.value
         noted = v.plain
         i = between(b, v.next)?
       }
     }
-    fields = Cons((name, value), fields)
+    if merging {
+      let (rest, inside_it) = unnoted(noted, noted.count - was.count)
+      merged = match merge(merged, value, inside_it, inside, here) {
+        Some(all) => all
+        None => return syntax(b, at, "a merge key ('<<') takes a mapping, or a sequence of mappings")
+      }
+      merges = true
+      noted = rest
+    } else {
+      fields = Cons((name, value), fields)
+    }
     if byte(b, i) == 44 {
       i = between(b, i + 1)?
     } else if byte(b, i) != 125 {
@@ -1069,8 +1348,19 @@ fn flow(b: Bytes, p: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json
 }
 
 // One value between brackets.
-fn flow_item(b: Bytes, p: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json.Error] {
+fn flow_item(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error] {
   let c = byte(b, p)
+  if c == 38 {
+    let end = name_end(b, p + 1)
+    let name = anchor_name(b, p, end)?
+    let q = between(b, end)?
+    // (With no value after it, the name is of nothing: null.)
+    let r = if byte(b, q) == 44 || byte(b, q) == 93 || byte(b, q) == 125 { Parsed { value: json.Null, next: end, plain: plain } } else { flow_item(b, q, here, plain)? }
+    return Ok(anchored(name, here, plain, r, p))
+  }
+  if c == 42 {
+    return aliased(b, p, name_end(b, p + 1), here, plain)
+  }
   if c == 91 || c == 123 {
     return flow(b, p, here, plain)
   }

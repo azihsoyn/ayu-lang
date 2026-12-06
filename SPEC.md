@@ -3127,12 +3127,32 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     there or not is written without joining text.
     `let only: db.Sql = if active { t" and active" } else { t"" }`, then
     `t"select ... where tenant = ${tenant}${only}"`.
-  - **`db.join(parts, between)`** is the parts as one, each with its own parameters:
-    many rows for an `insert`
-    (`let rows = customers.map(fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" })`,
-    then `t"insert into customers (email, plan) values ${db.join(rows, t", ")}"`), or
-    anything else with one text between its parts. (Slonik's `sql.join`.) No part
-    is no SQL.
+  - **`db.join(parts, between)`** is the parts as one, each with its own parameters,
+    with one text between them. (Slonik's `sql.join`.) No part is no SQL. It is the
+    general tool, which `ayu check --db` does not follow; the functions below are
+    for what a program builds most, and are checked.
+  - **`db.values(rows, row)`** is the rows of an `insert`, each made by the function
+    `row`: `($1, $2), ($3, $4)`. **`db.set(assignments)`** is what an `update` sets,
+    of the assignments that are there (`t""` is not), which is how a field that was
+    not given is left as it is: `plan = $1, note = $2`. Both give an
+    `Option[db.Sql]`: with no rows, or no assignment, there is no SQL to write
+    (`values` and `set` take at least one), so it is `None` and the program says what
+    happens then.
+
+    ```
+    match db.values(customers, fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" }) {
+      Some(rows) => pool.run(t"insert into customers (email, plan) values ${rows}")
+      None => Ok(0)
+    }
+    ```
+
+    - *Why an `Option`.* Other libraries take one of three ways with no rows: not
+      sending the statement and giving 0 (Django's `bulk_create`, Ecto's
+      `insert_all`, Prisma's `createMany`), an error when it is called (Rails'
+      `insert_all`, GORM, Drizzle), or sending SQL that does not parse (sqlx's
+      `push_values`, Kysely). The first does something the statement does not say,
+      and the others are found when the program runs. Here it is in the type, so
+      the case is written, and what is in `Some` is always SQL that can be sent.
   - **`db.all_of(conditions)`** and **`db.any_of(conditions)`** are the conditions of
     a `where` that are there or not: `(a) and (b)`, `(a) or (b)`. A condition that is
     no SQL (`t""`) is not there, which is how a search leaves a filter out; with none
@@ -3269,6 +3289,12 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     a search with 20 filters is 1 statement to prepare and not 2^20, and all of what
     it can send is checked. (A condition that is itself one of several, an `if` of
     two conditions, has each of them in the statement.)
+  - **`db.values` and `db.set` are checked the same way**, in the arm that takes
+    their `Some`. For `values`, the statement with one row is prepared: every row is
+    what the one function makes (written there, or a function of the program), so
+    more rows are more of the same. For `set`, the statement with every assignment:
+    each is of its own column, so it is right without any of them too. (An
+    assignment that is one of several, an `if` of two, has each in a statement.)
   - **Not checked**, and counted: a statement whose parts depend on the run, which is
     one made in a loop (a `var` set more than once), by `db.join` over a list, with
     a name from `db.ident`, from `db.unsafe_sql`, or by a function that leaves early

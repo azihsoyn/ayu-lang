@@ -25,7 +25,7 @@ use crate::db::{DbType, Describer, Shape};
 use crate::derive;
 use crate::error::Span;
 use crate::typeck::{
-    AdtKind, Callee, TExpr, TExprKind, TProgram, TemplateInfo, for_each_child_ref,
+    AdtKind, Callee, TExpr, TExprKind, TPat, TProgram, TemplateInfo, for_each_child_ref,
 };
 use crate::types::{Ty, TyKind};
 
@@ -498,7 +498,11 @@ impl<'a> Cx<'a> {
                         }
                     }
                 });
-                if times == 1 { alts } else { None }
+                match times {
+                    1 => alts,
+                    0 => self.bound(fi, *local, env, depth + 1),
+                    _ => None,
+                }
             }
             TExprKind::Call(Callee::Func(j), args) => {
                 let callee = &self.prog.funcs[*j];
@@ -621,6 +625,163 @@ impl<'a> Cx<'a> {
                 Some(alts)
             }
             _ => None,
+        }
+    }
+
+    /// What the variable `local` is where a `match` binds it: the SQL in
+    /// `Some(sql)` of what `db.values` or `db.set` made.
+    fn bound(
+        &self,
+        fi: usize,
+        local: u32,
+        env: &HashMap<u32, Vec<Alt>>,
+        depth: usize,
+    ) -> Option<Vec<Alt>> {
+        let mut alts = None;
+        let mut times = 0;
+        each(&self.prog.funcs[fi].body, &mut |x| {
+            let TExprKind::Match { scrut, arms, .. } = &x.kind else {
+                return;
+            };
+            let binds = arms.iter().any(|arm| match &arm.pat {
+                TPat::Ctor { fields, .. } => {
+                    matches!(fields.as_slice(), [(TPat::Bind(b), _)] if *b == local)
+                }
+                _ => false,
+            });
+            if binds {
+                times += 1;
+                alts = self.made(fi, scrut, env, depth + 1);
+            }
+        });
+        if times == 1 { alts } else { None }
+    }
+
+    /// The SQL in the `Some` that `db.values(rows, row)` or
+    /// `db.set(assignments)` gives, which `e` is a call of.
+    fn made(
+        &self,
+        fi: usize,
+        e: &TExpr,
+        env: &HashMap<u32, Vec<Alt>>,
+        depth: usize,
+    ) -> Option<Vec<Alt>> {
+        if depth > 12 {
+            return None;
+        }
+        let (j, args) = match &e.kind {
+            TExprKind::Call(Callee::Func(j), args) => (*j, args),
+            TExprKind::Local(local) | TExprKind::Move(local) => {
+                let mut times = 0;
+                let mut alts = None;
+                each(&self.prog.funcs[fi].body, &mut |x| {
+                    if let TExprKind::SetLocal(set, value) = &x.kind
+                        && set == local
+                    {
+                        times += 1;
+                        alts = self.made(fi, value, env, depth + 1);
+                    }
+                });
+                return if times == 1 { alts } else { None };
+            }
+            _ => return None,
+        };
+        let callee = &self.prog.funcs[j];
+        match callee.name.split('[').next().unwrap_or(&callee.name) {
+            // Every row is what the one function makes, so the statement
+            // with one row is right exactly when the one with more is.
+            "std/db.values" => {
+                let mut row = None;
+                self.closure(fi, args.get(1)?, depth, &mut |func| {
+                    row = self.sqls(
+                        func,
+                        &self.prog.funcs[func].body,
+                        &HashMap::new(),
+                        depth + 1,
+                    );
+                });
+                match row?.as_slice() {
+                    [one] => Some(vec![Alt {
+                        segs: one.segs.clone(),
+                        span: e.span,
+                        assembled: true,
+                    }]),
+                    _ => None,
+                }
+            }
+            // Each assignment is of its own column, so the statement with
+            // all of them is right exactly when one with some of them is.
+            // (An assignment that is one of several has each in a
+            // statement, the others with it.)
+            "std/db.set" => {
+                let mut each_of: Vec<Vec<Alt>> = Vec::new();
+                self.written(fi, args.first()?, depth, &mut |items| {
+                    for item in items {
+                        let mut there = self.sqls(fi, item, env, depth + 1)?;
+                        there.retain(|alt| {
+                            !alt.segs
+                                .iter()
+                                .all(|s| matches!(s, Seg::Text(t) if t.is_empty()))
+                        });
+                        if !there.is_empty() {
+                            each_of.push(there);
+                        }
+                    }
+                    Some(())
+                })?;
+                let most = each_of.iter().map(Vec::len).max().unwrap_or(0);
+                Some(
+                    (0..most)
+                        .map(|k| {
+                            let mut segs = Vec::new();
+                            for of in &each_of {
+                                if !segs.is_empty() {
+                                    segs.push(Seg::Text(", ".to_string()));
+                                }
+                                segs.extend(of[k.min(of.len() - 1)].segs.iter().cloned());
+                            }
+                            Alt {
+                                segs,
+                                span: e.span,
+                                assembled: true,
+                            }
+                        })
+                        .collect(),
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Gives `then` the function of the closure `e` is, where it is
+    /// written in the program: there, or in a variable set once.
+    fn closure(&self, fi: usize, e: &TExpr, depth: usize, then: &mut dyn FnMut(usize)) {
+        if depth > 12 {
+            return;
+        }
+        match &e.kind {
+            TExprKind::MakeClosure { func, .. } => then(*func),
+            TExprKind::Local(local) | TExprKind::Move(local) => {
+                let mut values = 0;
+                each(&self.prog.funcs[fi].body, &mut |x| {
+                    if let TExprKind::SetLocal(set, _) = &x.kind
+                        && set == local
+                    {
+                        values += 1;
+                    }
+                });
+                if values != 1 {
+                    return;
+                }
+                each(&self.prog.funcs[fi].body, &mut |x| {
+                    if let TExprKind::SetLocal(set, value) = &x.kind
+                        && set == local
+                    {
+                        self.closure(fi, value, depth + 1, then);
+                    }
+                });
+            }
+            _ => {}
         }
     }
 

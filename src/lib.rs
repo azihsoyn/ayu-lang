@@ -10,6 +10,8 @@ pub mod ast;
 pub mod budget;
 pub mod caps;
 pub mod codegen;
+#[cfg(feature = "runner")]
+pub mod db;
 pub mod derive;
 pub mod diff;
 pub mod effects;

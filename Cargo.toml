@@ -16,10 +16,12 @@ default-members = ["."]
 default = ["runner"]
 # Running programs: `ayu run`, `test` and `replay`, with Wasmtime. Without it
 # the library only compiles, and builds for wasm32 (the site's playground).
-runner = ["dep:wasmtime", "dep:signal-hook"]
+runner = ["dep:wasmtime", "dep:signal-hook", "dep:postgres"]
 
 [dependencies]
 anyhow = "1.0.105"
+# The `Db` capability's driver (std/db): Postgres, in the host.
+postgres = { version = "0.19.15", optional = true }
 # Content hashes of fetched modules (ayu.lock).
 sha2 = "0.10.9"
 # SIGTERM, SIGINT, SIGHUP and SIGQUIT: a graceful shutdown (and a recording

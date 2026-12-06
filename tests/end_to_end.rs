@@ -7597,7 +7597,7 @@ fn declared_capabilities_propagate_like_built_in_ones() {
         ),
         (
             "fn f() with Tenants = ()\n",
-            "unknown capability 'Tenants'; expected one of: Stdio, Fs, Net, Clock, Random, Env, Spawn, Ffi, Dom, or one declared with `capability Tenants`",
+            "unknown capability 'Tenants'; expected one of: Stdio, Fs, Net, Clock, Random, Env, Spawn, Ffi, Dom, Db, or one declared with `capability Tenants`",
         ),
     ] {
         let e = compile_err(src);
@@ -7709,4 +7709,68 @@ fn opaque_types_and_private_fields_are_hidden_outside_their_package() {
         e.contains("'A' is opaque, so its field 'id' is hidden already; remove `private`"),
         "{e}"
     );
+}
+
+/// The `Db` capability against a real Postgres, when `AYU_DB_TEST_URL` names
+/// one (`postgres://user@host:port/db`; CI runs a service). Rows come back as
+/// JSON keyed by column name, and errors as JSON with a kind and a code.
+#[test]
+fn db_runs_statements_against_postgres() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+fn take(n: Int) -> Result[String, String] with Db = if n >= 0 {{ Ok(db_take(n)) }} else {{ Err(db_take(-1 - n)) }}
+fn handle(n: Int) -> Result[Int, String] with Db = if n >= 0 {{ Ok(n) }} else {{ Err(db_take(-1 - n)) }}
+fn either(r: Result[String, String]) -> String = match r {{ Ok(t) => t, Err(e) => e }}
+
+pub fn main() -> Result[(), String] with Db, Stdio {{
+  let pool = handle(db_open("{url}", "{{\"pool_size\": 2, \"max_rows\": 3, \"statement_timeout_ms\": 300}}"))?
+  let _ = handle(db_exec(pool, "drop table if exists ayu_e2e", ""))?
+  let _ = handle(db_exec(pool, "create table ayu_e2e (id uuid primary key, email text unique, balance numeric(10, 2), tags text[], meta jsonb, n bigint)", ""))?
+  print(handle(db_exec(pool, "insert into ayu_e2e values ($1, $2, $3, $4, $5, $6)", "[{{\"text\":\"00000000-0000-0000-0000-000000000001\"}},{{\"text\":\"a@x.example\"}},{{\"int\":\"12\"}},{{\"text\":\"{{a,b}}\"}},{{\"text\":\"{{\\\"k\\\": 1}}\"}},{{\"int\":\"9007199254740993\"}}]"))?)
+  print(take(db_query(pool, "select id, email, balance, tags, meta, n, null as none from ayu_e2e where id = $1", "[{{\"text\":\"00000000-0000-0000-0000-000000000001\"}}]"))?)
+  print(either(take(db_query(pool, "insert into ayu_e2e (id, email) values (gen_random_uuid(), $1)", "[{{\"text\":\"a@x.example\"}}]"))))
+  let tx = handle(db_begin(pool))?
+  let _ = handle(db_exec(tx, "update ayu_e2e set email = 'b@x.example'", ""))?
+  let _ = handle(db_rollback(tx))?
+  print(take(db_query(pool, "select email from ayu_e2e", ""))?)
+  print(either(take(db_query(tx, "select 1", ""))))
+  print(either(take(db_query(pool, "select generate_series(1, 5)", ""))))
+  print(either(take(db_query(pool, "select pg_sleep(2)", ""))))
+  let _ = handle(db_exec(pool, "drop table ayu_e2e", ""))?
+  let _ = handle(db_close(pool))?
+  print(either(take(db_query(pool, "select 1", ""))))
+  Ok(())
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out[0], "1");
+    assert_eq!(
+        out[1],
+        r#"[{"id":"00000000-0000-0000-0000-000000000001","email":"a@x.example","balance":"12.00","tags":["a","b"],"meta":{"k": 1},"n":9007199254740993,"none":null}]"#
+    );
+    assert!(
+        out[2].starts_with(r#"{"kind":"constraint","code":"23505","#)
+            && out[2].contains(r#""constraint":"ayu_e2e_email_key""#),
+        "{}",
+        out[2]
+    );
+    assert_eq!(out[3], r#"[{"email":"a@x.example"}]"#);
+    let closed = r#"{"kind":"closed","message":"the handle is closed: its pool was closed, or its transaction ended"}"#;
+    assert_eq!(out[4], closed);
+    assert!(
+        out[5].starts_with(r#"{"kind":"too_many_rows""#),
+        "{}",
+        out[5]
+    );
+    assert!(
+        out[6].starts_with(r#"{"kind":"timeout","code":"57014""#),
+        "{}",
+        out[6]
+    );
+    assert_eq!(out[7], closed);
 }

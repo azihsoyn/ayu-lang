@@ -175,6 +175,25 @@ pub enum Builtin {
     FsList,
     /// `fs_take(n)`: the string the last `Fs` call left, of length `n`.
     FsTake,
+    // `Db`: a driver in the host, which `std/db` is built on. Each returns a
+    // handle or a count, or `-1 - length` of an error (JSON) left for
+    // `db_take`; a query leaves its rows as JSON.
+    /// `db_open(url, options)`: a pool's handle.
+    DbOpen,
+    /// `db_query(handle, sql, params)`: the rows' length.
+    DbQuery,
+    /// `db_exec(handle, sql, params)`: how many rows it changed.
+    DbExec,
+    /// `db_begin(pool)`: a transaction's handle.
+    DbBegin,
+    /// `db_commit(tx)`: 0.
+    DbCommit,
+    /// `db_rollback(tx)`: 0.
+    DbRollback,
+    /// `db_close(pool)`: 0.
+    DbClose,
+    /// `db_take(n)`: the string the last `Db` call left, of length `n`.
+    DbTake,
 }
 
 /// The most bytes of an error message from the host.
@@ -184,7 +203,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 37] = [
+    pub const ALL: [Builtin; 45] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -222,6 +241,14 @@ impl Builtin {
         Builtin::FsExists,
         Builtin::FsList,
         Builtin::FsTake,
+        Builtin::DbOpen,
+        Builtin::DbQuery,
+        Builtin::DbExec,
+        Builtin::DbBegin,
+        Builtin::DbCommit,
+        Builtin::DbRollback,
+        Builtin::DbClose,
+        Builtin::DbTake,
     ];
 
     /// The name of the Wasm import.
@@ -258,7 +285,14 @@ impl Builtin {
             Builtin::EnvArg => "arg",
             Builtin::EnvLookup => "lookup",
             Builtin::EnvList => "list",
-            Builtin::EnvTake | Builtin::FsTake => "take",
+            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake => "take",
+            Builtin::DbOpen => "open",
+            Builtin::DbQuery => "query",
+            Builtin::DbExec => "exec",
+            Builtin::DbBegin => "begin",
+            Builtin::DbCommit => "commit",
+            Builtin::DbRollback => "rollback",
+            Builtin::DbClose => "close",
             Builtin::FsRead => "read",
             Builtin::FsWrite => "write",
             Builtin::FsExists => "exists",
@@ -268,14 +302,16 @@ impl Builtin {
 
     /// Whether the builtin makes a string the host left: `env_take(n)`.
     pub fn takes(self) -> bool {
-        matches!(self, Builtin::EnvTake | Builtin::FsTake)
+        matches!(self, Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake)
     }
 
     /// Whether the host only reads the builtin's arguments: the caller keeps
     /// its references and drops them after the call.
     pub fn borrows(self) -> bool {
-        matches!(self.effect(), Effect::Dom | Effect::Env | Effect::Fs)
-            || matches!(self, Builtin::WriteBytes | Builtin::ListenOn)
+        matches!(
+            self.effect(),
+            Effect::Dom | Effect::Env | Effect::Fs | Effect::Db
+        ) || matches!(self, Builtin::WriteBytes | Builtin::ListenOn)
     }
 
     /// Whether the call may fail: the type checker wraps its result in a
@@ -322,7 +358,9 @@ impl Builtin {
             }
             Builtin::NetError | Builtin::DomValue => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
             // `take(buffer, length)`
-            Builtin::EnvTake | Builtin::FsTake => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
+            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake => {
+                (vec![Types::BOOL, Types::BOOL], Types::UNIT)
+            }
             _ => (self.params(), self.ret()),
         }
     }
@@ -352,6 +390,14 @@ impl Builtin {
             Builtin::FsExists => "file_exists",
             Builtin::FsList => "fs_list",
             Builtin::FsTake => "fs_take",
+            Builtin::DbOpen => "db_open",
+            Builtin::DbQuery => "db_query",
+            Builtin::DbExec => "db_exec",
+            Builtin::DbBegin => "db_begin",
+            Builtin::DbCommit => "db_commit",
+            Builtin::DbRollback => "db_rollback",
+            Builtin::DbClose => "db_close",
+            Builtin::DbTake => "db_take",
             b => b.name(),
         }
     }
@@ -386,7 +432,13 @@ impl Builtin {
             Builtin::EnvLookup | Builtin::FsRead | Builtin::FsExists | Builtin::FsList => {
                 vec![Types::STRING]
             }
-            Builtin::FsWrite => vec![Types::STRING, Types::STRING],
+            Builtin::FsWrite | Builtin::DbOpen => vec![Types::STRING, Types::STRING],
+            Builtin::DbQuery | Builtin::DbExec => vec![Types::INT, Types::STRING, Types::STRING],
+            Builtin::DbBegin
+            | Builtin::DbCommit
+            | Builtin::DbRollback
+            | Builtin::DbClose
+            | Builtin::DbTake => vec![Types::INT],
         }
     }
 
@@ -423,7 +475,14 @@ impl Builtin {
             | Builtin::FsWrite
             | Builtin::FsList => Types::INT,
             Builtin::FsExists => Types::BOOL,
-            Builtin::EnvTake | Builtin::FsTake => Types::STRING,
+            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake => Types::STRING,
+            Builtin::DbOpen
+            | Builtin::DbQuery
+            | Builtin::DbExec
+            | Builtin::DbBegin
+            | Builtin::DbCommit
+            | Builtin::DbRollback
+            | Builtin::DbClose => Types::INT,
         }
     }
 
@@ -450,6 +509,14 @@ impl Builtin {
             | Builtin::FsExists
             | Builtin::FsList
             | Builtin::FsTake => Effect::Fs,
+            Builtin::DbOpen
+            | Builtin::DbQuery
+            | Builtin::DbExec
+            | Builtin::DbBegin
+            | Builtin::DbCommit
+            | Builtin::DbRollback
+            | Builtin::DbClose
+            | Builtin::DbTake => Effect::Db,
             _ => Effect::Net,
         }
     }

@@ -1499,7 +1499,75 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             },
         )
         .map_err(e)?;
-    for m in ["ayu:env", "ayu:fs"] {
+    // `Db`: pools and transactions are handles; every call leaves its rows
+    // or its error (JSON) for `take`, and is recorded like the others.
+    let db_left = |r: Result<i64, crate::db::DbError>| match r {
+        Ok(n) => value(n),
+        Err(e) => left(Err(e.text())),
+    };
+    linker
+        .func_wrap(
+            "ayu:db",
+            "open",
+            move |mut caller: Caller<'_, Host>, url: i32, options: i32| -> wasmtime::Result<i64> {
+                let url = string_arg(&mut caller, url);
+                let options = string_arg(&mut caller, options);
+                leaving_call(&mut caller, "db.open", || {
+                    db_left(crate::db::open(&url, &options))
+                })
+            },
+        )
+        .map_err(e)?;
+    for (name, call) in [("query", "db.query"), ("exec", "db.exec")] {
+        linker
+            .func_wrap(
+                "ayu:db",
+                name,
+                move |mut caller: Caller<'_, Host>,
+                      h: i64,
+                      sql: i32,
+                      params: i32|
+                      -> wasmtime::Result<i64> {
+                    let sql = string_arg(&mut caller, sql);
+                    let params = string_arg(&mut caller, params);
+                    leaving_call(&mut caller, call, || {
+                        if name == "query" {
+                            match crate::db::query(h, &sql, &params) {
+                                Ok(rows) => left(Ok(rows.into_bytes())),
+                                Err(e) => left(Err(e.text())),
+                            }
+                        } else {
+                            db_left(crate::db::exec(h, &sql, &params))
+                        }
+                    })
+                },
+            )
+            .map_err(e)?;
+    }
+    for (name, call) in [
+        ("begin", "db.begin"),
+        ("commit", "db.commit"),
+        ("rollback", "db.rollback"),
+        ("close", "db.close"),
+    ] {
+        linker
+            .func_wrap(
+                "ayu:db",
+                name,
+                move |mut caller: Caller<'_, Host>, h: i64| -> wasmtime::Result<i64> {
+                    leaving_call(&mut caller, call, || {
+                        db_left(match name {
+                            "begin" => crate::db::begin(h),
+                            "commit" => crate::db::end(h, true),
+                            "rollback" => crate::db::end(h, false),
+                            _ => crate::db::close(h),
+                        })
+                    })
+                },
+            )
+            .map_err(e)?;
+    }
+    for m in ["ayu:env", "ayu:fs", "ayu:db"] {
         linker
             .func_wrap(
                 m,

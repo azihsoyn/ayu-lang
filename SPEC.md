@@ -584,6 +584,7 @@ Built-in effects:
 | `Spawn` | `spawn` and channels | `wasi.thread-spawn` |
 | `Ffi` | Calling `extern` functions (§10) | the declared imports |
 | `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
+| `Db` | A database, through a driver in the host (Postgres) | `ayu:db` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
 
@@ -623,11 +624,40 @@ Rules:
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
   - `Ffi`: calling `extern` functions (§10.1).
+  - `Db`: a database through a driver in the host, Postgres first, under `std/db` (in
+    progress). The builtins beneath it, which `std/db` wraps:
+    - `db_open(url, options)` gives a pool's handle and connects once, so a wrong URL or
+      password fails here; the URL is never shown in an error. The options are JSON, each
+      optional: `pool_size` (10), `connect_timeout_ms` (5000), `statement_timeout_ms`
+      (30000; 0 for none) and `max_rows` (10000).
+    - `db_query(handle, sql, params)` gives the rows as JSON, an array of objects keyed by
+      column name, and `db_exec(handle, sql, params)` how many rows a statement changed.
+      The parameters are a JSON array of tagged values (`{"null": true}`, `{"bool": b}`,
+      `{"int": "123"}`, `{"float": 1.5}`, `{"text": "x"}`, `{"bytes": "<base64>"}`),
+      each sent in Postgres's text format with no type, so the server reads it as the
+      column needs (a text against a `uuid` or `timestamptz` column, an int against
+      `numeric`). In the rows, `int2`/`int4`/`int8` are numbers (written in full beyond
+      2^53), `float4`/`float8` numbers (`"NaN"` and `"Infinity"` as text), `bool` a
+      boolean, `json`/`jsonb` nested JSON, arrays JSON arrays, `bytea` base64, and
+      `uuid`, `numeric`, dates, times and intervals (ISO 8601) text; a type not listed is
+      an error that says to cast it to text. Two columns of one name are an error.
+    - `db_begin(pool)` gives a transaction, with a connection of its own until
+      `db_commit(tx)` or `db_rollback(tx)`; `query` and `exec` take a pool's handle or a
+      transaction's. `db_close(pool)` closes the pool. A handle used after it was closed
+      gives an error of kind `closed`, not a trap.
+    - An error is JSON: `kind` (`connect`, `query`, `constraint`, `timeout`,
+      `too_many_rows`, `closed`, `params`, `type`, ...), then Postgres's `code`
+      (`23505`), its primary `message`, and `constraint` and `detail` when it gives them.
+      `detail` may hold the row's values (`Key (email)=(...) already exists`), so
+      `std/db` leaves it out of what it shows.
+    - Calls are recorded and replayed like the others, so a recorded run replays without a
+      database. *(later)* TLS (`sslmode`), cancelling a running query (§8.2, stage 2),
+      rolling back a transaction whose task fails, and only `std/db` calling these.
   - These are prelude functions over builtins that leave a string of any length with the
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
-  `Env`, `Spawn`, `Ffi`, `Dom`) are checked. `Panic` and `Diverge` are reserved. They will be
+  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`) are checked. `Panic` and `Diverge` are reserved. They will be
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in

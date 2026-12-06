@@ -1,0 +1,875 @@
+//! The `Db` capability's driver: Postgres, in the host (SPEC §6.1, `std/db`).
+//!
+//! The guest calls `ayu:db` imports with strings: a statement, and its
+//! parameters as a JSON array of tagged values (`{"text": "x"}`,
+//! `{"int": "123"}`, ...). Every parameter is sent in Postgres's text format
+//! with no type of its own, so the server reads it as the column needs: a
+//! `String` compares with a `uuid` or a `timestamptz` column, an `Int` with
+//! `numeric`. Rows come back as JSON, an array of objects keyed by column
+//! name, so `std/db` reads them with `FromJson`. Errors come back as JSON too
+//! (`kind`, `code`, `message`, `constraint`, `detail`): `message` is
+//! Postgres's primary message only, as `detail` may hold the row's values.
+
+use crate::json::{self, Value};
+use postgres::types::{FromSql, IsNull, ToSql, Type};
+use postgres::{Client, NoTls};
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::time::Duration;
+
+/// Pools and transactions of every run in this process, by handle. Handles
+/// are never reused, so a closed one stays invalid.
+#[derive(Default)]
+struct Dbs {
+    next: i64,
+    pools: HashMap<i64, Arc<Pool>>,
+    /// A transaction holds a connection of its pool until it ends.
+    txs: HashMap<i64, Tx>,
+}
+
+struct Tx {
+    pool: Arc<Pool>,
+    /// Taken out while a statement runs, so the table's lock is not held.
+    client: Option<Client>,
+}
+
+static DBS: LazyLock<Mutex<Dbs>> = LazyLock::new(Mutex::default);
+
+/// Connections to one database, at most `size` of them.
+struct Pool {
+    config: postgres::Config,
+    size: usize,
+    max_rows: usize,
+    state: Mutex<PoolState>,
+    freed: Condvar,
+}
+
+#[derive(Default)]
+struct PoolState {
+    idle: Vec<Client>,
+    /// Connections that exist, idle or in use.
+    open: usize,
+    closed: bool,
+}
+
+/// An error, as the JSON text the guest receives.
+pub struct DbError(String);
+
+impl DbError {
+    fn new(kind: &str, message: &str) -> DbError {
+        DbError(format!(
+            "{{\"kind\":{},\"message\":{}}}",
+            json::quote(kind),
+            json::quote(message)
+        ))
+    }
+
+    fn closed() -> DbError {
+        DbError::new(
+            "closed",
+            "the handle is closed: its pool was closed, or its transaction ended",
+        )
+    }
+
+    fn from_pg(e: postgres::Error, connecting: bool) -> DbError {
+        let Some(db) = e.as_db_error() else {
+            let kind = if connecting {
+                "connect"
+            } else if e.is_closed() {
+                "connection"
+            } else {
+                "query"
+            };
+            return DbError::new(kind, &e.to_string());
+        };
+        let code = db.code().code();
+        let kind = if connecting {
+            "connect"
+        } else if code.starts_with("23") {
+            "constraint"
+        } else if code == "57014" {
+            "timeout"
+        } else {
+            "query"
+        };
+        let mut members = vec![
+            format!("\"kind\":{}", json::quote(kind)),
+            format!("\"code\":{}", json::quote(code)),
+            format!("\"message\":{}", json::quote(db.message())),
+        ];
+        if let Some(c) = db.constraint() {
+            members.push(format!("\"constraint\":{}", json::quote(c)));
+        }
+        if let Some(d) = db.detail() {
+            members.push(format!("\"detail\":{}", json::quote(d)));
+        }
+        DbError(format!("{{{}}}", members.join(",")))
+    }
+
+    pub fn text(self) -> String {
+        self.0
+    }
+}
+
+type DbResult<T> = Result<T, DbError>;
+
+/// `db_open(url, options)`: a pool's handle. It connects once, so a wrong
+/// URL or password is an error here. Options (JSON, each optional):
+/// `pool_size` (10), `connect_timeout_ms` (5000), `statement_timeout_ms`
+/// (30000; 0 for none) and `max_rows` (10000).
+pub fn open(url: &str, options: &str) -> DbResult<i64> {
+    let opts = if options.trim().is_empty() {
+        Value::Obj(Vec::new())
+    } else {
+        json::parse(options).map_err(|e| DbError::new("options", &e))?
+    };
+    let number = |key: &str, default: f64| -> DbResult<u64> {
+        match opts.get(key) {
+            None | Some(Value::Null) => Ok(default as u64),
+            Some(Value::Num(n)) if *n >= 0.0 && n.fract() == 0.0 => Ok(*n as u64),
+            Some(_) => Err(DbError::new(
+                "options",
+                &format!("{key} must be a whole number of at least 0"),
+            )),
+        }
+    };
+    let size = number("pool_size", 10.0)?.max(1) as usize;
+    let connect_timeout = number("connect_timeout_ms", 5000.0)?;
+    let statement_timeout = number("statement_timeout_ms", 30000.0)?;
+    let max_rows = number("max_rows", 10000.0)? as usize;
+    // Not echoed in errors: the URL holds the password.
+    let mut config: postgres::Config = url
+        .parse()
+        .map_err(|_| DbError::new("connect", "the database URL is not valid"))?;
+    if connect_timeout > 0 {
+        config.connect_timeout(Duration::from_millis(connect_timeout));
+    }
+    if statement_timeout > 0 {
+        config.options(&format!("-c statement_timeout={statement_timeout}"));
+    }
+    let first = config
+        .connect(NoTls)
+        .map_err(|e| DbError::from_pg(e, true))?;
+    let pool = Pool {
+        config,
+        size,
+        max_rows,
+        state: Mutex::new(PoolState {
+            idle: vec![first],
+            open: 1,
+            closed: false,
+        }),
+        freed: Condvar::new(),
+    };
+    let mut dbs = DBS.lock().unwrap();
+    dbs.next += 1;
+    let h = dbs.next;
+    dbs.pools.insert(h, Arc::new(pool));
+    Ok(h)
+}
+
+impl Pool {
+    /// A connection: an idle one, a new one if there are fewer than `size`,
+    /// or the next one given back.
+    fn take(&self) -> DbResult<Client> {
+        let mut state = self.state.lock().unwrap();
+        loop {
+            if state.closed {
+                return Err(DbError::closed());
+            }
+            if let Some(c) = state.idle.pop() {
+                if !c.is_closed() {
+                    return Ok(c);
+                }
+                state.open -= 1;
+                continue;
+            }
+            if state.open < self.size {
+                state.open += 1;
+                drop(state);
+                return self.config.connect(NoTls).map_err(|e| {
+                    self.state.lock().unwrap().open -= 1;
+                    self.freed.notify_one();
+                    DbError::from_pg(e, true)
+                });
+            }
+            state = self.freed.wait(state).unwrap();
+        }
+    }
+
+    /// Gives a connection back; a broken one, or one of a closed pool, is
+    /// dropped.
+    fn give(&self, c: Client) {
+        let mut state = self.state.lock().unwrap();
+        if state.closed || c.is_closed() {
+            state.open -= 1;
+        } else {
+            state.idle.push(c);
+        }
+        drop(state);
+        self.freed.notify_one();
+    }
+}
+
+/// Runs `f` with a connection for handle `h`: a transaction's own, or one
+/// taken from a pool for the call.
+fn with_client<T>(h: i64, f: impl FnOnce(&mut Client, &Pool) -> DbResult<T>) -> DbResult<T> {
+    enum Of {
+        Pool(Arc<Pool>),
+        Tx(Arc<Pool>, Box<Client>),
+    }
+    let of = {
+        let mut dbs = DBS.lock().unwrap();
+        if let Some(p) = dbs.pools.get(&h) {
+            Of::Pool(p.clone())
+        } else if let Some(tx) = dbs.txs.get_mut(&h) {
+            match tx.client.take() {
+                Some(c) => Of::Tx(tx.pool.clone(), Box::new(c)),
+                None => {
+                    return Err(DbError::new(
+                        "busy",
+                        "the transaction is running another statement",
+                    ));
+                }
+            }
+        } else {
+            return Err(DbError::closed());
+        }
+    };
+    match of {
+        Of::Pool(pool) => {
+            let mut c = pool.take()?;
+            let r = f(&mut c, &pool);
+            pool.give(c);
+            r
+        }
+        Of::Tx(pool, mut c) => {
+            let r = f(&mut c, &pool);
+            match DBS.lock().unwrap().txs.get_mut(&h) {
+                Some(tx) => tx.client = Some(*c),
+                // Ended meanwhile (a rollback from another task): the
+                // connection goes back.
+                None => pool.give(*c),
+            }
+            r
+        }
+    }
+}
+
+/// `db_query(handle, sql, params)`: the rows as JSON.
+pub fn query(h: i64, sql: &str, params: &str) -> DbResult<String> {
+    let params = parse_params(params)?;
+    with_client(h, |c, pool| {
+        let rows = c
+            .query_raw(sql, params.iter())
+            .map_err(|e| DbError::from_pg(e, false))?;
+        rows_json(rows, pool.max_rows)
+    })
+}
+
+/// `db_exec(handle, sql, params)`: how many rows the statement changed.
+pub fn exec(h: i64, sql: &str, params: &str) -> DbResult<i64> {
+    let params = parse_params(params)?;
+    with_client(h, |c, _| {
+        let refs: Vec<&(dyn ToSql + Sync)> =
+            params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
+        c.execute(sql, &refs)
+            .map(|n| n as i64)
+            .map_err(|e| DbError::from_pg(e, false))
+    })
+}
+
+/// `db_begin(pool)`: a transaction, with a connection of its own.
+pub fn begin(h: i64) -> DbResult<i64> {
+    let pool = DBS
+        .lock()
+        .unwrap()
+        .pools
+        .get(&h)
+        .cloned()
+        .ok_or_else(DbError::closed)?;
+    let mut c = pool.take()?;
+    if let Err(e) = c.batch_execute("BEGIN") {
+        pool.give(c);
+        return Err(DbError::from_pg(e, false));
+    }
+    let mut dbs = DBS.lock().unwrap();
+    dbs.next += 1;
+    let t = dbs.next;
+    dbs.txs.insert(
+        t,
+        Tx {
+            pool,
+            client: Some(c),
+        },
+    );
+    Ok(t)
+}
+
+/// `db_commit(tx)` (`commit`) and `db_rollback(tx)`: ends the transaction;
+/// its connection goes back to the pool, and the handle is closed.
+pub fn end(h: i64, commit: bool) -> DbResult<i64> {
+    let tx = DBS.lock().unwrap().txs.remove(&h);
+    let Some(Tx {
+        pool,
+        client: Some(mut c),
+    }) = tx
+    else {
+        return Err(DbError::closed());
+    };
+    let r = c.batch_execute(if commit { "COMMIT" } else { "ROLLBACK" });
+    pool.give(c);
+    r.map(|()| 0).map_err(|e| DbError::from_pg(e, false))
+}
+
+/// `db_close(pool)`: closes the pool's idle connections now, and the others
+/// as they are given back. Its handle, and its transactions', are closed.
+pub fn close(h: i64) -> DbResult<i64> {
+    let pool = DBS.lock().unwrap().pools.remove(&h);
+    let Some(pool) = pool else {
+        return Err(DbError::closed());
+    };
+    {
+        let mut state = pool.state.lock().unwrap();
+        state.closed = true;
+        state.open -= state.idle.len();
+        state.idle.clear();
+    }
+    pool.freed.notify_all();
+    // A transaction still open rolls back as its connection closes.
+    DBS.lock()
+        .unwrap()
+        .txs
+        .retain(|_, tx| !Arc::ptr_eq(&tx.pool, &pool));
+    Ok(0)
+}
+
+// ---------------------------------------------------------- parameters
+
+/// A parameter, in Postgres's text format with no type of its own.
+#[derive(Debug)]
+enum Param {
+    Null,
+    Text(String),
+}
+
+impl ToSql for Param {
+    fn to_sql(
+        &self,
+        _ty: &Type,
+        out: &mut postgres::types::private::BytesMut,
+    ) -> Result<IsNull, Box<dyn std::error::Error + Sync + Send>> {
+        match self {
+            Param::Null => Ok(IsNull::Yes),
+            Param::Text(s) => {
+                out.extend_from_slice(s.as_bytes());
+                Ok(IsNull::No)
+            }
+        }
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+
+    fn encode_format(&self, _ty: &Type) -> postgres::types::Format {
+        postgres::types::Format::Text
+    }
+
+    postgres::types::to_sql_checked!();
+}
+
+/// The parameters: a JSON array of `{"null": true}`, `{"bool": b}`,
+/// `{"int": "123"}` (a string, so 64 bits survive), `{"float": 1.5}`,
+/// `{"text": "x"}` or `{"bytes": "<base64>"}`.
+fn parse_params(text: &str) -> DbResult<Vec<Param>> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let bad = |why: &str| DbError::new("params", why);
+    let Value::Arr(items) = json::parse(text).map_err(|e| bad(&e))? else {
+        return Err(bad("the parameters must be a JSON array"));
+    };
+    items
+        .iter()
+        .map(|item| {
+            let Value::Obj(members) = item else {
+                return Err(bad("each parameter must be an object with one tag"));
+            };
+            let [(tag, v)] = members.as_slice() else {
+                return Err(bad("each parameter must be an object with one tag"));
+            };
+            Ok(match (tag.as_str(), v) {
+                ("null", _) => Param::Null,
+                ("bool", Value::Bool(b)) => Param::Text(if *b { "t" } else { "f" }.into()),
+                ("int", Value::Str(s)) if s.parse::<i64>().is_ok() => Param::Text(s.clone()),
+                ("float", Value::Num(n)) => Param::Text(n.to_string()),
+                ("float", Value::Str(s))
+                    if ["NaN", "Infinity", "-Infinity"].contains(&s.as_str()) =>
+                {
+                    Param::Text(s.clone())
+                }
+                ("text", Value::Str(s)) => Param::Text(s.clone()),
+                ("bytes", Value::Str(s)) => {
+                    let bytes = base64_decode(s).ok_or_else(|| bad("bytes must be base64"))?;
+                    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+                    Param::Text(format!("\\x{hex}"))
+                }
+                (tag, _) => {
+                    return Err(bad(&format!(
+                        "a parameter tagged {tag:?} with a value it cannot have"
+                    )));
+                }
+            })
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------- rows
+
+/// A column's value as it came, in Postgres's binary format.
+struct Raw<'a> {
+    ty: Type,
+    bytes: Option<&'a [u8]>,
+}
+
+impl<'a> FromSql<'a> for Raw<'a> {
+    fn from_sql(
+        ty: &Type,
+        raw: &'a [u8],
+    ) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Raw {
+            ty: ty.clone(),
+            bytes: Some(raw),
+        })
+    }
+
+    fn from_sql_null(ty: &Type) -> Result<Self, Box<dyn std::error::Error + Sync + Send>> {
+        Ok(Raw {
+            ty: ty.clone(),
+            bytes: None,
+        })
+    }
+
+    fn accepts(_ty: &Type) -> bool {
+        true
+    }
+}
+
+fn rows_json(rows: postgres::RowIter<'_>, max_rows: usize) -> DbResult<String> {
+    use postgres::fallible_iterator::FallibleIterator;
+    let mut rows = rows;
+    let mut out = String::from("[");
+    let mut n = 0;
+    let mut names: Option<Vec<String>> = None;
+    while let Some(row) = rows.next().map_err(|e| DbError::from_pg(e, false))? {
+        if n == max_rows {
+            return Err(DbError::new(
+                "too_many_rows",
+                &format!("the query gave more than {max_rows} rows (the pool's max_rows)"),
+            ));
+        }
+        let names = match &names {
+            Some(ns) => ns,
+            None => {
+                let ns: Vec<String> = row.columns().iter().map(|c| c.name().to_string()).collect();
+                for (i, a) in ns.iter().enumerate() {
+                    if ns[..i].contains(a) {
+                        return Err(DbError::new(
+                            "query",
+                            &format!(
+                                "two columns of the result are named {a:?}; give one another name with `as`"
+                            ),
+                        ));
+                    }
+                }
+                names.insert(ns)
+            }
+        };
+        if n > 0 {
+            out.push(',');
+        }
+        out.push('{');
+        for (i, name) in names.iter().enumerate() {
+            let raw: Raw = row
+                .try_get(i)
+                .map_err(|e| DbError::new("query", &e.to_string()))?;
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str(&json::quote(name));
+            out.push(':');
+            value_json(&raw.ty, raw.bytes, &mut out)
+                .map_err(|why| DbError::new("type", &format!("column {name:?}: {why}")))?;
+        }
+        out.push('}');
+        n += 1;
+    }
+    out.push(']');
+    Ok(out)
+}
+
+fn be<const N: usize>(b: &[u8], at: usize) -> Result<[u8; N], String> {
+    b.get(at..at + N)
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(|| "a value shorter than its type".to_string())
+}
+
+/// Appends the JSON of one value of type `ty`, from its binary format.
+fn value_json(ty: &Type, bytes: Option<&[u8]>, out: &mut String) -> Result<(), String> {
+    let Some(b) = bytes else {
+        out.push_str("null");
+        return Ok(());
+    };
+    match *ty {
+        Type::BOOL => out.push_str(if b.first() == Some(&1) {
+            "true"
+        } else {
+            "false"
+        }),
+        Type::INT2 => out.push_str(&i16::from_be_bytes(be(b, 0)?).to_string()),
+        Type::INT4 => out.push_str(&i32::from_be_bytes(be(b, 0)?).to_string()),
+        Type::INT8 => out.push_str(&i64::from_be_bytes(be(b, 0)?).to_string()),
+        Type::OID => out.push_str(&u32::from_be_bytes(be(b, 0)?).to_string()),
+        Type::FLOAT4 => float_json(f32::from_be_bytes(be(b, 0)?) as f64, out),
+        Type::FLOAT8 => float_json(f64::from_be_bytes(be(b, 0)?), out),
+        Type::JSON => out.push_str(text(b)?),
+        Type::JSONB => out.push_str(text(b.get(1..).unwrap_or_default())?),
+        Type::UUID => {
+            let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+            if h.len() != 32 {
+                return Err("a uuid of the wrong length".into());
+            }
+            out.push_str(&json::quote(&format!(
+                "{}-{}-{}-{}-{}",
+                &h[0..8],
+                &h[8..12],
+                &h[12..16],
+                &h[16..20],
+                &h[20..]
+            )));
+        }
+        Type::BYTEA => out.push_str(&json::quote(&base64_encode(b))),
+        Type::NUMERIC => out.push_str(&json::quote(&numeric(b)?)),
+        Type::DATE => out.push_str(&json::quote(&date(i32::from_be_bytes(be(b, 0)?)))),
+        Type::TIMESTAMP => {
+            out.push_str(&json::quote(&timestamp(i64::from_be_bytes(be(b, 0)?), "")))
+        }
+        Type::TIMESTAMPTZ => {
+            out.push_str(&json::quote(&timestamp(i64::from_be_bytes(be(b, 0)?), "Z")))
+        }
+        Type::TIME => out.push_str(&json::quote(&time_of_day(i64::from_be_bytes(be(b, 0)?)))),
+        Type::INTERVAL => out.push_str(&json::quote(&interval(
+            i64::from_be_bytes(be(b, 0)?),
+            i32::from_be_bytes(be(b, 8)?),
+            i32::from_be_bytes(be(b, 12)?),
+        ))),
+        _ => match ty.kind() {
+            postgres::types::Kind::Array(elem) => array_json(elem, b, out)?,
+            postgres::types::Kind::Enum(_) => out.push_str(&json::quote(text(b)?)),
+            // Text and the types sent as text (varchar, name, citext, ...).
+            _ => match std::str::from_utf8(b) {
+                Ok(s) if is_text_type(ty) || !s.contains('\0') => out.push_str(&json::quote(s)),
+                _ => {
+                    return Err(format!(
+                        "the type {} is not supported yet; cast it to text",
+                        ty.name()
+                    ));
+                }
+            },
+        },
+    }
+    Ok(())
+}
+
+fn is_text_type(ty: &Type) -> bool {
+    matches!(
+        *ty,
+        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN
+    )
+}
+
+fn text(b: &[u8]) -> Result<&str, String> {
+    std::str::from_utf8(b).map_err(|_| "text that is not UTF-8".to_string())
+}
+
+fn float_json(f: f64, out: &mut String) {
+    if f.is_nan() {
+        out.push_str("\"NaN\"");
+    } else if f.is_infinite() {
+        out.push_str(if f > 0.0 {
+            "\"Infinity\""
+        } else {
+            "\"-Infinity\""
+        });
+    } else {
+        out.push_str(&format!("{f:?}"));
+    }
+}
+
+/// An array of any number of dimensions, as nested JSON arrays.
+fn array_json(elem: &Type, b: &[u8], out: &mut String) -> Result<(), String> {
+    let ndim = i32::from_be_bytes(be(b, 0)?) as usize;
+    if ndim == 0 {
+        out.push_str("[]");
+        return Ok(());
+    }
+    let mut dims = Vec::new();
+    for d in 0..ndim {
+        dims.push(i32::from_be_bytes(be(b, 12 + d * 8)?) as usize);
+    }
+    let mut at = 12 + ndim * 8;
+    fn level(
+        elem: &Type,
+        b: &[u8],
+        dims: &[usize],
+        at: &mut usize,
+        out: &mut String,
+    ) -> Result<(), String> {
+        out.push('[');
+        for i in 0..dims[0] {
+            if i > 0 {
+                out.push(',');
+            }
+            if dims.len() > 1 {
+                level(elem, b, &dims[1..], at, out)?;
+            } else {
+                let len = i32::from_be_bytes(be(b, *at)?);
+                *at += 4;
+                if len < 0 {
+                    out.push_str("null");
+                } else {
+                    let len = len as usize;
+                    let item = b
+                        .get(*at..*at + len)
+                        .ok_or("a value shorter than its type")?;
+                    *at += len;
+                    value_json(elem, Some(item), out)?;
+                }
+            }
+        }
+        out.push(']');
+        Ok(())
+    }
+    level(elem, b, &dims, &mut at, out)
+}
+
+/// A `numeric` as its decimal text (`NaN`, `Infinity` and `-Infinity` too).
+fn numeric(b: &[u8]) -> Result<String, String> {
+    let ndigits = i16::from_be_bytes(be(b, 0)?) as usize;
+    let weight = i16::from_be_bytes(be(b, 2)?) as i32;
+    let sign = u16::from_be_bytes(be(b, 4)?);
+    let dscale = u16::from_be_bytes(be(b, 6)?) as usize;
+    match sign {
+        0xC000 => return Ok("NaN".into()),
+        0xD000 => return Ok("Infinity".into()),
+        0xF000 => return Ok("-Infinity".into()),
+        _ => {}
+    }
+    let mut digits = Vec::with_capacity(ndigits);
+    for i in 0..ndigits {
+        digits.push(i16::from_be_bytes(be(b, 8 + i * 2)?) as i32);
+    }
+    // Base-10000 digits: digit `i` is worth 10000^(weight - i).
+    let mut int = String::new();
+    for w in 0..=weight.max(-1) {
+        let d = digits.get(w as usize).copied().unwrap_or(0);
+        if int.is_empty() {
+            if d != 0 {
+                int.push_str(&d.to_string());
+            }
+        } else {
+            int.push_str(&format!("{d:04}"));
+        }
+    }
+    if int.is_empty() {
+        int.push('0');
+    }
+    let mut frac = String::new();
+    let mut i = weight + 1;
+    while frac.len() < dscale {
+        let d = if i >= 0 {
+            digits.get(i as usize).copied().unwrap_or(0)
+        } else {
+            0
+        };
+        frac.push_str(&format!("{d:04}"));
+        i += 1;
+    }
+    frac.truncate(dscale);
+    let neg = if sign == 0x4000 { "-" } else { "" };
+    Ok(if frac.is_empty() {
+        format!("{neg}{int}")
+    } else {
+        format!("{neg}{int}.{frac}")
+    })
+}
+
+/// The civil date `days` after 2000-01-01, as `YYYY-MM-DD`.
+fn date(days: i32) -> String {
+    match days {
+        i32::MAX => "infinity".into(),
+        i32::MIN => "-infinity".into(),
+        _ => {
+            let (y, m, d) = civil(days as i64 + 10957);
+            format!("{y:04}-{m:02}-{d:02}")
+        }
+    }
+}
+
+/// Days since 1970-01-01 to (year, month, day), by Howard Hinnant's method.
+fn civil(z: i64) -> (i64, i64, i64) {
+    let z = z + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z.rem_euclid(146097);
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    (y, m, d)
+}
+
+/// Microseconds after 2000-01-01 00:00, as `YYYY-MM-DDTHH:MM:SS[.ffffff]`
+/// followed by `zone`.
+fn timestamp(us: i64, zone: &str) -> String {
+    match us {
+        i64::MAX => return "infinity".into(),
+        i64::MIN => return "-infinity".into(),
+        _ => {}
+    }
+    let day = us.div_euclid(86_400_000_000);
+    let rest = us.rem_euclid(86_400_000_000);
+    let (y, m, d) = civil(day + 10957);
+    format!("{y:04}-{m:02}-{d:02}T{}{zone}", time_of_day(rest))
+}
+
+/// Microseconds after midnight, as `HH:MM:SS[.ffffff]`.
+fn time_of_day(us: i64) -> String {
+    let s = us / 1_000_000;
+    let frac = us % 1_000_000;
+    let hms = format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60);
+    if frac == 0 {
+        hms
+    } else {
+        let f = format!("{frac:06}");
+        format!("{hms}.{}", f.trim_end_matches('0'))
+    }
+}
+
+/// An `interval` in ISO 8601: `P1Y2M3DT4H5M6.5S`, `PT0S` when empty.
+fn interval(us: i64, days: i32, months: i32) -> String {
+    let mut out = String::from("P");
+    let (y, m) = (months / 12, months % 12);
+    for (n, unit) in [(y as i64, 'Y'), (m as i64, 'M'), (days as i64, 'D')] {
+        if n != 0 {
+            out.push_str(&format!("{n}{unit}"));
+        }
+    }
+    if us != 0 {
+        out.push('T');
+        let (h, rest) = (us / 3_600_000_000, us % 3_600_000_000);
+        let (min, rest) = (rest / 60_000_000, rest % 60_000_000);
+        if h != 0 {
+            out.push_str(&format!("{h}H"));
+        }
+        if min != 0 {
+            out.push_str(&format!("{min}M"));
+        }
+        if rest != 0 {
+            let (s, frac) = (rest / 1_000_000, (rest % 1_000_000).abs());
+            if frac == 0 {
+                out.push_str(&format!("{s}S"));
+            } else {
+                let f = format!("{frac:06}");
+                let sign = if rest < 0 && s == 0 { "-" } else { "" };
+                out.push_str(&format!("{sign}{s}.{}S", f.trim_end_matches('0')));
+            }
+        }
+    }
+    if out == "P" {
+        out.push_str("T0S");
+    }
+    out
+}
+
+const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64_encode(b: &[u8]) -> String {
+    let mut out = String::with_capacity(b.len().div_ceil(3) * 4);
+    for chunk in b.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, x)| n | (*x as u32) << (16 - 8 * i));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(B64[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim_end_matches('=');
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut n, mut bits) = (0u32, 0);
+    for c in s.bytes() {
+        let v = B64.iter().position(|x| *x == c)? as u32;
+        n = n << 6 | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((n >> bits) as u8);
+            n &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_round_trips() {
+        for b in [&b""[..], b"f", b"fo", b"foo", b"foob", b"\x00\xff\x10"] {
+            assert_eq!(base64_decode(&base64_encode(b)).unwrap(), b);
+        }
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn dates_and_times() {
+        assert_eq!(date(0), "2000-01-01");
+        assert_eq!(date(-1), "1999-12-31");
+        assert_eq!(date(9497), "2026-01-01");
+        assert_eq!(timestamp(1_500_000, "Z"), "2000-01-01T00:00:01.5Z");
+        assert_eq!(time_of_day(3_723_000_000), "01:02:03");
+        assert_eq!(interval(0, 0, 0), "PT0S");
+        assert_eq!(interval(3_723_500_000, 3, 14), "P1Y2M3DT1H2M3.5S");
+    }
+
+    #[test]
+    fn numerics() {
+        // 12345.678: digits [1, 2345, 6780], weight 1, dscale 3.
+        let mut b = Vec::new();
+        for v in [3i16, 1, 0, 3] {
+            b.extend(v.to_be_bytes());
+        }
+        for d in [1i16, 2345, 6780] {
+            b.extend(d.to_be_bytes());
+        }
+        assert_eq!(numeric(&b).unwrap(), "12345.678");
+        // -0.05: digits [500], weight -1, dscale 2.
+        let mut b = Vec::new();
+        for v in [1i16, -1, 0x4000u16 as i16, 2, 500] {
+            b.extend(v.to_be_bytes());
+        }
+        assert_eq!(numeric(&b).unwrap(), "-0.05");
+    }
+}

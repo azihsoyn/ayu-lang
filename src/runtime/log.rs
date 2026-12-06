@@ -6,6 +6,7 @@ use super::stdio::print_line;
 use super::{Host, Value};
 use crate::replay::{Arg, Asked};
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker};
 
 /// Links the `ayu:log` import.

@@ -4,6 +4,7 @@
 use super::Host;
 use super::memory::read_memory;
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker};
 
 /// Links the trace points' `enter` and `exit`, which record into the

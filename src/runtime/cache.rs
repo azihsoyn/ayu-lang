@@ -2,6 +2,7 @@
 //! runs.
 
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::sync::Mutex;
 use std::thread::JoinHandle;
 use wasmtime::{Engine, Module};

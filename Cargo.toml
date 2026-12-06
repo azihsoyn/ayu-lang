@@ -19,18 +19,11 @@ default = ["runner"]
 # Running programs: `ayu run`, `test` and `replay`, with Wasmtime and Cranelift.
 # Without it the library only compiles, and builds for wasm32 (the site's
 # playground).
-runner = [
-    "run",
-    "wasmtime/cranelift",
-    "wasmtime/parallel-compilation",
-    "wasmtime/profiling",
-    "dep:cranelift-codegen",
-]
-# Running code compiled ahead of time, without a compiler: the host (`runtime`,
-# `db`, `admin`, ...) and Wasmtime's runtime, but not Cranelift. `ayu-runner`
-# is built with this alone (SPEC §12.9):
+runner = ["run", "greent-wasmtime/perf-map", "dep:cranelift-codegen"]
+# Running code compiled ahead of time: the host (`runtime`, `db`, `admin`,
+# ...) and Wasmtime. `ayu-runner` is built with this alone (SPEC §12.9):
 #   cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
-run = ["dep:wasmtime", "dep:signal-hook", "dep:postgres", "dep:libc"]
+run = ["dep:greent-wasmtime", "dep:signal-hook", "dep:postgres", "dep:libc"]
 # The `ayu-runner` binary.
 ayu-runner = ["run"]
 
@@ -45,22 +38,17 @@ sha2 = "0.10.9"
 signal-hook = { version = "0.3.18", optional = true }
 wasm-encoder = "0.263.0"
 wasmparser = "0.263.0"
-# The runner. Only what it needs to run code: threads are for wasi-threads, and
-# Wasm exceptions, which carry failures out of spawned tasks, need the GC
-# feature in Wasmtime. The `runner` feature adds Cranelift (compiling) and
-# profiling (perf maps).
-wasmtime = { version = "51.0.0", optional = true, default-features = false, features = [
-    "anyhow",
-    "runtime",
-    "std",
-    "threads",
-    "gc",
-    "gc-drc",
-] }
+# The runner: greent (SPEC §8.4), which runs the tasks of `ayu run` as green
+# threads on a few threads of the operating system, and the patched Wasmtime
+# it is built on. Ayu uses that Wasmtime, as `greent_wasmtime::wasmtime`, for
+# everything else too, so the binary has one Wasmtime. greent is not
+# published, so it is pinned to a commit. The `runner` feature adds profiling
+# (perf maps).
+greent-wasmtime = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "684b9220f7826e2ac57bf38b700255825754538e", optional = true }
 # Not used directly: it gives Wasmtime's Cranelift both the x86-64 and the
 # arm64 backend, so that `ayu build --exe` compiles for a runner of the other
-# architecture. Its version is the one Wasmtime 51 uses.
-cranelift-codegen = { version = "=0.138.0", optional = true, default-features = false, features = [
+# architecture. It is the one in greent's patched Wasmtime.
+cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "684b9220f7826e2ac57bf38b700255825754538e", optional = true, default-features = false, features = [
     "x86",
     "arm64",
 ] }

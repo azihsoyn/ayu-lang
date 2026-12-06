@@ -6,6 +6,7 @@ use super::Host;
 use super::sched::sched_of;
 use super::threads::Threads;
 use crate::sched::Sched;
+use greent_wasmtime::wasmtime;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 use wasmtime::{Caller, SharedMemory};

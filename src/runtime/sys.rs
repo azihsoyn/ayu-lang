@@ -10,6 +10,7 @@ use super::record::{host_call, leaving_call, left, nothing, replaying, stopper, 
 use super::sched::sched_of;
 use crate::replay::{Arg, Asked};
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::sync::atomic::Ordering;
 use wasmtime::{Caller, Linker};
 

@@ -6,6 +6,7 @@ use super::memory::{link_take, string_arg};
 use super::record::{host_call, leaving_call, left, value};
 use crate::replay::{Arg, Asked};
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker};
 
 /// Links the `ayu:fs` imports.

@@ -2,6 +2,7 @@
 
 use super::Host;
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use wasmtime::Linker;
 
 /// The `ayu:dom` imports. A page is drawn only in a browser (`ayu.js`); here

@@ -5,6 +5,7 @@
 use super::Host;
 use crate::replay::{Asked, Outcome};
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::sync::atomic::Ordering;
 use wasmtime::{Caller, Linker};
 

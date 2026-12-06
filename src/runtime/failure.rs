@@ -4,6 +4,7 @@
 
 use super::memory::read_string;
 use super::{Host, MAX_FRAMES};
+use greent_wasmtime::wasmtime;
 use wasmtime::{Instance, Store};
 
 /// Explains why a call trapped: a failed site, or a plain Wasm trap.

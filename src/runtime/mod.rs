@@ -40,6 +40,7 @@ use crate::replay::Replay;
 use crate::sched::Sched;
 use crate::trace::Recording;
 use anyhow::{Context, Result, anyhow, bail};
+use greent_wasmtime::wasmtime;
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicI32};

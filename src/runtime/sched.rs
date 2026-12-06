@@ -5,6 +5,7 @@ use super::Host;
 use super::failure::format_path;
 use crate::sched::Sched;
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use wasmtime::{Caller, Linker};

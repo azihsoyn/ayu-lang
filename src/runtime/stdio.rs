@@ -5,6 +5,7 @@ use super::memory::read_string;
 use super::record::stopper;
 use super::{Host, Value};
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker};
 
 /// Links the `ayu:stdio` imports.

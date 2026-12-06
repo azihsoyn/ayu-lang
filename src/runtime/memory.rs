@@ -3,6 +3,7 @@
 
 use super::Host;
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker};
 
 /// Reads the string object at `ptr` from the module's exported memory:

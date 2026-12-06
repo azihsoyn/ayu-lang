@@ -10,6 +10,7 @@ use super::record::{host_call, outcome, replaying};
 use super::shutdown::shutting_down;
 use crate::replay::{Arg, Asked, Outcome};
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};

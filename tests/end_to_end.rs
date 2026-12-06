@@ -1,4 +1,5 @@
 use ayu::{compile, runtime::run};
+use greent_wasmtime::wasmtime;
 
 fn wasm(src: &str) -> Vec<u8> {
     let wasm = compile(src).unwrap_or_else(|e| panic!("compile error: {e}"));

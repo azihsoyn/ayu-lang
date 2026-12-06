@@ -25,6 +25,7 @@
 //! which [`begin_shutdown`] reads, so a signal never falls between the two.
 
 use super::net::{close_listeners, listener_open};
+use greent_wasmtime::wasmtime;
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use wasmtime::SharedMemory;

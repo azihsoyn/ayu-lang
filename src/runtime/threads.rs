@@ -7,6 +7,7 @@ use crate::replay::Replay;
 use crate::sched::Sched;
 use crate::trace::Recording;
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;

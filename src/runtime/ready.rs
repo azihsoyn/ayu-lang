@@ -6,6 +6,7 @@ use super::Host;
 use super::failure::explain;
 use super::memory::read_string;
 use super::threads::Threads;
+use greent_wasmtime::wasmtime;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use wasmtime::{Module, Store};

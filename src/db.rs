@@ -31,7 +31,14 @@ struct Tx {
     pool: Arc<Pool>,
     /// Taken out while a statement runs, so the table's lock is not held.
     client: Option<Client>,
+    /// The thread of the task that began it: when the thread ends, a
+    /// transaction it left open rolls back ([`end_thread`]).
+    owner: std::thread::ThreadId,
 }
+
+/// Whether the calling task is cancelled (SPEC §8.2); `None` in a thread
+/// that cannot be.
+pub type Cancelled<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
 
 static DBS: LazyLock<Mutex<Dbs>> = LazyLock::new(Mutex::default);
 
@@ -69,6 +76,11 @@ impl DbError {
             "closed",
             "the handle is closed: its pool was closed, or its transaction ended",
         )
+    }
+
+    /// A call of a cancelled task: its statement was stopped, or never ran.
+    fn cancelled() -> DbError {
+        DbError::new("cancelled", "cancelled")
     }
 
     fn from_pg(e: postgres::Error, connecting: bool) -> DbError {
@@ -170,12 +182,15 @@ pub fn open(url: &str, options: &str) -> DbResult<i64> {
 
 impl Pool {
     /// A connection: an idle one, a new one if there are fewer than `size`,
-    /// or the next one given back.
-    fn take(&self) -> DbResult<Client> {
+    /// or the next one given back. A cancelled task stops waiting.
+    fn take(&self, cancelled: Cancelled) -> DbResult<Client> {
         let mut state = self.state.lock().unwrap();
         loop {
             if state.closed {
                 return Err(DbError::closed());
+            }
+            if cancelled.is_some_and(|c| c()) {
+                return Err(DbError::cancelled());
             }
             if let Some(c) = state.idle.pop() {
                 if !c.is_closed() {
@@ -193,7 +208,15 @@ impl Pool {
                     DbError::from_pg(e, true)
                 });
             }
-            state = self.freed.wait(state).unwrap();
+            state = match cancelled {
+                None => self.freed.wait(state).unwrap(),
+                Some(_) => {
+                    self.freed
+                        .wait_timeout(state, Duration::from_millis(10))
+                        .unwrap()
+                        .0
+                }
+            };
         }
     }
 
@@ -212,8 +235,16 @@ impl Pool {
 }
 
 /// Runs `f` with a connection for handle `h`: a transaction's own, or one
-/// taken from a pool for the call.
-fn with_client<T>(h: i64, f: impl FnOnce(&mut Client, &Pool) -> DbResult<T>) -> DbResult<T> {
+/// taken from a pool for the call. In a cancelled task it does not run, and
+/// a cancellation while it runs stops its statement ([`watched`]).
+fn with_client<T>(
+    h: i64,
+    cancelled: Cancelled,
+    f: impl FnOnce(&mut Client, &Pool) -> DbResult<T>,
+) -> DbResult<T> {
+    if cancelled.is_some_and(|c| c()) {
+        return Err(DbError::cancelled());
+    }
     enum Of {
         Pool(Arc<Pool>),
         Tx(Arc<Pool>, Box<Client>),
@@ -238,28 +269,74 @@ fn with_client<T>(h: i64, f: impl FnOnce(&mut Client, &Pool) -> DbResult<T>) -> 
     };
     match of {
         Of::Pool(pool) => {
-            let mut c = pool.take()?;
-            let r = f(&mut c, &pool);
+            let mut c = pool.take(cancelled)?;
+            let r = watched(&mut c, cancelled, |c| f(c, &pool));
             pool.give(c);
             r
         }
         Of::Tx(pool, mut c) => {
-            let r = f(&mut c, &pool);
+            let r = watched(&mut c, cancelled, |c| f(c, &pool));
             match DBS.lock().unwrap().txs.get_mut(&h) {
                 Some(tx) => tx.client = Some(*c),
-                // Ended meanwhile (a rollback from another task): the
-                // connection goes back.
-                None => pool.give(*c),
+                // Ended meanwhile (a rollback from another task, or its
+                // task's end): the connection goes back, out of the
+                // transaction.
+                None => {
+                    let _ = c.batch_execute("ROLLBACK");
+                    pool.give(*c);
+                }
             }
             r
         }
     }
 }
 
+/// Runs `f`, a statement on `c`, and stops the statement on the server if
+/// the task is cancelled meanwhile (SPEC §8.2): the call then fails with
+/// kind `cancelled`. A thread beside it watches, as `f` blocks.
+fn watched<T>(
+    c: &mut Client,
+    cancelled: Cancelled,
+    f: impl FnOnce(&mut Client) -> DbResult<T>,
+) -> DbResult<T> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let Some(cancelled) = cancelled else {
+        return f(c);
+    };
+    let token = c.cancel_token();
+    let fired = AtomicBool::new(false);
+    let (done, finished) = channel::<()>();
+    let (fired_at, token) = (&fired, &token);
+    let r = std::thread::scope(|s| {
+        s.spawn(move || {
+            while let Err(RecvTimeoutError::Timeout) =
+                finished.recv_timeout(Duration::from_millis(10))
+            {
+                if cancelled() {
+                    fired_at.store(true, Ordering::SeqCst);
+                    // The statement then fails with code 57014. A
+                    // cancellation that comes after it ended is ignored by
+                    // the server, which is waiting for a statement.
+                    let _ = token.cancel_query(NoTls);
+                    break;
+                }
+            }
+        });
+        let r = f(c);
+        drop(done);
+        r
+    });
+    match r {
+        Err(_) if fired.load(Ordering::SeqCst) => Err(DbError::cancelled()),
+        r => r,
+    }
+}
+
 /// `db_query(handle, sql, params)`: the rows as JSON.
-pub fn query(h: i64, sql: &str, params: &str) -> DbResult<String> {
+pub fn query(h: i64, sql: &str, params: &str, cancelled: Cancelled) -> DbResult<String> {
     let params = parse_params(params)?;
-    with_client(h, |c, pool| {
+    with_client(h, cancelled, |c, pool| {
         let rows = c
             .query_raw(sql, params.iter())
             .map_err(|e| DbError::from_pg(e, false))?;
@@ -268,9 +345,9 @@ pub fn query(h: i64, sql: &str, params: &str) -> DbResult<String> {
 }
 
 /// `db_exec(handle, sql, params)`: how many rows the statement changed.
-pub fn exec(h: i64, sql: &str, params: &str) -> DbResult<i64> {
+pub fn exec(h: i64, sql: &str, params: &str, cancelled: Cancelled) -> DbResult<i64> {
     let params = parse_params(params)?;
-    with_client(h, |c, _| {
+    with_client(h, cancelled, |c, _| {
         let refs: Vec<&(dyn ToSql + Sync)> =
             params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
         c.execute(sql, &refs)
@@ -279,8 +356,12 @@ pub fn exec(h: i64, sql: &str, params: &str) -> DbResult<i64> {
     })
 }
 
-/// `db_begin(pool)`: a transaction, with a connection of its own.
-pub fn begin(h: i64) -> DbResult<i64> {
+/// `db_begin(pool)`: a transaction, with a connection of its own. It
+/// belongs to the calling thread's task until it ends.
+pub fn begin(h: i64, cancelled: Cancelled) -> DbResult<i64> {
+    if cancelled.is_some_and(|c| c()) {
+        return Err(DbError::cancelled());
+    }
     let pool = DBS
         .lock()
         .unwrap()
@@ -288,7 +369,7 @@ pub fn begin(h: i64) -> DbResult<i64> {
         .get(&h)
         .cloned()
         .ok_or_else(DbError::closed)?;
-    let mut c = pool.take()?;
+    let mut c = pool.take(cancelled)?;
     if let Err(e) = c.batch_execute("BEGIN") {
         pool.give(c);
         return Err(DbError::from_pg(e, false));
@@ -301,6 +382,7 @@ pub fn begin(h: i64) -> DbResult<i64> {
         Tx {
             pool,
             client: Some(c),
+            owner: std::thread::current().id(),
         },
     );
     Ok(t)
@@ -313,6 +395,7 @@ pub fn end(h: i64, commit: bool) -> DbResult<i64> {
     let Some(Tx {
         pool,
         client: Some(mut c),
+        ..
     }) = tx
     else {
         return Err(DbError::closed());
@@ -320,6 +403,32 @@ pub fn end(h: i64, commit: bool) -> DbResult<i64> {
     let r = c.batch_execute(if commit { "COMMIT" } else { "ROLLBACK" });
     pool.give(c);
     r.map(|()| 0).map_err(|e| DbError::from_pg(e, false))
+}
+
+/// Rolls back the transactions the calling thread began and left open: its
+/// task has ended, by returning, failing or being cancelled (SPEC §6.1).
+/// One running a statement in another task rolls back when that ends.
+pub fn end_thread() {
+    let me = std::thread::current().id();
+    let left: Vec<Tx> = {
+        let mut dbs = DBS.lock().unwrap();
+        if !dbs.txs.values().any(|tx| tx.owner == me) {
+            return;
+        }
+        let mine: Vec<i64> = dbs
+            .txs
+            .iter()
+            .filter(|(_, tx)| tx.owner == me)
+            .map(|(h, _)| *h)
+            .collect();
+        mine.iter().filter_map(|h| dbs.txs.remove(h)).collect()
+    };
+    for tx in left {
+        if let Some(mut c) = tx.client {
+            let _ = c.batch_execute("ROLLBACK");
+            tx.pool.give(c);
+        }
+    }
 }
 
 /// `db_close(pool)`: closes the pool's idle connections now, and the others

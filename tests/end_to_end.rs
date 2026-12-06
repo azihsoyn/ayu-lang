@@ -1693,25 +1693,34 @@ pub fn ended() with Spawn, Stdio {
 }
 
 // `for` over a channel ends when the task is cancelled; `try_join` in a
-// cancelled task gives `Err("cancelled")`.
+// cancelled task gives `Err("cancelled")`. The joined task waits in a
+// `select` until the gate opens, which happens only once `try_join` has
+// given its result, so it cannot have ended first.
 fn drain(ch: Chan[Int]) -> Int with Spawn {
   var n = 0
   for v in ch { n = n + v }
   -1
 }
-fn tries(ch: Chan[Int]) -> String with Spawn {
-  let t = spawn drain(ch)
-  match t.try_join() {
+fn tries(gate: Chan[Int], out: Chan[String]) with Spawn {
+  let t = spawn gated(gate)
+  let _ = out.send(match t.try_join() {
     Ok(n) => "${n}",
     Err(why) => why,
-  }
+  })
 }
 pub fn loops_and_tries() with Spawn, Stdio, Clock {
   let ch: Chan[Int] = chan(0)
-  let t = spawn tries(ch)
+  let gate: Chan[Int] = chan(1)
+  let out: Chan[String] = chan(1)
+  let d = spawn drain(ch)
+  let t = spawn tries(gate, out)
   let _ = sleep_ms(20)
+  d.cancel()
   t.cancel()
-  print(t.join().unwrap_or("?"))
+  print(d.join().unwrap_or(0))
+  print(out.recv().unwrap_or("?"))
+  let _ = gate.send(1) // lets the joined task end
+  let _ = t.join()
 }
 "#;
 
@@ -1776,13 +1785,13 @@ fn cancelling_an_ended_task_does_nothing() {
 
 #[test]
 fn for_loops_end_and_try_join_gives_err_when_cancelled() {
-    assert_eq!(
-        run(&wasm(CANCEL), "loops_and_tries", &[], false)
-            .unwrap()
-            .1
-            .output,
-        ["cancelled"]
-    );
+    let out = run(&wasm(CANCEL), "loops_and_tries", &[], false)
+        .unwrap()
+        .1
+        .output;
+    assert_eq!(out[0], -1);
+    assert_eq!(out[1], "cancelled");
+    assert_eq!(out.len(), 2);
 }
 
 #[test]
@@ -1838,6 +1847,115 @@ test "an unbuffered send nobody takes gives Err" with Spawn {
             assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
         }
     }
+}
+
+/// Stage 2 of cancellation: a task waiting in `accept`, `read` or `write`
+/// gives `Err("cancelled")` when it is cancelled.
+const CANCEL_NET: &str = r#"
+fn said[T](r: Result[Result[T, String], String]) -> String = match r {
+  Ok(Ok(_)) => "ok",
+  Ok(Err(why)) => why,
+  Err(why) => "join: ${why}",
+}
+
+fn acceptor(l: Listener) -> Result[Int, String] with Net {
+  let c = l.accept()?
+  c.close()
+  Ok(1)
+}
+
+fn reader(c: Conn) -> Result[String, String] with Net {
+  let text = c.read()?
+  Ok(text)
+}
+
+fn bytes_reader(c: Conn) -> Result[Int, String] with Net {
+  let b = c.read_bytes()?
+  Ok(b.len())
+}
+
+// Writes until the peer, which reads nothing, stops taking bytes.
+fn writer(c: Conn) -> Result[Int, String] with Net {
+  var chunk = "x"
+  while chunk.len() < 65536 { chunk = chunk + chunk }
+  var n = 0
+  while true {
+    c.write(chunk)?
+    n = n + 1
+  }
+  Ok(n)
+}
+
+fn waited(start: Int) -> String with Clock {
+  let ms = (monotonic_ns() - start) / 1000000
+  if ms < 2000 { "promptly" } else { "after ${ms} ms" }
+}
+
+pub fn accepting() -> Result[(), String] with Net, Spawn, Clock, Stdio {
+  let l = listen(0)?
+  let t = spawn acceptor(l)
+  let _ = sleep_ms(50) // long enough for it to be waiting
+  let start = monotonic_ns()
+  t.cancel()
+  print(said(t.join()))
+  print(waited(start))
+  print(if l.is_open() { "still open" } else { "closed" })
+  l.close()
+  Ok(())
+}
+
+// The test's client connects three times and sends nothing.
+pub fn reading(port: Int) -> Result[(), String] with Net, Spawn, Clock, Stdio {
+  let l = listen(port)?
+  let a = l.accept()?
+  let b = l.accept()?
+  let c = l.accept()?
+  let ta = spawn reader(a)
+  let tb = spawn bytes_reader(b)
+  let tc = spawn writer(c)
+  let _ = sleep_ms(100)
+  let start = monotonic_ns()
+  ta.cancel()
+  tb.cancel()
+  tc.cancel()
+  print(said(ta.join()))
+  print(said(tb.join()))
+  print(said(tc.join()))
+  print(waited(start))
+  l.close()
+  Ok(())
+}
+"#;
+
+#[test]
+fn cancel_interrupts_accept() {
+    let out = run(&wasm(CANCEL_NET), "accepting", &[], false)
+        .unwrap()
+        .1
+        .output;
+    assert_eq!(out, ["cancelled", "promptly", "still open"]);
+}
+
+#[test]
+fn cancel_interrupts_reads_and_writes() {
+    let wasm = wasm(CANCEL_NET);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = std::thread::spawn(move || run(&wasm, "reading", &[port as i64], false));
+    let connect = || loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(c) => break c,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    };
+    // Silent clients, kept open until the server is done.
+    let clients = [connect(), connect(), connect()];
+    let out = server.join().unwrap().unwrap().1.output;
+    drop(clients);
+    assert_eq!(out, ["cancelled", "cancelled", "cancelled", "promptly"]);
 }
 
 #[test]
@@ -8416,6 +8534,127 @@ pub fn main() -> Result[(), String] with Db, Stdio {{
         out[6]
     );
     assert_eq!(out[7], closed);
+}
+
+/// Cancellation and the `Db` capability, against a real Postgres when
+/// `AYU_DB_TEST_URL` names one: a running statement stops when its task is
+/// cancelled, and a transaction its task leaves open rolls back. The pool
+/// has one connection, so one that was not given back would hang the test.
+#[test]
+fn db_statements_stop_and_transactions_roll_back_when_cancelled() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+fn take(n: Int) -> String with Db = if n >= 0 {{ db_take(n) }} else {{ db_take(-1 - n) }}
+fn handle(n: Int) -> Result[Int, String] with Db = if n >= 0 {{ Ok(n) }} else {{ Err(db_take(-1 - n)) }}
+fn waited(start: Int) -> String with Clock {{
+  let ms = (monotonic_ns() - start) / 1000000
+  if ms < 3000 {{ "promptly" }} else {{ "after ${{ms}} ms" }}
+}}
+
+fn sleeper(pool: Int) -> String with Db = take(db_query(pool, "select pg_sleep(10)", ""))
+
+// Leaves its transaction open: `?` returns once the task is cancelled.
+fn inserter(pool: Int, gate: Chan[Int]) -> Result[Int, String] with Db, Spawn {{
+  let tx = handle(db_begin(pool))?
+  let _ = handle(db_exec(tx, "insert into ayu_cancel_raw values (1)", ""))?
+  let v = gate.recv()?
+  let _ = handle(db_commit(tx))?
+  Ok(v)
+}}
+
+pub fn main() -> Result[(), String] with Db, Spawn, Clock, Stdio {{
+  let pool = handle(db_open("{url}", "{{\"pool_size\": 1}}"))?
+  let _ = handle(db_exec(pool, "drop table if exists ayu_cancel_raw", ""))?
+  let _ = handle(db_exec(pool, "create table ayu_cancel_raw (n int)", ""))?
+  let t = spawn sleeper(pool)
+  let _ = sleep_ms(300)
+  let start = monotonic_ns()
+  t.cancel()
+  print(t.join().unwrap_or("?"))
+  print(waited(start))
+  let gate: Chan[Int] = chan(0)
+  let u = spawn inserter(pool, gate)
+  let _ = sleep_ms(300)
+  u.cancel()
+  print(match u.join() {{ Ok(Ok(_)) => "committed", Ok(Err(why)) => why, Err(why) => why }})
+  print(take(db_query(pool, "select count(*) as n from ayu_cancel_raw", "")))
+  let _ = handle(db_exec(pool, "drop table ayu_cancel_raw", ""))?
+  let _ = handle(db_close(pool))?
+  Ok(())
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            r#"{"kind":"cancelled","message":"cancelled"}"#,
+            "promptly",
+            "cancelled",
+            r#"[{"n":0}]"#,
+        ]
+    );
+}
+
+/// The same through `std/db`: a cancelled statement is an error that says
+/// `cancelled`, and a transaction whose task fails rolls back.
+#[test]
+fn std_db_transactions_roll_back_when_their_task_fails() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+import "std/db"
+
+fn why[T](r: Result[T, db.Error]) -> String = match r {{
+  Ok(_) => "ok"
+  Err(e) => "${{e}}"
+}}
+
+fn ratio(a: Int, b: Int) -> Int = a / b
+
+fn slow(pool: db.Pool) -> String with Db = why(pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+  let _ = tx.run(t"insert into ayu_cancel_std values (1)")?
+  tx.run(t"select pg_sleep(10)")
+}}))
+
+// Fails half way through its transaction.
+fn failing(pool: db.Pool, zero: Int) -> String with Db = why(pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+  let _ = tx.run(t"insert into ayu_cancel_std values (2)")?
+  Ok(ratio(1, zero))
+}}))
+
+fn go() -> Result[(), db.Error] with Db, Spawn, Clock, Stdio {{
+  let pool = db.pool(Secret.new("{url}")).max_connections(1).open()?
+  let _ = pool.run(t"drop table if exists ayu_cancel_std")?
+  let _ = pool.run(t"create table ayu_cancel_std (n int)")?
+  let t = spawn slow(pool)
+  let _ = sleep_ms(300)
+  t.cancel()
+  print(t.join().unwrap_or("?"))
+  let u = spawn failing(pool, 0)
+  print(match u.try_join() {{ Ok(s) => s, Err(_) => "failed" }})
+  let n: Int = pool.one(t"select count(*) from ayu_cancel_std")?
+  print("${{n}} rows")
+  let _ = pool.run(t"drop table ayu_cancel_std")?
+  pool.close()
+}}
+
+pub fn main() with Db, Spawn, Clock, Stdio {{
+  print(why(go()))
+}}
+"#
+    );
+    let start = std::time::Instant::now();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["cancelled", "failed", "0 rows", "ok"]);
+    assert!(start.elapsed() < std::time::Duration::from_secs(8));
 }
 
 /// `std/db` against a real Postgres, when `AYU_DB_TEST_URL` names one: a

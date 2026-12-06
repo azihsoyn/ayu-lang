@@ -743,14 +743,20 @@ Rules:
       `db_commit(tx)` or `db_rollback(tx)`; `query` and `exec` take a pool's handle or a
       transaction's. `db_close(pool)` closes the pool. A handle used after it was closed
       gives an error of kind `closed`, not a trap.
+    - In a cancelled task (§8.2), `query`, `exec` and `begin` give an error of kind
+      `cancelled` instead of waiting, for a connection or for the server: a statement
+      running when the cancellation comes is stopped on the server (Postgres's cancel
+      request). `commit`, `rollback` and `close` still run: they are the clean-up of the
+      error path. A transaction its task leaves open, because the task failed, was
+      cancelled or returned without ending it, rolls back when the task ends, and its
+      connection goes back to the pool.
     - An error is JSON: `kind` (`connect`, `query`, `constraint`, `timeout`,
-      `too_many_rows`, `closed`, `params`, `type`, ...), then Postgres's `code`
+      `too_many_rows`, `closed`, `cancelled`, `params`, `type`, ...), then Postgres's `code`
       (`23505`), its primary `message`, and `constraint` and `detail` when it gives them.
       `detail` may hold the row's values (`Key (email)=(...) already exists`), so
       `std/db` leaves it out of what it shows.
     - Calls are recorded and replayed like the others, so a recorded run replays without a
-      database. *(later)* TLS (`sslmode`), cancelling a running query (§8.2, stage 2),
-      rolling back a transaction whose task fails, and only `std/db` calling these.
+      database. *(later)* TLS (`sslmode`), and only `std/db` calling these.
   - These are prelude functions over builtins that leave a string of any length with the
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
@@ -1208,7 +1214,7 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
   begins, with health checks the program defines; a deadline after which the requests
   still in flight are cancelled.
 
-**Cancellation** *(stage 1 implemented; stages 2 and 3 designed)*. Cancelling a task asks
+**Cancellation** *(stages 1 and 2 implemented; stage 3 designed)*. Cancelling a task asks
 it to stop; it stops itself, through its own `?` and its own clean-up, so no code is cut off
 half way:
 
@@ -1234,12 +1240,15 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   when the cancellation comes while it waits: `ch.recv()` and `ch.send(v)`
   (`Result[T, String]` and `Result[(), String]`), `task.join()` (`Result[T, String]`:
   cancelling the joining task, not the joined one), `sleep_ms(ms)`
-  (`Result[(), String]`), and the network calls, which return a `Result` already.
-  Computation that does not wait is not interrupted: a task in a long loop with no wait
+  (`Result[(), String]`), and the network calls, which return a `Result` already:
+  `accept`, `read`, `write`, `read_bytes` and `write_bytes` (so the `std/http` server
+  too), and the `Db` calls, whose error is of kind `cancelled` and which stop a
+  statement running on the server (§6.1). Computation that does not wait is not interrupted: a task in a long loop with no wait
   checks `cancelled()` (needs `Spawn`) itself.
 - **A call that need not wait completes**, even in a cancelled task: a `recv` on a
   channel that has a value gets it, a `send` with room sends, a `join` of a task that
-  has ended gives its result. So a send that gives back a resource (a server's slot for
+  has ended gives its result, an `accept` with a connection waiting or a `read` with
+  bytes arrived gets them. So a send that gives back a resource (a server's slot for
   a connection) still happens in a cancelled task, and a loop that never waits still
   needs `cancelled()`. `sleep_ms` always waits, so it gives `Err` at once. A `send` on
   an unbuffered channel that is cancelled while it waits for a receiver takes its value
@@ -1269,12 +1278,20 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   up the chain. Before a wait it can stop, a task stores the address it waits at in its
   record; `cancel` sets the mark and wakes that address. The tasks below a cancelled one
   see the mark when their wait next times out (every 10 ms), or at once under the
-  deterministic scheduler, where `cancel` wakes every waiting thread. The host's sleep
-  checks the mark between slices of 10 ms, reading the task from the module's
-  `ayu_task` global.
+  deterministic scheduler, where `cancel` wakes every waiting thread. The host's waits
+  check the mark between slices of 10 ms, reading the task from the module's
+  `ayu_task` global: `sleep`; `read` and `write`, whose socket times out every slice
+  (and at the connection's deadline); `accept`, which polls its listener (made not to
+  block) for a slice at a time; and a `Db` statement, beside which a thread watches the
+  mark and sends Postgres's cancel request when it is set (a wait for a free
+  connection of the pool is sliced too). The main thread, which is never cancelled,
+  waits without slices. A transaction belongs to the thread that began it; when a
+  task's thread ends, by returning or on a failure, the host rolls back what it left
+  open.
 - Stages: (1) `cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and
-  `sleep_ms` *(implemented)*; (2) the network calls; (3) school deadlines and the
-  shutdown deadline.
+  `sleep_ms` *(implemented)*; (2) the network calls and the `Db` calls, and the rollback
+  of a transaction whose task ends without ending it *(implemented)*; (3) school
+  deadlines and the shutdown deadline.
 
 ### 8.3 Sharing rules (no data races by construction)
 
@@ -3144,6 +3161,10 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
 - **`pool.transaction(fn(tx: db.Tx) -> Result[T, db.Error] { ... })`** runs the
   function in a transaction: what it does takes effect if it gives `Ok`, and none of
   it if it gives `Err`. `tx` has `one`, `maybe`, `rows` and `run`, as a pool does.
+  None of it takes effect either if the task fails or is cancelled half way: the
+  host rolls back a transaction its task leaves open (§6.1). In a cancelled task a
+  statement gives `Other("", "cancelled")`, shown as `cancelled`, and one running when
+  the cancellation comes is stopped.
 - **`db.Error`** is an enum to match on: `Unique(constraint)`,
   `ForeignKey(constraint)`, `NotNull(message)`, `Check(constraint)`, `Conflict` (a
   serialization failure or a deadlock: the same statements may pass when run again),
@@ -3650,7 +3671,7 @@ covers part of one, it is named.
 
 **Language**
 
-- **Cancellation**: designed in §8.2; stage 1 (`cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and `sleep_ms`) is implemented.
+- **Cancellation**: designed in §8.2; stage 1 (`cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and `sleep_ms`) and stage 2 (the network and `Db` calls, and rolling back a transaction its task leaves open) are implemented.
 - **Deadlines on schools**, passed down to the tasks in them and recorded on their OTel
   spans: Go's `context`, as part of the language.
 - **Linear types, the rest** (§4): an error path that hands the resource back

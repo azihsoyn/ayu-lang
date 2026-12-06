@@ -65,7 +65,7 @@ leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures
 ([other/moonbit](other/moonbit)), and a script that runs them all and checks that every one returns Ayu's number:
 
 ```sh
-python3 bench/other/compare.py              # needs `go` and `moon`; one that is missing is left out
+python3 bench/other/compare.py              # uses `go`, `moon` and `wasmtime`; one that is missing is left out
 python3 bench/other/compare.py --runs 15 maps words
 ```
 
@@ -98,6 +98,36 @@ same laptop (the best of three runs with `--runs 15`; Go 1.26, moon 0.1.20260629
   `BTreeMap` keep their keys in order.
 - `results` is `(value, error)` in Go and a function that `raise`s in MoonBit (a
   `Result` returned by hand is slower there).
+
+### On the same engine
+
+The table above compares Ayu on Wasmtime with other compilers and other engines at once.
+With the `wasmtime` command installed, the script prints a second table: the same
+programs compiled to Wasm and run by Wasmtime, as `ayu run` runs Ayu's. Rust is built for
+`wasm32-wasip1` ([other/rust](other/rust), the functions of `src/native.rs`), Go with
+`GOOS=wasip1`, and MoonBit for its `wasm` target, which like Ayu keeps its objects in
+linear memory and counts references. Wasmtime 51, `--runs 15`:
+
+| benchmark | ayu | rust | go | moonbit |
+| --- | ---: | ---: | ---: | ---: |
+| `fib` | 125.4 ms | 94.6 ms | 347.0 ms | 125.7 ms |
+| `collatz` | 167.1 ms | 165.0 ms | 173.1 ms | 168.6 ms |
+| `lists` | 79.4 ms | 1.8 ms | 5.6 ms | 3.6 ms |
+| `sieve` | 12.9 ms | 4.2 ms | 5.7 ms | 10.5 ms |
+| `trees` | 87.0 ms | 315.4 ms | 726.2 ms | 231.5 ms |
+| `maps` | 33.5 ms | 8.4 ms | 6.1 ms | 6.6 ms |
+| `strings` | 13.4 ms | 5.8 ms | 6.8 ms | 20.4 ms |
+| `words` | 18.6 ms | 5.7 ms | 10.0 ms | 14.4 ms |
+| `results` | 15.3 ms | 1.8 ms | 10.1 ms | 7.5 ms |
+
+- `collatz` is the same in all four, and `fib` in Ayu is what MoonBit's is: for loops and
+  calls the engine decides. Rust's `fib` is faster by what its compiler does to the
+  function before Wasmtime sees it.
+- `trees` is where Ayu's allocator shows: a free list for each size, in the module,
+  against the general allocators that Rust's and MoonBit's modules carry and Go's
+  garbage collector.
+- `lists`, `maps`, `strings`, `words` and `results` are behind on the same engine too, so
+  those are Ayu's own: its lists and maps, and the code it generates for them.
 
 ## Tasks and channels
 

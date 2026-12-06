@@ -4,6 +4,10 @@
 //
 //   moon run --release --target wasm-gc . -- [--runs N] [name...]
 //   moon run --release --target native . -- [--runs N] [name...]
+//   moon build --release --target wasm && wasmtime _build/wasm/release/build/benchmarks.wasm
+//
+// The clock and the arguments are the host's: host.mbt where `moon run` is
+// the host, host_wasi.mbt for the `wasm` target, which any WASI host runs.
 //
 // Numbers are Int64 where Ayu's Int (64 bits) holds the values computed, and
 // Int for indices and sizes.
@@ -259,7 +263,7 @@ fn main {
   ]
   let mut runs = 5
   let only : Array[String] = []
-  let args = @env.args()
+  let args = arguments()
   // The program's own name comes first.
   let mut i = 1
   while i < args.length() {
@@ -279,9 +283,9 @@ fn main {
     let times : Array[Double] = []
     let mut result = 0L
     for _ in 0..<runs {
-      let start = @bench.monotonic_clock_start()
+      let start = clock_us()
       result = run()
-      times.push(@bench.monotonic_clock_end(start))
+      times.push(clock_us() - start)
     }
     times.sort()
     let median_us = (times[times.length() / 2] + 0.5).to_int()

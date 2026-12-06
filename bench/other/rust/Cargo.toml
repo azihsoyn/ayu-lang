@@ -1,0 +1,17 @@
+# The Rust versions of the benchmarks (../../src/native.rs) as a program of
+# their own, so that they can be built for Wasm and run by Wasmtime:
+#
+#   cargo build --release --target wasm32-wasip1
+#   wasmtime target/wasm32-wasip1/release/ayu-bench-rust.wasm --runs 15
+[package]
+name = "ayu-bench-rust"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Not a member of the repository's workspace: it has no dependencies, and
+# the workspace's do not build for Wasm.
+[workspace]
+
+[profile.release]
+opt-level = 3

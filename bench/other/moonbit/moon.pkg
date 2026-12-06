@@ -7,4 +7,8 @@ import {
 
 options(
   "is-main": true,
+  targets: {
+    "host.mbt": [ "wasm-gc", "native", "llvm", "js" ],
+    "host_wasi.mbt": [ "wasm" ],
+  },
 )

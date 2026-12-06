@@ -730,9 +730,9 @@ fn test_decl(c: Cx, i: Int) -> Result[(FnDecl, Int), ParseError] {
 
 // `[T: Show + Eq, U, e]`: type parameters with the traits they must
 // implement, and capability variables (lower-case).
-fn fn_generics(c: Cx, i: Int) -> Result[(List[String], List[List[Name]], List[String], Int), ParseError] {
+fn fn_generics(c: Cx, i: Int) -> Result[(List[String], List[List[TraitRef]], List[String], Int), ParseError] {
   var types: Array[String] = Array.new()
-  var bounds: Array[List[Name]] = Array.new()
+  var bounds: Array[List[TraitRef]] = Array.new()
   var effects: Array[String] = Array.new()
   var j = i
   if punct(c, j, "[") {
@@ -752,11 +752,11 @@ fn fn_generics(c: Cx, i: Int) -> Result[(List[String], List[List[Name]], List[St
       } else {
         let (n, k) = upper(c, j, "a type parameter or capability variable")?
         j = k
-        var traits: Array[Name] = Array.new()
+        var traits: Array[TraitRef] = Array.new()
         if punct(c, j, ":") {
           j = j + 1
           while true {
-            let (t, k2) = trait_name(c, j)?
+            let (t, k2) = trait_ref(c, j)?
             traits = traits.push(t)
             j = k2
             if punct(c, j, "+") {
@@ -786,15 +786,32 @@ fn fn_generics(c: Cx, i: Int) -> Result[(List[String], List[List[Name]], List[St
   Ok((types.to_list(), bounds.to_list(), effects.to_list(), j))
 }
 
-// A trait's name: `Show`, or `pkg.Show` from an imported package.
-fn trait_name(c: Cx, i: Int) -> Result[(Name, Int), ParseError] {
+// A trait with its type arguments: `Show`, `pkg.Show` from an imported
+// package, `Hole[Part]`.
+fn trait_ref(c: Cx, i: Int) -> Result[(TraitRef, Int), ParseError] {
   let (prefix, j) = match package_prefix(c, i) {
     Some((path, k)) => ("${path}.", k),
     None => ("", i),
   }
   let s = span(c, j)
   let (name, k) = upper(c, j, "a trait name")?
-  Ok((Name { text: prefix + name, span: s }, k))
+  var args: Array[TypeExpr] = Array.new()
+  var m = k
+  if punct(c, m, "[") {
+    m = m + 1
+    while true {
+      let (t, k2) = ty(c, m)?
+      args = args.push(t)
+      m = k2
+      if punct(c, m, ",") {
+        m = m + 1
+      } else {
+        break
+      }
+    }
+    m = expect(c, m, "]", "']'")?
+  }
+  Ok((TraitRef { name: prefix + name, args: args.to_list(), span: s }, m))
 }
 
 // A function; in an `impl` or a trait, a method of `self_ty`, whose first
@@ -1125,7 +1142,7 @@ fn enum_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(Enu
 }
 
 // `f` as a method: named `name`, with `generics` and `bounds` before its own.
-fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds: List[List[Name]]) -> FnDecl =
+fn method(f: FnDecl, owner: Owner, name: String, generics: List[String], bounds: List[List[TraitRef]]) -> FnDecl =
   FnDecl {
     name: name,
     generics: concat(generics, f.generics),
@@ -1156,9 +1173,12 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
   let s = span(c, i)
   let ns = span(c, i + 1)
   let (name, k0) = upper(c, i + 1, "a trait name")?
+  let (generics, k1) = type_params(c, k0)?
   let self_ty = TNamed("Self", Nil, ns)
-  let bound = Name { text: name, span: ns }
-  var j = skip_separators(c, expect(c, k0, "{", "'{'")?)
+  // What each method's `Self` is bounded by: this trait, with its own type
+  // parameters as the arguments.
+  let bound = TraitRef { name: name, args: generics.map(fn(g: String) -> TypeExpr { TNamed(g, Nil, ns) }), span: ns }
+  var j = skip_separators(c, expect(c, k1, "{", "'{'")?)
   var methods: Array[FnDecl] = Array.new()
   while !punct(c, j, "}") {
     let (attrs, at_fn) = attributes(c, j)?
@@ -1174,16 +1194,17 @@ fn trait_decl(c: Cx, i: Int, public: Bool) -> Result[(TraitDecl, Int), ParseErro
     }
     let owner = Owner {
       self_ty: self_ty,
-      trait_name: Some(bound),
+      trait_name: Some(Name { text: name, span: ns }),
       method: f.name,
       has_self: has_self(f),
       required: required,
       impl_span: s,
     }
-    methods = methods.push(method(f, owner, "${name}.${f.name}", ["Self"], [[bound]]))
+    let unbounded = generics.map(fn(_g: String) -> List[TraitRef] { Nil })
+    methods = methods.push(method(f, owner, "${name}.${f.name}", Cons("Self", generics), Cons([bound], unbounded)))
     j = skip_separators(c, k)
   }
-  Ok((TraitDecl { name: name, public: public, package: "", methods: methods.to_list(), span: s }, j + 1))
+  Ok((TraitDecl { name: name, generics: generics, public: public, package: "", methods: methods.to_list(), span: s }, j + 1))
 }
 
 // `impl[T: Show] Show for Box[T] { fn ... }` or `impl Point { fn ... }`, at
@@ -1196,11 +1217,11 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
   }
   let (first, k1) = ty(c, k0)?
   var j = k1
-  var trait_name: Option[Name] = None
+  var trait_ref: Option[TraitRef] = None
   var self_ty = first
   if kw(c, j, "for") {
     match first {
-      TNamed(n, Nil, ts) => trait_name = Some(Name { text: n, span: ts }),
+      TNamed(n, args, ts) => trait_ref = Some(TraitRef { name: n, args: args, span: ts }),
       other => return fail(type_span(other), "expected a trait name before `for`"),
     }
     let (t, k2) = ty(c, j + 1)?
@@ -1213,7 +1234,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
     other => return fail(type_span(other), "methods can be defined for named types and () only"),
   }
   j = skip_separators(c, expect(c, j, "{", "'{'")?)
-  let header = ImplDecl { generics: generics, bounds: bounds, trait_name: trait_name, self_ty: self_ty, package: "", span: s }
+  let header = ImplDecl { generics: generics, bounds: bounds, trait_ref: trait_ref, self_ty: self_ty, package: "", span: s }
   var items: Array[Item] = [ImplItem(header)].to_array()
   while !punct(c, j, "}") {
     let (attrs, at_fn) = attributes(c, j)?
@@ -1222,7 +1243,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
     let f = with_attrs(f0, attrs)
     let owner = Owner {
       self_ty: self_ty,
-      trait_name: trait_name,
+      trait_name: trait_ref.map(fn(t: TraitRef) -> Name { Name { text: t.name, span: t.span } }),
       method: f.name,
       has_self: has_self(f),
       required: false,

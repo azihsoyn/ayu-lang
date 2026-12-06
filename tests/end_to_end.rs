@@ -5862,6 +5862,199 @@ pub fn main() with Stdio {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A trait with type parameters (`Hole[P]`), the base of the generic traits
+/// tests below.
+const GENERIC_TRAITS: &str = r#"
+struct Part { text: String }
+struct Html { tag: String }
+
+trait Hole[P] {
+  fn hole(self) -> P
+  fn twice(self) -> List[P] = [self.hole(), self.hole()]
+}
+
+impl Hole[Part] for Int { fn hole(self) -> Part = Part { text: "p${self}" } }
+impl Hole[Html] for Int { fn hole(self) -> Html = Html { tag: "<${self}>" } }
+impl[T: Show] Hole[Part] for List[T] {
+  fn hole(self) -> Part = Part { text: self.map(fn(x: T) -> String { "${x}" }).join("+") }
+}
+
+fn as_part[H: Hole[Part]](x: H) -> Part = x.hole()
+fn as_html[H: Hole[Html]](x: H) -> Html = x.hole()
+"#;
+
+#[test]
+fn generic_traits_one_type_implements_one_twice() {
+    let src = format!(
+        r#"{GENERIC_TRAITS}
+fn both[H: Hole[Part], K: Hole[Html]](x: H, y: K) -> String = x.hole().text + y.hole().tag
+fn labelled[H: Hole[Part] + Show](x: H) -> String = "${{x}}: ${{x.hole().text}}"
+
+pub fn main() with Stdio {{
+  print(as_part(1).text)
+  print(as_html(2).tag)
+  print(both(3, 4))
+  print(as_part([1, 2]).text)
+  print(labelled(5))
+  let p: Part = 6.hole()
+  print(p.text)
+  let hs: List[Html] = 7.twice()
+  print(hs.map(fn(h: Html) -> String {{ h.tag }}).join(""))
+}}
+"#
+    );
+    assert_eq!(
+        lines(&src),
+        ["p1", "<2>", "p3<4>", "1+2", "5: p5", "p6", "<7><7>"]
+    );
+}
+
+#[test]
+fn generic_traits_static_functions_and_bounds_with_arguments() {
+    let src = r#"
+struct Part { text: String }
+struct Sql { text: String }
+struct Html { s: String }
+
+trait Template[P] { fn from_template(pieces: List[String], parts: List[P]) -> Self }
+trait Hole[P] { fn hole(self) -> P }
+
+impl Template[Part] for Sql {
+  fn from_template(pieces: List[String], parts: List[Part]) -> Sql =
+    Sql { text: pieces.join("?") + " " + parts.map(fn(p: Part) -> String { p.text }).join(",") }
+}
+impl Template[Html] for Html {
+  fn from_template(pieces: List[String], parts: List[Html]) -> Html =
+    Html { s: pieces.join("") + parts.map(fn(p: Html) -> String { p.s }).join("") }
+}
+impl Hole[Part] for Int { fn hole(self) -> Part = Part { text: "${self}" } }
+impl Hole[Html] for Int { fn hole(self) -> Html = Html { s: "<${self}>" } }
+impl Hole[Part] for Sql { fn hole(self) -> Part = Part { text: "(${self.text})" } }
+
+// `P` is decided by the bounds: by the impl of `Template` for `T`.
+fn render[T: Template[P], P, H: Hole[P]](pieces: List[String], holes: List[H]) -> T =
+  T.from_template(pieces, holes.map(fn(h: H) -> P { h.hole() }))
+
+pub fn main() with Stdio {
+  let q: Sql = render(["a", "b"], [1, 2])
+  print(q.text)
+  let h: Html = render(["x"], [3])
+  print(h.s)
+  let nested: Sql = render(["n"], [q])
+  print(nested.text)
+  print(Sql.from_template(["z"], [Part { text: "w" }]).text)
+}
+"#;
+    assert_eq!(lines(src), ["a?b 1,2", "x<3>", "n (a?b 1,2)", "z w"]);
+}
+
+#[test]
+fn generic_trait_errors() {
+    let err = |rest: &str| compile_err(&format!("{GENERIC_TRAITS}{rest}"));
+    // more than one impl fits, and nothing says which
+    assert!(err("pub fn main() with Stdio { let x = 5.hole()\n print(\"\") }").contains(
+        "the method 'hole' is ambiguous: type Int implements trait 'Hole' more than one way ('Hole[Part]' (line 10), 'Hole[Html]' (line 11)); say which with a type annotation, or call it from a function bounded by the one you mean, such as `[T: Hole[Part]]`"
+    ));
+    assert!(
+        err("fn f[H: Hole[P], P](x: H) -> P = x.hole()\npub fn main() { let _ = f(3) }").contains(
+            "the call of 'f' is ambiguous: type Int implements trait 'Hole' more than one way"
+        )
+    );
+    assert!(
+        err("fn f[H: Hole[Part] + Hole[Html]](x: H) { let _ = x.hole() }")
+            .contains("the method 'hole' is ambiguous: type H implements trait 'Hole' more than one way ('Hole[Part]', 'Hole[Html]')")
+    );
+    // no impl fits
+    assert!(err("pub fn main() { let _ = as_part(true) }").contains(
+        "type Bool does not implement trait 'Hole[Part]', which 'as_part' needs for H; add `impl Hole[Part] for Bool { ... }`"
+    ));
+    assert!(
+        err("pub fn main() { let _ = as_html([1]) }")
+            .contains("type List[Int] does not implement trait 'Hole[Html]'")
+    );
+    assert!(
+        err("fn f[T](x: T) -> Part = as_part(x)")
+            .contains("add the bound to this function's type parameter: `[T: Hole[Part]]`")
+    );
+    assert!(err("fn f[T](x: T) -> Part = x.hole()").contains(
+        "type T has no method 'hole'; to call it, bound the type parameter: `[T: Hole[P]]`"
+    ));
+    // the same arguments twice
+    assert!(
+        err("impl Hole[Part] for Int { fn hole(self) -> Part = Part { text: \"\" } }")
+            .contains("trait 'Hole[Part]' is already implemented for type Int (line 10)")
+    );
+    // the impl's signature, with the trait's arguments
+    assert!(err("impl Hole[Int] for Bool { fn hole(self) -> Bool = true }").contains(
+        "method 'hole' does not match its declaration in trait 'Hole[Int]': expected `fn hole(self) -> Int`"
+    ));
+    assert!(
+        err("impl Hole[Int] for Bool {}")
+            .contains("the impl of trait 'Hole[Int]' for type Bool is missing the method 'hole'")
+    );
+    // how many arguments
+    assert!(
+        err("fn f[H: Hole](x: H) = ()")
+            .contains("trait 'Hole' takes 1 type argument(s), but 0 were given")
+    );
+    assert!(
+        err("fn f[H: Hole[Int, Int]](x: H) = ()")
+            .contains("trait 'Hole' takes 1 type argument(s), but 2 were given")
+    );
+    assert!(
+        err("impl Hole for Bool { fn hole(self) -> Int = 1 }")
+            .contains("trait 'Hole' takes 1 type argument(s), but 0 were given")
+    );
+    assert!(
+        err("fn f[T: Show[Int]](x: T) = ()")
+            .contains("trait 'Show' takes 0 type argument(s), but 1 were given")
+    );
+    assert!(err("fn f[H: Hole[Nope]](x: H) = ()").contains("unknown type 'Nope'"));
+}
+
+#[test]
+fn generic_traits_across_packages() {
+    let dir = std::env::temp_dir().join(format!("ayu-generic-traits-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("tmpl")).unwrap();
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"t\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("tmpl/t.ayu"),
+        r#"
+pub struct Part { text: String }
+pub trait Hole[P] { fn hole(self) -> P }
+impl Hole[Part] for Int { fn hole(self) -> Part = Part { text: "${self}" } }
+pub fn part[H: Hole[Part]](x: H) -> String = x.hole().text
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("main.ayu"),
+        r#"
+import "tmpl"
+
+struct Html { s: String }
+impl tmpl.Hole[Html] for Int { fn hole(self) -> Html = Html { s: "<${self}>" } }
+impl tmpl.Hole[tmpl.Part] for Bool { fn hole(self) -> tmpl.Part = tmpl.Part { text: "${self}" } }
+
+fn html[H: tmpl.Hole[Html]](x: H) -> String = x.hole().s
+
+pub fn main() with Stdio {
+  print("${tmpl.part(1)} ${html(2)} ${tmpl.part(true)}")
+}
+"#,
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["run", dir.join("main.ayu").to_str().unwrap()]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "1 <2> true\n");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn assert_eq_compares_by_eq_and_shows_by_show() {
     let dir = std::env::temp_dir().join(format!("ayu-assert-eq-{}", std::process::id()));

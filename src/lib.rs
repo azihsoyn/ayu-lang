@@ -457,8 +457,9 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
         if let Some(r) = &f.ret {
             ty(r, names);
         }
-        for (n, _) in f.bounds.iter().flatten() {
-            names.insert(n.clone());
+        for b in f.bounds.iter().flatten() {
+            names.insert(b.name.clone());
+            b.args.iter().for_each(|a| ty(a, names));
         }
         if let Some(o) = &f.owner {
             ty(&o.self_ty, names);
@@ -481,11 +482,9 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
         ast::Item::Capability(_) => {}
         ast::Item::Impl(i) => {
             ty(&i.self_ty, names);
-            if let Some((t, _)) = &i.trait_name {
-                names.insert(t.clone());
-            }
-            for (n, _) in i.bounds.iter().flatten() {
-                names.insert(n.clone());
+            for b in i.trait_ref.iter().chain(i.bounds.iter().flatten()) {
+                names.insert(b.name.clone());
+                b.args.iter().for_each(|a| ty(a, names));
             }
         }
     }

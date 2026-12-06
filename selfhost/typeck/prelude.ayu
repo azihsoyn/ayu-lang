@@ -166,8 +166,8 @@ fn item_refs(item: parser.Item, acc: Map[String, Bool]) -> Map[String, Bool] {
     parser.CapabilityItem(_) => Map.new(),
     parser.ImplItem(d) => {
       let a = bounds_refs(d.bounds, ty_refs(d.self_ty, Map.new()))
-      match d.trait_name {
-        Some(t) => add(a, t.text),
+      match d.trait_ref {
+        Some(t) => trait_refs(t, a),
         None => a,
       }
     },
@@ -177,10 +177,14 @@ fn item_refs(item: parser.Item, acc: Map[String, Bool]) -> Map[String, Bool] {
   add_all(acc, own.remove("Self").keys())
 }
 
-fn bounds_refs(bounds: List[List[parser.Name]], acc: Map[String, Bool]) -> Map[String, Bool] =
-  bounds.fold(acc, fn(a: Map[String, Bool], b: List[parser.Name]) -> Map[String, Bool] {
-    b.fold(a, fn(x: Map[String, Bool], n: parser.Name) -> Map[String, Bool] { add(x, n.text) })
+fn bounds_refs(bounds: List[List[parser.TraitRef]], acc: Map[String, Bool]) -> Map[String, Bool] =
+  bounds.fold(acc, fn(a: Map[String, Bool], b: List[parser.TraitRef]) -> Map[String, Bool] {
+    b.fold(a, fn(x: Map[String, Bool], t: parser.TraitRef) -> Map[String, Bool] { trait_refs(t, x) })
   })
+
+// A trait's name and the types its arguments name.
+fn trait_refs(t: parser.TraitRef, acc: Map[String, Bool]) -> Map[String, Bool] =
+  t.args.fold(add(acc, t.name), fn(a: Map[String, Bool], x: parser.TypeExpr) -> Map[String, Bool] { ty_refs(x, a) })
 
 fn fn_refs(f: parser.FnDecl, acc: Map[String, Bool]) -> Map[String, Bool] {
   var a = f.params.fold(acc, fn(x: Map[String, Bool], p: parser.Param) -> Map[String, Bool] { ty_refs(p.ty, x) })
@@ -343,6 +347,7 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
   }),
   parser.TraitItem(d) => parser.TraitItem(parser.TraitDecl {
     name: d.name,
+    generics: d.generics,
     public: d.public,
     package: d.package,
     methods: d.methods.map(fn(f: parser.FnDecl) -> parser.FnDecl { rename_fn(f, to) }),
@@ -352,7 +357,7 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
   parser.ImplItem(d) => parser.ImplItem(parser.ImplDecl {
     generics: d.generics,
     bounds: d.bounds,
-    trait_name: d.trait_name,
+    trait_ref: d.trait_ref,
     self_ty: rename_ty(d.self_ty, to),
     package: d.package,
     span: d.span,

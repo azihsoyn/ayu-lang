@@ -45,12 +45,23 @@ pub struct CapabilityDecl {
     pub span: Span,
 }
 
+/// A trait as a bound or an impl names it, with its type arguments:
+/// `Show`, `json.ToJson`, `Hole[Part]`.
+#[derive(Debug, Clone)]
+pub struct TraitRef {
+    pub name: String,
+    pub args: Vec<TypeExpr>,
+    /// The trait's name (after a package prefix).
+    pub span: Span,
+}
+
 /// `impl[T: Show] Show for Box[T]`: what the block's methods share.
 #[derive(Debug, Clone)]
 pub struct ImplDecl {
     pub generics: Vec<String>,
-    pub bounds: Vec<Vec<(String, Span)>>,
-    pub trait_name: Option<(String, Span)>,
+    pub bounds: Vec<Vec<TraitRef>>,
+    /// The trait implemented, for `impl Trait for Type`.
+    pub trait_ref: Option<TraitRef>,
     pub self_ty: TypeExpr,
     pub package: String,
     /// Also each method's [`Owner::impl_span`].
@@ -58,11 +69,14 @@ pub struct ImplDecl {
 }
 
 /// `trait Show { fn to_string(self) -> String }`. Each method is a function
-/// whose first type parameter is `Self`, bounded by the trait; a method with
-/// a body is a default that impls may leave out.
+/// whose type parameters are `Self`, bounded by the trait, then the trait's
+/// own (`trait Hole[P]`); a method with a body is a default that impls may
+/// leave out.
 #[derive(Debug, Clone)]
 pub struct TraitDecl {
     pub name: String,
+    /// `[P]` in `trait Hole[P]`.
+    pub generics: Vec<String>,
     pub public: bool,
     pub package: String,
     pub methods: Vec<FnDecl>,
@@ -217,7 +231,7 @@ pub struct FnDecl {
     pub name: String,
     pub generics: Vec<String>,
     /// The traits each type parameter must implement: `[T: Show + Eq]`.
-    pub bounds: Vec<Vec<(String, Span)>>,
+    pub bounds: Vec<Vec<TraitRef>>,
     /// For a method: what it belongs to.
     pub owner: Option<Owner>,
     /// Capability variables among the generics, lower-case: `fn map[T, U, e](...)`.

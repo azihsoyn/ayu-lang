@@ -11904,6 +11904,22 @@ fn tasks_keep_freed_objects_and_pass_them_on_in_batches() {
 }
 
 #[test]
+fn a_thread_that_sleeps_on_a_channel_is_woken() {
+    // A send, a receive and a close wake only the threads counted as
+    // sleeping. Every kind of sleeper is here (a receiver, an unbuffered
+    // sender, a sender waiting for room, a select), many times over: one
+    // that was not counted would not get its value.
+    let wasm = wasm(&std::fs::read_to_string("tests/data/chan_sleepers.ayu").unwrap());
+    for n in [1, 50, 3000] {
+        let expected = n + (0..n).sum::<i64>() + (0..n).map(|i| 1_000_000 + i).sum::<i64>();
+        for _ in 0..3 {
+            let (result, _) = run(&wasm, "every_way", &[n], false).unwrap();
+            assert_eq!(result, Some(expected), "every_way({n})");
+        }
+    }
+}
+
+#[test]
 fn each_package_is_compiled_with_its_own_language_version() {
     use std::path::Path;
     use std::process::Command;

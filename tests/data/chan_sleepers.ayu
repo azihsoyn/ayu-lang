@@ -1,0 +1,74 @@
+// Every way a thread sleeps on a channel and is woken: a receiver for a
+// send, an unbuffered sender for its value to be taken, a sender for room,
+// a `select` for a send on any channel, and all of them for `close`.
+
+// Sends back what it receives, one more, over unbuffered channels.
+fn pong(ping: Chan[Int], back: Chan[Int]) -> Result[(), String] with Spawn {
+  for v in ping {
+    back.send(v + 1)?
+  }
+  back.close()
+  Ok(())
+}
+
+fn pingpong(rounds: Int) -> Result[Int, String] with Spawn {
+  let ping = chan(0)
+  let back = chan(0)
+  spawn pong(ping, back)
+  var v = 0
+  var i = 0
+  while i < rounds {
+    ping.send(v)?
+    v = back.recv()?
+    i = i + 1
+  }
+  ping.close()
+  Ok(v)
+}
+
+fn produce(out: Chan[Int], from: Int, n: Int) -> Result[(), String] with Spawn {
+  var i = 0
+  while i < n {
+    out.send(from + i)?
+    i = i + 1
+  }
+  Ok(())
+}
+
+// Takes from two channels until both are closed and empty.
+fn merge(a: Chan[Int], b: Chan[Int]) -> Int with Spawn {
+  var sum = 0
+  var a_open = true
+  while a_open {
+    select {
+      v = a.recv() => sum = sum + v
+      v = b.recv() => sum = sum + v
+      a.closed() => a_open = false
+    }
+  }
+  for v in b {
+    sum = sum + v
+  }
+  sum
+}
+
+// Two producers each into a small buffer (so they wait for room), merged by
+// a `select`.
+fn fan_in(n: Int) -> Result[Int, String] with Spawn {
+  let a = chan(2)
+  let b = chan(2)
+  let merged = spawn merge(a, b)
+  let pa = spawn produce(a, 0, n)
+  let pb = spawn produce(b, 1000000, n)
+  pa.join()??
+  pb.join()??
+  a.close()
+  b.close()
+  merged.join()
+}
+
+pub fn every_way(n: Int) -> Int with Spawn {
+  let rounds = pingpong(n).unwrap_or(-1)
+  let merged = fan_in(n).unwrap_or(-1)
+  rounds + merged
+}

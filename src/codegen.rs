@@ -114,7 +114,10 @@ const CACHE_SPARE: u32 = 8;
 const BATCH: i32 = 32;
 const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
-const STATIC_START: u32 = FREE_LISTS + 4 * 136;
+const STATIC_START: u32 = FREE_LISTS + 4 * 138;
+/// In modules with threads: how many `select`s sleep on [`SEND_COUNT`]
+/// (counted as [`CHAN_SLEEPERS`] is).
+const SELECT_SLEEPERS: u32 = FREE_LISTS + 4 * 136;
 /// In modules with threads built for `ayu bench`: two i64s, the objects and
 /// the bytes that tasks which have ended allocated (see [`BenchGen`]).
 const BENCH_COUNTS: u32 = FREE_LISTS + 4 * 132;
@@ -246,7 +249,14 @@ const CHAN_CLOSED: u32 = 9;
 const CHAN_CHANGES: u32 = 12;
 const CHAN_HEAD: u32 = 16;
 const CHAN_TAIL: u32 = 24;
-const CHAN_BUF: u32 = 32;
+/// How many threads sleep on the state word, and how many senders sleep
+/// until their value is taken: a change wakes them only if there are any.
+/// A thread counts itself before it looks at what it waits for, and whoever
+/// changes that reads the count after the change, so one of the two sees
+/// the other (the waiter's wait returns at once if the word has changed).
+const CHAN_SLEEPERS: u32 = 32;
+const CHAN_HANDOFFS: u32 = 36;
+const CHAN_BUF: u32 = 40;
 
 /// How long `join` sleeps between checks, in nanoseconds. Waking is by
 /// `notify`; the timeout only lets the host stop a waiting thread.
@@ -3046,14 +3056,53 @@ impl Ctx<'_> {
             .i32_const(1)
             .i32_atomic_rmw_add(mem(SEND_COUNT, 2))
             .drop();
+        self.if_sleepers(s, &|s| {
+            s.i32_const(SELECT_SLEEPERS as i32);
+        });
         s.i32_const(0).i32_const(-1);
         emit_notify(s, self.sched, SEND_COUNT);
         s.drop();
+        self.end_if_sleepers(s);
+    }
+
+    /// Adds `by` to the count of sleepers at the address `at` leaves. Under
+    /// the deterministic scheduler nothing is counted: every change wakes.
+    fn count_sleeper(
+        &self,
+        s: &mut InstructionSink<'_>,
+        at: &dyn Fn(&mut InstructionSink<'_>),
+        by: i32,
+    ) {
+        if self.sched.is_some() {
+            return;
+        }
+        at(s);
+        s.i32_const(by).i32_atomic_rmw_add(mem(0, 2)).drop();
+    }
+
+    /// Opens an `if` that runs only when the count at the address `at`
+    /// leaves is not zero; [`Ctx::end_if_sleepers`] closes it.
+    fn if_sleepers(&self, s: &mut InstructionSink<'_>, at: &dyn Fn(&mut InstructionSink<'_>)) {
+        if self.sched.is_some() {
+            return;
+        }
+        at(s);
+        s.i32_atomic_load(mem(0, 2)).if_(BlockType::Empty);
+    }
+
+    fn end_if_sleepers(&self, s: &mut InstructionSink<'_>) {
+        if self.sched.is_none() {
+            s.end();
+        }
     }
 
     /// Sleeps until the channel's state word differs from the i64 in local
     /// `seen`; a receiver waits for `CHAN_TAIL` to move, a sender for `CHAN_HEAD`.
     fn wait_counter(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32, seen: u32) {
+        let sleepers = |s: &mut InstructionSink<'_>| {
+            s.local_get(ch).i32_const(CHAN_SLEEPERS as i32).i32_add();
+        };
+        self.count_sleeper(s, &sleepers, 1);
         s.local_get(ch).local_get(seen).i64_const(JOIN_WAIT_NS);
         let what = if counter == CHAN_HEAD {
             WaitFor::Send
@@ -3062,6 +3111,7 @@ impl Ctx<'_> {
         };
         emit_wait(s, self.sched, CHAN_STATE, true, what);
         s.drop();
+        self.count_sleeper(s, &sleepers, -1);
     }
 
     /// Counts a change to the channel's state. Must hold the lock.
@@ -3089,13 +3139,21 @@ impl Ctx<'_> {
     /// also unbuffered senders waiting for their value to be taken.
     fn notify(&self, s: &mut InstructionSink<'_>, ch: u32, counter: u32) {
         if counter == CHAN_HEAD {
+            self.if_sleepers(s, &|s| {
+                s.local_get(ch).i32_const(CHAN_HANDOFFS as i32).i32_add();
+            });
             s.local_get(ch).i32_const(-1);
             emit_notify(s, self.sched, CHAN_HEAD);
             s.drop();
+            self.end_if_sleepers(s);
         }
+        self.if_sleepers(s, &|s| {
+            s.local_get(ch).i32_const(CHAN_SLEEPERS as i32).i32_add();
+        });
         s.local_get(ch).i32_const(-1);
         emit_notify(s, self.sched, CHAN_STATE);
         s.drop();
+        self.end_if_sleepers(s);
     }
 
     /// `wasi_thread_start(tid, task)`: runs the task's function with its
@@ -5102,8 +5160,13 @@ impl Ctx<'_> {
                 s.if_(BlockType::Empty);
                 // Cancelled: take the value back if nobody has taken it, so
                 // that `Err` means it was not sent. `depth` is the label of
-                // the unbuffered `if`'s end, from the `if` this is in.
-                let take_back = |s: &mut InstructionSink<'_>, depth: u32| {
+                // the unbuffered `if`'s end, from the `if` this is in, and
+                // `counted` says the sender is counted as a sleeper: either
+                // way out, it no longer is.
+                let handoffs = |s: &mut InstructionSink<'_>| {
+                    s.local_get(ch).i32_const(CHAN_HANDOFFS as i32).i32_add();
+                };
+                let take_back = |s: &mut InstructionSink<'_>, depth: u32, counted: bool| {
                     self.lock(s, ch);
                     s.local_get(ch)
                         .i64_atomic_load(mem(CHAN_HEAD, 3))
@@ -5119,9 +5182,15 @@ impl Ctx<'_> {
                     self.unlock(s, ch);
                     self.notify(s, ch, CHAN_TAIL);
                     drop_val(s);
+                    if counted {
+                        self.count_sleeper(s, &handoffs, -1);
+                    }
                     s.br(depth + 2); // to the cancelled path
                     s.end();
                     self.unlock(s, ch);
+                    if counted {
+                        self.count_sleeper(s, &handoffs, -1);
+                    }
                     s.br(depth); // received meanwhile: sent
                 };
                 // In a replay, the recording decides whether the wait is
@@ -5129,12 +5198,17 @@ impl Ctx<'_> {
                 if let Some(r) = self.replay {
                     emit_wait_decided(s, self.me(), r.cancelled);
                     s.if_(BlockType::Empty);
-                    take_back(s, 1);
+                    take_back(s, 1, false);
                     s.end();
                 }
+                // Counted as a sleeper for as long as it waits; `head` is
+                // what it saw, so a receive after that ends the wait.
+                let head = self.scratch + SCRATCH_I32;
+                self.count_sleeper(s, &handoffs, 1);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 s.local_get(ch)
                     .i64_atomic_load(mem(CHAN_HEAD, 3))
+                    .local_tee(head)
                     .local_get(n)
                     .i64_ge_u()
                     .br_if(1);
@@ -5142,15 +5216,13 @@ impl Ctx<'_> {
                     s.local_get(ch).i32_const(CHAN_HEAD as i32).i32_add();
                 });
                 s.if_(BlockType::Empty);
-                take_back(s, 3);
+                take_back(s, 3, true);
                 s.end();
-                s.local_get(ch)
-                    .local_get(ch)
-                    .i64_atomic_load(mem(CHAN_HEAD, 3))
-                    .i64_const(JOIN_WAIT_NS);
+                s.local_get(ch).local_get(head).i64_const(JOIN_WAIT_NS);
                 emit_wait(s, self.sched, CHAN_HEAD, true, WaitFor::Handoff);
                 s.drop().br(0);
                 s.end().end();
+                self.count_sleeper(s, &handoffs, -1);
                 s.end();
                 self.wrap_ok(s, e.ty, None, cancel);
                 s.br(1);
@@ -5279,9 +5351,17 @@ impl Ctx<'_> {
                 if default.is_some() {
                     s.i32_const(-1).local_set(chosen).br(1);
                 }
+                // Counted before the arms are tried again, by going round:
+                // a send after this one's look at the count wakes it.
+                let selects = |s: &mut InstructionSink<'_>| {
+                    s.i32_const(SELECT_SLEEPERS as i32);
+                };
+                self.count_sleeper(s, &selects, 1);
                 s.i32_const(0).local_get(seen).i64_const(JOIN_WAIT_NS);
                 emit_wait(s, self.sched, SEND_COUNT, false, WaitFor::Select);
-                s.drop().br(0);
+                s.drop();
+                self.count_sleeper(s, &selects, -1);
+                s.br(0);
                 s.end().end();
                 for a in arms {
                     s.local_get(self.local(a.tmps[0]));

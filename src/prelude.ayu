@@ -852,19 +852,10 @@ impl Ord for Float {
 impl Ord for Char {
   fn compare(self, other: Char) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
 }
-// By bytes, which for UTF-8 is by code points.
+// By bytes, which for UTF-8 is by code points: the difference of the first
+// bytes that differ, or of the lengths when one string starts the other.
 impl Ord for String {
-  fn compare(self, other: String) -> Int {
-    let n = self.len()
-    let m = other.len()
-    var i = 0
-    var out = 0
-    while out == 0 && i < n && i < m {
-      out = self.byte_at(i) - other.byte_at(i)
-      i = i + 1
-    }
-    if out != 0 { out } else { n - m }
-  }
+  fn compare(self, other: String) -> Int = self.raw_compare(other)
 }
 
 impl Show for Int { fn to_string(self) -> String = "${self}" }

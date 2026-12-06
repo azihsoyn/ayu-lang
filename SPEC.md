@@ -37,9 +37,9 @@ toolchain command is `ayu`.
     touch (§6).
 14. **Cloud native, Envoy native.** A program runs well on Kubernetes and in a service
     mesh without extra code: probes, a shutdown that matches the platform's, the mesh's
-    headers and deadlines followed, manifests derived from its capabilities, and calls to
-    other services routed by xDS with or without a sidecar. Ayu can also be what runs
-    inside Envoy, as a Proxy-Wasm filter (§16, "Cloud native").
+    headers and deadlines followed, and calls to other services routed by xDS with or
+    without a sidecar. Ayu can also be what runs inside Envoy, as a Proxy-Wasm filter (§16,
+    "Cloud native").
 
 ## 2. Design principles ("AI-native")
 
@@ -3576,15 +3576,6 @@ on; the same pieces work with other orchestrators and with other Proxy-Wasm host
 - **Logs, traces and settings** as already planned: JSON lines on stdout with the trace
   ids, OpenTelemetry from the standard variables (§12.7), settings from the environment
   (`std/config`).
-- **An image from the build.** `ayu build --image` writes an OCI image: no base image,
-  the runner and the module only, a non-root user and a read-only root file system,
-  reproducible to the byte (§13), so its digest identifies the source.
-- **Manifests from capabilities.** `ayu manifest` writes a Deployment, a Service and a
-  NetworkPolicy that follow from what the program can do. A program without `Net` gets no
-  egress at all; one that calls declared services (`with billing.Billing`, §16
-  "Services") may reach only them; the environment variables come from the settings
-  struct's shape (`std/config`); `Fs` becomes the volumes it names. A review of a change
-  that adds a capability then shows the infrastructure it opens, too.
 
 **Cloud native, 2: a service in the mesh (behind an Envoy sidecar)**
 
@@ -3716,6 +3707,9 @@ features").
   back. Incremental computation as a language feature, row polymorphism, and proving
   progress or liveness (finite exploration cannot show properties of infinite runs):
   not now.
+- Images and manifests from the compiler (`ayu build --image`, Kubernetes manifests
+  derived from capabilities): more than a language should own; existing tools build
+  images, and `ayu caps` gives what a manifest needs.
 - Waiting: algebraic effects (capabilities and replay cover tests), retries in general
   (only those of idempotent service calls are planned, under "Cloud native"), `comptime`
   (with macros), full resource-bound analysis (too large), and a cache per package (a whole build of 80,000 lines takes under 0.4 s).

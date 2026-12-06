@@ -4374,6 +4374,14 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
 
     They are the query builder for a `where`, and what they build is proved by
     `ayu check --db` (below), which `db.join` over a list is not.
+  - **What a user typed is not a pattern**: `db.like_exact(text)` is `text` with its
+    `%`, `_` and `\` written to stand for themselves, so
+    `where name like ${db.like_exact(typed) + "%"}` finds what starts with what was
+    typed. A parameter cannot be read as SQL, but in a `like` it is still a pattern:
+    a `%` typed in matches every row. (Rails' `sanitize_sql_like`.)
+  - A statement has at most 65535 parameters (the protocol counts them in 16 bits):
+    one with more is an error before it is sent, which says to send the rows in
+    several statements. Making a statement takes time in proportion to its length.
   - **A name that is not known until the program runs** is `db.ident(name)`: it is
     written in quotes, so it is a name whatever it holds.
   - `q.text()` is the statement as the database is sent it (`... where id = $1`). It
@@ -4414,8 +4422,11 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   - **An error does not say what a row or a parameter held.** The database's detail
     (`Key (email)=(...) already exists`) is left out; a row that does not fit says
     where and not what (`row[1].email: expected a String`); the message of a value
-    that could not be read is cut before the value
-    (`invalid input syntax for type integer (22P02)`).
+    that does not fit is kept without the value, in the error itself and not only
+    where it is shown: what follows a colon and what is in quotes are left out of
+    the errors of data (class 22), so `invalid input syntax for type integer: "x"` is
+    `invalid input syntax for type integer (22P02)`, and `value "9999999999" is out
+    of range for type integer` is `value is out of range for type integer (22003)`.
 - **Limits are on from the start**: `db.open(url)` is
   `db.pool(url).open()`, with `.max_connections(10)`, `.connect_timeout_ms(5000)`,
   `.statement_timeout_ms(30000)` and `.max_rows(10000)` to change them. More rows

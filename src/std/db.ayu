@@ -237,6 +237,13 @@ pub fn set(assignments: List[Sql]) -> Option[Sql] {
   }
 }
 
+// `text` as a `like` pattern that matches only itself: its `%`, `_` and
+// `\` are written so that they stand for themselves. A search for what a
+// user typed is `where name like ${db.like_exact(typed) + "%"}`; without
+// it, a `%` typed in is a pattern, which finds rows it should not and can
+// make the database read every row.
+pub fn like_exact(text: String) -> String = text.split("\\").join("\\\\").split("%").join("\\%").split("_").join("\\_")
+
 // SQL from text, as it is: nothing in it is a parameter. It is the one way
 // around the template, for SQL that is made elsewhere (a migration's file);
 // text that a request gave must not come here.
@@ -249,30 +256,68 @@ struct Statement {
   params: List[Param]
 }
 
-fn statement(q: Sql) -> Statement {
-  let s = written(q, Statement { text: "", params: Nil })
-  Statement { text: s.text, params: s.params.reverse() }
+// How many parameters a statement may have: the protocol counts them in
+// 16 bits.
+fn max_params() -> Int = 65535
+
+// `s`, if it can be sent. One with more parameters than the protocol
+// counts is refused here, where it can be said why; a driver that sends it
+// counts them wrong.
+fn sendable(s: Statement) -> Result[Statement, Error] {
+  let n = s.params.len()
+  if n > max_params() {
+    return Err(Other("", "the statement has ${n} parameters, and one may have ${max_params()}: send the rows in several statements"))
+  }
+  Ok(s)
 }
 
-// `so_far` and `q` after it. (The parameters are kept last first.)
-fn written(q: Sql, so_far: Statement) -> Statement {
-  var out = so_far
+fn statement(q: Sql) -> Statement {
+  let d = written(q, Draft { text: Bytes.new(), params: Nil, count: 0 })
+  Statement { text: d.text.decode_utf8().unwrap_or(""), params: d.params.reverse() }
+}
+
+// A statement as it is being written: its text so far, its parameters (the
+// last first) and how many they are. The text is bytes that are added to
+// where they are, so a statement of many parts (the rows of `db.values`)
+// takes time in proportion to its length.
+struct Draft {
+  text: Bytes
+  params: List[Param]
+  count: Int
+}
+
+// `so_far` and `q` after it.
+fn written(q: Sql, so_far: Draft) -> Draft {
+  var text = so_far.text
+  var params = so_far.params
+  var count = so_far.count
   var parts = q.parts
   for piece in q.pieces {
-    out = Statement { text: out.text + piece, params: out.params }
+    text = text.concat(piece.to_bytes())
     match parts {
       Cons(part, rest) => {
         parts = rest
-        out = match part.kind {
-          Value(p) => Statement { text: "${out.text}$${out.params.len() + 1}", params: Cons(p, out.params) }
-          Name(name) => Statement { text: out.text + "\"" + name.split("\"").join("\"\"") + "\"", params: out.params }
-          Piece(inner) => written(inner, out)
+        match part.kind {
+          Value(p) => {
+            count = count + 1
+            text = text.concat("$${count}".to_bytes())
+            params = Cons(p, params)
+          }
+          Name(name) => {
+            text = text.concat(("\"" + name.split("\"").join("\"\"") + "\"").to_bytes())
+          }
+          Piece(inner) => {
+            let d = written(inner, Draft { text: text, params: params, count: count })
+            text = d.text
+            params = d.params
+            count = d.count
+          }
         }
       }
       Nil => {}
     }
   }
-  out
+  Draft { text: text, params: params, count: count }
 }
 
 // The parameters as the driver reads them: a JSON array of tagged values.
@@ -359,7 +404,8 @@ pub enum Error derives Eq {
   Connect(String)
   // A row is not what the type reads: where, and why.
   Row(json.Error)
-  // Anything else: the database's code for it, and what it says.
+  // Anything else: the database's code for it, and what it says, without
+  // the value it says it of (see `unsaid`).
   Other(String, String)
 }
 
@@ -380,18 +426,7 @@ impl Show for Error {
     Closed => "the pool was closed, or the transaction ended"
     Connect(why) => "the database could not be reached: ${why}"
     Row(why) => "a row is not what is read: ${why}"
-    // What a value could not be read as says the value: `invalid input
-    // syntax for type integer: "x"`.
-    Other(code, message) => if code.starts_with("22") {
-      match message.find(":") {
-        Some(i) => "${message.slice(0, i)} (${code})"
-        None => "${message} (${code})"
-      }
-    } else if code == "" {
-      message
-    } else {
-      "${message} (${code})"
-    }
+    Other(code, message) => if code == "" { message } else { "${message} (${code})" }
   }
 }
 
@@ -426,8 +461,34 @@ fn failed(text: String) -> Error {
   } else if kind == "connect" {
     Connect(message)
   } else {
-    Other(code, message)
+    Other(code, unsaid(code, message))
   }
+}
+
+// What the database says of an error, without the value it says it of.
+// The errors of data (class 22) name the value that was not what it had to
+// be: `invalid input syntax for type integer: "x"`, `value "9999999999" is
+// out of range for type integer`. What follows a colon is left out, and
+// what is in quotes, so that the error can be logged and matched on
+// without holding what a user sent.
+fn unsaid(code: String, message: String) -> String {
+  if !code.starts_with("22") {
+    return message
+  }
+  let kept = match message.find(":") {
+    Some(i) => message.slice(0, i)
+    None => message
+  }
+  // Every second part between quotes is one that was in them.
+  var out: List[String] = Nil
+  var inside = false
+  for part in kept.split("\"") {
+    if !inside {
+      out = Cons(part.trim(), out)
+    }
+    inside = !inside
+  }
+  out.reverse().filter(fn(part: String) -> Bool { part != "" }).join(" ")
 }
 
 // The text in the field `name` of the driver's error, or none.
@@ -561,13 +622,13 @@ impl Tx {
 // ------------------------------------------------------------ statements
 
 fn exec(handle: Int, q: Sql) -> Result[Int, Error] with Db {
-  let s = statement(q)
+  let s = sendable(statement(q))?
   let changed = db_exec(handle, s.text, tagged(s.params))
   if changed < 0 { Err(failed(db_take(-1 - changed))) } else { Ok(changed) }
 }
 
 fn query[T: json.FromJson](handle: Int, q: Sql) -> Result[List[T], Error] with Db {
-  let s = statement(q)
+  let s = sendable(statement(q))?
   let got = db_query(handle, s.text, tagged(s.params))
   if got < 0 {
     return Err(failed(db_take(-1 - got)))

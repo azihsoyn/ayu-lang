@@ -1545,6 +1545,17 @@ pub fn from_texts_placed[T: FromJson](
   names: List[(List[String], List[String])],
   objects: List[List[String]],
   separator: String,
+) -> Result[T, Error] = from_texts_over(Object(Nil), names, objects, separator)
+
+// As `from_texts_placed`, over `base`: the names are read into the object
+// `base` is, a name in place of what `base` has there, and the rest of
+// `base` as it is. Settings from a file, and the environment over them, are
+// read so (`std/config`).
+pub fn from_texts_over[T: FromJson](
+  base: Value,
+  names: List[(List[String], List[String])],
+  objects: List[List[String]],
+  separator: String,
 ) -> Result[T, Error] {
   var given = names.map(fn(n: (List[String], List[String])) -> Given {
     Given { place: n.0, name: path_of(n.0), texts: n.1, separator: separator, form: 0, why: None }
@@ -1555,7 +1566,7 @@ pub fn from_texts_placed[T: FromJson](
     let placed = given.fold(empty.reverse(), fn(all: List[(List[String], Value)], g: Given) -> List[(List[String], Value)] {
       Cons((g.place, form_of(g)), all)
     }).reverse()
-    let read: Result[T, Error] = T.from_json(built(placed))
+    let read: Result[T, Error] = T.from_json(over(base, built(placed)))
     let why = match read {
       Ok(x) => return Ok(x)
       Err(e) => e
@@ -1583,6 +1594,25 @@ pub fn from_texts_placed[T: FromJson](
     }
   }
   error("the names could not be read")
+}
+
+// `top` over `base`: an object's fields over the fields of an object, field
+// by field, and anything else in place of what was there.
+fn over(base: Value, top: Value) -> Value = match top {
+  Object(above) => match base {
+    Object(below) => {
+      let kept = below.map(fn(f: (String, Value)) -> (String, Value) {
+        match find(above, f.0) {
+          Some(v) => (f.0, over(f.1, v))
+          None => f
+        }
+      })
+      let added = above.filter(fn(f: (String, Value)) -> Bool { find(below, f.0).is_none() })
+      Object(added.fold(kept, fn(all: List[(String, Value)], f: (String, Value)) -> List[(String, Value)] { all.append(f) }))
+    }
+    _ => top
+  }
+  _ => top
 }
 
 // The object that has each value at its place. The fields are in the order

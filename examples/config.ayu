@@ -125,6 +125,27 @@ test "a struct in a field reads the variables that start with its name" {
   assert_eq(why(typo), "SMTP_PROT: not a field of Smtp")
 }
 
+test "a file's settings, and the environment over them" {
+  let file = "{\"port\": 8080, \"db\": {\"url\": \"db://file\", \"pool\": 4}}"
+  let read: Result[Service, json.Error] = config.from_file("settings.json", file, [("HOME", "/root")])
+  assert_eq(read, Ok(Service { port: 8080, db: Database { url: "db://file", pool: 4, replicas: None }, smtp: None }))
+  // A variable that is set is read in place of what the file has, and the
+  // rest of the file stays.
+  let over: Result[Service, json.Error] = config.from_file("settings.json", file, [("DB_URL", "db://env"), ("SMTP_HOST", "m"), ("SMTP_PORT", "25")])
+  assert_eq(over, Ok(Service { port: 8080, db: Database { url: "db://env", pool: 4, replicas: None }, smtp: Some(Smtp { host: "m", port: 25 }) }))
+  // An error is the variable's, or the file's by the field's path in it.
+  let bad: Result[Service, json.Error] = config.from_file("settings.json", file, [("PORT", "http")])
+  assert_eq(why(bad), "PORT: expected an Int")
+  let wrong: Result[Service, json.Error] = config.from_file("settings.json", "{\"port\": 8080, \"db\": {\"url\": 5}}", Nil)
+  assert_eq(why(wrong), "db.url: expected a String, in settings.json")
+  let none: Result[Service, json.Error] = config.from_file("settings.json", "{\"port\": 8080}", Nil)
+  assert_eq(why(none), "db.url: is not set: give it in settings.json, or as DB_URL")
+  let list: Result[Service, json.Error] = config.from_file("settings.json", "[1]", Nil)
+  assert_eq(why(list), "settings.json: expected an object")
+  let other: Result[Service, json.Error] = config.from_file("settings.ini", "", Nil)
+  assert_eq(why(other), "settings.ini: is not in a format that is read: .json is")
+}
+
 struct Either derives Eq, Show, Json {
   db_url: Option[String]
   db: Option[Database]

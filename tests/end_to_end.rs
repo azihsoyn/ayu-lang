@@ -2433,6 +2433,49 @@ fn echo_server_handles_clients_concurrently() {
     assert_eq!(result, Some(3));
 }
 
+/// `conn.set_deadline(ms)`: a read that waits past the deadline fails, a
+/// later one at once, and clearing it waits again.
+#[test]
+fn a_read_past_its_deadline_fails() {
+    use std::io::Write;
+    let src = r#"
+pub fn serve(port: Int) -> Result[Int, String] with Net, Clock {
+  let l = listen(port)?
+  let conn = l.accept()?
+  conn.set_deadline(100)
+  let start = monotonic_ns()
+  let first = match conn.read() { Ok(_) => 0, Err(why) => if why == "read: the connection's deadline passed" { 1 } else { 0 } }
+  let waited = (monotonic_ns() - start) / 1000000
+  let second = match conn.read() { Ok(_) => 0, Err(_) => 10 }
+  conn.set_deadline(0)
+  let third = match conn.read() { Ok(text) => if text == "late" { 100 } else { 0 }, Err(_) => 0 }
+  conn.close()
+  l.close()
+  Ok(if waited >= 90 && waited < 2000 { first + second + third } else { -waited })
+}
+
+pub fn main_serve(port: Int) -> Int with Net, Clock = serve(port).unwrap_or(-1)
+"#;
+    let wasm = wasm(src);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let server = std::thread::spawn(move || run(&wasm, "main_serve", &[port as i64], false));
+    let mut client = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(c) => break c,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    };
+    // Silent past the deadline, then sends once it is cleared.
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    client.write_all(b"late").unwrap();
+    let (result, _) = server.join().unwrap().unwrap();
+    assert_eq!(result, Some(111));
+}
+
 #[test]
 fn net_errors() {
     let err = compile_err("fn f() { let l = listen(0) }");
@@ -2442,7 +2485,7 @@ fn net_errors() {
     );
     let err = compile_err("fn f(c: Conn) with Net { c.send(1) }");
     assert!(
-        err.contains("type Conn has no method 'send'; it has read(), write(text), read_bytes(), write_bytes(bytes) and close()"),
+        err.contains("type Conn has no method 'send'; it has read(), write(text), read_bytes(), write_bytes(bytes), set_deadline(ms) and close()"),
         "{err}"
     );
     let err = compile_err("fn f(c: Conn) with Net { accept(c) }");

@@ -994,6 +994,8 @@ struct Sockets {
     /// Bytes read from a connection but not handed out yet: the start of a
     /// character that `read` will finish.
     pending: HashMap<i32, Vec<u8>>,
+    /// When reads and writes on a connection stop waiting (`set_deadline`).
+    deadlines: HashMap<i32, std::time::Instant>,
 }
 
 static SOCKETS: LazyLock<Mutex<Sockets>> = LazyLock::new(Mutex::default);
@@ -1092,6 +1094,39 @@ impl Sockets {
         c.try_clone().map_err(|e| err!("{e}"))
     }
 
+    /// Connection `h` for a read or a write (`what`), which waits at most
+    /// until its deadline: an error if that has passed.
+    fn conn_until(h: i32, what: &str) -> Result<TcpStream, String> {
+        let conn = Sockets::conn(h).map_err(|e| e.to_string())?;
+        let deadline = SOCKETS.lock().unwrap().deadlines.get(&h).copied();
+        let left = match deadline {
+            None => None,
+            Some(d) => match d.checked_duration_since(std::time::Instant::now()) {
+                Some(left) if !left.is_zero() => Some(left),
+                _ => return Err(deadline_passed(what)),
+            },
+        };
+        let _ = conn.set_read_timeout(left);
+        let _ = conn.set_write_timeout(left);
+        Ok(conn)
+    }
+
+    /// `conn.set_deadline(ms)`: reads and writes stop waiting `ms`
+    /// milliseconds from now; 0 (or less) clears the deadline.
+    fn set_deadline(h: i32, ms: i64) -> Result<(), String> {
+        let mut table = SOCKETS.lock().unwrap();
+        if !table.conns.contains_key(&h) {
+            return Err("set_deadline: use of a closed connection".to_string());
+        }
+        if ms <= 0 {
+            table.deadlines.remove(&h);
+        } else {
+            let at = std::time::Instant::now() + std::time::Duration::from_millis(ms as u64);
+            table.deadlines.insert(h, at);
+        }
+        Ok(())
+    }
+
     /// Reads from connection `h`: the bytes left over from the last call
     /// first, then at most what fills `cap`. Also says how many bytes came
     /// from the connection now (0 at the end of input).
@@ -1106,11 +1141,11 @@ impl Sockets {
         if start >= cap {
             return Ok((bytes, 0));
         }
-        let mut conn = Sockets::conn(h).map_err(|e| e.to_string())?;
+        let mut conn = Sockets::conn_until(h, "read")?;
         bytes.resize(cap, 0);
         let n = conn
             .read(&mut bytes[start..])
-            .map_err(|err| format!("read: {err}"))?;
+            .map_err(|err| io_error("read", err))?;
         bytes.truncate(start + n);
         Ok((bytes, n))
     }
@@ -1155,6 +1190,19 @@ impl Sockets {
             .get(&h)
             .ok_or_else(|| err!("use of a closed listener"))?;
         l.try_clone().map_err(|e| err!("{e}"))
+    }
+}
+
+/// The error of a read or write (`what`) that hit its connection's deadline.
+fn deadline_passed(what: &str) -> String {
+    format!("{what}: the connection's deadline passed")
+}
+
+/// A read's or write's error: the deadline, if that is why it stopped.
+fn io_error(what: &str, err: std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => deadline_passed(what),
+        _ => format!("{what}: {err}"),
     }
 }
 
@@ -1655,11 +1703,10 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
                 let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
                 net_call(&mut caller, "write", || {
                     outcome(
-                        Sockets::conn(c)
-                            .map_err(|e| e.to_string())
+                        Sockets::conn_until(c, "write")
                             .and_then(|mut conn| {
                                 conn.write_all(text.as_bytes())
-                                    .map_err(|err| format!("write: {err}"))
+                                    .map_err(|err| io_error("write", err))
                             })
                             .map(|()| 0),
                     )
@@ -1678,16 +1725,29 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
                     read_object(&mut caller, memory, ptr as u32 as i64, 8).unwrap_or_default();
                 net_call(&mut caller, "write_bytes", || {
                     outcome(
-                        Sockets::conn(c)
-                            .map_err(|e| e.to_string())
+                        Sockets::conn_until(c, "write")
                             .and_then(|mut conn| {
-                                conn.write_all(&bytes)
-                                    .map_err(|err| format!("write: {err}"))
+                                conn.write_all(&bytes).map_err(|err| io_error("write", err))
                             })
                             .map(|()| 0),
                     )
                 })?;
                 Ok(())
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "set_deadline",
+            |mut caller: Caller<'_, Host>, c: i32, ms: i64| -> wasmtime::Result<()> {
+                let o = net_call(&mut caller, "set_deadline", || {
+                    outcome(Sockets::set_deadline(c, ms).map(|()| 0))
+                })?;
+                match o.error {
+                    Some(msg) => Err(err!("{msg}")),
+                    None => Ok(()),
+                }
             },
         )
         .map_err(e)?;
@@ -1725,6 +1785,7 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             }
             let mut table = SOCKETS.lock().unwrap();
             table.pending.remove(&c);
+            table.deadlines.remove(&c);
             if let Some(c) = table.conns.remove(&c) {
                 let _ = c.shutdown(std::net::Shutdown::Both);
             }

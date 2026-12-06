@@ -249,6 +249,7 @@ const METHODS: &[Method] = &[
     m(R::Conn, "write", "write(text)", Op::Net),
     m(R::Conn, "read_bytes", "read_bytes()", Op::Net),
     m(R::Conn, "write_bytes", "write_bytes(bytes)", Op::Net),
+    m(R::Conn, "set_deadline", "set_deadline(ms)", Op::Net),
     m(R::Conn, "close", "close()", Op::Net),
     m(R::Task, "join", "join()", Op::Join),
     m(R::Task, "try_join", "try_join()", Op::TryJoin),

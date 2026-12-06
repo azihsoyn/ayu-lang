@@ -574,7 +574,7 @@ mod tests {
         let methods = text(&call("methods", r#"{"type":"Conn"}"#));
         assert_eq!(
             methods,
-            "read()\nwrite(text)\nread_bytes()\nwrite_bytes(bytes)\nclose()"
+            "read()\nwrite(text)\nread_bytes()\nwrite_bytes(bytes)\nset_deadline(ms)\nclose()"
         );
         let string = text(&call("methods", r#"{"type":"String"}"#));
         assert!(string.lines().any(|l| l == "split(sep)"), "{string}");

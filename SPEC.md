@@ -1017,7 +1017,7 @@ Today's built-in TCP layer runs the same shape (`examples/echo.ayu`, and
 `examples/http.ayu`, which parses requests and routes them by hand; `std/http`, §13.6,
 is the package that does it): `listen(port)` (on localhost) or `listen_on(host, port)`
 (`"0.0.0.0"` for every interface), `server.accept()`, `server.is_open()`, `conn.read()`, `conn.write(text)`,
-`conn.read_bytes()`, `conn.write_bytes(bytes)` and `close()`, imported from `ayu:net`.
+`conn.read_bytes()`, `conn.write_bytes(bytes)`, `conn.set_deadline(ms)` and `close()`, imported from `ayu:net`.
 `read` gives UTF-8 text and never ends inside a character: a character cut off at the
 end of what arrived waits for the next `read`, and bytes that are not UTF-8 are an error
 (they are left for `read_bytes`). `read_bytes` gives the bytes as they came, as `Bytes`.
@@ -1027,6 +1027,11 @@ already in use`), so a task can pass an error on with `?` and end without stoppi
 server. The
 host keeps the error of each thread's last call; the guest asks for it (`failed()`,
 `error(buffer, capacity)`) to build the `Err`. A typed `NetError` comes with traits.
+`conn.set_deadline(ms)` gives a connection a deadline `ms` milliseconds from now: a read
+or write still waiting then, and every one after it, fails with `read: the connection's
+deadline passed` (or `write: ...`); `set_deadline(0)` clears it. A server uses it for its
+time limits (a client slow to send its headers or body, an idle keep-alive connection).
+It returns `()`; on a closed connection it fails like any use of one.
 
 With function values the loop moves into the library: `http.serve(":8080", handle)`. A
 school keeps only its live tasks, so the list does not grow with finished requests. On

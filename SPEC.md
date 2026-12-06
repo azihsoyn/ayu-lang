@@ -4009,6 +4009,7 @@ understand one text differently, since what is accepted cannot be taken back lat
 | bytes that are not UTF-8, or half of a `\u` surrogate pair | an error: a `String` is always UTF-8 |
 | arrays and objects nested deeper than 200 | an error, not followed |
 | a number without a fraction or an exponent, that fits an `Int` | `Int`, exactly: every `Int` that is written is read back |
+| a whole number that no `Int` holds | an error, unless a `Float` is that number without rounding (`100000000000000000000`, as JavaScript writes 1e20). An id of twenty digits is not read as its neighbour: it is sent as text |
 | any other number | the `Float` nearest to it, however many digits it has. One too large for a `Float` is an error |
 | `1.0` or `1e2`, read as an `Int` | an error. An `Int` is read as a `Float` (`20` is `20.0`) |
 | `null`, read as anything but an `Option` | an error. So a NaN, which is written as `null`, is not read back as a `Float` |
@@ -4025,6 +4026,12 @@ point or an exponent, so that it is read as a `Float` and not as an `Int`.
 
 Reading and writing take time in proportion to the text. Nothing recurses on the length
 of an array or an object, only on how deep they nest.
+
+`examples/json.ayu` tests what JSON has done to other readers, and does not here: a
+name written twice or in another case, a value taken for one of another type (`"1"`
+for 1), an id past 2^53 rounded, `NaN` and `1e400`, half a surrogate pair and bytes
+that are not UTF-8, `__proto__`, and text made to cost more than its length (a
+hundred thousand brackets, or digits).
 
 **The plan from here** *(planned)*.
 

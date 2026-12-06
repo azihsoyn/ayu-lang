@@ -70,10 +70,13 @@ test "every Int is read as it was written" {
   assert_eq(parsed("-9223372036854775808"), "-9223372036854775808")
   let most: Result[Int, json.Error] = json.read(json.write(9223372036854775807))
   assert_eq(got(most), Some(9223372036854775807))
-  // One more is not an Int: it is read as a Float, and not as an Int.
-  assert_eq(parsed("9223372036854775808"), "9.223372036854776e18")
+  // One more is not an Int, and it is not read as the Float beside it.
+  assert_eq(parsed("9223372036854775808"), "error 1:1: the whole number is past what an Int holds, and a Float would round it: send it as text")
   let over: Result[Int, json.Error] = json.read("9223372036854775808")
-  assert_eq(why(over), "expected an Int, found 9.223372036854776e18")
+  assert_eq(why(over), "1:1: the whole number is past what an Int holds, and a Float would round it: send it as text")
+  // A Float that is written without a point (as JavaScript writes 1e20) is
+  // read, since no digit of it is lost.
+  assert_eq(parsed("[100000000000000000000, 123456789012345680000]"), "[1.0e20,1.2345678901234568e20]")
   let fraction: Result[Int, json.Error] = json.read("1.0")
   assert_eq(why(fraction), "expected an Int, found 1.0")
   let number: Result[Float, json.Error] = json.read("20")
@@ -119,6 +122,86 @@ test "text that is not JSON says where" {
   assert_eq(parsed(""), "error 1:1: the text ends where a value is expected")
   // Two fields with one name: programs disagree on which is meant.
   assert_eq(parsed("{\"a\": 1, \"a\": 2}"), "error 1:10: the field \"a\" is in this object twice")
+}
+
+struct Member derives Show, FromJson {
+  id: Int
+  name: String
+  admin: Bool
+  balance: Float
+}
+
+fn account(fields: String) -> String {
+  let read: Result[Member, json.Error] = json.read("{${fields}}")
+  match read {
+    Ok(a) => "${a}"
+    Err(e) => "error ${e}"
+  }
+}
+
+fn times(s: String, n: Int) -> String {
+  // (A `while`: this file has a `Range` of its own, below.)
+  var parts: List[String] = Nil
+  var left = n
+  while left > 0 {
+    parts = Cons(s, parts)
+    left = left - 1
+  }
+  parts.join("")
+}
+
+// What has gone wrong in other readers of JSON, and does not here.
+test "what JSON did to other readers" {
+  let rest = "\"name\": \"n\", \"admin\": false, \"balance\": 1"
+  assert_eq(account("\"id\": 1, ${rest}"), "Member { id: 1, name: n, admin: false, balance: 1.0 }")
+  // Two readers that take one text differently (a check in one service, the
+  // use in another). A name written twice: the first for some, the last for
+  // others.
+  assert_eq(account("\"id\": 1, ${rest}, \"admin\": true"), "error 1:54: the field \"admin\" is in this object twice")
+  // A name in another case (Go's encoding/json takes `ADMIN` for `admin`).
+  assert_eq(account("\"ID\": 1, ${rest}"), "error id: the field is missing")
+  // Text after the value, comments, a comma too many, NaN (Python's json
+  // reads `NaN` and `Infinity`), quotes that are not JSON's.
+  for text in ["{} {}", "[1] // one", "[1,]", "NaN", "-Infinity", "{'a': 1}", "\u{feff}1"] {
+    assert(parsed(text).starts_with("error "))
+  }
+  // A value taken for one of another type (PHP's and JavaScript's loose
+  // comparisons: `"1"` for 1, 1 for true).
+  assert_eq(account("\"id\": \"1\", ${rest}"), "error id: expected an Int, found \"1\"")
+  assert_eq(account("\"id\": 1, \"name\": \"n\", \"admin\": 1, \"balance\": 1"), "error admin: expected a Bool, found 1")
+  assert_eq(account("\"id\": 1, \"name\": \"n\", \"admin\": \"true\", \"balance\": 1"), "error admin: expected a Bool, found \"true\"")
+  assert_eq(account("\"id\": 1.0, ${rest}"), "error id: expected an Int, found 1.0")
+  assert_eq(account("\"id\": null, ${rest}"), "error id: expected an Int, found null")
+  // An id past 2^53 that comes back as its neighbour (JavaScript's numbers,
+  // Go's float64 for a number of unknown type): every Int is exact, and a
+  // whole number that no Int holds is refused, not rounded.
+  assert_eq(parsed("[9007199254740993, 1152921504606846977]"), "[9007199254740993,1152921504606846977]")
+  assert_eq(parsed("18446744073709551615"), "error 1:1: the whole number is past what an Int holds, and a Float would round it: send it as text")
+  assert(account("\"id\": 18446744073709551615, ${rest}").starts_with("error 1:8: the whole number is past"))
+  // A number that is infinity once read (Python's json: `1e400` is `inf`).
+  assert_eq(account("\"id\": 1, \"name\": \"n\", \"admin\": false, \"balance\": 1e400"), "error 1:51: the number is too large for a Float")
+  // Text that is not text: half a surrogate pair (a string that cannot be
+  // written out again), and bytes that are not UTF-8 or are a longer
+  // spelling of a character (which gets past a filter that looks for it).
+  assert_eq(parsed("\"\\udc00\""), "error 1:2: the second half of a surrogate pair without the first")
+  let overlong: Result[json.Value, json.Error] = json.parse_bytes(Bytes.new().push(34).push(192).push(175).push(34))
+  assert_eq(why(overlong), "1:2: the string is not UTF-8")
+  let surrogate: Result[json.Value, json.Error] = json.parse_bytes(Bytes.new().push(34).push(237).push(160).push(128).push(34))
+  assert_eq(why(surrogate), "1:2: the string is not UTF-8")
+  // A name that means something to the reader's own objects (JavaScript's
+  // `__proto__`): a field like any other, and not one of `Member`.
+  assert_eq(parsed("{\"__proto__\": {\"admin\": true}}"), "{\"__proto__\":{\"admin\":true}}")
+  assert_eq(account("\"id\": 1, ${rest}, \"__proto__\": {\"admin\": true}"), "Member { id: 1, name: n, admin: false, balance: 1.0 }")
+  // Text made to cost more than its length: brackets that overflow the
+  // reader's stack, and digits that take quadratic time to make a number
+  // of (Python's int, CVE-2020-10735). Each is refused where it is found.
+  assert_eq(parsed(times("[", 100000)), "error 1:201: nested deeper than 200 levels")
+  assert_eq(parsed(times("{\"a\":", 100000)), "error 1:1001: nested deeper than 200 levels")
+  assert_eq(parsed(times("9", 100000)), "error 1:1: the number is too large for a Float")
+  assert_eq(parsed("1e" + times("9", 100000)), "error 1:1: the number is too large for a Float")
+  // ...and a long number that is a small one is read as it. (Found by
+  // this test: an exponent past 10000 was taken for one out of range.)
+  assert_eq(parsed("0." + times("0", 100000) + "1e100001"), "1.0")
 }
 
 test "a value that does not fit says where" {

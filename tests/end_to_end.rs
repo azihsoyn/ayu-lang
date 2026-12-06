@@ -3910,6 +3910,60 @@ fn closure_bodies_borrow_the_closure() {
     }
 }
 
+#[test]
+fn variables_assigned_borrowed_values_are_borrowed() {
+    let src = std::fs::read_to_string("tests/data/borrow_vars.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["27", "133", "1", "900", "606", "2707", "52"]);
+    assert!(failures(&src).is_empty());
+    // The test block spawns, so this is a module with threads (atomic counts).
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(3);
+    let (_, pages_large) = pages(5_000);
+    assert_eq!(small, Some(842));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    // For the first parameter and then each variable assigned in the
+    // function that is not a number or a flag: whether it is borrowed.
+    let typed = ayu::check(&src).unwrap();
+    let borrowed = |name: &str| {
+        let f = typed.funcs.iter().find(|f| f.name == name).unwrap();
+        let mut vars = Vec::new();
+        fn walk(e: &ayu::typeck::TExpr, vars: &mut Vec<u32>) {
+            if let ayu::typeck::TExprKind::SetLocal(i, _) = e.kind
+                && !vars.contains(&i)
+            {
+                vars.push(i);
+            }
+            ayu::typeck::for_each_child_ref(e, &mut |c| walk(c, vars));
+        }
+        walk(&f.body, &mut vars);
+        let plain = [ayu::types::Types::INT, ayu::types::Types::BOOL];
+        vars.retain(|i| !plain.contains(&f.locals[*i as usize - f.params.len()]));
+        std::iter::once(0)
+            .chain(vars)
+            .map(|i| f.borrowed.get(i as usize) == Some(&true))
+            .collect::<Vec<_>>()
+    };
+    // Only inspected, and assigned only borrowed values.
+    for name in ["chars", "both", "has"] {
+        assert_eq!(borrowed(name), [true, true], "{name}");
+    }
+    assert_eq!(borrowed("skip"), [true, true, true]);
+    // Returned, assigned a new value, kept by a closure, or assigned a
+    // parameter that is itself returned: owned, and so is the parameter.
+    for name in ["after", "padded", "longest"] {
+        assert_eq!(borrowed(name), [false, false], "{name}");
+    }
+    assert_eq!(borrowed("later"), [false, false, false]);
+}
+
 /// Loads a program from disk, as `ayu run` does; errors name their file.
 fn load(path: &std::path::Path, mode: ayu::Mode) -> Result<ayu::typeck::TProgram, String> {
     let mut files = Vec::new();

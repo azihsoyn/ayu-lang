@@ -94,7 +94,11 @@ pub fn optimize(prog: &mut TProgram) {
 /// long as something else keeps it alive. A parameter can be borrowed, as the
 /// caller holds the value for the length of the call; so can a variable that
 /// a pattern binds when the scrutinee is a borrowed local (a part of a value
-/// lives as long as the value). Borrowing pays off when every read of the
+/// lives as long as the value), and a variable that is only ever assigned
+/// borrowed locals or their fields (`var rest = xs`, then `rest = tail` in a
+/// loop). Every borrowed value is then a parameter's or a part of one, which
+/// the caller keeps alive until the function returns, and values do not
+/// change. Borrowing pays off when every read of the
 /// local is one that needs no reference: a `match` on it (unless an arm could
 /// reuse its memory, which needs ownership), a field read, a length, or an
 /// argument for another borrowed parameter. So a local is borrowed when all
@@ -130,11 +134,15 @@ pub fn borrow(prog: &mut TProgram) {
             let count = f.params.len() + f.locals.len();
             let mut assigned = vec![false; count];
             let mut bound = vec![false; count];
+            // Written by something other than an assignment.
+            let mut filled = vec![false; count];
+            if let Some(r) = f.result_local {
+                filled[r as usize] = true;
+            }
             for e in contracts_and_body(f) {
                 each(e, &mut |e| match &e.kind {
-                    TExprKind::SetLocal(i, _) | TExprKind::ForChan { var: i, .. } => {
-                        assigned[*i as usize] = true
-                    }
+                    TExprKind::SetLocal(i, _) => assigned[*i as usize] = true,
+                    TExprKind::ForChan { var: i, .. } => filled[*i as usize] = true,
                     TExprKind::Match { arms, .. } => {
                         for a in arms {
                             binds(&a.pat, &mut |l| bound[l as usize] = true);
@@ -150,12 +158,14 @@ pub fn borrow(prog: &mut TProgram) {
                     } else {
                         f.locals[i - f.params.len()]
                     };
+                    // A parameter, a variable a pattern binds, or one that
+                    // is assigned (`demote` looks at what is assigned).
                     let kind = if i < f.params.len() {
-                        !pinned[fi]
+                        !pinned[fi] && !assigned[i]
                     } else {
-                        bound[i]
+                        bound[i] != assigned[i]
                     };
-                    kind && !assigned[i] && managed(types, ty)
+                    kind && !filled[i] && managed(types, ty)
                 })
                 .collect()
         })
@@ -242,6 +252,18 @@ pub fn borrows_scrutinee(scrut: &TExpr, arms: &[crate::typeck::TArm], borrowed: 
         && arms.iter().all(|a| reuse_size(a).is_none())
 }
 
+/// Whether `e` can be assigned to a borrowed variable: it reads a borrowed
+/// local, or a field of one, so its value is kept alive by what keeps that
+/// local's value alive.
+pub fn borrowed_source(e: &TExpr, borrowed: &[bool]) -> bool {
+    let obj = match &e.kind {
+        TExprKind::Local(_) => e,
+        TExprKind::Load { obj, .. } => obj,
+        _ => return false,
+    };
+    matches!(obj.kind, TExprKind::Local(w) if borrowed.get(w as usize) == Some(&true))
+}
+
 /// Whether a call through the closure value `callee` reads it without a
 /// reference: it is a variable, which holds the closure until the call
 /// returns, as no argument assigns it. (The body does not drop the closure;
@@ -265,6 +287,14 @@ pub fn borrows_callee(callee: &TExpr, args: &[TExpr]) -> bool {
 fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
     match &e.kind {
         TExprKind::Local(i) | TExprKind::Move(i) => mine[*i as usize] = false,
+        // A variable stays borrowed while everything assigned to it is
+        // borrowed too; then the assignment needs no reference either.
+        TExprKind::SetLocal(i, v) => {
+            if !(mine[*i as usize] && borrowed_source(v, mine)) {
+                mine[*i as usize] = false;
+                demote(v, mine, all);
+            }
+        }
         TExprKind::Load { obj, .. }
         | TExprKind::StrLen(obj)
         | TExprKind::TaskFailed(obj)

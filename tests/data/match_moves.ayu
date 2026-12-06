@@ -40,9 +40,13 @@ fn rest_or_self(xs: List[Int]) -> List[Int] = match xs {
   Nil => Nil
 }
 
+// Its result is owned, so the variable it is assigned to owns the list
+// (one assigned a parameter that is only inspected would borrow it).
+fn keep(xs: List[Int]) -> List[Int] = xs
+
 // A guard reads the variable and fails; the next arm does not read it.
 fn guarded(xs: List[Int]) -> Int {
-  var rest = xs
+  var rest = keep(xs)
   var n = 0
   var going = true
   while going {
@@ -64,7 +68,7 @@ fn guarded(xs: List[Int]) -> Int {
 // An arm whose guard fails read the variable; the arm that runs reads it
 // again, after the first gave it a reference back.
 fn twice(xs: List[Int]) -> Int {
-  var rest = xs
+  var rest = keep(xs)
   var n = 0
   var going = true
   while going {

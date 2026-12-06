@@ -1,0 +1,134 @@
+// Tasks and channels, against goroutines (go/main.go has the same program).
+// Each workload is run several times and prints `name result microseconds`.
+
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+// pingpong: pairs of tasks pass a number back and forth over unbuffered
+// channels, so every send waits for the other side.
+fn pong(ping: Chan[Int], back: Chan[Int], rounds: Int) -> Result[(), String] with Spawn {
+  var i = 0
+  while i < rounds {
+    back.send(ping.recv()? + 1)?
+    i = i + 1
+  }
+  Ok(())
+}
+
+fn pair(rounds: Int) -> Result[Int, String] with Spawn {
+  let ping = chan(0)
+  let back = chan(0)
+  spawn pong(ping, back, rounds)
+  var v = 0
+  var i = 0
+  while i < rounds {
+    ping.send(v)?
+    v = back.recv()?
+    i = i + 1
+  }
+  Ok(v)
+}
+
+fn pingpong(pairs: Int, rounds: Int) -> Result[Int, String] with Spawn {
+  var tasks: List[Task[Result[Int, String]]] = Nil
+  var i = 0
+  while i < pairs {
+    tasks = Cons(spawn pair(rounds), tasks)
+    i = i + 1
+  }
+  var total = 0
+  for t in tasks {
+    total = total + t.join()??
+  }
+  Ok(total)
+}
+
+// spawn: start many tasks that do almost nothing, and join them all.
+fn one(i: Int) -> Int = i + 1
+
+fn spawn_join(n: Int) -> Result[Int, String] with Spawn {
+  var tasks: List[Task[Int]] = Nil
+  var i = 0
+  while i < n {
+    tasks = Cons(spawn one(i), tasks)
+    i = i + 1
+  }
+  var total = 0
+  for t in tasks {
+    total = total + t.join()?
+  }
+  Ok(total)
+}
+
+// pipeline: one task sends numbers on a buffered channel, and workers share
+// them until it is closed.
+fn produce(jobs: Chan[Int], n: Int) -> Result[(), String] with Spawn {
+  var i = 0
+  while i < n {
+    jobs.send(i)?
+    i = i + 1
+  }
+  jobs.close()
+  Ok(())
+}
+
+fn work(jobs: Chan[Int]) -> Int with Spawn {
+  var sum = 0
+  for v in jobs {
+    sum = sum + v % 7
+  }
+  sum
+}
+
+fn pipeline(workers: Int, n: Int) -> Result[Int, String] with Spawn {
+  let jobs = chan(64)
+  spawn produce(jobs, n)
+  var tasks: List[Task[Int]] = Nil
+  var i = 0
+  while i < workers {
+    tasks = Cons(spawn work(jobs), tasks)
+    i = i + 1
+  }
+  var total = 0
+  for t in tasks {
+    total = total + t.join()?
+  }
+  Ok(total)
+}
+
+// parallel: tasks that only compute, one per core or so.
+fn parallel(tasks: Int, n: Int) -> Result[Int, String] with Spawn {
+  var ts: List[Task[Int]] = Nil
+  var i = 0
+  while i < tasks {
+    ts = Cons(spawn fib(n), ts)
+    i = i + 1
+  }
+  var total = 0
+  for t in ts {
+    total = total + t.join()?
+  }
+  Ok(total)
+}
+
+fn report(name: String, start: Int, value: Result[Int, String]) with Stdio, Clock {
+  let us = (monotonic_ns() - start) / 1000
+  match value {
+    Ok(v) => print("${name} ${v} ${us}")
+    Err(e) => print("${name} failed: ${e}")
+  }
+}
+
+pub fn main() with Stdio, Spawn, Clock {
+  var round = 0
+  while round < 5 {
+    let a = monotonic_ns()
+    report("pingpong", a, pingpong(100, 1000))
+    let b = monotonic_ns()
+    report("spawn", b, spawn_join(10000))
+    let c = monotonic_ns()
+    report("pipeline", c, pipeline(4, 200000))
+    let d = monotonic_ns()
+    report("parallel", d, parallel(8, 35))
+    round = round + 1
+  }
+}

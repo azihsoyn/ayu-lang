@@ -213,4 +213,11 @@ mod tests {
             super::measure(b, 1, true).unwrap();
         }
     }
+
+    /// The task workloads compile. They are run by `concurrent/compare.py`,
+    /// not here: they start tens of thousands of threads.
+    #[test]
+    fn task_workloads_compile() {
+        ayu::check(include_str!("../concurrent/tasks.ayu")).unwrap();
+    }
 }

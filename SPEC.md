@@ -722,8 +722,8 @@ Rules:
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
   - `Ffi`: calling `extern` functions (§10.1).
-  - `Db`: a database through a driver in the host, Postgres first, under `std/db` (in
-    progress). The builtins beneath it, which `std/db` wraps:
+  - `Db`: a database through a driver in the host, Postgres first, under `std/db`
+    (§13.6). The builtins beneath it, which `std/db` wraps:
     - `db_open(url, options)` gives a pool's handle and connects once, so a wrong URL or
       password fails here; the URL is never shown in an error. The options are JSON, each
       optional: `pool_size` (10), `connect_timeout_ms` (5000), `statement_timeout_ms`
@@ -3019,6 +3019,93 @@ pub fn main() with Env, Stdio {
     does for a variable.
   - Other languages: the environment over a file is the order of Spring Boot, .NET's
     configuration, Rust's figment and config, and pydantic-settings.
+
+**`std/db`** is a SQL database: statements written as templates, rows read as types.
+It needs `Db` (§6.1).
+
+```
+import "std/db"
+
+struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+
+let pool = db.open(settings.database_url)?                    // a Secret[String]
+let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
+let page: List[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
+let total: Int = pool.one(t"select count(*) from customers")?
+let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
+```
+
+- **SQL is a template, and only a template** (`t"..."`, §4): a `db.Sql`. What is in a
+  `${...}` is sent beside the statement as a parameter and is never in its text, so a
+  value cannot be read as SQL. Text is not SQL: `pool.rows("select ...")` does not
+  compile, and neither does putting a `db.Sql` together by hand.
+  - A hole takes an `Int`, `Float`, `Bool`, `String` or `Bytes`; an `Option` of one
+    (`None` is null); a `List` of one, which is one parameter, an array
+    (`where id = any(${ids})`); a `PII` of one, stored as what it is. A `Secret` is
+    not a parameter until `expose()` says so, and the error says that.
+  - **SQL goes in SQL**: a hole takes a `db.Sql`, so a statement with a part that is
+    there or not is written without joining text.
+    `let only: db.Sql = if active { t" and active" } else { t"" }`, then
+    `t"select ... where tenant = ${tenant}${only}"`.
+  - **A name that is not known until the program runs** is `db.ident(name)`: it is
+    written in quotes, so it is a name whatever it holds.
+  - `q.text()` is the statement as the database is sent it (`... where id = $1`). It
+    holds no value, so it may be printed and kept.
+  - `db.unsafe_sql(text)` is the one way around the template, for SQL that is made
+    elsewhere, such as a migration's file. *(later)* `ayu lint` flags its calls.
+- **What is wanted back chooses the function**, not the kind of statement:
+  `insert ... returning id` is read with `one`.
+
+  | | gives | no row | more than one |
+  | --- | --- | --- | --- |
+  | `pool.one(q)` | `T` | `Err(db.NoRow)` | `Err(db.ManyRows)` |
+  | `pool.maybe(q)` | `Option[T]` | `None` | `Err(db.ManyRows)` |
+  | `pool.rows(q)` | `List[T]` | an empty list | all of them |
+  | `pool.run(q)` | how many rows it changed | `0` | (rows it returns are dropped) |
+
+- **A row is read as a type by the names of its columns**, as JSON is by its fields:
+  `derives FromJson` is what reads a row, a column that the type does not have is
+  left, and one that it has and the row does not is an error.
+  - A type that is not a struct reads a row of one column as that column's value:
+    `let id: Int = pool.one(t"insert ... returning id")?`. Which a type is, its shape
+    says (`json.shape_of`): a struct whose `FromJson` is written by hand reads one
+    column.
+  - Columns come as the driver gives them (§6.1): `uuid`, `numeric`, dates and times
+    are text, `json` and `jsonb` nested JSON, arrays arrays.
+- **`pool.transaction(fn(tx: db.Tx) -> Result[T, db.Error] { ... })`** runs the
+  function in a transaction: what it does takes effect if it gives `Ok`, and none of
+  it if it gives `Err`. `tx` has `one`, `maybe`, `rows` and `run`, as a pool does.
+- **`db.Error`** is an enum to match on: `Unique(constraint)`,
+  `ForeignKey(constraint)`, `NotNull(message)`, `Check(constraint)`, `Conflict` (a
+  serialization failure or a deadlock: the same statements may pass when run again),
+  `Timeout`, `TooManyRows`, `NoRow`, `ManyRows`, `Closed`, `Connect(message)`,
+  `Row(json.Error)` (a row is not what the type reads) and `Other(code, message)`.
+  - **An error does not say what a row or a parameter held.** The database's detail
+    (`Key (email)=(...) already exists`) is left out; a row that does not fit says
+    where and not what (`row[1].email: expected a String`); the message of a value
+    that could not be read is cut before the value
+    (`invalid input syntax for type integer (22P02)`).
+- **Limits are on from the start**: `db.open(url)` is
+  `db.pool(url).open()`, with `.max_connections(10)`, `.connect_timeout_ms(5000)`,
+  `.statement_timeout_ms(30000)` and `.max_rows(10000)` to change them. More rows
+  than that is `TooManyRows`, not a program out of memory. The URL is a
+  `Secret[String]`, as `std/config` reads one.
+- **One way to call any SQL database**, as Go's `database/sql` and Rust's sqlx are:
+  the SQL is the database's own, and nothing translates it. The driver is in the host;
+  Postgres is the first, and the URL's scheme says which.
+- There is no context to pass, as Go has: cancelling and deadlines belong to the task
+  (§8.2), as in Kotlin and Swift.
+- Other languages, for how SQL is written: a tag on a template in TypeScript
+  (postgres.js, Slonik, which takes no text at all), a template that is its own type
+  in Python 3.14 (`t"..."`), string interpolation that is not a string in C# (EF Core,
+  after its method that took both was misused) and Scala (doobie). For what is
+  wanted back: sqlx's `fetch_one` / `fetch_optional` / `fetch_all` / `execute` and
+  Slonik's `one` / `maybeOne` / `any`.
+- **Not yet**: a statement checked against the database when the program is compiled
+  (`ayu check --db`); a running statement stopped when its task is cancelled, and a
+  transaction rolled back when its task fails (§8.2, stage 2; until then the
+  statement's time limit ends it); a transaction kept across functions (`begin` and
+  `commit`); many rows in one `insert`; rows read one at a time; TLS; other databases.
 
 **`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
 response.

@@ -1,0 +1,504 @@
+// std/db: a SQL database (SPEC §13.6).
+//
+//   import "std/db"
+//
+//   struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+//
+//   let pool = db.open(settings.database_url)?
+//   let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
+//   let page: List[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
+//   let total: Int = pool.one(t"select count(*) from customers")?
+//   let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
+//
+// SQL is written as a template, `t"..."`, and only so: what is in a `${...}`
+// is sent beside the statement as a parameter, never in its text, so a value
+// cannot be read as SQL. Text is not SQL: `pool.rows("select ...")` does not
+// compile.
+//
+// A row is read as a type by the names of its columns, as JSON is by its
+// fields (`derives FromJson`), and a row of one column as that column's
+// value (`Int`, `String`).
+//
+// It is one way to call any SQL database, as Go's `database/sql` is: the
+// SQL is the database's own. The driver is in the host; Postgres is the
+// first.
+
+import "std/json"
+
+// ------------------------------------------------------------------- SQL
+
+// A statement, or a part of one: SQL with its parameters beside it. It is
+// made by a template (`t"select ..."`), and one goes in another's `${...}`.
+pub opaque struct Sql {
+  pieces: List[String]
+  parts: List[Part]
+}
+
+// What a `${...}` of SQL holds.
+pub opaque struct Part {
+  kind: Kind
+}
+
+enum Kind {
+  // A parameter.
+  Value(Param)
+  // A name, written in quotes.
+  Name(String)
+  // SQL, with its own parameters.
+  Piece(Sql)
+}
+
+// A parameter's value.
+enum Param {
+  Null
+  Bool(Bool)
+  Int(Int)
+  Float(Float)
+  Text(String)
+  Bytes(Bytes)
+  Array(List[Param])
+}
+
+impl Sql {
+  // The statement's text as the database is sent it, with `$1`, `$2` where
+  // its parameters are. It holds no value, so it may be printed and kept.
+  pub fn text(self) -> String = statement(self).text
+}
+
+impl Template[Part] for Sql {
+  fn from_template(pieces: List[String], parts: List[Part]) -> Sql = Sql { pieces: pieces, parts: parts }
+}
+
+fn param(p: Param) -> Part = Part { kind: Value(p) }
+
+impl Hole[Part] for Int {
+  fn hole(self) -> Part = param(Int(self))
+}
+
+impl Hole[Part] for Float {
+  fn hole(self) -> Part = param(Float(self))
+}
+
+impl Hole[Part] for Bool {
+  fn hole(self) -> Part = param(Bool(self))
+}
+
+impl Hole[Part] for String {
+  fn hole(self) -> Part = param(Text(self))
+}
+
+impl Hole[Part] for Bytes {
+  fn hole(self) -> Part = param(Bytes(self))
+}
+
+// `None` is null.
+impl[T: Hole[Part]] Hole[Part] for Option[T] {
+  fn hole(self) -> Part = match self {
+    Some(x) => x.hole()
+    None => param(Null)
+  }
+}
+
+// Personal data is stored as what it is. (A `Secret` is not a parameter
+// until `expose()` says so.)
+impl[T: Hole[Part]] Hole[Part] for PII[T] {
+  fn hole(self) -> Part = self.expose().hole()
+}
+
+// A list is one parameter, an array: `where id = any(${ids})`.
+impl[T: Hole[Part]] Hole[Part] for List[T] {
+  fn hole(self) -> Part = param(Array(self.map(fn(x: T) -> Param {
+    match x.hole().kind {
+      Value(p) => p
+      // (A name or SQL in a list is not a value: it is sent as null.)
+      _ => Null
+    }
+  })))
+}
+
+// SQL in SQL: `t"select * from t ${filter}"`.
+impl Hole[Part] for Sql {
+  fn hole(self) -> Part = Part { kind: Piece(self) }
+}
+
+// The name of a table or a column that is not known until the program
+// runs: `t"select ${db.ident(column)} from t"`. It is written in quotes, so
+// it is a name whatever it holds.
+pub opaque struct Ident {
+  name: String
+}
+
+pub fn ident(name: String) -> Ident = Ident { name: name }
+
+impl Hole[Part] for Ident {
+  fn hole(self) -> Part = Part { kind: Name(self.name) }
+}
+
+// SQL from text, as it is: nothing in it is a parameter. It is the one way
+// around the template, for SQL that is made elsewhere (a migration's file);
+// text that a request gave must not come here.
+pub fn unsafe_sql(text: String) -> Sql = Sql { pieces: [text], parts: Nil }
+
+// A statement as the driver takes it: its text, with `$1`, `$2` where its
+// parameters are, and the parameters.
+struct Statement {
+  text: String
+  params: List[Param]
+}
+
+fn statement(q: Sql) -> Statement {
+  let s = written(q, Statement { text: "", params: Nil })
+  Statement { text: s.text, params: s.params.reverse() }
+}
+
+// `so_far` and `q` after it. (The parameters are kept last first.)
+fn written(q: Sql, so_far: Statement) -> Statement {
+  var out = so_far
+  var parts = q.parts
+  for piece in q.pieces {
+    out = Statement { text: out.text + piece, params: out.params }
+    match parts {
+      Cons(part, rest) => {
+        parts = rest
+        out = match part.kind {
+          Value(p) => Statement { text: "${out.text}$${out.params.len() + 1}", params: Cons(p, out.params) }
+          Name(name) => Statement { text: out.text + "\"" + name.split("\"").join("\"\"") + "\"", params: out.params }
+          Piece(inner) => written(inner, out)
+        }
+      }
+      Nil => {}
+    }
+  }
+  out
+}
+
+// The parameters as the driver reads them: a JSON array of tagged values.
+fn tagged(params: List[Param]) -> String = "[" + params.map(tag).join(",") + "]"
+
+fn tag(p: Param) -> String = match p {
+  Null => "{\"null\":true}"
+  Bool(b) => "{\"bool\":${b}}"
+  Int(n) => "{\"int\":\"${n}\"}"
+  Float(x) => if x - x == 0.0 { "{\"float\":${json.write(x)}}" } else { "{\"text\":${json.write(spelled(x))}}" }
+  Text(s) => "{\"text\":${json.write(s)}}"
+  Bytes(b) => "{\"bytes\":\"${base64(b)}\"}"
+  Array(items) => "{\"text\":${json.write(array(items))}}"
+}
+
+// A Float that is not a number, as SQL spells it.
+fn spelled(x: Float) -> String = if x != x { "NaN" } else if x > 0.0 { "Infinity" } else { "-Infinity" }
+
+// An array as SQL writes one: `{1,2}`, `{"a","b"}`.
+fn array(items: List[Param]) -> String = "{" + items.map(element).join(",") + "}"
+
+fn element(p: Param) -> String = match p {
+  Null => "NULL"
+  Bool(b) => "${b}"
+  Int(n) => "${n}"
+  Float(x) => if x - x == 0.0 { "${x}" } else { spelled(x) }
+  Text(s) => "\"" + s.split("\\").join("\\\\").split("\"").join("\\\"") + "\""
+  Bytes(b) => "\"\\\\x" + hex(b) + "\""
+  Array(inner) => array(inner)
+}
+
+fn hex(b: Bytes) -> String {
+  let digits = "0123456789abcdef".to_bytes()
+  var out = Bytes.new()
+  for c in b {
+    out = out.push(digits.get(c / 16).unwrap_or(48)).push(digits.get(c % 16).unwrap_or(48))
+  }
+  out.decode_utf8().unwrap_or("")
+}
+
+fn base64(b: Bytes) -> String {
+  let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".to_bytes()
+  var out = Bytes.new()
+  var i = 0
+  while i < b.len() {
+    let x = b.get(i).unwrap_or(0)
+    let y = b.get(i + 1).unwrap_or(0)
+    let z = b.get(i + 2).unwrap_or(0)
+    out = out.push(letters.get(x / 4).unwrap_or(61)).push(letters.get(x % 4 * 16 + y / 16).unwrap_or(61))
+    out = out.push(if i + 1 < b.len() { letters.get(y % 16 * 4 + z / 64).unwrap_or(61) } else { 61 })
+    out = out.push(if i + 2 < b.len() { letters.get(z % 64).unwrap_or(61) } else { 61 })
+    i = i + 3
+  }
+  out.decode_utf8().unwrap_or("")
+}
+
+// ---------------------------------------------------------------- errors
+
+// Why a statement failed.
+pub enum Error derives Eq {
+  // A value that must be the only one is there already: the constraint.
+  Unique(String)
+  // A row that another row needs, or that is not there: the constraint.
+  ForeignKey(String)
+  // A column that must have a value was given none: what the database says.
+  NotNull(String)
+  // A check the table has was not met: the constraint.
+  Check(String)
+  // Another transaction was in the way; the same statements may pass when
+  // they are run again.
+  Conflict
+  // The statement took longer than it may.
+  Timeout
+  // There are more rows than a statement may give.
+  TooManyRows
+  // `one` found no row; `one` or `maybe` found more than one.
+  NoRow
+  ManyRows
+  // The pool was closed, or the transaction ended.
+  Closed
+  // The database could not be reached.
+  Connect(String)
+  // A row is not what the type reads: where, and why.
+  Row(json.Error)
+  // Anything else: the database's code for it, and what it says.
+  Other(String, String)
+}
+
+// An error as text. It does not say what a row or a parameter held: an
+// error is printed and kept in logs.
+impl Show for Error {
+  fn to_string(self) -> String = match self {
+    Unique(c) => "a value is there already (${c})"
+    ForeignKey(c) => "a row that is referred to is missing, or is still referred to (${c})"
+    NotNull(what) => what
+    Check(c) => "a check was not met (${c})"
+    Conflict => "another transaction was in the way"
+    Timeout => "the statement took too long"
+    TooManyRows => "the statement gives more rows than it may"
+    NoRow => "expected a row, and there is none"
+    ManyRows => "expected one row, and there are more"
+    Closed => "the pool was closed, or the transaction ended"
+    Connect(why) => "the database could not be reached: ${why}"
+    Row(why) => "a row is not what is read: ${why}"
+    // What a value could not be read as says the value: `invalid input
+    // syntax for type integer: "x"`.
+    Other(code, message) => if code.starts_with("22") {
+      match message.find(":") {
+        Some(i) => "${message.slice(0, i)} (${code})"
+        None => "${message} (${code})"
+      }
+    } else if code == "" {
+      message
+    } else {
+      "${message} (${code})"
+    }
+  }
+}
+
+// The driver's error, which is JSON, as an `Error`.
+fn failed(text: String) -> Error {
+  let v = match json.parse(text) {
+    Ok(v) => v
+    Err(_) => return Other("", text)
+  }
+  let kind = said(v, "kind")
+  let code = said(v, "code")
+  let message = said(v, "message")
+  let constraint = said(v, "constraint")
+  if code == "23505" {
+    Unique(constraint)
+  } else if code == "23503" {
+    ForeignKey(constraint)
+  } else if code == "23502" {
+    NotNull(message)
+  } else if code == "23514" {
+    Check(constraint)
+  } else if code == "40001" || code == "40P01" {
+    Conflict
+  } else if kind == "timeout" {
+    Timeout
+  } else if kind == "too_many_rows" {
+    TooManyRows
+  } else if kind == "closed" {
+    Closed
+  } else if kind == "connect" {
+    Connect(message)
+  } else {
+    Other(code, message)
+  }
+}
+
+// The text in the field `name` of the driver's error, or none.
+fn said(v: json.Value, name: String) -> String {
+  let read: Result[Option[String], json.Error] = v.field(name)
+  match read {
+    Ok(Some(s)) => s
+    _ => ""
+  }
+}
+
+// ------------------------------------------------------------ connecting
+
+// How a pool is opened: `db.pool(url).max_connections(4).open()`.
+pub opaque struct Options {
+  url: Secret[String]
+  connections: Int
+  connect_ms: Int
+  statement_ms: Int
+  rows: Int
+}
+
+// A pool to open, for the database at `url` (`postgres://user:password@host:5432/name`).
+// The URL holds a password, so it is a `Secret`: `std/config` reads one as a
+// field of that type.
+pub fn pool(url: Secret[String]) -> Options = Options { url: url, connections: 10, connect_ms: 5000, statement_ms: 30000, rows: 10000 }
+
+// A pool for the database at `url`, as `db.pool(url).open()`.
+pub fn open(url: Secret[String]) -> Result[Pool, Error] with Db = pool(url).open()
+
+impl Options {
+  // How many connections the pool may hold at once: 10.
+  pub fn max_connections(self, n: Int) -> Options = Options { url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows }
+
+  // How long connecting may take: 5 seconds.
+  pub fn connect_timeout_ms(self, ms: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: ms, statement_ms: self.statement_ms, rows: self.rows }
+
+  // How long a statement may take: 30 seconds. 0 is no limit.
+  pub fn statement_timeout_ms(self, ms: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: ms, rows: self.rows }
+
+  // How many rows a statement may give: 10000. More is an error, not a
+  // program out of memory.
+  pub fn max_rows(self, n: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n }
+
+  // Opens the pool. It connects once, so a wrong URL or password fails here.
+  pub fn open(self) -> Result[Pool, Error] with Db {
+    let options = "{\"pool_size\":${self.connections},\"connect_timeout_ms\":${self.connect_ms},\"statement_timeout_ms\":${self.statement_ms},\"max_rows\":${self.rows}}"
+    let handle = db_open(self.url.expose(), options)
+    if handle < 0 { Err(failed(db_take(-1 - handle))) } else { Ok(Pool { handle: handle }) }
+  }
+}
+
+// Connections to a database. A statement takes one and gives it back.
+pub opaque struct Pool {
+  handle: Int
+}
+
+// A transaction: statements that take effect together or not at all.
+pub opaque struct Tx {
+  handle: Int
+}
+
+impl Pool {
+  // The one row of `q`. No row and more than one are errors.
+  pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(query(self.handle, q)?)
+
+  // The row of `q`, or `None` if there is none. More than one is an error.
+  pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(query(self.handle, q)?)
+
+  // The rows of `q`.
+  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[List[T], Error] with Db = query(self.handle, q)
+
+  // Runs `q`, and says how many rows it changed.
+  pub fn run(self, q: Sql) -> Result[Int, Error] with Db = exec(self.handle, q)
+
+  // Runs `body` in a transaction: what it does takes effect if it gives
+  // `Ok`, and none of it if it gives `Err`.
+  pub fn transaction[T, e](self, body: fn(Tx) -> Result[T, Error] with e) -> Result[T, Error] with Db, e {
+    let handle = db_begin(self.handle)
+    if handle < 0 {
+      return Err(failed(db_take(-1 - handle)))
+    }
+    match body(Tx { handle: handle }) {
+      Ok(x) => {
+        let done = db_commit(handle)
+        if done < 0 { Err(failed(db_take(-1 - done))) } else { Ok(x) }
+      }
+      Err(why) => {
+        let _ = db_rollback(handle)
+        Err(why)
+      }
+    }
+  }
+
+  // Closes the pool's connections. A statement on it afterwards is `Closed`.
+  pub fn close(self) -> Result[(), Error] with Db {
+    let done = db_close(self.handle)
+    if done < 0 { Err(failed(db_take(-1 - done))) } else { Ok(()) }
+  }
+}
+
+impl Tx {
+  // As a pool's, in the transaction.
+  pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(query(self.handle, q)?)
+
+  pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(query(self.handle, q)?)
+
+  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[List[T], Error] with Db = query(self.handle, q)
+
+  pub fn run(self, q: Sql) -> Result[Int, Error] with Db = exec(self.handle, q)
+}
+
+// ------------------------------------------------------------ statements
+
+fn exec(handle: Int, q: Sql) -> Result[Int, Error] with Db {
+  let s = statement(q)
+  let changed = db_exec(handle, s.text, tagged(s.params))
+  if changed < 0 { Err(failed(db_take(-1 - changed))) } else { Ok(changed) }
+}
+
+fn query[T: json.FromJson](handle: Int, q: Sql) -> Result[List[T], Error] with Db {
+  let s = statement(q)
+  let got = db_query(handle, s.text, tagged(s.params))
+  if got < 0 {
+    return Err(failed(db_take(-1 - got)))
+  }
+  read_rows(db_take(got))
+}
+
+// The driver's rows, a JSON array of objects by column name, as `T`s. It is
+// pure: a test gives it rows as text.
+pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
+  let rows = match json.parse(text) {
+    Ok(json.Array(rows)) => rows
+    _ => return Err(Other("", "the driver's rows are not an array"))
+  }
+  // A type that is a struct reads the columns by name; any other reads the
+  // one column there is.
+  let whole = is_struct(json.shape_of(fn(x: T) -> () {}))
+  var out: List[T] = Nil
+  var at = 0
+  for row in rows {
+    let v = if whole { row } else {
+      match row {
+        json.Object(Cons(column, Nil)) => column.1
+        _ => return Err(Row(json.Error { path: "", message: "expected a row of one column: a type that is not a struct reads one" }))
+      }
+    }
+    let read: Result[T, json.Error] = json.from(v)
+    match read {
+      Ok(x) => out = Cons(x, out)
+      // (What was found is the row's, and is not said.)
+      Err(why) => return Err(Row(json.Error {
+        path: json.path_item("row", at) + (if why.path == "" { "" } else { "." + why.path }),
+        message: match why.message.find(", found ") {
+          Some(i) => why.message.slice(0, i)
+          None => why.message
+        },
+      }))
+    }
+    at = at + 1
+  }
+  Ok(out.reverse())
+}
+
+fn is_struct(shape: json.Shape) -> Bool = match shape {
+  json.Fields(_) => true
+  json.Maybe(inner) => is_struct(inner)
+  _ => false
+}
+
+fn only[T](rows: List[T]) -> Result[T, Error] = match rows {
+  Cons(row, Nil) => Ok(row)
+  Nil => Err(NoRow)
+  _ => Err(ManyRows)
+}
+
+fn at_most_one[T](rows: List[T]) -> Result[Option[T], Error] = match rows {
+  Cons(row, Nil) => Ok(Some(row))
+  Nil => Ok(None)
+  _ => Err(ManyRows)
+}

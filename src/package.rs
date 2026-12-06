@@ -276,6 +276,7 @@ const STD: &[(&str, &[(&str, &str)])] = &[
         "std/config",
         &[("config.ayu", include_str!("std/config.ayu"))],
     ),
+    ("std/db", &[("db.ayu", include_str!("std/db.ayu"))]),
     ("std/html", &[("html.ayu", include_str!("std/html.ayu"))]),
     ("std/http", &[("http.ayu", include_str!("std/http.ayu"))]),
     ("std/json", &[("json.ayu", include_str!("std/json.ayu"))]),

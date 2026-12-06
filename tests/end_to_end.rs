@@ -5390,7 +5390,7 @@ fn web_apps_draw_pages_and_handle_events() {
     let (ok, _, err) = ayu_cli(&["check", dir.join("std.ayu").to_str().unwrap()]);
     assert!(
         !ok && err.contains(
-            "there is no standard package \"std/nope\"; the standard packages are std/config, std/html"
+            "there is no standard package \"std/nope\"; the standard packages are std/config, std/db, std/html"
         ),
         "{err}"
     );
@@ -8416,4 +8416,150 @@ pub fn main() -> Result[(), String] with Db, Stdio {{
         out[6]
     );
     assert_eq!(out[7], closed);
+}
+
+/// `std/db` against a real Postgres, when `AYU_DB_TEST_URL` names one: a
+/// template's holes are parameters, rows are read as types, and an error is
+/// a value that does not say what a row held.
+#[test]
+fn std_db_runs_templates_against_postgres() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+import "std/db"
+import "std/json"
+
+struct Customer derives Show, FromJson {{
+  id: Int
+  email: PII[String]
+  plan: String
+  tags: List[String]
+  note: Option[String]
+}}
+
+fn why[T](r: Result[T, db.Error]) -> String = match r {{
+  Ok(_) => "ok"
+  Err(e) => "${{e}}"
+}}
+
+fn go() -> Result[(), db.Error] with Db, Stdio {{
+  let pool = db.pool(Secret.new("{url}")).max_connections(2).max_rows(3).statement_timeout_ms(300).open()?
+  let _ = pool.run(t"drop table if exists ayu_std_db")?
+  let _ = pool.run(t"create table ayu_std_db (id bigserial primary key, email text unique not null, plan text not null, tags text[] not null, note text, data bytea)")?
+  let email = PII.new("a@x.example")
+  let plan = "free'; drop table ayu_std_db; --"
+  let tags = ["a", "b \"q\" \\ c", ""]
+  let note: Option[String] = None
+  let id: Int = pool.one(t"insert into ayu_std_db (email, plan, tags, note, data) values (${{email}}, ${{plan}}, ${{tags}}, ${{note}}, ${{"hi".to_bytes()}}) returning id")?
+  let found: Option[Customer] = pool.maybe(t"select id, email, plan, tags, note from ayu_std_db where id = ${{id}}")?
+  print("${{found}}")
+  let data: String = pool.one(t"select encode(data, 'escape') from ayu_std_db where id = ${{id}}")?
+  print(data)
+  let none: Option[Customer] = pool.maybe(t"select id, email, plan, tags, note from ayu_std_db where id = ${{id + 1}}")?
+  print("${{none}}")
+  let dup: Result[Int, db.Error] = pool.run(t"insert into ayu_std_db (email, plan, tags) values (${{email}}, 'x', '{{}}')")
+  print(match dup {{
+    Err(db.Unique(constraint)) => "unique ${{constraint}}"
+    _ => "not a unique error"
+  }})
+  let missing: Result[Int, db.Error] = pool.run(t"insert into ayu_std_db (email, tags) values ('b@x.example', '{{}}')")
+  print(match missing {{
+    Err(db.NotNull(_)) => "not null"
+    _ => "not a not-null error"
+  }})
+  let only: db.Sql = if id > 0 {{ t" and plan = ${{plan}}" }} else {{ t"" }}
+  let ids = [id, 99]
+  let page: List[Customer] = pool.rows(t"select id, email, plan, tags, note from ayu_std_db where id = any(${{ids}})${{only}} order by ${{db.ident("id")}} limit ${{10}}")?
+  print("${{page.len()}}")
+  let rolled: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+    let _ = tx.run(t"update ayu_std_db set plan = 'pro'")?
+    let n: Int = tx.one(t"select count(*) from ayu_std_db where plan = 'pro'")?
+    Err(db.Other("", "pro: ${{n}}, and back"))
+  }})
+  print(why(rolled))
+  let kept: Int = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+    tx.run(t"update ayu_std_db set note = 'kept'")
+  }})?
+  let after: Customer = pool.one(t"select id, email, plan, tags, note from ayu_std_db where id = ${{id}}")?
+  print("${{kept}} ${{after.plan == plan}} ${{after.note}}")
+  let cast: Result[Int, db.Error] = pool.one(t"select ${{"secret-value"}}::int")
+  print(why(cast))
+  let shape: Result[List[Customer], db.Error] = pool.rows(t"select id, plan, tags from ayu_std_db")
+  print(why(shape))
+  let no_row: Result[Int, db.Error] = pool.one(t"select id from ayu_std_db where id = 0")
+  print(why(no_row))
+  let many: Result[List[Int], db.Error] = pool.rows(t"select generate_series(1, 5)")
+  print(why(many))
+  let slow: Result[Int, db.Error] = pool.run(t"select pg_sleep(2)")
+  print(why(slow))
+  let _ = pool.run(t"drop table ayu_std_db")?
+  pool.close()?
+  let closed: Result[Int, db.Error] = pool.one(t"select 1")
+  print(why(closed))
+  Ok(())
+}}
+
+pub fn main() with Db, Stdio {{
+  print(why(go()))
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            r#"Some(Customer { id: 1, email: ***, plan: free'; drop table ayu_std_db; --, tags: [a, b "q" \ c, ], note: None })"#,
+            "hi",
+            "None",
+            "unique ayu_std_db_email_key",
+            "not null",
+            "1",
+            "pro: 1, and back",
+            "1 true Some(kept)",
+            "invalid input syntax for type integer (22P02)",
+            "a row is not what is read: row[0].email: the field is missing",
+            "expected a row, and there is none",
+            "the statement gives more rows than it may",
+            "the statement took too long",
+            "the pool was closed, or the transaction ended",
+            "ok",
+        ]
+    );
+}
+
+#[test]
+fn sql_is_made_by_a_template_only() {
+    let with = |body: &str| {
+        format!(
+            "import \"std/db\"\n\nfn go(pool: db.Pool, input: String, key: Secret[String]) with Db {{\n  {body}\n}}\n\npub fn main() {{}}\n"
+        )
+    };
+    // Text is not SQL.
+    let e = compile_err(&with(
+        "let n: Result[Int, db.Error] = pool.one(\"select \" + input)",
+    ));
+    assert!(
+        e.contains("a std/db.Sql is made by a t\"...\" literal, never from a String"),
+        "{e}"
+    );
+    // A secret is not a parameter until `expose()` says so.
+    let e = compile_err(&with(
+        "let n: Result[Int, db.Error] = pool.one(t\"select ${key}\")",
+    ));
+    assert!(
+        e.contains("Secret[String] does not implement trait 'Hole[std/db.Part]'"),
+        "{e}"
+    );
+    assert!(e.contains(".expose()"), "{e}");
+    // A template is not put together by hand.
+    let e = compile_err(&with(
+        "let n: Result[Int, db.Error] = pool.one(db.Sql.from_template([\"select \" + input], Nil))",
+    ));
+    assert!(e.contains("is made only by a t\"...\" literal"), "{e}");
+    // The parts of a statement are the package's own.
+    let e = compile_err(&with("let q = db.Sql { pieces: [input], parts: Nil }"));
+    assert!(e.contains("opaque"), "{e}");
 }

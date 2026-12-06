@@ -441,8 +441,8 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
   while punct(c, j, "@") {
     let s = span(c, j)
     let (name, k0) = lower(c, j + 1, "an attribute name, such as `@allow`")?
-    if name != "allow" && name != "json" {
-      return fail(s, "unknown attribute '@${name}'; the attributes are @allow and @json")
+    if name != "allow" && name != "health" && name != "json" {
+      return fail(s, "unknown attribute '@${name}'; the attributes are @allow, @health and @json")
     }
     j = expect(c, k0, "(", "'('")?
     var args: Array[AttrArg] = Array.new()
@@ -486,6 +486,18 @@ fn attributes(c: Cx, i: Int) -> Result[(List[Attribute], Int), ParseError] {
         None => {},
       }
     }
+    if name == "health" {
+      let not_ready = fn(a: AttrArg) -> Bool {
+        match a.value {
+          Some(_) => true,
+          None => a.name != "ready",
+        }
+      }
+      match given.find(not_ready) {
+        Some(a) => return fail(a.span, "`@health` takes `ready`: `@health(ready)` marks the program's readiness check"),
+        None => {},
+      }
+    }
     out = out.push(Attribute { name: name, args: given, span: s })
     j = skip_semis(c, j)
   }
@@ -504,13 +516,15 @@ enum Place {
 fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] {
   for a in attrs {
     let ok = match place {
-      PFunction => a.name == "allow",
+      PFunction => a.name == "allow" || a.name == "health",
       PType(_, json) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "json" && json,
       PElsewhere => false,
     }
     if !ok {
       return if a.name == "allow" {
         fail(a.span, "`@allow` goes before a function")
+      } else if a.name == "health" {
+        fail(a.span, "`@health` goes before a function")
       } else {
         match place {
           PType(name, _) => fail(a.span, "`@json` is read by `derives Json`, which '${name}' does not have"),

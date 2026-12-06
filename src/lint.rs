@@ -661,6 +661,7 @@ impl Cx<'_> {
                 && !f.prelude
                 && !f.closure
                 && !f.method
+                && !f.ready
                 && f.test.is_none()
                 && f.name != "main"
                 && !f.name.contains(['[', '.'])

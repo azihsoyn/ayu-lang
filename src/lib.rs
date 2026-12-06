@@ -6,6 +6,8 @@
 //! `runner` feature, which is on by default. Without it the crate only compiles
 //! programs, and builds for wasm32: the site's playground is the compiler in a page.
 
+#[cfg(feature = "runner")]
+pub mod admin;
 pub mod ast;
 pub mod budget;
 pub mod caps;

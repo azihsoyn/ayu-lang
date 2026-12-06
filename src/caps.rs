@@ -50,7 +50,7 @@ pub fn report(program: &TProgram) -> String {
             externs.push(format!("{module}.{name}"));
         }
         spawns |= uses_spawn(&f.body);
-        threaded |= crate::codegen::uses_threads(&f.body);
+        threaded |= f.ready || crate::codegen::uses_threads(&f.body);
     }
     if imports.is_empty() && externs.is_empty() && !threaded {
         out.push_str("\nimports: none (the module cannot touch the outside world)\n");

@@ -939,6 +939,17 @@ impl Runner {
             }
         };
         store.data_mut().threads = threads.clone();
+        // The admin server's `/readyz` calls the program's readiness check
+        // while `main` runs (SPEC §12.9); a recorded run has none.
+        let ready = READY_CHECKS.swap(false, Ordering::SeqCst)
+            && options.replay.is_none()
+            && core
+                .module
+                .exports()
+                .any(|e| e.name() == crate::codegen::READY_EXPORT);
+        if let (true, Some(t)) = (ready, &threads) {
+            *READY.lock().unwrap() = Some(t.clone());
+        }
         let linker = threads.as_ref().map_or(&core.linker, |t| &t.linker);
         let instance = linker
             .instantiate(&mut store, &core.module)
@@ -973,6 +984,9 @@ impl Runner {
         let result = func.call(&mut store, &inputs, &mut outputs);
         // The main task has ended: a transaction it left open rolls back.
         crate::db::end_thread();
+        if ready {
+            *READY.lock().unwrap() = None;
+        }
 
         let mut failure = None;
         if let Some(t) = &threads {
@@ -1079,11 +1093,44 @@ fn cancel_every_task() {
     }
 }
 
-/// Begins a graceful shutdown, because of `signal`: every listener closes, so
-/// a server's `accept` loop ends and the requests in flight finish (the
-/// program waits for its tasks). Returns whether a listener was open.
-pub fn shut_down(signal: &'static str) -> bool {
+/// Begins a graceful shutdown, because of `signal`: from now on `/readyz`
+/// says "not ready" (SPEC §12.9). Returns whether a listener is open, which
+/// a graceful shutdown needs; [`close_listeners`] ends the drain.
+pub fn begin_shutdown(signal: &'static str) -> bool {
     *SHUTDOWN.lock().unwrap() = Some(signal);
+    listener_open()
+}
+
+/// The signal a shutdown began with, once one has.
+pub fn shutting_down() -> Option<&'static str> {
+    *SHUTDOWN.lock().unwrap()
+}
+
+/// Whether the program has a listener open.
+pub fn listener_open() -> bool {
+    !SOCKETS.lock().unwrap().listeners.is_empty()
+}
+
+/// Whether the host's socket table, which every network call goes through,
+/// can be taken within `wait`: the host is not wedged (liveness, SPEC §12.9).
+pub fn host_responsive(wait: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match SOCKETS.try_lock() {
+            Ok(_) => return true,
+            Err(std::sync::TryLockError::Poisoned(_)) => return false,
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Closes every listener, so a server's `accept` loop ends and the requests
+/// in flight finish (the program waits for its tasks).
+fn close_listeners() {
     let listeners: Vec<TcpListener> = SOCKETS
         .lock()
         .unwrap()
@@ -1104,7 +1151,109 @@ pub fn shut_down(signal: &'static str) -> bool {
             let _ = TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(500));
         }
     }
-    !listeners.is_empty()
+}
+
+/// How long a stopping server keeps accepting before it closes its
+/// listeners, for the platform to stop sending it requests:
+/// `AYU_DRAIN_MS`, or 5 seconds with an admin port (`AYU_ADMIN_PORT`) and
+/// none without one. Never past the grace period.
+fn drain_delay(grace: std::time::Duration) -> std::time::Duration {
+    let ms = std::env::var("AYU_DRAIN_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(if crate::admin::port().is_some() {
+            5_000
+        } else {
+            0
+        });
+    std::time::Duration::from_millis(ms).min(grace)
+}
+
+/// Whether a run registers its readiness check for `/readyz` (SPEC §12.9):
+/// set by the admin server, and not under `--record`.
+static READY_CHECKS: AtomicBool = AtomicBool::new(false);
+
+/// The run whose readiness check `/readyz` calls, while its `main` runs.
+static READY: Mutex<Option<Arc<Threads>>> = Mutex::new(None);
+
+/// Lets the run that starts next give `/readyz` its readiness check.
+pub fn enable_ready_checks() {
+    READY_CHECKS.store(true, Ordering::SeqCst);
+}
+
+/// Whether the running program has a readiness check (`@health(ready)`).
+pub fn has_ready_check() -> bool {
+    READY.lock().unwrap().is_some()
+}
+
+/// Calls the program's readiness check, `@health(ready)`, on this thread,
+/// in an instance of its own that shares the run's memory, as a spawned
+/// task's thread does. Its `Result` is read and dropped here. `None` when
+/// the program has none, or its run has ended.
+pub fn call_ready_check() -> Option<Result<(), String>> {
+    let threads = READY.lock().unwrap().clone()?;
+    if threads.stopping.load(Ordering::SeqCst) {
+        return None;
+    }
+    let tid = threads.next_tid.fetch_add(1, Ordering::SeqCst);
+    let mut store = Store::new(
+        &threads.core.engine,
+        Host {
+            echo: threads.echo,
+            threads: Some(threads.clone()),
+            tid: tid as u32,
+            args: threads.args.clone(),
+            name: "ready".into(),
+            ..Host::default()
+        },
+    );
+    // The end of the run interrupts it, as it does a task.
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_trap();
+    let result = (|| {
+        let instance = threads
+            .linker
+            .instantiate(&mut store, &threads.core.module)
+            .map_err(|e| format!("the readiness check could not start: {e}"))?;
+        let check = instance
+            .get_typed_func::<(), i32>(&mut store, crate::codegen::READY_EXPORT)
+            .map_err(|e| format!("the readiness check could not start: {e}"))?;
+        let r = match check.call(&mut store, ()) {
+            Ok(r) => r,
+            Err(e) => {
+                let why = explain(&threads.core.wasm, &instance, &mut store, &e);
+                return Err(format!("the readiness check failed: {why}"));
+            }
+        };
+        // `Result[(), String]`: `[0] tag (0 Ok, 1 Err) | [8] the error`.
+        let data = threads.memory.data();
+        let word = |at: usize| -> Option<i32> {
+            let cells = data.get(at..at + 4)?;
+            // SAFETY: the check built the value and has returned.
+            Some(i32::from_le_bytes(std::array::from_fn(|i| unsafe {
+                *cells[i].get()
+            })))
+        };
+        let at = r as u32 as usize;
+        let outcome = match word(at) {
+            Some(0) => Ok(()),
+            _ => {
+                let memory = instance.get_export(&mut store, "memory");
+                let text = word(at + crate::typeck::ENUM_HEADER as usize)
+                    .and_then(|p| read_string(&mut store, memory, i64::from(p)));
+                Err(text.unwrap_or_else(|| "the readiness check gave Err".into()))
+            }
+        };
+        if let Ok(drop) =
+            instance.get_typed_func::<i32, ()>(&mut store, crate::codegen::READY_DROP_EXPORT)
+        {
+            let _ = drop.call(&mut store, r);
+        }
+        outcome
+    })();
+    // A transaction the check left open rolls back.
+    crate::db::end_thread();
+    Some(result)
 }
 
 /// Why `accept` found listener `h` closed.
@@ -1116,8 +1265,9 @@ fn closed_listener() -> String {
 }
 
 /// Handles SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT for `ayu run` and an
-/// executable. The first one begins a graceful shutdown ([`shut_down`]) if a
-/// listener is open; otherwise, and on a second one, the process exits at
+/// executable. The first one begins a graceful shutdown ([`begin_shutdown`])
+/// if a listener is open: the listeners close after the drain delay, and the
+/// tasks are cancelled at the end of the grace period; otherwise, and on a second one, the process exits at
 /// once, with the status a shell gives a signal (128 + its number), after
 /// `before_exit`.
 #[cfg(unix)]
@@ -1137,15 +1287,30 @@ pub fn handle_signals(before_exit: impl Fn() + Send + 'static) {
                 SIGHUP => "SIGHUP",
                 _ => "SIGQUIT",
             };
-            if !stopping && shut_down(name) {
+            if !stopping && begin_shutdown(name) {
                 stopping = true;
                 let grace = grace_period();
-                eprintln!(
-                    "\n{name}: stopping: the listeners are closed, and the requests in flight finish, or are cancelled after {} ms (AYU_GRACE_MS; another signal stops at once)",
-                    grace.as_millis()
-                );
+                let drain = drain_delay(grace);
+                if drain.is_zero() {
+                    close_listeners();
+                    eprintln!(
+                        "\n{name}: stopping: the listeners are closed, and the requests in flight finish, or are cancelled after {} ms (AYU_GRACE_MS; another signal stops at once)",
+                        grace.as_millis()
+                    );
+                } else {
+                    eprintln!(
+                        "\n{name}: stopping: not ready; the listeners close after {} ms (AYU_DRAIN_MS), and the requests in flight finish, or are cancelled {} ms after the signal (AYU_GRACE_MS; another signal stops at once)",
+                        drain.as_millis(),
+                        grace.as_millis()
+                    );
+                }
                 std::thread::spawn(move || {
-                    std::thread::sleep(grace);
+                    if !drain.is_zero() {
+                        std::thread::sleep(drain);
+                        close_listeners();
+                        eprintln!("{name}: the drain is over: the listeners are closed");
+                    }
+                    std::thread::sleep(grace - drain);
                     eprintln!(
                         "{name}: the grace period is over: cancelling the requests in flight"
                     );

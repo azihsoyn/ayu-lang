@@ -118,7 +118,7 @@ pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program>
 }
 
 /// The attributes there are (SPEC §4, attributes).
-const ATTRIBUTES: [&str; 2] = ["allow", "json"];
+const ATTRIBUTES: [&str; 3] = ["allow", "health", "json"];
 
 /// Where attributes stand, for checking that they may.
 enum Place<'a> {
@@ -132,10 +132,16 @@ enum Place<'a> {
 fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
     for a in attrs {
         match (a.name.as_str(), &place) {
-            ("allow", Place::Function) | ("json", Place::Type(_, true)) => {}
+            ("allow" | "health", Place::Function) | ("json", Place::Type(_, true)) => {}
             (n, Place::Type(..)) if n == LINEAR_ATTR || n == OPAQUE_ATTR => {}
             ("allow", _) => {
                 return Err(CompileError::new(a.span, "`@allow` goes before a function"));
+            }
+            ("health", _) => {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@health` goes before a function",
+                ));
             }
             ("json", Place::Type(name, false)) => {
                 return Err(CompileError::new(
@@ -718,7 +724,9 @@ impl Parser<'_> {
             if !ATTRIBUTES.contains(&name.as_str()) {
                 return Err(CompileError::new(
                     span,
-                    format!("unknown attribute '@{name}'; the attributes are @allow and @json"),
+                    format!(
+                        "unknown attribute '@{name}'; the attributes are @allow, @health and @json"
+                    ),
                 ));
             }
             self.expect(Tok::LParen, "'('")?;
@@ -765,6 +773,14 @@ impl Parser<'_> {
                 return Err(CompileError::new(
                     a.span,
                     "`@allow` takes lint rule names, such as `@allow(unused_variable)`",
+                ));
+            }
+            if name == "health"
+                && let Some(a) = args.iter().find(|a| a.name != "ready" || a.value.is_some())
+            {
+                return Err(CompileError::new(
+                    a.span,
+                    "`@health` takes `ready`: `@health(ready)` marks the program's readiness check",
                 ));
             }
             self.skip_semis();

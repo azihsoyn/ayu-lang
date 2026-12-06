@@ -3200,10 +3200,31 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     column that is computed (`coalesce(note, '')`, `count(*)`) is taken as not null,
     and one that a `left join` makes null is not seen: the row's reading says so when
     it happens.
-  - **What is checked** is a literal given to `one`, `maybe`, `rows` or `run` where it
-    is run. A statement that has SQL or a name in a hole (`${only}`, `db.ident`), one
-    kept in a variable or made by another function, and what `db.join` and
-    `db.unsafe_sql` make are not checked; how many were not is said.
+  - **A statement made of parts is checked where the program says every statement it
+    can be.** The parts are literals too, so the statements are found without running
+    anything: SQL in a hole (`${filter}`), a variable set once, either side of an `if`,
+    each arm of a `match`, and what a function of the program returns, with the SQL
+    it is given. Each statement is prepared, so a filter that names a column that is
+    not there is found whichever way the program would take:
+
+    ```
+    fn search(plan: Option[String], only_active: Bool) -> db.Sql {
+      let of_plan: db.Sql = match plan {
+        Some(p) => t" and plan = ${p}"
+        None => t""
+      }
+      let active: db.Sql = if only_active { t" and active" } else { t"" }
+      t"select id, plan from customers where true${of_plan}${active}"    // 4 statements
+    }
+    ```
+
+    A problem is reported at the literal the statement starts as, with the statement
+    (its values are `$1`, `$2`), and once where several of the statements have it.
+    More than 64 statements for one call are not checked.
+  - **Not checked**, and counted: a statement whose parts depend on the run, which is
+    one made in a loop (a `var` set more than once), by `db.join` over a list, with
+    a name from `db.ident`, from `db.unsafe_sql`, or by a function that leaves early
+    (`return`, `?`) or is a closure.
   - A struct or an enum in a column (`jsonb`), a `json.Value` and a type whose
     `FromJson` is written by hand are read as the program says, and not checked.
   - A problem is an error at the literal, and the command fails. It needs a database

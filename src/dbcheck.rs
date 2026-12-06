@@ -12,8 +12,11 @@
 //! - the columns with what the rows are read as: a struct's fields by name,
 //!   or one column for a type that is not a struct.
 //!
-//! A statement whose text is not all in one literal (SQL in a hole, a name
-//! from `db.ident`, a `db.Sql` made elsewhere) is not checked, and is counted.
+//! A statement made of parts is checked where the program says every
+//! statement it can be: SQL in a hole that is a literal, a variable set once,
+//! either side of an `if`, an arm of a `match`, what a function of the
+//! program returns. Each of them is prepared. One made in a loop, by
+//! `db.join` or with a name from `db.ident` is not checked, and is counted.
 
 use std::collections::{HashMap, HashSet};
 
@@ -36,8 +39,8 @@ pub struct Finding {
 #[derive(Debug, Default)]
 pub struct Report {
     pub findings: Vec<Finding>,
-    /// How many statements were prepared, and how many were not because
-    /// their text is not all in one literal.
+    /// How many calls had their statements prepared, and how many did not
+    /// because the program does not say every statement they can be.
     pub checked: usize,
     pub skipped: usize,
 }
@@ -50,26 +53,13 @@ pub fn check(prog: &TProgram, ast: &Program, url: &str) -> Result<Report, String
     let cx = Cx::new(prog, ast);
     let mut report = Report::default();
     let mut seen = HashSet::new();
-    for f in &prog.funcs {
+    // Each problem, and the statement it is in where the statement is made
+    // of parts.
+    let mut found: Vec<(Span, String, String)> = Vec::new();
+    for (fi, f) in prog.funcs.iter().enumerate() {
         if f.prelude {
             continue;
         }
-        // A literal given to a call is first kept in a local without a name:
-        // which local holds which literal.
-        let mut held: HashMap<u32, &TemplateInfo> = HashMap::new();
-        each(&f.body, &mut |e| {
-            if let TExprKind::SetLocal(local, value) = &e.kind {
-                let unnamed = f
-                    .local_names
-                    .get(*local as usize)
-                    .is_none_or(|(name, _, _)| name.is_none());
-                if let (true, TExprKind::Call(..), Some(info)) =
-                    (unnamed, &value.kind, cx.templates.get(&key(value.span)))
-                {
-                    held.insert(*local, info);
-                }
-            }
-        });
         each(&f.body, &mut |e| {
             let TExprKind::Call(Callee::Func(j), args) = &e.kind else {
                 return;
@@ -86,99 +76,114 @@ pub fn check(prog: &TProgram, ast: &Program, url: &str) -> Result<Report, String
                 return;
             }
             let Some(q) = args.get(1) else { return };
-            // A generic function is checked once for each of its instances.
-
-            let info = match &q.kind {
-                TExprKind::Call(..) => cx.templates.get(&key(q.span)).copied(),
-                TExprKind::Move(local) | TExprKind::Local(local) => held.get(local).copied(),
-                _ => None,
-            };
-            let Some(info) = info else {
-                report.skipped += 1;
-                return;
-            };
-            let Some(holes) = info
-                .holes
-                .iter()
-                .map(|&t| cx.hole(t))
-                .collect::<Option<Vec<Hole>>>()
-            else {
+            // Every statement the argument can be: one for a literal, more
+            // where its parts are chosen as the program runs.
+            let Some(alts) = cx.sqls(fi, q, &HashMap::new(), 0) else {
                 report.skipped += 1;
                 return;
             };
             // A generic function is checked once for each of its instances.
-            if !seen.insert((key(info.span), callee.ret)) {
+            if !seen.insert((key(q.span), callee.ret)) {
                 return;
             }
             report.checked += 1;
-            let at = info.span;
-            let mut say = |message: String| report.findings.push(Finding { span: at, message });
-            let described = match db.describe(&statement(info)) {
-                Ok(d) => d,
-                Err(why) => return say(why),
-            };
-            for (i, (hole, param)) in holes.iter().zip(&described.params).enumerate() {
-                if !hole.fits(param) {
-                    say(format!(
-                        "parameter ${} is {} in the database, and its hole gives {}",
-                        i + 1,
-                        shown(param),
-                        hole.shown()
-                    ));
-                }
-            }
-            if method == "run" {
-                return;
-            }
-            let mut names = HashSet::new();
-            for c in &described.columns {
-                if !names.insert(c.name.as_str()) {
-                    say(format!(
-                        "two columns are named `{}`: name one of them otherwise (`as`)",
-                        c.name
-                    ));
-                }
-            }
-            // `Result[T, Error]`, `Result[Option[T], Error]` or `Result[List[T], Error]`.
-            let Some(row) = cx.arg(callee.ret, 0).and_then(|t| match method {
-                "one" => Some(t),
-                _ => cx.arg(t, 0),
-            }) else {
-                return;
-            };
-            match cx.reads(row) {
-                Reads::Struct(fields) => {
-                    for field in fields {
-                        let Some(c) = described.columns.iter().find(|c| c.name == field.key) else {
-                            if !field.optional {
-                                let have: Vec<&str> =
-                                    described.columns.iter().map(|c| c.name.as_str()).collect();
-                                say(format!(
-                                    "no column is named `{}`, which the rows are read with: the statement gives {}",
-                                    field.key,
-                                    have.join(", ")
-                                ));
-                            }
-                            continue;
-                        };
-                        column(&field.key, &field.reads, field.optional, c, &mut say);
+            for alt in &alts {
+                let (text, holes) = alt.statement();
+                let at = alt.span;
+                let note = if alt.assembled {
+                    format!(", in `{}`", text.trim())
+                } else {
+                    String::new()
+                };
+                let mut say = |message: String| found.push((at, message, note.clone()));
+                let described = match db.describe(&text) {
+                    Ok(d) => d,
+                    Err(why) => {
+                        say(why);
+                        continue;
+                    }
+                };
+                for (i, (hole, param)) in holes.iter().zip(&described.params).enumerate() {
+                    if !hole.fits(param) {
+                        say(format!(
+                            "parameter ${} is {} in the database, and its hole gives {}",
+                            i + 1,
+                            shown(param),
+                            hole.shown()
+                        ));
                     }
                 }
-                Reads::Unknown => {}
-                one => match described.columns.as_slice() {
-                    [c] => column(&c.name, &one, cx.is_option(row), c, &mut say),
-                    cs => say(format!(
-                        "the statement gives {} columns, and the rows are read as one value: a type that is not a struct reads a row of one column",
-                        cs.len()
-                    )),
-                },
+                if method == "run" {
+                    continue;
+                }
+                let mut names = HashSet::new();
+                for c in &described.columns {
+                    if !names.insert(c.name.as_str()) {
+                        say(format!(
+                            "two columns are named `{}`: name one of them otherwise (`as`)",
+                            c.name
+                        ));
+                    }
+                }
+                // `Result[T, Error]`, `Result[Option[T], Error]` or `Result[List[T], Error]`.
+                let Some(row) = cx.arg(callee.ret, 0).and_then(|t| match method {
+                    "one" => Some(t),
+                    _ => cx.arg(t, 0),
+                }) else {
+                    continue;
+                };
+                match cx.reads(row) {
+                    Reads::Struct(fields) => {
+                        for field in fields {
+                            let Some(c) = described.columns.iter().find(|c| c.name == field.key)
+                            else {
+                                if !field.optional {
+                                    let have: Vec<&str> =
+                                        described.columns.iter().map(|c| c.name.as_str()).collect();
+                                    say(format!(
+                                        "no column is named `{}`, which the rows are read with: the statement gives {}",
+                                        field.key,
+                                        have.join(", ")
+                                    ));
+                                }
+                                continue;
+                            };
+                            column(&field.key, &field.reads, field.optional, c, &mut say);
+                        }
+                    }
+                    Reads::Unknown => {}
+                    one => match described.columns.as_slice() {
+                        [c] => column(&c.name, &one, cx.is_option(row), c, &mut say),
+                        cs => say(format!(
+                            "the statement gives {} columns, and the rows are read as one value: a type that is not a struct reads a row of one column",
+                            cs.len()
+                        )),
+                    },
+                }
             }
         });
     }
-    report
-        .findings
-        .sort_by_key(|f| (f.span.file, f.span.line, f.span.col));
-    report.findings.dedup();
+    // A problem that several of a call's statements have is said once, with
+    // the first of them.
+    found.sort_by(|a, b| (key(a.0), &a.1).cmp(&(key(b.0), &b.1)));
+    found.dedup();
+    let mut i = 0;
+    while i < found.len() {
+        let (span, message, note) = &found[i];
+        let same = found[i..]
+            .iter()
+            .take_while(|(s, m, _)| s == span && m == message)
+            .count();
+        let more = match same - 1 {
+            0 => String::new(),
+            n => format!(", and in {n} more of the statements this can be"),
+        };
+        report.findings.push(Finding {
+            span: *span,
+            message: format!("{message}{note}{more}"),
+        });
+        i += same;
+    }
     Ok(report)
 }
 
@@ -191,16 +196,66 @@ fn key(s: Span) -> (u32, usize, usize) {
     (s.file, s.line, s.col)
 }
 
-/// The statement as `std/db` sends it: `$1`, `$2` where its holes are.
-fn statement(info: &TemplateInfo) -> String {
-    let mut text = String::new();
-    for (i, piece) in info.pieces.iter().enumerate() {
-        if i > 0 {
-            text.push_str(&format!("${i}"));
+/// One statement an expression can be.
+#[derive(Debug, Clone)]
+struct Alt {
+    segs: Vec<Seg>,
+    /// The literal the statement starts as.
+    span: Span,
+    /// Whether it is made of more than the literal where it is run.
+    assembled: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Seg {
+    Text(String),
+    Param(Hole),
+}
+
+impl Alt {
+    /// The statement as `std/db` sends it, `$1`, `$2` where its values
+    /// are, and what gives each.
+    fn statement(&self) -> (String, Vec<Hole>) {
+        let mut text = String::new();
+        let mut holes = Vec::new();
+        for seg in &self.segs {
+            match seg {
+                Seg::Text(t) => text.push_str(t),
+                Seg::Param(h) => {
+                    holes.push(h.clone());
+                    text.push_str(&format!("${}", holes.len()));
+                }
+            }
         }
-        text.push_str(piece);
+        (text, holes)
     }
-    text
+}
+
+/// How many statements one call may be before it is not checked.
+const MOST: usize = 64;
+
+/// The elements of a list written out in the program.
+fn list(e: &TExpr) -> Option<Vec<&TExpr>> {
+    let mut items = Vec::new();
+    let mut at = e;
+    loop {
+        match &at.kind {
+            TExprKind::Alloc {
+                tag: Some(1),
+                fields,
+                ..
+            } if fields.len() == 2 => {
+                items.push(&fields[0]);
+                at = &fields[1];
+            }
+            TExprKind::Alloc {
+                tag: Some(0),
+                fields,
+                ..
+            } if fields.is_empty() => return Some(items),
+            _ => return None,
+        }
+    }
 }
 
 fn shown(ty: &DbType) -> String {
@@ -355,6 +410,9 @@ struct Cx<'a> {
     templates: HashMap<(u32, usize, usize), &'a TemplateInfo>,
     /// The structs that derive their reading, by name.
     structs: HashMap<String, &'a StructDecl>,
+    /// The functions that leave early (`return`, `?`): what they give is
+    /// not only their last expression.
+    returns: Vec<bool>,
 }
 
 impl<'a> Cx<'a> {
@@ -375,10 +433,146 @@ impl<'a> Cx<'a> {
                 structs.insert(s.name.clone(), s);
             }
         }
+        let mut returns = Vec::new();
+        for f in &prog.funcs {
+            let mut leaves = false;
+            each(&f.body, &mut |e| {
+                leaves |= matches!(e.kind, TExprKind::Return(_))
+            });
+            returns.push(leaves);
+        }
         Cx {
             prog,
             templates,
             structs,
+            returns,
+        }
+    }
+
+    /// Every statement the expression `e` of function `fi` can be, where
+    /// that is known from the program: a literal; a literal with SQL in a
+    /// hole, for each statement the hole can be; a variable set once; either
+    /// side of an `if`, each arm of a `match`; a call of a function of the
+    /// program, with `env` holding what its parameters are. `None` where
+    /// it is not known (a loop, `db.join`, a name from `db.ident`), or
+    /// there are more than [`MOST`].
+    fn sqls(
+        &self,
+        fi: usize,
+        e: &TExpr,
+        env: &HashMap<u32, Vec<Alt>>,
+        depth: usize,
+    ) -> Option<Vec<Alt>> {
+        if depth > 12 {
+            return None;
+        }
+        let few = |alts: Vec<Alt>| (alts.len() <= MOST).then_some(alts);
+        match &e.kind {
+            TExprKind::Block(_, Some(last)) => self.sqls(fi, last, env, depth),
+            TExprKind::If(_, a, Some(b)) => {
+                let mut alts = self.sqls(fi, a, env, depth)?;
+                alts.extend(self.sqls(fi, b, env, depth)?);
+                few(alts)
+            }
+            TExprKind::Match { arms, .. } => {
+                let mut alts = Vec::new();
+                for arm in arms {
+                    alts.extend(self.sqls(fi, &arm.body, env, depth)?);
+                }
+                few(alts)
+            }
+            TExprKind::Local(local) | TExprKind::Move(local) => {
+                if let Some(alts) = env.get(local) {
+                    return Some(alts.clone());
+                }
+                // A variable set once is what it is set to.
+                let mut times = 0;
+                let mut alts = None;
+                each(&self.prog.funcs[fi].body, &mut |x| {
+                    if let TExprKind::SetLocal(set, value) = &x.kind
+                        && set == local
+                    {
+                        times += 1;
+                        if times == 1 {
+                            alts = self.sqls(fi, value, env, depth + 1);
+                        }
+                    }
+                });
+                if times == 1 { alts } else { None }
+            }
+            TExprKind::Call(Callee::Func(j), args) => {
+                let callee = &self.prog.funcs[*j];
+                let literal = self
+                    .templates
+                    .get(&key(e.span))
+                    .filter(|_| callee.name.contains("from_template"));
+                if let Some(info) = literal {
+                    let parts = list(args.get(1)?)?;
+                    if parts.len() != info.holes.len() {
+                        return None;
+                    }
+                    let mut alts = vec![Alt {
+                        segs: vec![Seg::Text(info.pieces[0].clone())],
+                        span: info.span,
+                        assembled: false,
+                    }];
+                    for (i, (ty, part)) in info.holes.iter().zip(parts).enumerate() {
+                        if let Some(hole) = self.hole(*ty) {
+                            for alt in &mut alts {
+                                alt.segs.push(Seg::Param(hole.clone()));
+                            }
+                        } else if *ty == info.ty {
+                            // SQL in the hole: `part` is `hole(sql)`.
+                            let TExprKind::Call(_, of) = &part.kind else {
+                                return None;
+                            };
+                            let inner = self.sqls(fi, of.first()?, env, depth + 1)?;
+                            if alts.len() * inner.len() > MOST {
+                                return None;
+                            }
+                            let mut both = Vec::new();
+                            for alt in &alts {
+                                for more in &inner {
+                                    let mut alt = alt.clone();
+                                    alt.segs.extend(more.segs.iter().cloned());
+                                    alt.assembled = true;
+                                    both.push(alt);
+                                }
+                            }
+                            alts = both;
+                        } else {
+                            return None;
+                        }
+                        for alt in &mut alts {
+                            alt.segs.push(Seg::Text(info.pieces[i + 1].clone()));
+                        }
+                    }
+                    return Some(alts);
+                }
+                if callee.prelude
+                    || callee.closure
+                    || callee.name.starts_with("std/")
+                    || self.returns[*j]
+                    || callee.ret != e.ty
+                {
+                    return None;
+                }
+                // A function of the program: its body, with the SQL it is given.
+                let mut given = HashMap::new();
+                for (i, arg) in args.iter().enumerate() {
+                    if arg.ty == e.ty
+                        && let Some(alts) = self.sqls(fi, arg, env, depth + 1)
+                    {
+                        given.insert(i as u32, alts);
+                    }
+                }
+                let mut alts = self.sqls(*j, &callee.body, &given, depth + 1)?;
+                for alt in &mut alts {
+                    alt.assembled = true;
+                }
+                Some(alts)
+            }
+            _ => None,
         }
     }
 

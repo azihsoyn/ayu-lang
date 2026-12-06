@@ -396,7 +396,7 @@ fn real_main() -> Result<()> {
                     match report.skipped {
                         0 => String::new(),
                         n => format!(
-                            ", {n} not checked (not one literal where it is run: it has SQL or a name in a hole, or is made elsewhere)"
+                            ", {n} not checked (what the statement is depends on the run: it is made in a loop, by db.join or with db.ident)"
                         ),
                     }
                 );

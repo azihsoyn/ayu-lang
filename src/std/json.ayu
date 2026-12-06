@@ -551,8 +551,9 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
       return syntax(b, i, "expected a digit in the exponent")
     }
     while is_digit(byte(b, i)) {
-      // (Past this, the number is 0 or out of range whatever follows.)
-      if exponent < 10000 {
+      // (Past this, the number is 0 or out of range whatever follows:
+      // the digits before it would have to be as many to bring it back.)
+      if exponent < 1000000000 {
         exponent = exponent * 10 + (byte(b, i) - 48)
       }
       i = i + 1
@@ -584,7 +585,76 @@ fn number(b: Bytes, start: Int) -> Result[Parsed, Error] {
   if x - x != 0.0 {
     return syntax(b, start, "the number is too large for a Float")
   }
+  // A whole number past what an Int holds is a Float only if the Float is
+  // that number: one that would be rounded (an id of twenty digits) is
+  // refused, not read as its neighbour.
+  if byte(b, i - 1) != 46 && fraction == 0 && !spelled_as_float(b, digits_from, i) && !same_whole(b, digits_from, i, x) {
+    return syntax(b, start, "the whole number is past what an Int holds, and a Float would round it: send it as text")
+  }
   Ok(Parsed { value: Float(if negative { -x } else { x }), next: i })
+}
+
+// Whether the number written from `from` to `to` has a point or an exponent.
+fn spelled_as_float(b: Bytes, from: Int, to: Int) -> Bool {
+  var i = from
+  while i < to {
+    if !is_digit(byte(b, i)) {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+// Whether the digits from `from` to `to` are the whole number that `x` is
+// written as: `x`'s shortest digits and zeros after them.
+fn same_whole(b: Bytes, from: Int, to: Int, x: Float) -> Bool {
+  let t = shortest(x).to_bytes()
+  // The digits of `t` without its point, and how many are before the
+  // point once the exponent is counted.
+  var digits = Bytes.new()
+  var before = 0
+  var seen_point = false
+  var j = 0
+  while j < t.len() && byte(t, j) != 101 {
+    if byte(t, j) == 46 {
+      seen_point = true
+    } else {
+      digits = digits.push(byte(t, j))
+      if !seen_point {
+        before = before + 1
+      }
+    }
+    j = j + 1
+  }
+  if j < t.len() {
+    var e = 0
+    j = j + 1
+    while j < t.len() {
+      e = e * 10 + (byte(t, j) - 48)
+      j = j + 1
+    }
+    before = before + e
+  }
+  if before != to - from {
+    return false
+  }
+  var k = 0
+  while k < to - from {
+    let want = if k < digits.len() { byte(digits, k) } else { 48 }
+    if byte(b, from + k) != want {
+      return false
+    }
+    k = k + 1
+  }
+  // (Digits of `t` past the written ones are zeros: `1.0e20`.)
+  while k < digits.len() {
+    if byte(digits, k) != 48 {
+      return false
+    }
+    k = k + 1
+  }
+  true
 }
 
 // About m * 10^e: the last digits may be off, and `nearest` puts them right.

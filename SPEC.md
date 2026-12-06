@@ -350,8 +350,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     `db.unsafe_sql`).
   - The typed program keeps each literal as written beside the call it becomes: its
     pieces, its holes' types and the type it makes (`TemplateInfo` on each function), so
-    that a later `ayu check --db` can prepare each template's static text against a
-    database.
+    that `ayu check --db` can prepare each template's static text against a database
+    (§13.6, `std/db`).
   - *Why.* Interpolation that builds a String is how injection happens: C#'s
     `$"... {x}"` passed to a query API is still text, and injections followed. Java
     previewed string templates (`STR."..."`, JEP 430) and withdrew them in JDK 23 to
@@ -1959,7 +1959,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | --- | --- |
 | `ayu build` | Compile to `.wasm`; `--exe` makes one executable (§12.9); `--obj` emits a relocatable object *(stage 2)* |
 | `ayu run [--trace[=file]] [--profile] [--perf-map]` | Build and run with the bundled runner, optionally traced (§12.7) |
-| `ayu check [--verify] [--coverage] [--json]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open |
+| `ayu check [--verify] [--coverage] [--json] [--db [<url>]]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu diff <old-rev> [<new-rev>]` | How each function's behavior changed, proved with Z3 (§7.1) |
@@ -3170,8 +3170,49 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   after its method that took both was misused) and Scala (doobie). For what is
   wanted back: sqlx's `fetch_one` / `fetch_optional` / `fetch_all` / `execute` and
   Slonik's `one` / `maybeOne` / `any`.
-- **Not yet**: a statement checked against the database when the program is compiled
-  (`ayu check --db`); a running statement stopped when its task is cancelled, and a
+- **`ayu check <program> --db [<url>]` checks the statements against a database**
+  before the program runs (the URL, or `DATABASE_URL`). A statement is a literal, so
+  its text is in the program: each is *prepared*, which makes the database read it as
+  it would when it runs and runs nothing, and what the database says of it is compared
+  with the program's types.
+
+  ```
+  error: app.ayu:26:37: column "emial" does not exist (Perhaps you meant to reference the column "customers.email".)
+  error: app.ayu:31:34: the column `note` may be null, and what reads it is not an `Option`: make it one, or give the statement a value for a null (`coalesce(note, ...)`)
+  error: app.ayu:40:20: parameter $2 is `uuid` in the database, and its hole gives an Int
+  app.ayu: 16 statement(s) checked against the database, 3 not checked (...)
+  ```
+
+  - **The statement**: SQL that does not parse, a table or a column that is not there,
+    an operator that does not take those types. The message is the database's.
+  - **Each parameter** with the type of its hole. A parameter is sent as text for the
+    database to read as the type it needs, so a `String` fits any type that is not an
+    array, and an `Int` fits a number or text; an `Int` for a `uuid` or a `bool`, or a
+    `String` where a list is needed, is an error.
+  - **The columns** with what the rows are read as. For a struct that derives its
+    reading: a column for each field, by the name JSON gives the field (a field that
+    is an `Option` may have none); the column's type with the field's (`numeric`,
+    `uuid` and dates come as text: an `Int` or a `Float` field for one says to cast it
+    or to read a `String`); and a column that may be null with a field that is not an
+    `Option`. For a type that is not a struct: one column, of that type. Two columns of
+    one name are an error, as they are when the statement runs.
+  - Whether a column may be null is known for a table's own column, from the table. A
+    column that is computed (`coalesce(note, '')`, `count(*)`) is taken as not null,
+    and one that a `left join` makes null is not seen: the row's reading says so when
+    it happens.
+  - **What is checked** is a literal given to `one`, `maybe`, `rows` or `run` where it
+    is run. A statement that has SQL or a name in a hole (`${only}`, `db.ident`), one
+    kept in a variable or made by another function, and what `db.join` and
+    `db.unsafe_sql` make are not checked; how many were not is said.
+  - A struct or an enum in a column (`jsonb`), a `json.Value` and a type whose
+    `FromJson` is written by hand are read as the program says, and not checked.
+  - A problem is an error at the literal, and the command fails. It needs a database
+    with the tables as they will be (the one that migrations are run on in CI). The
+    URL is not shown in an error.
+  - Other languages: Rust's sqlx checks its `query!` so when the program is compiled,
+    and SafeQL does for TypeScript as a lint; both ask a database, as here. sqlc and
+    Prisma's TypedSQL read the statements from files of their own and write code.
+- **Not yet**: a running statement stopped when its task is cancelled, and a
   transaction rolled back when its task fails (§8.2, stage 2; until then the
   statement's time limit ends it); `begin` and `commit` apart from one function (a
   `db.Tx` is passed to other functions as it is; a transaction that outlives the

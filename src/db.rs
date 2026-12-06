@@ -873,3 +873,119 @@ mod tests {
         assert_eq!(numeric(&b).unwrap(), "-0.05");
     }
 }
+
+// ------------------------------------------------------ `ayu check --db`
+
+/// What a column gives a program, or a parameter takes from one, as the
+/// rows' JSON has it (see `value_json`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    Bool,
+    Int,
+    Float,
+    /// Text, and every type that is given as text: `uuid`, `numeric`, dates.
+    Text,
+    /// `json` and `jsonb`: whatever the value holds.
+    Json,
+    Array(Box<Shape>),
+}
+
+/// A type of the database: its name (`int8`, `_text`) and its shape.
+#[derive(Debug, Clone)]
+pub struct DbType {
+    pub name: String,
+    pub shape: Shape,
+}
+
+#[derive(Debug, Clone)]
+pub struct DbColumn {
+    pub name: String,
+    pub ty: DbType,
+    /// Whether it may be null, where the column is a table's own; `None`
+    /// for one that is computed.
+    pub nullable: Option<bool>,
+}
+
+/// A statement as the database sees it, without running it.
+#[derive(Debug, Clone)]
+pub struct Described {
+    pub params: Vec<DbType>,
+    pub columns: Vec<DbColumn>,
+}
+
+fn db_type(ty: &Type) -> DbType {
+    fn shape(ty: &Type) -> Shape {
+        match *ty {
+            Type::BOOL => Shape::Bool,
+            Type::INT2 | Type::INT4 | Type::INT8 | Type::OID => Shape::Int,
+            Type::FLOAT4 | Type::FLOAT8 => Shape::Float,
+            Type::JSON | Type::JSONB => Shape::Json,
+            _ => match ty.kind() {
+                postgres::types::Kind::Array(elem) => Shape::Array(Box::new(shape(elem))),
+                _ => Shape::Text,
+            },
+        }
+    }
+    DbType {
+        name: ty.name().to_string(),
+        shape: shape(ty),
+    }
+}
+
+/// A connection that describes statements, for `ayu check --db`.
+pub struct Describer {
+    client: Client,
+}
+
+impl Describer {
+    /// Connects to the database at `url`. The URL is not in the error: it
+    /// holds the password.
+    pub fn connect(url: &str) -> Result<Describer, String> {
+        let mut config: postgres::Config = url
+            .parse()
+            .map_err(|_| "the database URL is not valid".to_string())?;
+        config.connect_timeout(Duration::from_secs(5));
+        let client = config.connect(NoTls).map_err(|e| match e.as_db_error() {
+            Some(db) => db.message().to_string(),
+            None => e.to_string(),
+        })?;
+        Ok(Describer { client })
+    }
+
+    /// Prepares `sql` and says what its parameters and columns are. The
+    /// statement is not run. An error is the database's own message.
+    pub fn describe(&mut self, sql: &str) -> Result<Described, String> {
+        let statement = self
+            .client
+            .prepare(sql)
+            .map_err(|e| match e.as_db_error() {
+                Some(db) => match db.hint() {
+                    Some(hint) => format!("{} ({hint})", db.message()),
+                    None => db.message().to_string(),
+                },
+                None => e.to_string(),
+            })?;
+        let params = statement.params().iter().map(db_type).collect();
+        let mut columns = Vec::new();
+        for c in statement.columns() {
+            let nullable = match (c.table_oid(), c.column_id()) {
+                (Some(table), Some(column)) => self
+                    .client
+                    .query_opt(
+                        "select attnotnull from pg_catalog.pg_attribute where attrelid = $1 and attnum = $2",
+                        &[&table, &column],
+                    )
+                    .ok()
+                    .flatten()
+                    .map(|row| !row.get::<_, bool>(0)),
+                _ => None,
+            };
+            columns.push(DbColumn {
+                name: c.name().to_string(),
+                ty: db_type(c.type_()),
+                nullable,
+            });
+        }
+        Ok(Described { params, columns })
+    }
+}

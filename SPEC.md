@@ -33,8 +33,9 @@ toolchain command is `ayu`.
     changing its source, and traces follow work across tasks and threads (§12.7).
 13. **Enterprise SaaS native.** What a business application must not get wrong is in the
     types: an API's contract (§10.6), its settings (§13.6, `std/config`), secrets and
-    personal data that must not reach a log (§4, Secrets), and what each dependency may
-    touch (§6).
+    personal data that must not reach a log (§4, Secrets), what each dependency may
+    touch (§6), and who a request acts for and what it may do (§16, "Authentication and
+    authorization").
 14. **Cloud native, Envoy native.** A program runs well on Kubernetes and in a service
     mesh without extra code: probes, a shutdown that matches the platform's, the mesh's
     headers and deadlines followed, and calls to other services routed by xDS with or
@@ -3622,6 +3623,53 @@ on; the same pieces work with other orchestrators and with other Proxy-Wasm host
 - `ayu test` runs a filter against a mock host (headers in, the decision and the changed
   headers out), deterministically, with contracts checked as anywhere else; an
   authentication or rate-limit filter is tested without starting Envoy.
+
+**Authentication and authorization**
+
+Who a piece of code acts for, and what it may do, written in Ayu and checked by the
+compiler. Decided as a direction; nothing here is built yet.
+
+- **The actor is a capability.** `fn delete(doc: Permit[Delete, Doc]) with Actor[User],
+  Db` runs on behalf of a `User` (the program's own type for who acts). `actor()` gives
+  that value, and only a function `with Actor[User]` can call it, so a signature says
+  whose authority it runs with, and `ayu caps` lists every function that acts for a user.
+  Work that acts for no one is `with System` (a scheduled job, a migration), and the two
+  are not interchangeable: code acting for a user cannot reach a function that needs
+  `System` by accident, which closes the confused deputy.
+- **Where an actor comes from.** Authentication is ordinary Ayu code: a function that
+  turns a request into `Result[User, Unauthenticated]`, from a session, an API key, a JWT
+  or OIDC token (verified with `std/auth`: JWKS, expiry, audience), or the mesh's identity
+  (a SPIFFE ID, §16 "Cloud native"). `act_as(user) { ... }` runs a block with that actor;
+  calling `act_as` needs the capability `Authenticate`, so the few places that may assume
+  an identity are listed by `ayu caps` and reviewed. `std/http` runs the program's
+  authenticator before a handler that needs `Actor[...]`, and answers 401 when it fails.
+- **The actor follows the work.** A task spawned for a request acts for the same actor,
+  as traces follow tasks (§12.7). A call to another service carries it (a signed token or
+  the mesh's identity) and the callee's authenticator turns it back into a value. Work
+  queued for later carries a `Delegation[User]`, which only code acting for that user can
+  make and only `act_as` can use; an actor cannot be forged from an id.
+- **Authorization is a permit.** A policy is a pure function, an impl of a generic trait
+  (§4): `impl Policy[Edit, User] for Doc { fn allows(self, actor: User) -> Bool =
+  self.owner == actor.id || actor.role == Admin }`. `authorize[Edit](doc)` (with
+  `Actor[User]`) checks it and gives `Result[Permit[Edit, Doc], Denied]`. A function that
+  edits takes a `Permit[Edit, Doc]`, not a `Doc`, so forgetting to authorize is a type
+  error, and the document edited is the one that was authorized (the permit holds it).
+  Only `authorize` makes a permit, as only a `t"..."` literal makes a template; a permit
+  has no `ToJson` or `FromJson`, so it cannot be stored and brought back later, and it is
+  valid only under the actor it was given to.
+- **Policies can be analyzed**, because they are pure functions the verifier reads (§7):
+  `ayu auth who Edit Doc` gives the condition under which an actor may edit a document;
+  `ayu diff` on a policy (§7) reports a change that lets someone do something new, with an
+  example actor and resource; a policy's `ensures` (`an admin may always read`) is proved.
+  This is what Cedar and Zelkova do for policies in their own languages, here for policies
+  in the program's.
+- **Decisions are explained and recorded.** Every `authorize` is a trace event with the
+  actor's id, the action, the resource's id and the outcome (never secrets or personal
+  data, §4). A denial is explained by `ayu why` (§16 "Research"): which part of the
+  policy was false, for which values.
+- *(later)* A policy as a query filter: listing only the documents an actor may read, by
+  turning the policy into the `where` of a `std/db` template (partial evaluation, as in
+  OPA and Cedar), proved to agree with `allows`.
 
 **Research**
 

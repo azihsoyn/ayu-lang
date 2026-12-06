@@ -417,12 +417,13 @@ print("${password}")                  // error: a Secret is never shown, printed
   derive `Show` or `Json`. The error says to use `expose()`.
 - `Secret.new(v)` makes one and `s.expose()` gives the value back: the places a secret
   leaves its wrapper are explicit, and a review or `grep` finds them.
-- *(next)* `PII[T]`, next to it, for personal data (a customer's name, email, address):
-  data that must go back to its owner in a response and into a store, but not into a log.
-  It has `Json` when `T` has (read and written as `T` is) and its `Show` is `***`, so a
-  struct holding one keeps `derives Show` and shows `email: ***`. `expose()` takes the
-  value out, as for `Secret`. Card numbers and keys stay `Secret`. (An abbreviation that
-  does not read as a word is written in capitals: `PII`, not `Pii`.)
+- `PII[T]`, next to it, is for personal data (a customer's name, email, address): data
+  that must go back to its owner in a response and into a store, but not into a log. Its
+  `Show` is `***`, so a struct holding one keeps `derives Show` and shows `email: ***`;
+  it has `Eq` when `T` has. `PII.new(v)` and `expose()` work as for `Secret`. Card
+  numbers and keys stay `Secret`. (An abbreviation that does not read as a word is
+  written in capitals: `PII`, not `Pii`.) *(next)* `std/json` reads and writes it as `T`,
+  and its errors do not quote what was found.
 - *(later)* `std/config` reading a `Secret` field without quoting it in errors; keeping a
   secret's environment variable out of `ayu run --record`; zeroing its memory when it is
   freed; and following a value once exposed (information flow), so that what is computed

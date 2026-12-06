@@ -85,7 +85,7 @@ toolchain command is `ayu`.
 
 | Type | Meaning | Wasm representation |
 | --- | --- | --- |
-| `Int` | 64-bit signed integer; `+`, `-`, `*` and `MIN / -1` wrap around (`ayu check --verify` finds where), and division by zero fails | `i64` |
+| `Int` | 64-bit signed integer; arithmetic whose result does not fit fails, as division by zero does, and wrapping around is asked for by name (below) | `i64` |
 | `Float` | IEEE 754 double | `f64` |
 | `BigInt` | Signed integer of any size, from the prelude | struct: a sign and an `Array[Int]` of base-10^9 limbs |
 | `Decimal` | Exact decimal number: a `BigInt` coefficient times 10^-scale, from the prelude | struct: the coefficient and the scale |
@@ -99,6 +99,37 @@ toolchain command is `ayu`.
 | `List[T]`, `Map[K, V]`, `Option[T]`, `Result[T, E]` | Standard library | RC heap object |
 | `fn(A, B) -> R` | Function value (closure) | RC heap object (table index + environment) |
 | `Chan[T]`, `Mutex[T]`, `Atomic[T]`, `Task[T]` | Concurrency primitives (§8) | RC heap object in shared memory |
+
+**`Int` arithmetic implemented:** `+`, `-`, `*`, unary `-`, `/` and `%` fail when the
+result does not fit in 64 bits, `MIN / -1` and `MIN % -1` included (`MIN % -1` would be
+0, but it fails as in Rust, so `%` and `/` agree):
+``integer overflow in `+` at 3:12 in 'total'``. Each operator is a site of its own (kind
+`overflow` in `ayu:sites`, §7.1), so an overflow is a failure like a division by zero: it
+stops the program, fails the task it happens in (`join` passes it up, `t.try_join()` gives
+its text as an `Err`, and `std/http`'s guard turns it into a 500, §13), and backtraces,
+`ayu why` and recordings show it as they show any failure. Comparisons do not fail, and
+neither do conversions: `x.to_int()` on a `Float` saturates (below). Ayu has no shift or
+bitwise operators yet.
+- Wrapping is written out: `a.wrapping_add(b)`, `wrapping_sub(b)`, `wrapping_mul(b)` and
+  `wrapping_neg()` give the result modulo 2^64, for hashes, checksums and random number
+  generators. `a.checked_add(b)`, `checked_sub(b)` and `checked_mul(b)` give an
+  `Option[Int]`, `None` where the operator would fail. The `wrapping_` methods are the
+  compiler's (one Wasm instruction each); the `checked_` ones are the prelude's, with
+  contracts the verifier knows.
+- Why fail rather than wrap: correctness comes first. A sum that wraps around is a wrong
+  answer that looks like a right one, and for money or counts that is worse than
+  stopping. Swift traps on overflow, and so does Rust in debug builds; Ayu does it in
+  every build, and leaves wrapping to the code that says so. `ayu check --verify` proves
+  where an operation cannot overflow (§7.1), and `ayu build --verify` leaves out the checks
+  it proves.
+- Cost: Wasm has no overflow flag, so each check is a comparison or two and a branch to
+  code out of the way. `x + 1` compares the result with `x`; `c - x` and `x * c` (with
+  `c` written in the code) check that `x` is in range; `a + b` and `a - b` test the
+  operands' and the result's signs; `a * b` tests that both fit in 32 bits, and only if
+  they do not, divides. A divisor written as a number other than 0 and -1 needs no check
+  at all. On the benchmarks of `bench/` the checks cost little or nothing measurable
+  (`results` about 5%), but where a body is little else than checked operations around
+  recursive calls they show: `fib` takes about 50% longer, and `trees` about 25%.
 
 **`String` implemented so far:** literals with interpolation of `Int`, `Bool` and `String`
 values, and the escapes `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{1F41F}` (1 to 6 hex
@@ -1168,18 +1199,22 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     - the `requires` clauses of every call
     - each loop's `invariant` (on entry, and kept by each pass) and `decreases` (at least
       0 when a pass runs, smaller after it)
-    - in a function with any of those, that each `+`, `-` and `*` does not overflow
+    - in a function with any of those, that each `+`, `-`, `*`, unary `-`, `/` and `%`
+      does not overflow, which would fail: ``might trap: `-` overflows (abs), e.g. when
+      x = -9223372036854775808``
   - Each function is checked on its own, assuming its `requires`. A call is replaced by
     what the callee's contract says. A pure callee is an uninterpreted function, so equal
     arguments give equal results; a callee with capabilities gives a fresh value.
     Recursive calls assume the contract, so for recursion this proves partial
     correctness: a `decreases` clause on functions comes *(later)*.
-  - `Int` is a mathematical integer, and the overflow goals make sure the 64-bit program
-    agrees with it. (Bit-vectors would model the wrap-around directly, but Z3 gives up on
-    their multiplication: `s == i * (i + 1) / 2` timed out.) Division rounds toward zero,
-    as Wasm does, and `MIN / -1` is an overflow goal like `+`, `-` and `*`. Paths that
-    fail (division by zero) or fail an `assert` stop there, and later goals assume they
-    did not.
+  - `Int` is a mathematical integer: an operation whose result does not fit in 64 bits
+    fails, so wherever the program goes on, the two agree. (Bit-vectors would model 64-bit
+    arithmetic directly, but Z3 gives up on their multiplication: `s == i * (i + 1) / 2`
+    timed out.) Division rounds toward zero, as Wasm does, and `MIN / -1` and `MIN % -1`
+    are overflow goals like `+`, `-` and `*`. `wrapping_add` and the like are the exact
+    result modulo 2^64, with no goal. Paths that fail (division by zero, overflow) or fail
+    an `assert` stop there, and later goals assume they did not: `ensures result > x` is
+    proved of `x + 1`, and the goal left is that `+` might trap.
   - A loop is checked once for any pass: the locals it sets may hold any values that
     satisfy its invariants and its condition. Past the loop, the invariants hold and the
     condition does not; without an invariant, nothing else is known of those locals.
@@ -1243,6 +1278,10 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     - a `requires` that every call proves, in such functions, unless the function is
       exported (the host may pass anything) or called from code the verifier does not
       check (closures)
+    - the overflow checks of `+`, `-`, `*` and unary `-` that are proved, in such
+      functions: the operator becomes its `wrapping_` form, the same where nothing
+      overflows. They are counted apart: `verify: 2 of 4 contract check(s) and 1 overflow
+      check(s) proved and left out`
 
     The checks go before the Perceus pass, so memory is planned for the code that
     remains. Plain builds keep every check and do not need Z3.
@@ -1299,7 +1338,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 
   - Functions are matched by name. For two versions of a pure function with the same
     signature, the solver looks for arguments that both versions' `requires` accept on
-    which one fails (a division by zero, an assertion, a callee's `requires`) and the other
+    which one fails (a division by zero, an overflow, an assertion, a callee's `requires`) and the other
     does not, or both return and the results differ. None: `same`.
   - A call is assumed to give the same result in both versions when the callee has the same
     signature and contract in both, and the callee is compared on its own; so the report as
@@ -1311,7 +1350,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     approximates a value (past a loop, it knows the invariants), a difference it finds may
     not be real: the function is reported as not compared, with that reason. `same` is
     always a proof.
-  - `Int` is a mathematical integer, as in `--verify`, which checks overflow.
+  - `Int` is a mathematical integer, as in `--verify`, and an overflow is a failure, as a
+    division by zero is: `x + 1 - 1` and `x` differ when x = 9223372036854775807.
   - Also reported: `added`, `removed`, `signature changed` (parameters, result or
     capabilities), and `contract changed`, with the comparison of the bodies under both
     versions' `requires`. Functions with capabilities are not compared: their behavior is
@@ -1371,14 +1411,17 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     capabilities.
   - `--json` gives `{"old", "new", "changes", "unchanged", "needs", "bump", "ok",
     "not_checked"}`, each change `{"item", "verdict", "reason", "example"}`.
-- **How failures are reported.** Contract clauses and holes are *sites*. A failing site
-  stores its id in the exported global `ayu_fail` and traps. The custom section `ayu:sites`
-  describes every site, one per line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`,
-  and site `n` is line `n`. Any host can therefore explain a failure, and failing needs no
+- **How failures are reported.** Contract clauses, holes and the `Int` operations that can
+  fail (`divide`, `overflow`) are *sites*. A failing site stores its id in the exported
+  global `ayu_fail` and traps. The custom section `ayu:sites` describes every site, one per
+  line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`, and site `n` is line `n`
+  (an empty line for a site of code that was not compiled). Any host can therefore explain a failure, and failing needs no
   import, so the import section still lists only capabilities (§6.1).
 - A pure function's contract may also be used to prove that a `Panic` effect cannot happen.
   For example, with `requires b != 0`, the division above cannot trap, so `div` does not
-  need `with Panic`.
+  need `with Panic`. Overflow counts the same way: an `x + 1` whose overflow goal is
+  proved cannot trap either, and one that is not proved is a trap the verifier cannot
+  rule out.
 
 ### 7.2 Theorems *(later)*
 
@@ -1810,7 +1853,10 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   or the school's end throws it again in the parent. `try_join` marks it as handled
   instead (task state 3) and finds its text in a table of the sites' texts, which the
   module has only when it uses `try_join`. An `Int` division checks its divisor and
-  fails at its own site (`division by zero at 3:12 in 'ratio'`). A trap of the machine
+  fails at its own site (`division by zero at 3:12 in 'ratio'`), and so does arithmetic
+  that overflows (``integer overflow in `+` at 3:12 in 'total'``). The sites of the
+  prelude's functions that a program does not call are empty lines of `ayu:sites`, and
+  have no text in the table. A trap of the machine
   in a task (stack exhaustion, an out-of-bounds access) cannot be caught in Wasm, so the
   host does what `wasi_thread_start` would: it marks the task failed with site -1, drops
   the thread's reference and wakes the waiters. The other tasks go on; `try_join` gives
@@ -4797,8 +4843,8 @@ pub fn main() with Net, Spawn, Stdio {
     response. The text names the program's lines, so `serve` alone answers `internal
     server error` and no more.
   - If `on_failure` fails too, the answer is the plain 500.
-  - A division by zero, and a trap of the machine in the request's task (a stack too
-    deep), are failures like these (§8.4). Memory that ran out still ends the program.
+  - A division by zero, an overflow, and a trap of the machine in the request's task (a
+    stack too deep), are failures like these (§8.4). Memory that ran out still ends the program.
 - **Everything else is pure**, so a server is tested without a network:
   `assert_eq(app(http.request("GET", "/square/12")).text(), Some("144\n"))`
   (`examples/server.ayu`).
@@ -5187,7 +5233,6 @@ shows what makes the language different. The features are then deepened afterwar
 
 ## 15. Open questions
 
-- Integer overflow: wrap (current choice, found by `ayu check --verify`) or trap?
 - Should `Int` be arbitrary precision, like Lean's `Nat` and `Int`, for easier proofs, with
   a separate `I64`?
 - Generics: monomorphization (current choice) or uniform representation?

@@ -195,11 +195,12 @@ pub fn exported(x: Int) -> Int
 ";
     let mut prog = ayu::check(src).unwrap();
     let goals = verify(&prog).unwrap();
-    let (erased, all) = ayu::verify::erase_proved(&mut prog, &goals);
+    let (erased, all, overflow) = ayu::verify::erase_proved(&mut prog, &goals);
     // `inner`'s two clauses go. (Without `x < 1000`, `x + 1` might
     // overflow, and `inner` would keep both.) `strict`'s `requires` stays: `unguarded`
-    // does not prove it. `exported` is called from outside.
-    assert_eq!((erased, all), (2, 4));
+    // does not prove it. `exported` is called from outside. The overflow check
+    // of `x + 1` goes with `inner`'s clauses.
+    assert_eq!((erased, all, overflow), (2, 4, 1));
     let wasm = ayu::generate(&prog);
     let run = |name: &str, x: i64| ayu::runtime::run(&wasm, name, &[x], false);
     assert_eq!(run("guarded", 4).unwrap().0, Some(5));

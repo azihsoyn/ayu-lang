@@ -1,0 +1,9 @@
+8:3: proved: ensures result > x (next)
+9:5: might trap: `+` overflows (next), e.g. when x = 9223372036854775807
+13:3: proved: ensures result != b (remainder)
+14:5: might trap: `%` overflows (remainder), e.g. when a = -9223372036854775808, b = -1
+18:3: proved: ensures result == -9223372036854775807 - 1 (wrapped)
+23:3: proved: ensures result == 0 (squared)
+28:3: proved: ensures result == x (negated)
+32:3: proved: ensures result == h.wrapping_mul(31).wrapping_add(c) (hash)
+proved: 3 operation(s) do not overflow

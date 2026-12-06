@@ -1,0 +1,33 @@
+// Overflow traps, and wrapping is exact.
+// An overflowing `+`, `-`, `*`, `/` or `%` fails, so past it the program has
+// stopped: `next` returns more than `x` whenever it returns, and the goal that
+// remains is the overflow's. `wrapping_add` and the like are the result modulo
+// 2^64, which the verifier computes: they have no goal.
+
+fn next(x: Int) -> Int
+  ensures result > x
+= x + 1
+
+fn remainder(a: Int, b: Int) -> Int
+  requires b != 0
+  ensures result != b
+= a % b
+
+fn wrapped(x: Int) -> Int
+  requires x == 9223372036854775807
+  ensures result == -9223372036854775807 - 1
+= x.wrapping_add(1)
+
+fn squared(a: Int) -> Int
+  requires a == 4294967296
+  ensures result == 0
+= a.wrapping_mul(a)
+
+fn negated(x: Int) -> Int
+  requires x < -9223372036854775807
+  ensures result == x
+= x.wrapping_neg()
+
+fn hash(h: Int, c: Int) -> Int
+  ensures result == h.wrapping_mul(31).wrapping_add(c)
+= h.wrapping_mul(31).wrapping_add(c)

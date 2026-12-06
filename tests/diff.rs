@@ -275,3 +275,29 @@ pub fn main() -> Int = twice(\"2\").unwrap_or(0)
     assert_eq!(of(&cs, "digit"), Change::Same);
     assert_eq!(of(&cs, "twice"), Change::Same, "{cs:?}");
 }
+
+// An overflow fails, as a division by zero does; wrapping on purpose does not.
+#[test]
+fn an_overflow_is_a_failure() {
+    if !has_z3() {
+        return;
+    }
+    let old = "
+fn inc(x: Int) -> Int = x + 1 - 1
+fn hash(x: Int) -> Int = x.wrapping_add(1).wrapping_sub(1)
+";
+    let new = "
+fn inc(x: Int) -> Int = x
+fn hash(x: Int) -> Int = x
+";
+    let cs = changes(old, new);
+    let Change::Different { args, old, new } = of(&cs, "inc") else {
+        panic!("{cs:?}")
+    };
+    assert_eq!(args, [("x".to_string(), "9223372036854775807".to_string())]);
+    assert_eq!(
+        (old.as_str(), new.as_str()),
+        ("fails", "returns 9223372036854775807")
+    );
+    assert_eq!(of(&cs, "hash"), Change::Same);
+}

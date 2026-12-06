@@ -370,6 +370,8 @@ export function explain(module, instance) {
       return `assertion failed at ${at} in ${who}`;
     case "divide":
       return `division by zero at ${at} in ${who}`;
+    case "overflow":
+      return `integer overflow in \`${text}\` at ${at} in ${who}`;
     case "invariant":
       return `loop invariant failed at ${at} in ${who}: ${text} does not hold`;
     case "decreases":

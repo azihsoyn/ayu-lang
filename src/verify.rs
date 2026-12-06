@@ -8,11 +8,11 @@
 //! hold wherever its `requires` do; a callee with capabilities gives a fresh
 //! value each time.
 //!
-//! `Int` is a mathematical integer, and in a function with anything to prove,
-//! every `+`, `-` and `*` must stay within 64 bits: so where the program would
-//! wrap around, the verifier reports an overflow, and elsewhere the two agree.
-//! (Bit-vectors would model wrap-around directly, but the solver gives up on
-//! their multiplication.) Paths that trap (division by zero) do not return,
+//! `Int` is a mathematical integer. The program's `+`, `-`, `*`, `/` and `%`
+//! fail where the result does not fit in 64 bits, so in a function with
+//! anything to prove each of them gets a goal that it stays within 64 bits,
+//! and past it the two agree. (`wrapping_add` and the like are the result
+//! modulo 2^64.) Paths that trap (division by zero, overflow) do not return,
 //! so nothing needs to hold on them.
 //!
 //! The solver is the `z3` command (or `$AYU_SMT`), fed SMT-LIB 2. A goal is
@@ -43,8 +43,8 @@ use std::process::{Command, Stdio};
 use crate::ast::{BinOp, UnOp};
 use crate::error::Span;
 use crate::typeck::{
-    ARRAY, AdtKind, ArrayOp, BYTES, Callee, SLOT, SiteKind, TArm, TExpr, TExprKind, TFunc, TPat,
-    TProgram,
+    ARRAY, AdtKind, ArrayOp, BYTES, Callee, NumOp, SLOT, SiteKind, TArm, TExpr, TExprKind, TFunc,
+    TPat, TProgram,
 };
 use crate::types::{Ty, TyKind, Types};
 
@@ -74,6 +74,13 @@ pub struct Goal {
 }
 
 impl Goal {
+    /// The operator of an overflow goal (`` `+` does not overflow ``).
+    fn overflow_op(&self) -> Option<&str> {
+        self.what
+            .strip_suffix("` does not overflow")
+            .and_then(|x| x.strip_prefix('`'))
+    }
+
     /// The goal and what became of it, as `ayu check --verify` prints it
     /// after the position: `might fail: ensures result >= 0 (abs), e.g. when
     /// x = -1`.
@@ -89,7 +96,10 @@ impl Goal {
                 } else {
                     format!(", e.g. when {}", values.join(", "))
                 };
-                format!("might fail: {what} ({func}){with}")
+                match self.overflow_op() {
+                    Some(op) => format!("might trap: `{op}` overflows ({func}){with}"),
+                    None => format!("might fail: {what} ({func}){with}"),
+                }
             }
             Outcome::Unchecked(why) => format!("not checked: {what} ({func}): {why}"),
         }
@@ -102,10 +112,7 @@ impl Goal {
     /// (`on entry`, `kept by each pass`, `at least 0`, `goes down`).
     pub fn parts(&self) -> (&str, Option<&str>, &str, Option<&str>) {
         let w = self.what.as_str();
-        if let Some(op) = w
-            .strip_suffix("` does not overflow")
-            .and_then(|x| x.strip_prefix('`'))
-        {
+        if let Some(op) = self.overflow_op() {
             return ("overflow", None, op, None);
         }
         if let Some(rest) = w.strip_prefix('\'')
@@ -1429,6 +1436,37 @@ impl<'p> Cx<'p> {
                 })
             }
             K::Binary(op, l, r) => self.binary(*op, l, r, e.span, pc),
+            K::Num(
+                op @ (NumOp::WrappingAdd
+                | NumOp::WrappingSub
+                | NumOp::WrappingMul
+                | NumOp::WrappingNeg),
+                args,
+            ) => {
+                let mut pc = pc.to_string();
+                let mut returns = Vec::new();
+                let mut terms = Vec::new();
+                for a in args {
+                    let v = self.expr(a, &pc)?;
+                    terms.push(self.need(v.term, a)?);
+                    pc = after(&pc, &v.returns);
+                    returns.extend(v.returns);
+                }
+                let exact = match op {
+                    NumOp::WrappingAdd => format!("(+ {} {})", terms[0], terms[1]),
+                    NumOp::WrappingSub => format!("(- {} {})", terms[0], terms[1]),
+                    NumOp::WrappingMul => format!("(* {} {})", terms[0], terms[1]),
+                    _ => format!("(- {})", terms[0]),
+                };
+                // The exact result modulo 2^64, as an Int: no goal.
+                let term = format!(
+                    "(- (mod (+ {exact} 9223372036854775808) 18446744073709551616) 9223372036854775808)"
+                );
+                Ok(Val {
+                    term: Some(term),
+                    returns,
+                })
+            }
             K::Block(stmts, tail) => {
                 let mut pc = pc.to_string();
                 let mut returns = Vec::new();
@@ -1960,16 +1998,25 @@ impl<'p> Cx<'p> {
         })
     }
 
-    /// A goal that the `Int` arithmetic `term` does not overflow.
+    /// A goal that the `Int` arithmetic `term` does not overflow. An
+    /// overflow fails at the operator's site: past it, it did not happen.
     fn no_overflow(&mut self, op: &str, span: Span, pc: &str, term: &str) {
         if self.overflow {
+            let site = self.prog.sites.iter().position(|s| {
+                s.kind == SiteKind::Overflow
+                    && (s.span.file, s.span.line, s.span.col) == (span.file, span.line, span.col)
+            });
             self.goal(
-                None,
+                site.map(|i| i as u32 + 1),
                 format!("`{op}` does not overflow"),
                 span,
                 pc,
                 in_range(term),
             );
+        }
+        if !self.in_contract {
+            self.assumptions
+                .push(format!("(=> {pc} {})", in_range(term)));
         }
     }
 
@@ -2042,11 +2089,17 @@ impl<'p> Cx<'p> {
                 let q = format!("(div (abs {lt}) (abs {rt}))");
                 let m = format!("(mod (abs {lt}) (abs {rt}))");
                 if op == BinOp::Div {
-                    // MIN / -1 wraps around, as `+`, `-` and `*` do.
+                    // MIN / -1 overflows, as `+`, `-` and `*` can.
                     let term = format!("(ite (= (>= {lt} 0) (>= {rt} 0)) {q} (- {q}))");
                     self.no_overflow("/", span, &pc_r, &term);
                     term
                 } else {
+                    // MIN % -1 fails as MIN / -1 does, though its result, 0,
+                    // would fit: the goal is the quotient's.
+                    let quotient = format!("(ite (= (>= {lt} 0) (>= {rt} 0)) {q} (- {q}))");
+                    if !matches!(r.kind, TExprKind::Int(n) if n > 0) {
+                        self.no_overflow("%", span, &pc_r, &quotient);
+                    }
                     format!("(ite (>= {lt} 0) {m} (- {m}))")
                 }
             }
@@ -2685,7 +2738,12 @@ fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
 /// A proof leans on what came before it (the function's `requires`, the
 /// contracts of its callees, no overflow), so a function with any goal not
 /// proved keeps all of its checks.
-pub fn erase_proved(prog: &mut TProgram, goals: &[Goal]) -> (usize, usize) {
+///
+/// The overflow checks of `+`, `-` and `*` (and unary `-`) that are proved,
+/// in such functions, go too: the operator becomes its `wrapping_` form,
+/// which computes the same where nothing overflows. The third number is how
+/// many.
+pub fn erase_proved(prog: &mut TProgram, goals: &[Goal]) -> (usize, usize, usize) {
     use std::collections::HashSet;
     let failing: HashSet<&str> = goals
         .iter()
@@ -2732,7 +2790,47 @@ pub fn erase_proved(prog: &mut TProgram, goals: &[Goal]) -> (usize, usize) {
         f.ensures.retain(|(site, _)| !erased(site));
         erase_asserts(&mut f.body, &erased, &mut all, &mut gone);
     }
-    (gone.len(), all.len())
+    let overflow_at: HashMap<(u32, usize, usize), u32> = prog
+        .sites
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.kind == SiteKind::Overflow)
+        .map(|(i, s)| ((s.span.file, s.span.line, s.span.col), i as u32 + 1))
+        .collect();
+    let mut overflow = BTreeSet::new();
+    let mut unchecked = |e: &TExpr| {
+        overflow_at
+            .get(&(e.span.file, e.span.line, e.span.col))
+            .filter(|site| erased(site))
+            .map(|site| overflow.insert(*site))
+            .is_some()
+    };
+    for f in &mut prog.funcs {
+        erase_overflow(&mut f.body, &mut unchecked);
+    }
+    (gone.len(), all.len(), overflow.len())
+}
+
+/// Makes each `+`, `-`, `*` and unary `-` on `Int`s for which `unchecked`
+/// says so its `wrapping_` form, which has no overflow check.
+fn erase_overflow(e: &mut TExpr, unchecked: &mut dyn FnMut(&TExpr) -> bool) {
+    let op = match &e.kind {
+        TExprKind::Binary(BinOp::Add, l, _) if l.ty == Types::INT => Some(NumOp::WrappingAdd),
+        TExprKind::Binary(BinOp::Sub, l, _) if l.ty == Types::INT => Some(NumOp::WrappingSub),
+        TExprKind::Binary(BinOp::Mul, l, _) if l.ty == Types::INT => Some(NumOp::WrappingMul),
+        TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::INT => Some(NumOp::WrappingNeg),
+        _ => None,
+    };
+    if let Some(op) = op
+        && unchecked(e)
+    {
+        e.kind = match std::mem::replace(&mut e.kind, TExprKind::Unit) {
+            TExprKind::Binary(_, l, r) => TExprKind::Num(op, vec![*l, *r]),
+            TExprKind::Unary(_, x) => TExprKind::Num(op, vec![*x]),
+            _ => unreachable!("matched above"),
+        };
+    }
+    crate::typeck::for_each_child(e, &mut |c| erase_overflow(c, unchecked));
 }
 
 fn erase_asserts(

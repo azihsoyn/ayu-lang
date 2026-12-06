@@ -59,6 +59,194 @@ fn arithmetic_and_precedence() {
     );
 }
 
+// `+`, `-`, `*`, unary `-`, `/` and `%` on Ints fail where the result does
+// not fit in 64 bits, at the operator's site.
+#[test]
+fn integer_overflow_fails() {
+    let src = "
+pub fn add(a: Int, b: Int) -> Int = a + b
+pub fn sub(a: Int, b: Int) -> Int = a - b
+pub fn mul(a: Int, b: Int) -> Int = a * b
+pub fn neg(a: Int) -> Int = -a
+pub fn div(a: Int, b: Int) -> Int = a / b
+pub fn rem(a: Int, b: Int) -> Int = a % b";
+    let max = i64::MAX;
+    let min = i64::MIN;
+    let fails = |name: &str, args: &[i64], op: &str, col: usize| {
+        let line = ["add", "sub", "mul", "neg", "div", "rem"]
+            .iter()
+            .position(|n| *n == name)
+            .unwrap()
+            + 2;
+        assert_eq!(
+            run_err(src, name, args),
+            format!("integer overflow in `{op}` at {line}:{col} in '{name}'")
+        );
+    };
+    fails("add", &[max, 1], "+", 39);
+    fails("add", &[min, -1], "+", 39);
+    fails("sub", &[min, 1], "-", 39);
+    fails("sub", &[0, min], "-", 39);
+    fails("mul", &[max, 2], "*", 39);
+    fails("mul", &[min, -1], "*", 39);
+    fails("mul", &[-1, min], "*", 39);
+    fails("mul", &[1 << 32, 1 << 31], "*", 39);
+    fails("neg", &[min], "-", 29);
+    fails("div", &[min, -1], "/", 39);
+    fails("rem", &[min, -1], "%", 39);
+    // At the edges, the results that fit.
+    assert_eq!(call(src, "add", &[max, min]), Some(-1));
+    assert_eq!(call(src, "sub", &[-1, max]), Some(min));
+    assert_eq!(call(src, "mul", &[min, 1]), Some(min));
+    assert_eq!(call(src, "mul", &[-1, max]), Some(-max));
+    assert_eq!(call(src, "mul", &[1 << 31, -(1 << 32)]), Some(min));
+    assert_eq!(call(src, "neg", &[max]), Some(-max));
+    assert_eq!(call(src, "div", &[min, 1]), Some(min));
+    assert_eq!(call(src, "rem", &[min, 1]), Some(0));
+}
+
+// The checks agree with Rust's `checked_` operations on values near the
+// edges, with both operands variables, and with one known when compiling
+// (which needs a cheaper check).
+#[test]
+fn overflow_checks_agree_with_rust() {
+    let edges: Vec<i64> = [
+        i64::MIN,
+        i64::MIN + 1,
+        -(1 << 32),
+        -(1 << 31) - 1,
+        -(1 << 31),
+        -3037000500,
+        -1,
+        0,
+        1,
+        3037000500,
+        (1 << 31) - 1,
+        1 << 31,
+        1 << 32,
+        i64::MAX,
+    ]
+    .into();
+    let consts = [i64::MIN, -3037000500, -1, 0, 2, i64::MAX];
+    let lit = |c: i64| {
+        if c == i64::MIN {
+            "(-9223372036854775807 - 1)".to_string()
+        } else if c < 0 {
+            format!("-{}", -c)
+        } else {
+            c.to_string()
+        }
+    };
+    let mut src = String::from(
+        "pub fn add(a: Int, b: Int) -> Int = a + b
+pub fn sub(a: Int, b: Int) -> Int = a - b
+pub fn mul(a: Int, b: Int) -> Int = a * b
+",
+    );
+    for (i, c) in consts.iter().enumerate() {
+        let c = lit(*c);
+        src += &format!(
+            "pub fn add_r{i}(a: Int) -> Int = a + {c}\npub fn add_l{i}(a: Int) -> Int = {c} + a\n\
+             pub fn sub_r{i}(a: Int) -> Int = a - {c}\npub fn sub_l{i}(a: Int) -> Int = {c} - a\n\
+             pub fn mul_r{i}(a: Int) -> Int = a * {c}\npub fn mul_l{i}(a: Int) -> Int = {c} * a\n"
+        );
+    }
+    let wasm = wasm(&src);
+    type Op = fn(i64, i64) -> Option<i64>;
+    let ops: [(&str, Op); 3] = [
+        ("add", i64::checked_add),
+        ("sub", i64::checked_sub),
+        ("mul", i64::checked_mul),
+    ];
+    // (function, arguments, what Rust says)
+    let mut cases: Vec<(String, Vec<i64>, Option<i64>)> = Vec::new();
+    for (name, op) in ops {
+        for &a in &edges {
+            for &b in &edges {
+                cases.push((name.to_string(), vec![a, b], op(a, b)));
+            }
+            for (i, &c) in consts.iter().enumerate() {
+                cases.push((format!("{name}_r{i}"), vec![a], op(a, c)));
+                cases.push((format!("{name}_l{i}"), vec![a], op(c, a)));
+            }
+        }
+    }
+    // Each run instantiates the module anew, so they go in parallel.
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|scope| {
+        for chunk in cases.chunks(cases.len().div_ceil(threads)) {
+            let wasm = &wasm;
+            scope.spawn(move || {
+                for (name, args, want) in chunk {
+                    let got = run(wasm, name, args, false).ok().map(|r| r.0.unwrap());
+                    assert_eq!(got, *want, "{name}{args:?}");
+                }
+            });
+        }
+    });
+}
+
+// `wrapping_` methods wrap around on purpose; `checked_` ones give `None`.
+#[test]
+fn wrapping_and_checked_arithmetic() {
+    let src = "
+pub fn wadd(a: Int, b: Int) -> Int = a.wrapping_add(b)
+pub fn wsub(a: Int, b: Int) -> Int = a.wrapping_sub(b)
+pub fn wmul(a: Int, b: Int) -> Int = a.wrapping_mul(b)
+pub fn wneg(a: Int) -> Int = a.wrapping_neg()
+fn or_zero(o: Option[Int]) -> Int = match o {
+  Some(v) => v,
+  None => 0,
+}
+pub fn cadd(a: Int, b: Int) -> Int = or_zero(a.checked_add(b))
+pub fn csub(a: Int, b: Int) -> Int = or_zero(a.checked_sub(b))
+pub fn cmul(a: Int, b: Int) -> Int = or_zero(a.checked_mul(b))
+pub fn none(a: Int, b: Int) -> Int = if a.checked_add(b).is_none() { 1 } else { 0 }";
+    let wasm = wasm(src);
+    let f = |name: &str, args: &[i64]| run(&wasm, name, args, false).unwrap().0.unwrap();
+    let (max, min) = (i64::MAX, i64::MIN);
+    assert_eq!(f("wadd", &[max, 1]), min);
+    assert_eq!(f("wsub", &[min, 1]), max);
+    assert_eq!(f("wmul", &[max, 2]), -2);
+    assert_eq!(f("wmul", &[1 << 32, 1 << 32]), 0);
+    assert_eq!(f("wneg", &[min]), min);
+    assert_eq!(f("wneg", &[5]), -5);
+    let edges = [
+        min,
+        min + 1,
+        -(1 << 32),
+        -3,
+        -1,
+        0,
+        1,
+        3,
+        1 << 32,
+        max - 1,
+        max,
+    ];
+    for a in edges {
+        for b in edges {
+            assert_eq!(
+                f("cadd", &[a, b]),
+                a.checked_add(b).unwrap_or(0),
+                "{a} + {b}"
+            );
+            assert_eq!(
+                f("csub", &[a, b]),
+                a.checked_sub(b).unwrap_or(0),
+                "{a} - {b}"
+            );
+            assert_eq!(
+                f("cmul", &[a, b]),
+                a.checked_mul(b).unwrap_or(0),
+                "{a} * {b}"
+            );
+            let none = a.checked_add(b).is_none() as i64;
+            assert_eq!(f("none", &[a, b]), none, "{a} + {b}");
+        }
+    }
+}
+
 #[test]
 fn short_circuit_skips_rhs() {
     // If `&&` evaluated its right side, this would trap on division by zero.
@@ -843,7 +1031,19 @@ pub fn main() -> Int { f((), 41) }";
 
 #[test]
 fn sites_section_describes_contracts() {
-    let sites = ayu::runtime::sites(&wasm(FACT));
+    let all = ayu::runtime::sites(&wasm(FACT));
+    // Each `Int` `+`, `-` and `*` is a site too, which fails on overflow.
+    let ops: Vec<(usize, usize, &str)> = all
+        .iter()
+        .filter(|s| s.kind == "overflow" && s.func == "fact")
+        .map(|s| (s.line, s.col, s.text.as_str()))
+        .collect();
+    assert_eq!(ops, [(6, 37, "-"), (6, 28, "*")]);
+    // (The prelude's functions that are not compiled leave empty lines.)
+    let sites: Vec<_> = all
+        .iter()
+        .filter(|s| !s.kind.is_empty() && s.kind != "overflow")
+        .collect();
     let kinds: Vec<&str> = sites.iter().map(|s| s.kind.as_str()).collect();
     // Function sites for tracing come after the contract sites.
     assert_eq!(kinds, ["requires", "ensures", "fn"]);
@@ -2213,7 +2413,7 @@ fn cancel_errors() {
     assert!(compile_err("fn cancelled() -> Bool = true").contains("builtin"));
     assert_eq!(
         compile_err("pub fn g(x: Int) -> Int with Spawn = x.cancel()"),
-        "1:39: type Int has no method 'cancel'; it has to_float(), to_char() and to_string()"
+        "1:39: type Int has no method 'cancel'; it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()"
     );
 }
 
@@ -2238,7 +2438,14 @@ pub fn unhandled() -> Int with Spawn {
   let t = spawn deep(100000000)
   1
 }
-pub fn wraps(a: Int, b: Int) -> Int = a / b
+pub fn overflows(a: Int, b: Int) -> Int = a / b
+pub fn remainder(a: Int, b: Int) -> Int = a % b
+fn plus(a: Int, b: Int) -> Int = a + b
+fn told(r: Result[Int, String]) -> Int = match r {
+  Ok(v) => v,
+  Err(m) => if m == \"integer overflow in `+` at 22:36 in 'plus'\" { -1 } else { -3 },
+}
+pub fn summed(n: Int) -> Int with Spawn = told((spawn plus(n, 9223372036854775806)).try_join())
 ";
     assert_eq!(call(src, "divided", &[2]), Some(3));
     assert_eq!(call(src, "divided", &[0]), Some(-1));
@@ -2249,8 +2456,21 @@ pub fn wraps(a: Int, b: Int) -> Int = a / b
         err.starts_with("a spawned task failed: runtime error: wasm trap: call stack exhausted"),
         "{err}"
     );
-    // MIN / -1 wraps around, as `+`, `-` and `*` do; MIN % -1 is 0.
-    assert_eq!(call(src, "wraps", &[i64::MIN, -1]), Some(i64::MIN));
+    // MIN / -1 does not fit in an Int: it fails, as an overflowing `+`,
+    // `-` or `*` does, and so does MIN % -1.
+    assert_eq!(call(src, "overflows", &[i64::MIN, 1]), Some(i64::MIN));
+    assert_eq!(
+        run_err(src, "overflows", &[i64::MIN, -1]),
+        "integer overflow in `/` at 20:45 in 'overflows'"
+    );
+    assert_eq!(call(src, "remainder", &[i64::MIN, 1]), Some(0));
+    assert_eq!(
+        run_err(src, "remainder", &[i64::MIN, -1]),
+        "integer overflow in `%` at 21:45 in 'remainder'"
+    );
+    // A task that overflows fails, and `try_join` gives what it says.
+    assert_eq!(call(src, "summed", &[1]), Some(i64::MAX));
+    assert_eq!(call(src, "summed", &[2]), Some(-1));
 }
 
 #[test]
@@ -2297,7 +2517,7 @@ fn spawn_errors() {
     );
     assert_eq!(
         compile_err("pub fn g(x: Int) -> Int = x.join()"),
-        "1:28: type Int has no method 'join'; it has to_float(), to_char() and to_string()"
+        "1:28: type Int has no method 'join'; it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()"
     );
     assert!(compile_err("fn chan(x: Int) -> Int = x").contains("chan"));
     assert!(
@@ -8175,6 +8395,11 @@ fn byte(b: Bytes, i: Int) -> Int = match b.get(i) {
   None => -1,
 }
 
+fn fits(o: Option[Int]) -> Int = match o {
+  Some(_) => 1,
+  None => 0,
+}
+
 pub fn main() -> Int {
   let none: List[Int] = Nil
   let xs = [3, 1, 2]
@@ -8197,14 +8422,21 @@ pub fn main() -> Int {
   let b = "ab".to_bytes()
   n = n + byte(b, 1) + byte(b, 2) + Bytes.filled(2, 7).len() + Bytes.filled(-1, 7).len()
   n = n + b.slice(1, 9).len() + b.slice(2, 1).len() + b.concat(b).len() + b.to_list().len()
+  let max = 9223372036854775807
+  let min = -max - 1
+  n = n + fits(max.checked_add(1)) + fits(min.checked_add(-1)) + fits(1.checked_add(2))
+  n = n + fits(min.checked_sub(1)) + fits(max.checked_sub(-1)) + fits(5.checked_sub(3))
+  n = n + fits(max.checked_mul(2)) + fits((-1).checked_mul(min)) + fits(0.checked_mul(min))
+  n = n + fits((-1).checked_mul(5)) + fits(3.checked_mul(-4))
   n
 }
 "#;
     // reverse 3, get 3 + 2 - 3, map 3, append 5, filter 2, zip 2, enumerate 3,
     // split 4 + 1 + 1, chars 3; arrays: to_array and get 2 + 6 - 1 - 1, set,
     // push and pop 2 + 3 + 1 + 0, filled 3 + 0, map and to_list 2 + 2 + 0;
-    // bytes: get 98 - 1, filled 2 + 0, slice 1 + 0, concat 4, to_list 2
-    assert_eq!(call(src, "main", &[]), Some(29 + 19 + 106));
+    // bytes: get 98 - 1, filled 2 + 0, slice 1 + 0, concat 4, to_list 2;
+    // checked arithmetic: 1 + 1 + 3 that fit
+    assert_eq!(call(src, "main", &[]), Some(29 + 19 + 106 + 5));
 }
 
 #[test]
@@ -8476,7 +8708,10 @@ fn method_errors_list_every_method() {
             "1.5.foo()",
             "it has to_int(), floor(), ceil(), trunc(), sqrt(), abs(), min(y), max(y), round() and to_string()",
         ),
-        ("1.foo()", "it has to_float(), to_char() and to_string()"),
+        (
+            "1.foo()",
+            "it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()",
+        ),
         (
             "\"a\".to_bytes().foo()",
             "pop(), get(i), is_empty(), slice(from, to), concat(other), fold(init, f), to_list() and decode_utf8()",

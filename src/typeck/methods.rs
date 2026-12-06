@@ -148,6 +148,32 @@ const METHODS: &[Method] = &[
         "to_float()",
         Op::Num(NumOp::IntToFloat, &[], Types::FLOAT),
     ),
+    // `+`, `-` and `*` fail on overflow; these wrap around on purpose
+    // (hashes, checksums, random number generators).
+    m(
+        R::Int,
+        "wrapping_add",
+        "wrapping_add(b)",
+        Op::Num(NumOp::WrappingAdd, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "wrapping_sub",
+        "wrapping_sub(b)",
+        Op::Num(NumOp::WrappingSub, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "wrapping_mul",
+        "wrapping_mul(b)",
+        Op::Num(NumOp::WrappingMul, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "wrapping_neg",
+        "wrapping_neg()",
+        Op::Num(NumOp::WrappingNeg, &[], Types::INT),
+    ),
     private(
         R::Int,
         "to_char_unchecked",

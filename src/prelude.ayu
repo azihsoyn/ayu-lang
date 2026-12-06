@@ -690,6 +690,52 @@ fn float_to_string(x: Float) -> String {
   sign + body
 }
 
+// -------------------------------------------------------------------- Int
+
+// `+`, `-` and `*` fail when the result does not fit in an Int. These give
+// `None` instead (and `wrapping_add` and the like wrap around on purpose).
+fn int_checked_add(a: Int, b: Int) -> Option[Int]
+  ensures match result {
+    Some(r) => r == a + b,
+    None => b > 0 && a > 9223372036854775807 - b || b < 0 && a < -9223372036854775807 - 1 - b,
+  }
+{
+  if b > 0 && a > 9223372036854775807 - b || b < 0 && a < -9223372036854775807 - 1 - b {
+    None
+  } else {
+    Some(a + b)
+  }
+}
+
+fn int_checked_sub(a: Int, b: Int) -> Option[Int]
+  ensures match result {
+    Some(r) => r == a - b,
+    None => b < 0 && a > 9223372036854775807 + b || b > 0 && a < -9223372036854775807 - 1 + b,
+  }
+{
+  if b < 0 && a > 9223372036854775807 + b || b > 0 && a < -9223372036854775807 - 1 + b {
+    None
+  } else {
+    Some(a - b)
+  }
+}
+
+fn int_checked_mul(a: Int, b: Int) -> Option[Int]
+  ensures match result {
+    Some(r) => r == a * b,
+    None => a != 0 && b != 0,
+  }
+{
+  if a == 0 {
+    Some(0)
+  } else if a == -1 {
+    if b == -9223372036854775807 - 1 { None } else { Some(-b) }
+  } else {
+    let r = a.wrapping_mul(b)
+    if r / a == b { Some(r) } else { None }
+  }
+}
+
 // ------------------------------------------------------------------- Char
 
 // `n.to_char()`: the character with code point `n`, if it is a Unicode scalar

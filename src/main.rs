@@ -1314,14 +1314,14 @@ fn run_model(cmd: &str, prompt: &str) -> Result<String, String> {
 fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<Vec<u8>> {
     let program = if verify {
         let mut files = Vec::new();
-        let mut outcome = Ok((0, 0));
+        let mut outcome = Ok((0, 0, 0));
         let program = ayu::check_path_with(Path::new(path), ayu::Mode::Build, &mut files, |p| {
             outcome = ayu::verify::verify(p).map(|goals| ayu::verify::erase_proved(p, &goals));
         })
         .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
-        let (erased, all) = outcome.map_err(|e| anyhow::anyhow!(e))?;
+        let (erased, all, overflow) = outcome.map_err(|e| anyhow::anyhow!(e))?;
         eprintln!(
-            "verify: {erased} of {all} contract check(s) proved and left out (`ayu check --verify {path}` lists the rest)"
+            "verify: {erased} of {all} contract check(s) and {overflow} overflow check(s) proved and left out (`ayu check --verify {path}` lists the rest)"
         );
         program
     } else {

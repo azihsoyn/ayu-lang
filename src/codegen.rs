@@ -62,7 +62,7 @@
 //! function checks `requires`, calls the body as a separate function (so an
 //! early `return` still reaches the checks), then checks `ensures`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ast::{BinOp, UnOp};
 use crate::typeck::*;
@@ -532,7 +532,35 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     }
     let alloc_index = import_count + program.funcs.len() as u32;
     let helper_count = if threaded { HELPERS.len() as u32 } else { 0 };
-    let strings = Strings::collect(program);
+    let arith: HashMap<(SiteKind, u32, usize, usize), u32> = program
+        .sites
+        .iter()
+        .enumerate()
+        .filter(|(_, site)| matches!(site.kind, SiteKind::Divide | SiteKind::Overflow))
+        .map(|(i, site)| {
+            (
+                (site.kind, site.span.file, site.span.line, site.span.col),
+                i as u32 + 1,
+            )
+        })
+        .collect();
+    // The arithmetic sites of code that is compiled: the others (those of
+    // the prelude's functions the program does not call) take no room.
+    let mut idle = HashSet::new();
+    for (i, site) in program.sites.iter().enumerate() {
+        if matches!(site.kind, SiteKind::Divide | SiteKind::Overflow) {
+            idle.insert(i as u32 + 1);
+        }
+    }
+    for f in live_funcs() {
+        for e in std::iter::once(&f.body).chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
+        {
+            arith_sites(e, &arith, &mut |site| {
+                idle.remove(&site);
+            });
+        }
+    }
+    let strings = Strings::collect(program, &idle);
     let str_base = alloc_index + 1 + helper_count;
     let str_count = if strings.used {
         STR_HELPERS.len() as u32
@@ -570,18 +598,6 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         .iter()
         .map(|f| f.borrowed.iter().take(f.params.len()).copied().collect())
         .collect();
-    let divides: HashMap<(u32, usize, usize), u32> = program
-        .sites
-        .iter()
-        .enumerate()
-        .filter(|(_, site)| site.kind == SiteKind::Divide)
-        .map(|(i, site)| {
-            (
-                (site.span.file, site.span.line, site.span.col),
-                i as u32 + 1,
-            )
-        })
-        .collect();
     // With trace points every call is a span, so none is left out.
     let inline: Vec<bool> = program
         .funcs
@@ -605,7 +621,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         borrowed_params: &borrowed_params,
         locals: &[],
         rc_scratch: 0,
-        divides: &divides,
+        arith: &arith,
         threaded,
         school: None,
         scratch: 0,
@@ -678,8 +694,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         }
         // Another scratch i32, after `rc_scratch`, for `conn.read()`.
         locals.push((1, ValType::I32));
-        // Two scratch i64s after it, for the operands of an Int division.
-        locals.push((2, ValType::I64));
+        // Three scratch i64s after it, for the operands and the result of
+        // Int arithmetic that is checked.
+        locals.push((3, ValType::I64));
         // The arguments of each call that is expanded in place.
         let mut next = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
         let mut inline_slots = HashMap::new();
@@ -1210,10 +1227,10 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         module.section(&data);
     }
     module.section(&name_section);
-    if !sites.is_empty() {
+    if (1..=sites.len() as u32).any(|id| !idle.contains(&id)) {
         module.section(&CustomSection {
             name: SITES_SECTION.into(),
-            data: sites_data(&sites).into_bytes().into(),
+            data: sites_data(&sites, &idle).into_bytes().into(),
         });
     }
     if let Some(why) = &why_gen {
@@ -1244,6 +1261,7 @@ pub fn failure_text(kind: &str, func: &str, line: usize, col: usize, text: &str)
             quoted(func)
         ),
         "divide" => format!("division by zero at {at} in {}", quoted(func)),
+        "overflow" => format!("integer overflow in `{text}` at {at} in {}", quoted(func)),
         "invariant" => format!(
             "loop invariant failed at {at} in {}: {text} does not hold",
             quoted(func)
@@ -1284,14 +1302,25 @@ fn site_kind_name(kind: SiteKind) -> &'static str {
         SiteKind::Invariant => "invariant",
         SiteKind::Decreases => "decreases",
         SiteKind::Divide => "divide",
+        SiteKind::Overflow => "overflow",
     }
 }
 
-fn sites_data(sites: &[Site]) -> String {
+/// The lines of `ayu:sites`. An idle site (arithmetic in code that is not
+/// compiled) is an empty line, and those at the end are left out.
+fn sites_data(sites: &[Site], idle: &HashSet<u32>) -> String {
     let clean = |t: &str| t.replace(['\t', '\n', '\r'], " ");
-    sites
+    let last = (1..=sites.len())
+        .rev()
+        .find(|id| !idle.contains(&(*id as u32)))
+        .unwrap_or(0);
+    sites[..last]
         .iter()
-        .map(|site| {
+        .enumerate()
+        .map(|(i, site)| {
+            if idle.contains(&(i as u32 + 1)) {
+                return "\n".to_string();
+            }
             let kind = site_kind_name(site.kind);
             format!(
                 "{kind}\t{}\t{}\t{}\t{}\n",
@@ -2564,8 +2593,9 @@ struct Ctx<'a> {
     locals: &'a [Ty],
     /// A Wasm i32 local for reference counting.
     rc_scratch: u32,
-    /// The sites of the program's Int divisions, by the operator's position.
-    divides: &'a HashMap<(u32, usize, usize), u32>,
+    /// The sites of the program's Int arithmetic (division by zero and
+    /// overflow), by kind and the operator's position.
+    arith: &'a HashMap<(SiteKind, u32, usize, usize), u32>,
     /// Index in `funcs` of the first closure body; table slots count from it.
     first_closure: usize,
     /// The `call_indirect` type of each closure type that is called.
@@ -3020,6 +3050,219 @@ impl Ctx<'_> {
         s.i32_const(self.fn_site as i32);
         s.call(if enter { enter_fn } else { exit_fn });
         s.end();
+    }
+
+    /// The site of the `kind` check of the arithmetic at `span`, if it has one.
+    fn arith_site(&self, kind: SiteKind, span: crate::error::Span) -> Option<u32> {
+        self.arith
+            .get(&(kind, span.file, span.line, span.col))
+            .copied()
+    }
+
+    /// `l / r` or `l % r` on Ints: a divisor of 0 fails at the division's
+    /// site, and so does `MIN / -1` or `MIN % -1` at its overflow site. A
+    /// divisor known when compiling needs fewer checks, or none.
+    fn divide(
+        &self,
+        s: &mut InstructionSink<'_>,
+        op: BinOp,
+        l: &TExpr,
+        r: &TExpr,
+        span: crate::error::Span,
+    ) {
+        let (lhs, rhs) = (self.rc_scratch + 2, self.rc_scratch + 3);
+        let wasm_op = |s: &mut InstructionSink<'_>| {
+            if op == BinOp::Div {
+                s.i64_div_s();
+            } else {
+                s.i64_rem_s();
+            }
+        };
+        let overflow = self.arith_site(SiteKind::Overflow, span);
+        match const_int(r) {
+            Some(c) if c != 0 && c != -1 => {
+                self.expr(s, l);
+                s.i64_const(c);
+                wasm_op(s);
+                return;
+            }
+            Some(-1) if let Some(site) = overflow => {
+                self.expr(s, l);
+                s.local_tee(lhs).i64_const(i64::MIN).i64_eq();
+                s.if_(BlockType::Empty);
+                self.fail(s, site);
+                s.end();
+                if op == BinOp::Div {
+                    s.i64_const(0).local_get(lhs).i64_sub();
+                } else {
+                    s.i64_const(0);
+                }
+                return;
+            }
+            _ => {}
+        }
+        self.expr(s, l);
+        self.expr(s, r);
+        s.local_set(rhs).local_set(lhs);
+        s.local_get(rhs).i64_eqz().if_(BlockType::Empty);
+        match self.arith_site(SiteKind::Divide, span) {
+            Some(site) => self.fail(s, site),
+            None => {
+                s.unreachable();
+            }
+        }
+        s.end();
+        if let Some(site) = overflow {
+            s.local_get(rhs).i64_const(-1).i64_eq();
+            s.local_get(lhs).i64_const(i64::MIN).i64_eq();
+            s.i32_and().if_(BlockType::Empty);
+            self.fail(s, site);
+            s.end();
+        }
+        s.local_get(lhs).local_get(rhs);
+        wasm_op(s);
+    }
+
+    /// `l op r` for `+`, `-` or `*` on Ints, failing at `site` when the
+    /// result does not fit in 64 bits. Wasm has no overflow flag, so:
+    ///
+    /// - `x + c` and `x - c`, with `c` known when compiling, overflowed when
+    ///   the result went the wrong way from `x` (below it for `x + 1`): one
+    ///   comparison of two values, with no 64-bit constant to load;
+    /// - `c - x` and `x * c` fit when `x` lies in a range (one comparison, or
+    ///   a subtraction and an unsigned one);
+    /// - `a + b` overflowed when the result's sign differs from both
+    ///   operands', `((a ^ r) & (b ^ r)) < 0`; `a - b` when it differs from
+    ///   `a`'s and `a`'s differs from `b`'s, `((a ^ b) & (a ^ r)) < 0`;
+    /// - `a * b` cannot overflow when both fit in 32 bits, which one test
+    ///   finds; otherwise it overflowed when `r / a != b` (or `a` is -1 and
+    ///   `b` is MIN), off the common path.
+    fn checked_arith(
+        &self,
+        s: &mut InstructionSink<'_>,
+        op: BinOp,
+        l: &TExpr,
+        r: &TExpr,
+        site: u32,
+    ) {
+        let (a, b, res) = (
+            self.rc_scratch + 2,
+            self.rc_scratch + 3,
+            self.rc_scratch + 4,
+        );
+        let wasm_op = |s: &mut InstructionSink<'_>| {
+            match op {
+                BinOp::Add => s.i64_add(),
+                BinOp::Sub => s.i64_sub(),
+                _ => s.i64_mul(),
+            };
+        };
+        let known = match (const_int(l), const_int(r)) {
+            (_, Some(c)) => Some((l, c, false)),
+            (Some(c), _) if op != BinOp::Sub => Some((r, c, false)),
+            (Some(c), _) => Some((r, c, true)),
+            _ => None,
+        };
+        let fail_if = |s: &mut InstructionSink<'_>| {
+            s.if_(BlockType::Empty);
+            self.fail(s, site);
+            s.end();
+        };
+        match known {
+            Some((_, 0, false)) if op != BinOp::Mul => {
+                // `x + 0` and `x - 0`.
+                self.expr(s, l);
+                self.expr(s, r);
+                wasm_op(s);
+            }
+            Some((x, c, false)) if op != BinOp::Mul => {
+                self.expr(s, x);
+                s.local_tee(a).i64_const(c);
+                wasm_op(s);
+                s.local_tee(res).local_get(a);
+                // Adding a positive number (or taking away a negative one)
+                // must not give less.
+                if (op == BinOp::Add) == (c > 0) {
+                    s.i64_lt_s();
+                } else {
+                    s.i64_gt_s();
+                }
+                fail_if(s);
+                s.local_get(res);
+            }
+            Some((x, c, left)) => {
+                self.expr(s, x);
+                s.local_set(a);
+                let (lo, hi) = fitting_operand(op, c, left);
+                let (min, max) = (i64::MIN as i128, i64::MAX as i128);
+                if lo > min || hi < max {
+                    s.local_get(a);
+                    if lo <= min {
+                        s.i64_const(hi as i64).i64_gt_s();
+                    } else if hi >= max {
+                        s.i64_const(lo as i64).i64_lt_s();
+                    } else {
+                        s.i64_const(lo as i64)
+                            .i64_sub()
+                            .i64_const((hi - lo) as i64)
+                            .i64_gt_u();
+                    }
+                    fail_if(s);
+                }
+                if left {
+                    s.i64_const(c).local_get(a);
+                } else {
+                    s.local_get(a).i64_const(c);
+                }
+                wasm_op(s);
+            }
+            None => {
+                self.expr(s, l);
+                self.expr(s, r);
+                s.local_set(b).local_set(a);
+                s.local_get(a).local_get(b);
+                wasm_op(s);
+                s.local_tee(res);
+                match op {
+                    BinOp::Add => {
+                        s.local_get(a).local_get(res).i64_xor();
+                        s.local_get(b).local_get(res).i64_xor();
+                        s.i64_and().i64_const(0).i64_lt_s();
+                        fail_if(s);
+                    }
+                    BinOp::Sub => {
+                        s.local_get(a).local_get(b).i64_xor();
+                        s.local_get(a).local_get(res).i64_xor();
+                        s.i64_and().i64_const(0).i64_lt_s();
+                        fail_if(s);
+                    }
+                    _ => {
+                        let half = 1i64 << 31;
+                        s.local_get(a).i64_const(half).i64_add();
+                        s.local_get(b).i64_const(half).i64_add();
+                        s.i64_or().i64_const(u32::MAX as i64).i64_gt_u();
+                        s.if_(BlockType::Empty);
+                        s.local_get(a).i64_const(-1).i64_eq();
+                        s.if_(BlockType::Result(ValType::I32));
+                        s.local_get(b).i64_const(i64::MIN).i64_eq();
+                        s.else_();
+                        s.local_get(a).i64_eqz();
+                        s.if_(BlockType::Result(ValType::I32));
+                        s.i32_const(0);
+                        s.else_();
+                        s.local_get(res)
+                            .local_get(a)
+                            .i64_div_s()
+                            .local_get(b)
+                            .i64_ne();
+                        s.end();
+                        s.end();
+                        fail_if(s);
+                        s.end();
+                    }
+                }
+            }
+        }
     }
 
     /// Records `site` as the failure and traps.
@@ -3962,6 +4205,14 @@ impl Ctx<'_> {
             TExprKind::Unary(UnOp::Neg, x) => {
                 s.i64_const(0);
                 self.expr(s, x);
+                // `-MIN` does not fit in an Int.
+                if let Some(site) = self.arith_site(SiteKind::Overflow, e.span) {
+                    let a = self.rc_scratch + 2;
+                    s.local_tee(a).local_get(a).i64_const(i64::MIN).i64_eq();
+                    s.if_(BlockType::Empty);
+                    self.fail(s, site);
+                    s.end();
+                }
                 s.i64_sub();
             }
             TExprKind::Float(x) => {
@@ -3986,6 +4237,10 @@ impl Ctx<'_> {
                     NumOp::Max => s.f64_max(),
                     NumOp::CharToInt => s.i64_extend_i32_u(),
                     NumOp::IntToChar => s.i32_wrap_i64(),
+                    NumOp::WrappingAdd => s.i64_add(),
+                    NumOp::WrappingSub => s.i64_sub(),
+                    NumOp::WrappingMul => s.i64_mul(),
+                    NumOp::WrappingNeg => s.i64_const(-1).i64_mul(),
                 };
             }
             TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT => {
@@ -4160,34 +4415,13 @@ impl Ctx<'_> {
                 }
             }
             TExprKind::Binary(op @ (BinOp::Div | BinOp::Rem), l, r) if l.ty == Types::INT => {
-                // A divisor of 0 fails at the division's site. MIN / -1
-                // wraps around to MIN, as `+`, `-` and `*` wrap, instead of
-                // trapping.
-                let (lhs, rhs) = (self.rc_scratch + 2, self.rc_scratch + 3);
-                self.expr(s, l);
-                self.expr(s, r);
-                s.local_set(rhs).local_set(lhs);
-                s.local_get(rhs).i64_eqz().if_(BlockType::Empty);
-                self.labels.open(1);
-                match self.divides.get(&(e.span.file, e.span.line, e.span.col)) {
-                    Some(&site) => self.fail(s, site),
-                    None => {
-                        s.unreachable();
-                    }
-                }
-                self.labels.close(1);
-                s.end();
-                if *op == BinOp::Div {
-                    s.local_get(rhs).i64_const(-1).i64_eq();
-                    s.if_(BlockType::Result(ValType::I64));
-                    s.i64_const(0).local_get(lhs).i64_sub();
-                    s.else_();
-                    s.local_get(lhs).local_get(rhs).i64_div_s();
-                    s.end();
-                } else {
-                    // MIN % -1 is 0 in Wasm.
-                    s.local_get(lhs).local_get(rhs).i64_rem_s();
-                }
+                self.divide(s, *op, l, r, e.span);
+            }
+            TExprKind::Binary(op @ (BinOp::Add | BinOp::Sub | BinOp::Mul), l, r)
+                if l.ty == Types::INT
+                    && let Some(site) = self.arith_site(SiteKind::Overflow, e.span) =>
+            {
+                self.checked_arith(s, *op, l, r, site);
             }
             TExprKind::Binary(op, l, r) => {
                 self.expr(s, l);
@@ -5514,7 +5748,7 @@ struct Strings {
 }
 
 impl Strings {
-    fn collect(program: &TProgram) -> Strings {
+    fn collect(program: &TProgram, idle: &HashSet<u32>) -> Strings {
         let mut texts: Vec<String> = Vec::new();
         let mut used = false;
         let mut tags: std::collections::BTreeSet<Option<i32>> = Default::default();
@@ -5575,7 +5809,10 @@ impl Strings {
                 std::iter::once(
                     "the task stopped on a Wasm trap (such as running out of stack)".to_string(),
                 )
-                .chain(program.sites.iter().map(|site| {
+                .chain(program.sites.iter().enumerate().map(|(i, site)| {
+                    if idle.contains(&(i as u32 + 1)) {
+                        return "a site that is not compiled".to_string();
+                    }
                     failure_text(
                         site_kind_name(site.kind),
                         &site.func,
@@ -6279,6 +6516,62 @@ pub(crate) fn managed(types: &Types, ty: Ty) -> bool {
 /// cannot fail, allocates nothing and counts no reference, so the call
 /// leaves nothing behind but its result; and it is small, so the program
 /// does not grow.
+/// Calls `f` with the arithmetic site (division by zero, overflow) of each
+/// operator in `e` that has one.
+fn arith_sites(
+    e: &TExpr,
+    arith: &HashMap<(SiteKind, u32, usize, usize), u32>,
+    f: &mut dyn FnMut(u32),
+) {
+    if matches!(
+        e.kind,
+        TExprKind::Binary(..) | TExprKind::Unary(UnOp::Neg, _)
+    ) {
+        for kind in [SiteKind::Divide, SiteKind::Overflow] {
+            if let Some(&site) = arith.get(&(kind, e.span.file, e.span.line, e.span.col)) {
+                f(site);
+            }
+        }
+    }
+    for_each_child_ref(e, &mut |c| arith_sites(c, arith, f));
+}
+
+/// An `Int` known when compiling: a literal, or the negation of one.
+fn const_int(e: &TExpr) -> Option<i64> {
+    match &e.kind {
+        TExprKind::Int(n) => Some(*n),
+        TExprKind::Unary(UnOp::Neg, x) => match x.kind {
+            TExprKind::Int(n) => n.checked_neg(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The values of `x` for which `x op c` (`c op x` when `left`) fits in an
+/// Int: an interval, which may reach past an Int's range on either side.
+fn fitting_operand(op: BinOp, c: i64, left: bool) -> (i128, i128) {
+    let (min, max, c) = (i64::MIN as i128, i64::MAX as i128, c as i128);
+    // Rounding toward negative and positive infinity, for a product's bounds.
+    let floor = |a: i128, b: i128| {
+        let q = a / b;
+        if a % b != 0 && (a < 0) != (b < 0) {
+            q - 1
+        } else {
+            q
+        }
+    };
+    let ceil = |a: i128, b: i128| -floor(-a, b);
+    match op {
+        BinOp::Add => (min - c, max - c),
+        BinOp::Sub if left => (c - max, c - min),
+        BinOp::Sub => (min + c, max + c),
+        _ if c == 0 => (min, max),
+        _ if c > 0 => (ceil(min, c), floor(max, c)),
+        _ => (ceil(max, c), floor(min, c)),
+    }
+}
+
 fn inlinable(f: &TFunc) -> bool {
     let scalar = |t: Ty| [Types::INT, Types::FLOAT, Types::BOOL, Types::CHAR].contains(&t);
     fn simple(e: &TExpr, params: u32, size: &mut u32) -> bool {

@@ -52,8 +52,17 @@ fn lists() -> Int64 {
   let mut total = 0L
   for round = 0L; round < 20; round = round + 1 {
     let xs : Array[Int64] = Array::makei(100000, i => i.to_int64())
-    let ys = xs.map(x => x * 3 + round).filter(x => x % 2 == 0)
-    let folded = ys.rev_fold(init=0L, (acc, x) => acc + x % 1000)
+    let ys : Array[Int64] = Array::new(capacity=xs.length())
+    for x in xs {
+      let y = x * 3 + round
+      if y % 2 == 0 {
+        ys.push(y)
+      }
+    }
+    let mut folded = 0L
+    for i = ys.length() - 1; i >= 0; i = i - 1 {
+      folded += ys[i] % 1000
+    }
     total += folded + ys.length().to_int64()
   }
   total
@@ -119,7 +128,7 @@ fn trees() -> Int64 {
 
 ///|
 fn maps() -> Int64 {
-  let m : Map[Int64, Int64] = {}
+  let m : @hashmap.HashMap[Int64, Int64] = @hashmap.HashMap([])
   let mut x = 12345L
   for i = 0L; i < 100000; i = i + 1 {
     x = (x * 1103515245 + 12345) % 2147483648
@@ -142,7 +151,9 @@ fn strings() -> Int64 {
   for round = 0; round < 1000; round = round + 1 {
     let line = StringBuilder::new()
     for i = 0; i < 200; i = i + 1 {
-      line.write_string("w\{i * round},")
+      line.write_char('w')
+      line.write_object(i * round)
+      line.write_char(',')
     }
     let text = line.to_string()
     let mut parts = 0
@@ -158,7 +169,7 @@ fn strings() -> Int64 {
 
 ///|
 fn words() -> Int64 {
-  let words : Array[String] = []
+  let words : Array[String] = Array::new(capacity=50000)
   let mut x = 12345L
   for i = 0; i < 50000; i = i + 1 {
     x = (x * 1103515245 + 12345) % 2147483648
@@ -166,14 +177,23 @@ fn words() -> Int64 {
   }
   words.rev_in_place()
   let text = words.join(" ")
-  let counts : Map[String, Int64] = {}
+  let counts : @hashmap.HashMap[StringView, Int64] = @hashmap.HashMap([])
   for w in text.split(" ") {
-    let w = w.to_owned()
     counts[w] = counts.get_or_default(w, 0) + 1
   }
+  // The report lists the words in order, as Ayu's and Rust's maps do.
   let entries = counts.to_array()
   entries.sort_by_key(e => e.0)
-  let report = entries.map(e => "\{e.0}=\{e.1}").join(",")
+  let report = StringBuilder::new()
+  for i, e in entries {
+    if i > 0 {
+      report.write_char(',')
+    }
+    report.write_view(e.0)
+    report.write_char('=')
+    report.write_object(e.1)
+  }
+  let report = report.to_string()
   let mut most = 0L
   for n in counts.values() {
     if n > most {

@@ -33,15 +33,15 @@ On an arm64 laptop (`--runs 15`):
 
 ```
 benchmark     compile   wasmtime    ayu run       rust    ratio
-fib            2.2 ms     1.0 ms   125.0 ms    56.0 ms     2.2x
-collatz        2.0 ms     0.8 ms   165.3 ms    96.2 ms     1.7x
-lists          2.0 ms     1.4 ms    76.7 ms     1.1 ms    67.8x
-sieve          2.0 ms     0.8 ms    12.2 ms     4.3 ms     2.8x
-trees          1.8 ms     0.8 ms    85.1 ms   238.1 ms     0.4x
-maps           5.0 ms     1.6 ms    33.3 ms     7.6 ms     4.4x
-strings        2.0 ms     1.3 ms    12.7 ms     8.9 ms     1.4x
-words          2.3 ms     2.1 ms    18.4 ms     8.3 ms     2.2x
-results        2.1 ms     1.2 ms    15.1 ms     1.2 ms    12.4x
+fib            3.5 ms     3.4 ms   125.1 ms    56.0 ms     2.2x
+collatz        2.6 ms     0.6 ms   166.2 ms    96.7 ms     1.7x
+lists          2.5 ms     1.4 ms    78.0 ms     1.2 ms    67.3x
+sieve          2.3 ms     1.0 ms    12.9 ms     4.4 ms     2.9x
+trees          2.5 ms     0.9 ms    85.9 ms   238.2 ms     0.4x
+maps           5.8 ms     1.6 ms    33.6 ms     7.8 ms     4.3x
+strings        2.5 ms     1.4 ms    12.8 ms     3.2 ms     4.0x
+words          2.8 ms     2.1 ms    18.8 ms     5.2 ms     3.6x
+results        2.3 ms     1.3 ms    15.3 ms     1.2 ms    12.5x
 ```
 
 | program | what it does | what the number says |
@@ -52,7 +52,7 @@ results        2.1 ms     1.2 ms    15.1 ms     1.2 ms    12.4x
 | `sieve` | an `Array` updated in place two million times | `at` and `set` check the index inline, and an array that is not shared is changed without a call |
 | `trees` | builds and walks complete binary trees | faster than Rust: freed cells go on a free list for their size and are reused, against a general-purpose `malloc`, and a leaf is a static object |
 | `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place, and a lookup counts no reference |
-| `strings` | interpolation, concatenation, `split`, `len` | |
+| `strings` | interpolation, concatenation, `split`, `len` | each `+` makes a new string, where the Rust version writes into one buffer |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
 | `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | each `Ok` is a cell on the heap where Rust returns it in registers; the `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
 
@@ -62,8 +62,7 @@ leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures
 ## Other languages
 
 [other/](other) has the same programs in Go ([other/go](other/go)) and MoonBit
-([other/moonbit](other/moonbit)), each written the way that language is usually written,
-and a script that runs them all and checks that every one returns Ayu's number:
+([other/moonbit](other/moonbit)), and a script that runs them all and checks that every one returns Ayu's number:
 
 ```sh
 python3 bench/other/compare.py              # needs `go` and `moon`; one that is missing is left out
@@ -71,20 +70,24 @@ python3 bench/other/compare.py --runs 15 maps words
 ```
 
 Neither is part of `ayu-bench` or of CI, so building Ayu needs neither toolchain. On the
-same laptop (`--runs 15`, Go 1.26, moon 0.1.20260629):
+same laptop (the best of three runs with `--runs 15`; Go 1.26, moon 0.1.20260629):
 
 | benchmark | ayu | rust | go | moonbit wasm-gc | moonbit native |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `fib` | 125.0 ms | 55.9 ms | 82.9 ms | 97.2 ms | 56.3 ms |
-| `collatz` | 163.6 ms | 95.3 ms | 145.3 ms | 146.7 ms | 96.1 ms |
-| `lists` | 76.5 ms | 1.1 ms | 4.9 ms | 8.9 ms | 2.7 ms |
-| `sieve` | 12.2 ms | 4.3 ms | 3.6 ms | 7.7 ms | 3.8 ms |
-| `trees` | 87.6 ms | 248.9 ms | 125.9 ms | 75.5 ms | 91.8 ms |
-| `maps` | 33.6 ms | 8.2 ms | 3.0 ms | 4.9 ms | 5.2 ms |
-| `strings` | 14.6 ms | 8.8 ms | 8.5 ms | 9.7 ms | 11.3 ms |
-| `words` | 18.5 ms | 8.4 ms | 3.4 ms | 6.1 ms | 5.4 ms |
-| `results` | 15.0 ms | 1.2 ms | 3.5 ms | 9.7 ms | 1.1 ms |
+| `fib` | 125.1 ms | 56.2 ms | 82.0 ms | 97.5 ms | 56.6 ms |
+| `collatz` | 164.1 ms | 94.8 ms | 144.9 ms | 144.8 ms | 94.4 ms |
+| `lists` | 76.6 ms | 1.1 ms | 3.8 ms | 7.6 ms | 2.2 ms |
+| `sieve` | 11.9 ms | 4.3 ms | 3.6 ms | 8.1 ms | 3.8 ms |
+| `trees` | 85.5 ms | 237.2 ms | 126.9 ms | 71.7 ms | 88.4 ms |
+| `maps` | 33.0 ms | 7.7 ms | 3.0 ms | 3.3 ms | 3.7 ms |
+| `strings` | 12.7 ms | 3.2 ms | 3.4 ms | 5.0 ms | 5.2 ms |
+| `words` | 18.7 ms | 4.9 ms | 2.9 ms | 5.6 ms | 4.8 ms |
+| `results` | 15.2 ms | 1.2 ms | 3.5 ms | 9.4 ms | 1.1 ms |
 
+- The point is to compare, so each version, the Rust one too, is written to be fast in
+  its language with what its standard library has: buffers given their size, numbers
+  written straight into the text being built, no list made only to be counted. A faster
+  way to write one of them is a welcome change.
 - Every time is the median of the program's own runs, so starting a process or a virtual
   machine is not in it.
 - `moonbit wasm-gc` is the nearest to Ayu: a Wasm module too, but one that uses Wasm's
@@ -93,7 +96,8 @@ same laptop (`--runs 15`, Go 1.26, moon 0.1.20260629):
 - `lists` is an array in the other languages, as in Rust. `maps` and `words` use each
   language's built-in map, a hash table in Go and MoonBit, where Ayu's `Map` and Rust's
   `BTreeMap` keep their keys in order.
-- `results` is `(value, error)` in Go and a function that `raise`s in MoonBit.
+- `results` is `(value, error)` in Go and a function that `raise`s in MoonBit (a
+  `Result` returned by hand is slower there).
 
 ## Tasks and channels
 
@@ -109,7 +113,7 @@ On the same laptop (medians of 5, each timed by the program itself; Go 1.26):
 | workload | | ayu run | go |
 | --- | --- | ---: | ---: |
 | `pingpong` | 100 pairs of tasks, 1,000 round trips each over unbuffered channels | 931.7 ms | 3.0 ms |
-| `spawn` | start and join 10,000 tasks | 232.9 ms | 3.3 ms |
+| `spawn` | start and join 10,000 tasks | 232.9 ms | 2.8 ms |
 | `pipeline` | 200,000 numbers through a channel of 64 to 4 workers | 222.8 ms | 9.3 ms |
 | `parallel` | `fib(35)` in 8 tasks | 47.7 ms | 22.5 ms |
 

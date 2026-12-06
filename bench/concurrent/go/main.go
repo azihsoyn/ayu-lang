@@ -1,9 +1,10 @@
-// The workloads of ../tasks.ayu with goroutines. A task's result is a channel
-// of one value, which is what joining a goroutine is in Go.
+// The workloads of ../tasks.ayu with goroutines. Tasks that are joined are
+// goroutines in a sync.WaitGroup, each writing its result to its own slot.
 package main
 
 import (
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -32,16 +33,18 @@ func pair(rounds int) int64 {
 	return v
 }
 
-// Starts `n` goroutines, each running `f(i)`, and adds up what they return.
+// Starts `n` goroutines, each running `f(i)`, waits for them all and adds
+// up what they return.
 func all(n int, f func(i int) int64) int64 {
-	tasks := make([]chan int64, n)
-	for i := range tasks {
-		tasks[i] = make(chan int64, 1)
-		go func() { tasks[i] <- f(i) }()
+	results := make([]int64, n)
+	var wg sync.WaitGroup
+	for i := range results {
+		wg.Go(func() { results[i] = f(i) })
 	}
+	wg.Wait()
 	var total int64
-	for _, t := range tasks {
-		total += <-t
+	for _, r := range results {
+		total += r
 	}
 	return total
 }

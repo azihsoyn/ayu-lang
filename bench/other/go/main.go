@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -69,7 +68,7 @@ func lists() int64 {
 		for i := range xs {
 			xs[i] = int64(i)
 		}
-		var ys []int64
+		ys := make([]int64, 0, len(xs))
 		for _, x := range xs {
 			if y := x*3 + round; y%2 == 0 {
 				ys = append(ys, y)
@@ -154,23 +153,25 @@ func maps() int64 {
 func stringsBench() int64 {
 	total := 0
 	for round := 0; round < stringRuns; round++ {
-		var line strings.Builder
+		var line []byte
 		for i := 0; i < 200; i++ {
-			fmt.Fprintf(&line, "w%d,", i*round)
+			line = append(line, 'w')
+			line = strconv.AppendInt(line, int64(i*round), 10)
+			line = append(line, ',')
 		}
-		text := line.String()
-		parts := strings.Split(text, ",")
-		lens := 0
-		for _, p := range parts {
+		text := string(line)
+		parts, lens := 0, 0
+		for p := range strings.SplitSeq(text, ",") {
+			parts++
 			lens += len(p)
 		}
-		total += len(text) + len(parts) + lens
+		total += len(text) + parts + lens
 	}
 	return int64(total)
 }
 
 func words() int64 {
-	var words []string
+	words := make([]string, 0, 50_000)
 	x := seed
 	for i := 0; i < 50_000; i++ {
 		x = (x*1_103_515_245 + 12345) % 2_147_483_648
@@ -179,19 +180,24 @@ func words() int64 {
 	slices.Reverse(words)
 	text := strings.Join(words, " ")
 	counts := map[string]int64{}
-	for _, w := range strings.Split(text, " ") {
+	for w := range strings.SplitSeq(text, " ") {
 		counts[w]++
 	}
 	keys := make([]string, 0, len(counts))
 	for k := range counts {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
-	entries := make([]string, 0, len(keys))
-	for _, k := range keys {
-		entries = append(entries, k+"="+strconv.FormatInt(counts[k], 10))
+	// The report lists the words in order, as Ayu's and Rust's maps do.
+	slices.Sort(keys)
+	var report []byte
+	for i, k := range keys {
+		if i > 0 {
+			report = append(report, ',')
+		}
+		report = append(report, k...)
+		report = append(report, '=')
+		report = strconv.AppendInt(report, counts[k], 10)
 	}
-	report := strings.Join(entries, ",")
 	var most int64
 	for _, n := range counts {
 		most = max(most, n)

@@ -44,6 +44,11 @@ fn rename((http.Path(at), http.Body(new)): (http.Path[api.TodoAt], http.Body[api
   Ok(api.Todo { id: todo.id, text: text, done: todo.done })
 }
 
+fn remove(http.Path(at): http.Path[api.TodoAt]) -> Result[(), http.Error] {
+  let _ = find(at.id)?
+  Ok(())
+}
+
 fn written(new: api.NewTodo) -> Result[String, http.Error] =
   if new.text.trim() == "" { Err(http.error(422, "text: a todo needs some")) } else { Ok(new.text.trim()) }
 
@@ -54,6 +59,7 @@ fn app(req: http.Request) -> http.Response =
     .handle(api.one_todo(), one)
     .handle(api.add_todo(), add)
     .handle(api.rename_todo(), rename)
+    .handle(api.remove_todo(), remove)
     .response()
 
 pub fn main() with Net, Spawn, Stdio {
@@ -78,7 +84,7 @@ test "what comes back is the endpoint's type, as JSON" {
 
 test "what is sent is read as the endpoint's type" {
   let res = post("/todos", "{\"text\": \" tie a fly \"}")
-  assert_eq(res.status, 200)
+  assert_eq(res.status, 201)
   assert_eq(res.text(), Some("{\"id\":3,\"text\":\"tie a fly\",\"done\":false}"))
 }
 
@@ -92,6 +98,10 @@ test "what is sent is read from where the endpoint says" {
   // The path's `:id` and the body, each as its type.
   let renamed = app(http.request("PUT", "/todos/2").with_body("{\"text\": \"wade downstream\"}"))
   assert_eq(renamed.text(), Some("{\"id\":2,\"text\":\"wade downstream\",\"done\":false}"))
+  // An endpoint says the status of what it gives: with 204, nothing.
+  let removed = app(http.request("DELETE", "/todos/2"))
+  assert_eq((removed.status, removed.body.len()), (204, 0))
+  assert_eq(app(http.request("DELETE", "/todos/9")).status, 404)
   let nowhere = get("/todos/two")
   assert_eq(nowhere.status, 422)
   assert_eq(nowhere.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"in the path, id: expected an Int, found \\\"two\\\"\"}"))
@@ -132,5 +142,5 @@ test "what does not fit is refused, and the answer says why" {
   let wrong = app(http.request("DELETE", "/todos"))
   assert_eq(wrong.status, 405)
   assert_eq(wrong.headers.get(1), Some(("Allow", "GET, POST")))
-  assert_eq(app(http.request("POST", "/todos/2")).headers.get(1), Some(("Allow", "GET, PUT")))
+  assert_eq(app(http.request("POST", "/todos/2")).headers.get(1), Some(("Allow", "GET, PUT, DELETE")))
 }

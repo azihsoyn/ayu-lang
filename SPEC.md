@@ -1776,6 +1776,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   | L0005 | `unused-capability` | a capability in `with` that the body never uses | drop it from `with` |
   | L0006 | `n-plus-one` | a call that uses `Net`, made for each element of a collection | |
   | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or `s = s + ...` on a `String` | |
+  | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
@@ -2635,6 +2636,15 @@ pub fn main() with Net, Spawn, Stdio {
   line break is left out, so that what a program puts in a value cannot become a second
   header. `http.render(res)` is the bytes sent, and `http.parse(text)` reads a request written
   as text.
+  - **A status that has no body is sent without one**: for 1xx, 204, 205 and 304 the
+    response's body and `Content-Length` are left out, whatever the program gave. What
+    reads such a response takes the bytes after its head for the next response, so a
+    body there could be read as one. (Go's `net/http` does the same.)
+  - **`res.as_is()`** is the way out, for a server that must answer as another one
+    did: the response is sent as it is given, body and all.
+  - **`ayu lint` reports both** (`http-no-body`, §12.3): a body given to a status
+    that is written out and has none (`http.text(204, "gone")`: use `http.empty(204)`),
+    and each `as_is()`, which stays only with an `@allow(http_no_body)` that says why.
 - **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
   of what comes back (§10.6). It is a value in a package that the server and what calls
   it share (`examples/api`):
@@ -2682,7 +2692,13 @@ pub fn main() with Net, Spawn, Stdio {
     `.handle(endpoint, f)` answers it with `f: fn(Req) -> Result[Res, http.Error]` if it
     is that endpoint's, and `.response()` is the answer. The handlers may differ in
     their capabilities; the function that chains them has them all.
-  - What comes back is a 200 with `Res` as JSON.
+  - What comes back is `Res` as JSON, with the status 200, or the one the endpoint
+    says: `http.post("/todos").status(201)`. It is one of a success that has a body
+    (200 to 299 but 204 and 205; a contract of `status`).
+  - **204, "no content"**, is `.no_content()`, which only an endpoint that gives `()`
+    has: `http.delete("/todos/:id").no_content()`. Nothing is sent back, and no
+    handler's answer can be dropped, because there is none. (An endpoint that gives
+    `()` without it answers 200 with `null`.)
   - Every other answer is a problem as RFC 9457 writes one, `application/problem+json`:
     `{"title": "Not Found", "status": 404, "detail": "there is no todo 9"}`. The
     `title` is the status's own words and the `detail` is the message; `type` is left
@@ -2706,6 +2722,7 @@ pub fn main() with Net, Spawn, Stdio {
         "name": "add_todo", "package": "api",
         "method": "POST", "path": "/todos", "params": [],
         "request": {"path": null, "query": null, "body": {"kind": "ref", "name": "api.NewTodo", "args": []}},
+        "status": 201,
         "response": {"kind": "ref", "name": "api.Todo", "args": []}
       }
     ],
@@ -2726,11 +2743,13 @@ pub fn main() with Net, Spawn, Stdio {
   - **`request`** is what is sent, by where it is read from: the type of its `path`,
     of its `query` and of its `body`, each `null` if the endpoint does not take it. A
     type of the program with its own `http.Sent` is listed under `other`.
+  - **`status`** is the status of an answer that is a `response`.
   - **A path and what reads it must agree**, or the command fails and says which
     endpoint: each `:name` is a field of the `http.Path[T]`'s struct, each field of it
     that is not an `Option` is a `:name`, and a path with `:name` parts has one.
   - **Its method and path are read from its body**, which is `http.get("/path")` (or
-    `post`, `put`, `patch`, `delete`) with the path written out, and no more. The
+    `post`, `put`, `patch`, `delete`) with the path written out, then `.status(201)`
+    or `.no_content()` if it has one, and no more. The
     program is not run; an endpoint written another way is an error that names it.
   - **A type is described as its `Json` impl reads and writes it**:
 
@@ -2760,7 +2779,7 @@ pub fn main() with Net, Spawn, Stdio {
     written in Ayu: it makes an OpenAPI document from it.
 - **Not yet**:
   - The list does not say which endpoints a server gives a handler, nor the statuses a
-    handler answers with besides 200.
+    handler answers with when it gives an `Err`.
   - Also: more than one request to a connection, time limits on a slow sender, and a
     limit on the connections open at once.
 

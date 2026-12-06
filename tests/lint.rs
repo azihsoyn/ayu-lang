@@ -258,3 +258,40 @@ pub fn main() with Stdio = print(small([1]))
     );
     assert_eq!(found(&dir), [(1, 1, "unused_function")]);
 }
+
+#[test]
+fn a_body_for_a_status_that_has_none() {
+    let dir = project(
+        "http-no-body",
+        "import \"std/http\"\n\n\
+         fn gone() -> http.Response = http.text(204, \"gone\")\n\n\
+         fn same(x: Int) -> http.Response = http.json(304, x)\n\n\
+         fn kept() -> http.Response = http.text(204, \"kept\").as_is()\n\n\
+         @allow(http_no_body)\n\
+         fn agreed() -> http.Response = http.text(204, \"kept\").as_is()\n\n\
+         fn fine(status: Int) -> http.Response = if status == 204 { http.empty(204) } else { http.text(status, \"ok\") }\n\n\
+         pub fn main() with Stdio {\n  print(\"${gone().status} ${same(1).status} ${kept().status} ${agreed().status} ${fine(200).status}\")\n}\n",
+        None,
+    );
+    // A response kept as it is has both findings: its body, and `as_is`.
+    assert_eq!(
+        found(&dir),
+        [
+            (3, 30, "http_no_body"),
+            (5, 36, "http_no_body"),
+            (7, 30, "http_no_body"),
+            (7, 52, "http_no_body"),
+        ]
+    );
+    let findings = lint::lint(&dir).unwrap();
+    assert!(
+        findings[0]
+            .message
+            .contains("a 204 has no body in HTTP (RFC 9110), so the one given to `http.text` is not sent (unless the response is marked `as_is()`); make the response with `http.empty(204)`")
+    );
+    assert!(
+        findings[3]
+            .message
+            .starts_with("`as_is()` sends the response as it is given")
+    );
+}

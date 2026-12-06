@@ -267,6 +267,55 @@ test "a long array and a wide object" {
 // The trait can be implemented by hand, for JSON of another shape: here an
 // array of two numbers. A `from_json` written by hand can also refuse a value
 // of the right shape.
+// An amount of money, and an id larger than a Float holds exactly.
+struct Charge derives Eq, Show, Json {
+  id: BigInt
+  amount: Decimal
+}
+
+fn charge(text: String) -> String {
+  let r: Result[Charge, json.Error] = json.read(text)
+  match r {
+    Ok(c) => "${c}"
+    Err(e) => "error ${e}"
+  }
+}
+
+test "exact numbers are strings, with every digit" {
+  let c = Charge { id: BigInt.parse("12345678901234567890123").unwrap_or(BigInt.from(0)), amount: Decimal.parse("12.30").unwrap_or(Decimal.from(0)) }
+  let text = json.write(c)
+  assert_eq(text, "{\"id\":\"12345678901234567890123\",\"amount\":\"12.30\"}")
+  assert_eq(json.read(text), Ok(c))
+  // A whole number is read too: what an Int holds is exact.
+  assert_eq(charge("{\"id\": 9007199254740993, \"amount\": 12}"), "Charge { id: 9007199254740993, amount: 12 }")
+}
+
+test "what exact numbers did to other readers" {
+  // An amount written as a number with a fraction went through a binary
+  // float in the reader, and 0.1 + 0.2 was not 0.3: it is refused.
+  assert_eq(charge("{\"id\": \"1\", \"amount\": 0.1}"), "error amount: expected a Decimal as a string (such as \"12.30\"): a JSON number with a fraction has lost its exact digits")
+  assert_eq(charge("{\"id\": \"1\", \"amount\": 1e2}"), "error amount: expected a Decimal as a string (such as \"12.30\"): a JSON number with a fraction has lost its exact digits")
+  let sum: Result[Decimal, json.Error] = json.read("\"0.1\"")
+  let third = Decimal.parse("0.3").unwrap_or(Decimal.from(0))
+  assert_eq(got(sum).map(fn(d: Decimal) -> Bool { d + Decimal.parse("0.2").unwrap_or(Decimal.from(0)) == third }), Some(true))
+  // An id past 2^53 lost its last digits in a reader with only floats
+  // (JavaScript): written as a string, and a number that no Int holds is
+  // not read as a rounded one.
+  assert(charge("{\"id\": 12345678901234567890123, \"amount\": \"1\"}").starts_with("error "))
+  // A short text that stands for a number of a thousand million digits
+  // (Java's BigDecimal, Python's Decimal) is not made.
+  assert(charge("{\"id\": \"1\", \"amount\": \"1e1000000000\"}").starts_with("error amount: expected a Decimal"))
+  assert(charge("{\"id\": \"1e1000000000\", \"amount\": \"1\"}").starts_with("error id: expected a BigInt"))
+  // Text that some readers take as a number is not one here.
+  for odd in [" 1", "1 ", "0x10", "1_000", "1,5", ".5", "5.", "NaN", "Infinity", "", "١٢"] {
+    assert(charge("{\"id\": \"1\", \"amount\": \"${odd}\"}").starts_with("error amount: expected a Decimal"))
+  }
+  // Reading a number of many digits takes time in proportion to them
+  // (Python's int of a long string, CVE-2020-10735).
+  let long: Result[BigInt, json.Error] = json.read("\"" + times("7", 100000) + "\"")
+  assert_eq(got(long).map(fn(n: BigInt) -> Int { "${n}".len() }), Some(100000))
+}
+
 struct Span derives Eq, Show {
   from: Int
   to: Int

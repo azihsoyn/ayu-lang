@@ -10364,6 +10364,98 @@ pub fn main() with Db, Stdio {{
     );
 }
 
+/// Exact numbers to and from `numeric` columns of a real Postgres (when
+/// `AYU_DB_TEST_URL` names one), and what money did elsewhere: an amount
+/// that went through a float.
+#[test]
+fn std_db_exact_numbers_keep_every_digit() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+import "std/db"
+import "std/json"
+
+struct Line derives Eq, Show, Json {{
+  id: Int
+  price: Decimal
+  count: BigInt
+  rate: Option[Decimal]
+}}
+
+fn dec(text: String) -> Decimal = Decimal.parse(text).unwrap_or(Decimal.from(0))
+
+fn why[T: Show](r: Result[T, db.Error]) -> String = match r {{
+  Ok(x) => "${{x}}"
+  Err(e) => "${{e}}"
+}}
+
+fn go() -> Result[(), db.Error] with Db, Stdio {{
+  let pool = db.pool(Secret.new("{url}")).max_connections(2).open()?
+  let _ = pool.run(t"drop table if exists ayu_db_exact")?
+  let _ = pool.run(t"create table ayu_db_exact (id bigint primary key, price numeric(20, 4) not null, count numeric not null, rate numeric, f double precision, small numeric(5, 2))")?
+  let price = dec("12345678901234.5670")
+  let count = BigInt.parse("123456789012345678901234567890").unwrap_or(BigInt.from(0))
+  let none: Option[Decimal] = None
+  let _ = pool.run(t"insert into ayu_db_exact (id, price, count, rate, f) values (1, ${{price}}, ${{count}}, ${{none}}, 0.1)")?
+  let back: Line = pool.one(t"select id, price, count, rate from ayu_db_exact where id = 1")?
+  print("${{back}}")
+  print(json.write(back))
+  print("${{back.price == price}} ${{back.count == count}}")
+  // Sums in the database and in the program are the same number.
+  let sum: Decimal = pool.one(t"select sum(price) + ${{dec("0.0001")}} from ayu_db_exact")?
+  print("${{sum}} ${{sum == price + dec("0.0001")}}")
+  let tenths: Decimal = pool.one(t"select ${{dec("0.1")}}::numeric + ${{dec("0.2")}}::numeric")?
+  print("${{tenths}} ${{tenths == dec("0.3")}}")
+  // A float column is not read as an exact number, nor a NaN, nor a
+  // fraction as a whole number.
+  let float: Result[Decimal, db.Error] = pool.one(t"select f from ayu_db_exact")
+  print(why(float))
+  let nan: Result[Decimal, db.Error] = pool.one(t"select 'NaN'::numeric")
+  print(why(nan))
+  let part: Result[BigInt, db.Error] = pool.one(t"select 1.5::numeric")
+  print(why(part))
+  // One with more digits than the column holds is the database's error,
+  // without the number.
+  let over: Result[Int, db.Error] = pool.run(t"update ayu_db_exact set small = ${{dec("12345.678")}}")
+  print(why(over))
+  // In a list, and as a bigint.
+  let found: List[Decimal] = pool.rows(t"select price from ayu_db_exact where price = any(${{[price, dec("1")]}})")?
+  let id: BigInt = pool.one(t"select id from ayu_db_exact where id = ${{BigInt.from(1)}}")?
+  print("${{found}} ${{id}}")
+  let _ = pool.run(t"drop table ayu_db_exact")?
+  pool.close()
+}}
+
+pub fn main() with Db, Stdio {{
+  match go() {{
+    Ok(_) => print("ok")
+    Err(e) => print("${{e}}")
+  }}
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "Line { id: 1, price: 12345678901234.5670, count: 123456789012345678901234567890, rate: None }",
+            r#"{"id":1,"price":"12345678901234.5670","count":"123456789012345678901234567890","rate":null}"#,
+            "true true",
+            "12345678901234.5671 true",
+            "0.3 true",
+            r#"a row is not what is read: row[0]: expected a Decimal as a string (such as "12.30"): a JSON number with a fraction has lost its exact digits"#,
+            r#"a row is not what is read: row[0]: expected a Decimal (such as "12.30")"#,
+            "a row is not what is read: row[0]: expected a BigInt (decimal digits)",
+            "numeric field overflow (22003)",
+            "[12345678901234.5670] 1",
+            "ok",
+        ]
+    );
+}
+
 /// What goes wrong with a pool of connections in other languages, against a
 /// real Postgres (when `AYU_DB_TEST_URL` names one): a wait without end for
 /// a connection, and a connection the server closed given out again.

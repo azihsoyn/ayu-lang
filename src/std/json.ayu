@@ -774,7 +774,7 @@ fn settled(m: Int, e: Int) -> Float {
 
 // A number above zero as decimal digits: 0.d1d2d3... * 10^point, where d1 is
 // not 0. Each of `digits` is 0 to 9.
-struct Decimal {
+struct Digits {
   digits: Bytes
   point: Int
 }
@@ -793,7 +793,7 @@ fn digit(d: Bytes, i: Int) -> Int = match d.get(i) {
 }
 
 // -1, 0 or 1 as `a` is below, equal to or above `b`.
-fn compare(a: Decimal, b: Decimal) -> Int {
+fn compare(a: Digits, b: Digits) -> Int {
   if a.point != b.point {
     return if a.point < b.point { -1 } else { 1 }
   }
@@ -868,14 +868,14 @@ fn before(p: Parts) -> Parts =
 
 // Halfway from `p` to the Float after it, and to the one before it: numbers
 // between the two are nearer to `p` than to any other Float.
-fn half_up(p: Parts) -> Decimal = in_full(2 * p.m + 1, p.q - 1)
+fn half_up(p: Parts) -> Digits = in_full(2 * p.m + 1, p.q - 1)
 
-fn half_down(p: Parts) -> Decimal =
+fn half_down(p: Parts) -> Digits =
   if p.m == 4503599627370496 && p.q > -1074 { in_full(18014398509481983, p.q - 2) } else { in_full(2 * p.m - 1, p.q - 1) }
 
 // m * 2^q, every digit of it. For a q below zero that is m * 5^-q with the
 // point moved: 2^q = 5^-q / 10^-q. The number is kept nine digits to an Int.
-fn in_full(m: Int, q: Int) -> Decimal {
+fn in_full(m: Int, q: Int) -> Digits {
   let base = 1000000000
   var limbs: Array[Int] = Array.new().push(m % base).push(m / base % base).push(m / base / base)
   var left = if q < 0 { -q } else { q }
@@ -905,7 +905,7 @@ fn in_full(m: Int, q: Int) -> Decimal {
     }
     i = i - 1
   }
-  Decimal { digits: digits, point: digits.len() + (if q < 0 { q } else { 0 }) }
+  Digits { digits: digits, point: digits.len() + (if q < 0 { q } else { 0 }) }
 }
 
 fn times(limbs: Array[Int], by: Int) -> Array[Int] {
@@ -927,7 +927,7 @@ fn times(limbs: Array[Int], by: Int) -> Array[Int] {
 // The Float nearest to `d`, or infinity if `d` is beyond them. `guess` is a
 // Float near it, to start from. A number halfway between two Floats is read
 // as the one whose m is even, as IEEE 754 says.
-fn nearest(d: Decimal, guess: Float) -> Float {
+fn nearest(d: Digits, guess: Float) -> Float {
   var p = if guess == 0.0 {
     Parts { m: 0, q: -1074 }
   } else if guess - guess != 0.0 {
@@ -959,7 +959,7 @@ fn nearest(d: Decimal, guess: Float) -> Float {
 
 // The digits of the number at `from` in the text, with `exponent` as written
 // after them. The number is not zero.
-fn decimal_of(b: Bytes, from: Int, exponent: Int) -> Decimal {
+fn decimal_of(b: Bytes, from: Int, exponent: Int) -> Digits {
   var digits = Bytes.new()
   var point = exponent
   var whole = true
@@ -979,11 +979,11 @@ fn decimal_of(b: Bytes, from: Int, exponent: Int) -> Decimal {
     }
     i = i + 1
   }
-  Decimal { digits: digits, point: point }
+  Digits { digits: digits, point: point }
 }
 
 // `v` to `n` digits, the nearest; halfway goes to the even digit.
-fn rounded(v: Decimal, n: Int) -> Decimal {
+fn rounded(v: Digits, n: Int) -> Digits {
   if v.digits.len() <= n {
     return v
   }
@@ -999,18 +999,18 @@ fn rounded(v: Decimal, n: Int) -> Decimal {
   }
   var out = v.digits.slice(0, n)
   if !up {
-    return Decimal { digits: out, point: v.point }
+    return Digits { digits: out, point: v.point }
   }
   var i = n - 1
   while i >= 0 {
     let d = digit(out, i)
     if d < 9 {
-      return Decimal { digits: out.set(i, d + 1), point: v.point }
+      return Digits { digits: out.set(i, d + 1), point: v.point }
     }
     out = out.set(i, 0)
     i = i - 1
   }
-  Decimal { digits: Bytes.new().push(1), point: v.point + 1 }
+  Digits { digits: Bytes.new().push(1), point: v.point + 1 }
 }
 
 // The text with the fewest digits that is read back as `a`, a Float above
@@ -1082,7 +1082,7 @@ fn shortest_settled(a: Float) -> String {
     digits = digits.push(r / place % 10)
     place = place / 10
   }
-  decimal_text(Decimal { digits: digits, point: count + d - low + 1 })
+  decimal_text(Digits { digits: digits, point: count + d - low + 1 })
 }
 
 // A number of 17 digits, `whole`, and a fraction after them, as the nearest
@@ -1131,7 +1131,7 @@ fn shortest_in_full(a: Float) -> String {
 
 // The digits as a Float is shown: `12.5`, `0.001`, `1.0e21`, always with a
 // point, so that it is read back as a Float.
-fn decimal_text(r: Decimal) -> String {
+fn decimal_text(r: Digits) -> String {
   var n = r.digits.len()
   while n > 1 && digit(r.digits, n - 1) == 0 {
     n = n - 1
@@ -1499,6 +1499,41 @@ impl FromJson for String {
   fn from_json(v: Value) -> Result[String, Error] = match v {
     String(s) => Ok(s)
     other => expected("a String", other)
+  }
+}
+
+// A BigInt or a Decimal is written as a string with every digit (`"12.30"`),
+// as a reader may hold numbers in binary floats. It is read from a string, or
+// from a number without a fraction; one with a fraction is a Float by now,
+// whose digits are not the ones written, so it is refused.
+impl ToJson for BigInt {
+  fn to_json(self) -> Value = String(self.to_string())
+}
+
+impl FromJson for BigInt {
+  fn from_json(v: Value) -> Result[BigInt, Error] = match v {
+    String(s) => match BigInt.parse(s) {
+      Some(n) => Ok(n)
+      None => expected("a BigInt (decimal digits)", String(s))
+    }
+    Int(n) => Ok(BigInt.from(n))
+    other => expected("a BigInt (decimal digits)", other)
+  }
+}
+
+impl ToJson for Decimal {
+  fn to_json(self) -> Value = String(self.to_string())
+}
+
+impl FromJson for Decimal {
+  fn from_json(v: Value) -> Result[Decimal, Error] = match v {
+    String(s) => match Decimal.parse(s) {
+      Some(d) => Ok(d)
+      None => expected("a Decimal (such as \"12.30\")", String(s))
+    }
+    Int(n) => Ok(Decimal.from(n))
+    Float(_) => error("expected a Decimal as a string (such as \"12.30\"): a JSON number with a fraction has lost its exact digits")
+    other => expected("a Decimal (such as \"12.30\")", other)
   }
 }
 

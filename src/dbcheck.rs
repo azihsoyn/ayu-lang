@@ -194,7 +194,7 @@ pub fn check(prog: &TProgram, ast: &Program, url: &str) -> Result<Report, String
     Ok(report)
 }
 
-fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
+fn each<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
     f(e);
     for_each_child_ref(e, &mut |c| each(c, f));
 }
@@ -569,7 +569,7 @@ impl<'a> Cx<'a> {
                     .get(&key(e.span))
                     .filter(|_| callee.name.contains("from_template"));
                 if let Some(info) = literal {
-                    let parts = list(args.get(1)?)?;
+                    let parts = list(self.value_of(fi, args.get(1)?, 0)?)?;
                     if parts.len() != info.holes.len() {
                         return None;
                     }
@@ -854,6 +854,35 @@ impl<'a> Cx<'a> {
 
     /// Gives `then` the elements of the list `e` is, where it is written
     /// out in the program: there, or in a variable set once.
+    /// What `e` is, through the compiler's own temporaries: a call's
+    /// arguments may be bound to unnamed locals first (a template literal's
+    /// pieces, parts and names are).
+    fn value_of<'p>(&'p self, fi: usize, e: &'p TExpr, depth: usize) -> Option<&'p TExpr> {
+        let (TExprKind::Local(local) | TExprKind::Move(local)) = &e.kind else {
+            return Some(e);
+        };
+        let f = &self.prog.funcs[fi];
+        if depth > 12
+            || f.local_names
+                .get(*local as usize)
+                .is_some_and(|n| n.0.is_some())
+        {
+            return Some(e);
+        }
+        let mut found: Vec<&'p TExpr> = Vec::new();
+        each(&f.body, &mut |x| {
+            if let TExprKind::SetLocal(set, value) = &x.kind
+                && set == local
+            {
+                found.push(value);
+            }
+        });
+        match found.as_slice() {
+            [value] => self.value_of(fi, value, depth + 1),
+            _ => None,
+        }
+    }
+
     fn written(
         &self,
         fi: usize,

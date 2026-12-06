@@ -2752,7 +2752,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
 }
 
 /// Like [`for_each_child`], but read-only. Calls `f` on every direct sub-expression of `e` (including match arms).
-pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
+pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
     match &e.kind {
         TExprKind::Int(_)
         | TExprKind::Float(_)

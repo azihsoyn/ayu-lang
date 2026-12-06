@@ -417,12 +417,20 @@ print("${password}")                  // error: a Secret is never shown, printed
   derive `Show` or `Json`. The error says to use `expose()`.
 - `Secret.new(v)` makes one and `s.expose()` gives the value back: the places a secret
   leaves its wrapper are explicit, and a review or `grep` finds them.
+- *(next)* `PII[T]`, next to it, for personal data (a customer's name, email, address):
+  data that must go back to its owner in a response and into a store, but not into a log.
+  It has `Json` when `T` has (read and written as `T` is) and its `Show` is `***`, so a
+  struct holding one keeps `derives Show` and shows `email: ***`. `expose()` takes the
+  value out, as for `Secret`. Card numbers and keys stay `Secret`. (An abbreviation that
+  does not read as a word is written in capitals: `PII`, not `Pii`.)
 - *(later)* `std/config` reading a `Secret` field without quoting it in errors; keeping a
   secret's environment variable out of `ayu run --record`; zeroing its memory when it is
   freed; and following a value once exposed (information flow), so that what is computed
   from a secret is not shown either.
 
-*(later)* Refinement types (`{ x: Int | x > 0 }`) built on the contract machinery.
+*(later)* Refinement types built on the contract machinery, written with `where`
+(`type Nat = Int where self >= 0`, §7.1), not with braces, which read like a block or a
+struct.
 
 ## 5. Expressions
 
@@ -2962,3 +2970,134 @@ shows what makes the language different. The features are then deepened afterwar
 - Generics: monomorphization (current choice) or uniform representation?
 - Trait coherence and orphan rules.
 - How SMT counterexamples are reported in `--json` diagnostics.
+
+## 16. Decided, not built yet
+
+Directions agreed on in design discussions, recorded here so that they do not depend on
+anyone's memory. Each is *(later)* unless a section above says more. Where a section
+covers part of one, it is named.
+
+**Language**
+
+- **Cancellation** (§8.2). Cooperative and scoped: a task stops only at a point where it
+  waits (`recv`, `accept`, `read`, `sleep_ms`, `join`). An operation that returns `Result`
+  gives `Err(Cancelled)`; one that does not (`recv`, `sleep_ms`, `join`) stops the task as a
+  failure, which reaches `join` and the school (the proposal; to be confirmed). The
+  shutdown deadline and a school's deadline cancel this way. A linear value alive in a
+  cancelled task needs a way to end (a consuming function the type names).
+- **Deadlines on schools**, passed down to the tasks in them and recorded on their OTel
+  spans: Go's `context`, as part of the language.
+- **Linear types, the rest** (§4): an error path that hands the resource back
+  (`Err((tx, e))`); the host closing a linear handle when a task traps; `Conn` and other
+  resources of the standard library as linear types; generic code that keeps a value
+  used once (a bound).
+- **Typestate**, with phantom type parameters and linear types (`Conn[Open]`,
+  `Conn[Closed]`): no new syntax.
+- **Narrower capabilities**: `restrict` (§6.1) also taking capability values limited to a
+  directory (`Fs` under `./data`) or to hosts (`Net` to `api.example.com`).
+- **Test doubles for capabilities**: `test "..." with Clock = fixed(...), Net = fake(routes)`.
+  For now record and replay (§12.8) and capabilities cover this; it may come with custom
+  effects (§6.1).
+- **Line continuation** with `||` or `&&` at the start of a line, and byte literals
+  (`b'a'`): open, waiting for a decision.
+
+**Verification and change**
+
+- **Breaking changes and semver** (§12.10 names `ayu api`): a public signature, a
+  stronger `requires`, a weaker `ensures`, or a new capability is a breaking change, and
+  the version must say so. The behavioral part is `ayu diff` (§7.1).
+- **Change contracts** live in a file per pull request, reviewed by a person (code
+  owners), not in the source, so that a model cannot loosen them to pass.
+- **Regression replay** (§7.1, §12.8): `ayu replay <recording> --against <new version>`
+  runs the new code on the recorded capability calls and stops where they diverge; that
+  report is the diff of functions with capabilities.
+- **Property tests from contracts**: inputs that meet `requires`, checked against
+  `ensures`, for the goals the verifier could not prove.
+- **`Trusted` in verification results**, saying which proofs rely on a trusted contract
+  (the prelude's, an `extern` function's), and **contracts in a custom section** of the
+  module, so that linking two Ayu modules proves their contracts fit (§10.1). WIT waits
+  until the Component Model has threads.
+- **Relational verification, generalized** (the machinery of `ayu diff`): a sequential
+  and a parallel version agree; non-interference, that a secret does not reach an output
+  (§4, Secrets); algebraic laws such as associativity, over several calls.
+- **Holes with conditions**: what a hole's value must satisfy (`x >= -20`), from Z3,
+  returned by `ayu mcp`'s `holes` (§7.3, §12.10).
+- **Semantic ids of functions**, internal: which callees did not change (for `ayu diff`)
+  and the key of cached proofs.
+- **`ayu status`**: each contract and whether it is proved, tested, or checked only at
+  run time.
+- **Resource counts**: capability calls counted at run time, and costs measured and
+  reported as measured, never as a contract (`complexity O(n log n)` cannot be proved).
+  A bound on how many capability calls grow with the input is a later step, the proved
+  form of the `n-plus-one` lint.
+- **`@budget(alloc: 0)`**: a function that must not allocate.
+- **Stored data compatibility**: a change to a type that `derives Json` that makes JSON
+  written by the previous version unreadable (a new required field, a changed type) is
+  reported.
+
+**Running in production**
+
+- **The production runtime is a greent-style host** (§8.4): M:N scheduling, Ayu's
+  imports, OTel and shutdown in one, shipped with `--exe` (§12.9). Imports may later move
+  to `wasi:sockets` and `wasi:http`, so that Spin or wasmCloud can run a module.
+- **Health and readiness** (§8.2): readiness reports "not ready" once a shutdown begins;
+  liveness and readiness are separate; a health check is a function the program gives,
+  returning `Result`, since only the program knows what healthy means. A program can
+  also receive the signals itself, on a channel (a tool that cleans up on ^C, a server
+  that reloads on SIGHUP).
+- **Structured logs**: JSON lines on stdout by default, with the trace and span ids, for
+  CloudWatch, Loki and OTel collectors.
+- **TLS, an HTTP client and database drivers** in the host (rustls and existing crates),
+  offered as builtins behind capabilities, until static linking with Rust (§10.2) can use
+  the crates directly.
+- **Durable execution**: a function `with Durable` is a workflow that resumes after a
+  crash by replaying its recorded capability calls. After the production runtime.
+- **CLI programs**: `derives Args` for command-line arguments, and `std/cli` (standard
+  input, exit codes, colored output).
+
+**Tooling**
+
+- **`llms.txt`**: a summary of the language for models, generated from the compiler's own
+  tables (keywords, `methods.rs`, the prelude, the tour) and checked in CI, with only a
+  "pitfalls" part written by hand.
+- **Experimental features** behind `[experimental]` in `ayu.toml`: a new feature lands
+  there first.
+- **The AST for other tools**: `ayu ast` as JSON, structural queries (`ayu query 'fn with
+  Net'`), and rewrites on the tree (§12.6, §12.10).
+- **Debugging**: the call stack and locals at a failure, `dbg(x)` without a capability, a
+  DAP debugger, and stepping back through a recording (§12.8).
+- **Performance**: benchmark history recorded in CI, Wasm tail calls, and inlining small
+  functions.
+- **Self-hosting is done** when the compiler built by itself builds itself again to the
+  same bytes (§14, step 15).
+- **Around the language**: an ASCII-art logo in `ayu version` (in color on a terminal,
+  plain in a pipe), a VS Code extension from the TextMate grammar, GitHub Linguist later,
+  and ayu-lang.org.
+- **Prompts as typed templates** (§11): data apart from instructions, `Untrusted[T]` for
+  what comes from outside, the result read as a type, a model's tools within the
+  caller's capabilities, responses recorded and replayed, and the API key kept by the
+  host.
+
+**Decided against, and why**
+
+- `ayu run --allow Net` sandboxing (as in Deno): the capabilities are already in the
+  types, in `ayu caps`, in the dependencies' capability budgets and in the module's
+  imports.
+- Closing a `Conn` when its count reaches zero: when it closes would be hard to see;
+  `close()` is explicit.
+- `slice` stopping on an index out of range: it clamps, as JavaScript does, until
+  `Result` and verified contracts make a stricter version pleasant.
+- Refinement types in braces (`Int{n >= 0}`): braces read as a block or a struct; `where`
+  and named types instead.
+- Session types: too much type machinery for a simple language; linear types and
+  typestate cover the uses, as libraries.
+- New syntax for intent first (`spec` / `impl`): holes, contracts and `ayu fill` already
+  do it.
+- `complexity` contracts and `change` blocks in the source: see above.
+- A general `attempt` with rollback: values are immutable, so pure state already rolls
+  back. Incremental computation as a language feature, row polymorphism, and proving
+  progress or liveness (finite exploration cannot show properties of infinite runs):
+  not now.
+- Waiting: algebraic effects (capabilities and replay cover tests), retries and
+  idempotency, `comptime` (with macros), full resource-bound analysis (too large), and a
+  cache per package (a whole build of 80,000 lines takes under 0.4 s).

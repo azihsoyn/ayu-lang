@@ -26,6 +26,10 @@
 // that takes a struct reads the variables that start with its name: `db:
 // Database` reads `DB_URL` as the `url` of the database.
 //
+// `config.load("settings.json")` reads the settings in a file, and the
+// environment over them: a variable that is set is read in place of what the
+// file has.
+//
 // Reading the variables needs `Env`. Making the settings from them is pure:
 // a test gives `config.from` the variables it wants.
 
@@ -45,7 +49,54 @@ pub fn read_prefixed[T: json.FromJson](prefix: String) -> Result[T, json.Error] 
 pub fn from[T: json.FromJson](vars: List[(String, String)]) -> Result[T, json.Error] = from_prefixed("", vars)
 
 // As `from`, of the variables whose names start with `prefix`.
-pub fn from_prefixed[T: json.FromJson](prefix: String, vars: List[(String, String)]) -> Result[T, json.Error] {
+pub fn from_prefixed[T: json.FromJson](prefix: String, vars: List[(String, String)]) -> Result[T, json.Error] =
+  layered(json.Object(Nil), "", prefix, vars)
+
+// The settings in the file at `path`, and the environment over them: a
+// variable that is set is read in place of what the file has, so the file
+// holds what is the same everywhere and the environment what is not (and
+// what is secret). The file's format is its name's ending: `.json`.
+pub fn load[T: json.FromJson](path: String) -> Result[T, json.Error] with Fs, Env = load_prefixed(path, "")
+
+// As `load`, of the variables whose names start with `prefix`.
+pub fn load_prefixed[T: json.FromJson](path: String, prefix: String) -> Result[T, json.Error] with Fs, Env = match read_file(path) {
+  Ok(text) => from_file_prefixed(path, text, prefix, env_vars())
+  // (The reason starts with the file's name.)
+  Err(why) => Err(json.Error { path: "", message: why })
+}
+
+// What `load` does with the file's text and the environment's variables:
+// `config.from_file("settings.json", text, vars)`. It is pure, for a test.
+pub fn from_file[T: json.FromJson](name: String, text: String, vars: List[(String, String)]) -> Result[T, json.Error] =
+  from_file_prefixed(name, text, "", vars)
+
+// As `from_file`, of the variables whose names start with `prefix`.
+pub fn from_file_prefixed[T: json.FromJson](
+  name: String,
+  text: String,
+  prefix: String,
+  vars: List[(String, String)],
+) -> Result[T, json.Error] {
+  let base = parsed(name, text)?
+  layered(base, name, prefix, vars)
+}
+
+// A file's text as the value it is, by the format its name ends with. An
+// error does not say what the file holds, as one of a variable does not.
+fn parsed(name: String, text: String) -> Result[json.Value, json.Error] {
+  if !name.ends_with(".json") {
+    return Err(json.Error { path: name, message: "is not in a format that is read: .json is" })
+  }
+  match json.parse(text) {
+    Ok(json.Object(fields)) => Ok(json.Object(fields))
+    Ok(_) => Err(json.Error { path: name, message: "expected an object" })
+    Err(why) => Err(json.Error { path: name, message: without_value(why.message) })
+  }
+}
+
+// The variables over `base`, the settings of the file `file` (or none, and
+// `""`).
+fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, vars: List[(String, String)]) -> Result[T, json.Error] {
   // What the type is made of says which variable is which field: `DB_URL`
   // is the field `db_url`, or the field `url` of the struct in `db`.
   let fields = fields_of(json.shape_of(fn(x: T) -> () {}))
@@ -63,11 +114,25 @@ pub fn from_prefixed[T: json.FromJson](prefix: String, vars: List[(String, Strin
       }
     }
   }
-  let read: Result[T, json.Error] = json.from_texts_placed(names.reverse(), structs(fields, Nil, 0), ",")
-  match read {
-    Ok(x) => Ok(x)
-    Err(why) => Err(of_variable(prefix, why))
+  let read: Result[T, json.Error] = json.from_texts_over(base, names.reverse(), structs(fields, Nil, 0), ",")
+  let why = match read {
+    Ok(x) => return Ok(x)
+    Err(why) => why
   }
+  // Without a file, and for what a variable gave, the error is the
+  // variable's.
+  let given = names.find(fn(n: (List[String], List[String])) -> Bool {
+    let at = n.0.join(".")
+    why.path == at || why.path.starts_with(at + ".") || why.path.starts_with(at + "[")
+  })
+  if file == "" || given.is_some() {
+    return Err(of_variable(prefix, why))
+  }
+  // Otherwise it is the file's, by the field's path in it.
+  if why.message == "the field is missing" {
+    return Err(json.Error { path: why.path, message: "is not set: give it in ${file}, or as ${of_variable(prefix, why).path}" })
+  }
+  Err(json.Error { path: why.path, message: "${without_value(why.message)}, in ${file}" })
 }
 
 // The fields of a struct's shape, through `Option`; none for another shape.

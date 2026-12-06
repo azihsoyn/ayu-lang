@@ -2758,6 +2758,9 @@ of an array or an object, only on how deep they nest.
     `["db", "url"]` is the field `url` of the object in the field `db`. `objects` are
     the places that are objects whether or not a name is in them, so that what is
     missing in one is said by its own path (`db.url`).
+  - `json.from_texts_over(base, names, objects, ",")` reads the names into the object
+    `base` is: a name in place of what `base` has there, and the rest of `base` as it
+    is.
   - The error for a name is that of the form that was read furthest:
     `ids[0]: expected an Int, found "x"`, not `ids: expected an array`.
 
@@ -2835,7 +2838,25 @@ pub fn main() with Env, Stdio {
   `FromJson`'s second method, `shape`, which `derives` writes for a struct and which
   is `Plain` where it is not written; the function given to `shape_of` is not called,
   and only names the type.
-- **Not yet**: settings from a file.
+- **`config.load("settings.json")` reads a file, and the environment over it**
+  (`with Fs, Env`). A variable that is set is read in place of what the file has,
+  and the rest of the file stays: the file holds what is the same everywhere, and the
+  environment what differs and what is secret.
+  - The file's fields are the type's, as JSON names them (`db.url`); the variables
+    are placed as without a file (`DB_URL`).
+  - An error is the variable's (`PORT: expected an Int`) or the file's, by the
+    field's path in it (`db.url: expected a String, in settings.json`), and does not
+    say what either holds. What neither has names both:
+    `db.url: is not set: give it in settings.json, or as DB_URL`.
+  - A file that is not there is an error; so is a file that is not an object.
+  - `config.load_prefixed(path, "APP_")` takes only the variables that start so.
+    `config.from_file(name, text, vars)` and `from_file_prefixed` are pure: a test
+    gives them the file's text and the variables.
+  - The format is the name's ending. `.json` is read; `.toml` and `.yaml` are to
+    come, each read into the same `json.Value`, so that all of the above is one
+    behavior.
+  - Other languages: the environment over a file is the order of Spring Boot, .NET's
+    configuration, Rust's figment and config, and pydantic-settings.
 
 **`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
 response.

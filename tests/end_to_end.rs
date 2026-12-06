@@ -4223,6 +4223,75 @@ pub fn most(a: Int, b: Int) -> Int = larger(sign(a), sign(b))
     assert!(traced[..5].iter().all(|n| *n > 0), "{traced:?}");
 }
 
+#[test]
+fn constructors_take_freed_objects_off_their_lists() {
+    // Objects of several sizes, built and freed in turn: each constructor
+    // must take what was freed for its size (and nothing of another size),
+    // or values would overlap or memory would grow.
+    let src = r#"
+struct One { a: Int }
+struct Three { a: Int, b: String, c: Int }
+enum Shape { Dot, Circle(Int), Box(Int, Int), Solid(Int, Int, Int) }
+
+fn area(s: Shape) -> Int = match s {
+  Dot => 0
+  Circle(r) => r * r * 3
+  Box(w, h) => w * h
+  Solid(w, h, d) => w * h * d
+}
+
+fn shape(i: Int) -> Shape =
+  if i % 4 == 0 { Dot } else if i % 4 == 1 { Circle(i) } else if i % 4 == 2 { Box(i, 2) } else { Solid(i, 1, 2) }
+
+pub fn churn(rounds: Int) -> Int {
+  var total = 0
+  var kept: List[Shape] = Nil
+  var i = 0
+  while i < rounds {
+    let one = One { a: i }
+    let three = Three { a: i, b: "t${i}", c: one.a + 1 }
+    let pair = (three.c, one.a)
+    total = total + area(shape(i)) % 97 + three.b.len() + pair.0 - pair.1
+    // Some stay alive across rounds, so freed and live objects mix.
+    if i % 5 == 0 {
+      kept = match kept {
+        Cons(_, Cons(_, Cons(_, rest))) => Cons(shape(i), rest)
+        other => Cons(shape(i), other)
+      }
+    }
+    i = i + 1
+  }
+  total + kept.fold(0, fn(n: Int, s: Shape) -> Int { n + area(s) % 7 })
+}
+"#;
+    let expected = |rounds: i64| {
+        let area = |i: i64| match i % 4 {
+            0 => 0,
+            1 => i * i * 3,
+            2 => i * 2,
+            _ => i * 2,
+        };
+        let mut total = 0;
+        let mut kept: Vec<i64> = Vec::new();
+        for i in 0..rounds {
+            total += area(i) % 97 + 1 + i.to_string().len() as i64 + 1;
+            if i % 5 == 0 {
+                if kept.len() >= 3 {
+                    kept.drain(..3);
+                }
+                kept.insert(0, i);
+            }
+        }
+        total + kept.iter().map(|i| area(*i) % 7).sum::<i64>()
+    };
+    let wasm = wasm_no_trace(src);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 50);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 30_000);
+    assert_eq!(small, expected(50));
+    assert_eq!(large, expected(30_000));
+    assert_eq!(pages_small, pages_large);
+}
+
 /// Loads a program from disk, as `ayu run` does; errors name their file.
 fn load(path: &std::path::Path, mode: ayu::Mode) -> Result<ayu::typeck::TProgram, String> {
     let mut files = Vec::new();

@@ -1561,7 +1561,10 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
 - **Schools** link their tasks through the `next` field and wait for them at the end
   (`ayu.school_end`). Each `spawn` first unlinks the tasks that have finished
   (`ayu.school_prune`). A task handed over by a return is marked `next = -1`, and the
-  caller links it into its own school (`ayu.adopt`).
+  caller links it into its own school (`ayu.adopt`). A function ends a school only if
+  one of its tasks could be in it: its body has a `spawn`, a `school` block, or an
+  expression of type `Task` (a call or a `join` that hands one over). Any other function,
+  one that only computes, is the same code in a program with threads as in one without.
 - **Failures in threaded modules** throw the Wasm exception `ayu.fail` instead of trapping,
   because wasi-threads ends the whole program when any thread traps.
   `wasi_thread_start` catches it and stores the site and values in the task, and `join`

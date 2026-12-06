@@ -216,7 +216,7 @@ impl Pool {
 fn with_client<T>(h: i64, f: impl FnOnce(&mut Client, &Pool) -> DbResult<T>) -> DbResult<T> {
     enum Of {
         Pool(Arc<Pool>),
-        Tx(Arc<Pool>, Client),
+        Tx(Arc<Pool>, Box<Client>),
     }
     let of = {
         let mut dbs = DBS.lock().unwrap();
@@ -224,7 +224,7 @@ fn with_client<T>(h: i64, f: impl FnOnce(&mut Client, &Pool) -> DbResult<T>) -> 
             Of::Pool(p.clone())
         } else if let Some(tx) = dbs.txs.get_mut(&h) {
             match tx.client.take() {
-                Some(c) => Of::Tx(tx.pool.clone(), c),
+                Some(c) => Of::Tx(tx.pool.clone(), Box::new(c)),
                 None => {
                     return Err(DbError::new(
                         "busy",
@@ -246,10 +246,10 @@ fn with_client<T>(h: i64, f: impl FnOnce(&mut Client, &Pool) -> DbResult<T>) -> 
         Of::Tx(pool, mut c) => {
             let r = f(&mut c, &pool);
             match DBS.lock().unwrap().txs.get_mut(&h) {
-                Some(tx) => tx.client = Some(c),
+                Some(tx) => tx.client = Some(*c),
                 // Ended meanwhile (a rollback from another task): the
                 // connection goes back.
-                None => pool.give(c),
+                None => pool.give(*c),
             }
             r
         }

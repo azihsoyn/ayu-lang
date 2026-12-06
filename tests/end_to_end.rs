@@ -8616,7 +8616,7 @@ fn check_db_compares_statements_with_the_database() {
     );
     assert!(ok, "{out}{err}");
     assert!(
-        out.contains("7 statement(s) checked against the database, 2 not checked"),
+        out.contains("8 statement(s) checked against the database, 1 not checked"),
         "{out}"
     );
     // What does not: each is reported at its literal.
@@ -8647,6 +8647,42 @@ fn check_db_compares_statements_with_the_database() {
     ] {
         assert!(err.contains(expected), "missing `{expected}` in:\n{err}");
     }
+    // A statement made of parts: every statement it can be is prepared,
+    // where the program says which those are.
+    let parts = "fn by_id(id: Int) -> db.Sql = t\"select id, email, plan, note from ayu_check_db where id = ${id}\"\n\n\
+        fn search(plan: Option[String], only: Bool) -> db.Sql {\n\
+        \x20 let of_plan: db.Sql = match plan {\n    Some(p) => t\" and plan = ${p}\"\n    None => t\"\"\n  }\n\
+        \x20 let active: db.Sql = if only { t\" and actve\" } else { t\"\" }\n\
+        \x20 t\"select id, email, plan, note from ayu_check_db where true${of_plan}${active}\"\n}\n\n\
+        fn paged(inner: db.Sql, most: Int) -> db.Sql = t\"${inner} limit ${most}\"\n\n\
+        fn looped(ids: List[Int]) -> db.Sql {\n  var q: db.Sql = t\"select id from ayu_check_db where false\"\n\
+        \x20 for id in ids {\n    q = t\"${q} or id = ${id}\"\n  }\n  q\n}\n\n";
+    let file = dir.join("parts.ayu");
+    std::fs::write(
+        &file,
+        format!(
+            "{types}{parts}fn go(pool: db.Pool, id: Int, ids: List[Int], plan: String) -> Result[(), db.Error] with Db {{\n\
+             \x20 let a: Customer = pool.one(by_id(id))?\n\
+             \x20 let b: List[Customer] = pool.rows(paged(by_id(id), 10))?\n\
+             \x20 let c: List[Customer] = pool.rows(search(Some(plan), true))?\n\
+             \x20 let d: List[Int] = pool.rows(looped(ids))?\n\
+             \x20 let e: List[Customer] = pool.rows(db.join([by_id(1), by_id(2)], t\" union \"))?\n\
+             \x20 Ok(())\n}}\n\npub fn main() {{}}\n"
+        ),
+    )
+    .unwrap();
+    let (ok, out, err) = ayu_cli(&["check", file.to_str().unwrap(), "--db", &url]);
+    assert!(!ok, "{out}{err}");
+    assert!(
+        out.contains("3 statement(s) checked against the database, 2 not checked"),
+        "{out}"
+    );
+    assert!(
+        err.contains(
+            "column \"actve\" does not exist (Perhaps you meant to reference the column \"ayu_check_db.active\".), in `select id, email, plan, note from ayu_check_db where true and plan = $1 and actve`, and in 1 more of the statements this can be"
+        ) && err.contains("1 problem(s)"),
+        "{err}"
+    );
     // Without a database to reach, it says so, and not the URL.
     let (ok, _, err) = ayu_cli(&[
         "check",

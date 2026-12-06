@@ -2,6 +2,8 @@
 name = "ayu-lang"
 version = "0.1.0"
 edition = "2024"
+# `cargo run` is `ayu`; `ayu-runner` is built on its own (see the features).
+default-run = "ayu"
 
 # site/gen writes the documentation site's sources, site/playground is the compiler
 # as a WebAssembly module, for the site, and bench/ measures the compiled code

@@ -1017,6 +1017,11 @@ fn declarations_agree_on_edge_cases() {
         "struct P[T] {}\nimpl[T: Show] Show for P[T] { fn to_string(self) -> String = \"\" }\nimpl[T] P[T] { fn new() -> P[T] = P {} }",
         "struct P derives Eq, Ord, Show { x: Int }\nenum E[T] derives Eq, Show { A, B(T) }",
         "struct P {}\nimpl Eq for P { fn eq(self, other: P) -> Bool = true }\nimpl Ord for P { fn compare(self, other: P) -> Int = 0 }",
+        // capabilities of the program's own
+        "pub capability AllTenants\ncapability Audit\nfn f(g: fn() with Audit) with AllTenants, Audit, Stdio = g()",
+        "capability Net",
+        "capability A\ncapability A",
+        "fn f() with lib.Nope = ()",
         // a default does not replace the type's own method of its name
         "trait T { fn g(self) -> Int = 1 }\nstruct P {}\nimpl P { fn g(self) -> Int = 2 }\nimpl T for P {}",
     ];

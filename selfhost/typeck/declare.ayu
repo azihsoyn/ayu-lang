@@ -75,6 +75,8 @@ pub struct Globals {
   methods: Map[String, Int]
   // `Trait Head` -> where it is implemented.
   impls: Map[String, parser.Span]
+  // The capabilities the program declares, as they are shown, by index.
+  caps: Array[String]
 }
 
 pub struct TypeError {
@@ -95,7 +97,29 @@ fn result_index() -> Int = 5
 // after them the function's capability variables (`with e`).
 fn capabilities() -> List[String] = ["Stdio", "Fs", "Net", "Clock", "Random", "Env", "Spawn", "Ffi", "Dom"]
 
-fn variables_from() -> Int = 9
+// What follows the last `.` or `:` of `name`: the item of `path.item`.
+fn last_part(name: String) -> String {
+  let b = name.to_bytes()
+  var k = b.len() - 1
+  while k >= 0 {
+    if b.at(k) == 46 || b.at(k) == 58 {
+      return name.slice(k + 1, b.len())
+    }
+    k = k - 1
+  }
+  name
+}
+
+// The program's own capabilities follow, at most `max_declared()` of them.
+fn declared_from() -> Int = 9
+
+fn max_declared() -> Int = 32
+
+fn variables_from() -> Int = declared_from() + max_declared()
+
+// Where `type_names` keeps declared capability `key` (`Name`, `path.Name` or
+// `path:Name`): under a key no type can have.
+fn cap_key(key: String) -> String = "capability ${key}"
 
 fn union(a: List[Int], b: List[Int]) -> List[Int] = match a {
   Nil => b,
@@ -123,10 +147,12 @@ fn has_int(xs: List[Int], x: Int) -> Bool {
 // What `a` has that `b` does not.
 fn minus(a: List[Int], b: List[Int]) -> List[Int] = a.filter(fn(x: Int) -> Bool { !has_int(b, x) })
 
-fn show_effects(e: List[Int]) -> String =
+fn show_effects(caps: Array[String], e: List[Int]) -> String =
   e.map(fn(i: Int) -> String {
-    if i < variables_from() {
+    if i < declared_from() {
       capabilities().get(i).unwrap_or("?")
+    } else if i < variables_from() {
+      caps.get(i - declared_from()).unwrap_or("capability ${i - declared_from()}")
     } else {
       var_name(i - variables_from())
     }
@@ -151,15 +177,29 @@ fn position(xs: List[String], x: String) -> Option[Int] {
   None
 }
 
-// A capability, or one of the function's capability variables.
-fn resolve_effect(name: String, effect_params: List[String], s: parser.Span) -> Result[List[Int], TypeError] {
+// A capability, one the program declares (seen from package `pkg`), or one
+// of the function's capability variables.
+fn resolve_effect(type_names: Map[String, Int], pkg: String, name: String, effect_params: List[String], s: parser.Span) -> Result[List[Int], TypeError] {
   match position(effect_params, name) {
     Some(i) => return Ok([variables_from() + i]),
     None => {},
   }
+  let keys = if pkg != "" && !name.contains(".") {
+    ["${pkg}.${name}", "${pkg}:${name}", name]
+  } else {
+    [name]
+  }
+  for key in keys {
+    match type_names.get(cap_key(key)) {
+      Some(i) => return Ok([declared_from() + i]),
+      None => {},
+    }
+  }
   match position(capabilities(), name) {
     Some(i) => Ok([i]),
-    None => {
+    None => if name.contains(".") {
+      err(s, "unknown capability '${name}'${hidden(name, fn(x: String) -> Bool { type_names.contains(cap_key(x)) })}")
+    } else {
       let first = name.to_bytes().get(0).unwrap_or(0)
       let hint = if first >= 97 && first <= 122 {
         ", or a capability variable declared with the function's type parameters, as in `fn f[${name}](...)`"
@@ -178,8 +218,8 @@ fn is_tuple(name: String) -> Bool =
   name == "Tuple2" || name == "Tuple3" || name == "Tuple4" || name == "Tuple5" || name == "Tuple6"
 
 // A type as error messages show it; `params` names the type parameters.
-fn show(adts: Array[AdtDef], params: List[String], t: Ty) -> String {
-  let all = fn(ts: List[Ty]) -> String { ts.map(fn(x: Ty) -> String { show(adts, params, x) }).join(", ") }
+fn show(adts: Array[AdtDef], caps: Array[String], params: List[String], t: Ty) -> String {
+  let all = fn(ts: List[Ty]) -> String { ts.map(fn(x: Ty) -> String { show(adts, caps, params, x) }).join(", ") }
   match t {
     TyInt => "Int",
     TyFloat => "Float",
@@ -202,12 +242,12 @@ fn show(adts: Array[AdtDef], params: List[String], t: Ty) -> String {
       let ret = if r == TyUnit {
         ""
       } else {
-        " -> ${show(adts, params, r)}"
+        " -> ${show(adts, caps, params, r)}"
       }
       let with_e = if e == Nil {
         ""
       } else {
-        " with ${show_effects(e)}"
+        " with ${show_effects(caps, e)}"
       }
       "fn(${all(ps)})${ret}${with_e}"
     },
@@ -339,7 +379,7 @@ fn resolve_type(
       }
       var e: List[Int] = Nil
       for n in effects {
-        e = union(e, resolve_effect(n.text, effect_params, n.span)?)
+        e = union(e, resolve_effect(type_names, pkg, n.text, effect_params, n.span)?)
       }
       Ok(TyFn(pts, r, e))
     },
@@ -402,6 +442,28 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
   ctors = ctors.insert("Ok", (result_index(), 0)).insert("Err", (result_index(), 1))
   var traits: Array[TraitDef] = Array.new()
   var trait_names: Map[String, Int] = Map.new()
+
+  // The program's own capabilities, before any signature lists one.
+  var caps: Array[String] = Array.new()
+  for it in p.items {
+    match it {
+      parser.CapabilityItem(d) => {
+        let base = last_part(d.name)
+        if position(capabilities(), base) != None {
+          return err(d.span, "capability '${base}' is built in; choose another name")
+        }
+        if type_names.contains(cap_key(d.name)) {
+          return err(d.span, "capability '${d.name}' is declared twice")
+        }
+        if caps.len() >= max_declared() {
+          return err(d.span, "too many capabilities: a program may declare at most ${max_declared()}")
+        }
+        type_names = type_names.insert(cap_key(d.name), caps.len())
+        caps = caps.push(d.name.split(":").join("."))
+      },
+      _ => {},
+    }
+  }
 
   // Pass 1: the names of types and traits, so that they can refer to each
   // other.
@@ -533,6 +595,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
     trait_names: trait_names,
     methods: Map.new(),
     impls: Map.new(),
+    caps: caps,
   }
   link_impls(g, p)
 }
@@ -563,7 +626,7 @@ fn add_sig(
   }
   var effects: List[Int] = Nil
   for n in f.effects {
-    let e = resolve_effect(n.text, f.effect_params, n.span)?
+    let e = resolve_effect(type_names, f.package, n.text, f.effect_params, n.span)?
     if union(effects, e) == effects {
       return err(n.span, "capability '${n.text}' is listed twice")
     }
@@ -659,7 +722,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
                 return err(tn.span, "unknown trait '${tn.text}'${hidden(tn.text, fn(x: String) -> Bool { names.contains(x) })}")
               },
             }
-            let tname = show(g.adts, imp.generics, self_ty)
+            let tname = show(g.adts, g.caps, imp.generics, self_ty)
             let key = "${g.traits.at(ti).name} ${head}"
             match impls.get(key) {
               Some(first) => return err(imp.span, "trait '${g.traits.at(ti).name}' is already implemented for type ${tname} (line ${first.line})"),
@@ -701,7 +764,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       Some(h) => h,
       None => return err(type_span(owner.self_ty), named_types_only()),
     }
-    let tname = show(g.adts, decl.generics, self_ty)
+    let tname = show(g.adts, g.caps, decl.generics, self_ty)
     let key = "${head} ${owner.method}"
     if methods.contains(key) {
       return err(decl.span, "method '${owner.method}' is defined twice for type ${tname}")
@@ -751,18 +814,18 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
         if i == 0 && owner.has_self {
           "self"
         } else {
-          show(g.adts, generics, t)
+          show(g.adts, g.caps, generics, t)
         }
       })
       let ret = if want_ret == TyUnit {
         ""
       } else {
-        " -> ${show(g.adts, generics, want_ret)}"
+        " -> ${show(g.adts, g.caps, generics, want_ret)}"
       }
       let with_e = if want.effects == Nil {
         ""
       } else {
-        " with ${show_effects(want.effects)}"
+        " with ${show_effects(g.caps, want.effects)}"
       }
       let text = "fn ${owner.method}(${shown.join(", ")})${ret}${with_e}"
       return err(decl.span, "method '${owner.method}' does not match its declaration in trait '${tr.name}': expected `${text}`")
@@ -803,6 +866,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
     trait_names: g.trait_names,
     methods: methods,
     impls: impls,
+    caps: g.caps,
   })
 }
 
@@ -814,12 +878,12 @@ pub fn dump_globals(g: Globals) -> String {
   var i = 0
   for a in g.adts {
     let ps = a.params
-    let all = fn(ts: List[Ty]) -> String { ts.map(fn(t: Ty) -> String { show(g.adts, ps, t) }).join(", ") }
+    let all = fn(ts: List[Ty]) -> String { ts.map(fn(t: Ty) -> String { show(g.adts, g.caps, ps, t) }).join(", ") }
     let kind = match a.kind {
       KStruct(fields) => {
         let shown = fields.map(fn(f: (String, Ty)) -> String {
           let (n, t) = f
-          "${n}: ${show(g.adts, ps, t)}"
+          "${n}: ${show(g.adts, g.caps, ps, t)}"
         })
         "struct ${shown.join(", ")}"
       },
@@ -839,12 +903,12 @@ pub fn dump_globals(g: Globals) -> String {
   i = 0
   for sig in g.sigs {
     let d = sig.decl
-    let params = sig.params.map(fn(t: Ty) -> String { show(g.adts, d.generics, t) })
+    let params = sig.params.map(fn(t: Ty) -> String { show(g.adts, g.caps, d.generics, t) })
     let bounds = sig.bounds.map(fn(b: List[Int]) -> String {
       "[${b.map(fn(t: Int) -> String { g.traits.at(t).name }).join(", ")}]"
     })
-    let ret = show(g.adts, d.generics, sig.ret)
-    out = out.push("fn ${i} ${d.name}[${d.generics.join(", ")}](${params.join(", ")}) -> ${ret} with [${show_effects(sig.effects)}] bounds ${bounds.join(" ")}")
+    let ret = show(g.adts, g.caps, d.generics, sig.ret)
+    out = out.push("fn ${i} ${d.name}[${d.generics.join(", ")}](${params.join(", ")}) -> ${ret} with [${show_effects(g.caps, sig.effects)}] bounds ${bounds.join(" ")}")
     i = i + 1
   }
   i = 0

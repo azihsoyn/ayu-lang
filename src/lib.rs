@@ -21,6 +21,7 @@ pub mod fmt;
 pub mod holes;
 pub mod json;
 pub mod lexer;
+pub mod linear;
 pub mod lint;
 #[cfg(feature = "runner")]
 pub mod mcp;
@@ -128,6 +129,7 @@ fn check_program_with(
             .retain(|item| !matches!(item, ast::Item::Fn(f) if f.test.is_some()));
     }
     let mut typed = phase("type check", || typeck::check(&program))?;
+    phase("linear types", || linear::check(&program, &typed))?;
     before(&mut typed);
     phase("perceus", || perceus::optimize(&mut typed));
     Ok(typed)

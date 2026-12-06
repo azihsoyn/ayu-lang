@@ -257,6 +257,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Enums | `enum List { Nil, Cons(Int, List) }`, `Cons(1, Nil)` |
 | Patterns | `_`, bindings, integer, boolean and string literals (`"/about" => ...`), nested constructors, tuples, guards (`if cond`). Matches must be exhaustive, and the error names a value no arm matches (`not covered: (true, false)`) |
 | Tuples | `(Int, String)`, `(1, "a")`, `t.0`, `let (q, r) = divmod(17, 5)`, `match (a, b) { (0, _) => ... }`, and as parameters: `fn((name, _): (String, Int)) -> Bool { ... }`; up to six elements. They compare element by element and print as `(1, a)` |
+| Linear types | `linear struct Tx { ... }`: each value must be used exactly once. Not committing a transaction, using it twice, or using it in one branch and not the other is a compile error; reading a field is not a use, and only the type's own methods may end one |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
 | Pipes | `x \|> f(a)` is `f(x, a)`, and `x \|> f` is `f(x)`, with the lowest precedence. A line that starts with `\|>` or `.method(...)` continues the line before |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |

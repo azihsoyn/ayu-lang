@@ -503,7 +503,7 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
   for a in attrs {
     let ok = match place {
       PFunction => a.name == "allow",
-      PType(_, json) => a.name == "json" && json,
+      PType(_, json) => a.name == linear_attr() || a.name == "json" && json,
       PElsewhere => false,
     }
     if !ok {
@@ -542,7 +542,7 @@ fn derives_json(derived: List[Name]) -> Bool {
 
 fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
   let (attrs, i) = attributes(c, at_attrs)?
-  let typed = kw(c, i, "struct") || kw(c, i, "enum") || kw(c, i, "pub") && (kw(c, i + 1, "struct") || kw(c, i + 1, "enum"))
+  let typed = kw(c, i, "struct") || kw(c, i, "enum") || kw(c, i, "pub") && (kw(c, i + 1, "struct") || kw(c, i + 1, "enum")) || linear_at(c, i) >= 0
   let function = if kw(c, i, "pub") {
     !word(c, i + 1, "trait")
   } else {
@@ -558,10 +558,38 @@ fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
   }, k))
 }
 
+// Where `linear` is, if a linear type is declared at `i`: `linear struct`
+// (`i`) or `pub linear enum` (`i + 1`); else -1.
+fn linear_at(c: Cx, i: Int) -> Int {
+  let typed = fn(j: Int) -> Bool { kw(c, j, "struct") || kw(c, j, "enum") }
+  if word(c, i, "linear") && typed(i + 1) {
+    i
+  } else if kw(c, i, "pub") && word(c, i + 1, "linear") && typed(i + 2) {
+    i + 1
+  } else {
+    -1
+  }
+}
+
+// `linear struct` and `linear enum` are kept as this attribute, which no
+// program can write.
+fn linear_attr() -> String = " linear"
+
 // A declaration after its attributes; a type checks and keeps them.
 fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), ParseError] {
   // After `pub`, the item it makes public.
   let at_pub = kw(c, i, "pub")
+  let linear = linear_at(c, i)
+  if linear >= 0 {
+    let with_linear = concat(attrs, [Attribute { name: linear_attr(), args: Nil, span: span(c, linear) }])
+    return if kw(c, linear + 1, "struct") {
+      let (d, j) = struct_decl(c, linear + 1, at_pub, with_linear)?
+      Ok((StructItem(d), j))
+    } else {
+      let (d, j) = enum_decl(c, linear + 1, at_pub, with_linear)?
+      Ok((EnumItem(d), j))
+    }
+  }
   let k = if at_pub { i + 1 } else { i }
   if kw(c, k, "struct") {
     let (d, j) = struct_decl(c, k, at_pub, attrs)?

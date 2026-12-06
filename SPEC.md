@@ -364,6 +364,45 @@ print("${(q, r)} ${(q, r).1}")      // (3, 2) 2
 - `xs.zip(ys)` and `xs.enumerate()` give lists of pairs, `m.entries()` a map's pairs, and
   `Map.from_list(pairs)` builds a map.
 
+**Linear types (implemented, a first version).** A value of a `linear struct` or
+`linear enum` must be used exactly once, so a transaction that is neither committed nor
+rolled back, or one used after it was committed, is a compile error:
+
+```
+pub linear struct Tx { id: Int, writes: Int }
+
+impl Tx {
+  fn commit(self) -> Int = self.writes    // its own methods end it
+  fn rollback(self) -> Int = 0
+}
+
+fn transfer(tx: Tx) -> Int {
+  if tx.id > 2 { tx.commit() } else { tx.rollback() }
+}                                         // forgetting both: `tx` is not used
+```
+
+- `linear` comes before `struct` or `enum` (after `pub`). It is a keyword there and a
+  name everywhere else. It changes what the type checker allows, which an attribute may
+  not do, so it is not one.
+- A type that holds a linear value through its type arguments is linear too:
+  `Result[Tx, String]`, `Option[Tx]`, `List[Tx]`. A struct or enum that has a field of a
+  linear type must be declared linear itself.
+- **Using** a value gives it away: passing it, returning it, matching on it, putting it
+  in another value. Reading a field (`tx.id`) does not.
+- Each variable of a linear type is used **exactly once** on every path: not left unused
+  when its block ends or the function returns (`return` and `?` included), not used again
+  or read after it was used, and used in all branches of an `if` or `match` or in none.
+- Only the type's own methods (in its `impl`, taking `self`) may end a value without
+  passing it on: they are where it is committed or closed.
+- A variable from outside a loop cannot be used inside it, and a closure cannot capture
+  one. A linear value cannot be dropped by a statement, by `let _ =` or by `_` in a
+  pattern, and cannot go through a generic function such as `is_some` or `map`, which
+  could copy or drop it.
+- The check runs after the type checker, on each function. *(later)* Linear values in
+  generic code (a bound that says a type parameter is used once), a function that only
+  borrows one, and the standard library's resources (files, connections) as linear
+  types.
+
 *(later)* Refinement types (`{ x: Int | x > 0 }`) built on the contract machinery.
 
 ## 5. Expressions

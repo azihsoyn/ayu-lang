@@ -6834,3 +6834,63 @@ fn parameters_and_lets_take_patterns() {
     let e = compile_err("fn f((a, b): Int) -> Int = a\n");
     assert!(e.contains("a pattern for a tuple of 2 elements"), "{e}");
 }
+
+/// A linear value is used exactly once: not dropped, not used twice, the
+/// same in every branch; only its type's own methods end it.
+#[test]
+fn linear_values_are_used_exactly_once() {
+    let src = std::fs::read_to_string("tests/data/linear.ayu").unwrap();
+    assert_eq!(call(&src, "main", &[]), Some(2));
+    let with = |body: &str| {
+        compile_err(&format!(
+            "linear struct Tx {{ id: Int }}\nimpl Tx {{ fn commit(self) -> Int = self.id }}\nfn begin() -> Tx = Tx {{ id: 1 }}\npub fn main() -> Int {{\n{body}\n}}\n"
+        ))
+    };
+    for (body, error) in [
+        (
+            "let tx = begin()\n0",
+            "5:1: `tx` (a linear `Tx`) is not used when its block ends",
+        ),
+        (
+            "let tx = begin()\ntx.commit() + tx.commit()",
+            "`tx` is used again: it is linear, and it was already used at 6:1",
+        ),
+        (
+            "let tx = begin()\nif true { tx.commit() } else { 0 }",
+            "used in one branch of this `if` but not in another",
+        ),
+        ("begin()\n0", "this linear `Tx` is dropped"),
+        (
+            "let tx = begin()\nlet _ = tx\n0",
+            "this linear `Tx` is dropped",
+        ),
+        (
+            "let tx = begin()\nlet n = tx.commit()\ntx.id",
+            "`tx` is read after it was used at 6:9",
+        ),
+        (
+            "let tx = begin()\nwhile true { let _ = tx.commit() }\n0",
+            "`tx` is used in a loop",
+        ),
+        (
+            "let tx = begin()\nlet f = fn() -> Int { tx.commit() }\nf()",
+            "a closure cannot capture `tx`",
+        ),
+        (
+            "match Some(begin()) { Some(_) => 1, None => 0 }",
+            "`_` drops a linear `Tx`",
+        ),
+        (
+            "let o = Some(begin())\nif o.is_some() { 1 } else { 0 }",
+            "a linear value cannot go through 'is_some'",
+        ),
+    ] {
+        let e = with(body);
+        assert!(e.contains(error), "{body}: {e}");
+    }
+    let e = compile_err("linear struct Tx { id: Int }\nstruct Holder { tx: Tx }\n");
+    assert!(
+        e.contains("'Holder' holds a linear `Tx`, so it must be linear too"),
+        "{e}"
+    );
+}

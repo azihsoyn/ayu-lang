@@ -3423,7 +3423,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0004 | `needless-var` | a `var` that is never assigned after its declaration | `var` → `let` |
   | L0005 | `unused-capability` | a capability in `with` that the body never uses | drop it from `with` |
   | L0006 | `n-plus-one` | a call that uses `Net`, made for each element of a collection | |
-  | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or `s = s + ...` on a `String` | |
+  | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, `s = s + ...` on a `String`, or going through a `List` or `Bytes` that the loop itself makes longer (`find`, `filter`, `map`, `reverse`, `join`, `slice`) | |
   | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
   | L0009 | `unsafe-sql` | SQL made from text (`std/db`, §13.6): each call of `db.unsafe_sql`, which stays only with an `@allow(unsafe_sql)` that says where the text comes from | |
   | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
@@ -3463,7 +3463,14 @@ test "reads config" with Fs {          // tests declare their capabilities too
   connection or serving one request per iteration is what they are for. Types say which
   operations take linear time: `quadratic-loop` reports `get(i)`, `len()` and `append` on
   a `List` and `s = s + ...` on a `String` inside any loop, and suggests an `Array`, a
-  `len()` computed once, `Cons` with one `reverse()`, or `join`. These are hints, not
+  `len()` computed once, `Cons` with one `reverse()`, or `join`. It also reports work on what the loop itself makes
+  longer, whatever the loop is over: a variable that is set to something made from itself
+  (`fields = Cons(f, fields)`, `out = out.push(c)`) grows with the turns, so
+  `fields.find(...)` to refuse a key written twice, `seen.reverse()`, or
+  `out = out.slice(0, n)` in the same loop takes quadratic time; the fix is a `Map`
+  beside the list, or doing it once after the loop. (This is how `std/yaml` and
+  `std/toml` once took seconds for a file of a few thousand keys.) What is under a
+  `return` runs once and is not reported. These are hints, not
   proofs (a loop may run only a few times), so they warn, and `@allow` keeps a case that
   is known to be small, with a comment saying why. `ayu run --profile` measures each
   finding in the run and reports the ones that actually cost (§12.7).

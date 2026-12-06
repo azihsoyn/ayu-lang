@@ -36,18 +36,20 @@ pub fn main() with Env, Fs, Stdio {
 fn document(list: String, title: String, version: String) -> Result[json.Value, json.Error] {
   let read = json.parse(list)?
   let types = fields(read, "types")
-  var paths: List[(String, List[(String, json.Value)])] = Nil
+  // The methods of each path (the last first), and the paths in the order
+  // they are first met (the last first).
+  var methods: Map[String, List[(String, json.Value)]] = Map.new()
+  var met: List[String] = Nil
   for e in items(read, "endpoints") {
     let path = braced(text(e, "path"))
     let method = (lower(text(e, "method")), operation(e, types))
-    paths = if paths.find(fn(p: (String, List[(String, json.Value)])) -> Bool { p.0 == path }).is_none() {
-      Cons((path, [method]), paths)
-    } else {
-      paths.map(fn(p: (String, List[(String, json.Value)])) -> (String, List[(String, json.Value)]) {
-        if p.0 == path { (p.0, p.1.append(method)) } else { p }
-      })
+    if methods.get(path).is_none() {
+      met = Cons(path, met)
     }
+    methods = methods.insert(path, Cons(method, methods.get_or(path, Nil)))
   }
+  let by_path = methods
+  let paths = met.map(fn(path: String) -> (String, List[(String, json.Value)]) { (path, by_path.get_or(path, Nil).reverse()) })
   var schemas: List[(String, json.Value)] = Nil
   for t in types {
     // (One with type parameters has no schema of its own.)

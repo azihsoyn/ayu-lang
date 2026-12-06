@@ -502,6 +502,7 @@ impl Cx<'_> {
                 };
                 self.performance(f, cond, inner, out);
                 self.performance(f, body, inner, out);
+                self.accumulated(f, body, out);
                 return;
             }
             TExprKind::ForChan { chan, body, .. } => {
@@ -512,6 +513,7 @@ impl Cx<'_> {
                     Loop::While
                 };
                 self.performance(f, body, inner, out);
+                self.accumulated(f, body, out);
                 return;
             }
             TExprKind::Call(callee, args) => {
@@ -551,6 +553,77 @@ impl Cx<'_> {
             _ => {}
         }
         for_each_child_ref(e, &mut |c| self.performance(f, c, in_loop, out));
+    }
+
+    /// Linear work on what the loop itself makes longer: `body` is a loop's.
+    /// A variable that is set to something made from itself (`xs = Cons(x,
+    /// xs)`, `out = out.push(c)`) grows with the turns of the loop, so going
+    /// through all of it on each turn takes quadratic time, whatever the
+    /// loop is over. What is under a `return` runs once, and is left alone.
+    fn accumulated(&self, f: &TFunc, body: &TExpr, out: &mut Vec<Finding>) {
+        let is = |e: &TExpr, i: u32| matches!(e.kind, TExprKind::Local(j) | TExprKind::Move(j) if j == i);
+        let mut grown = Vec::new();
+        each(body, &mut |e| {
+            if let TExprKind::SetLocal(i, v) = &e.kind {
+                let mut itself = false;
+                each(v, &mut |c| itself |= is(c, *i));
+                if itself && !is(v, *i) && !grown.contains(i) {
+                    grown.push(*i);
+                }
+            }
+        });
+        if grown.is_empty() {
+            return;
+        }
+        fn walk<'a>(e: &'a TExpr, found: &mut dyn FnMut(&'a TExpr)) {
+            if matches!(e.kind, TExprKind::Return(_)) {
+                return;
+            }
+            found(e);
+            for_each_child_ref(e, &mut |c| walk(c, found));
+        }
+        walk(body, &mut |e| {
+            let TExprKind::Call(Callee::Func(gi), args) = &e.kind else {
+                return;
+            };
+            let g = &self.prog.funcs[*gi];
+            let Some(&i) = grown
+                .iter()
+                .find(|i| g.prelude && args.first().is_some_and(|a| is(a, **i)))
+            else {
+                return;
+            };
+            let name = match f.local_names.get(i as usize) {
+                Some((Some(n), _, _)) if !n.starts_with('?') => n.as_str(),
+                _ => return,
+            };
+            let message = match base(&g.name) {
+                "list_find" => format!(
+                    "`find` walks '{name}', which this loop makes longer, so the loop takes quadratic time; keep what is looked for in a Map beside it (`seen.get(key)`)"
+                ),
+                method @ ("list_filter" | "list_map" | "list_reverse" | "list_join"
+                | "list_fold" | "list_to_array" | "list_zip" | "list_enumerate") => {
+                    let method = method.trim_start_matches("list_");
+                    format!(
+                        "`{method}` goes through all of '{name}', which this loop makes longer, so the loop takes quadratic time; do it once after the loop, or keep what is needed in a Map"
+                    )
+                }
+                "bytes_slice" | "bytes_to_list" => format!(
+                    "this copies '{name}', which this loop makes longer, so the loop takes quadratic time; keep apart what may be cut off until it is known, or cut once after the loop"
+                ),
+                _ => return,
+            };
+            out.extend(
+                self.finding(f, QUADRATIC_LOOP, e.span, message, None)
+                    .map(|mut x| {
+                        x.watch = Some(Watch {
+                            func: base(&f.name).to_string(),
+                            callee: Some(base(&g.name).to_string()),
+                        });
+                        x
+                    }),
+            );
+        });
     }
 
     /// What a call costs, when a rule has something to say about it: the

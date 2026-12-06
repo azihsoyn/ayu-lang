@@ -278,6 +278,9 @@ pub enum ExprKind {
   EStr(String)
   // `"a ${x} b"`: literal parts (as `EStr`) and expressions, in order.
   ETemplate(List[Expr])
+  // `t"a ${x} b"`, a template literal: the text around the holes (one more
+  // than the holes), and the holes.
+  ETemplateLit(List[String], List[Expr])
   EMethod(Expr, String, List[Expr])
   ESchool(Expr)
   ESpawn(String, List[Expr])

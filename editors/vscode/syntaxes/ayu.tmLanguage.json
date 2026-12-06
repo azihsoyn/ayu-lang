@@ -37,7 +37,7 @@
     },
     "strings": {
       "name": "string.quoted.double.ayu",
-      "begin": "\"",
+      "begin": "(\\bt)?\"",
       "beginCaptures": { "0": { "name": "punctuation.definition.string.begin.ayu" } },
       "end": "\"|$",
       "endCaptures": { "0": { "name": "punctuation.definition.string.end.ayu" } },

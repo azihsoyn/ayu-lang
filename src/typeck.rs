@@ -696,6 +696,26 @@ pub struct TFunc {
     /// provides. The function calls it in place of a body, between its
     /// `requires` and `ensures` checks.
     pub import: Option<(String, String)>,
+    /// The template literals in the body (and its closures'), as they were
+    /// before becoming calls of `from_template`: what `ayu check --db` will
+    /// need to prepare each one's text against a database.
+    pub templates: Vec<TemplateInfo>,
+}
+
+/// A template literal, `t"select ... ${id}"` (SPEC §4), as the type checker
+/// decided it. Codegen compiles the call it became; this keeps what the call
+/// no longer shows.
+#[derive(Debug, Clone)]
+pub struct TemplateInfo {
+    /// The text around the holes: one more than the holes.
+    pub pieces: Vec<String>,
+    /// Each hole's type.
+    pub holes: Vec<Ty>,
+    /// The type the literal makes, which implements `Template[P]`.
+    pub ty: Ty,
+    /// `P`: what each hole becomes.
+    pub part: Ty,
+    pub span: Span,
 }
 
 #[derive(Debug)]
@@ -2815,6 +2835,28 @@ pub const CLOSURE_ENV: u32 = 8;
 /// alone does not say which impl `x.hole()` means.
 type Decided = HashMap<(usize, Span, usize), Vec<Ty>>;
 
+/// A template literal checked in a body, whose type is decided once the
+/// body's types are known (see `FnChecker::check_templates`).
+struct PendingTemplate {
+    pieces: Vec<String>,
+    /// Each hole's type, and where it is.
+    holes: Vec<(Ty, Span)>,
+    /// The type it makes, and its `P`.
+    ty: Ty,
+    part: Ty,
+    span: Span,
+}
+
+/// The prelude's traits behind template literals: `Template` and its
+/// `from_template`, `Hole` and its `hole`.
+#[derive(Clone, Copy)]
+struct TemplateTraits {
+    template: usize,
+    from_template: usize,
+    hole: usize,
+    hole_fn: usize,
+}
+
 struct FnChecker<'g, 'a> {
     g: &'g Globals<'a>,
     types: &'g mut Types,
@@ -2851,6 +2893,8 @@ struct FnChecker<'g, 'a> {
     pending: Vec<(usize, Vec<Ty>, Span)>,
     /// The traits each of the function's type parameters implements.
     bounds: Vec<Vec<TraitApp>>,
+    /// The template literals in the body, in order.
+    templates: Vec<PendingTemplate>,
 }
 
 impl<'g, 'a> FnChecker<'g, 'a> {
@@ -2898,6 +2942,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             var_origins: Vec::new(),
             pending: Vec::new(),
             bounds: sig.bounds.clone(),
+            templates: Vec::new(),
         }
     }
 
@@ -3028,6 +3073,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             );
         }
         self.expect(self.cur.ret, &body, self.decl.body.span)?;
+        self.check_templates()?;
         // What the bounds of each call decide about generic traits'
         // arguments, now that the body's types are known (a later call may
         // decide what an earlier one needs), and before a type left open
@@ -3070,9 +3116,20 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 closure: true,
                 borrowed: Vec::new(),
                 import: None,
+                templates: Vec::new(),
             });
         }
         self.report_holes();
+        let templates = std::mem::take(&mut self.templates)
+            .into_iter()
+            .map(|t| TemplateInfo {
+                pieces: t.pieces,
+                holes: t.holes.iter().map(|(h, _)| self.zonk(*h)).collect(),
+                ty: self.zonk(t.ty),
+                part: self.zonk(t.part),
+                span: t.span,
+            })
+            .collect();
 
         let mut pending = Vec::new();
         for (fi, args, span) in std::mem::take(&mut self.pending) {
@@ -3184,6 +3241,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             closure: false,
             borrowed: Vec::new(),
             import: extern_module.map(|m| (m, self.decl.name.clone())),
+            templates,
         };
         Ok((func, closures, pending))
     }
@@ -3489,7 +3547,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             Ok(())
         } else {
             let (e, f) = (self.name(expected), self.name(expr.ty));
-            self.err(span, format!("type mismatch: expected {e}, found {f}"))
+            // Text where a template's type is expected (`let q: Sql = "..."`).
+            let template = self.template_traits().is_some_and(|tt| {
+                have == Types::STRING
+                    && Head::of(self.types, want)
+                        .is_some_and(|h| self.g.impls_of.contains_key(&(tt.template, h)))
+            });
+            let hint = if template {
+                format!("; a {e} is made by a t\"...\" literal, never from a String")
+            } else {
+                String::new()
+            };
+            self.err(
+                span,
+                format!("type mismatch: expected {e}, found {f}{hint}"),
+            )
         }
     }
 
@@ -4673,6 +4745,244 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         })
     }
 
+    // ------------------------------------------------------ template literals
+
+    /// The traits `Template` and `Hole`: the prelude's, or a program's own
+    /// of those names (which replace them, as any name of the prelude), if
+    /// they have the prelude's shape.
+    fn template_traits(&self) -> Option<TemplateTraits> {
+        let of = |name: &str, method: &str, params: usize| {
+            let ti = *self.g.trait_names.get(name)?;
+            let (_, fi) = *self.g.traits[ti]
+                .methods
+                .iter()
+                .find(|(m, _)| m == method)?;
+            (self.g.traits[ti].generics.len() == 1 && self.g.sigs[fi].params.len() == params)
+                .then_some((ti, fi))
+        };
+        let (template, from_template) = of("Template", "from_template", 2)?;
+        let (hole, hole_fn) = of("Hole", "hole", 1)?;
+        Some(TemplateTraits {
+            template,
+            from_template,
+            hole,
+            hole_fn,
+        })
+    }
+
+    /// Whether `fi` is the prelude's `from_template`, or an impl's.
+    fn is_from_template(&self, fi: usize) -> bool {
+        let Some(tt) = self.template_traits() else {
+            return false;
+        };
+        fi == tt.from_template
+            || self
+                .g
+                .impls
+                .iter()
+                .any(|i| i.trait_ == tt.template && i.methods.iter().any(|(_, f)| *f == fi))
+    }
+
+    /// Whether the function being checked is in an `impl Template[...]`
+    /// block, which may call `from_template` itself.
+    fn in_template_impl(&self) -> bool {
+        let Some(tt) = self.template_traits() else {
+            return false;
+        };
+        let block = |fi: usize| self.g.sigs[fi].decl.owner.as_ref().map(|o| o.impl_span);
+        let mine = block(self.fi);
+        self.g.impls.iter().any(|i| {
+            i.trait_ == tt.template
+                && i.methods
+                    .iter()
+                    .any(|(_, f)| *f == self.fi || (mine.is_some() && block(*f) == mine))
+        })
+    }
+
+    /// `t"a ${x} b"`: `R.from_template(["a ", " b"], [x.hole()])`, where `R`
+    /// is the type expected here. `R` is not known yet (an annotation, a
+    /// parameter or what the body does with the value decides it), so the
+    /// calls go through the traits' own functions, and `check_templates`
+    /// decides which impls they mean once the body is checked. The holes are
+    /// evaluated left to right.
+    fn template_lit(
+        &mut self,
+        pieces: &[String],
+        holes: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let Some(tt) = self.template_traits() else {
+            return self.err(
+                span,
+                "a t\"...\" literal needs the prelude's traits Template and Hole, but this program defines a trait of one of those names in another shape; rename it",
+            );
+        };
+        let targs = self.type_args(tt.from_template, span);
+        let (ty, part) = (targs[0], targs[1]);
+        let mut parts = Vec::with_capacity(holes.len());
+        let mut hole_tys = Vec::with_capacity(holes.len());
+        for h in holes {
+            let x = self.expr(h)?;
+            hole_tys.push((x.ty, h.span));
+            // Not `push_call`: what a hole becomes is decided by `R`, not by
+            // the impls its type happens to have.
+            self.pending.push((tt.hole_fn, vec![x.ty, part], h.span));
+            parts.push(TExpr {
+                kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), vec![x]),
+                ty: part,
+                span: h.span,
+            });
+        }
+        let texts = pieces
+            .iter()
+            .map(|p| TExpr {
+                kind: TExprKind::Str(p.clone()),
+                ty: Types::STRING,
+                span,
+            })
+            .collect();
+        let texts = self.list_of(tt.from_template, texts, Types::STRING, span);
+        let parts = self.list_of(tt.from_template, parts, part, span);
+        self.pending.push((tt.from_template, targs, span));
+        self.templates.push(PendingTemplate {
+            pieces: pieces.to_vec(),
+            holes: hole_tys,
+            ty,
+            part,
+            span,
+        });
+        Ok(TExpr {
+            kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), vec![texts, parts]),
+            ty,
+            span,
+        })
+    }
+
+    /// `[a, b, c]` of `items`, with the prelude's `List` (the one the first
+    /// parameter of `fi` is).
+    fn list_of(&mut self, fi: usize, items: Vec<TExpr>, elem: Ty, span: Span) -> TExpr {
+        let TyKind::Adt(list, _) = *self.types.kind(self.g.sigs[fi].params[0]) else {
+            unreachable!("from_template takes a List")
+        };
+        let AdtKind::Enum { variants } = &self.g.adts[list].kind else {
+            unreachable!("List is an enum")
+        };
+        let tag = |name: &str| {
+            variants
+                .iter()
+                .position(|v| prelude_name(&v.name) == name)
+                .expect("List's constructors") as i32
+        };
+        let (cons, nil) = (tag("Cons"), tag("Nil"));
+        let ty = self.types.intern(TyKind::Adt(list, vec![elem]));
+        let tmp = self.new_local(ty, None, span);
+        let mut out = TExpr {
+            kind: TExprKind::Alloc {
+                tmp,
+                tag: Some(nil),
+                fields: Vec::new(),
+            },
+            ty,
+            span,
+        };
+        for item in items.into_iter().rev() {
+            let tmp = self.new_local(ty, None, span);
+            out = TExpr {
+                kind: TExprKind::Alloc {
+                    tmp,
+                    tag: Some(cons),
+                    fields: vec![item, out],
+                },
+                ty,
+                span,
+            };
+        }
+        out
+    }
+
+    /// Decides each template literal's type, now that the body is checked:
+    /// it must implement `Template[P]` for one `P`, and each hole's type
+    /// `Hole[P]`.
+    fn check_templates(&mut self) -> Result<(), CompileError> {
+        let Some(tt) = self.template_traits() else {
+            return Ok(());
+        };
+        for k in 0..self.templates.len() {
+            let (ty, part, span) = {
+                let t = &self.templates[k];
+                (t.ty, t.part, t.span)
+            };
+            let ty = self.zonk(ty);
+            let n = self.name(ty);
+            match self.types.kind(ty) {
+                TyKind::Var(_) => {
+                    return self.err(
+                        span,
+                        "cannot tell which type this t\"...\" literal makes; add a type annotation, such as `let q: Sql = t\"...\"`, or use it where a type is expected",
+                    );
+                }
+                TyKind::Str => {
+                    return self.err(
+                        span,
+                        "a t\"...\" literal makes a value of a type that implements Template, not a String; for text use \"...\"",
+                    );
+                }
+                _ => {}
+            }
+            match self.fit(ty, tt.template, &[part]) {
+                Fit::One | Fit::Unknown => {}
+                Fit::No => {
+                    let hint = if matches!(self.types.kind(ty), TyKind::Param(_)) {
+                        format!(
+                            "add the bound to this function's type parameter: `[{n}: Template[P], P]`"
+                        )
+                    } else {
+                        format!("add `impl Template[P] for {n} {{ ... }}`, or use \"...\" for text")
+                    };
+                    return self.err(
+                        span,
+                        format!(
+                            "type {n} does not implement trait 'Template', which a t\"...\" literal makes a value of; {hint}"
+                        ),
+                    );
+                }
+                Fit::Many(ways) => {
+                    let listed: Vec<String> = ways.iter().map(|(w, _)| format!("'{w}'")).collect();
+                    return self.err(
+                        span,
+                        format!(
+                            "type {n} implements trait 'Template' more than one way ({}); a t\"...\" literal needs exactly one, which decides what its holes become",
+                            listed.join(", ")
+                        ),
+                    );
+                }
+            }
+            let part = self.zonk(part);
+            for (hty, hspan) in self.templates[k].holes.clone() {
+                let fit = self.fit(hty, tt.hole, &[part]);
+                if matches!(fit, Fit::One | Fit::Unknown) {
+                    continue;
+                }
+                let hty = self.zonk(hty);
+                let h = self.name(hty);
+                let p = self.name(part);
+                let why = format!(
+                    "type {h} does not implement trait 'Hole[{p}]', which a hole of a t\"...\" literal of type {n} needs"
+                );
+                if let Some(hint) = self.secret_hint(hty) {
+                    return self.err(hspan, format!("{why}: {hint}"));
+                }
+                let hint = if matches!(self.types.kind(hty), TyKind::Param(_)) {
+                    format!("add the bound to this function's type parameter: `[{h}: Hole[{p}]]`")
+                } else {
+                    format!("add `impl Hole[{p}] for {h} {{ ... }}`")
+                };
+                return self.err(hspan, format!("{why}; {hint}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a comparison of values of type `ty` goes through a trait
     /// (`Ord`): it is not a number or a character.
     fn by_trait(&mut self, ty: Ty) -> bool {
@@ -5196,6 +5506,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     None => (TExprKind::Str(String::new()), Types::STRING),
                 }
             }
+            ExprKind::TemplateLit(pieces, holes) => return self.template_lit(pieces, holes, span),
             ExprKind::Unit => (TExprKind::Unit, Types::UNIT),
             ExprKind::Var(name) => match self.find_var(name, span)? {
                 Some(v) => (TExprKind::Local(v.index), v.ty),
@@ -5424,6 +5735,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     && none.is_empty()
                     && let Some((fi, on)) = self.assoc_fn(type_name, method) =>
             {
+                if self.is_from_template(fi) && !self.in_template_impl() {
+                    return self.err(
+                        span,
+                        "a Template value is made only by a t\"...\" literal, so that its text is what the program wrote; to build one from a String, use the package's own escape hatch (such as `db.unsafe_sql`)",
+                    );
+                }
                 let mut targs: Vec<Ty> = (0..self.g.sigs[fi].decl.generics.len())
                     .map(|_| self.fresh())
                     .collect();

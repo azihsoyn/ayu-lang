@@ -1,0 +1,72 @@
+// Template literals
+//
+// `"... ${x}"` makes a String. Text made from values is how SQL injection
+// happens: `"select * from users where name = '${name}'"` lets a name end
+// the quote and add SQL of its own.
+//
+// A template literal, `t"..."`, keeps the text apart from the values. It is
+// not a String: it is a value of the type expected where it stands, here
+// `Sql`, which says what to do with them by implementing two traits:
+//
+// - `Template[P]` makes the value from the text around the holes and from
+//   the holes, each turned into a `P`.
+// - `Hole[P]` turns a value into a `P`: an `Int` becomes a parameter, a
+//   `Sql` is spliced in, and a `Bool` has no impl, so it cannot be a hole.
+//
+// `t"..."` never turns into a String, or a String into an `Sql`: only a
+// literal makes one (calling `from_template` yourself is an error), so the
+// text of every query is text the program wrote. Try passing `"select 1"` to
+// `show`, or putting `${true}` in a hole.
+
+enum Part {
+  Text(String)
+  Value(Int)
+}
+
+struct Sql { text: String, values: List[Int] }
+
+impl Template[Part] for Sql {
+  // `pieces` is always one longer than `parts`: the text before each hole,
+  // and the text after the last.
+  fn from_template(pieces: List[String], parts: List[Part]) -> Sql {
+    let shown = parts.map(fn(p: Part) -> String {
+      match p {
+        Text(s) => s,
+        Value(_) => "?",
+      }
+    })
+    let text = pieces.zip(shown.append("")).map(fn(pair: (String, String)) -> String { pair.0 + pair.1 }).join("")
+    let values = parts.fold(Nil, fn(acc: List[Int], p: Part) -> List[Int] {
+      match p {
+        Value(n) => Cons(n, acc),
+        Text(_) => acc,
+      }
+    })
+    Sql { text: text, values: values.reverse() }
+  }
+}
+
+impl Hole[Part] for Int { fn hole(self) -> Part = Value(self) }
+impl Hole[Part] for Sql { fn hole(self) -> Part = Text(self.text) }
+
+fn show(q: Sql) with Stdio {
+  print("${q.text}  ${q.values}")
+}
+
+fn users(min_age: Int, active: Bool) -> Sql {
+  // The expected type decides what a literal makes: here the annotation.
+  let only: Sql = if active { t" and active" } else { t"" }
+  t"select name from users where age >= ${min_age}${only}"
+}
+
+pub fn main() with Stdio {
+  show(users(20, true))
+  show(users(65, false))
+  show(t"select count(*) from users")
+}
+
+test "a value is a parameter, never text" {
+  let q = users(18, false)
+  assert_eq(q.text, "select name from users where age >= ?")
+  assert_eq(q.values, [18])
+}

@@ -1671,6 +1671,39 @@ impl Parser<'_> {
                 }
                 ExprKind::Template(parts)
             }
+            // `t"a ${x} b"`: the text between the holes, and the holes.
+            Tok::TemplateMark => {
+                self.bump();
+                let mut pieces = Vec::new();
+                let mut holes = Vec::new();
+                match self.bump().tok {
+                    Tok::Str(text) => pieces.push(text),
+                    Tok::StrStart(text) => {
+                        pieces.push(text);
+                        loop {
+                            let saved = std::mem::replace(&mut self.no_struct, false);
+                            holes.push(self.expr()?);
+                            self.no_struct = saved;
+                            let at = self.span();
+                            match self.bump().tok {
+                                Tok::StrMid(text) => pieces.push(text),
+                                Tok::StrEnd(text) => {
+                                    pieces.push(text);
+                                    break;
+                                }
+                                _ => {
+                                    return Err(CompileError::new(
+                                        at,
+                                        "expected '}' to end the interpolated expression",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    _ => unreachable!("the lexer marks `t` only before a string"),
+                }
+                ExprKind::TemplateLit(pieces, holes)
+            }
             Tok::False => {
                 self.bump();
                 ExprKind::Bool(false)

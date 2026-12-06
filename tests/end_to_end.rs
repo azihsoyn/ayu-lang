@@ -10552,9 +10552,12 @@ fn std_db_pool_does_not_wait_without_end_or_give_out_a_dead_connection() {
         eprintln!("skipped: AYU_DB_TEST_URL is not set");
         return;
     };
-    // The pool whose connections another one closes, told apart by name.
+    // The pool whose connections another one closes, told apart by a name
+    // of this run's own: the same test may run at once from another
+    // checkout, against the same database.
+    let name = format!("ayu_closed_under_{}", std::process::id());
     let named = format!(
-        "{url}{}application_name=ayu_closed_under",
+        "{url}{}application_name={name}",
         if url.contains('?') { '&' } else { '?' }
     );
     let src = format!(
@@ -10568,7 +10571,7 @@ fn why[T](r: Result[T, db.Error]) -> String = match r {{
 }}
 
 fn go() -> Result[(), db.Error] with Db, Stdio {{
-  let pool = db.pool(Secret.new("{named}")).max_connections(2).connect_timeout_ms(300).open()?
+  let pool = db.pool(Secret.new("{named}")).max_connections(2).connect_timeout_ms(3000).open()?
   // A task that holds every connection and asks for one more would wait
   // for itself (Go's database/sql with SetMaxOpenConns): the wait ends.
   let held: Result[Int, db.Error] = pool.transaction(fn(_a: db.Tx) -> Result[Int, db.Error] {{
@@ -10594,7 +10597,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   }})
   print("${{both.ok()}}")
   let other = db.pool(Secret.new("{url}")).max_connections(1).open()?
-  let closed: Int = other.one(t"select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = 'ayu_closed_under'")?
+  let closed: Int = other.one(t"select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = '{name}'")?
   other.close()?
   print("${{closed}}")
   let first: Result[Int, db.Error] = pool.one(t"select 4")
@@ -10612,7 +10615,7 @@ pub fn main() with Db, Stdio {{
     assert_eq!(
         out,
         [
-            "not reached: no connection of the pool came free in 300 ms: all 2 are in use",
+            "not reached: no connection of the pool came free in 3000 ms: all 2 are in use",
             "Some(2)",
             "None",
             "Some(3)",

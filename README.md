@@ -10,6 +10,9 @@
 A functional, verification-oriented programming language that compiles to WebAssembly, with
 Go-style concurrency on Wasm threads.
 
+Built for enterprise SaaS: API contracts, settings, secrets and personal data are types, so
+the mistakes that reach production logs and customers are compile errors.
+
 **About the name.** *Ayu* (鮎) is the sweetfish, a favorite of Japanese river anglers. Its
 kanji combines 魚 ("fish") and 占 ("divination"). Legend says Empress Jingū cast a line and
 read the outcome of a coming campaign from whether an ayu took the hook. Ayu aims to do the
@@ -258,7 +261,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Patterns | `_`, bindings, integer, boolean and string literals (`"/about" => ...`), nested constructors, tuples, guards (`if cond`). Matches must be exhaustive, and the error names a value no arm matches (`not covered: (true, false)`) |
 | Tuples | `(Int, String)`, `(1, "a")`, `t.0`, `let (q, r) = divmod(17, 5)`, `match (a, b) { (0, _) => ... }`, and as parameters: `fn((name, _): (String, Int)) -> Bool { ... }`; up to six elements. They compare element by element and print as `(1, a)` |
 | Linear types | `linear struct Tx { ... }`: each value must be used exactly once. Not committing a transaction, using it twice, or using it in one branch and not the other is a compile error; reading a field is not a use, and only the type's own methods may end one |
-| Secrets | `Secret.new(token)` wraps a value that must not be shown; it has no `Show` and no `Json`, so printing it, interpolating it or deriving `Show` for a type holding it is a type error. `s.expose()` takes the value out where it is needed. `PII.new(email)` is for personal data: it shows as `***`, so a struct holding it still `derives Show` |
+| Secrets | `Secret.new(token)` wraps a value that must not be shown; it has no `Show` and no `ToJson`, so printing it, putting it in a response, interpolating it or deriving `Show` for a type holding it is a type error. `s.expose()` takes the value out where it is needed. `PII.new(email)` is for personal data: it shows as `***`, so a struct holding it still `derives Show`. `std/json` reads both (a request's `password: Secret[String]`, a setting from the environment) and writes only `PII`, and an error of reading them does not quote the value |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-` |
 | Pipes | `x \|> f(a)` is `f(x, a)`, and `x \|> f` is `f(x)`, with the lowest precedence. A line that starts with `\|>` or `.method(...)` continues the line before |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |

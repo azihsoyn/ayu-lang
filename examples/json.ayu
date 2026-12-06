@@ -223,6 +223,30 @@ test "bytes, as they come from the network" {
   assert_eq(why(bad), "1:2: the string is not UTF-8")
 }
 
+// Personal data (`PII`) is read and written as what it holds, and shows as
+// `***`. A `Secret` is only read: `Login` derives `FromJson`, has no
+// `ToJson`, and so cannot be written, into a response or anywhere.
+struct Customer derives Json, Show {
+  id: Int
+  email: PII[String]
+}
+
+struct Login derives FromJson {
+  email: PII[String]
+  password: Secret[String]
+}
+
+test "personal data and secrets" {
+  let read: Result[Customer, json.Error] = json.read("{\"id\": 3, \"email\": \"a@example.com\"}")
+  let customer = read.unwrap_or(Customer { id: 0, email: PII.new("") })
+  assert_eq("${customer}", "Customer { id: 3, email: *** }")
+  assert_eq(json.write(customer), "{\"id\":3,\"email\":\"a@example.com\"}")
+  assert_eq(customer.email.expose(), "a@example.com")
+  // An error does not say what was found in them: it may be logged.
+  let bad: Result[Login, json.Error] = json.read("{\"email\": \"a@example.com\", \"password\": 12345}")
+  assert_eq(bad.map(fn(l: Login) -> Int { l.password.expose().len() }), Err(json.Error { path: "password", message: "expected a String" }))
+}
+
 // A program's own types do not get in the package's way, whatever their
 // names: this one hides the prelude's `Range` (of `0..n`) in this file, and
 // the package goes on using the prelude's.

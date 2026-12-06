@@ -1158,6 +1158,38 @@ pub fn omit_nulls(fields: List[(String, Value)], names: List[String]) -> List[(S
 // Reads a JSON value as a `T`.
 pub fn from[T: FromJson](v: Value) -> Result[T, Error] = T.from_json(v)
 
+// ------------------------------------------------------- Secret and PII
+//
+// A `Secret[T]` is read as `T` is, and never written: it has no `ToJson`, so
+// a type that holds one derives `FromJson`, and a response cannot hold it. A
+// `PII[T]` is read and written as `T` is. An error of either does not say
+// what was found: `password: expected a String`, for the error may be logged.
+
+impl[T: FromJson] FromJson for Secret[T] {
+  fn from_json(v: Value) -> Result[Secret[T], Error] = match T.from_json(v) {
+    Ok(x) => Ok(Secret.new(x))
+    Err(e) => Err(unquoted(e))
+  }
+}
+
+impl[T: ToJson] ToJson for PII[T] {
+  fn to_json(self) -> Value = self.expose().to_json()
+}
+
+impl[T: FromJson] FromJson for PII[T] {
+  fn from_json(v: Value) -> Result[PII[T], Error] = match T.from_json(v) {
+    Ok(x) => Ok(PII.new(x))
+    Err(e) => Err(unquoted(e))
+  }
+}
+
+// An error without what was found: `expected an Int, found "x"` as
+// `expected an Int`.
+fn unquoted(e: Error) -> Error = match e.message.find(", found ") {
+  Some(i) => Error { path: e.path, message: e.message.slice(0, i) }
+  None => e
+}
+
 // What was found is named, not written out: it may be as long as the text.
 fn expected[T](what: String, found: Value) -> Result[T, Error] {
   let shown = match found {

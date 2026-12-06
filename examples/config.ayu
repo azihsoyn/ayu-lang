@@ -30,6 +30,14 @@ struct Database derives Eq, Show, Json {
   pool: Int
 }
 
+// A `Secret` is read and never shown or written, so the type derives only
+// `FromJson`: these settings cannot be printed, or sent in a response.
+struct Mail derives FromJson {
+  host: String
+  password: Secret[String]
+  sender: PII[String]
+}
+
 test "a variable is read as what its field takes" {
   assert_eq(describe(config.from([("PORT", "9000"), ("GREETING", "42"), ("VERBOSE", "true"), ("HOME", "/root")])), "42 on port 9000, verbosely")
   assert_eq(describe(config.from(Nil)), "hello on port 8080")
@@ -39,6 +47,12 @@ test "an error names the variable" {
   assert_eq(describe(config.from([("PORT", "http")])), "cannot start: PORT: expected an Int")
   let unset: Result[Database, json.Error] = config.from([("URL", "db://x")])
   assert_eq(unset.map_err(fn(e: json.Error) -> String { "${e}" }), Err("POOL: is not set"))
+}
+
+test "a secret is read, and not shown" {
+  let read: Result[Mail, json.Error] = config.from([("HOST", "mail.example"), ("PASSWORD", "12345"), ("SENDER", "me@mail.example")])
+  // Personal data shows as `***`; `expose()` takes a value out where it is used.
+  assert_eq(read.map(fn(m: Mail) -> String { "${m.host} ${m.sender} ${m.password.expose().len()}" }).unwrap_or("not read"), "mail.example *** 5")
 }
 
 test "a prefix chooses the variables" {

@@ -145,6 +145,13 @@ fn schema(shape: json.Value, bound: List[(String, json.Value)], types: List[(Str
     "list" => json.Object([("type", json.String("array")), ("items", schema(part(shape, "items"), bound, types, depth))])
     "option" => json.Object([("anyOf", json.Array([schema(part(shape, "of"), bound, types, depth), of_type("null")]))])
     "map" => json.Object([("type", json.String("object")), ("additionalProperties", schema(part(shape, "values"), bound, types, depth))])
+    // Personal data is what it holds. So is a secret, which is sent and never
+    // comes back.
+    "pii" => schema(part(shape, "of"), bound, types, depth)
+    "secret" => match schema(part(shape, "of"), bound, types, depth) {
+      json.Object(fields) => json.Object(Cons(("writeOnly", json.Bool(true)), fields))
+      other => other
+    }
     "param" => find(bound, text(shape, "name")).unwrap_or(json.Object(Nil))
     "ref" => {
       let name = text(shape, "name")
@@ -302,6 +309,9 @@ fn sample() -> String =
     "{\"name\": \"items\", \"type\": {\"kind\": \"list\", \"items\": {\"kind\": \"param\", \"name\": \"T\"}}, \"required\": true, \"omitted_when_none\": false}]},",
     "\"Book\": {\"kind\": \"object\", \"params\": [], \"strict\": false, \"fields\": [",
     "{\"name\": \"cover\", \"type\": {\"kind\": \"ref\", \"name\": \"Cover\", \"args\": []}, \"required\": true, \"omitted_when_none\": false}]},",
+    "\"Reader\": {\"kind\": \"object\", \"params\": [], \"strict\": false, \"fields\": [",
+    "{\"name\": \"email\", \"type\": {\"kind\": \"pii\", \"of\": {\"kind\": \"string\"}}, \"required\": true, \"omitted_when_none\": false},",
+    "{\"name\": \"card\", \"type\": {\"kind\": \"secret\", \"of\": {\"kind\": \"string\"}}, \"required\": true, \"omitted_when_none\": false}]},",
     "\"Cover\": {\"kind\": \"strings\", \"params\": [], \"values\": [\"hard\", \"soft\"]},",
     "\"Mark\": {\"kind\": \"tagged\", \"params\": [], \"cases\": [",
     "{\"type\": \"none\"},",
@@ -351,6 +361,11 @@ test "a body and what comes back are schemas" {
 test "the program's types are the components" {
   assert_eq(at(["components", "schemas", "Cover"]), "{\"type\":\"string\",\"enum\":[\"hard\",\"soft\"]}")
   assert_eq(at(["components", "schemas", "Page"]), "null")
+  // Personal data and a secret are what they hold; a secret is only sent.
+  assert_eq(
+    at(["components", "schemas", "Reader", "properties"]),
+    "{\"email\":{\"type\":\"string\"},\"card\":{\"writeOnly\":true,\"type\":\"string\"}}",
+  )
   assert_eq(
     at(["components", "schemas", "Mark", "oneOf"]),
     "[{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"none\"}},\"required\":[\"type\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"page\"},\"value\":{\"type\":\"integer\",\"format\":\"int64\"}},\"required\":[\"type\",\"value\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"span\"},\"value\":{\"type\":\"array\",\"prefixItems\":[{\"type\":\"integer\",\"format\":\"int64\"},{\"type\":\"integer\",\"format\":\"int64\"}],\"minItems\":2,\"maxItems\":2}},\"required\":[\"type\",\"value\"]}]",

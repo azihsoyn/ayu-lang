@@ -1644,6 +1644,17 @@ fn built(placed: List[(List[String], Value)]) -> Value {
   }))
 }
 
+// The path of the field `name` of what is at `path`, as an `Error` writes
+// it: `db.url`. What reads another format into a `Value` says where a value
+// is with it.
+pub fn path_field(path: String, name: String) -> String {
+  let part = key(name)
+  if path == "" || part.starts_with("[") { path + part } else { path + "." + part }
+}
+
+// The path of the item `index` of what is at `path`: `ids[2]`.
+pub fn path_item(path: String, index: Int) -> String = "${path}[${index}]"
+
 // A place as the path of an `Error` writes it: `db.url`.
 fn path_of(place: List[String]) -> String {
   var path = ""

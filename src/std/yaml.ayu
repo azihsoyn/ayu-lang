@@ -1,0 +1,1071 @@
+// std/yaml: reading YAML (SPEC §13.6).
+//
+//   import "std/yaml"
+//
+//   let settings: Settings = yaml.read(text)?      // the type says what to read
+//   let v: json.Value = yaml.parse(text)?          // or the value, as it is
+//
+// YAML is read as the value `std/json` reads JSON as, and a type is read
+// from it as from JSON: `derives FromJson` reads a type from YAML too.
+//
+// The type says what a value written without quotes is. `version: 1.10` is
+// the text `1.10` for a `String` field and a number for a `Float`, and
+// `country: NO` is text: the words of a `Bool` are `true` and `false` only.
+// Without a type (`yaml.parse`), a value is what YAML 1.2 says: `1.10` is a
+// number.
+//
+// It reads the YAML that settings are written in: mappings and sequences in
+// blocks and between brackets, the three kinds of string, `|` and `>`
+// blocks, comments. What it does not read is an error, never read as
+// something else: anchors and aliases (`&a`, `*a`), tags (`!!str`), keys
+// that are not text (`? [a, b]`), and a second document.
+//
+// Text that is not YAML is reported with its line and column, and not with
+// what is written there: settings may hold a secret.
+
+import "std/json"
+
+// How deep mappings and sequences may nest.
+fn max_depth() -> Int = 200
+
+// Reads YAML text as a `T`.
+pub fn read[T: json.FromJson](source: String) -> Result[T, json.Error] {
+  let d = document(source)?
+  read_document(d, fn(v: json.Value) -> Result[T, json.Error] { json.from(v) })
+}
+
+// Reads YAML text as a `json.Value`, each value written without quotes as
+// what YAML 1.2 says it is.
+pub fn parse(source: String) -> Result[json.Value, json.Error] {
+  let d = document(source)?
+  Ok(d.value)
+}
+
+// YAML that has been read, and not yet as a type: its value, and what each
+// number, `true` and `false` in it was written as.
+pub opaque struct Document {
+  value: json.Value
+  plain: List[Plain]
+}
+
+// A value written without quotes that is not text by itself.
+struct Plain {
+  // Where it is, as an error's path and as steps from the top.
+  path: String
+  steps: List[Step]
+  text: String
+}
+
+enum Step {
+  Field(String)
+  Item(Int)
+}
+
+// Reads `d` with `read`, which reads a value as a type: where it refuses a
+// number, `true` or `false` that was written without quotes, it is given
+// the text that was written instead. `yaml.read` is this with `json.from`;
+// `std/config` reads a file's settings so, the environment over them.
+pub fn read_document[T](d: Document, read: fn(json.Value) -> Result[T, json.Error]) -> Result[T, json.Error] {
+  var v = d.value
+  var left = d.plain
+  // (Each turn takes one value out of `left`.)
+  while true {
+    let why = match read(v) {
+      Ok(x) => return Ok(x)
+      Err(e) => e
+    }
+    match left.find(fn(p: Plain) -> Bool { p.path == why.path }) {
+      None => return Err(why)
+      Some(p) => {
+        v = swapped(v, p.steps, json.String(p.text))
+        let path = p.path
+        left = left.filter(fn(q: Plain) -> Bool { q.path != path })
+      }
+    }
+  }
+  read(v)
+}
+
+// `v` with `new` at `steps`.
+fn swapped(v: json.Value, steps: List[Step], new: json.Value) -> json.Value = match steps {
+  Nil => new
+  Cons(step, rest) => match step {
+    Field(name) => match v {
+      json.Object(fields) => json.Object(fields.map(fn(f: (String, json.Value)) -> (String, json.Value) {
+        if f.0 == name { (f.0, swapped(f.1, rest, new)) } else { f }
+      }))
+      _ => v
+    }
+    Item(index) => match v {
+      json.Array(items) => {
+        var out: List[json.Value] = Nil
+        var i = 0
+        for item in items {
+          out = Cons(if i == index { swapped(item, rest, new) } else { item }, out)
+          i = i + 1
+        }
+        json.Array(out.reverse())
+      }
+      _ => v
+    }
+  }
+}
+
+// Reads YAML text as a `Document`.
+pub fn document(source: String) -> Result[Document, json.Error] {
+  let b = source.to_bytes()
+  var i = content(b, 0)?
+  if byte(b, i) == 37 && col(b, i) == 0 {
+    return syntax(b, i, "a directive ('%') is not read")
+  }
+  if marker(b, i, 45) {
+    i = content(b, i + 3)?
+  }
+  var value = json.Null
+  var plain: List[Plain] = Nil
+  if i < b.len() && !marker(b, i, 45) && !marker(b, i, 46) {
+    let here = Here { path: "", steps: Nil, depth: 0 }
+    let p = node(b, i, -1, here, Nil, false)?
+    value = p.value
+    plain = p.plain
+    i = content(b, p.next)?
+  }
+  if marker(b, i, 46) {
+    i = content(b, i + 3)?
+    if i < b.len() {
+      return syntax(b, i, "text after the document's end")
+    }
+  }
+  if marker(b, i, 45) {
+    return syntax(b, i, "a second document is not read")
+  }
+  if i < b.len() {
+    return syntax(b, i, "expected a line that is indented as the lines before it")
+  }
+  Ok(Document { value: value, plain: plain })
+}
+
+// ---------------------------------------------------------------- the text
+
+// An error in the text at byte `at`, with its line and column.
+fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, json.Error] {
+  var line = 1
+  var column = 1
+  var i = 0
+  while i < at && i < b.len() {
+    let c = byte(b, i)
+    if c == 10 {
+      line = line + 1
+      column = 1
+    } else if c < 128 || c >= 192 {
+      // (The bytes 128 to 191 continue a character.)
+      column = column + 1
+    }
+    i = i + 1
+  }
+  Err(json.Error { path: "", message: "${line}:${column}: ${what}" })
+}
+
+// The byte at `i`, or -1 after the end.
+fn byte(b: Bytes, i: Int) -> Int = match b.get(i) {
+  Some(c) => c
+  None => -1
+}
+
+fn is_digit(c: Int) -> Bool = c >= 48 && c <= 57
+
+// A space or a tab.
+fn is_gap(c: Int) -> Bool = c == 32 || c == 9
+
+// A line's end, or the text's.
+fn is_break(c: Int) -> Bool = c == 10 || c == 13 || c == -1
+
+// How far `i` is from the start of its line, in bytes.
+fn col(b: Bytes, i: Int) -> Int {
+  var j = i
+  while j > 0 && byte(b, j - 1) != 10 {
+    j = j - 1
+  }
+  i - j
+}
+
+// Whether only spaces are between the start of its line and `i`.
+fn indents(b: Bytes, i: Int) -> Bool {
+  var j = i
+  while j > 0 && byte(b, j - 1) == 32 {
+    j = j - 1
+  }
+  j == 0 || byte(b, j - 1) == 10
+}
+
+// After the spaces and tabs from `from`.
+fn gap(b: Bytes, from: Int) -> Int {
+  var i = from
+  while is_gap(byte(b, i)) {
+    i = i + 1
+  }
+  i
+}
+
+// Whether `---` (`c` is 45) or `...` (46) is at `i`, at the start of a line.
+fn marker(b: Bytes, i: Int, c: Int) -> Bool =
+  byte(b, i) == c && byte(b, i + 1) == c && byte(b, i + 2) == c && (is_gap(byte(b, i + 3)) || is_break(byte(b, i + 3))) && col(b, i) == 0
+
+// Whether an item of a sequence starts at `i`: `- `.
+fn is_dash(b: Bytes, i: Int) -> Bool = byte(b, i) == 45 && (is_gap(byte(b, i + 1)) || is_break(byte(b, i + 1)))
+
+// The next of what is written from `from`: after spaces, comments and line
+// ends. A tab does not indent.
+fn content(b: Bytes, from: Int) -> Result[Int, json.Error] {
+  var i = from
+  while true {
+    let c = byte(b, i)
+    if c == 32 {
+      i = i + 1
+    } else if c == 9 {
+      if indents(b, i) {
+        // (A line of tabs alone is blank.)
+        if !is_break(byte(b, gap(b, i))) && byte(b, gap(b, i)) != 35 {
+          return syntax(b, i, "a tab cannot indent: write spaces")
+        }
+      }
+      i = i + 1
+    } else if c == 35 {
+      if i > from && !is_gap(byte(b, i - 1)) && byte(b, i - 1) != 10 {
+        return syntax(b, i, "a comment has a space before its '#'")
+      }
+      while !is_break(byte(b, i)) {
+        i = i + 1
+      }
+    } else if c == 10 || (c == 13 && byte(b, i + 1) == 10) {
+      i = i + 1
+    } else {
+      return Ok(i)
+    }
+  }
+  Ok(i)
+}
+
+// That the line has nothing more from `from` but a comment.
+fn line_done(b: Bytes, from: Int) -> Result[(), json.Error] {
+  let i = gap(b, from)
+  if is_break(byte(b, i)) || (byte(b, i) == 35 && i > from) {
+    Ok(())
+  } else {
+    syntax(b, i, "expected the end of the line")
+  }
+}
+
+// `b` from `from` to `to`, without the spaces and tabs at its ends.
+fn trimmed(b: Bytes, from: Int, to: Int) -> String {
+  var a = from
+  var z = to
+  while a < z && is_gap(byte(b, a)) {
+    a = a + 1
+  }
+  while z > a && is_gap(byte(b, z - 1)) {
+    z = z - 1
+  }
+  b.slice(a, z).decode_utf8().unwrap_or("")
+}
+
+fn newlines(n: Int) -> String {
+  var out = ""
+  var i = 0
+  while i < n {
+    out = out + "\n"
+    i = i + 1
+  }
+  out
+}
+
+// ---------------------------------------------------------------- nodes
+
+// Where a node is in the value.
+struct Here {
+  path: String
+  steps: List[Step]
+  depth: Int
+}
+
+fn field_of(h: Here, name: String) -> Here =
+  Here { path: json.path_field(h.path, name), steps: h.steps.append(Field(name)), depth: h.depth + 1 }
+
+fn item_of(h: Here, index: Int) -> Here =
+  Here { path: json.path_item(h.path, index), steps: h.steps.append(Item(index)), depth: h.depth + 1 }
+
+struct Parsed {
+  value: json.Value
+  // After the last of it.
+  next: Int
+  plain: List[Plain]
+}
+
+// The node at `p`, in what is indented by `n` (-1 at the top): a mapping, a
+// sequence or one value. `inline` is after a key on its line, where a
+// mapping or a sequence in blocks cannot start.
+fn node(b: Bytes, p: Int, n: Int, here: Here, plain: List[Plain], inline: Bool) -> Result[Parsed, json.Error] {
+  if here.depth > max_depth() {
+    return syntax(b, p, "nested deeper than ${max_depth()} levels")
+  }
+  let c = byte(b, p)
+  if is_dash(b, p) {
+    if inline {
+      return syntax(b, p, "a sequence starts on a line of its own")
+    }
+    return sequence(b, p, col(b, p), here, plain)
+  }
+  if c == 91 || c == 123 {
+    let f = flow(b, p, here, plain)?
+    line_done(b, f.next)?
+    return Ok(f)
+  }
+  if c == 34 || c == 39 {
+    let s = quoted(b, p)?
+    let after = gap(b, s.next)
+    if byte(b, after) == 58 && (is_gap(byte(b, after + 1)) || is_break(byte(b, after + 1))) {
+      if inline {
+        return syntax(b, p, "a mapping in a mapping starts on a line of its own")
+      }
+      return mapping(b, p, col(b, p), here, plain)
+    }
+    line_done(b, s.next)?
+    return Ok(Parsed { value: json.String(s.text), next: s.next, plain: plain })
+  }
+  if c == 124 || c == 62 {
+    let s = block(b, p, n)?
+    return Ok(Parsed { value: json.String(s.text), next: s.next, plain: plain })
+  }
+  refused(b, p)?
+  if key_end(b, p) >= 0 {
+    if inline {
+      return syntax(b, p, "a mapping in a mapping starts on a line of its own")
+    }
+    return mapping(b, p, col(b, p), here, plain)
+  }
+  let s = scalar(b, p, n)?
+  Ok(resolved(s, here, plain))
+}
+
+// An error for what is not read, if it starts at `p`.
+fn refused(b: Bytes, p: Int) -> Result[(), json.Error] {
+  let c = byte(b, p)
+  if c == 38 {
+    return syntax(b, p, "an anchor ('&') is not read yet")
+  }
+  if c == 42 {
+    return syntax(b, p, "an alias ('*') is not read yet")
+  }
+  if c == 33 {
+    return syntax(b, p, "a tag ('!') is not read")
+  }
+  if c == 63 && (is_gap(byte(b, p + 1)) || is_break(byte(b, p + 1))) {
+    return syntax(b, p, "a key written with '?' is not read")
+  }
+  if c == 37 || c == 64 || c == 96 || c == 44 || c == 93 || c == 125 {
+    return syntax(b, p, "a value does not start so: write it in quotes")
+  }
+  if c == 58 && (is_gap(byte(b, p + 1)) || is_break(byte(b, p + 1))) {
+    return syntax(b, p, "expected a key before ':'")
+  }
+  Ok(())
+}
+
+// A value written without quotes as what YAML 1.2 says it is, and noted in
+// `plain` if a type may say otherwise.
+fn resolved(s: Text, here: Here, plain: List[Plain]) -> Parsed {
+  let v = resolve(s.text)
+  let noted = match v {
+    json.Bool(_) => true
+    json.Int(_) => true
+    json.Float(_) => true
+    _ => false
+  }
+  Parsed {
+    value: v,
+    next: s.next,
+    plain: if noted { Cons(Plain { path: here.path, steps: here.steps, text: s.text }, plain) } else { plain },
+  }
+}
+
+// ---------------------------------------------------------------- blocks
+
+struct Key {
+  name: String
+  // After its ':'.
+  next: Int
+}
+
+// Where the ':' of a key written without quotes at `p` is, or -1 if the
+// line has none: a ':' with a space or the line's end after it.
+fn key_end(b: Bytes, p: Int) -> Int {
+  var i = p
+  while !is_break(byte(b, i)) {
+    let c = byte(b, i)
+    if c == 58 && (is_gap(byte(b, i + 1)) || is_break(byte(b, i + 1))) {
+      return i
+    }
+    if c == 35 && i > p && is_gap(byte(b, i - 1)) {
+      return -1
+    }
+    i = i + 1
+  }
+  - 1
+}
+
+// The key at `p`.
+fn key_at(b: Bytes, p: Int) -> Result[Key, json.Error] {
+  let c = byte(b, p)
+  if c == 34 || c == 39 {
+    let s = quoted(b, p)?
+    let after = gap(b, s.next)
+    if byte(b, after) != 58 || !(is_gap(byte(b, after + 1)) || is_break(byte(b, after + 1))) {
+      return syntax(b, after, "expected ':' after a key")
+    }
+    return Ok(Key { name: s.text, next: after + 1 })
+  }
+  if is_dash(b, p) {
+    return syntax(b, p, "an item of a sequence among the keys of a mapping")
+  }
+  refused(b, p)?
+  let end = key_end(b, p)
+  if end < 0 {
+    return syntax(b, p, "expected a key and ':'")
+  }
+  let name = trimmed(b, p, end)
+  if name == "<<" {
+    return syntax(b, p, "a merge key ('<<') is not read")
+  }
+  Ok(Key { name: name, next: end + 1 })
+}
+
+// A mapping in a block: its keys are at column `n`, the first at `start`.
+fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json.Error] {
+  var i = start
+  var fields: List[(String, json.Value)] = Nil
+  var noted = plain
+  while true {
+    let k = key_at(b, i)?
+    let name = k.name
+    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_some() {
+      return syntax(b, i, "the key is written twice in its mapping")
+    }
+    let inside = field_of(here, name)
+    let after = gap(b, k.next)
+    var v = Parsed { value: json.Null, next: after, plain: noted }
+    if is_break(byte(b, after)) || byte(b, after) == 35 {
+      // The value is on the lines below: indented more, or a sequence
+      // indented as the key is.
+      let m = content(b, after)?
+      if m < b.len() && !marker(b, m, 45) && !marker(b, m, 46) {
+        if col(b, m) > n {
+          v = node(b, m, n, inside, noted, false)?
+        } else if col(b, m) == n && is_dash(b, m) {
+          v = sequence(b, m, n, inside, noted)?
+        }
+      }
+    } else {
+      v = node(b, after, n, inside, noted, true)?
+    }
+    fields = Cons((name, v.value), fields)
+    noted = v.plain
+    let m = content(b, v.next)?
+    if m >= b.len() || marker(b, m, 45) || marker(b, m, 46) || col(b, m) < n {
+      return Ok(Parsed { value: json.Object(fields.reverse()), next: m, plain: noted })
+    }
+    if col(b, m) > n {
+      return syntax(b, m, "expected a line that is indented as the keys before it")
+    }
+    i = m
+  }
+  syntax(b, i, "expected a key and ':'")
+}
+
+// A sequence in a block: its `-` are at column `n`, the first at `start`.
+fn sequence(b: Bytes, start: Int, n: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json.Error] {
+  var i = start
+  var items: List[json.Value] = Nil
+  var count = 0
+  var noted = plain
+  while true {
+    let inside = item_of(here, count)
+    let after = gap(b, i + 1)
+    var v = Parsed { value: json.Null, next: after, plain: noted }
+    if is_break(byte(b, after)) || byte(b, after) == 35 {
+      let m = content(b, after)?
+      if m < b.len() && !marker(b, m, 45) && !marker(b, m, 46) && col(b, m) > n {
+        v = node(b, m, n, inside, noted, false)?
+      }
+    } else {
+      v = node(b, after, n, inside, noted, false)?
+    }
+    items = Cons(v.value, items)
+    count = count + 1
+    noted = v.plain
+    let m = content(b, v.next)?
+    if m >= b.len() || marker(b, m, 45) || marker(b, m, 46) || col(b, m) < n || (col(b, m) == n && !is_dash(b, m)) {
+      return Ok(Parsed { value: json.Array(items.reverse()), next: m, plain: noted })
+    }
+    if col(b, m) > n {
+      return syntax(b, m, "expected a line that is indented as the items before it")
+    }
+    i = m
+  }
+  syntax(b, i, "expected '-'")
+}
+
+// ---------------------------------------------------------------- scalars
+
+struct Text {
+  text: String
+  next: Int
+}
+
+// Where what is written without quotes ends on the line of `p`: before a
+// comment, and without the spaces at its end.
+fn plain_end(b: Bytes, p: Int) -> Int {
+  var i = p
+  while !is_break(byte(b, i)) && !(byte(b, i) == 35 && i > p && is_gap(byte(b, i - 1))) {
+    i = i + 1
+  }
+  while i > p && is_gap(byte(b, i - 1)) {
+    i = i - 1
+  }
+  i
+}
+
+// A value written without quotes at `p`. It goes on over the lines below
+// that are indented more than `n`: a line's end is a space, and an empty
+// line a line's end.
+fn scalar(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
+  var end = plain_end(b, p)
+  var text = b.slice(p, end).decode_utf8().unwrap_or("")
+  while true {
+    // (A comment ends it.)
+    if !is_break(byte(b, gap(b, end))) {
+      return Ok(Text { text: text, next: end })
+    }
+    // The next line that is not empty, and how many empty ones are before it.
+    var first = gap(b, end)
+    var empty = -1
+    while byte(b, first) == 10 || (byte(b, first) == 13 && byte(b, first + 1) == 10) {
+      first = gap(b, if byte(b, first) == 10 { first + 1 } else { first + 2 })
+      empty = empty + 1
+    }
+    if first >= b.len() || col(b, first) <= n || byte(b, first) == 35 || marker(b, first, 45) || marker(b, first, 46) {
+      return Ok(Text { text: text, next: end })
+    }
+    if key_end(b, first) >= 0 {
+      return syntax(b, first, "a key in the lines of a value: a mapping starts on a line of its own")
+    }
+    let stop = plain_end(b, first)
+    text = text + (if empty <= 0 { " " } else { newlines(empty) }) + b.slice(first, stop).decode_utf8().unwrap_or("")
+    end = stop
+  }
+  Ok(Text { text: text, next: end })
+}
+
+// What a value written without quotes is by YAML 1.2: `null` and `~`,
+// `true` and `false`, a number, or else text.
+fn resolve(text: String) -> json.Value {
+  if text == "" || text == "~" || text == "null" || text == "Null" || text == "NULL" {
+    return json.Null
+  }
+  if text == "true" || text == "True" || text == "TRUE" {
+    return json.Bool(true)
+  }
+  if text == "false" || text == "False" || text == "FALSE" {
+    return json.Bool(false)
+  }
+  if text == ".inf" || text == ".Inf" || text == ".INF" || text == "+.inf" || text == "+.Inf" || text == "+.INF" {
+    return json.Float(1.0 / 0.0)
+  }
+  if text == "-.inf" || text == "-.Inf" || text == "-.INF" {
+    return json.Float(-1.0 / 0.0)
+  }
+  if text == ".nan" || text == ".NaN" || text == ".NAN" {
+    return json.Float(0.0 / 0.0)
+  }
+  let t = text.to_bytes()
+  if byte(t, 0) == 48 && (byte(t, 1) == 120 || byte(t, 1) == 111) {
+    return match based(t, if byte(t, 1) == 120 { 16 } else { 8 }) {
+      Some(x) => json.Int(x)
+      None => json.String(text)
+    }
+  }
+  match number(t) {
+    Some(v) => v
+    None => json.String(text)
+  }
+}
+
+// What a digit of any base is worth, or -1.
+fn digit(c: Int) -> Int =
+  if is_digit(c) {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+
+// The number after `0x` or `0o`, if it is one that fits an `Int`.
+fn based(t: Bytes, base: Int) -> Option[Int] {
+  if t.len() < 3 {
+    return None
+  }
+  var x = 0
+  var i = 2
+  while i < t.len() {
+    let d = digit(byte(t, i))
+    if d < 0 || d >= base || x > (9223372036854775807 - d) / base {
+      return None
+    }
+    x = x * base + d
+    i = i + 1
+  }
+  Some(x)
+}
+
+// The number `t` is, if it is written as one: digits, with a sign, a
+// fraction and an exponent or without.
+fn number(t: Bytes) -> Option[json.Value] {
+  let negative = byte(t, 0) == 45
+  var i = if negative || byte(t, 0) == 43 { 1 } else { 0 }
+  let whole_from = i
+  while is_digit(byte(t, i)) {
+    i = i + 1
+  }
+  let whole_to = i
+  var fraction_from = i
+  var fraction_to = i
+  var dot = false
+  if byte(t, i) == 46 {
+    dot = true
+    i = i + 1
+    fraction_from = i
+    while is_digit(byte(t, i)) {
+      i = i + 1
+    }
+    fraction_to = i
+  }
+  if whole_to == whole_from && fraction_to == fraction_from {
+    return None
+  }
+  let exponent_from = i
+  if byte(t, i) == 101 || byte(t, i) == 69 {
+    i = i + 1
+    if byte(t, i) == 43 || byte(t, i) == 45 {
+      i = i + 1
+    }
+    if !is_digit(byte(t, i)) {
+      return None
+    }
+    while is_digit(byte(t, i)) {
+      i = i + 1
+    }
+  }
+  if i != t.len() {
+    return None
+  }
+  // The same number as JSON writes one: no `+`, no zeros before it, and a
+  // digit on each side of the `.`.
+  var from = whole_from
+  while from < whole_to - 1 && byte(t, from) == 48 {
+    from = from + 1
+  }
+  var out = Bytes.new()
+  if negative {
+    out = out.push(45)
+  }
+  out = if whole_to == whole_from { out.push(48) } else { added(out, t, from, whole_to) }
+  if dot {
+    out = out.push(46)
+    out = if fraction_to == fraction_from { out.push(48) } else { added(out, t, fraction_from, fraction_to) }
+  }
+  out = added(out, t, exponent_from, t.len())
+  match json.parse_bytes(out) {
+    Ok(v) => Some(v)
+    Err(_) => None
+  }
+}
+
+fn added(out: Bytes, t: Bytes, from: Int, to: Int) -> Bytes {
+  var all = out
+  var i = from
+  while i < to {
+    all = all.push(byte(t, i))
+    i = i + 1
+  }
+  all
+}
+
+// ---------------------------------------------------------------- strings
+
+// A string in quotes at `p`: `"..."` with escapes, `'...'` with `''` for a
+// quote. Over several lines, a line's end is a space and an empty line a
+// line's end.
+fn quoted(b: Bytes, p: Int) -> Result[Text, json.Error] {
+  let quote = byte(b, p)
+  var i = p + 1
+  var out = Bytes.new()
+  while true {
+    let c = byte(b, i)
+    if c == -1 {
+      return syntax(b, p, "the text ends inside a string")
+    }
+    if c == quote {
+      if quote == 39 && byte(b, i + 1) == 39 {
+        out = out.push(39)
+        i = i + 2
+      } else {
+        return match out.decode_utf8() {
+          Some(s) => Ok(Text { text: s, next: i + 1 })
+          None => syntax(b, p, "the string is not UTF-8")
+        }
+      }
+    } else if c == 92 && quote == 34 {
+      let e = byte(b, i + 1)
+      if e == 10 || (e == 13 && byte(b, i + 2) == 10) {
+        // A `\` at a line's end joins the next line, without its indent.
+        i = gap(b, if e == 10 { i + 2 } else { i + 3 })
+      } else if e == 120 || e == 117 || e == 85 {
+        let n = if e == 120 { 2 } else if e == 117 { 4 } else { 8 }
+        let cp = hex(b, i + 2, n)
+        if cp < 0 || cp > 1114111 || (cp >= 55296 && cp <= 57343) {
+          return syntax(b, i, "not a character's number after '\\'")
+        }
+        out = utf8(out, cp)
+        i = i + 2 + n
+      } else {
+        let cp = escape(e)
+        if cp < 0 {
+          return syntax(b, i, "a '\\' is before what it does not escape")
+        }
+        out = utf8(out, cp)
+        i = i + 2
+      }
+    } else if c == 10 || (c == 13 && byte(b, i + 1) == 10) {
+      // The spaces before a line's end and after it are not the string's.
+      var kept = out.len()
+      while kept > 0 && is_gap(byte(out, kept - 1)) {
+        kept = kept - 1
+      }
+      out = out.slice(0, kept)
+      var lines = 0
+      while is_gap(byte(b, i)) || byte(b, i) == 10 || byte(b, i) == 13 {
+        if byte(b, i) == 10 {
+          lines = lines + 1
+        }
+        i = i + 1
+      }
+      if lines == 1 {
+        out = out.push(32)
+      } else {
+        var n = 1
+        while n < lines {
+          out = out.push(10)
+          n = n + 1
+        }
+      }
+    } else {
+      out = out.push(c)
+      i = i + 1
+    }
+  }
+  syntax(b, p, "the text ends inside a string")
+}
+
+// The character that `\` and `e` are, or -1.
+fn escape(e: Int) -> Int =
+  if e == 48 {
+    0
+  } else if e == 97 {
+    7
+  } else if e == 98 {
+    8
+  } else if e == 116 || e == 9 {
+    9
+  } else if e == 110 {
+    10
+  } else if e == 118 {
+    11
+  } else if e == 102 {
+    12
+  } else if e == 114 {
+    13
+  } else if e == 101 {
+    27
+  } else if e == 32 || e == 34 || e == 47 || e == 92 {
+    e
+  } else if e == 78 {
+    133
+  } else if e == 95 {
+    160
+  } else if e == 76 {
+    8232
+  } else if e == 80 {
+    8233
+  } else {
+    -1
+  }
+
+// The number that `n` hex digits at `i` are, or -1.
+fn hex(b: Bytes, i: Int, n: Int) -> Int {
+  var x = 0
+  var k = 0
+  while k < n {
+    let d = digit(byte(b, i + k))
+    if d < 0 {
+      return -1
+    }
+    x = x * 16 + d
+    k = k + 1
+  }
+  x
+}
+
+// `out` and the character `cp` as UTF-8.
+fn utf8(out: Bytes, cp: Int) -> Bytes =
+  if cp < 128 {
+    out.push(cp)
+  } else if cp < 2048 {
+    out.push(192 + cp / 64).push(128 + cp % 64)
+  } else if cp < 65536 {
+    out.push(224 + cp / 4096).push(128 + cp / 64 % 64).push(128 + cp % 64)
+  } else {
+    out.push(240 + cp / 262144).push(128 + cp / 4096 % 64).push(128 + cp / 64 % 64).push(128 + cp % 64)
+  }
+
+// A string in a block, at its `|` (the lines as they are) or `>` (a line's
+// end as a space), in what is indented by `n`. After the mark, `-` leaves
+// out the line's end after the last line and `+` keeps the empty lines
+// after it; a digit says how far the lines are indented.
+fn block(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
+  let folded = byte(b, p) == 62
+  var i = p + 1
+  var chomp = 0
+  var explicit = 0
+  var turn = 0
+  while turn < 2 {
+    let c = byte(b, i)
+    if c == 43 || c == 45 {
+      chomp = if c == 43 { 1 } else { -1 }
+      i = i + 1
+    } else if c >= 49 && c <= 57 {
+      explicit = c - 48
+      i = i + 1
+    }
+    turn = turn + 1
+  }
+  line_done(b, i)?
+  while !is_break(byte(b, i)) {
+    i = i + 1
+  }
+  i = if byte(b, i) == 13 { i + 2 } else { i + 1 }
+  var indent = if explicit > 0 { n + explicit } else { -1 }
+  var lines: List[String] = Nil
+  // Each turn is at the start of a line.
+  while i < b.len() {
+    var first = i
+    while byte(b, first) == 32 {
+      first = first + 1
+    }
+    var end = first
+    while !is_break(byte(b, end)) {
+      end = end + 1
+    }
+    let after = if byte(b, end) == 13 { end + 2 } else { end + 1 }
+    if is_break(byte(b, first)) {
+      // An empty line: its spaces past the indent are its own.
+      lines = Cons(if indent >= 0 && first - i > indent { b.slice(i + indent, end).decode_utf8().unwrap_or("") } else { "" }, lines)
+    } else {
+      if indent < 0 {
+        if first - i <= n {
+          break
+        }
+        indent = first - i
+      }
+      if first - i < indent || (first == i && (marker(b, i, 45) || marker(b, i, 46))) {
+        break
+      }
+      lines = Cons(b.slice(i + indent, end).decode_utf8().unwrap_or(""), lines)
+    }
+    i = after
+  }
+  // The empty lines at the end are apart from the rest.
+  var trailing = 0
+  while true {
+    match lines {
+      Cons(last, before) => if last == "" {
+        trailing = trailing + 1
+        lines = before
+      } else {
+        break
+      }
+      Nil => break
+    }
+  }
+  let body = lines.reverse()
+  let text = if folded { fold(body) } else { body.join("\n") }
+  let tail = if body == Nil {
+    if chomp > 0 { newlines(trailing) } else { "" }
+  } else if chomp < 0 {
+    ""
+  } else if chomp == 0 {
+    "\n"
+  } else {
+    newlines(trailing + 1)
+  }
+  Ok(Text { text: text + tail, next: if i > b.len() { b.len() } else { i } })
+}
+
+// The lines of a `>` block as one text: a line's end between two lines is a
+// space, and stays a line's end next to an empty line or to a line that is
+// indented more.
+fn fold(lines: List[String]) -> String {
+  var out = ""
+  var before = ""
+  var empty = 0
+  var first = true
+  for line in lines {
+    if line == "" {
+      empty = empty + 1
+    } else {
+      let apart = before.starts_with(" ") || before.starts_with("\t") || line.starts_with(" ") || line.starts_with("\t")
+      out = out + (if first {
+        newlines(empty)
+      } else if apart {
+        newlines(empty + 1)
+      } else if empty == 0 {
+        " "
+      } else {
+        newlines(empty)
+      }) + line
+      before = line
+      empty = 0
+      first = false
+    }
+  }
+  out
+}
+
+// ---------------------------------------------------------------- flow
+
+// After the spaces, the line ends and the comments from `from`, between
+// brackets.
+fn between(b: Bytes, from: Int) -> Result[Int, json.Error] {
+  var i = from
+  while true {
+    let c = byte(b, i)
+    if is_gap(c) || c == 10 || c == 13 {
+      i = i + 1
+    } else if c == 35 {
+      while !is_break(byte(b, i)) {
+        i = i + 1
+      }
+    } else {
+      return Ok(i)
+    }
+  }
+  Ok(i)
+}
+
+// Whether `c` ends a value written without quotes between brackets.
+fn closes(c: Int) -> Bool = c == 44 || c == 91 || c == 93 || c == 123 || c == 125 || is_break(c)
+
+// A value written without quotes between brackets, at `p`: to a `,`, a
+// bracket, a ':' that ends a key, or a comment.
+fn flow_plain(b: Bytes, p: Int) -> Text {
+  var i = p
+  while !closes(byte(b, i)) && !(byte(b, i) == 58 && (is_gap(byte(b, i + 1)) || closes(byte(b, i + 1)))) && !(byte(b, i) == 35 && i > p && is_gap(byte(b, i - 1))) {
+    i = i + 1
+  }
+  Text { text: trimmed(b, p, i), next: i }
+}
+
+// A sequence `[a, b]` or a mapping `{a: 1}` at `p`. It may go over lines,
+// and a comma may follow its last item.
+fn flow(b: Bytes, p: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json.Error] {
+  if here.depth > max_depth() {
+    return syntax(b, p, "nested deeper than ${max_depth()} levels")
+  }
+  var noted = plain
+  var i = between(b, p + 1)?
+  if byte(b, p) == 91 {
+    var items: List[json.Value] = Nil
+    var count = 0
+    while true {
+      if byte(b, i) == 93 {
+        return Ok(Parsed { value: json.Array(items.reverse()), next: i + 1, plain: noted })
+      }
+      let v = flow_item(b, i, item_of(here, count), noted)?
+      items = Cons(v.value, items)
+      count = count + 1
+      noted = v.plain
+      i = between(b, v.next)?
+      if byte(b, i) == 44 {
+        i = between(b, i + 1)?
+      } else if byte(b, i) != 93 {
+        return syntax(b, i, "expected ',' or ']'")
+      }
+    }
+  }
+  var fields: List[(String, json.Value)] = Nil
+  while true {
+    if byte(b, i) == 125 {
+      return Ok(Parsed { value: json.Object(fields.reverse()), next: i + 1, plain: noted })
+    }
+    let at = i
+    refused(b, i)?
+    let k = if byte(b, i) == 34 || byte(b, i) == 39 { quoted(b, i)? } else { flow_plain(b, i) }
+    let name = k.text
+    if k.next == i {
+      return syntax(b, i, "expected a key")
+    }
+    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_some() {
+      return syntax(b, at, "the key is written twice in its mapping")
+    }
+    i = between(b, k.next)?
+    var value = json.Null
+    if byte(b, i) == 58 {
+      i = between(b, i + 1)?
+      if byte(b, i) != 44 && byte(b, i) != 125 {
+        let v = flow_item(b, i, field_of(here, name), noted)?
+        value = v.value
+        noted = v.plain
+        i = between(b, v.next)?
+      }
+    }
+    fields = Cons((name, value), fields)
+    if byte(b, i) == 44 {
+      i = between(b, i + 1)?
+    } else if byte(b, i) != 125 {
+      return syntax(b, i, "expected ',' or '}'")
+    }
+  }
+  syntax(b, i, "expected '}'")
+}
+
+// One value between brackets.
+fn flow_item(b: Bytes, p: Int, here: Here, plain: List[Plain]) -> Result[Parsed, json.Error] {
+  let c = byte(b, p)
+  if c == 91 || c == 123 {
+    return flow(b, p, here, plain)
+  }
+  if c == 34 || c == 39 {
+    let s = quoted(b, p)?
+    return Ok(Parsed { value: json.String(s.text), next: s.next, plain: plain })
+  }
+  if c == -1 {
+    return syntax(b, p, "the text ends inside brackets")
+  }
+  refused(b, p)?
+  let s = flow_plain(b, p)
+  if s.next == p {
+    return syntax(b, p, "expected a value")
+  }
+  Ok(resolved(s, here, plain))
+}

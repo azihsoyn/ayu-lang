@@ -9,6 +9,12 @@
 //
 // Ayu does not convert between types for you: `n.to_float()` and
 // `x.to_int()` do it where you ask.
+//
+// An `Int` is 64 bits, and arithmetic that does not fit stops the program
+// instead of wrapping around to a wrong answer, as a division by zero does.
+// Wrapping is something you ask for, with `wrapping_add` and its kin (for a
+// hash), and `checked_add` gives `None` where `+` would stop. Try it: print
+// `largest + 1`.
 
 fn describe(n: Int) -> String =
   if n < 0 { "negative" } else if n == 0 { "zero" } else { "positive" }
@@ -28,6 +34,10 @@ pub fn main() with Stdio {
 
   let average = sum_to(10).to_float() / 10.0
   print("average: ${average}")
+
+  let largest = 9223372036854775807
+  print("wrapped: ${largest.wrapping_add(1)}")
+  print("checked: ${largest.checked_add(1).is_none()}")
 
   var countdown = 3
   while countdown > 0 {

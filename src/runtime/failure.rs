@@ -98,7 +98,7 @@ impl std::fmt::Display for Failure {
 impl std::error::Error for Failure {}
 
 /// One entry of the `ayu:sites` custom section.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SiteRecord {
     pub kind: String,
     pub func: String,
@@ -116,17 +116,22 @@ pub fn sites(wasm: &[u8]) -> Vec<SiteRecord> {
         if c.name() != crate::codegen::SITES_SECTION {
             continue;
         }
+        // Site `n` is line `n`; an empty line (a site whose code was not
+        // compiled) is a record with an empty kind.
         return String::from_utf8_lossy(c.data())
             .lines()
-            .filter_map(|line| {
+            .map(|line| {
                 let mut f = line.splitn(5, '\t');
-                Some(SiteRecord {
-                    kind: f.next()?.to_string(),
-                    func: f.next()?.to_string(),
-                    line: f.next()?.parse().ok()?,
-                    col: f.next()?.parse().ok()?,
-                    text: f.next()?.to_string(),
-                })
+                let mut record = || {
+                    Some(SiteRecord {
+                        kind: f.next()?.to_string(),
+                        func: f.next()?.to_string(),
+                        line: f.next()?.parse().ok()?,
+                        col: f.next()?.parse().ok()?,
+                        text: f.next()?.to_string(),
+                    })
+                };
+                record().unwrap_or_default()
             })
             .collect();
     }

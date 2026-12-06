@@ -70,6 +70,13 @@ const zero = await play("pub fn main() with Stdio {\n  var d = 0\n  print(1 / d)
 assert.equal(zero.status, "failure");
 assert.match(zero.message, /division by zero at 3:11/);
 
+const overflow = await play(
+  "pub fn main() with Stdio {\n  var n = 9223372036854775807\n  print(n.wrapping_add(1))\n  print(n + 1)\n}\n",
+);
+assert.equal(overflow.status, "failure");
+assert.deepEqual(overflow.lines, ["-9223372036854775808"]);
+assert.match(overflow.message, /integer overflow in `\+` at 4:11 in 'main'/);
+
 const deep = await play(
   "fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }\n\npub fn main() with Stdio {\n  print(deep(100000000))\n}\n",
 );

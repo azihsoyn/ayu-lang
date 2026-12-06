@@ -1,6 +1,6 @@
 // Finds overflow.
-// `-x` wraps around for the smallest Int, so the verifier counts on it
-// not overflowing, and that is what fails.
+// `-x` fails for the smallest Int, whose negation does not fit, so the verifier
+// reports that it might trap.
 
 fn abs(x: Int) -> Int
   ensures result >= 0

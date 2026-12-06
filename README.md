@@ -139,7 +139,8 @@ the same way, for example `postcondition failed at 2:3: 'abs' ensures result >= 
 result breaks it`.
 
 `ayu check --verify` proves contracts before the program runs, with [Z3](https://github.com/Z3Prover/z3).
-It also proves that the arithmetic around them does not overflow, or finds where it does:
+It also proves that the arithmetic around them does not overflow (an overflow stops the
+program, as a division by zero does), or finds where it can:
 
 ```
 fn abs(x: Int) -> Int
@@ -150,7 +151,7 @@ fn abs(x: Int) -> Int
 ```
 $ ayu check --verify abs.ayu
 abs.ayu:2:3: proved: ensures result >= 0 (abs)
-abs.ayu:3:14: might fail: `-` does not overflow (abs), e.g. when x = -9223372036854775808
+abs.ayu:3:14: might trap: `-` overflows (abs), e.g. when x = -9223372036854775808
 ```
 
 It handles `Int`, `Bool`, `if`, `return`, `let` / `var`, calls (through the callee's
@@ -253,7 +254,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 
 | Feature | Syntax |
 | --- | --- |
-| Types | `Int` (64-bit signed), `Float` (64-bit), `Char` (a Unicode scalar value), `Bool`, `String`, `()`, user-defined `struct` and `enum` |
+| Types | `Int` (64-bit signed: `+`, `-`, `*`, `/` and `%` fail on overflow, ``integer overflow in `+` at 3:12 in 'total'``; `a.wrapping_add(b)`, `wrapping_sub`, `wrapping_mul` and `wrapping_neg()` wrap around on purpose, and `a.checked_add(b)`, `checked_sub` and `checked_mul` give an `Option[Int]`), `Float` (64-bit), `Char` (a Unicode scalar value), `Bool`, `String`, `()`, user-defined `struct` and `enum` |
 | Chars | `'a'`, `'鮎'`, `'\n'`, `'\u{1F41F}'`; comparisons and `'a' => ...` patterns; `c.to_int()`, `n.to_char()` (`Option[Char]`); ASCII `is_digit()`, `is_alpha()`, `is_whitespace()`, `to_upper()`, `to_lower()`; `s.chars()` gives a `List[Char]` |
 | Floats | `1.5`, `6.02e23`; `+ - * /` and comparisons on two Floats (no implicit conversion: `n.to_float()`, `x.to_int()`); `floor()`, `ceil()`, `trunc()`, `round()`, `sqrt()`, `abs()`, `min(y)`, `max(y)`. Shown with 15 significant digits: `0.1 + 0.2` prints `0.3` |
 | Exact numbers | `BigInt` (any size) and `Decimal` (a BigInt times 10^-scale, for money), from the prelude, written in Ayu: `BigInt.from(n)`, `BigInt.parse("-123")`, `Decimal.parse("12.30")` (`Option`s), `Decimal.from(n)`; `+ - *`, unary `-`, `==`, `<` and `"${d}"` (`12.30` keeps its scale). Exact unless told: a sum has the larger scale, a product the sum, and `round(2, RoundHalfEven)`, `rescale(2)` (`None` if a digit would be lost) and `a.div(b, 2, RoundHalfUp)` say how; the modes are Java's (`RoundDown`, `RoundUp`, `RoundCeiling`, `RoundFloor`, `RoundHalfUp`, `RoundHalfDown`, `RoundHalfEven`). `1.0 == 1.00` (by value; `same_representation` also compares scales). BigInt has `div`, `rem`, `div_euclid`, `rem_euclid`, `pow(e)`, `abs()`, `sign()`, `to_int()` (`Option[Int]`). Dividing by zero fails |

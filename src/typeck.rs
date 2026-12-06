@@ -581,6 +581,13 @@ pub enum NumOp {
     CharToInt,
     /// A code point known to be a Unicode scalar value (prelude only).
     IntToChar,
+    /// `a.wrapping_add(b)`, `wrapping_sub` and `wrapping_mul`: the result
+    /// modulo 2^64, where the operators fail.
+    WrappingAdd,
+    WrappingSub,
+    WrappingMul,
+    /// `a.wrapping_neg()`
+    WrappingNeg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -610,7 +617,7 @@ pub struct TProgram {
     pub provenance: Option<Ty>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SiteKind {
     Requires,
     Ensures,
@@ -627,6 +634,10 @@ pub enum SiteKind {
     Decreases,
     /// An `Int` division or remainder, which fails when the divisor is 0.
     Divide,
+    /// An `Int` `+`, `-`, `*`, unary `-`, `/` or `%`, which fails when the
+    /// result does not fit in 64 bits (`MIN / -1` and `MIN % -1` included).
+    /// The text is the operator.
+    Overflow,
 }
 
 /// A place in the source that can stop the program at run time on purpose:
@@ -669,13 +680,13 @@ const CHECK_PRELUDE: bool = option_env!("AYU_CHECK_PRELUDE").is_some();
 #[derive(Default)]
 struct Sites {
     list: Vec<Site>,
-    by_pos: HashMap<(u32, usize, usize), u32>,
+    by_pos: HashMap<(SiteKind, u32, usize, usize), u32>,
 }
 
 impl Sites {
     /// Returns the id of the site at `span`, registering it on first use.
     fn id(&mut self, kind: SiteKind, func: &str, text: &str, span: Span) -> u32 {
-        if let Some(&id) = self.by_pos.get(&(span.file, span.line, span.col)) {
+        if let Some(&id) = self.by_pos.get(&(kind, span.file, span.line, span.col)) {
             return id;
         }
         self.list.push(Site {
@@ -685,7 +696,8 @@ impl Sites {
             span,
         });
         let id = self.list.len() as u32;
-        self.by_pos.insert((span.file, span.line, span.col), id);
+        self.by_pos
+            .insert((kind, span.file, span.line, span.col), id);
         id
     }
 }
@@ -5856,6 +5868,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     UnOp::Not => Types::BOOL,
                 };
                 self.expect(ty, &operand, span)?;
+                // `-x` overflows for the smallest Int; `-1` cannot.
+                if *op == UnOp::Neg
+                    && ty == Types::INT
+                    && !matches!(operand.kind, TExprKind::Int(_))
+                {
+                    self.sites
+                        .id(SiteKind::Overflow, &self.decl.name, "-", span);
+                }
                 (TExprKind::Unary(*op, Box::new(operand)), ty)
             }
             ExprKind::Binary(op, lhs, rhs) => {
@@ -5918,6 +5938,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         if t == Types::INT && matches!(op, BinOp::Div | BinOp::Rem) {
                             self.sites
                                 .id(SiteKind::Divide, &self.decl.name, op.symbol(), span);
+                        }
+                        // So is a result beyond 64 bits (`MIN / -1` included). A divisor
+                        // written as a positive literal cannot overflow.
+                        let positive = matches!(rhs.kind, TExprKind::Int(n) if n > 0);
+                        if t == Types::INT && !(positive && matches!(op, BinOp::Div | BinOp::Rem)) {
+                            self.sites
+                                .id(SiteKind::Overflow, &self.decl.name, op.symbol(), span);
                         }
                         t
                     }

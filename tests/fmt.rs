@@ -172,4 +172,9 @@ fn formats_derived_structs() {
     let want = "struct NewUser = User omit(id, created_at) derives Json\n@json(strict)\npub struct Page[T] = Paged[T] pick(items, total) partial derives Eq, Show\nstruct Patch = lib.User partial\n";
     assert_eq!(format(src).unwrap(), want);
     assert_eq!(format(want).unwrap(), want);
+    // Several parts, and renames.
+    let src = "struct OrderLine=Order pick( id,total )+User   pick(id  as  user_id,email)\nstruct Row = Order+lib.User pick(email) partial derives FromJson\nstruct Wide = Order +\nUser pick(\nid as user_id,\nemail\n)\n";
+    let want = "struct OrderLine = Order pick(id, total) + User pick(id as user_id, email)\nstruct Row = Order + lib.User pick(email) partial derives FromJson\nstruct Wide = Order +\n  User pick(\n    id as user_id,\n    email\n  )\n";
+    assert_eq!(format(src).unwrap(), want);
+    assert_eq!(format(want).unwrap(), want);
 }

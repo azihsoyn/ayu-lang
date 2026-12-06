@@ -278,12 +278,22 @@ fn dump_item(item: &Item) -> String {
                 )
             });
             let derivation = opt(d.derivation.as_ref(), |x| {
-                let rule = match &x.selection {
-                    Selection::All => "all".to_string(),
-                    Selection::Omit(names) => format!("(omit {})", list(names, name)),
-                    Selection::Pick(names) => format!("(pick {})", list(names, name)),
-                };
-                format!("(from {} {rule} {})", dump_ty(&x.source), x.partial)
+                let parts = list(&x.parts, |p| {
+                    let rule = match &p.selection {
+                        Selection::All => "all".to_string(),
+                        Selection::Omit(names) => format!("(omit {})", list(names, name)),
+                        Selection::Pick(names) => format!(
+                            "(pick {})",
+                            list(names, |n| format!(
+                                "({} {})",
+                                name(&(n.name.clone(), n.span)),
+                                opt(n.rename.as_ref(), name)
+                            ))
+                        ),
+                    };
+                    format!("({} {rule})", dump_ty(&p.source))
+                });
+                format!("(from {parts} {})", x.partial)
             });
             format!(
                 "(struct{} {} {} {} {} {fields} {} {derivation})",
@@ -793,6 +803,25 @@ fn parser_agrees_on_edge_cases() {
         "struct A = B pick(x) derives Json",
         "@json(strict) struct A = B pick(x)",
         "@allow(x) struct A = B pick(x)",
+        // derived structs of several parts, and renames
+        "import \"lib\"\nstruct A = B pick(x, y) + C pick(y as z) + lib.D[Int] partial derives Show\nstruct E = F + G\npub struct H[T] = I[T] omit(a) + J pick(b as c, d)",
+        "struct A = B +\n  C pick(x)",
+        "struct A = B pick(\n  x as y,\n  z\n) + C",
+        "struct A = B pick(x)\n  + C",
+        "struct A = B + C partial",
+        "struct A = B partial + C",
+        "struct A = B +",
+        "struct A = B + pick(x)",
+        "struct A = B + C foo",
+        "struct A = B pick(x) + C pick(y) z",
+        "struct A = B pick(x) + C partial derives Eq x",
+        "struct A = B omit(x as y)",
+        "struct A = B pick(x as x)",
+        "struct A = B pick(x as)",
+        "struct A = B pick(x as Y)",
+        "struct A = B pick(x as y, x)",
+        "struct A = B pick(x y)",
+        "fn f(as: Int) -> Int = as",
         // traits and impls
         "pub trait Show {\n  fn to_string(self) -> String\n  fn show(self) -> String = self.to_string()\n  fn make(x: Int) -> Self; fn both(self, other: Self) -> Bool { true }\n}\ntrait Empty {}",
         "trait Show { fn f[T](self) -> T }",
@@ -1115,6 +1144,23 @@ fn declarations_agree_on_edge_cases() {
         "struct U { a: Nope }\nstruct A = U pick(a)",
         "struct U { a: Int }\nstruct A = U pick(a)\nimpl A { fn from(x: Int) -> A = A { a: x } }",
         "struct U { s: Secret[String] }\nstruct A = U partial derives Show",
+        // derived structs of several parts, and renames
+        "struct O { id: Int, total: Int, note: Option[String] }\nstruct U { id: Int, email: String }\nstruct L = O pick(id, total) + U pick(id as user_id, email) derives Eq, Show\nstruct R = O omit(note) + U pick(email) partial derives Show\nstruct T = O pick(id) + O pick(id as again) + U pick(email as mail)",
+        "import \"std/json\"\n@json(names: \"camelCase\")\nstruct U derives Json { user_id: Int, @json(name: \"e\", omit_none) e_mail: Option[String], @json(name: \"n\") nick: String }\nstruct O { id: Int }\n@json(names: \"camelCase\")\nstruct N = O + U pick(e_mail as contact_mail, user_id, nick as nick_name) derives Json",
+        "struct Pg[T] { items: List[T], total: Int }\nstruct U { id: Int }\nstruct R[T] = Pg[T] pick(items) + U pick(id as user_id) derives Eq\nstruct S = Pg[String] + U pick(id) partial",
+        "struct A = B pick(x) + C pick(y)\nstruct B = C pick(x)\nstruct C { x: Int, y: Int }",
+        "struct O { id: Int }\nstruct U { id: Int }\nstruct L = O + U",
+        "struct O { id: Int }\nstruct U { id: Int, name: String }\nstruct L = O pick(id) + U pick(name, id)",
+        "struct U { id: Int, name: Int }\nstruct L = U pick(id as name, name)",
+        "struct O { id: Int }\nstruct U { id: Int }\nstruct L = O + U pick(id as uid) + O pick(id as uid)",
+        "struct O { id: Int }\nstruct U { id: Int }\nstruct L = O + U omit(id)",
+        "struct O { id: Int }\nstruct L = O + Nope",
+        "struct O { id: Int }\nenum E { X }\nstruct L = O + E",
+        "struct O { id: Int }\nstruct U { id: Int }\nstruct L = O + U pick(nope as x)",
+        "struct O { id: Int }\nstruct P[T] { x: T }\nstruct L = O + P",
+        "struct O { id: Int }\nstruct A = O + B pick(x)\nstruct B = A pick(id)",
+        "struct O { id: Int }\nstruct A = O pick(id) + A pick(id as x)",
+        "struct O { id: Int }\nstruct U { uid: Int }\nstruct L = O + U\nimpl L { fn from(o: O) -> L = L { id: o.id, uid: 0 } }",
         "struct P {}\nimpl Eq for P { fn eq(self, other: P) -> Bool = true }\nimpl Ord for P { fn compare(self, other: P) -> Int = 0 }",
         // capabilities of the program's own
         "pub capability AllTenants\ncapability Audit\nfn f(g: fn() with Audit) with AllTenants, Audit, Stdio = g()",
@@ -1217,6 +1263,10 @@ fn declarations_agree_with_packages() {
         "import \"acct\"\nstruct C = acct.Plan pick(x)",
         "import \"acct\"\nstruct C = acct.Nope pick(x)",
         "import \"acct\"\nstruct C = Account pick(id)",
+        "import \"acct\"\nstruct Token { u: Int }\nstruct Row = acct.Account pick(id as account_id, token) + acct.View pick(plan) + Token derives Show",
+        "import \"acct\"\nstruct C = acct.View pick(id) + acct.Account pick(hash as h)",
+        "import \"acct\"\nstruct C = acct.View pick(id) + acct.Account omit(id)",
+        "import \"acct\"\nstruct C = acct.View pick(id as x) + acct.Admin",
     ];
     let mut files: Vec<PathBuf> = cases
         .iter()

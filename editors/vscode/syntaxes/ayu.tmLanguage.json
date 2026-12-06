@@ -134,6 +134,11 @@
           "captures": { "1": { "name": "keyword.other.partial.ayu" } }
         },
         {
+          "comment": "A rename in a derived struct's rule: `pick(id as user_id)`",
+          "match": "\\b[a-z_][A-Za-z0-9_]*\\s+(as)\\s+(?=[a-z_])",
+          "captures": { "1": { "name": "keyword.control.as.ayu" } }
+        },
+        {
           "match": "\\b(let|var)\\s+([a-z_][A-Za-z0-9_]*)",
           "captures": {
             "1": { "name": "keyword.other.$1.ayu" },

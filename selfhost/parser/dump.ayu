@@ -71,12 +71,15 @@ fn dump_struct(d: StructDecl) -> String {
 }
 
 fn dump_derivation(d: Derivation) -> String {
-  let rule = match d.selection {
-    SelectAll => "all",
-    SelectOmit(names) => "(omit ${list(names, name)})",
-    SelectPick(names) => "(pick ${list(names, name)})",
-  }
-  "(from ${dump_ty(d.source)} ${rule} ${d.partial})"
+  let parts = list(d.parts, fn(p: DerivedPart) -> String {
+    let rule = match p.selection {
+      SelectAll => "all",
+      SelectOmit(names) => "(omit ${list(names, name)})",
+      SelectPick(names) => "(pick ${list(names, fn(x: Picked) -> String { "(${name(x.name)} ${opt(x.rename, name)})" })})",
+    }
+    "(${dump_ty(p.source)} ${rule})"
+  })
+  "(from ${parts} ${d.partial})"
 }
 
 fn dump_attr(a: Attribute) -> String {

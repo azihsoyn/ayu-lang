@@ -10095,7 +10095,7 @@ fn derived_structs_report_what_they_cannot_copy() {
     for (src, error) in [
         (
             "struct A = User\n",
-            "2:16: expected `omit(...)`, `pick(...)` or `partial`",
+            "2:16: expected `omit(...)`, `pick(...)`, `partial` or `+`",
         ),
         (
             "struct A = User omit(id, id)\n",
@@ -10103,7 +10103,7 @@ fn derived_structs_report_what_they_cannot_copy() {
         ),
         (
             "struct A = User pick(id) omit(name)\n",
-            "2:26: expected `partial`, `derives` or a new line",
+            "2:26: expected `+`, `partial`, `derives` or a new line",
         ),
         (
             "struct A = User partial omit(id)\n",
@@ -10111,7 +10111,7 @@ fn derived_structs_report_what_they_cannot_copy() {
         ),
         (
             "struct A = User pick(id) { x: Int }\n",
-            "2:26: expected `partial`, `derives` or a new line",
+            "2:26: expected `+`, `partial`, `derives` or a new line",
         ),
         (
             "struct A = User pick(nope)\n",
@@ -10371,4 +10371,339 @@ pub fn main() -> Int with Spawn {
     }
     // `unjoined` ends its school at its `return` and at its end.
     assert_eq!(ends("unjoined"), 2);
+}
+
+/// `struct OrderLine = Order pick(id, total) + User pick(id as user_id)`:
+/// the flat row of a join, its fields part by part, and `from` taking one
+/// value of each part.
+#[test]
+fn derived_structs_join_several_parts() {
+    let src = r#"
+import "std/json"
+
+struct Order derives Show { id: Int, total: Int, user_id: Int, note: Option[String] }
+
+struct User derives Json {
+  id: Int
+  @json(name: "mail", omit_none)
+  email: Option[PII[String]]
+  @json(name: "n")
+  name: String
+}
+
+struct Shop { id: Int, city: String }
+
+struct OrderLine = Order pick(id, total) + User pick(email) derives Show
+struct Named = Order pick(id, total) + User pick(id as buyer, email as contact, name) derives Json, Show
+struct Row = Order omit(note) + User pick(id as uid, name) derives Eq, Show
+struct Three = Order pick(id) + User pick(name) + Shop pick(id as shop_id, city) derives Show
+struct Patch = Order pick(total) + User pick(name) partial derives FromJson, Show
+struct Twice = Order pick(id) + Order pick(id as again) derives Show
+@json(names: "camelCase")
+struct Cased = Order pick(user_id) + User pick(email as contact_mail) derives Json
+struct Narrow = Three pick(name, city) derives Show
+
+struct Paged[T] { items: List[T], total: Int }
+struct Page[T] = Paged[T] pick(items) + User pick(name) derives Show
+
+pub fn main() with Stdio {
+  let o = Order { id: 1, total: 30, user_id: 9, note: None }
+  let u = User { id: 9, email: Some(PII.new("a@x.example")), name: "ayu" }
+  let s = Shop { id: 4, city: "Gifu" }
+  print("${OrderLine.from(o, u)}")
+  print("${Named.from(o, u)}")
+  print(json.write(Named.from(o, u)))
+  print(json.write(Named.from(o, User { id: 9, email: None, name: "x" })))
+  print("${Row.from(o, u)} ${Row.from(o, u) == Row { id: 1, total: 30, user_id: 9, uid: 9, name: "ayu" }}")
+  print("${Three.from(o, u, s)}")
+  print("${Narrow.from(Three.from(o, u, s))}")
+  print("${Patch.from(o, u)}")
+  let p: Result[Patch, json.Error] = json.read("{\"n\": \"b\"}")
+  print("${p}")
+  print("${Twice.from(o, o)}")
+  print(json.write(Cased.from(o, u)))
+  print("${Page.from(Paged { items: [1, 2], total: 2 }, u)}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "OrderLine { id: 1, total: 30, email: Some(***) }",
+            "Named { id: 1, total: 30, buyer: 9, contact: Some(***), name: ayu }",
+            r#"{"id":1,"total":30,"buyer":9,"contact":"a@x.example","n":"ayu"}"#,
+            r#"{"id":1,"total":30,"buyer":9,"n":"x"}"#,
+            "Row { id: 1, total: 30, user_id: 9, uid: 9, name: ayu } true",
+            "Three { id: 1, name: ayu, shop_id: 4, city: Gifu }",
+            "Narrow { name: ayu, city: Gifu }",
+            "Patch { total: Some(30), name: Some(ayu) }",
+            "Ok(Patch { total: None, name: Some(b) })",
+            "Twice { id: 1, again: 1 }",
+            r#"{"userId":9,"contactMail":"a@x.example"}"#,
+            "Page { items: [1, 2], name: ayu }",
+        ]
+    );
+    // With several parts, `from` takes one value of each, in order.
+    let e = compile_err(
+        "struct O { id: Int }\nstruct U { uid: Int }\nstruct L = O + U\nfn f(o: O) -> L = L.from(o)\npub fn main() {}",
+    );
+    assert!(
+        e.contains("'from' takes 2 argument(s), but 1 were given"),
+        "{e}"
+    );
+    let e = compile_err(
+        "struct O { id: Int }\nstruct U { uid: Int }\nstruct L = O + U\nfn f(o: O, u: U) -> L = L.from(u, o)\npub fn main() {}",
+    );
+    assert!(
+        e.contains("4:32: type mismatch: expected O, found U"),
+        "{e}"
+    );
+    // `as` is a name elsewhere.
+    assert_eq!(
+        call("pub fn f(as: Int) -> Int = as + 1", "f", &[1]),
+        Some(2)
+    );
+}
+
+/// Each error of a derived struct of several parts, where it points.
+#[test]
+fn derived_structs_of_several_parts_report_what_they_cannot_join() {
+    let types = "struct O { id: Int, total: Int }\nstruct U { id: Int, name: String }\n";
+    for (src, error) in [
+        (
+            "struct A = O + U\n",
+            "3:16: 'A' would have two fields named 'id': 'O.id' and 'U.id'; rename one with `pick(id as ...)`",
+        ),
+        (
+            "struct A = O pick(id) + U pick(name, id)\n",
+            "3:38: 'A' would have two fields named 'id': 'O.id' and 'U.id'; rename one with `pick(id as ...)`",
+        ),
+        (
+            "struct A = U pick(id as name, name)\n",
+            "3:31: 'A' would have two fields named 'name': 'U.id' and 'U.name'; rename one with `pick(name as ...)`",
+        ),
+        (
+            "struct A = O omit(id) + U pick(id as total)\n",
+            "3:32: 'A' would have two fields named 'total': 'O.total' and 'U.id'",
+        ),
+        (
+            "struct A = O + U omit(id, name)\n",
+            "3:16: 'A' would keep no field of 'U': each part of a derived struct keeps at least one",
+        ),
+        (
+            "struct A = O + Nope\n",
+            "3:16: 'Nope' is not a struct of this program or of a package it imports, so 'A' cannot be derived from it",
+        ),
+        (
+            "enum E { X }\nstruct A = O + E\n",
+            "4:16: 'E' is an enum: a struct is derived only from a struct",
+        ),
+        (
+            "struct A = O + U pick(nope as x)\n",
+            "3:23: 'U' has no field 'nope'",
+        ),
+        (
+            "struct P[T] { x: T }\nstruct A = O + P\n",
+            "4:16: type 'P' takes 1 type argument(s), but 0 were given",
+        ),
+        (
+            "struct A = O + B pick(id)\nstruct B = A pick(id)\n",
+            "3:1: 'A' is derived from itself: A = B = A",
+        ),
+        (
+            "struct A = O pick(id) + A pick(id as x)\n",
+            "3:1: 'A' is derived from itself: A = A",
+        ),
+        (
+            "struct A = O omit(id as x)\n",
+            "3:22: a field is renamed only in `pick(...)`: `pick(x as y)`",
+        ),
+        (
+            "struct A = O pick(id as id)\n",
+            "3:25: 'id' is renamed to itself",
+        ),
+        (
+            "struct A = O pick(id as)\n",
+            "3:24: expected the field's new name",
+        ),
+        (
+            "struct A = O pick(id as X)\n",
+            "3:25: expected the field's new name",
+        ),
+        (
+            "struct A = O pick(id as x, id)\n",
+            "3:28: 'id' is named twice",
+        ),
+        (
+            "struct A = O partial + U\n",
+            "3:22: expected `derives` or a new line",
+        ),
+        (
+            "struct A = O + U pick(name) x\n",
+            "3:29: expected `+`, `partial`, `derives` or a new line",
+        ),
+        (
+            "struct A = O + U x\n",
+            "3:18: expected `omit(...)`, `pick(...)`, `+`, `partial`, `derives` or a new line",
+        ),
+        (
+            "struct A = O +\n",
+            "4:1: expected the struct to derive from",
+        ),
+        (
+            "struct A = O + pick(id)\n",
+            "3:16: expected the struct to derive from",
+        ),
+        ("struct A = O pick(id)\n  + U pick(name)\n", "4:3: expected"),
+        (
+            "struct A = O pick(id) + U pick(name)\nimpl A { fn from(o: O) -> A = A { id: o.id, name: \"\" } }\n",
+            "4:10: method 'from' is defined twice for type A",
+        ),
+    ] {
+        let e = compile_err(&format!("{types}{src}pub fn main() {{}}"));
+        assert!(e.contains(error), "{src}: {e}");
+    }
+}
+
+/// Parts from another package follow the rules of one part each: no
+/// private field, nothing of an opaque struct, and their types as that
+/// package names them.
+#[test]
+fn derived_structs_join_parts_of_other_packages() {
+    let root = std::env::temp_dir().join(format!("ayu-derived-joins-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("ayu.toml", "");
+    write(
+        "acct/acct.ayu",
+        "pub enum Plan derives Show { Free, Pro }\n\
+         pub struct Account { id: Int, plan: Plan, private hash: String }\n\
+         pub opaque struct Admin { id: Int }\n\
+         pub struct Pair = Account pick(id, hash as secret) + Account pick(plan) derives Show\n\
+         pub fn account() -> Account = Account { id: 7, plan: Pro, hash: \"h\" }\n\
+         pub fn pair() -> Pair = Pair.from(account(), account())\n",
+    );
+    write(
+        "main.ayu",
+        "import \"acct\"\nenum Plan { Mine }\nstruct Order { id: Int, total: Int }\n\
+         struct Line = Order + acct.Account pick(id as account_id, plan) derives Show\n\
+         pub fn main() with Stdio {\n  print(\"${Line.from(Order { id: 1, total: 2 }, acct.account())}\")\n  print(\"${acct.pair()}\")\n}\n",
+    );
+    let program = load(&root.join("main.ayu"), ayu::Mode::Build).unwrap();
+    let out: Vec<String> = run(&ayu::generate(&program), "main", &[], false)
+        .unwrap()
+        .1
+        .output
+        .iter()
+        .map(|v| v.to_string())
+        .collect();
+    assert_eq!(
+        out,
+        [
+            "Line { id: 1, total: 2, account_id: 7, plan: Pro }",
+            "Pair { id: 7, secret: h, plan: Pro }",
+        ]
+    );
+    for (body, error) in [
+        (
+            "struct O { id: Int }\nstruct C = O + acct.Account pick(hash as h)",
+            "3:34: 'hash' is a private field of 'acct.Account', hidden outside its package \"acct\"",
+        ),
+        (
+            "struct O { x: Int }\nstruct C = O + acct.Account",
+            "3:1: 'C' would keep 'hash', a private field of 'acct.Account', hidden outside its package \"acct\"; leave it out with `omit(hash)`",
+        ),
+        (
+            "struct O { x: Int }\nstruct C = O + acct.Admin",
+            "3:21: 'acct.Admin' is opaque",
+        ),
+        (
+            "fn f(p: acct.Pair) -> String = p.secret",
+            "field 'secret' of 'acct.Pair' is private outside its package \"acct\"",
+        ),
+    ] {
+        write(
+            "main.ayu",
+            &format!("import \"acct\"\n{body}\npub fn main() {{}}\n"),
+        );
+        let Err(e) = load(&root.join("main.ayu"), ayu::Mode::Build) else {
+            panic!("{body}: expected an error")
+        };
+        assert!(e.contains(error), "{body}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The flat row of a join read into a derived struct of several parts, by
+/// `std/db` against a real Postgres (`AYU_DB_TEST_URL`), and compared with
+/// the statement by `ayu check --db`, which sees an ordinary struct.
+#[test]
+fn std_db_reads_a_join_into_a_derived_struct_of_several_parts() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let types = "import \"std/db\"\nimport \"std/json\"\n\n\
+        struct Order { id: Int, total: Int, user_id: Int }\n\
+        struct User { id: Int, email: PII[String], plan: String }\n\
+        struct OrderRow = Order pick(id, total) + User pick(id as buyer, email) derives FromJson, Show\n\n";
+    let join = "select o.id, o.total, u.id as buyer, u.email from ayu_join_orders o join ayu_join_users u on u.id = o.user_id";
+    let src = format!(
+        "{types}fn go() -> Result[List[OrderRow], db.Error] with Db {{\n\
+         \x20 let pool = db.pool(Secret.new(\"{url}\")).open()?\n\
+         \x20 let _ = pool.run(t\"drop table if exists ayu_join_orders\")?\n\
+         \x20 let _ = pool.run(t\"drop table if exists ayu_join_users\")?\n\
+         \x20 let _ = pool.run(t\"create table ayu_join_users (id bigint primary key, email text not null, plan text not null)\")?\n\
+         \x20 let _ = pool.run(t\"create table ayu_join_orders (id bigint primary key, total bigint not null, user_id bigint not null references ayu_join_users)\")?\n\
+         \x20 let _ = pool.run(t\"insert into ayu_join_users values (7, 'a@x.example', 'pro')\")?\n\
+         \x20 let _ = pool.run(t\"insert into ayu_join_orders values (1, 30, 7), (2, 45, 7)\")?\n\
+         \x20 let rows: List[OrderRow] = pool.rows(t\"{join} order by o.id\")?\n\
+         \x20 Ok(rows)\n}}\n\n\
+         pub fn main() with Db, Stdio {{\n  print(\"${{go()}}\")\n}}\n"
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "Ok([OrderRow { id: 1, total: 30, buyer: 7, email: *** }, OrderRow { id: 2, total: 45, buyer: 7, email: *** }])"
+        ]
+    );
+    let dir = std::env::temp_dir().join(format!("ayu-db-join-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let check = |name: &str, body: &str| {
+        let file = dir.join(name);
+        std::fs::write(
+            &file,
+            format!(
+                "{types}fn go(pool: db.Pool) -> Result[(), db.Error] with Db {{\n{body}  Ok(())\n}}\n\npub fn main() {{}}\n"
+            ),
+        )
+        .unwrap();
+        ayu_cli(&["check", file.to_str().unwrap(), "--db", &url])
+    };
+    let (ok, out, err) = check(
+        "fits.ayu",
+        &format!("  let a: List[OrderRow] = pool.rows(t\"{join}\")?\n"),
+    );
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("1 statement(s) checked against the database"),
+        "{out}"
+    );
+    let (ok, _, err) = check(
+        "refused.ayu",
+        "  let a: List[OrderRow] = pool.rows(t\"select o.id, o.total, u.id, u.email from ayu_join_orders o join ayu_join_users u on u.id = o.user_id\")?\n",
+    );
+    assert!(!ok && err.contains("two columns are named `id`"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+    let src = format!(
+        "fn go() -> Result[Int, db.Error] with Db {{\n  let pool = db.pool(Secret.new(\"{url}\")).open()?\n  let _ = pool.run(t\"drop table ayu_join_orders\")?\n  pool.run(t\"drop table ayu_join_users\")\n}}\npub fn main() with Db, Stdio {{ print(\"${{go()}}\") }}\n"
+    );
+    assert_eq!(
+        printed(&format!("import \"std/db\"\n{src}"))[0].to_string(),
+        "Ok(0)"
+    );
 }

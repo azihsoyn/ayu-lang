@@ -55,15 +55,15 @@ fn todos() -> List[Todo] = [
 // The handlers: functions of the endpoints' types.
 fn list(_nothing: ()) -> Result[List[Todo], http.Error] = Ok(todos())
 
-fn one(at: http.Path[TodoAt]) -> Result[Todo, http.Error] {
-  let id = at.value.id
+fn one(http.Path(at): http.Path[TodoAt]) -> Result[Todo, http.Error] {
+  let id = at.id
   match todos().find(fn(t: Todo) -> Bool { t.id == id }) {
     Some(t) => Ok(t)
     None => Err(http.error(404, "there is no todo ${id}"))
   }
 }
 
-fn add(new: http.Body[NewTodo]) -> Result[Todo, http.Error] = Ok(Todo { id: 3, text: new.value.text, done: false })
+fn add(http.Body(new): http.Body[NewTodo]) -> Result[Todo, http.Error] = Ok(Todo { id: 3, text: new.text, done: false })
 
 // The server. It has no capabilities, because its handlers have none.
 fn app(req: http.Request) -> http.Response =

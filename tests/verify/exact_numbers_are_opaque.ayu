@@ -1,0 +1,22 @@
+// BigInt and Decimal are opaque: their operations are pure functions whose
+// contracts are known, not what they compute. So a division by a constant
+// other than zero is proved (`from` says when its result is zero), and a
+// fact about the arithmetic itself is left to the checks at run time: the
+// verifier never proves one wrongly, and a counterexample does not show
+// the limbs of a BigInt.
+
+fn half(a: Decimal) -> Decimal = a.div(Decimal.from(2), 2, RoundHalfEven)
+
+fn ratio(a: BigInt, b: BigInt) -> BigInt = a.div(b)
+
+fn safe(a: BigInt, b: BigInt) -> BigInt
+  requires !b.is_zero()
+  = a.div(b)
+
+fn grows(a: BigInt) -> BigInt
+  ensures result > a
+  = a + BigInt.from(1)
+
+fn same(a: Decimal, b: Decimal) -> Decimal
+  ensures result.same_representation(a + b)
+  = a + b

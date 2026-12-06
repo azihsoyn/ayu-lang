@@ -1,0 +1,5 @@
+8:35: proved: 'Decimal.div' requires !other.is_zero() && scale >= 0 (half)
+10:45: might fail: 'BigInt.div' requires !other.is_zero() (ratio)
+14:6: proved: 'BigInt.div' requires !other.is_zero() (safe)
+17:3: might fail: ensures result > a (grows)
+21:3: might fail: ensures result.same_representation(a + b) (same)

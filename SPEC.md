@@ -87,6 +87,8 @@ toolchain command is `ayu`.
 | --- | --- | --- |
 | `Int` | 64-bit signed integer; `+`, `-`, `*` and `MIN / -1` wrap around (`ayu check --verify` finds where), and division by zero fails | `i64` |
 | `Float` | IEEE 754 double | `f64` |
+| `BigInt` | Signed integer of any size, from the prelude | struct: a sign and an `Array[Int]` of base-10^9 limbs |
+| `Decimal` | Exact decimal number: a `BigInt` coefficient times 10^-scale, from the prelude | struct: the coefficient and the scale |
 | `Bool` | `true` / `false` | `i32` |
 | `Char` | Unicode scalar value | `i32` |
 | `String` | Immutable UTF-8 text | pointer to an RC heap object |
@@ -177,6 +179,110 @@ has a point or an exponent (`2.0`, `1.0e-6`, `1.5e20`); scientific form is used 
 of ten in double-double arithmetic, so no digit is off), not imported from the host, so
 imports stay exactly the program's capabilities. Not yet: parsing text to `Float`.
 
+**`BigInt` and `Decimal` (implemented).** Exact numbers, for money and for integers that
+do not fit 64 bits. Both are structs of the prelude, written in Ayu, so they work wherever
+the Wasm module runs (`ayu run`, the playground, an `--exe`) with no import from the host.
+
+```
+let price = match Decimal.parse("19.99") { Some(d) => d, None => Decimal.from(0) }
+let net = price * Decimal.from(3)                     // 59.97
+let total = (net + net * rate).round(2, RoundHalfEven) // rounded once, as said
+let share = total.div(Decimal.from(3), 2, RoundDown)  // no `/`: a scale and a mode
+let n = BigInt.from(2).pow(100)                       // 1267650600228229401496703205376
+```
+
+- **`BigInt`**: `BigInt.from(n)`, `BigInt.parse(s) -> Option[BigInt]` (an optional `+`
+  or `-` and decimal digits, leading zeros allowed, nothing else); `+`, `-`, `*` and unary
+  `-` (the operator traits, below), `==` and `<` (`Eq`, `Ord`), and `Show` (decimal
+  text). `div` and `rem` round toward zero as `Int`'s `/` and `%` do (the remainder has
+  the dividend's sign), `div_rem` gives both, and `div_euclid` / `rem_euclid` keep the
+  remainder from 0 to `|b| - 1`; each `requires !other.is_zero()`, so dividing by zero
+  fails like `Int`'s. `pow(e)` (`requires e >= 0`), `abs()`, `sign()` (-1, 0 or 1),
+  `is_zero()` and `to_int() -> Option[Int]` (`None` outside `Int`'s range).
+  - Representation: a sign and the magnitude in base 10^9, least significant limb first,
+    with no zero limb at the top; zero has no limbs and is never negative. Base 10^9 keeps
+    every product of two limbs below 10^18, so the arithmetic fits an `Int` with room for
+    a carry and never relies on wrapping around, and the decimal text is the limbs side by
+    side (printing and parsing are linear). Multiplication is schoolbook, O(n·m)
+    (Karatsuba *later*); division is Knuth's algorithm D.
+- **`Decimal`** is `coefficient × 10^-scale` with a `BigInt` coefficient and a scale of 0
+  or more: `12.30` is 1230 with scale 2. Its precision is not bounded, so a Postgres
+  `numeric` (up to 131072 digits before the point and 16383 after) round-trips exactly; a
+  fixed 128-bit decimal would be faster but would refuse some `numeric`s and need its own
+  overflow rules.
+  - Making one: `Decimal.parse(s) -> Option[Decimal]` reads an optional sign, digits, a
+    point with digits after it, then an optional exponent (`-12.30`, `1.5e3`, `2E-4`; the
+    exponent from -100000 to 100000). The scale is the number of digits after the point
+    less the exponent, and at least 0: `12.30` has scale 2, `1.5e3` is `1500`. `.5`, `5.`,
+    spaces, `NaN` and `Infinity` are `None`. `Decimal.from(n)` has scale 0, and
+    `Decimal.new(coefficient, scale)` gives both (`requires scale >= 0`).
+  - Reading one: `d.scale()`, `d.coefficient()`, `is_zero()`, `sign()`, `abs()`.
+  - Text keeps the scale: `12.30` shows as `12.30`, never in exponent form, and zero has
+    no sign (`-0.00` parses and shows as `0.00`).
+  - **Nothing rounds unless asked.** `+` and `-` are exact at the larger scale of the
+    two, `*` at the sum of the scales (`1.10 * 2.5` is `2.750`). The operations that drop
+    digits take the scale wanted and a `Rounding`:
+    - `d.round(scale, mode)`: to `scale` digits after the point (a larger scale adds
+      zeros).
+    - `d.rescale(scale) -> Option[Decimal]`: the same, but `None` where a digit that is
+      not 0 would be dropped (`1.50` to scale 1 is `1.5`, to scale 0 `None`).
+    - `a.div(b, scale, mode)`: the quotient at `scale`, rounded once from the exact
+      value (`requires !other.is_zero() && scale >= 0`). There is no `/` on decimals, as
+      a quotient of two is not one in general (`1 / 3`).
+    - `d.normalized()` drops the zeros at the end of the fraction (`1.500` is `1.5`); it
+      never changes the value.
+  - `enum Rounding` is Java's `RoundingMode`, each name with `Round` before it so that
+    the prelude does not take `Up` or `Floor` from a program: `RoundDown` (toward zero),
+    `RoundUp` (away from zero), `RoundCeiling`, `RoundFloor`, `RoundHalfUp` (to the
+    nearest, a tie away from zero), `RoundHalfDown` (a tie toward zero) and `RoundHalfEven`
+    (a tie to the even neighbor: banker's rounding). On ties, `2.5` gives 3, 2, 3, 2, 3, 2,
+    2 and `-2.5` gives -3, -2, -2, -3, -3, -2, -2, in that order. Java's `UNNECESSARY` is
+    `rescale`, which gives `None` instead of failing.
+  - **Equality is by value**: `1.0 == 1.00`, and `<` agrees, so `Ord` is a total order on
+    values and a `Map[Decimal, V]` has one key for both. `a.same_representation(b)` also
+    compares the scales, which `Show` makes visible. (Java's `BigDecimal.equals` compares
+    scales too, and `compareTo` does not; sets and maps then disagree with `<`, which
+    surprises people, so Ayu's `==` is the value.)
+  - There is no conversion from a `Float` (its binary value is rarely the decimal that
+    was meant) and none to one yet; `"${d}"` and `Decimal.parse` go through text.
+- Both implement `Hole[LogValue]`, so a log writes them as JSON strings with every digit
+  (`"amount":"12.30"`).
+- **JSON** *(next, in `std/json`)*: a `BigInt` or a `Decimal` is written as a JSON string
+  (`"12.30"`), so a reader with only binary floats loses no digit, and read from a string
+  or from a JSON number without a fraction (an `Int`); a number with a fraction is refused,
+  because the parser has made a `Float` of it and its digits are gone. With that, a
+  `Decimal` field of a struct that `derives FromJson` reads a `numeric` column of
+  `std/db`, whose rows give it as text. Until then, read the column as a `String` and
+  `Decimal.parse` it; a `Decimal` goes into a statement as `${d.to_string()}`, a text
+  parameter the server reads as the column's `numeric`.
+- `ayu check --verify` treats both as opaque: their operations are pure functions whose
+  contracts are known (`BigInt.from(n)` and `Decimal.from(n)` say when they are zero), not
+  what they compute, so a goal about the arithmetic itself is reported as might fail
+  rather than proved wrongly, and checked at run time.
+- *(later)* Literals (`12.30d`), `std/money` (a currency with each amount, and allocation
+  without losing a cent), conversions to and from `Float`, Karatsuba multiplication.
+
+**Arithmetic operator traits (implemented).** `+`, `-` and `*` on a struct or an enum call
+`add`, `sub` and `mul` of the prelude's traits `Add`, `Sub` and `Mul`, and unary `-` calls
+`neg` of `Neg`:
+
+```
+trait Add { fn add(self, other: Self) -> Self }   // Sub, Mul likewise; Neg: fn neg(self) -> Self
+impl Add for Money { fn add(self, other: Money) -> Money = Money { cents: self.cents + other.cents } }
+fn sum[T: Add](xs: List[T], zero: T) -> T = xs.fold(zero, fn(a: T, x: T) -> T { a + x })
+```
+
+- Both sides have the same type; there is no conversion (`big + 1` is a type error). The
+  set is fixed: `/` and `%` stay `Int`'s (and `Float`'s `/`), since a division of decimals
+  needs a scale and a rounding, and the comparisons go through `Eq` and `Ord` as before.
+- `Int` and `Float` implement all four, so a function bounded by `Add` takes them too.
+  A type parameter without the bound is an error that says to add it
+  (`` `+` needs type T to implement trait 'Add'; bound the type parameter: `[T: Add]` ``).
+- The prelude's own code calls the functions behind these (`big_add`), never the
+  operators on its types, so a program that defines a trait `Add` of its own leaves out
+  only the prelude's traits and impls of that name: unlike `==`, `+` is not counted as a
+  use of the trait (§4, the prelude).
+
 **The prelude (implemented).** Part of the standard library is written in Ayu, in
 `src/prelude.ayu`, and added to every program: `enum List[T] { Nil, Cons(T, List[T]) }` and
 the functions behind methods of built-in types. A method of a built-in type that the
@@ -199,7 +305,8 @@ stack.
     own `List`, `xs.len()` is a method of its own or none.
   - The prelude's function of that name is left out, along with every prelude item that
     refers to a name left out. (A method call `x.len()` counts as a reference to every
-    `<type>_len`, and an operator or `"${}"` to the trait behind it.)
+    `<type>_len`, and a comparison or `"${}"` to the trait behind it; `+`, `-` and `*`
+    are not, as the prelude never uses them through `Add`, `Sub` and `Mul`.)
 - `map`, `filter` and `fold` are generic over capabilities (§5): they need what their
   function argument needs.
 - With traits (step 9) these become trait methods, and the prelude grows into the
@@ -382,10 +489,12 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     Strings compare by bytes, which for UTF-8 is by code points, and lists
     lexicographically.
   - `Show` (`to_string`): `"${x}"` calls it.
+  - `Add`, `Sub`, `Mul` and `Neg`: `+`, `-`, `*` and unary `-` on a struct or an enum
+    (above).
   - `Int`, `Float`, `Char`, `Bool` and `String` implement all three (`Bool` not `Ord`),
     `Option` and `Result` implement `Eq` and `Show`, and `List` implements `Eq`, `Ord`
     and `Show` (`[1, 2, 3]`), each when its elements do.
-- A program that defines its own `Eq`, `Ord` or `Show` trait leaves out the prelude's,
+- A program that defines its own `Eq`, `Ord`, `Show`, `Add`, `Sub`, `Mul` or `Neg` trait leaves out the prelude's,
   and the prelude items that use it (§4, the prelude). Likewise `Template` and `Hole`:
   template literals then use the program's own, which must have the prelude's shape.
 - **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
@@ -1070,6 +1179,12 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - Values of other types are uninterpreted: they can only be passed and compared.
     `==` on a struct or enum calls its `Eq` impl, which is a pure function like any
     other: its contract is known, not what it computes.
+  - The prelude's `BigInt` and `Decimal` are values of this kind too, though they are
+    structs: their limbs are not what a contract is about, and a counterexample made of
+    them would show values the prelude never makes. `a + b` on them is a call of a pure
+    function, so a goal about their arithmetic is reported as might fail and stays
+    checked at run time; a `requires` that their contracts settle (`x.div(BigInt.from(2))`
+    divides by something that is not zero) is proved.
   - Modeled: `Int` and `Bool` arithmetic and comparisons, `&&` / `||`, `if`, `match`
     (with guards; not on characters or strings), structs, enums, tuples, `return`,
     `let` / `var`, blocks, calls, `assert` and `while` (without `break` / `continue`). A
@@ -4882,7 +4997,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: Perceus, step 3: drop specialization and borrowed parameters
    - done: `Array[T]`, updated in place when uniquely owned
    - done: `Bytes`
-   - remaining: the rest of `String`
+   - done: `BigInt` and `Decimal`, and the operator traits `Add`, `Sub`, `Mul`, `Neg`
+   - remaining: the rest of `String`; `BigInt` and `Decimal` in `std/json` and as `std/db` parameters
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,
    `Env`, `Clock` and `Random` offer, recorded for replay (done). Later:

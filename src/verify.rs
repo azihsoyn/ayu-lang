@@ -993,12 +993,30 @@ impl<'p> Cx<'p> {
 
     /// A struct's or enum's variants (a struct has one), with their names
     /// and their fields' names and types.
+    /// Whether the struct `name` is the prelude's `BigInt` or `Decimal`
+    /// (renamed `prelude:...` when the program has a type of that name).
+    /// Their limbs are not what a contract is about, so they are opaque:
+    /// their operations are uninterpreted functions, and a counterexample
+    /// does not show an array of limbs (or a scale below 0) that the
+    /// prelude never makes.
+    fn exact_number(&self, name: &str) -> bool {
+        let base = name.strip_prefix(crate::PRELUDE_PREFIX).unwrap_or(name);
+        if base != "BigInt" && base != "Decimal" {
+            return false;
+        }
+        let renamed = format!("{}{base}", crate::PRELUDE_PREFIX);
+        name == renamed || !self.prog.adts.iter().any(|a| a.name == renamed)
+    }
+
     fn variants(&self, ty: Ty) -> Option<Shape> {
         let (adt, args) = match self.types.borrow().kind(ty) {
             TyKind::Adt(a, args) => (*a, args.clone()),
             _ => return None,
         };
         let def = &self.prog.adts[adt];
+        if self.exact_number(&def.name) {
+            return None;
+        }
         let mut types = self.types.borrow_mut();
         let variants = match &def.kind {
             AdtKind::Struct { fields } => vec![(

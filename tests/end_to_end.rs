@@ -539,7 +539,12 @@ fn generic_errors() {
     let err = compile_err("enum L[T] { N, C(T, L[T]) }\nfn f() -> L[Int] = C(1, C(true, N))");
     assert!(err.contains("expected L[Int], found L[Bool]"), "{err}");
     let err = compile_err("fn bad[T](x: T) -> Int = x + 1");
-    assert!(err.contains("expected Int, found T"), "{err}");
+    assert!(
+        err.contains(
+            "`+` needs type T to implement trait 'Add'; bound the type parameter: `[T: Add]`"
+        ),
+        "{err}"
+    );
     let err = compile_err(&format!("{opt}fn f(o: Option) -> Int = 0"));
     assert!(
         err.contains("takes 1 type argument(s), but 0 were given"),

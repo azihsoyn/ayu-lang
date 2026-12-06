@@ -62,6 +62,8 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> P
         pos: 0,
         no_struct: false,
         packages: HashMap::from([(name.to_string(), path.to_string())]),
+        // Code the compiler writes is its own version's.
+        lang: crate::lang_version::CURRENT,
     };
     p.skip_semis();
     let mut items = Vec::new();
@@ -80,12 +82,24 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> P
 /// it; [`Import::path`] and qualified names use the full path,
 /// `module/dir`, so two modules' `util` packages stay apart.
 pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program> {
+    parse_versioned(tokens, src, module, crate::lang_version::CURRENT)
+}
+
+/// [`parse_in`], for a package written for the language version `lang`
+/// (SPEC §13.7): syntax gated by version follows it.
+pub fn parse_versioned(
+    tokens: Vec<Token>,
+    src: &str,
+    module: &str,
+    lang: crate::lang_version::LangVersion,
+) -> PResult<Program> {
     let mut p = Parser {
         src,
         tokens,
         pos: 0,
         no_struct: false,
         packages: HashMap::new(),
+        lang,
     };
     p.skip_semis();
     let mut imports = Vec::new();
@@ -178,6 +192,11 @@ struct Parser<'s> {
     /// Imported packages: the name the file uses -> the import path. Names
     /// from a package are written `name.item` and kept as `path.item`.
     packages: HashMap<String, String>,
+    /// The language version of the package being parsed (SPEC §13.7). No
+    /// syntax is gated by version yet; the first such change reads it, as
+    /// `self.lang.has(&lang_version::SOME_CHANGE)`.
+    #[allow(dead_code)]
+    lang: crate::lang_version::LangVersion,
 }
 
 impl Parser<'_> {

@@ -11,15 +11,25 @@
 
 use crate::ast::{Item, Program};
 use crate::error::{CompileError, Span};
+use crate::lang_version::{self, LangVersion, Versions};
 use crate::module::{self, Dependency, Fetcher, Locked};
 use crate::{lexer, parser};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
 /// files form the main package. `files` receives every source file read, in
 /// the order of [`Span::file`].
 pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileError> {
+    load_versioned(path, files).map(|(program, _)| program)
+}
+
+/// [`load`], with the language version of each package (SPEC §13.7): the
+/// project's from its `ayu.toml`, a dependency's from the module's own.
+pub fn load_versioned(
+    path: &Path,
+    files: &mut Vec<PathBuf>,
+) -> Result<(Program, Versions), CompileError> {
     let (dir, sources) = if path.is_dir() {
         (path.to_path_buf(), ayu_files(path, Span::default())?)
     } else {
@@ -28,25 +38,50 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
     };
     let root = project_root(&dir);
     let (modules, deps) = locked_modules(&root)?;
+    let main = project_version(&root)?;
     let mut loader = Loader {
         root,
         modules,
         deps,
         fetcher: Fetcher::from_env(),
         files,
+        versions: Versions {
+            main,
+            packages: HashMap::new(),
+        },
+        module_versions: HashMap::new(),
         text: false,
         done: HashSet::new(),
         stack: Vec::new(),
         items: Vec::new(),
     };
     let sources = read_all(&sources, Span::default())?;
-    loader.package("", "", &sources)?;
+    loader.package("", "", main, &sources)?;
     crate::derived::resolve(&mut loader.items)?;
     crate::budget::check(&loader.items, &loader.deps)?;
-    Ok(Program {
+    let program = Program {
         imports: Vec::new(),
         items: loader.items,
-    })
+    };
+    Ok((program, loader.versions))
+}
+
+/// The language version of the project at `root`. A manifest that does not
+/// say is warned about, once per process.
+fn project_version(root: &Path) -> Result<LangVersion, CompileError> {
+    let manifest = root.join("ayu.toml");
+    let toml = std::fs::read_to_string(&manifest).ok();
+    let (version, warning) = lang_version::resolve(toml.as_deref(), "this package")
+        .map_err(|e| CompileError::new(Span::default(), format!("{}: {e}", manifest.display())))?;
+    if let Some(warning) = warning {
+        static WARNED: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+        let mut warned = WARNED.lock().unwrap_or_else(|e| e.into_inner());
+        if !warned.contains(&manifest) {
+            eprintln!("warning: {} {warning}", manifest.display());
+            warned.push(manifest);
+        }
+    }
+    Ok(version)
 }
 
 /// Loads a program given as text, which has no directory: it can import the
@@ -64,12 +99,15 @@ pub fn load_text_into(src: &str, files: &mut Vec<PathBuf>) -> Result<Program, Co
         deps: Vec::new(),
         fetcher: Fetcher::from_env(),
         files,
+        versions: Versions::default(),
+        module_versions: HashMap::new(),
         text: true,
         done: HashSet::new(),
         stack: Vec::new(),
         items: Vec::new(),
     };
-    loader.package("", "", &[(PathBuf::from("<text>"), src.to_string())])?;
+    let source = [(PathBuf::from("<text>"), src.to_string())];
+    loader.package("", "", lang_version::CURRENT, &source)?;
     crate::derived::resolve(&mut loader.items)?;
     Ok(Program {
         imports: Vec::new(),
@@ -130,6 +168,10 @@ struct Loader<'a> {
     deps: Vec<Dependency>,
     fetcher: Fetcher,
     files: &'a mut Vec<PathBuf>,
+    /// The language version of each package loaded.
+    versions: Versions,
+    /// The language version of each module, from its own `ayu.toml`.
+    module_versions: HashMap<String, LangVersion>,
     /// The program was given as text: only standard packages can be imported.
     text: bool,
     /// Packages already loaded, by import path.
@@ -141,20 +183,25 @@ struct Loader<'a> {
 
 impl Loader<'_> {
     /// Loads the package `path` (empty for the main package) of the module
-    /// `module` (empty for the project) from `sources`, after the packages it
-    /// imports.
+    /// `module` (empty for the project) from `sources`, written for the
+    /// language version `lang`, after the packages it imports.
     fn package(
         &mut self,
         path: &str,
         module: &str,
+        lang: LangVersion,
         sources: &[(PathBuf, String)],
     ) -> Result<(), CompileError> {
+        if !path.is_empty() {
+            self.versions.packages.insert(path.to_string(), lang);
+        }
         self.stack.push(path.to_string());
         let mut items = Vec::new();
         for (source, text) in sources {
             let file = self.files.len() as u32;
             self.files.push(source.clone());
-            let program = parser::parse_in(lexer::lex_file(text, file)?, text, module)?;
+            let program =
+                parser::parse_versioned(lexer::lex_file(text, file)?, text, module, lang)?;
             for import in &program.imports {
                 self.import(&import.path, module, import.span)?;
             }
@@ -210,7 +257,7 @@ impl Loader<'_> {
                 .iter()
                 .map(|(f, text)| (PathBuf::from(format!("<std>/{name}/{f}")), text.to_string()))
                 .collect();
-            return self.package(path, "", &sources);
+            return self.package(path, "", lang_version::CURRENT, &sources);
         }
         if self.text {
             let std: Vec<String> = STD.iter().map(|(p, _)| format!("{p:?}")).collect();
@@ -222,7 +269,7 @@ impl Loader<'_> {
                 ),
             ));
         }
-        let (dir, module) = match module::module_of(path) {
+        let (dir, module, lang) = match module::module_of(path) {
             None if parser::is_remote(path) => {
                 return Err(CompileError::new(
                     at,
@@ -231,7 +278,7 @@ impl Loader<'_> {
                     ),
                 ));
             }
-            None => (self.root.join(path), ""),
+            None => (self.root.join(path), "", self.versions.main),
             Some(module) => {
                 // The project imports only the modules it lists itself, each
                 // with its capability budget; a module imports those in its
@@ -244,7 +291,7 @@ impl Loader<'_> {
                         ),
                     ));
                 }
-                let Some(m) = self.modules.iter().find(|m| m.path == module) else {
+                let Some(m) = self.modules.iter().find(|m| m.path == module).cloned() else {
                     return Err(CompileError::new(
                         at,
                         format!(
@@ -254,10 +301,11 @@ impl Loader<'_> {
                 };
                 let base = self
                     .fetcher
-                    .ensure(m)
+                    .ensure(&m)
                     .map_err(|e| CompileError::new(at, e))?;
+                let lang = self.module_version(&m, &base, at)?;
                 let rest = path[module.len()..].trim_start_matches('/');
-                (base.join(rest), module)
+                (base.join(rest), module, lang)
             }
         };
         let module = module.to_string();
@@ -271,7 +319,34 @@ impl Loader<'_> {
             ));
         }
         let sources = read_all(&ayu_files(&dir, at)?, at)?;
-        self.package(path, &module, &sources)
+        self.package(path, &module, lang, &sources)
+    }
+
+    /// The language version of the module `m`, fetched to `base`: what its
+    /// own `ayu.toml` says. A module whose manifest does not say (or that has
+    /// none) is compiled as the oldest version, without a warning: it is not
+    /// this project's to fix.
+    fn module_version(
+        &mut self,
+        m: &Locked,
+        base: &Path,
+        at: Span,
+    ) -> Result<LangVersion, CompileError> {
+        if let Some(v) = self.module_versions.get(&m.path) {
+            return Ok(*v);
+        }
+        let toml = std::fs::read_to_string(base.join("ayu.toml")).unwrap_or_default();
+        let what = format!("{} {}", m.path, m.version);
+        let lang = match lang_version::declared(&toml)
+            .map_err(|e| CompileError::new(at, format!("{what}: ayu.toml: {e}")))?
+        {
+            lang_version::Declared::Missing => lang_version::OLDEST,
+            lang_version::Declared::Version(v) => {
+                lang_version::check(v, &what).map_err(|e| CompileError::new(at, e))?
+            }
+        };
+        self.module_versions.insert(m.path.clone(), lang);
+        Ok(lang)
     }
 }
 
@@ -399,6 +474,31 @@ pub(crate) fn qualify(item: &mut Item, path: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn packages_of_the_project_take_its_language_version() {
+        use crate::lang_version::{CURRENT, LangVersion};
+        let dir = std::env::temp_dir().join(format!("ayu-package-version-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("ayu.toml"), "[package]\nayu = \"0.1\"\n").unwrap();
+        std::fs::write(
+            dir.join("main.ayu"),
+            "import \"lib\"\nimport \"std/json\"\npub fn main() -> Int = lib.one()\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("lib/lib.ayu"), "pub fn one() -> Int = 1\n").unwrap();
+        let (_, versions) =
+            super::load_versioned(&dir.join("main.ayu"), &mut Vec::new()).expect("it loads");
+        assert_eq!(versions.main, LangVersion::new(0, 1));
+        assert_eq!(versions.of("lib"), LangVersion::new(0, 1));
+        assert_eq!(versions.of("std/json"), CURRENT);
+        // A version this compiler does not know stops the load.
+        std::fs::write(dir.join("ayu.toml"), "[package]\nayu = \"9.0\"\n").unwrap();
+        let e = super::load_versioned(&dir.join("main.ayu"), &mut Vec::new()).unwrap_err();
+        assert!(e.message.contains("this package needs ayu 9.0"), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_program_given_as_text_imports_standard_packages_only() {
         let app = "import \"std/html\"\n\

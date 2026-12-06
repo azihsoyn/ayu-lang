@@ -5446,7 +5446,10 @@ fn modules_are_fetched_with_ayu_get() {
     release(&greet, "v0.1.0");
 
     let app = base.join("app");
-    write(&app.join("ayu.toml"), "[package]\nname = \"app\"\n");
+    write(
+        &app.join("ayu.toml"),
+        "[package]\nname = \"app\"\nayu = \"0.1\"\n",
+    );
     write(
         &app.join("main.ayu"),
         "import \"github.com/someone/ayu-greet\" as greet\nimport \"github.com/someone/ayu-text/util\"\npub fn main() with Stdio {\n  print(greet.hello(\"ayu\"))\n  print(util.bang(\"x\"))\n}\n",
@@ -5583,7 +5586,10 @@ fn capability_budgets_hold_modules_to_their_grant() {
     release(&greet, "v0.3.0");
 
     let app = base.join("app");
-    write(&app.join("ayu.toml"), "[package]\nname = \"app\"\n");
+    write(
+        &app.join("ayu.toml"),
+        "[package]\nname = \"app\"\nayu = \"0.1\"\n",
+    );
     write(
         &app.join("main.ayu"),
         "import \"github.com/someone/ayu-greet\" as greet\nimport \"github.com/someone/ayu-log\" as log\npub fn main() with Stdio {\n  log.log(greet.hello(\"ayu\"))\n}\n",
@@ -11481,4 +11487,138 @@ fn tasks_keep_freed_objects_and_pass_them_on_in_batches() {
             );
         }
     }
+}
+
+#[test]
+fn each_package_is_compiled_with_its_own_language_version() {
+    use std::path::Path;
+    use std::process::Command;
+    let base = std::env::temp_dir().join(format!("ayu-lang-version-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mirror = base.join("mirror");
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    let release = |dir: &Path, tag: &str| {
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-qm", tag]);
+        git(dir, &["tag", "-f", tag]);
+    };
+    // ayu-old has no ayu.toml at all: it is compiled as the oldest version,
+    // and the project is not warned about it.
+    let old = mirror.join("github.com/someone/ayu-old");
+    std::fs::create_dir_all(&old).unwrap();
+    git(&old, &["init", "-q"]);
+    write(
+        &old.join("old.ayu"),
+        "pub fn twice(n: Int) -> Int = n * 2\n",
+    );
+    release(&old, "v1.0.0");
+    // ayu-new v1.0.0 says 0.1; v2.0.0 needs a newer compiler.
+    let new = mirror.join("github.com/someone/ayu-new");
+    std::fs::create_dir_all(&new).unwrap();
+    git(&new, &["init", "-q"]);
+    write(&new.join("ayu.toml"), "[package]\nayu = \"0.1\"\n");
+    write(&new.join("new.ayu"), "pub fn inc(n: Int) -> Int = n + 1\n");
+    release(&new, "v1.0.0");
+    write(&new.join("ayu.toml"), "[package]\nayu = \"0.2\"\n");
+    release(&new, "v2.0.0");
+
+    let app = base.join("app");
+    write(
+        &app.join("main.ayu"),
+        "import \"github.com/someone/ayu-old\" as old\nimport \"github.com/someone/ayu-new\" as new\nimport \"lib\"\npub fn main() with Stdio {\n  print(\"${lib.half(new.inc(old.twice(20)))}\")\n}\n",
+    );
+    write(
+        &app.join("lib/lib.ayu"),
+        "pub fn half(n: Int) -> Int = n / 2\n",
+    );
+    let ayu = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .current_dir(&app)
+            .env("AYU_HOME", base.join("home"))
+            .env("AYU_GIT_MIRROR", format!("file://{}", mirror.display()))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    // `ayu get` in a project without a manifest writes one that says the version.
+    let (ok, out) = ayu(&[
+        "get",
+        "github.com/someone/ayu-old",
+        "github.com/someone/ayu-new@v1.0.0",
+    ]);
+    assert!(ok, "{out}");
+    let toml = std::fs::read_to_string(app.join("ayu.toml")).unwrap();
+    assert!(toml.starts_with("[package]\nayu = \"0.1\"\n"), "{toml}");
+    assert_eq!(ayu(&["run", "main.ayu"]), (true, "20\n".to_string()));
+
+    // A manifest that does not say: the oldest version, and a warning.
+    let deps = toml.replace("[package]\nayu = \"0.1\"\n", "");
+    write(
+        &app.join("ayu.toml"),
+        &format!("[package]\nname = \"app\"\n{deps}"),
+    );
+    let (ok, out) = ayu(&["run", "main.ayu"]);
+    assert!(ok, "{out}");
+    assert!(out.starts_with("20\n"), "{out}");
+    assert!(
+        out.contains("ayu.toml does not say which version of Ayu this package is written for, so it is compiled as 0.1, the oldest this compiler supports; add `ayu = \"0.1\"` under [package]"),
+        "{out}"
+    );
+
+    // A project that needs a newer compiler stops before compiling.
+    write(
+        &app.join("ayu.toml"),
+        &format!("[package]\nayu = \"0.2\"\n{deps}"),
+    );
+    let (ok, out) = ayu(&["check", "main.ayu"]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains(
+            "this package needs ayu 0.2; this compiler supports up to 0.1: update the compiler"
+        ),
+        "{out}"
+    );
+
+    // A dependency's version is its own, read from its own manifest.
+    write(
+        &app.join("ayu.toml"),
+        &format!("[package]\nayu = \"0.1\"\n{deps}"),
+    );
+    let (ok, out) = ayu(&["get", "github.com/someone/ayu-new@v2.0.0"]);
+    assert!(ok, "{out}");
+    let (ok, out) = ayu(&["run", "main.ayu"]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains(
+            "github.com/someone/ayu-new v2.0.0 needs ayu 0.2; this compiler supports up to 0.1"
+        ),
+        "{out}"
+    );
+
+    // The changes gated by version.
+    let (ok, out) = ayu(&["version", "--changes"]);
+    assert!(
+        ok && out.starts_with("no version-gated changes yet"),
+        "{out}"
+    );
+    let (ok, out) = ayu(&["version"]);
+    assert!(ok && out.contains("language version 0.1"), "{out}");
+    let _ = std::fs::remove_dir_all(&base);
 }

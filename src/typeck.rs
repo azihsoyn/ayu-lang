@@ -12,6 +12,7 @@
 use crate::ast::*;
 use crate::effects::{Effect, Effects};
 use crate::error::{CompileError, Span};
+use crate::lang_version::Versions;
 use crate::types::{Ty, TyKind, Types};
 use std::collections::HashMap;
 
@@ -608,6 +609,9 @@ pub struct TProgram {
     /// `typeck/provenance.rs`). `None` when the program replaces the
     /// prelude's types, and its `Err`s have no such field.
     pub provenance: Option<Ty>,
+    /// The language version of each package (SPEC §13.7), for code
+    /// generation gated by version: `versions.of(&func.package)`.
+    pub versions: Versions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1176,6 +1180,9 @@ struct Globals<'a> {
     /// The source files' names, by [`Span::file`], for the places an
     /// error's provenance names (empty for a program given as text).
     files: Vec<String>,
+    /// The language version of each package (SPEC §13.7): a check gated by
+    /// version asks `g.versions.of_fn(sig.decl).has(&CHANGE)`.
+    versions: Versions,
 }
 
 /// What packages other than a type's own may not do with it: build it, read
@@ -1976,6 +1983,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         impls: Vec::new(),
         impls_of: HashMap::new(),
         files: Vec::new(),
+        versions: Versions::default(),
     };
     g.type_names.insert("Task".to_string(), TASK);
     g.adts.push(AdtDef {
@@ -2401,11 +2409,22 @@ pub fn declarations(program: &Program) -> Result<String, CompileError> {
 }
 
 pub fn check(program: &Program, files: &[String]) -> Result<TProgram, CompileError> {
+    check_versioned(program, files, Versions::default())
+}
+
+/// [`check`], for a program whose packages are written for the language
+/// versions in `versions` (SPEC §13.7).
+pub fn check_versioned(
+    program: &Program,
+    files: &[String],
+    versions: Versions,
+) -> Result<TProgram, CompileError> {
     let mut types = Types::new();
     let mut sites = Sites::default();
     let mut holes = Vec::new();
     let mut g = declare(program, &mut types)?;
     g.files = files.to_vec();
+    g.versions = versions;
     check_health(&g, &mut types)?;
 
     // Check generic functions once with abstract type parameters, so errors are
@@ -2546,6 +2565,7 @@ pub fn check(program: &Program, files: &[String]) -> Result<TProgram, CompileErr
         holes,
         signatures,
         provenance,
+        versions: g.versions,
     })
 }
 

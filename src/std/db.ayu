@@ -458,7 +458,7 @@ fn failed(text: String) -> Error {
     TooManyRows
   } else if kind == "closed" {
     Closed
-  } else if kind == "connect" {
+  } else if kind == "connect" || kind == "connection" {
     Connect(message)
   } else {
     Other(code, unsaid(code, message))

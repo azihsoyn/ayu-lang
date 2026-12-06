@@ -15,7 +15,7 @@ use postgres::types::{FromSql, IsNull, ToSql, Type};
 use postgres::{Client, NoTls};
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Pools and transactions of every run in this process, by handle. Handles
 /// are never reused, so a closed one stays invalid.
@@ -47,6 +47,9 @@ struct Pool {
     config: postgres::Config,
     size: usize,
     max_rows: usize,
+    /// How long a call waits for a connection when all are in use (the
+    /// connect timeout); `None` is without limit.
+    wait: Option<Duration>,
     state: Mutex<PoolState>,
     freed: Condvar,
 }
@@ -60,15 +63,29 @@ struct PoolState {
 }
 
 /// An error, as the JSON text the guest receives.
-pub struct DbError(String);
+pub struct DbError {
+    text: String,
+    /// The connection the statement ran on cannot be used again: the
+    /// server closed it, or is shutting down.
+    broken: bool,
+    /// The statement did not reach the server: the connection was found
+    /// closed while the statement was prepared, before it was run. Only
+    /// then is it run again, on another connection: one that may have run
+    /// is not, as it could change the rows twice.
+    unsent: bool,
+}
 
 impl DbError {
     fn new(kind: &str, message: &str) -> DbError {
-        DbError(format!(
-            "{{\"kind\":{},\"message\":{}}}",
-            json::quote(kind),
-            json::quote(message)
-        ))
+        DbError {
+            text: format!(
+                "{{\"kind\":{},\"message\":{}}}",
+                json::quote(kind),
+                json::quote(message)
+            ),
+            broken: false,
+            unsent: false,
+        }
     }
 
     fn closed() -> DbError {
@@ -92,7 +109,9 @@ impl DbError {
             } else {
                 "query"
             };
-            return DbError::new(kind, &e.to_string());
+            let mut error = DbError::new(kind, &e.to_string());
+            error.broken = e.is_closed();
+            return error;
         };
         let code = db.code().code();
         let kind = if connecting {
@@ -115,11 +134,25 @@ impl DbError {
         if let Some(d) = db.detail() {
             members.push(format!("\"detail\":{}", json::quote(d)));
         }
-        DbError(format!("{{{}}}", members.join(",")))
+        DbError {
+            text: format!("{{{}}}", members.join(",")),
+            // A connection exception, or the server going away
+            // (`admin_shutdown`, `crash_shutdown`, `cannot_connect_now`).
+            broken: code.starts_with("08") || matches!(code, "57P01" | "57P02" | "57P03"),
+            unsent: false,
+        }
+    }
+
+    /// The error of preparing a statement (or of `BEGIN`), which runs
+    /// nothing: on a closed connection, the statement was not sent.
+    fn before_it_ran(e: postgres::Error) -> DbError {
+        let mut error = DbError::from_pg(e, false);
+        error.unsent = error.broken;
+        error
     }
 
     pub fn text(self) -> String {
-        self.0
+        self.text
     }
 }
 
@@ -166,6 +199,7 @@ pub fn open(url: &str, options: &str) -> DbResult<i64> {
         config,
         size,
         max_rows,
+        wait: (connect_timeout > 0).then(|| Duration::from_millis(connect_timeout)),
         state: Mutex::new(PoolState {
             idle: vec![first],
             open: 1,
@@ -182,8 +216,11 @@ pub fn open(url: &str, options: &str) -> DbResult<i64> {
 
 impl Pool {
     /// A connection: an idle one, a new one if there are fewer than `size`,
-    /// or the next one given back. A cancelled task stops waiting.
+    /// or the next one given back. A cancelled task stops waiting, and a
+    /// wait longer than the connect timeout is an error: a task that holds
+    /// every connection and asks for one more would wait for itself.
     fn take(&self, cancelled: Cancelled) -> DbResult<Client> {
+        let until = self.wait.map(|w| Instant::now() + w);
         let mut state = self.state.lock().unwrap();
         loop {
             if state.closed {
@@ -208,14 +245,26 @@ impl Pool {
                     DbError::from_pg(e, true)
                 });
             }
-            state = match cancelled {
+            let left = until.map(|u| u.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|l| l.is_zero()) {
+                return Err(DbError::new(
+                    "connect",
+                    &format!(
+                        "no connection of the pool came free in {} ms: all {} are in use",
+                        self.wait.unwrap_or_default().as_millis(),
+                        self.size
+                    ),
+                ));
+            }
+            // (A task that can be cancelled looks every 10 ms.)
+            let step = match (cancelled, left) {
+                (Some(_), Some(l)) => Some(l.min(Duration::from_millis(10))),
+                (Some(_), None) => Some(Duration::from_millis(10)),
+                (None, l) => l,
+            };
+            state = match step {
                 None => self.freed.wait(state).unwrap(),
-                Some(_) => {
-                    self.freed
-                        .wait_timeout(state, Duration::from_millis(10))
-                        .unwrap()
-                        .0
-                }
+                Some(step) => self.freed.wait_timeout(state, step).unwrap().0,
             };
         }
     }
@@ -232,6 +281,45 @@ impl Pool {
         drop(state);
         self.freed.notify_one();
     }
+
+    /// A connection on which `first` (what prepares a statement, or begins
+    /// a transaction) worked, with what it gave. A connection the server
+    /// closed while it lay idle is found here, since nothing reads an idle
+    /// one: it is dropped and the next is tried, which in the end is a new
+    /// one.
+    fn take_ready<P>(
+        &self,
+        cancelled: Cancelled,
+        first: impl Fn(&mut Client) -> DbResult<P>,
+    ) -> DbResult<(Client, P)> {
+        let mut dropped = 0;
+        loop {
+            let mut c = self.take(cancelled)?;
+            match first(&mut c) {
+                Ok(p) => return Ok((c, p)),
+                Err(e) if e.unsent && dropped <= self.size => {
+                    dropped += 1;
+                    self.discard(c);
+                }
+                Err(e) if e.broken => {
+                    self.discard(c);
+                    return Err(e);
+                }
+                Err(e) => {
+                    self.give(c);
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    /// Drops a connection that cannot be used again, so that the next call
+    /// opens a new one in its place.
+    fn discard(&self, c: Client) {
+        drop(c);
+        self.state.lock().unwrap().open -= 1;
+        self.freed.notify_one();
+    }
 }
 
 /// Runs `f` with a connection for handle `h`: a transaction's own, or one
@@ -240,8 +328,10 @@ impl Pool {
 fn with_client<T>(
     h: i64,
     cancelled: Cancelled,
-    f: impl FnOnce(&mut Client, &Pool) -> DbResult<T>,
+    sql: &str,
+    f: impl FnOnce(&mut Client, &postgres::Statement, &Pool) -> DbResult<T>,
 ) -> DbResult<T> {
+    let prepare = |c: &mut Client| c.prepare(sql).map_err(DbError::before_it_ran);
     if cancelled.is_some_and(|c| c()) {
         return Err(DbError::cancelled());
     }
@@ -269,13 +359,19 @@ fn with_client<T>(
     };
     match of {
         Of::Pool(pool) => {
-            let mut c = pool.take(cancelled)?;
-            let r = watched(&mut c, cancelled, |c| f(c, &pool));
-            pool.give(c);
+            let (mut c, statement) = pool.take_ready(cancelled, prepare)?;
+            let r = watched(&mut c, cancelled, |c| f(c, &statement, &pool));
+            match &r {
+                Err(e) if e.broken => pool.discard(c),
+                _ => pool.give(c),
+            }
             r
         }
         Of::Tx(pool, mut c) => {
-            let r = watched(&mut c, cancelled, |c| f(c, &pool));
+            let r = watched(&mut c, cancelled, |c| {
+                let statement = prepare(c)?;
+                f(c, &statement, &pool)
+            });
             match DBS.lock().unwrap().txs.get_mut(&h) {
                 Some(tx) => tx.client = Some(*c),
                 // Ended meanwhile (a rollback from another task, or its
@@ -336,9 +432,9 @@ fn watched<T>(
 /// `db_query(handle, sql, params)`: the rows as JSON.
 pub fn query(h: i64, sql: &str, params: &str, cancelled: Cancelled) -> DbResult<String> {
     let params = parse_params(params)?;
-    with_client(h, cancelled, |c, pool| {
+    with_client(h, cancelled, sql, |c, statement, pool| {
         let rows = c
-            .query_raw(sql, params.iter())
+            .query_raw(statement, params.iter())
             .map_err(|e| DbError::from_pg(e, false))?;
         rows_json(rows, pool.max_rows)
     })
@@ -347,10 +443,10 @@ pub fn query(h: i64, sql: &str, params: &str, cancelled: Cancelled) -> DbResult<
 /// `db_exec(handle, sql, params)`: how many rows the statement changed.
 pub fn exec(h: i64, sql: &str, params: &str, cancelled: Cancelled) -> DbResult<i64> {
     let params = parse_params(params)?;
-    with_client(h, cancelled, |c, _| {
+    with_client(h, cancelled, sql, |c, statement, _| {
         let refs: Vec<&(dyn ToSql + Sync)> =
             params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-        c.execute(sql, &refs)
+        c.execute(statement, &refs)
             .map(|n| n as i64)
             .map_err(|e| DbError::from_pg(e, false))
     })
@@ -369,11 +465,9 @@ pub fn begin(h: i64, cancelled: Cancelled) -> DbResult<i64> {
         .get(&h)
         .cloned()
         .ok_or_else(DbError::closed)?;
-    let mut c = pool.take(cancelled)?;
-    if let Err(e) = c.batch_execute("BEGIN") {
-        pool.give(c);
-        return Err(DbError::from_pg(e, false));
-    }
+    let (c, ()) = pool.take_ready(cancelled, |c| {
+        c.batch_execute("BEGIN").map_err(DbError::before_it_ran)
+    })?;
     let mut dbs = DBS.lock().unwrap();
     dbs.next += 1;
     let t = dbs.next;

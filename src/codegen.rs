@@ -717,7 +717,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                 scratch
             },
             fn_site,
-            school: threaded.then_some(scratch),
+            school: (threaded && has_school(tys, &f.body)).then_some(scratch),
             scratch,
             ret: f.ret,
             inline_slots: &inline_slots,
@@ -2767,7 +2767,7 @@ impl Ctx<'_> {
 
     /// The end of a function's own school, before it returns.
     fn end_function_school(&self, s: &mut InstructionSink<'_>) {
-        if self.threaded {
+        if self.school.is_some() {
             self.end_school(s, self.scratch, self.ret);
         }
     }
@@ -4671,7 +4671,7 @@ impl Ctx<'_> {
                     Some(v) => self.why_return(s, v, v.ty),
                     None => self.why_return(s, e, Types::UNIT),
                 }
-                if self.threaded {
+                if self.school.is_some() {
                     let ty = v.as_ref().map_or(Types::UNIT, |v| v.ty);
                     self.end_school(s, self.scratch, ty);
                 }
@@ -5960,6 +5960,20 @@ fn inline_calls(e: &TExpr, found: &mut dyn FnMut(&TExpr, usize)) {
         found(e, *g);
     }
     for_each_child_ref(e, &mut |c| inline_calls(c, found));
+}
+
+/// Whether a function with this body has a school to end: only a `spawn`, a
+/// `school` block or a task given to it (by a call or a `join`) puts a task
+/// in one, and each of those is a `school` block or has the type `Task`.
+fn has_school(types: &Types, e: &TExpr) -> bool {
+    if matches!(e.kind, TExprKind::School { .. } | TExprKind::Spawn { .. })
+        || matches!(types.kind(e.ty), TyKind::Adt(a, _) if *a == crate::typeck::TASK)
+    {
+        return true;
+    }
+    let mut found = false;
+    for_each_child_ref(e, &mut |c| found = found || has_school(types, c));
+    found
 }
 
 fn reuse_locals(e: &TExpr) -> Vec<u32> {

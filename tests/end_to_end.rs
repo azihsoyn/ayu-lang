@@ -10269,3 +10269,106 @@ fn derived_structs_keep_only_what_their_package_may_see() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn only_functions_that_can_hold_a_task_end_a_school() {
+    let src = r#"
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
+// No task can be in these functions' schools.
+fn early(n: Int) -> Int {
+  if n < 0 {
+    return 0
+  }
+  fib(n)
+}
+fn checked(n: Int) -> Result[Int, String] = if n > 40 { Err("too large") } else { Ok(fib(n)) }
+fn twice(n: Int) -> Result[Int, String] {
+  let a = checked(n)?
+  Ok(a * 2)
+}
+
+// One can be in these: a spawn, a task handed over by a call, a school block.
+fn start(n: Int) -> Task[Int] with Spawn = spawn fib(n)
+fn handed(n: Int) -> Result[Int, String] with Spawn {
+  let t = start(n)
+  let u = start(n + 1)
+  Ok(t.join()? + u.join()?)
+}
+fn block(n: Int) -> Result[Int, String] with Spawn {
+  let (a, b) = school {
+    let a = spawn early(n)
+    let b = spawn twice(n)
+    (a.join(), b.join())
+  }
+  Ok(a? + b??)
+}
+fn unjoined(n: Int) -> Int with Spawn {
+  spawn fib(n)
+  if n > 100 {
+    return 1
+  }
+  n
+}
+
+pub fn main() -> Int with Spawn {
+  let h = match handed(10) { Ok(v) => v, Err(_) => -1 }
+  let b = match block(10) { Ok(v) => v, Err(_) => -1 }
+  h * 1000000 + b * 1000 + unjoined(7) + early(-1)
+}
+"#;
+    let wasm = wasm_no_trace(src);
+    // fib(10) + fib(11) = 144; fib(10) + 2 * fib(10) = 165.
+    assert_eq!(run(&wasm, "main", &[], false).unwrap().0, Some(144_165_007));
+    let mut imports = 0;
+    let mut names = Vec::new();
+    let mut bodies = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+        match payload.unwrap() {
+            wasmparser::Payload::ImportSection(r) => {
+                imports = r
+                    .into_imports()
+                    .filter(|i| matches!(i.as_ref().unwrap().ty, wasmparser::TypeRef::Func(_)))
+                    .count() as u32;
+            }
+            wasmparser::Payload::CodeSectionEntry(body) => {
+                let mut called = Vec::new();
+                for op in body.get_operators_reader().unwrap() {
+                    if let wasmparser::Operator::Call { function_index } = op.unwrap() {
+                        called.push(function_index);
+                    }
+                }
+                bodies.push(called);
+            }
+            wasmparser::Payload::CustomSection(c) => {
+                if let wasmparser::KnownCustom::Name(reader) = c.as_known() {
+                    for part in reader {
+                        if let wasmparser::Name::Function(map) = part.unwrap() {
+                            for n in map {
+                                let n = n.unwrap();
+                                names.push((n.index, n.name.to_string()));
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let index = |name: &str| names.iter().find(|(_, n)| n == name).unwrap().0;
+    let end = index("ayu.school_end");
+    let ends = |name: &str| {
+        bodies[(index(name) - imports) as usize]
+            .iter()
+            .filter(|c| **c == end)
+            .count()
+    };
+    for name in ["fib", "early", "checked", "twice", "main"] {
+        assert_eq!(ends(name), 0, "{name}");
+    }
+    for name in ["start", "handed", "block", "unjoined"] {
+        assert!(ends(name) > 0, "{name}");
+    }
+    // `unjoined` ends its school at its `return` and at its end.
+    assert_eq!(ends("unjoined"), 2);
+}

@@ -43,6 +43,7 @@ pub mod typeck;
 pub mod types;
 pub mod verify;
 pub mod web;
+pub mod why;
 
 pub use error::CompileError;
 

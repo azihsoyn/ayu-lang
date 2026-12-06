@@ -233,6 +233,11 @@ pub struct Options {
     /// imports, so a run with threads can be recorded and replayed
     /// (`crate::replay`). Used by `ayu run --record`.
     pub record: bool,
+    /// Report every binding, return, branch and call of the program's own
+    /// functions to `ayu:why` imports, and describe them in the `ayu:why`
+    /// section (see [`crate::why`]). Only `ayu why` builds this, to replay a
+    /// recording on it.
+    pub why: bool,
 }
 
 impl Default for Options {
@@ -241,8 +246,43 @@ impl Default for Options {
             trace: true,
             sched: false,
             record: false,
+            why: false,
         }
     }
+}
+
+/// The `ayu:why` imports (see [`crate::why`]).
+#[derive(Clone, Copy)]
+struct WhyImports {
+    enter: u32,
+    val: u32,
+    mark: u32,
+    chan: u32,
+    exit: u32,
+}
+
+/// The instrumentation of the function being emitted, in a module built
+/// for `ayu why`.
+#[derive(Clone, Copy)]
+struct WhyCtx<'a> {
+    sites: &'a crate::why::Gen<'a>,
+    imports: WhyImports,
+    /// The function's index in the program.
+    func: usize,
+    /// Three scratch locals: an i32, an i64 and an f64.
+    scratch: u32,
+    /// Whether a `return` ends the function's call (not in the body of a
+    /// function with `ensures`, which its outer function ends).
+    exit: bool,
+}
+
+/// Whether `ayu why` instruments a function: the program's own (and its
+/// dependencies'), not one of the prelude or a standard package (`std/...`),
+/// an `extern` one, a test, or one a `derives` clause wrote (every span of
+/// which is the trait's name in the clause).
+fn why_instrumented(f: &TFunc) -> bool {
+    let derived = f.body.span == f.span;
+    !f.prelude && !f.name.starts_with("std/") && f.import.is_none() && f.test.is_none() && !derived
 }
 
 /// The module of the record and replay hooks.
@@ -405,6 +445,34 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     if trace.is_some() {
         import_count += 2;
     }
+    let why_gen = options
+        .why
+        .then(|| crate::why::Gen::new(&program.types, &program.adts));
+    let why_imports = options.why.then(|| {
+        let site = add_type(&mut types, &[Types::BOOL], Types::UNIT);
+        let val = add_type(&mut types, &[Types::BOOL, Types::INT], Types::UNIT);
+        let chan = add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::UNIT);
+        let exit = add_type(&mut types, &[], Types::UNIT);
+        for (n, ty) in [
+            ("enter", site),
+            ("val", val),
+            ("mark", site),
+            ("chan", chan),
+            ("exit", exit),
+        ] {
+            imports.import(crate::why::MODULE, n, EntityType::Function(ty));
+        }
+        WhyImports {
+            enter: import_count,
+            val: import_count + 1,
+            mark: import_count + 2,
+            chan: import_count + 3,
+            exit: import_count + 4,
+        }
+    });
+    if why_imports.is_some() {
+        import_count += 5;
+    }
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -509,6 +577,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         spawn_targets: &spawn_targets,
         strings: &strings,
         str_base,
+        why: None,
     };
     // Bodies of functions with `ensures` clauses, emitted after `alloc`:
     // (type, code, name).
@@ -580,6 +649,20 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         for (_, e) in f.requires.iter().chain(&f.ensures) {
             find(e);
         }
+        // The scratch locals of the `ayu why` hooks: an i32, an i64, an f64.
+        let why = match (&why_gen, why_imports) {
+            (Some(sites), Some(imports)) if why_instrumented(f) => {
+                locals.extend([(1, ValType::I32), (1, ValType::I64), (1, ValType::F64)]);
+                Some(WhyCtx {
+                    sites,
+                    imports,
+                    func: i,
+                    scratch: next,
+                    exit: true,
+                })
+            }
+            _ => None,
+        };
         let owners = owners(f);
         let fn_site = if trace.is_some() {
             sites.push(Site {
@@ -611,12 +694,14 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             scratch,
             ret: f.ret,
             inline_slots: &inline_slots,
+            why,
             ..base
         };
         let mut func = Function::new(locals.clone());
         {
             let mut sink = func.instructions();
             ctx.trace_point(&mut sink, true);
+            ctx.why_enter(&mut sink, f);
             for (site, cond) in &f.requires {
                 ctx.check(&mut sink, *site, cond);
             }
@@ -643,6 +728,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                 }
             } else if f.ensures.is_empty() {
                 ctx.expr(&mut sink, &f.body);
+                ctx.why_return(&mut sink, &f.body, f.ret);
                 ctx.end_function_school(&mut sink);
             } else {
                 let inner_index = first_inner + inner_bodies.len() as u32;
@@ -673,8 +759,13 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
                 {
                     let mut s = inner.instructions();
                     // The outer function traces the call; returns in the body must not.
-                    let ctx = Ctx { fn_site: 0, ..ctx };
+                    let ctx = Ctx {
+                        fn_site: 0,
+                        why: ctx.why.map(|w| WhyCtx { exit: false, ..w }),
+                        ..ctx
+                    };
                     ctx.expr(&mut s, &f.body);
+                    ctx.why_return(&mut s, &f.body, f.ret);
                     ctx.end_function_school(&mut s);
                     ctx.drop_owners(&mut s);
                     s.end();
@@ -683,6 +774,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             }
             ctx.drop_owners(&mut sink);
             ctx.trace_point(&mut sink, false);
+            ctx.why_exit(&mut sink);
             sink.end();
         }
         codes.function(&func);
@@ -828,7 +920,25 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         let index = first_inner + inner_bodies.len() as u32;
         let ty = add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::UNIT);
         functions.function(ty);
-        codes.function(&base.thread_start(&program.funcs));
+        // `ayu why`: the task's arguments, for the parameters of the
+        // function it runs.
+        let why_start = why_gen.as_ref().zip(why_imports).map(|(why, imports)| {
+            let site = why.site(crate::why::Site {
+                kind: crate::why::Kind::Start,
+                func: String::new(),
+                file: 0,
+                line: 0,
+                col: 0,
+                name: String::new(),
+                reads: Vec::new(),
+                shape: 0,
+                a: 0,
+                b: 0,
+                text: String::new(),
+            });
+            (site, imports.chan)
+        });
+        codes.function(&base.thread_start(&program.funcs, why_start));
         exports.export("wasi_thread_start", ExportKind::Func, index);
     }
 
@@ -859,6 +969,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
     if trace.is_some() {
         name(&format!("{TRACE_MODULE}.enter"));
         name(&format!("{TRACE_MODULE}.exit"));
+    }
+    if why_imports.is_some() {
+        for n in ["enter", "val", "mark", "chan", "exit"] {
+            name(&format!("{}.{n}", crate::why::MODULE));
+        }
     }
     for (i, f) in program.funcs.iter().enumerate() {
         if let (Some((module, n)), true) = (&f.import, extern_imports.contains_key(&i)) {
@@ -1026,6 +1141,12 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         module.section(&CustomSection {
             name: SITES_SECTION.into(),
             data: sites_data(&sites).into_bytes().into(),
+        });
+    }
+    if let Some(why) = &why_gen {
+        module.section(&CustomSection {
+            name: crate::why::SECTION.into(),
+            data: why.encode().into_bytes().into(),
         });
     }
     module.finish()
@@ -2131,6 +2252,8 @@ struct Ctx<'a> {
     inline_slots: &'a HashMap<*const TExpr, u32>,
     /// Inside a body expanded in place: the Wasm local of its parameter 0.
     inline_base: Option<u32>,
+    /// The `ayu why` instrumentation, in a function it instruments.
+    why: Option<WhyCtx<'a>>,
 }
 
 /// How many Wasm labels (`block`, `loop`, `if`) are open around the code
@@ -2373,7 +2496,7 @@ impl Ctx<'_> {
 
     /// `wasi_thread_start(tid, task)`: runs the task's function with its
     /// arguments, stores the result, marks the task done and wakes joiners.
-    fn thread_start(&self, funcs: &[TFunc]) -> Function {
+    fn thread_start(&self, funcs: &[TFunc], why: Option<(u32, u32)>) -> Function {
         let mut f = Function::new([]);
         let mut s = f.instructions();
         let task = 1;
@@ -2394,6 +2517,9 @@ impl Ctx<'_> {
                 .i32_const(case as i32)
                 .i32_eq();
             s.if_(BlockType::Empty);
+            if let Some((site, chan)) = why {
+                s.i32_const(site as i32).local_get(task).call(chan);
+            }
             s.local_get(task); // the address of the result
             for (i, ty) in func.params.iter().enumerate() {
                 if self.vt(*ty).is_some() {
@@ -3101,7 +3227,57 @@ impl Ctx<'_> {
         true
     }
 
+    /// Emits `e`, with the `ayu why` hooks that follow it: the binding of
+    /// an assignment, and a call of the standard library or a builtin.
     fn expr(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        let Some(w) = self.why else {
+            return self.expr_inner(s, e);
+        };
+        self.expr_inner(s, e);
+        match &e.kind {
+            TExprKind::SetLocal(i, v) => {
+                if self.vt(v.ty).is_some() {
+                    let name = self.why_local_name(*i);
+                    let site = w.sites.site(crate::why::Site {
+                        shape: w.sites.shape(v.ty),
+                        a: *i,
+                        ..self.why_base(crate::why::Kind::Bind, e.span, name, crate::why::reads(v))
+                    });
+                    s.local_get(self.local(*i));
+                    self.why_value(s, site, v.ty);
+                    s.drop();
+                }
+            }
+            TExprKind::Call(Callee::Builtin(Builtin::Print | Builtin::PrintStr), _) => {}
+            TExprKind::Call(callee @ (Callee::Builtin(_) | Callee::Func(_)), args) => {
+                let (name, effects) = match callee {
+                    Callee::Builtin(b) => (b.name().to_string(), b.effect().name().to_string()),
+                    Callee::Func(g) if !why_instrumented(&self.funcs[*g]) => {
+                        let f = &self.funcs[*g];
+                        (
+                            crate::why::callee_name(&f.name),
+                            f.effects.names().join(","),
+                        )
+                    }
+                    _ => return,
+                };
+                let mut reads = Vec::new();
+                for a in args {
+                    reads.extend(crate::why::reads(a));
+                }
+                reads.sort_unstable();
+                reads.dedup();
+                let site = w.sites.site(crate::why::Site {
+                    text: effects,
+                    ..self.why_base(crate::why::Kind::Call, e.span, name, reads)
+                });
+                s.i32_const(site as i32).call(w.imports.mark);
+            }
+            _ => {}
+        }
+    }
+
+    fn expr_inner(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
         match &e.kind {
             TExprKind::Int(n) => {
                 s.i64_const(*n);
@@ -3154,6 +3330,7 @@ impl Ctx<'_> {
             TExprKind::Call(Callee::Builtin(Builtin::PrintStr), args) if self.rc.is_some() => {
                 // The host only reads the string.
                 self.expr(s, &args[0]);
+                self.why_out(s, &args[0], e.span);
                 s.local_tee(self.rc_scratch);
                 s.call(self.func_index(Callee::Builtin(Builtin::PrintStr)));
                 s.local_get(self.rc_scratch);
@@ -3270,6 +3447,7 @@ impl Ctx<'_> {
                     borrowed: &[],
                     reuse: None,
                     inline_base: Some(base),
+                    why: None,
                     ..*self
                 };
                 body.expr(s, &callee.body);
@@ -3285,6 +3463,7 @@ impl Ctx<'_> {
                 for (k, a) in args.iter().enumerate() {
                     if borrowed.get(k) != Some(&true) {
                         self.expr(s, a);
+                        self.why_arg(s, *callee, k, a);
                         continue;
                     }
                     match a.kind {
@@ -3297,6 +3476,12 @@ impl Ctx<'_> {
                         }
                         _ => unreachable!("an argument for a borrowed parameter is a variable"),
                     }
+                    self.why_arg(s, *callee, k, a);
+                }
+                if let (Callee::Builtin(Builtin::Print | Builtin::PrintStr), Some(a)) =
+                    (callee, args.first())
+                {
+                    self.why_out(s, a, e.span);
                 }
                 s.call(self.func_index(*callee));
                 for (i, ty) in after {
@@ -3614,6 +3799,19 @@ impl Ctx<'_> {
             TExprKind::Block(stmts, tail) => {
                 for st in stmts {
                     self.stmt(s, st);
+                    // What its calls returned flows nowhere.
+                    if let Some(w) = self.why
+                        && !matches!(st.kind, TExprKind::SetLocal(..))
+                        && crate::why::calls(st)
+                    {
+                        let site = w.sites.site(self.why_base(
+                            crate::why::Kind::Clear,
+                            st.span,
+                            String::new(),
+                            Vec::new(),
+                        ));
+                        self.why_mark(s, site);
+                    }
                 }
                 if let Some(t) = tail {
                     self.expr(s, t);
@@ -3621,6 +3819,8 @@ impl Ctx<'_> {
             }
             TExprKind::If(cond, then, els) => {
                 self.expr(s, cond);
+                let branch = self.why_branch(e, "if", crate::why::reads(cond), Types::BOOL);
+                self.why_value(s, branch, Types::BOOL);
                 s.if_(block_type(self.types, e.ty));
                 self.labels.open(1);
                 self.branch(s, then, e.ty);
@@ -3630,15 +3830,19 @@ impl Ctx<'_> {
                 }
                 self.labels.close(1);
                 s.end();
+                self.why_mark(s, branch);
             }
             TExprKind::While(cond, body) => {
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 self.enter_loop();
                 self.expr(s, cond);
+                let branch = self.why_branch(e, "while", crate::why::reads(cond), Types::BOOL);
+                self.why_value(s, branch, Types::BOOL);
                 s.i32_eqz().br_if(1);
                 self.stmt(s, body);
                 s.br(0).end().end();
                 self.leave_loop();
+                self.why_mark(s, branch);
             }
             TExprKind::Match {
                 scrut,
@@ -3660,6 +3864,25 @@ impl Ctx<'_> {
                     }
                 }
                 s.local_set(self.local(*local));
+                // The scrutinee is a temporary that what the arms bind
+                // reads; the arm chosen depends on it.
+                self.why_bind_local(s, *local, crate::why::reads(scrut), e.span);
+                // A match with one arm that always matches (a `for` loop's
+                // pattern) chooses nothing.
+                let chooses = arms.len() > 1
+                    || arms
+                        .iter()
+                        .any(|a| !a.pat.is_irrefutable() || a.guard.is_some());
+                let branch = if chooses {
+                    self.why_branch(e, "match", vec![*local], scrut.ty)
+                } else {
+                    0
+                };
+                if branch != 0 && self.vt(scrut.ty).is_some() {
+                    s.local_get(self.local(*local));
+                    self.why_value(s, branch, scrut.ty);
+                    s.drop();
+                }
                 let owned =
                     self.owners.get(*local as usize) == Some(&true) && self.managed(scrut.ty);
                 s.block(block_type(self.types, e.ty)); // $done
@@ -3692,6 +3915,13 @@ impl Ctx<'_> {
                     match special {
                         Some(fields) => self.bind_moving(s, fields, *local),
                         None => self.bind(s, &arm.pat, *local, &mut Vec::new(), scrut.ty),
+                    }
+                    if self.why.is_some() {
+                        let mut bound = Vec::new();
+                        crate::why::pattern_binds(&arm.pat, &mut bound);
+                        for l in bound {
+                            self.why_bind_local(s, l, vec![*local], arm.body.span);
+                        }
                     }
                     if let Some(g) = &arm.guard {
                         self.expr(s, g);
@@ -3734,6 +3964,7 @@ impl Ctx<'_> {
                 s.unreachable();
                 s.end();
                 self.labels.close(1);
+                self.why_mark(s, branch);
             }
             TExprKind::Hole(site) => self.fail(s, *site),
             TExprKind::Spawn { callee, args, tmp } => {
@@ -3776,7 +4007,9 @@ impl Ctx<'_> {
                     s.local_get(tmp);
                     self.expr(s, a);
                     self.store(s, a.ty, TASK_ARGS + SLOT * i as u32);
+                    self.why_arg(s, *callee, i, a);
                 }
+                self.why_chan(s, crate::why::Kind::Spawn, e.span, None, tmp);
                 s.local_get(tmp)
                     .local_get(list)
                     .i32_store(mem(TASK_NEXT, 2));
@@ -3893,6 +4126,7 @@ impl Ctx<'_> {
                     s.local_get(val);
                 }
                 self.store(s, value.ty, CHAN_BUF);
+                self.why_chan(s, crate::why::Kind::Send, e.span, Some(value), ch);
                 self.bump_counter(s, ch, CHAN_TAIL, n);
                 self.unlock(s, ch);
                 self.notify(s, ch, CHAN_TAIL);
@@ -3993,6 +4227,7 @@ impl Ctx<'_> {
                         if has_value {
                             s.local_set(val);
                         }
+                        self.why_chan(s, crate::why::Kind::Recv, e.span, None, ch);
                     },
                     &|s| self.fail(s, *site),
                     &|s| {
@@ -4060,6 +4295,8 @@ impl Ctx<'_> {
                         self.release_local(s, a.tmps[1]);
                         s.local_set(self.local(a.tmps[1]));
                     }
+                    self.why_chan(s, crate::why::Kind::Recv, a.chan.span, None, ch);
+                    self.why_bind_local(s, a.tmps[1], Vec::new(), a.chan.span);
                     self.bump_counter(s, ch, CHAN_HEAD, n);
                     self.unlock(s, ch);
                     self.notify(s, ch, CHAN_HEAD);
@@ -4125,6 +4362,8 @@ impl Ctx<'_> {
                             self.release_local(s, *var);
                             s.local_set(self.local(*var));
                         }
+                        self.why_chan(s, crate::why::Kind::Recv, e.span, None, ch);
+                        self.why_bind_local(s, *var, Vec::new(), e.span);
                     },
                     &|s| {
                         s.br(4);
@@ -4281,12 +4520,19 @@ impl Ctx<'_> {
                 if let Some(v) = v {
                     self.expr(s, v);
                 }
+                match v {
+                    Some(v) => self.why_return(s, v, v.ty),
+                    None => self.why_return(s, e, Types::UNIT),
+                }
                 if self.threaded {
                     let ty = v.as_ref().map_or(Types::UNIT, |v| v.ty);
                     self.end_school(s, self.scratch, ty);
                 }
                 self.drop_owners(s);
                 self.trace_point(s, false);
+                if self.why.is_some_and(|w| w.exit) {
+                    self.why_exit(s);
+                }
                 s.return_();
             }
         }
@@ -4294,6 +4540,240 @@ impl Ctx<'_> {
             // Makes the operand stack polymorphic after diverging code.
             s.unreachable();
         }
+    }
+
+    // ------------------------------------------------- `ayu why` hooks
+
+    /// A site of the function being instrumented, with the fields every
+    /// kind has.
+    fn why_base(
+        &self,
+        kind: crate::why::Kind,
+        span: crate::error::Span,
+        name: String,
+        reads: Vec<u32>,
+    ) -> crate::why::Site {
+        let func = self
+            .why
+            .map_or(String::new(), |w| self.funcs[w.func].name.clone());
+        crate::why::Site {
+            kind,
+            func,
+            file: span.file,
+            line: span.line,
+            col: span.col,
+            name,
+            reads,
+            shape: 0,
+            a: 0,
+            b: 0,
+            text: String::new(),
+        }
+    }
+
+    /// The source name of local `i`, or "" for a compiler temporary.
+    fn why_local_name(&self, i: u32) -> String {
+        let Some(w) = self.why else {
+            return String::new();
+        };
+        match self.funcs[w.func].local_names.get(i as usize) {
+            Some((Some(n), _, _)) if !n.starts_with('?') => n.clone(),
+            _ => String::new(),
+        }
+    }
+
+    /// Where local `i` is declared, or `at` if it is not known.
+    fn why_local_span(&self, i: u32, at: crate::error::Span) -> crate::error::Span {
+        self.why
+            .and_then(|w| self.funcs[w.func].local_names.get(i as usize))
+            .map_or(at, |(_, span, _)| *span)
+    }
+
+    /// `ayu:why.val(site, v)` with the value of type `ty` on the stack,
+    /// which stays there.
+    fn why_value(&self, s: &mut InstructionSink<'_>, site: u32, ty: Ty) {
+        let Some(w) = self.why else { return };
+        let (x32, x64, xf) = (w.scratch, w.scratch + 1, w.scratch + 2);
+        match self.vt(ty) {
+            Some(ValType::I64) => {
+                s.local_tee(x64).i32_const(site as i32).local_get(x64);
+            }
+            Some(ValType::F64) => {
+                s.local_tee(xf)
+                    .i32_const(site as i32)
+                    .local_get(xf)
+                    .i64_reinterpret_f64();
+            }
+            Some(_) => {
+                s.local_tee(x32)
+                    .i32_const(site as i32)
+                    .local_get(x32)
+                    .i64_extend_i32_u();
+            }
+            None => {
+                s.i32_const(site as i32).i64_const(0);
+            }
+        }
+        s.call(w.imports.val);
+    }
+
+    /// `ayu:why.mark(site)`.
+    fn why_mark(&self, s: &mut InstructionSink<'_>, site: u32) {
+        if let Some(w) = self.why
+            && site != 0
+        {
+            s.i32_const(site as i32).call(w.imports.mark);
+        }
+    }
+
+    /// At a function's start: `enter`, then each parameter.
+    fn why_enter(&self, s: &mut InstructionSink<'_>, f: &TFunc) {
+        let Some(w) = self.why else { return };
+        let name = if f.closure { "closure" } else { "" };
+        let site = w.sites.site(crate::why::Site {
+            a: w.func as u32,
+            b: f.params.len() as u32,
+            ..self.why_base(crate::why::Kind::Fn, f.span, name.into(), Vec::new())
+        });
+        s.i32_const(site as i32).call(w.imports.enter);
+        for (p, ty) in f.params.iter().enumerate() {
+            if self.vt(*ty).is_none() {
+                continue;
+            }
+            let p = p as u32;
+            let name = self.why_local_name(p);
+            let span = self.why_local_span(p, f.span);
+            let site = w.sites.site(crate::why::Site {
+                shape: w.sites.shape(*ty),
+                a: p,
+                b: p,
+                ..self.why_base(crate::why::Kind::Param, span, name, Vec::new())
+            });
+            s.local_get(self.local(p));
+            self.why_value(s, site, *ty);
+            s.drop();
+        }
+    }
+
+    /// The value `body` returns, of type `ty`, on the stack.
+    fn why_return(&self, s: &mut InstructionSink<'_>, body: &TExpr, ty: Ty) {
+        let Some(w) = self.why else { return };
+        let span = match &body.kind {
+            TExprKind::Block(_, Some(tail)) => tail.span,
+            _ => body.span,
+        };
+        let site = w.sites.site(crate::why::Site {
+            shape: w.sites.shape(ty),
+            ..self.why_base(
+                crate::why::Kind::Ret,
+                span,
+                String::new(),
+                crate::why::reads(body),
+            )
+        });
+        self.why_value(s, site, ty);
+    }
+
+    /// At a function's end: `exit`.
+    fn why_exit(&self, s: &mut InstructionSink<'_>) {
+        if let Some(w) = self.why {
+            s.call(w.imports.exit);
+        }
+    }
+
+    /// A branch's site: `if`, `while` or `match`, on a condition that reads
+    /// `reads`.
+    /// `whole` is the branch expression: if it has a value, that value
+    /// depends on the condition.
+    fn why_branch(&self, whole: &TExpr, keyword: &str, reads: Vec<u32>, ty: Ty) -> u32 {
+        let Some(w) = self.why else { return 0 };
+        w.sites.site(crate::why::Site {
+            shape: w.sites.shape(ty),
+            b: u32::from(self.vt(whole.ty).is_some()),
+            ..self.why_base(crate::why::Kind::Branch, whole.span, keyword.into(), reads)
+        })
+    }
+
+    /// After argument `k` of a call of `callee`, if it is instrumented.
+    fn why_arg(&self, s: &mut InstructionSink<'_>, callee: Callee, k: usize, arg: &TExpr) {
+        let (Some(w), Callee::Func(g)) = (self.why, callee) else {
+            return;
+        };
+        if !why_instrumented(&self.funcs[g]) {
+            return;
+        }
+        let site = w.sites.site(crate::why::Site {
+            a: g as u32,
+            b: k as u32,
+            ..self.why_base(
+                crate::why::Kind::Arg,
+                arg.span,
+                String::new(),
+                crate::why::reads(arg),
+            )
+        });
+        s.i32_const(site as i32).call(w.imports.mark);
+    }
+
+    /// What `print` prints, on the stack: its argument `arg`.
+    fn why_out(&self, s: &mut InstructionSink<'_>, arg: &TExpr, at: crate::error::Span) {
+        let Some(w) = self.why else { return };
+        let site = w.sites.site(crate::why::Site {
+            shape: w.sites.shape(arg.ty),
+            ..self.why_base(
+                crate::why::Kind::Out,
+                at,
+                String::new(),
+                crate::why::reads(arg),
+            )
+        });
+        self.why_value(s, site, arg.ty);
+    }
+
+    /// A send or a receive on the channel in local `ch` (a Wasm local),
+    /// while its lock is held. A send's value is `value`.
+    fn why_chan(
+        &self,
+        s: &mut InstructionSink<'_>,
+        kind: crate::why::Kind,
+        at: crate::error::Span,
+        value: Option<&TExpr>,
+        ch: u32,
+    ) {
+        let Some(w) = self.why else { return };
+        let reads = value.map(crate::why::reads).unwrap_or_default();
+        let site = w.sites.site(self.why_base(kind, at, String::new(), reads));
+        s.i32_const(site as i32).local_get(ch).call(w.imports.chan);
+    }
+
+    /// The binding of local `l` (a variable of the type checker), from
+    /// what the locals `reads` hold, after its value was stored.
+    fn why_bind_local(
+        &self,
+        s: &mut InstructionSink<'_>,
+        l: u32,
+        reads: Vec<u32>,
+        at: crate::error::Span,
+    ) {
+        let Some(w) = self.why else { return };
+        let ty = self.local_ty(l);
+        if self.vt(ty).is_none() {
+            return;
+        }
+        let name = self.why_local_name(l);
+        let span = if name.is_empty() {
+            at
+        } else {
+            self.why_local_span(l, at)
+        };
+        let site = w.sites.site(crate::why::Site {
+            shape: w.sites.shape(ty),
+            a: l,
+            ..self.why_base(crate::why::Kind::Bind, span, name, reads)
+        });
+        s.local_get(self.local(l));
+        self.why_value(s, site, ty);
+        s.drop();
     }
 
     /// After the `block` and `loop` of a loop: `break` and `continue` in its

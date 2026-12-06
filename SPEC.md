@@ -1230,7 +1230,12 @@ Ordinary builds do not include the shim and pay nothing for it.
     adding one and leaves the variable empty, so the drop at the function's exit does
     nothing for it. Loops are analysed to a fixpoint; a failed pattern or guard falls
     through to the next arm; `return` and `ensures` see what is live at the exit. Field
-    reads and `len()` borrow, so they never move. Channel, task, `select` and assertion
+    reads and `len()` borrow, so they never move, with one exception: the read of a
+    reference-counted field at the variable's last use takes the variable's reference
+    and releases the object there, so the field is not shared with an object that is
+    about to go. In `Map { tree: map_insert(self.tree, key, value), size: size }` the
+    tree of a map that is not shared reaches `map_insert` unshared, and is updated in
+    place. Channel, task, `select` and assertion
     expressions are left as they are for now. In the examples this removes about half of
     the reference increments in the code.
   - **Reuse in place** (FBIP, the second Perceus optimization). A `match` arm whose
@@ -1264,7 +1269,9 @@ Ordinary builds do not include the shim and pay nothing for it.
   - **Borrowed parameters.** A parameter that is only inspected is passed without a
     reference: the caller neither adds one nor gives one up, and the callee drops
     nothing. Inspecting means a `match` (unless an arm reuses the memory, which needs
-    ownership), a field read, `len()`, or passing it on to another borrowed parameter;
+    ownership), a field read (unless the field goes straight to a function that owns
+    it, as `self.tree` above: then the object is owned, so that the field can move out
+    of it), `len()`, or passing it on to another borrowed parameter;
     the variables a pattern binds in a borrowed value are borrowed too, under the same
     rule, and so is a variable that is only ever assigned borrowed values: a borrowed
     parameter or variable, or a field of one (`var rest = xs`, then `rest = tail` in a

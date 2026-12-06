@@ -1130,7 +1130,10 @@ impl[K: Ord, V] Map[K, V] {
   // The map without `key`.
   fn remove(self, key: K) -> Map[K, V] =
     if self.contains(key) {
-      Map { tree: map_remove(self.tree, key), size: self.size - 1 }
+      // The size first: reading the tree is then the last use of `self`,
+      // and a map that is not shared is changed in place.
+      let size = self.size - 1
+      Map { tree: map_remove(self.tree, key), size: size }
     } else {
       self
     }

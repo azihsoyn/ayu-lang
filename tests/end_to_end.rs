@@ -3964,6 +3964,68 @@ fn variables_assigned_borrowed_values_are_borrowed() {
     assert_eq!(borrowed("later"), [false, false, false]);
 }
 
+#[test]
+fn a_field_moves_out_at_the_last_use_of_its_object() {
+    let src = std::fs::read_to_string("tests/data/field_moves.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "14",
+            "5014",
+            "bag:14",
+            "1003",
+            "20",
+            "19",
+            "g!!! 15",
+            "{a: 1, b: 2} {b: 20, c: 3}"
+        ]
+    );
+    assert!(failures(&src).is_empty());
+    // The test block spawns, so this is a module with threads (atomic counts).
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(3);
+    let (_, pages_large) = pages(5_000);
+    assert_eq!(small, Some(1752));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    // For each field read of a variable in the function, in order: whether
+    // the variable moves into it.
+    let typed = ayu::check(&src).unwrap();
+    let func = |name: &str| typed.funcs.iter().find(|f| f.name == name).unwrap();
+    let moves = |name: &str| {
+        let mut found = Vec::new();
+        fn walk(e: &ayu::typeck::TExpr, found: &mut Vec<bool>) {
+            if let ayu::typeck::TExprKind::Load { obj, .. } = &e.kind {
+                match obj.kind {
+                    ayu::typeck::TExprKind::Move(_) => found.push(true),
+                    ayu::typeck::TExprKind::Local(_) => found.push(false),
+                    _ => {}
+                }
+            }
+            ayu::typeck::for_each_child_ref(e, &mut |c| walk(c, found));
+        }
+        walk(&func(name).body, &mut found);
+        found
+    };
+    assert_eq!(moves("bumped"), [true]);
+    assert_eq!(moves("both"), [false, true]);
+    // `b.label` is read after `b.items`, and is the last use.
+    assert_eq!(moves("labelled"), [false, true]);
+    // The object is owned, so that its field can move.
+    for name in ["bumped", "both", "labelled", "Map.insert[String, Int]"] {
+        assert_eq!(func(name).borrowed.first(), None, "{name}");
+    }
+    assert_eq!(moves("Map.insert[String, Int]"), [false, false, true]);
+    assert_eq!(moves("Map.remove[String, Int]"), [false, true]);
+}
+
 /// Loads a program from disk, as `ayu run` does; errors name their file.
 fn load(path: &std::path::Path, mode: ayu::Mode) -> Result<ayu::typeck::TProgram, String> {
     let mut files = Vec::new();

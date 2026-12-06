@@ -1,0 +1,107 @@
+// A field read at its object's last use moves out of the object: the object
+// is released there, so the field is not shared with it, and a function
+// that owns the field can change it in place. These cases check that an
+// object someone else still holds keeps its fields, that the other fields
+// are dropped, and that nothing leaks.
+
+struct Bag { label: String, items: List[Int], spare: List[Int] }
+
+struct Outer { bag: Bag, n: Int }
+
+fn build(n: Int) -> List[Int] {
+  var xs = Nil
+  var i = n
+  while i > 0 {
+    xs = Cons(i, xs)
+    i = i - 1
+  }
+  xs
+}
+
+fn sum(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+
+// Owns its list: a cell that is not shared is reused.
+fn bump(xs: List[Int]) -> List[Int] = match xs {
+  Cons(h, t) => Cons(h + 1, bump(t))
+  Nil => Nil
+}
+
+// The field goes to a function that owns it, so `b` is owned, and the read
+// is its last use.
+fn bumped(b: Bag) -> List[Int] = bump(b.items)
+
+// Read twice: only the second read is the last use.
+fn both(b: Bag) -> Int = sum(bump(b.spare)) * 1000 + sum(bump(b.items))
+
+// The object is read again after the field.
+fn labelled(b: Bag) -> String {
+  let xs = bump(b.items)
+  "${b.label}:${sum(xs)}"
+}
+
+// A field of a field.
+fn inner(o: Outer) -> List[Int] = bump(o.bag.items)
+
+// A variable assigned in a loop, and a struct built from its own fields.
+fn grow(rounds: Int) -> Bag {
+  var b = Bag { label: "g", items: build(3), spare: Nil }
+  var i = 0
+  while i < rounds {
+    let label = b.label + "!"
+    b = Bag { label: label, items: bump(b.items), spare: Nil }
+    i = i + 1
+  }
+  b
+}
+
+pub fn main() with Stdio {
+  let b = Bag { label: "bag", items: build(4), spare: build(2) }
+  // `b` is used again below: its lists must not change.
+  print(sum(bumped(b)))
+  print(both(b))
+  print(labelled(b))
+  print(sum(b.items) * 100 + sum(b.spare))
+  print(sum(bumped(Bag { label: "tmp", items: build(5), spare: build(9) })))
+  print(sum(inner(Outer { bag: b, n: 1 })) + sum(inner(Outer { bag: Bag { label: "", items: build(2), spare: Nil }, n: 2 })))
+  let g = grow(3)
+  print("${g.label} ${sum(g.items)}")
+  var m: Map[String, Int] = Map.new()
+  m = m.insert("a", 1).insert("b", 2)
+  let kept = m
+  m = m.insert("c", 3).remove("a").insert("b", 20)
+  print("${kept} ${m}")
+}
+
+// Memory must not grow with the number of rounds.
+pub fn churn(rounds: Int) -> Int {
+  let shared = Bag { label: "shared", items: build(20), spare: build(5) }
+  var m: Map[Int, String] = Map.new()
+  var total = 0
+  var i = 0
+  while i < rounds {
+    let own = Bag { label: "own ${i}", items: build(6), spare: build(3) }
+    total = total + sum(bumped(shared)) + sum(bumped(own)) + both(shared) % 7 + labelled(shared).len()
+    total = total + sum(inner(Outer { bag: shared, n: i })) + sum(grow(2).items)
+    m = m.insert(i % 50, "v${i}")
+    let before = m
+    m = m.remove((i * 7) % 50).insert(i % 13, "w")
+    total = total + before.len() + m.len()
+    i = i + 1
+  }
+  total + sum(shared.items) + m.len()
+}
+
+fn worker(input: Chan[Bag], out: Chan[Int]) with Spawn {
+  let b = input.recv()
+  out.send(sum(bumped(b)))
+}
+
+test "a field moves out on another thread" with Spawn {
+  let input = chan(1)
+  let out = chan(1)
+  spawn worker(input, out)
+  let b = Bag { label: "t", items: build(10), spare: Nil }
+  input.send(b)
+  assert_eq(out.recv(), 65)
+  assert_eq(sum(b.items), 55)
+}

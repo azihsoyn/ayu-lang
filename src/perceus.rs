@@ -175,7 +175,7 @@ pub fn borrow(prog: &mut TProgram) {
         for fi in 0..n {
             let mut mine = borrowed[fi].clone();
             for e in contracts_and_body(&prog.funcs[fi]) {
-                demote(e, &mut mine, &borrowed);
+                demote(e, &mut mine, &borrowed, types);
             }
             if mine != borrowed[fi] {
                 borrowed[fi] = mine;
@@ -284,7 +284,7 @@ pub fn borrows_callee(callee: &TExpr, args: &[TExpr]) -> bool {
 }
 
 /// Clears `mine` for the locals `e` reads in a way that needs a reference.
-fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
+fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>], types: &Types) {
     match &e.kind {
         TExprKind::Local(i) | TExprKind::Move(i) => mine[*i as usize] = false,
         // A variable stays borrowed while everything assigned to it is
@@ -292,7 +292,7 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
         TExprKind::SetLocal(i, v) => {
             if !(mine[*i as usize] && borrowed_source(v, mine)) {
                 mine[*i as usize] = false;
-                demote(v, mine, all);
+                demote(v, mine, all, types);
             }
         }
         TExprKind::Load { obj, .. }
@@ -303,12 +303,12 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
         // An array's length and elements are read without a reference.
         TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _) if var(&xs[0]).is_some() => {
             for x in &xs[1..] {
-                demote(x, mine, all);
+                demote(x, mine, all, types);
             }
         }
         TExprKind::Match { scrut, arms, .. } => {
             if !borrows_scrutinee(scrut, arms, mine) {
-                demote(scrut, mine, all);
+                demote(scrut, mine, all, types);
                 // The scrutinee is owned, and so are the parts bound.
                 for a in arms {
                     binds(&a.pat, &mut |l| mine[l as usize] = false);
@@ -316,9 +316,9 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
             }
             for a in arms {
                 if let Some(g) = &a.guard {
-                    demote(g, mine, all);
+                    demote(g, mine, all, types);
                 }
-                demote(&a.body, mine, all);
+                demote(&a.body, mine, all, types);
             }
         }
         TExprKind::Call(Callee::Func(g), args) => {
@@ -326,17 +326,27 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>]) {
                 if all[*g].get(k) == Some(&true) && var(a).is_some() {
                     continue;
                 }
-                demote(a, mine, all);
+                // A field handed to a function that owns it (`map_insert(
+                // self.tree, ...)`): the object is owned too, so that at
+                // its last use the field can move out of it (see `walk`)
+                // and reach the function unshared.
+                if let TExprKind::Load { obj, .. } = &a.kind
+                    && let Some(i) = var(obj)
+                    && managed(types, a.ty)
+                {
+                    mine[i as usize] = false;
+                }
+                demote(a, mine, all, types);
             }
         }
         TExprKind::Call(Callee::Builtin(b), args) if b.borrows() => {
             for a in args {
                 if var(a).is_none() {
-                    demote(a, mine, all);
+                    demote(a, mine, all, types);
                 }
             }
         }
-        _ => for_each_child_ref(e, &mut |c| demote(c, mine, all)),
+        _ => for_each_child_ref(e, &mut |c| demote(c, mine, all, types)),
     }
 }
 
@@ -542,6 +552,7 @@ impl Pass<'_> {
     /// Returns the locals live before `e`, given those live after it. With
     /// `mark`, turns last uses in `e` into moves.
     fn walk(&self, e: &mut TExpr, after: &Live, mark: bool) -> Live {
+        let ty = e.ty;
         match &mut e.kind {
             TExprKind::Local(i) => {
                 let i = *i;
@@ -619,6 +630,21 @@ impl Pass<'_> {
                 self.walk(callee, &live, mark)
             }
             TExprKind::Unary(_, x) | TExprKind::ToStr(x) => self.walk(x, after, mark),
+            // A field read at the variable's last use takes the variable's
+            // reference: codegen reads the field and drops the object, so
+            // the field is not shared with an object that is about to go
+            // (and `Map { tree: map_insert(self.tree, ..), .. }` updates a
+            // unique tree in place).
+            TExprKind::Load { obj: x, .. }
+                if mark
+                    && managed(self.types, ty)
+                    && matches!(x.kind, TExprKind::Local(i)
+                        if self.candidates.get(i as usize) == Some(&true) && !after.contains(&i)) =>
+            {
+                let i = var(x).expect("a variable");
+                x.kind = TExprKind::Move(i);
+                with(after, i)
+            }
             // A field read, a length or a look at a task's end borrows a
             // variable without a reference.
             TExprKind::Load { obj: x, .. }

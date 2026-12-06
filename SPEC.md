@@ -1078,6 +1078,48 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
   begins, with health checks the program defines; a deadline after which the requests
   still in flight are cancelled.
 
+**Cancellation** *(designed; being implemented)*. Cancelling a task asks it to stop; it
+stops itself, through its own `?` and its own clean-up, so no code is cut off half way:
+
+```
+let t = spawn crawl(urls)
+...
+t.cancel()                            // returns at once; `t` stops at its next wait
+
+fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
+  for url in urls {
+    let page = fetch(url)?            // Err("cancelled") once the task is cancelled
+    sleep_ms(100)?                    // so is every wait
+  }
+  Ok(urls.len())
+}
+```
+
+- `task.cancel()` marks the task and its school's tasks, and those they spawn, as
+  cancelled. It needs `Spawn`, returns `()` and does not wait; `join` waits for the end.
+  Cancelling a task that has ended does nothing.
+- **Every call that waits returns a `Result`**, and in a cancelled task gives
+  `Err("cancelled")`, at once if the task is cancelled already, or when the cancellation
+  comes while it waits: `ch.recv()` and `ch.send(v)` (`Result[T, String]` and
+  `Result[(), String]`), `task.join()` (`Result[T, String]`: cancelling the joining task,
+  not the joined one), `sleep_ms(ms)` (`Result[(), String]`), and the network calls,
+  which return a `Result` already. Computation that does not wait is not interrupted: a
+  task in a long loop with no wait checks `cancelled()` (needs `Spawn`) itself.
+- The error is the text `cancelled`, a `String` like the network calls' errors, so `?`
+  passes it on in the same functions; a typed error comes with the typed `NetError`.
+- `join` on a task that failed fails as before; `try_join` stays the way to handle a
+  failure. A cancelled task that ends with `Err("cancelled")` has simply returned that.
+- What cancels: `cancel()`; a school's deadline, `school(deadline_ms: 5000) { ... }`,
+  which cancels the block's tasks when it passes; and the shutdown deadline, which
+  cancels the requests still in flight some seconds after the first signal (§8.2,
+  above). Each waits for the tasks to end, as a school does.
+- A linear value alive in a cancelled task is still used exactly once: the error path
+  must end it, as any `?` must.
+- `ayu test`'s deterministic scheduler explores a cancellation arriving at each wait, so
+  a test can show that a task cleans up wherever it is cancelled.
+- Stages: (1) `cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and
+  `sleep_ms`; (2) the network calls; (3) school deadlines and the shutdown deadline.
+
 ### 8.3 Sharing rules (no data races by construction)
 
 - Values are immutable, so they can always be shared between threads.
@@ -3091,14 +3133,7 @@ covers part of one, it is named.
 
 **Language**
 
-- **Cancellation** (§8.2). Cooperative and scoped: a task stops only at a point where it
-  waits (`recv`, `accept`, `read`, `sleep_ms`, `join`), and each of those returns a
-  `Result` whose error says it was cancelled (`Err(Cancelled)`), so a cancelled task ends
-  through its own `?` and its own clean-up, and nothing stops it behind its back. This
-  changes `recv`, `sleep_ms` and `join`, which return no `Result` today (decided over
-  stopping the task where it waits). The shutdown deadline and a school's deadline cancel
-  this way. A linear value alive in a cancelled task needs a way to end (a consuming
-  function the type names).
+- **Cancellation**: designed in §8.2 and being implemented.
 - **Deadlines on schools**, passed down to the tasks in them and recorded on their OTel
   spans: Go's `context`, as part of the language.
 - **Linear types, the rest** (§4): an error path that hands the resource back

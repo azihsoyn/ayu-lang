@@ -200,6 +200,10 @@ pub enum Builtin {
     DbClose,
     /// `db_take(n)`: the string the last `Db` call left, of length `n`.
     DbTake,
+    /// `log_write(level, template, message, attributes)`: one structured
+    /// log line, which the host writes out with the time and the trace's
+    /// ids (prelude only: programs call `log_info(t"...")` and the others).
+    LogWrite,
 }
 
 /// The most bytes of an error message from the host.
@@ -209,7 +213,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 47] = [
+    pub const ALL: [Builtin; 48] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -257,6 +261,7 @@ impl Builtin {
         Builtin::DbRollback,
         Builtin::DbClose,
         Builtin::DbTake,
+        Builtin::LogWrite,
     ];
 
     /// The name of the Wasm import.
@@ -307,6 +312,7 @@ impl Builtin {
             Builtin::FsWrite => "write",
             Builtin::FsExists => "exists",
             Builtin::FsList => "list",
+            Builtin::LogWrite => "write",
         }
     }
 
@@ -320,7 +326,7 @@ impl Builtin {
     pub fn borrows(self) -> bool {
         matches!(
             self.effect(),
-            Effect::Dom | Effect::Env | Effect::Fs | Effect::Db
+            Effect::Dom | Effect::Env | Effect::Fs | Effect::Db | Effect::Log
         ) || matches!(self, Builtin::WriteBytes | Builtin::ListenOn)
     }
 
@@ -414,6 +420,7 @@ impl Builtin {
             Builtin::DbRollback => "db_rollback",
             Builtin::DbClose => "db_close",
             Builtin::DbTake => "db_take",
+            Builtin::LogWrite => "log_write",
             b => b.name(),
         }
     }
@@ -460,6 +467,7 @@ impl Builtin {
             | Builtin::DbRollback
             | Builtin::DbClose
             | Builtin::DbTake => vec![Types::INT],
+            Builtin::LogWrite => vec![Types::INT, Types::STRING, Types::STRING, Types::STRING],
         }
     }
 
@@ -506,6 +514,7 @@ impl Builtin {
             | Builtin::DbCommit
             | Builtin::DbRollback
             | Builtin::DbClose => Types::INT,
+            Builtin::LogWrite => Types::UNIT,
         }
     }
 
@@ -544,6 +553,7 @@ impl Builtin {
             | Builtin::DbRollback
             | Builtin::DbClose
             | Builtin::DbTake => Effect::Db,
+            Builtin::LogWrite => Effect::Log,
             _ => Effect::Net,
         }
     }
@@ -2943,6 +2953,16 @@ pub const CLOSURE_ENV: u32 = 8;
 /// alone does not say which impl `x.hole()` means.
 type Decided = HashMap<(usize, Span, usize), Vec<Ty>>;
 
+/// The name of a template literal's hole, when it is a variable or a field
+/// of one: `user.id` for `${user.id}`. Logs name their attributes with it.
+fn hole_name(e: &Expr) -> Option<String> {
+    match &e.kind {
+        ExprKind::Var(name) => Some(name.clone()),
+        ExprKind::Field(base, field) => Some(format!("{}.{field}", hole_name(base)?)),
+        _ => None,
+    }
+}
+
 /// A template literal checked in a body, whose type is decided once the
 /// body's types are known (see `FnChecker::check_templates`).
 struct PendingTemplate {
@@ -2961,6 +2981,9 @@ struct PendingTemplate {
 struct TemplateTraits {
     template: usize,
     from_template: usize,
+    /// `from_template_named`, which also takes each hole's name, if the
+    /// trait has it (the prelude's does; a program's own may not).
+    named: Option<usize>,
     hole: usize,
     hole_fn: usize,
 }
@@ -4871,10 +4894,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 .then_some((ti, fi))
         };
         let (template, from_template) = of("Template", "from_template", 2)?;
+        let named = of("Template", "from_template_named", 3).map(|(_, fi)| fi);
         let (hole, hole_fn) = of("Hole", "hole", 1)?;
         Some(TemplateTraits {
             template,
             from_template,
+            named,
             hole,
             hole_fn,
         })
@@ -4886,6 +4911,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return false;
         };
         fi == tt.from_template
+            || tt.named == Some(fi)
             || self
                 .g
                 .impls
@@ -4899,6 +4925,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let Some(tt) = self.template_traits() else {
             return false;
         };
+        // The trait's own default, `from_template_named`.
+        if self.g.traits[tt.template]
+            .methods
+            .iter()
+            .any(|(_, f)| *f == self.fi)
+        {
+            return true;
+        }
         let block = |fi: usize| self.g.sigs[fi].decl.owner.as_ref().map(|o| o.impl_span);
         let mine = block(self.fi);
         self.g.impls.iter().any(|i| {
@@ -4910,7 +4944,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// `t"a ${x} b"`: `R.from_template(["a ", " b"], [x.hole()])`, where `R`
-    /// is the type expected here. `R` is not known yet (an annotation, a
+    /// is the type expected here; with the prelude's trait,
+    /// `R.from_template_named(["a ", " b"], [x.hole()], ["x"])`, whose
+    /// default is the former. `R` is not known yet (an annotation, a
     /// parameter or what the body does with the value decides it), so the
     /// calls go through the traits' own functions, and `check_templates`
     /// decides which impls they mean once the body is checked. The holes are
@@ -4953,7 +4989,23 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             .collect();
         let texts = self.list_of(tt.from_template, texts, Types::STRING, span);
         let parts = self.list_of(tt.from_template, parts, part, span);
-        self.pending.push((tt.from_template, targs, span));
+        let mut args = vec![texts, parts];
+        let callee = match tt.named {
+            Some(named) => {
+                let names = holes
+                    .iter()
+                    .map(|h| TExpr {
+                        kind: TExprKind::Str(hole_name(h).unwrap_or_default()),
+                        ty: Types::STRING,
+                        span,
+                    })
+                    .collect();
+                args.push(self.list_of(tt.from_template, names, Types::STRING, span));
+                named
+            }
+            None => tt.from_template,
+        };
+        self.pending.push((callee, targs, span));
         self.templates.push(PendingTemplate {
             pieces: pieces.to_vec(),
             holes: hole_tys,
@@ -4962,7 +5014,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             span,
         });
         Ok(TExpr {
-            kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), vec![texts, parts]),
+            kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), args),
             ty,
             span,
         })
@@ -5069,11 +5121,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             let part = self.zonk(part);
             for (hty, hspan) in self.templates[k].holes.clone() {
-                let fit = self.fit(hty, tt.hole, &[part]);
-                if matches!(fit, Fit::One | Fit::Unknown) {
+                let Some(hty) = self.missing_hole(tt, hty, part, 0) else {
                     continue;
-                }
-                let hty = self.zonk(hty);
+                };
                 let h = self.name(hty);
                 let p = self.name(part);
                 let why = format!(
@@ -5091,6 +5141,37 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// The type that lacks `Hole[part]` in a hole of type `hty`: `hty`
+    /// itself, or one a bound of the impl that fits it needs
+    /// (`Secret[Int]` in `Option[Secret[Int]]`, through `impl[T: Hole[P]]
+    /// Hole[P] for Option[T]`), so that the error is at the hole and not in
+    /// the impl.
+    fn missing_hole(&mut self, tt: TemplateTraits, hty: Ty, part: Ty, depth: usize) -> Option<Ty> {
+        let hty = self.zonk(hty);
+        match self.fit(hty, tt.hole, &[part]) {
+            Fit::No | Fit::Many(_) => return Some(hty),
+            Fit::One if depth < 8 => {}
+            _ => return None,
+        }
+        let [k] = self.fitting_impls(tt.hole, hty, &[part])[..] else {
+            return None;
+        };
+        let fi = self.g.impls[k].methods.first()?.1;
+        let targs = self.fit_impl(k, hty, &[part])?;
+        for (i, traits) in self.g.sigs[fi].bounds.clone().iter().enumerate() {
+            for b in traits.iter().filter(|b| b.trait_ == tt.hole) {
+                let (Some(&t), [p]) = (targs.get(i), b.args.as_slice()) else {
+                    continue;
+                };
+                let p = self.types.subst(*p, &targs);
+                if let Some(missing) = self.missing_hole(tt, t, p, depth + 1) {
+                    return Some(missing);
+                }
+            }
+        }
+        None
     }
 
     /// Whether a comparison of values of type `ty` goes through a trait
@@ -5972,6 +6053,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             ty: b.ret(),
                             span,
                         });
+                    }
+                    // The attributes are JSON the prelude wrote, so that a
+                    // log line is always one JSON object.
+                    if b == Builtin::LogWrite && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            "'log_write' is the prelude's; log with log_info(t\"...\") (or log_debug, log_warn, log_error)",
+                        );
                     }
                     let args = self.args(name, &b.params(), args, span)?;
                     self.require(Effects::one(b.effect()), name, span)?;

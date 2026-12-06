@@ -32,6 +32,10 @@ pub struct Recording {
     started: Instant,
     /// Wall-clock start, for OpenTelemetry timestamps.
     pub start_unix_nanos: u64,
+    /// What the run's trace id and its spans' ids are made from (see
+    /// [`trace_id`] and [`span_id`]), shared by its threads, so that a log
+    /// line names the spans that are exported.
+    pub seed: u64,
     pub events: Vec<Event>,
     /// 0 for the thread that made the call; spawned tasks have their wasi-threads id.
     pub tid: u32,
@@ -55,6 +59,7 @@ impl Recording {
             start_unix_nanos: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64),
+            seed: std::collections::hash_map::RandomState::new().hash_one("trace"),
             events: Vec::new(),
             tid: 0,
             parent: None,
@@ -96,6 +101,34 @@ impl Recording {
     pub fn now(&self) -> u64 {
         self.started.elapsed().as_nanos() as u64
     }
+
+    /// The trace id and the id of a span open now: the innermost, or with
+    /// `up` the one `up` calls out from it (a log line names the function
+    /// that called `log_info`, not `log_info`).
+    pub fn current_ids(&self, up: usize) -> Option<(String, String)> {
+        let open = *self.open.iter().rev().nth(up).or(self.open.last())?;
+        Some((trace_id(self.seed), span_id(self.seed, self.tid, open)))
+    }
+}
+
+/// A run's trace id: 32 hex digits.
+pub fn trace_id(seed: u64) -> String {
+    format!("{:016x}{:016x}", mix(seed ^ 0x7472), mix(seed ^ 0x6163))
+}
+
+/// The id of span `seq` of thread `tid` (its place among that thread's
+/// spans, in the order they started): 16 hex digits, never all zeros.
+pub fn span_id(seed: u64, tid: u32, seq: usize) -> String {
+    let id = mix(seed ^ mix(((tid as u64) << 40) ^ seq as u64 ^ 0x5370_616e));
+    format!("{:016x}", id.max(1))
+}
+
+/// splitmix64's finalizer.
+fn mix(mut z: u64) -> u64 {
+    z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,14 +457,25 @@ pub fn run_time(spans: &[Span]) -> u64 {
         .sum()
 }
 
-pub fn otlp_json(spans: &[Span], service: &str, file: &str, start_unix_nanos: u64) -> String {
-    let ids = std::collections::hash_map::RandomState::new();
-    let trace_id = format!(
-        "{:016x}{:016x}",
-        ids.hash_one(("trace", 0u8)),
-        ids.hash_one(("trace", 1u8))
-    );
-    let span_id = |i: usize| format!("{:016x}", ids.hash_one(("span", i)));
+/// The spans as OTLP/JSON. Their ids come from `seed` (the recording's), as
+/// those of log lines do: a thread's spans are together in `spans`, in the
+/// order they started.
+pub fn otlp_json(
+    spans: &[Span],
+    service: &str,
+    file: &str,
+    start_unix_nanos: u64,
+    seed: u64,
+) -> String {
+    let trace_id = trace_id(seed);
+    let mut seqs = Vec::with_capacity(spans.len());
+    let mut counts: HashMap<u32, usize> = HashMap::new();
+    for s in spans {
+        let n = counts.entry(s.tid).or_default();
+        seqs.push(*n);
+        *n += 1;
+    }
+    let span_id = |i: usize| span_id(seed, spans[i].tid, seqs[i]);
     let mut out = String::new();
     for (i, s) in spans.iter().enumerate() {
         if i > 0 {

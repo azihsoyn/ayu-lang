@@ -29,6 +29,7 @@ pub mod json;
 pub mod lexer;
 pub mod linear;
 pub mod lint;
+pub mod log;
 #[cfg(feature = "runner")]
 pub mod mcp;
 pub mod module;

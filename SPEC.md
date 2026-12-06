@@ -348,6 +348,12 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     text of every `Sql` is text the program wrote; a package that must make one from a
     String gives an escape hatch of its own, named so that a reviewer sees it (such as
     `db.unsafe_sql`).
+  - **Hole names.** With the prelude's `Template`, a literal is
+    `R.from_template_named(pieces, parts, names)`: `names` holds each hole's expression
+    when it is a variable or a field of one (`"user.id"` for `${user.id}`), else `""`.
+    Its default is `R.from_template(pieces, parts)`, so a template that does not need
+    them implements only `from_template`; logs name their attributes with them (§12.7,
+    structured logs). It too is called only by a literal.
   - The typed program keeps each literal as written beside the call it becomes: its
     pieces, its holes' types and the type it makes (`TemplateInfo` on each function), so
     that `ayu check --db` can prepare each template's static text against a database
@@ -683,6 +689,7 @@ Built-in effects:
 | `Ffi` | Calling `extern` functions (§10) | the declared imports |
 | `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
 | `Db` | A database, through a driver in the host (Postgres) | `ayu:db` functions |
+| `Log` | Structured logs (§12.7) | `ayu:log` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
 
@@ -706,6 +713,10 @@ Rules:
   capabilities of every compiled function and the resulting imports.
 - **What each capability offers so far:**
   - `Stdio`: `print`.
+  - `Log`: `log_debug`, `log_info`, `log_warn` and `log_error`, each taking a `t"..."`
+    literal (§12.7, structured logs). Logs are a capability of their own, not `Stdio`, so
+    `ayu caps` shows which functions log, a pure function cannot, and a dependency that
+    logs says so in its capability budget (§13.2).
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
     `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
     `read_dir(path) -> Result[List[String], String]`: the names in a directory, files and
@@ -762,7 +773,7 @@ Rules:
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
 - **Current status.** The capability effects (`Stdio`, `Fs`, `Net`, `Clock`, `Random`,
-  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`) are checked. `Panic` and `Diverge` are reserved. They will be
+  `Env`, `Spawn`, `Ffi`, `Dom`, `Db`, `Log`) are checked. `Panic` and `Diverge` are reserved. They will be
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
@@ -2374,6 +2385,72 @@ sampling costs nothing until it is used, so Ayu also works with external profile
 
 **Hosts.** The bundled runner and greent implement `ayu:trace`. Any other host can supply
 functions that do nothing, or the module can be built with `--no-trace`.
+
+#### Structured logs *(implemented)*
+
+A log line is a message template, as in Serilog and the message templates of .NET: a
+`t"..."` literal (§4, template literals) whose text is the same at every call, so logs
+group by it, and whose holes are the line's attributes.
+
+```
+fn sign_in(user: User, ip: String) with Log {
+  log_info(t"user ${user.id} signed in from ${ip}")
+}
+```
+
+```
+{"time":"2026-12-06T09:30:00.123Z","level":"info","msg":"user 42 signed in from 10.0.0.1","template":"user {user.id} signed in from {ip}","trace_id":"4bf9...","span_id":"00f0...","user.id":42,"ip":"10.0.0.1"}
+```
+
+- **The functions.** `log_debug`, `log_info`, `log_warn` and `log_error`, from the prelude,
+  each take a `LogMessage` and need the capability `Log` (§6.1). A `LogMessage` is made only
+  by a literal, so a String is a type error (`expected LogMessage, found String`), and so is
+  a value made from one: the template is always text the program wrote.
+- **The line** is one JSON object on standard output, with, in order: `time` (RFC 3339 in
+  UTC, to the millisecond), `level` (`debug`, `info`, `warn` or `error`), `msg` (the
+  message as shown), `template` (the literal's text, with each hole as `{name}` and a
+  brace of the text doubled, `{{`), `service` (from `OTEL_SERVICE_NAME`, if set),
+  `trace_id` and `span_id` (when the run is traced), then the attributes.
+- **Attributes.** Each hole is one, named after its expression when that is a variable or
+  a field of one (`${user.id}` is `"user.id"`, `${ip}` is `"ip"`), else after its place
+  among the holes (`${n + 1}` third is `"arg2"`). The compiler passes the names: a literal
+  is `R.from_template_named(pieces, parts, names)`, whose default in the prelude's
+  `Template` is `from_template(pieces, parts)`, so other templates do not see them. A hole
+  written twice is one attribute, and one named like a field above is written
+  `attr.<name>`.
+- **What a hole can be.** A hole's type must implement `Hole[LogValue]`: `String`, `Int`,
+  `Float` (NaN and the infinities as text), `Bool`, `Char`, `Option[T]` (`None` is
+  `null`) and `List[T]` when `T` does, and `PII[T]`, which is `"***"` in the message and in
+  the attributes. `Secret[T]` does not, so logging a secret is a type error, even inside an
+  `Option` or a `List`: `type Secret[String] does not implement trait 'Hole[LogValue]', ...:
+  a Secret is never shown, printed or written as JSON; take the value out with
+  `.expose()` where it is needed`. A type of the program's own is logged through one
+  that is: `impl Hole[LogValue] for UserId { fn hole(self) -> LogValue = self.id.hole() }`.
+- **Levels.** `AYU_LOG_LEVEL` (`debug`, `info`, `warn` or `error`, in any case) is the
+  least level written; `info` by default, and for a value it does not know.
+- **For people.** `AYU_LOG_FORMAT=text` writes `2026-12-06T09:30:00.123Z INFO  user 42
+  signed in from 10.0.0.1`, with the trace's ids after the message when there are any.
+  JSON stays the default when standard output is a terminal: the bytes a program writes do
+  not depend on where they go (a pipe to `jq`, `ayu test`, a recording).
+- **Trace ids.** Under `--trace`, `--profile`, an OTLP endpoint (or `--record`), a line
+  carries the run's trace id and the id of the span of the function that called
+  `log_info` (not the span of `log_info`), the same ids its spans are exported with
+  over OTLP, so a collector joins the two.
+- **Output like `print`'s.** A log line goes where `print`'s lines go, in their order:
+  `ayu test` captures it and shows it with a failing test's output, under the
+  deterministic scheduler (§8.5) too. `ayu run --record` records the
+  line made by the host, with its time and ids, so `ayu replay` prints the recorded line
+  whatever the level or the format set for the replay. `ayu why --output N` (§12.8)
+  counts the lines `print` printed, not log lines: a log line's values are the bindings
+  its holes read, which `ayu why` answers for by line and name.
+- **The host.** The prelude makes the message, the template and the attributes (as JSON)
+  and calls `ayu:log.write(level, template, msg, attrs)`, a builtin only the prelude may
+  call (`log_write`). The host adds the time, the level, the service and the ids, filters
+  by level, and writes the line.
+- *(later)* Exporting logs over OTLP (`OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`) beside the spans;
+  a hole of any `ToJson` type, which lives in `std/json`, not the prelude; asking the host
+  for the level first, so that a line below it costs nothing to make; and attributes that
+  are not in the message (`log_info(t"...", with: ...)`).
 
 ### 12.8 Record and replay
 
@@ -3989,8 +4066,8 @@ covers part of one, it is named.
   and the program's readiness check, `@health(ready)`. Still to come: a program can
   receive the signals itself, on a channel (a tool that cleans up on ^C, a server that
   reloads on SIGHUP).
-- **Structured logs**: JSON lines on stdout by default, with the trace and span ids, for
-  CloudWatch, Loki and OTel collectors.
+- **Structured logs**: built (§12.7). Still to come: exporting them over OTLP beside the
+  spans, and a hole of any `ToJson` type.
 - **TLS, an HTTP client and database drivers** in the host (rustls and existing crates),
   offered as builtins behind capabilities, until static linking with Rust (§10.2) can use
   the crates directly.

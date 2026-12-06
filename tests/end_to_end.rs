@@ -1316,7 +1316,7 @@ fn trace_outputs() {
         "{chrome}"
     );
 
-    let otlp = ayu::trace::otlp_json(&spans, "svc", "a.ayu", 1_000_000_000);
+    let otlp = ayu::trace::otlp_json(&spans, "svc", "a.ayu", 1_000_000_000, 7);
     assert!(
         otlp.contains(r#"{"key":"service.name","value":{"stringValue":"svc"}}"#),
         "{otlp}"
@@ -6594,6 +6594,273 @@ fn template_literal_errors() {
         ))
         .contains(by_hand)
     );
+    assert!(
+        compile_err("fn f() -> LogMessage = LogMessage.from_template_named([\"a\"], Nil, Nil)")
+            .contains(by_hand)
+    );
+}
+
+// ------------------------------------------------------------------ logs
+
+const LOGS: &str = r#"
+struct User { id: Int, email: PII[String] }
+
+fn sign_in(user: User, ip: String) with Log {
+  log_debug(t"checking ${user.id}")
+  log_info(t"user ${user.id} <${user.email}> signed in from ${ip} {not a hole} ${user.id + 1} ${[1, 2]}")
+  log_warn(t"slow: ${1.5} ${Some(true)} ${'x'} \"q\"")
+  log_error(t"failed for ${ip}${ip}")
+}
+
+pub fn main() with Log, Stdio {
+  print("before")
+  sign_in(User { id: 42, email: PII.new("ann@example.com") }, "10.0.0.1")
+  print("after")
+}
+"#;
+
+/// Runs `src` with `ayu run` and the environment `env`: its standard output
+/// and error.
+fn run_logs(name: &str, src: &str, args: &[&str], env: &[(&str, &str)]) -> (String, String) {
+    let dir = std::env::temp_dir().join(format!("ayu-logs-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("main.ayu");
+    std::fs::write(&file, src).unwrap();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"));
+    cmd.arg("run")
+        .arg(&file)
+        .args(args)
+        .current_dir(&dir)
+        .env("AYU_NO_CACHE", "1")
+        .env_remove("AYU_LOG_LEVEL")
+        .env_remove("AYU_LOG_FORMAT")
+        .env_remove("OTEL_SERVICE_NAME")
+        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+        .env_remove("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{out:?}");
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// A log line without its time, which changes: `{"level":...`.
+fn timeless(line: &str) -> String {
+    let rest = line
+        .strip_prefix("{\"time\":\"")
+        .unwrap_or_else(|| panic!("not a log line: {line}"));
+    let (time, rest) = rest.split_once("\",").unwrap();
+    assert!(
+        time.len() == 24 && time.ends_with('Z') && time.as_bytes()[10] == b'T',
+        "{time}"
+    );
+    format!("{{{rest}")
+}
+
+#[test]
+fn logs_are_json_lines() {
+    let (out, _) = run_logs("json", LOGS, &[], &[]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 5, "{out}");
+    assert_eq!(lines[0], "before");
+    assert_eq!(
+        timeless(lines[1]),
+        r#"{"level":"info","msg":"user 42 <***> signed in from 10.0.0.1 {not a hole} 43 [1, 2]","template":"user {user.id} <{user.email}> signed in from {ip} {{not a hole}} {arg3} {arg4}","user.id":42,"user.email":"***","ip":"10.0.0.1","arg3":43,"arg4":[1,2]}"#
+    );
+    assert_eq!(
+        timeless(lines[2]),
+        r#"{"level":"warn","msg":"slow: 1.5 true x \"q\"","template":"slow: {arg0} {arg1} {arg2} \"q\"","arg0":1.5,"arg1":true,"arg2":"x"}"#
+    );
+    // The same hole twice is one attribute.
+    assert_eq!(
+        timeless(lines[3]),
+        r#"{"level":"error","msg":"failed for 10.0.0.110.0.0.1","template":"failed for {ip}{ip}","ip":"10.0.0.1"}"#
+    );
+    assert_eq!(lines[4], "after");
+    // The address never reaches the log.
+    assert!(!out.contains("ann@"), "{out}");
+}
+
+#[test]
+fn logs_filter_by_level_and_name_the_service() {
+    let (out, _) = run_logs(
+        "level",
+        LOGS,
+        &[],
+        &[("AYU_LOG_LEVEL", "debug"), ("OTEL_SERVICE_NAME", "shop")],
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 6, "{out}");
+    assert_eq!(
+        timeless(lines[1]),
+        r#"{"level":"debug","msg":"checking 42","template":"checking {user.id}","service":"shop","user.id":42}"#
+    );
+    let (out, _) = run_logs("error", LOGS, &[], &[("AYU_LOG_LEVEL", "ERROR")]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 3, "{out}");
+    assert!(lines[1].contains(r#""level":"error""#), "{out}");
+}
+
+#[test]
+fn logs_as_text() {
+    let (out, _) = run_logs("text", LOGS, &[], &[("AYU_LOG_FORMAT", "text")]);
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 5, "{out}");
+    let (time, rest) = lines[1].split_once(' ').unwrap();
+    assert!(time.len() == 24 && time.ends_with('Z'), "{time}");
+    assert_eq!(
+        rest,
+        "INFO  user 42 <***> signed in from 10.0.0.1 {not a hole} 43 [1, 2]"
+    );
+    assert!(lines[3].contains(" ERROR failed for "), "{out}");
+}
+
+#[test]
+fn logs_carry_the_ids_of_the_exported_spans() {
+    // Under `--trace`, each line names the trace and the span of the
+    // function that logged.
+    let (out, _) = run_logs("trace", LOGS, &["--trace=t.json"], &[]);
+    let line = out.lines().nth(1).unwrap();
+    let field = |name: &str| -> String {
+        let at = line.find(&format!("\"{name}\":\"")).unwrap() + name.len() + 4;
+        line[at..at + line[at..].find('"').unwrap()].to_string()
+    };
+    assert_eq!(field("trace_id").len(), 32, "{line}");
+    assert_eq!(field("span_id").len(), 16, "{line}");
+    // Without tracing, no ids.
+    let (out, _) = run_logs("untraced", LOGS, &[], &[]);
+    assert!(!out.contains("trace_id"), "{out}");
+
+    // They are the ids of the spans exported over OTLP.
+    let src = LOGS.replace("pub fn main", "pub fn unused");
+    let src = format!(
+        "{src}\npub fn go() with Log {{ sign_in(User {{ id: 1, email: PII.new(\"a\") }}, \"ip\") }}"
+    );
+    let wasm = wasm(&src);
+    let options = RunOptions {
+        trace: true,
+        ..RunOptions::default()
+    };
+    let (_, host) = run_with(&wasm, "go", &[], options).unwrap();
+    let rec = host.trace.unwrap();
+    let spans = ayu::trace::all_spans(&rec, &ayu::runtime::sites(&wasm), rec.now(), None);
+    let otlp = ayu::trace::otlp_json(&spans, "svc", "main.ayu", rec.start_unix_nanos, rec.seed);
+    let line = host.output[0].to_string();
+    let id = |name: &str| -> String {
+        let at = line.find(&format!("\"{name}\":\"")).unwrap() + name.len() + 4;
+        line[at..at + line[at..].find('"').unwrap()].to_string()
+    };
+    assert!(
+        otlp.contains(&format!("\"traceId\":\"{}\"", id("trace_id"))),
+        "{line}\n{otlp}"
+    );
+    let span = format!("\"spanId\":\"{}\",", id("span_id"));
+    let at = otlp.find(&span).unwrap_or_else(|| panic!("{line}\n{otlp}"));
+    assert!(
+        otlp[at..].contains(r#""name":"sign_in""#)
+            && !otlp[at..at + 200].contains(r#""name":"log_info""#),
+        "{}",
+        &otlp[at..]
+    );
+}
+
+#[test]
+fn logs_replay_and_count_as_output() {
+    let dir = std::env::temp_dir().join(format!("ayu-logs-replay-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("main.ayu");
+    std::fs::write(&program, LOGS).unwrap();
+    let (program, rec) = (program.to_str().unwrap(), dir.join("run.ayurec"));
+    let rec = rec.to_str().unwrap();
+    let (ok, recorded, err) = ayu_cli(&["run", program, &format!("--record={rec}")]);
+    assert!(ok && err.contains("events written"), "{err}");
+    // The same lines, times included, at any level.
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["replay", rec])
+        .env("AYU_LOG_LEVEL", "debug")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), recorded);
+    // `ayu why --output` counts what `print` printed, not log lines.
+    let (ok, why, err) = ayu_cli(&["why", rec, program, "--output", "2"]);
+    assert!(ok, "{err}");
+    assert!(why.contains("output #2: \"after\""), "{why}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logs_in_tests_are_captured_like_prints() {
+    let dir = std::env::temp_dir().join(format!("ayu-logs-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("t.ayu");
+    std::fs::write(
+        &file,
+        r#"
+fn work(n: Int) -> Int with Log, Stdio {
+  log_info(t"working on ${n}")
+  print("p ${n}")
+  n * 2
+}
+test "passes" with Log, Stdio { assert_eq(work(2), 4) }
+test "fails" with Log, Stdio { assert_eq(work(3), 5) }
+"#,
+    )
+    .unwrap();
+    let (ok, out, _) = ayu_cli(&["test", file.to_str().unwrap()]);
+    assert!(!ok);
+    assert!(out.contains("ok    passes"), "{out}");
+    assert!(
+        out.contains(r#""msg":"working on 3","template":"working on {n}","n":3} p 3"#),
+        "{out}"
+    );
+    assert!(!out.contains("working on 2"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn logs_are_checked() {
+    let err = |body: &str| compile_err(&format!("pub fn main() with Log {{\n{body}\n}}"));
+    // A secret is never logged.
+    assert!(
+        err("let password = Secret.new(\"hunter2\")\nlog_info(t\"signing in with ${password}\")").contains(
+            "type Secret[String] does not implement trait 'Hole[LogValue]', which a hole of a t\"...\" literal of type LogMessage needs: a Secret is never shown, printed or written as JSON; take the value out with `.expose()` where it is needed"
+        )
+    );
+    // Nor is a String: the message is a template.
+    assert!(err("log_info(\"plain\")").contains("expected LogMessage, found String"));
+    assert!(err("let s = \"x\"\nlog_info(s)").contains("expected LogMessage, found String"));
+    // Logging is a capability.
+    assert!(
+        compile_err("fn f() { log_warn(t\"x\") }").contains(
+            "calling 'log_warn' needs the capability Log, which 'f' does not declare; add `with Log` to the signature of 'f'"
+        )
+    );
+    assert!(
+        compile_err("fn f() with Stdio { log_warn(t\"x\") }").contains("needs the capability Log")
+    );
+    // The builtin beneath is the prelude's.
+    assert!(err("log_write(1, \"a\", \"b\", \"}\")").contains("'log_write' is the prelude's"));
+    // A type of the program's own is logged through one that can be.
+    assert!(
+        err("let x = Some(Secret.new(1))\nlog_info(t\"${x}\")")
+            .contains("type Secret[Int] does not implement trait 'Hole[LogValue]', which a hole of a t\"...\" literal of type LogMessage needs: a Secret is never shown")
+    );
+    let src = r#"
+struct UserId { id: Int }
+impl Hole[LogValue] for UserId { fn hole(self) -> LogValue = self.id.hole() }
+pub fn main() with Log { log_info(t"${UserId { id: 7 }}") }
+"#;
+    let line = printed(src)[0].to_string();
+    assert!(line.ends_with(r#""template":"{arg0}","arg0":7}"#), "{line}");
 }
 
 #[test]
@@ -8881,7 +9148,7 @@ fn declared_capabilities_propagate_like_built_in_ones() {
         ),
         (
             "fn f() with Tenants = ()\n",
-            "unknown capability 'Tenants'; expected one of: Stdio, Fs, Net, Clock, Random, Env, Spawn, Ffi, Dom, Db, or one declared with `capability Tenants`",
+            "unknown capability 'Tenants'; expected one of: Stdio, Fs, Net, Clock, Random, Env, Spawn, Ffi, Dom, Db, Log, or one declared with `capability Tenants`",
         ),
     ] {
         let e = compile_err(src);

@@ -1954,6 +1954,49 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             )
             .map_err(e)?;
     }
+    // `Log`: the line is made by a recorded call, with its time and the
+    // trace's ids, and printed like `print`'s; so a replay prints the
+    // recorded line, and a line below the minimum level is not printed.
+    linker
+        .func_wrap(
+            "ayu:log",
+            "write",
+            move |mut caller: Caller<'_, Host>,
+                  level: i64,
+                  template: i32,
+                  msg: i32,
+                  attrs: i32|
+                  -> wasmtime::Result<()> {
+                let template = string_arg(&mut caller, template);
+                let msg = string_arg(&mut caller, msg);
+                let attrs = string_arg(&mut caller, attrs);
+                let ids = caller.data().trace.as_ref().and_then(|r| r.current_ids(1));
+                let o = host_call(&mut caller, "log.write", || {
+                    let line = crate::log::Record {
+                        level,
+                        template: &template,
+                        msg: &msg,
+                        attrs: &attrs,
+                        ids,
+                    }
+                    .line(&crate::log::Config::from_env(), crate::log::now_ms());
+                    value_bytes(line.unwrap_or_default().into_bytes())
+                })?;
+                if o.bytes.is_empty() {
+                    return Ok(());
+                }
+                let line = String::from_utf8_lossy(&o.bytes).into_owned();
+                print_line(&mut caller, Value::Str(line))
+            },
+        )
+        .map_err(e)?;
+    fn value_bytes(bytes: Vec<u8>) -> Outcome {
+        Outcome {
+            ret: 0,
+            bytes,
+            error: None,
+        }
+    }
     for m in ["ayu:env", "ayu:fs", "ayu:db"] {
         linker
             .func_wrap(

@@ -297,6 +297,8 @@ pub enum Error derives Eq {
   Conflict
   // The statement took longer than it may.
   Timeout
+  // The task was cancelled: the statement was not run, or was stopped.
+  Cancelled
   // There are more rows than a statement may give.
   TooManyRows
   // `one` found no row; `one` or `maybe` found more than one.
@@ -322,6 +324,7 @@ impl Show for Error {
     Check(c) => "a check was not met (${c})"
     Conflict => "another transaction was in the way"
     Timeout => "the statement took too long"
+    Cancelled => "cancelled"
     TooManyRows => "the statement gives more rows than it may"
     NoRow => "expected a row, and there is none"
     ManyRows => "expected one row, and there are more"
@@ -365,6 +368,8 @@ fn failed(text: String) -> Error {
     Conflict
   } else if kind == "timeout" {
     Timeout
+  } else if kind == "cancelled" {
+    Cancelled
   } else if kind == "too_many_rows" {
     TooManyRows
   } else if kind == "closed" {

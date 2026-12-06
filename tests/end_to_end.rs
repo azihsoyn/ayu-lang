@@ -8600,8 +8600,8 @@ pub fn main() -> Result[(), String] with Db, Spawn, Clock, Stdio {{
     );
 }
 
-/// The same through `std/db`: a cancelled statement is an error that says
-/// `cancelled`, and a transaction whose task fails rolls back.
+/// The same through `std/db`: a cancelled statement is the error
+/// `Cancelled`, and a transaction whose task fails rolls back.
 #[test]
 fn std_db_transactions_roll_back_when_their_task_fails() {
     let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
@@ -8614,6 +8614,7 @@ import "std/db"
 
 fn why[T](r: Result[T, db.Error]) -> String = match r {{
   Ok(_) => "ok"
+  Err(db.Cancelled) => "Cancelled, shown as ${{db.Cancelled}}"
   Err(e) => "${{e}}"
 }}
 
@@ -8653,7 +8654,10 @@ pub fn main() with Db, Spawn, Clock, Stdio {{
     );
     let start = std::time::Instant::now();
     let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
-    assert_eq!(out, ["cancelled", "failed", "0 rows", "ok"]);
+    assert_eq!(
+        out,
+        ["Cancelled, shown as cancelled", "failed", "0 rows", "ok"]
+    );
     assert!(start.elapsed() < std::time::Duration::from_secs(8));
 }
 

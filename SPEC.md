@@ -646,7 +646,7 @@ Rules:
   them. It is a name and nothing more: no host function, no handler. Another package's
   is written `tenancy.AllTenants` and must be `pub`. A name of a built-in capability
   cannot be declared, and a program declares at most 32. *(later)* The capability budgets
-  of dependencies (§13.2) naming them, and the self-hosted type checker resolving them.
+  of dependencies (§13.2) naming them.
 - **Custom effects with handlers** *(later)*, in the style of algebraic effects in Koka or
   OCaml 5; for now test doubles come from record and replay (§16).
 

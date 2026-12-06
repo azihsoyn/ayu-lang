@@ -1,0 +1,5 @@
+5:3: proved: ensures match result { Ok(h) => h + h == n, Err(e) => e == "odd" } (half)
+11:3: proved: ensures match result { Ok(q) => q + q + q + q == n, Err(e) => e == "odd" } (quarter)
+18:3: proved: ensures match result { Ok(h) => h + h == n, Err(e) => e == "odd" } (again)
+25:3: might fail: ensures match result { Ok(_) => true, Err(e) => e == "even" } (wrong), e.g. when ...
+proved: 6 operation(s) do not overflow

@@ -1,0 +1,32 @@
+// `?` on the `Ok` path: a number taken apart into digits by three layers of
+// functions that return a `Result`, a million times, with an `Err` once in a
+// thousand. Each `Ok` is a cell; an `Err` also carries its provenance.
+fn digit(d: Int) -> Result[Int, String] =
+  if d >= 0 && d <= 9 { Ok(d) } else { Err("not a digit") }
+
+fn pair(a: Int, b: Int) -> Result[Int, String] {
+  let x = digit(a)?
+  let y = digit(b)?
+  Ok(x * 10 + y)
+}
+
+fn quad(i: Int) -> Result[Int, String] {
+  let hi = pair(i % 10, i / 10 % 10)?
+  let last = if i % 1000 == 999 { 10 } else { i / 1000 % 10 }
+  let lo = pair(i / 100 % 10, last)?
+  Ok(hi * 100 + lo)
+}
+
+pub fn main() -> Int {
+  var total = 0
+  var errors = 0
+  var i = 0
+  while i < 1000000 {
+    match quad(i) {
+      Ok(n) => total = total + n
+      Err(_) => errors = errors + 1
+    }
+    i = i + 1
+  }
+  total * 10 + errors
+}

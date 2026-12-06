@@ -3347,6 +3347,13 @@ impl Ctx<'_> {
             TExprKind::Call(callee @ (Callee::Builtin(_) | Callee::Func(_)), args) => {
                 let (name, effects) = match callee {
                     Callee::Builtin(b) => (b.name().to_string(), b.effect().name().to_string()),
+                    // What makes an `Err` with its provenance is not a call
+                    // of the program's (SPEC §5).
+                    Callee::Func(g)
+                        if crate::typeck::provenance_helper(&self.funcs[*g]).is_some() =>
+                    {
+                        return;
+                    }
                     Callee::Func(g) if !why_instrumented(&self.funcs[*g]) => {
                         let f = &self.funcs[*g];
                         (
@@ -6100,7 +6107,7 @@ impl RcPlan {
                 }
             }
             order.push(ty);
-            for (_, fields) in fields_of(&mut types, &program.adts, ty) {
+            for (_, fields) in fields_of(&mut types, program, ty) {
                 work.extend(fields);
             }
         }
@@ -6318,7 +6325,7 @@ impl RcPlan {
                     s.local_get(object).i32_load(mem(0, 2)).local_set(kind);
                 }
                 let header = if enumish { ENUM_HEADER } else { 0 };
-                for (tag, fields) in fields_of(types, &program.adts, ty) {
+                for (tag, fields) in fields_of(types, program, ty) {
                     let held: Vec<(usize, Ty)> = fields
                         .iter()
                         .enumerate()
@@ -6445,10 +6452,28 @@ impl RcPlan {
 
 /// The field types of a struct (one entry, no tag) or of each enum variant
 /// (with its tag), with the ADT's type arguments substituted.
-fn fields_of(types: &mut Types, adts: &[AdtDef], ty: Ty) -> Vec<(Option<i32>, Vec<Ty>)> {
+/// The fields of each variant of `ty` (one, untagged, for a struct). An
+/// `Err` has its provenance after the error (SPEC §5).
+fn fields_of(types: &mut Types, program: &TProgram, ty: Ty) -> Vec<(Option<i32>, Vec<Ty>)> {
     let TyKind::Adt(a, args) = types.kind(ty).clone() else {
         return Vec::new();
     };
+    let mut out = fields_of_adt(types, &program.adts, a, &args);
+    if a == crate::typeck::RESULT
+        && let Some(steps) = program.provenance
+    {
+        out[1].1.push(steps);
+    }
+    out
+}
+
+fn fields_of_adt(
+    types: &mut Types,
+    adts: &[AdtDef],
+    a: usize,
+    args: &[Ty],
+) -> Vec<(Option<i32>, Vec<Ty>)> {
+    let args = args.to_vec();
     match &adts[a].kind {
         AdtKind::Struct { fields } => {
             vec![(

@@ -52,13 +52,18 @@ pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Program, CompileErr
 /// Loads a program given as text, which has no directory: it can import the
 /// standard packages, which are built into the compiler, and no others.
 pub fn load_text(src: &str) -> Result<Program, CompileError> {
-    let mut files = Vec::new();
+    load_text_into(src, &mut Vec::new())
+}
+
+/// [`load_text`], with the source files (`<text>`, then those of the
+/// packages it imports) put in `files`.
+pub fn load_text_into(src: &str, files: &mut Vec<PathBuf>) -> Result<Program, CompileError> {
     let mut loader = Loader {
         root: PathBuf::new(),
         modules: Vec::new(),
         deps: Vec::new(),
         fetcher: Fetcher::from_env(),
-        files: &mut files,
+        files,
         text: true,
         done: HashSet::new(),
         stack: Vec::new(),

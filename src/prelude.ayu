@@ -464,9 +464,29 @@ fn result_map[T, U, E, e](r: Result[T, E], f: fn(T) -> U with e) -> Result[U, E]
   Err(e) => Err(e),
 }
 
+// The error changes, its provenance (SPEC §5) stays: where it was made,
+// the `?`s it passed and its notes are those of the error it came from.
 fn result_map_err[T, E, F, e](r: Result[T, E], f: fn(E) -> F with e) -> Result[T, F] with e = match r {
   Ok(x) => Ok(x),
-  Err(e) => Err(f(e)),
+  Err(e) => {
+    let steps = error_provenance(e)
+    error_with(f(e), steps)
+  }
+}
+
+// The places an `Err` passed, oldest first, such as `"config.ayu:12 load"`:
+// where it was made, then each `?` that passed it on (SPEC §5). Empty for
+// `Ok`.
+fn result_trace[T, E](r: Result[T, E]) -> List[String] = match r {
+  Ok(_) => Nil,
+  Err(e) => error_trace(e),
+}
+
+// The notes `.context(t"...")` added to an `Err`, oldest first. Empty for
+// `Ok`.
+fn result_notes[T, E](r: Result[T, E]) -> List[LogMessage] = match r {
+  Ok(_) => Nil,
+  Err(e) => error_notes(e),
 }
 
 // The strings of `xs`, with `sep` between them. The bytes go into one
@@ -847,10 +867,17 @@ trait Show {
 // names)`: `names` holds each hole's expression when it is a variable or a
 // field of one (`user.id`), else "". Its default forgets them; logs name
 // their attributes with them.
+//
+// When a hole is an error with a provenance (SPEC §5: a variable an `Err(e)`
+// pattern bound, or a `Result`), the literal is `R.from_template_errors(
+// pieces, parts, names, errors)`: `errors` holds each hole's provenance
+// (`Nil` for the others). Its default forgets them; logs write them.
 trait Template[P] {
   fn from_template(pieces: List[String], parts: List[P]) -> Self
   fn from_template_named(pieces: List[String], parts: List[P], names: List[String]) -> Self =
     Self.from_template(pieces, parts)
+  fn from_template_errors(pieces: List[String], parts: List[P], names: List[String], errors: List[List[ErrorStep]]) -> Self =
+    Self.from_template_named(pieces, parts, names)
 }
 
 // What a value is, as a hole of a template literal whose parts are `P`.
@@ -1144,6 +1171,34 @@ impl Template[LogValue] for LogMessage {
   fn from_template(pieces: List[String], parts: List[LogValue]) -> LogMessage = log_message(pieces, parts, Nil)
   fn from_template_named(pieces: List[String], parts: List[LogValue], names: List[String]) -> LogMessage =
     log_message(pieces, parts, names)
+  // A hole that is an error adds `err.trace` and `err.notes` (SPEC §12.7).
+  fn from_template_errors(pieces: List[String], parts: List[LogValue], names: List[String], errors: List[List[ErrorStep]]) -> LogMessage {
+    let m = log_message(pieces, parts, names)
+    match log_first_steps(errors) {
+      Nil => m,
+      steps => {
+        let fields = error_log_fields(steps)
+        LogMessage { template: m.template, text: m.text, attrs: if m.attrs == "" { fields } else { m.attrs + "," + fields } }
+      }
+    }
+  }
+}
+
+// The first provenance that has steps: the error a log line describes.
+fn log_first_steps(errors: List[List[ErrorStep]]) -> List[ErrorStep] = match errors {
+  Cons(Nil, rest) => log_first_steps(rest),
+  Cons(steps, _) => steps,
+  Nil => Nil,
+}
+
+// A provenance as the members of a log line: `"err.trace":["main.ayu:3
+// load"],"err.notes":[{"msg":"...","template":"...","attrs":{...}}]`.
+fn error_log_fields(steps: List[ErrorStep]) -> String {
+  let trace = error_steps_trace(steps).map(fn(at: String) -> String { log_quote(at) }).join(",")
+  let notes = error_steps_notes(steps).map(fn(m: LogMessage) -> String {
+    "{\"msg\":" + log_quote(m.text) + ",\"template\":" + log_quote(m.template) + ",\"attrs\":{" + m.attrs + "}}"
+  }).join(",")
+  "\"err.trace\":[" + trace + "],\"err.notes\":[" + notes + "]"
 }
 
 impl Hole[LogValue] for String { fn hole(self) -> LogValue = LogValue { text: self, json: log_quote(self) } }
@@ -1178,6 +1233,21 @@ impl[T: Hole[LogValue]] Hole[LogValue] for List[T] {
 }
 
 impl[T] Hole[LogValue] for PII[T] { fn hole(self) -> LogValue = LogValue { text: "***", json: "\"***\"" } }
+
+// `Ok(x)` and `Err(e)` as written, and `{"ok":x}` and `{"err":e}` as JSON.
+// A log line also gets the provenance of an `Err` (SPEC §12.7).
+impl[T: Hole[LogValue], E: Hole[LogValue]] Hole[LogValue] for Result[T, E] {
+  fn hole(self) -> LogValue = match self {
+    Ok(x) => {
+      let v = x.hole()
+      LogValue { text: "Ok(" + v.text + ")", json: "{\"ok\":" + v.json + "}" }
+    }
+    Err(e) => {
+      let v = e.hole()
+      LogValue { text: "Err(" + v.text + ")", json: "{\"err\":" + v.json + "}" }
+    }
+  }
+}
 
 // Writes a log line at each level, if the level is at least the host's
 // minimum (`AYU_LOG_LEVEL`, info by default).
@@ -1244,7 +1314,7 @@ fn log_message(pieces: List[String], parts: List[LogValue], names: List[String])
 // The fields the host writes: an attribute of one of these names is
 // written `attr.<name>`.
 fn log_reserved(name: String) -> Bool =
-  name == "time" || name == "level" || name == "msg" || name == "template" || name == "service" || name == "trace_id" || name == "span_id"
+  name == "time" || name == "level" || name == "msg" || name == "template" || name == "service" || name == "trace_id" || name == "span_id" || name == "err.trace" || name == "err.notes"
 
 fn log_has(xs: List[String], x: String) -> Bool = match xs {
   Cons(y, rest) => y == x || log_has(rest, x),
@@ -1296,6 +1366,55 @@ fn log_quote(s: String) -> String {
 }
 
 fn log_hex(n: Int) -> Int = if n < 10 { 48 + n } else { 87 + n }
+
+// ---------------------------------------------------------- error provenance
+//
+// An `Err` carries its provenance (SPEC §5): where it was made, the `?`s
+// that passed it on, and the notes `.context(t"...")` added, newest first.
+// The compiler keeps it in a hidden field of the `Err`, and beside the
+// variable an `Err(e)` pattern binds. `error_trace(e)` and `error_notes(e)`
+// read it there, `r.trace()` and `r.notes()` on a `Result`. Only the
+// prelude calls `error_provenance(e)`, which gives the steps, and
+// `error_with(e, steps)`, which makes an `Err` with them.
+
+pub enum ErrorStep {
+  // A place: `config.ayu:12 load`.
+  ErrorAt(String),
+  ErrorNote(LogMessage),
+}
+
+// What the compiler calls where an `Err` is made (`Err(x)` outside the
+// prelude, a failed network call), where `?` or `join` passes one on, and
+// for `.context`: an error's path is a call, which keeps the code of the
+// `Ok` path as it was.
+fn error_made[T, E](e: E, at: String) -> Result[T, E] = error_with(e, Cons(ErrorAt(at), Nil))
+fn error_passed[T, E](e: E, steps: List[ErrorStep], at: String) -> Result[T, E] = error_with(e, Cons(ErrorAt(at), steps))
+fn error_step_note(note: LogMessage, rest: List[ErrorStep]) -> List[ErrorStep] = Cons(ErrorNote(note), rest)
+
+// The places, oldest first.
+fn error_steps_trace(steps: List[ErrorStep]) -> List[String] =
+  steps.fold(Nil, fn(acc: List[String], s: ErrorStep) -> List[String] {
+    match s {
+      ErrorAt(at) => Cons(at, acc),
+      ErrorNote(_) => acc,
+    }
+  })
+
+// The notes, oldest first.
+fn error_steps_notes(steps: List[ErrorStep]) -> List[LogMessage] =
+  steps.fold(Nil, fn(acc: List[LogMessage], s: ErrorStep) -> List[LogMessage] {
+    match s {
+      ErrorAt(_) => acc,
+      ErrorNote(m) => Cons(m, acc),
+    }
+  })
+
+// The provenance of a `Result`'s error: what a log line writes for a hole
+// that is a `Result`.
+fn error_provenance_of[T, E](r: Result[T, E]) -> List[ErrorStep] = match r {
+  Ok(_) => Nil,
+  Err(e) => error_provenance(e),
+}
 
 // -------------------------------------------------------------------- Map
 //

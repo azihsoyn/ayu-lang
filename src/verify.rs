@@ -871,6 +871,54 @@ impl<'p> Cx<'p> {
         })
     }
 
+    /// A constructor value of `e`'s type with variant `tag` and `fields`,
+    /// evaluated on `pc`.
+    fn alloc(
+        &mut self,
+        e: &TExpr,
+        tag: Option<i32>,
+        fields: &[TExpr],
+        pc: &str,
+    ) -> Result<Val, Unsupported> {
+        let Some(sort) = self.sort(e.ty).filter(|s| s.starts_with('D')) else {
+            return Err(describe(&e.kind));
+        };
+        let mut pc = pc.to_string();
+        let mut returns = Vec::new();
+        let mut args = Vec::new();
+        // Not an `Err`'s provenance, which is not part of its value.
+        let fields = &fields[..self.arity(e.ty, tag, fields.len())];
+        for f in fields {
+            let v = self.expr(f, &pc)?;
+            pc = after(&pc, &v.returns);
+            returns.extend(v.returns);
+            let t = self.known(v.term, f.ty).unwrap_or_else(|| "unit".into());
+            args.push(t);
+        }
+        let ctor = format!("{sort}_{}", tag.unwrap_or(0));
+        let term = if args.is_empty() {
+            ctor
+        } else {
+            format!("({ctor} {})", args.join(" "))
+        };
+        Ok(Val {
+            term: Some(term),
+            returns,
+        })
+    }
+
+    /// How many of the `n` fields of a value of `ty` with variant `tag` its
+    /// type declares: all but the hidden provenance of an `Err` (SPEC §5).
+    fn arity(&self, ty: Ty, tag: Option<i32>, n: usize) -> usize {
+        match self.variants(ty) {
+            Some(shape) => shape
+                .variants
+                .get(tag.unwrap_or(0) as usize)
+                .map_or(n, |(_, fields)| fields.len().min(n)),
+            None => n,
+        }
+    }
+
     /// The sort of a field: `Unit` fields hold the constant `unit`.
     fn field_sort(&self, ty: Ty) -> String {
         self.sort(ty).unwrap_or_else(|| "Unit".into())
@@ -1222,33 +1270,16 @@ impl<'p> Cx<'p> {
                     returns,
                 })
             }
+            // `Err(e)` made with its provenance (SPEC §5), which is not
+            // part of its value: the error alone.
+            K::Call(Callee::Func(g), args)
+                if crate::typeck::provenance_helper(&self.prog.funcs[*g]) == Some(true) =>
+            {
+                self.alloc(e, Some(1), &args[..1], pc)
+            }
             K::Call(Callee::Func(g), args) => self.call(*g, args, e.span, pc),
             K::While(cond, body) => self.while_loop(cond, body, pc),
-            K::Alloc { tag, fields, .. } => {
-                let Some(sort) = self.sort(e.ty).filter(|s| s.starts_with('D')) else {
-                    return Err(describe(&e.kind));
-                };
-                let mut pc = pc.to_string();
-                let mut returns = Vec::new();
-                let mut args = Vec::new();
-                for f in fields {
-                    let v = self.expr(f, &pc)?;
-                    pc = after(&pc, &v.returns);
-                    returns.extend(v.returns);
-                    let t = self.known(v.term, f.ty).unwrap_or_else(|| "unit".into());
-                    args.push(t);
-                }
-                let ctor = format!("{sort}_{}", tag.unwrap_or(0));
-                let term = if args.is_empty() {
-                    ctor
-                } else {
-                    format!("({ctor} {})", args.join(" "))
-                };
-                Ok(Val {
-                    term: Some(term),
-                    returns,
-                })
-            }
+            K::Alloc { tag, fields, .. } => self.alloc(e, *tag, fields, pc),
             K::Load { obj, offset } => {
                 let Some(sort) = self.sort(obj.ty).filter(|s| s.starts_with('D')) else {
                     return Err("closures".into());
@@ -1456,7 +1487,8 @@ impl<'p> Cx<'p> {
                 };
                 let ctor = format!("{sort}_{tag}");
                 let mut cond = format!("((_ is {ctor}) {s})");
-                for (i, (fp, fty)) in fields.iter().enumerate() {
+                let n = self.arity(ty, Some(*tag), fields.len());
+                for (i, (fp, fty)) in fields[..n].iter().enumerate() {
                     let c = self.pattern(fp, &format!("({ctor}_{i} {s})"), *fty)?;
                     cond = and(&cond, &c);
                 }

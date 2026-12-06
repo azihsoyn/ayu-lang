@@ -1,0 +1,26 @@
+// Results, `?` and `Err` built again: the provenance an `Err` carries
+// (SPEC §5) is not part of its value, so contracts see the error alone.
+
+fn half(n: Int) -> Result[Int, String]
+  ensures match result { Ok(h) => h + h == n, Err(e) => e == "odd" }
+{
+  if n % 2 == 0 { Ok(n / 2) } else { Err("odd") }
+}
+
+fn quarter(n: Int) -> Result[Int, String]
+  ensures match result { Ok(q) => q + q + q + q == n, Err(e) => e == "odd" }
+{
+  let h = half(n)?
+  half(h)
+}
+
+fn again(n: Int) -> Result[Int, String]
+  ensures match result { Ok(h) => h + h == n, Err(e) => e == "odd" }
+  = match half(n) {
+    Ok(h) => Ok(h)
+    Err(e) => Err(e)
+  }
+
+fn wrong(n: Int) -> Result[Int, String]
+  ensures match result { Ok(_) => true, Err(e) => e == "even" }
+  = half(n)

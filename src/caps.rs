@@ -8,15 +8,24 @@ use std::fmt::Write;
 /// A human-readable report: each function with its capabilities, then the
 /// host imports the compiled module will have.
 pub fn report(program: &TProgram) -> String {
+    // What makes an `Err` with its provenance is pure, and the program
+    // does not call it by name (SPEC §5).
+    let shown = |f: &crate::typeck::TFunc| crate::typeck::provenance_helper(f).is_none();
     let width = program
         .funcs
         .iter()
+        .filter(|f| shown(f))
         .map(|f| f.name.len())
         .max()
         .unwrap_or(0);
     let live = crate::codegen::reachable(program);
     let mut out = String::new();
-    for (f, _) in program.funcs.iter().zip(&live).filter(|(_, l)| **l) {
+    for (f, _) in program
+        .funcs
+        .iter()
+        .zip(&live)
+        .filter(|(f, l)| **l && shown(f))
+    {
         let caps = if f.effects == Effects::NONE {
             "pure".to_string()
         } else {

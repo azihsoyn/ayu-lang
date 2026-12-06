@@ -141,8 +141,9 @@ python3 bench/concurrent/compare.py   # `ayu run` and Go; without `go`, Ayu alon
 
 On the same laptop (18 cores; medians of 20, each timed by the program itself; Go 1.26).
 The two `greent` columns are the same module, built with `ayu build --no-trace`, run by
-[greent](https://github.com/azihsoyn/greent-wasmtime), which schedules guest threads as
-fibers on a few threads of the operating system, with 1 and with 18 of them:
+[greent](https://github.com/azihsoyn/greent-wasmtime) (commit `9038fab`), which schedules
+guest threads as fibers on a few threads of the operating system, with 1 and with 18 of
+them (`greent --workers N tasks.wasm`):
 
 | workload | | ayu run | greent, 1 | greent, 18 | go |
 | --- | --- | ---: | ---: | ---: | ---: |

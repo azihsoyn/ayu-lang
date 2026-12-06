@@ -156,6 +156,27 @@ const TOOLS: &[Tool] = &[
         ],
     ),
     (
+        "compat",
+        "Check whether the public API (`pub` items) still serves callers of an older git revision: each change compatible, breaking or unknown, with a reason. Removed items, changed types, added capabilities, stronger `requires` and weaker `ensures` (proved with Z3, with a counterexample), struct fields and enum variants. Returns JSON with the semver bump needed (`needs`) and whether the bump between the versions is enough (`ok`).",
+        &[
+            (
+                "old",
+                "The git revision of the old version (default: the latest vX.Y.Z tag, else HEAD)",
+                false,
+            ),
+            (
+                "new",
+                "Another revision to compare instead of the working tree",
+                false,
+            ),
+            (
+                "path",
+                "A .ayu file or a package directory, relative to the server's working directory (default: the directory itself)",
+                false,
+            ),
+        ],
+    ),
+    (
         "test",
         "Run the program's `test` blocks under the deterministic scheduler. Returns JSON results; a failing concurrent test gives the seed that replays it.",
         &[
@@ -302,6 +323,19 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
                 arg("old").ok_or("'diff' needs an `old` revision")?,
             ];
             a.extend(arg("new"));
+            a.push(arg("path").unwrap_or("."));
+            command(&a)
+        }
+        "compat" => {
+            let mut a = vec!["compat", "--json"];
+            match (arg("old"), arg("new")) {
+                (Some(old), new) => {
+                    a.push(old);
+                    a.extend(new);
+                }
+                (None, Some(_)) => return Err("'compat' with `new` needs `old`".into()),
+                (None, None) => {}
+            }
             a.push(arg("path").unwrap_or("."));
             command(&a)
         }

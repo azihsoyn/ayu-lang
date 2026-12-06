@@ -217,6 +217,14 @@ fn compare_one(
     Ok(body)
 }
 
+/// The compiled instance of the program's function `name`: none for a
+/// generic function, which has instances only where it is used.
+pub(crate) fn instance(p: &TProgram, name: &str) -> Option<usize> {
+    p.funcs
+        .iter()
+        .position(|f: &TFunc| f.name == name && !f.closure && !f.prelude && f.test.is_none())
+}
+
 fn compare_bodies(
     old: &TProgram,
     new: &TProgram,
@@ -228,12 +236,7 @@ fn compare_bodies(
             "it has capabilities; its behavior is the effects it performs".into(),
         ));
     }
-    let find = |p: &TProgram| -> Option<usize> {
-        p.funcs
-            .iter()
-            .position(|f: &TFunc| f.name == name && !f.closure && !f.prelude && f.test.is_none())
-    };
-    let (Some(fo), Some(fnew)) = (find(old), find(new)) else {
+    let (Some(fo), Some(fnew)) = (instance(old, name), instance(new, name)) else {
         // A generic function has instances only where it is used.
         return Ok(Change::Unchecked(
             "it is generic, or not compiled, so there is no instance to compare".into(),

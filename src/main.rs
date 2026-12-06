@@ -42,6 +42,13 @@ usage:
                                                 (how each function's behavior changed since a
                                                  git revision, proved with Z3; the new version
                                                  is the working tree unless given)
+  ayu compat [<old-rev> [<new-rev>]] [<program>] [--as vX.Y.Z] [--strict] [--json]
+                                                (whether the public API still serves callers
+                                                 of the old version: each change compatible,
+                                                 breaking or unknown, contracts proved with Z3;
+                                                 the old version is the latest vX.Y.Z tag, else
+                                                 HEAD; fails if a breaking change comes without
+                                                 a major bump, given by tags or --as)
   ayu caps <program>                            (capabilities of every function)
   ayu endpoints <program>                       (its typed endpoints and their types, as JSON)
   ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
@@ -54,9 +61,9 @@ usage:
                                                  recursively, `.` by default; --check only
                                                  lists the files that would change)
   ayu mcp                                       (a Model Context Protocol server on stdio:
-                                                 check, verify, test, lint, caps, why,
-                                                 symbols, methods, docs and fmt as tools
-                                                 for AI agents)
+                                                 check, verify, diff, compat, test, lint,
+                                                 caps, why, symbols, methods, docs and fmt
+                                                 as tools for AI agents)
   ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                  fetch them, and write ayu.lock)
 
@@ -729,6 +736,12 @@ fn real_main() -> Result<()> {
             );
             Ok(())
         }
+        Some("compat") => {
+            if !compat(&args[1..])? {
+                std::process::exit(1);
+            }
+            Ok(())
+        }
         Some("why") => why(&args[1..]),
         Some("caps") => {
             let [_, input] = args.as_slice() else {
@@ -1308,6 +1321,139 @@ impl Drop for GitTree {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// `ayu compat`: whether the bump between the versions is enough for the
+/// changes to their public API (false: exit with 1).
+fn compat(args: &[String]) -> Result<bool> {
+    use ayu::compat::{self, Bump, Verdict};
+    use ayu::module::Version;
+    let mut json = false;
+    let mut strict = false;
+    let mut release = None;
+    let mut rest: Vec<&str> = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--json" => json = true,
+            "--strict" => strict = true,
+            "--as" => {
+                let v = it.next().context("--as needs a version, such as v1.2.0")?;
+                release = Some(
+                    Version::parse(v).with_context(|| format!("--as {v}: not a version vX.Y.Z"))?,
+                );
+            }
+            f if f.starts_with("--") => bail!("unknown flag {f}\n{USAGE}"),
+            r => rest.push(r),
+        }
+    }
+    // [<old-rev> [<new-rev>]] [<program>]: a program is a path that exists.
+    let program = match rest.last() {
+        Some(p) if Path::new(p).exists() => rest.pop().unwrap(),
+        _ => ".",
+    };
+    let (old_rev, new_rev) = match rest.as_slice() {
+        [] => (latest_tag().unwrap_or_else(|| "HEAD".to_string()), None),
+        [old] => (old.to_string(), None),
+        [old, new] => (old.to_string(), Some(new.to_string())),
+        _ => bail!("{USAGE}"),
+    };
+    let old_tree = GitTree::extract(&old_rev)?;
+    let new_tree = new_rev.as_deref().map(GitTree::extract).transpose()?;
+    let load_at = |root: Option<&GitTree>| -> Result<compat::Version> {
+        let path = match root {
+            Some(t) => t.path_of(program),
+            None => PathBuf::from(program),
+        };
+        let mut files = Vec::new();
+        compat::Version::load(&path, &mut files)
+            .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))
+    };
+    let new_name = new_rev.as_deref().unwrap_or("working tree");
+    let old = load_at(Some(&old_tree)).with_context(|| format!("at {old_rev}"))?;
+    let new = load_at(new_tree.as_ref()).with_context(|| format!("at {new_name}"))?;
+    let report = compat::compare(&old, &new).map_err(|e| anyhow::anyhow!(e))?;
+    let need = compat::needed(&report, strict);
+    let (old_v, new_v) = (
+        Version::parse(&old_rev),
+        new_rev.as_deref().and_then(Version::parse).or(release),
+    );
+    let allowed = old_v.zip(new_v).map(|(a, b)| compat::allows(a, b));
+    // Only a breaking change fails: a missing minor bump is a note.
+    let ok = match allowed {
+        Some(Some(b)) => need < Bump::Major || b == Bump::Major,
+        Some(None) => false,
+        None => true,
+    };
+    if json {
+        use ayu::json::quote;
+        let es: Vec<String> = report.entries.iter().map(|e| e.json()).collect();
+        let opt = |v: Option<String>| v.map_or("null".to_string(), |v| quote(&v));
+        println!(
+            r#"{{"old":{},"new":{},"changes":[{}],"unchanged":{},"needs":{},"bump":{},"ok":{ok},"not_checked":{}}}"#,
+            quote(&old_rev),
+            quote(new_name),
+            es.join(","),
+            report.unchanged,
+            quote(need.name()),
+            opt(allowed.flatten().map(|b| b.name().to_string())),
+            quote(compat::NOT_CHECKED)
+        );
+        return Ok(ok);
+    }
+    for e in &report.entries {
+        println!("{}", e.describe());
+    }
+    let counts: Vec<String> = [Verdict::Breaking, Verdict::Compatible, Verdict::Unknown]
+        .iter()
+        .map(|v| format!("{} {}", report.count(*v), v.name()))
+        .collect();
+    println!(
+        "compat {old_rev}..{new_name}: {}, {} unchanged",
+        counts.join(", "),
+        report.unchanged
+    );
+    let suggest = old_v.map_or(String::new(), |v| {
+        format!(" (next: {})", compat::next(v, need))
+    });
+    let unknown = report.count(Verdict::Unknown);
+    println!("needs a {} bump{suggest}", need.name());
+    if unknown > 0 && need < Bump::Major {
+        println!("{unknown} unknown: if any of them breaks callers, it needs a major bump");
+    }
+    match (old_v.zip(new_v), allowed) {
+        (Some((a, b)), Some(Some(got))) if !ok => println!(
+            "{a} -> {b} is a {} bump: a breaking change needs a major one{}",
+            got.name(),
+            if a.0 == 0 {
+                " (before 1.0, a minor one)"
+            } else {
+                ""
+            }
+        ),
+        (Some((a, b)), Some(Some(got))) if got < need => println!(
+            "{a} -> {b} is a {} bump: these additions call for a {} one",
+            got.name(),
+            need.name()
+        ),
+        (Some((a, b)), Some(None)) => println!("{b} is not later than {a}"),
+        _ => {}
+    }
+    println!("not checked: {}", compat::NOT_CHECKED);
+    Ok(ok)
+}
+
+/// The repository's latest tag `vX.Y.Z`, by version.
+fn latest_tag() -> Option<String> {
+    let out = std::process::Command::new("git")
+        .args(["tag", "--list", "v*"])
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(ayu::module::Version::parse)
+        .max()
+        .map(|v| v.to_string())
 }
 
 /// What `ayu check --coverage` prints: the functions whose contract leaves

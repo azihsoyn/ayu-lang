@@ -1,6 +1,7 @@
 import {
   "moonbitlang/core/bench",
   "moonbitlang/core/env",
+  "moonbitlang/core/hashmap",
   "moonbitlang/core/string",
 }
 

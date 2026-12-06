@@ -3,6 +3,7 @@
 //! `black_box`, so that the compiler cannot compute them ahead of time.
 
 use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::hint::black_box;
 
 pub fn fib() -> i64 {
@@ -126,17 +127,20 @@ pub fn strings() -> i64 {
     for round in 0..black_box(1000) {
         let mut line = String::new();
         for i in 0..200 {
-            line += &format!("w{},", i * round);
+            write!(line, "w{},", i * round).unwrap();
         }
-        let parts: Vec<&str> = line.split(',').collect();
-        let lens: usize = parts.iter().map(|p| p.len()).sum();
-        total += (line.len() + parts.len() + lens) as i64;
+        let (mut parts, mut lens) = (0, 0);
+        for p in line.split(',') {
+            parts += 1;
+            lens += p.len();
+        }
+        total += (line.len() + parts + lens) as i64;
     }
     total
 }
 
 pub fn words() -> i64 {
-    let mut words: Vec<String> = Vec::new();
+    let mut words: Vec<String> = Vec::with_capacity(50_000);
     let mut x: i64 = black_box(12345);
     for _ in 0..50_000 {
         x = (x * 1_103_515_245 + 12345) % 2_147_483_648;
@@ -144,16 +148,17 @@ pub fn words() -> i64 {
     }
     words.reverse();
     let text = words.join(" ");
-    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
     for w in text.split(' ') {
-        let n = counts.get(w).copied().unwrap_or(0);
-        counts.insert(w.to_string(), n + 1);
+        *counts.entry(w).or_insert(0) += 1;
     }
-    let report = counts
-        .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<String>>()
-        .join(",");
+    let mut report = String::new();
+    for (i, (k, v)) in counts.iter().enumerate() {
+        if i > 0 {
+            report.push(',');
+        }
+        write!(report, "{k}={v}").unwrap();
+    }
     let most = counts.values().copied().max().unwrap_or(0);
     (text.len() + counts.len() * 1000 + report.len()) as i64 + most
 }

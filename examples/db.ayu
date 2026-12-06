@@ -109,6 +109,26 @@ test "parts joined into one statement" {
   assert_eq(nothing.text(), "")
 }
 
+// A search whose filters are there or not: each is a condition, and one that
+// is no SQL is left out.
+fn filtered(plan: Option[String], only_ids: List[Int]) -> db.Sql {
+  let of_plan: db.Sql = match plan {
+    Some(p) => t"plan = ${p}"
+    None => t""
+  }
+  let of_ids: db.Sql = if only_ids.len() > 0 { t"id = any(${only_ids})" } else { t"" }
+  t"select id from example_customers where ${db.all_of([of_plan, of_ids])} order by id"
+}
+
+test "conditions that are there or not" {
+  assert_eq(filtered(Some("pro"), [1, 2]).text(), "select id from example_customers where ((plan = $1) and (id = any($2))) order by id")
+  assert_eq(filtered(None, [1]).text(), "select id from example_customers where ((id = any($1))) order by id")
+  assert_eq(filtered(None, []).text(), "select id from example_customers where true order by id")
+  let either: db.Sql = db.any_of([t"plan = ${"pro"}", t"", t"id < ${3}"])
+  assert_eq(either.text(), "((plan = $1) or (id < $2))")
+  assert_eq(db.any_of([]).text(), "false")
+}
+
 test "a row is read by its columns' names, and one column as its value" {
   let rows: Result[List[Customer], db.Error] = db.read_rows("[{\"id\": 1, \"email\": \"ayu@river.example\", \"plan\": \"free\", \"more\": true}]")
   assert_eq(rows, Ok([Customer { id: 1, email: PII.new("ayu@river.example"), plan: "free" }]))

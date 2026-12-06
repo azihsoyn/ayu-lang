@@ -549,6 +549,54 @@ impl<'a> Cx<'a> {
                     }
                     return Some(alts);
                 }
+                // `db.all_of`, `db.any_of` over a list written out: the
+                // conditions that are there are some of these, and each is
+                // an expression of its own, so the statement with all of
+                // them is right exactly when each of the statements the
+                // run can make is.
+                let name = callee.name.split('[').next().unwrap_or(&callee.name);
+                if let "std/db.all_of" | "std/db.any_of" = name {
+                    let between = if name.ends_with("all_of") {
+                        " and "
+                    } else {
+                        " or "
+                    };
+                    let mut segs = Vec::new();
+                    let known = self.written(fi, args.first()?, depth, &mut |items| {
+                        for item in items {
+                            for alt in self.sqls(fi, item, env, depth + 1)? {
+                                let blank = alt
+                                    .segs
+                                    .iter()
+                                    .all(|s| matches!(s, Seg::Text(t) if t.is_empty()));
+                                if blank {
+                                    continue;
+                                }
+                                segs.push(Seg::Text(
+                                    if segs.is_empty() { "((" } else { between }.to_string(),
+                                ));
+                                if !segs.is_empty() && segs.len() > 1 {
+                                    segs.push(Seg::Text("(".to_string()));
+                                }
+                                segs.extend(alt.segs);
+                                segs.push(Seg::Text(")".to_string()));
+                            }
+                        }
+                        Some(())
+                    });
+                    known?;
+                    if segs.is_empty() {
+                        let none = if between == " and " { "true" } else { "false" };
+                        segs.push(Seg::Text(none.to_string()));
+                    } else {
+                        segs.push(Seg::Text(")".to_string()));
+                    }
+                    return Some(vec![Alt {
+                        segs,
+                        span: e.span,
+                        assembled: true,
+                    }]);
+                }
                 if callee.prelude
                     || callee.closure
                     || callee.name.starts_with("std/")
@@ -573,6 +621,38 @@ impl<'a> Cx<'a> {
                 Some(alts)
             }
             _ => None,
+        }
+    }
+
+    /// Gives `then` the elements of the list `e` is, where it is written
+    /// out in the program: there, or in a variable set once.
+    fn written(
+        &self,
+        fi: usize,
+        e: &TExpr,
+        depth: usize,
+        then: &mut dyn FnMut(Vec<&TExpr>) -> Option<()>,
+    ) -> Option<()> {
+        if depth > 12 {
+            return None;
+        }
+        match &e.kind {
+            TExprKind::Local(local) | TExprKind::Move(local) => {
+                let mut times = 0;
+                let mut known = None;
+                each(&self.prog.funcs[fi].body, &mut |x| {
+                    if let TExprKind::SetLocal(set, value) = &x.kind
+                        && set == local
+                    {
+                        times += 1;
+                        if times == 1 {
+                            known = self.written(fi, value, depth + 1, then);
+                        }
+                    }
+                });
+                if times == 1 { known } else { None }
+            }
+            _ => then(list(e)?),
         }
     }
 

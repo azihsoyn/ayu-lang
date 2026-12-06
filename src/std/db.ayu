@@ -158,6 +158,36 @@ pub fn join(parts: List[Sql], between: Sql) -> Sql {
   Sql { pieces: pieces, parts: holes.reverse() }
 }
 
+// The conditions that are there, all of which must hold: `(a) and (b)`. A
+// condition that is no SQL (`t""`) is not there, which is how a filter is
+// left out, and with none there it is `true`:
+//
+//   let of_plan: db.Sql = match plan {
+//     Some(p) => t"plan = ${p}"
+//     None => t""
+//   }
+//   t"select id from customers where ${db.all_of([of_plan, t"active"])}"
+//
+// `ayu check --db` checks each condition where the list is written out.
+pub fn all_of(conditions: List[Sql]) -> Sql = conditions_of(conditions, t" and ", t"true")
+
+// The conditions that are there, one of which must hold: `(a) or (b)`. With
+// none there it is `false`.
+pub fn any_of(conditions: List[Sql]) -> Sql = conditions_of(conditions, t" or ", t"false")
+
+fn conditions_of(conditions: List[Sql], between: Sql, none: Sql) -> Sql {
+  var there: List[Sql] = Nil
+  for c in conditions {
+    if c.text() != "" {
+      there = Cons(t"(${c})", there)
+    }
+  }
+  match there {
+    Nil => none
+    _ => t"(${join(there.reverse(), between)})"
+  }
+}
+
 // SQL from text, as it is: nothing in it is a parameter. It is the one way
 // around the template, for SQL that is made elsewhere (a migration's file);
 // text that a request gave must not come here.

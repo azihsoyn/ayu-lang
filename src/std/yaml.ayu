@@ -503,18 +503,28 @@ struct Merged {
 // A field that is there already stays: the first to give it wins.
 fn merge(so_far: List[Merged], v: json.Value, noted: List[Plain], at: Here, here: Here) -> Option[List[Merged]] {
   var out = so_far
+  // (The names so far, to find one in time that does not grow with them.)
+  var names: Map[String, Bool] = Map.new()
+  for m in so_far {
+    names = names.insert(m.name, true)
+  }
   for part in parts(v, at)? {
     let depth = part.at.steps.len()
+    // What was noted in each field of the part, found once for them all.
+    var inside: Map[String, List[Plain]] = Map.new()
+    for p in noted.reverse() {
+      match after(p.steps, depth) {
+        Cons(Field(step), _) => if p.path.starts_with(part.at.path) {
+          inside = inside.insert(step, Cons(p, inside.get_or(step, Nil)))
+        }
+        _ => {}
+      }
+    }
     for field in part.fields {
       let name = field.0
-      if out.find(fn(m: Merged) -> Bool { m.name == name }).is_none() {
-        let inside = noted.filter(fn(p: Plain) -> Bool {
-          match after(p.steps, depth) {
-            Cons(Field(step), _) => step == name && p.path.starts_with(part.at.path)
-            _ => false
-          }
-        })
-        out = Cons(Merged { name: name, value: field.1, plain: moved(inside, depth, here) }, out)
+      if names.get(name).is_none() {
+        names = names.insert(name, true)
+        out = Cons(Merged { name: name, value: field.1, plain: moved(inside.get_or(name, Nil), depth, here) }, out)
       }
     }
   }
@@ -527,9 +537,18 @@ fn merged_into(fields: List[(String, json.Value)], merged: List[Merged], next: I
   var all = fields
   var plain = notes.plain
   var count = notes.count
+  var written: Map[String, Bool] = Map.new()
+  match merged {
+    Nil => {}
+    _ => {
+      for f in fields {
+        written = written.insert(f.0, true)
+      }
+    }
+  }
   for m in merged.reverse() {
     let name = m.name
-    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_none() {
+    if written.get(name).is_none() {
       all = Cons((name, m.value), all)
       plain = before(m.plain, plain)
       count = count + m.plain.len()
@@ -734,12 +753,15 @@ fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Par
   var merged: List[Merged] = Nil
   var merges = false
   var noted = plain
+  // The keys so far: finding one takes time that does not grow with them,
+  // so a mapping is read in time in proportion to its length.
+  var seen: Map[String, Bool] = Map.new()
   while true {
     let k = key_at(b, i)?
     let name = k.name
     // (Only a key written without quotes is the merge key.)
     let merging = name == "<<" && byte(b, i) == 60
-    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_some() || (merging && merges) {
+    if seen.get(name).is_some() || (merging && merges) {
       return syntax(b, i, "the key is written twice in its mapping")
     }
     let inside = field_of(here, name)
@@ -769,6 +791,7 @@ fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Par
       noted = rest
     } else {
       fields = Cons((name, v.value), fields)
+      seen = seen.insert(name, true)
       noted = v.plain
     }
     let m = content(b, v.next)?
@@ -841,11 +864,12 @@ fn plain_end(b: Bytes, p: Int) -> Int {
 // line a line's end.
 fn scalar(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
   var end = plain_end(b, p)
-  var text = b.slice(p, end).decode_utf8().unwrap_or("")
+  // (The pieces, the last first: joined once.)
+  var pieces: List[String] = [b.slice(p, end).decode_utf8().unwrap_or("")]
   while true {
     // (A comment ends it.)
     if !is_break(byte(b, gap(b, end))) {
-      return Ok(Text { text: text, next: end })
+      return Ok(Text { text: pieces.reverse().join(""), next: end })
     }
     // The next line that is not empty, and how many empty ones are before it.
     var first = gap(b, end)
@@ -855,16 +879,16 @@ fn scalar(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
       empty = empty + 1
     }
     if first >= b.len() || col(b, first) <= n || byte(b, first) == 35 || marker(b, first, 45) || marker(b, first, 46) {
-      return Ok(Text { text: text, next: end })
+      return Ok(Text { text: pieces.reverse().join(""), next: end })
     }
     if key_end(b, first) >= 0 {
       return syntax(b, first, "a key in the lines of a value: a mapping starts on a line of its own")
     }
     let stop = plain_end(b, first)
-    text = text + (if empty <= 0 { " " } else { newlines(empty) }) + b.slice(first, stop).decode_utf8().unwrap_or("")
+    pieces = Cons(b.slice(first, stop).decode_utf8().unwrap_or(""), Cons(if empty <= 0 { " " } else { newlines(empty) }, pieces))
     end = stop
   }
-  Ok(Text { text: text, next: end })
+  Ok(Text { text: pieces.reverse().join(""), next: end })
 }
 
 // What a value written without quotes is by YAML 1.2: `null` and `~`,
@@ -1013,12 +1037,23 @@ fn quoted(b: Bytes, p: Int) -> Result[Text, json.Error] {
   let quote = byte(b, p)
   var i = p + 1
   var out = Bytes.new()
+  // The spaces and tabs last written, which are the string's unless the
+  // line ends after them: kept apart until then, so that a string of many
+  // lines is read in time in proportion to its length.
+  var held = Bytes.new()
   while true {
     let c = byte(b, i)
     if c == -1 {
       return syntax(b, p, "the text ends inside a string")
     }
-    if c == quote {
+    if c != 10 && c != 13 && !is_gap(c) && held.len() > 0 {
+      out = out.concat(held)
+      held = Bytes.new()
+    }
+    if is_gap(c) {
+      held = held.push(c)
+      i = i + 1
+    } else if c == quote {
       if quote == 39 && byte(b, i + 1) == 39 {
         out = out.push(39)
         i = i + 2
@@ -1051,11 +1086,7 @@ fn quoted(b: Bytes, p: Int) -> Result[Text, json.Error] {
       }
     } else if c == 10 || (c == 13 && byte(b, i + 1) == 10) {
       // The spaces before a line's end and after it are not the string's.
-      var kept = out.len()
-      while kept > 0 && is_gap(byte(out, kept - 1)) {
-        kept = kept - 1
-      }
-      out = out.slice(0, kept)
+      held = Bytes.new()
       var lines = 0
       while is_gap(byte(b, i)) || byte(b, i) == 10 || byte(b, i) == 13 {
         if byte(b, i) == 10 {
@@ -1228,7 +1259,8 @@ fn block(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
 // space, and stays a line's end next to an empty line or to a line that is
 // indented more.
 fn fold(lines: List[String]) -> String {
-  var out = ""
+  // (The pieces, the last first: joined once, in time in proportion to them.)
+  var out: List[String] = Nil
   var before = ""
   var empty = 0
   var first = true
@@ -1237,7 +1269,7 @@ fn fold(lines: List[String]) -> String {
       empty = empty + 1
     } else {
       let apart = before.starts_with(" ") || before.starts_with("\t") || line.starts_with(" ") || line.starts_with("\t")
-      out = out + (if first {
+      out = Cons(line, Cons(if first {
         newlines(empty)
       } else if apart {
         newlines(empty + 1)
@@ -1245,13 +1277,13 @@ fn fold(lines: List[String]) -> String {
         " "
       } else {
         newlines(empty)
-      }) + line
+      }, out))
       before = line
       empty = 0
       first = false
     }
   }
-  out
+  out.reverse().join("")
 }
 
 // ---------------------------------------------------------------- flow
@@ -1318,6 +1350,7 @@ fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error
   var fields: List[(String, json.Value)] = Nil
   var merged: List[Merged] = Nil
   var merges = false
+  var seen: Map[String, Bool] = Map.new()
   while true {
     if byte(b, i) == 125 {
       return Ok(merged_into(fields, merged, i + 1, noted))
@@ -1330,7 +1363,7 @@ fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error
       return syntax(b, i, "expected a key")
     }
     let merging = name == "<<" && byte(b, at) == 60
-    if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_some() || (merging && merges) {
+    if seen.get(name).is_some() || (merging && merges) {
       return syntax(b, at, "the key is written twice in its mapping")
     }
     i = between(b, k.next)?
@@ -1356,6 +1389,7 @@ fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error
       noted = rest
     } else {
       fields = Cons((name, value), fields)
+      seen = seen.insert(name, true)
     }
     if byte(b, i) == 44 {
       i = between(b, i + 1)?

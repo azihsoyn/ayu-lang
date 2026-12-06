@@ -5444,7 +5444,7 @@ pub fn main() with Stdio {
             .contains("1:18: cannot turn a function (fn() -> Int) into text")
     );
     assert!(compile_err("struct Q derives Hash { x: Int }").contains(
-        "cannot derive 'Hash'; the traits that can be derived are Eq, Ord, Show and Json"
+        "cannot derive 'Hash'; the traits that can be derived are Eq, Ord, Show, Json, FromJson and ToJson"
     ));
     assert!(compile_err("struct Q derives Eq, Eq { x: Int }").contains("'Eq' is derived twice"));
     assert!(
@@ -5480,12 +5480,45 @@ fn derived_json() {
             r#"Err(value[0].type: expected "Plain", "Sized" or "Named", found "Big")"#,
         ]
     );
+    // `Json` is two traits: a type may be only read, or only written.
+    let only = |derives: &str, body: &str| {
+        compile_err(&format!(
+            "import \"std/json\"\nimport \"std/http\"\nstruct Login derives {derives} {{ password: String }}\n{body}"
+        ))
+    };
+    assert!(
+        only(
+            "FromJson",
+            "pub fn leak(l: Login) -> http.Response = http.json(200, l)"
+        )
+        .contains(
+            "type Login does not implement trait 'std/json.ToJson', which 'std/http.json' needs"
+        )
+    );
+    assert!(
+        only(
+            "ToJson",
+            "pub fn back(s: String) -> Result[Login, json.Error] = json.read(s)"
+        )
+        .contains(
+            "type Login does not implement trait 'std/json.FromJson', which 'std/json.read' needs"
+        )
+    );
+    assert!(only("Json, ToJson", "").contains("3:28: 'ToJson' is derived twice"));
+    assert!(only("FromJson, Json", "").contains("3:32: 'Json' is derived twice"));
+    assert_eq!(
+        lines(
+            "import \"std/json\"\nstruct In derives FromJson, Show { a: Int }\nstruct Out derives ToJson { a: Int }\n\
+             pub fn main() with Stdio {\n  let x: Result[In, json.Error] = json.read(\"{\\\"a\\\": 1}\")\n  print(\"${x}\")\n  print(json.write(Out { a: 2 }))\n}"
+        ),
+        ["Ok(In { a: 1 })", "{\"a\":2}"]
+    );
     assert!(compile_err("struct Q derives Json { x: Int }").contains(
         "1:18: `Json` is the trait of the standard package: to derive it, add `import \"std/json\"`"
     ));
     assert!(
         compile_err("import \"std/json\"\nstruct P { x: Int }\nstruct Q derives Json { p: P }")
-            .contains("3:18: type P does not implement trait 'std/json.Json'")
+            .contains("3:18: type P does not implement trait 'std/json.ToJson'")
     );
 }
 
@@ -5527,7 +5560,7 @@ enum Shape derives Eq, Show, Json {
   Rect(Float, Float)
 }
 
-fn out[T: json.Json](r: Result[T, json.Error]) -> String = match r {
+fn out[T: json.ToJson](r: Result[T, json.Error]) -> String = match r {
   Ok(x) => json.write(x),
   Err(e) => "error ${e}",
 }

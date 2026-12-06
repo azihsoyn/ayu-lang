@@ -68,7 +68,7 @@ pub fn html(status: Int, body: String) -> Response =
   Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")], body: body.to_bytes(), as_is: false }
 
 // A response whose body is `x` as JSON.
-pub fn json[T: json.Json](status: Int, x: T) -> Response =
+pub fn json[T: json.ToJson](status: Int, x: T) -> Response =
   Response { status: status, headers: [("Content-Type", "application/json")], body: json.write_bytes(x), as_is: false }
 
 // A response whose body is those bytes, of that type: `http.bytes(200,
@@ -94,7 +94,7 @@ impl Response {
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
 
   // The body read as JSON: what a test of an endpoint compares.
-  pub fn json[T: json.Json](self) -> Result[T, json.Error] = json.read_bytes(self.body)
+  pub fn json[T: json.FromJson](self) -> Result[T, json.Error] = json.read_bytes(self.body)
 }
 
 // ------------------------------------------------------------- requests
@@ -148,7 +148,7 @@ impl Request {
   }
 
   // The body read as JSON: `let new: NewTodo = req.json()?`.
-  pub fn json[T: json.Json](self) -> Result[T, json.Error] = json.read_bytes(self.body)
+  pub fn json[T: json.FromJson](self) -> Result[T, json.Error] = json.read_bytes(self.body)
 
   // The query read as a type, each name as a field: for `?done=true&limit=10`,
   // `let search: Search = req.query_as()?` is `Search { done: Some(true),
@@ -157,7 +157,7 @@ impl Request {
   // name written more than once is a list (`?tag=a&tag=b`), and so is one
   // written once whose field is a list. A name that is not written is a
   // field that is missing: an `Option` reads it as `None`.
-  pub fn query_as[T: json.Json](self) -> Result[T, json.Error] = asked(self.query)
+  pub fn query_as[T: json.FromJson](self) -> Result[T, json.Error] = asked(self.query)
 
   // The first of `patterns` that the request matches. A pattern is a method
   // and a path, `"GET /todos/:id"`: a part that starts with `:` stands for
@@ -257,15 +257,15 @@ impl[Req] Endpoint[Req, ()] {
   pub fn no_content(self) -> Endpoint[Req, ()] = Endpoint { method: self.method, path: self.path, status: 204 }
 }
 
-pub fn get[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "GET", path: path, status: 200 }
+pub fn get[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "GET", path: path, status: 200 }
 
-pub fn post[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "POST", path: path, status: 200 }
+pub fn post[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "POST", path: path, status: 200 }
 
-pub fn put[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PUT", path: path, status: 200 }
+pub fn put[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PUT", path: path, status: 200 }
 
-pub fn patch[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PATCH", path: path, status: 200 }
+pub fn patch[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "PATCH", path: path, status: 200 }
 
-pub fn delete[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "DELETE", path: path, status: 200 }
+pub fn delete[Req: Sent, Res: json.ToJson](path: String) -> Endpoint[Req, Res] = Endpoint { method: "DELETE", path: path, status: 200 }
 
 // The `:name` parts of an endpoint's path, each the field of that name:
 // for `/todos/:todo/comments/:id`, a `T` with the fields `todo` and `id`. A
@@ -295,7 +295,7 @@ impl Sent for () {
   fn read(_req: Request, _at: Route) -> Result[(), Error] = Ok(())
 }
 
-impl[T: json.Json] Sent for Path[T] {
+impl[T: json.FromJson] Sent for Path[T] {
   fn read(_req: Request, at: Route) -> Result[Path[T], Error] {
     let read: Result[T, json.Error] = json.from_texts(at.params.map(fn(p: (String, String)) -> (String, List[String]) { (p.0, [p.1]) }))
     match read {
@@ -305,7 +305,7 @@ impl[T: json.Json] Sent for Path[T] {
   }
 }
 
-impl[T: json.Json] Sent for Query[T] {
+impl[T: json.FromJson] Sent for Query[T] {
   fn read(req: Request, _at: Route) -> Result[Query[T], Error] {
     let read: Result[T, json.Error] = asked(req.query)
     match read {
@@ -315,7 +315,7 @@ impl[T: json.Json] Sent for Query[T] {
   }
 }
 
-impl[T: json.Json] Sent for Body[T] {
+impl[T: json.FromJson] Sent for Body[T] {
   fn read(req: Request, _at: Route) -> Result[Body[T], Error] {
     let read: Result[T, json.Error] = if req.body.len() == 0 { json.read("null") } else { json.read_bytes(req.body) }
     match read {
@@ -366,7 +366,7 @@ impl Router {
   // Answers the request with `f` if it is this endpoint's: what is sent is
   // read as `Req`, and what `f` gives is written as JSON. A request that
   // does not read is a 422 that says where.
-  pub fn handle[Req: Sent, Res: json.Json, e](
+  pub fn handle[Req: Sent, Res: json.ToJson, e](
     self,
     to: Endpoint[Req, Res],
     f: fn(Req) -> Result[Res, Error] with e,
@@ -407,7 +407,7 @@ impl Router {
   fn answered(self, res: Response) -> Router = Router { req: self.req, answer: Some(res), allowed: Nil }
 }
 
-fn called[Req: Sent, Res: json.Json, e](
+fn called[Req: Sent, Res: json.ToJson, e](
   req: Request,
   at: Route,
   status: Int,
@@ -420,7 +420,7 @@ fn called[Req: Sent, Res: json.Json, e](
   }
 }
 
-fn outcome[Res: json.Json](status: Int, result: Result[Res, Error]) -> Response = match result {
+fn outcome[Res: json.ToJson](status: Int, result: Result[Res, Error]) -> Response = match result {
   Ok(x) => if status == 204 { empty(204) } else { json(status, x) }
   Err(e) => failure_of(e)
 }
@@ -447,7 +447,7 @@ fn max_names() -> Int = 64
 
 // The query as a `T`: an object with a field for each name, each read as
 // what the field takes (`json.from_texts`).
-fn asked[T: json.Json](query: String) -> Result[T, json.Error] = json.from_texts(names_of(query)?)
+fn asked[T: json.FromJson](query: String) -> Result[T, json.Error] = json.from_texts(names_of(query)?)
 
 // The names of a query, in the order they are first written, each with its
 // values in theirs.

@@ -189,9 +189,11 @@ struct Span derives Eq, Show {
   to: Int
 }
 
-impl json.Json for Span {
+impl json.ToJson for Span {
   fn to_json(self) -> json.Value = json.value([self.from, self.to])
+}
 
+impl json.FromJson for Span {
   fn from_json(v: json.Value) -> Result[Span, json.Error] {
     let ends: List[Int] = json.from(v)?
     match ends {
@@ -229,9 +231,11 @@ enum Range derives Eq, Show {
   Far
 }
 
-impl json.Json for Range {
+impl json.ToJson for Range {
   fn to_json(self) -> json.Value = json.value(if self == Near { "near" } else { "far" })
+}
 
+impl json.FromJson for Range {
   fn from_json(v: json.Value) -> Result[Range, json.Error] {
     let name: String = json.from(v)?
     if name == "near" {

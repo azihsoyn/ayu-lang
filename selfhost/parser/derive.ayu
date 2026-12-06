@@ -622,7 +622,17 @@ fn literal(s: String) -> String {
 }
 
 // The derivable traits.
-fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Show" || name == "Json"
+fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Show" || of_json(name)
+
+// What `std/json` derives: `Json` is both of the others, which are its traits.
+fn of_json(name: String) -> Bool = name == "Json" || name == "ToJson" || name == "FromJson"
+
+// The method of one of `std/json`'s traits, from the two written for a type:
+// `to_json`, then `from_json`.
+fn json_half(both: String, of: String) -> String {
+  let at = both.find("\n  fn from_json(").unwrap_or(both.len())
+  if of == "ToJson" { both.slice(0, at) } else { both.slice(at, both.len()).trim() }
+}
 
 // Parses the impl of each derived trait; `write` writes the trait's method.
 fn derive_expand(
@@ -637,44 +647,49 @@ fn derive_expand(
   for d in derived {
     let name = d.text
     if !derivable(name) {
-      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord, Show and Json")
+      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord, Show, Json, FromJson and ToJson")
     }
-    if has(seen, name) {
+    let json = of_json(name)
+    // (`Json` is `ToJson` and `FromJson`: with either, one is derived twice.)
+    if has(seen, name) || (json && (if name == "Json" { has(seen, "ToJson") || has(seen, "FromJson") } else { has(seen, "Json") })) {
       return fail(d.span, "'${name}' is derived twice")
     }
     seen = seen.push(name)
-    let json = name == "Json"
     if json && packages.values().filter(fn(path: String) -> Bool { path == "std/json" }).len() == 0 {
-      return fail(d.span, "`Json` is the trait of the standard package: to derive it, add `import \"std/json\"`")
+      return fail(d.span, "`${name}` is the trait of the standard package: to derive it, add `import \"std/json\"`")
     }
-    // The trait as the impl names it.
-    let trait_name = if json {
-      "json.Json"
+    let t = if generics == Nil { type_name } else { "${type_name}[${generics.join(", ")}]" }
+    // The traits to implement, and the method of each.
+    let impls: List[(String, String)] = if json {
+      let both = write("Json", t)
+      let wanted = if name == "Json" { ["ToJson", "FromJson"] } else { [name] }
+      wanted.map(fn(w: String) -> (String, String) { ("json.${w}", json_half(both, w)) })
     } else {
-      name
+      [(name, write(name, t))]
     }
-    let (params, t) = if generics == Nil {
-      ("", type_name)
-    } else {
-      let bounded = generics.map(fn(g: String) -> String { "${g}: ${trait_name}" })
-      ("[${bounded.join(", ")}]", "${type_name}[${generics.join(", ")}]")
-    }
-    let src = "impl${params} ${trait_name} for ${t} {\n  ${write(name, t)}\n}\n"
-    let ts = match lexer.lex(src) {
-      Ok(ts) => ts,
-      Err(e) => return fail(d.span, internal(e.message, src)),
-    }
-    let moved = ts.map(fn(t: lexer.Token) -> lexer.Token {
-      lexer.Token { tok: t.tok, line: d.span.line, col: d.span.col, start: t.start, end: t.end }
-    })
-    let parsed = if json {
-      parse_written(moved, src, "json", "std/json")
-    } else {
-      parse_tokens(moved, src)
-    }
-    match parsed {
-      Ok(p) => items = push_all(items, p.items),
-      Err(e) => return fail(d.span, internal(e.message, src)),
+    for (trait_name, body) in impls {
+      let params = if generics == Nil {
+        ""
+      } else {
+        "[${generics.map(fn(g: String) -> String { "${g}: ${trait_name}" }).join(", ")}]"
+      }
+      let src = "impl${params} ${trait_name} for ${t} {\n  ${body}\n}\n"
+      let ts = match lexer.lex(src) {
+        Ok(ts) => ts,
+        Err(e) => return fail(d.span, internal(e.message, src)),
+      }
+      let moved = ts.map(fn(t: lexer.Token) -> lexer.Token {
+        lexer.Token { tok: t.tok, line: d.span.line, col: d.span.col, start: t.start, end: t.end }
+      })
+      let parsed = if json {
+        parse_written(moved, src, "json", "std/json")
+      } else {
+        parse_tokens(moved, src)
+      }
+      match parsed {
+        Ok(p) => items = push_all(items, p.items),
+        Err(e) => return fail(d.span, internal(e.message, src)),
+      }
     }
   }
   Ok(items.to_list())

@@ -245,7 +245,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   parameter is `self`, and associated functions (`Card.new(...)`) otherwise. Inside the
   block, `Self` is the type. A generic type's impl names its parameters: `impl[T] Box[T]`.
   Methods can be defined for any named type, including `Int` and `String`, and for `()`
-  (`impl Json for ()`, so that `()` can stand for "nothing" in a generic type), but not
+  (`impl ToJson for ()`, so that `()` can stand for "nothing" in a generic type), but not
   for a type parameter or a function type. Methods are visible wherever their type is.
 - **Traits** declare methods. A method with a body is a default, which an impl may leave
   out. `impl Trait for Type` must give every other method, with the trait's signature
@@ -277,7 +277,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   and the prelude items that use it (§4, the prelude).
 - **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
   derives ...`) writes the impls from the fields:
-  - `Json`, the trait of `std/json`: see §13.6.
+  - `Json`, both traits of `std/json`, and `ToJson` and `FromJson`, each of them: see
+    §13.6.
   - `Eq`: equal when the variants are the same and every field is equal.
   - `Ord`: by the variants' order, then field by field, lexicographically.
   - `Show`: `Card { rank: 3, suit: ♥ }` for a struct, `Rect(2.0, 3.0)` and `Dot` for
@@ -1558,8 +1559,8 @@ mobile app in Swift, another service. Ayu does not generate their code. It write
 out as data, and the tools they already use make typed clients from that.
 
 - **One command lists the endpoints and their types**, as JSON (`ayu endpoints`): each endpoint's method
-  and path, and the shape of its `Req` and `Res` as their `Json` impls read and write
-  them (the names `@json` gives, which fields may be missing, an enum's `"type"`).
+  and path, and the shape of its `Req` as it is read and of its `Res` as it is written
+  (`FromJson`, `ToJson`) (the names `@json` gives, which fields may be missing, an enum's `"type"`).
 - **OpenAPI is made from that list by a tool outside the compiler**, not by `ayu`
   itself: the standard has versions to follow, and that is not the language's work. The
   list holds what such a tool needs and no more.
@@ -2386,11 +2387,22 @@ Written in Ayu, in the compiler's `src/std/`. `std/html` is described with the w
 ```
 import "std/json"
 
-let text = json.write(todos)                  // any value whose type has `Json`
+let text = json.write(todos)                  // any value whose type has `ToJson`
 let todos: List[Todo] = json.read(text)?      // the type asked for says what to read
 ```
 
-A type has `Json` by deriving it:
+Writing and reading are two traits, `ToJson` and `FromJson`, so that a type can have
+one and not the other: a `Login` with a password is read from a request and has no way
+into a response. `derives Json` is both, `derives ToJson` and `derives FromJson` each
+(with `Json`, either is derived twice: an error).
+
+| | Rust (serde) | Swift | Haskell (aeson) | Go | Ayu |
+| --- | --- | --- | --- | --- | --- |
+| Written | `Serialize` | `Encodable` | `ToJSON` | `Marshaler` | `ToJson` |
+| Read | `Deserialize` | `Decodable` | `FromJSON` | `Unmarshaler` | `FromJson` |
+| Both | two derives | `Codable` | two instances | (reflection) | `derives Json` |
+
+A type has them by deriving them:
 
 ```
 struct Todo derives Json { id: Int, text: String, done: Bool, note: Option[String] }
@@ -2417,8 +2429,9 @@ enum Shape derives Json { Dot, Circle(Float), Rect(Float, Float), Label(text: St
   A name that is not a constructor's is an error that lists them: `shapes[0].type:
   expected "Dot", "Circle", "Rect" or "Label", found "Oval"`.
 - A generic type's impl bounds every parameter, as the other derives do (§4).
-- A field whose type lacks `Json` is an error at `Json` in `derives`.
-- `Json` is the trait of this package, so the file imports `std/json`, under any name;
+- A field whose type lacks the trait is an error at `Json` in `derives`: a type with a
+  field that is only read (`FromJson`) derives `FromJson`, not `Json`.
+- They are the traits of this package, so the file imports `std/json`, under any name;
   without the import, `derives Json` is an error that says so.
 
 **Choices are made on the type, not at the call.** `json.read` takes no options: a type
@@ -2466,29 +2479,32 @@ enum Status derives Json {
 - An impl written by hand reads no attributes, so `@json` in a type without
   `derives Json` is an error.
 
-Or by implementing the trait, for JSON of another shape: what the type is as a JSON
+Or by implementing the traits, for JSON of another shape: what the type is as a JSON
 value, and how it is read from one.
 
 ```
 struct Todo { id: Int, text: String, done: Bool, note: Option[String] }
 
-impl json.Json for Todo {
+impl json.ToJson for Todo {
   fn to_json(self) -> json.Value = json.Object([
     ("id", json.value(self.id)),
     ("text", json.value(self.text)),
     ("done", json.value(self.done)),
     ("note", json.value(self.note)),
   ])
+}
+
+impl json.FromJson for Todo {
   fn from_json(v: json.Value) -> Result[Todo, json.Error] =
     Ok(Todo { id: v.field("id")?, text: v.field("text")?, done: v.field("done")?, note: v.maybe("note")? })
 }
 ```
 
-- **`trait Json`** has `to_json(self) -> Value` and `from_json(v: Value) -> Result[Self,
-  Error]`. `Bool`, `Int`, `Float`, `String`, `Value`, `List[T]`, `Option[T]` (`None` is
+- **`trait ToJson`** has `to_json(self) -> Value`, and **`trait FromJson`**
+  `from_json(v: Value) -> Result[Self, Error]`. `Bool`, `Int`, `Float`, `String`, `Value`, `List[T]`, `Option[T]` (`None` is
   `null`), `Map[String, T]` (an object, in the order of the keys) and `()` (`null`: what
-  an endpoint that takes nothing is sent, §13.6 `std/http`) implement it.
-- **Through the trait**, for any `T: Json`:
+  an endpoint that takes nothing is sent, §13.6 `std/http`) implement both.
+- **Through the traits**, writing for any `T: ToJson` and reading for any `T: FromJson`:
   - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
   - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result
     is used as, so no reader is named: `let n: Int = json.read(text)?`.
@@ -2755,7 +2771,7 @@ pub fn main() with Net, Spawn, Stdio {
     | a tuple of two or three of them | each of them |
 
     - Each is an enum with one constructor of its name, `http.Path(x)`, so that a
-      parameter and a `let` can take the `T` out. `T` has `Json`: it is what says how a struct is
+      parameter and a `let` can take the `T` out. `T` has `FromJson`: it is what says how a struct is
       read by its fields' names, in a path and a query as in JSON.
     - They are the impls of a trait, `http.Sent` (`fn read(req: Request, at: Route) ->
       Result[Self, http.Error]`). A type of the program may implement it too: one read
@@ -2828,7 +2844,7 @@ pub fn main() with Net, Spawn, Stdio {
     `post`, `put`, `patch`, `delete`) with the path written out, then `.status(201)`
     or `.no_content()` if it has one, and no more. The
     program is not run; an endpoint written another way is an error that names it.
-  - **A type is described as its `Json` impl reads and writes it**:
+  - **A type is described as it is read (`FromJson`) and written (`ToJson`)**:
 
     | `kind` | Stands for | With |
     | --- | --- | --- |
@@ -2849,7 +2865,7 @@ pub fn main() with Net, Spawn, Stdio {
     | `object` | a struct | `strict` (`@json(strict)`), and `fields`: each `name` as it is in the JSON (after `@json(name)` and `names`), its `type`, `required` (false for an `Option`, which may be missing), `omitted_when_none` (`omit_none`) |
     | `strings` | an enum none of whose constructors holds a value | `values`, the names in the JSON |
     | `tagged` | any other enum | `cases`: each `type`, the name in the JSON, and its `value` if it holds any: the type of the one it holds, a `tuple` with `items`, or an `object` with `fields` if they are named |
-    | `custom` | a type whose `Json` is written by hand | nothing: its shape is the program's to say |
+    | `custom` | a type whose `ToJson` or `FromJson` is written by hand | nothing: its shape is the program's to say |
 
   - The program must compile: the list is of what would be served.
   - What reads the list is not part of the language. `x/openapi` is one such tool,

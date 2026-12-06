@@ -142,19 +142,59 @@ fn base(name: &str) -> &str {
     name.split('[').next().unwrap_or(name)
 }
 
-/// Lints the program at `path`.
+/// The standard package `path` names, as `std/yaml`, if it names one. A
+/// project's own directory `std` cannot be imported, so `std/...` is always
+/// the standard package.
+pub fn std_package(path: &Path) -> Option<&str> {
+    let p = path.to_str()?;
+    let name = p.strip_prefix("std/")?;
+    (!name.is_empty() && !name.contains(['/', '.'])).then_some(p)
+}
+
+/// The program `path` names, loaded as [`lint`] loads it.
+fn load_ast(path: &Path, files: &mut Vec<PathBuf>) -> Result<crate::ast::Program, String> {
+    match std_package(path) {
+        Some(std) => crate::package::load_text_into(&format!("import {std:?}\n"), files),
+        None => crate::package::load(path, files),
+    }
+    .map_err(|e| crate::package::describe(files, &e))
+}
+
+/// Lints the program at `path`: a file or a directory, as `ayu check` loads
+/// it, or a standard package by its import path (`std/yaml`), as the
+/// compiler compiles it for a program that imports it. A standard package's
+/// findings name its file in the compiler's source, `src/std/yaml.ayu`.
 pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
     let mut files = Vec::new();
-    let prog = crate::check_path(path, crate::Mode::Test, &mut files)
-        .map_err(|e| crate::package::describe(&files, &e))?;
-    let levels = levels(path)?;
-    let main = main_files(path, &files);
-    let mut sources = HashMap::new();
-    for &i in &main {
-        let text = std::fs::read_to_string(&files[i])
-            .map_err(|e| format!("{}: {e}", files[i].display()))?;
-        sources.insert(i, text);
+    let std = std_package(path);
+    let prog = match std {
+        Some(std) => crate::check_std(std, crate::Mode::Test, &mut files),
+        None => crate::check_path(path, crate::Mode::Test, &mut files),
     }
+    .map_err(|e| crate::package::describe(&files, &e))?;
+    let mut sources = HashMap::new();
+    let levels = match std {
+        Some(std) => {
+            // The package's own files, as built into the compiler.
+            let name = &std["std/".len()..];
+            for (file, text) in crate::package::std_files(std).unwrap_or_default() {
+                let built_in = PathBuf::from(format!("<std>/{name}/{file}"));
+                if let Some(i) = files.iter().position(|f| *f == built_in) {
+                    files[i] = Path::new("src/std").join(file);
+                    sources.insert(i, text.to_string());
+                }
+            }
+            HashMap::new()
+        }
+        None => {
+            for i in main_files(path, &files) {
+                let text = std::fs::read_to_string(&files[i])
+                    .map_err(|e| format!("{}: {e}", files[i].display()))?;
+                sources.insert(i, text);
+            }
+            levels(path)?
+        }
+    };
     let cx = Cx {
         prog: &prog,
         files: &files,
@@ -745,9 +785,7 @@ impl Cx<'_> {
     fn unread_fields(&self, path: &Path, out: &mut Vec<Finding>) -> Result<(), String> {
         // Where each struct is declared. The files load in the same order
         // as they did for the typed program, so the spans name the same.
-        let mut files = Vec::new();
-        let ast = crate::package::load(path, &mut files)
-            .map_err(|e| crate::package::describe(&files, &e))?;
+        let ast = load_ast(path, &mut Vec::new())?;
         // A derived struct's fields are written in its source (`struct Patch =
         // User omit(id)`), and the parser's tree has them filled in already.
         let is_derived = |decl: &crate::ast::StructDecl| {

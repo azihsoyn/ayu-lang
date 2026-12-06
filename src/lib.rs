@@ -106,6 +106,19 @@ pub fn check_path(
     check_program(program, mode, files, versions)
 }
 
+/// Type-checks the standard package `path` (`std/yaml`) as a program that
+/// imports it compiles it: qualified, from the files built into the compiler.
+/// `files` as in [`check_path`]; the package's own are named
+/// `<std>/yaml/yaml.ayu`.
+pub fn check_std(
+    path: &str,
+    mode: Mode,
+    files: &mut Vec<std::path::PathBuf>,
+) -> Result<typeck::TProgram, CompileError> {
+    let program = package::load_text_into(&format!("import {path:?}\n"), files)?;
+    check_program(program, mode, files, Default::default())
+}
+
 /// [`check_path`], letting `before` change the typed program before the
 /// Perceus pass (which plans memory for exactly the code that remains):
 /// `ayu build --verify` drops proved checks there.

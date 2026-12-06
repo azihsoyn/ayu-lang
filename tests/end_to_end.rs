@@ -10060,9 +10060,11 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   let again: Result[Int, db.Error] = pool.transaction(fn(a: db.Tx) -> Result[Int, db.Error] {{ a.one(t"select 2") }})
   print("${{again.ok()}}")
   // A statement that ends its own connection (the server shutting down):
-  // the error is that statement's, and the next gets a new connection.
+  // the error is that statement's (what the server said, or that the
+  // connection closed: which comes first is not decided), and the next
+  // gets a new connection.
   let ended: Result[Int, db.Error] = pool.run(t"select pg_terminate_backend(pg_backend_pid())")
-  print(why(ended))
+  print("${{ended.ok()}}")
   let next: Result[Int, db.Error] = pool.one(t"select 3")
   print("${{next.ok()}}")
   // Connections closed while they lie idle (a failover, a proxy's idle
@@ -10093,7 +10095,7 @@ pub fn main() with Db, Stdio {{
         [
             "not reached: no connection of the pool came free in 300 ms: all 2 are in use",
             "Some(2)",
-            "terminating connection due to administrator command (57P01)",
+            "None",
             "Some(3)",
             "Some(1)",
             "2",

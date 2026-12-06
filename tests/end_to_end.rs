@@ -5715,6 +5715,15 @@ fn derived_json() {
             r#"Err(value[0].type: expected "Plain", "Sized" or "Named", found "Big")"#,
         ]
     );
+    // An endpoint and a server are made by `std/http`, not by hand.
+    let by_hand =
+        |body: &str| compile_err(&format!("import \"std/http\"\n{body}\npub fn main() {{}}"));
+    assert!(by_hand(
+        "fn e() -> http.Endpoint[(), Int] = http.Endpoint { method: \"GET\", path: \"/x\", status: 204 }"
+    )
+    .contains("'std/http.Endpoint' cannot be built outside its package \"std/http\": it is opaque"));
+    assert!(by_hand("fn p(e: http.Endpoint[(), Int]) -> String = e.path").contains("opaque"));
+    assert!(by_hand("fn s(s: http.Server) -> Int = s.port").contains("opaque"));
     // `Json` is two traits: a type may be only read, or only written.
     let only = |derives: &str, body: &str| {
         compile_err(&format!(

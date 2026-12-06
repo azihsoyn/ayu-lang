@@ -1046,6 +1046,20 @@ fn find<'m, V>(map: &'m HashMap<String, V>, pkg: &str, name: &str) -> Option<&'m
     map.get(name)
 }
 
+/// A capability the program declares, as `name` means it in package `pkg`
+/// (the way [`find`] looks up items).
+fn find_capability(pkg: &str, name: &str) -> Option<Effects> {
+    use crate::effects::find_declared;
+    if !pkg.is_empty() && !name.contains('.') {
+        for sep in ['.', ':'] {
+            if let Some(e) = find_declared(&format!("{pkg}{sep}{name}")) {
+                return Some(e);
+            }
+        }
+    }
+    find_declared(name)
+}
+
 /// For an unknown `path.name`: a note if the package has the item but it is
 /// not public.
 fn hidden(name: &str, exists: impl Fn(&str) -> bool) -> String {
@@ -1162,24 +1176,36 @@ fn resolve_type(
             };
             let mut e = Effects::NONE;
             for (name, span) in effects {
-                e = e.union(resolve_effect(name, effect_params, *span)?);
+                e = e.union(resolve_effect(name, pkg, effect_params, *span)?);
             }
             Ok(types.intern(TyKind::Fn(ps, r, e)))
         }
     }
 }
 
-/// A capability name, or one of the function's capability variables.
+/// A capability name, one the program declares (seen from package `pkg`),
+/// or one of the function's capability variables.
 fn resolve_effect(
     name: &str,
+    pkg: &str,
     effect_params: &[String],
     span: Span,
 ) -> Result<Effects, CompileError> {
     if let Some(i) = effect_params.iter().position(|p| p == name) {
         return Ok(Effects::var(i));
     }
+    if let Some(e) = find_capability(pkg, name) {
+        return Ok(e);
+    }
     match Effect::from_name(name) {
         Some(e) => Ok(Effects::one(e)),
+        None if name.contains('.') => {
+            let why = hidden(name, crate::effects::is_declared);
+            Err(CompileError::new(
+                span,
+                format!("unknown capability '{name}'{why}"),
+            ))
+        }
         None => {
             let all: Vec<&str> = Effect::ALL.iter().map(|e| e.name()).collect();
             let var = if name.starts_with(|c: char| c.is_ascii_lowercase()) {
@@ -1192,7 +1218,7 @@ fn resolve_effect(
             Err(CompileError::new(
                 span,
                 format!(
-                    "unknown capability '{name}'; expected one of: {}{var}",
+                    "unknown capability '{name}'; expected one of: {}, or one declared with `capability {name}`{var}",
                     all.join(", ")
                 ),
             ))
@@ -1460,7 +1486,7 @@ fn add_sig<'a>(
     };
     let mut effects = Effects::NONE;
     for (name, span) in &f.effects {
-        let e = resolve_effect(name, &f.effect_params, *span)?;
+        let e = resolve_effect(name, &f.package, &f.effect_params, *span)?;
         if effects.union(e) == effects {
             return Err(CompileError::new(
                 *span,
@@ -1588,6 +1614,34 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         kind: AdtKind::Array,
     });
 
+    // The program's own capabilities, before any signature lists one.
+    crate::effects::clear_declared();
+    for item in &program.items {
+        let Item::Capability(c) = item else { continue };
+        let base = c.name.rsplit(['.', ':']).next().unwrap_or(&c.name);
+        if Effect::from_name(base).is_some() {
+            return Err(CompileError::new(
+                c.span,
+                format!("capability '{base}' is built in; choose another name"),
+            ));
+        }
+        if crate::effects::is_declared(&c.name) {
+            return Err(CompileError::new(
+                c.span,
+                format!("capability '{}' is declared twice", c.name),
+            ));
+        }
+        if crate::effects::declare(&c.name, &c.name.replace(':', ".")).is_none() {
+            return Err(CompileError::new(
+                c.span,
+                format!(
+                    "too many capabilities: a program may declare at most {}",
+                    crate::effects::MAX_DECLARED
+                ),
+            ));
+        }
+    }
+
     // Pass 1: declare type names so that types can refer to each other.
     for item in &program.items {
         let (name, generics, span, kind) = match item {
@@ -1619,7 +1673,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                 });
                 continue;
             }
-            Item::Fn(_) | Item::Impl(_) => continue,
+            Item::Fn(_) | Item::Impl(_) | Item::Capability(_) => continue,
         };
         if matches!(
             name.as_str(),
@@ -1735,7 +1789,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
             Item::Fn(f) => {
                 add_sig(&mut g, types, f)?;
             }
-            Item::Impl(_) => {}
+            Item::Impl(_) | Item::Capability(_) => {}
             Item::Trait(t) => {
                 let ti = g.trait_names[&t.name];
                 for f in &t.methods {

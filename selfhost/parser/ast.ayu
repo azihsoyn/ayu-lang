@@ -35,6 +35,18 @@ pub enum Item {
   TraitItem(TraitDecl)
   // The header of an `impl` block. Its methods follow it as `FnItem`s.
   ImplItem(ImplDecl)
+  // `capability AllTenants`: a capability of the program's own.
+  CapabilityItem(CapabilityDecl)
+}
+
+// `pub capability AllTenants`.
+pub struct CapabilityDecl {
+  name: String
+  public: Bool
+  // The import path of the package that declares it; empty for the main
+  // package.
+  package: String
+  span: Span
 }
 
 pub struct StructDecl {

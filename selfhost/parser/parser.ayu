@@ -544,7 +544,7 @@ fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
   let (attrs, i) = attributes(c, at_attrs)?
   let typed = kw(c, i, "struct") || kw(c, i, "enum") || kw(c, i, "pub") && (kw(c, i + 1, "struct") || kw(c, i + 1, "enum")) || linear_at(c, i) >= 0
   let function = if kw(c, i, "pub") {
-    !word(c, i + 1, "trait")
+    !word(c, i + 1, "trait") && !word(c, i + 1, "capability")
   } else {
     kw(c, i, "fn") || (word(c, i, "test") || word(c, i, "extern")) && is_text(c, i + 1)
   }
@@ -597,6 +597,9 @@ fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), Par
   } else if kw(c, k, "enum") {
     let (d, j) = enum_decl(c, k, at_pub, attrs)?
     Ok((EnumItem(d), j))
+  } else if word(c, k, "capability") && is_upper(c, k + 1) {
+    let (name, j) = upper(c, k + 1, "the capability's name")?
+    Ok((CapabilityItem(CapabilityDecl { name: name, public: at_pub, package: "", span: span(c, k) }), j))
   } else if word(c, k, "trait") {
     let (d, j) = trait_decl(c, k, at_pub)?
     Ok((TraitItem(d), j))
@@ -1302,6 +1305,13 @@ fn ty(c: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
 // A capability (`Stdio`) or a capability variable (`e`).
 fn capability(c: Cx, i: Int) -> Result[(Name, Int), ParseError] {
   let s = span(c, i)
+  match package_prefix(c, i) {
+    Some((path, j)) => {
+      let (name, k) = upper(c, j, "a capability name")?
+      return Ok((Name { text: "${path}.${name}", span: s }, k))
+    },
+    None => {},
+  }
   match tok(c, i) {
     lexer.Lower(name) => Ok((Name { text: name, span: s }, i + 1)),
     _ => {

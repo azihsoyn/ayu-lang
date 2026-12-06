@@ -17,6 +17,7 @@ fn item_names(item: parser.Item) -> List[String] = match item {
   parser.StructItem(d) => [d.name],
   parser.EnumItem(d) => Cons(d.name, d.variants.map(fn(v: parser.Variant) -> String { v.name })),
   parser.TraitItem(d) => [d.name],
+  parser.CapabilityItem(d) => [d.name],
   parser.ImplItem(_) => Nil,
 }
 
@@ -162,6 +163,7 @@ fn item_refs(item: parser.Item, acc: Map[String, Bool]) -> Map[String, Bool] {
       })
     }),
     parser.TraitItem(d) => d.methods.fold(Map.new(), fn(a: Map[String, Bool], f: parser.FnDecl) -> Map[String, Bool] { fn_refs(f, a) }),
+    parser.CapabilityItem(_) => Map.new(),
     parser.ImplItem(d) => {
       let a = bounds_refs(d.bounds, ty_refs(d.self_ty, Map.new()))
       match d.trait_name {
@@ -346,6 +348,7 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
     methods: d.methods.map(fn(f: parser.FnDecl) -> parser.FnDecl { rename_fn(f, to) }),
     span: d.span,
   }),
+  parser.CapabilityItem(d) => parser.CapabilityItem(d),
   parser.ImplItem(d) => parser.ImplItem(parser.ImplDecl {
     generics: d.generics,
     bounds: d.bounds,

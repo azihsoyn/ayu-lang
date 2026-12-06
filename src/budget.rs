@@ -30,7 +30,7 @@ pub fn check(items: &[Item], deps: &[Dependency]) -> Result<(), CompileError> {
             Item::Struct(s) => (&s.package, s.span, &s.name),
             Item::Enum(e) => (&e.package, e.span, &e.name),
             Item::Trait(t) => (&t.package, t.span, &t.name),
-            Item::Impl(_) => continue,
+            Item::Impl(_) | Item::Capability(_) => continue,
         };
         let Some(dep) = module_of(package).and_then(|m| deps.iter().find(|d| d.path == m)) else {
             continue;

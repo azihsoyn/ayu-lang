@@ -30,6 +30,19 @@ pub enum Item {
     Trait(TraitDecl),
     /// The header of an `impl` block. Its methods follow it as `Fn` items.
     Impl(ImplDecl),
+    /// `capability AllTenants`: a capability of the program's own, which a
+    /// function lists after `with` like a built-in one.
+    Capability(CapabilityDecl),
+}
+
+/// `pub capability AllTenants`.
+#[derive(Debug, Clone)]
+pub struct CapabilityDecl {
+    pub name: String,
+    pub public: bool,
+    /// The import path of the package that declares it; empty for the main package.
+    pub package: String,
+    pub span: Span,
 }
 
 /// `impl[T: Show] Show for Box[T]`: what the block's methods share.

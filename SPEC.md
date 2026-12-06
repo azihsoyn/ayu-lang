@@ -632,9 +632,23 @@ Rules:
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
   contracts, `decreases` clauses and theorems (§7). Purity includes termination.
-- **Custom effects** *(later)*. Users can declare their own effects with handlers, in the
-  style of algebraic effects in Koka or OCaml 5. This is also how mocking for tests would
-  work.
+- **Capabilities of the program's own** (implemented). A package declares one with
+  `capability`, and a function lists it after `with` like a built-in one:
+
+  ```
+  pub capability AllTenants              // crossing tenants, for auditing
+
+  fn monthly_report() -> Report with Db, AllTenants { ... }
+  ```
+
+  It propagates as the built-in ones do: a caller must list it too, so the functions
+  that cross tenants are exactly those whose signatures say so, and `ayu caps` lists
+  them. It is a name and nothing more: no host function, no handler. Another package's
+  is written `tenancy.AllTenants` and must be `pub`. A name of a built-in capability
+  cannot be declared, and a program declares at most 32. *(later)* The capability budgets
+  of dependencies (§13.2) naming them, and the self-hosted type checker resolving them.
+- **Custom effects with handlers** *(later)*, in the style of algebraic effects in Koka or
+  OCaml 5; for now test doubles come from record and replay (§16).
 
 `pub` makes an item visible outside its module. A `pub` function in the root module is also
 exported from the Wasm module (§9).

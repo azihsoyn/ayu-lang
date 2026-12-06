@@ -171,6 +171,7 @@ fn item_names(item: &ast::Item) -> Vec<&str> {
             .chain(e.variants.iter().map(|v| v.name.as_str()))
             .collect(),
         ast::Item::Trait(t) => vec![t.name.as_str()],
+        ast::Item::Capability(c) => vec![c.name.as_str()],
         ast::Item::Impl(_) => Vec::new(),
     }
 }
@@ -370,6 +371,7 @@ fn rename_types(item: &mut ast::Item, to: &std::collections::HashMap<String, Str
         }
         ast::Item::Trait(t) => t.methods.iter_mut().for_each(|m| func(m, to)),
         ast::Item::Impl(i) => ty(&mut i.self_ty, to),
+        ast::Item::Capability(_) => {}
     }
 }
 
@@ -474,6 +476,7 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
             .flat_map(|v| &v.fields)
             .for_each(|(_, t)| ty(t, names)),
         ast::Item::Trait(t) => t.methods.iter().for_each(|m| func(m, names)),
+        ast::Item::Capability(_) => {}
         ast::Item::Impl(i) => {
             ty(&i.self_ty, names);
             if let Some((t, _)) = &i.trait_name {

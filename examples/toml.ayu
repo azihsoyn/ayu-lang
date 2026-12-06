@@ -86,6 +86,66 @@ test "TOML is the value that JSON would be" {
   assert_eq(as_json("when = 1979-05-27 07:32:00Z"), "{\"when\":\"1979-05-27 07:32:00Z\"}")
 }
 
+fn times(s: String, n: Int) -> String {
+  var parts: List[String] = Nil
+  for _i in 0..n {
+    parts = Cons(s, parts)
+  }
+  parts.join("")
+}
+
+test "what TOML did to other readers" {
+  // Nesting without end ran a reader out of stack. Each way to nest counts:
+  // arrays, inline tables, the names of a key and of a header.
+  assert_eq(as_json("a = " + times("[", 100000) + times("]", 100000)), "1:205: nested deeper than 200 levels")
+  assert_eq(as_json("a = " + times("{b = ", 100000) + "1" + times("}", 100000)), "1:1005: nested deeper than 200 levels")
+  assert_eq(as_json(times("a.", 100000) + "a = 1"), "1:401: nested deeper than 200 levels")
+  assert_eq(as_json("[" + times("a.", 100000) + "a]"), "1:402: nested deeper than 200 levels")
+  assert(as_json(times("a.", 150) + "a = 1").starts_with("{\"a\":{\"a\":"))
+  // A file of many keys, tables or tables of an array took time in the
+  // square of them: 20000 of each are read at once here.
+  var keys: List[String] = Nil
+  var tables: List[String] = Nil
+  var each: List[String] = Nil
+  for i in 0..20000 {
+    keys = Cons("k${i} = ${i}", keys)
+    tables = Cons("[t${i}]\nx = ${i}", tables)
+    each = Cons("[[t]]\nx = ${i}", each)
+  }
+  assert(as_json(keys.join("\n")).starts_with("{\"k19999\":19999,"))
+  assert(as_json(tables.join("\n")).starts_with("{\"t19999\":{\"x\":19999},"))
+  assert(as_json(each.join("\n")).starts_with("{\"t\":[{\"x\":19999},"))
+  // A whole number that an Int does not hold became another number: it
+  // wrapped around, or was rounded to a float.
+  assert_eq(as_json("a = 9223372036854775807"), "{\"a\":9223372036854775807}")
+  assert_eq(as_json("a = 9223372036854775808"), "1:5: the number is too large for an Int")
+  assert_eq(as_json("a = -9223372036854775809"), "1:5: the number is too large for an Int")
+  assert_eq(as_json("a = 0xFFFFFFFFFFFFFFFF"), "1:5: the number is too large for an Int")
+  assert_eq(as_json("a = 1e400"), "1:5: the number is too large for a Float")
+  // A key written in two ways is one key, and one with a dot in quotes is
+  // not two.
+  assert_eq(as_json("a = 1\n\"a\" = 2"), "2:1: `a` is set twice")
+  assert_eq(as_json("a = 1\n'a' = 2"), "2:1: `a` is set twice")
+  assert_eq(as_json("\"a.b\" = 1\na.b = 2"), "{\"a.b\":1,\"a\":{\"b\":2}}")
+  // A table is not written to behind its back.
+  assert_eq(as_json("[a]\nb.c = 1\n[a.b]"), "3:1: the table `a.b` is written twice")
+  assert_eq(as_json("a = [{b = 1}]\n[[a]]"), "2:1: `a` is written inline, and nothing is added to it afterwards")
+  assert_eq(as_json("[a]\nb.c = 1\n[a.b.d]"), "{\"a\":{\"b\":{\"c\":1,\"d\":{}}}}")
+  // A day that there is not, a character that is not one, a control
+  // character out of sight.
+  assert_eq(as_json("a = 2025-02-29"), "1:5: not a date or a time")
+  assert_eq(as_json("a = 2024-02-29"), "{\"a\":\"2024-02-29\"}")
+  assert_eq(as_json("a = 2026-02-30"), "1:5: not a date or a time")
+  assert_eq(as_json("a = \"\\ud800\""), "1:6: not a character's number after '\\u'")
+  assert_eq(as_json("a = \"a\u{0}b\""), "1:7: a control character in a string")
+  assert_eq(as_json("a = 1 # c\u{0}"), "1:10: a control character in a comment")
+  // A name that means something to the reader's language is a key like
+  // any other (JavaScript's `__proto__`).
+  assert_eq(as_json("__proto__ = 1\na.constructor.prototype = 2"), "{\"__proto__\":1,\"a\":{\"constructor\":{\"prototype\":2}}}")
+  // A file that an editor saved with a byte order mark.
+  assert_eq(as_json("\u{feff}a = 1"), "{\"a\":1}")
+}
+
 test "an error says where" {
   let read: Result[Package, json.Error] = toml.read("name = \"reel\"\nversion = 1.10")
   assert_eq(read.map_err(fn(e: json.Error) -> String { "${e}" }), Err("version: expected a String, found 1.1"))

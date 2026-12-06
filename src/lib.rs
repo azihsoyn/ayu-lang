@@ -44,6 +44,7 @@ pub mod module;
 pub mod package;
 pub mod parser;
 pub mod perceus;
+pub mod range;
 #[cfg(feature = "run")]
 pub mod replay;
 #[cfg(feature = "run")]

@@ -1,0 +1,1065 @@
+//! Which `Int` operations cannot overflow, or divide by zero: a range
+//! analysis that lets codegen leave their checks out (SPEC §4).
+//!
+//! Each `Int` local holds a value in an interval `[lo, hi]`, followed through
+//! the body in the order it runs. Literals are exact; `len()` is never
+//! negative and fits in 32 bits; `x % c` is smaller than `|c|`; and a
+//! condition narrows the locals it compares in each branch: in the `else` of
+//! `if n < 2 { ... }`, `n` is at least 2, so `n - 1` cannot overflow. A
+//! `match` arm on an `Int` pattern, a `match` guard, an `assert` and a
+//! `requires` narrow the same way, and a branch that returns, breaks or fails
+//! leaves nothing to join. A loop is run until its locals' intervals stop
+//! growing, a bound that grows going straight to `MIN` or `MAX` (so `i` of
+//! `for i in 0..n` is in `[0, MAX - 1]` inside, and `i + 1` cannot overflow).
+//!
+//! The analysis must be sound, as a check it drops wrongly would wrap around
+//! in silence: what it does not model (a channel's `select`, a `school`, a
+//! write it cannot order) forgets what it knew of every local written there,
+//! and locals the compiler writes behind the program's back (a pattern's
+//! fields, a received value) are never known. An operation proved is
+//! remembered by its address in the typed program, so each instance of a
+//! generic function is proved on its own.
+//!
+//! The analysis changes no semantics: `ayu check --verify` and `ayu diff`
+//! never see it. `AYU_NO_RANGE=1` turns it off, for the test that compares
+//! programs built with and without it (`tests/ranges.rs`).
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use crate::ast::{BinOp, UnOp};
+use crate::typeck::{ArrayOp, NumOp, TExpr, TExprKind, TFunc, TPat, for_each_child_ref};
+use crate::types::Types;
+
+/// What the analysis proved of the program's `Int` operations.
+#[derive(Default)]
+pub struct Ranges {
+    proved: HashMap<usize, Proof>,
+}
+
+/// What cannot happen at one operation.
+#[derive(Clone, Copy)]
+struct Proof {
+    overflow: bool,
+    zero: bool,
+}
+
+fn addr(e: &TExpr) -> usize {
+    e as *const TExpr as usize
+}
+
+impl Ranges {
+    /// Proves what it can of the functions' bodies and contracts.
+    /// `checked` says whether an `Int` `+`, `-`, `*` or unary `-` has an
+    /// overflow check: one that has none wraps around.
+    pub fn analyze<'a>(
+        funcs: impl Iterator<Item = &'a TFunc>,
+        checked: &dyn Fn(&TExpr) -> bool,
+    ) -> Ranges {
+        let mut proved = HashMap::new();
+        for f in funcs {
+            let mut a = Analysis {
+                untracked: untracked(f),
+                checked,
+                record: true,
+                proved: HashMap::new(),
+                loops: Vec::new(),
+                writes: HashMap::new(),
+                steps: 0,
+            };
+            // `requires` is checked before the body runs.
+            let mut st = State::top();
+            for (_, c) in &f.requires {
+                a.expr(c, &mut st);
+                st = a.refine(c, true, &st);
+            }
+            a.expr(&f.body, &mut st);
+            for (_, c) in &f.ensures {
+                a.expr(c, &mut State::top());
+            }
+            // A function too big to follow in time proves nothing.
+            if a.steps <= STEPS {
+                proved.extend(a.proved);
+            }
+        }
+        Ranges { proved }
+    }
+
+    /// Whether `e`, an `Int` `+`, `-`, `*`, unary `-`, `/` or `%`, cannot
+    /// overflow (`MIN / -1` and `MIN % -1` for the last two).
+    pub fn no_overflow(&self, e: &TExpr) -> bool {
+        self.proved.get(&addr(e)).is_some_and(|p| p.overflow)
+    }
+
+    /// Whether the divisor of `e`, an `Int` `/` or `%`, cannot be 0.
+    pub fn nonzero_divisor(&self, e: &TExpr) -> bool {
+        self.proved.get(&addr(e)).is_some_and(|p| p.zero)
+    }
+}
+
+// ------------------------------------------------------------ intervals
+
+/// The values an `Int` may have: `lo..=hi`, never empty.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Iv {
+    lo: i64,
+    hi: i64,
+}
+
+const TOP: Iv = Iv {
+    lo: i64::MIN,
+    hi: i64::MAX,
+};
+
+impl Iv {
+    fn exact(n: i64) -> Iv {
+        Iv { lo: n, hi: n }
+    }
+
+    /// The part of a mathematical interval that an `Int` can hold: `None`
+    /// when no part can (an operation that always fails).
+    fn clamp(lo: i128, hi: i128) -> Option<Iv> {
+        let lo = lo.max(i64::MIN as i128);
+        let hi = hi.min(i64::MAX as i128);
+        (lo <= hi).then_some(Iv {
+            lo: lo as i64,
+            hi: hi as i64,
+        })
+    }
+
+    fn fits(lo: i128, hi: i128) -> bool {
+        lo >= i64::MIN as i128 && hi <= i64::MAX as i128
+    }
+
+    fn meet(self, other: Iv) -> Option<Iv> {
+        let lo = self.lo.max(other.lo);
+        let hi = self.hi.min(other.hi);
+        (lo <= hi).then_some(Iv { lo, hi })
+    }
+
+    fn hull(self, other: Iv) -> Iv {
+        Iv {
+            lo: self.lo.min(other.lo),
+            hi: self.hi.max(other.hi),
+        }
+    }
+
+    fn contains(self, n: i64) -> bool {
+        self.lo <= n && n <= self.hi
+    }
+
+    /// The smallest and the largest of `f` at the corners of two intervals.
+    fn corners(a: Iv, b: Iv, f: impl Fn(i128, i128) -> i128) -> (i128, i128) {
+        let xs = [
+            f(a.lo as i128, b.lo as i128),
+            f(a.lo as i128, b.hi as i128),
+            f(a.hi as i128, b.lo as i128),
+            f(a.hi as i128, b.hi as i128),
+        ];
+        (*xs.iter().min().unwrap(), *xs.iter().max().unwrap())
+    }
+
+    /// The parts of a divisor that are not 0: the negative and the positive.
+    fn nonzero_parts(self) -> Vec<Iv> {
+        let mut parts = Vec::new();
+        if self.lo <= -1 {
+            parts.push(Iv {
+                lo: self.lo,
+                hi: self.hi.min(-1),
+            });
+        }
+        if self.hi >= 1 {
+            parts.push(Iv {
+                lo: self.lo.max(1),
+                hi: self.hi,
+            });
+        }
+        parts
+    }
+}
+
+/// What the analysis knows at a point of a body: an interval for some `Int`
+/// locals (the others may hold anything), or that the point is not reached.
+#[derive(Clone, Debug, PartialEq)]
+struct State {
+    live: bool,
+    vars: HashMap<u32, Iv>,
+}
+
+impl State {
+    fn top() -> State {
+        State {
+            live: true,
+            vars: HashMap::new(),
+        }
+    }
+
+    fn dead() -> State {
+        State {
+            live: false,
+            vars: HashMap::new(),
+        }
+    }
+
+    fn get(&self, l: u32) -> Iv {
+        self.vars.get(&l).copied().unwrap_or(TOP)
+    }
+
+    fn set(&mut self, l: u32, iv: Iv) {
+        if iv == TOP {
+            self.vars.remove(&l);
+        } else {
+            self.vars.insert(l, iv);
+        }
+    }
+
+    /// Narrows `l` to `iv`; no value left means the point is not reached.
+    fn narrow(&mut self, l: u32, iv: Iv) {
+        match self.get(l).meet(iv) {
+            Some(m) => self.set(l, m),
+            None => *self = State::dead(),
+        }
+    }
+
+    /// What holds after either.
+    fn join(&self, other: &State) -> State {
+        if !self.live {
+            return other.clone();
+        }
+        if !other.live {
+            return self.clone();
+        }
+        let mut vars = HashMap::new();
+        for (l, a) in &self.vars {
+            if let Some(b) = other.vars.get(l) {
+                let h = a.hull(*b);
+                if h != TOP {
+                    vars.insert(*l, h);
+                }
+            }
+        }
+        State { live: true, vars }
+    }
+
+    /// `next` (which contains `self`), with each bound that moved since
+    /// `self` taken all the way, so that a loop's intervals stop growing.
+    fn widen(&self, next: &State) -> State {
+        if !self.live {
+            return next.clone();
+        }
+        let mut out = next.clone();
+        for (l, n) in &next.vars {
+            let o = self.get(*l);
+            let w = Iv {
+                lo: if n.lo < o.lo { i64::MIN } else { n.lo },
+                hi: if n.hi > o.hi { i64::MAX } else { n.hi },
+            };
+            out.set(*l, w);
+        }
+        out
+    }
+
+    /// Forgets the locals in `ls`.
+    fn forget(&self, ls: &HashSet<u32>) -> State {
+        let mut out = self.clone();
+        out.vars.retain(|l, _| !ls.contains(l));
+        out
+    }
+}
+
+// ------------------------------------------------------------- analysis
+
+struct Analysis<'p> {
+    /// Locals the compiler writes without a `SetLocal`: never known.
+    untracked: HashSet<u32>,
+    /// Whether an operation has an overflow check (see [`Ranges::analyze`]).
+    checked: &'p dyn Fn(&TExpr) -> bool,
+    /// Whether this pass's findings count: not while a loop's intervals
+    /// are still growing.
+    record: bool,
+    proved: HashMap<usize, Proof>,
+    /// Each enclosing loop's states at its `break`s and `continue`s.
+    loops: Vec<(State, State)>,
+    /// The locals each expression writes, as they are asked for.
+    writes: HashMap<usize, Rc<HashSet<u32>>>,
+    /// Expressions followed so far, loops' rounds included.
+    steps: usize,
+}
+
+/// How many rounds a loop gets to settle before what it writes is forgotten.
+const ROUNDS: usize = 64;
+
+/// How many expressions the analysis follows in one function (each round of
+/// a loop again) before it gives up on the function.
+const STEPS: usize = 1 << 21;
+
+impl Analysis<'_> {
+    fn found(&mut self, e: &TExpr, overflow: bool, zero: bool) {
+        if !self.record {
+            return;
+        }
+        let p = self.proved.entry(addr(e)).or_insert(Proof {
+            overflow: true,
+            zero: true,
+        });
+        p.overflow &= overflow;
+        p.zero &= zero;
+    }
+
+    fn tracked(&self, l: u32) -> bool {
+        !self.untracked.contains(&l)
+    }
+
+    fn writes(&mut self, e: &TExpr) -> Rc<HashSet<u32>> {
+        self.writes
+            .entry(addr(e))
+            .or_insert_with(|| Rc::new(writes(e)))
+            .clone()
+    }
+
+    fn writes_none(&mut self, xs: &[TExpr]) -> bool {
+        xs.iter().all(|x| self.writes(x).is_empty())
+    }
+
+    /// The value of an operation that may overflow: one with no check wraps
+    /// around instead of failing, to anything.
+    fn checked_value(&self, e: &TExpr, o: &Operation) -> Option<Iv> {
+        if o.no_overflow || (self.checked)(e) {
+            o.value
+        } else {
+            Some(TOP)
+        }
+    }
+
+    /// Follows `e` from `st`, which it leaves as it is after `e`; returns
+    /// the interval of `e`'s value (meaningful for an `Int`).
+    fn expr(&mut self, e: &TExpr, st: &mut State) -> Iv {
+        self.steps += 1;
+        if !st.live || self.steps > STEPS {
+            return TOP;
+        }
+        match &e.kind {
+            TExprKind::Int(n) => Iv::exact(*n),
+            TExprKind::Local(l) if e.ty == Types::INT && self.tracked(*l) => st.get(*l),
+            TExprKind::Local(_)
+            | TExprKind::Move(_)
+            | TExprKind::Float(_)
+            | TExprKind::Char(_)
+            | TExprKind::Bool(_)
+            | TExprKind::Unit
+            | TExprKind::Str(_)
+            | TExprKind::Cancelled(_) => TOP,
+            TExprKind::SetLocal(l, v) => {
+                let iv = self.expr(v, st);
+                if st.live {
+                    if v.ty == Types::INT && self.tracked(*l) {
+                        st.set(*l, iv);
+                    } else {
+                        st.vars.remove(l);
+                    }
+                }
+                TOP
+            }
+            TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::INT => {
+                let a = self.expr(x, st);
+                if !st.live {
+                    return TOP;
+                }
+                let o = negation(a);
+                self.found(e, o.no_overflow, true);
+                self.result(self.checked_value(e, &o), st)
+            }
+            TExprKind::Unary(_, x) => {
+                self.expr(x, st);
+                TOP
+            }
+            TExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r) => {
+                self.expr(l, st);
+                let and = *op == BinOp::And;
+                // `r` runs only when `l` did not decide.
+                let mut right = self.refine(l, and, st);
+                let decided = self.refine(l, !and, st);
+                self.expr(r, &mut right);
+                *st = decided.join(&right);
+                TOP
+            }
+            TExprKind::Binary(op, l, r) if l.ty == Types::INT => {
+                let a = self.expr(l, st);
+                let b = self.expr(r, st);
+                if !st.live {
+                    return TOP;
+                }
+                self.arith(e, *op, a, b, st)
+            }
+            TExprKind::Binary(_, l, r) => {
+                self.expr(l, st);
+                self.expr(r, st);
+                TOP
+            }
+            TExprKind::Block(stmts, tail) => {
+                for s in stmts {
+                    self.expr(s, st);
+                }
+                match tail {
+                    Some(t) => self.expr(t, st),
+                    None => TOP,
+                }
+            }
+            TExprKind::If(c, t, f) => {
+                self.expr(c, st);
+                let mut then = self.refine(c, true, st);
+                let mut els = self.refine(c, false, st);
+                let a = self.expr(t, &mut then);
+                let b = match f {
+                    Some(f) => self.expr(f, &mut els),
+                    None => TOP,
+                };
+                let iv = match (then.live, els.live) {
+                    (true, true) => a.hull(b),
+                    (true, false) => a,
+                    (false, true) => b,
+                    (false, false) => TOP,
+                };
+                *st = then.join(&els);
+                iv
+            }
+            TExprKind::While(c, body) => {
+                self.while_loop(c, body, st);
+                TOP
+            }
+            TExprKind::Match {
+                scrut,
+                local: _,
+                arms,
+                reuse: _,
+            } => {
+                let s = self.expr(scrut, st);
+                if !st.live {
+                    return TOP;
+                }
+                // The local the scrutinee is, if it is one, for an arm's
+                // `Int` pattern to narrow.
+                // A guard that writes it would make it differ from the
+                // scrutinee in the arms after.
+                let var = match scrut.kind {
+                    TExprKind::Local(l) if scrut.ty == Types::INT && self.tracked(l) => {
+                        let guards: Vec<&TExpr> =
+                            arms.iter().filter_map(|a| a.guard.as_ref()).collect();
+                        guards
+                            .into_iter()
+                            .all(|g| !self.writes(g).contains(&l))
+                            .then_some(l)
+                    }
+                    _ => None,
+                };
+                let mut next = st.clone();
+                let mut out = State::dead();
+                let mut iv: Option<Iv> = None;
+                for arm in arms {
+                    let mut a = next.clone();
+                    match &arm.pat {
+                        TPat::Int(k) => {
+                            if !s.contains(*k) {
+                                a = State::dead();
+                            } else if let Some(v) = var {
+                                a.narrow(v, Iv::exact(*k));
+                            }
+                        }
+                        TPat::Bind(l) if scrut.ty == Types::INT && self.tracked(*l) => a.set(*l, s),
+                        TPat::Bind(l) => {
+                            a.vars.remove(l);
+                        }
+                        TPat::Wild
+                        | TPat::Char(_)
+                        | TPat::Bool(_)
+                        | TPat::Str(_)
+                        | TPat::Ctor { .. } => {}
+                    }
+                    if let Some(g) = &arm.guard {
+                        self.expr(g, &mut a);
+                        // A guard that does not hold goes on to the next arm.
+                        next = next.join(&self.refine(g, false, &a));
+                        a = self.refine(g, true, &a);
+                    }
+                    let v = self.expr(&arm.body, &mut a);
+                    if a.live {
+                        iv = Some(iv.map_or(v, |i| i.hull(v)));
+                    }
+                    out = out.join(&a);
+                }
+                *st = out;
+                iv.unwrap_or(TOP)
+            }
+            TExprKind::Return(v) => {
+                if let Some(v) = v {
+                    self.expr(v, st);
+                }
+                *st = State::dead();
+                TOP
+            }
+            TExprKind::Break | TExprKind::Continue => {
+                if let Some((breaks, conts)) = self.loops.last_mut() {
+                    if matches!(e.kind, TExprKind::Break) {
+                        *breaks = breaks.join(st);
+                    } else {
+                        *conts = conts.join(st);
+                    }
+                }
+                *st = State::dead();
+                TOP
+            }
+            TExprKind::Hole(_) => {
+                *st = State::dead();
+                TOP
+            }
+            TExprKind::Assert {
+                site: _,
+                cond,
+                values,
+            } => {
+                self.expr(cond, st);
+                // The values are read on the way to failing.
+                let mut failing = self.refine(cond, false, st);
+                for v in values {
+                    self.expr(v, &mut failing);
+                }
+                *st = self.refine(cond, true, st);
+                TOP
+            }
+            // Operations whose operands run once each, in order, when no
+            // operand writes a local: otherwise, as what is not modelled.
+            TExprKind::Call(_, xs)
+            | TExprKind::Alloc { fields: xs, .. }
+            | TExprKind::StrOp(_, xs)
+            | TExprKind::ArrayOp(_, xs, _)
+            | TExprKind::Num(_, xs)
+                if self.writes_none(xs) =>
+            {
+                let ivs: Vec<Iv> = xs.iter().map(|x| self.expr(x, st)).collect();
+                if !st.live {
+                    return TOP;
+                }
+                match &e.kind {
+                    TExprKind::ArrayOp(ArrayOp::Len, ..) => LENGTH,
+                    TExprKind::Num(NumOp::CharToInt, _) => LENGTH,
+                    TExprKind::Num(op, _) => wrapping(*op, &ivs),
+                    _ => TOP,
+                }
+            }
+            TExprKind::StrLen(x) | TExprKind::Load { obj: x, .. } | TExprKind::ToStr(x)
+                if self.writes(x).is_empty() =>
+            {
+                self.expr(x, st);
+                if matches!(e.kind, TExprKind::StrLen(_)) {
+                    LENGTH
+                } else {
+                    TOP
+                }
+            }
+            TExprKind::ForChan {
+                chan,
+                var: _,
+                tmps: _,
+                body,
+            } => {
+                self.expr(chan, st);
+                if !st.live {
+                    return TOP;
+                }
+                // The body runs any number of times: it starts with what it
+                // writes forgotten, and its `break`s are its own.
+                let w = self.writes(body);
+                let mut inner = st.forget(&w);
+                self.loops.push((State::dead(), State::dead()));
+                self.expr(body, &mut inner);
+                self.loops.pop();
+                *st = st.forget(&w);
+                TOP
+            }
+            // What is not modelled: each part starts from what holds before
+            // with every local written anywhere in `e` forgotten, which holds
+            // whatever ran before it and however often, and so does what
+            // follows.
+            TExprKind::Call(..)
+            | TExprKind::Alloc { .. }
+            | TExprKind::StrOp(..)
+            | TExprKind::ArrayOp(..)
+            | TExprKind::Num(..)
+            | TExprKind::StrLen(_)
+            | TExprKind::Load { .. }
+            | TExprKind::ToStr(_)
+            | TExprKind::Bench(..)
+            | TExprKind::Close { .. }
+            | TExprKind::Spawn { .. }
+            | TExprKind::MakeClosure { .. }
+            | TExprKind::CallClosure { .. }
+            | TExprKind::ChanNew { .. }
+            | TExprKind::Send { .. }
+            | TExprKind::Select { .. }
+            | TExprKind::Recv { .. }
+            | TExprKind::School { .. }
+            | TExprKind::TaskSettle(_)
+            | TExprKind::TaskFailure(_)
+            | TExprKind::Join { .. }
+            | TExprKind::Cancel { .. } => {
+                let w = self.writes(e);
+                let start = st.forget(&w);
+                for_each_child_ref(e, &mut |c| {
+                    let mut s = start.clone();
+                    self.expr(c, &mut s);
+                });
+                *st = start;
+                TOP
+            }
+        }
+    }
+
+    /// The value of an `Int` operation on operands in `a` and `b`, noting
+    /// what cannot fail.
+    fn arith(&mut self, e: &TExpr, op: BinOp, a: Iv, b: Iv, st: &mut State) -> Iv {
+        let Some(o) = operation(op, a, b) else {
+            return TOP;
+        };
+        self.found(e, o.no_overflow, o.nonzero);
+        // `MIN / -1` with no check traps in Wasm, and `MIN % -1` is 0.
+        let value = match op {
+            BinOp::Div | BinOp::Rem => o.value,
+            _ => self.checked_value(e, &o),
+        };
+        self.result(value, st)
+    }
+
+    /// The value an operation leaves when it does not fail: `None` when it
+    /// always fails, so what follows is not reached.
+    fn result(&self, iv: Option<Iv>, st: &mut State) -> Iv {
+        match iv {
+            Some(iv) => iv,
+            None => {
+                *st = State::dead();
+                TOP
+            }
+        }
+    }
+
+    fn while_loop(&mut self, cond: &TExpr, body: &TExpr, st: &mut State) {
+        let entry = st.clone();
+        let record = self.record;
+        self.record = false;
+        let mut head = entry.clone();
+        let mut settled = false;
+        for _ in 0..ROUNDS {
+            let (back, _) = self.round(cond, body, &head);
+            let next = head.widen(&head.join(&back));
+            if next == head {
+                settled = true;
+                break;
+            }
+            head = next;
+        }
+        if !settled {
+            let w = self.writes(cond);
+            head = entry.forget(&w).forget(&self.writes(body));
+        }
+        self.record = record;
+        let (_, exit) = self.round(cond, body, &head);
+        *st = exit;
+    }
+
+    /// One round of a loop from `head`: the state it goes back with, and the
+    /// state it leaves with.
+    fn round(&mut self, cond: &TExpr, body: &TExpr, head: &State) -> (State, State) {
+        let mut s = head.clone();
+        self.expr(cond, &mut s);
+        let mut inside = self.refine(cond, true, &s);
+        let out = self.refine(cond, false, &s);
+        self.loops.push((State::dead(), State::dead()));
+        self.expr(body, &mut inside);
+        let (breaks, conts) = self.loops.pop().unwrap();
+        (inside.join(&conts), out.join(&breaks))
+    }
+
+    /// `st` (which holds after `c` ran) narrowed by `c` having been `truth`.
+    fn refine(&self, c: &TExpr, truth: bool, st: &State) -> State {
+        if !st.live || !pure(c) {
+            return st.clone();
+        }
+        self.narrow(c, truth, st)
+    }
+
+    fn narrow(&self, c: &TExpr, truth: bool, st: &State) -> State {
+        match &c.kind {
+            TExprKind::Bool(b) if *b != truth => State::dead(),
+            TExprKind::Unary(UnOp::Not, x) => self.narrow(x, !truth, st),
+            TExprKind::Binary(op @ (BinOp::And | BinOp::Or), l, r) => {
+                // `l && r` is true when both are; `l || r` false when both are.
+                let and = *op == BinOp::And;
+                let first = self.narrow(l, and, st);
+                let both = self.narrow(r, and, &first);
+                if truth == and {
+                    both
+                } else {
+                    self.narrow(l, !and, st).join(&self.narrow(r, !and, &first))
+                }
+            }
+            TExprKind::Binary(op, l, r) if l.ty == Types::INT => {
+                let Some(op) = (if truth { Some(*op) } else { negate(*op) }) else {
+                    return st.clone();
+                };
+                let (a, b) = (self.value(l, st), self.value(r, st));
+                let mut out = st.clone();
+                if let TExprKind::Local(x) = l.kind
+                    && self.tracked(x)
+                {
+                    narrow_by(&mut out, x, op, b);
+                }
+                if let TExprKind::Local(y) = r.kind
+                    && self.tracked(y)
+                    && out.live
+                {
+                    narrow_by(&mut out, y, swap(op), a);
+                }
+                out
+            }
+            _ => st.clone(),
+        }
+    }
+
+    /// The interval of an `Int` operand of a condition that ran (so its
+    /// operations did not fail): literals, locals and arithmetic on them.
+    fn value(&self, e: &TExpr, st: &State) -> Iv {
+        let o = match &e.kind {
+            TExprKind::Int(n) => return Iv::exact(*n),
+            TExprKind::Local(l) if self.tracked(*l) => return st.get(*l),
+            TExprKind::Unary(UnOp::Neg, x) => negation(self.value(x, st)),
+            TExprKind::Binary(op, l, r) if l.ty == Types::INT => {
+                match operation(*op, self.value(l, st), self.value(r, st)) {
+                    Some(o) => o,
+                    None => return TOP,
+                }
+            }
+            _ => return TOP,
+        };
+        o.value.unwrap_or(TOP)
+    }
+}
+
+/// What an `Int` operation gives and what cannot go wrong in it.
+struct Operation {
+    /// The result when it does not fail: `None` when it always fails.
+    value: Option<Iv>,
+    no_overflow: bool,
+    nonzero: bool,
+}
+
+/// `-a`, which overflows for `MIN`.
+fn negation(a: Iv) -> Operation {
+    let (lo, hi) = (-(a.hi as i128), -(a.lo as i128));
+    Operation {
+        value: Iv::clamp(lo, hi),
+        no_overflow: Iv::fits(lo, hi),
+        nonzero: true,
+    }
+}
+
+/// `a op b` for `+`, `-`, `*`, `/` and `%`; `None` for a comparison.
+fn operation(op: BinOp, a: Iv, b: Iv) -> Option<Operation> {
+    let range = match op {
+        BinOp::Add => Some((a.lo as i128 + b.lo as i128, a.hi as i128 + b.hi as i128)),
+        BinOp::Sub => Some((a.lo as i128 - b.hi as i128, a.hi as i128 - b.lo as i128)),
+        BinOp::Mul => Some(Iv::corners(a, b, |x, y| x * y)),
+        BinOp::Div | BinOp::Rem => None,
+        _ => return None,
+    };
+    if let Some((lo, hi)) = range {
+        return Some(Operation {
+            value: Iv::clamp(lo, hi),
+            no_overflow: Iv::fits(lo, hi),
+            nonzero: true,
+        });
+    }
+    // `MIN / -1` and `MIN % -1` overflow; a divisor of 0 fails.
+    let no_overflow = !(a.contains(i64::MIN) && b.contains(-1));
+    let nonzero = !b.contains(0);
+    let parts = b.nonzero_parts();
+    let value = if parts.is_empty() {
+        None
+    } else if op == BinOp::Div {
+        // Truncating division is monotonic in each operand where the
+        // divisor keeps its sign, so the corners bound it.
+        let (mut lo, mut hi) = (i128::MAX, i128::MIN);
+        for p in parts {
+            let (l, h) = Iv::corners(a, p, |x, y| x / y);
+            lo = lo.min(l);
+            hi = hi.max(h);
+        }
+        Iv::clamp(lo, hi)
+    } else {
+        // The remainder is smaller than the divisor, no larger than the
+        // dividend, and has the dividend's sign.
+        let m = parts
+            .iter()
+            .map(|p| (p.lo as i128).abs().max((p.hi as i128).abs()))
+            .max()
+            .unwrap();
+        let lo = if a.lo >= 0 {
+            0
+        } else {
+            (-(m - 1)).max(a.lo as i128)
+        };
+        let hi = if a.hi <= 0 {
+            0
+        } else {
+            (m - 1).min(a.hi as i128)
+        };
+        Iv::clamp(lo, hi)
+    };
+    Some(Operation {
+        value,
+        no_overflow,
+        nonzero,
+    })
+}
+
+/// The interval of a length (of a string or an array) or a code point: Wasm
+/// memory is 32-bit.
+const LENGTH: Iv = Iv {
+    lo: 0,
+    hi: u32::MAX as i64,
+};
+
+/// The value of a numeric operation: the `wrapping_` ones are exact where
+/// they do not wrap.
+fn wrapping(op: NumOp, xs: &[Iv]) -> Iv {
+    let range = match (op, xs) {
+        (NumOp::WrappingAdd, [a, b]) => (a.lo as i128 + b.lo as i128, a.hi as i128 + b.hi as i128),
+        (NumOp::WrappingSub, [a, b]) => (a.lo as i128 - b.hi as i128, a.hi as i128 - b.lo as i128),
+        (NumOp::WrappingMul, [a, b]) => Iv::corners(*a, *b, |x, y| x * y),
+        (NumOp::WrappingNeg, [a]) => (-(a.hi as i128), -(a.lo as i128)),
+        _ => return TOP,
+    };
+    if Iv::fits(range.0, range.1) {
+        Iv::clamp(range.0, range.1).unwrap_or(TOP)
+    } else {
+        TOP
+    }
+}
+
+/// Narrows `x` in `st` to the values `v` with `v op y` for some `y` in `b`.
+fn narrow_by(st: &mut State, x: u32, op: BinOp, b: Iv) {
+    let at_most = |hi: i64| Iv { lo: i64::MIN, hi };
+    let at_least = |lo: i64| Iv { lo, hi: i64::MAX };
+    match op {
+        BinOp::Lt if b.hi == i64::MIN => *st = State::dead(),
+        BinOp::Lt => st.narrow(x, at_most(b.hi - 1)),
+        BinOp::Le => st.narrow(x, at_most(b.hi)),
+        BinOp::Gt if b.lo == i64::MAX => *st = State::dead(),
+        BinOp::Gt => st.narrow(x, at_least(b.lo + 1)),
+        BinOp::Ge => st.narrow(x, at_least(b.lo)),
+        BinOp::Eq => st.narrow(x, b),
+        BinOp::Ne if b.lo == b.hi => {
+            // Only an end of `x` can be taken off.
+            let a = st.get(x);
+            if a == Iv::exact(b.lo) {
+                *st = State::dead();
+            } else if a.lo == b.lo {
+                st.set(x, Iv { lo: a.lo + 1, ..a });
+            } else if a.hi == b.lo {
+                st.set(x, Iv { hi: a.hi - 1, ..a });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The comparison that holds when `op` does not.
+fn negate(op: BinOp) -> Option<BinOp> {
+    Some(match op {
+        BinOp::Lt => BinOp::Ge,
+        BinOp::Le => BinOp::Gt,
+        BinOp::Gt => BinOp::Le,
+        BinOp::Ge => BinOp::Lt,
+        BinOp::Eq => BinOp::Ne,
+        BinOp::Ne => BinOp::Eq,
+        _ => return None,
+    })
+}
+
+/// `op` with its operands swapped: `a < b` is `b > a`.
+fn swap(op: BinOp) -> BinOp {
+    match op {
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Ge => BinOp::Le,
+        other => other,
+    }
+}
+
+/// Whether a condition writes no local, so that each local it compares
+/// still holds, once it ran, the value it compared.
+fn pure(e: &TExpr) -> bool {
+    let ok = matches!(
+        e.kind,
+        TExprKind::Int(_)
+            | TExprKind::Bool(_)
+            | TExprKind::Char(_)
+            | TExprKind::Float(_)
+            | TExprKind::Str(_)
+            | TExprKind::Unit
+            | TExprKind::Local(_)
+            | TExprKind::Unary(..)
+            | TExprKind::Binary(..)
+            | TExprKind::Call(..)
+            | TExprKind::Load { .. }
+            | TExprKind::StrLen(_)
+            | TExprKind::Num(..)
+            | TExprKind::StrOp(..)
+            | TExprKind::ArrayOp(..)
+            | TExprKind::ToStr(_)
+    );
+    let mut all = ok;
+    if ok {
+        for_each_child_ref(e, &mut |c| all &= pure(c));
+    }
+    all
+}
+
+/// The locals `e` writes: by assignment, or by a pattern that binds one.
+fn writes(e: &TExpr) -> HashSet<u32> {
+    fn go(e: &TExpr, out: &mut HashSet<u32>) {
+        match &e.kind {
+            TExprKind::SetLocal(l, _) => {
+                out.insert(*l);
+            }
+            TExprKind::Match { arms, .. } => {
+                for a in arms {
+                    binds(&a.pat, out);
+                }
+            }
+            _ => {}
+        }
+        for_each_child_ref(e, &mut |c| go(c, out));
+    }
+    let mut out = HashSet::new();
+    go(e, &mut out);
+    out
+}
+
+fn binds(p: &TPat, out: &mut HashSet<u32>) {
+    match p {
+        TPat::Bind(l) => {
+            out.insert(*l);
+        }
+        TPat::Ctor { fields, .. } => {
+            for (f, _) in fields {
+                binds(f, out);
+            }
+        }
+        TPat::Wild | TPat::Int(_) | TPat::Char(_) | TPat::Bool(_) | TPat::Str(_) => {}
+    }
+}
+
+/// The locals of `f` that the compiler writes other than by a `SetLocal`
+/// or a `match` arm's own pattern: its temporaries, what a constructor
+/// pattern binds, a received value. Each kind of expression is listed, so
+/// that a new one has to say which it writes.
+fn untracked(f: &TFunc) -> HashSet<u32> {
+    fn go(e: &TExpr, out: &mut HashSet<u32>) {
+        match &e.kind {
+            TExprKind::Int(_)
+            | TExprKind::Float(_)
+            | TExprKind::Char(_)
+            | TExprKind::Num(..)
+            | TExprKind::Bool(_)
+            | TExprKind::Unit
+            | TExprKind::Local(_)
+            | TExprKind::Move(_)
+            | TExprKind::SetLocal(..)
+            | TExprKind::Call(..)
+            | TExprKind::Bench(..)
+            | TExprKind::Unary(..)
+            | TExprKind::Binary(..)
+            | TExprKind::Load { .. }
+            | TExprKind::Block(..)
+            | TExprKind::StrOp(..)
+            | TExprKind::If(..)
+            | TExprKind::While(..)
+            | TExprKind::Return(_)
+            | TExprKind::Break
+            | TExprKind::Continue
+            | TExprKind::Hole(_)
+            | TExprKind::Str(_)
+            | TExprKind::ToStr(_)
+            | TExprKind::StrLen(_)
+            | TExprKind::TaskSettle(_)
+            | TExprKind::TaskFailure(_)
+            | TExprKind::Cancelled(_)
+            | TExprKind::Assert { .. } => {}
+            TExprKind::Alloc { tmp, .. }
+            | TExprKind::Close { tmp, .. }
+            | TExprKind::Spawn { tmp, .. }
+            | TExprKind::MakeClosure { tmp, .. }
+            | TExprKind::CallClosure { tmp, .. }
+            | TExprKind::Cancel { tmp, .. } => {
+                out.insert(*tmp);
+            }
+            TExprKind::ForChan { var, tmps, .. } => {
+                out.insert(*var);
+                out.extend(tmps);
+            }
+            TExprKind::Match {
+                local, arms, reuse, ..
+            } => {
+                out.insert(*local);
+                out.extend(reuse);
+                for a in arms {
+                    out.extend(a.restore);
+                    // A top-level binding is the scrutinee, which the
+                    // analysis follows; those in fields are not.
+                    if let TPat::Ctor { fields, .. } = &a.pat {
+                        for (p, _) in fields {
+                            binds(p, out);
+                        }
+                    }
+                }
+            }
+            TExprKind::ArrayOp(_, _, tmps) => out.extend(tmps),
+            TExprKind::ChanNew { cap, tmp, .. } => {
+                out.insert(*cap);
+                out.insert(*tmp);
+            }
+            TExprKind::Send { tmps, cancel, .. } | TExprKind::Recv { tmps, cancel, .. } => {
+                out.extend(tmps);
+                out.insert(cancel.value);
+                out.insert(cancel.result);
+            }
+            TExprKind::Select { arms, tmps, .. } => {
+                out.extend(tmps);
+                for a in arms {
+                    out.extend(a.tmps);
+                }
+            }
+            TExprKind::School { list, deadline, .. } => {
+                out.insert(*list);
+                if let Some(d) = deadline {
+                    out.extend(d.tmps);
+                }
+            }
+            TExprKind::Join { tmp, cancel, .. } => {
+                out.insert(*tmp);
+                if let Some(c) = cancel {
+                    out.insert(c.value);
+                    out.insert(c.result);
+                }
+            }
+        }
+        for_each_child_ref(e, &mut |c| go(c, out));
+    }
+    let mut out = HashSet::new();
+    out.extend(f.result_local);
+    go(&f.body, &mut out);
+    for (_, c) in f.requires.iter().chain(&f.ensures) {
+        go(c, &mut out);
+    }
+    out
+}

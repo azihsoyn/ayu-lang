@@ -3178,6 +3178,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P]` | Run tests (§12.2, §8.5) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
+| `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3) |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
 | `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
@@ -4048,7 +4049,7 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 A `bench` block measures a piece of the program, and `ayu bench` says what one run of it
 costs: its time, and the objects and bytes it allocates.
 
-```
+```ayu
 bench "sum a list" {
   let xs = (0..10000).to_list()        // prepared once, and not measured
   measure {
@@ -4057,7 +4058,7 @@ bench "sum a list" {
 }
 ```
 
-```
+```console
 $ ayu bench sum.ayu
 bench             time       ±    objects      bytes       rounds
 sum a list    15.36 µs    2.6%          1          8        14611
@@ -4104,7 +4105,7 @@ sum a list    15.36 µs    2.6%          1          8        14611
   module and the one built now in turn, sample by sample, so that whatever else the
   machine is doing falls on both:
 
-  ```
+  ```text
   bench            before       after   change          objects              bytes
   sum a list     15.36 µs     9.02 µs   -41.3%           1 -> 0             8 -> 0
   build a list    1.58 µs     1.60 µs    +1.2%              100               2400  within the samples' spread

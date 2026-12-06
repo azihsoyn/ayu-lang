@@ -129,6 +129,21 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
             }
         })
         .map_err(e)?;
+    // A check of whether the task is cancelled: recorded where it found it
+    // so, and answered from the recording in a replay (see
+    // `Replay::cancelled`).
+    linker
+        .func_wrap(
+            m,
+            "cancelled",
+            |caller: Caller<'_, Host>, live: i32, kind: i32| -> i32 {
+                match &caller.data().replay {
+                    Some(r) => i32::from(r.cancelled(caller.data().thread(), live, kind)),
+                    None => i32::from(live == 1),
+                }
+            },
+        )
+        .map_err(e)?;
     Ok(())
 }
 

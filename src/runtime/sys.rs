@@ -1,5 +1,7 @@
 //! The `Clock`, `Random` and `Env` imports. Every result the program reads
 //! is recorded, and a replay answers from the recording: it reads no clock.
+//! Under `ayu test` time is virtual (SPEC §8.5): the clocks read the
+//! deterministic scheduler's, or the run's own, which only sleeps move.
 
 use super::Host;
 use super::cancel::{Cancel, deadline_clock};
@@ -11,6 +13,16 @@ use anyhow::{Result, anyhow};
 use std::sync::atomic::Ordering;
 use wasmtime::{Caller, Linker};
 
+/// The virtual clock, in nanoseconds, if the run's time is virtual: the
+/// deterministic scheduler's, or that of a test run without threads.
+fn virtual_ns(caller: &Caller<'_, Host>) -> Option<u64> {
+    if let Some((sched, _)) = sched_of(caller) {
+        return Some(sched.now());
+    }
+    let clock = caller.data().virtual_clock.as_ref()?;
+    Some(clock.load(Ordering::SeqCst))
+}
+
 /// Links the `ayu:clock`, `ayu:random` and `ayu:env` imports.
 pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
     use std::time::{Duration, Instant};
@@ -20,7 +32,12 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
             "ayu:clock",
             "now",
             move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let virtual_ns = virtual_ns(&caller);
                 let o = host_call(&mut caller, "clock.now", nothing, || {
+                    if let Some(ns) = virtual_ns {
+                        let ms = i64::try_from(ns / 1_000_000).unwrap_or(i64::MAX);
+                        return value(super::VIRTUAL_EPOCH_MS.saturating_add(ms));
+                    }
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default();
@@ -37,9 +54,16 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
             move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
                 // The clock's zero: the first read of it, by any thread of any run.
                 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-                let o = host_call(&mut caller, "clock.monotonic", nothing, || {
-                    value(START.elapsed().as_nanos() as i64)
-                })?;
+                let virtual_ns = virtual_ns(&caller);
+                let o = host_call(
+                    &mut caller,
+                    "clock.monotonic",
+                    nothing,
+                    || match virtual_ns {
+                        Some(ns) => value(i64::try_from(ns).unwrap_or(i64::MAX)),
+                        None => value(START.elapsed().as_nanos() as i64),
+                    },
+                )?;
                 Ok(o.ret)
             },
         )
@@ -64,6 +88,12 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
                             break;
                         }
                     }
+                    return;
+                }
+                // A test run without threads: the clock moves at once.
+                if let Some(clock) = &caller.data().virtual_clock {
+                    let ns = (ms.max(0) as u64).saturating_mul(1_000_000);
+                    clock.fetch_add(ns, Ordering::SeqCst);
                     return;
                 }
                 let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);

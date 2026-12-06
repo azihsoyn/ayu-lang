@@ -828,10 +828,18 @@ print("${password}")                  // error: a Secret is never shown, printed
   written in capitals: `PII`, not `Pii`.) `std/json` reads and writes it as `T`.
 - An error of reading either does not quote what was found (`password: expected a
   String`), since an error is logged.
-- *(later)* Keeping a
-  secret's environment variable out of `ayu run --record`; zeroing its memory when it is
-  freed; and following a value once exposed (information flow), so that what is computed
-  from a secret is not shown either.
+- **Recordings hold what the host answered, untyped.** `ayu run --record` (§12.8) records
+  each capability call's answer at the Wasm boundary, where it is bytes, not a `Secret`:
+  the value of `DB_PASSWORD` is in the recording as the environment gave it, and so are a
+  network read and a database row that held a password or personal data. Treat recording
+  files as sensitive. `ayu why` (§12.8) masks only values the program holds as `Secret` or
+  `PII`, not what the call returned before the program wrapped it.
+  `AYU_RECORD_REDACT=DB_PASSWORD,API_KEY` keeps the values of the named variables out
+  (§12.8); a replay that reads one stops and says to give it with `--override`.
+- *(later)* Marking secrets at the boundary by their type, so that a recording leaves out
+  or encrypts every answer that becomes a `Secret` or a `PII` (§16); zeroing a secret's
+  memory when it is freed; and following a value once exposed (information flow), so that
+  what is computed from a secret is not shown either.
 
 *(later)* Refinement types built on the contract machinery, written with `where`
 (`type Nat = Int where self >= 0`, §7.1), not with braces, which read like a block or a
@@ -1987,8 +1995,12 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   now, which a task starts with its own; `spawn` copies it into the new task's record,
   and a school with a deadline sets it to the earlier of the two for its block. The
   host gives a deadline (`ayu:clock.deadline(ms)`) and says whether one passed
-  (`ayu:clock.passed`), on a monotonic clock or the scheduler's virtual one; these are
-  not recorded for replay, as they are not the program's reads of the clock.
+  (`ayu:clock.passed`), on a monotonic clock or the scheduler's virtual one. They are not
+  recorded as reads of the clock; what they decided is: in a recording build every check
+  of a cancellation (`cancelled()`, and those of `recv`, `send`, `select`, `join` and
+  `try_join`) passes through `ayu:replay.cancelled`, which records each check that found
+  the task cancelled, by a `cancel`, a deadline or the shutdown, and a replay answers each
+  check from the recording, not from the clock or the memory (§12.8).
   `cancelled()` checks the task's deadline before the marks above it, and so do the
   host's waits. A select with a `cancelled()` arm stores the address it waits at (the
   count of sends), so `cancel` wakes it. The shutdown cancels every task by setting a
@@ -2151,8 +2163,13 @@ Ordinary builds do not include the shim and pay nothing for it.
   waiting thread, which checks again whether it is cancelled. The program's own
   `cancelled()` calls `ayu:sched.idle`, a yield at which the clock also moves on if no
   other thread can run, so a loop that only checks it reaches its deadline. A run is
-  deadlocked only when no thread can run and no timer is left. (`now_ms` and
-  `monotonic_ns` still read the real clock.)
+  deadlocked only when no thread can run and no timer is left.
+- `now_ms` and `monotonic_ns` read the virtual clock too: under `ayu test`, `now_ms`
+  starts at 2026-01-01T00:00:00Z (1767225600000) and `monotonic_ns` at 0, and only sleeps
+  and deadlines move them, so a seed determines the output of a test that reads the time.
+  A test without threads has a virtual clock of its own, which `sleep_ms` moves at once.
+  `ayu run` reads the real clocks. (`Random` is not seeded yet: a test that draws random
+  numbers differs from run to run.)
 - `ayu test --seed S` (default 1) and `--explore N`, which tries the `N` seeds from `S` on
   and stops at the first failure. A failure prints its seed, and rerunning that
   seed replays it; the seed is the replay key, so no trace file is needed yet. `--json`
@@ -3726,7 +3743,19 @@ This is cheap because of what Ayu already guarantees:
 - Threads share nothing mutable except channels, and a channel's state changes only under
   its lock (§8.3). So the order in which threads took each channel's lock, together with
   the results of their capability calls, decides what every thread observes. That order is
-  recorded, per channel.
+  recorded, per channel. (`Mutex` and `Atomic`, §8.1, are not built yet; they will need
+  their order recorded the same way.)
+- Cancellation is the exception: a `cancel` marks a task in shared memory, a school's
+  deadline passes on the clock and the shutdown sets a word, under no channel's lock, so
+  when a waiting thread sees one depends on timing (its waits check every 10 ms). So each
+  check of a cancellation that found its task cancelled is recorded (`C`), named by the
+  thread's place: how many events of that thread came before it, and which check of its
+  kind it was since the last one. A replay answers every check from the recording alone:
+  cancelled where one was recorded, and not otherwise, whatever the clock says. A wait
+  that takes no lock between its checks (`join`, `try_join`, an unbuffered `send` waiting
+  for its value to be taken) checks as often as its timeouts come, so it is decided once,
+  as it starts. The host's own waits (`sleep_ms`, the network, the database) need nothing
+  more: a replay does not wait in them, and their `cancelled` errors are recorded answers.
 - Output lines are recorded with the thread that printed them.
 
 A replay runs the threads in parallel, as the recorded run did, but each thread takes a
@@ -3739,7 +3768,11 @@ Compared with recording a whole process (rr and similar tools), a recording is s
 threads are not serialized, and it is portable, because it is taken at the Wasm boundary.
 
 - Only `ayu run --record` builds the module with the hooks (`ayu:replay.chan`, `lock` and
-  `locked`, around each channel's creation and lock). Other builds pay nothing.
+  `locked`, around each channel's creation and lock, and `cancelled`, around each check
+  of a cancellation). Other builds pay nothing.
+- A recording starts `ayu-recording 2`. One made before cancellations were recorded
+  (`ayu-recording 1`) still replays, with a warning if the program has tasks: its
+  cancellations take effect as timing has it, so they may differ from the recorded run.
 - Events are buffered and written out every 100 ms, on ^C and at the end, so a run cut
   short still leaves a recording (killed without warning, it loses at most the last
   100 ms). A replay that reaches its end stops with `the replay reached the end of the
@@ -3825,15 +3858,28 @@ the output differs from line 1
   lines of that task, and at once after that.
 - **It is deterministic**, as a replay is, up to where it leaves the recording, so
   `--record=<out>` records it; the recording replays exactly and `ayu why` explains it.
-- **Secrets.** The password of a database URL is not recorded (`db.open("postgres://ayu:***@db/shop")`),
-  so no replay can show it. `--list` and the report do not show what `env.lookup` and
-  `env.list` answered, as an environment holds secrets (the recording still holds them:
-  keeping a secret's variable out of a recording is *(later)*, §4). A change only puts a value in; it reveals nothing recorded.
+- **Secrets.** A recording holds the raw answers of the host, which have no type at the
+  Wasm boundary: an environment variable, a network read or a database row that held a
+  secret is in it as it was read, whether or not the program then made it a `Secret`
+  (§4). Treat recording files as sensitive. What is left out: the password of a database
+  URL as `db.open` was asked it (`db.open("postgres://ayu:***@db/shop")`), and the values
+  of the variables named in `AYU_RECORD_REDACT` (`AYU_RECORD_REDACT=DB_PASSWORD,API_KEY`):
+  the answer of an `env.lookup` of one, or of an `env.list` that holds one, is recorded as
+  `redacted`. A replay that reads a redacted value stops with `env.lookup("API_KEY") in
+  task 0 read a value that was redacted in the recording (AYU_RECORD_REDACT): give it
+  with ayu replay <recording> --override env.lookup#1=<value>`, and a counterfactual
+  replay with that `--override` runs on. `--list` and the report do not show what
+  `env.lookup` and `env.list` answered, as an environment holds secrets. A change only
+  puts a value in; it reveals nothing recorded. *(later)* Leaving out, or encrypting,
+  every answer that the program reads into a `Secret` or a `PII` (§16).
 - **Time**: a change moves no clock. A timeout injected into a `read` is what the
   program sees from that call; the next `clock.monotonic` still answers what was recorded
-  (override it as well for the time to pass). A school's deadline (§8.2) is not recorded,
-  in any replay; injecting `cancelled` into a call does not cancel the task, so its later
-  waits and `cancelled()` behave as recorded.
+  (override it as well for the time to pass). A school's deadline (§8.2) is not a read of
+  the clock: the checks of a cancellation are recorded, and a counterfactual replay
+  answers them as recorded, at the same place in each thread (its events before the
+  check), so a deadline cancels where it did; they cannot be changed. Injecting
+  `cancelled` into a call does not cancel the task, so its later waits and `cancelled()`
+  behave as recorded.
 - *(later)* Searching over many changes (`--find`: which answers make a test fail),
   cancelling the task itself at a call, and replaying past an unmodeled call with an
   answer from a model of the service.
@@ -3885,7 +3931,10 @@ package), builds it once more with instrumentation, and replays the recording on
 - A value sent on a channel is followed from the `recv` that took it to the `send`, on
   its thread, and a spawned task's parameters to the arguments of its `spawn`.
 - Values are shown as the program would print them. A `Secret` or `PII` value, alone or in
-  a field, is `***`. A node already shown is shown once, then marked `(shown above)`, and
+  a field, is `***`. Only those are: the answer of a capability call is shown as the
+  program first held it, so a password read with `env_var` is shown in the binding that
+  reads it, before `Secret.new` wraps it (a recording holds it anyway; see Secrets
+  above). A node already shown is shown once, then marked `(shown above)`, and
   a node with more causes than fit is marked `…` (raise `--depth`).
 - It is an error to name a line that binds nothing, a variable not bound on that line,
   one the run never bound there, or an `--nth` beyond the times it was.
@@ -4432,7 +4481,10 @@ make it decidable which tests are deterministic, so test caching is safe by
 construction (compare `go test` caching, which relies on heuristics):
 
 - A test with no effects, or one whose `Clock` / `Random` effects are recorded by the
-  deterministic shim (§8.5), is cached by its inputs.
+  deterministic shim (§8.5), is cached by its inputs. For `Clock` this precondition is
+  met: under `ayu test` the clocks are virtual, so a seed determines what a test reads
+  (§8.5). `Random` is not seeded yet, so a test that uses it cannot be cached until it
+  is.
 - A test that uses `Fs`, `Net` or `Env` is never cached, unless it is replayed from a
   recording.
 - Tests that use `Spawn` and run with `--explore N` are cached together with the seeds
@@ -5960,8 +6012,15 @@ either.
   are the same, and the first difference where not. Nothing real is touched. It rests on
   what counterfactual replay (§12.8) already does: answer from the recording, and stop at
   the first call it has no answer for. The runtime
-  samples recordings in production (`AYU_RECORD_SAMPLE=0.01`), with secrets and personal
-  data (§4) left out of them. A deploy is then reviewed as "these 37 of 10,000 requests of
+  samples recordings in production (`AYU_RECORD_SAMPLE=0.01`). Leaving secrets and
+  personal data (§4) out of them is not possible by type today: at the Wasm boundary a
+  host answer is bytes, and a recording holds it whether or not the program wraps it in
+  a `Secret` or a `PII` afterwards. What exists is `AYU_RECORD_REDACT`, by variable name
+  (§12.8). The design: the compiler marks each capability call whose answer the program
+  reads into a `Secret` or a `PII` (an `env_var` passed to `Secret.new`, a `std/config`
+  field or a database column typed so), and the recorder writes those answers encrypted
+  with a key kept outside the recording, or only their digest; a replay without the key
+  stops at them and asks for an `--override`, as a redacted variable does now. A deploy is then reviewed as "these 37 of 10,000 requests of
   today would behave differently, and here is how".
 - **Changing code while it runs.** `ayu run --live` (and the production runtime) swaps
   in a new version of a running program between requests or messages, keeping its state:

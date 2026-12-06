@@ -428,6 +428,7 @@ fn run_payload(kind: Kind, payload: &[u8]) -> anyhow::Result<()> {
         replay: None,
         args: std::sync::Arc::new(std::env::args().skip(1).collect()),
         why: None,
+        virtual_time: false,
     };
     let (runner, sites) = match kind {
         Kind::Precompiled => {

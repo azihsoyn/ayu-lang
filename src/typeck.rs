@@ -117,6 +117,9 @@ pub enum Builtin {
     ListenOn,
     /// `conn.close()`
     Close,
+    /// `conn.set_deadline(ms)`: reads and writes after `ms` milliseconds from
+    /// now fail; 0 clears it.
+    SetDeadline,
     /// Whether this thread's last `Net` call failed (for building `Err`).
     NetFailed,
     /// That call's error message, at most `ERROR_CAP` bytes.
@@ -181,7 +184,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 36] = [
+    pub const ALL: [Builtin; 37] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -195,6 +198,7 @@ impl Builtin {
         Builtin::Read,
         Builtin::Write,
         Builtin::Close,
+        Builtin::SetDeadline,
         Builtin::NetFailed,
         Builtin::NetError,
         Builtin::DomOpen,
@@ -236,6 +240,7 @@ impl Builtin {
             Builtin::WriteBytes => "write_bytes",
             Builtin::ListenOn => "listen_on",
             Builtin::Close => "close",
+            Builtin::SetDeadline => "set_deadline",
             Builtin::NetFailed => "failed",
             Builtin::NetError => "error",
             Builtin::DomOpen => "open",
@@ -298,6 +303,7 @@ impl Builtin {
             | Builtin::Write
             | Builtin::ReadBytes
             | Builtin::WriteBytes
+            | Builtin::SetDeadline
             | Builtin::Close => Some(Types::CONN),
             Builtin::Print | Builtin::PrintStr | Builtin::Listen | Builtin::ListenOn => None,
             // Not callable from source: a receiver no value has.
@@ -363,6 +369,7 @@ impl Builtin {
             }
             Builtin::Read | Builtin::Close => vec![Types::CONN],
             Builtin::Write => vec![Types::CONN, Types::STRING],
+            Builtin::SetDeadline => vec![Types::CONN, Types::INT],
             Builtin::NetFailed | Builtin::NetError => Vec::new(),
             Builtin::DomOpen | Builtin::DomText => vec![Types::STRING],
             Builtin::DomAttr => vec![Types::STRING, Types::STRING],
@@ -390,6 +397,7 @@ impl Builtin {
             | Builtin::CloseListener
             | Builtin::Write
             | Builtin::WriteBytes
+            | Builtin::SetDeadline
             | Builtin::Close => Types::UNIT,
             Builtin::Listen | Builtin::ListenOn => Types::LISTENER,
             Builtin::ReadBytes => Types::BYTES,

@@ -1,0 +1,27 @@
+// A linear type: each transaction is committed or rolled back exactly once.
+pub linear struct Tx { id: Int, writes: Int }
+
+impl Tx {
+  // Its own methods end it.
+  fn commit(self) -> Int = self.writes
+  fn rollback(self) -> Int = 0
+  // Taking it and giving back a new one: the old one ends here.
+  fn record(self) -> Tx = Tx { id: self.id, writes: self.writes + 1 }
+}
+
+linear enum Opened { Ready(Tx), Busy }
+
+fn begin(id: Int) -> Opened = if id > 0 { Ready(Tx { id: id, writes: 0 }) } else { Busy }
+
+// Passing it on is its one use here.
+fn record_twice(tx: Tx) -> Tx = tx.record().record()
+
+pub fn main() -> Int {
+  match begin(3) {
+    Ready(tx) => {
+      let tx = record_twice(tx)
+      if tx.id > 2 { tx.commit() } else { tx.rollback() }
+    }
+    Busy => -1
+  }
+}

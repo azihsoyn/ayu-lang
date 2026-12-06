@@ -16,6 +16,9 @@ pub const EXTERN_BODY: &str = " extern ";
 /// The name of a parameter written as a pattern, before its place: one no
 /// program can write.
 pub const PARAM_PREFIX: &str = " param ";
+/// `linear struct` and `linear enum` are kept as this attribute, which no
+/// program can write (see `crate::linear`).
+pub const LINEAR_ATTR: &str = " linear";
 
 /// `body` with the parameters written as patterns matched, first first:
 /// `fn f((a, b): (Int, Int)) = a + b` is `fn f(p: (Int, Int)) = match p { (a, b) => a + b }`.
@@ -125,6 +128,7 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
     for a in attrs {
         match (a.name.as_str(), &place) {
             ("allow", Place::Function) | ("json", Place::Type(_, true)) => {}
+            (n, Place::Type(..)) if n == LINEAR_ATTR => {}
             ("allow", _) => {
                 return Err(CompileError::new(a.span, "`@allow` goes before a function"));
             }
@@ -745,6 +749,7 @@ impl Parser<'_> {
         match self.peek() {
             Tok::Struct | Tok::Enum => {}
             Tok::Pub if matches!(self.peek_at(1), Tok::Struct | Tok::Enum) => {}
+            _ if self.linear_at().is_some() => {}
             _ if function => check_places(&attrs, Place::Function)?,
             _ => check_places(&attrs, Place::Elsewhere)?,
         }
@@ -755,8 +760,43 @@ impl Parser<'_> {
         Ok(item)
     }
 
+    /// Where `linear` is, if a linear type is declared here: `linear struct`
+    /// (0) or `pub linear enum` (1).
+    fn linear_at(&self) -> Option<usize> {
+        let linear = |t: &Tok| matches!(t, Tok::Lower(w) if w == "linear");
+        let typed = |t: &Tok| matches!(t, Tok::Struct | Tok::Enum);
+        if linear(self.peek()) && typed(self.peek_at(1)) {
+            Some(0)
+        } else if self.peek() == &Tok::Pub && linear(self.peek_at(1)) && typed(self.peek_at(2)) {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
     /// A declaration after its attributes; a type checks and keeps them.
-    fn declaration(&mut self, attrs: Vec<Attribute>) -> PResult<Item> {
+    fn declaration(&mut self, mut attrs: Vec<Attribute>) -> PResult<Item> {
+        if let Some(at) = self.linear_at() {
+            let public = at == 1;
+            if public {
+                self.bump();
+            }
+            let span = self.bump().span;
+            attrs.push(Attribute {
+                name: LINEAR_ATTR.to_string(),
+                args: Vec::new(),
+                span,
+            });
+            return Ok(if self.peek() == &Tok::Struct {
+                let mut s = self.struct_decl(attrs)?;
+                s.public = public;
+                Item::Struct(s)
+            } else {
+                let mut e = self.enum_decl(attrs)?;
+                e.public = public;
+                Item::Enum(e)
+            });
+        }
         match self.peek() {
             Tok::Struct => self.struct_decl(attrs).map(Item::Struct),
             Tok::Enum => self.enum_decl(attrs).map(Item::Enum),

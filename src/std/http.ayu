@@ -648,11 +648,12 @@ fn length_of(s: String) -> Int {
 // no body (`has_no_body`) is sent without the one it was given, and without
 // a `Content-Length`: what reads it takes the next bytes for the next
 // response, whatever the length says. (`as_is` says otherwise.)
-pub fn render(res: Response) -> Bytes = rendered(res, true)
+pub fn render(res: Response) -> Bytes = rendered(res, true, false)
 
 // A response as it is sent on a connection that is closed after it
-// (`Connection: close`), or that goes on.
-fn rendered(res: Response, closing: Bool) -> Bytes {
+// (`Connection: close`), or that goes on. `head_only` is for the answer to a
+// HEAD: the head as a GET's would be, `Content-Length` and all, and no body.
+fn rendered(res: Response, closing: Bool, head_only: Bool) -> Bytes {
   var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"]
   for h in res.headers {
     let (name, value) = h
@@ -671,7 +672,8 @@ fn rendered(res: Response, closing: Bool) -> Bytes {
   if closing {
     lines = lines.append("Connection: close")
   }
-  (lines.join("\r\n") + "\r\n\r\n").to_bytes().concat(res.body)
+  let head = (lines.join("\r\n") + "\r\n\r\n").to_bytes()
+  if head_only { head } else { head.concat(res.body) }
 }
 
 // The statuses that HTTP gives no body: 1xx, 204, 205 and 304.
@@ -897,7 +899,9 @@ fn answer[e](
         let stays = kept && listener.is_open() && !(res.as_is && has_no_body(res.status))
         // (A deadline that passed fails every write after it: this one replaces it.)
         conn.set_deadline(limits.write_ms)
-        open = match conn.write_bytes(rendered(res, !stays)) {
+        // A HEAD is answered with the head alone (RFC 9110): one who asks so
+        // takes what follows for the next response.
+        open = match conn.write_bytes(rendered(res, !stays, req.method == "HEAD")) {
           Ok(_) => stays
           Err(_) => false
         }
@@ -907,6 +911,7 @@ fn answer[e](
       Refused(res) => {
         conn.set_deadline(limits.write_ms)
         let _ = conn.write_bytes(render(res))
+        lingered(conn)
         open = false
       }
       Gone => open = false
@@ -916,6 +921,24 @@ fn answer[e](
   match places {
     Some(places) => places.send(0)
     None => {}
+  }
+}
+
+// Reads what a connection still sends, for a second and 256 KiB at most,
+// before it is closed: closing on bytes that were not read resets the
+// connection, and the answer that says why is lost with it (RFC 9112, 9.6).
+fn lingered(conn: Conn) with Net {
+  conn.set_deadline(1000)
+  var read = 0
+  var more = true
+  while more && read < 262144 {
+    match conn.read_bytes() {
+      Ok(chunk) => {
+        read = read + chunk.len()
+        more = chunk.len() > 0
+      }
+      Err(_) => more = false
+    }
   }
 }
 
@@ -1051,8 +1074,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
 }
 
 // Whether the one who sent a request expects the connection to go on after
-// its response: HTTP/1.1, without `Connection: close`. (After a HEAD it does
-// not: its response's head says a length that its body may not have.)
+// its response: HTTP/1.1, without `Connection: close`.
 fn goes_on(req: Request, head: String) -> Bool {
   let line = match head.find("\r\n") {
     Some(i) => head.slice(0, i)
@@ -1062,7 +1084,7 @@ fn goes_on(req: Request, head: String) -> Bool {
     Some(value) => !lower(value).find("close").is_none()
     None => false
   }
-  line.ends_with(" HTTP/1.1") && !asked_to_close && req.method != "HEAD"
+  line.ends_with(" HTTP/1.1") && !asked_to_close
 }
 
 // The first bytes of a connection's next request, or `None` if none came

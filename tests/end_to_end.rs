@@ -7200,7 +7200,7 @@ fn a_connection_carries_more_than_one_request() {
         format!(
             "import \"std/http\"\n\
              fn app(req: http.Request) -> http.Response = http.text(200, \"${{req.method}} ${{req.path}} ${{req.body.len()}}\\n\")\n\
-             pub fn main() with Net, Spawn, Stdio {{\n  match http.server().on(\"127.0.0.1\", {port}).idle_timeout_ms(1500).stop_after(4).run(app) {{\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
+             pub fn main() with Net, Spawn, Stdio {{\n  match http.server().on(\"127.0.0.1\", {port}).idle_timeout_ms(1500).stop_after(5).run(app) {{\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
         ),
     )
     .unwrap();
@@ -7261,6 +7261,16 @@ fn a_connection_carries_more_than_one_request() {
     );
     assert_eq!(piped.matches("Connection: close").count(), 1, "{piped}");
     assert!(took < 1200, "closed after {took}ms");
+    // A HEAD is answered with the head alone, and the connection goes on.
+    let (head, _) = talk(&[(
+        0,
+        "HEAD /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\nConnection: close\r\n\r\n",
+    )]);
+    assert!(
+        head.contains("Content-Length: 10\r\n\r\nHTTP/1.1 200 OK\r\n")
+            && head.ends_with("GET /b 0\n"),
+        "{head}"
+    );
     // What is refused ends the connection: the request after it is not read.
     let (refused, _) = talk(&[
         (0, "GET /a HTTP/1.1\r\n\r\n"),

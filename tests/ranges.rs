@@ -345,6 +345,14 @@ pub fn length(n: Int) -> Int = \"abc\".len() + n % 3
 pub fn requires_it(n: Int) -> Int
   requires n >= 0
 = n - 1 + (n % 5 - 5)
+fn pick(x: Int, *, low: Int, high: Int) -> Int = x.wrapping_add(low).wrapping_sub(high)
+pub fn labelled(n: Int) -> Int {{
+  var k = 5
+  if n > 0 {{ k = n }}
+  let a = pick(n % 10, low: k - 1, high: 0)
+  let b = pick(0, low: {{ k = n; k }}, high: k - 1)
+  a.wrapping_add(b)
+}}
 ",
         max = i64::MAX,
         min = MIN,
@@ -363,6 +371,10 @@ pub fn requires_it(n: Int) -> Int
         "down_ge 7:72 -",
         "fib 2:62 +",
         "grows 45:11 *",
+        // Labelled arguments run in the order written, as positional ones:
+        // `k - 1` after `low:` set `k` to `n` can overflow; the first call's
+        // cannot.
+        "labelled 64:46 -",
         "neg_any 9:33 -",
         "too_wide 21:5 *",
         "up_le 5:63 +",
@@ -390,6 +402,7 @@ pub fn requires_it(n: Int) -> Int
         ("arm", 1),
         ("length", 1),
         ("requires_it", 1),
+        ("labelled", 1),
     ];
     for (name, arity) in calls {
         for a in EDGES {

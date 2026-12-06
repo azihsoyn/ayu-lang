@@ -6692,11 +6692,6 @@ pub(crate) fn managed(types: &Types, ty: Ty) -> bool {
 /// references), variables, pattern bindings, `match` scrutinees and the
 /// `ensures` result. Compiler temporaries only pass values along.
 /// The reuse locals of the `match` expressions in `e`.
-/// Whether calls of `f` are expanded in place: a function of numbers that
-/// only compares them and chooses (`Int.compare`, a `max`). Such a body
-/// cannot fail, allocates nothing and counts no reference, so the call
-/// leaves nothing behind but its result; and it is small, so the program
-/// does not grow.
 /// Calls `f` with the arithmetic site (division by zero, overflow) of each
 /// operator in `e` that has one.
 fn arith_sites(
@@ -6782,6 +6777,14 @@ fn fitting_operand(op: BinOp, c: i64, left: bool) -> (i128, i128) {
     }
 }
 
+/// Whether calls of `f` are expanded in place: a function of numbers that
+/// only compares them, negates them and chooses (`Int.compare`, a `max`).
+/// Such a body allocates nothing and counts no reference, so the call
+/// leaves nothing behind but its result; and it is small, so the program
+/// does not grow. The one thing in it that can fail is a unary `-` of an
+/// `Int` that may be `MIN` (SPEC §4): expanded in place, it fails at its
+/// own site, which names `f`, as it would in a call of `f`. (Only a
+/// backtrace would show the call, and trace points turn expanding off.)
 fn inlinable(f: &TFunc) -> bool {
     let scalar = |t: Ty| [Types::INT, Types::FLOAT, Types::BOOL, Types::CHAR].contains(&t);
     fn simple(e: &TExpr, params: u32, size: &mut u32) -> bool {
@@ -6802,7 +6805,8 @@ fn inlinable(f: &TFunc) -> bool {
                     | BinOp::And
                     | BinOp::Or
             ),
-            // Negation wraps: it cannot fail either.
+            // `-x` fails only for `MIN`, at its own overflow site, which
+            // the failure reports the same when expanded in place.
             TExprKind::Unary(..) => true,
             TExprKind::If(_, _, Some(_)) => true,
             TExprKind::Block(stmts, Some(_)) => stmts.is_empty(),

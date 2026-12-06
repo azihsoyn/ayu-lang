@@ -81,6 +81,8 @@ enum Op {
     StrLen,
     /// `s.byte_at(i)`.
     StrByte,
+    /// `s.find_from(p, from)`.
+    StrFindFrom,
     /// `s.to_bytes()`.
     ToBytes,
     /// One of the string methods of `string_method`.
@@ -210,6 +212,7 @@ const METHODS: &[Method] = &[
     m(R::String, "to_int", "to_int()", Op::Str),
     m(R::String, "to_bytes", "to_bytes()", Op::ToBytes),
     private(R::String, "byte_at", Access::Prelude, Op::StrByte),
+    private(R::String, "find_from", Access::Prelude, Op::StrFindFrom),
     // Arrays: the primitives. The prelude's `raw_` forms trap instead of
     // failing a contract; `?get` and `?set` are what `for` loops use.
     m(R::Array, "len", "len()", Op::Array("len")),
@@ -419,6 +422,11 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let mut all = vec![obj];
                 all.extend(self.args(method, INT, args, span)?);
                 e(TExprKind::StrOp(StrOp::Byte, all), Types::INT)
+            }
+            Op::StrFindFrom => {
+                let mut all = vec![obj];
+                all.extend(self.args(method, &[Types::STRING, Types::INT], args, span)?);
+                e(TExprKind::StrOp(StrOp::FindFrom, all), Types::INT)
             }
             Op::ToBytes => {
                 self.args(method, &[], args, span)?;

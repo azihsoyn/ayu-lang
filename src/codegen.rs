@@ -115,7 +115,7 @@ const INT_TO_STR: u32 = 2;
 /// The helper index of a [`StrOp`], after the first three helpers.
 fn str_op_index(op: StrOp) -> u32 {
     3 + match op {
-        StrOp::Find => 0,
+        StrOp::Find | StrOp::FindFrom => 0,
         StrOp::Slice => 1,
         StrOp::StartsWith => 2,
         StrOp::EndsWith => 3,
@@ -670,7 +670,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::INT], Types::BOOL),
             // find, slice, starts_with, ends_with, trim, is_int, parse_int
-            add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
+            add_type(
+                &mut types,
+                &[Types::STRING, Types::STRING, Types::INT],
+                Types::INT,
+            ),
             add_type(
                 &mut types,
                 &[Types::STRING, Types::INT, Types::INT],
@@ -3107,6 +3111,10 @@ impl Ctx<'_> {
                 for a in args {
                     self.expr(s, a);
                 }
+                if *op == StrOp::Find {
+                    // `ayu.str_find` searches from an offset: here, the start.
+                    s.i64_const(0);
+                }
                 s.call(self.str_base + str_op_index(*op));
             }
             TExprKind::ArrayOp(op, args, tmps) => self.array_op(s, *op, args, tmps, e.ty),
@@ -4361,7 +4369,7 @@ fn drop_str_params(s: &mut InstructionSink<'_>, n: u32, drop_str: Option<u32>) {
 
 /// `ayu.str_find(s, p) -> Int`: the offset of the first `p` in `s`, or -1.
 fn str_find_function(drop_str: Option<u32>) -> Function {
-    let ([text, pat], mut l) = Locals::params();
+    let ([text, pat, from], mut l) = Locals::params();
     let len_s = l.i32();
     let len_p = l.i32();
     let i = l.i32();
@@ -4372,6 +4380,19 @@ fn str_find_function(drop_str: Option<u32>) -> Function {
     s.i32_const(-1).local_set(result);
     s.local_get(text).i32_load(mem(STR_LEN, 2)).local_set(len_s);
     s.local_get(pat).i32_load(mem(STR_LEN, 2)).local_set(len_p);
+    // i = from, clamped to 0..=len s
+    s.local_get(from).i64_const(0).i64_gt_s();
+    s.if_(BlockType::Empty);
+    s.local_get(len_s)
+        .local_get(from)
+        .i32_wrap_i64()
+        .local_get(from)
+        .local_get(len_s)
+        .i64_extend_i32_u()
+        .i64_gt_s()
+        .select()
+        .local_set(i);
+    s.end();
     s.block(BlockType::Empty); // $done
     s.local_get(len_p).local_get(len_s).i32_gt_u().br_if(0);
     s.loop_(BlockType::Empty); // $outer: each start i

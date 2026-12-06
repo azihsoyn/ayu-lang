@@ -43,6 +43,7 @@ const BENCHES: &[Bench] = &[
     bench!(trees),
     bench!(maps),
     bench!(strings),
+    bench!(words),
 ];
 
 struct Measured {

@@ -398,6 +398,15 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     and guards. The check is exact for nested patterns (Maranget's usefulness algorithm):
     an arm with a guard does not count, and the error names values no arm matches, such
     as `not covered: Some(false)` or `(true, false)`.
+- **Patterns in parameters and `let` (implemented).** A parameter of a function or a
+  closure may be a pattern that matches every value of its type: a tuple, `_`, or a
+  constructor of an enum that has one (`fn len(Meters(m): Meters) -> Int`,
+  `pairs.find(fn((name, _): (String, Int)) -> Bool { name == wanted })`). `let` takes the
+  same: `let (q, r) = divmod(17, 5)`, `let Meters(m) = d`.
+  - The body matches the parameter (`fn f(p: T) = match p { pattern => body }`), so a
+    pattern that misses a value is an error at the parameter, naming the value.
+  - Contracts see the parameter's names, not the names its pattern binds: a function
+    whose `requires` speaks of a part takes the whole and names it.
 - **`for` (implemented).** `for p in xs { body }` runs the body for each element of a
   `List`, for each `(key, value)` pair of a `Map` in key order, for each Int of a range,
   or for each value received from a channel until it is closed and empty (§8). Its value
@@ -2636,8 +2645,14 @@ pub fn main() with Net, Spawn, Stdio {
     http.put("/todos/:id")
   ```
 
-  - **`Req` says where what is sent is read from**, and the handler is given it:
-    `fn one(at: http.Path[TodoAt])` reads `at.value.id`, an `Int`.
+  - **`Req` says where what is sent is read from**, and the handler is given it. Its
+    parameter is a pattern that takes what was read out (§5):
+
+    ```
+    fn one(http.Path(at): http.Path[TodoAt]) -> Result[Todo, http.Error] = find(at.id)
+
+    fn rename((http.Path(at), http.Body(new)): (http.Path[TodoAt], http.Body[NewTodo])) -> ...
+    ```
 
     | `Req` | Is read from |
     | --- | --- |
@@ -2647,7 +2662,8 @@ pub fn main() with Net, Spawn, Stdio {
     | `http.Body[T]` | the body, as JSON. No body at all is read as `null`, which an `Option` reads |
     | a tuple of two or three of them | each of them |
 
-    - Each has one field, `value`. `T` has `Json`: it is what says how a struct is
+    - Each is an enum with one constructor of its name, `http.Path(x)`, so that a
+      parameter and a `let` can take the `T` out. `T` has `Json`: it is what says how a struct is
       read by its fields' names, in a path and a query as in JSON.
     - They are the impls of a trait, `http.Sent` (`fn read(req: Request, at: Route) ->
       Result[Self, http.Error]`). A type of the program may implement it too: one read

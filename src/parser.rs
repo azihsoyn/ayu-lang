@@ -13,6 +13,32 @@ pub const TRAIT_NO_BODY: &str = " required";
 /// The body of `extern "module" fn ...`: a hole no program can write, named
 /// after the import's module (the text after this prefix).
 pub const EXTERN_BODY: &str = " extern ";
+/// The name of a parameter written as a pattern, before its place: one no
+/// program can write.
+pub const PARAM_PREFIX: &str = " param ";
+
+/// `body` with the parameters written as patterns matched, first first:
+/// `fn f((a, b): (Int, Int)) = a + b` is `fn f(p: (Int, Int)) = match p { (a, b) => a + b }`.
+fn match_params(body: Expr, patterns: Vec<(String, Pattern)>) -> Expr {
+    patterns.into_iter().rev().fold(body, |body, (name, pat)| {
+        // At the parameter, which an error about the match is about.
+        let span = pat.span;
+        let arm = Arm {
+            pat,
+            guard: None,
+            body,
+            span,
+        };
+        let scrutinee = Expr {
+            kind: ExprKind::Var(name),
+            span,
+        };
+        Expr {
+            kind: ExprKind::Match(Box::new(scrutinee), vec![arm]),
+            span,
+        }
+    })
+}
 
 pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
     parse_in(tokens, src, "")
@@ -250,6 +276,39 @@ impl Parser<'_> {
         self.bump();
         self.bump();
         Some(path)
+    }
+
+    /// Whether a `let` binds a constructor's fields after it: `let Wrap(x) = w`.
+    fn at_let_ctor(&self) -> bool {
+        match self.peek_at(1) {
+            Tok::Upper(_) => true,
+            Tok::Lower(name) => self.packages.contains_key(name) && self.peek_at(2) == &Tok::Dot,
+            _ => false,
+        }
+    }
+
+    /// Whether a parameter starts here with a pattern, not a name:
+    /// `(a, b)`, `_`, `Some(x)` or `pkg.Wrap(x)`.
+    fn at_param_pattern(&self) -> bool {
+        match self.peek() {
+            Tok::LParen | Tok::Underscore | Tok::Upper(_) => true,
+            Tok::Lower(name) => self.packages.contains_key(name) && self.peek_at(1) == &Tok::Dot,
+            _ => false,
+        }
+    }
+
+    /// A parameter written as a pattern: it gets a name no program can
+    /// write (the `n`th parameter's), and the body matches it.
+    fn param_pattern(
+        &mut self,
+        n: usize,
+        patterns: &mut Vec<(String, Pattern)>,
+    ) -> PResult<(String, Span)> {
+        let span = self.span();
+        let pat = self.pattern()?;
+        let name = format!("{PARAM_PREFIX}{n}");
+        patterns.push((name.clone(), pat));
+        Ok((name, span))
     }
 
     /// `import "path"` or `import "path" as name`.
@@ -915,6 +974,7 @@ impl Parser<'_> {
         let (generics, bounds, effect_params) = self.fn_generics()?;
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
+        let mut patterns = Vec::new();
         // `where` clauses on parameters and on the return type come first.
         let mut param_contracts = Vec::new();
         while self.peek() != &Tok::RParen {
@@ -934,7 +994,11 @@ impl Parser<'_> {
                 }
                 continue;
             }
-            let (pname, pspan) = self.binding("a parameter name")?;
+            let (pname, pspan) = if self.at_param_pattern() {
+                self.param_pattern(params.len(), &mut patterns)?
+            } else {
+                self.binding("a parameter name")?
+            };
             if pname == "self" {
                 return Err(CompileError::new(
                     pspan,
@@ -1043,6 +1107,7 @@ impl Parser<'_> {
                 kind: ExprKind::Block(block),
             }
         };
+        let body = match_params(body, patterns);
         Ok(FnDecl {
             package: String::new(),
             prelude: false,
@@ -1076,8 +1141,8 @@ impl Parser<'_> {
 
     /// The statements of a block up to its `}`, which it consumes.
     ///
-    /// `let (a, b) = e` followed by the statements `rest` is
-    /// `match e { (a, b) => { rest } }`, the value of the block.
+    /// `let (a, b) = e` (or `let Wrap(x) = e`) followed by the statements
+    /// `rest` is `match e { (a, b) => { rest } }`, the value of the block.
     fn block_rest(&mut self, span: Span) -> PResult<Block> {
         let mut stmts = Vec::new();
         self.skip_semis();
@@ -1085,7 +1150,7 @@ impl Parser<'_> {
             if self.peek() == &Tok::Eof {
                 return Err(self.unexpected("'}'"));
             }
-            if self.peek() == &Tok::Let && self.peek_at(1) == &Tok::LParen {
+            if self.peek() == &Tok::Let && (self.peek_at(1) == &Tok::LParen || self.at_let_ctor()) {
                 let let_span = self.bump().span;
                 let pat = self.pattern()?;
                 self.expect(Tok::Assign, "'='")?;
@@ -1424,8 +1489,13 @@ impl Parser<'_> {
                 self.bump();
                 self.expect(Tok::LParen, "'('")?;
                 let mut params = Vec::new();
+                let mut patterns = Vec::new();
                 while self.peek() != &Tok::RParen {
-                    let (name, pspan) = self.binding("a parameter name")?;
+                    let (name, pspan) = if self.at_param_pattern() {
+                        self.param_pattern(params.len(), &mut patterns)?
+                    } else {
+                        self.binding("a parameter name")?
+                    };
                     let ty = if self.eat(&Tok::Colon) {
                         Some(self.ty()?)
                     } else {
@@ -1446,13 +1516,14 @@ impl Parser<'_> {
                 let saved = std::mem::replace(&mut self.no_struct, false);
                 let block = self.block();
                 self.no_struct = saved;
+                let body = Expr {
+                    kind: ExprKind::Block(block?),
+                    span: bspan,
+                };
                 ExprKind::Lambda {
                     params,
                     ret,
-                    body: Box::new(Expr {
-                        kind: ExprKind::Block(block?),
-                        span: bspan,
-                    }),
+                    body: Box::new(match_params(body, patterns)),
                 }
             }
             Tok::StrStart(text) => {

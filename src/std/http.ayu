@@ -218,6 +218,11 @@ impl Route {
 //
 //   pub fn rename_todo() -> http.Endpoint[(http.Path[TodoAt], http.Body[NewTodo]), Todo] =
 //     http.put("/todos/:id")
+//
+// Each has one constructor, of its name, so a handler's parameter takes out
+// what was read:
+//
+//   fn one(http.Path(at): http.Path[TodoAt]) -> Result[Todo, http.Error] = find(at.id)
 pub struct Endpoint[Req, Res] {
   method: String
   // As a pattern of `route`: `/todos/:id`.
@@ -250,18 +255,18 @@ pub fn delete[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = E
 // The `:name` parts of an endpoint's path, each the field of that name:
 // for `/todos/:todo/comments/:id`, a `T` with the fields `todo` and `id`. A
 // part is read as what its field takes, as a query's value is.
-pub struct Path[T] {
-  value: T
+pub enum Path[T] {
+  Path(T)
 }
 
 // The query, each name a field of `T`: as `Request.query_as` reads it.
-pub struct Query[T] {
-  value: T
+pub enum Query[T] {
+  Query(T)
 }
 
 // The body, read as JSON. No body at all is `null`, which an `Option` reads.
-pub struct Body[T] {
-  value: T
+pub enum Body[T] {
+  Body(T)
 }
 
 // What an endpoint can take: something read from a request. `at` is the
@@ -279,7 +284,7 @@ impl[T: json.Json] Sent for Path[T] {
   fn read(_req: Request, at: Route) -> Result[Path[T], Error] {
     let read: Result[T, json.Error] = json.from_texts(at.params.map(fn(p: (String, String)) -> (String, List[String]) { (p.0, [p.1]) }))
     match read {
-      Ok(x) => Ok(Path { value: x })
+      Ok(x) => Ok(Path(x))
       Err(why) => Err(error(422, "in the path, ${why}"))
     }
   }
@@ -289,7 +294,7 @@ impl[T: json.Json] Sent for Query[T] {
   fn read(req: Request, _at: Route) -> Result[Query[T], Error] {
     let read: Result[T, json.Error] = asked(req.query)
     match read {
-      Ok(x) => Ok(Query { value: x })
+      Ok(x) => Ok(Query(x))
       Err(why) => Err(error(422, "in the query, ${why}"))
     }
   }
@@ -299,7 +304,7 @@ impl[T: json.Json] Sent for Body[T] {
   fn read(req: Request, _at: Route) -> Result[Body[T], Error] {
     let read: Result[T, json.Error] = if req.body.len() == 0 { json.read("null") } else { json.read_bytes(req.body) }
     match read {
-      Ok(x) => Ok(Body { value: x })
+      Ok(x) => Ok(Body(x))
       Err(why) => Err(error(422, "${why}"))
     }
   }

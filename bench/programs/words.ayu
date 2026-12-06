@@ -1,0 +1,25 @@
+// Text: words built by interpolation and joined, split again, counted in a
+// `Map` with String keys, and a report built from its entries.
+pub fn main() -> Int {
+  var words: List[String] = Nil
+  var x = 12345
+  var i = 0
+  while i < 50000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    words = Cons("w${x % 2000}", words)
+    i = i + 1
+  }
+  let text = words.join(" ")
+  var counts: Map[String, Int] = Map.new()
+  for w in text.split(" ") {
+    counts = counts.insert(w, counts.get_or(w, 0) + 1)
+  }
+  let report = counts.entries().map(fn(e: (String, Int)) -> String { "${e.0}=${e.1}" }).join(",")
+  var most = 0
+  for n in counts.values() {
+    if n > most {
+      most = n
+    }
+  }
+  text.len() + counts.len() * 1000 + report.len() + most
+}

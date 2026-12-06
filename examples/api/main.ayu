@@ -21,27 +21,26 @@ fn todos() -> List[api.Todo] = [
   api.Todo { id: 2, text: "wade upstream", done: false },
 ]
 
-fn list(only: http.Query[api.Filter]) -> Result[List[api.Todo], http.Error] = match only.value.done {
+fn list(http.Query(only): http.Query[api.Filter]) -> Result[List[api.Todo], http.Error] = match only.done {
   Some(done) => Ok(todos().filter(fn(t: api.Todo) -> Bool { t.done == done }))
   None => Ok(todos())
 }
 
-fn one(at: http.Path[api.TodoAt]) -> Result[api.Todo, http.Error] = find(at.value.id)
+fn one(http.Path(at): http.Path[api.TodoAt]) -> Result[api.Todo, http.Error] = find(at.id)
 
 fn find(id: Int) -> Result[api.Todo, http.Error] = match todos().find(fn(t: api.Todo) -> Bool { t.id == id }) {
   Some(t) => Ok(t)
   None => Err(http.error(404, "there is no todo ${id}"))
 }
 
-fn add(new: http.Body[api.NewTodo]) -> Result[api.Todo, http.Error] {
-  let text = written(new.value)?
+fn add(http.Body(new): http.Body[api.NewTodo]) -> Result[api.Todo, http.Error] {
+  let text = written(new)?
   Ok(api.Todo { id: todos().len() + 1, text: text, done: false })
 }
 
-fn rename(sent: (http.Path[api.TodoAt], http.Body[api.NewTodo])) -> Result[api.Todo, http.Error] {
-  let (at, new) = sent
-  let todo = find(at.value.id)?
-  let text = written(new.value)?
+fn rename((http.Path(at), http.Body(new)): (http.Path[api.TodoAt], http.Body[api.NewTodo])) -> Result[api.Todo, http.Error] {
+  let todo = find(at.id)?
+  let text = written(new)?
   Ok(api.Todo { id: todo.id, text: text, done: todo.done })
 }
 

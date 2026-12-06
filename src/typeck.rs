@@ -664,6 +664,9 @@ pub enum ArrayOp {
 pub enum StrOp {
     /// `(s, p) -> Int`: the byte offset of the first `p` in `s`, or -1.
     Find,
+    /// `(s, p, from) -> Int`: the byte offset of the first `p` in `s` at or
+    /// after byte `from`, or -1 (prelude only).
+    FindFrom,
     /// `(s, from, to) -> String`: bytes `from..to`, clamped to the string.
     Slice,
     StartsWith,
@@ -5278,6 +5281,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         arms: &[Arm],
         span: Span,
     ) -> Result<TExpr, CompileError> {
+        // A parameter written as a pattern (see `parser::match_params`).
+        let param =
+            matches!(&scrut.kind, ExprKind::Var(n) if n.starts_with(crate::parser::PARAM_PREFIX));
         let scrut = self.expr(scrut)?;
         let st = self.shallow(scrut.ty);
         if st == Types::UNIT || st == Types::NEVER {
@@ -5295,7 +5301,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ty = self.join(ty, tarm.body.ty, arm.body.span)?;
             tarms.push(tarm);
         }
-        self.check_exhaustive(scrut.ty, &tarms, span)?;
+        self.check_exhaustive(scrut.ty, &tarms, span, param)?;
         Ok(TExpr {
             kind: TExprKind::Match {
                 scrut: Box::new(scrut),
@@ -5432,7 +5438,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// Conservative exhaustiveness check. An arm counts towards coverage only if it
     /// has no guard; a variant is covered by an arm whose field patterns are all
     /// irrefutable. Nested refutable patterns need a fallback arm.
-    fn check_exhaustive(&mut self, ty: Ty, arms: &[TArm], span: Span) -> Result<(), CompileError> {
+    fn check_exhaustive(
+        &mut self,
+        ty: Ty,
+        arms: &[TArm],
+        span: Span,
+        param: bool,
+    ) -> Result<(), CompileError> {
         let rows: Vec<Vec<&TPat>> = arms
             .iter()
             .filter(|a| a.guard.is_none())
@@ -5443,6 +5455,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return Ok(());
         }
         let shown: Vec<String> = missing.iter().map(|w| self.show_witness(&w[0])).collect();
+        if param {
+            return self.err(
+                span,
+                format!("a parameter's pattern must match every value, and this one does not match {}; take the value and `match` it in the body", shown.join(", ")),
+            );
+        }
         self.err(
             span,
             format!("non-exhaustive match: not covered: {}", shown.join(", ")),

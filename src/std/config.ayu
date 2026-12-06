@@ -123,12 +123,35 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
   // is the field `db_url`, or the field `url` of the struct in `db`.
   let fields = fields_of(json.shape_of(fn(x: T) -> () {}))
   var names: List[(List[String], List[String])] = Nil
+  // The variable that gave each place: two that differ only in their case
+  // (`PORT` and `port`) are one setting, and which of them the program
+  // would read is not for the order of the environment to say.
+  var given_by: Map[String, String] = Map.new()
   for v in vars {
     if v.0.starts_with(prefix) {
       let name = cased(v.0.slice(prefix.len(), v.0.len()), false)
+      match given_by.get(name) {
+        Some(other) => if other != v.0 {
+          return Err(json.Error { path: v.0, message: "is the same setting as `${other}`, in another case: set one of them" })
+        }
+        None => given_by = given_by.insert(name, v.0)
+      }
       match places(name, fields) {
         Nil => names = Cons(([name], [v.1]), names)
-        Cons(place, Nil) => names = Cons((place, [v.1]), names)
+        Cons(place, Nil) => {
+          // A list with nothing between two commas, or after the last:
+          // an item that is `""` would be one of an allow-list.
+          if is_list(shape_at(fields, place)) && v.1.trim() != "" {
+            var i = 0
+            for item in v.1.split(",") {
+              if item.trim() == "" {
+                return Err(json.Error { path: "${v.0}[${i}]", message: "is empty: there is nothing between two commas, or after the last" })
+              }
+              i = i + 1
+            }
+          }
+          names = Cons((place, [v.1]), names)
+        }
         Cons(one, Cons(other, _)) => return Err(json.Error {
           path: v.0,
           message: "may be the field `${one.join(".")}` or `${other.join(".")}`: name one of them otherwise",
@@ -162,6 +185,22 @@ fn fields_of(shape: json.Shape) -> List[(String, json.Shape)] = match shape {
   json.Fields(fields) => fields()
   json.Maybe(inner) => fields_of(inner)
   _ => Nil
+}
+
+// Whether a shape is a list's, through `Option`.
+fn is_list(shape: json.Shape) -> Bool = match shape {
+  json.Items(_) => true
+  json.Maybe(inner) => is_list(inner)
+  _ => false
+}
+
+// The shape of the field at `place` among `fields`.
+fn shape_at(fields: List[(String, json.Shape)], place: List[String]) -> json.Shape = match place {
+  Nil => json.Plain
+  Cons(name, rest) => match fields.find(fn(f: (String, json.Shape)) -> Bool { f.0 == name }) {
+    Some(f) => if rest == Nil { f.1 } else { shape_at(fields_of(f.1), rest) }
+    None => json.Plain
+  }
 }
 
 // Whether a shape is a struct's, through `Option`.

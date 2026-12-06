@@ -134,6 +134,30 @@ impl Hole[Part] for Ident {
   fn hole(self) -> Part = Part { kind: Name(self.name) }
 }
 
+// The parts with `between` between them, as one: many rows for an `insert`,
+//
+//   let rows = customers.map(fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" })
+//   pool.run(t"insert into customers (email, plan) values ${db.join(rows, t", ")}")
+//
+// or the conditions of a `where` that are there or not (`t" and "`). Each
+// part keeps its own parameters. No part is no SQL: the caller says what a
+// statement is then.
+pub fn join(parts: List[Sql], between: Sql) -> Sql {
+  var pieces: List[String] = [""]
+  var holes: List[Part] = Nil
+  var first = true
+  for part in parts {
+    if !first {
+      holes = Cons(Part { kind: Piece(between) }, holes)
+      pieces = Cons("", pieces)
+    }
+    holes = Cons(Part { kind: Piece(part) }, holes)
+    pieces = Cons("", pieces)
+    first = false
+  }
+  Sql { pieces: pieces, parts: holes.reverse() }
+}
+
 // SQL from text, as it is: nothing in it is a parameter. It is the one way
 // around the template, for SQL that is made elsewhere (a migration's file);
 // text that a request gave must not come here.

@@ -3110,6 +3110,12 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     there or not is written without joining text.
     `let only: db.Sql = if active { t" and active" } else { t"" }`, then
     `t"select ... where tenant = ${tenant}${only}"`.
+  - **`db.join(parts, between)`** is the parts as one, each with its own parameters:
+    many rows for an `insert`
+    (`let rows = customers.map(fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" })`,
+    then `t"insert into customers (email, plan) values ${db.join(rows, t", ")}"`), or
+    the conditions of a `where` that are there or not (`t" and "`). (Slonik's
+    `sql.join`.) No part is no SQL.
   - **A name that is not known until the program runs** is `db.ident(name)`: it is
     written in quotes, so it is a name whatever it holds.
   - `q.text()` is the statement as the database is sent it (`... where id = $1`). It
@@ -3167,8 +3173,10 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
 - **Not yet**: a statement checked against the database when the program is compiled
   (`ayu check --db`); a running statement stopped when its task is cancelled, and a
   transaction rolled back when its task fails (§8.2, stage 2; until then the
-  statement's time limit ends it); a transaction kept across functions (`begin` and
-  `commit`); many rows in one `insert`; rows read one at a time; TLS; other databases.
+  statement's time limit ends it); `begin` and `commit` apart from one function (a
+  `db.Tx` is passed to other functions as it is; a transaction that outlives the
+  function that began it would be a linear value (§4), which a statement cannot yet
+  borrow, so each would have to give it back); rows read one at a time; TLS; other databases.
 
 **`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
 response.

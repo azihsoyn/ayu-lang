@@ -4777,6 +4777,9 @@ fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
     quotes (`"<<"`) it is a key like any other.
   - The type says what a value is where it is read again, too: `version: 1.10` under
     an anchor is the text `1.10` for each `String` field an alias puts it in.
+  - **A document is read in time in proportion to its length**: a mapping of many
+    keys, a string of many lines and a merge of many fields do not take time in the
+    square of them.
   - **Aliases cannot make a value larger than the text allows.** An alias is read as
     the value again, and ten aliases to a value of ten aliases, twelve times over, is
     a million million values in a few lines (the "billion laughs"). What a document's

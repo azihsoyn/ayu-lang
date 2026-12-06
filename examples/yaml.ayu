@@ -207,6 +207,34 @@ test "what anchors did to other readers" {
   assert_eq(as_json("a: &a [1, &in 2]\nb: *in\nc: *a"), "{\"a\":[1,2],\"b\":2,\"c\":[1,2]}")
 }
 
+test "a long document is read in time in proportion to its length" {
+  // A mapping of many keys, a string of many lines and a merge of many
+  // fields each took time in the square of them in a reader that looked
+  // through what it had read so far: 20000 of each are read at once here.
+  var keys: List[String] = Nil
+  var lines: List[String] = Nil
+  for i in 0..20000 {
+    keys = Cons("k${i}: ${i}", keys)
+    lines = Cons("  line ${i}  ", lines)
+  }
+  assert(as_json(keys.join("\n")).starts_with("{\"k19999\":19999,"))
+  assert(as_json("{" + keys.join(", ") + "}").starts_with("{\"k19999\":19999,"))
+  assert(as_json("a: \"" + lines.join("\n") + "\"").starts_with("{\"a\":\"  line 19999 line 19998 "))
+  assert(as_json("a: '" + lines.join("\n") + "'").starts_with("{\"a\":\"  line 19999 line 19998 "))
+  assert(as_json("a: >\n" + lines.join("\n")).starts_with("{\"a\":\"line 19999   line 19998 "))
+  assert(as_json("a: text\n" + lines.join("\n")).starts_with("{\"a\":\"text line 19999 line 19998 "))
+  assert(as_json("base: &b\n  " + keys.join("\n  ") + "\nuse:\n  <<: *b\n  own: 1").ends_with(",\"k0\":0}}"))
+  // A key that is there twice is still found, among many.
+  assert_eq(as_json(keys.join("\n") + "\nk7: again"), "20001:1: the key is written twice in its mapping")
+}
+
+test "spaces at a line's end are not the string's, unless they are written with a backslash" {
+  assert_eq(as_json("a: \"one  \n  two\""), "{\"a\":\"one two\"}")
+  assert_eq(as_json("a: \"tr \""), "{\"a\":\"tr \"}")
+  assert_eq(as_json("a: ' it''s  '"), "{\"a\":\" it's  \"}")
+  assert_eq(as_json("a: \"x\\t\n y\""), "{\"a\":\"x\\t y\"}")
+}
+
 test "what is not read is an error, and never something else" {
   assert_eq(as_json("a: !!python/object:os.system x"), "1:4: a tag ('!') is not read")
   assert_eq(as_json("a: 1\n---\nb: 2"), "2:1: a second document is not read")

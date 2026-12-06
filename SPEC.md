@@ -2402,7 +2402,8 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   - It is reported at the field, or at the struct when the struct is derived and the
     field is written in its source (one finding for the struct, naming each).
   - Left alone: a `pub` struct (another package may read it), a struct of another
-    package, and a field whose name starts with `_`. `@allow` goes before a function, so
+    package, a struct the program never makes (one that is only the source of derived
+    structs has no value in its fields), and a field whose name starts with `_`. `@allow` goes before a function, so
     this rule is turned off only for the whole project, in `ayu.toml`.
   - It says that no code reads the field, not that every function that should read it
     does: a field read in one place and forgotten in another is not found. A struct
@@ -3616,13 +3617,18 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
       struct New = Customer omit(id)                 // what an insert takes
       struct Patch = Customer omit(id) partial       // a change: each field there or not
       struct Card = Customer pick(id, plan) derives FromJson  // what a list reads
+      // the row of a join: `select o.id, o.total, c.id as customer_id, c.email from ...`
+      struct Line = Order pick(id, total) + Customer pick(id as customer_id, email) derives FromJson
+
+      fn row(New { email, plan }: New) -> db.Sql = t"(${email}, ${plan})"
 
       fn changes(patch: Patch) -> Option[db.Sql] {
-        let of_plan: db.Sql = match patch.plan {
+        let Patch { email, plan } = patch
+        let of_plan: db.Sql = match plan {
           Some(p) => t"plan = ${p}"
           None => t""
         }
-        let of_email: db.Sql = match patch.email {
+        let of_email: db.Sql = match email {
           Some(e) => t"email = ${e}"
           None => t""
         }
@@ -3632,8 +3638,12 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
 
       A column added to `Customer` is a field of `New` and of `Patch`. The statements
       are still the program's: nothing writes `insert` or `set` from a struct's
-      fields, and a field of `Patch` that `changes` does not read is not set.
-      `ayu lint` reports a field of `Patch` that nothing reads (`unread-field`, §12.3).
+      fields. What keeps them in step is the struct pattern (§5), which names every
+      field: with a `note` added to `Customer`, `row` and `changes` do not compile
+      (`this pattern for 'Patch' does not name its field 'note'`) until each puts it in its SQL, or
+      says `note: _`. A function that reads `patch.plan` in place of the pattern
+      compiles without the new field; `ayu lint` then reports a field that nothing
+      reads at all (`unread-field`, §12.3).
   - **`db.all_of(conditions)`** and **`db.any_of(conditions)`** are the conditions of
     a `where` that are there or not: `(a) and (b)`, `(a) or (b)`. A condition that is
     no SQL (`t""`) is not there, which is how a search leaves a filter out; with none

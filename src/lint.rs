@@ -709,8 +709,11 @@ impl Cx<'_> {
                 _ => None,
             })
             .collect();
-        // (struct, field index) of each read.
+        // (struct, field index) of each read, and the structs that are made:
+        // one that never is (the source of derived structs, and no more)
+        // has no value in its fields to lose.
         let mut read = HashSet::new();
+        let mut made = HashSet::new();
         for (fi, f) in self.prog.funcs.iter().enumerate() {
             if base(&f.name).contains(".shape")
                 || narrowing.contains(base(&f.name)) && !called.contains(&fi)
@@ -726,6 +729,11 @@ impl Cx<'_> {
                         && let TyKind::Adt(adt, _) = self.prog.types.kind(obj.ty)
                     {
                         read.insert((*adt, (*offset / crate::typeck::SLOT) as usize));
+                    }
+                    if let TExprKind::Alloc { tag: None, .. } = &e.kind
+                        && let TyKind::Adt(adt, _) = self.prog.types.kind(e.ty)
+                    {
+                        made.insert(*adt);
                     }
                     // `let Order { price, note: _ } = o` reads `price`.
                     if let TExprKind::Match { scrut, arms, .. } = &e.kind {
@@ -753,6 +761,9 @@ impl Cx<'_> {
             }) else {
                 continue;
             };
+            if !made.contains(&adt) {
+                continue;
+            }
             let unread: Vec<&str> = fields
                 .iter()
                 .enumerate()

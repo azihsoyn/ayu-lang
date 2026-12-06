@@ -301,6 +301,8 @@ struct Patch = User omit(id) partial
 
 struct Card = User pick(id, plan)
 
+struct Never = User pick(id, plan)
+
 struct Seen = User pick(id, plan)
 
 struct Shown derives Show {
@@ -328,6 +330,7 @@ pub fn main() with Stdio {
   let page = Page { items: [1], total: 1, _later: 0 }
   print(\"${page.items.len()} ${Shown { a: 1 }} ${Open { a: 1 }.a}\")
   print(\"${changes(Patch { email: None, plan: None, note: None })}\")
+  let _card = Card { id: 1, plan: \"\" }
 }
 ",
         None,
@@ -355,12 +358,13 @@ pub fn main() with Stdio {
                 1,
                 "fields 'id', 'plan' of 'Card' are never read: they come from the struct this one is derived from"
             ),
+            // `Never` is not made, so there is nothing in it to read.
             (
-                14,
+                16,
                 1,
                 "field 'id' of 'Seen' is never read: it comes from the struct this one is derived from"
             ),
-            (22, 3, "field 'total' of 'Page' is never read"),
+            (24, 3, "field 'total' of 'Page' is never read"),
         ]
     );
     assert!(findings.iter().all(|f| f.rule.name == "unread_field"));

@@ -29,6 +29,15 @@ struct Card = Customer pick(id, plan) derives Eq, Show, FromJson
 // A change: each field is there or not.
 struct Patch = Customer omit(id) partial
 
+struct Order {
+  id: Int
+  customer_id: Int
+  total: Int
+}
+
+// The row of a join: fields of both, one of them under another name.
+struct Line = Order pick(id, total) + Customer pick(id as customer_id, email) derives Show, FromJson
+
 // What is in a `${...}` is a parameter, never a part of the statement.
 fn by_plan(plan: String, limit: Int) -> db.Sql =
   t"select id, email, plan from example_customers where plan = ${plan} order by id limit ${limit}"
@@ -74,6 +83,12 @@ fn tour(pool: db.Pool) -> Result[(), db.Error] with Db, Stdio {
   let changed = change(pool, second, Patch { email: None, plan: Some("pro") })?
   let cards: List[Card] = pool.rows(t"select id, plan from example_customers order by id limit 2")?
   print("${changed} changed: ${cards}")
+  let _ = pool.run(t"drop table if exists example_orders")?
+  let _ = pool.run(t"create table example_orders (id bigserial primary key, customer_id bigint not null references example_customers (id), total bigint not null)")?
+  let _ = pool.run(t"insert into example_orders (customer_id, total) values (${first}, 1200), (${second}, 300)")?
+  let lines: List[Line] = pool.rows(t"select o.id, o.total, c.id as customer_id, c.email from example_orders o join example_customers c on c.id = o.customer_id order by o.id")?
+  print("${lines}")
+  let _ = pool.run(t"drop table example_orders")?
   let _ = pool.run(t"drop table example_customers")?
   pool.close()
 }
@@ -109,15 +124,19 @@ fn signup_all(pool: db.Pool, customers: List[New]) -> Result[Int, db.Error] with
   None => Ok(0)
 }
 
-fn row(c: New) -> db.Sql = t"(${c.email}, ${c.plan})"
+// The pattern names every field of a `New`, so a column added to `Customer`
+// does not compile here until it is in the row (or left out with `name: _`).
+fn row(New { email, plan }: New) -> db.Sql = t"(${email}, ${plan})"
 
-// The fields that were given, and the others as they are.
+// The fields that were given, and the others as they are. Here too each
+// field is named: one that is added cannot be forgotten.
 fn changes(patch: Patch) -> Option[db.Sql] {
-  let of_plan: db.Sql = match patch.plan {
+  let Patch { email, plan } = patch
+  let of_plan: db.Sql = match plan {
     Some(p) => t"plan = ${p}"
     None => t""
   }
-  let of_email: db.Sql = match patch.email {
+  let of_email: db.Sql = match email {
     Some(e) => t"email = ${e}"
     None => t""
   }

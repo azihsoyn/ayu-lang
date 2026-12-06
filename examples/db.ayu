@@ -1,0 +1,103 @@
+// std/db: SQL written as a template, and rows read as types.
+//
+//   DATABASE_URL=postgres://user:password@localhost:5432/name ayu run examples/db.ayu
+//   ayu test examples/db.ayu        (needs no database)
+
+import "std/config"
+import "std/db"
+import "std/json"
+
+struct Settings derives FromJson {
+  // The URL holds a password: it is a Secret from the start.
+  database_url: Secret[String]
+}
+
+struct Customer derives Eq, Show, FromJson {
+  id: Int
+  email: PII[String]
+  plan: String
+}
+
+// What is in a `${...}` is a parameter, never a part of the statement.
+fn by_plan(plan: String, limit: Int) -> db.Sql =
+  t"select id, email, plan from example_customers where plan = ${plan} order by id limit ${limit}"
+
+// SQL goes in SQL, so a statement is put together without joining text.
+fn search(plan: Option[String], sorted_by: String) -> db.Sql {
+  let only: db.Sql = match plan {
+    Some(p) => t" where plan = ${p}"
+    None => t""
+  }
+  // A name that is not known until now is written in quotes.
+  t"select id, email, plan from example_customers${only} order by ${db.ident(sorted_by)}"
+}
+
+fn signup(pool: db.Pool, email: PII[String]) -> Result[Int, db.Error] with Db =
+  pool.one(t"insert into example_customers (email, plan) values (${email}, 'free') returning id")
+
+fn tour(pool: db.Pool) -> Result[(), db.Error] with Db, Stdio {
+  let _ = pool.run(t"drop table if exists example_customers")?
+  let _ = pool.run(t"create table example_customers (id bigserial primary key, email text unique not null, plan text not null)")?
+  let first = signup(pool, PII.new("ayu@river.example"))?
+  let second = signup(pool, PII.new("koi@pond.example"))?
+  print("signed up ${first} and ${second}")
+  // An error is a value to match on: this one is the address being taken.
+  match signup(pool, PII.new("ayu@river.example")) {
+    Err(db.Unique(_)) => print("that address is taken")
+    Err(other) => return Err(other)
+    Ok(_) => print("signed up twice")
+  }
+  // Both statements take effect, or neither.
+  let upgraded: Int = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {
+    let _ = tx.run(t"update example_customers set plan = 'pro' where id = ${first}")?
+    tx.one(t"select count(*) from example_customers where plan = 'pro'")
+  })?
+  print("${upgraded} on pro")
+  let found: Option[Customer] = pool.maybe(t"select id, email, plan from example_customers where id = ${first}")?
+  // Personal data shows as `***`.
+  print("${found}")
+  let free: List[Customer] = pool.rows(by_plan("free", 10))?
+  print("${free.len()} on free")
+  let _ = pool.run(t"drop table example_customers")?
+  pool.close()
+}
+
+pub fn main() with Db, Env, Stdio {
+  let read: Result[Settings, json.Error] = config.read()
+  match read {
+    Err(_) => print("set DATABASE_URL to a Postgres database to run this (postgres://user:password@host:5432/name)")
+    Ok(settings) => match db.open(settings.database_url) {
+      Err(why) => print("not opened: ${why}")
+      Ok(pool) => match tour(pool) {
+        Ok(_) => print("done")
+        Err(why) => print("failed: ${why}")
+      }
+    }
+  }
+}
+
+test "a value is a parameter, and not a part of the statement" {
+  let plan = "free'; drop table example_customers; --"
+  assert_eq(by_plan(plan, 10).text(), "select id, email, plan from example_customers where plan = $1 order by id limit $2")
+}
+
+test "SQL in SQL, and a name in quotes" {
+  assert_eq(search(Some("pro"), "id").text(), "select id, email, plan from example_customers where plan = $1 order by \"id\"")
+  assert_eq(search(None, "id\"; drop table x; --").text(), "select id, email, plan from example_customers order by \"id\"\"; drop table x; --\"")
+}
+
+test "a row is read by its columns' names, and one column as its value" {
+  let rows: Result[List[Customer], db.Error] = db.read_rows("[{\"id\": 1, \"email\": \"ayu@river.example\", \"plan\": \"free\", \"more\": true}]")
+  assert_eq(rows, Ok([Customer { id: 1, email: PII.new("ayu@river.example"), plan: "free" }]))
+  let ids: Result[List[Int], db.Error] = db.read_rows("[{\"id\": 1}, {\"id\": 2}]")
+  assert_eq(ids, Ok([1, 2]))
+  let none: Result[List[Option[String]], db.Error] = db.read_rows("[{\"note\": null}]")
+  assert_eq(none, Ok([None]))
+}
+
+test "an error says where, and not what the row held" {
+  let rows: Result[List[Customer], db.Error] = db.read_rows("[{\"id\": 1, \"email\": \"a@b.example\", \"plan\": \"free\"}, {\"id\": 2, \"email\": 5, \"plan\": \"free\"}]")
+  assert_eq(rows.map_err(fn(e: db.Error) -> String { "${e}" }), Err("a row is not what is read: row[1].email: expected a String"))
+  let two: Result[List[Int], db.Error] = db.read_rows("[{\"id\": 1, \"plan\": \"free\"}]")
+  assert_eq(two.map_err(fn(e: db.Error) -> String { "${e}" }), Err("a row is not what is read: expected a row of one column: a type that is not a struct reads one"))
+}

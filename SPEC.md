@@ -398,6 +398,15 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     and guards. The check is exact for nested patterns (Maranget's usefulness algorithm):
     an arm with a guard does not count, and the error names values no arm matches, such
     as `not covered: Some(false)` or `(true, false)`.
+- **Patterns in parameters and `let` (implemented).** A parameter of a function or a
+  closure may be a pattern that matches every value of its type: a tuple, `_`, or a
+  constructor of an enum that has one (`fn len(Meters(m): Meters) -> Int`,
+  `pairs.find(fn((name, _): (String, Int)) -> Bool { name == wanted })`). `let` takes the
+  same: `let (q, r) = divmod(17, 5)`, `let Meters(m) = d`.
+  - The body matches the parameter (`fn f(p: T) = match p { pattern => body }`), so a
+    pattern that misses a value is an error at the parameter, naming the value.
+  - Contracts see the parameter's names, not the names its pattern binds: a function
+    whose `requires` speaks of a part takes the whole and names it.
 - **`for` (implemented).** `for p in xs { body }` runs the body for each element of a
   `List`, for each `(key, value)` pair of a `Map` in key order, for each Int of a range,
   or for each value received from a channel until it is closed and empty (§8). Its value

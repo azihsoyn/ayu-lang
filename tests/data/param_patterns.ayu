@@ -1,0 +1,17 @@
+// Parameters written as patterns: tuples, `_`, and one-constructor enums.
+enum Meters { Meters(Int) }
+
+fn add((a, b): (Int, Int)) -> Int = a + b
+
+fn double(Meters(m): Meters, _: Bool) -> Meters = Meters(m * 2)
+
+pub fn main() -> Int {
+  let pairs = [("a", 1), ("b", 2), ("c", 3)]
+  let total = pairs.map(fn((_, n): (String, Int)) -> Int { n }).fold(0, fn(x: Int, y: Int) -> Int { x + y })
+  let b = match pairs.find(fn((name, _): (String, Int)) -> Bool { name == "b" }) {
+    Some((_, n)) => n
+    None => 0
+  }
+  let Meters(m) = double(Meters(add((total, b))), true)
+  m
+}

@@ -8667,6 +8667,9 @@ fn check_db_compares_statements_with_the_database() {
              \x20 let c: List[Customer] = pool.rows(search(Some(plan), true))?\n\
              \x20 let d: List[Int] = pool.rows(looped(ids))?\n\
              \x20 let e: List[Customer] = pool.rows(db.join([by_id(1), by_id(2)], t\" union \"))?\n\
+             \x20 let of_plan: db.Sql = if id > 0 {{ t\"plan = ${{plan}}\" }} else {{ t\"\" }}\n\
+             \x20 let f: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"id = any(${{ids}})\", db.any_of([t\"active\", t\"note is null\"])])}}\")?\n\
+             \x20 let g: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"ref = ${{id}}\"])}}\")?\n\
              \x20 Ok(())\n}}\n\npub fn main() {{}}\n"
         ),
     )
@@ -8674,13 +8677,15 @@ fn check_db_compares_statements_with_the_database() {
     let (ok, out, err) = ayu_cli(&["check", file.to_str().unwrap(), "--db", &url]);
     assert!(!ok, "{out}{err}");
     assert!(
-        out.contains("3 statement(s) checked against the database, 2 not checked"),
+        out.contains("5 statement(s) checked against the database, 2 not checked"),
         "{out}"
     );
     assert!(
         err.contains(
             "column \"actve\" does not exist (Perhaps you meant to reference the column \"ayu_check_db.active\".), in `select id, email, plan, note from ayu_check_db where true and plan = $1 and actve`, and in 1 more of the statements this can be"
-        ) && err.contains("1 problem(s)"),
+        ) && err.contains(
+            "parameter $2 is `uuid` in the database, and its hole gives an Int, in `select id from ayu_check_db where ((plan = $1) and (ref = $2))`"
+        ) && err.contains("2 problem(s)"),
         "{err}"
     );
     // Without a database to reach, it says so, and not the URL.

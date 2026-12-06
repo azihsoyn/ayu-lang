@@ -3114,8 +3114,27 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     many rows for an `insert`
     (`let rows = customers.map(fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" })`,
     then `t"insert into customers (email, plan) values ${db.join(rows, t", ")}"`), or
-    the conditions of a `where` that are there or not (`t" and "`). (Slonik's
-    `sql.join`.) No part is no SQL.
+    anything else with one text between its parts. (Slonik's `sql.join`.) No part
+    is no SQL.
+  - **`db.all_of(conditions)`** and **`db.any_of(conditions)`** are the conditions of
+    a `where` that are there or not: `(a) and (b)`, `(a) or (b)`. A condition that is
+    no SQL (`t""`) is not there, which is how a search leaves a filter out; with none
+    there, `all_of` is `true` and `any_of` is `false`. Each condition is in its own
+    parentheses, so an `or` inside one stays inside.
+
+    ```
+    fn search(plan: Option[String], only_active: Bool) -> db.Sql {
+      let of_plan: db.Sql = match plan {
+        Some(p) => t"plan = ${p}"
+        None => t""
+      }
+      let active: db.Sql = if only_active { t"active" } else { t"" }
+      t"select id, plan from customers where ${db.all_of([of_plan, active])}"
+    }
+    ```
+
+    They are the query builder for a `where`, and what they build is proved by
+    `ayu check --db` (below), which `db.join` over a list is not.
   - **A name that is not known until the program runs** is `db.ident(name)`: it is
     written in quotes, so it is a name whatever it holds.
   - `q.text()` is the statement as the database is sent it (`... where id = $1`). It
@@ -3221,6 +3240,14 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     A problem is reported at the literal the statement starts as, with the statement
     (its values are `$1`, `$2`), and once where several of the statements have it.
     More than 64 statements for one call are not checked.
+  - **`db.all_of` and `db.any_of` are checked for every statement they can make, with
+    one statement.** Where the list is written out (there, or in a variable set
+    once), the statement with every condition there is prepared. A condition is an
+    expression of its own, in its own parentheses, with its own parameters: if
+    `(a) and (b) and (c)` is right, so is it without any of them, and `true` is. So
+    a search with 20 filters is 1 statement to prepare and not 2^20, and all of what
+    it can send is checked. (A condition that is itself one of several, an `if` of
+    two conditions, has each of them in the statement.)
   - **Not checked**, and counted: a statement whose parts depend on the run, which is
     one made in a loop (a `var` set more than once), by `db.join` over a list, with
     a name from `db.ident`, from `db.unsafe_sql`, or by a function that leaves early

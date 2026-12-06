@@ -726,8 +726,11 @@ pub struct Server {
   limits: Limits
 }
 
-// How long a server waits, in milliseconds; 0 is without limit.
+// How long a server waits, in milliseconds, and how much it takes on; 0 is
+// without limit.
 struct Limits {
+  // The connections it has at one time.
+  connections: Int
   // For a request's head, from the connection's start.
   head_ms: Int
   // For its body, from the head's end.
@@ -744,7 +747,7 @@ pub fn server() -> Server = Server {
   host: "127.0.0.1",
   port: 8080,
   stop_after: 0,
-  limits: Limits { head_ms: 10000, body_ms: 30000, write_ms: 30000 },
+  limits: Limits { connections: 1000, head_ms: 10000, body_ms: 30000, write_ms: 30000 },
 }
 
 impl Server {
@@ -761,19 +764,26 @@ impl Server {
   // one that takes longer is answered 408 and closed. 0 is without limit.
   pub fn head_timeout_ms(self, ms: Int) -> Server
     requires ms >= 0
-    = self.limited(Limits { head_ms: ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms })
+    = self.limited(Limits { connections: self.limits.connections, head_ms: ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms })
 
   // How long a request's body may take to come, from its head's end: one
   // that takes longer is answered 408 and closed. 0 is without limit.
   pub fn body_timeout_ms(self, ms: Int) -> Server
     requires ms >= 0
-    = self.limited(Limits { head_ms: self.limits.head_ms, body_ms: ms, write_ms: self.limits.write_ms })
+    = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: ms, write_ms: self.limits.write_ms })
 
   // How long the response may take to be taken: the connection of one who
   // does not read is closed then. 0 is without limit.
   pub fn write_timeout_ms(self, ms: Int) -> Server
     requires ms >= 0
-    = self.limited(Limits { head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: ms })
+    = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: ms })
+
+  // How many connections it has at one time: one that comes when it has that
+  // many is answered 503 and closed, without a task of its own. 0 is without
+  // limit.
+  pub fn max_connections(self, connections: Int) -> Server
+    requires connections >= 0
+    = self.limited(Limits { connections: connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms })
 
   fn limited(self, limits: Limits) -> Server = Server { host: self.host, port: self.port, stop_after: self.stop_after, limits: limits }
 
@@ -792,12 +802,32 @@ impl Server {
   ) -> Result[(), String] with Net, Spawn, e {
     let listener = listen_on(self.host, self.port)?
     var taken = 0
+    // A place for each connection the server may have: one is taken with a
+    // connection, and put back when it is closed.
+    let places: Chan[Int] = chan(self.limits.connections)
+    for i in 0..self.limits.connections {
+      places.send(i)
+    }
+    let limited = self.limits.connections > 0
     // A shutdown (SIGTERM, ^C) closes the listener: the loop ends, and the
     // function returns once the requests in flight are answered.
     while listener.is_open() {
       match listener.accept() {
         Ok(conn) => {
-          spawn answer(conn, self.limits, handle, on_failure)
+          let place = if limited {
+            select {
+              p = places.recv() => p
+              else => -1
+            }
+          } else {
+            0
+          }
+          if place < 0 {
+            turn_away(conn)
+          } else {
+            spawn answer(conn, self.limits, if limited { Some(places) } else { None }, handle, on_failure)
+            ()
+          }
           taken = taken + 1
           if taken == self.stop_after {
             listener.close()
@@ -818,6 +848,7 @@ fn failure() -> Response = text(500, "internal server error\n")
 fn answer[e](
   conn: Conn,
   limits: Limits,
+  places: Option[Chan[Int]],
   handle: fn(Request) -> Response with e,
   on_failure: fn(Request, String) -> Response with e,
 ) with Net, Spawn, e {
@@ -828,6 +859,22 @@ fn answer[e](
   // (A deadline that passed fails every write after it: this one replaces it.)
   conn.set_deadline(limits.write_ms)
   let _ = conn.write_bytes(render(res))
+  conn.close()
+  match places {
+    Some(places) => places.send(0)
+    None => {}
+  }
+}
+
+// The answer to a connection that came when the server had all it may have.
+// It is written by the task that accepts, which must not wait long: the
+// connection has a fifth of a second for all of it.
+fn turn_away(conn: Conn) with Net {
+  conn.set_deadline(200)
+  let _ = conn.write_bytes(render(text(503, "the server has too many connections\n").header("Retry-After", "1")))
+  // What was sent is read before the close: closing on unread bytes resets
+  // the connection, and the answer is lost with it.
+  let _ = conn.read_bytes()
   conn.close()
 }
 

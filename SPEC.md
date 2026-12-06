@@ -2709,13 +2709,19 @@ pub fn main() with Net, Spawn, Stdio {
   | `.head_timeout_ms(ms)` | how long a request's head may take to come, from the connection's start. 10 seconds if not said |
   | `.body_timeout_ms(ms)` | how long its body may take, from the head's end. 30 seconds if not said |
   | `.write_timeout_ms(ms)` | how long the response may take to be taken. 30 seconds if not said |
+  | `.max_connections(n)` | how many connections it has at one time. 1000 if not said |
   | `.run(handle)` | serve, as `http.serve` does. `http.serve(port, handle)` is `http.server().on("127.0.0.1", port).run(handle)` |
   | `.run_with(handle, on_failure)` | serve, and say what a handler's failure is answered with (below) |
 
-  - **The time limits are on unless the program says otherwise**, `http.serve`'s too: a
+  - **The limits are on unless the program says otherwise**, `http.serve`'s too: a
     server without them is held by whoever sends slowly, one task for each such
-    connection. `0` is without limit, which a program has to write. Each is a deadline
-    for the whole of what it names (`conn.set_deadline`, §8.2), not for each read, so
+    connection, and by whoever opens many. `0` is without limit, which a program has
+    to write.
+  - **A connection that comes when the server has all it may have is answered 503**
+    (with `Retry-After: 1`) and closed, by the task that accepts: it gets no task of its
+    own, so the tasks, and the memory they hold, stay within what was said. A place is
+    free again once a connection is closed.
+  - Each time limit is a deadline for the whole of what it names (`conn.set_deadline`, §8.2), not for each read, so
     sending a byte now and then does not extend it.
 
     | | Go | Node.js | nginx | Cowboy (Erlang) | Ayu |
@@ -2785,6 +2791,7 @@ pub fn main() with Net, Spawn, Stdio {
   | a `Content-Length` that is not digits | 400 |
   | a body of more than 1 MiB | 413 |
   | a head or a body that takes longer than the server's limit | 408 |
+  | a connection more than the server may have at one time | 503 |
   | a `Transfer-Encoding` (a body in chunks) | 411 |
 
 - **What is sent.** `Content-Length` and `Connection: close` are the server's: each

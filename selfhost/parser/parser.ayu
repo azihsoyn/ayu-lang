@@ -765,6 +765,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
   let (generics, bounds, effect_params, k1) = fn_generics(c, k0)?
   j = expect(c, k1, "(", "'('")?
   var params: Array[Param] = Array.new()
+  var patterns: Array[(String, Pattern)] = Array.new()
   // `where` clauses on parameters and on the return type come first.
   var contracts: Array[Contract] = Array.new()
   while !punct(c, j, ")") {
@@ -786,7 +787,14 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
       j = j + 1
       break
     }
-    let (pname, k2) = binding(c, j, "a parameter name")?
+    let (pname, k2) = if at_param_pattern(c, j) {
+      let (pat, k1) = pattern(c, j)?
+      let n = param_name(params.len())
+      patterns = patterns.push((n, pat))
+      (n, k1)
+    } else {
+      binding(c, j, "a parameter name")?
+    }
     if pname == "self" {
       return fail(ps, "`self` is the first parameter of a method in an `impl` or a trait")
     }
@@ -866,6 +874,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     let (b, k) = block(c, j)?
     (Expr { kind: EBlock(b), span: b.span }, k)
   }
+  let body = match_params(body, patterns.to_list())
   let f = FnDecl {
     name: name,
     generics: generics,
@@ -1301,7 +1310,7 @@ fn block_rest(c: Cx, i: Int, s: Span) -> Result[(Block, Int), ParseError] {
     if at_eof(c, j) {
       return unexpected(c, j, "'}'")
     }
-    if kw(c, j, "let") && punct(c, j + 1, "(") {
+    if kw(c, j, "let") && (punct(c, j + 1, "(") || at_let_ctor(c, j + 1)) {
       let ls = span(c, j)
       let (pat, k) = pattern(c, j + 1)?
       let k2 = expect(c, k, "=", "'='")?
@@ -1662,12 +1671,48 @@ fn keyword_expr(c: Cx, i: Int, k: String, ns: Bool) -> Result[(Expr, Int), Parse
 }
 
 // `fn(x, y: Int) -> R { body }`, at `fn`.
+// Whether a `let` binds a constructor's fields here: `let Wrap(x) = w`.
+fn at_let_ctor(c: Cx, i: Int) -> Bool = match tok(c, i) {
+  lexer.Upper(_) => true,
+  _ => package_prefix(c, i).is_some(),
+}
+
+// Whether a parameter starts at `i` with a pattern, not a name: `(a, b)`,
+// `_`, `Some(x)` or `pkg.Wrap(x)`.
+fn at_param_pattern(c: Cx, i: Int) -> Bool = punct(c, i, "(") || kw(c, i, "_") || match tok(c, i) {
+  lexer.Upper(_) => true,
+  _ => package_prefix(c, i).is_some(),
+}
+
+// The name of a parameter written as a pattern, before its place: one no
+// program can write.
+fn param_name(n: Int) -> String = " param ${n}"
+
+// `body` with the parameters written as patterns matched, first first:
+// `fn f((a, b): (Int, Int)) = a + b` is `fn f(p: (Int, Int)) = match p { (a, b) => a + b }`.
+fn match_params(body: Expr, patterns: List[(String, Pattern)]) -> Expr =
+  patterns.reverse().fold(body, fn(acc: Expr, np: (String, Pattern)) -> Expr {
+    let (name, pat) = np
+    // At the parameter, which an error about the match is about.
+    let s = pat.span
+    let arm = Arm { pat: pat, guard: None, body: acc, span: s }
+    Expr { kind: EMatch(Expr { kind: EVar(name), span: s }, [arm]), span: s }
+  })
+
 fn lambda(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   var j = expect(c, i + 1, "(", "'('")?
   var params: Array[LambdaParam] = Array.new()
+  var patterns: Array[(String, Pattern)] = Array.new()
   while !punct(c, j, ")") {
     let ps = span(c, j)
-    let (name, k) = binding(c, j, "a parameter name")?
+    let (name, k) = if at_param_pattern(c, j) {
+      let (pat, k1) = pattern(c, j)?
+      let n = param_name(params.len())
+      patterns = patterns.push((n, pat))
+      (n, k1)
+    } else {
+      binding(c, j, "a parameter name")?
+    }
     j = k
     var t: Option[TypeExpr] = None
     if punct(c, j, ":") {
@@ -1690,7 +1735,7 @@ fn lambda(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
     j = k
   }
   let (b, k) = block(c, j)?
-  Ok((ELambda(params.to_list(), ret, Expr { kind: EBlock(b), span: b.span }), k))
+  Ok((ELambda(params.to_list(), ret, match_params(Expr { kind: EBlock(b), span: b.span }, patterns.to_list())), k))
 }
 
 // Adds a literal part to an interpolated string, unless it is empty.

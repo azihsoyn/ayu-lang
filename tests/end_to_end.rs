@@ -6605,3 +6605,20 @@ fn env_vars_lists_the_environment() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(stdout, "AYU_TEST_A=line\nbreak\nAYU_TEST_B=two words\n");
 }
+
+/// A parameter may be a pattern that matches every value: a tuple, `_`, or a
+/// one-constructor enum; so may a `let`.
+#[test]
+fn parameters_and_lets_take_patterns() {
+    let src = std::fs::read_to_string("tests/data/param_patterns.ayu").unwrap();
+    assert_eq!(call(&src, "main", &[]), Some(16));
+    let e = compile_err("fn f(Some(x): Option[Int]) -> Int = x\n");
+    assert!(
+        e.contains(
+            "1:6: a parameter's pattern must match every value, and this one does not match None"
+        ),
+        "{e}"
+    );
+    let e = compile_err("fn f((a, b): Int) -> Int = a\n");
+    assert!(e.contains("a pattern for a tuple of 2 elements"), "{e}");
+}

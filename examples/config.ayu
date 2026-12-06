@@ -164,6 +164,55 @@ struct Either derives Eq, Show, Json {
   db: Option[Database]
 }
 
+fn settings(vars: List[(String, String)]) -> String {
+  let read: Result[Settings, json.Error] = config.from(vars)
+  match read {
+    Ok(s) => "${s}"
+    Err(e) => "${e}"
+  }
+}
+
+fn database(vars: List[(String, String)]) -> String {
+  let read: Result[Database, json.Error] = config.from_prefixed("DB_", Cons(("DB_URL", "db://x"), vars))
+  match read {
+    Ok(d) => "pool ${d.pool}, replicas ${d.replicas.unwrap_or(Nil)}"
+    Err(e) => "${e}"
+  }
+}
+
+test "what settings did to other programs" {
+  // A value from a file of secrets ends with a line's end, and one typed
+  // by hand starts with a space: a number and a Bool are read without them.
+  assert_eq(settings([("PORT", "8080\n"), ("VERBOSE", " true")]), "Settings { port: Some(8080), greeting: None, verbose: Some(true) }")
+  // What is nearly a number or a Bool is not guessed at: `yes`, `1` and
+  // `TRUE` for a Bool (YAML 1.1's Norway), a number in another base, with
+  // a sign it does not need, or larger than an Int.
+  for odd in ["yes", "no", "on", "1", "0", "TRUE", "True", "t", ""] {
+    assert_eq(settings([("VERBOSE", odd)]), "VERBOSE: expected a Bool")
+  }
+  for odd in ["0x1F", "1e3", "08", "+5", "1_000", "8080.0", "99999999999999999999", ""] {
+    assert_eq(settings([("PORT", odd)]), "PORT: expected an Int")
+  }
+  // A variable that was set to nothing (`PORT=${PORT}` in a compose file)
+  // is not the number that was meant, and is not left out without a word.
+  assert_eq(settings([("PORT", "")]), "PORT: expected an Int")
+  // A list with a comma after its last item had an item that is `""`,
+  // which an allow-list then let through.
+  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "db://a,")]), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")
+  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "db://a,,db://b")]), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")
+  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "")]), "pool 1, replicas []")
+  // Two variables that differ only in their case are one setting: which
+  // of them is read is not left to the order of the environment.
+  assert_eq(settings([("PORT", "1"), ("port", "2")]), "port: is the same setting as `PORT`, in another case: set one of them")
+  // What a variable holds is in no error, whatever it is.
+  assert_eq(database([("DB_POOL", "s3cret")]), "DB_POOL: expected an Int")
+  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "s3cret,")]), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")
+  let file: Result[Database, json.Error] = config.from_file("db.json", "{\"url\": \"s3cret\" \"pool\": 1}", Nil)
+  assert_eq(why(file), "db.json: 1:18: expected ',' or '}'")
+  let typed: Result[Database, json.Error] = config.from_file("db.toml", "url = \"u\"\npool = \"s3cret\"", Nil)
+  assert_eq(why(typed), "pool: expected an Int, in db.toml")
+}
+
 test "a variable that two fields could mean is an error" {
   let read: Result[Either, json.Error] = config.from([("DB_URL", "db://x")])
   assert_eq(why(read), "DB_URL: may be the field `db_url` or `db.url`: name one of them otherwise")

@@ -4924,6 +4924,14 @@ pub fn main() with Env, Stdio {
   does not fit, not all of them.
 - **A secret is a `Secret` from the start**: `db_password: Secret[String]` in a type
   that derives `FromJson`. The settings then cannot be printed or sent.
+- **Two variables that differ only in their case** (`PORT` and `port`) are one
+  setting, and an error: which of them is read is not left to the order of the
+  environment. **A list with nothing between two commas, or after the last**
+  (`HOSTS=a,`) is an error (`HOSTS[1]: is empty`), where an item that is `""` would be
+  one of an allow-list. A number or a `Bool` is read without the spaces and the line's
+  end around it (a value from a file of secrets ends with one), and what is nearly one
+  is not guessed at: `yes`, `1` and `TRUE` are not a `Bool`, nor `0x1F`, `08` and
+  `1e3` an `Int`, and a variable set to nothing is not a number.
 - **A list is the items between commas**: `hosts: List[String]` reads `HOSTS=a, b` as
   two, and `HOSTS=` as none. The field says so, not the variable: `greeting: String`
   reads `GREETING=hello, world` as it is.

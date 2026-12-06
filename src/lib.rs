@@ -14,6 +14,8 @@ pub mod caps;
 pub mod codegen;
 pub mod compat;
 #[cfg(feature = "runner")]
+pub mod counterfactual;
+#[cfg(feature = "runner")]
 pub mod db;
 #[cfg(feature = "runner")]
 pub mod dbcheck;

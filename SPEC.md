@@ -2630,6 +2630,10 @@ pub fn main() with Net, Spawn, Stdio {
   line break is left out, so that what a program puts in a value cannot become a second
   header. `http.render(res)` is the bytes sent, and `http.parse(text)` reads a request written
   as text.
+  - **A status that has no body is sent without one**: for 1xx, 204, 205 and 304 the
+    response's body and `Content-Length` are left out, whatever the program gave. What
+    reads such a response takes the bytes after its head for the next response, so a
+    body there could be read as one.
 - **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
   of what comes back (§10.6). It is a value in a package that the server and what calls
   it share (`examples/api`):
@@ -2678,9 +2682,12 @@ pub fn main() with Net, Spawn, Stdio {
     is that endpoint's, and `.response()` is the answer. The handlers may differ in
     their capabilities; the function that chains them has them all.
   - What comes back is `Res` as JSON, with the status 200, or the one the endpoint
-    says: `http.post("/todos").status(201)`. It is one of a success (200 to 299; a
-    contract of `status`). With 204 nothing is sent back, whatever `Res` is: it is for
-    an endpoint that gives `()`.
+    says: `http.post("/todos").status(201)`. It is one of a success that has a body
+    (200 to 299 but 204 and 205; a contract of `status`).
+  - **204, "no content"**, is `.no_content()`, which only an endpoint that gives `()`
+    has: `http.delete("/todos/:id").no_content()`. Nothing is sent back, and no
+    handler's answer can be dropped, because there is none. (An endpoint that gives
+    `()` without it answers 200 with `null`.)
   - Every other answer is a problem as RFC 9457 writes one, `application/problem+json`:
     `{"title": "Not Found", "status": 404, "detail": "there is no todo 9"}`. The
     `title` is the status's own words and the `detail` is the message; `type` is left
@@ -2731,7 +2738,7 @@ pub fn main() with Net, Spawn, Stdio {
     that is not an `Option` is a `:name`, and a path with `:name` parts has one.
   - **Its method and path are read from its body**, which is `http.get("/path")` (or
     `post`, `put`, `patch`, `delete`) with the path written out, then `.status(201)`
-    if it has one, and no more. The
+    or `.no_content()` if it has one, and no more. The
     program is not run; an endpoint written another way is an error that names it.
   - **A type is described as its `Json` impl reads and writes it**:
 

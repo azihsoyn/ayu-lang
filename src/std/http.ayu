@@ -233,13 +233,20 @@ pub struct Endpoint[Req, Res] {
 
 impl[Req, Res] Endpoint[Req, Res] {
   // The endpoint with another status for what it gives than 200:
-  // `http.post("/todos").status(201)`. With 204 ("no content") nothing is
-  // sent back, whatever `Res` is: it is for an endpoint that gives `()`.
+  // `http.post("/todos").status(201)`. It is one of a success that has a
+  // body: not 204 nor 205, which have none (`no_content`).
   pub fn status(self, status: Int) -> Endpoint[Req, Res]
-    requires 200 <= status && status < 300
+    requires 200 <= status && status < 300 && status != 204 && status != 205
   {
     Endpoint { method: self.method, path: self.path, status: status }
   }
+}
+
+impl[Req] Endpoint[Req, ()] {
+  // The endpoint with the status 204, "no content": nothing is sent back.
+  // Only an endpoint that gives `()` has it, so no handler's answer is
+  // dropped: `http.delete("/todos/:id").no_content()`.
+  pub fn no_content(self) -> Endpoint[Req, ()] = Endpoint { method: self.method, path: self.path, status: 204 }
 }
 
 pub fn get[Req: Sent, Res: json.Json](path: String) -> Endpoint[Req, Res] = Endpoint { method: "GET", path: path, status: 200 }
@@ -627,7 +634,10 @@ fn length_of(s: String) -> Int {
 }
 
 // The response as it is sent. A header whose name or value holds a line
-// break is left out: it would be read as two.
+// break is left out: it would be read as two. A response whose status has
+// no body (`has_no_body`) is sent without the one it was given, and without
+// a `Content-Length`: what reads it takes the next bytes for the next
+// response, whatever the length says.
 pub fn render(res: Response) -> Bytes {
   var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"]
   for h in res.headers {
@@ -637,9 +647,15 @@ pub fn render(res: Response) -> Bytes {
       lines = lines.append("${name}: ${value}")
     }
   }
+  if has_no_body(res.status) {
+    return (lines.append("Connection: close").join("\r\n") + "\r\n\r\n").to_bytes()
+  }
   lines = lines.append("Content-Length: ${res.body.len()}").append("Connection: close")
   (lines.join("\r\n") + "\r\n\r\n").to_bytes().concat(res.body)
 }
+
+// The statuses that HTTP gives no body: 1xx, 204, 205 and 304.
+fn has_no_body(status: Int) -> Bool = status < 200 || status == 204 || status == 205 || status == 304
 
 fn has_break(s: String) -> Bool = s.contains("\r") || s.contains("\n")
 

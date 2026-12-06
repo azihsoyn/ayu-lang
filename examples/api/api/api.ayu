@@ -42,4 +42,4 @@ pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos
 pub fn rename_todo() -> http.Endpoint[(http.Path[TodoAt], http.Body[NewTodo]), Todo] = http.put("/todos/:id")
 
 // (A 204, "no content": nothing comes back.)
-pub fn remove_todo() -> http.Endpoint[http.Path[TodoAt], ()] = http.delete("/todos/:id").status(204)
+pub fn remove_todo() -> http.Endpoint[http.Path[TodoAt], ()] = http.delete("/todos/:id").no_content()

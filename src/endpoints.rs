@@ -126,8 +126,15 @@ fn method_and_path(f: &FnDecl) -> Result<(&'static str, String, i64), CompileErr
             ],
         ) = (name.as_str(), &args[..])
         && (200..300).contains(n)
+        && ![204, 205].contains(n)
     {
         status = *n;
+        made = of;
+    } else if let ExprKind::Method(of, name, args) = &body.kind
+        && name == "no_content"
+        && args.is_empty()
+    {
+        status = 204;
         made = of;
     }
     if let ExprKind::Call(name, args) = &made.kind {
@@ -148,7 +155,7 @@ fn method_and_path(f: &FnDecl) -> Result<(&'static str, String, i64), CompileErr
     Err(CompileError::new(
         body.span,
         format!(
-            "the endpoint '{}' is to be `http.get(\"/path\")` (or `post`, `put`, `patch`, `delete`) with the path written out, then `.status(201)` if it is not 200, and no more: its method and path are read here, without running the program",
+            "the endpoint '{}' is to be `http.get(\"/path\")` (or `post`, `put`, `patch`, `delete`) with the path written out, then `.status(201)` or `.no_content()` if it is not 200, and no more: its method and path are read here, without running the program",
             own(&f.name)
         ),
     ))
@@ -596,7 +603,23 @@ mod tests {
         );
         assert!(out.contains("\"name\": \"made\",\"package\": \"\",\"method\": \"POST\",\"path\": \"/x\",\"params\": [],\"request\": {\"path\": null, \"query\": null, \"body\": null},\"status\": 201,"), "{out}");
         assert!(out.contains("\"status\": 200,"), "{out}");
-        // A status that is not a success's is not an endpoint's to give.
+        assert!(
+            flat("import \"std/http\"\nfn gone() -> http.Endpoint[(), ()] = http.delete(\"/x\").no_content()\npub fn main() {}")
+                .contains("\"status\": 204,")
+        );
+        // A status that is not a success's is not an endpoint's to give; nor
+        // is 204 by `status`, which would drop what the handler gives.
+        for status in [404, 204] {
+            let src = format!(
+                "import \"std/http\"\nfn bad() -> http.Endpoint[(), Int] = http.get(\"/x\").status({status})\npub fn main() {{}}"
+            );
+            assert!(
+                list(&src)
+                    .unwrap_err()
+                    .message
+                    .starts_with("the endpoint 'bad' is to be")
+            );
+        }
         let e = list(
             "import \"std/http\"\nfn bad() -> http.Endpoint[(), Int] = http.get(\"/x\").status(404)\npub fn main() {}",
         )

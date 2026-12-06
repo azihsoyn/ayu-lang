@@ -125,6 +125,11 @@ test "a body that is not text" {
   assert_eq(sum(req).status, 422)
 }
 
+test "a status without a body is sent without one" {
+  let sent = http.render(http.text(204, "dropped").header("X-Trace", "1"))
+  assert_eq(sent.decode_utf8().unwrap_or(""), "HTTP/1.1 204 No Content\r\nContent-Type: text/plain; charset=utf-8\r\nX-Trace: 1\r\nConnection: close\r\n\r\n")
+}
+
 test "what is sent, and what is read" {
   let sent = http.render(http.text(200, "鮎\n").header("X-Trace", "a\r\nSet-Cookie: x"))
   assert_eq(sent.decode_utf8().unwrap_or(""), "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: 4\r\nConnection: close\r\n\r\n鮎\n")

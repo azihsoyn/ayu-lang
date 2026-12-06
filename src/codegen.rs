@@ -2419,23 +2419,63 @@ impl Ctx<'_> {
         if let Some(r) = self.replay {
             s.local_get(ch).call(r.lock);
         }
-        s.block(BlockType::Empty).loop_(BlockType::Empty);
-        s.local_get(ch)
-            .i32_const(0)
-            .i32_const(1)
-            .i32_atomic_rmw_cmpxchg(mem(CHAN_LOCK, 2))
-            .i32_eqz()
-            .br_if(1);
-        s.local_get(ch).i32_const(1).i64_const(JOIN_WAIT_NS);
-        emit_wait(s, self.sched, CHAN_LOCK, false, WaitFor::Lock);
-        s.drop().br(0);
-        s.end().end();
+        s.block(BlockType::Empty);
+        if self.sched.is_none() {
+            // Free to held, the usual case, without a waiter to wake later.
+            s.local_get(ch)
+                .i32_const(0)
+                .i32_const(1)
+                .i32_atomic_rmw_cmpxchg(mem(CHAN_LOCK, 2))
+                .i32_eqz()
+                .br_if(0);
+            // Held: mark it as waited for (2), which `unlock` reads. Whoever
+            // takes it this way leaves the mark, as others may still wait.
+            s.loop_(BlockType::Empty);
+            s.local_get(ch)
+                .i32_const(2)
+                .i32_atomic_rmw_xchg(mem(CHAN_LOCK, 2))
+                .i32_eqz()
+                .br_if(1);
+            s.local_get(ch).i32_const(2).i64_const(JOIN_WAIT_NS);
+            emit_wait(s, None, CHAN_LOCK, false, WaitFor::Lock);
+            s.drop().br(0);
+            s.end();
+        } else {
+            s.loop_(BlockType::Empty);
+            s.local_get(ch)
+                .i32_const(0)
+                .i32_const(1)
+                .i32_atomic_rmw_cmpxchg(mem(CHAN_LOCK, 2))
+                .i32_eqz()
+                .br_if(1);
+            s.local_get(ch).i32_const(1).i64_const(JOIN_WAIT_NS);
+            emit_wait(s, self.sched, CHAN_LOCK, false, WaitFor::Lock);
+            s.drop().br(0);
+            s.end();
+        }
+        s.end();
         if let Some(r) = self.replay {
             s.local_get(ch).call(r.locked);
         }
     }
 
+    /// Frees the lock of the channel in local `ch`, and wakes a thread that
+    /// waits for it if `lock` marked one. Under the deterministic scheduler
+    /// every unlock tells the scheduler, which may switch threads there.
     fn unlock(&self, s: &mut InstructionSink<'_>, ch: u32) {
+        if self.sched.is_none() {
+            s.local_get(ch)
+                .i32_const(0)
+                .i32_atomic_rmw_xchg(mem(CHAN_LOCK, 2))
+                .i32_const(2)
+                .i32_eq();
+            s.if_(BlockType::Empty);
+            s.local_get(ch).i32_const(1);
+            emit_notify(s, None, CHAN_LOCK);
+            s.drop();
+            s.end();
+            return;
+        }
         s.local_get(ch)
             .i32_const(0)
             .i32_atomic_store(mem(CHAN_LOCK, 2));

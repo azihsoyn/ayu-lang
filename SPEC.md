@@ -1693,7 +1693,10 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   [16] received | [24] sent | [32..] slots`. The two 64-bit counters only grow, so a
   waiter sleeps with `memory.atomic.wait64` until the counter it watches changes. An
   unbuffered channel has one slot, and its `send` also waits until the receive count
-  passes its own value.
+  passes its own value. The lock is 0 when free, 1 when held and 2 when held and a thread
+  sleeps for it, so freeing it wakes a thread (`memory.atomic.notify`) only when one
+  sleeps. Under the deterministic scheduler every unlock still goes to the scheduler,
+  which may switch threads there.
 - **Ending a run.** The called function, being a school, waits for its tasks. Tasks left
   behind by a failure that unwound their school are stopped when the call ends, and a trap
   in any thread stops every thread. `ayu run` stops threads with Wasmtime's epoch

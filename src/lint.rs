@@ -9,6 +9,7 @@
 //! | L0005 | unused-capability | a capability in `with` the body never uses    | drop it from `with` |
 //! | L0006 | n-plus-one        | a `Net` call for each element of a collection |                     |
 //! | L0007 | quadratic-loop    | linear work repeated in a loop                |                     |
+//! | L0008 | http-no-body      | a body for a status that HTTP gives none      |                     |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -74,7 +75,11 @@ pub const QUADRATIC_LOOP: Rule = Rule {
     code: "L0007",
     name: "quadratic_loop",
 };
-pub const RULES: [Rule; 7] = [
+pub const HTTP_NO_BODY: Rule = Rule {
+    code: "L0008",
+    name: "http_no_body",
+};
+pub const RULES: [Rule; 8] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -82,6 +87,7 @@ pub const RULES: [Rule; 7] = [
     UNUSED_CAPABILITY,
     N_PLUS_ONE,
     QUADRATIC_LOOP,
+    HTTP_NO_BODY,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -162,6 +168,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
             continue;
         }
         cx.performance(f, &f.body, Loop::None, &mut out);
+        cx.http(f, &mut out);
         if f.closure {
             continue;
         }
@@ -582,6 +589,33 @@ impl Cx<'_> {
     }
 
     /// Private functions that no other function calls.
+    /// `http-no-body`: what `std/http` is asked to send against HTTP. A
+    /// response made with a body for a status that has none (the body is not
+    /// sent), and one marked `as_is()` (it is, whatever HTTP says). A
+    /// response that is both has both findings.
+    fn http(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        each(&f.body, &mut |e| {
+            let TExprKind::Call(Callee::Func(gi), args) = &e.kind else {
+                return;
+            };
+            let message = match base(&self.prog.funcs[*gi].name) {
+                "std/http:Response.as_is" => "`as_is()` sends the response as it is given, even with a body that HTTP gives its status none (RFC 9110): what reads it may take the body for the next response. If the server must answer so, keep it with `@allow(http_no_body)` and say why".to_string(),
+                name @ ("std/http.text" | "std/http.html" | "std/http.json" | "std/http.bytes") => {
+                    let Some(TExprKind::Int(status)) = args.first().map(|a| &a.kind) else {
+                        return;
+                    };
+                    if !(*status < 200 || [204, 205, 304].contains(status)) {
+                        return;
+                    }
+                    let made = name.rsplit('.').next().unwrap_or(name);
+                    format!("a {status} has no body in HTTP (RFC 9110), so the one given to `http.{made}` is not sent (unless the response is marked `as_is()`); make the response with `http.empty({status})`")
+                }
+                _ => return,
+            };
+            out.extend(self.finding(f, HTTP_NO_BODY, e.span, message, None));
+        });
+    }
+
     fn unused_functions(&self, out: &mut Vec<Finding>) {
         let mut called = BTreeSet::new();
         for (fi, f) in self.prog.funcs.iter().enumerate() {

@@ -43,6 +43,8 @@ pub struct Response {
   status: Int
   headers: List[(String, String)]
   body: Bytes
+  // Whether it is sent as it is given, even against HTTP: see `as_is`.
+  as_is: Bool
 }
 
 // Which of a list of patterns a request matched: see `Request.route`.
@@ -59,28 +61,34 @@ pub struct Route {
 
 // A response with a body of plain text.
 pub fn text(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")], body: body.to_bytes() }
+  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")], body: body.to_bytes(), as_is: false }
 
 // A response with a body of HTML.
 pub fn html(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")], body: body.to_bytes() }
+  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")], body: body.to_bytes(), as_is: false }
 
 // A response whose body is `x` as JSON.
 pub fn json[T: json.Json](status: Int, x: T) -> Response =
-  Response { status: status, headers: [("Content-Type", "application/json")], body: json.write_bytes(x) }
+  Response { status: status, headers: [("Content-Type", "application/json")], body: json.write_bytes(x), as_is: false }
 
 // A response whose body is those bytes, of that type: `http.bytes(200,
 // "image/png", picture)`.
 pub fn bytes(status: Int, content_type: String, body: Bytes) -> Response =
-  Response { status: status, headers: [("Content-Type", content_type)], body: body }
+  Response { status: status, headers: [("Content-Type", content_type)], body: body, as_is: false }
 
 // A response without a body: `http.empty(204)`.
-pub fn empty(status: Int) -> Response = Response { status: status, headers: Nil, body: Bytes.new() }
+pub fn empty(status: Int) -> Response = Response { status: status, headers: Nil, body: Bytes.new(), as_is: false }
 
 impl Response {
   // The response with one more header.
   pub fn header(self, name: String, value: String) -> Response =
-    Response { status: self.status, headers: self.headers.append((name, value)), body: self.body }
+    Response { status: self.status, headers: self.headers.append((name, value)), body: self.body, as_is: self.as_is }
+
+  // The response, to be sent as it is given even where HTTP says otherwise:
+  // with its body, though its status has none (a 204, say). It is for a
+  // server that must answer as another one did; what reads such a response
+  // may take the body for the next response. `ayu lint` reports each use.
+  pub fn as_is(self) -> Response = Response { status: self.status, headers: self.headers, body: self.body, as_is: true }
 
   // The body as text, if it is UTF-8: what a test compares.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
@@ -431,6 +439,7 @@ fn failure_of(e: Error) -> Response =
     status: e.status,
     headers: [("Content-Type", "application/problem+json")],
     body: json.write_bytes(Problem { title: reason(e.status), status: e.status, detail: e.message }),
+    as_is: false,
   }
 
 // How many names a query may have: one of more is refused, not read.
@@ -637,7 +646,7 @@ fn length_of(s: String) -> Int {
 // break is left out: it would be read as two. A response whose status has
 // no body (`has_no_body`) is sent without the one it was given, and without
 // a `Content-Length`: what reads it takes the next bytes for the next
-// response, whatever the length says.
+// response, whatever the length says. (`as_is` says otherwise.)
 pub fn render(res: Response) -> Bytes {
   var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"]
   for h in res.headers {
@@ -647,7 +656,7 @@ pub fn render(res: Response) -> Bytes {
       lines = lines.append("${name}: ${value}")
     }
   }
-  if has_no_body(res.status) {
+  if has_no_body(res.status) && !res.as_is {
     return (lines.append("Connection: close").join("\r\n") + "\r\n\r\n").to_bytes()
   }
   lines = lines.append("Content-Length: ${res.body.len()}").append("Connection: close")

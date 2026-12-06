@@ -1771,6 +1771,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   | L0005 | `unused-capability` | a capability in `with` that the body never uses | drop it from `with` |
   | L0006 | `n-plus-one` | a call that uses `Net`, made for each element of a collection | |
   | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or `s = s + ...` on a `String` | |
+  | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
@@ -2633,7 +2634,12 @@ pub fn main() with Net, Spawn, Stdio {
   - **A status that has no body is sent without one**: for 1xx, 204, 205 and 304 the
     response's body and `Content-Length` are left out, whatever the program gave. What
     reads such a response takes the bytes after its head for the next response, so a
-    body there could be read as one.
+    body there could be read as one. (Go's `net/http` does the same.)
+  - **`res.as_is()`** is the way out, for a server that must answer as another one
+    did: the response is sent as it is given, body and all.
+  - **`ayu lint` reports both** (`http-no-body`, §12.3): a body given to a status
+    that is written out and has none (`http.text(204, "gone")`: use `http.empty(204)`),
+    and each `as_is()`, which stays only with an `@allow(http_no_body)` that says why.
 - **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
   of what comes back (§10.6). It is a value in a package that the server and what calls
   it share (`examples/api`):

@@ -4712,7 +4712,13 @@ fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
   twice, adding to what was written inline.
 - **A date or a time is the text it is written as** (`1979-05-27T07:32:00Z`), after
   it is checked to be one: a `String` field takes it. There is no type for a moment
-  yet.
+  yet. A day that there is not (`2026-02-30`, `2025-02-29`) is an error.
+- **What a file can cost is bounded.** Tables, arrays and inline tables nest at most
+  200 deep, a key of several names (`a.b.c`) and a header (`[a.b.c]`) counting one
+  for each name: deeper is an error, not a stack that runs out. A file is read in time
+  in proportion to its length, however many keys a table has. A whole number that no
+  `Int` holds is an error, in any base, and is not rounded to a `Float`.
+- A byte order mark at the start of a file, as some editors write one, is passed over.
 - Text that is not TOML is reported with its line and column, and never with what is
   written there (a key that is set twice is named; its value is not): settings may
   hold a secret.

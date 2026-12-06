@@ -19,7 +19,8 @@
 
 import "std/json"
 
-// How deep arrays and inline tables may nest.
+// How deep tables, arrays and inline tables may nest, a key of several
+// names (`a.b.c`) being a table in a table.
 fn max_depth() -> Int = 200
 
 // Reads TOML text as a `T`.
@@ -31,30 +32,31 @@ pub fn read[T: json.FromJson](source: String) -> Result[T, json.Error] {
 // Reads TOML text as a `json.Value`: the object its top table is.
 pub fn parse(source: String) -> Result[json.Value, json.Error] {
   let b = source.to_bytes()
-  var doc = Doc { root: json.Object(Nil), headers: Nil, dotted: Nil, sealed: Nil }
+  var doc = no_table()
   // The table that the keys are in: the last header's.
   var table: List[String] = Nil
-  var i = blank(b, 0)?
+  // (A file may start with a byte order mark, as some editors write one.)
+  let start = if byte(b, 0) == 239 && byte(b, 1) == 187 && byte(b, 2) == 191 { 3 } else { 0 }
+  var i = blank(b, start)?
   while i < b.len() {
     if byte(b, i) == 91 {
       let many = byte(b, i + 1) == 91
-      let k = keys(b, spaces(b, if many { i + 2 } else { i + 1 }))?
+      let k = keys(b, spaces(b, if many { i + 2 } else { i + 1 }), 0)?
       if byte(b, k.next) != 93 || (many && byte(b, k.next + 1) != 93) {
         return syntax(b, k.next, if many { "expected ']]'" } else { "expected ']'" })
       }
-      let opened = if many { open_list(doc, k.names) } else { open(doc, k.names) }
-      doc = match opened {
+      doc = match open_in(doc, Nil, k.names, many) {
         Ok(d) => d
         Err(what) => return syntax(b, i, what)
       }
       table = k.names
       i = line_end(b, if many { k.next + 2 } else { k.next + 1 })?
     } else {
-      let k = keys(b, i)?
+      let k = keys(b, i, table.len())?
       if byte(b, k.next) != 61 {
         return syntax(b, k.next, "expected '='")
       }
-      let v = value(b, spaces(b, k.next + 1), 0)?
+      let v = value(b, spaces(b, k.next + 1), table.len() + k.names.len() - 1)?
       doc = match put(doc, table, k.names, v.value) {
         Ok(d) => d
         Err(what) => return syntax(b, i, what)
@@ -63,178 +65,134 @@ pub fn parse(source: String) -> Result[json.Value, json.Error] {
     }
     i = blank(b, i)?
   }
-  Ok(doc.root)
+  Ok(finished_table(doc))
 }
 
 // ------------------------------------------------------------ the tables
 
-// What has been read, and what may still be added to.
-struct Doc {
-  root: json.Value
-  // The tables that a header names, those that a dotted key made, and the
-  // tables and arrays written inline, each by its path (`key`).
-  headers: List[String]
-  dotted: List[String]
-  sealed: List[String]
+// A table as it is read: what each of its keys is, and the keys in the
+// order they were written (the last first). Finding a key takes time in the
+// logarithm of how many there are, so a file of many keys is read in time
+// in proportion to its length.
+struct Table {
+  at: Map[String, Node]
+  order: List[String]
 }
 
-// A path as one text.
-fn key(path: List[String]) -> String = path.join("\0")
-
-// A path as an error writes it.
-fn named(path: List[String]) -> String = path.join(".")
-
-fn has(set: List[String], k: String) -> Bool = set.find(fn(s: String) -> Bool { s == k }).is_some()
-
-// What is at `path`. In an array of tables it is in the last one.
-fn lookup(v: json.Value, path: List[String]) -> Option[json.Value] = match path {
-  Nil => Some(v)
-  Cons(name, rest) => match v {
-    json.Object(fields) => match fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }) {
-      Some(f) => lookup(f.1, rest)
-      None => None
-    }
-    json.Array(items) => match items.reverse() {
-      Cons(last, _) => lookup(last, path)
-      Nil => None
-    }
-    _ => None
-  }
+// What a key is.
+enum Node {
+  // A value. A table or an array written inline is one: nothing is added
+  // to it afterwards.
+  Value(json.Value)
+  // A table, and how it came to be: on the way to another (`[a.b]` makes
+  // `a`), by its header, or by a dotted key.
+  Under(Table, Made)
+  // An array of tables, the last first: `[[a]]` adds one, and what is
+  // written then is in it.
+  Each(List[Table])
 }
 
-// `v` with `new` at `path`, and tables on the way where there are none.
-fn placed(v: json.Value, path: List[String], new: json.Value) -> json.Value = match path {
-  Nil => new
-  Cons(name, rest) => match v {
-    json.Object(fields) => if fields.find(fn(f: (String, json.Value)) -> Bool { f.0 == name }).is_some() {
-      json.Object(fields.map(fn(f: (String, json.Value)) -> (String, json.Value) {
-        if f.0 == name { (f.0, placed(f.1, rest, new)) } else { f }
-      }))
-    } else {
-      json.Object(fields.append((name, placed(json.Object(Nil), rest, new))))
+enum Made {
+  OnTheWay
+  ByHeader
+  ByDottedKey
+}
+
+fn no_table() -> Table = Table { at: Map.new(), order: Nil }
+
+fn having(t: Table, name: String, node: Node) -> Table =
+  Table { at: t.at.insert(name, node), order: if t.at.get(name).is_some() { t.order } else { Cons(name, t.order) } }
+
+// The table as the value it is.
+fn finished_table(t: Table) -> json.Value =
+  json.Object(t.order.reverse().map(fn(name: String) -> (String, json.Value) {
+    let v = match t.at.get(name) {
+      Some(Value(v)) => v
+      Some(Under(inner, _)) => finished_table(inner)
+      Some(Each(tables)) => json.Array(tables.reverse().map(finished_table))
+      None => json.Null
     }
-    json.Array(items) => match items.reverse() {
-      Cons(last, before) => json.Array(Cons(placed(last, path, new), before).reverse())
-      Nil => v
-    }
-    _ => v
+    (name, v)
+  }))
+
+// A path as an error writes it; `path` has its last name first.
+fn named(path: List[String]) -> String = path.reverse().join(".")
+
+fn is_inline(v: json.Value) -> Bool = match v {
+  json.Array(_) => true
+  json.Object(_) => true
+  _ => false
+}
+
+fn inline_error[T](path: List[String]) -> Result[T, String] =
+  Err("`${named(path)}` is written inline, and nothing is added to it afterwards")
+
+// `t` with what `change` makes of the table at `path` in it, the table of
+// a header: in an array of tables it is the last one.
+fn within(t: Table, path: List[String], change: fn(Table) -> Result[Table, String]) -> Result[Table, String] = match path {
+  Nil => change(t)
+  Cons(name, rest) => match t.at.get(name) {
+    Some(Under(inner, made)) => Ok(having(t, name, Under(within(inner, rest, change)?, made)))
+    Some(Each(Cons(last, before))) => Ok(having(t, name, Each(Cons(within(last, rest, change)?, before))))
+    _ => Err("`${name}` is not a table")
   }
 }
 
 // `key = value` in the table `table`: the names of a dotted key but the last
 // are tables.
-fn put(doc: Doc, table: List[String], names: List[String], v: json.Value) -> Result[Doc, String] {
-  var d = doc
-  var path = table
-  var rest = names
-  while true {
-    match rest {
-      Nil => return Err("expected a key")
-      Cons(name, more) => {
-        path = path.append(name)
-        let k = key(path)
-        if more == Nil {
-          if lookup(d.root, path).is_some() {
-            return Err("`${named(path)}` is set twice")
-          }
-          let inline = match v {
-            json.Array(_) => true
-            json.Object(_) => true
-            _ => false
-          }
-          return Ok(Doc {
-            root: placed(d.root, path, v),
-            headers: d.headers,
-            dotted: d.dotted,
-            sealed: if inline { Cons(k, d.sealed) } else { d.sealed },
-          })
-        }
-        if has(d.sealed, k) {
-          return Err("`${named(path)}` is written inline, and nothing is added to it afterwards")
-        }
-        if has(d.headers, k) {
-          return Err("`${named(path)}` has a header: its keys are written under it")
-        }
-        match lookup(d.root, path) {
-          None => d = Doc { root: placed(d.root, path, json.Object(Nil)), headers: d.headers, dotted: Cons(k, d.dotted), sealed: d.sealed }
-          Some(json.Object(_)) => if !has(d.dotted, k) {
-            d = Doc { root: d.root, headers: d.headers, dotted: Cons(k, d.dotted), sealed: d.sealed }
-          }
-          Some(_) => return Err("`${named(path)}` is not a table")
-        }
-        rest = more
+fn put(root: Table, table: List[String], names: List[String], v: json.Value) -> Result[Table, String] =
+  within(root, table, fn(t: Table) -> Result[Table, String] { set(t, table.reverse(), names, v) })
+
+// `names = v` in `t`, which is at `path` (its last name first).
+fn set(t: Table, path: List[String], names: List[String], v: json.Value) -> Result[Table, String] = match names {
+  Nil => Err("expected a key")
+  Cons(name, Nil) => if t.at.get(name).is_some() {
+    Err("`${named(Cons(name, path))}` is set twice")
+  } else {
+    Ok(having(t, name, Value(v)))
+  }
+  Cons(name, more) => {
+    let here = Cons(name, path)
+    let inner = match t.at.get(name) {
+      None => no_table()
+      Some(Under(_, ByHeader)) => return Err("`${named(here)}` has a header: its keys are written under it")
+      Some(Under(inner, _)) => inner
+      Some(Value(found)) => return if is_inline(found) { inline_error(here) } else { Err("`${named(here)}` is not a table") }
+      Some(Each(_)) => return Err("`${named(here)}` is not a table")
+    }
+    Ok(having(t, name, Under(set(inner, here, more, v)?, ByDottedKey)))
+  }
+}
+
+// The header `[names]` (`many` for `[[names]]`) in `t`, which is at `path`.
+// Its names but the last are tables, or not there yet.
+fn open_in(t: Table, path: List[String], names: List[String], many: Bool) -> Result[Table, String] = match names {
+  Nil => Err("expected a key")
+  Cons(name, Nil) => {
+    let here = Cons(name, path)
+    let whole = named(here)
+    let node = match t.at.get(name) {
+      Some(Value(found)) if is_inline(found) => return inline_error(here)
+      None => if many { Each([no_table()]) } else { Under(no_table(), ByHeader) }
+      Some(Each(tables)) => if many { Each(Cons(no_table(), tables)) } else {
+        return Err("`${whole}` is an array of tables: its header is `[[${whole}]]`")
       }
+      Some(Under(inner, OnTheWay)) => if many { return Err("`${whole}` is not an array of tables") } else { Under(inner, ByHeader) }
+      Some(Under(_, _)) => return Err(if many { "`${whole}` is a table, not an array of tables" } else { "the table `${whole}` is written twice" })
+      Some(Value(_)) => return Err(if many { "`${whole}` is not an array of tables" } else { "`${whole}` is not a table" })
+    }
+    Ok(having(t, name, node))
+  }
+  Cons(name, more) => {
+    let here = Cons(name, path)
+    match t.at.get(name) {
+      None => Ok(having(t, name, Under(open_in(no_table(), here, more, many)?, OnTheWay)))
+      Some(Under(inner, made)) => Ok(having(t, name, Under(open_in(inner, here, more, many)?, made)))
+      Some(Each(Cons(last, before))) => Ok(having(t, name, Each(Cons(open_in(last, here, more, many)?, before))))
+      Some(Value(found)) if is_inline(found) => inline_error(here)
+      _ => Err("`${named(here)}` is not a table")
     }
   }
-  Err("expected a key")
-}
-
-// What a header's names but the last must be: tables, or not there yet.
-fn parents(doc: Doc, names: List[String]) -> Result[(), String] {
-  var path: List[String] = Nil
-  var rest = names
-  while true {
-    match rest {
-      Nil => return Ok(())
-      Cons(name, more) => {
-        if more == Nil {
-          return Ok(())
-        }
-        path = path.append(name)
-        if has(doc.sealed, key(path)) {
-          return Err("`${named(path)}` is written inline, and nothing is added to it afterwards")
-        }
-        match lookup(doc.root, path) {
-          None => {}
-          Some(json.Object(_)) => {}
-          Some(json.Array(_)) => {}
-          Some(_) => return Err("`${named(path)}` is not a table")
-        }
-        rest = more
-      }
-    }
-  }
-  Ok(())
-}
-
-// The header `[names]`.
-fn open(doc: Doc, names: List[String]) -> Result[Doc, String] {
-  parents(doc, names)?
-  let k = key(names)
-  if has(doc.headers, k) || has(doc.dotted, k) {
-    return Err("the table `${named(names)}` is written twice")
-  }
-  if has(doc.sealed, k) {
-    return Err("`${named(names)}` is written inline, and nothing is added to it afterwards")
-  }
-  let root = match lookup(doc.root, names) {
-    None => placed(doc.root, names, json.Object(Nil))
-    Some(json.Object(_)) => doc.root
-    Some(json.Array(_)) => return Err("`${named(names)}` is an array of tables: its header is `[[${named(names)}]]`")
-    Some(_) => return Err("`${named(names)}` is not a table")
-  }
-  Ok(Doc { root: root, headers: Cons(k, doc.headers), dotted: doc.dotted, sealed: doc.sealed })
-}
-
-// The header `[[names]]`: one more table in the array.
-fn open_list(doc: Doc, names: List[String]) -> Result[Doc, String] {
-  parents(doc, names)?
-  let k = key(names)
-  if has(doc.sealed, k) {
-    return Err("`${named(names)}` is written inline, and nothing is added to it afterwards")
-  }
-  if has(doc.headers, k) || has(doc.dotted, k) {
-    return Err("`${named(names)}` is a table, not an array of tables")
-  }
-  let root = match lookup(doc.root, names) {
-    None => placed(doc.root, names, json.Array([json.Object(Nil)]))
-    Some(json.Array(items)) => placed(doc.root, names, json.Array(items.append(json.Object(Nil))))
-    Some(_) => return Err("`${named(names)}` is not an array of tables")
-  }
-  // What was written in the table before is not in this one.
-  let under = k + "\0"
-  let outside = fn(s: String) -> Bool { !s.starts_with(under) }
-  Ok(Doc { root: root, headers: doc.headers.filter(outside), dotted: doc.dotted.filter(outside), sealed: doc.sealed.filter(outside) })
 }
 
 // ---------------------------------------------------------------- the text
@@ -330,11 +288,17 @@ struct Keys {
 }
 
 // A key at `start`: a name, or names with `.` between them. A name is bare
-// (`a-b_1`) or quoted.
-fn keys(b: Bytes, start: Int) -> Result[Keys, json.Error] {
+// (`a-b_1`) or quoted. It is in tables `depth` deep, and each name but the
+// last is one more.
+fn keys(b: Bytes, start: Int, depth: Int) -> Result[Keys, json.Error] {
   var names: List[String] = Nil
+  var count = depth
   var i = start
   while true {
+    count = count + 1
+    if count > max_depth() {
+      return syntax(b, i, "nested deeper than ${max_depth()} levels")
+    }
     let c = byte(b, i)
     if c == 34 {
       let s = basic(b, i + 1, false)?
@@ -619,24 +583,24 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
 // The keys of an inline table, after its `{`: on one line, with no comma
 // after the last.
 fn inline(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
-  var doc = Doc { root: json.Object(Nil), headers: Nil, dotted: Nil, sealed: Nil }
+  var doc = no_table()
   var i = spaces(b, start)
   if byte(b, i) == 125 {
-    return Ok(Parsed { value: doc.root, next: i + 1 })
+    return Ok(Parsed { value: json.Object(Nil), next: i + 1 })
   }
   while true {
-    let k = keys(b, i)?
+    let k = keys(b, i, depth - 1)?
     if byte(b, k.next) != 61 {
       return syntax(b, k.next, "expected '='")
     }
-    let v = value(b, spaces(b, k.next + 1), depth)?
+    let v = value(b, spaces(b, k.next + 1), depth + k.names.len() - 1)?
     doc = match put(doc, Nil, k.names, v.value) {
       Ok(d) => d
       Err(what) => return syntax(b, i, what)
     }
     i = spaces(b, v.next)
     if byte(b, i) == 125 {
-      return Ok(Parsed { value: doc.root, next: i + 1 })
+      return Ok(Parsed { value: finished_table(doc), next: i + 1 })
     }
     if byte(b, i) != 44 {
       return syntax(b, i, "expected ',' or '}'")
@@ -703,12 +667,23 @@ fn decimal(t: Bytes, i: Int, n: Int) -> Int {
   x
 }
 
-// Whether a date is at `i`: `1979-05-27`.
+// Whether a date is at `i`: `1979-05-27`, a day that there is (not
+// `2025-02-29`).
 fn date_at(t: Bytes, i: Int) -> Bool {
+  let year = decimal(t, i, 4)
   let month = decimal(t, i + 5, 2)
   let day = decimal(t, i + 8, 2)
-  decimal(t, i, 4) >= 0 && byte(t, i + 4) == 45 && month >= 1 && month <= 12 && byte(t, i + 7) == 45 && day >= 1 && day <= 31
+  year >= 0 && byte(t, i + 4) == 45 && month >= 1 && month <= 12 && byte(t, i + 7) == 45 && day >= 1 && day <= days_in(year, month)
 }
+
+fn days_in(year: Int, month: Int) -> Int =
+  if month == 2 {
+    if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 }
+  } else if month == 4 || month == 6 || month == 9 || month == 11 {
+    30
+  } else {
+    31
+  }
 
 // Where the time at `i` ends (`07:32:00`, `07:32:00.5`), or -1.
 fn time_at(t: Bytes, i: Int) -> Int {
@@ -839,6 +814,6 @@ fn number(b: Bytes, at: Int, t: Bytes) -> Result[json.Value, json.Error] {
   match json.parse_bytes(plain) {
     Ok(json.Int(n)) => Ok(json.Int(n))
     Ok(json.Float(x)) => if whole { syntax(b, at, "the number is too large for an Int") } else { Ok(json.Float(x)) }
-    _ => syntax(b, at, "the number is too large for a Float")
+    _ => syntax(b, at, if whole { "the number is too large for an Int" } else { "the number is too large for a Float" })
   }
 }

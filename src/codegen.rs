@@ -94,7 +94,7 @@ const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 12] = [
+const STR_HELPERS: [&str; 13] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -107,6 +107,7 @@ const STR_HELPERS: [&str; 12] = [
     "ayu.str_parse_int",
     "ayu.str_byte",
     "ayu.char_to_str",
+    "ayu.str_compare",
 ];
 const STR_CONCAT: u32 = 0;
 const STR_EQ: u32 = 1;
@@ -124,6 +125,7 @@ fn str_op_index(op: StrOp) -> u32 {
         StrOp::ParseInt => 6,
         StrOp::Byte => 7,
         StrOp::FromChar => 8,
+        StrOp::Compare => 9,
     }
 }
 /// In modules with threads, address 0 holds the number of heap bytes handed out.
@@ -685,9 +687,10 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::STRING], Types::STRING),
             add_type(&mut types, &[Types::STRING], Types::BOOL),
             add_type(&mut types, &[Types::STRING], Types::INT),
-            // byte, char_to_str
+            // byte, char_to_str, compare
             add_type(&mut types, &[Types::STRING, Types::INT], Types::INT),
             add_type(&mut types, &[Types::CHAR], Types::STRING),
+            add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let slice = str_base + str_op_index(StrOp::Slice);
@@ -704,6 +707,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             str_parse_function(true, drop_str),
             str_byte_function(drop_str),
             char_to_str_function(alloc_index),
+            str_compare_function(drop_str),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -4255,6 +4259,56 @@ fn str_eq_function(drop_str: Option<u32>) -> Function {
 /// Pushes byte `index` (an i32 on the stack is added to it) of string local `s`.
 fn str_byte(s: &mut InstructionSink<'_>, string: u32) {
     s.local_get(string).i32_add().i32_load8_u(mem(STR_BYTES, 0));
+}
+
+/// `ayu.str_compare(a, b) -> Int`: negative, zero or positive as `a` sorts
+/// before, with or after `b`, byte by byte: the difference of the first
+/// bytes that differ, or of the lengths when one is the start of the other.
+fn str_compare_function(drop_str: Option<u32>) -> Function {
+    let ([a, b], mut l) = Locals::params();
+    let len_a = l.i32();
+    let len_b = l.i32();
+    let shorter = l.i32();
+    let index = l.i32();
+    let result = l.i64();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(a).i32_load(mem(STR_LEN, 2)).local_set(len_a);
+    s.local_get(b).i32_load(mem(STR_LEN, 2)).local_set(len_b);
+    s.local_get(len_a)
+        .local_get(len_b)
+        .local_get(len_a)
+        .local_get(len_b)
+        .i32_lt_u()
+        .select()
+        .local_set(shorter);
+    // The lengths decide, unless a byte differs first.
+    s.local_get(len_a)
+        .i64_extend_i32_u()
+        .local_get(len_b)
+        .i64_extend_i32_u()
+        .i64_sub()
+        .local_set(result);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(index).local_get(shorter).i32_ge_u().br_if(1);
+    s.local_get(index);
+    str_byte(&mut s, a);
+    s.local_get(index);
+    str_byte(&mut s, b);
+    s.i32_ne();
+    s.if_(BlockType::Empty);
+    s.local_get(index);
+    str_byte(&mut s, a);
+    s.local_get(index);
+    str_byte(&mut s, b);
+    s.i32_sub().i64_extend_i32_s().local_set(result);
+    s.br(2);
+    s.end();
+    s.local_get(index).i32_const(1).i32_add().local_set(index);
+    s.br(0).end().end();
+    drop_str_params(&mut s, 2, drop_str);
+    s.local_get(result).end();
+    f
 }
 
 /// `ayu.str_byte(s, i) -> Int`: byte `i` of `s`, or 0 outside it.

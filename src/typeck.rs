@@ -681,6 +681,9 @@ pub enum StrOp {
     Byte,
     /// `(c) -> String`: the character's UTF-8 text.
     FromChar,
+    /// `(a, b) -> Int`: the difference of the first bytes that differ, or of
+    /// the lengths when one is the start of the other (prelude only).
+    Compare,
 }
 
 #[derive(Debug)]

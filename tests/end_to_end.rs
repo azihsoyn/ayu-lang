@@ -3089,6 +3089,70 @@ pub fn parts(k: Int) -> Int {
 }
 
 #[test]
+fn strings_compare_by_bytes() {
+    // `compare` is a runtime helper; `slow` is the same rule written with
+    // the bytes of the strings, and must agree on every pair.
+    let src = r#"
+fn slow(a: String, b: String) -> Int {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  var i = 0
+  var out = 0
+  while out == 0 && i < x.len() && i < y.len() {
+    out = x.at(i) - y.at(i)
+    i = i + 1
+  }
+  if out != 0 { out } else { x.len() - y.len() }
+}
+
+fn samples() -> List[String] =
+  ["", "a", "b", "ab", "abc", "abd", "abcd", "B", "é", "e", "鮎", "魚", "鮎の塩焼き", "a b", "a,b", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzy"]
+
+pub fn agree() -> Int {
+  var same = 0
+  for a in samples() {
+    for b in samples() {
+      if a.compare(b) == slow(a, b) && (a < b) == (slow(a, b) < 0) && (a == b) == (slow(a, b) == 0) {
+        same = same + 1
+      }
+    }
+  }
+  same
+}
+
+pub fn main() with Stdio {
+  print("b".compare("a"))
+  print("abc".compare("abd"))
+  print("abc".compare("ab"))
+  print("".compare("a"))
+  print("same".compare("same"))
+  print("é".compare("e"))
+  print(samples().fold("", fn(m: String, s: String) -> String { if s > m { s } else { m } }))
+  var m: Map[String, Int] = Map.new()
+  for s in samples() {
+    m = m.insert(s, s.len())
+  }
+  print(m.keys().join("|"))
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "1",
+            "-1",
+            "1",
+            "-1",
+            "0",
+            "94",
+            "鮎の塩焼き",
+            "|B|a|a b|a,b|ab|abc|abcd|abd|b|e|zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzy|zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz|é|魚|鮎|鮎の塩焼き",
+        ]
+    );
+    assert_eq!(call(src, "agree", &[]), Some(17 * 17));
+}
+
+#[test]
 fn the_prelude_is_compiled_only_when_used() {
     let names = |src: &str| -> Vec<String> {
         ayu::check(src)

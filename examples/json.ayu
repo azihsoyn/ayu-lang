@@ -244,7 +244,7 @@ test "personal data and secrets" {
   assert_eq(customer.email.expose(), "a@example.com")
   // An error does not say what was found in them: it may be logged.
   let bad: Result[Login, json.Error] = json.read("{\"email\": \"a@example.com\", \"password\": 12345}")
-  assert_eq(bad.map(fn(l: Login) -> Int { l.password.expose().len() }), Err(json.Error { path: "password", message: "expected a String" }))
+  assert_eq(bad.map(fn(l: Login) -> Int { l.email.expose().len() + l.password.expose().len() }), Err(json.Error { path: "password", message: "expected a String" }))
 }
 
 // A program's own types do not get in the package's way, whatever their

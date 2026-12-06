@@ -7142,7 +7142,7 @@ fn a_server_turns_away_connections_beyond_its_limit() {
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
         };
-        conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             .unwrap();
         conn
     };
@@ -7167,6 +7167,108 @@ fn a_server_turns_away_connections_beyond_its_limit() {
     std::thread::sleep(std::time::Duration::from_millis(150));
     let third = answer(ask());
     assert!(third.starts_with("HTTP/1.1 200 OK\r\n"), "{third}");
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("stopped"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A connection carries its requests one after another, those sent ahead of
+/// their responses too, and is closed when asked, and when it is idle.
+#[test]
+fn a_connection_carries_more_than_one_request() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("ayu-keep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let port = 18737;
+    let server = dir.join("server.ayu");
+    std::fs::write(
+        &server,
+        format!(
+            "import \"std/http\"\n\
+             fn app(req: http.Request) -> http.Response = http.text(200, \"${{req.method}} ${{req.path}} ${{req.body.len()}}\\n\")\n\
+             pub fn main() with Net, Spawn, Stdio {{\n  match http.server().on(\"127.0.0.1\", {port}).idle_timeout_ms(1500).stop_after(4).run(app) {{\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", server.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // What comes back for requests sent in pieces, each after a wait, up to
+    // the connection's close; and how long that took.
+    let talk = |pieces: &[(u64, &str)]| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut conn = loop {
+            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                break c;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let start = std::time::Instant::now();
+        for (wait, piece) in pieces {
+            std::thread::sleep(std::time::Duration::from_millis(*wait));
+            conn.write_all(piece.as_bytes()).unwrap();
+        }
+        let mut response = String::new();
+        conn.read_to_string(&mut response).unwrap();
+        (response, start.elapsed().as_millis())
+    };
+    let bodies = |response: &str| -> Vec<String> {
+        response
+            .lines()
+            .filter(|l| l.contains(" /"))
+            .map(str::to_string)
+            .collect()
+    };
+    // Two requests, the second after the first's response; then nothing, and
+    // the server closes the connection once it was idle for its time.
+    let (two, took) = talk(&[
+        (0, "GET /a HTTP/1.1\r\n\r\n"),
+        (150, "POST /b HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc"),
+    ]);
+    assert_eq!(bodies(&two), ["GET /a 0", "POST /b 3"], "{two}");
+    assert!(!two.contains("Connection: close"), "{two}");
+    assert!((1500..9000).contains(&took), "closed after {took}ms");
+    // Three sent at once: answered in order, and closed when the last asks.
+    let (piped, took) = talk(&[(
+        0,
+        "POST /a HTTP/1.1\r\nContent-Length: 2\r\n\r\nhiGET /b HTTP/1.1\r\n\r\nGET /c HTTP/1.1\r\nConnection: close\r\n\r\n",
+    )]);
+    assert_eq!(
+        bodies(&piped),
+        ["POST /a 2", "GET /b 0", "GET /c 0"],
+        "{piped}"
+    );
+    assert_eq!(piped.matches("Connection: close").count(), 1, "{piped}");
+    assert!(took < 1200, "closed after {took}ms");
+    // What is refused ends the connection: the request after it is not read.
+    let (refused, _) = talk(&[
+        (0, "GET /a HTTP/1.1\r\n\r\n"),
+        (100, "nonsense\r\n\r\nGET /b HTTP/1.1\r\n\r\n"),
+    ]);
+    assert!(
+        refused.contains("GET /a 0") && !refused.contains("GET /b 0"),
+        "{refused}"
+    );
+    assert!(refused.contains("HTTP/1.1 400 Bad Request"), "{refused}");
+    // HTTP/1.0 is one request to a connection. (It is the last the server
+    // takes: a server that is stopping closes after each response.)
+    let (old, took) = talk(&[(0, "GET /a HTTP/1.0\r\n\r\n")]);
+    assert!(
+        old.contains("Connection: close") && took < 1200,
+        "{old} {took}ms"
+    );
     let out = child.wait_with_output().unwrap();
     assert!(
         String::from_utf8_lossy(&out.stdout).contains("stopped"),

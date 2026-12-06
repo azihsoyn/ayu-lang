@@ -20,6 +20,8 @@
 
 use std::collections::HashSet;
 
+use crate::typeck::StrOp;
+
 use crate::codegen::{managed, owners};
 use crate::typeck::{
     ArrayOp, Callee, TExpr, TExprKind, TPat, TProgram, for_each_child, for_each_child_ref,
@@ -264,6 +266,13 @@ pub fn borrowed_source(e: &TExpr, borrowed: &[bool]) -> bool {
     matches!(obj.kind, TExprKind::Local(w) if borrowed.get(w as usize) == Some(&true))
 }
 
+/// Whether a comparison of the strings `args` reads them without a
+/// reference: both are variables, which hold them until it returns. (Then
+/// the helper that is called drops nothing.)
+pub fn compares_borrowed(args: &[TExpr]) -> bool {
+    args.iter().all(|a| matches!(a.kind, TExprKind::Local(_)))
+}
+
 /// Whether a call through the closure value `callee` reads it without a
 /// reference: it is a variable, which holds the closure until the call
 /// returns, as no argument assigns it. (The body does not drop the closure;
@@ -300,6 +309,8 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>], types: &Types) {
         | TExprKind::TaskFailed(obj)
         | TExprKind::TaskFailure(obj)
             if var(obj).is_some() => {}
+        // Comparing two strings reads them without a reference.
+        TExprKind::StrOp(StrOp::Compare, xs) if xs.iter().all(|x| var(x).is_some()) => {}
         // An array's length and elements are read without a reference.
         TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _) if var(&xs[0]).is_some() => {
             for x in &xs[1..] {
@@ -602,6 +613,17 @@ impl Pass<'_> {
                 let a = var(&xs[0]).expect("a variable");
                 let live = self.seq(xs[1..].iter_mut(), &with(after, a), mark);
                 with(&live, a)
+            }
+            // A comparison of two strings in variables reads them without
+            // a reference (see `compares_borrowed`).
+            TExprKind::StrOp(StrOp::Compare, xs) if compares_borrowed(xs) => {
+                let mut live = after.clone();
+                for x in xs.iter() {
+                    if let TExprKind::Local(i) = x.kind {
+                        live = with(&live, i);
+                    }
+                }
+                live
             }
             // Evaluated left to right. `set`, `push` and `pop` take the
             // array: moved there at its last use, they update it in place.

@@ -1,0 +1,147 @@
+# Roadmap: from a working language to one people use
+
+Ayu works today: it compiles itself, runs HTTP and Postgres services, verifies contracts,
+replays recordings, and ships as a small executable. This document says what still stands
+between that and other people, then companies, using it. It is about adoption: what a
+newcomer needs, in the order they need it. What the language itself is and will be lives in
+[SPEC.md](SPEC.md), and the order in which its parts get built is SPEC §14; this document
+links to them rather than repeating them.
+
+Each item is marked **done**, **in progress** (with its pull request), or **todo**.
+
+## Where Ayu fits
+
+Ayu is not trying to beat Go, Rust or TypeScript at everything. Two places are its own:
+
+- **Services you can debug after the fact.** A recording of a production run replays
+  exactly on a laptop (`ayu replay`, §12.8). "What if this database call had failed?" is a
+  counterfactual replay away, and `ayu why` shows where an error came from. Postgres, HTTP,
+  readiness and graceful shutdown are built in.
+- **Code that AI agents write and people can trust.** A signature says what a function may
+  touch (capabilities, §6.1), contracts are checked or proved (§7.1), `ayu compat` says
+  whether a change breaks callers, and typed holes, JSON diagnostics and `ayu mcp` are made
+  for agents. A person reviews signatures, capabilities and contracts; the compiler checks
+  the rest.
+
+Every item below should make one of these two stronger, or remove something that stops a
+newcomer from getting to them.
+
+## Stage 1: someone can try it in an hour
+
+Most people who try a new language leave in the first hour. Nothing here is about the
+language; it is about the way in.
+
+| Item | Status |
+| --- | --- |
+| Tour, playground and site | done |
+| Error messages that say how to fix the problem | done |
+| Prebuilt binaries for macOS and Linux (x86-64, arm64) from a release workflow, with `ayu-runner` (§12.9) | todo: `cargo install` only today |
+| One-line install (a script, and Homebrew) | todo |
+| Language server (`ayu lsp`, §12.6) and a VS Code extension that uses it: diagnostics, hover, go to definition, completion | todo: the extension highlights syntax only |
+| `ayu new api`: a project with routes, Postgres, a Dockerfile and tests, which `ayu test` and `ayu run` accept as is | todo |
+| An end-to-end demo: a failure recorded in "production", replayed and explored locally, fixed, and checked against the same recording | todo |
+
+Of these, the editor matters most: a language without completion and inline errors is
+rarely tried at all.
+
+## Stage 2: a small service can run on it in production
+
+The test: an ordinary API service can be written to the end without reaching for another
+language. Every missing piece is a reason to go back to Go.
+
+**Standard library**
+
+| Item | Status |
+| --- | --- |
+| HTTP server, typed endpoints, Postgres, JSON, TOML, YAML, config, logs | done |
+| `BigInt` and `Decimal` for exact amounts; `Int` overflow fails instead of wrapping | done |
+| Labelled arguments (`a.div(b, scale: 2, round: RoundHalfEven)`) | in progress (#243) |
+| Time types: instants, durations, dates and time zones, replacing milliseconds as `Int` | todo |
+| HTTP client | todo (§16) |
+| TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | todo (§16) |
+| Cryptography: hashes, HMAC, constant-time comparison, authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |
+| base64, hex, UUID | todo |
+| Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | todo |
+| Database migrations | todo |
+| `List.contains`, writing to stderr, and the other gaps found in #242 | in progress |
+
+**Runtime and operations**
+
+| Item | Status |
+| --- | --- |
+| Small executables with code compiled ahead of time (§12.9) | done |
+| Readiness, liveness and graceful shutdown | done |
+| M:N scheduling on greent for threaded modules (§8.4) | in progress |
+| Fewer overflow checks where a range analysis proves them unneeded | in progress |
+| Exporting logs and spans over OTLP (§12.7) | todo |
+| Allocator behaviour under many workers: a benchmark where one task allocates and another frees, and the host allocator measured on Linux | todo |
+| CI on Linux and macOS for every release target; Windows at least built | todo |
+
+**Stability**
+
+| Item | Status |
+| --- | --- |
+| A language version per package (`ayu = "0.1"`, §13.7) | done |
+| `ayu compat` for the API of a package | done |
+| `ayu fix --to <version>`: rewriting code across a breaking change | todo |
+| A written policy for what may break before 1.0, and how it is announced | todo |
+| CHANGELOG | todo |
+
+## Stage 3: other people adopt it
+
+| Item | Status |
+| --- | --- |
+| An agent kit: `llms.txt`, `ayu mcp` (done), an agent skill that teaches the idioms | todo |
+| SECURITY.md: how to report a vulnerability, and what happens next | todo |
+| Signed releases and a dependency audit in CI (`cargo deny` / `cargo audit`) | todo |
+| Tracking security fixes in the patched Wasmtime that greent publishes | todo: needs an owner and a process |
+| A package index, or a documented way to find packages (`ayu get` works from git today) | todo |
+| Writing: why the two places above matter, with the demo from stage 1 | todo |
+| At least one real service of our own running on Ayu, and a write-up of what it took | todo |
+
+## Stage 4: companies depend on it
+
+None of this is code.
+
+- **At least three maintainers** who can review and release. Today there is one.
+- **A change process** (RFCs) for anything in SPEC §2's territory.
+- **1.0**, with the compatibility promise that comes with it, and supported versions.
+- **Funding**: sponsors, a foundation, or a company that earns from Ayu.
+- **A security team** that answers within days.
+
+## Cryptography and TLS: how they will be built
+
+Getting these wrong is worse than not having them, so the rules come first.
+
+- **No cryptography is written in Ayu or by hand.** Wasm gives no constant-time guarantee,
+  and new code has no review history. Everything runs in the host, in audited crates:
+  rustls for TLS, and aws-lc-rs or ring for the primitives.
+- **Only a high-level API is exposed**, one that is hard to misuse: hashes (SHA-256,
+  BLAKE3), HMAC, constant-time equality, authenticated encryption whose nonce the library
+  makes, password hashing (Argon2id), Ed25519 signatures, and random bytes from the OS. No
+  raw cipher modes or IVs. Broken algorithms, if ever needed, carry `insecure` in their
+  name.
+- **Ayu's guarantees extend to them.** Keys are `Secret` (never printed or logged).
+  Randomness and TLS sit behind capabilities (`Random`, `Net`). Recordings must not keep
+  key material; this goes with redaction in recordings.
+- **Certificates are verified by default.** Turning verification off needs a name that says
+  it is dangerous.
+- **Checked against known answers**: NIST vectors and Wycheproof, run through Ayu's API.
+- **The API is designed in SPEC first**, reviewed, then built.
+- **Size has a cost**: TLS adds one to two megabytes to `ayu-runner`, so it can be left out
+  with a build feature. The playground uses the browser's WebCrypto.
+
+## Keeping an AI-built project honest
+
+Ayu is written almost entirely by AI agents, many at once. That makes speed cheap and
+consistency expensive, so these stay in place at every stage:
+
+- **SPEC.md is the source of truth**, and the principles in §2 and the "Decided against"
+  list in §16 are checked before any change to the language is merged.
+- **The docs are checked like code** (`tests/docs.rs`, `features.toml`): examples compile,
+  the CLI matches §12, references resolve, and status claims can't contradict each other.
+- **A weekly audit** compares the spec with the implementation and files an issue labelled
+  `spec-audit`.
+- **The self-hosted compiler** is compared with the Rust one on every change.
+- **People own the decisions.** Agents propose and build; what the language is, and what it
+  promises, is decided by its maintainers.

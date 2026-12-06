@@ -384,4 +384,5 @@ The target design lives in [SPEC.md](SPEC.md): an expression-based, functional l
 pattern matching, Go-style `spawn`/channels compiled to wasi-threads (M:N scheduling is left to the host),
 reference-counted shared memory, SMT-checked contracts, and C/Rust interop. The code in `src/` implements
 much of it: SPEC §14, the roadmap, says what is done and what remains, and a section or a
-sentence marked *(later)* or *(planned)* is not built yet.
+sentence marked *(later)* or *(planned)* is not built yet. [ROADMAP.md](ROADMAP.md) is the
+other roadmap: what stands between Ayu and other people using it.

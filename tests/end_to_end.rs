@@ -7028,6 +7028,83 @@ fn only_what_can_run_is_compiled() {
     assert!(ayu::check("fn spare() -> Int = true\npub fn main() -> Int = 1\n").is_err());
 }
 
+/// A server does not wait for ever: a head or a body that comes too slowly is
+/// answered 408, and a request that comes in pieces within the time is served.
+#[test]
+fn a_server_gives_up_on_a_slow_request() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("ayu-slow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let port = 18735;
+    let server = dir.join("server.ayu");
+    std::fs::write(
+        &server,
+        format!(
+            "import \"std/http\"\n\
+             fn app(req: http.Request) -> http.Response = http.text(200, \"got ${{req.body.len()}}\\n\")\n\
+             pub fn main() with Net, Spawn, Stdio {{\n  match http.server().on(\"127.0.0.1\", {port}).head_timeout_ms(400).body_timeout_ms(400).stop_after(3).run(app) {{\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", server.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let connect = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                break c;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    };
+    // What the server answers to a request sent in two pieces, the second
+    // (if any) a little later.
+    let talk = |first: &str, later: Option<&str>| {
+        let mut conn = connect();
+        conn.write_all(first.as_bytes()).unwrap();
+        if let Some(rest) = later {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            conn.write_all(rest.as_bytes()).unwrap();
+        }
+        let mut response = String::new();
+        conn.read_to_string(&mut response).unwrap();
+        response
+    };
+    let slow_head = talk("GET / HTTP/1.1\r\nHost", None);
+    assert!(
+        slow_head.starts_with("HTTP/1.1 408 Request Timeout\r\n")
+            && slow_head.ends_with("the request's head took too long\n"),
+        "{slow_head}"
+    );
+    let slow_body = talk("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc", None);
+    assert!(
+        slow_body.starts_with("HTTP/1.1 408 ")
+            && slow_body.ends_with("the request's body took too long\n"),
+        "{slow_body}"
+    );
+    let in_pieces = talk("POST / HTTP/1.1\r\nContent-Le", Some("ngth: 3\r\n\r\nabc"));
+    assert!(
+        in_pieces.starts_with("HTTP/1.1 200 OK\r\n") && in_pieces.ends_with("got 3\n"),
+        "{in_pieces}"
+    );
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("stopped"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// SIGTERM closes a server's listener: `http.serve` returns `Ok` once the
 /// request in flight is answered, and the process exits normally. Without a
 /// listener (a CLI), a signal ends the run at once with the shell's status.

@@ -15,7 +15,7 @@ pub fn reuse() -> Int with Spawn {
   while round < 50 {
     total = total + churn()
     let t = spawn fib(15)
-    total = total + t.join()
+    total = total + t.join().unwrap_or(0)
     round = round + 1
   }
   total

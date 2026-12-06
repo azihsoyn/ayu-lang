@@ -86,8 +86,8 @@ pub fn churn(rounds: Int) -> Int {
   total + sum(shared)
 }
 
-fn worker(input: Chan[List[Int]], out: Chan[Int]) with Spawn {
-  out.send(sum(inc(input.recv())))
+fn worker(input: Chan[List[Int]], out: Chan[Int]) -> Result[(), String] with Spawn {
+  out.send(sum(inc(input.recv()?)))
 }
 
 test "reuse across threads" with Spawn {
@@ -95,6 +95,6 @@ test "reuse across threads" with Spawn {
   let out = chan(1)
   spawn worker(input, out)
   let xs = build(10)
-  input.send(xs)
-  assert_eq(out.recv(), 65)
+  assert(input.send(xs).is_ok())
+  assert_eq(out.recv(), Ok(65))
 }

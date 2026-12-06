@@ -616,7 +616,8 @@ Rules:
   - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
     `env_var(name) -> Option[String]`, and `env_vars() -> List[(String, String)]`: every
     variable, sorted by name (one that is not UTF-8 text is left out).
-  - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`.
+  - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`, a
+    `Result[(), String]` that is `Err("cancelled")` in a cancelled task (§8.2).
   - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
     `random_float()`.
   - `Net`: TCP (`listen` on localhost, `listen_on` on any address, `accept`, `is_open`,
@@ -974,14 +975,14 @@ with the prompt features in §11.
 
 ```
 let t: Task[Int] = spawn compute(42)  // starts a new guest thread
-let v = t.join()                      // blocks until it finishes
+let v = t.join()?                     // blocks until it finishes
 
 let ch: Chan[Int] = chan(16)          // capacity 16; chan(0) is unbuffered
 spawn produce(ch)
-let v = ch.recv()                     // waits while the channel is empty
-ch.send(v + 1)                        // waits while it is full
+let v = ch.recv()?                    // waits while the channel is empty
+ch.send(v + 1)?                       // waits while it is full
 
-spawn { for i in 0..10 { ch.send(i) }; ch.close() }
+spawn { for i in 0..10 { ch.send(i)? }; ch.close() }
 for v in ch { print(v) }              // iterating ends when the channel is closed
 
 select {
@@ -992,7 +993,8 @@ select {
 ```
 
 A channel is one value that both sends and receives, as in Go; the element type is
-inferred from its uses. A send on an unbuffered channel returns once a receiver has taken
+inferred from its uses. `join`, `recv` and `send` give a `Result`, `Err("cancelled")`
+when the task is cancelled instead of waiting (§8.2), so `?` passes that on. A send on an unbuffered channel returns once a receiver has taken
 the value. The name `spawn` stays (rather than Go's `go`): an ayu is a fish, and fish spawn.
 
 ### 8.2 Structured concurrency
@@ -1009,11 +1011,12 @@ function returns, the work it started is finished.
   end for the tasks spawned directly inside it, and its value can be a `Task` to hand over.
 
 ```
-let total = school {
+let (a, b) = school {
   let a = spawn sum(left)
   let b = spawn sum(right)
-  a.join() + b.join()
+  (a.join(), b.join())
 }                                     // both tasks have finished here
+let total = a? + b?
 ```
 
 Go has no such construct: the same code there needs a `sync.WaitGroup` or
@@ -1108,8 +1111,9 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
   begins, with health checks the program defines; a deadline after which the requests
   still in flight are cancelled.
 
-**Cancellation** *(designed; being implemented)*. Cancelling a task asks it to stop; it
-stops itself, through its own `?` and its own clean-up, so no code is cut off half way:
+**Cancellation** *(stage 1 implemented; stages 2 and 3 designed)*. Cancelling a task asks
+it to stop; it stops itself, through its own `?` and its own clean-up, so no code is cut off
+half way:
 
 ```
 let t = spawn crawl(urls)
@@ -1127,14 +1131,26 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
 
 - `task.cancel()` marks the task and its school's tasks, and those they spawn, as
   cancelled. It needs `Spawn`, returns `()` and does not wait; `join` waits for the end.
-  Cancelling a task that has ended does nothing.
+  Cancelling a task that has ended does nothing. The main thread is never cancelled.
 - **Every call that waits returns a `Result`**, and in a cancelled task gives
-  `Err("cancelled")`, at once if the task is cancelled already, or when the cancellation
-  comes while it waits: `ch.recv()` and `ch.send(v)` (`Result[T, String]` and
-  `Result[(), String]`), `task.join()` (`Result[T, String]`: cancelling the joining task,
-  not the joined one), `sleep_ms(ms)` (`Result[(), String]`), and the network calls,
-  which return a `Result` already. Computation that does not wait is not interrupted: a
-  task in a long loop with no wait checks `cancelled()` (needs `Spawn`) itself.
+  `Err("cancelled")` instead of waiting: at once if the task is cancelled already, or
+  when the cancellation comes while it waits: `ch.recv()` and `ch.send(v)`
+  (`Result[T, String]` and `Result[(), String]`), `task.join()` (`Result[T, String]`:
+  cancelling the joining task, not the joined one), `sleep_ms(ms)`
+  (`Result[(), String]`), and the network calls, which return a `Result` already.
+  Computation that does not wait is not interrupted: a task in a long loop with no wait
+  checks `cancelled()` (needs `Spawn`) itself.
+- **A call that need not wait completes**, even in a cancelled task: a `recv` on a
+  channel that has a value gets it, a `send` with room sends, a `join` of a task that
+  has ended gives its result. So a send that gives back a resource (a server's slot for
+  a connection) still happens in a cancelled task, and a loop that never waits still
+  needs `cancelled()`. `sleep_ms` always waits, so it gives `Err` at once. A `send` on
+  an unbuffered channel that is cancelled while it waits for a receiver takes its value
+  back: `Err` means the value was not sent.
+- `for v in ch` in a cancelled task ends, as if the channel were closed, when it would
+  wait. `try_join` in a cancelled task gives `Err("cancelled")` when it would wait.
+  `select` is not interrupted yet: a `select` without `else` in a cancelled task waits
+  as before (a `cancelled` arm is the next step); one with `else` never waits.
 - The error is the text `cancelled`, a `String` like the network calls' errors, so `?`
   passes it on in the same functions; a typed error comes with the typed `NetError`.
 - `join` on a task that failed fails as before; `try_join` stays the way to handle a
@@ -1145,10 +1161,23 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   above). Each waits for the tasks to end, as a school does.
 - A linear value alive in a cancelled task is still used exactly once: the error path
   must end it, as any `?` must.
-- `ayu test`'s deterministic scheduler explores a cancellation arriving at each wait, so
-  a test can show that a task cleans up wherever it is cancelled.
+- `ayu test`'s deterministic scheduler runs cancellation deterministically: `cancel` is
+  an ordinary step of the schedule, and `cancelled()` is a point where it may switch
+  threads (so a loop that checks it lets the canceller run). *(later)* It explores a
+  cancellation arriving at each wait, so a test can show that a task cleans up wherever
+  it is cancelled. A loop that only checks `cancelled()` never ends under
+  `--systematic` without a preemption, as any loop that never waits.
+- How it works: a task records the task that spawned it (and holds a reference to it),
+  and a task is cancelled if it or any task above it is marked, so `cancelled()` walks
+  up the chain. Before a wait it can stop, a task stores the address it waits at in its
+  record; `cancel` sets the mark and wakes that address. The tasks below a cancelled one
+  see the mark when their wait next times out (every 10 ms), or at once under the
+  deterministic scheduler, where `cancel` wakes every waiting thread. The host's sleep
+  checks the mark between slices of 10 ms, reading the task from the module's
+  `ayu_task` global.
 - Stages: (1) `cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and
-  `sleep_ms`; (2) the network calls; (3) school deadlines and the shutdown deadline.
+  `sleep_ms` *(implemented)*; (2) the network calls; (3) school deadlines and the
+  shutdown deadline.
 
 ### 8.3 Sharing rules (no data races by construction)
 
@@ -1171,11 +1200,13 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   shared-everything-threads `thread.spawn` once it is standardized.
 - **Implemented so far:**
   - `spawn f(args)` on a call to a function of the program, giving a `Task[T]`, and
-    `task.join()`. Joining a task again returns the same result. `spawn` needs `Spawn`;
-    `join` needs no capability. `task.try_join()` gives the task's failure as `Err`
-    (§8.2).
-  - `chan(capacity)`, `ch.send(v)` and `ch.recv()`, all needing `Spawn`. A capacity
-    outside `0..=16777216` fails like a broken `requires` of `chan`.
+    `task.join()`, a `Result[T, String]` (`Err("cancelled")` in a cancelled task, §8.2).
+    Joining a task again returns the same result. `spawn` needs `Spawn`; `join` needs no
+    capability. `task.try_join()` gives the task's failure as `Err` (§8.2).
+    `task.cancel()` and `cancelled()` need `Spawn`.
+  - `chan(capacity)`, `ch.send(v)` and `ch.recv()`, all needing `Spawn`; `send` gives a
+    `Result[(), String]` and `recv` a `Result[T, String]`. A capacity outside
+    `0..=16777216` fails like a broken `requires` of `chan`.
   - `Task` and `Chan` have the only methods so far; methods on user types come with
     traits (step 9).
   - Schools (§8.2): functions and `school { }` blocks wait for their tasks, returned
@@ -1209,7 +1240,9 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   run the module. The heap's bump offset moves from a global, which is per instance and so
   per thread, to address 0, and allocation takes it with an atomic add. A task is a heap
   object: `[0] state | [4] failed site | [8] function | [12] next task in the school |
-  [16] result | [24] [32] failed values | [40..] arguments`. `wasi_thread_start` calls the
+  [16] result | [24] [32] failed values | [40] cancelled | [44] the task that spawned it |
+  [48] the address it waits at | [56..] arguments`. Each thread keeps its task in a global,
+  `ayu_task` (0 in the main thread). `wasi_thread_start` calls the
   function, stores the result, sets the state and wakes `join` with
   `memory.atomic.notify`. `join` waits with `memory.atomic.wait32`.
 - **Schools** link their tasks through the `next` field and wait for them at the end
@@ -1274,7 +1307,8 @@ Ordinary builds do not include the shim and pay nothing for it.
 **Implemented so far:**
 
 - Test builds with threads import `ayu:sched.wait`, `notify` and `yield` in place of
-  `memory.atomic.wait32/64` and `notify`, and yield at `spawn`, `send`, `recv` and `join`.
+  `memory.atomic.wait32/64` and `notify`, and yield at `spawn`, `send`, `recv`, `join`
+  and `cancelled()`. `cancel` notifies the address -1, which wakes every waiting thread.
   The host runs one thread at a time. At each of those points it picks the next runnable
   thread with SplitMix64 seeded by the schedule seed, so a seed determines the whole
   interleaving and the program's output.
@@ -3199,7 +3233,7 @@ covers part of one, it is named.
 
 **Language**
 
-- **Cancellation**: designed in §8.2 and being implemented.
+- **Cancellation**: designed in §8.2; stage 1 (`cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and `sleep_ms`) is implemented.
 - **Deadlines on schools**, passed down to the tasks in them and recorded on their OTel
   spans: Go's `context`, as part of the language.
 - **Linear types, the rest** (§4): an error path that hands the resource back

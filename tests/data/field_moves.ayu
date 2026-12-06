@@ -91,8 +91,8 @@ pub fn churn(rounds: Int) -> Int {
   total + sum(shared.items) + m.len()
 }
 
-fn worker(input: Chan[Bag], out: Chan[Int]) with Spawn {
-  let b = input.recv()
+fn worker(input: Chan[Bag], out: Chan[Int]) -> Result[(), String] with Spawn {
+  let b = input.recv()?
   out.send(sum(bumped(b)))
 }
 
@@ -101,7 +101,7 @@ test "a field moves out on another thread" with Spawn {
   let out = chan(1)
   spawn worker(input, out)
   let b = Bag { label: "t", items: build(10), spare: Nil }
-  input.send(b)
-  assert_eq(out.recv(), 65)
+  assert(input.send(b).is_ok())
+  assert_eq(out.recv(), Ok(65))
   assert_eq(sum(b.items), 55)
 }

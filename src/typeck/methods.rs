@@ -96,6 +96,8 @@ enum Op {
     /// `task.join()`.
     Join,
     TryJoin,
+    /// `task.cancel()`.
+    Cancel,
     /// `ch.send(x)`, `ch.recv()` and `ch.close()`.
     Chan,
 }
@@ -253,6 +255,7 @@ const METHODS: &[Method] = &[
     m(R::Conn, "close", "close()", Op::Net),
     m(R::Task, "join", "join()", Op::Join),
     m(R::Task, "try_join", "try_join()", Op::TryJoin),
+    m(R::Task, "cancel", "cancel()", Op::Cancel),
     m(R::Chan, "send", "send(value)", Op::Chan),
     m(R::Chan, "recv", "recv()", Op::Chan),
     m(R::Chan, "close", "close()", Op::Chan),
@@ -498,26 +501,44 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     TyKind::Adt(_, xs) => xs[0],
                     _ => unreachable!("a task"),
                 };
+                let (cancel, ty) = self.cancellable(ret, span);
                 e(
                     TExprKind::Join {
                         task: Box::new(obj),
                         tmp,
+                        cancel: Some(cancel),
                     },
-                    ret,
+                    ty,
                 )
             }
-            // `{ let t = task; if failed(t) { Err(failure(t)) } else { Ok(t.join()) } }`
+            Op::Cancel => {
+                self.args(method, &[], args, span)?;
+                if self.in_contract {
+                    return self.err(span, "tasks cannot be cancelled in contracts");
+                }
+                self.require(Effects::one(Effect::Spawn), method, span)?;
+                let tmp = self.new_local(oty, None, span);
+                e(
+                    TExprKind::Cancel {
+                        task: Box::new(obj),
+                        tmp,
+                    },
+                    Types::UNIT,
+                )
+            }
+            // `{ let t = task; let s = settle(t); if s == 2 { Err("cancelled") }
+            // else if s == 1 { Err(failure(t)) } else { Ok(t.join()) } }`
             Op::TryJoin => {
                 self.args(method, &[], args, span)?;
                 let ret = match self.types.kind(oty) {
                     TyKind::Adt(_, xs) => xs[0],
                     _ => unreachable!("a task"),
                 };
-                let &(result, _) = self.g.ctors.get("Ok").expect("the prelude's Result");
                 let ty = self
                     .types
-                    .intern(TyKind::Adt(result, vec![ret, Types::STRING]));
+                    .intern(TyKind::Adt(RESULT, vec![ret, Types::STRING]));
                 let t = self.new_local(oty, None, span);
+                let settled = self.new_local(Types::INT, None, span);
                 let tmp = self.new_local(oty, None, span);
                 let x = |kind, ty| TExpr { kind, ty, span };
                 let task = || x(TExprKind::Local(t), oty);
@@ -533,26 +554,59 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         span,
                     }
                 };
-                let err = alloc(
+                let failure = alloc(
                     self,
                     1,
                     x(TExprKind::TaskFailure(Box::new(task())), Types::STRING),
+                );
+                let cancelled = alloc(
+                    self,
+                    1,
+                    x(TExprKind::Str("cancelled".into()), Types::STRING),
                 );
                 let joined = x(
                     TExprKind::Join {
                         task: Box::new(task()),
                         tmp,
+                        cancel: None,
                     },
                     ret,
                 );
                 let ok = alloc(self, 0, joined);
-                let failed = x(TExprKind::TaskFailed(Box::new(task())), Types::BOOL);
+                let is = |n: i64| {
+                    x(
+                        TExprKind::Binary(
+                            crate::ast::BinOp::Eq,
+                            Box::new(x(TExprKind::Local(settled), Types::INT)),
+                            Box::new(x(TExprKind::Int(n), Types::INT)),
+                        ),
+                        Types::BOOL,
+                    )
+                };
                 let set = x(TExprKind::SetLocal(t, Box::new(obj)), Types::UNIT);
-                let choose = x(
-                    TExprKind::If(Box::new(failed), Box::new(err), Some(Box::new(ok))),
+                let settle = x(
+                    TExprKind::SetLocal(
+                        settled,
+                        Box::new(x(TExprKind::TaskSettle(Box::new(task())), Types::INT)),
+                    ),
+                    Types::UNIT,
+                );
+                let failed_or_ok = x(
+                    TExprKind::If(Box::new(is(1)), Box::new(failure), Some(Box::new(ok))),
                     ty,
                 );
-                e(TExprKind::Block(vec![set], Some(Box::new(choose))), ty)
+                let choose = x(
+                    TExprKind::If(
+                        Box::new(is(2)),
+                        Box::new(cancelled),
+                        Some(Box::new(failed_or_ok)),
+                    ),
+                    ty,
+                );
+                e(
+                    TExprKind::Block(vec![set, settle], Some(Box::new(choose))),
+                    ty,
+                )
             }
             Op::Chan => self.chan_method(obj, oty, method, args, span),
         }
@@ -600,19 +654,57 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         if method == "send" {
             let mut args = self.args(method, &[elem], args, span)?;
             let value = Box::new(args.remove(0));
+            let (cancel, ty) = self.cancellable(Types::UNIT, span);
             e(
                 TExprKind::Send {
                     chan,
                     value,
                     tmps,
                     site,
+                    cancel,
                 },
-                Types::UNIT,
+                ty,
             )
         } else {
             self.args(method, &[], args, span)?;
-            e(TExprKind::Recv { chan, tmps, site }, elem)
+            let (cancel, ty) = self.cancellable(elem, span);
+            e(
+                TExprKind::Recv {
+                    chan,
+                    tmps,
+                    site,
+                    cancel,
+                },
+                ty,
+            )
         }
+    }
+
+    /// For a call that waits and gives a `plain` value: what it needs to
+    /// give `Result[plain, String]` instead, and that type.
+    pub(crate) fn cancellable(&mut self, plain: Ty, span: Span) -> (Cancellable, Ty) {
+        let ty = self
+            .types
+            .intern(TyKind::Adt(RESULT, vec![plain, Types::STRING]));
+        let err = TExpr {
+            kind: TExprKind::Alloc {
+                tmp: self.new_local(ty, None, span),
+                tag: Some(1),
+                fields: vec![TExpr {
+                    kind: TExprKind::Str("cancelled".into()),
+                    ty: Types::STRING,
+                    span,
+                }],
+            },
+            ty,
+            span,
+        };
+        let cancel = Cancellable {
+            err: Box::new(err),
+            value: self.new_local(plain, None, span),
+            result: self.new_local(ty, None, span),
+        };
+        (cancel, ty)
     }
 }
 

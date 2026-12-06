@@ -834,7 +834,7 @@ impl Server {
     // connection, and put back when it is closed.
     let places: Chan[Int] = chan(self.limits.connections)
     for i in 0..self.limits.connections {
-      places.send(i)
+      let _ = places.send(i) // never waits: there is room for each
     }
     let limited = self.limits.connections > 0
     // A shutdown (SIGTERM, ^C) closes the listener: the loop ends, and the
@@ -919,7 +919,11 @@ fn answer[e](
   }
   conn.close()
   match places {
-    Some(places) => places.send(0)
+    // A send that need not wait happens even in a cancelled task, so the
+    // place always comes back.
+    Some(places) => {
+      let _ = places.send(0)
+    }
     None => {}
   }
 }

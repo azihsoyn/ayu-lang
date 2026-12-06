@@ -4,6 +4,11 @@
 // `task.join()` waits for its result. Tasks talk through channels: `send`
 // waits while the channel is full, `recv` while it is empty.
 //
+// Every call that waits gives a `Result`, so `?` passes it on:
+// `task.cancel()` asks a task to stop, and its waits then give
+// `Err("cancelled")`. A task in a long loop with no wait asks
+// `cancelled()` itself.
+//
 // A task never outlives the code that started it. A function waits for the
 // tasks it spawned before it returns, and `school { ... }` does the same for
 // part of a function. So a signature tells the whole story: without `Spawn`,
@@ -23,11 +28,12 @@
 
 fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
 
-fn produce(out: Chan[Int], n: Int) with Spawn {
+fn produce(out: Chan[Int], n: Int) -> Result[(), String] with Spawn {
   for i in 1..=n {
-    out.send(i * i)
+    out.send(i * i)?
   }
   out.close()
+  Ok(())
 }
 
 fn sum_of_squares(n: Int) -> Int with Spawn {
@@ -40,20 +46,41 @@ fn sum_of_squares(n: Int) -> Int with Spawn {
   total
 }
 
+// Waits for a value that never comes, until it is cancelled.
+fn wait_forever(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let v = ch.recv()?
+  Ok(v)
+}
+
 pub fn main() with Stdio, Spawn {
-  let total = school {
+  let (a, b) = school {
     let a = spawn fib(20)
     let b = spawn fib(21)
-    a.join() + b.join()
+    (a.join(), b.join())
   }
-  print(total)               // fib(22) = 17711
-  print(sum_of_squares(100)) // 338350
+  print(a.unwrap_or(0) + b.unwrap_or(0)) // fib(22) = 17711
+  print(sum_of_squares(100))             // 338350
+
+  let never: Chan[Int] = chan(0)
+  let t = spawn wait_forever(never)
+  t.cancel()
+  match t.join() {
+    Ok(Err(why)) => print(why) // cancelled
+    _ => print("still waiting?")
+  }
 }
 
 test "the two halves add up" with Spawn {
   let a = spawn fib(10)
   let b = spawn fib(11)
-  assert_eq(a.join() + b.join(), fib(12))
+  assert_eq(a.join().unwrap_or(0) + b.join().unwrap_or(0), fib(12))
+}
+
+test "a cancelled task stops waiting" with Spawn {
+  let never: Chan[Int] = chan(0)
+  let t = spawn wait_forever(never)
+  t.cancel()
+  assert_eq(t.join(), Ok(Err("cancelled")))
 }
 
 test "squares arrive in order and the channel closes" with Spawn {

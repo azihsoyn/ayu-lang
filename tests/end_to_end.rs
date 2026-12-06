@@ -1423,7 +1423,7 @@ fn pos(n: Int where n > 0) -> Int = n
 fn bad(x: Int) -> Int = pos(x)
 fn slow(n: Int) -> Int { var i = 0; while i < n { i = i + 1 }; i }
 fn id[T](x: T) -> T = x
-fn inner(n: Int) -> Int with Spawn { (spawn fib(n)).join() + 1 }
+fn inner(n: Int) -> Int with Spawn { (spawn fib(n)).join().unwrap_or(0) + 1 }
 fn flag(b: Bool, u: (), n: Int) -> Bool = b && n > 0
 struct Point { x: Int, y: Int }
 fn norm(p: Point) -> Int = p.x * p.x + p.y * p.y
@@ -1431,22 +1431,22 @@ fn norm(p: Point) -> Int = p.x * p.x + p.y * p.y
 pub fn par(n: Int) -> Int with Spawn {
   let a = spawn fib(n)
   let b = spawn fib(n - 1)
-  a.join() + b.join()
+  a.join().unwrap_or(0) + b.join().unwrap_or(0)
 }
-pub fn nested(n: Int) -> Int with Spawn = (spawn inner(n)).join()
-pub fn generic() -> Int with Spawn = (spawn id(41)).join() + 1
-pub fn values() -> Bool with Spawn = (spawn flag(true, (), 3)).join()
-pub fn heap() -> Int with Spawn = (spawn norm(Point { x: 3, y: 4 })).join()
+pub fn nested(n: Int) -> Int with Spawn = (spawn inner(n)).join().unwrap_or(0)
+pub fn generic() -> Int with Spawn = (spawn id(41)).join().unwrap_or(0) + 1
+pub fn values() -> Bool with Spawn = (spawn flag(true, (), 3)).join().unwrap_or(false)
+pub fn heap() -> Int with Spawn = (spawn norm(Point { x: 3, y: 4 })).join().unwrap_or(0)
 pub fn many() -> Int with Spawn {
   var i = 0
   var total = 0
   while i < 40 {
-    total = total + (spawn slow(i)).join()
+    total = total + (spawn slow(i)).join().unwrap_or(0)
     i = i + 1
   }
   total
 }
-pub fn child_fails() -> Int with Spawn = (spawn bad(0)).join()
+pub fn child_fails() -> Int with Spawn = (spawn bad(0)).join().unwrap_or(0)
 pub fn unjoined() -> Int with Spawn {
   let t = spawn slow(1000)
   7
@@ -1458,7 +1458,7 @@ fn start_bad() -> Task[Int] with Spawn {
   let t = spawn bad(0)
   t
 }
-pub fn handed_over() -> Int with Spawn = start(5).join() + start(6).join()
+pub fn handed_over() -> Int with Spawn = start(5).join().unwrap_or(0) + start(6).join().unwrap_or(0)
 pub fn handed_over_fails() -> Int with Spawn {
   let t = start_bad()
   2
@@ -1467,10 +1467,10 @@ pub fn school_value() -> Int with Spawn {
   let a = school {
     let x = spawn slow(3)
     let y = spawn slow(4)
-    x.join() + y.join()
+    x.join().unwrap_or(0) + y.join().unwrap_or(0)
   }
   let t = school { spawn slow(9) }
-  a + t.join()
+  a + t.join().unwrap_or(0)
 }
 pub fn school_fails() -> Int with Spawn {
   let a = school {
@@ -1496,7 +1496,7 @@ pub fn caught_twice() -> Int with Spawn {
 pub fn joined_after_caught() -> Int with Spawn {
   let t = spawn bad(0)
   let _ = t.try_join()
-  t.join()
+  t.join().unwrap_or(0)
 }
 pub fn guarded(n: Int) -> Int with Spawn {
   var i = 0
@@ -1589,6 +1589,271 @@ fn try_join_turns_a_failure_into_a_value() {
     assert!(err.starts_with("precondition failed at 3:15"), "{err}");
 }
 
+// ------------------------------------------------------------ cancellation
+
+const CANCEL: &str = r#"
+fn said[T](r: Result[Result[T, String], String]) -> String with Stdio = match r {
+  Ok(Ok(_)) => "ok",
+  Ok(Err(why)) => why,
+  Err(why) => "join: ${why}",
+}
+
+// Waits for a value that never comes; `?` passes the cancellation on.
+fn waiter(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let v = ch.recv()?
+  Ok(v + 1)
+}
+pub fn woken() with Spawn, Stdio, Clock {
+  let ch: Chan[Int] = chan(0)
+  let t = spawn waiter(ch)
+  let _ = sleep_ms(20) // long enough for it to be waiting
+  t.cancel()
+  print(said(t.join()))
+}
+
+fn sleeper() -> Result[Int, String] with Spawn, Clock {
+  sleep_ms(60000)?
+  Ok(1)
+}
+pub fn woken_from_sleep() with Spawn, Stdio, Clock {
+  let t = spawn sleeper()
+  let _ = sleep_ms(20)
+  t.cancel()
+  print(said(t.join()))
+}
+
+// Waits in a `select`, which a cancellation does not interrupt.
+fn gated(gate: Chan[Int]) -> Int with Spawn = select { v = gate.recv() => v }
+
+// The joined task goes on waiting, so the `Err` comes from the cancelled
+// task's own `join`.
+fn joiner(gate: Chan[Int]) -> Result[Int, String] with Spawn {
+  let t = spawn gated(gate)
+  match t.join() {
+    Ok(n) => Ok(n),
+    Err(why) => Err("join: ${why}"),
+  }
+}
+pub fn cancelled_joiner() with Spawn, Stdio, Clock {
+  let gate: Chan[Int] = chan(1)
+  let t = spawn joiner(gate)
+  let _ = sleep_ms(20)
+  t.cancel()
+  let _ = sleep_ms(20)
+  let _ = gate.send(1) // lets the joined task end
+  print(said(t.join()))
+}
+
+// A cancellation reaches the tasks a task spawned. The grandchild's send
+// still happens: a send that need not wait does not stop.
+fn grandchild(ch: Chan[Int], out: Chan[String]) with Spawn {
+  let got = match ch.recv() {
+    Ok(_) => "value",
+    Err(why) => why,
+  }
+  let _ = out.send(got)
+}
+fn child(ch: Chan[Int], out: Chan[String], gate: Chan[Int]) -> Int with Spawn {
+  spawn grandchild(ch, out)
+  gated(gate)
+}
+pub fn grandchildren() with Spawn, Stdio, Clock {
+  let ch: Chan[Int] = chan(0)
+  let out: Chan[String] = chan(1)
+  let gate: Chan[Int] = chan(1)
+  let t = spawn child(ch, out, gate)
+  let _ = sleep_ms(20)
+  t.cancel()
+  let _ = gate.send(1)
+  let _ = t.join()
+  print(out.recv().unwrap_or("nothing"))
+}
+
+// A loop with no wait asks `cancelled()` itself.
+fn spin() -> Int with Spawn {
+  var rounds = 0
+  while !cancelled() { rounds = rounds + 1 }
+  7
+}
+pub fn checks() with Spawn, Stdio, Clock {
+  let t = spawn spin()
+  let _ = sleep_ms(5)
+  t.cancel()
+  print(t.join().unwrap_or(0))
+}
+
+// Cancelling a task that has ended does nothing.
+fn five() -> Int = 5
+pub fn ended() with Spawn, Stdio {
+  let t = spawn five()
+  print(t.join().unwrap_or(0))
+  t.cancel()
+  print(t.join().unwrap_or(0))
+  print(if cancelled() { "main cancelled" } else { "main goes on" })
+}
+
+// `for` over a channel ends when the task is cancelled; `try_join` in a
+// cancelled task gives `Err("cancelled")`.
+fn drain(ch: Chan[Int]) -> Int with Spawn {
+  var n = 0
+  for v in ch { n = n + v }
+  -1
+}
+fn tries(ch: Chan[Int]) -> String with Spawn {
+  let t = spawn drain(ch)
+  match t.try_join() {
+    Ok(n) => "${n}",
+    Err(why) => why,
+  }
+}
+pub fn loops_and_tries() with Spawn, Stdio, Clock {
+  let ch: Chan[Int] = chan(0)
+  let t = spawn tries(ch)
+  let _ = sleep_ms(20)
+  t.cancel()
+  print(t.join().unwrap_or("?"))
+}
+"#;
+
+#[test]
+fn cancel_wakes_a_task_waiting_on_a_channel() {
+    assert_eq!(
+        run(&wasm(CANCEL), "woken", &[], false).unwrap().1.output,
+        ["cancelled"]
+    );
+}
+
+#[test]
+fn cancel_interrupts_sleep_ms() {
+    let start = std::time::Instant::now();
+    assert_eq!(
+        run(&wasm(CANCEL), "woken_from_sleep", &[], false)
+            .unwrap()
+            .1
+            .output,
+        ["cancelled"]
+    );
+    assert!(start.elapsed() < std::time::Duration::from_secs(30));
+}
+
+#[test]
+fn a_cancelled_task_stops_joining() {
+    assert_eq!(
+        run(&wasm(CANCEL), "cancelled_joiner", &[], false)
+            .unwrap()
+            .1
+            .output,
+        ["join: cancelled"]
+    );
+}
+
+#[test]
+fn cancel_reaches_the_tasks_a_task_spawned() {
+    assert_eq!(
+        run(&wasm(CANCEL), "grandchildren", &[], false)
+            .unwrap()
+            .1
+            .output,
+        ["cancelled"]
+    );
+}
+
+#[test]
+fn a_loop_checks_cancelled() {
+    assert_eq!(
+        run(&wasm(CANCEL), "checks", &[], false).unwrap().1.output,
+        [7]
+    );
+}
+
+#[test]
+fn cancelling_an_ended_task_does_nothing() {
+    let out = run(&wasm(CANCEL), "ended", &[], false).unwrap().1.output;
+    assert_eq!(out[0], 5);
+    assert_eq!(out[1], 5);
+    assert_eq!(out[2], "main goes on");
+}
+
+#[test]
+fn for_loops_end_and_try_join_gives_err_when_cancelled() {
+    assert_eq!(
+        run(&wasm(CANCEL), "loops_and_tries", &[], false)
+            .unwrap()
+            .1
+            .output,
+        ["cancelled"]
+    );
+}
+
+#[test]
+fn cancellation_is_deterministic_under_the_scheduler() {
+    let src = r#"
+fn waiter(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let v = ch.recv()?
+  Ok(v)
+}
+fn child(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let t = spawn waiter(ch)
+  match t.join() {
+    Ok(r) => r,
+    Err(why) => Err("child: ${why}"),
+  }
+}
+fn sender(ch: Chan[Int]) -> Result[(), String] with Spawn {
+  ch.send(1)?
+  Ok(())
+}
+test "a waiting task is woken" with Spawn {
+  let ch: Chan[Int] = chan(0)
+  let t = spawn waiter(ch)
+  t.cancel()
+  assert_eq(t.join(), Ok(Err("cancelled")))
+}
+test "the tasks below are cancelled too" with Spawn {
+  let ch: Chan[Int] = chan(0)
+  let t = spawn child(ch)
+  t.cancel()
+  let r = t.join().unwrap_or(Ok(0))
+  assert(r == Err("cancelled") || r == Err("child: cancelled"))
+}
+test "an unbuffered send nobody takes gives Err" with Spawn {
+  let ch: Chan[Int] = chan(0)
+  let t = spawn sender(ch)
+  t.cancel()
+  assert(t.join().unwrap_or(Ok(())).is_err())
+}
+"#;
+    let wasm = ayu::compile_tests(src).unwrap();
+    for preemptions in [None, Some(2)] {
+        let results = ayu::runtime::run_tests_with(
+            &wasm,
+            "",
+            ayu::runtime::TestOptions {
+                explore: 200,
+                preemptions,
+                ..Default::default()
+            },
+        );
+        for r in results {
+            assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
+        }
+    }
+}
+
+#[test]
+fn cancel_errors() {
+    assert!(
+        compile_err("fn f() -> Int = 1\npub fn g() with Spawn { let t = spawn f(); h(t) }\nfn h(t: Task[Int]) { t.cancel() }")
+            .contains("needs the capability Spawn"),
+    );
+    assert!(compile_err("pub fn g() -> Bool = cancelled()").contains("Spawn"));
+    assert!(compile_err("fn cancelled() -> Bool = true").contains("builtin"));
+    assert_eq!(
+        compile_err("pub fn g(x: Int) -> Int with Spawn = x.cancel()"),
+        "1:39: type Int has no method 'cancel'; it has to_float(), to_char() and to_string()"
+    );
+}
+
 #[test]
 fn traps_in_tasks_are_failures() {
     let src = "
@@ -1604,7 +1869,7 @@ pub fn overflowed() -> Int with Spawn = said((spawn deep(100000000)).try_join())
 pub fn others_go_on() -> Int with Spawn {
   let t = spawn deep(100000000)
   let u = spawn deep(1000)
-  said(t.try_join()) * 10000 + u.join()
+  said(t.try_join()) * 10000 + u.join().unwrap_or(0)
 }
 pub fn unhandled() -> Int with Spawn {
   let t = spawn deep(100000000)
@@ -1690,12 +1955,12 @@ fn example_chan() {
 const CHANNELS: &str = "
 fn produce(out: Chan[Int], from: Int, n: Int) with Spawn {
   var i = 0
-  while i < n { out.send(from + i); i = i + 1 }
+  while i < n { let _ = out.send(from + i); i = i + 1 }
 }
-fn consume(input: Chan[Int], n: Int, done: Chan[Int]) with Spawn {
+fn consume(input: Chan[Int], n: Int, done: Chan[Int]) -> Result[(), String] with Spawn {
   var total = 0
   var i = 0
-  while i < n { total = total + input.recv(); i = i + 1 }
+  while i < n { total = total + input.recv()?; i = i + 1 }
   done.send(total)
 }
 pub fn fan(cap: Int) -> Int with Spawn {
@@ -1706,7 +1971,7 @@ pub fn fan(cap: Int) -> Int with Spawn {
   spawn produce(c, 2000, 1000)
   spawn consume(c, 1500, done)
   spawn consume(c, 1500, done)
-  done.recv() + done.recv()
+  done.recv().unwrap_or(0) + done.recv().unwrap_or(0)
 }
 struct P { x: Int, y: Int }
 pub fn values() -> Int with Spawn {
@@ -1715,19 +1980,19 @@ pub fn values() -> Int with Spawn {
   let bools = chan(1)
   let units = chan(1)
   let chans = chan(1)
-  structs.send(P { x: 3, y: 4 })
-  bools.send(true)
-  units.send(())
-  chans.send(ints)
-  ints.send(5)
-  let p = structs.recv()
-  units.recv()
-  if bools.recv() { p.x * 100 + p.y * 10 + chans.recv().recv() } else { 0 }
+  let _ = structs.send(P { x: 3, y: 4 })
+  let _ = bools.send(true)
+  let _ = units.send(())
+  let _ = chans.send(ints)
+  let _ = ints.send(5)
+  let p = structs.recv().unwrap_or(P { x: 0, y: 0 })
+  let _ = units.recv()
+  if bools.recv().unwrap_or(false) { p.x * 100 + p.y * 10 + chans.recv().unwrap_or(ints).recv().unwrap_or(0) } else { 0 }
 }
 pub fn bad_capacity(n: Int) -> Int with Spawn {
   let c = chan(n)
-  c.send(1)
-  c.recv()
+  let _ = c.send(1)
+  c.recv().unwrap_or(0)
 }
 ";
 
@@ -1745,7 +2010,7 @@ fn channels_pass_values_between_threads() {
 
 #[test]
 fn channels_without_spawn_share_memory_only() {
-    let src = "pub fn f() -> Int with Spawn { let c = chan(2); c.send(1); c.send(2); c.recv() * 10 + c.recv() }";
+    let src = "pub fn f() -> Int with Spawn { let c = chan(2); let _ = c.send(1); let _ = c.send(2); c.recv().unwrap_or(0) * 10 + c.recv().unwrap_or(0) }";
     assert_eq!(imports(&wasm_no_trace(src)), [pair("env", "memory")]);
     assert_eq!(call(src, "f", &[]), Some(12));
 }
@@ -1765,8 +2030,10 @@ fn channel_errors() {
             .contains("has no method 'push'; it has send(value), recv() and close()"),
     );
     assert!(
-        compile_err("pub fn f() with Spawn { let c = chan(1); c.send(1); c.send(true) }")
-            .contains("type mismatch"),
+        compile_err(
+            "pub fn f() with Spawn { let c = chan(1); let _ = c.send(1); let _ = c.send(true) }"
+        )
+        .contains("type mismatch"),
     );
     assert!(
         compile_err("fn f(c: Chan[Int], n: Int) -> Int with Spawn requires c.recv() > n = n")
@@ -1779,12 +2046,12 @@ fn spans_follow_spawn() {
     let src = "
 fn leaf(n: Int) -> Int = n + 1
 fn work(n: Int) -> Int = leaf(n) * 2
-fn fan() -> Int with Spawn {
+fn fan() -> Result[Int, String] with Spawn {
   let a = spawn work(1)
   let b = spawn work(2)
-  a.join() + b.join()
+  Ok(a.join()? + b.join()?)
 }
-pub fn main() -> Int with Spawn = fan()";
+pub fn main() -> Int with Spawn = match fan() { Ok(n) => n, Err(_) => 0 }";
     let spans = traced(src, "main", &[]);
     let mut lines = tree(&spans);
     lines[2..].sort();
@@ -1824,7 +2091,7 @@ fn bad(x: Int) -> Int = pos(x)
 fn slow(n: Int) -> Int { var i = 0; while i < n { i = i + 1 }; i }
 pub fn main() -> Int with Spawn {
   let t = spawn bad(0)
-  slow(3000000) + t.join()
+  slow(3000000) + t.join().unwrap_or(0)
 }";
     let spans = traced(src, "main", &[]);
     let pos = spans.iter().find(|s| s.name == "pos").unwrap();
@@ -1849,31 +2116,31 @@ pub fn main() -> Int with Spawn {
 // ------------------------------------------------- deterministic scheduler
 
 const SCHEDULED: &str = r#"
-fn send_one(c: Chan[Int], v: Int) with Spawn { c.send(v) }
+fn send_one(c: Chan[Int], v: Int) with Spawn { let _ = c.send(v) }
 fn produce(out: Chan[Int], from: Int, n: Int) with Spawn {
   var i = 0
-  while i < n { out.send(from + i); i = i + 1 }
+  while i < n { let _ = out.send(from + i); i = i + 1 }
 }
 test "order of two senders" with Spawn {
   let c = chan(2)
   spawn send_one(c, 1)
   spawn send_one(c, 2)
-  let first = c.recv()
-  let second = c.recv()
+  let first = c.recv().unwrap_or(0)
+  let second = c.recv().unwrap_or(0)
   assert_eq(first * 10 + second, 12)
 }
 test "deadlock" with Spawn {
   let c = chan(0)
   let d = chan(0)
   spawn send_one(c, 1)
-  assert_eq(d.recv(), 1)
+  assert_eq(d.recv(), Ok(1))
 }
 test "interleaving" with Spawn, Stdio {
   let c = chan(3)
   spawn produce(c, 100, 10)
   spawn produce(c, 200, 10)
   var i = 0
-  while i < 20 { print(c.recv()); i = i + 1 }
+  while i < 20 { print(c.recv().unwrap_or(0)); i = i + 1 }
 }
 "#;
 
@@ -1974,12 +2241,12 @@ fn systematic_runs_find_the_fewest_preemptions_and_replay_them() {
 #[test]
 fn systematic_runs_say_whether_they_covered_every_schedule() {
     let src = r#"
-fn send_one(c: Chan[Int], v: Int) with Spawn { c.send(v) }
+fn send_one(c: Chan[Int], v: Int) with Spawn { let _ = c.send(v) }
 test "sum" with Spawn {
   let c = chan(2)
   spawn send_one(c, 1)
   spawn send_one(c, 2)
-  assert_eq(c.recv() + c.recv(), 3)
+  assert_eq(c.recv().unwrap_or(0) + c.recv().unwrap_or(0), 3)
 }
 "#;
     let wasm = ayu::compile_tests(src).unwrap();
@@ -2008,7 +2275,7 @@ test "sum" with Spawn {
 
 #[test]
 fn normal_builds_do_not_use_the_scheduler() {
-    let src = "pub fn f() -> Int with Spawn { let c = chan(1); c.send(1); c.recv() }";
+    let src = "pub fn f() -> Int with Spawn { let c = chan(1); let _ = c.send(1); c.recv().unwrap_or(0) }";
     assert!(!imports(&wasm(src)).iter().any(|(m, _)| m == "ayu:sched"));
     let test_build = ayu::compile_tests(src).unwrap();
     assert!(imports(&test_build).iter().any(|(m, _)| m == "ayu:sched"));
@@ -2102,13 +2369,13 @@ fn assert_eq_shows_strings() {
 #[test]
 fn strings_cross_threads() {
     let src = r#"
-fn work(out: Chan[String], id: Int) with Spawn { out.send("result ${id * 10}") }
+fn work(out: Chan[String], id: Int) with Spawn { let _ = out.send("result ${id * 10}") }
 pub fn main() with Spawn, Stdio {
   let c = chan(0)
   spawn work(c, 1)
   spawn work(c, 2)
-  let a = c.recv()
-  let b = c.recv()
+  let a = c.recv().unwrap_or("")
+  let b = c.recv().unwrap_or("")
   print(if a == "result 10" { b } else { a })
 }
 "#;
@@ -2136,14 +2403,14 @@ fn example_closures() {
 #[test]
 fn closures_in_tasks_and_generic_instances() {
     let src = r#"
-fn worker(f: fn(Int) -> Int, out: Chan[Int], x: Int) with Spawn { out.send(f(x)) }
+fn worker(f: fn(Int) -> Int, out: Chan[Int], x: Int) with Spawn { let _ = out.send(f(x)) }
 fn pair[T](a: T, f: fn(T) -> T) -> T = f(f(a))
 pub fn main() with Spawn, Stdio {
   let k = 3
   let c = chan(0)
   spawn worker(fn(x) { x * k }, c, 1)
   spawn worker(fn(x) { x * k }, c, 2)
-  print(c.recv() + c.recv())
+  print(c.recv().unwrap_or(0) + c.recv().unwrap_or(0))
   print(pair(2, fn(x) { x * x }))
   print(pair("a", fn(s) { s + s }))
 }
@@ -2325,14 +2592,14 @@ fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
 fn pair(n: Int) -> Int with Spawn {
   let a = spawn fib(n)
   let b = school { spawn fib(n + 1) }
-  a.join() + b.join()
+  a.join().unwrap_or(0) + b.join().unwrap_or(0)
 }
 fn relay(n: Int) -> Int with Spawn {
   let c = chan(1)
   spawn send_twice(c, n)
-  (c.recv() + c.recv()).len()
+  (c.recv().unwrap_or("") + c.recv().unwrap_or("")).len()
 }
-fn send_twice(c: Chan[String], n: Int) with Spawn { c.send("${n}"); c.send("ab") }
+fn send_twice(c: Chan[String], n: Int) with Spawn { let _ = c.send("${n}"); let _ = c.send("ab") }
 pub fn many(rounds: Int) -> Int with Spawn {
   var total = 0
   var i = 0
@@ -2873,15 +3140,15 @@ fn threads_that_end_after_a_deadlock_do_not_panic() {
     std::fs::write(
         &file,
         r#"
-fn send_one(c: Chan[Int], v: Int) with Spawn { c.send(v) }
+fn send_one(c: Chan[Int], v: Int) with Spawn { let _ = c.send(v) }
 
 test "deadlock" with Spawn {
   let c: Chan[Int] = chan(0)
   spawn send_one(c, 1)
   spawn send_one(c, 2)
-  assert_eq(c.recv(), 1)
+  assert_eq(c.recv(), Ok(1))
   let d: Chan[Int] = chan(0)
-  assert_eq(d.recv(), 1)
+  assert_eq(d.recv(), Ok(1))
 }
 "#,
     )
@@ -2900,12 +3167,12 @@ fn deadlock_reports_name_failed_tasks() {
     let src = r#"
 fn bad(c: Chan[Int]) with Spawn {
   assert(1 == 2)
-  c.send(1)
+  let _ = c.send(1)
 }
 test "waits for a failed task" with Spawn {
   let c = chan(0)
   spawn bad(c)
-  assert_eq(c.recv(), 1)
+  assert_eq(c.recv(), Ok(1))
 }
 "#;
     let wasm = ayu::compile_tests(src).unwrap();
@@ -3495,7 +3762,7 @@ fn closed_channel_failures_and_errors() {
 test "send" with Spawn {
   let c = chan(1)
   c.close()
-  c.send(1)
+  let _ = c.send(1)
 }
 test "twice" with Spawn {
   let c: Chan[Int] = chan(1)
@@ -3505,14 +3772,14 @@ test "twice" with Spawn {
 test "recv" with Spawn {
   let c: Chan[Int] = chan(1)
   c.close()
-  assert_eq(c.recv(), 1)
+  assert_eq(c.recv(), Ok(1))
 }
 "#;
     let got: Vec<String> = failures(src).into_iter().map(|(_, f)| f).collect();
     assert_eq!(
         got,
         [
-            "precondition failed at 5:4: 'send' requires the channel is open; the caller passed arguments that break it",
+            "precondition failed at 5:12: 'send' requires the channel is open; the caller passed arguments that break it",
             "precondition failed at 10:4: 'close' requires the channel is open; the caller passed arguments that break it",
             "precondition failed at 15:14: 'recv' requires the channel is open or has values; the caller passed arguments that break it",
         ]
@@ -4690,7 +4957,7 @@ fn executables_run_main_with_their_arguments() {
 pub fn main() with Stdio, Env, Spawn {
   for a in args() { print("arg ${a}") }
   let t = spawn square(7)
-  print(t.join())
+  print(t.join().unwrap_or(0))
   if args().len() > 2 { assert(false) }
 }
 fn square(n: Int) -> Int = n * n
@@ -4834,7 +5101,7 @@ fn replays_reproduce_thread_interleavings() {
 fn worker(id: Int, out: Chan[Int], n: Int) with Spawn, Stdio {
   var i = 0
   while i < n {
-    out.send(id * 100 + i)
+    let _ = out.send(id * 100 + i)
     if i % 5 == 0 { print("w${id} at ${i}") }
     i = i + 1
   }
@@ -4848,7 +5115,7 @@ pub fn main() with Stdio, Spawn {
   var order = ""
   var i = 0
   while i < 60 {
-    order = order + "${out.recv() / 100}"
+    order = order + "${out.recv().unwrap_or(0) / 100}"
     i = i + 1
   }
   print(order)
@@ -5232,7 +5499,7 @@ pub fn main() with Stdio, Fs, Env, Clock, Random {
     Err(e) => print("no dir ${e.contains("missing")}")
   }
   let t = monotonic_ns()
-  sleep_ms(5)
+  let _ = sleep_ms(5)
   print("slept ${monotonic_ns() - t >= 5000000} ${now_ms() > 1700000000000}")
   print("rolled ${random_int(1, 7)}")
 }
@@ -6327,8 +6594,8 @@ pub fn main() with Stdio {
     // Over a channel, a tuple pattern takes each value apart.
     let src = r#"
 fn produce(ch: Chan[(Int, String)]) with Spawn {
-  ch.send((1, "a"))
-  ch.send((2, "b"))
+  let _ = ch.send((1, "a"))
+  let _ = ch.send((2, "b"))
   ch.close()
 }
 pub fn main() with Stdio, Spawn {
@@ -6665,7 +6932,7 @@ pub fn stress(rounds: Int) -> Int with Spawn {
     let t1 = spawn change(a, 1)
     let t2 = spawn change(a, 2)
     total = total + a.fold(0, fn(n: Int, s: String) -> Int { n + s.len() })
-    total = total + t1.join() + t2.join()
+    total = total + t1.join().unwrap_or(0) + t2.join().unwrap_or(0)
     r = r + 1
   }
   total
@@ -7128,7 +7395,7 @@ fn a_server_turns_away_connections_beyond_its_limit() {
         &server,
         format!(
             "import \"std/http\"\n\
-             fn slow(req: http.Request) -> http.Response with Clock {{\n  sleep_ms(600)\n  http.text(200, \"done\\n\")\n}}\n\
+             fn slow(req: http.Request) -> http.Response with Clock {{\n  let _ = sleep_ms(600)\n  http.text(200, \"done\\n\")\n}}\n\
              pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.server().on(\"127.0.0.1\", {port}).max_connections(1).stop_after(3).run(slow) {{\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
         ),
     )
@@ -7313,7 +7580,7 @@ fn a_signal_shuts_a_server_down_gracefully() {
         &server,
         format!(
             "import \"std/http\"\n\
-             fn slow(req: http.Request) -> http.Response with Clock {{\n  sleep_ms(1000)\n  http.text(200, \"done\\n\")\n}}\n\
+             fn slow(req: http.Request) -> http.Response with Clock {{\n  let _ = sleep_ms(1000)\n  http.text(200, \"done\\n\")\n}}\n\
              pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, slow) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
         ),
     )
@@ -7358,7 +7625,7 @@ fn a_signal_shuts_a_server_down_gracefully() {
     let cli = dir.join("cli.ayu");
     std::fs::write(
         &cli,
-        "pub fn main() with Clock, Stdio {\n  print(\"started\")\n  sleep_ms(30000)\n}\n",
+        "pub fn main() with Clock, Stdio {\n  print(\"started\")\n  let _ = sleep_ms(30000)\n}\n",
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ayu"))

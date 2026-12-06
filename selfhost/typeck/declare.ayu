@@ -422,7 +422,7 @@ fn builtin_fns() -> List[String] = [
   "dom_open", "dom_attr", "dom_on",
   "dom_text", "dom_close", "dom_commit", "dom_value", "now_ms", "monotonic_ns", "sleep_ms", "random_bits", "arg_count",
   "env_arg", "env_lookup", "env_list", "env_take", "fs_read", "fs_write", "file_exists", "fs_list", "fs_take", "db_open", "db_query", "db_exec", "db_begin", "db_commit", "db_rollback",
-  "db_close", "db_take", "assert", "assert_eq", "chan",
+  "db_close", "db_take", "assert", "assert_eq", "chan", "cancelled",
 ]
 
 // The types a program cannot define.

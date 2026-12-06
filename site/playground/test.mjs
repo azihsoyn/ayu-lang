@@ -58,7 +58,7 @@ const contract = await play(
 assert.equal(contract.status, "failure");
 assert.match(contract.message, /precondition failed/);
 
-const sleeps = await play("pub fn main() with Clock {\n  sleep_ms(10)\n}\n");
+const sleeps = await play("pub fn main() with Clock {\n  let _ = sleep_ms(10)\n}\n");
 assert.equal(sleeps.status, "error");
 assert.match(sleeps.message, /sleep_ms/);
 
@@ -112,11 +112,11 @@ console.log("ok  tests are run and reported");
 // Threads run under the deterministic scheduler: a seed fixes the run, and
 // the seeds here fail where `ayu test --seed` fails.
 const threads = `
-fn send_one(c: Chan[Int], v: Int) with Spawn { c.send(v) }
+fn send_one(c: Chan[Int], v: Int) with Spawn { let _ = c.send(v) }
 
 fn bad(c: Chan[Int]) with Spawn {
   assert(1 == 2)
-  c.send(1)
+  let _ = c.send(1)
 }
 
 fn half(n: Int) -> Int = 10 / n
@@ -125,15 +125,15 @@ pub fn main() with Stdio, Spawn {
   let c = chan(2)
   spawn send_one(c, 1)
   spawn send_one(c, 2)
-  print(c.recv() * 10 + c.recv())
+  print(c.recv().unwrap_or(0) * 10 + c.recv().unwrap_or(0))
 }
 
 test "order of two senders" with Spawn {
   let c = chan(2)
   spawn send_one(c, 1)
   spawn send_one(c, 2)
-  let first = c.recv()
-  let second = c.recv()
+  let first = c.recv().unwrap_or(0)
+  let second = c.recv().unwrap_or(0)
   assert_eq(first * 10 + second, 12)
 }
 
@@ -141,24 +141,24 @@ test "deadlock" with Spawn {
   let c: Chan[Int] = chan(0)
   let d: Chan[Int] = chan(0)
   spawn send_one(c, 1)
-  assert_eq(d.recv(), 1)
+  assert_eq(d.recv(), Ok(1))
 }
 
 test "waits for a failed task" with Spawn {
   let c = chan(0)
   spawn bad(c)
-  assert_eq(c.recv(), 1)
+  assert_eq(c.recv(), Ok(1))
 }
 
 test "a task that divides by zero" with Spawn {
   let t = spawn half(0)
-  assert_eq(t.join(), 0)
+  assert_eq(t.join(), Ok(0))
 }
 
 test "two tasks" with Spawn {
   let a = spawn half(2)
   let b = spawn half(5)
-  assert_eq(a.join() + b.join(), 7)
+  assert_eq(a.join().unwrap_or(0) + b.join().unwrap_or(0), 7)
 }
 `;
 const first = await play(threads);

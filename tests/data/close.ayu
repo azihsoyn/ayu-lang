@@ -1,15 +1,15 @@
 fn produce(ch: Chan[Int], n: Int) with Spawn {
   var i = 1
   while i <= n {
-    ch.send(i)
+    let _ = ch.send(i)
     i = i + 1
   }
   ch.close()
 }
 
 fn names(ch: Chan[String]) with Spawn {
-  ch.send("ayu")
-  ch.send("koi")
+  let _ = ch.send("ayu")
+  let _ = ch.send("koi")
   ch.close()
 }
 
@@ -27,8 +27,8 @@ pub fn sum(n: Int) -> Int with Spawn {
 // Values sent before `close` are still received.
 fn buffered() -> Int with Spawn {
   let ch = chan(4)
-  ch.send(10)
-  ch.send(20)
+  let _ = ch.send(10)
+  let _ = ch.send(20)
   ch.close()
   var total = 0
   for v in ch { total = total + v }
@@ -68,7 +68,7 @@ test "close" with Spawn {
 fn send_strings(ch: Chan[String], n: Int) with Spawn {
   var i = 0
   while i < n {
-    ch.send("value ${i}")
+    let _ = ch.send("value ${i}")
     i = i + 1
   }
   ch.close()

@@ -73,8 +73,8 @@ pub fn churn(rounds: Int) -> Int {
   total + add(0)
 }
 
-fn worker(input: Chan[fn(Int) -> Int], out: Chan[Int]) with Spawn {
-  let f = input.recv()
+fn worker(input: Chan[fn(Int) -> Int], out: Chan[Int]) -> Result[(), String] with Spawn {
+  let f = input.recv()?
   out.send(repeat(f, 3, 0) + twice(f, 0))
 }
 
@@ -83,7 +83,7 @@ test "closures called on another thread" with Spawn {
   let out = chan(1)
   spawn worker(input, out)
   let add = adder("xy", 3)
-  input.send(add)
-  assert_eq(out.recv(), 15 + 10)
+  assert(input.send(add).is_ok())
+  assert_eq(out.recv(), Ok(15 + 10))
   assert_eq(add(0), 5)
 }

@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Runs the benchmarks in Ayu, Rust, Go and MoonBit and prints one table.
+"""Runs the benchmarks in Ayu, Rust, Go and MoonBit and prints two tables.
 
     python3 bench/other/compare.py [--runs N] [name...]
 
-Ayu and Rust come from `ayu-bench`; Go from `go/`, MoonBit from `moonbit/`
-(built for wasm-gc and for native). A language whose toolchain is not
+The first table is each language as it is usually run: Ayu and Rust from
+`ayu-bench`, Go from `go/`, MoonBit from `moonbit/` (built for wasm-gc and
+for native). The second is the same programs compiled to Wasm and run by
+the `wasmtime` command, the engine `ayu run` uses: Rust (`rust/`, for
+wasm32-wasip1), Go (GOOS=wasip1) and MoonBit (its `wasm` target, which
+always runs every benchmark 15 times). A column whose toolchain is not
 installed is left out. Fails if a program's result differs from Ayu's.
 """
 
 import json
+import os
 import pathlib
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
@@ -29,6 +35,57 @@ def lines(cmd, cwd):
     return rows
 
 
+def table(ayu, columns):
+    """Prints the columns as a table. False if a result differs from Ayu's."""
+    print("| benchmark | " + " | ".join(name for name, _ in columns) + " |")
+    print("| --- |" + " ---: |" * len(columns))
+    agree = True
+    for b in ayu:
+        name = b["name"]
+        cells = []
+        for column, rows in columns:
+            if name not in rows:
+                cells.append("")
+                continue
+            result, ms = rows[name]
+            if result != b["result"]:
+                print(f"{name}: {column} gives {result}, Ayu {b['result']}", file=sys.stderr)
+                agree = False
+            cells.append(f"{ms:.1f} ms")
+        print(f"| `{name}` | " + " | ".join(cells) + " |")
+    return agree
+
+
+def build(cmd, cwd, env=None):
+    """Runs a build command quietly. False if it fails (a missing target)."""
+    env = None if env is None else {**os.environ, **env}
+    done = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True)
+    if done.returncode != 0:
+        print(f"skipped: {' '.join(cmd)} failed", file=sys.stderr)
+    return done.returncode == 0
+
+
+def on_wasmtime(args, scratch):
+    """The columns of the programs that Wasmtime runs."""
+    columns = []
+    if shutil.which("cargo"):
+        rust = HERE / "rust"
+        if build(["cargo", "build", "--release", "--quiet", "--target", "wasm32-wasip1"], rust):
+            module = rust / "target/wasm32-wasip1/release/ayu-bench-rust.wasm"
+            columns.append(("rust", lines(["wasmtime", "run", str(module), *args], HERE)))
+    if shutil.which("go"):
+        module = pathlib.Path(scratch) / "go.wasm"
+        wasi = {"GOOS": "wasip1", "GOARCH": "wasm"}
+        if build(["go", "build", "-o", str(module), "."], HERE / "go", wasi):
+            columns.append(("go", lines(["wasmtime", "run", str(module), *args], HERE)))
+    if shutil.which("moon"):
+        moonbit = HERE / "moonbit"
+        if build(["moon", "build", "--release", "--target", "wasm"], moonbit):
+            module = moonbit / "_build/wasm/release/build/benchmarks.wasm"
+            columns.append(("moonbit", lines(["wasmtime", "run", str(module)], HERE)))
+    return columns
+
+
 def main():
     args = sys.argv[1:]
     ayu = json.loads(
@@ -40,8 +97,9 @@ def main():
             text=True,
         ).stdout
     )["benchmarks"]
+    ayu_column = ("ayu", {b["name"]: (b["result"], b["run_ms"]) for b in ayu})
     columns = [
-        ("ayu", {b["name"]: (b["result"], b["run_ms"]) for b in ayu}),
+        ayu_column,
         ("rust", {b["name"]: (b["result"], b["native_ms"]) for b in ayu}),
     ]
     if shutil.which("go"):
@@ -50,24 +108,16 @@ def main():
         for target in ["wasm-gc", "native"]:
             cmd = ["moon", "run", "--release", "--target", target, ".", "--", *args]
             columns.append((f"moonbit {target}", lines(cmd, HERE / "moonbit")))
+    agree = table(ayu, columns)
 
-    print("| benchmark | " + " | ".join(name for name, _ in columns) + " |")
-    print("| --- |" + " ---: |" * len(columns))
-    failed = False
-    for b in ayu:
-        name = b["name"]
-        cells = []
-        for column, rows in columns:
-            if name not in rows:
-                cells.append("")
-                continue
-            result, ms = rows[name]
-            if result != b["result"]:
-                print(f"{name}: {column} gives {result}, Ayu {b['result']}", file=sys.stderr)
-                failed = True
-            cells.append(f"{ms:.1f} ms")
-        print(f"| `{name}` | " + " | ".join(cells) + " |")
-    sys.exit(1 if failed else 0)
+    if shutil.which("wasmtime"):
+        with tempfile.TemporaryDirectory() as scratch:
+            columns = [ayu_column, *on_wasmtime(args, scratch)]
+        print()
+        print("On Wasmtime:")
+        print()
+        agree = table(ayu, columns) and agree
+    sys.exit(0 if agree else 1)
 
 
 if __name__ == "__main__":

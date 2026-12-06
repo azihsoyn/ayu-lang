@@ -96,6 +96,11 @@ pub fn check(prog: &TProgram, ast: &Program, url: &str) -> Result<Report, String
                     String::new()
                 };
                 let mut say = |message: String| found.push((at, message, note.clone()));
+                if let Some(kind) = alt.of_every_row() {
+                    say(format!(
+                        "this `{kind}` is of every row when none of the conditions of `db.all_of` is there (it is `where true` then): give the `where` a condition that is always there"
+                    ));
+                }
                 let described = match db.describe(&text) {
                     Ok(d) => d,
                     Err(why) => {
@@ -210,6 +215,10 @@ struct Alt {
 enum Seg {
     Text(String),
     Param(Hole),
+    /// Around the conditions of a `db.all_of` that may all be left out:
+    /// it is `true` then.
+    Open,
+    Shut,
 }
 
 impl Alt {
@@ -225,9 +234,56 @@ impl Alt {
                     holes.push(h.clone());
                     text.push_str(&format!("${}", holes.len()));
                 }
+                Seg::Open | Seg::Shut => {}
             }
         }
         (text, holes)
+    }
+
+    /// `update` or `delete`, where the statement is one whose `where` is
+    /// only a `db.all_of` that may have no condition: it is then of
+    /// every row.
+    fn of_every_row(&self) -> Option<&'static str> {
+        let open = self.segs.iter().position(|s| matches!(s, Seg::Open))?;
+        let mut depth = 0;
+        let mut shut = open;
+        for (i, seg) in self.segs.iter().enumerate().skip(open) {
+            match seg {
+                Seg::Open => depth += 1,
+                Seg::Shut => {
+                    depth -= 1;
+                    if depth == 0 {
+                        shut = i;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let text = |segs: &[Seg]| -> String {
+            segs.iter()
+                .map(|s| match s {
+                    Seg::Text(t) => t.to_lowercase(),
+                    Seg::Param(_) => "$".to_string(),
+                    Seg::Open | Seg::Shut => String::new(),
+                })
+                .collect()
+        };
+        let before = text(&self.segs[..open]);
+        let after = text(&self.segs[shut + 1..]);
+        let kind = match before.split_whitespace().next()? {
+            "update" => "update",
+            "delete" => "delete",
+            _ => return None,
+        };
+        // Only parentheses between `where` and the conditions, and nothing
+        // after them but what the statement gives back.
+        let before = before.trim_end_matches(|c: char| c == '(' || c.is_whitespace());
+        let after = after.trim_start_matches(|c: char| c == ')' || c.is_whitespace());
+        let only = before.ends_with("where")
+            && !before[..before.len() - 5].ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            && (after.is_empty() || after.starts_with("returning") || after == ";");
+        only.then_some(kind)
     }
 }
 
@@ -566,14 +622,18 @@ impl<'a> Cx<'a> {
                         " or "
                     };
                     let mut segs = Vec::new();
+                    // Whether a condition is there whatever the run.
+                    let mut always = false;
                     let known = self.written(fi, args.first()?, depth, &mut |items| {
                         for item in items {
+                            let mut left_out = false;
                             for alt in self.sqls(fi, item, env, depth + 1)? {
                                 let blank = alt
                                     .segs
                                     .iter()
                                     .all(|s| matches!(s, Seg::Text(t) if t.is_empty()));
                                 if blank {
+                                    left_out = true;
                                     continue;
                                 }
                                 segs.push(Seg::Text(
@@ -585,6 +645,7 @@ impl<'a> Cx<'a> {
                                 segs.extend(alt.segs);
                                 segs.push(Seg::Text(")".to_string()));
                             }
+                            always |= !left_out;
                         }
                         Some(())
                     });
@@ -594,6 +655,10 @@ impl<'a> Cx<'a> {
                         segs.push(Seg::Text(none.to_string()));
                     } else {
                         segs.push(Seg::Text(")".to_string()));
+                    }
+                    if between == " and " && !always {
+                        segs.insert(0, Seg::Open);
+                        segs.push(Seg::Shut);
                     }
                     return Some(vec![Alt {
                         segs,

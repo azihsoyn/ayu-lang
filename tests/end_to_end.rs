@@ -8915,6 +8915,8 @@ fn check_db_compares_statements_with_the_database() {
              \x20 let g: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"ref = ${{id}}\"])}}\")?\n\
              \x20 let h = match db.values(ids, fn(n: Int) -> db.Sql {{ t\"(${{n}}, ${{plan}})\" }}) {{\n    Some(rows) => pool.run(t\"insert into ayu_check_db (email, plan) values ${{rows}}\")?\n    None => 0\n  }}\n\
              \x20 let i = match db.set([of_plan, t\"nope = ${{id}}\"]) {{\n    Some(to) => pool.run(t\"update ayu_check_db set ${{to}} where id = ${{id}}\")?\n    None => 0\n  }}\n\
+             \x20 let j = pool.run(t\"delete from ayu_check_db where ${{db.all_of([of_plan])}}\")?\n\
+             \x20 let k = pool.run(t\"delete from ayu_check_db where id = ${{id}} and ${{db.all_of([of_plan])}}\")?\n\
              \x20 Ok(())\n}}\n\npub fn main() {{}}\n"
         ),
     )
@@ -8922,7 +8924,7 @@ fn check_db_compares_statements_with_the_database() {
     let (ok, out, err) = ayu_cli(&["check", file.to_str().unwrap(), "--db", &url]);
     assert!(!ok, "{out}{err}");
     assert!(
-        out.contains("7 statement(s) checked against the database, 2 not checked"),
+        out.contains("9 statement(s) checked against the database, 2 not checked"),
         "{out}"
     );
     assert!(
@@ -8932,7 +8934,9 @@ fn check_db_compares_statements_with_the_database() {
             "parameter $2 is `uuid` in the database, and its hole gives an Int, in `select id from ayu_check_db where ((plan = $1) and (ref = $2))`"
         ) && err.contains(
             "column \"nope\" of relation \"ayu_check_db\" does not exist, in `update ayu_check_db set plan = $1, nope = $2 where id = $3`"
-        ) && err.contains("3 problem(s)"),
+        ) && err.contains(
+            "this `delete` is of every row when none of the conditions of `db.all_of` is there (it is `where true` then): give the `where` a condition that is always there, in `delete from ayu_check_db where ((plan = $1))`"
+        ) && err.contains("4 problem(s)"),
         "{err}"
     );
     // Without a database to reach, it says so, and not the URL.

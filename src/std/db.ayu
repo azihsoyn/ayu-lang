@@ -168,7 +168,9 @@ pub fn join(parts: List[Sql], between: Sql) -> Sql {
 //   }
 //   t"select id from customers where ${db.all_of([of_plan, t"active"])}"
 //
-// `ayu check --db` checks each condition where the list is written out.
+// `ayu check --db` checks each condition where the list is written out, and
+// refuses an `update` or a `delete` whose `where` is only this with every
+// condition one that may be left out: that is every row.
 pub fn all_of(conditions: List[Sql]) -> Sql = conditions_of(conditions, t" and ", t"true")
 
 // The conditions that are there, one of which must hold: `(a) or (b)`. With

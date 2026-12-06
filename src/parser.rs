@@ -1832,6 +1832,12 @@ impl Parser<'_> {
                 let mut params = Vec::new();
                 let mut patterns = Vec::new();
                 while self.peek() != &Tok::RParen {
+                    if self.peek() == &Tok::Star {
+                        return Err(CompileError::new(
+                            self.span(),
+                            "a lambda has no labelled parameters: `*` is for declared functions, and a closure is called by position",
+                        ));
+                    }
                     let (name, pspan) = if self.at_param_pattern() {
                         self.param_pattern(params.len(), &mut patterns)?
                     } else {
@@ -1853,6 +1859,16 @@ impl Parser<'_> {
                 } else {
                     None
                 };
+                // `with A, B`, as a function declaration writes it.
+                let mut effects = Vec::new();
+                if self.eat(&Tok::With) {
+                    loop {
+                        effects.push(self.capability()?);
+                        if !self.eat(&Tok::Comma) {
+                            break;
+                        }
+                    }
+                }
                 let bspan = self.span();
                 let saved = std::mem::replace(&mut self.no_struct, false);
                 let block = self.block();
@@ -1864,6 +1880,7 @@ impl Parser<'_> {
                 ExprKind::Lambda {
                     params,
                     ret,
+                    effects,
                     body: Box::new(match_params(body, patterns)),
                 }
             }

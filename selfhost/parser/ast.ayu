@@ -304,8 +304,8 @@ pub enum ExprKind {
   EStruct(String, List[FieldInit])
   EField(Expr, String)
   ECall(String, List[Expr])
-  // `fn(x, y: Int) -> R { body }`
-  ELambda(List[LambdaParam], Option[TypeExpr], Expr)
+  // `fn(x, y: Int) -> R with E { body }`; the capabilities are empty without `with`.
+  ELambda(List[LambdaParam], Option[TypeExpr], List[Name], Expr)
   // `f(args)` where `f` is not a plain name.
   EApply(Expr, List[Expr])
   // The operator as written: "-" or "!".

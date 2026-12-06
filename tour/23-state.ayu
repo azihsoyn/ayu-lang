@@ -1,0 +1,92 @@
+// State in memory
+//
+// Ayu has no global variables, and tasks share no `var`. State that many
+// tasks use, such as a server's store kept in memory, belongs to one task:
+// its **owner**. The owner keeps the state in a `var` of its own and takes
+// messages from a channel, one at a time. The others send it messages:
+// one that changes the state, or one that asks for something and carries
+// a channel for the answer.
+//
+// The owner handles one message after another, so two changes never meet
+// and nothing needs a lock. A function that asks (`count`) is an ordinary
+// function: give it the channel, and it gives the answer.
+//
+// The owner ends when its channel is closed, and the function that spawned
+// it waits for that before it returns (the lesson on concurrency). So the
+// state lives exactly as long as the code that uses it.
+//
+// **Test** runs the test below under 20 schedules: the two writers'
+// messages arrive in many orders, and the count is always 6. Add a message
+// `Clear` that empties the list.
+
+enum Msg {
+  Add(String)
+  Count(Chan[Int])
+  All(Chan[List[String]])
+}
+
+// The owner: the state is `items`, and only this task has it.
+fn owner(inbox: Chan[Msg]) with Spawn {
+  var items: List[String] = Nil
+  for msg in inbox {
+    match msg {
+      Add(item) => items = items.append(item)
+      Count(answer) => {
+        let _ = answer.send(items.len())
+      }
+      All(answer) => {
+        let _ = answer.send(items)
+      }
+    }
+  }
+}
+
+fn count(store: Chan[Msg]) -> Result[Int, String] with Spawn {
+  let answer = chan(1)
+  store.send(Count(answer))?
+  answer.recv()
+}
+
+fn all(store: Chan[Msg]) -> Result[List[String], String] with Spawn {
+  let answer = chan(1)
+  store.send(All(answer))?
+  answer.recv()
+}
+
+fn writer(store: Chan[Msg], name: String) -> Result[(), String] with Spawn {
+  for i in 1..=3 {
+    store.send(Add("${name}${i}"))?
+  }
+  Ok(())
+}
+
+// Two writers at once, then what the store holds.
+fn run() -> Result[(Int, List[String]), String] with Spawn {
+  let store: Chan[Msg] = chan(8)
+  spawn owner(store)
+  let a = spawn writer(store, "a")
+  let b = spawn writer(store, "b")
+  a.join()??
+  b.join()??
+  let n = count(store)?
+  let items = all(store)?
+  store.close() // the owner ends, and `run` returns
+  Ok((n, items))
+}
+
+pub fn main() with Stdio, Spawn {
+  match run() {
+    Ok((n, items)) => print("${n} items: ${items}")
+    Err(why) => print("failed: ${why}")
+  }
+}
+
+test "every change arrives, in any order" with Spawn {
+  match run() {
+    Ok((n, items)) => {
+      assert_eq(n, 6)
+      assert(items.contains("a3") && items.contains("b1"))
+    }
+    Err(_) => assert(false)
+  }
+}

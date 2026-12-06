@@ -4124,7 +4124,10 @@ impl Ctx<'_> {
                     s.drop();
                 }
             }
-            TExprKind::Call(Callee::Builtin(Builtin::Print | Builtin::PrintStr), _) => {}
+            TExprKind::Call(
+                Callee::Builtin(Builtin::Print | Builtin::PrintStr | Builtin::Eprint),
+                _,
+            ) => {}
             TExprKind::Call(callee @ (Callee::Builtin(_) | Callee::Func(_)), args) => {
                 let (name, effects) = match callee {
                     Callee::Builtin(b) => (b.name().to_string(), b.effect().name().to_string()),
@@ -4277,12 +4280,14 @@ impl Ctx<'_> {
                     s.local_set(self.local(*i));
                 }
             }
-            TExprKind::Call(Callee::Builtin(Builtin::PrintStr), args) if self.rc.is_some() => {
+            TExprKind::Call(Callee::Builtin(b @ (Builtin::PrintStr | Builtin::Eprint)), args)
+                if self.rc.is_some() =>
+            {
                 // The host only reads the string.
                 self.expr(s, &args[0]);
                 self.why_out(s, &args[0], e.span);
                 s.local_tee(self.rc_scratch);
-                s.call(self.func_index(Callee::Builtin(Builtin::PrintStr)));
+                s.call(self.func_index(Callee::Builtin(*b)));
                 s.local_get(self.rc_scratch);
                 self.drop_value(s, Types::STRING);
             }
@@ -4428,8 +4433,10 @@ impl Ctx<'_> {
                     }
                     self.why_arg(s, *callee, k, a);
                 }
-                if let (Callee::Builtin(Builtin::Print | Builtin::PrintStr), Some(a)) =
-                    (callee, args.first())
+                if let (
+                    Callee::Builtin(Builtin::Print | Builtin::PrintStr | Builtin::Eprint),
+                    Some(a),
+                ) = (callee, args.first())
                 {
                     self.why_out(s, a, e.span);
                 }

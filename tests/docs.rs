@@ -249,6 +249,43 @@ fn spec_section(number: &str) -> String {
     page.body.join("\n")
 }
 
+/// SPEC §6.2 lists the names of the builtins, which a program's function
+/// may not have, as the compiler has them.
+#[test]
+fn the_builtins_are_listed() {
+    let section = spec_section("6.2");
+    let listed = section
+        .split("```text\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("a ```text block of names in §6.2");
+    let listed: Vec<&str> = listed.split_whitespace().collect();
+    let names = ayu::typeck::builtin_names();
+    assert_eq!(
+        listed,
+        names,
+        "SPEC §6.2's list differs from the compiler's; it should be:\n{}",
+        wrap(&names)
+    );
+}
+
+/// Names, space-separated, in lines of at most 90 characters.
+fn wrap(names: &[&str]) -> String {
+    let mut lines = vec![String::new()];
+    for n in names {
+        let line = lines.last_mut().unwrap();
+        if !line.is_empty() && line.len() + 1 + n.len() > 90 {
+            lines.push(n.to_string());
+        } else {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(n);
+        }
+    }
+    lines.join("\n")
+}
+
 /// The rows of the Markdown tables in `text`, as cells, without their
 /// headers.
 fn table_rows(text: &str) -> Vec<Vec<String>> {

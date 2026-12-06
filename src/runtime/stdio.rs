@@ -1,4 +1,5 @@
-//! `print`: what the program prints, kept in order (and echoed with `echo`).
+//! `print` and `eprint`: what the program prints, kept in order (and echoed
+//! with `echo`, to standard output and standard error).
 
 use super::memory::read_string;
 use super::record::stopper;
@@ -28,6 +29,17 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
             },
         )
         .map_err(|e| anyhow!("{e}"))?;
+    linker
+        .func_wrap(
+            "ayu:stdio",
+            "eprint",
+            |mut caller: Caller<'_, Host>, ptr: i32| -> wasmtime::Result<()> {
+                let memory = caller.get_export("memory");
+                let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
+                print_line(&mut caller, Value::Stderr(text))
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
     Ok(())
 }
 
@@ -40,8 +52,9 @@ pub(super) fn print_line(caller: &mut Caller<'_, Host>, v: Value) -> wasmtime::R
     let stop = stopper(caller);
     let thread = caller.data().thread().to_string();
     let text = v.to_string();
+    let stderr = matches!(v, Value::Stderr(_));
     let host = caller.data_mut();
-    r.print(&thread, &text, &stop, || print_value(host, v))
+    r.print(&thread, &text, stderr, &stop, || print_value(host, v))
         .map_err(|e| err!("{e}"))
 }
 
@@ -51,15 +64,23 @@ fn print_value(host: &mut Host, v: Value) {
         Some(t) => {
             let mut out = t.output.lock().unwrap();
             if t.echo {
-                println!("{v}");
+                echo(&v);
             }
             out.push(v);
         }
         None => {
             if host.echo {
-                println!("{v}");
+                echo(&v);
             }
             host.output.push(v);
         }
+    }
+}
+
+/// Writes a printed value where it goes: standard error for `eprint`.
+fn echo(v: &Value) {
+    match v {
+        Value::Stderr(_) => eprintln!("{v}"),
+        _ => println!("{v}"),
     }
 }

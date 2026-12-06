@@ -63,7 +63,8 @@ language. Every missing piece is a reason to go back to Go.
 | base64, hex, UUID | todo |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | todo |
 | Database migrations | todo |
-| `List.contains`, writing to stderr, and the other gaps found in #242 | in progress |
+| From #242: `List.contains`, writing to stderr (`eprint`), `with` in a lambda's header, generic functions as values, the builtins' names in SPEC §6.2 | done |
+| The other gaps found in #242 (`http.Error` deriving `Eq`; base64 is above) | in progress |
 
 **Runtime and operations**
 

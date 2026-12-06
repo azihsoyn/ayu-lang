@@ -196,6 +196,24 @@ fn with_case_files<R>(name: &str, cases: &[&str], f: impl FnOnce(&[PathBuf]) -> 
     out
 }
 
+/// `selfhost/typeck` reserves the names of the builtins the compiler has.
+#[test]
+fn builtin_names_agree() {
+    let src = std::fs::read_to_string("selfhost/typeck/declare.ayu").unwrap();
+    let list = src
+        .split("fn builtin_fns() -> List[String] = [")
+        .nth(1)
+        .and_then(|rest| rest.split(']').next())
+        .expect("builtin_fns in declare.ayu");
+    let mut names: Vec<&str> = list
+        .split(',')
+        .map(|n| n.trim().trim_matches('"'))
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort();
+    assert_eq!(names, ayu::typeck::builtin_names());
+}
+
 /// Every Ayu file in the repository lexes the same in Ayu as in Rust.
 #[test]
 fn lexer_agrees_on_the_repository() {
@@ -564,13 +582,19 @@ fn dump_expr(e: &Expr) -> String {
         }
         ExprKind::Field(obj, f) => format!("(field{a} {} {f})", dump_expr(obj)),
         ExprKind::Call(f, args) => format!("(call{a} {f} {})", dump_exprs(args)),
-        ExprKind::Lambda { params, ret, body } => {
+        ExprKind::Lambda {
+            params,
+            ret,
+            effects,
+            body,
+        } => {
             let shown = list(params, |(p, t, s)| {
                 format!("({p}{} {})", at(*s), opt(t.as_ref(), dump_ty))
             });
             format!(
-                "(lambda{a} {shown} {} {})",
+                "(lambda{a} {shown} {} {} {})",
                 opt(ret.as_ref(), dump_ty),
+                list(effects, name),
                 dump_expr(body)
             )
         }

@@ -4568,6 +4568,25 @@ fn list_method_errors() {
     assert!(!report.contains("list_"), "{report}");
 }
 
+#[test]
+fn list_contains() {
+    let src = "struct P derives Eq {
+  x: Int
+}
+pub fn main() with Stdio {
+  let xs = [3, 1, 4]
+  print(\"${xs.contains(4)} ${xs.contains(5)} ${Nil.contains(\"a\")}\")
+  let ps = [P { x: 1 }, P { x: 2 }]
+  print(\"${ps.contains(P { x: 2 })} ${[(\"a\", 1)].contains((\"a\", 2))}\")
+}";
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["true false false", "true false"]);
+    let err = compile_err(
+        "struct P {\n  x: Int\n}\npub fn f() -> Bool = [P { x: 1 }].contains(P { x: 1 })",
+    );
+    assert!(err.contains("Eq"), "{err}");
+}
+
 // ------------------------------------------------------------------- |>
 
 #[test]
@@ -4663,6 +4682,118 @@ fn capability_variable_errors() {
         (
             "fn h() -> Int = Cons(1, Nil).map(fn(x: Int) -> Int { print(x); x }).len()".to_string(),
             "calling 'map' needs the capability Stdio, which 'h' does not declare",
+        ),
+    ];
+    for (src, want) in cases {
+        let err = compile_err(&src);
+        assert!(err.contains(want), "{src}\n=> {err}");
+    }
+}
+
+// A generic function with a capability variable, used as a value, fits
+// wherever the lambda that calls it would (issue #242).
+#[test]
+fn function_generic_over_capabilities_as_a_value() {
+    let src = "fn wrap[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with e = fn(x) { next(x) + 1 }
+fn under[e](w: fn(fn(Int) -> Int with e) -> fn(Int) -> Int with e, next: fn(Int) -> Int with e) -> fn(Int) -> Int with e = w(next)
+fn plain(x: Int) -> Int = x * 10
+fn loud(x: Int) -> Int with Stdio {
+  print(x)
+  x
+}
+pub fn f() -> Int = under(wrap, plain)(4)
+pub fn g() -> Int = under(fn(next) { wrap(next) }, plain)(4)
+pub fn main() with Stdio {
+  let h: fn(fn(Int) -> Int with Stdio) -> fn(Int) -> Int with Stdio = wrap
+  print(under(wrap, loud)(1) + h(loud)(2))
+}";
+    assert_eq!(call(src, "f", &[]), Some(41));
+    assert_eq!(call(src, "g", &[]), Some(41));
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["1", "2", "5"]);
+    // Where it is used, it needs what it is given: a loud handler makes the
+    // call need `Stdio`.
+    let err = compile_err(&src.replace("pub fn main() with Stdio", "pub fn main()"));
+    assert!(err.contains("needs the capability Stdio"), "{err}");
+}
+
+// A lambda's header may say its capabilities, as a declaration does; a
+// function type written without `with` is pure, there too.
+#[test]
+fn lambda_with_capabilities() {
+    let src = "fn wrap[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with e =
+  fn(x: Int) -> Int with e { next(x) + 1 }
+fn timed[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with Clock, e =
+  fn(x: Int) -> Int with Clock, e { next(x) + now_ms() * 0 }
+pub fn main() with Stdio, Clock {
+  let tick = fn(n: Int) with Stdio { print(n) }
+  tick(timed(wrap(fn(x) { x * 2 }))(20))
+}";
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, ["41"]);
+    // A middleware passed as a variable, or as a lambda whose parameter is
+    // annotated: the variable `e` is bound where it is nested too.
+    let src = "fn wrap[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with e = fn(x) { next(x) + 1 }
+fn under[e](w: fn(fn(Int) -> Int with e) -> fn(Int) -> Int with e, next: fn(Int) -> Int with e) -> fn(Int) -> Int with e = w(next)
+fn twice[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with e {
+  let w = fn(inner: fn(Int) -> Int with e) -> fn(Int) -> Int with e { wrap(inner) }
+  under(w, under(fn(inner: fn(Int) -> Int with e) { wrap(inner) }, next))
+}
+fn plain(x: Int) -> Int = x
+pub fn f() -> Int = twice(plain)(1) + under(fn(next: fn(Int) -> Int) { wrap(next) }, plain)(10)";
+    assert_eq!(call(src, "f", &[]), Some(3 + 11));
+    let src = "fn wrap[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with e = fn(x) { next(x) + 1 }
+fn under[e](w: fn(fn(Int) -> Int with e) -> fn(Int) -> Int with e, next: fn(Int) -> Int with e) -> fn(Int) -> Int with e = w(next)
+fn plain(x: Int) -> Int = x
+fn loud(x: Int) -> Int with Stdio {
+  print(x)
+  x
+}
+";
+    // What a middleware's result does is the call's: it cannot hide a
+    // capability, through a lambda's result or a lambda kept in a `let`.
+    for (body, want) in [
+        (
+            "pub fn g() -> Int = under(fn(next) { fn(y) { print(y); next(y) } }, plain)(1)",
+            "needs the capability Stdio, which 'g' does not declare",
+        ),
+        (
+            "pub fn g() -> Int {\n  let w = fn(n) { wrap(n) }\n  w(loud)(1)\n}",
+            "expected fn(Int) -> Int, found fn(Int) -> Int with Stdio",
+        ),
+        (
+            "pub fn g() -> Int {\n  let w = wrap\n  w(loud)(1)\n}",
+            "expected fn(Int) -> Int, found fn(Int) -> Int with Stdio",
+        ),
+    ] {
+        let err = compile_err(&format!("{src}{body}"));
+        assert!(err.contains(want), "{body}\n=> {err}");
+    }
+    let under = "fn under[e](w: fn(fn(Int) -> Int with e) -> fn(Int) -> Int with e, next: fn(Int) -> Int with e) -> fn(Int) -> Int with e = w(next)\nfn plain(x: Int) -> Int = x\n";
+    let cases = [
+        (
+            "pub fn main() { let f = fn(n: Int) with Clock { print(n) } }".to_string(),
+            "calling 'print' needs the capability Stdio, which this closure's header does not allow; change its clause to `with Stdio, Clock`",
+        ),
+        (
+            "fn apply(f: fn(Int) -> Int) -> Int = f(1)\npub fn g() -> Int with Stdio = apply(fn(x: Int) -> Int with Stdio { print(x); x })".to_string(),
+            "expected fn(Int) -> Int, found fn(Int) -> Int with Stdio",
+        ),
+        (
+            format!("{under}fn loud(x: Int) -> Int with Stdio {{\n  print(x)\n  x\n}}\npub fn g() -> Int with Stdio = under(fn(next: fn(Int) -> Int) {{ next }}, loud)(1)"),
+            "type mismatch: expected fn(fn(Int) -> Int with Stdio) -> fn(Int) -> Int with Stdio, found fn(fn(Int) -> Int) -> fn(Int) -> Int, with the capability variables of 'under' bound to what this call gives them; a function type written without `with` is pure",
+        ),
+        (
+            "fn g[e](h: fn(Int) -> Int with e) -> Int with e {\n  let w: fn(fn(Int) -> Int with e) -> Int = fn(next: fn(Int) -> Int) -> Int { 1 }\n  w(h)\n}".to_string(),
+            "a function type without `with` is pure: write `with e` in the annotation",
+        ),
+        (
+            "pub fn g() { let f = fn(n: Int) with e { n } }".to_string(),
+            "unknown capability 'e'",
+        ),
+        (
+            "pub fn g() { let f = fn(x: Int, *, y: Int) { x + y } }".to_string(),
+            "a lambda has no labelled parameters",
         ),
     ];
     for (src, want) in cases {
@@ -8803,7 +8934,10 @@ fn method_errors_list_every_method() {
             "\"a\".to_bytes().foo()",
             "pop(), get(i), is_empty(), slice(from, to), concat(other), fold(init, f), to_list() and decode_utf8()",
         ),
-        ("[1].foo()", "to_array(), find(f) and join(sep)"),
+        (
+            "[1].foo()",
+            "to_array(), find(f), contains(x) and join(sep)",
+        ),
     ] {
         let err = compile_err(&format!("pub fn f() -> Int {{\n  let x = {body}\n  0\n}}"));
         assert!(err.contains(want), "{body}: {err}");
@@ -12035,4 +12169,22 @@ fn each_package_is_compiled_with_its_own_language_version() {
     let (ok, out) = ayu(&["version"]);
     assert!(ok && out.contains("language version 0.1"), "{out}");
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn eprint_writes_standard_error_in_order() {
+    use ayu::runtime::Value;
+    let src = "pub fn main() with Stdio {\n  print(1)\n  eprint(\"no\")\n  eprint(2)\n  eprint(1.5)\n  print(\"yes\")\n}";
+    assert_eq!(
+        printed(src),
+        [
+            Value::Int(1),
+            Value::Stderr("no".into()),
+            Value::Stderr("2".into()),
+            Value::Stderr("1.5".into()),
+            Value::Str("yes".into()),
+        ]
+    );
+    let err = compile_err("pub fn main() { eprint(\"x\") }");
+    assert!(err.contains("needs the capability Stdio"), "{err}");
 }

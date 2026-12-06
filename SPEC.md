@@ -364,7 +364,7 @@ on a `List` calls `list_m(xs, args)`, and `s.m(args)` on a `String` calls `strin
 args)` (likewise `int_`, `float_`, `char_`, `array_` and `bytes_`). The prelude's helpers
 that are not methods have other names, and an error for a method that does not exist lists
 the type's methods from both sources. So far: `xs.len()`, `reverse()`, `get(i) ->
-Option[T]`, `find(f) -> Option[T]`, `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
+Option[T]`, `find(f) -> Option[T]`, `contains(x)` (when `T` is `Eq`), `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
 `s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
 stack.
 - Prelude functions are instantiated only when called, so a program pays only for what it
@@ -970,16 +970,63 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
 - `if` without `else` has type `()`.
 - `x |> f(a)` means `f(x, a)`.
 - Lambdas use `fn(params) { body }`. Their parameter types are inferred.
+  - A lambda's header is a function declaration's without the name, type parameters and
+    labelled parameters (`*`: a closure is called by position), and each part may be left
+    out: `fn(x: Int) -> Int with Clock { ... }`, `fn(x: Int) with Stdio { ... }`,
+    `fn(x) { ... }`. Without `with`, its capabilities come from the function type it is
+    used as, or else from what its body calls; with `with`, its body may use only those.
   - A function type is written `fn(A, B) -> R with E`; `-> ()` and an empty `with` may be
     left out. The capabilities are part of the type: calling a closure needs them, and a
     closure body may use only the ones its type allows. A closure needing fewer
     capabilities can be passed where more are allowed. Making a closure needs none.
+  - A function type written without `with` is pure, wherever it is written, a lambda's
+    parameter included: `fn(next: fn(Int) -> Int) { ... }` takes only pure functions.
+    Passed to a function generic over capabilities, such a lambda fixes what its
+    variable may stand for: `under(fn(next: fn(Int) -> Int) { ... }, h)` compiles when
+    `h` is pure, and with a `Stdio` handler it is an error that says the parameter's type
+    is pure. Write the capabilities (`fn(Int) -> Int with e`, where `e` is a variable of
+    the enclosing function), or leave the parameter's type out to take it from the call.
+  - At a call, a capability variable is bound to what the arguments give it wherever it
+    is in a parameter's type: in `with e` of the parameter, and of the functions the
+    parameter takes and returns. Each argument is then checked against its parameter
+    with the variables bound, so what a middleware's result does is the call's: a
+    returned closure that prints makes the call need `Stdio`.
+
+    ```ayu run
+    // A middleware: the handler it returns may use what `next` uses, and the clock.
+    fn timed[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with Clock, e =
+      fn(x: Int) -> Int with Clock, e {
+        let start = monotonic_ns()
+        next(x) + (monotonic_ns() - start) * 0
+      }
+
+    fn under[e](
+      wrap: fn(fn(Int) -> Int with e) -> fn(Int) -> Int with e,
+      next: fn(Int) -> Int with e,
+    ) -> fn(Int) -> Int with e = wrap(next)
+
+    fn add_one[e](next: fn(Int) -> Int with e) -> fn(Int) -> Int with e = fn(x) { next(x) + 1 }
+
+    fn double(x: Int) -> Int = x * 2
+
+    pub fn main() with Stdio, Clock {
+      let app = timed(under(add_one, double))         // a generic function as a value
+      let show = fn(n: Int) with Stdio { print(n) }
+      show(app(20))
+    }
+    ```
+
+    ```output
+    41
+    ```
   - Closures capture by value. Capturing a `var` is a compile error, because changes would
     not be shared; copy it into a `let` or pass it as an argument. (This is unlike Go,
     whose closures share the variable.)
   - A named function can be used as a value: `xs.map(double)`. A function type has no
     labels, and neither has a closure: a function value is called by position, even one
-    made from a function declared with labelled parameters (§6).
+    made from a function declared with labelled parameters (§6). One generic over
+    capabilities is instantiated where it is used, from the function type expected there,
+    as the lambda `fn(x) { name(x) }` would be: `under(add_one, double)` above.
   - **Implemented so far:** all of the above, including closures returned from functions,
     nested closures, and closures passed to spawned tasks. Parameter types come from
     annotations or from the function type a closure is passed as (`xs.map(fn(x) { ... })`),
@@ -1225,7 +1272,8 @@ Rules:
   module is `ayu:trace` (§12.7), which only observes and cannot affect the program. `ayu caps` prints the
   capabilities of every compiled function and the resulting imports.
 - **What each capability offers so far:**
-  - `Stdio`: `print`.
+  - `Stdio`: `print`, and `eprint`, which writes its line to standard error instead.
+    Both take an `Int`, a `Float`, a `Char` or a `String`.
   - `Log`: `log_debug`, `log_info`, `log_warn` and `log_error`, each taking a `t"..."`
     literal (§12.7, structured logs). Logs are a capability of their own, not `Stdio`, so
     `ayu caps` shows which functions log, a pure function cannot, and a dependency that
@@ -1314,6 +1362,22 @@ Rules:
 
 `pub` makes an item visible outside its module. A `pub` function in the root module is also
 exported from the Wasm module (§9).
+
+### 6.2 Builtin functions
+
+The compiler implements some functions itself: those of the capabilities (§6.1), `assert`
+and `assert_eq` (§12.2), `chan` and `cancelled` (§8), and the ones beneath the prelude's
+functions (`fs_read` beneath `read_file`). A function of the program may not have one of
+their names (`'read' is a builtin function`), though a method may. The names, which
+`cargo test --test docs` checks against the compiler:
+
+```text
+accept arg_count assert assert_eq cancelled chan close db_begin db_close db_commit db_exec
+db_open db_query db_rollback db_take dom_attr dom_close dom_commit dom_on dom_open
+dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file_exists
+fs_list fs_read fs_take fs_write is_open listen listen_on log_write monotonic_ns now_ms
+port print random_bits read read_bytes set_deadline sleep_ms write write_bytes
+```
 
 ## 7. Contracts and proofs
 
@@ -3769,7 +3833,8 @@ This is cheap because of what Ayu already guarantees:
   for its value to be taken) checks as often as its timeouts come, so it is decided once,
   as it starts. The host's own waits (`sleep_ms`, the network, the database) need nothing
   more: a replay does not wait in them, and their `cancelled` errors are recorded answers.
-- Output lines are recorded with the thread that printed them.
+- Output lines are recorded with the thread that printed them, and whether they went to
+  standard error (`eprint`).
 
 A replay runs the threads in parallel, as the recorded run did, but each thread takes a
 channel's lock only in its recorded turn, prints only in its turn, and gets each

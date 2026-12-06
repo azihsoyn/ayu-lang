@@ -246,7 +246,7 @@ fn expr_refs(e: parser.Expr, acc: Map[String, Bool]) -> Map[String, Bool] {
       acc
     },
     parser.ETemplate(_) => add(acc, "Show"),
-    parser.ELambda(params, ret, _) => opt_ty_refs(ret, params.fold(acc, fn(a: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { opt_ty_refs(p.ty, a) })),
+    parser.ELambda(params, ret, _, _) => opt_ty_refs(ret, params.fold(acc, fn(a: Map[String, Bool], p: parser.LambdaParam) -> Map[String, Bool] { opt_ty_refs(p.ty, a) })),
     parser.EMatch(_, arms) => arms.fold(acc, fn(a: Map[String, Bool], arm: parser.Arm) -> Map[String, Bool] { pattern_refs(arm.pat, a) }),
     parser.EBlock(b) => block_refs(b, acc),
     parser.EWhile(_, _, b) => block_refs(b, acc),
@@ -273,7 +273,7 @@ fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.ELabelled(_, x) => [x],
   parser.ESchool(x, deadline) => Cons(x, opt_list(deadline)),
   parser.EMeasure(x) => [x],
-  parser.ELambda(_, _, body) => [body],
+  parser.ELambda(_, _, _, body) => [body],
   parser.EApply(x, args) => Cons(x, args),
   parser.EMethod(x, _, args) => Cons(x, args),
   parser.EBinary(_, a, b) => [a, b],
@@ -463,11 +463,11 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
     ),
     parser.EField(o, f) => parser.EField(x(o), f),
     parser.ECall(f, args) => parser.ECall(f, args.map(x)),
-    parser.ELambda(params, ret, body) => {
+    parser.ELambda(params, ret, effects, body) => {
       let ps = params.map(fn(p: parser.LambdaParam) -> parser.LambdaParam {
         parser.LambdaParam { name: p.name, ty: p.ty.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }), span: p.span }
       })
-      parser.ELambda(ps, ret.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }), x(body))
+      parser.ELambda(ps, ret.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }), effects, x(body))
     },
     parser.EApply(f, args) => parser.EApply(x(f), args.map(x)),
     parser.EUnary(op, a) => parser.EUnary(op, x(a)),

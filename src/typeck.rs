@@ -98,6 +98,8 @@ pub enum Builtin {
     Print,
     /// `print` of a `String`.
     PrintStr,
+    /// `eprint(text)`: a line on standard error.
+    Eprint,
     /// `listen(port)`: a TCP listener on localhost.
     Listen,
     /// `listener.accept()`
@@ -216,9 +218,10 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 48] = [
+    pub const ALL: [Builtin; 49] = [
         Builtin::Print,
         Builtin::PrintStr,
+        Builtin::Eprint,
         Builtin::Listen,
         Builtin::ListenOn,
         Builtin::ReadBytes,
@@ -272,6 +275,7 @@ impl Builtin {
         match self {
             Builtin::Print => "print",
             Builtin::PrintStr => "print_str",
+            Builtin::Eprint => "eprint",
             Builtin::Listen => "listen",
             Builtin::Accept => "accept",
             Builtin::Port => "port",
@@ -360,7 +364,11 @@ impl Builtin {
             | Builtin::WriteBytes
             | Builtin::SetDeadline
             | Builtin::Close => Some(Types::CONN),
-            Builtin::Print | Builtin::PrintStr | Builtin::Listen | Builtin::ListenOn => None,
+            Builtin::Print
+            | Builtin::PrintStr
+            | Builtin::Eprint
+            | Builtin::Listen
+            | Builtin::ListenOn => None,
             // Not callable from source: a receiver no value has.
             Builtin::NetFailed
             | Builtin::NetError
@@ -431,7 +439,7 @@ impl Builtin {
     pub fn params(self) -> Vec<Ty> {
         match self {
             Builtin::Print => vec![Types::INT],
-            Builtin::PrintStr => vec![Types::STRING],
+            Builtin::PrintStr | Builtin::Eprint => vec![Types::STRING],
             Builtin::Listen => vec![Types::INT],
             Builtin::ListenOn => vec![Types::STRING, Types::INT],
             Builtin::ReadBytes => vec![Types::CONN],
@@ -478,6 +486,7 @@ impl Builtin {
         match self {
             Builtin::Print
             | Builtin::PrintStr
+            | Builtin::Eprint
             | Builtin::CloseListener
             | Builtin::Write
             | Builtin::WriteBytes
@@ -524,7 +533,7 @@ impl Builtin {
     /// The capability a call to this builtin needs. It also decides the Wasm import module.
     pub fn effect(self) -> Effect {
         match self {
-            Builtin::Print | Builtin::PrintStr => Effect::Stdio,
+            Builtin::Print | Builtin::PrintStr | Builtin::Eprint => Effect::Stdio,
             Builtin::DomOpen
             | Builtin::DomAttr
             | Builtin::DomOn
@@ -1858,22 +1867,34 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
     Ok(())
 }
 
+/// The names a program cannot give a function of its own: the builtins'
+/// (SPEC §6.2 lists them), sorted.
+pub fn builtin_names() -> Vec<&'static str> {
+    let mut names: Vec<&str> = Builtin::ALL
+        .iter()
+        .map(|b| b.source_name())
+        .chain(["assert", "assert_eq", "chan", "cancelled"])
+        // Not names a program could write (`school(deadline_ms:)`).
+        .filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
 /// Adds a function's signature to the globals; returns its index.
 fn add_sig<'a>(
     g: &mut Globals<'a>,
     types: &mut Types,
     f: &'a FnDecl,
 ) -> Result<usize, CompileError> {
-    if f.owner.is_none()
-        && (Builtin::ALL.iter().any(|b| b.source_name() == f.name)
-            || f.name == "assert"
-            || f.name == "assert_eq"
-            || f.name == "chan"
-            || f.name == "cancelled")
-    {
+    if f.owner.is_none() && builtin_names().contains(&f.name.as_str()) {
         return Err(CompileError::new(
             f.span,
-            format!("'{}' is a builtin function", f.name),
+            format!(
+                "'{}' is a builtin function; give this one another name (SPEC §6.2 lists the builtins' names)",
+                f.name
+            ),
         ));
     }
     let ptys = param_tys(types, f.generics.len());
@@ -3026,9 +3047,12 @@ struct Frame {
 
 #[derive(Default)]
 struct ClosureCx {
-    /// The capabilities of the closure's type, when it was checked against one;
-    /// otherwise its type gets the ones its body uses.
+    /// The capabilities of the closure's type, when its header writes them
+    /// or it was checked against a type; otherwise its type gets the ones
+    /// its body uses.
     allowed: Option<Effects>,
+    /// Whether `allowed` is what the header writes (`fn(x: Int) with Clock`).
+    written: bool,
     used: Effects,
     /// Captured variables: (local in the enclosing frame, local in this one).
     captures: Vec<(u32, u32, Ty)>,
@@ -3832,13 +3856,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
         // A closure that needs fewer capabilities fits where more are allowed.
         let (want, have) = (self.shallow(expected), self.shallow(expr.ty));
-        if let (TyKind::Fn(ws, wr, we), TyKind::Fn(hs, hr, he)) =
-            (self.types.kind(want).clone(), self.types.kind(have).clone())
-            && ws.len() == hs.len()
-            && (we.is_open() || he.minus(we).is_empty())
-            && ws.iter().zip(&hs).all(|(w, h)| self.unify(*w, *h))
-            && self.unify(wr, hr)
-        {
+        if self.sub(have, want) {
             Ok(())
         } else {
             let (e, f) = (self.name(expected), self.name(expr.ty));
@@ -4623,13 +4641,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// Parameter types for checking a call's arguments: a function type with
     /// capability variables (`fn(T) -> U with e`) accepts a function with any
     /// capabilities, from which [`Self::bind_effects`] infers the variables.
+    /// The open set names the callee's variables, only so that an error shows
+    /// the type as the callee's signature writes it (`with e`).
     fn open_params(&mut self, params: &[Ty]) -> Vec<Ty> {
         params
             .iter()
             .map(|p| {
                 self.types.map_effects(*p, &|e| {
                     if e.has_vars() {
-                        e.concrete().union(Effects::OPEN)
+                        e.concrete().union(Effects::open(e))
                     } else {
                         e
                     }
@@ -4639,27 +4659,103 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     }
 
     /// After a call's arguments are checked: binds each capability variable of
-    /// function `fi` to the capabilities of the functions passed for it, and
-    /// returns what the call needs and its return type with the variables bound.
-    fn bind_effects(&mut self, fi: usize, params: &[Ty], args: &[TExpr], ret: Ty) -> (Effects, Ty) {
+    /// function `fi` to the capabilities of the functions passed for it,
+    /// wherever the variable is in a parameter's type (`with e` of the
+    /// parameter, or of a function it takes or returns), checks each argument
+    /// against its parameter with the variables bound, and returns what the
+    /// call needs and its return type with the variables bound.
+    fn bind_effects(
+        &mut self,
+        fi: usize,
+        params: &[Ty],
+        args: &[TExpr],
+        ret: Ty,
+    ) -> Result<(Effects, Ty), CompileError> {
         let declared = self.g.sigs[fi].effects;
         let mut bound = [Effects::NONE; crate::effects::MAX_VARS];
         for (p, a) in params.iter().zip(args) {
-            let (TyKind::Fn(_, _, want), have) = (self.types.kind(*p).clone(), self.shallow(a.ty))
-            else {
-                continue;
-            };
-            if let TyKind::Fn(_, _, got) = self.types.kind(have) {
-                let extra = got.minus(want.concrete()).minus(Effects::OPEN);
-                for v in want.vars() {
-                    bound[v] = bound[v].union(extra);
-                }
-            }
+            self.collect_bounds(*p, a.ty, &mut bound);
         }
         let subst = |e: Effects| e.vars().fold(e.concrete(), |acc, v| acc.union(bound[v]));
+        for (p, a) in params.iter().zip(args) {
+            if !self.mentions_effects(*p, &|e| e.has_vars()) {
+                continue;
+            }
+            let want = self.types.map_effects(*p, &subst);
+            if !self.sub(a.ty, want) {
+                let (w, h) = (self.name(want), self.name(a.ty));
+                return self.err(
+                    a.span,
+                    format!("type mismatch: expected {w}, found {h}, with the capability variables of '{}' bound to what this call gives them; a function type written without `with` is pure", self.g.sigs[fi].decl.name),
+                );
+            }
+        }
         let needed = subst(declared);
         let ret = self.types.map_effects(ret, &subst);
-        (needed, ret)
+        Ok((needed, ret))
+    }
+
+    /// Adds to `bound` what the capability variables in `want` stand for in
+    /// `have`, a value's type of the same shape.
+    fn collect_bounds(
+        &mut self,
+        want: Ty,
+        have: Ty,
+        bound: &mut [Effects; crate::effects::MAX_VARS],
+    ) {
+        let (want, have) = (self.shallow(want), self.shallow(have));
+        match (self.types.kind(want).clone(), self.types.kind(have).clone()) {
+            (TyKind::Fn(wp, wr, we), TyKind::Fn(hp, hr, he)) if wp.len() == hp.len() => {
+                let extra = he.minus(we.concrete()).closed();
+                for v in we.vars() {
+                    bound[v] = bound[v].union(extra);
+                }
+                for (w, h) in wp.iter().zip(&hp) {
+                    self.collect_bounds(*w, *h, bound);
+                }
+                self.collect_bounds(wr, hr, bound);
+            }
+            (TyKind::Adt(a, ws), TyKind::Adt(b, hs)) if a == b => {
+                for (w, h) in ws.iter().zip(&hs) {
+                    self.collect_bounds(*w, *h, bound);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether some function type in `ty` has capabilities that `f` picks.
+    fn mentions_effects(&self, ty: Ty, f: &dyn Fn(Effects) -> bool) -> bool {
+        match self.types.kind(self.shallow(ty)) {
+            TyKind::Fn(ps, r, e) => {
+                f(*e) || ps.iter().chain([r]).any(|t| self.mentions_effects(*t, f))
+            }
+            TyKind::Adt(_, xs) => xs.iter().any(|t| self.mentions_effects(*t, f)),
+            _ => false,
+        }
+    }
+
+    /// Whether a value of type `have` fits where `want` is expected: the same
+    /// type, except that a function may need fewer capabilities, and take a
+    /// function that needs more. An open set (capabilities a call infers)
+    /// fits any.
+    fn sub(&mut self, have: Ty, want: Ty) -> bool {
+        let (have, want) = (self.shallow(have), self.shallow(want));
+        if have == want {
+            return true;
+        }
+        match (self.types.kind(have).clone(), self.types.kind(want).clone()) {
+            (TyKind::Fn(hp, hr, he), TyKind::Fn(wp, wr, we)) if hp.len() == wp.len() => {
+                (we.is_open() || he.closed().minus(we).is_empty())
+                    && wp.iter().zip(&hp).all(|(w, h)| self.sub(*w, *h))
+                    && self.sub(hr, wr)
+            }
+            (TyKind::Adt(a, hs), TyKind::Adt(b, ws)) if a == b => hs
+                .iter()
+                .zip(&ws)
+                .all(|(h, w)| self.sub(*h, *w) && self.sub(*w, *h)),
+            _ => self.unify(have, want),
+        }
     }
 
     /// Whether `ty` implements trait `ti`, one without type parameters: a
@@ -5035,7 +5131,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         for (p, a) in params.iter().zip(&all) {
             self.expect(*p, a, span)?;
         }
-        let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
+        let (needed, ret) = self.bind_effects(fi, &params, &all, ret)?;
         let name = self.g.sigs[fi].decl.name.clone();
         self.require(needed, &name, span)?;
         let slot = self.push_call(fi, targs, span);
@@ -5560,7 +5656,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let args = self.labelled_args(fi, 1, method, args, span)?;
         let mut all = vec![obj];
         all.extend(self.args(method, &open[1..], &args, span)?);
-        let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
+        let (needed, ret) = self.bind_effects(fi, &params, &all, ret)?;
         self.require(needed, method, span)?;
         let slot = self.push_call(fi, targs, span);
         Ok(TExpr {
@@ -6003,46 +6099,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             ExprKind::TemplateLit(pieces, holes) => return self.template_lit(pieces, holes, span),
             ExprKind::Unit => (TExprKind::Unit, Types::UNIT),
-            ExprKind::Var(name) => match self.find_var(name, span)? {
-                Some(v) => (TExprKind::Local(v.index), v.ty),
-                None if self.find_fn(name).is_some() => {
-                    // A function used as a value: `fn(a, b) { name(a, b) }`.
-                    // Its labels are its declaration's, not its type's: the
-                    // value is called by position, and the call inside
-                    // writes them (`fn(a, b) { name(a, scale: b) }`).
-                    let decl = self.g.sigs[self.find_fn(name).unwrap()].decl;
-                    let params: Vec<(String, Option<TypeExpr>, Span)> = (0..decl.params.len())
-                        .map(|i| (format!("${i}"), None, span))
-                        .collect();
-                    let call = Expr {
-                        kind: ExprKind::Call(
-                            name.clone(),
-                            params
-                                .iter()
-                                .zip(&decl.params)
-                                .map(|((p, _, _), d)| {
-                                    let var = Expr {
-                                        kind: ExprKind::Var(p.clone()),
-                                        span,
-                                    };
-                                    if !d.labelled {
-                                        return var;
-                                    }
-                                    Expr {
-                                        kind: ExprKind::Labelled(d.name.clone(), Box::new(var)),
-                                        span,
-                                    }
-                                })
-                                .collect(),
-                        ),
-                        span,
-                    };
-                    return self.lambda(&params, None, &call, None, span);
-                }
-                None => return self.err(span, format!("unknown variable '{name}'")),
-            },
-            ExprKind::Lambda { params, ret, body } => {
-                return self.lambda(params, ret.as_ref(), body, None, span);
+            ExprKind::Var(name) => return self.var_expr(name, None, span),
+            ExprKind::Lambda {
+                params,
+                ret,
+                effects,
+                body,
+            } => {
+                return self.lambda(params, ret.as_ref(), effects, body, None, span);
             }
             ExprKind::Apply(f, args) => {
                 let callee = self.expr(f)?;
@@ -6342,7 +6406,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let open = self.open_params(&params);
                 let args = self.labelled_args(fi, 0, method, args, span)?;
                 let all = self.args(method, &open, &args, span)?;
-                let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
+                let (needed, ret) = self.bind_effects(fi, &params, &all, ret)?;
                 self.require(needed, method, span)?;
                 let slot = self.push_call(fi, targs, span);
                 (TExprKind::Call(Callee::Pending(slot), all), ret)
@@ -6410,7 +6474,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let open = self.open_params(&params);
                     let args = self.labelled_args(fi, 0, name, args, span)?;
                     let args = self.args(name, &open, &args, span)?;
-                    let (needed, ret) = self.bind_effects(fi, &params, &args, ret);
+                    let (needed, ret) = self.bind_effects(fi, &params, &args, ret)?;
                     self.require(needed, name, span)?;
                     let slot = self.push_call(fi, targs, span);
                     (TExprKind::Call(Callee::Pending(slot), args), ret)
@@ -6418,17 +6482,23 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .iter()
                     .find(|b| b.receiver().is_none() && b.source_name() == name)
                 {
-                    // `print` takes an Int, a Float (as text) or a String.
+                    // `print` and `eprint` take an Int, a Float or a Char (as
+                    // text) or a String.
                     let mut b = *b;
-                    if b == Builtin::Print
+                    if matches!(b, Builtin::Print | Builtin::Eprint)
                         && let [arg] = args.as_slice()
                     {
                         let mut arg = self.expr(arg)?;
                         let t = self.shallow(arg.ty);
-                        if t == Types::FLOAT || t == Types::CHAR {
+                        let text = [Types::FLOAT, Types::CHAR]
+                            .into_iter()
+                            .chain((b == Builtin::Eprint).then_some(Types::INT));
+                        if text.into_iter().any(|x| x == t) {
                             arg = self.stringify(arg, span)?;
                         }
-                        if t == Types::STRING || t == Types::FLOAT || t == Types::CHAR {
+                        if b == Builtin::Print
+                            && (t == Types::STRING || t == Types::FLOAT || t == Types::CHAR)
+                        {
                             b = Builtin::PrintStr;
                         }
                         self.expect(b.params()[0], &arg, span)?;
@@ -6783,6 +6853,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 None => cx.used = cx.used.union(needed),
                 Some(allowed) => {
                     let missing = needed.minus(allowed);
+                    if !missing.is_empty() && cx.written {
+                        return self.err(
+                            span,
+                            format!("calling '{callee}' needs the capability {missing}, which this closure's header does not allow; change its clause to `with {}`", allowed.union(missing)),
+                        );
+                    }
                     if !missing.is_empty() {
                         return self.err(
                             span,
@@ -6944,6 +7020,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut out = Vec::with_capacity(args.len());
         for (arg, pty) in args.iter().zip(params) {
             let a = self.expr_with(arg, Some(*pty))?;
+            // A value whose type is not known yet (a lambda's parameter
+            // without a type) gets the parameter's with no capabilities
+            // where a call would infer them: nothing says what it needs.
+            if matches!(self.types.kind(self.shallow(a.ty)), TyKind::Var(_))
+                && self.mentions_effects(*pty, &|e| e.is_open())
+            {
+                let pure = self.types.map_effects(*pty, &|e| {
+                    if e.is_open() { e.concrete() } else { e }
+                });
+                self.unify(pure, a.ty);
+            }
             self.expect(*pty, &a, arg.span)?;
             out.push(a);
         }
@@ -6954,17 +7041,75 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// their parameter types and the capabilities they may use.
     fn expr_with(&mut self, e: &Expr, expected: Option<Ty>) -> Result<TExpr, CompileError> {
         match &e.kind {
-            ExprKind::Lambda { params, ret, body } => {
-                self.lambda(params, ret.as_ref(), body, expected, e.span)
-            }
+            ExprKind::Lambda {
+                params,
+                ret,
+                effects,
+                body,
+            } => self.lambda(params, ret.as_ref(), effects, body, expected, e.span),
+            ExprKind::Var(name) => self.var_expr(name, expected, e.span),
             _ => self.expr(e),
         }
+    }
+
+    /// A variable, or a function used as a value: `fn(a, b) { name(a, b) }`.
+    /// A function generic over capabilities is instantiated where it is used,
+    /// as that lambda would be: from the function type `expected`, if known.
+    fn var_expr(
+        &mut self,
+        name: &str,
+        expected: Option<Ty>,
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        if let Some(v) = self.find_var(name, span)? {
+            return Ok(TExpr {
+                kind: TExprKind::Local(v.index),
+                ty: v.ty,
+                span,
+            });
+        }
+        let Some(fi) = self.find_fn(name) else {
+            return self.err(span, format!("unknown variable '{name}'"));
+        };
+        // Its labels are its declaration's, not its type's: the value is
+        // called by position, and the call inside writes them
+        // (`fn(a, b) { name(a, scale: b) }`).
+        let decl = self.g.sigs[fi].decl;
+        let expected = expected.filter(|_| !decl.effect_params.is_empty());
+        let params: Vec<(String, Option<TypeExpr>, Span)> = (0..decl.params.len())
+            .map(|i| (format!("${i}"), None, span))
+            .collect();
+        let call = Expr {
+            kind: ExprKind::Call(
+                name.to_string(),
+                params
+                    .iter()
+                    .zip(&decl.params)
+                    .map(|((p, _, _), d)| {
+                        let var = Expr {
+                            kind: ExprKind::Var(p.clone()),
+                            span,
+                        };
+                        if !d.labelled {
+                            return var;
+                        }
+                        Expr {
+                            kind: ExprKind::Labelled(d.name.clone(), Box::new(var)),
+                            span,
+                        }
+                    })
+                    .collect(),
+            ),
+            span,
+        };
+        self.lambda(&params, None, &[], &call, expected, span)
     }
 
     fn lambda(
         &mut self,
         params: &[(String, Option<TypeExpr>, Span)],
         ret: Option<&TypeExpr>,
+        effects: &[(String, Span)],
         body: &Expr,
         expected: Option<Ty>,
         span: Span,
@@ -6984,11 +7129,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             };
             if let Some((ps, _, _)) = &expected
                 && !self.unify(ps[i], t)
+                && !self.sub(ps[i], t)
             {
                 let (a, b) = (self.name(ps[i]), self.name(t));
+                let hint = self.purity_hint(ps[i], t);
                 return self.err(
                     *pspan,
-                    format!("type mismatch: this parameter should have type {a}, not {b}"),
+                    format!("type mismatch: this parameter should have type {a}, not {b}{hint}"),
                 );
             }
             ptys.push(t);
@@ -7005,14 +7152,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let env_ty = self
             .types
             .intern(TyKind::Fn(Vec::new(), Types::UNIT, Effects::NONE));
+        // The capabilities it may use: those its header writes after `with`,
+        // or else those of the function type it is used as, if known.
+        let mut written = None;
+        for (name, espan) in effects {
+            let e = resolve_effect(name, &self.decl.package, &self.decl.effect_params, *espan)?;
+            written = Some(written.unwrap_or(Effects::NONE).union(e));
+        }
         let frame = Frame {
             scopes: vec![HashMap::new()],
             ret: rty,
             closure: Some(ClosureCx {
-                allowed: expected
+                allowed: written.or(expected
                     .as_ref()
                     .map(|(_, _, e)| *e)
-                    .filter(|e| !e.is_open()),
+                    .filter(|e| !e.is_open())),
+                written: written.is_some(),
                 ..ClosureCx::default()
             }),
             ..Frame::default()
@@ -7036,7 +7191,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let b = result?;
         let cx = frame.closure.as_ref().unwrap();
         let effects = cx.allowed.unwrap_or(cx.used);
-        let fty = self.types.intern(TyKind::Fn(ptys.clone(), rty, effects));
+        // Where the type it is used as leaves the result's capabilities to
+        // the call (`-> fn() with e`), the result's own say what it needs.
+        let fret =
+            if self.mentions_effects(rty, &|e| e.is_open()) && self.shallow(b.ty) != Types::NEVER {
+                b.ty
+            } else {
+                rty
+            };
+        let fty = self.types.intern(TyKind::Fn(ptys.clone(), fret, effects));
         // Prologue: copy the captured values out of `env` into locals.
         let mut stmts = Vec::new();
         let mut captures = Vec::new();
@@ -7097,6 +7260,39 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ty: fty,
             span,
         })
+    }
+
+    /// Why a lambda's parameter annotated with function type `have` does not
+    /// fit `want`, when only their capabilities differ: a function type
+    /// written without `with` is pure, here as everywhere.
+    fn purity_hint(&mut self, want: Ty, have: Ty) -> String {
+        let (want, have) = (self.zonk(want), self.zonk(have));
+        let (TyKind::Fn(wp, wr, we), TyKind::Fn(hp, hr, he)) =
+            (self.types.kind(want).clone(), self.types.kind(have).clone())
+        else {
+            return String::new();
+        };
+        if we == he || wp.len() != hp.len() {
+            return String::new();
+        }
+        let plain = |this: &mut Self, ps: &[Ty], r: Ty| {
+            this.types.intern(TyKind::Fn(ps.to_vec(), r, Effects::NONE))
+        };
+        let (w, h) = (plain(self, &wp, wr), plain(self, &hp, hr));
+        if !self.trying(|c| c.unify(w, h)) {
+            return String::new();
+        }
+        if we.is_open() {
+            // The rest is the callee's capability variable, which the call binds.
+            format!(
+                "; write at least `with {}` in the annotation",
+                we.concrete()
+            )
+        } else if he.is_empty() {
+            format!("; a function type without `with` is pure: write `with {we}` in the annotation")
+        } else {
+            format!("; write `with {we}` in the annotation")
+        }
     }
 
     /// `f(args)` where `f` is a closure value.

@@ -349,9 +349,10 @@ impl Out {
         let _ = writeln!(self.file, "L {chan} {thread}");
     }
 
-    fn print(&mut self, thread: &str, text: &str) {
+    /// `O thread text`, or `O2 thread text` for a line on standard error.
+    fn print(&mut self, thread: &str, text: &str, stderr: bool) {
         let file = &mut self.file;
-        let _ = write!(file, "O {thread} ");
+        let _ = write!(file, "{} {thread} ", if stderr { "O2" } else { "O" });
         let _ = write_hex(file, text.as_bytes());
         let _ = file.write_all(b"\n");
     }
@@ -418,8 +419,8 @@ struct Counterfactual {
 struct Script {
     /// Channel name -> threads, in the order they took its lock.
     locks: HashMap<String, VecDeque<String>>,
-    /// Lines printed: (thread, text), in order.
-    output: VecDeque<(String, String)>,
+    /// Lines printed: (thread, text, whether on standard error), in order.
+    output: VecDeque<(String, String, bool)>,
     /// Thread -> its capability calls, in order.
     calls: HashMap<String, VecDeque<Call>>,
     /// Thread -> the checks that found its task cancelled: the thread's
@@ -537,11 +538,12 @@ impl Replay {
                     let thread = field()?.to_string();
                     script.locks.entry(chan).or_default().push_back(thread);
                 }
-                "O" => {
+                "O" | "O2" => {
+                    let stderr = tag == "O2";
                     let thread = field()?.to_string();
                     let text = unhex(field()?).ok_or_else(|| bad(n, "bad output"))?;
                     let text = String::from_utf8(text).map_err(|_| bad(n, "bad output"))?;
-                    script.output.push_back((thread, text));
+                    script.output.push_back((thread, text, stderr));
                 }
                 "N" => {
                     let thread = field()?.to_string();
@@ -879,6 +881,7 @@ impl Replay {
         &self,
         thread: &str,
         text: &str,
+        stderr: bool,
         stopping: &dyn Fn() -> bool,
         emit: impl FnOnce(),
     ) -> Result<(), String> {
@@ -887,7 +890,7 @@ impl Replay {
                 // In the same step as the output, so the recorded order is
                 // the order of the output: the lock is held while it prints.
                 let mut out = out.lock().unwrap();
-                out.print(thread, text);
+                out.print(thread, text, stderr);
                 emit();
                 drop(out);
                 self.moved(thread);
@@ -899,21 +902,24 @@ impl Replay {
         let what = || "its turn to print".to_string();
         let cf = p.cf.is_some();
         let mut s = self.wait(p, thread, stopping, &what, |s| match s.output.front() {
-            Some((t, _)) if t == thread => Turn::Mine,
-            _ if cf && !s.output.iter().any(|(t, _)| t == thread) => Turn::Mine,
+            Some((t, _, _)) if t == thread => Turn::Mine,
+            _ if cf && !s.output.iter().any(|(t, _, _)| t == thread) => Turn::Mine,
             Some(_) => Turn::Other,
             None => Turn::Over,
         })?;
-        if s.output.front().is_some_and(|(t, _)| t == thread) {
-            let (_, recorded) = s.output.pop_front().expect("its turn");
-            if recorded != text && !cf {
+        if s.output.front().is_some_and(|(t, _, _)| t == thread) {
+            let (_, recorded, was_stderr) = s.output.pop_front().expect("its turn");
+            if (recorded != text || was_stderr != stderr) && !cf {
+                let on = |e: bool| if e { " on standard error" } else { "" };
                 return Err(format!(
-                    "the replay diverged from the recording: thread {thread} printed {text:?}, but the recording has {recorded:?}"
+                    "the replay diverged from the recording: thread {thread} printed {text:?}{}, but the recording has {recorded:?}{}",
+                    on(stderr),
+                    on(was_stderr),
                 ));
             }
         }
         if let Some(out) = self.out() {
-            out.lock().unwrap().print(thread, text);
+            out.lock().unwrap().print(thread, text, stderr);
         }
         emit();
         drop(s);
@@ -1194,7 +1200,7 @@ mod tests {
         let asked = Asked::new(&[Arg::Int(3), Arg::Text("a \"b\"")]);
         r.chan(64, "0", 1);
         r.locked(64, "0.1");
-        r.print("0", "hi there", &never, || ()).unwrap();
+        r.print("0", "hi there", false, &never, || ()).unwrap();
         let got = r
             .call("0.1", "read", &asked, &never, || Outcome {
                 ret: 3,
@@ -1238,7 +1244,7 @@ mod tests {
         p.lock(128, "0.1", &never).unwrap();
         p.locked(128, "0.1");
         assert!(
-            p.print("0", "something else", &never, || ())
+            p.print("0", "something else", false, &never, || ())
                 .unwrap_err()
                 .contains("diverged")
         );

@@ -437,10 +437,12 @@ pub enum ExprKind {
     StructLit(String, Vec<(String, Expr, Span)>),
     Field(Box<Expr>, String),
     Call(String, Vec<Expr>),
-    /// `fn(x, y: Int) -> R { body }`: a closure. Unannotated parameter types are inferred.
+    /// `fn(x, y: Int) -> R with E { body }`: a closure. Unannotated parameter types are
+    /// inferred, and so are its capabilities when it has no `with` (`effects` is empty).
     Lambda {
         params: Vec<(String, Option<TypeExpr>, Span)>,
         ret: Option<TypeExpr>,
+        effects: Vec<(String, Span)>,
         body: Box<Expr>,
     },
     /// `f(args)` where `f` is any expression other than a plain name.

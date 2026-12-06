@@ -227,12 +227,29 @@ impl Effects {
     }
 
     pub const OPEN: Effects = Effects(OPEN_BIT);
+
+    /// The open set that stands for the variables of `e`, those of a
+    /// function being called: it accepts any capabilities, and shows the
+    /// variables' names (`with e`) in errors.
+    pub fn open(e: Effects) -> Effects {
+        e.vars().fold(Effects::OPEN, |acc, v| {
+            Effects(acc.0 | 1 << (OPEN_VAR_SHIFT + v as u32))
+        })
+    }
+
+    /// The set without the marks of an open one ([`Effects::open`]).
+    pub fn closed(self) -> Effects {
+        Effects(self.0 & !(OPEN_BIT | (((1 << MAX_VARS) - 1) << OPEN_VAR_SHIFT)))
+    }
 }
 
 /// Declared capabilities follow the built-in ones, and variables follow them.
 const DECLARED_SHIFT: u32 = Effect::ALL.len() as u32;
 const VAR_SHIFT: u32 = DECLARED_SHIFT + MAX_DECLARED as u32;
+/// The variables an open set stands for, shown in errors only.
+const OPEN_VAR_SHIFT: u32 = VAR_SHIFT + MAX_VARS as u32;
 const OPEN_BIT: u64 = 1 << 63;
+const _: () = assert!(OPEN_VAR_SHIFT + (MAX_VARS as u32) < 63);
 /// The most capability variables a function may have.
 pub const MAX_VARS: usize = 7;
 
@@ -249,6 +266,18 @@ impl fmt::Display for Effects {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut names = self.names();
         names.extend(self.vars().map(var_name));
+        if self.is_open() {
+            // The variables of the function being called, as its signature
+            // names them; `_` if none is known (never an empty `with `).
+            let open: Vec<String> = (0..MAX_VARS)
+                .filter(|i| self.0 & (1 << (OPEN_VAR_SHIFT + *i as u32)) != 0)
+                .map(var_name)
+                .collect();
+            if open.is_empty() && names.is_empty() {
+                names.push("_".to_string());
+            }
+            names.extend(open);
+        }
         f.write_str(&names.join(", "))
     }
 }

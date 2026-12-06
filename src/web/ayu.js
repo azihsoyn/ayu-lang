@@ -4,7 +4,8 @@
 //   import { run } from "./ayu.js";
 //   await run("app.wasm", { print: (line) => console.log(line) });
 //
-// It supplies the host imports the module may have: `ayu:stdio` (printing),
+// It supplies the host imports the module may have: `ayu:stdio` (printing;
+// `eprint`'s lines go to the `eprint` option, `console.error` unless given),
 // `ayu:dom` (drawing a page, for `std/html`), `ayu:random`, the reading
 // half of `ayu:clock`, `ayu:log` (a log line is printed, as JSON, from
 // `info` up), and `ayu:trace` (tracing, left off). A failure of the program (a broken contract, an assertion, a hole) is
@@ -34,8 +35,8 @@ const decoder = new TextDecoder();
  * BigInts. Returns the function's result, if it has one (an Int is a BigInt).
  */
 export async function run(source, options = {}) {
-  const { entry = "main", args = [], print = console.log } = options;
-  const { module, instance } = await load(source, print);
+  const { entry = "main", args = [], print = console.log, eprint = console.error } = options;
+  const { module, instance } = await load(source, print, null, eprint);
   const fn = instance.exports[entry];
   if (typeof fn !== "function") {
     throw new Error(`no exported function named '${entry}' (did you mark it \`pub\`?)`);
@@ -59,9 +60,13 @@ export async function run(source, options = {}) {
  * page as HTML text.
  */
 export async function start(source, mount, options = {}) {
-  const { print = console.log, onFailure = (e) => console.error(e) } = options;
+  const {
+    print = console.log,
+    eprint = console.error,
+    onFailure = (e) => console.error(e),
+  } = options;
   const view = { mount, tree: [], value: "" };
-  const { module, instance } = await load(source, print, view);
+  const { module, instance } = await load(source, print, view, eprint);
   const { main, ayu_dispatch } = instance.exports;
   if (typeof ayu_dispatch !== "function") {
     throw new Error("not a web app: `main` must return a std/html App");
@@ -103,8 +108,8 @@ export async function start(source, mount, options = {}) {
 }
 
 /** Instantiates the module at `source` with the Ayu host imports. */
-export async function load(source, print = console.log, view = null) {
-  const host = hostImports(print, view);
+export async function load(source, print = console.log, view = null, eprint = console.error) {
+  const host = hostImports(print, view, eprint);
   const { module, instance } = await instantiate(source, host.imports);
   host.memory = instance.exports.memory;
   return { module, instance };
@@ -115,7 +120,7 @@ export async function load(source, print = console.log, view = null) {
  * which the caller sets as `host.memory` once it has it. (For a host that
  * instantiates the module itself, as one that runs threads does.)
  */
-export function hostImports(print = console.log, view = null) {
+export function hostImports(print = console.log, view = null, eprint = console.error) {
   const host = { memory: null, imports: null };
   const str = (ptr) => readString(host.memory, ptr);
   // The page being described: a stack of open elements.
@@ -125,6 +130,7 @@ export function hostImports(print = console.log, view = null) {
     "ayu:stdio": {
       print: (v) => print(String(v)),
       print_str: (ptr) => print(str(ptr)),
+      eprint: (ptr) => eprint(str(ptr)),
     },
     "ayu:dom": {
       open: (tag) => {

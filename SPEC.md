@@ -2117,10 +2117,16 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   with `a spawned task failed:` and the trap's message. The task's memory is not freed.
   Under the deterministic scheduler (`ayu test`) such a trap still ends the run.
 - **Channels** are ring buffers behind a lock: `[0] lock | [4] slots | [8] unbuffered |
-  [16] received | [24] sent | [32..] slots`. The two 64-bit counters only grow, so a
-  waiter sleeps with `memory.atomic.wait64` until the counter it watches changes. An
-  unbuffered channel has one slot, and its `send` also waits until the receive count
-  passes its own value. The lock is 0 when free, 1 when held and 2 when held and a thread
+  [16] received | [24] sent | [32] sleepers | [36] senders being received | [40..] slots`.
+  The two 64-bit counters only grow, so a waiter sleeps with `memory.atomic.wait64` until
+  the counter it watches changes. An unbuffered channel has one slot, and its `send` also
+  waits until the receive count passes its own value. A thread counts itself in the
+  channel before it sleeps, and a send, a receive or a close wakes threads
+  (`memory.atomic.notify`) only when the count is not zero: the sleeper counts itself
+  before it looks at what it waits for and the other reads the count after changing that,
+  so one of them sees the other. `select` is counted the same way, next to the send
+  counter it waits on. Under the deterministic scheduler nothing is counted, and every
+  change goes to the scheduler. The lock is 0 when free, 1 when held and 2 when held and a thread
   sleeps for it, so freeing it wakes a thread (`memory.atomic.notify`) only when one
   sleeps. Under the deterministic scheduler every unlock still goes to the scheduler,
   which may switch threads there.

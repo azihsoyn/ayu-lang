@@ -68,9 +68,12 @@ test "the type says what a value without quotes is" {
   // In quotes it is text, whatever the field: nothing is guessed that way.
   let quoted: Result[Database, json.Error] = yaml.read("host: h\nport: \"5432\"")
   assert_eq(quoted.map_err(fn(e: json.Error) -> String { "${e}" }), Err("port: expected an Int, found \"5432\""))
-  // The words of a Bool are `true` and `false`.
-  let word: Result[Release, json.Error] = yaml.read(release().split("canary: true").join("canary: yes"))
-  assert_eq(word.map_err(fn(e: json.Error) -> String { "${e}" }), Err("canary: expected a Bool, found \"yes\""))
+  // `yes`, `no`, `on` and `off` are a Bool where the field is one (and
+  // text where it is not: `country: NO` above).
+  let word: Result[Release, json.Error] = yaml.read(release().split("canary: true").join("canary: NO"))
+  assert_eq(word.map(fn(r: Release) -> String { "${r.canary} ${r.country}" }), Ok("false NO"))
+  let other: Result[Release, json.Error] = yaml.read(release().split("canary: true").join("canary: maybe"))
+  assert_eq(other.map_err(fn(e: json.Error) -> String { "${e}" }), Err("canary: expected a Bool, found \"maybe\""))
 }
 
 fn as_json(text: String) -> String = match yaml.parse(text) {

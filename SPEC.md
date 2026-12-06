@@ -2832,14 +2832,16 @@ let v: json.Value = yaml.parse(text)?         // or the value, as it is
 - **The type says what a value written without quotes is.** `version: 1.10` is the
   text `1.10` for a `String` field and a number for a `Float`; `country: NO` is text.
   A value in quotes is text, whatever the field (`port: "8080"` is an error for an
-  `Int`). The words of a `Bool` are `true` and `false` only: `yes`, `no`, `on` and
-  `off` are text, as in YAML 1.2.
+  `Int`). `yes`, `no`, `on` and `off` (YAML 1.1's words, as `Yes` and `YES` too) are
+  a `Bool` where the field is one, and text anywhere else: `country: NO` is `"NO"`
+  for a `String` and `enabled: NO` is `false` for a `Bool`. (`y` and `n` are not.)
   - Without a type (`yaml.parse`, or a field that is a `json.Value`), a value is what
     YAML 1.2's core schema says: `1.10` is the number 1.1, `0x1f` is 31, `~` and
-    nothing are null.
-  - How: the text is read as that value, with what each number, `true` and `false`
-    was written as kept beside it (`yaml.document(text)`); where the type refuses one
-    of them, it is given the text instead (`yaml.read_document(d, read)`).
+    nothing are null, and `yes` is text.
+  - How: the text is read as that value, with what else each value without quotes
+    may be kept beside it (`yaml.document(text)`): the text that was written, for a
+    number, `true` and `false`; the `Bool`, for `yes` and the like. Where the type
+    refuses a value, it is given the other (`yaml.read_document(d, read)`).
 - **What it reads** is the YAML that settings are written in: mappings and sequences
   in blocks and between brackets (`[a, b]`, `{a: 1}`), strings in both quotes and
   without, over lines or not, `|` and `>` blocks with `-`, `+` and an indent,

@@ -10,9 +10,10 @@
 //
 // The type says what a value written without quotes is. `version: 1.10` is
 // the text `1.10` for a `String` field and a number for a `Float`, and
-// `country: NO` is text: the words of a `Bool` are `true` and `false` only.
-// Without a type (`yaml.parse`), a value is what YAML 1.2 says: `1.10` is a
-// number.
+// `country: NO` is text for a `String` field and `false` for a `Bool`: `yes`,
+// `no`, `on` and `off` are a `Bool` where the field is one, and text
+// anywhere else. Without a type (`yaml.parse`), a value is what YAML 1.2
+// says: `1.10` is a number, and `NO` is text.
 //
 // It reads the YAML that settings are written in: mappings and sequences in
 // blocks and between brackets, the three kinds of string, `|` and `>`
@@ -41,19 +42,21 @@ pub fn parse(source: String) -> Result[json.Value, json.Error] {
   Ok(d.value)
 }
 
-// YAML that has been read, and not yet as a type: its value, and what each
-// number, `true` and `false` in it was written as.
+// YAML that has been read, and not yet as a type: its value, and what else
+// each value written without quotes may be.
 pub opaque struct Document {
   value: json.Value
   plain: List[Plain]
 }
 
-// A value written without quotes that is not text by itself.
+// A value written without quotes that a type may read as something else.
 struct Plain {
   // Where it is, as an error's path and as steps from the top.
   path: String
   steps: List[Step]
-  text: String
+  // What else it is: the text that was written, for a number, `true` and
+  // `false`; a `Bool`, for `yes`, `no`, `on` and `off`.
+  other: json.Value
 }
 
 enum Step {
@@ -63,7 +66,8 @@ enum Step {
 
 // Reads `d` with `read`, which reads a value as a type: where it refuses a
 // number, `true` or `false` that was written without quotes, it is given
-// the text that was written instead. `yaml.read` is this with `json.from`;
+// the text that was written instead, and where it refuses the text `yes`,
+// `no`, `on` or `off`, the `Bool`. `yaml.read` is this with `json.from`;
 // `std/config` reads a file's settings so, the environment over them.
 pub fn read_document[T](d: Document, read: fn(json.Value) -> Result[T, json.Error]) -> Result[T, json.Error] {
   var v = d.value
@@ -77,7 +81,7 @@ pub fn read_document[T](d: Document, read: fn(json.Value) -> Result[T, json.Erro
     match left.find(fn(p: Plain) -> Bool { p.path == why.path }) {
       None => return Err(why)
       Some(p) => {
-        v = swapped(v, p.steps, json.String(p.text))
+        v = swapped(v, p.steps, p.other)
         let path = p.path
         left = left.filter(fn(q: Plain) -> Bool { q.path != path })
       }
@@ -375,18 +379,33 @@ fn refused(b: Bytes, p: Int) -> Result[(), json.Error] {
 // `plain` if a type may say otherwise.
 fn resolved(s: Text, here: Here, plain: List[Plain]) -> Parsed {
   let v = resolve(s.text)
-  let noted = match v {
-    json.Bool(_) => true
-    json.Int(_) => true
-    json.Float(_) => true
-    _ => false
+  let other = match v {
+    json.Bool(_) => Some(json.String(s.text))
+    json.Int(_) => Some(json.String(s.text))
+    json.Float(_) => Some(json.String(s.text))
+    json.String(_) => word(s.text)
+    _ => None
   }
   Parsed {
     value: v,
     next: s.next,
-    plain: if noted { Cons(Plain { path: here.path, steps: here.steps, text: s.text }, plain) } else { plain },
+    plain: match other {
+      Some(o) => Cons(Plain { path: here.path, steps: here.steps, other: o }, plain)
+      None => plain
+    },
   }
 }
+
+// The `Bool` that a word of YAML 1.1 is, where a type asks for one: `yes`
+// and `on`, `no` and `off`, in the three ways each is written.
+fn word(text: String) -> Option[json.Value] =
+  if text == "yes" || text == "Yes" || text == "YES" || text == "on" || text == "On" || text == "ON" {
+    Some(json.Bool(true))
+  } else if text == "no" || text == "No" || text == "NO" || text == "off" || text == "Off" || text == "OFF" {
+    Some(json.Bool(false))
+  } else {
+    None
+  }
 
 // ---------------------------------------------------------------- blocks
 

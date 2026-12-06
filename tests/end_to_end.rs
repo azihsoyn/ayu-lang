@@ -7105,6 +7105,77 @@ fn a_server_gives_up_on_a_slow_request() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A server has no more connections at one time than it was told: one more
+/// is answered 503, and a place is free again once a connection is closed.
+#[test]
+fn a_server_turns_away_connections_beyond_its_limit() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    let dir = std::env::temp_dir().join(format!("ayu-full-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let port = 18736;
+    let server = dir.join("server.ayu");
+    std::fs::write(
+        &server,
+        format!(
+            "import \"std/http\"\n\
+             fn slow(req: http.Request) -> http.Response with Clock {{\n  sleep_ms(600)\n  http.text(200, \"done\\n\")\n}}\n\
+             pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.server().on(\"127.0.0.1\", {port}).max_connections(1).stop_after(3).run(slow) {{\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", server.to_str().unwrap()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ask = || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let mut conn = loop {
+            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+                break c;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the server did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        conn
+    };
+    let answer = |mut conn: std::net::TcpStream| {
+        let mut response = String::new();
+        conn.read_to_string(&mut response).unwrap();
+        response
+    };
+    // The first is still being answered when the second comes.
+    let first = ask();
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let second = answer(ask());
+    assert!(
+        second.starts_with("HTTP/1.1 503 Service Unavailable\r\n")
+            && second.contains("Retry-After: 1\r\n")
+            && second.ends_with("the server has too many connections\n"),
+        "{second}"
+    );
+    let first = answer(first);
+    assert!(first.starts_with("HTTP/1.1 200 OK\r\n"), "{first}");
+    // Its place is free once it is closed.
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    let third = answer(ask());
+    assert!(third.starts_with("HTTP/1.1 200 OK\r\n"), "{third}");
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("stopped"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// SIGTERM closes a server's listener: `http.serve` returns `Ok` once the
 /// request in flight is answered, and the process exits normally. Without a
 /// listener (a CLI), a signal ends the run at once with the shell's status.

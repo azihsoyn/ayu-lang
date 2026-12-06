@@ -3278,14 +3278,96 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
 - Recording is cheap enough to leave on: no measurable cost for the HTTP example under
   load, and a few percent for 60,000 channel operations, which record 200,000 events.
 - When the program does something the recording does not have (another line, another
-  call, or a thread that waits for a turn that never comes), the replay stops with `the
-  replay diverged from the recording` and says where. This happens when the recording was
+  call, the same call with other arguments, or a thread that waits for a turn that never
+  comes), the replay stops with `the replay diverged from the recording` and says where. This happens when the recording was
   edited, or when a recording is replayed against a different build.
 - `Clock`, `Random`, `Env` and `Fs` are recorded the same way. A replay reads no clock,
   file or variable and writes no file, so a recording of a run that read files replays
   on a machine without them.
 - *(later)* `ayu test` failures save a recording. Replay under greent's M:N scheduler (§8.5). A
   replay can be paused and inspected at a recorded event.
+
+**Counterfactual replay.** A replay can change some of the recorded answers and show what
+the program would have done: what if this query had found another row, this read had
+timed out, this insert had hit a unique constraint.
+
+```
+ayu replay run.ayurec --list                     # the calls that can be changed
+ayu replay run.ayurec --override 'db.query#2=[{"id":7,"plan":"pro"}]'
+ayu replay run.ayurec --inject db.exec#1=unique:users_email_key
+ayu replay run.ayurec --inject 0.1/read#*=timeout --json
+ayu replay run.ayurec --override fs.read=bye --record=bye.ayurec   # then `ayu why bye.ayurec ...`
+```
+
+```
+counterfactual replay of run.ayurec, with:
+  db.exec#1 (task 0): 1 -> error:{"kind":"constraint","code":"23505",...}  (injected)
+
+recorded (a faithful replay):
+  | inserted 1
+  returned
+
+counterfactual:
+  | taken: users_email_key
+  returned
+
+the output differs from line 1
+```
+
+- **A selector** names recorded calls as the recording does: `[<task>/]<call>[#<n>|#*]`.
+  The call is the recording's name for it (`clock.now`, `random.bits`, `env.lookup`,
+  `fs.read`, `fs.write`, `db.query`, `db.exec`, `db.begin`, `accept`, `read`, `write`,
+  ...). `#n` is its place among the recording's calls of that name, from 1, or with a task
+  (`0.1/read#2`) among that task's; `#*` is every one; with no `#` the name must have only
+  one call. `--list` prints each call that can be changed, with its selector, task,
+  arguments and answer (`--json` too). `log.write` is not one: its answer is the
+  program's own line.
+- **A value** (`--override`) is in the recording's own encoding, typed by the call: a
+  number for `clock.now`, `random.bits`, `db.exec` (the rows changed) and the handles of
+  `db.open`, `listen` and `accept`; `true` or `false` for `fs.exists`; the text, as it is,
+  for `fs.read`, `env.lookup` and a network `read`; the rows' JSON array for `db.query`;
+  `ok` for a write. `--list` shows a text quoted, to be read; it is given unquoted.
+- **A fault** (`--inject`) is a failure the call can return, which the program must already
+  handle; any other is an error before anything runs (``fs.read cannot return
+  `timeout` ``), and so is a call that cannot fail (`clock.now`). `error:<message>` for
+  files, the network and the database, where the message may also be the driver's JSON
+  error as recorded; `timeout` and `cancelled` for a network `read` or `write` (the
+  errors `read: the connection's deadline passed` and `cancelled`), `cancelled` for
+  `accept`; for `db.query` and `db.exec`, `timeout`, `cancelled`, `unique`,
+  `foreign_key`, `check` (each `[:<constraint>]`), `not_null[:<column>]`, `conflict`
+  and `closed`, as the driver gives them (§6.1), so that `std/db` reads them into
+  `db.Unique` and the other `db.Error`s; `missing` for `env.lookup`.
+- **The replay never makes a call.** A recording keeps what each call was asked (its
+  arguments), and a replay matches calls in order, per task. After a change, the program
+  may ask for something else; at the first call that is not the recorded one (another
+  call, or the same with other arguments) it stops with `unmodeled call: the run left the
+  recording at fs.read("b.txt") in task 0, where the recording has fs.read("a.txt")
+  (fs.read#1)`, under the trap's backtrace. So does a task that waits for a channel lock
+  the recording has no turn for, or calls more than the recording has. It never invents
+  an answer or performs the effect, and every task stops there. Calls that ask the same
+  keep their recorded answers. Two exceptions: a write that wrote something else
+  (`fs.write`, a network `write`) keeps its recorded answer, which depends on where it
+  wrote and not on what, and the report lists it (`writes that wrote something else`); a
+  log line that changed is made again, at the recorded line's time.
+- **What is shown**: the faithful replay's output and ending next to the counterfactual
+  one's: what the entry function returned, or its failure (a trap with its backtrace, a
+  contract violation, the unmodeled call), and the writes that differ. `--json` gives the
+  same for tools. Output is printed in each task's recorded turn while the recording has
+  lines of that task, and at once after that.
+- **It is deterministic**, as a replay is, up to where it leaves the recording, so
+  `--record=<out>` records it; the recording replays exactly and `ayu why` explains it.
+- **Secrets.** The password of a database URL is not recorded (`db.open("postgres://ayu:***@db/shop")`),
+  so no replay can show it. `--list` and the report do not show what `env.lookup` and
+  `env.list` answered, as an environment holds secrets (the recording still holds them:
+  keeping a secret's variable out of a recording is *(later)*, §4). A change only puts a value in; it reveals nothing recorded.
+- **Time**: a change moves no clock. A timeout injected into a `read` is what the
+  program sees from that call; the next `clock.monotonic` still answers what was recorded
+  (override it as well for the time to pass). A school's deadline (§8.2) is not recorded,
+  in any replay; injecting `cancelled` into a call does not cancel the task, so its later
+  waits and `cancelled()` behave as recorded.
+- *(later)* Searching over many changes (`--find`: which answers make a test fail),
+  cancelling the task itself at a call, and replaying past an unmodeled call with an
+  answer from a model of the service.
 
 **Omniscient debugging: `ayu why`.** Asked of a recording, `ayu why` answers why a value
 was what it was: the binding that made it, the values, calls and conditions that went into
@@ -5076,7 +5158,9 @@ features").
   sampled production request on the new code, feeding it the recorded answers of the
   database and the services it calls, and reports per request whether the response and the
   capability calls it made (the queries, their parameters, the calls to other services)
-  are the same, and the first difference where not. Nothing real is touched. The runtime
+  are the same, and the first difference where not. Nothing real is touched. It rests on
+  what counterfactual replay (§12.8) already does: answer from the recording, and stop at
+  the first call it has no answer for. The runtime
   samples recordings in production (`AYU_RECORD_SAMPLE=0.01`), with secrets and personal
   data (§4) left out of them. A deploy is then reviewed as "these 37 of 10,000 requests of
   today would behave differently, and here is how".

@@ -18,6 +18,15 @@ usage:
           [-- program args...]                  (what `args()` returns)
   ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
                                                 (replay a recorded run, without the network)
+  ayu replay <file.ayurec> --list [--json]     (the recorded calls a counterfactual replay
+                                                 can change, and their selectors)
+  ayu replay <file.ayurec> [--override <selector>=<value>]... [--inject <selector>=<fault>]...
+          [--json] [--record=<out.ayurec>]      (replay it with those answers changed, next to
+                                                 a faithful replay; a selector is
+                                                 [<task>/]<call>[#<n>|#*], e.g. db.query#2;
+                                                 a fault is timeout, cancelled, error:<msg>,
+                                                 unique[:<constraint>], ...; it stops at the
+                                                 first call the recording has no answer for)
   ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json]
           [--program <program>]                 (why the variable bound on that line had its
                                                  value in the recorded run: the bindings,
@@ -764,6 +773,16 @@ fn real_main() -> Result<()> {
             print!("{list}");
             Ok(())
         }
+        Some("replay")
+            if args[1..].iter().any(|a| {
+                a == "--list"
+                    || ["--override", "--inject"]
+                        .iter()
+                        .any(|f| a == f || a.starts_with(&format!("{f}=")))
+            }) =>
+        {
+            counterfactual(&args[1..])
+        }
         Some(cmd @ ("run" | "replay")) => {
             let replaying = cmd == "replay";
             // After `--`: the program's own arguments.
@@ -961,6 +980,79 @@ fn real_main() -> Result<()> {
         }
         _ => bail!("{USAGE}"),
     }
+}
+
+/// `ayu replay <recording> --list`, and a counterfactual replay: `ayu replay
+/// <recording> --override <selector>=<value> --inject <selector>=<fault>`
+/// (see [`ayu::counterfactual`]).
+fn counterfactual(args: &[String]) -> Result<()> {
+    use ayu::counterfactual::Change;
+    let mut changes = Vec::new();
+    let (mut list, mut json, mut record, mut input) = (false, false, None, None);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        // `--override sel=value` or `--override=sel=value`.
+        let mut value = |flag: &str| -> Result<Option<String>> {
+            if a == flag {
+                return it
+                    .next()
+                    .cloned()
+                    .map(Some)
+                    .with_context(|| format!("{flag} needs a value\n{USAGE}"));
+            }
+            Ok(a.strip_prefix(&format!("{flag}=")).map(str::to_string))
+        };
+        if let Some(v) = value("--override")? {
+            changes.push(Change::Override(v));
+        } else if let Some(v) = value("--inject")? {
+            changes.push(Change::Inject(v));
+        } else if let Some(v) = value("--record")? {
+            record = Some(PathBuf::from(v));
+        } else if a == "--list" {
+            list = true;
+        } else if a == "--json" {
+            json = true;
+        } else if a.starts_with("--") || input.is_some() {
+            bail!("unknown flag or argument {a}\n{USAGE}");
+        } else {
+            input = Some(a.clone());
+        }
+    }
+    let input = input.context(USAGE)?;
+    if list {
+        if !changes.is_empty() || record.is_some() {
+            bail!("--list lists the calls that can be changed; it runs nothing\n{USAGE}");
+        }
+        let (replay, _) =
+            ayu::replay::Replay::load(Path::new(&input)).map_err(|e| anyhow::anyhow!(e))?;
+        let calls = replay.calls();
+        if json {
+            print!("{}", ayu::counterfactual::list_json(&calls));
+        } else {
+            print!("{}", ayu::counterfactual::list(&calls));
+        }
+        return Ok(());
+    }
+    let report = ayu::counterfactual::run(Path::new(&input), &changes, record.as_deref())
+        .map_err(|e| anyhow::anyhow!(e))?;
+    if json {
+        print!("{}", report.json());
+    } else {
+        print!("{}", report.text());
+    }
+    if let Some(file) = &record {
+        let how = if report.seen.unmodeled.is_some() {
+            "up to where it left the recording"
+        } else {
+            "exactly"
+        };
+        eprintln!(
+            "recording: the counterfactual run written to {}; `ayu replay {}` runs it again {how}, and `ayu why` explains it",
+            file.display(),
+            file.display()
+        );
+    }
+    Ok(())
 }
 
 /// `ayu why`: replays a recording on the program built with the `ayu:why`

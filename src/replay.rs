@@ -24,6 +24,12 @@
 //! Compared with recording a whole process (rr), nothing inside the program
 //! is recorded, the threads stay parallel, and a recording made on one
 //! machine replays on any other.
+//!
+//! Each call is recorded with what it was asked (its arguments, see
+//! [`Asked`]), so a replay also notices a call that asks something else. A
+//! counterfactual replay ([`Replay::counterfactual`], `ayu replay
+//! --override`, see [`crate::counterfactual`]) answers some calls
+//! differently and stops at the first call the recording has no answer for.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -58,6 +64,150 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+/// What a capability call was asked, as a recording keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Asked {
+    /// Its arguments, shown as `"a.txt", 3`; a long text is cut and
+    /// fingerprinted, and the password of a database URL left out.
+    pub args: String,
+    /// What a write wrote, shown the same way. Its answer does not depend on
+    /// it, so a counterfactual replay that writes something else keeps the
+    /// recorded answer and reports the difference.
+    pub payload: Option<String>,
+}
+
+/// One argument of a call, for [`Asked::new`].
+pub enum Arg<'a> {
+    Int(i64),
+    Text(&'a str),
+    /// A database URL: recorded without its password.
+    Url(&'a str),
+}
+
+/// How much of a text argument a recording keeps before it cuts it.
+const SHOWN: usize = 160;
+
+impl Asked {
+    pub fn new(args: &[Arg]) -> Asked {
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| match a {
+                Arg::Int(n) => n.to_string(),
+                Arg::Text(s) => shown(s.as_bytes()),
+                Arg::Url(u) => crate::json::quote(&without_password(u)),
+            })
+            .collect();
+        Asked {
+            args: args.join(", "),
+            payload: None,
+        }
+    }
+
+    /// The same, for a write of `bytes`.
+    pub fn wrote(self, bytes: &[u8]) -> Asked {
+        Asked {
+            payload: Some(shown(bytes)),
+            ..self
+        }
+    }
+}
+
+/// `bytes` as a quoted string: cut after [`SHOWN`] bytes, with the length
+/// and a fingerprint of the whole, so that two long texts that differ after
+/// the cut still differ.
+pub fn shown(bytes: &[u8]) -> String {
+    if bytes.len() <= SHOWN {
+        return crate::json::quote(&String::from_utf8_lossy(bytes));
+    }
+    let mut cut = SHOWN;
+    while cut > 0 && (bytes[cut] & 0xc0) == 0x80 {
+        cut -= 1;
+    }
+    // FNV-1a: the same on every machine.
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!(
+        "{}… ({} bytes, {hash:016x})",
+        crate::json::quote(&String::from_utf8_lossy(&bytes[..cut])),
+        bytes.len()
+    )
+}
+
+/// A database URL with its password replaced by `***`: `postgres://u:***@h/db`,
+/// or `password=***` in the key-value form.
+pub fn without_password(url: &str) -> String {
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let end = rest.find(['/', '?']).unwrap_or(rest.len());
+        if let Some(at) = rest[..end].rfind('@')
+            && let Some(colon) = rest[..at].find(':')
+        {
+            return format!("{scheme}://{}:***{}", &rest[..colon], &rest[at..]);
+        }
+        return url.to_string();
+    }
+    url.split(' ')
+        .map(|kv| match kv.split_once('=') {
+            Some((k, _)) if k.eq_ignore_ascii_case("password") => format!("{k}=***"),
+            _ => kv.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A recorded capability call.
+#[derive(Debug, Clone)]
+pub struct Call {
+    /// Its place among the recording's calls, from 0.
+    pub seq: usize,
+    pub thread: String,
+    pub name: String,
+    pub outcome: Outcome,
+    /// What it was asked; `None` in a recording made before that was kept.
+    pub asked: Option<Asked>,
+    /// Its place among the recording's calls of its name, from 1, and
+    /// among those of its thread.
+    pub nth: usize,
+    pub nth_in_thread: usize,
+}
+
+impl Call {
+    /// `fs.read("a.txt")`.
+    pub fn shown(&self) -> String {
+        shown_call(&self.name, self.asked.as_ref())
+    }
+}
+
+fn shown_call(name: &str, asked: Option<&Asked>) -> String {
+    match asked {
+        Some(a) => format!("{name}({})", a.args),
+        None => format!("{name}(…)"),
+    }
+}
+
+/// What a counterfactual replay saw besides the program's own outcome.
+#[derive(Debug, Clone, Default)]
+pub struct Seen {
+    /// The first call the recording has no answer for: why the run stopped.
+    pub unmodeled: Option<String>,
+    /// Writes that wrote something other than what was recorded.
+    pub writes: Vec<Wrote>,
+}
+
+/// A write that wrote something else: the recorded answer was kept.
+#[derive(Debug, Clone)]
+pub struct Wrote {
+    /// `write#2`.
+    pub call: String,
+    pub thread: String,
+    pub recorded: String,
+    pub now: String,
+}
+
+/// The message a counterfactual replay stops every thread with once one
+/// has left the recording.
+pub const LEFT: &str = "stopped: the run left the recording";
+
 /// A recorder, or a recording being replayed.
 pub struct Replay {
     mode: Mode,
@@ -90,6 +240,57 @@ struct Out {
     chans: HashMap<u32, String>,
 }
 
+impl Out {
+    fn create(path: &Path, header: &Header) -> std::io::Result<Out> {
+        let mut file = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
+        let args: Vec<String> = header.args.iter().map(i64::to_string).collect();
+        write!(
+            file,
+            "ayu-recording 1\nentry {} {}\nmodule {}\n",
+            header.entry,
+            args.join(" "),
+            hex(&header.wasm)
+        )?;
+        file.flush()?;
+        Ok(Out {
+            file,
+            chans: HashMap::new(),
+        })
+    }
+
+    fn lock(&mut self, chan: &str, thread: &str) {
+        let _ = writeln!(self.file, "L {chan} {thread}");
+    }
+
+    fn print(&mut self, thread: &str, text: &str) {
+        let file = &mut self.file;
+        let _ = write!(file, "O {thread} ");
+        let _ = write_hex(file, text.as_bytes());
+        let _ = file.write_all(b"\n");
+    }
+
+    /// `N thread call ret bytes error args [payload]`; the last two were
+    /// added later, so a recording without them still loads, and an older
+    /// `ayu` reads a newer recording.
+    fn call(&mut self, thread: &str, call: &str, o: &Outcome, asked: &Asked) {
+        let file = &mut self.file;
+        let _ = write!(file, "N {thread} {call} {} ", o.ret);
+        let _ = write_hex(file, &o.bytes);
+        let _ = file.write_all(b" ");
+        let _ = match &o.error {
+            Some(e) => write_hex(file, e.as_bytes()),
+            None => file.write_all(b"-"),
+        };
+        let _ = file.write_all(b" ");
+        let _ = write_hex(file, asked.args.as_bytes());
+        if let Some(p) = &asked.payload {
+            let _ = file.write_all(b" ");
+            let _ = write_hex(file, p.as_bytes());
+        }
+        let _ = file.write_all(b"\n");
+    }
+}
+
 /// How often a recording's buffer is written out, at most: what a run
 /// killed without warning loses.
 pub const FLUSH: Duration = Duration::from_millis(100);
@@ -99,6 +300,17 @@ struct Playback {
     turn: Condvar,
     /// The recording ended normally (rather than being cut short).
     complete: bool,
+    /// Set for a counterfactual replay.
+    cf: Option<Box<Counterfactual>>,
+}
+
+/// A counterfactual replay: the answers changed, what it saw, and the
+/// recording it writes of itself, if asked to.
+struct Counterfactual {
+    /// Recorded call (its `seq`) -> the answer given instead.
+    changes: HashMap<usize, Outcome>,
+    seen: Mutex<Seen>,
+    out: Option<Mutex<Out>>,
 }
 
 /// What remains to be replayed.
@@ -108,8 +320,8 @@ struct Script {
     locks: HashMap<String, VecDeque<String>>,
     /// Lines printed: (thread, text), in order.
     output: VecDeque<(String, String)>,
-    /// Thread -> its capability calls: (name, outcome), in order.
-    calls: HashMap<String, VecDeque<(String, Outcome)>>,
+    /// Thread -> its capability calls, in order.
+    calls: HashMap<String, VecDeque<Call>>,
 }
 
 /// Whose turn it is at a point of the replay.
@@ -123,24 +335,54 @@ enum Turn {
 impl Replay {
     /// Starts recording to `path`.
     pub fn record(path: &Path, header: &Header) -> std::io::Result<Replay> {
-        let mut file = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(path)?);
-        let args: Vec<String> = header.args.iter().map(i64::to_string).collect();
-        write!(
-            file,
-            "ayu-recording 1\nentry {} {}\nmodule {}\n",
-            header.entry,
-            args.join(" "),
-            hex(&header.wasm)
-        )?;
-        file.flush()?;
         Ok(Replay {
-            mode: Mode::Record(Mutex::new(Out {
-                file,
-                chans: HashMap::new(),
-            })),
+            mode: Mode::Record(Mutex::new(Out::create(path, header)?)),
             chans: Mutex::default(),
             events: AtomicU64::new(0),
         })
+    }
+
+    /// Makes this replay counterfactual: the recorded calls in `changes`
+    /// (by their `seq`) get the answers given there, and the run stops at
+    /// the first call the recording has no answer for, rather than make
+    /// it. With `out`, the run is recorded there, as `ayu run --record`
+    /// would have recorded it.
+    pub fn counterfactual(
+        &mut self,
+        changes: HashMap<usize, Outcome>,
+        out: Option<(&Path, &Header)>,
+    ) -> std::io::Result<()> {
+        let out = match out {
+            Some((path, header)) => Some(Mutex::new(Out::create(path, header)?)),
+            None => None,
+        };
+        if let Mode::Replay(p) = &mut self.mode {
+            p.cf = Some(Box::new(Counterfactual {
+                changes,
+                seen: Mutex::default(),
+                out,
+            }));
+        }
+        Ok(())
+    }
+
+    /// What a counterfactual replay saw.
+    pub fn seen(&self) -> Seen {
+        match &self.mode {
+            Mode::Replay(Playback { cf: Some(cf), .. }) => cf.seen.lock().unwrap().clone(),
+            _ => Seen::default(),
+        }
+    }
+
+    /// The recorded calls not replayed yet, in the order they were recorded.
+    pub fn calls(&self) -> Vec<Call> {
+        let Mode::Replay(p) = &self.mode else {
+            return Vec::new();
+        };
+        let s = p.state.lock().unwrap();
+        let mut all: Vec<Call> = s.calls.values().flatten().cloned().collect();
+        all.sort_by_key(|c| c.seq);
+        all
     }
 
     /// Opens a recording for replay.
@@ -158,6 +400,17 @@ impl Replay {
         };
         let mut script = Script::default();
         let mut complete = false;
+        let mut seq = 0;
+        // Calls so far of each name, and of each thread and name.
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        let mut thread_counts: HashMap<(String, String), usize> = HashMap::new();
+        let text_field = |f: Option<&str>, n: usize| -> Result<Option<String>, String> {
+            f.map(|f| {
+                String::from_utf8(unhex(f).ok_or_else(|| bad(n, "bad arguments"))?)
+                    .map_err(|_| bad(n, "bad arguments"))
+            })
+            .transpose()
+        };
         for (n, line) in lines {
             let mut f = line.split(' ');
             let tag = f.next().unwrap_or_default();
@@ -196,11 +449,29 @@ impl Replay {
                         ),
                     };
                     let outcome = Outcome { ret, bytes, error };
-                    script
-                        .calls
-                        .entry(thread)
-                        .or_default()
-                        .push_back((call, outcome));
+                    let asked = text_field(f.next(), n)?.map(|args| Asked {
+                        args,
+                        payload: None,
+                    });
+                    let payload = text_field(f.next(), n)?;
+                    let asked = asked.map(|a| Asked { payload, ..a });
+                    let nth = counts.entry(call.clone()).or_default();
+                    *nth += 1;
+                    let nth_in_thread = thread_counts
+                        .entry((thread.clone(), call.clone()))
+                        .or_default();
+                    *nth_in_thread += 1;
+                    let c = Call {
+                        seq,
+                        thread: thread.clone(),
+                        name: call,
+                        outcome,
+                        asked,
+                        nth: *nth,
+                        nth_in_thread: *nth_in_thread,
+                    };
+                    seq += 1;
+                    script.calls.entry(thread).or_default().push_back(c);
                 }
                 "E" => complete = true,
                 "" => {}
@@ -215,6 +486,7 @@ impl Replay {
                 state: Mutex::new(script),
                 turn: Condvar::new(),
                 complete,
+                cf: None,
             }),
             chans: Mutex::default(),
             events: AtomicU64::new(0),
@@ -231,18 +503,38 @@ impl Replay {
         self.events.load(Ordering::SeqCst)
     }
 
-    /// Ends a recording: the program ran to its end.
+    /// Ends a recording: the program ran to its end. A counterfactual
+    /// replay's recording ends so only if the run never left the recording.
     pub fn finish(&self) {
-        if let Mode::Record(out) = &self.mode {
-            let _ = out.lock().unwrap().file.write_all(b"E\n");
+        match &self.mode {
+            Mode::Record(out) => {
+                let _ = out.lock().unwrap().file.write_all(b"E\n");
+            }
+            Mode::Replay(Playback { cf: Some(cf), .. }) => {
+                if let Some(out) = &cf.out
+                    && cf.seen.lock().unwrap().unmodeled.is_none()
+                {
+                    let _ = out.lock().unwrap().file.write_all(b"E\n");
+                }
+            }
+            Mode::Replay(_) => {}
         }
         self.flush();
     }
 
     /// Writes out the events recorded so far.
     pub fn flush(&self) {
-        if let Mode::Record(out) = &self.mode {
+        if let Some(out) = self.out() {
             let _ = out.lock().unwrap().file.flush();
+        }
+    }
+
+    /// The recording being written: by `ayu run --record`, or by a
+    /// counterfactual replay asked to record itself.
+    fn out(&self) -> Option<&Mutex<Out>> {
+        match &self.mode {
+            Mode::Record(out) => Some(out),
+            Mode::Replay(p) => p.cf.as_ref().and_then(|cf| cf.out.as_ref()),
         }
     }
 
@@ -323,16 +615,17 @@ impl Replay {
         match &self.mode {
             Mode::Record(out) => {
                 let out = &mut *out.lock().unwrap();
-                let _ = match out.chans.get(&addr) {
-                    Some(name) => writeln!(out.file, "L {name} {thread}"),
-                    None => writeln!(out.file, "L @{addr} {thread}"),
-                };
+                let name = out.chans.get(&addr).cloned();
+                out.lock(name.as_deref().unwrap_or(&format!("@{addr}")), thread);
                 self.events.fetch_add(1, Ordering::Relaxed);
             }
             Mode::Replay(p) => {
                 let name = self.chan_name(addr);
                 if let Some(q) = p.state.lock().unwrap().locks.get_mut(&name) {
                     q.pop_front();
+                }
+                if let Some(out) = self.out() {
+                    out.lock().unwrap().lock(&name, thread);
                 }
                 self.events.fetch_add(1, Ordering::SeqCst);
                 p.turn.notify_all();
@@ -343,6 +636,10 @@ impl Replay {
     /// `thread` prints `text` with `emit`: recording, notes it in the same
     /// step, so the recorded order is the order of the output; replaying,
     /// waits for its turn and checks that it prints what it printed then.
+    ///
+    /// A counterfactual replay prints whatever the program prints: in the
+    /// thread's recorded turn while the recording has lines of the thread
+    /// left, at once after that.
     pub fn print(
         &self,
         thread: &str,
@@ -353,28 +650,34 @@ impl Replay {
         let p = match &self.mode {
             Mode::Record(out) => {
                 // In the same step as the output, so the recorded order is
-                // the order of the output.
-                let file = &mut out.lock().unwrap().file;
-                let _ = write!(file, "O {thread} ");
-                let _ = write_hex(file, text.as_bytes());
-                let _ = file.write_all(b"\n");
+                // the order of the output: the lock is held while it prints.
+                let mut out = out.lock().unwrap();
+                out.print(thread, text);
                 emit();
+                drop(out);
                 self.events.fetch_add(1, Ordering::Relaxed);
                 return Ok(());
             }
             Mode::Replay(p) => p,
         };
         let what = || "its turn to print".to_string();
+        let cf = p.cf.is_some();
         let mut s = self.wait(p, thread, stopping, &what, |s| match s.output.front() {
             Some((t, _)) if t == thread => Turn::Mine,
+            _ if cf && !s.output.iter().any(|(t, _)| t == thread) => Turn::Mine,
             Some(_) => Turn::Other,
             None => Turn::Over,
         })?;
-        let (_, recorded) = s.output.pop_front().expect("its turn");
-        if recorded != text {
-            return Err(format!(
-                "the replay diverged from the recording: thread {thread} printed {text:?}, but the recording has {recorded:?}"
-            ));
+        if s.output.front().is_some_and(|(t, _)| t == thread) {
+            let (_, recorded) = s.output.pop_front().expect("its turn");
+            if recorded != text && !cf {
+                return Err(format!(
+                    "the replay diverged from the recording: thread {thread} printed {text:?}, but the recording has {recorded:?}"
+                ));
+            }
+        }
+        if let Some(out) = self.out() {
+            out.lock().unwrap().print(thread, text);
         }
         emit();
         drop(s);
@@ -383,53 +686,110 @@ impl Replay {
         Ok(())
     }
 
-    /// A capability call `call` by `thread`: recording, makes it with `real`
-    /// and writes the outcome; replaying, returns the recorded outcome.
+    /// A capability call `call` by `thread`, which was asked `asked`:
+    /// recording, makes it with `real` and writes the outcome; replaying,
+    /// returns the recorded outcome (or, in a counterfactual replay, the
+    /// answer that replaced it).
+    ///
+    /// A replay never makes a call: one that the recording does not have
+    /// there (another call, or one asked something else) ends a replay as
+    /// diverged, and a counterfactual one as unmodeled. Except: a write
+    /// that wrote something else keeps the recorded answer, which does not
+    /// depend on what was written, and is reported; and a log line that
+    /// changed is made again (with `real`, which only formats it), at the
+    /// recorded line's time.
     pub fn call(
         &self,
         thread: &str,
         call: &str,
+        asked: &Asked,
         stopping: &dyn Fn() -> bool,
         real: impl FnOnce() -> Outcome,
     ) -> Result<Outcome, String> {
         let p = match &self.mode {
             Mode::Record(out) => {
                 let o = real();
-                let file = &mut out.lock().unwrap().file;
-                let _ = write!(file, "N {thread} {call} {} ", o.ret);
-                let _ = write_hex(file, &o.bytes);
-                let _ = file.write_all(b" ");
-                let _ = match &o.error {
-                    Some(e) => write_hex(file, e.as_bytes()),
-                    None => file.write_all(b"-"),
-                };
-                let _ = file.write_all(b"\n");
+                out.lock().unwrap().call(thread, call, &o, asked);
                 self.events.fetch_add(1, Ordering::Relaxed);
                 return Ok(o);
             }
             Mode::Replay(p) => p,
         };
-        let what = || format!("the result of {call}");
+        let what = || format!("the result of {}", shown_call(call, Some(asked)));
         let mut s = self.wait(p, thread, stopping, &what, |s| {
             match s.calls.get(thread).and_then(|q| q.front()) {
                 Some(_) => Turn::Mine,
                 None => Turn::Over,
             }
         })?;
-        let (recorded, outcome) = s
+        let recorded = s
             .calls
             .get_mut(thread)
             .and_then(|q| q.pop_front())
             .expect("its turn");
-        if recorded != call {
-            return Err(format!(
-                "the replay diverged from the recording: thread {thread} called {call}, but the recording has {recorded}"
-            ));
-        }
         drop(s);
+        let now = shown_call(call, Some(asked));
+        let other_args = recorded
+            .asked
+            .as_ref()
+            .is_some_and(|r| r.args != asked.args);
+        let mut outcome = recorded.outcome.clone();
+        if recorded.name != call || other_args {
+            let Some(cf) = &p.cf else {
+                return Err(format!(
+                    "the replay diverged from the recording: thread {thread} called {now}, but the recording has {}",
+                    recorded.shown()
+                ));
+            };
+            if recorded.name == call && call == "log.write" {
+                outcome = at_time_of(real(), &recorded.outcome);
+            } else {
+                let why = format!(
+                    "unmodeled call: the run left the recording at {now} in task {thread}, where the recording has {} ({}#{})",
+                    recorded.shown(),
+                    recorded.name,
+                    recorded.nth
+                );
+                return Err(self.unmodeled(p, cf, why));
+            }
+        }
+        if let (Some(was), Some(now)) = (
+            recorded.asked.as_ref().and_then(|a| a.payload.as_ref()),
+            &asked.payload,
+        ) && was != now
+        {
+            let Some(cf) = &p.cf else {
+                return Err(format!(
+                    "the replay diverged from the recording: thread {thread} wrote {now} with {}, but the recording has {was}",
+                    shown_call(call, Some(asked))
+                ));
+            };
+            cf.seen.lock().unwrap().writes.push(Wrote {
+                call: format!("{call}#{}", recorded.nth),
+                thread: thread.to_string(),
+                recorded: was.clone(),
+                now: now.clone(),
+            });
+        }
+        if let Some(cf) = &p.cf {
+            if let Some(changed) = cf.changes.get(&recorded.seq) {
+                outcome = changed.clone();
+            }
+            if let Some(out) = &cf.out {
+                out.lock().unwrap().call(thread, call, &outcome, asked);
+            }
+        }
         self.events.fetch_add(1, Ordering::SeqCst);
         p.turn.notify_all();
         Ok(outcome)
+    }
+
+    /// Notes why a counterfactual replay left the recording (the first
+    /// time), and wakes the threads waiting, which then stop.
+    fn unmodeled(&self, p: &Playback, cf: &Counterfactual, why: String) -> String {
+        cf.seen.lock().unwrap().unmodeled.get_or_insert(why.clone());
+        p.turn.notify_all();
+        why
     }
 
     /// Waits until `turn` says it is `thread`'s turn, and returns the script.
@@ -437,7 +797,9 @@ impl Replay {
     /// Where nothing more was recorded, the main thread ends the replay
     /// ([`END`]); other threads wait for the run to stop, as they were
     /// stopped there when the recording ended. A replay that makes no
-    /// progress for [`STALL`] has diverged.
+    /// progress for [`STALL`] has diverged. A counterfactual replay of a
+    /// whole recording stops at once where nothing more was recorded, and
+    /// stops every thread once one has.
     fn wait<'a>(
         &self,
         p: &'a Playback,
@@ -449,9 +811,24 @@ impl Replay {
         let mut s = p.state.lock().unwrap();
         let mut seen = self.events();
         let mut since = Instant::now();
+        let left = |why: String| match &p.cf {
+            Some(cf) => self.unmodeled(p, cf, why),
+            None => why,
+        };
         loop {
+            if let Some(cf) = &p.cf
+                && cf.seen.lock().unwrap().unmodeled.is_some()
+            {
+                return Err(LEFT.to_string());
+            }
             match turn(&s) {
                 Turn::Mine => return Ok(s),
+                Turn::Over if p.cf.is_some() && p.complete => {
+                    return Err(left(format!(
+                        "unmodeled call: the run left the recording in task {thread}, which waits for {}: the recording has nothing more there",
+                        what()
+                    )));
+                }
                 Turn::Over if thread == "0" => {
                     return Err(if p.complete {
                         format!(
@@ -472,14 +849,44 @@ impl Replay {
             if now != seen {
                 (seen, since) = (now, Instant::now());
             } else if since.elapsed() > STALL && matches!(turn(&s), Turn::Other) {
-                return Err(format!(
-                    "the replay diverged from the recording: thread {thread} waited {}s for {}",
-                    STALL.as_secs(),
-                    what()
-                ));
+                let why = if p.cf.is_some() {
+                    format!(
+                        "unmodeled call: the run left the recording in task {thread}, which waited {}s for {}: the recording gives it to another task, which does not take it",
+                        STALL.as_secs(),
+                        what()
+                    )
+                } else {
+                    format!(
+                        "the replay diverged from the recording: thread {thread} waited {}s for {}",
+                        STALL.as_secs(),
+                        what()
+                    )
+                };
+                return Err(left(why));
             }
         }
     }
+}
+
+/// A log line `made` again, at the time of the `recorded` one (the time is
+/// the first thing in either format: `2026-...Z INFO ...` or
+/// `{"time":"2026-...Z",...}`).
+fn at_time_of(made: Outcome, recorded: &Outcome) -> Outcome {
+    fn time(line: &[u8]) -> Option<std::ops::Range<usize>> {
+        let at = if line.starts_with(b"{\"time\":\"") {
+            9
+        } else {
+            0
+        };
+        let t = line.get(at..at + 24)?;
+        (t[4] == b'-' && t[10] == b'T' && t[23] == b'Z').then_some(at..at + 24)
+    }
+    let (Some(new), Some(old)) = (time(&made.bytes), time(&recorded.bytes)) else {
+        return made;
+    };
+    let mut bytes = made.bytes.clone();
+    bytes.splice(new, recorded.bytes[old].iter().copied());
+    Outcome { bytes, ..made }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -539,18 +946,19 @@ mod tests {
         };
         let r = Replay::record(&path, &header).unwrap();
         let never = || false;
+        let asked = Asked::new(&[Arg::Int(3), Arg::Text("a \"b\"")]);
         r.chan(64, "0", 1);
         r.locked(64, "0.1");
         r.print("0", "hi there", &never, || ()).unwrap();
         let got = r
-            .call("0.1", "read", &never, || Outcome {
+            .call("0.1", "read", &asked, &never, || Outcome {
                 ret: 3,
                 bytes: b"abc".to_vec(),
                 error: None,
             })
             .unwrap();
         assert_eq!(got.ret, 3);
-        r.call("0", "listen", &never, || Outcome {
+        r.call("0", "listen", &asked, &never, || Outcome {
             error: Some("in use".into()),
             ..Outcome::default()
         })
@@ -560,10 +968,26 @@ mod tests {
         assert_eq!(h, header);
         assert!(p.complete());
         assert_eq!(p.left(), 4);
+        let calls = p.calls();
+        assert_eq!(calls[0].asked.as_ref(), Some(&asked));
+        assert_eq!(calls[0].shown(), r#"read(3, "a \"b\"")"#);
         // A replayed thread gets the recorded outcome, without the real call.
-        let o = p.call("0.1", "read", &never, || unreachable!()).unwrap();
+        let o = p
+            .call("0.1", "read", &asked, &never, || unreachable!())
+            .unwrap();
         assert_eq!(o.bytes, b"abc");
-        let o = p.call("0", "listen", &never, || unreachable!()).unwrap();
+        // A call asked something else is not the recorded one.
+        let other = Asked::new(&[Arg::Int(4)]);
+        let e = p.call("0", "listen", &other, &never, || unreachable!());
+        assert!(
+            e.unwrap_err()
+                .contains("called listen(4), but the recording has listen(3")
+        );
+        let (p, _) = Replay::load(&path).unwrap();
+        let _ = p.call("0.1", "read", &asked, &never, || unreachable!());
+        let o = p
+            .call("0", "listen", &asked, &never, || unreachable!())
+            .unwrap();
         assert_eq!(o.error.as_deref(), Some("in use"));
         p.chan(128, "0", 1);
         p.lock(128, "0.1", &never).unwrap();
@@ -575,5 +999,23 @@ mod tests {
         );
         assert_eq!(p.left(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_call_was_asked_leaves_out_passwords_and_long_texts() {
+        let url = |u| Asked::new(&[Arg::Url(u)]).args;
+        assert_eq!(
+            url("postgres://ayu:s3cret@db:5432/shop?x=1"),
+            r#""postgres://ayu:***@db:5432/shop?x=1""#
+        );
+        assert_eq!(url("postgres://ayu@db/shop"), r#""postgres://ayu@db/shop""#);
+        assert_eq!(
+            url("host=db password=s3cret user=ayu"),
+            r#""host=db password=*** user=ayu""#
+        );
+        let long = "é".repeat(200);
+        let shown = shown(long.as_bytes());
+        assert!(shown.contains("… (400 bytes, "), "{shown}");
+        assert_ne!(shown, super::shown(&long.as_bytes()[..398]));
     }
 }

@@ -1,6 +1,6 @@
 //! Runs compiled modules with Wasmtime and provides the host builtins.
 
-use crate::replay::{Outcome, Replay};
+use crate::replay::{Arg, Asked, Outcome, Replay};
 use crate::sched::Sched;
 use crate::trace::Recording;
 use anyhow::{Context, Result, anyhow, bail};
@@ -1603,9 +1603,14 @@ fn stopper(caller: &Caller<'_, Host>) -> impl Fn() -> bool + use<> {
 
 /// A capability call: made for real, recorded, or answered from a recording
 /// (see [`crate::replay`]).
+///
+/// `asked` is what the call was asked, which a recording keeps so that a
+/// replay notices a call asked something else (made only when recording or
+/// replaying).
 fn host_call(
     caller: &mut Caller<'_, Host>,
     call: &str,
+    asked: impl FnOnce() -> Asked,
     real: impl FnOnce() -> Outcome,
 ) -> wasmtime::Result<Outcome> {
     match caller.data().replay.clone() {
@@ -1613,18 +1618,25 @@ fn host_call(
         Some(r) => {
             let thread = caller.data().thread().to_string();
             let stop = stopper(caller);
-            r.call(&thread, call, &stop, real).map_err(|e| err!("{e}"))
+            r.call(&thread, call, &asked(), &stop, real)
+                .map_err(|e| err!("{e}"))
         }
     }
+}
+
+/// What a call with no arguments was asked.
+fn nothing() -> Asked {
+    Asked::default()
 }
 
 /// A `Net` call (see [`host_call`]). Its error becomes the thread's `Net` error.
 fn net_call(
     caller: &mut Caller<'_, Host>,
     call: &str,
+    asked: impl FnOnce() -> Asked,
     real: impl FnOnce() -> Outcome,
 ) -> wasmtime::Result<Outcome> {
-    let o = host_call(caller, call, real)?;
+    let o = host_call(caller, call, asked, real)?;
     caller.data_mut().net_error = o.error.clone();
     Ok(o)
 }
@@ -1634,9 +1646,10 @@ fn net_call(
 fn leaving_call(
     caller: &mut Caller<'_, Host>,
     call: &str,
+    asked: impl FnOnce() -> Asked,
     real: impl FnOnce() -> Outcome,
 ) -> wasmtime::Result<i64> {
-    let o = host_call(caller, call, real)?;
+    let o = host_call(caller, call, asked, real)?;
     caller.data_mut().pending = o.bytes;
     Ok(o.ret)
 }
@@ -1681,7 +1694,7 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             "ayu:clock",
             "now",
             move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
-                let o = host_call(&mut caller, "clock.now", || {
+                let o = host_call(&mut caller, "clock.now", nothing, || {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default();
@@ -1697,7 +1710,7 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             "monotonic",
             move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
                 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-                let o = host_call(&mut caller, "clock.monotonic", || {
+                let o = host_call(&mut caller, "clock.monotonic", nothing, || {
                     value(START.elapsed().as_nanos() as i64)
                 })?;
                 Ok(o.ret)
@@ -1770,7 +1783,7 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             "ayu:random",
             "bits",
             move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
-                let o = host_call(&mut caller, "random.bits", || value(random_bits()))?;
+                let o = host_call(&mut caller, "random.bits", nothing, || value(random_bits()))?;
                 Ok(o.ret)
             },
         )
@@ -1781,7 +1794,7 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             "arg_count",
             move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
                 let n = caller.data().args.len() as i64;
-                Ok(host_call(&mut caller, "env.arg_count", || value(n))?.ret)
+                Ok(host_call(&mut caller, "env.arg_count", nothing, || value(n))?.ret)
             },
         )
         .map_err(e)?;
@@ -1794,7 +1807,12 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                     .ok()
                     .and_then(|i| caller.data().args.get(i).cloned())
                     .unwrap_or_default();
-                leaving_call(&mut caller, "env.arg", || left(Ok(arg.into_bytes())))
+                leaving_call(
+                    &mut caller,
+                    "env.arg",
+                    || Asked::new(&[Arg::Int(i)]),
+                    || left(Ok(arg.into_bytes())),
+                )
             },
         )
         .map_err(e)?;
@@ -1803,7 +1821,7 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             "ayu:env",
             "list",
             |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
-                leaving_call(&mut caller, "env.list", || {
+                leaving_call(&mut caller, "env.list", nothing, || {
                     // Only what is UTF-8 text, as `String`s are; sorted, so
                     // the order is the same on every host.
                     let mut vars: Vec<(String, String)> = std::env::vars_os()
@@ -1822,10 +1840,15 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             "lookup",
             |mut caller: Caller<'_, Host>, name: i32| -> wasmtime::Result<i64> {
                 let name = string_arg(&mut caller, name);
-                leaving_call(&mut caller, "env.lookup", || match std::env::var(&name) {
-                    Ok(v) => left(Ok(v.into_bytes())),
-                    Err(_) => value(-1),
-                })
+                leaving_call(
+                    &mut caller,
+                    "env.lookup",
+                    || Asked::new(&[Arg::Text(&name)]),
+                    || match std::env::var(&name) {
+                        Ok(v) => left(Ok(v.into_bytes())),
+                        Err(_) => value(-1),
+                    },
+                )
             },
         )
         .map_err(e)?;
@@ -1835,16 +1858,21 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             "read",
             |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
-                leaving_call(&mut caller, "fs.read", || {
-                    left(
-                        std::fs::read(&path)
-                            .map_err(|e| format!("{path}: {e}"))
-                            .and_then(|b| match String::from_utf8(b) {
-                                Ok(s) => Ok(s.into_bytes()),
-                                Err(_) => Err(format!("{path}: not UTF-8 text")),
-                            }),
-                    )
-                })
+                leaving_call(
+                    &mut caller,
+                    "fs.read",
+                    || Asked::new(&[Arg::Text(&path)]),
+                    || {
+                        left(
+                            std::fs::read(&path)
+                                .map_err(|e| format!("{path}: {e}"))
+                                .and_then(|b| match String::from_utf8(b) {
+                                    Ok(s) => Ok(s.into_bytes()),
+                                    Err(_) => Err(format!("{path}: not UTF-8 text")),
+                                }),
+                        )
+                    },
+                )
             },
         )
         .map_err(e)?;
@@ -1855,12 +1883,15 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             |mut caller: Caller<'_, Host>, path: i32, text: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
                 let text = string_arg(&mut caller, text);
-                leaving_call(&mut caller, "fs.write", || {
-                    match std::fs::write(&path, text) {
+                leaving_call(
+                    &mut caller,
+                    "fs.write",
+                    || Asked::new(&[Arg::Text(&path)]).wrote(text.as_bytes()),
+                    || match std::fs::write(&path, &text) {
                         Ok(()) => value(0),
                         Err(e) => left(Err(format!("{path}: {e}"))),
-                    }
-                })
+                    },
+                )
             },
         )
         .map_err(e)?;
@@ -1870,9 +1901,12 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             "exists",
             |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i32> {
                 let path = string_arg(&mut caller, path);
-                let o = host_call(&mut caller, "fs.exists", || {
-                    value(std::path::Path::new(&path).exists() as i64)
-                })?;
+                let o = host_call(
+                    &mut caller,
+                    "fs.exists",
+                    || Asked::new(&[Arg::Text(&path)]),
+                    || value(std::path::Path::new(&path).exists() as i64),
+                )?;
                 Ok(o.ret as i32)
             },
         )
@@ -1883,7 +1917,12 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             "list",
             |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
-                leaving_call(&mut caller, "fs.list", || left(list_dir(&path)))
+                leaving_call(
+                    &mut caller,
+                    "fs.list",
+                    || Asked::new(&[Arg::Text(&path)]),
+                    || left(list_dir(&path)),
+                )
             },
         )
         .map_err(e)?;
@@ -1900,9 +1939,12 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
             move |mut caller: Caller<'_, Host>, url: i32, options: i32| -> wasmtime::Result<i64> {
                 let url = string_arg(&mut caller, url);
                 let options = string_arg(&mut caller, options);
-                leaving_call(&mut caller, "db.open", || {
-                    db_left(crate::db::open(&url, &options))
-                })
+                leaving_call(
+                    &mut caller,
+                    "db.open",
+                    || Asked::new(&[Arg::Url(&url), Arg::Text(&options)]),
+                    || db_left(crate::db::open(&url, &options)),
+                )
             },
         )
         .map_err(e)?;
@@ -1921,7 +1963,8 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                     let cancel = Cancel::of(&mut caller);
                     let is_set = || cancel.is_set();
                     let cancelled: crate::db::Cancelled = cancel.possible().then_some(&is_set);
-                    leaving_call(&mut caller, call, || {
+                    let asked = || Asked::new(&[Arg::Int(h), Arg::Text(&sql), Arg::Text(&params)]);
+                    leaving_call(&mut caller, call, asked, || {
                         if name == "query" {
                             match crate::db::query(h, &sql, &params, cancelled) {
                                 Ok(rows) => left(Ok(rows.into_bytes())),
@@ -1952,14 +1995,19 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                     let cancel = Cancel::of(&mut caller);
                     let is_set = || cancel.is_set();
                     let cancelled: crate::db::Cancelled = cancel.possible().then_some(&is_set);
-                    leaving_call(&mut caller, call, || {
-                        db_left(match name {
-                            "begin" => crate::db::begin(h, cancelled),
-                            "commit" => crate::db::end(h, true),
-                            "rollback" => crate::db::end(h, false),
-                            _ => crate::db::close(h),
-                        })
-                    })
+                    leaving_call(
+                        &mut caller,
+                        call,
+                        || Asked::new(&[Arg::Int(h)]),
+                        || {
+                            db_left(match name {
+                                "begin" => crate::db::begin(h, cancelled),
+                                "commit" => crate::db::end(h, true),
+                                "rollback" => crate::db::end(h, false),
+                                _ => crate::db::close(h),
+                            })
+                        },
+                    )
                 },
             )
             .map_err(e)?;
@@ -1981,7 +2029,18 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                 let msg = string_arg(&mut caller, msg);
                 let attrs = string_arg(&mut caller, attrs);
                 let ids = caller.data().trace.as_ref().and_then(|r| r.current_ids(1));
-                let o = host_call(&mut caller, "log.write", || {
+                // What it was asked is the line's contents, without the
+                // time: a counterfactual replay makes a line that changed
+                // again (see `Replay::call`).
+                let asked = || {
+                    Asked::new(&[
+                        Arg::Int(level),
+                        Arg::Text(&template),
+                        Arg::Text(&msg),
+                        Arg::Text(&attrs),
+                    ])
+                };
+                let o = host_call(&mut caller, "log.write", asked, || {
                     let line = crate::log::Record {
                         level,
                         template: &template,
@@ -2209,7 +2268,12 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             m,
             "listen",
             |mut caller: Caller<'_, Host>, port: i64| -> wasmtime::Result<i32> {
-                let o = net_call(&mut caller, "listen", || listen_at("127.0.0.1", port))?;
+                let o = net_call(
+                    &mut caller,
+                    "listen",
+                    || Asked::new(&[Arg::Int(port)]),
+                    || listen_at("127.0.0.1", port),
+                )?;
                 Ok(o.ret as i32)
             },
         )
@@ -2221,7 +2285,12 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             |mut caller: Caller<'_, Host>, host: i32, port: i64| -> wasmtime::Result<i32> {
                 let memory = caller.get_export("memory");
                 let host = read_string(&mut caller, memory, host as u32 as i64).unwrap_or_default();
-                let o = net_call(&mut caller, "listen_on", || listen_at(&host, port))?;
+                let o = net_call(
+                    &mut caller,
+                    "listen_on",
+                    || Asked::new(&[Arg::Text(&host), Arg::Int(port)]),
+                    || listen_at(&host, port),
+                )?;
                 Ok(o.ret as i32)
             },
         )
@@ -2232,9 +2301,12 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             "accept",
             |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i32> {
                 let interrupt = Interrupt::of(&mut caller);
-                let o = net_call(&mut caller, "accept", || {
-                    outcome(Sockets::accept(l, &interrupt))
-                })?;
+                let o = net_call(
+                    &mut caller,
+                    "accept",
+                    || Asked::new(&[Arg::Int(l.into())]),
+                    || outcome(Sockets::accept(l, &interrupt)),
+                )?;
                 Ok(o.ret as i32)
             },
         )
@@ -2244,14 +2316,19 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             m,
             "port",
             |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i64> {
-                let o = net_call(&mut caller, "port", || {
-                    outcome(
-                        Sockets::listener(l)
-                            .and_then(|l| l.local_addr().map_err(|e| err!("{e}")))
-                            .map(|a| a.port() as i64)
-                            .map_err(|e| e.to_string()),
-                    )
-                })?;
+                let o = net_call(
+                    &mut caller,
+                    "port",
+                    || Asked::new(&[Arg::Int(l.into())]),
+                    || {
+                        outcome(
+                            Sockets::listener(l)
+                                .and_then(|l| l.local_addr().map_err(|e| err!("{e}")))
+                                .map(|a| a.port() as i64)
+                                .map_err(|e| e.to_string()),
+                        )
+                    },
+                )?;
                 match o.error {
                     Some(msg) => Err(err!("{msg}")),
                     None => Ok(o.ret),
@@ -2264,9 +2341,12 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             m,
             "is_open",
             |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i32> {
-                let o = net_call(&mut caller, "is_open", || {
-                    outcome(Ok(SOCKETS.lock().unwrap().listeners.contains_key(&l) as i64))
-                })?;
+                let o = net_call(
+                    &mut caller,
+                    "is_open",
+                    || Asked::new(&[Arg::Int(l.into())]),
+                    || outcome(Ok(SOCKETS.lock().unwrap().listeners.contains_key(&l) as i64)),
+                )?;
                 Ok(o.ret as i32)
             },
         )
@@ -2284,14 +2364,19 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             "read",
             |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
                 let interrupt = Interrupt::of(&mut caller);
-                let o = net_call(&mut caller, "read", || {
-                    let r = Sockets::read_text(c, cap.max(0) as usize, &interrupt);
-                    Outcome {
-                        ret: r.as_ref().map_or(0, |b| b.len() as i64),
-                        bytes: r.as_ref().cloned().unwrap_or_default(),
-                        error: r.err(),
-                    }
-                })?;
+                let o = net_call(
+                    &mut caller,
+                    "read",
+                    || Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())]),
+                    || {
+                        let r = Sockets::read_text(c, cap.max(0) as usize, &interrupt);
+                        Outcome {
+                            ret: r.as_ref().map_or(0, |b| b.len() as i64),
+                            bytes: r.as_ref().cloned().unwrap_or_default(),
+                            error: r.err(),
+                        }
+                    },
+                )?;
                 let n = o.bytes.len().min(cap.max(0) as usize);
                 let memory = caller.get_export("memory");
                 write_bytes(&mut caller, memory, buf as u32 as usize, &o.bytes[..n])?;
@@ -2305,14 +2390,19 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             "read_bytes",
             |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
                 let interrupt = Interrupt::of(&mut caller);
-                let o = net_call(&mut caller, "read_bytes", || {
-                    let r = Sockets::read_bytes(c, cap.max(0) as usize, &interrupt);
-                    Outcome {
-                        ret: r.as_ref().map_or(0, |b| b.len() as i64),
-                        bytes: r.as_ref().cloned().unwrap_or_default(),
-                        error: r.err(),
-                    }
-                })?;
+                let o = net_call(
+                    &mut caller,
+                    "read_bytes",
+                    || Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())]),
+                    || {
+                        let r = Sockets::read_bytes(c, cap.max(0) as usize, &interrupt);
+                        Outcome {
+                            ret: r.as_ref().map_or(0, |b| b.len() as i64),
+                            bytes: r.as_ref().cloned().unwrap_or_default(),
+                            error: r.err(),
+                        }
+                    },
+                )?;
                 let n = o.bytes.len().min(cap.max(0) as usize);
                 let memory = caller.get_export("memory");
                 write_bytes(&mut caller, memory, buf as u32 as usize, &o.bytes[..n])?;
@@ -2328,9 +2418,12 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
                 let memory = caller.get_export("memory");
                 let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
                 let interrupt = Interrupt::of(&mut caller);
-                net_call(&mut caller, "write", || {
-                    outcome(Sockets::write(c, text.as_bytes(), &interrupt).map(|()| 0))
-                })?;
+                net_call(
+                    &mut caller,
+                    "write",
+                    || Asked::new(&[Arg::Int(c.into())]).wrote(text.as_bytes()),
+                    || outcome(Sockets::write(c, text.as_bytes(), &interrupt).map(|()| 0)),
+                )?;
                 Ok(())
             },
         )
@@ -2344,9 +2437,12 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
                 let bytes =
                     read_object(&mut caller, memory, ptr as u32 as i64, 8).unwrap_or_default();
                 let interrupt = Interrupt::of(&mut caller);
-                net_call(&mut caller, "write_bytes", || {
-                    outcome(Sockets::write(c, &bytes, &interrupt).map(|()| 0))
-                })?;
+                net_call(
+                    &mut caller,
+                    "write_bytes",
+                    || Asked::new(&[Arg::Int(c.into())]).wrote(&bytes),
+                    || outcome(Sockets::write(c, &bytes, &interrupt).map(|()| 0)),
+                )?;
                 Ok(())
             },
         )
@@ -2356,9 +2452,12 @@ fn define_net(linker: &mut Linker<Host>) -> Result<()> {
             m,
             "set_deadline",
             |mut caller: Caller<'_, Host>, c: i32, ms: i64| -> wasmtime::Result<()> {
-                let o = net_call(&mut caller, "set_deadline", || {
-                    outcome(Sockets::set_deadline(c, ms).map(|()| 0))
-                })?;
+                let o = net_call(
+                    &mut caller,
+                    "set_deadline",
+                    || Asked::new(&[Arg::Int(c.into()), Arg::Int(ms)]),
+                    || outcome(Sockets::set_deadline(c, ms).map(|()| 0)),
+                )?;
                 match o.error {
                     Some(msg) => Err(err!("{msg}")),
                     None => Ok(()),

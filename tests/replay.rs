@@ -1,0 +1,495 @@
+//! Counterfactual replay: `ayu replay <recording> --override` and `--inject`
+//! (SPEC §12.8), on recorded runs and on recordings written here, which
+//! need no database or client.
+
+use std::path::{Path, PathBuf};
+
+struct Dir(PathBuf);
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let dir = std::env::temp_dir().join(format!("ayu-cf-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn path(&self, file: &str) -> String {
+        self.0.join(file).to_str().unwrap().to_string()
+    }
+
+    fn write(&self, file: &str, text: &str) -> String {
+        std::fs::write(self.0.join(file), text).unwrap();
+        self.path(file)
+    }
+
+    /// Runs `ayu` here with `env`: (success, stdout, stderr).
+    fn ayu(&self, args: &[&str], env: &[(&str, &str)]) -> (bool, String, String) {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(args)
+            .current_dir(&self.0)
+            .env("AYU_NO_CACHE", "1")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    }
+
+    /// `ayu` that must succeed: its stdout.
+    fn ok(&self, args: &[&str]) -> String {
+        let (ok, out, err) = self.ayu(args, &[]);
+        assert!(ok, "ayu {args:?} failed:\n{out}\n{err}");
+        out
+    }
+
+    /// `ayu` that must fail: its stderr.
+    fn fails(&self, args: &[&str]) -> String {
+        let (ok, out, err) = self.ayu(args, &[]);
+        assert!(!ok, "ayu {args:?} succeeded:\n{out}");
+        err
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return "-".to_string();
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A recording of `program` with the events `events`, written as
+/// `ayu run --record` writes them: the module is the one it would record.
+fn recording(dir: &Dir, program: &str, file: &str, events: &[String]) -> String {
+    let mut files = Vec::new();
+    let typed = ayu::check_path(Path::new(program), ayu::Mode::Build, &mut files)
+        .unwrap_or_else(|e| panic!("{}", ayu::package::describe(&files, &e)));
+    let options = ayu::codegen::Options {
+        record: true,
+        trace: true,
+        ..ayu::codegen::Options::default()
+    };
+    let wasm = ayu::generate_with(&typed, options);
+    let mut text = format!("ayu-recording 1\nentry main \nmodule {}\n", hex(&wasm));
+    for e in events {
+        text.push_str(e);
+        text.push('\n');
+    }
+    text.push_str("E\n");
+    dir.write(file, &text)
+}
+
+/// A recorded call that answered `ret`, with `bytes` or a network error.
+fn call(name: &str, ret: i64, bytes: &str, error: Option<&str>) -> String {
+    let error = error.map_or("-".to_string(), |e| hex(e.as_bytes()));
+    format!("N 0 {name} {ret} {} {error}", hex(bytes.as_bytes()))
+}
+
+fn printed(text: &str) -> String {
+    format!("O 0 {}", hex(text.as_bytes()))
+}
+
+const CONFIG: &str = r#"
+fn load(path: String) -> String with Fs {
+  match read_file(path) {
+    Ok(text) => text
+    Err(e) => "unreadable: ${e}"
+  }
+}
+
+pub fn main() with Stdio, Env, Fs {
+  let path = env_var("CONFIG").unwrap_or("a.txt")
+  let text = load(path)
+  print("config ${text}")
+  match write_file(path + ".out", "copy of ${text}") {
+    Ok(_) => print("wrote")
+    Err(e) => print("write failed: ${e}")
+  }
+}
+"#;
+
+/// A run recorded for real, replayed with its answers changed.
+#[test]
+fn overrides_change_what_the_program_saw() {
+    let dir = Dir::new("override");
+    let program = dir.write("config.ayu", CONFIG);
+    dir.write("a.txt", "hello");
+    let (ok, out, err) = dir.ayu(
+        &["run", &program, "--record=run.ayurec"],
+        &[("CONFIG", "a.txt")],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "config hello\nwrote\n");
+    std::fs::remove_file(dir.0.join("a.txt.out")).unwrap();
+
+    // The calls that can be changed, by their selectors. The environment's
+    // answers are not shown.
+    let list = dir.ok(&["replay", "run.ayurec", "--list"]);
+    let lines: Vec<&str> = list.lines().map(str::trim_end).collect();
+    assert_eq!(
+        lines[0].split_whitespace().collect::<Vec<_>>(),
+        ["selector", "task", "call", "answer"]
+    );
+    assert!(
+        lines[1].starts_with("env.lookup#1  0     env.lookup(\"CONFIG\")"),
+        "{list}"
+    );
+    assert!(lines[1].ends_with("***"), "{list}");
+    assert!(
+        lines[2].contains("fs.read(\"a.txt\")") && lines[2].ends_with("\"hello\""),
+        "{list}"
+    );
+    assert!(
+        lines[3].contains("fs.write(\"a.txt.out\")") && lines[3].ends_with("ok"),
+        "{list}"
+    );
+    let json = dir.ok(&["replay", "run.ayurec", "--list", "--json"]);
+    assert!(json.contains(r#""selector":"fs.write#1","task":"0","call":"fs.write","nth":1,"nth_in_task":1,"asked":"\"a.txt.out\"","answer":"ok","faults":["error:<message>"]"#), "{json}");
+
+    // A faithful replay is unchanged.
+    let (ok, out, err) = dir.ayu(&["replay", "run.ayurec"], &[]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(out, "config hello\nwrote\n");
+
+    // Another file's contents, and a write that fails.
+    let report = dir.ok(&[
+        "replay",
+        "run.ayurec",
+        "--override",
+        "fs.read#1=bye",
+        "--inject=fs.write=error:disk full",
+    ]);
+    assert!(
+        report.contains("fs.read#1 (task 0): \"hello\" -> \"bye\"  (overridden)"),
+        "{report}"
+    );
+    assert!(
+        report.contains("fs.write#1 (task 0): ok -> error:disk full  (injected)"),
+        "{report}"
+    );
+    assert!(
+        report.contains("recorded (a faithful replay):\n  | config hello\n  | wrote\n  returned\n"),
+        "{report}"
+    );
+    assert!(
+        report
+            .contains("counterfactual:\n  | config bye\n  | write failed: disk full\n  returned\n"),
+        "{report}"
+    );
+    assert!(report.contains("writes that wrote something else (the recorded answer was kept):\n  fs.write#1 (task 0): recorded \"copy of hello\", now \"copy of bye\"\n"), "{report}");
+    assert!(
+        report.ends_with("the output differs from line 1; 1 write(s) differ\n"),
+        "{report}"
+    );
+    // Nothing real happened.
+    assert!(!dir.0.join("a.txt.out").exists());
+
+    // No change at all is the faithful replay.
+    let same = dir.ok(&["replay", "run.ayurec", "--override", "fs.read#1=hello"]);
+    assert!(same.ends_with("the same outcome as recorded\n"), "{same}");
+
+    // The counterfactual run is recorded, and replays exactly.
+    let json = dir.ok(&[
+        "replay",
+        "run.ayurec",
+        "--override",
+        "fs.read=bye",
+        "--json",
+        "--record=bye.ayurec",
+    ]);
+    assert!(json.contains(r#""counterfactual":{"output":["config bye","wrote"],"result":null,"failure":null,"cut_short":false}"#), "{json}");
+    assert!(json.contains(r#""unmodeled":null"#), "{json}");
+    let (ok, out, err) = dir.ayu(&["replay", "bye.ayurec"], &[]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(out, "config bye\nwrote\n");
+    // ...and `ayu why` explains it.
+    let why = dir.ok(&[
+        "why",
+        "bye.ayurec",
+        "config.ayu",
+        "--output",
+        "1",
+        "--depth",
+        "2",
+    ]);
+    assert!(why.starts_with("why output #1 is \"config bye\""), "{why}");
+}
+
+/// After a change the program asks for something the recording has no
+/// answer for: the replay stops there, and makes no call.
+#[test]
+fn a_call_the_recording_has_no_answer_for_stops_the_replay() {
+    let dir = Dir::new("unmodeled");
+    let program = dir.write("config.ayu", CONFIG);
+    dir.write("a.txt", "hello");
+    dir.write("b.txt", "the other file");
+    let (ok, _, err) = dir.ayu(
+        &["run", &program, "--record=run.ayurec"],
+        &[("CONFIG", "a.txt")],
+    );
+    assert!(ok, "{err}");
+    let report = dir.ok(&["replay", "run.ayurec", "--override", "env.lookup=b.txt"]);
+    // The value given is shown; the recorded one is not.
+    assert!(
+        report.contains("env.lookup#1 (task 0): *** -> \"b.txt\""),
+        "{report}"
+    );
+    assert!(
+        report.contains(r#"failed: runtime error: unmodeled call: the run left the recording at fs.read("b.txt") in task 0, where the recording has fs.read("a.txt") (fs.read#1) in read_file <- load <- main"#),
+        "{report}"
+    );
+    assert!(
+        report.contains("the run left the recording (an unmodeled call)"),
+        "{report}"
+    );
+    assert!(!report.contains("the other file"), "{report}");
+    assert!(!dir.0.join("b.txt.out").exists());
+    let json = dir.ok(&[
+        "replay",
+        "run.ayurec",
+        "--override",
+        "env.lookup=b.txt",
+        "--json",
+    ]);
+    assert!(json.contains(r#""unmodeled":"unmodeled call: the run left the recording at fs.read(\"b.txt\") in task 0"#), "{json}");
+}
+
+/// Changes that cannot be made are refused before anything runs.
+#[test]
+fn changes_a_call_cannot_have_are_rejected() {
+    let dir = Dir::new("rejected");
+    let program = dir.write("config.ayu", CONFIG);
+    dir.write("a.txt", "hello");
+    let (ok, _, err) = dir.ayu(&["run", &program, "--record=run.ayurec"], &[]);
+    assert!(ok, "{err}");
+    let rec = "run.ayurec";
+    let err = dir.fails(&["replay", rec, "--inject", "fs.read=timeout"]);
+    assert!(
+        err.contains("fs.read cannot return `timeout`: what it can return is error:<message>"),
+        "{err}"
+    );
+    let err = dir.fails(&["replay", rec, "--inject", "fs.read=cancelled"]);
+    assert!(err.contains("fs.read cannot return `cancelled`"), "{err}");
+    let err = dir.fails(&["replay", rec, "--inject", "fs.read=error"]);
+    assert!(err.contains("say what failed"), "{err}");
+    let err = dir.fails(&["replay", rec, "--inject", "clock.now=timeout"]);
+    assert!(
+        err.contains("clock.now cannot fail in a way the program handles"),
+        "{err}"
+    );
+    let err = dir.fails(&["replay", rec, "--override", "clock.now=5"]);
+    assert!(err.contains("the recording has no clock.now call"), "{err}");
+    let err = dir.fails(&["replay", rec, "--override", "log.write=x"]);
+    assert!(err.contains("log.write cannot be changed"), "{err}");
+    let err = dir.fails(&["replay", rec, "--override", "fs.reed=x"]);
+    assert!(err.contains("fs.reed is not a call this recording has, or one that can be changed; it has env.lookup, fs.read, fs.write"), "{err}");
+    let err = dir.fails(&["replay", rec, "--override", "fs.read#2=x"]);
+    assert!(
+        err.contains("the recording has 1 fs.read call: there is no #2"),
+        "{err}"
+    );
+    let err = dir.fails(&["replay", rec, "--override", "fs.write=done"]);
+    assert!(err.contains("fs.write answers only `ok`"), "{err}");
+    let err = dir.fails(&[
+        "replay",
+        rec,
+        "--override",
+        "fs.read=a",
+        "--override",
+        "fs.read#*=b",
+    ]);
+    assert!(err.contains("fs.read#1 is changed twice"), "{err}");
+    let err = dir.fails(&["replay", rec, "--override", "fs.read"]);
+    assert!(err.contains("expected <selector>=<value>"), "{err}");
+}
+
+const SIGNUP: &str = r#"
+import "std/db"
+
+pub fn main() with Stdio, Db, Env {
+  let url = Secret.new(env_var("DATABASE_URL").unwrap_or(""))
+  match db.open(url) {
+    Ok(pool) => match pool.run(t"insert into users (email) values (${"a@example.com"})") {
+      Ok(n) => print("inserted ${n}")
+      Err(db.Unique(c)) => print("taken: ${c}")
+      Err(db.Cancelled) => print("cancelled")
+      Err(e) => print("failed: ${e}")
+    }
+    Err(e) => print("no database: ${e}")
+  }
+}
+"#;
+
+/// A unique violation injected into a recorded insert takes the program's
+/// `db.Unique` branch. The recording is written here, so no database is
+/// needed.
+#[test]
+fn a_unique_violation_takes_the_unique_branch() {
+    let dir = Dir::new("unique");
+    let program = dir.write("signup.ayu", SIGNUP);
+    let events = [
+        call("env.lookup", 18, "postgres://db/shop", None),
+        call("db.open", 1, "", None),
+        call("db.exec", 1, "", None),
+        printed("inserted 1"),
+    ];
+    let rec = recording(&dir, &program, "signup.ayurec", &events);
+    let (ok, out, err) = dir.ayu(&["replay", &rec], &[]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(out, "inserted 1\n");
+    let list = dir.ok(&["replay", &rec, "--list"]);
+    // A recording without what calls were asked shows `…`.
+    assert!(list.contains("db.exec#1     0     db.exec(…)"), "{list}");
+    let report = dir.ok(&[
+        "replay",
+        &rec,
+        "--inject",
+        "db.exec#1=unique:users_email_key",
+    ]);
+    assert!(
+        report.contains("counterfactual:\n  | taken: users_email_key\n  returned\n"),
+        "{report}"
+    );
+    let report = dir.ok(&["replay", &rec, "--inject", "db.exec=cancelled"]);
+    assert!(
+        report.contains("counterfactual:\n  | cancelled\n"),
+        "{report}"
+    );
+    let report = dir.ok(&["replay", &rec, "--inject", "db.exec=timeout"]);
+    assert!(
+        report.contains("| failed: the statement took too long"),
+        "{report}"
+    );
+    let report = dir.ok(&["replay", &rec, "--override", "db.exec=3"]);
+    assert!(report.contains("| inserted 3"), "{report}");
+    // The driver's own JSON, as recorded.
+    let report = dir.ok(&[
+        "replay",
+        &rec,
+        "--inject",
+        r#"db.exec=error:{"kind":"query","code":"42P01","message":"relation \"users\" does not exist"}"#,
+    ]);
+    assert!(
+        report.contains(r#"| failed: relation "users" does not exist (42P01)"#),
+        "{report}"
+    );
+    let err = dir.fails(&["replay", &rec, "--inject", "db.open=unique"]);
+    assert!(err.contains("db.open cannot return `unique`"), "{err}");
+    let err = dir.fails(&["replay", &rec, "--override", "db.exec=many"]);
+    assert!(err.contains("db.exec answers a number"), "{err}");
+}
+
+/// A database URL is recorded without its password, and a replay cannot
+/// show it.
+#[test]
+fn recordings_leave_out_a_database_password() {
+    let dir = Dir::new("password");
+    let program = dir.write("signup.ayu", SIGNUP);
+    let (_, out, _) = dir.ayu(
+        &["run", &program, "--record=run.ayurec"],
+        &[("DATABASE_URL", "postgres://ayu:hunter2@127.0.0.1:1/shop")],
+    );
+    assert!(out.starts_with("no database"), "{out}");
+    let text = std::fs::read_to_string(dir.0.join("run.ayurec")).unwrap();
+    let list = dir.ok(&["replay", "run.ayurec", "--list"]);
+    assert!(
+        list.contains(r#"db.open("postgres://ayu:***@127.0.0.1:1/shop""#),
+        "{list}"
+    );
+    assert!(!list.contains("hunter2"), "{list}");
+    // The URL's password reaches the recording only as the environment's
+    // answer (which `--list` does not show), not as what `db.open` asked.
+    let asked = text.lines().find(|l| l.starts_with("N 0 db.open")).unwrap();
+    assert!(!asked.contains(&hex(b"hunter2")), "{asked}");
+    let report = dir.ok(&["replay", "run.ayurec", "--override", "db.open=1"]);
+    assert!(!report.contains("hunter2"), "{report}");
+    assert!(report.contains("unmodeled call: the run left the recording in task 0, which waits for the result of db.exec(1, \"insert into users (email) values ($1)\""), "{report}");
+}
+
+const SERVER: &str = r#"
+pub fn main() with Net, Stdio {
+  match listen(8080) {
+    Ok(l) => match l.accept() {
+      Ok(c) => {
+        c.set_deadline(1000)
+        match c.read() {
+          Ok(text) => {
+            print("got ${text}")
+            let _ = c.write("echo ${text}")
+          }
+          Err(e) => print("gave up: ${e}")
+        }
+        c.close()
+      }
+      Err(e) => print(e)
+    }
+    Err(e) => print(e)
+  }
+}
+"#;
+
+/// A read that timed out, or was cancelled, instead of what the client sent.
+#[test]
+fn network_reads_time_out_or_are_cancelled() {
+    let dir = Dir::new("net");
+    let program = dir.write("server.ayu", SERVER);
+    let events = [
+        call("listen", 1, "", None),
+        call("accept", 2, "", None),
+        call("set_deadline", 0, "", None),
+        call("read", 2, "hi", None),
+        printed("got hi"),
+        call("write", 0, "", None),
+    ];
+    let rec = recording(&dir, &program, "server.ayurec", &events);
+    let (ok, out, err) = dir.ayu(&["replay", &rec], &[]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(out, "got hi\n");
+    // The program takes its error arm, and makes no write the recording
+    // would have to answer: the replay ends where the recorded run did.
+    let report = dir.ok(&["replay", &rec, "--inject", "read#1=timeout"]);
+    assert!(
+        report.contains(
+            "read#1 (task 0): \"hi\" -> error:read: the connection's deadline passed  (injected)"
+        ),
+        "{report}"
+    );
+    assert!(
+        report.contains(
+            "counterfactual:\n  | gave up: read: the connection's deadline passed\n  returned\n"
+        ),
+        "{report}"
+    );
+    let report = dir.ok(&["replay", &rec, "--inject", "0/read=cancelled"]);
+    assert!(
+        report.contains("counterfactual:\n  | gave up: cancelled\n"),
+        "{report}"
+    );
+    let report = dir.ok(&["replay", &rec, "--inject", "read=error:connection reset"]);
+    assert!(report.contains("| gave up: connection reset"), "{report}");
+    // What a write wrote does not decide its answer: a different response
+    // keeps the recorded answer and is reported.
+    let report = dir.ok(&["replay", &rec, "--override", "read=HI"]);
+    assert!(report.contains("| got HI"), "{report}");
+    let err = dir.fails(&["replay", &rec, "--inject", "accept=timeout"]);
+    assert!(
+        err.contains(
+            "accept cannot return `timeout`: what it can return is error:<message>, cancelled"
+        ),
+        "{err}"
+    );
+    let err = dir.fails(&["replay", &rec, "--inject", "1/read=timeout"]);
+    assert!(
+        err.contains("the recording has no read call in task 1"),
+        "{err}"
+    );
+}

@@ -4057,6 +4057,129 @@ fn a_field_moves_out_at_the_last_use_of_its_object() {
     assert_eq!(moves("Map.remove[String, Int]"), [false, true]);
 }
 
+#[test]
+fn small_functions_of_numbers_are_expanded_in_place() {
+    let src = r#"
+fn larger(a: Int, b: Int) -> Int = if a > b { a } else { b }
+fn between(x: Float, lo: Float, hi: Float) -> Bool = lo <= x && x <= hi
+fn vowel(c: Char) -> Bool = c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
+fn flip(b: Bool) -> Bool = !b
+fn sign(n: Int) -> Int = if n < 0 { -1 } else if n > 0 { 1 } else { 0 }
+
+// Not expanded: it can fail, it calls, it allocates.
+fn half(a: Int, b: Int) -> Int = a / b
+fn twice(n: Int) -> Int = larger(n, n) + larger(n, 0)
+fn text(n: Int) -> String = "${n}"
+
+fn noisy(n: Int) -> Int with Stdio {
+  print(n)
+  n
+}
+
+fn checked(a: Int, b: Int) -> Int
+  requires larger(a, b) >= 0
+  ensures result == larger(a, b)
+{
+  if a > b { a } else { b }
+}
+
+pub fn main() with Stdio {
+  // Arguments are evaluated once, in order, before the body.
+  print(larger(noisy(3), noisy(7)))
+  // A call in an argument of a call, and the same function twice.
+  print(larger(larger(1, 9), larger(larger(4, 2), 8)))
+  print(sign(0 - 5) * 100 + sign(0) * 10 + sign(12))
+  print(if between(0.5, 0.0, 1.0) && !between(1.5, 0.0, 1.0) { 1 } else { 0 })
+  print(if vowel('e') && !vowel('z') && flip(false) { 1 } else { 0 })
+  var total = 0
+  var i = 0
+  while i < 10 {
+    total = total + larger(i, 10 - i)
+    i = i + 1
+  }
+  print(total)
+  let pick = fn(a: Int, b: Int) -> Int { larger(a, b) * 2 }
+  print(pick(3, 4) + half(9, 2) + twice(5) + text(7).len() + checked(2, 6))
+  print([3, 1, 2].fold(0, fn(m: Int, x: Int) -> Int { larger(m, x) }))
+  print(5.compare(3) + 3.compare(5) * 10 + 'a'.compare('a') * 100)
+}
+
+pub fn most(a: Int, b: Int) -> Int = larger(sign(a), sign(b))
+"#;
+    // With trace points (calls) and without (bodies in place of calls).
+    for wasm in [wasm(src), wasm_no_trace(src)] {
+        let out: Vec<String> = run(&wasm, "main", &[], false)
+            .unwrap()
+            .1
+            .output
+            .iter()
+            .map(|v| v.to_string())
+            .collect();
+        assert_eq!(
+            out,
+            ["3", "7", "7", "9", "-99", "1", "1", "75", "29", "3", "-9"]
+        );
+        assert_eq!(run(&wasm, "most", &[-4, 0], false).unwrap().0, Some(0));
+        assert_eq!(run(&wasm, "most", &[-4, -1], false).unwrap().0, Some(-1));
+    }
+    // With trace points every call is a span, so the calls stay; without
+    // them, the calls of the five small functions are gone.
+    let calls = |trace: bool| {
+        let typed = ayu::check(src).unwrap();
+        let wasm = ayu::generate_with(
+            &typed,
+            ayu::codegen::Options {
+                trace,
+                ..Default::default()
+            },
+        );
+        wasmparser::validate(&wasm).expect("generated module must validate");
+        let mut names = Vec::new();
+        let mut called = Vec::new();
+        for payload in wasmparser::Parser::new(0).parse_all(&wasm) {
+            match payload.unwrap() {
+                wasmparser::Payload::CodeSectionEntry(body) => {
+                    for op in body.get_operators_reader().unwrap() {
+                        if let wasmparser::Operator::Call { function_index } = op.unwrap() {
+                            called.push(function_index);
+                        }
+                    }
+                }
+                wasmparser::Payload::CustomSection(c) => {
+                    if let wasmparser::KnownCustom::Name(reader) = c.as_known() {
+                        for part in reader {
+                            if let wasmparser::Name::Function(map) = part.unwrap() {
+                                for n in map {
+                                    let n = n.unwrap();
+                                    names.push((n.index, n.name.to_string()));
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let count = |name: &str| {
+            let index = names.iter().find(|(_, n)| n == name).unwrap().0;
+            called.iter().filter(|c| **c == index).count()
+        };
+        [
+            count("larger"),
+            count("sign"),
+            count("between"),
+            count("vowel"),
+            count("flip"),
+            count("half"),
+            count("twice"),
+            count("text"),
+        ]
+    };
+    assert_eq!(calls(false), [0, 0, 0, 0, 0, 1, 1, 1]);
+    let traced = calls(true);
+    assert!(traced[..5].iter().all(|n| *n > 0), "{traced:?}");
+}
+
 /// Loads a program from disk, as `ayu run` does; errors name their file.
 fn load(path: &std::path::Path, mode: ayu::Mode) -> Result<ayu::typeck::TProgram, String> {
     let mut files = Vec::new();

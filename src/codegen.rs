@@ -440,8 +440,18 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             )
         })
         .collect();
+    // With trace points every call is a span, so none is left out.
+    let inline: Vec<bool> = program
+        .funcs
+        .iter()
+        .map(|f| !options.trace && inlinable(f))
+        .collect();
+    let no_slots = HashMap::new();
     let base_labels = Labels::default();
     let base = Ctx {
+        funcs: &program.funcs,
+        inline_slots: &no_slots,
+        inline_base: None,
         labels: &base_labels,
         first_closure,
         closure_types: &closure_types,
@@ -524,6 +534,24 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         locals.push((1, ValType::I32));
         // Two scratch i64s after it, for the operands of an Int division.
         locals.push((2, ValType::I64));
+        // The arguments of each call that is expanded in place.
+        let mut next = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+        let mut inline_slots = HashMap::new();
+        let mut find = |e: &TExpr| {
+            inline_calls(e, &mut |call, g| {
+                if inline[g] {
+                    inline_slots.insert(call as *const TExpr, next);
+                    for t in &program.funcs[g].params {
+                        locals.push((1, val_type(tys, *t).expect("a scalar")));
+                        next += 1;
+                    }
+                }
+            })
+        };
+        find(&f.body);
+        for (_, e) in f.requires.iter().chain(&f.ensures) {
+            find(e);
+        }
         let owners = owners(f);
         let fn_site = if trace.is_some() {
             sites.push(Site {
@@ -554,6 +582,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             school: threaded.then_some(scratch),
             scratch,
             ret: f.ret,
+            inline_slots: &inline_slots,
             ..base
         };
         let mut func = Function::new(locals.clone());
@@ -1927,6 +1956,14 @@ struct Ctx<'a> {
     borrowed_params: &'a [Vec<bool>],
     /// The labels open where code is being emitted, for `break` and `continue`.
     labels: &'a Labels,
+    /// The program's functions, for the bodies of calls expanded in place.
+    funcs: &'a [TFunc],
+    /// The calls of the function that are expanded in place (see
+    /// [`inlinable`]), by the call's address: the first of the Wasm locals
+    /// that hold its arguments.
+    inline_slots: &'a HashMap<*const TExpr, u32>,
+    /// Inside a body expanded in place: the Wasm local of its parameter 0.
+    inline_base: Option<u32>,
 }
 
 /// How many Wasm labels (`block`, `loop`, `if`) are open around the code
@@ -1967,6 +2004,9 @@ impl Ctx<'_> {
     /// `()` have no Wasm parameter, so later indices shift down. (Other locals
     /// of type `()` keep an unused slot.)
     fn local(&self, i: u32) -> u32 {
+        if let Some(base) = self.inline_base {
+            return base + i;
+        }
         let units = self
             .params
             .iter()
@@ -2963,6 +3003,31 @@ impl Ctx<'_> {
                 s.call(self.func_index(Callee::Builtin(Builtin::Write)));
                 s.local_get(self.rc_scratch);
                 self.drop_value(s, Types::STRING);
+            }
+            // A small function of numbers (`Int.compare`): its body, with
+            // the arguments in locals, in place of the call. Wasmtime does
+            // not inline calls within a module.
+            TExprKind::Call(Callee::Func(g), args)
+                if self.inline_slots.contains_key(&(e as *const TExpr)) =>
+            {
+                let base = self.inline_slots[&(e as *const TExpr)];
+                for a in args {
+                    self.expr(s, a);
+                }
+                for k in (0..args.len() as u32).rev() {
+                    s.local_set(base + k);
+                }
+                let callee = &self.funcs[*g];
+                let body = Ctx {
+                    params: &callee.params,
+                    locals: &[],
+                    owners: &[],
+                    borrowed: &[],
+                    reuse: None,
+                    inline_base: Some(base),
+                    ..*self
+                };
+                body.expr(s, &callee.body);
             }
             TExprKind::Call(callee, args) => {
                 let borrowed =
@@ -4834,6 +4899,66 @@ pub(crate) fn managed(types: &Types, ty: Ty) -> bool {
 /// references), variables, pattern bindings, `match` scrutinees and the
 /// `ensures` result. Compiler temporaries only pass values along.
 /// The reuse locals of the `match` expressions in `e`.
+/// Whether calls of `f` are expanded in place: a function of numbers that
+/// only compares them and chooses (`Int.compare`, a `max`). Such a body
+/// cannot fail, allocates nothing and counts no reference, so the call
+/// leaves nothing behind but its result; and it is small, so the program
+/// does not grow.
+fn inlinable(f: &TFunc) -> bool {
+    let scalar = |t: Ty| [Types::INT, Types::FLOAT, Types::BOOL, Types::CHAR].contains(&t);
+    fn simple(e: &TExpr, params: u32, size: &mut u32) -> bool {
+        *size += 1;
+        let ok = match &e.kind {
+            TExprKind::Int(_) | TExprKind::Float(_) | TExprKind::Char(_) | TExprKind::Bool(_) => {
+                true
+            }
+            TExprKind::Local(i) | TExprKind::Move(i) => *i < params,
+            TExprKind::Binary(op, ..) => matches!(
+                op,
+                BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or
+            ),
+            // Negation wraps: it cannot fail either.
+            TExprKind::Unary(..) => true,
+            TExprKind::If(_, _, Some(_)) => true,
+            TExprKind::Block(stmts, Some(_)) => stmts.is_empty(),
+            _ => false,
+        };
+        let mut all = ok;
+        if ok {
+            for_each_child_ref(e, &mut |c| all &= simple(c, params, size));
+        }
+        all
+    }
+    let mut size = 0;
+    !f.closure
+        && !f.export
+        && f.import.is_none()
+        && f.test.is_none()
+        && f.result_local.is_none()
+        && f.requires.is_empty()
+        && f.ensures.is_empty()
+        && f.locals.is_empty()
+        && f.params.iter().all(|t| scalar(*t))
+        && scalar(f.ret)
+        && simple(&f.body, f.params.len() as u32, &mut size)
+        && size <= 24
+}
+
+/// Calls `found` with each call of a function in `e`, and the function.
+fn inline_calls(e: &TExpr, found: &mut dyn FnMut(&TExpr, usize)) {
+    if let TExprKind::Call(Callee::Func(g), _) = &e.kind {
+        found(e, *g);
+    }
+    for_each_child_ref(e, &mut |c| inline_calls(c, found));
+}
+
 fn reuse_locals(e: &TExpr) -> Vec<u32> {
     let mut out = Vec::new();
     fn walk(e: &TExpr, out: &mut Vec<u32>) {

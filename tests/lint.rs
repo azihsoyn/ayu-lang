@@ -198,6 +198,36 @@ fn capabilities_through_packages_count_as_used() {
     assert_eq!(found(&dir), []);
 }
 
+/// Linear work on what the loop itself makes longer: what `std/yaml` and
+/// `std/toml` did before they read a document in linear time.
+#[test]
+fn work_on_what_a_loop_makes_longer() {
+    let src = std::fs::read_to_string("tests/data/perf_lint_grown.ayu").unwrap();
+    let dir = project("perf-grown", &src, None);
+    // `fine` searches a list it does not add to, and reverses under a
+    // `return`: nothing.
+    assert_eq!(
+        found(&dir),
+        [
+            (6, 14, "quadratic_loop"),
+            (20, 16, "quadratic_loop"),
+            (34, 20, "quadratic_loop"),
+        ]
+    );
+    let findings = lint::lint(&dir).unwrap();
+    assert!(
+        findings[0]
+            .message
+            .contains("`find` walks 'fields', which this loop makes longer")
+    );
+    assert!(findings[1].message.contains("this copies 'out'"));
+    assert!(
+        findings[2]
+            .message
+            .contains("`reverse` goes through all of 'seen'")
+    );
+}
+
 #[test]
 fn performance_rules() {
     let src = std::fs::read_to_string("tests/data/perf_lint.ayu").unwrap();

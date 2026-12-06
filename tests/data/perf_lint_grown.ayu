@@ -1,0 +1,63 @@
+// What std/yaml and std/toml did before they were made linear.
+
+fn keys(lines: List[String]) -> Result[List[String], String] {
+  var fields: List[String] = Nil
+  for name in lines {
+    if fields.find(fn(f: String) -> Bool { f == name }).is_some() {
+      return Err("twice")
+    }
+    fields = Cons(name, fields)
+  }
+  Ok(fields.reverse())
+}
+
+fn trimmed(b: Bytes) -> Bytes {
+  var out = Bytes.new()
+  var i = 0
+  while i < b.len() {
+    let c = b.get(i).unwrap_or(0)
+    if c == 10 {
+      out = out.slice(0, out.len() - 1)
+    } else {
+      out = out.push(c)
+    }
+    i = i + 1
+  }
+  out
+}
+
+fn shown(xs: List[Int]) -> List[String] {
+  var seen: List[Int] = Nil
+  var out: List[String] = Nil
+  for x in xs {
+    seen = Cons(x, seen)
+    out = Cons(seen.reverse().map(fn(n: Int) -> String { "${n}" }).join(","), out)
+  }
+  out
+}
+
+// Nothing here: the list that is searched is not the one that grows, what
+// is under a `return` runs once, and a list that is walked is not grown.
+fn fine(xs: List[Int], known: List[Int]) -> List[Int] {
+  var out: List[Int] = Nil
+  var rest = xs
+  while true {
+    match rest {
+      Cons(x, tail) => {
+        if known.find(fn(k: Int) -> Bool { k == x }).is_some() {
+          out = Cons(x, out)
+        }
+        if x < 0 {
+          return out.reverse()
+        }
+        rest = tail
+      }
+      Nil => break
+    }
+  }
+  out.reverse()
+}
+
+pub fn main() with Stdio {
+  print("${keys(["a", "b"]).is_ok()} ${trimmed("a\nb".to_bytes()).len()} ${shown([1, 2]).len()} ${fine([1, 2], [2]).len()}")
+}

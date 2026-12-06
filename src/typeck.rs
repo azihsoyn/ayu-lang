@@ -2553,6 +2553,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         };
                         let param = &callee.generics[i];
                         let tr = &self.g.traits[ti].name;
+                        if let Some(h) = self.secret_hint(args[i]) {
+                            return self.err(
+                                span,
+                                format!(
+                                    "{n} does not implement trait '{tr}', which {who} needs: {h}"
+                                ),
+                            );
+                        }
                         let hint = if matches!(self.types.kind(args[i]), TyKind::Param(_)) {
                             format!(
                                 "; add the bound to this function's type parameter: `[{n}: {tr}]`"
@@ -2973,6 +2981,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let n = self.name(t);
             if matches!(self.types.kind(t), TyKind::Fn(..)) {
                 return self.err(span, format!("cannot turn a function ({n}) into text"));
+            }
+            if let Some(h) = self.secret_hint(t) {
+                return self.err(span, format!("cannot turn a {n} into text: {h}"));
             }
             return self.err(
                 span,

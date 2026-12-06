@@ -6956,3 +6956,30 @@ fn linear_values_are_used_exactly_once() {
         "{e}"
     );
 }
+
+/// `Secret[T]` has no `Show` and no `Json`: showing one is a type error,
+/// and `expose()` takes the value out.
+#[test]
+fn secrets_are_never_shown() {
+    assert_eq!(
+        call(
+            "pub fn main() -> Int {\n  let s = Secret.new(\"hunter2\")\n  s.expose().len()\n}\n",
+            "main",
+            &[]
+        ),
+        Some(7)
+    );
+    let hint =
+        "a Secret is never shown, printed or written as JSON; take the value out with `.expose()`";
+    let e = compile_err("pub fn main() with Stdio {\n  print(\"${Secret.new(1)}\")\n}\n");
+    assert!(
+        e.contains("cannot turn a Secret[Int] into text") && e.contains(hint),
+        "{e}"
+    );
+    let e = compile_err("struct Settings derives Show { password: Secret[String] }\n");
+    assert!(e.contains(hint), "{e}");
+    let e = compile_err(
+        "import \"std/json\"\nstruct Settings derives Json { password: Secret[String] }\n",
+    );
+    assert!(e.contains(hint), "{e}");
+}

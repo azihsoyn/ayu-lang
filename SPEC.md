@@ -403,6 +403,25 @@ fn transfer(tx: Tx) -> Int {
   borrows one, and the standard library's resources (files, connections) as linear
   types.
 
+**Secrets (implemented, a first version).** `Secret[T]`, from the prelude, holds a value
+that must not be shown: a password, a token, a key.
+
+```
+let password = Secret.new(env_var("DB_PASSWORD").unwrap_or(""))
+connect(user, password.expose())      // taken out where it is needed
+print("${password}")                  // error: a Secret is never shown, printed or written as JSON
+```
+
+- It implements neither `Show` nor `Json`, so the type checker already refuses to print
+  it, put it in a string or a response, or log it, and a type that holds one cannot
+  derive `Show` or `Json`. The error says to use `expose()`.
+- `Secret.new(v)` makes one and `s.expose()` gives the value back: the places a secret
+  leaves its wrapper are explicit, and a review or `grep` finds them.
+- *(later)* `std/config` reading a `Secret` field without quoting it in errors; keeping a
+  secret's environment variable out of `ayu run --record`; zeroing its memory when it is
+  freed; and following a value once exposed (information flow), so that what is computed
+  from a secret is not shown either.
+
 *(later)* Refinement types (`{ x: Int | x > 0 }`) built on the contract machinery.
 
 ## 5. Expressions

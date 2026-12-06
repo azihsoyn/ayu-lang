@@ -1067,6 +1067,20 @@ impl[A: Show, B: Show, C: Show, D: Show, E: Show, F: Show] Show for Tuple6[A, B,
   fn to_string(self) -> String = match self { Tuple6(a, b, c, d, e, f) => "(${a}, ${b}, ${c}, ${d}, ${e}, ${f})" }
 }
 
+// ----------------------------------------------------------------- Secret
+//
+// `Secret[T]`: a value that must not be shown. It has no `Show` and no
+// `Json`, so printing it, putting it in a string or a response, or deriving
+// `Show` for a type that holds it is a type error. `expose()` takes the value
+// out where it is needed, which a review can find.
+
+pub struct Secret[T] { hidden: T }
+
+impl[T] Secret[T] {
+  fn new(value: T) -> Secret[T] = Secret { hidden: value }
+  fn expose(self) -> T = self.hidden
+}
+
 // -------------------------------------------------------------------- Map
 //
 // `Map[K, V]`: keys of an ordered type, each with a value. It is a value like

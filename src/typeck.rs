@@ -2558,11 +2558,21 @@ pub fn check_versioned(
 
     provenance::prune_companions(&mut funcs);
     let provenance = provenance::prov(&g, &mut types).map(|p| p.steps);
+    // What a typed hole may call (`src/holes.rs`): the program's functions and
+    // the methods of its impls. Not the prelude's (SPEC §4), not a trait's own
+    // declarations (`Eq.eq`, generic over `Self`: the impls are listed), and not
+    // `from_template` and its kin, which only a template literal calls.
+    let only_by_a_literal = |sig: &FnSig| {
+        sig.decl.owner.as_ref().is_some_and(|o| {
+            o.trait_name.as_ref().is_some_and(|(t, _)| t == "Template")
+                && o.method.starts_with("from_template")
+        })
+    };
     let signatures = g
         .sigs
         .iter()
         .enumerate()
-        .filter(|(_, sig)| !sig.decl.prelude)
+        .filter(|(_, sig)| !sig.decl.prelude && sig.of_trait.is_none() && !only_by_a_literal(sig))
         .map(|(i, sig)| SigInfo {
             name: g.fn_name(i),
             signature: signature_text(&types, &g.adts, &g.traits, sig),

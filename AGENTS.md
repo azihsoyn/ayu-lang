@@ -6,7 +6,7 @@ Ayu is a programming language that compiles to WebAssembly. The compiler is writ
 
 | To learn | Read |
 | --- | --- |
-| The language, its design and what is implemented | [SPEC.md](SPEC.md): one file, meant to fit in a context window |
+| The language, its design and what is implemented | [SPEC.md](SPEC.md): one file, to search as a whole (`ayu mcp`'s `docs` tool); read the sections you need |
 | What works today, with commands to try | [README.md](README.md) |
 | Ayu code | [examples/](examples), [src/prelude.ayu](src/prelude.ayu) (the standard library written in Ayu), and [selfhost/](selfhost) (the compiler's stages written in Ayu) |
 | Tools built on Ayu that are not part of it | [x/](x): Ayu programs that read what the compiler writes out, such as an OpenAPI document from `ayu endpoints` |
@@ -39,7 +39,8 @@ CI runs these three, with warnings as errors.
   `selfhost/parser` the same way: `tests/selfhost.rs` compares them over every Ayu file in
   the repository. A change to `src/ast.rs` also changes `selfhost/parser/ast.ayu` and the
   tree printers on both sides (`dump.ayu`, and `rust_tree` in the test); one to
-  `src/derive.rs` changes `selfhost/parser/derive.ayu`, one to `add_prelude` in
+  `src/derive.rs` changes `selfhost/parser/derive.ayu`, one to `src/derived.rs` changes
+  `selfhost/typeck/derived.ayu`, one to `add_prelude` in
   `src/lib.rs` changes `selfhost/typeck/prelude.ayu`, and one to `declare` (or what it
   calls: `add_sig`, `link_impls`, `resolve_type`) in `src/typeck.rs` changes
   `selfhost/typeck/declare.ayu`, and `declarations` if what it collects changes; one to
@@ -50,3 +51,36 @@ CI runs these three, with warnings as errors.
 - In `src/codegen.rs`, a helper function written instruction by instruction names its locals
   with `Locals` (`let ([text, from], mut l) = Locals::params(); let len = l.i32();`), never
   by number, so adding a parameter or a local cannot shift the others.
+
+## Status claims
+
+Everything with a test stays true; prose about what is built drifts. So **a status claim
+must be checkable or marked**: either a test holds it, or the text says *(later)* or
+*(planned)* where the thing is not built. `cargo test --test docs` (`tests/docs.rs`)
+checks the documents:
+
+- **Every code block has a language**, and an Ayu block says how it is checked:
+
+  | Info string | For | Checked |
+  | --- | --- | --- |
+  | ` ```ayu ` | a whole program (imports, items) | it type-checks |
+  | ` ```ayu run ` followed by ` ```output ` | a program with `pub fn main` | it runs and prints exactly that |
+  | ` ```ayu error <text> ` | a program the compiler must refuse | it fails, with `<text>` in the error |
+  | ` ```ayu fragment ` | an excerpt: a signature, lines out of context, `...` | it lexes |
+  | ` ```ayu later ` | a planned feature | nothing |
+
+  Prefer a whole program to a fragment: a fragment is not type-checked, so it can drift.
+  Other blocks name their language (`sh`, `console`, `toml`, `json`, `text`, ...). The
+  site renders every `ayu ...` tag as Ayu (`site/gen/src/markdown.rs`).
+- **The commands.** Each command and flag of the usage text in `src/main.rs` has a row in
+  the table of SPEC §12, and a row that `ayu` does not have says *(later)*. The tools of
+  `ayu mcp` are those of SPEC §12.10, with the same arguments, and the usage text names
+  them all.
+- **Cross-references.** Every `§N` and `§N.M` in SPEC.md, README.md and this file names a
+  section that exists.
+- **The registry**, [features.toml](features.toml): a feature's status, its SPEC section,
+  and the words README.md's "Current limitations" use for it. An implemented feature may
+  not be in the limitations or under a *(later)* heading; a decided-against one must be
+  in SPEC §16's "Decided against". It lists the features whose status was once written
+  wrong, not all of them: when a feature ships, update its entry, the section's
+  *(later)*, the limitations and SPEC §14 together.

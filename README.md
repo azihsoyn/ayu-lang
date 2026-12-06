@@ -28,7 +28,7 @@ The syntax is provisional.
 
 ## Example
 
-```
+```ayu
 // examples/shapes.ayu (excerpt)
 struct Point {
   x: Int
@@ -101,7 +101,7 @@ AYU_TIMINGS=1 cargo run -- check examples/http.ayu   # time each compiler phase
 Every function declares the capabilities it needs, and `ayu caps` shows them along with the
 host imports of the compiled module:
 
-```
+```console
 $ cargo run -q -- caps examples/generics.ayu
 main             with Stdio  (exported)
 length[Int]      pure
@@ -120,7 +120,7 @@ program still compiles, `ayu check` says what each hole needs, and `ayu fill` ha
 fill it in until the contracts are proved (`AYU_FILL_CMD="claude -p" ayu fill abs.ayu`;
 any command that reads a prompt on stdin and prints code works):
 
-```
+```ayu
 fn abs(x: Int) -> Int
   ensures result >= 0
 {
@@ -128,7 +128,7 @@ fn abs(x: Int) -> Int
 }
 ```
 
-```
+```console
 $ cargo run -q -- check abs.ayu
 abs.ayu:4:14: hole ?negate in 'abs' needs a value of type Int
   capabilities: none (pure)
@@ -147,13 +147,13 @@ result breaks it`.
 It also proves that the arithmetic around them does not overflow (an overflow stops the
 program, as a division by zero does), or finds where it can:
 
-```
+```ayu
 fn abs(x: Int) -> Int
   ensures result >= 0
 = if x < 0 { -x } else { x }
 ```
 
-```
+```console
 $ ayu check --verify abs.ayu
 abs.ayu:2:3: proved: ensures result >= 0 (abs)
 abs.ayu:3:14: might trap: `-` overflows (abs), e.g. when x = -9223372036854775808
@@ -162,7 +162,7 @@ abs.ayu:3:14: might trap: `-` overflows (abs), e.g. when x = -922337203685477580
 It handles `Int`, `Bool`, `if`, `return`, `let` / `var`, calls (through the callee's
 contract), `assert`, and `while` loops with `invariant` and `decreases` clauses:
 
-```
+```ayu
 fn sum_to(n: Int) -> Int
   requires n >= 0 && n <= 1000000
   ensures result == n * (n + 1) / 2
@@ -195,7 +195,7 @@ range (`might fail: 'at' requires 0 <= index < len() (second), e.g. when a = []`
 proves that the new version behaves as the old one (the same failures, the same results), or
 shows an input where they differ:
 
-```
+```console
 $ ayu diff HEAD
 different: 'sign' when x = 0: the old version returns 0, the new one returns 1
 diff HEAD..working tree: 1 different, 1 same
@@ -209,7 +209,7 @@ rules read performance from capabilities and types: `n-plus-one` (a `Net` call f
 element of a collection) and `quadratic-loop` (`get(i)`, `len()` or `append` on a `List`,
 or `s = s + ...`, inside a loop):
 
-```
+```console
 $ ayu lint
 main.ayu:5:1: warning[L0005 unused-capability]: 'greet' declares Net but never uses it; a function should ask only for what it needs (fix: change it to `with Stdio`)
 main.ayu:18:3: warning[L0001 unused-variable]: variable 'unused' is never used (fix: rename it to '_unused')
@@ -219,7 +219,7 @@ main.ayu:31:22: warning[L0006 n-plus-one]: 'load' uses Net and is called for eac
 Every program can be traced without changing its source. The compiler puts a trace point at
 the entry and exit of each function. They stay off until the host turns them on:
 
-```
+```console
 $ cargo run -q -- run examples/fib.ayu fib 25 --profile
 => 75025
 profile: 14.801ms in 242785 calls
@@ -234,7 +234,7 @@ trace: 3 spans exported to http://localhost:4318/v1/traces
 After the profile, `--profile` measures what the performance lint rules found, and lists the
 places that actually cost something in this run:
 
-```
+```text
 performance hints (lint rules that found these, with what this run spent on them):
   main.ayu:4:15: [L0007 quadratic-loop] 'list_len' ran 3001 times inside 1 call of 'sum' (at most 3001 in one), 62.142ms, 58% of the run
     `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
@@ -263,7 +263,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Chars | `'a'`, `'鮎'`, `'\n'`, `'\u{1F41F}'`; comparisons and `'a' => ...` patterns; `c.to_int()`, `n.to_char()` (`Option[Char]`); ASCII `is_digit()`, `is_alpha()`, `is_whitespace()`, `to_upper()`, `to_lower()`; `s.chars()` gives a `List[Char]` |
 | Floats | `1.5`, `6.02e23`; `+ - * /` and comparisons on two Floats (no implicit conversion: `n.to_float()`, `x.to_int()`); `floor()`, `ceil()`, `trunc()`, `round()`, `sqrt()`, `abs()`, `min(y)`, `max(y)`. Shown with 15 significant digits: `0.1 + 0.2` prints `0.3` |
 | Exact numbers | `BigInt` (any size) and `Decimal` (a BigInt times 10^-scale, for money), from the prelude, written in Ayu: `BigInt.from(n)`, `BigInt.parse("-123")`, `Decimal.parse("12.30")` (`Option`s), `Decimal.from(n)`; `+ - *`, unary `-`, `==`, `<` and `"${d}"` (`12.30` keeps its scale). Exact unless told: a sum has the larger scale, a product the sum, and `round(2, RoundHalfEven)`, `rescale(2)` (`None` if a digit would be lost) and `a.div(b, 2, RoundHalfUp)` say how; the modes are Java's (`RoundDown`, `RoundUp`, `RoundCeiling`, `RoundFloor`, `RoundHalfUp`, `RoundHalfDown`, `RoundHalfEven`). `1.0 == 1.00` (by value; `same_representation` also compares scales). BigInt has `div`, `rem`, `div_euclid`, `rem_euclid`, `pow(e)`, `abs()`, `sign()`, `to_int()` (`Option[Int]`). Dividing by zero fails. In JSON (`std/json`) both are strings with every digit (`"12.30"`), and in a statement of `std/db` a parameter for a `numeric` column, which is read back as one |
-| Strings | `"hello, ${name}! ${n + 1} items"`: interpolation of `Int`, `Bool` and `String`; `+`, `==`, `n.to_string()`; `s.len()`, `find(p)` (`Option[Int]`), `contains(p)`, `starts_with(p)`, `ends_with(p)`, `slice(from, to)` (clamped), `split(sep)` (`List[String]`), `trim()`, `to_int()` (`Option[Int]`). Offsets count bytes. Escapes: `\" \\ \n \r \t \0 \$`. `$` and `{` alone are plain text; `\${` writes `${` |
+| Strings | `"hello, ${name}! ${n + 1} items"`: interpolation of any value whose type implements `Show`; `+`, `==`, `n.to_string()`; `s.len()`, `find(p)` (`Option[Int]`), `contains(p)`, `starts_with(p)`, `ends_with(p)`, `slice(from, to)` (clamped), `split(sep)` (`List[String]`), `trim()`, `to_int()` (`Option[Int]`). Offsets count bytes. Escapes: `\" \\ \n \r \t \0 \$`. `$` and `{` alone are plain text; `\${` writes `${` |
 | Template literals | `t"select * from users where id = ${id}"` makes a value of the type expected there (an annotation, a parameter, the result, the other arm of an `if`), through the prelude's `Template[P]` and `Hole[P]`: `R.from_template(["select * from users where id = ", ""], [id.hole()])`. Never a String, either way, and only a literal makes one: calling `from_template` outside its own impl is an error, so SQL text is always text the program wrote (SPEC §4) |
 | Generics | `enum Option[T] { None, Some(T) }`, `enum Result[T, E] { Ok(T), Err(E) }` and `enum List[T] { Nil, Cons(T, List[T]) }` (built in), `fn map_or[T](o: Option[T], d: T) -> T`. Type arguments are inferred inside function bodies, and generics are monomorphized |
 | Functions | `fn name(a: Int, b: Bool) -> Int { ... }` or `fn name(a: Int) -> Int = expr`. The return type defaults to `()` |
@@ -274,13 +274,16 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Structs | `struct Point { x: Int, y: Int }`, `Point { x: 1, y }`, `p.x` |
 | Derived structs | `struct NewUser = User omit(id) derives Json`, `struct UserCard = User pick(id, plan)`, `struct UserPatch = User omit(id) partial`: a struct of its own, whose fields the compiler copies from others (with their `@json`, `private` and `PII`; `partial` makes each an `Option`), and `UserCard.from(user)` to narrow one. The flat row of a join joins parts with `+` and renames with `as`: `struct OrderRow = Order pick(id, total) + User pick(id as user_id, email)`, made by `OrderRow.from(order, user)`; two fields of one name are an error. Its `derives` is its own, and another package's private fields stay out |
 | Enums | `enum List { Nil, Cons(Int, List) }`, `Cons(1, Nil)` |
-| Patterns | `_`, bindings, integer, boolean and string literals (`"/about" => ...`), nested constructors, tuples, guards (`if cond`). Matches must be exhaustive, and the error names a value no arm matches (`not covered: (true, false)`) |
+| Patterns | `_`, bindings, integer, boolean, character and string literals (`'a' => ...`, `"/about" => ...`), nested constructors, tuples, struct patterns (below), guards (`if cond`). Matches must be exhaustive, and the error names a value no arm matches (`not covered: (true, false)`) |
 | Struct patterns | `let Patch { plan, email: _ } = patch`, `Patch { plan: Some(p), email } => ...`, `db.Row { id, value }`: every field is named, with `f: _` for one left out on purpose, so a field a derived struct gains from its source is a compile error where the struct is taken apart (`does not name its field 'phone'`). No `..`. In `match`, `let`, parameters, closures and `for`; not for another package's `opaque` struct or one with `private` fields |
 | Tuples | `(Int, String)`, `(1, "a")`, `t.0`, `let (q, r) = divmod(17, 5)`, `match (a, b) { (0, _) => ... }`, and as parameters: `fn((name, _): (String, Int)) -> Bool { ... }`; up to six elements. They compare element by element and print as `(1, a)` |
 | Linear types | `linear struct Tx { ... }`: each value must be used exactly once. Not committing a transaction, using it twice, or using it in one branch and not the other is a compile error; reading a field is not a use, and only the type's own methods may end one |
 | Secrets | `Secret.new(token)` wraps a value that must not be shown; it has no `Show` and no `ToJson`, so printing it, putting it in a response, interpolating it or deriving `Show` for a type holding it is a type error. `s.expose()` takes the value out where it is needed. `PII.new(email)` is for personal data: it shows as `***`, so a struct holding it still `derives Show`. `std/json` reads both (a request's `password: Secret[String]`, a setting from the environment) and writes only `PII`, and an error of reading them does not quote the value |
+| Traits and impls | `trait Score { fn points(self) -> Int }`, `impl Score for Card { ... }`, methods in `impl Card { fn is_face(self) -> Bool = ... }`, default methods, bounds (`fn total[T: Score](xs: List[T])`), generic traits (`trait Hole[P]`). Calls are static. `Eq`, `Ord` and `Show` in the prelude are behind `==`, `<` and `"${x}"` |
+| Derives | `struct Card derives Eq, Ord, Show { ... }` (and enums) writes the impls from the fields; `derives Json` (`ToJson` and `FromJson`) with `import "std/json"` |
+| Attributes | `@json(...)` (how a type that derives `Json` is read and written), `@allow(rule)` (a lint rule off for a function), `@health(ready)` (the readiness check). An unknown attribute is an error (SPEC §4) |
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-`. On a struct or enum, `+`, `-`, `*` and unary `-` call the traits `Add`, `Sub`, `Mul` and `Neg` (`a.add(b)`), and `==` and `<` call `Eq` and `Ord`; generic code bounds them (`fn sum[T: Add](...)`) |
-| Pipes | `x \|> f(a)` is `f(x, a)`, and `x \|> f` is `f(x)`, with the lowest precedence. A line that starts with `\|>` or `.method(...)` continues the line before |
+| Pipes | `x \|> f(a)` is `f(x, a)`, and `x \|> f` is `f(x)`, with the lowest precedence. A line that starts with `\|>` or `.method(...)` continues the line before (SPEC §3, line continuation) |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
 | Own capabilities | `pub capability AllTenants`, then `fn report() -> Report with Db, AllTenants`: a capability of the program's own propagates like `Net`, so every function that may cross tenants says so and `ayu caps` lists them; another package's is `tenancy.AllTenants` |
 | Hidden insides | `pub opaque struct Admin { id: Int }`: other packages cannot build one, read its fields or match its constructors, so holding an `Admin` proves the check that made it ran; `private hash: Int` hides one field of a struct |
@@ -292,7 +295,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Counterfactual replay | `ayu replay run.ayurec --override fs.read#1=... --inject db.exec#2=unique:users_email_key` replays a recording with those recorded answers changed, next to a faithful replay: its output, result or failure, and the writes that wrote something else. `--list` shows each call's selector (`[<task>/]<call>[#<n>\|#*]`) and answer. A fault must be one the call can return (`timeout`, `cancelled`, `error:<message>`, the database's `unique`, ...). It never makes a call: the first one the recording has no answer for (another call, or other arguments) stops it as an unmodeled call. `--record=<out>` records the counterfactual run, for `ayu why` |
 | Typed holes | `?name` in place of an expression. It type-checks, `ayu check [--json]` reports what it needs, and it traps if reached |
 | AI agents | `ayu mcp` is a Model Context Protocol server: `check`, `verify`, `coverage`, `diff`, `compat`, `test`, `lint`, `caps`, `endpoints`, `symbols` (signatures, capabilities, contracts), `methods` (of a built-in type), `docs` (searches the SPEC built into `ayu`), `fmt` and `why` (why a value in a recorded run is what it is) as tools |
-| Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` work in any function |
+| Tests | `test "name" { assert_eq(fib(10), 55) }` next to the code. `ayu test` runs them, and normal builds leave them out. `assert(cond)` and `assert_eq(a, b)` (any type with `Eq`, both sides shown on a failure) work in any function |
 | Lists | `xs.len()`, `reverse()`, `get(i)` (`Option[T]`), `find(f)` (`Option[T]`), `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)`, `zip(ys)`, `enumerate()`. They come from the prelude (`src/prelude.ayu`, written in Ayu), compiled only when used, and `map` / `filter` / `fold` accept functions with capabilities (`xs.map(fn(x) { print(x); x })` needs `Stdio`). A program may define its own `List` instead |
 | Arrays | `Array.new().push(1)`, `Array.filled(n, x)`, `xs.to_array()`; `a.len()`, `at(i)` (checked by a contract), `get(i)` (`Option[T]`), `set(i, x)`, `push(x)`, `pop()`, `last()`, `map(f)`, `fold(init, f)`, `to_list()`, `for x in a`, `==` and `"${a}"`. Indexing and `push` take constant time. An array is a value: `set` returns a new array, but when nothing else refers to the old one (`a = a.set(i, x)`) it is changed in place instead of copied |
 | Bytes | `"text".to_bytes()`, `Bytes.new().push(255)`, `Bytes.filled(n, b)`; the same methods as an array (`set` and `push` check the value is a byte, 0 to 255), and `slice(from, to)`, `concat(other)` (in place when the bytes are not shared, so `out = out.concat(chunk)` in a loop copies each chunk once), `decode_utf8()` (`Option[String]`: `None` unless the bytes are UTF-8) |
@@ -303,7 +306,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | HTTP server | `import "std/http"`: `http.serve(8080, app)` with `fn app(req: http.Request) -> http.Response`, or `http.server().on("0.0.0.0", 8080).run(app)` to say more; a request that comes too slowly is answered 408 (10 seconds for the head, 30 for the body, unless `.head_timeout_ms(ms)` and `.body_timeout_ms(ms)` say otherwise), and a connection beyond 1000 at one time 503 (`.max_connections(n)`); a connection carries its requests one after another (keep-alive) and is closed when idle for 75 seconds (`.idle_timeout_ms(ms)`); `req.route(["GET /todos/:id", ...])` and `at.param("id")`; `req.json()` and `http.json(200, x)`; everything but `serve` is pure, so a server is tested without a network (SPEC §13.6) |
 | Errors | `let n = parse(s)?` gives the value inside `Ok`, or returns the `Err` from the function (also `Some` / `None` in a function that returns an `Option`). The error types must match. A `Result` left unused on a line of its own is a compile error (discard one on purpose with `let _ = f()`). `o.unwrap_or(d)`, `is_some()`, `map(f)`, `ok_or(e)`; `r.ok()`, `err()`, `is_ok()`, `unwrap_or(d)`, `map(f)`, `map_err(f)` |
 | Error provenance | An `Err` carries where it came from without a change to its type: where it was made, then each `?` that passed it on (`["config.ayu:3 read", "config.ayu:9 load"]`), and notes, `read(path).note(t"reading config ${path}")?`, a template like a log message, made only for an `Err`. Only logs show it: `log_error(t"failed: ${e}")` adds `err.trace` and `err.notes`, and no expression reads it, so equal errors stay equal and `ayu diff` and the verifier are unaffected. Kept by `?`, `Err(e)` again (also after `let e2 = e`), `map_err` and `join`; passing `e` to a function or putting it in another value drops it. The `Ok` path costs what it did |
-| Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`, or a capability variable: `fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e` needs what `f` needs. Named functions are values too: `map(xs, double)` |
+| Closures | `fn(x) { x * k }` captures `k` by value. Function types carry capabilities: `fn(Int) -> Int with Stdio`, or a capability variable: `fn twice[e](f: fn(Int) -> Int with e, x: Int) -> Int with e` needs what `f` needs. Named functions are values too: `xs.map(double)` |
 | Builtins | `print(Int)` and `print(String)` (need `Stdio`), imported from the host as `ayu:stdio.print` and `print_str` only when used |
 | Loops | `for x in xs { ... }` over a list or an array, `for (k, v) in m` over a map (in key order), `for i in 0..n` (or `1..=n`) over a range, and `for v in ch` over a channel. The pattern may be a tuple or a struct pattern: `for (i, x) in xs.enumerate()`, `for Point { x, y } in points`. `while cond { ... }`. `break` and `continue` work in both |
 | Channels | `let ch = chan(16)` (`chan(0)` is unbuffered), `ch.send(v)` (a `Result[(), String]`), `ch.recv()` (a `Result[T, String]`), `ch.close()`. `for v in ch { ... }` receives until the channel is closed and empty. Sending on a closed channel, closing it twice, or `recv()` on a closed, empty one fails. Need `Spawn` |
@@ -319,12 +322,19 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 Current limitations:
 
 - Heap objects, tasks and channels included, are reference counted and freed (atomically in programs with threads; SPEC §9).
-- There are no floats yet. `==` works on `Int`, `Bool` and `String`.
-- `pub` (exported) functions cannot be generic.
+- Tests sit beside the code in ordinary files; test files (`fib_test.ayu`) come later.
+- No `Mutex` or `Atomic`: threads share values through channels and `join`.
+- No `spawn { ... }` blocks (a task is a call, `spawn f(x)`), no `loop` with `break value`,
+  no type aliases (`type`, `newtype`), no hexadecimal or binary literals.
+- No `restrict`, no language server, no `ayu deps` / `ayu impact`, and no extensions for
+  `lint` and `test`.
+- A generic `pub` function is not exported from the module (it has no single Wasm
+  signature); other packages can still call it.
+- Every *(later)* in [SPEC.md](SPEC.md) is something not built yet.
 
 ## How it works
 
-```
+```text
 source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
           tokens    AST       typed IR   wasm-encoder
 ```
@@ -346,7 +356,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 `cargo run --release -p ayu-bench` runs the programs in `bench/` and the same algorithms
 in idiomatic Rust, and checks that they agree. On an arm64 laptop:
 
-```
+```text
 benchmark      ayu run       rust    ratio
 fib           125.1 ms    56.0 ms     2.2x    calls and arithmetic
 trees          85.9 ms   238.2 ms     0.4x    allocation and reference counting
@@ -370,5 +380,6 @@ cargo test -p ayu-bench   # the benchmarks agree with their Rust versions
 
 The target design lives in [SPEC.md](SPEC.md): an expression-based, functional language with ADTs and
 pattern matching, Go-style `spawn`/channels compiled to wasi-threads (M:N scheduling is left to the host),
-reference-counted shared memory, SMT-checked contracts, and C/Rust interop. The code in `src/` implements the
-first part of roadmap step 1 and grows toward it.
+reference-counted shared memory, SMT-checked contracts, and C/Rust interop. The code in `src/` implements
+much of it: SPEC §14, the roadmap, says what is done and what remains, and a section or a
+sentence marked *(later)* or *(planned)* is not built yet.

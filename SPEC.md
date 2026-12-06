@@ -3289,6 +3289,13 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     a search with 20 filters is 1 statement to prepare and not 2^20, and all of what
     it can send is checked. (A condition that is itself one of several, an `if` of
     two conditions, has each of them in the statement.)
+  - **An `update` or a `delete` of every row is an error**, where that is what its
+    `db.all_of` makes it: the `where` is only the `db.all_of`, and every condition in
+    it may be left out, so with none there it is `where true`. A search with no
+    filter is every row, which is what a search means; a `delete` with no filter is
+    every row too, and is not what was meant. A condition that is always there
+    passes, in the list or beside it (`where tenant = ${tenant} and ${db.all_of([...])}`),
+    and a `select` is not looked at. `db.any_of` with no condition is `false`: no row.
   - **`db.values` and `db.set` are checked the same way**, in the arm that takes
     their `Some`. For `values`, the statement with one row is prepared: every row is
     what the one function makes (written there, or a function of the program), so

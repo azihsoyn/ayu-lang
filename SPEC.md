@@ -4465,7 +4465,7 @@ understand one text differently, since what is accepted cannot be taken back lat
 | arrays and objects nested deeper than 200 | an error, not followed |
 | a number without a fraction or an exponent, that fits an `Int` | `Int`, exactly: every `Int` that is written is read back |
 | a whole number that no `Int` holds | an error, unless a `Float` is that number without rounding (`100000000000000000000`, as JavaScript writes 1e20). An id of twenty digits is not read as its neighbour: it is sent as text |
-| a number or a string, read as a `BigInt` or a `Decimal` | a string of its digits (`"12.30"`), or a whole number that fits an `Int`; a number with a fraction or an exponent is an error, since it is a `Float` by then. They are written as strings (§3.1) |
+| a number or a string, read as a `BigInt` or a `Decimal` | a string of its digits (`"12.30"`), or a whole number that fits an `Int`; a number with a fraction or an exponent is an error, since it is a `Float` by then. They are written as strings (§4) |
 | any other number | the `Float` nearest to it, however many digits it has. One too large for a `Float` is an error |
 | `1.0` or `1e2`, read as an `Int` | an error. An `Int` is read as a `Float` (`20` is `20.0`) |
 | `null`, read as anything but an `Option` | an error. So a NaN, which is written as `null`, is not read back as a `Float` |

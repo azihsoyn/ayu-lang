@@ -35,6 +35,11 @@ toolchain command is `ayu`.
     types: an API's contract (§10.6), its settings (§13.6, `std/config`), secrets and
     personal data that must not reach a log (§4, Secrets), and what each dependency may
     touch (§6).
+14. **Cloud native, Envoy native.** A program runs well on Kubernetes and in a service
+    mesh without extra code: probes, a shutdown that matches the platform's, the mesh's
+    headers and deadlines followed, manifests derived from its capabilities, and calls to
+    other services routed by xDS with or without a sidecar. Ayu can also be what runs
+    inside Envoy, as a Proxy-Wasm filter (§16, "Cloud native").
 
 ## 2. Design principles ("AI-native")
 
@@ -2299,7 +2304,7 @@ the file to put in a container image, with nothing else to install.
   runs; Linux has no such check.
 - *(later)* Compiled code in the executable, for a larger program's startup; a smaller
   runner without the compiler; `--target` to fetch a released runner for another platform;
-  health checks, with the cloud-native chapter. SIGTERM already stops a server
+  health checks, with the cloud-native plans (§16). SIGTERM already stops a server
   gracefully (§8.2).
 
 ### 12.10 `ayu mcp`: the toolchain for AI agents
@@ -3451,6 +3456,82 @@ covers part of one, it is named.
   caller's capabilities, responses recorded and replayed, and the API key kept by the
   host.
 
+**Cloud native**
+
+Decided as a direction; nothing here is built yet. Four parts, each usable without the
+others. Kubernetes and Envoy are the targets because they are what a service is deployed
+on; the same pieces work with other orchestrators and with other Proxy-Wasm hosts.
+
+**Cloud native, 1: running on Kubernetes**
+
+- **Probes.** `ayu run` (and an `--exe`, §12.9) serves `/livez` and `/readyz` on an admin
+  port of its own (`AYU_ADMIN_PORT`, never the program's port), so a probe never queues
+  behind requests. Liveness is "the scheduler is making progress"; readiness is the
+  program's own health function (§16, "Health and readiness") and is "not ready" once a
+  shutdown begins.
+- **A shutdown that matches the platform's.** On SIGTERM: readiness turns "not ready",
+  the server keeps accepting for a drain delay (`AYU_DRAIN_MS`, for the endpoints to be
+  removed everywhere), then closes its listener and lets the requests in flight finish
+  within the remaining grace period, then cancels them (§8.2). No `preStop` hook needed.
+- **Logs, traces and settings** as already planned: JSON lines on stdout with the trace
+  ids, OpenTelemetry from the standard variables (§12.7), settings from the environment
+  (`std/config`).
+- **An image from the build.** `ayu build --image` writes an OCI image: no base image,
+  the runner and the module only, a non-root user and a read-only root file system,
+  reproducible to the byte (§13), so its digest identifies the source.
+- **Manifests from capabilities.** `ayu manifest` writes a Deployment, a Service and a
+  NetworkPolicy that follow from what the program can do. A program without `Net` gets no
+  egress at all; one that calls declared services (`with billing.Billing`, §16
+  "Services") may reach only them; the environment variables come from the settings
+  struct's shape (`std/config`); `Fs` becomes the volumes it names. A review of a change
+  that adds a capability then shows the infrastructure it opens, too.
+
+**Cloud native, 2: a service in the mesh (behind an Envoy sidecar)**
+
+- **Headers follow the work.** `traceparent`, `tracestate`, `baggage`, `x-request-id`
+  and B3 that came in with a request go out with every HTTP call and service call made
+  for it, across tasks and threads (traces already follow tasks, §12.7). Nothing to pass
+  by hand.
+- **Deadlines follow the work.** The time the caller still waits
+  (`x-envoy-expected-rq-timeout-ms`, `grpc-timeout`, or `Connect-Timeout-Ms`) becomes the
+  request task's deadline (cancellation, §8.2 stage 3), and outgoing calls send what is
+  left. Work stops when the caller has given up.
+- **Retries the mesh can trust.** A service's function is marked `idempotent`; only those
+  are retried, by the mesh or the client, and the generated route says so. A call that
+  is not idempotent is never retried silently.
+- **Draining with Envoy.** During a shutdown, responses carry `Connection: close` so the
+  sidecar opens new connections elsewhere.
+- **Who is calling.** When the program is told it runs behind a sidecar (`AYU_MESH=envoy`),
+  the caller's identity from `x-forwarded-client-cert` is a typed value (a SPIFFE ID)
+  that a handler can require. Without that setting the header is not trusted.
+
+**Cloud native, 3: without a sidecar (proxyless, xDS)**
+
+- The runtime is an xDS client (ADS: listeners, routes, clusters, endpoints, and SDS for
+  certificates), so a control plane such as Istio configures an Ayu service as it would a
+  sidecar: endpoints and load balancing (round robin, least request), outlier detection,
+  timeouts and retries from the route, and mTLS with SPIFFE identities. The program's
+  code does not change: `with billing.Billing` is resolved through xDS when a bootstrap
+  is given (`AYU_XDS_BOOTSTRAP`, the same file format as gRPC's proxyless clients), else
+  through DNS. This saves the sidecar's memory and a hop per call.
+- It needs gRPC (xDS is gRPC), so it follows the gRPC transport for services. It starts
+  with the subset proxyless gRPC supports.
+
+**Cloud native, 4: inside Envoy (Proxy-Wasm filters)**
+
+- `ayu build --target proxy-wasm` writes a filter for Envoy (and Istio's `WasmPlugin`, and
+  other hosts of the Proxy-Wasm ABI 0.2.1). `std/proxy` gives the callbacks as a trait
+  that a filter type implements (`on_request_headers`, `on_request_body`,
+  `on_response_headers`, ..., each returning whether to continue or to answer now).
+- What a filter may do is a capability, as everywhere: reading and changing headers and
+  bodies, calling another cluster (`ProxyCall`), shared data, metrics. `ayu caps` lists
+  them, so a filter that only checks a header provably makes no calls. Proxy-Wasm hosts
+  run a filter on one thread per worker, so `Spawn` is not available there, and that is
+  a compile error rather than a failure in Envoy.
+- `ayu test` runs a filter against a mock host (headers in, the decision and the changed
+  headers out), deterministically, with contracts checked as anywhere else; an
+  authentication or rate-limit filter is tested without starting Envoy.
+
 **Decided against, and why**
 
 - `ayu run --allow Net` sandboxing (as in Deno): the capabilities are already in the
@@ -3471,6 +3552,6 @@ covers part of one, it is named.
   back. Incremental computation as a language feature, row polymorphism, and proving
   progress or liveness (finite exploration cannot show properties of infinite runs):
   not now.
-- Waiting: algebraic effects (capabilities and replay cover tests), retries and
-  idempotency, `comptime` (with macros), full resource-bound analysis (too large), and a
-  cache per package (a whole build of 80,000 lines takes under 0.4 s).
+- Waiting: algebraic effects (capabilities and replay cover tests), retries in general
+  (only those of idempotent service calls are planned, under "Cloud native"), `comptime`
+  (with macros), full resource-bound analysis (too large), and a cache per package (a whole build of 80,000 lines takes under 0.4 s).

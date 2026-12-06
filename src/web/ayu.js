@@ -378,6 +378,8 @@ export function explain(module, instance) {
       return `division by zero at ${at} in ${who}`;
     case "overflow":
       return `integer overflow in \`${text}\` at ${at} in ${who}`;
+    case "shift":
+      return `shift by ${instance.exports.ayu_fail_left.value} out of range in \`${text}\` at ${at} in ${who}`;
     case "invariant":
       return `loop invariant failed at ${at} in ${who}: ${text} does not hold`;
     case "decreases":

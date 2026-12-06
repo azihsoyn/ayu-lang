@@ -132,8 +132,8 @@ result does not fit in 64 bits, `MIN / -1` and `MIN % -1` included (`MIN % -1` w
 stops the program, fails the task it happens in (`join` passes it up, `t.try_join()` gives
 its text as an `Err`, and `std/http`'s guard turns it into a 500, §13), and backtraces,
 `ayu why` and recordings show it as they show any failure. Comparisons do not fail, and
-neither do conversions: `x.to_int()` on a `Float` saturates (below). Ayu has no shift or
-bitwise operators yet.
+neither do conversions: `x.to_int()` on a `Float` saturates (below). Bit operations are
+methods, not operators (below).
 - Wrapping is written out: `a.wrapping_add(b)`, `wrapping_sub(b)`, `wrapping_mul(b)` and
   `wrapping_neg()` give the result modulo 2^64, for hashes, checksums and random number
   generators. `a.checked_add(b)`, `checked_sub(b)` and `checked_mul(b)` give an
@@ -154,18 +154,68 @@ bitwise operators yet.
   at all.
 - The compiler leaves out the checks it proves cannot fail, in every build: it follows
   the interval each `Int` variable lies in through a function, from literals, `len()`
-  (never negative), `x % c`, and the conditions of `if`, `while`, `match` arms and guards,
+  (never negative), `x % c`, the bit methods (`x.bit_and(255)` is in [0, 255],
+  `count_ones()` in [0, 64]), and the conditions of `if`, `while`, `match` arms and guards,
   `assert` and `requires`, on each side of the branch (an early `return` included); a
   loop's variables are followed until their intervals stop growing. So `n - 1` in the
   `else` of `if n < 2` and `i + 1` in `for i in 0..n` have no check; a division has no
-  zero check where its divisor cannot be 0, and no `MIN / -1` check where the dividend
-  cannot be `MIN` or the divisor -1. Their sites stay, as empty lines of `ayu:sites`
+  zero check where its divisor cannot be 0, no `MIN / -1` check where the dividend
+  cannot be `MIN` or the divisor -1, and a shift none where its amount is 0 to 63
+  (`x.shift_left(n.bit_and(63))`). Their sites stay, as empty lines of `ayu:sites`
   (§7.1). It changes no result: it is not `--verify`, and `AYU_NO_RANGE=1` turns it off.
 - On the benchmarks of `bench/` the checks left cost little or nothing measurable, but
   where a body is little else than checked operations around recursive calls they show:
   `fib`, with only its `+` checked, takes about 15% longer than with no checks (it was 50%
   with `n - 1` and `n - 2` checked too), and `trees`, whose `depth - 1` and sums are not
   proved, about 25%.
+- Bits are methods, on the 64 bits of the two's complement: `a.bit_and(b)`, `bit_or(b)`,
+  `bit_xor(b)` and `bit_not()`; `a.shift_left(n)`, `shift_right(n)` (arithmetic: the sign
+  bit is copied in, so `(-8).shift_right(1)` is `-4`, rounding toward negative infinity
+  where `/` rounds toward zero) and `shift_right_unsigned(n)` (logical: zeros come in);
+  and `count_ones()`, `leading_zeros()` and `trailing_zeros()` (0 to 64). Each is one or
+  two Wasm instructions (`i64.and`, `i64.shl`, `i64.popcnt`, ...), for hashes, encodings,
+  checksums and flags (`examples/bits.ayu` writes base64 and FNV-1a with them).
+  - A shift's amount must be 0 to 63. Wasm takes it modulo 64, which would be a wrap
+    around nobody asked for, so outside that range the shift fails, at a site of its own
+    (kind `shift`, §7.1), as an overflow does:
+    ``shift by 64 out of range in `shift_left` at 3:12 in 'f'`` (`t.try_join()` gives
+    the same without the amount). An amount written in the code is checked when
+    compiling instead: `x.shift_left(64)` does not compile, and one in range costs
+    nothing at run time.
+  - `shift_left` is a bit operation, not a multiplication: the bits shifted out are
+    dropped, and it never fails for that (`1.shift_left(63)` is the smallest `Int`). For
+    arithmetic, `*` fails on overflow and `checked_mul` gives `None`.
+  - Why methods: the operators are a small, fixed set (§2), `|` already separates
+    patterns and starts `|>`, and bit operations are rare outside hashes, encodings and
+    flags, so a name says more than a symbol there. Gleam (`int.bitwise_and`) and Elm
+    (`Bitwise.and`) chose the same.
+  - `ayu check --verify` and `ayu diff` compute them exactly, on bit-vectors (§7.1).
+
+```ayu run
+fn flags(read: Bool, write: Bool) -> Int =
+  (if read { 4 } else { 0 }).bit_or(if write { 2 } else { 0 })
+
+pub fn main() with Stdio {
+  let f = flags(true, false)
+  print("read: ${f.bit_and(4) != 0}")
+  print("write: ${f.bit_and(2) != 0}")
+  print((-8).shift_right(1))
+  print((-1).shift_right_unsigned(60))
+  print(255.count_ones())
+}
+```
+
+```output
+read: true
+write: false
+-4
+15
+8
+```
+
+```ayu error out of range
+pub fn f(x: Int) -> Int = x.shift_left(64)
+```
 
 **`String` implemented so far:** literals with interpolation of any `Show` value, and the
 escapes `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{1F41F}` (1 to 6 hex
@@ -1450,6 +1500,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     - in a function with any of those, that each `+`, `-`, `*`, unary `-`, `/` and `%`
       does not overflow, which would fail: ``might trap: `-` overflows (abs), e.g. when
       x = -9223372036854775808``
+    - in such a function, that each shift by an amount not written in the code shifts by
+      0 to 63: ``might trap: `shift_left` shifts by an amount outside 0 to 63 (f), e.g.
+      when n = 64``. These goals are listed, proved or not.
   - Each function is checked on its own, assuming its `requires`. A call is replaced by
     what the callee's contract says. A pure callee is an uninterpreted function, so equal
     arguments give equal results; a callee with capabilities gives a fresh value.
@@ -1460,9 +1513,17 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     arithmetic directly, but Z3 gives up on their multiplication: `s == i * (i + 1) / 2`
     timed out.) Division rounds toward zero, as Wasm does, and `MIN / -1` and `MIN % -1`
     are overflow goals like `+`, `-` and `*`. `wrapping_add` and the like are the exact
-    result modulo 2^64, with no goal. Paths that fail (division by zero, overflow) or fail
-    an `assert` stop there, and later goals assume they did not: `ensures result > x` is
-    proved of `x + 1`, and the goal left is that `+` might trap.
+    result modulo 2^64, with no goal. The bit methods (§4) are exact too: an operand is a
+    64-bit bit-vector whose two's complement value is the `Int` (the same bit-vector for
+    the same value), the operation is the bit-vector's (`bvand`, `bvshl`, `bvashr`, ...),
+    and the result is its value again; a chain of them stays in bits.
+    Where the other operand is written in the code, the same result is written in
+    integer arithmetic, which the solver handles better: `x.bit_and(255)` is `x mod 256`
+    (so it is between 0 and 255), `x.shift_right(3)` is `x` divided by 8 rounding down.
+    Proofs that mix bits and arithmetic in other ways (that `x.bit_and(x - 1) == 0` means
+    one bit is set) may time out. Paths that fail (division by zero, overflow, a shift
+    out of range) or fail an `assert` stop there, and later goals assume they did not:
+    `ensures result > x` is proved of `x + 1`, and the goal left is that `+` might trap.
   - A loop is checked once for any pass: the locals it sets may hold any values that
     satisfy its invariants and its condition. Past the loop, the invariants hold and the
     condition does not; without an invariant, nothing else is known of those locals.
@@ -1531,6 +1592,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
       overflows. They are counted apart: `verify: 2 of 4 contract check(s) and 1 overflow
       check(s) proved and left out`
 
+    A shift's check of its amount stays, proved or not: it is one comparison.
+
     The checks go before the Perceus pass, so memory is planned for the code that
     remains. Plain builds keep every check and do not need Z3.
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
@@ -1548,7 +1611,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     ```
 
     `kind` is `ensures`, `requires` (with the `callee`), `assert`, `assert_eq`,
-    `invariant`, `decreases` or `overflow` (the `clause` is the operator). `part` says,
+    `invariant`, `decreases`, `overflow` (the `clause` is the operator) or `shift` (the
+    `clause` is the method). `part` says,
     for loop clauses, which half of the proof it is: `on entry` / `kept by each pass`,
     `at least 0` / `goes down`. If the solver cannot run, `verify_error` says why.
 - **Spec coverage.** A contract can be proved and still say too little: `ensures result
@@ -1660,7 +1724,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - `--json` gives `{"old", "new", "changes", "unchanged", "needs", "bump", "ok",
     "not_checked"}`, each change `{"item", "verdict", "reason", "example"}`.
 - **How failures are reported.** Contract clauses, holes and the `Int` operations that can
-  fail (`divide`, `overflow`) are *sites*. A failing site stores its id in the exported
+  fail (`divide`, `overflow`, `shift`) are *sites*. A failing site stores its id in the exported
   global `ayu_fail` and traps. The custom section `ayu:sites` describes every site, one per
   line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`, and site `n` is line `n`
   (an empty line for a site of code that was not compiled, or of a check the compiler
@@ -6208,6 +6272,9 @@ either.
   holes without one.
 - Accuracy types for floating point and automatic differentiation: far from what Ayu is
   for (services and their data).
+- Bitwise operators (`&`, `|`, `^`, `<<`, `>>`): bit operations on `Int` are methods
+  (`bit_and`, `shift_left`, ..., §4), keeping the operator set small and `|` for patterns
+  and `|>`.
 - Waiting, not planned now: algebraic effects and custom effects with handlers (§6.1;
   capabilities and replay cover tests), retries in general (only those of idempotent
   service calls are planned, under "Cloud native"), compile-time evaluation (`comptime`),

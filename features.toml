@@ -160,6 +160,17 @@ spec = "4"
 readme = "overflow"
 
 [[feature]]
+id = "int-bit-methods"
+status = "implemented"
+spec = "4"
+
+[[feature]]
+id = "bitwise-operators"
+status = "decided-against"
+spec = "16"
+against = "Bitwise operators"
+
+[[feature]]
 id = "exact-numbers"
 status = "implemented"
 spec = "4"

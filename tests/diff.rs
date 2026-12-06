@@ -301,3 +301,40 @@ fn hash(x: Int) -> Int = x
     );
     assert_eq!(of(&cs, "hash"), Change::Same);
 }
+
+// Bit operations are compared exactly, and a shift by an amount outside 0 to
+// 63 is a failure, as an overflow is.
+#[test]
+fn bit_operations_are_exact_and_a_bad_shift_fails() {
+    if !has_z3() {
+        return;
+    }
+    let old = "
+fn low(x: Int) -> Int = x % 256
+fn mask(x: Int, k: Int) -> Int = x.bit_xor(k).bit_xor(k).bit_or(4).bit_and(4)
+fn half(x: Int) -> Int = x / 2
+fn scale(x: Int, n: Int) -> Int = x.shift_left(n)
+";
+    let new = "
+fn low(x: Int) -> Int = x.bit_and(255)
+fn mask(x: Int, k: Int) -> Int = 4
+fn half(x: Int) -> Int = x.shift_right(1)
+fn scale(x: Int, n: Int) -> Int = x.shift_left(n.bit_and(63))
+";
+    let cs = changes(old, new);
+    assert_eq!(of(&cs, "mask"), Change::Same, "{cs:?}");
+    // `%` keeps the sign; the mask does not.
+    let Change::Different { old, new, .. } = of(&cs, "low") else {
+        panic!("{cs:?}")
+    };
+    assert_ne!(old, new);
+    // `/` rounds toward zero, `shift_right` toward negative infinity.
+    let Change::Different { args, .. } = of(&cs, "half") else {
+        panic!("{cs:?}")
+    };
+    assert!(args[0].1.starts_with('-'), "{args:?}");
+    let Change::Different { old, new, .. } = of(&cs, "scale") else {
+        panic!("{cs:?}")
+    };
+    assert_eq!(old, "fails", "{new}");
+}

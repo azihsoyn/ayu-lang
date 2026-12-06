@@ -1,0 +1,58 @@
+// Bit operations are exact, and a shift's amount must be 0 to 63.
+// The verifier computes `bit_and`, the shifts and `count_ones` on the 64 bits
+// of an Int, so what they give is proved, not assumed. A shift by an amount
+// that is not written in the code gets a goal that it is 0 to 63, as `+` gets
+// one that it does not overflow: outside that range it fails.
+
+fn low_byte(x: Int) -> Int
+  ensures 0 <= result && result <= 255
+= x.bit_and(255)
+
+fn flip(x: Int) -> Int
+  ensures result + x == -1
+= x.bit_not()
+
+fn xor_twice(x: Int, k: Int) -> Int
+  ensures result == x
+= x.bit_xor(k).bit_xor(k)
+
+fn halve(x: Int) -> Int
+  requires x >= 0
+  ensures result == x / 2
+= x.shift_right(1)
+
+fn sign(x: Int) -> Int
+  ensures result == 0 || result == -1
+= x.shift_right(63)
+
+fn top_bits(x: Int) -> Int
+  ensures 0 <= result && result <= 15
+= x.shift_right_unsigned(60)
+
+fn bit(i: Int) -> Int
+  requires 0 <= i && i < 63
+  ensures result > 0
+= 1.shift_left(i)
+
+fn any_bit(x: Int, i: Int) -> Int
+  requires x == 1
+  ensures result != 0
+= x.shift_left(i)
+
+fn ones(x: Int) -> Int
+  ensures 0 <= result && result <= 64
+= x.count_ones()
+
+fn top_zeros(x: Int) -> Int
+  requires x > 0
+  ensures 1 <= result && result <= 63
+= x.leading_zeros()
+
+fn lowest_one(x: Int) -> Int
+  requires x != 0
+  ensures 0 <= result && result < 64
+= x.trailing_zeros()
+
+fn flags(a: Bool, b: Bool) -> Int
+  ensures (result.bit_and(1) == 1) == a
+= (if a { 1 } else { 0 }).bit_or(if b { 2 } else { 0 })

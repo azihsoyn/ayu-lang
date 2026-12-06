@@ -82,6 +82,13 @@ assert.equal(overflow.status, "failure");
 assert.deepEqual(overflow.lines, ["-9223372036854775808"]);
 assert.match(overflow.message, /integer overflow in `\+` at 4:11 in 'main'/);
 
+const shift = await play(
+  "pub fn main() with Stdio {\n  var n = 63\n  print(1.shift_left(n).bit_and(-1))\n  n = n + 1\n  print(1.shift_left(n))\n}\n",
+);
+assert.equal(shift.status, "failure");
+assert.deepEqual(shift.lines, ["-9223372036854775808"]);
+assert.match(shift.message, /shift by 64 out of range in `shift_left` at 5:10 in 'main'/);
+
 const deep = await play(
   "fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }\n\npub fn main() with Stdio {\n  print(deep(100000000))\n}\n",
 );

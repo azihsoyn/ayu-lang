@@ -598,6 +598,59 @@ pub enum NumOp {
     WrappingMul,
     /// `a.wrapping_neg()`
     WrappingNeg,
+    /// `a.bit_and(b)`, `bit_or`, `bit_xor` and `a.bit_not()`: on the 64 bits
+    /// of the two's complement.
+    BitAnd,
+    BitOr,
+    BitXor,
+    BitNot,
+    /// `a.shift_left(n)`, `shift_right` (arithmetic: copies of the sign bit
+    /// come in) and `shift_right_unsigned` (logical: zeros come in). `n`
+    /// outside 0 to 63 fails at a [`SiteKind::Shift`] site.
+    ShiftLeft,
+    ShiftRight,
+    ShiftRightUnsigned,
+    /// `a.count_ones()`, `leading_zeros()` and `trailing_zeros()`: 0 to 64.
+    CountOnes,
+    LeadingZeros,
+    TrailingZeros,
+}
+
+impl NumOp {
+    /// Whether it shifts: its second argument must be 0 to 63.
+    pub fn is_shift(self) -> bool {
+        matches!(
+            self,
+            NumOp::ShiftLeft | NumOp::ShiftRight | NumOp::ShiftRightUnsigned
+        )
+    }
+
+    /// Whether it works on an `Int`'s bits (`bit_and`, the shifts, `count_ones`, ...).
+    pub fn is_bits(self) -> bool {
+        matches!(
+            self,
+            NumOp::BitAnd
+                | NumOp::BitOr
+                | NumOp::BitXor
+                | NumOp::BitNot
+                | NumOp::ShiftLeft
+                | NumOp::ShiftRight
+                | NumOp::ShiftRightUnsigned
+                | NumOp::CountOnes
+                | NumOp::LeadingZeros
+                | NumOp::TrailingZeros
+        )
+    }
+
+    /// The method, for the shifts' failure text.
+    pub fn method(self) -> &'static str {
+        match self {
+            NumOp::ShiftLeft => "shift_left",
+            NumOp::ShiftRight => "shift_right",
+            NumOp::ShiftRightUnsigned => "shift_right_unsigned",
+            _ => "",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -651,6 +704,10 @@ pub enum SiteKind {
     /// result does not fit in 64 bits (`MIN / -1` and `MIN % -1` included).
     /// The text is the operator.
     Overflow,
+    /// A shift (`shift_left`, `shift_right`, `shift_right_unsigned`) by an
+    /// amount outside 0 to 63, which fails rather than being masked as Wasm
+    /// does. The text is the method.
+    Shift,
 }
 
 /// A place in the source that can stop the program at run time on purpose:

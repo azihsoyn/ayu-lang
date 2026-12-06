@@ -247,6 +247,153 @@ pub fn none(a: Int, b: Int) -> Int = if a.checked_add(b).is_none() { 1 } else { 
     }
 }
 
+// The bit methods agree with Rust's operations on edge values and bit
+// patterns, with the second operand a variable and written in the code (a
+// shift by a literal needs no check).
+#[test]
+fn bit_methods_agree_with_rust() {
+    let edges: Vec<i64> = [
+        i64::MIN,
+        i64::MIN + 1,
+        -0x5555_5555_5555_5556, // 0xAAAA...AAAA
+        -(1 << 32),
+        -256,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        63,
+        64,
+        255,
+        0x5555_5555_5555_5555,
+        0x0F0F_0F0F_0F0F_0F0F,
+        1 << 62,
+        i64::MAX - 1,
+        i64::MAX,
+    ]
+    .into();
+    let mut src = String::from(
+        "pub fn and(a: Int, b: Int) -> Int = a.bit_and(b)
+pub fn or(a: Int, b: Int) -> Int = a.bit_or(b)
+pub fn xor(a: Int, b: Int) -> Int = a.bit_xor(b)
+pub fn not(a: Int) -> Int = a.bit_not()
+pub fn shl(a: Int, n: Int) -> Int = a.shift_left(n)
+pub fn shr(a: Int, n: Int) -> Int = a.shift_right(n)
+pub fn shru(a: Int, n: Int) -> Int = a.shift_right_unsigned(n)
+pub fn ones(a: Int) -> Int = a.count_ones()
+pub fn clz(a: Int) -> Int = a.leading_zeros()
+pub fn ctz(a: Int) -> Int = a.trailing_zeros()
+pub fn mask(a: Int) -> Int = a.bit_and(255)
+",
+    );
+    let amounts = [0u32, 1, 7, 31, 32, 62, 63];
+    for k in amounts {
+        src += &format!(
+            "pub fn shl{k}(a: Int) -> Int = a.shift_left({k})\n\
+             pub fn shr{k}(a: Int) -> Int = a.shift_right({k})\n\
+             pub fn shru{k}(a: Int) -> Int = a.shift_right_unsigned({k})\n"
+        );
+    }
+    let wasm = wasm(&src);
+    // (function, arguments, what Rust says)
+    let mut cases: Vec<(String, Vec<i64>, i64)> = Vec::new();
+    for &a in &edges {
+        for &b in &edges {
+            cases.push(("and".into(), vec![a, b], a & b));
+            cases.push(("or".into(), vec![a, b], a | b));
+            cases.push(("xor".into(), vec![a, b], a ^ b));
+        }
+        cases.push(("not".into(), vec![a], !a));
+        cases.push(("ones".into(), vec![a], a.count_ones().into()));
+        cases.push(("clz".into(), vec![a], a.leading_zeros().into()));
+        cases.push(("ctz".into(), vec![a], a.trailing_zeros().into()));
+        cases.push(("mask".into(), vec![a], a & 255));
+        for n in 0..64u32 {
+            cases.push(("shl".into(), vec![a, n.into()], a << n));
+            cases.push(("shr".into(), vec![a, n.into()], a >> n));
+            cases.push(("shru".into(), vec![a, n.into()], ((a as u64) >> n) as i64));
+        }
+        for k in amounts {
+            cases.push((format!("shl{k}"), vec![a], a << k));
+            cases.push((format!("shr{k}"), vec![a], a >> k));
+            cases.push((format!("shru{k}"), vec![a], ((a as u64) >> k) as i64));
+        }
+    }
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+    std::thread::scope(|scope| {
+        for chunk in cases.chunks(cases.len().div_ceil(threads)) {
+            let wasm = &wasm;
+            scope.spawn(move || {
+                for (name, args, want) in chunk {
+                    let got = run(wasm, name, args, false).unwrap().0;
+                    assert_eq!(got, Some(*want), "{name}{args:?}");
+                }
+            });
+        }
+    });
+}
+
+// A shift's amount must be 0 to 63: Wasm would take it modulo 64, a wrap
+// around Ayu does not make silently. Outside the range it fails at the
+// method's site, with the amount; a literal out of range does not compile.
+#[test]
+fn a_shift_out_of_range_fails() {
+    let src = "
+pub fn shl(a: Int, n: Int) -> Int = a.shift_left(n)
+pub fn shr(a: Int, n: Int) -> Int = a.shift_right(n)
+pub fn shru(a: Int, n: Int) -> Int = a.shift_right_unsigned(n)
+pub fn twice(a: Int, n: Int) -> Int = a.shift_left(1).shift_left(n)
+fn told(r: Result[Int, String]) -> Int = match r {
+  Ok(v) => v,
+  Err(m) => if m == \"shift out of range in `shift_left` at 2:38 in 'shl'\" { -1 } else { -3 },
+}
+pub fn in_task(n: Int) -> Int with Spawn = told((spawn shl(1, n)).try_join())
+pub fn joined(n: Int) -> Int with Spawn = (spawn shl(1, n)).join().unwrap_or(0)
+";
+    for (name, method, n) in [
+        ("shl", "shift_left", 64),
+        ("shl", "shift_left", -1),
+        ("shr", "shift_right", 100),
+        ("shru", "shift_right_unsigned", i64::MIN),
+    ] {
+        let line = ["shl", "shr", "shru"]
+            .iter()
+            .position(|f| *f == name)
+            .unwrap()
+            + 2;
+        let col = 1 + format!("pub fn {name}(a: Int, n: Int) -> Int = a").len();
+        assert_eq!(
+            run_err(src, name, &[1, n]),
+            format!("shift by {n} out of range in `{method}` at {line}:{col} in '{name}'")
+        );
+    }
+    // Each call of a chain is a site of its own.
+    assert_eq!(call(src, "twice", &[1, 62]), Some(i64::MIN));
+    assert_eq!(
+        run_err(src, "twice", &[1, 64]),
+        "shift by 64 out of range in `shift_left` at 5:54 in 'twice'"
+    );
+    // In a task: `try_join` gives the site's text, and `join` passes the
+    // failure, with the amount, up.
+    assert_eq!(call(src, "in_task", &[3]), Some(8));
+    assert_eq!(call(src, "in_task", &[64]), Some(-1));
+    let err = run_err(src, "joined", &[70]);
+    assert!(
+        err.contains("shift by 70 out of range in `shift_left` at 2:38 in 'shl'"),
+        "{err}"
+    );
+    assert_eq!(
+        compile_err("pub fn f(a: Int) -> Int = a.shift_left(64)"),
+        "1:40: shift by 64 is out of range in `shift_left`: the amount must be 0 to 63"
+    );
+}
+
+#[test]
+fn example_bits() {
+    assert_eq!(printed(&example("bits")), ["QXl1", "f9dad819a02bf1ee"]);
+}
+
 #[test]
 fn short_circuit_skips_rhs() {
     // If `&&` evaluated its right side, this would trap on division by zero.
@@ -2500,7 +2647,7 @@ fn cancel_errors() {
     assert!(compile_err("fn cancelled() -> Bool = true").contains("builtin"));
     assert_eq!(
         compile_err("pub fn g(x: Int) -> Int with Spawn = x.cancel()"),
-        "1:39: type Int has no method 'cancel'; it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()"
+        "1:39: type Int has no method 'cancel'; it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), bit_and(b), bit_or(b), bit_xor(b), bit_not(), shift_left(n), shift_right(n), shift_right_unsigned(n), count_ones(), leading_zeros(), trailing_zeros(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()"
     );
 }
 
@@ -2604,7 +2751,7 @@ fn spawn_errors() {
     );
     assert_eq!(
         compile_err("pub fn g(x: Int) -> Int = x.join()"),
-        "1:28: type Int has no method 'join'; it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()"
+        "1:28: type Int has no method 'join'; it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), bit_and(b), bit_or(b), bit_xor(b), bit_not(), shift_left(n), shift_right(n), shift_right_unsigned(n), count_ones(), leading_zeros(), trailing_zeros(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()"
     );
     assert!(compile_err("fn chan(x: Int) -> Int = x").contains("chan"));
     assert!(
@@ -8928,7 +9075,7 @@ fn method_errors_list_every_method() {
         ),
         (
             "1.foo()",
-            "it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()",
+            "it has to_float(), wrapping_add(b), wrapping_sub(b), wrapping_mul(b), wrapping_neg(), bit_and(b), bit_or(b), bit_xor(b), bit_not(), shift_left(n), shift_right(n), shift_right_unsigned(n), count_ones(), leading_zeros(), trailing_zeros(), checked_add(b), checked_sub(b), checked_mul(b), to_char() and to_string()",
         ),
         (
             "\"a\".to_bytes().foo()",

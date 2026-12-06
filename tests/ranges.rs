@@ -30,12 +30,12 @@ fn outcome(runner: &Runner, name: &str, args: &[i64]) -> Result<Option<i64>, Str
         .map_err(|e| e.to_string())
 }
 
-/// The overflow and division sites of a module: those of operations that
-/// kept their check.
+/// The overflow, division and shift sites of a module: those of operations
+/// that kept their check.
 fn checked(wasm: &[u8]) -> Vec<String> {
     ayu::runtime::sites(wasm)
         .into_iter()
-        .filter(|s| s.kind == "overflow" || s.kind == "divide")
+        .filter(|s| ["overflow", "divide", "shift"].contains(&s.kind.as_str()))
         .map(|s| format!("{} {}:{} {}", s.func, s.line, s.col, s.text))
         .collect()
 }
@@ -123,12 +123,35 @@ impl Gen {
             return self.atom();
         }
         let d = depth - 1;
-        match self.rng.below(12) {
+        match self.rng.below(15) {
             0..=2 => self.atom(),
             3 => format!("-{}", self.paren(d)),
             4 => format!("{}.wrapping_add({})", self.paren(d), self.expr(d)),
             5 => format!("{} % {}", self.paren(d), self.constant()),
             6 => format!("\"{}\".len()", "ab".repeat(self.rng.below(3))),
+            12 => {
+                let op = self.rng.pick(&["bit_and", "bit_or", "bit_xor"]);
+                format!("{}.{op}({})", self.paren(d), self.expr(d))
+            }
+            13 => {
+                let op =
+                    self.rng
+                        .pick(&["bit_not", "count_ones", "leading_zeros", "trailing_zeros"]);
+                format!("{}.{op}()", self.paren(d))
+            }
+            14 => {
+                // An amount written in the code must be 0 to 63; another
+                // may be anything, and fails outside that.
+                let op = self
+                    .rng
+                    .pick(&["shift_left", "shift_right", "shift_right_unsigned"]);
+                let amount = match self.rng.below(3) {
+                    0 => self.rng.pick(&["0", "1", "31", "63"]).to_string(),
+                    1 => format!("{}.bit_and(63)", self.paren(d)),
+                    _ => self.rng.pick(&self.readable).clone(),
+                };
+                format!("{}.{op}({amount})", self.paren(d))
+            }
             _ => {
                 let op = self.rng.pick(&["+", "-", "*", "/", "%", "+", "-"]);
                 format!("{} {op} {}", self.paren(d), self.paren(d))
@@ -433,4 +456,70 @@ pub fn labelled(n: Int) -> Int {{
     }
     assert!(outcome(&on, "too_wide", &[3037000500]).is_err());
     assert!(outcome(&on, "grows", &[64]).is_err());
+}
+
+/// What the bit methods give is bounded (`n.bit_and(255)` is in [0, 255]),
+/// and a shift whose amount is known to be 0 to 63 has no check.
+#[test]
+fn bit_methods_are_bounded() {
+    let src = "
+pub fn masked(n: Int) -> Int = n.bit_and(255) + 1
+pub fn masked_shift(a: Int, n: Int) -> Int = a.shift_left(n.bit_and(63))
+pub fn shift_any(a: Int, n: Int) -> Int = a.shift_left(n)
+pub fn shift_guarded(a: Int, n: Int) -> Int = if n >= 0 && n < 64 { a.shift_right(n) } else { 0 }
+pub fn shift_wide(a: Int, n: Int) -> Int = if n >= 0 && n <= 64 { a.shift_right(n) } else { 0 }
+pub fn counts(n: Int) -> Int = n.count_ones() * 3 + n.leading_zeros() - n.trailing_zeros()
+pub fn half(n: Int) -> Int = n.shift_right_unsigned(1) + 1
+pub fn top_byte(n: Int) -> Int = n.shift_right_unsigned(56) + 1
+pub fn small(n: Int) -> Int = if n >= 0 && n < 1000 { n.shift_left(3) + 1 } else { 0 }
+pub fn big(n: Int) -> Int = if n >= 0 { n.shift_left(3) + 1 } else { 0 }
+pub fn not(n: Int) -> Int = if n < 0 { n.bit_not() - 1 } else { 0 }
+pub fn or(n: Int) -> Int = if n >= 0 && n < 16 { n.bit_or(16) * 2 } else { 0 }
+pub fn xor(a: Int, b: Int) -> Int = a.bit_xor(b) + 1
+";
+    let (on, off) = (build(src, true), build(src, false));
+    // `shift_any` and `shift_wide` may shift by more than 63; `half` of -1
+    // is MAX, and `big` and `xor` know nothing of their result.
+    let expected = [
+        "big 11:57 +",
+        "half 8:56 +",
+        "shift_any 4:44 shift_left",
+        "shift_wide 6:68 shift_right",
+        "xor 14:50 +",
+    ];
+    let mut kept = checked(&on);
+    kept.sort();
+    assert_eq!(kept, expected, "the checks kept");
+    let (on, off) = (Runner::new(&on).unwrap(), Runner::new(&off).unwrap());
+    let amounts = [-1, 0, 1, 62, 63, 64, i64::MAX];
+    for name in [
+        "masked", "counts", "half", "top_byte", "small", "big", "not", "or",
+    ] {
+        for a in EDGES {
+            assert_eq!(
+                outcome(&on, name, &[a]),
+                outcome(&off, name, &[a]),
+                "{name}({a})"
+            );
+        }
+    }
+    for name in [
+        "masked_shift",
+        "shift_any",
+        "shift_guarded",
+        "shift_wide",
+        "xor",
+    ] {
+        for a in EDGES {
+            for n in EDGES.iter().chain(&amounts) {
+                let args = [a, *n];
+                assert_eq!(
+                    outcome(&on, name, &args),
+                    outcome(&off, name, &args),
+                    "{name}{args:?}"
+                );
+            }
+        }
+    }
+    assert!(outcome(&on, "shift_wide", &[1, 64]).is_err());
 }

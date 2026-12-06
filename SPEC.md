@@ -3221,6 +3221,18 @@ covers part of one, it is named.
 - **TLS, an HTTP client and database drivers** in the host (rustls and existing crates),
   offered as builtins behind capabilities, until static linking with Rust (§10.2) can use
   the crates directly.
+- **Services, for microservices**: a call to another service as a language feature.
+  `pub service Billing { fn charge(req: Charge) -> Result[Receipt, String] requires ... }`
+  declares one; the server and the client are generated from it. A function that calls
+  it lists the service as a capability (`with billing.Billing`, §6.1), so `ayu caps`
+  shows which functions depend on which services. The wire format is HTTP and JSON,
+  compatible with Connect, on `std/http` and `ToJson` / `FromJson`; gRPC (protobuf)
+  later. The same declaration runs in one process (calls in memory, for tests and a
+  modular monolith) or across the network, without changing the code. Deadlines,
+  cancellation (§8.2) and trace context pass to the called service in headers;
+  contracts are checked on both sides, and a breaking change between the versions of
+  two services is reported before deploying (the semver check above, at the service's
+  boundary); a recording replays the calls to other services. After cancellation.
 - **Durable execution**: a function `with Durable` is a workflow that resumes after a
   crash by replaying its recorded capability calls. After the production runtime.
 - **CLI programs**: `derives Args` for command-line arguments, and `std/cli` (standard

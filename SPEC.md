@@ -917,8 +917,9 @@ Rules:
     (§13.6). The builtins beneath it, which `std/db` wraps:
     - `db_open(url, options)` gives a pool's handle and connects once, so a wrong URL or
       password fails here; the URL is never shown in an error. The options are JSON, each
-      optional: `pool_size` (10), `connect_timeout_ms` (5000), `statement_timeout_ms`
-      (30000; 0 for none) and `max_rows` (10000).
+      optional: `pool_size` (10), `connect_timeout_ms` (5000; also how long a call waits
+      for a connection of the pool), `statement_timeout_ms` (30000; 0 for none) and
+      `max_rows` (10000).
     - `db_query(handle, sql, params)` gives the rows as JSON, an array of objects keyed by
       column name, and `db_exec(handle, sql, params)` how many rows a statement changed.
       The parameters are a JSON array of tagged values (`{"null": true}`, `{"bool": b}`,
@@ -4432,6 +4433,17 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   `.statement_timeout_ms(30000)` and `.max_rows(10000)` to change them. More rows
   than that is `TooManyRows`, not a program out of memory. The URL is a
   `Secret[String]`, as `std/config` reads one.
+- **A pool does not wait without end, or fail a statement for a connection that was
+  closed.** When every connection is in use, a call waits for one for as long as the
+  connect timeout and is then `Connect("no connection of the pool came free in 5000 ms:
+  all 10 are in use")`: a task that holds every connection and asks for one more (a
+  statement on the pool inside `pool.transaction`, with a pool of one) would wait for
+  itself. A connection that the server closed while it lay idle (a failover, a restart,
+  a proxy's idle timeout) is found when the next statement is prepared on it, which
+  runs nothing: it is dropped and the statement goes to another connection, so no call
+  fails for it. A statement that may have run is never run again, since it could change
+  the rows twice: if the connection is lost while it runs, or in a transaction, the call
+  is `Connect`, and the connection is not used again.
 - **`db.ping(url)` says whether the database answers**: it connects, runs `select 1`
   and closes, with 500 ms for connecting and 500 ms for the statement, and gives
   `Result[(), db.Error]`. It is for a readiness check (`@health(ready)`, §12.9), which

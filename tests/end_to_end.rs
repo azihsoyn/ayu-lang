@@ -10024,6 +10024,85 @@ pub fn main() with Db, Stdio {{
     );
 }
 
+/// What goes wrong with a pool of connections in other languages, against a
+/// real Postgres (when `AYU_DB_TEST_URL` names one): a wait without end for
+/// a connection, and a connection the server closed given out again.
+#[test]
+fn std_db_pool_does_not_wait_without_end_or_give_out_a_dead_connection() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    // The pool whose connections another one closes, told apart by name.
+    let named = format!(
+        "{url}{}application_name=ayu_closed_under",
+        if url.contains('?') { '&' } else { '?' }
+    );
+    let src = format!(
+        r#"
+import "std/db"
+
+fn why[T](r: Result[T, db.Error]) -> String = match r {{
+  Ok(_) => "ok"
+  Err(db.Connect(m)) => "not reached: ${{m}}"
+  Err(e) => "${{e}}"
+}}
+
+fn go() -> Result[(), db.Error] with Db, Stdio {{
+  let pool = db.pool(Secret.new("{named}")).max_connections(2).connect_timeout_ms(300).open()?
+  // A task that holds every connection and asks for one more would wait
+  // for itself (Go's database/sql with SetMaxOpenConns): the wait ends.
+  let held: Result[Int, db.Error] = pool.transaction(fn(_a: db.Tx) -> Result[Int, db.Error] {{
+    pool.transaction(fn(_b: db.Tx) -> Result[Int, db.Error] {{ pool.one(t"select 1") }})
+  }})
+  print(why(held))
+  // ...and the connections come back.
+  let again: Result[Int, db.Error] = pool.transaction(fn(a: db.Tx) -> Result[Int, db.Error] {{ a.one(t"select 2") }})
+  print("${{again.ok()}}")
+  // A statement that ends its own connection (the server shutting down):
+  // the error is that statement's, and the next gets a new connection.
+  let ended: Result[Int, db.Error] = pool.run(t"select pg_terminate_backend(pg_backend_pid())")
+  print(why(ended))
+  let next: Result[Int, db.Error] = pool.one(t"select 3")
+  print("${{next.ok()}}")
+  // Connections closed while they lie idle (a failover, a proxy's idle
+  // timeout): no statement fails for it.
+  let both: Result[Int, db.Error] = pool.transaction(fn(a: db.Tx) -> Result[Int, db.Error] {{
+    let _one: Int = pool.one(t"select 1")?
+    a.one(t"select 1")
+  }})
+  print("${{both.ok()}}")
+  let other = db.pool(Secret.new("{url}")).max_connections(1).open()?
+  let closed: Int = other.one(t"select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = 'ayu_closed_under'")?
+  other.close()?
+  print("${{closed}}")
+  let first: Result[Int, db.Error] = pool.one(t"select 4")
+  let second: Result[Int, db.Error] = pool.one(t"select 5")
+  print("${{first.ok()}} ${{second.ok()}}")
+  pool.close()
+}}
+
+pub fn main() with Db, Stdio {{
+  print(why(go()))
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "not reached: no connection of the pool came free in 300 ms: all 2 are in use",
+            "Some(2)",
+            "terminating connection due to administrator command (57P01)",
+            "Some(3)",
+            "Some(1)",
+            "2",
+            "Some(4) Some(5)",
+            "ok",
+        ]
+    );
+}
+
 #[test]
 fn sql_is_made_by_a_template_only() {
     let with = |body: &str| {

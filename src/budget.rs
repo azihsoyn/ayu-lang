@@ -262,13 +262,13 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | ExprKind::Unary(_, x)
         | ExprKind::Assign(_, x)
         | ExprKind::Try(x)
-        | ExprKind::School(x) => walk(x, f),
+        | ExprKind::School(x, None) => walk(x, f),
         ExprKind::Lambda { body, .. } => walk(body, f),
         ExprKind::Apply(x, args) | ExprKind::Method(x, _, args) => {
             walk(x, f);
             args.iter().for_each(|a| walk(a, f));
         }
-        ExprKind::Binary(_, a, b) => {
+        ExprKind::Binary(_, a, b) | ExprKind::School(a, Some(b)) => {
             walk(a, f);
             walk(b, f);
         }
@@ -305,12 +305,16 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
                 walk(x, f);
             }
         }
-        ExprKind::Select { arms, default } => {
+        ExprKind::Select {
+            arms,
+            default,
+            cancelled,
+        } => {
             for arm in arms {
                 walk(&arm.chan, f);
                 walk(&arm.body, f);
             }
-            if let Some(d) = default {
+            for d in default.iter().chain(cancelled) {
                 walk(d, f);
             }
         }

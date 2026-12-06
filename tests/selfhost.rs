@@ -597,7 +597,11 @@ fn dump_expr(e: &Expr) -> String {
         ExprKind::Assign(x, value) => format!("(assign{a} {x} {})", dump_expr(value)),
         ExprKind::Hole(x) => format!("(hole{a} {x})"),
         ExprKind::Try(x) => format!("(try{a} {})", dump_expr(x)),
-        ExprKind::Select { arms, default } => {
+        ExprKind::Select {
+            arms,
+            default,
+            cancelled,
+        } => {
             let shown = list(arms, |arm| {
                 format!(
                     "(arm{} {} {} {} {})",
@@ -608,7 +612,11 @@ fn dump_expr(e: &Expr) -> String {
                     dump_expr(&arm.body)
                 )
             });
-            format!("(select{a} {shown} {})", opt(default.as_deref(), dump_expr))
+            format!(
+                "(select{a} {shown} {} {})",
+                opt(default.as_deref(), dump_expr),
+                opt(cancelled.as_deref(), dump_expr)
+            )
         }
         ExprKind::Str(s) => format!("(str{a} {})", text(s)),
         ExprKind::Template(parts) => format!("(template{a} {})", dump_exprs(parts)),
@@ -620,7 +628,11 @@ fn dump_expr(e: &Expr) -> String {
         ExprKind::Method(obj, m, args) => {
             format!("(method{a} {} {m} {})", dump_expr(obj), dump_exprs(args))
         }
-        ExprKind::School(body) => format!("(school{a} {})", dump_expr(body)),
+        ExprKind::School(body, deadline) => format!(
+            "(school{a} {} {})",
+            dump_expr(body),
+            opt(deadline.as_deref(), dump_expr)
+        ),
         ExprKind::Spawn(f, args) => format!("(spawn{a} {f} {})", dump_exprs(args)),
     }
 }
@@ -682,6 +694,16 @@ fn parser_agrees_on_edge_cases() {
         "fn f() = select {\n  v = a.recv() => v\n  b.recv() => 1, c.closed() => 2\n  else => 3\n}",
         "fn f() = select { else => 1, else => 2 }",
         "fn f() = select { v = c.closed() => 1 }",
+        "fn f() = select {\n  v = a.recv() => v\n  cancelled() => 0\n  else => 3\n}",
+        "fn f() = select { cancelled() => 1, cancelled() => 2 }",
+        "fn f() = select { v = cancelled() => 1 }",
+        "fn f() = select { cancelled(1) => 1 }",
+        "fn f() = school(deadline_ms: 5 * n) { spawn g() }",
+        "fn f() = school(deadline_ms: S { a: 1 }.a) { 1 }",
+        "fn f() = school(budget: 5) { 1 }",
+        "fn f() = school() { 1 }",
+        "fn f() = school(deadline_ms 5) { 1 }",
+        "fn f() = school(deadline_ms: 5 { 1 }",
         "fn f() = select { c.send(1) => 1 }",
         "fn f() = school { let t = spawn g() }",
         "fn f() = \"a${b}c${ \"d${e}\" }${f.g(1)}\"",

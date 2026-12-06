@@ -178,17 +178,17 @@ fn dump_expr(e: Expr) -> String {
     EAssign(x, value) => "(assign${a} ${x} ${dump_expr(value)})",
     EHole(x) => "(hole${a} ${x})",
     ETry(x) => "(try${a} ${dump_expr(x)})",
-    ESelect(arms, default) => {
+    ESelect(arms, default, cancelled) => {
       let shown = list(arms, fn(arm: SelectArm) -> String {
         "(arm${at(arm.span)} ${opt(arm.bind, plain)} ${arm.closed} ${dump_expr(arm.chan)} ${dump_expr(arm.body)})"
       })
-      "(select${a} ${shown} ${opt(default, dump_expr)})"
+      "(select${a} ${shown} ${opt(default, dump_expr)} ${opt(cancelled, dump_expr)})"
     },
     EStr(s) => "(str${a} ${text(s)})",
     ETemplate(parts) => "(template${a} ${dump_exprs(parts)})",
     ETemplateLit(pieces, holes) => "(tstring${a} ${list(pieces, text)} ${dump_exprs(holes)})",
     EMethod(obj, m, args) => "(method${a} ${dump_expr(obj)} ${m} ${dump_exprs(args)})",
-    ESchool(body) => "(school${a} ${dump_expr(body)})",
+    ESchool(body, deadline) => "(school${a} ${dump_expr(body)} ${opt(deadline, dump_expr)})",
     ESpawn(f, args) => "(spawn${a} ${f} ${dump_exprs(args)})",
   }
 }

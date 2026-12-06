@@ -1626,22 +1626,24 @@ pub fn woken_from_sleep() with Spawn, Stdio, Clock {
 fn gated(gate: Chan[Int]) -> Int with Spawn = select { v = gate.recv() => v }
 
 // The joined task goes on waiting, so the `Err` comes from the cancelled
-// task's own `join`.
-fn joiner(gate: Chan[Int]) -> Result[Int, String] with Spawn {
+// task's own `join`. The gate opens only once `join` has given its result,
+// so the joined task cannot have ended first.
+fn joiner(gate: Chan[Int], out: Chan[String]) with Spawn {
   let t = spawn gated(gate)
-  match t.join() {
-    Ok(n) => Ok(n),
-    Err(why) => Err("join: ${why}"),
-  }
+  let _ = out.send(match t.join() {
+    Ok(n) => "${n}",
+    Err(why) => "join: ${why}",
+  })
 }
 pub fn cancelled_joiner() with Spawn, Stdio, Clock {
   let gate: Chan[Int] = chan(1)
-  let t = spawn joiner(gate)
+  let out: Chan[String] = chan(1)
+  let t = spawn joiner(gate, out)
   let _ = sleep_ms(20)
   t.cancel()
-  let _ = sleep_ms(20)
+  print(out.recv().unwrap_or("?"))
   let _ = gate.send(1) // lets the joined task end
-  print(said(t.join()))
+  let _ = t.join()
 }
 
 // A cancellation reaches the tasks a task spawned. The grandchild's send
@@ -1847,6 +1849,212 @@ test "an unbuffered send nobody takes gives Err" with Spawn {
             assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
         }
     }
+}
+
+/// Stage 3 of cancellation: the `cancelled()` arm of `select`, and school
+/// deadlines.
+const CANCEL_STAGE3: &str = r#"
+// Waits in a select with a `cancelled()` arm.
+fn picker(ch: Chan[Int]) -> String with Spawn = select {
+  v = ch.recv() => "got ${v}"
+  cancelled() => "cancelled"
+}
+
+// Is cancelled before it selects: the arm is ready at once.
+fn late_picker(ch: Chan[Int]) -> String with Spawn {
+  while !cancelled() {}
+  picker(ch)
+}
+
+// A select without the arm goes on waiting in a cancelled task: it has no
+// `Err` to give.
+fn plain(ch: Chan[Int]) -> String with Spawn = select {
+  v = ch.recv() => "got ${v}"
+}
+
+pub fn select_arms() with Spawn, Stdio, Clock {
+  let ch: Chan[Int] = chan(1)
+  let t = spawn picker(ch)
+  let _ = sleep_ms(20) // long enough for it to be waiting
+  t.cancel()
+  print(t.join().unwrap_or("?"))
+
+  let u = spawn late_picker(ch)
+  u.cancel()
+  print(u.join().unwrap_or("?"))
+
+  // A ready arm is taken even in a cancelled task, as a `recv` that need
+  // not wait completes.
+  let _ = ch.send(5)
+  let v = spawn late_picker(ch)
+  v.cancel()
+  print(v.join().unwrap_or("?"))
+
+  let w = spawn plain(ch)
+  w.cancel()
+  let _ = sleep_ms(50)
+  let _ = ch.send(6) // what it waits for
+  print(w.join().unwrap_or("?"))
+}
+
+fn slow() -> Result[Int, String] with Spawn, Clock {
+  sleep_ms(60000)?
+  Ok(1)
+}
+fn fast(n: Int) -> Result[Int, String] with Spawn, Clock {
+  sleep_ms(10)?
+  Ok(n)
+}
+fn stuck(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let v = ch.recv()?
+  Ok(v)
+}
+// A loop with no wait sees its deadline through `cancelled()`.
+fn spin() -> Int with Spawn {
+  var n = 0
+  while !cancelled() { n = n + 1 }
+  7
+}
+// The tasks a task spawns have its deadline. (Its own `join` or the
+// child's `recv` gives the `Err`, whichever sees the deadline first.)
+fn parent(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let t = spawn stuck(ch)
+  let r = t.join()?
+  r
+}
+
+pub fn deadlines() with Spawn, Stdio, Clock {
+  let start = monotonic_ns()
+  let ch: Chan[Int] = chan(0)
+  let (a, b, c, d, e) = school(deadline_ms: 300) {
+    let a = spawn slow()
+    let b = spawn fast(2)
+    let c = spawn spin()
+    let d = spawn stuck(ch)
+    let e = spawn parent(ch)
+    (a.join(), b.join(), c.join(), d.join(), e.join())
+  }
+  let ms = (monotonic_ns() - start) / 1000000
+  print("${a}")
+  print("${b}")
+  print("${c}")
+  print("${d}")
+  print("${e}")
+  print(if ms >= 250 && ms < 20000 { "at the deadline" } else { "after ${ms} ms" })
+  // After the block, tasks have no deadline.
+  let f = spawn fast(3)
+  print("${f.join()}")
+}
+"#;
+
+#[test]
+fn a_cancelled_arm_is_chosen_in_a_cancelled_select() {
+    let out = run(&wasm(CANCEL_STAGE3), "select_arms", &[], false)
+        .unwrap()
+        .1
+        .output;
+    assert_eq!(out, ["cancelled", "cancelled", "got 5", "got 6"]);
+}
+
+#[test]
+fn a_school_deadline_cancels_its_slow_tasks() {
+    let out = run(&wasm(CANCEL_STAGE3), "deadlines", &[], false)
+        .unwrap()
+        .1
+        .output;
+    assert_eq!(
+        out,
+        [
+            "Ok(Err(cancelled))",
+            "Ok(Ok(2))",
+            "Ok(7)",
+            "Ok(Err(cancelled))",
+            "Ok(Err(cancelled))",
+            "at the deadline",
+            "Ok(Ok(3))",
+        ]
+    );
+}
+
+#[test]
+fn deadlines_and_the_cancelled_arm_are_deterministic_under_the_scheduler() {
+    let src = r#"
+fn picker(ch: Chan[Int]) -> String with Spawn = select {
+  v = ch.recv() => "got ${v}"
+  cancelled() => "cancelled"
+}
+fn slow() -> Result[Int, String] with Spawn, Clock {
+  sleep_ms(60000)?
+  Ok(1)
+}
+fn fast(n: Int) -> Result[Int, String] with Spawn, Clock {
+  sleep_ms(10)?
+  Ok(n)
+}
+fn stuck(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let v = ch.recv()?
+  Ok(v)
+}
+test "the cancelled arm" with Spawn {
+  let ch: Chan[Int] = chan(0)
+  let t = spawn picker(ch)
+  t.cancel()
+  assert_eq(t.join(), Ok("cancelled"))
+}
+test "a deadline cancels the slow tasks" with Spawn, Clock {
+  let ch: Chan[Int] = chan(0)
+  let (a, b, c) = school(deadline_ms: 100) {
+    let a = spawn slow()
+    let b = spawn fast(2)
+    let c = spawn stuck(ch)
+    (a.join(), b.join(), c.join())
+  }
+  assert_eq(a, Ok(Err("cancelled")))
+  assert_eq(b, Ok(Ok(2)))
+  assert_eq(c, Ok(Err("cancelled")))
+}
+test "a deadline cancels a select" with Spawn, Clock {
+  let ch: Chan[Int] = chan(0)
+  let r = school(deadline_ms: 50) {
+    let t = spawn picker(ch)
+    t.join()
+  }
+  assert_eq(r, Ok("cancelled"))
+}
+"#;
+    let wasm = ayu::compile_tests(src).unwrap();
+    let start = std::time::Instant::now();
+    for preemptions in [None, Some(2)] {
+        let results = ayu::runtime::run_tests_with(
+            &wasm,
+            "",
+            ayu::runtime::TestOptions {
+                explore: 200,
+                preemptions,
+                ..Default::default()
+            },
+        );
+        for r in results {
+            assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
+        }
+    }
+    // Time is virtual: the minute of `slow` is not waited for.
+    assert!(start.elapsed() < std::time::Duration::from_secs(60));
+}
+
+#[test]
+fn school_and_select_syntax_errors() {
+    assert!(
+        compile_err("pub fn f() with Spawn, Clock { school(budget: 5) { () } }")
+            .contains("deadline_ms")
+    );
+    assert!(
+        compile_err("pub fn f() with Spawn { school(deadline_ms: 5) { () } }").contains("Clock")
+    );
+    assert!(
+        compile_err("fn f(ch: Chan[Int]) -> Int with Spawn = select {\n  v = ch.recv() => v\n  cancelled() => 1\n  cancelled() => 2\n}")
+            .contains("at most one `cancelled()`")
+    );
 }
 
 /// Stage 2 of cancellation: a task waiting in `accept`, `read` or `write`
@@ -8115,6 +8323,57 @@ fn a_signal_shuts_a_server_down_gracefully() {
     assert!(out.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("stopped cleanly"), "{stdout}{stderr}");
     assert!(stderr.contains("SIGTERM: stopping"), "{stderr}");
+
+    // A request that does not finish within the grace period is cancelled:
+    // its wait gives `Err("cancelled")`, and the server still stops cleanly.
+    let port = 18741;
+    let stuck = dir.join("stuck.ayu");
+    std::fs::write(
+        &stuck,
+        format!(
+            "import \"std/http\"\n\
+             fn stuck(req: http.Request) -> http.Response with Clock {{\n  match sleep_ms(60000) {{\n    Ok(_) => http.text(200, \"done\\n\")\n    Err(why) => http.text(503, \"${{why}}\\n\")\n  }}\n}}\n\
+             pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, stuck) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", stuck.to_str().unwrap()])
+        .env("AYU_GRACE_MS", "500")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let mut conn = loop {
+        if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            break c;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let signalled = std::time::Instant::now();
+    kill("-TERM", child.id());
+    let mut response = String::new();
+    conn.read_to_string(&mut response).unwrap();
+    let took = signalled.elapsed();
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert!(
+        took >= std::time::Duration::from_millis(450) && took < std::time::Duration::from_secs(20),
+        "{took:?}"
+    );
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("stopped cleanly"), "{stdout}{stderr}");
+    assert!(stderr.contains("the grace period is over"), "{stderr}");
 
     let cli = dir.join("cli.ayu");
     std::fs::write(

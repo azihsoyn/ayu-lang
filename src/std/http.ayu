@@ -979,6 +979,9 @@ fn guarded[e](
   let first = spawn handled(req, handle)
   match first.try_join() {
     Ok(res) => res
+    // The server stopped waiting for it: a shutdown's grace period is over
+    // (SPEC §8.2). That is no failure of the handler's.
+    Err(_) if cancelled() => text(503, "the server is stopping\n")
     Err(why) => {
       let second = spawn handled_failure(req, why, on_failure)
       match second.try_join() {

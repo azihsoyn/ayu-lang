@@ -5382,7 +5382,34 @@ impl RcPlan {
             }
             _ => {}
         }
-        s.local_get(object).call(self.free_index());
+        if self.atomic {
+            // The allocator's lists are behind a lock.
+            s.local_get(object).call(self.free_index());
+        } else {
+            // `ayu.free`, without the call (see `free_function`): `count`
+            // is free to hold the list's head cell.
+            let cell = count;
+            s.local_get(object)
+                .i32_const(HEADER as i32)
+                .i32_sub()
+                .i32_load(mem(HDR_SIZE, 2))
+                .local_tee(cell)
+                .i32_const(1)
+                .i32_shr_u()
+                .i32_const(FREE_LISTS as i32)
+                .i32_add()
+                .i32_const(FREE_LISTS as i32)
+                .local_get(cell)
+                .i32_const(SMALL_MAX)
+                .i32_le_u()
+                .select()
+                .local_set(cell);
+            s.local_get(object)
+                .local_get(cell)
+                .i32_load(mem(0, 2))
+                .i32_store(mem(0, 2));
+            s.local_get(cell).local_get(object).i32_store(mem(0, 2));
+        }
         s.local_get(next).local_set(object);
         s.br(0);
         s.end();

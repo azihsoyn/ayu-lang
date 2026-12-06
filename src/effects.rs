@@ -21,10 +21,12 @@ pub enum Effect {
     Ffi,
     /// A web page's document: drawing it and reading the event being handled.
     Dom,
+    /// A database, through a driver in the host (`std/db`).
+    Db,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 9] = [
+    pub const ALL: [Effect; 10] = [
         Effect::Stdio,
         Effect::Fs,
         Effect::Net,
@@ -34,6 +36,7 @@ impl Effect {
         Effect::Spawn,
         Effect::Ffi,
         Effect::Dom,
+        Effect::Db,
     ];
 
     pub fn name(self) -> &'static str {
@@ -47,6 +50,7 @@ impl Effect {
             Effect::Spawn => "Spawn",
             Effect::Ffi => "Ffi",
             Effect::Dom => "Dom",
+            Effect::Db => "Db",
         }
     }
 
@@ -62,6 +66,7 @@ impl Effect {
             Effect::Spawn => "ayu:spawn",
             Effect::Ffi => "ayu:ffi",
             Effect::Dom => "ayu:dom",
+            Effect::Db => "ayu:db",
         }
     }
 

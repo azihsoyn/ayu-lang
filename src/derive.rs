@@ -783,3 +783,16 @@ fn internal(at: Span, src: &str, e: CompileError) -> CompileError {
         format!("internal error deriving: {} in\n{src}", e.message),
     )
 }
+
+/// The names of a struct's fields in its JSON, in the fields' order: what
+/// `derives Json` reads and writes them as.
+pub fn json_keys(s: &StructDecl) -> Result<Vec<String>, CompileError> {
+    json_names(
+        s.fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.attrs.as_slice())),
+        "a field",
+        "fields",
+        json_rule(&s.attrs)?,
+    )
+}

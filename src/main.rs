@@ -30,11 +30,14 @@ usage:
                                                 (run the program's `test` blocks;
                                                  --systematic runs every thread schedule
                                                  with at most K preemptions, 2 by default)
-  ayu check <program> [--json] [--verify] [--coverage]
+  ayu check <program> [--json] [--verify] [--coverage] [--db [<url>]]
                                                 (type-check, and report typed holes;
                                                  --verify proves contracts with Z3;
                                                  --coverage finds contracts that leave
-                                                 a function's result open)
+                                                 a function's result open;
+                                                 --db checks the SQL of std/db against the
+                                                 database at <url>, or at DATABASE_URL,
+                                                 without running it)
   ayu diff <old-rev> [<new-rev>] [<program>] [--json] [--all]
                                                 (how each function's behavior changed since a
                                                  git revision, proved with Z3; the new version
@@ -303,14 +306,21 @@ fn real_main() -> Result<()> {
             let mut json = false;
             let mut verify = false;
             let mut coverage = false;
+            // `--db`, and the URL after it if one is given.
+            let mut db: Option<Option<String>> = None;
             let mut inputs = Vec::new();
-            for a in &args[1..] {
+            let mut rest = args[1..].iter().peekable();
+            while let Some(a) = rest.next() {
                 match a.as_str() {
                     "--json" => json = true,
                     "--verify" => verify = true,
                     "--coverage" => coverage = true,
+                    "--db" => db = Some(rest.next_if(|u| u.contains("://")).cloned()),
                     _ => inputs.push(a),
                 }
+            }
+            if db.is_some() && json {
+                bail!("--db does not go with --json yet\n{USAGE}");
             }
             let [input] = inputs[..] else {
                 bail!("{USAGE}")
@@ -361,6 +371,41 @@ fn real_main() -> Result<()> {
             if coverage {
                 let covered = ayu::verify::coverage(&program).map_err(|e| anyhow::anyhow!(e))?;
                 report_coverage(&files, &covered);
+            }
+            if let Some(url) = db {
+                let url = match url {
+                    Some(url) => url,
+                    None => std::env::var("DATABASE_URL").map_err(|_| {
+                        anyhow::anyhow!(
+                            "--db needs a database: give its URL after --db, or set DATABASE_URL"
+                        )
+                    })?,
+                };
+                let mut again = Vec::new();
+                let ast = ayu::package::load(Path::new(input), &mut again)
+                    .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&again, &e)))?;
+                let report = ayu::dbcheck::check(&program, &ast, &url)
+                    .map_err(|e| anyhow::anyhow!("--db: the database was not reached: {e}"))?;
+                for f in &report.findings {
+                    let e = ayu::error::CompileError::new(f.span, f.message.as_str());
+                    eprintln!("error: {}", ayu::package::describe(&files, &e));
+                }
+                println!(
+                    "{input}: {} statement(s) checked against the database{}",
+                    report.checked,
+                    match report.skipped {
+                        0 => String::new(),
+                        n => format!(
+                            ", {n} not checked (not one literal where it is run: it has SQL or a name in a hole, or is made elsewhere)"
+                        ),
+                    }
+                );
+                if !report.findings.is_empty() {
+                    bail!(
+                        "{} problem(s) between the statements and the database",
+                        report.findings.len()
+                    );
+                }
             }
             if program.holes.is_empty() {
                 println!("{input}: ok");

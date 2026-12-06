@@ -12,6 +12,8 @@ pub mod caps;
 pub mod codegen;
 #[cfg(feature = "runner")]
 pub mod db;
+#[cfg(feature = "runner")]
+pub mod dbcheck;
 pub mod derive;
 pub mod diff;
 pub mod effects;

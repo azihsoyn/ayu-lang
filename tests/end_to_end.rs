@@ -8563,3 +8563,100 @@ fn sql_is_made_by_a_template_only() {
     let e = compile_err(&with("let q = db.Sql { pieces: [input], parts: Nil }"));
     assert!(e.contains("opaque"), "{e}");
 }
+
+/// `ayu check --db`: the statements of `std/db` against a real Postgres
+/// (`AYU_DB_TEST_URL`), without running them.
+#[test]
+fn check_db_compares_statements_with_the_database() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let table = |sql: &str| {
+        let src = format!(
+            "fn go() -> Int with Db {{\n  let pool = db_open(\"{url}\", \"\")\n  let done = db_exec(pool, \"{sql}\", \"\")\n  let _ = db_close(pool)\n  done\n}}\npub fn main() with Db, Stdio {{ print(go()) }}\n"
+        );
+        assert_eq!(printed(&src)[0].to_string(), "0", "{sql}");
+    };
+    table("drop table if exists ayu_check_db");
+    table(
+        "create table ayu_check_db (id bigserial primary key, email text not null, plan text not null, note text, balance numeric(10, 2) not null default 0, tags text[] not null default '{}', active bool not null default true, ref uuid)",
+    );
+    let dir = std::env::temp_dir().join(format!("ayu-check-db-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let types = "import \"std/db\"\nimport \"std/json\"\n\n\
+        struct Customer derives FromJson {\n  id: Int\n  email: PII[String]\n  plan: String\n  note: Option[String]\n}\n\n\
+        struct Wrong derives FromJson {\n  id: String\n  note: String\n  balance: Float\n  missing: Bool\n}\n\n\
+        @json(names: \"camelCase\")\nstruct Renamed derives FromJson {\n  is_active: Bool\n}\n\n";
+    let check = |name: &str, body: &str| {
+        let file = dir.join(name);
+        std::fs::write(
+            &file,
+            format!(
+                "{types}fn go(pool: db.Pool, id: Int, ids: List[Int], plan: String) -> Result[(), db.Error] with Db {{\n{body}  Ok(())\n}}\n\npub fn main() {{}}\n"
+            ),
+        )
+        .unwrap();
+        ayu_cli(&["check", file.to_str().unwrap(), "--db", &url])
+    };
+    // What fits: columns by name (and by the name JSON gives a field), one
+    // column as a value, parameters as the columns need them.
+    let (ok, out, err) = check(
+        "fits.ayu",
+        "  let a: Option[Customer] = pool.maybe(t\"select id, email, plan, note from ayu_check_db where id = ${id}\")?\n\
+         \x20 let b: List[Customer] = pool.rows(t\"select * from ayu_check_db where id = any(${ids}) and plan = ${plan}\")?\n\
+         \x20 let c: Int = pool.one(t\"select count(*) from ayu_check_db\")?\n\
+         \x20 let d: Int = pool.one(t\"insert into ayu_check_db (email, plan) values (${PII.new(\"a\")}, ${plan}) returning id\")?\n\
+         \x20 let e: String = pool.one(t\"select coalesce(note, '') from ayu_check_db where ref = ${\"0000\"}\")?\n\
+         \x20 let f: List[Renamed] = pool.rows(t\"select active as \\\"isActive\\\" from ayu_check_db\")?\n\
+         \x20 let g = pool.run(t\"update ayu_check_db set balance = ${10}, active = ${true} where id = ${id}\")?\n\
+         \x20 let only: db.Sql = t\" where active\"\n\
+         \x20 let h: List[Int] = pool.rows(t\"select id from ayu_check_db${only}\")?\n\
+         \x20 let i: List[Int] = pool.rows(t\"select id from ayu_check_db order by ${db.ident(plan)}\")?\n",
+    );
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("7 statement(s) checked against the database, 2 not checked"),
+        "{out}"
+    );
+    // What does not: each is reported at its literal.
+    let (ok, _, err) = check(
+        "refused.ayu",
+        "  let a: List[Customer] = pool.rows(t\"select id, email, plan, note from ayu_check_dbs\")?\n\
+         \x20 let b: List[Customer] = pool.rows(t\"select id, emial, plan, note from ayu_check_db\")?\n\
+         \x20 let c: List[Wrong] = pool.rows(t\"select id, note, balance from ayu_check_db\")?\n\
+         \x20 let d: Int = pool.one(t\"select id, plan from ayu_check_db\")?\n\
+         \x20 let e = pool.run(t\"update ayu_check_db set active = ${id} where tags = ${plan}\")?\n\
+         \x20 let f = pool.run(t\"selec 1\")?\n\
+         \x20 let g: List[Customer] = pool.rows(t\"select c.id, d.id, c.email, c.plan, c.note from ayu_check_db c join ayu_check_db d on true\")?\n",
+    );
+    assert!(!ok, "{err}");
+    for expected in [
+        ":24:37: relation \"ayu_check_dbs\" does not exist",
+        ":25:37: column \"emial\" does not exist",
+        ":26:34: the column `id` is `int8`, which a row gives as an Int, and it is read as a String",
+        ":26:34: the column `note` may be null, and what reads it is not an `Option`",
+        ":26:34: the column `balance` is `numeric`, which a row gives as text, and it is read as a Float",
+        ":26:34: no column is named `missing`, which the rows are read with: the statement gives id, note, balance",
+        ":27:25: the statement gives 2 columns, and the rows are read as one value",
+        ":28:20: parameter $1 is `bool` in the database, and its hole gives an Int",
+        ":28:20: parameter $2 is `text[]` in the database, and its hole gives a String",
+        ":29:20: syntax error at or near \"selec\"",
+        ":30:37: two columns are named `id`",
+        "11 problem(s) between the statements and the database",
+    ] {
+        assert!(err.contains(expected), "missing `{expected}` in:\n{err}");
+    }
+    // Without a database to reach, it says so, and not the URL.
+    let (ok, _, err) = ayu_cli(&[
+        "check",
+        dir.join("fits.ayu").to_str().unwrap(),
+        "--db",
+        "postgres://ayu:hunter2@127.0.0.1:1/none",
+    ]);
+    assert!(
+        !ok && err.contains("the database was not reached") && !err.contains("hunter2"),
+        "{err}"
+    );
+    table("drop table ayu_check_db");
+}

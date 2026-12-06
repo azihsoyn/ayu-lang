@@ -2315,6 +2315,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or `s = s + ...` on a `String` | |
   | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
   | L0009 | `unsafe-sql` | SQL made from text (`std/db`, §13.6): each call of `db.unsafe_sql`, which stays only with an `@allow(unsafe_sql)` that says where the text comes from | |
+  | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
@@ -2322,6 +2323,24 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   `unused-capability` is the least-privilege rule: a function should ask only for what it
   needs, so that `ayu caps` and dependency budgets (§13.2) stay tight. Fixing one function
   can let its callers drop the capability too; `--fix` repeats until nothing changes.
+- **`unread-field`** is for a field that was added and not followed. A derived struct
+  (§4) gets a field when its source does (`struct Patch = User omit(id) partial`), and a
+  function that takes a `Patch` apart field by field (to make the `set` of an `update`,
+  §13.6) goes on compiling without it: what the caller put in the field is dropped, and
+  nothing else says so. The same finding on a struct read from JSON or from a row is
+  data that is taken in and not used, which is best not taken in.
+  - A read is `x.field` anywhere in the program, its tests and its packages, and in what
+    a `derives` writes: `Show`, `Eq`, `Ord`, `Hash` and `ToJson` read every field, so a
+    struct that derives one of them is never reported; `FromJson` reads none. A derived
+    struct's `from` reads its source's fields only if the program calls it.
+  - It is reported at the field, or at the struct when the struct is derived and the
+    field is written in its source (one finding for the struct, naming each).
+  - Left alone: a `pub` struct (another package may read it), a struct of another
+    package, and a field whose name starts with `_`. `@allow` goes before a function, so
+    this rule is turned off only for the whole project, in `ayu.toml`.
+  - It says that no code reads the field, not that every function that should read it
+    does: a field read in one place and forgotten in another is not found. *(later)* A
+    pattern that takes a struct apart and must name each field, which is.
 - **Performance rules** read cost from what the compiler already knows, without running
   the program. Capabilities say which calls reach the network: `n-plus-one` reports a
   call to a function that needs `Net` in the body of a `for` over a list, an array, a
@@ -3545,6 +3564,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
       A column added to `Customer` is a field of `New` and of `Patch`. The statements
       are still the program's: nothing writes `insert` or `set` from a struct's
       fields, and a field of `Patch` that `changes` does not read is not set.
+      `ayu lint` reports a field of `Patch` that nothing reads (`unread-field`, §12.3).
   - **`db.all_of(conditions)`** and **`db.any_of(conditions)`** are the conditions of
     a `where` that are there or not: `(a) and (b)`, `(a) or (b)`. A condition that is
     no SQL (`t""`) is not there, which is how a search leaves a filter out; with none

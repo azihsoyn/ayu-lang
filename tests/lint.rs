@@ -284,6 +284,96 @@ fn sql_made_from_text() {
 }
 
 #[test]
+fn fields_that_nothing_reads() {
+    let dir = project(
+        "unread-field",
+        "\
+import \"std/json\"
+
+struct User derives FromJson {
+  id: Int
+  email: String
+  plan: String
+  note: Option[String]
+}
+
+struct Patch = User omit(id) partial
+
+struct Card = User pick(id, plan)
+
+struct Seen = User pick(id, plan)
+
+struct Shown derives Show {
+  a: Int
+}
+
+struct Page[T] {
+  items: List[T]
+  total: Int
+  _later: Int
+}
+
+pub struct Open {
+  a: Int
+}
+
+fn changes(p: Patch) -> Int = p.plan.unwrap_or(\"\").len() + p.email.unwrap_or(\"\").len()
+
+pub fn main() with Stdio {
+  let user: Result[User, json.Error] = json.read(\"{}\")
+  match user {
+    Ok(u) => print(\"${Seen.from(u).plan}\")
+    Err(_) => {}
+  }
+  let page = Page { items: [1], total: 1, _later: 0 }
+  print(\"${page.items.len()} ${Shown { a: 1 }} ${Open { a: 1 }.a}\")
+  print(\"${changes(Patch { email: None, plan: None, note: None })}\")
+}
+",
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    let said: Vec<(usize, usize, &str)> = findings
+        .iter()
+        .map(|f| (f.span.line, f.span.col, f.message.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            // `Seen.from(u)` is called, so it reads `id` and `plan`;
+            // `Patch.from` and `Card.from` are not, and `derives
+            // FromJson` reads nothing.
+            (5, 3, "field 'email' of 'User' is never read"),
+            (7, 3, "field 'note' of 'User' is never read"),
+            (
+                10,
+                1,
+                "field 'note' of 'Patch' is never read: it comes from the struct this one is derived from"
+            ),
+            (
+                12,
+                1,
+                "fields 'id', 'plan' of 'Card' are never read: they come from the struct this one is derived from"
+            ),
+            (
+                14,
+                1,
+                "field 'id' of 'Seen' is never read: it comes from the struct this one is derived from"
+            ),
+            (22, 3, "field 'total' of 'Page' is never read"),
+        ]
+    );
+    assert!(findings.iter().all(|f| f.rule.name == "unread_field"));
+    // The project turns it off.
+    let dir = project(
+        "unread-field-off",
+        "struct P {\n  a: Int\n  b: Int\n}\n\npub fn main() with Stdio {\n  print(\"${P { a: 1, b: 2 }.a}\")\n}\n",
+        Some("[lint]\nunread_field = \"allow\"\n"),
+    );
+    assert_eq!(found(&dir), []);
+}
+
+#[test]
 fn a_body_for_a_status_that_has_none() {
     let dir = project(
         "http-no-body",

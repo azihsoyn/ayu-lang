@@ -11,6 +11,7 @@
 //! | L0007 | quadratic-loop    | linear work repeated in a loop                |                     |
 //! | L0008 | http-no-body      | a body for a status that HTTP gives none      |                     |
 //! | L0009 | unsafe-sql        | SQL made from text, around the template       |                     |
+//! | L0010 | unread-field      | a struct's field that nothing reads           |                     |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -20,6 +21,9 @@
 //! rule's level: `unused_variable = "allow" | "warn" | "deny"`. Every rule
 //! warns by default; `deny` makes `ayu lint` fail.
 //!
+//! `unread-field` is of a struct and not of a function, so it is turned off
+//! only in `ayu.toml`.
+//!
 //! Only the main package's files are linted, not its dependencies or the
 //! prelude. A generic function is linted through its instances, so one that
 //! is never used is not linted at all.
@@ -27,11 +31,12 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::ast::BinOp;
+use crate::ast::{BinOp, Item};
 use crate::effects::Effect;
 use crate::error::Span;
+use crate::typeck::AdtKind;
 use crate::typeck::{Callee, TExpr, TExprKind, TFunc, TProgram, for_each_child_ref};
-use crate::types::Types;
+use crate::types::{TyKind, Types};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -84,7 +89,11 @@ pub const UNSAFE_SQL: Rule = Rule {
     code: "L0009",
     name: "unsafe_sql",
 };
-pub const RULES: [Rule; 9] = [
+pub const UNREAD_FIELD: Rule = Rule {
+    code: "L0010",
+    name: "unread_field",
+};
+pub const RULES: [Rule; 10] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -94,6 +103,7 @@ pub const RULES: [Rule; 9] = [
     QUADRATIC_LOOP,
     HTTP_NO_BODY,
     UNSAFE_SQL,
+    UNREAD_FIELD,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -169,6 +179,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
     }
     let mut out = Vec::new();
     cx.unused_functions(&mut out);
+    cx.unread_fields(path, &mut out)?;
     for f in &prog.funcs {
         if f.prelude || !sources.contains_key(&(f.span.file as usize)) {
             continue;
@@ -639,6 +650,147 @@ impl Cx<'_> {
     }
 
     /// Private functions that no other function calls.
+    /// Fields of the main package's structs that nothing reads: no `x.field`
+    /// in the program, its tests or its packages, and no code a `derives`
+    /// writes (`Show`, `Eq`, `ToJson` read every field; `FromJson` reads
+    /// none). A value is put in such a field and goes nowhere: a field a
+    /// derived struct got from its source, which the function that takes
+    /// the struct apart was not told of.
+    fn unread_fields(&self, path: &Path, out: &mut Vec<Finding>) -> Result<(), String> {
+        // Where each struct is declared. The files load in the same order
+        // as they did for the typed program, so the spans name the same.
+        let mut files = Vec::new();
+        let ast = crate::package::load(path, &mut files)
+            .map_err(|e| crate::package::describe(&files, &e))?;
+        // A derived struct's fields are written in its source (`struct Patch =
+        // User omit(id)`), and the parser's tree has them filled in already.
+        let is_derived = |decl: &crate::ast::StructDecl| {
+            self.source(decl.span)
+                .and_then(|src| {
+                    let at = find_name(src, offset(src, decl.span)?, &decl.name)?;
+                    let rest = src[at + decl.name.len()..].lines().next()?;
+                    let rest = match rest.trim_start().strip_prefix('[') {
+                        Some(generics) => generics.split_once(']')?.1,
+                        None => rest,
+                    };
+                    Some(rest.trim_start().starts_with('='))
+                })
+                .unwrap_or(false)
+        };
+        // What the compiler writes and nothing calls does not read a field:
+        // the function a `derives FromJson` names the type with (`shape`),
+        // and a derived struct's `from` when the program never narrows to it.
+        let mut called = HashSet::new();
+        for f in &self.prog.funcs {
+            each(&f.body, &mut |e| {
+                if let TExprKind::Call(Callee::Func(g), _) = &e.kind {
+                    called.insert(*g);
+                }
+            });
+        }
+        let narrowing: HashSet<String> = ast
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Struct(decl) if is_derived(decl) => Some(format!("{}.from", decl.name)),
+                _ => None,
+            })
+            .collect();
+        // (struct, field index) of each read.
+        let mut read = HashSet::new();
+        for (fi, f) in self.prog.funcs.iter().enumerate() {
+            if base(&f.name).contains(".shape")
+                || narrowing.contains(base(&f.name)) && !called.contains(&fi)
+            {
+                continue;
+            }
+            let bodies = std::iter::once(&f.body)
+                .chain(f.requires.iter().chain(&f.ensures).map(|(_, c)| c))
+                .chain(&f.trusted);
+            for body in bodies {
+                each(body, &mut |e| {
+                    if let TExprKind::Load { obj, offset } = &e.kind
+                        && let TyKind::Adt(adt, _) = self.prog.types.kind(obj.ty)
+                    {
+                        read.insert((*adt, (*offset / crate::typeck::SLOT) as usize));
+                    }
+                });
+            }
+        }
+        for item in &ast.items {
+            let Item::Struct(decl) = item else { continue };
+            // Another package may read a `pub` struct's fields.
+            if decl.public
+                || !decl.package.is_empty()
+                || !self.sources.contains_key(&(decl.span.file as usize))
+            {
+                continue;
+            }
+            let Some((adt, fields)) = self.prog.adts.iter().enumerate().find_map(|(i, a)| match &a
+                .kind
+            {
+                AdtKind::Struct { fields } if a.name == decl.name => Some((i, fields)),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let unread: Vec<&str> = fields
+                .iter()
+                .enumerate()
+                .filter(|(i, (name, _))| !name.starts_with('_') && !read.contains(&(adt, *i)))
+                .map(|(_, (name, _))| name.as_str())
+                .collect();
+            // A derived struct's fields are not written in it, so they
+            // are one finding, at the struct.
+            let found: Vec<(Span, String)> = if is_derived(decl) {
+                let message = match unread.as_slice() {
+                    [] => None,
+                    [name] => Some(format!(
+                        "field '{name}' of '{}' is never read: it comes from the struct this one is derived from",
+                        decl.name
+                    )),
+                    names => Some(format!(
+                        "fields '{}' of '{}' are never read: they come from the struct this one is derived from",
+                        names.join("', '"),
+                        decl.name
+                    )),
+                };
+                message.map(|m| (decl.span, m)).into_iter().collect()
+            } else {
+                unread
+                    .iter()
+                    .map(|name| {
+                        let span = decl
+                            .fields
+                            .iter()
+                            .find(|f| f.name == *name)
+                            .map_or(decl.span, |f| f.span);
+                        (
+                            span,
+                            format!("field '{name}' of '{}' is never read", decl.name),
+                        )
+                    })
+                    .collect()
+            };
+            for (span, message) in found {
+                out.push(Finding {
+                    rule: UNREAD_FIELD,
+                    level: self
+                        .levels
+                        .get(UNREAD_FIELD.name)
+                        .copied()
+                        .unwrap_or(Level::Warn),
+                    file: self.files[span.file as usize].clone(),
+                    span,
+                    message,
+                    fix: None,
+                    watch: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn unused_functions(&self, out: &mut Vec<Finding>) {
         let mut called = BTreeSet::new();
         for (fi, f) in self.prog.funcs.iter().enumerate() {

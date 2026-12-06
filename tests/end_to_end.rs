@@ -3150,6 +3150,37 @@ pub fn main() with Stdio {
         ]
     );
     assert_eq!(call(src, "agree", &[]), Some(17 * 17));
+    // The comparison reads its strings where they are: `compare` borrows
+    // both, so a lookup in a map adds no reference to a key.
+    let typed = ayu::check(src).unwrap();
+    let compare = typed
+        .funcs
+        .iter()
+        .find(|f| f.name == "String.compare")
+        .unwrap();
+    assert_eq!(compare.borrowed, [true, true]);
+    // Strings that are compared and then dropped, and ones that are kept:
+    // memory does not grow with the number of rounds.
+    let churn = r#"
+pub fn churn(rounds: Int) -> Int {
+  var m: Map[String, Int] = Map.new()
+  var total = 0
+  var i = 0
+  while i < rounds {
+    let key = "k${i % 40}"
+    m = m.insert(key, m.get_or(key, 0) + 1)
+    if "k${i % 7}" < key { total = total + 1 }
+    total = total + key.compare("k${i % 3}") + "a${i}".compare("a${i}")
+    i = i + 1
+  }
+  total + m.len()
+}
+"#;
+    let wasm = wasm(churn);
+    let (small, pages_small) = run_and_measure(&wasm, "churn", 100);
+    let (large, pages_large) = run_and_measure(&wasm, "churn", 20_000);
+    assert!(small > 0 && large > small);
+    assert_eq!(pages_small, pages_large);
 }
 
 #[test]

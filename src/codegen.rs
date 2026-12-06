@@ -94,7 +94,7 @@ const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 13] = [
+const STR_HELPERS: [&str; 14] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -108,6 +108,7 @@ const STR_HELPERS: [&str; 13] = [
     "ayu.str_byte",
     "ayu.char_to_str",
     "ayu.str_compare",
+    "ayu.str_compare_borrowed",
 ];
 const STR_CONCAT: u32 = 0;
 const STR_EQ: u32 = 1;
@@ -691,6 +692,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::STRING, Types::INT], Types::INT),
             add_type(&mut types, &[Types::CHAR], Types::STRING),
             add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
+            add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let slice = str_base + str_op_index(StrOp::Slice);
@@ -708,6 +710,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             str_byte_function(drop_str),
             char_to_str_function(alloc_index),
             str_compare_function(drop_str),
+            str_compare_function(None),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -3129,6 +3132,17 @@ impl Ctx<'_> {
                     s.local_get(self.local(*tmp));
                     self.drop_value(s, callee.ty);
                 }
+            }
+            // Two strings in variables are compared where they are: no
+            // reference is added, and the helper drops none.
+            TExprKind::StrOp(StrOp::Compare, args) if crate::perceus::compares_borrowed(args) => {
+                for a in args {
+                    let TExprKind::Local(i) = a.kind else {
+                        unreachable!("a variable")
+                    };
+                    s.local_get(self.local(i));
+                }
+                s.call(self.str_base + str_op_index(StrOp::Compare) + 1);
             }
             TExprKind::StrOp(op, args) => {
                 for a in args {

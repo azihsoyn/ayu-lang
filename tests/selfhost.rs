@@ -211,6 +211,8 @@ fn lexer_agrees_on_edge_cases() {
         // numbers
         "1_000 0 9223372036854775807 9223372036854775808 5.to_string() 1.5 1_0.2_5 6.02e23 1e9 2E-3 1e+5 3e 4e+",
         "1e308 1e309 0.0001e312 1e-400 00012.5e305 0.0",
+        // template literals: `t` right before `"`, else a name
+        "t\"a ${b} c\" t\"\" t \"x\" t+1 at\"y\" t\"\\${x}\"",
         // characters
         "'a' '鮎' '🐟' '\\n' '\\t' '\\r' '\\0' '\\\\' '\\'' '\\\"' '\\u{1F41F}' '\\u{+41}'",
         "'\\u{D800}'",
@@ -610,6 +612,11 @@ fn dump_expr(e: &Expr) -> String {
         }
         ExprKind::Str(s) => format!("(str{a} {})", text(s)),
         ExprKind::Template(parts) => format!("(template{a} {})", dump_exprs(parts)),
+        ExprKind::TemplateLit(pieces, holes) => format!(
+            "(tstring{a} {} {})",
+            list(pieces, |p| text(p)),
+            dump_exprs(holes)
+        ),
         ExprKind::Method(obj, m, args) => {
             format!("(method{a} {} {m} {})", dump_expr(obj), dump_exprs(args))
         }
@@ -641,6 +648,8 @@ fn parser_agrees_on_edge_cases() {
         "capability lower",
         "pub capability",
         // expressions
+        "fn f() = t\"select ${a} and ${t\"b ${c}\"}\" + t\"\" + t\"d\" + t(t)",
+        "fn f() = t\"a ${b\"",
         "fn f() = a |> g(1) |> h |> Some |> (fn(x) { x })(2)",
         "fn f() = 1..n + 1..=m",
         "fn f() = -a * !b + c % d / e - f == g != h < i <= j > k >= l && m || n",

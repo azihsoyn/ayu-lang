@@ -186,6 +186,7 @@ fn dump_expr(e: Expr) -> String {
     },
     EStr(s) => "(str${a} ${text(s)})",
     ETemplate(parts) => "(template${a} ${dump_exprs(parts)})",
+    ETemplateLit(pieces, holes) => "(tstring${a} ${list(pieces, text)} ${dump_exprs(holes)})",
     EMethod(obj, m, args) => "(method${a} ${dump_expr(obj)} ${m} ${dump_exprs(args)})",
     ESchool(body) => "(school${a} ${dump_expr(body)})",
     ESpawn(f, args) => "(spawn${a} ${f} ${dump_exprs(args)})",

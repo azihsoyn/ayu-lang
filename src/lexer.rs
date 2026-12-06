@@ -50,6 +50,9 @@ pub enum Tok {
     StrStart(String),
     StrMid(String),
     StrEnd(String),
+    /// `t` right before `"`: the string that follows is a template literal,
+    /// `t"select ${x}"` (SPEC §5). Elsewhere `t` is a name.
+    TemplateMark,
     True,
     False,
     Struct,
@@ -373,6 +376,7 @@ pub fn lex_file(src: &str, file: u32) -> Result<Vec<Token>, CompileError> {
             let word = &src[start..i];
             col += i - start;
             let tok = match word {
+                "t" if bytes.get(i) == Some(&b'"') => Tok::TemplateMark,
                 "fn" => Tok::Fn,
                 "pub" => Tok::Pub,
                 "let" => Tok::Let,

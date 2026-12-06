@@ -185,6 +185,8 @@ fn describe(t: lexer.Tok) -> String = match t {
   // `fn` is `Fn`, and so on; `_` is `Underscore`.
   lexer.Keyword(k) => if k == "_" {
     "Underscore"
+  } else if k == "t" {
+    "TemplateMark"
   } else {
     let b = k.to_bytes()
     b.set(0, b.at(0) - 32).decode_utf8().unwrap_or(k)
@@ -1697,6 +1699,10 @@ fn primary(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
       done(kind, j)
     },
     lexer.Hole(name) => done(EHole(name), i + 1),
+    lexer.Keyword(k) if k == "t" => {
+      let (kind, j) = template_lit(c, i + 1)?
+      done(kind, j)
+    },
     lexer.Keyword(k) => keyword_expr(c, i, k, ns),
     lexer.Punct(p) => if p == "(" {
       paren(c, i)
@@ -1856,6 +1862,38 @@ fn template(c: Cx, i: Int, first: String) -> Result[(ExprKind, Int), ParseError]
     }
   }
   Ok((ETemplate(parts.to_list()), j))
+}
+
+// `t"a${x}b"`, at the string after the `t`: the text around the holes, and
+// the holes.
+fn template_lit(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
+  var pieces: Array[String] = Array.new()
+  var holes: Array[Expr] = Array.new()
+  var j = i + 1
+  match tok(c, i) {
+    lexer.Text(text) => {
+      pieces = pieces.push(text)
+    },
+    lexer.TextStart(text) => {
+      pieces = pieces.push(text)
+      while true {
+        let (e, k) = expr(c, j, false)?
+        holes = holes.push(e)
+        j = k + 1
+        let (text, last) = match tok(c, k) {
+          lexer.TextMid(text) => (text, false),
+          lexer.TextEnd(text) => (text, true),
+          _ => return fail(span(c, k), "expected '}' to end the interpolated expression"),
+        }
+        pieces = pieces.push(text)
+        if last {
+          break
+        }
+      }
+    },
+    _ => return unexpected(c, i, "a string after `t`"),
+  }
+  Ok((ETemplateLit(pieces.to_list(), holes.to_list()), j))
 }
 
 // `()`, `(e)` or a tuple, at the `(`.

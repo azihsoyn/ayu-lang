@@ -143,8 +143,10 @@ struct Unit {
 }
 
 fn units(tokens: &[Token]) -> Vec<Unit> {
-    let mut out = Vec::new();
+    let mut out: Vec<Unit> = Vec::new();
     let mut i = 0;
+    // The `t` of a template literal, `t"..."`, is one unit with its string.
+    let mut mark: Option<usize> = None;
     while i < tokens.len() {
         let t = &tokens[i];
         // Statement ends the lexer inserted at line ends are not text.
@@ -152,6 +154,12 @@ fn units(tokens: &[Token]) -> Vec<Unit> {
             i += 1;
             continue;
         }
+        if t.tok == Tok::TemplateMark {
+            mark = Some(t.start);
+            i += 1;
+            continue;
+        }
+        let start = mark.take().unwrap_or(t.start);
         if let Tok::StrStart(_) = t.tok {
             let mut depth = 0;
             let mut j = i;
@@ -168,7 +176,7 @@ fn units(tokens: &[Token]) -> Vec<Unit> {
             }
             out.push(Unit {
                 tok: Tok::Str(String::new()),
-                start: t.start,
+                start,
                 end: tokens[j].end,
             });
             i = j + 1;
@@ -176,7 +184,7 @@ fn units(tokens: &[Token]) -> Vec<Unit> {
         }
         out.push(Unit {
             tok: t.tok.clone(),
-            start: t.start,
+            start,
             end: t.end,
         });
         i += 1;

@@ -552,7 +552,9 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
           i = i + 1
         }
         let word = src.slice(start, i)
-        tok = if keyword(word) {
+        // `t` right before `"` starts a template literal, `t"..."`; it is
+        // shown as `kw t`. Elsewhere `t` is a name.
+        tok = if keyword(word) || (word == "t" && at(b, i) == code('"')) {
           Keyword(word)
         } else if is_upper(c) {
           Upper(word)
@@ -682,6 +684,14 @@ test "interpolation" {
     Err(_) => Nil,
   }
   assert_eq(toks.join(" "), "str_start a lower b str_mid c lower d str_end  punct ; eof")
+}
+
+test "template literals" {
+  let toks = match lex("t\"a\${b}\" t + t") {
+    Ok(ts) => ts.to_list().map(fn(t: Token) -> String { show(t.tok) }),
+    Err(_) => Nil,
+  }
+  assert_eq(toks.join(" "), "kw t str_start a lower b str_end  lower t punct + lower t punct ; eof")
 }
 
 test "errors" {

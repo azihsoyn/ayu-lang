@@ -69,6 +69,8 @@ toolchain command is `ayu`.
     text (`"$5"`, `"{\"a\": 1}"`), and `\${` writes `${` itself. There is no `$name`
     shorthand and no format mini-language; formatting is a method call, as in
     `"${x.fixed(2)}"`.
+  - template literals: `t"select ${id}"`, a string right after a `t`; not a String
+    (§4, template literals)
   - unit: `()`
 
 ## 4. Types
@@ -267,22 +269,22 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   type's: a method of `trait Hole[P]` has the type parameters `Self` and `P`.
 
   ```
-  trait Hole[P] { fn hole(self) -> P }
-  trait Template[P] { fn from_template(pieces: List[String], parts: List[P]) -> Self }
+  trait Hole[P] { fn hole(self) -> P }            // the prelude's (template literals, below)
+  trait Make[P] { fn make(pieces: List[String], parts: List[P]) -> Self }
 
   impl Hole[Part] for Int { fn hole(self) -> Part = ... }
   impl Hole[Html] for Int { fn hole(self) -> Html = ... }   // the same type again
   impl[T: Show] Hole[Text] for List[T] { ... }
 
   fn part[H: Hole[Part]](x: H) -> Part = x.hole()
-  fn render[T: Template[P], P, H: Hole[P]](pieces: List[String], xs: List[H]) -> T =
-    T.from_template(pieces, xs.map(fn(x: H) -> P { x.hole() }))
+  fn render[T: Make[P], P, H: Hole[P]](pieces: List[String], xs: List[H]) -> T =
+    T.make(pieces, xs.map(fn(x: H) -> P { x.hole() }))
   ```
 
   - A bound or an impl gives the trait its arguments, as many as it has parameters:
     `[H: Hole[Part]]`, `[T: Hole[P] + Show, P]`, `pkg.Hole[pkg.Part]`. A type parameter
     that only a bound mentions (`P` above) is decided by it: `render(pieces, [1, 2])`
-    where a `Sql` is expected is `T = Sql`, and `P` is what `impl Template[...] for Sql`
+    where a `Sql` is expected is `T = Sql`, and `P` is what `impl Make[...] for Sql`
     says.
   - One type can implement a generic trait more than once, with other arguments; with
     the same arguments it is an error. A method call on a known type that more than one
@@ -292,8 +294,65 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     (`let p: Part = 5.hole()`, an argument, the function's result). If that leaves more
     than one, the call is an error that lists them; a type annotation or a function
     bounded by the one meant decides it. Associated functions are chosen the same way:
-    `Sql.from_template(pieces, parts)`, `T.from_template(...)`.
+    `Sql.make(pieces, parts)`, `T.make(...)`.
   - Calls go straight to the impl's function, as for any trait (static dispatch, below).
+- **Template literals** *(implemented)*. `t"..."` keeps text apart from the values in
+  it, for SQL, HTML, shell commands and anything else where a value pasted into text
+  could change what the text means. It is written like a string, with the same escapes
+  and the same `${expr}` holes, after a `t` with no space between (`t` alone stays a
+  name: `let t = 1`, `t + 1`). It is not a String: it makes a value of the type
+  expected where it stands, through two traits of the prelude:
+
+  ```
+  trait Template[P] { fn from_template(pieces: List[String], parts: List[P]) -> Self }
+  trait Hole[P] { fn hole(self) -> P }
+
+  impl Template[Part] for Sql { fn from_template(pieces: List[String], parts: List[Part]) -> Sql = ... }
+  impl Hole[Part] for Int { fn hole(self) -> Part = Value(self) }
+  impl Hole[Part] for Sql { fn hole(self) -> Part = Text(self.text) }   // nested
+
+  fn find(id: Int, active: Bool) -> Sql {
+    let only: Sql = if active { t" and active" } else { t"" }
+    t"select * from users where id = ${id}${only}"
+  }
+  ```
+
+  - `t"a ${x} b ${y} c"` where a type `R` is expected is checked and compiled as
+    `R.from_template(["a ", " b ", " c"], [x.hole(), y.hole()])`. The pieces are always
+    one more than the holes (`t""` is `from_template([""], Nil)`), and the holes are
+    evaluated left to right. An ordinary function takes the value: `conn.one(t"...")`.
+  - `R` must implement `Template[P]` for exactly one `P`, which decides what the holes
+    become: each hole's type must implement `Hole[P]` for that `P`, so one type can be a
+    hole of several templates (`impl Hole[Part] for Int` and `impl Hole[Esc] for Int`
+    for an `Html`). A hole whose type has no impl is an error that names the trait with
+    its argument (`type Bool does not implement trait 'Hole[Part]', ...`); a `Secret`
+    says to take the value out with `.expose()`.
+  - `R` is the type expected where the literal stands: an annotation, a parameter's
+    type, the function's result, or the other arms of an `if` or a `match`; any use that
+    decides it in the body will do, since a literal's type is decided once the body is
+    checked. Where nothing does (`let q = t"..."`, or a literal in a hole of another),
+    the error asks for a type annotation.
+  - **Never a String.** A String where a template's type is expected, or a literal where
+    a String is, is a type error (`a t"..." literal makes a value of a type that
+    implements Template, not a String; for text use "..."`). There is no conversion either
+    way.
+  - **Made only by a literal.** Calling `from_template` by hand (`Sql.from_template(...)`,
+    `T.from_template(...)`, or inside a closure) is an error, except in the code the
+    compiler writes for a literal and inside an `impl Template[...]` block itself. So the
+    text of every `Sql` is text the program wrote; a package that must make one from a
+    String gives an escape hatch of its own, named so that a reviewer sees it (such as
+    `db.unsafe_sql`).
+  - The typed program keeps each literal as written beside the call it becomes: its
+    pieces, its holes' types and the type it makes (`TemplateInfo` on each function), so
+    that a later `ayu check --db` can prepare each template's static text against a
+    database.
+  - *Why.* Interpolation that builds a String is how injection happens: C#'s
+    `$"... {x}"` passed to a query API is still text, and injections followed. Java
+    previewed string templates (`STR."..."`, JEP 430) and withdrew them in JDK 23 to
+    rethink the design; Python moved from f-strings, which make a `str`, to t-strings
+    (PEP 750, Python 3.14), which make a `Template` that a library interprets. Ayu takes
+    the t-string's shape and makes it typed: the receiving API states its type, the
+    literal is checked against it, and no String can stand in for one.
 - **Static dispatch.** Generic functions are instantiated for each type (§9), so a trait
   method call is a direct call; there are no trait objects (*later*).
 - **The standard traits** live in the prelude:
@@ -309,7 +368,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     `Option` and `Result` implement `Eq` and `Show`, and `List` implements `Eq`, `Ord`
     and `Show` (`[1, 2, 3]`), each when its elements do.
 - A program that defines its own `Eq`, `Ord` or `Show` trait leaves out the prelude's,
-  and the prelude items that use it (§4, the prelude).
+  and the prelude items that use it (§4, the prelude). Likewise `Template` and `Hole`:
+  template literals then use the program's own, which must have the prelude's shape.
 - **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
   derives ...`) writes the impls from the fields:
   - `Json`, both traits of `std/json`, and `ToJson` and `FromJson`, each of them: see

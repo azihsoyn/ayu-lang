@@ -837,6 +837,20 @@ trait Show {
   fn to_string(self) -> String
 }
 
+// A template literal, `t"a ${x} b"`, where a type `R` is expected, is
+// `R.from_template(["a ", " b"], [x.hole()])`: `R` implements `Template[P]`
+// for one `P`, and each hole's type implements `Hole[P]`. Only a literal (or
+// the impl itself) calls `from_template`, so a value of `R` is made from text
+// the program wrote, never from a `String` (SPEC §4, template literals).
+trait Template[P] {
+  fn from_template(pieces: List[String], parts: List[P]) -> Self
+}
+
+// What a value is, as a hole of a template literal whose parts are `P`.
+trait Hole[P] {
+  fn hole(self) -> P
+}
+
 impl Eq for Int { fn eq(self, other: Int) -> Bool = self == other }
 impl Eq for Float { fn eq(self, other: Float) -> Bool = self == other }
 impl Eq for Char { fn eq(self, other: Char) -> Bool = self == other }

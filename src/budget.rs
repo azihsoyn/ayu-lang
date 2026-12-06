@@ -255,7 +255,8 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         ExprKind::Ctor(_, args)
         | ExprKind::Call(_, args)
         | ExprKind::Spawn(_, args)
-        | ExprKind::Template(args) => args.iter().for_each(|a| walk(a, f)),
+        | ExprKind::Template(args)
+        | ExprKind::TemplateLit(_, args) => args.iter().for_each(|a| walk(a, f)),
         ExprKind::StructLit(_, fields) => fields.iter().for_each(|(_, v, _)| walk(v, f)),
         ExprKind::Field(x, _)
         | ExprKind::Unary(_, x)

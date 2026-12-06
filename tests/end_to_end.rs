@@ -5916,24 +5916,24 @@ struct Part { text: String }
 struct Sql { text: String }
 struct Html { s: String }
 
-trait Template[P] { fn from_template(pieces: List[String], parts: List[P]) -> Self }
+trait Make[P] { fn make(pieces: List[String], parts: List[P]) -> Self }
 trait Hole[P] { fn hole(self) -> P }
 
-impl Template[Part] for Sql {
-  fn from_template(pieces: List[String], parts: List[Part]) -> Sql =
+impl Make[Part] for Sql {
+  fn make(pieces: List[String], parts: List[Part]) -> Sql =
     Sql { text: pieces.join("?") + " " + parts.map(fn(p: Part) -> String { p.text }).join(",") }
 }
-impl Template[Html] for Html {
-  fn from_template(pieces: List[String], parts: List[Html]) -> Html =
+impl Make[Html] for Html {
+  fn make(pieces: List[String], parts: List[Html]) -> Html =
     Html { s: pieces.join("") + parts.map(fn(p: Html) -> String { p.s }).join("") }
 }
 impl Hole[Part] for Int { fn hole(self) -> Part = Part { text: "${self}" } }
 impl Hole[Html] for Int { fn hole(self) -> Html = Html { s: "<${self}>" } }
 impl Hole[Part] for Sql { fn hole(self) -> Part = Part { text: "(${self.text})" } }
 
-// `P` is decided by the bounds: by the impl of `Template` for `T`.
-fn render[T: Template[P], P, H: Hole[P]](pieces: List[String], holes: List[H]) -> T =
-  T.from_template(pieces, holes.map(fn(h: H) -> P { h.hole() }))
+// `P` is decided by the bounds: by the impl of `Make` for `T`.
+fn render[T: Make[P], P, H: Hole[P]](pieces: List[String], holes: List[H]) -> T =
+  T.make(pieces, holes.map(fn(h: H) -> P { h.hole() }))
 
 pub fn main() with Stdio {
   let q: Sql = render(["a", "b"], [1, 2])
@@ -5942,7 +5942,7 @@ pub fn main() with Stdio {
   print(h.s)
   let nested: Sql = render(["n"], [q])
   print(nested.text)
-  print(Sql.from_template(["z"], [Part { text: "w" }]).text)
+  print(Sql.make(["z"], [Part { text: "w" }]).text)
 }
 "#;
     assert_eq!(lines(src), ["a?b 1,2", "x<3>", "n (a?b 1,2)", "z w"]);
@@ -6053,6 +6053,189 @@ pub fn main() with Stdio {
     assert!(ok, "{err}");
     assert_eq!(out, "1 <2> true\n");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A small `Sql` made by template literals: its text keeps a `?` for each
+/// value, and the values apart; a nested `Sql` is spliced into the text.
+/// `Html` is a second template type, whose holes are escaped, for the same
+/// `Int` holes.
+const TEMPLATES: &str = r#"
+enum Part {
+  Text(String)
+  Value(Int)
+  Name(String)
+}
+
+struct Sql { text: String, values: List[Int] }
+
+impl Template[Part] for Sql {
+  fn from_template(pieces: List[String], parts: List[Part]) -> Sql = sql_of(pieces, parts, "", Nil)
+}
+
+fn sql_of(pieces: List[String], parts: List[Part], text: String, values: List[Int]) -> Sql =
+  match (pieces, parts) {
+    (Cons(p, ps), Cons(Text(s), rest)) => sql_of(ps, rest, text + p + s, values),
+    (Cons(p, ps), Cons(Value(n), rest)) => sql_of(ps, rest, text + p + "?", values.append(n)),
+    (Cons(p, ps), Cons(Name(s), rest)) => sql_of(ps, rest, text + p + "'" + s + "'", values),
+    (Cons(p, _), _) => Sql { text: text + p, values: values },
+    _ => Sql { text: text, values: values },
+  }
+
+impl Hole[Part] for Int { fn hole(self) -> Part = Value(self) }
+impl Hole[Part] for String { fn hole(self) -> Part = Name(self) }
+impl Hole[Part] for Sql { fn hole(self) -> Part = Text(self.text) }
+
+fn render(q: Sql) -> String = "${q.text} ${q.values}"
+
+struct Esc { s: String }
+struct Html { s: String }
+
+impl Template[Esc] for Html {
+  fn from_template(pieces: List[String], parts: List[Esc]) -> Html =
+    Html { s: pieces.zip(parts.append(Esc { s: "" })).map(fn(pair: (String, Esc)) -> String { pair.0 + pair.1.s }).join("") }
+}
+impl Hole[Esc] for Int { fn hole(self) -> Esc = Esc { s: "<b>${self}</b>" } }
+"#;
+
+#[test]
+fn template_literals() {
+    let src = format!(
+        r#"{TEMPLATES}
+fn find(active: Bool, id: Int) -> Sql {{
+  let only: Sql = if active {{ t" and active" }} else {{ t"" }}
+  t"select * from users where id = ${{id}}${{only}}"
+}}
+
+fn noisy(n: Int) -> Int with Stdio {{
+  print("hole ${{n}}")
+  n
+}}
+
+fn wrap[T: Template[Part]](x: Int) -> T = t"(${{x}})"
+
+fn page(n: Int) -> Html = t"<p>${{n}}</p>"
+
+pub fn main() with Stdio {{
+  print(render(find(true, 5)))
+  print(render(find(false, 6)))
+  print(render(t""))
+  print(render(t"select 1"))
+  print(render(t"select ${{noisy(1)}}, ${{noisy(2)}} from ${{"users"}}"))
+  print(render(t"tab\t\${{x}} \"q\" ${{3}}"))
+  print(page(7).s)
+  let q: Sql = wrap(8)
+  print(render(q))
+  let each = [1, 2].map(fn(n: Int) -> Sql {{ t"n = ${{n}}" }})
+  print(each.map(render).join("; "))
+  let t = 3
+  let f = fn(t: Int) -> Int {{ t + 1 }}
+  print("${{t + 1}} ${{f(t)}}")
+}}
+"#
+    );
+    assert_eq!(
+        lines(&src),
+        [
+            "select * from users where id = ? and active [5]",
+            "select * from users where id = ? [6]",
+            " []",
+            "select 1 []",
+            "hole 1",
+            "hole 2",
+            "select ?, ? from 'users' [1, 2]",
+            "tab\t${x} \"q\" ? [3]",
+            "<p><b>7</b></p>",
+            "(?) [8]",
+            "n = ? [1]; n = ? [2]",
+            "4 4",
+        ]
+    );
+}
+
+/// The typed program keeps each template literal as written (for a later
+/// `ayu check --db`): its text, its holes' types and the type it makes.
+#[test]
+fn template_literals_are_kept_in_the_typed_program() {
+    use ayu::types::TyKind;
+    let src = format!(
+        "{TEMPLATES}\nfn find(id: Int, name: String) -> Sql = t\"select * from users where id = ${{id}} and name = ${{name}}\""
+    );
+    let p = ayu::check(&src).unwrap();
+    let f = p.funcs.iter().find(|f| f.name == "find").unwrap();
+    let [t] = f.templates.as_slice() else {
+        panic!("{:?}", f.templates)
+    };
+    assert_eq!(
+        t.pieces,
+        ["select * from users where id = ", " and name = ", ""]
+    );
+    let named = |ty| match p.types.kind(ty) {
+        TyKind::Adt(a, _) => p.adts[*a].name.clone(),
+        other => format!("{other:?}"),
+    };
+    assert_eq!(named(t.ty), "Sql");
+    assert_eq!(named(t.part), "Part");
+    assert_eq!(
+        t.holes
+            .iter()
+            .map(|h| format!("{:?}", p.types.kind(*h)))
+            .collect::<Vec<_>>(),
+        ["Int", "Str"]
+    );
+}
+
+#[test]
+fn template_literal_errors() {
+    let err = |body: &str| {
+        compile_err(&format!(
+            "{TEMPLATES}\npub fn main() with Stdio {{\n{body}\n}}\n"
+        ))
+    };
+    // never a String, either way
+    assert!(err("let s: String = t\"x\"").contains(
+        "a t\"...\" literal makes a value of a type that implements Template, not a String; for text use \"...\""
+    ));
+    assert!(err("let q: Sql = \"x\"").contains(
+        "type mismatch: expected Sql, found String; a Sql is made by a t\"...\" literal, never from a String"
+    ));
+    assert!(err("print(t\"x\")").contains(
+        "type Int does not implement trait 'Template', which a t\"...\" literal makes a value of"
+    ));
+    // a hole whose type has no impl
+    assert!(err("let q: Sql = t\"a ${true}\"").contains(
+        "type Bool does not implement trait 'Hole[Part]', which a hole of a t\"...\" literal of type Sql needs; add `impl Hole[Part] for Bool { ... }`"
+    ));
+    assert!(err("let h: Html = t\"a ${\"x\"}\"").contains(
+        "type String does not implement trait 'Hole[Esc]', which a hole of a t\"...\" literal of type Html needs"
+    ));
+    assert!(err("let q: Sql = t\"a ${Secret.new(1)}\"").contains(
+        "type Secret[Int] does not implement trait 'Hole[Part]', which a hole of a t\"...\" literal of type Sql needs: a Secret is never shown, printed or written as JSON; take the value out with `.expose()` where it is needed"
+    ));
+    // nothing says which type
+    assert!(
+        err("let q = t\"a\"")
+            .contains("cannot tell which type this t\"...\" literal makes; add a type annotation")
+    );
+    assert!(
+        err("let q: Sql = t\"${t\"x\"}\"")
+            .contains("cannot tell which type this t\"...\" literal makes")
+    );
+    // `from_template` by hand
+    let by_hand = "a Template value is made only by a t\"...\" literal, so that its text is what the program wrote; to build one from a String, use the package's own escape hatch (such as `db.unsafe_sql`)";
+    assert!(err("let q = Sql.from_template([\"a\"], Nil)").contains(by_hand));
+    assert!(err("let f = fn(s: String) -> Sql { Sql.from_template([s], Nil) }").contains(by_hand));
+    assert!(
+        compile_err(&format!(
+            "{TEMPLATES}\nfn make[T: Template[Part]](s: String) -> T = T.from_template([s], Nil)"
+        ))
+        .contains(by_hand)
+    );
+    assert!(
+        compile_err(&format!(
+            "{TEMPLATES}\nimpl Show for Sql {{ fn to_string(self) -> String = Sql.from_template([self.text], Nil).text }}"
+        ))
+        .contains(by_hand)
+    );
 }
 
 #[test]

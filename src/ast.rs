@@ -421,6 +421,10 @@ pub enum ExprKind {
     Str(String),
     /// `"a ${x} b"`: literal parts (as `Str`) and interpolated expressions, in order.
     Template(Vec<Expr>),
+    /// `t"a ${x} b"`, a template literal: the text around the holes (always
+    /// one more than the holes) and the holes. It is a value of the type
+    /// expected there, which implements the prelude's `Template` (SPEC §4).
+    TemplateLit(Vec<String>, Vec<Expr>),
     /// `value.name(args)`: for now only the builtin methods of `Task` and `Chan`.
     Method(Box<Expr>, String, Vec<Expr>),
     /// `school { ... }`: waits, at its end, for every task spawned directly inside.
@@ -496,7 +500,8 @@ impl Expr {
             ExprKind::Ctor(_, args)
             | ExprKind::Call(_, args)
             | ExprKind::Spawn(_, args)
-            | ExprKind::Template(args) => args.iter_mut().for_each(|a| a.walk_mut(f)),
+            | ExprKind::Template(args)
+            | ExprKind::TemplateLit(_, args) => args.iter_mut().for_each(|a| a.walk_mut(f)),
             ExprKind::StructLit(_, fields) => fields.iter_mut().for_each(|(_, v, _)| v.walk_mut(f)),
             ExprKind::Field(x, _)
             | ExprKind::Unary(_, x)

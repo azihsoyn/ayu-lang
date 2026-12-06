@@ -315,22 +315,25 @@ an arm64 laptop:
 
 ```
 benchmark     compile   wasmtime    ayu run       rust    ratio
-fib            2.6 ms     3.7 ms   126.3 ms    56.7 ms     2.2x
-collatz        1.7 ms     0.7 ms   167.8 ms    96.7 ms     1.7x
-lists          1.9 ms     1.5 ms   146.3 ms     1.2 ms   124.5x
-sieve          1.6 ms     0.8 ms    25.6 ms     4.4 ms     5.8x
-trees          1.6 ms     0.9 ms   173.4 ms   247.1 ms     0.7x
-maps           5.2 ms     1.5 ms   143.1 ms     7.7 ms    18.6x
-strings        1.7 ms     1.3 ms    31.6 ms     8.8 ms     3.6x
+fib            2.9 ms     3.6 ms   125.2 ms    56.3 ms     2.2x
+collatz        1.8 ms     0.6 ms   166.9 ms    96.0 ms     1.7x
+lists          2.2 ms     1.4 ms    80.5 ms     1.1 ms    70.4x
+sieve          1.9 ms     0.9 ms    12.7 ms     4.4 ms     2.9x
+trees          2.0 ms     0.9 ms   106.6 ms   238.3 ms     0.4x
+maps           2.1 ms     1.7 ms    65.2 ms     7.7 ms     8.5x
+strings        2.1 ms     2.0 ms    18.3 ms     9.1 ms     2.0x
+words          2.3 ms     2.2 ms   159.1 ms     8.0 ms    19.9x
 ```
 
-Plain loops are within 2x of Rust, and allocating trees is as fast (freed cells go on a
-free list for their size and are reused, against Rust's general-purpose `malloc`). The
-gaps are linked lists against `Vec`, which `Array[T]` narrows to 6x (`sieve` updates an
-array in place two million times: `at` and `set` check the index inline, and a unique
-array is changed without a call), and the persistent `Map` against `BTreeMap`. Trace
-points cost even when they are off (`fib` takes 182 ms with them), so `ayu run` leaves
-them out unless it traces; `ayu build` keeps them.
+Plain loops are within 2x of Rust, and allocating trees is faster (freed cells go on a
+free list for their size and are reused, against Rust's general-purpose `malloc`, and a
+leaf is a static object). The gaps are linked lists against `Vec`, which `Array[T]`
+narrows to 3x (`sieve` updates an array in place two million times: `at` and `set` check
+the index inline, and a unique array is changed without a call), the persistent `Map`
+against `BTreeMap`, and text (`words` builds words, joins and splits them, and counts
+them in a `Map` with `String` keys). Trace points cost even when they are off (`fib`
+takes 182 ms with them), so `ayu run` leaves them out unless it traces; `ayu build` keeps
+them.
 
 ## Development
 

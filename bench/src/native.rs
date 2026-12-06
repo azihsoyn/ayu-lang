@@ -134,3 +134,26 @@ pub fn strings() -> i64 {
     }
     total
 }
+
+pub fn words() -> i64 {
+    let mut words: Vec<String> = Vec::new();
+    let mut x: i64 = black_box(12345);
+    for _ in 0..50_000 {
+        x = (x * 1_103_515_245 + 12345) % 2_147_483_648;
+        words.push(format!("w{}", x % 2000));
+    }
+    words.reverse();
+    let text = words.join(" ");
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    for w in text.split(' ') {
+        let n = counts.get(w).copied().unwrap_or(0);
+        counts.insert(w.to_string(), n + 1);
+    }
+    let report = counts
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<String>>()
+        .join(",");
+    let most = counts.values().copied().max().unwrap_or(0);
+    (text.len() + counts.len() * 1000 + report.len()) as i64 + most
+}

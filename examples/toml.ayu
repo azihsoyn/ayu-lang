@@ -1,0 +1,99 @@
+// std/toml: TOML read as a type, the same way JSON is.
+//
+//   ayu run examples/toml.ayu
+//   ayu test examples/toml.ayu
+
+import "std/json"
+import "std/toml"
+
+struct Package derives Eq, Show, Json {
+  name: String
+  version: String
+  keywords: List[String]
+  license: Option[String]
+  authors: List[Author]
+  build: Build
+}
+
+struct Author derives Eq, Show, Json {
+  name: String
+  since: String
+}
+
+struct Build derives Eq, Show, Json {
+  jobs: Int
+  release: Bool
+  ratio: Float
+}
+
+fn manifest() -> String =
+  [
+    "# A package.",
+    "name = \"reel\"",
+    "version = \"1.10\"",
+    "keywords = [",
+    "  \"fishing\",",
+    "  \"line\",   # a comma may follow the last",
+    "]",
+    "",
+    "[build]",
+    "jobs = 4",
+    "release = true",
+    "ratio = 0.5",
+    "",
+    "[[authors]]",
+    "name = \"Ayu\"",
+    "since = 2026-12-06",
+    "",
+    "[[authors]]",
+    "name = \"Koi\"",
+    "since = 2027-01-01",
+  ].join("\n")
+
+pub fn main() with Stdio {
+  let read: Result[Package, json.Error] = toml.read(manifest())
+  match read {
+    Ok(p) => print("${p.name} ${p.version}, by ${p.authors.map(fn(a: Author) -> String { a.name }).join(" and ")}")
+    Err(why) => print("not read: ${why}")
+  }
+}
+
+test "a type is read from TOML as from JSON" {
+  let read: Result[Package, json.Error] = toml.read(manifest())
+  assert_eq(read, Ok(Package {
+    name: "reel",
+    // A version is text because its field is: `1.10` in quotes stays `1.10`.
+    version: "1.10",
+    keywords: ["fishing", "line"],
+    license: None,
+    // A date is the text it is written as.
+    authors: [Author { name: "Ayu", since: "2026-12-06" }, Author { name: "Koi", since: "2027-01-01" }],
+    build: Build { jobs: 4, release: true, ratio: 0.5 },
+  }))
+}
+
+fn as_json(text: String) -> String = match toml.parse(text) {
+  Ok(v) => json.write(v)
+  Err(why) => "${why}"
+}
+
+test "TOML is the value that JSON would be" {
+  assert_eq(as_json("a.b = 1\na.c = { d = [1, 2] }"), "{\"a\":{\"b\":1,\"c\":{\"d\":[1,2]}}}")
+  assert_eq(as_json("n = [+1_000, 0xff, 0o17, 0b101, -2e3]"), "{\"n\":[1000,255,15,5,-2000.0]}")
+  assert_eq(as_json("s = 'C:\\path'\nt = \"tab\\there \\u00e9\""), "{\"s\":\"C:\\\\path\",\"t\":\"tab\\there é\"}")
+  assert_eq(as_json("s = \"\"\"\none \\\n   two\"\"\""), "{\"s\":\"one two\"}")
+  assert_eq(as_json("[[t]]\nx = 1\n[t.u]\ny = 2\n[[t]]\nx = 3"), "{\"t\":[{\"x\":1,\"u\":{\"y\":2}},{\"x\":3}]}")
+  assert_eq(as_json("when = 1979-05-27 07:32:00Z"), "{\"when\":\"1979-05-27 07:32:00Z\"}")
+}
+
+test "an error says where" {
+  let read: Result[Package, json.Error] = toml.read("name = \"reel\"\nversion = 1.10")
+  assert_eq(read.map_err(fn(e: json.Error) -> String { "${e}" }), Err("version: expected a String, found 1.1"))
+  assert_eq(as_json("a = 1\na = 2"), "2:1: `a` is set twice")
+  assert_eq(as_json("[a]\nb = 1\n[a]"), "3:1: the table `a` is written twice")
+  assert_eq(as_json("a = { b = 1 }\na.c = 2"), "2:1: `a` is written inline, and nothing is added to it afterwards")
+  assert_eq(as_json("a = 01"), "1:5: a number does not start with 0")
+  assert_eq(as_json("a = 1979-13-01"), "1:5: not a date or a time")
+  assert_eq(as_json("a = 1 b = 2"), "1:7: expected the end of the line")
+  assert_eq(as_json("a = \"one\ntwo\""), "1:9: a string ends on its line: three quotes start one of several lines")
+}

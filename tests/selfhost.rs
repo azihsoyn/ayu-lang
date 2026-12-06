@@ -308,10 +308,11 @@ fn dump_item(item: &Item) -> String {
             )
         }
         Item::Trait(d) => format!(
-            "(trait{} {} {} {})",
+            "(trait{} {} {} {} {})",
             at(d.span),
             d.name,
             d.public,
+            list(&d.generics, String::clone),
             list(&d.methods, dump_fn)
         ),
         Item::Capability(d) => format!("(capability{} {} {})", at(d.span), d.name, d.public),
@@ -319,8 +320,8 @@ fn dump_item(item: &Item) -> String {
             "(impl{} {} {} {} {})",
             at(d.span),
             list(&d.generics, String::clone),
-            list(&d.bounds, |b| list(b, name)),
-            opt(d.trait_name.as_ref(), name),
+            list(&d.bounds, |b| list(b, trait_ref)),
+            opt(d.trait_ref.as_ref(), trait_ref),
             dump_ty(&d.self_ty)
         ),
     }
@@ -411,8 +412,12 @@ fn name((n, s): &(String, Span)) -> String {
     format!("{n}{}", at(*s))
 }
 
+fn trait_ref(t: &TraitRef) -> String {
+    format!("{}{}{}", t.name, at(t.span), list(&t.args, dump_ty))
+}
+
 fn dump_fn(f: &FnDecl) -> String {
-    let bounds = list(&f.bounds, |b| list(b, name));
+    let bounds = list(&f.bounds, |b| list(b, trait_ref));
     let params = list(&f.params, |p| {
         format!("({}{} {})", p.name, at(p.span), dump_ty(&p.ty))
     });
@@ -873,6 +878,16 @@ fn parser_agrees_on_edge_cases() {
         "fn f() = 1 \"s\\\"\"",
         "fn f() = 1 fn",
         "fn f() = 1 _",
+        // generic traits
+        "trait Hole[P, Q] { fn hole(self) -> P\n fn both(self) -> (P, Q) = (self.hole(), self.hole()) }",
+        "impl[T: Show + lib.Eq[T]] Hole[List[T], Int] for Box[T] { fn hole(self) -> List[T] = Nil }",
+        "fn f[H: Hole[Part] + Show, P, K: lib.Hole[fn(P) -> P]](x: H) = 1",
+        "impl lib.Template[lib.Part] for Sql {}",
+        "trait Hole[P, P] {}",
+        "trait Hole[] {}",
+        "trait Hole[p] {}",
+        "fn f[H: Hole[]](x: H) = 1",
+        "fn f[H: Hole[Int](x: H) = 1",
     ];
     let diffs = with_case_files("parser", &cases, |files| {
         differences("parser", rust_tree, files)
@@ -1024,6 +1039,21 @@ fn declarations_agree_on_edge_cases() {
         "fn f() with lib.Nope = ()",
         // a default does not replace the type's own method of its name
         "trait T { fn g(self) -> Int = 1 }\nstruct P {}\nimpl P { fn g(self) -> Int = 2 }\nimpl T for P {}",
+        // generic traits: one type implements one more than once
+        "struct Part {}\nstruct Html {}\ntrait Hole[P] { fn hole(self) -> P\n fn twice(self) -> List[P] = [self.hole()] }\nimpl Hole[Part] for Int { fn hole(self) -> Part = Part {} }\nimpl Hole[Html] for Int { fn hole(self) -> Html = Html {} }\nimpl[T] Hole[List[T]] for List[T] { fn hole(self) -> List[T] = self\n fn twice(self) -> List[List[T]] = [self] }\nfn f[H: Hole[Part] + Show, P, K: Hole[P]](x: H, y: K) -> P = y.hole()",
+        "trait Make[P] { fn make(parts: List[P]) -> Self }\nstruct Sql {}\nimpl Make[Int] for Sql { fn make(parts: List[Int]) -> Sql = Sql {} }\nimpl Make[String] for Sql { fn make(parts: List[String]) -> Sql = Sql {} }",
+        "trait Hole[P] { fn hole(self) -> P }\nimpl Hole[Int] for Bool { fn hole(self) -> Int = 1 }\nimpl Hole[Int] for Bool { fn hole(self) -> Int = 2 }",
+        "trait Hole[P] { fn hole(self) -> P }\nimpl[T] Hole[T] for List[T] { fn hole(self) -> T = self.head() }\nimpl[U] Hole[U] for List[U] { fn hole(self) -> U = self.head() }",
+        "trait Hole[P] { fn hole(self) -> P }\nimpl Hole for Bool { fn hole(self) -> Int = 1 }",
+        "trait Hole[P] { fn hole(self) -> P }\nimpl Hole[Int, Int] for Bool { fn hole(self) -> Int = 1 }",
+        "trait Hole[P] { fn hole(self) -> P }\nimpl Hole[Nope] for Bool { fn hole(self) -> Int = 1 }",
+        "trait Hole[P] { fn hole(self) -> P }\nimpl Hole[Int] for Bool { fn hole(self) -> Bool = true }",
+        "trait Hole[P] { fn hole(self) -> P }\nimpl Hole[Int] for Bool {}",
+        "trait Hole[P] { fn hole(self) -> P }\nfn f[H: Hole](x: H) = 1",
+        "trait Hole[P] { fn hole(self) -> P }\nfn f[H: Hole[Nope]](x: H) = 1",
+        "fn f[T: Show[Int]](x: T) = 1",
+        "trait A[P] { fn f(self) -> P }\ntrait B[P] { fn f(self) -> P }\nimpl A[Int] for Bool { fn f(self) -> Int = 1 }\nimpl B[Int] for Bool { fn f(self) -> Int = 1 }",
+        "trait A[P] { fn f(self) -> P }\nimpl Bool { fn f(self) -> Int = 1 }\nimpl A[Int] for Bool { fn f(self) -> Int = 1 }",
     ];
     let diffs = with_case_files("declare", &cases, |files| {
         differences_at("typeck", &["declare"], rust_declared, files)

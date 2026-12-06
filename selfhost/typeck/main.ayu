@@ -145,3 +145,21 @@ test "declarations" with Fs {
     "error 3:1: the impl of trait 'Area' for type Sq is missing the method 'area'",
   )
 }
+
+test "declarations of a generic trait" with Fs {
+  let src = "trait Hole[P] { fn hole(self) -> P }\nstruct Part {}\nimpl Hole[Part] for Int { fn hole(self) -> Part = Part {} }\nimpl Hole[Int] for Int { fn hole(self) -> Int = self }\nfn f[H: Hole[Part]](x: H) -> Part = x.hole()"
+  let d = declarations(src, the_prelude())
+  assert(d.contains("\nfn 0 Hole.hole[Self, P](Self) -> P with [] bounds [Hole[P]] []\n"))
+  assert(d.contains("\ntrait 0 Hole[P] hole=0\n"))
+  assert(d.contains("\nmethod Int hole 1\nmethod Int hole 2\n"))
+  assert(d.contains("\nimpl Hole[Int] Int 4:1\nimpl Hole[Part] Int 3:1"))
+  assert(d.contains(" f[H](H) -> Part with [] bounds [Hole[Part]]\n"))
+  assert_eq(
+    declarations("trait Hole[P] { fn hole(self) -> P }\nimpl Hole[Int] for Int { fn hole(self) -> Int = 1 }\nimpl Hole[Int] for Int { fn hole(self) -> Int = 2 }", the_prelude()),
+    "error 3:1: trait 'Hole[Int]' is already implemented for type Int (line 2)",
+  )
+  assert_eq(
+    declarations("trait Hole[P] { fn hole(self) -> P }\nfn f[H: Hole](x: H) = 1", the_prelude()),
+    "error 2:9: trait 'Hole' takes 1 type argument(s), but 0 were given",
+  )
+}

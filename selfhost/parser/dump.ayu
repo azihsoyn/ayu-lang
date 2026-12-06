@@ -45,6 +45,8 @@ fn name(n: Name) -> String = "${n.text}${at(n.span)}"
 
 fn plain(s: String) -> String = s
 
+fn dump_trait_ref(t: TraitRef) -> String = "${t.name}${at(t.span)}${list(t.args, dump_ty)}"
+
 pub fn dump_program(p: Program) -> String {
   let imports = p.imports.map(fn(i: Import) -> String { "(import${at(i.span)} ${text(i.path)} ${i.alias})" })
   let items = p.items.map(fn(it: Item) -> String {
@@ -52,11 +54,11 @@ pub fn dump_program(p: Program) -> String {
       FnItem(f) => dump_fn(f),
       StructItem(d) => dump_struct(d),
       EnumItem(d) => dump_enum(d),
-      TraitItem(d) => "(trait${at(d.span)} ${d.name} ${d.public} ${list(d.methods, dump_fn)})",
+      TraitItem(d) => "(trait${at(d.span)} ${d.name} ${d.public} ${list(d.generics, plain)} ${list(d.methods, dump_fn)})",
       CapabilityItem(d) => "(capability${at(d.span)} ${d.name} ${d.public})",
       ImplItem(d) => {
-        let bounds = list(d.bounds, fn(b: List[Name]) -> String { list(b, name) })
-        "(impl${at(d.span)} ${list(d.generics, plain)} ${bounds} ${opt(d.trait_name, name)} ${dump_ty(d.self_ty)})"
+        let bounds = list(d.bounds, fn(b: List[TraitRef]) -> String { list(b, dump_trait_ref) })
+        "(impl${at(d.span)} ${list(d.generics, plain)} ${bounds} ${opt(d.trait_ref, dump_trait_ref)} ${dump_ty(d.self_ty)})"
       },
     }
   })
@@ -98,7 +100,7 @@ fn dump_owner(o: Owner) -> String =
   "(owner${at(o.impl_span)} ${dump_ty(o.self_ty)} ${opt(o.trait_name, name)} ${o.method} ${o.has_self} ${o.required})"
 
 fn dump_fn(f: FnDecl) -> String {
-  let bounds = list(f.bounds, fn(b: List[Name]) -> String { list(b, name) })
+  let bounds = list(f.bounds, fn(b: List[TraitRef]) -> String { list(b, dump_trait_ref) })
   let params = list(f.params, fn(p: Param) -> String { "(${p.name}${at(p.span)} ${dump_ty(p.ty)})" })
   let header = "${f.name} ${opt(f.owner, dump_owner)} ${f.public} ${list(f.generics, plain)} ${bounds} ${list(f.effect_params, plain)} ${params}"
   let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test, text)} ${list(f.attrs, dump_attr)}"

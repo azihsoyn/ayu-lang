@@ -9,7 +9,7 @@ pub struct Span {
   col: Int
 }
 
-// A name and where it is written: a capability, a trait in a bound.
+// A name and where it is written: a capability, a trait in `derives`.
 pub struct Name {
   text: String
   span: Span
@@ -118,10 +118,20 @@ pub enum AttrValue {
   ABool(Bool)
 }
 
+// A trait as a bound or an impl names it, with its type arguments: `Show`,
+// `json.ToJson`, `Hole[Part]`. The span is the name's.
+pub struct TraitRef {
+  name: String
+  args: List[TypeExpr]
+  span: Span
+}
+
 // `trait Show { fn to_string(self) -> String }`. Each method is a function
-// whose first type parameter is `Self`, bounded by the trait.
+// whose type parameters are `Self`, bounded by the trait, then the trait's
+// own (`trait Hole[P]`).
 pub struct TraitDecl {
   name: String
+  generics: List[String]
   public: Bool
   // The import path of the package that defines it; empty for the main
   // package (see `selfhost/typeck/package.ayu`).
@@ -133,8 +143,8 @@ pub struct TraitDecl {
 // `impl[T: Show] Show for Box[T]`: what the block's methods share.
 pub struct ImplDecl {
   generics: List[String]
-  bounds: List[List[Name]]
-  trait_name: Option[Name]
+  bounds: List[List[TraitRef]]
+  trait_ref: Option[TraitRef]
   self_ty: TypeExpr
   package: String
   span: Span
@@ -160,7 +170,7 @@ pub struct FnDecl {
   name: String
   generics: List[String]
   // The traits each type parameter must implement: `[T: Show + Eq]`.
-  bounds: List[List[Name]]
+  bounds: List[List[TraitRef]]
   // For a method: what it belongs to.
   owner: Option[Owner]
   // Capability variables, lower-case: `fn map[T, U, e](...)`.

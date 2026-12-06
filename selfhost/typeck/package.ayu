@@ -263,7 +263,7 @@ fn qualify(it: parser.Item, path: String) -> parser.Item {
     parser.ImplItem(i) => parser.ImplItem(parser.ImplDecl {
       generics: i.generics,
       bounds: i.bounds,
-      trait_name: i.trait_name,
+      trait_ref: i.trait_ref,
       self_ty: i.self_ty,
       package: path,
       span: i.span,
@@ -276,6 +276,7 @@ fn qualify(it: parser.Item, path: String) -> parser.Item {
     }),
     parser.TraitItem(t) => parser.TraitItem(parser.TraitDecl {
       name: name(t.public, t.name),
+      generics: t.generics,
       public: t.public,
       package: path,
       methods: t.methods.map(fn(f: parser.FnDecl) -> parser.FnDecl { fn_in(f, f.name, path) }),

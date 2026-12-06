@@ -6,7 +6,7 @@ use crate::lexer::{Tok, Token};
 use std::collections::HashMap;
 
 type PResult<T> = Result<T, CompileError>;
-type Bounds = Vec<Vec<(String, Span)>>;
+type Bounds = Vec<Vec<TraitRef>>;
 
 /// The body of a trait method that has none: a hole no program can write.
 pub const TRAIT_NO_BODY: &str = " required";
@@ -491,7 +491,7 @@ impl Parser<'_> {
                         let mut traits = Vec::new();
                         if self.eat(&Tok::Colon) {
                             loop {
-                                traits.push(self.trait_name()?);
+                                traits.push(self.trait_ref()?);
                                 if !self.eat(&Tok::Plus) {
                                     break;
                                 }
@@ -526,14 +526,26 @@ impl Parser<'_> {
         Ok((types, bounds, effects))
     }
 
-    /// A trait's name: `Show`, or `pkg.Show` from an imported package.
-    fn trait_name(&mut self) -> PResult<(String, Span)> {
+    /// A trait with its type arguments: `Show`, `pkg.Show` from an imported
+    /// package, `Hole[Part]`.
+    fn trait_ref(&mut self) -> PResult<TraitRef> {
         let package = self.package_prefix();
         let (name, span) = self.upper("a trait name")?;
-        Ok(match package {
-            Some(path) => (format!("{path}.{name}"), span),
-            None => (name, span),
-        })
+        let name = match package {
+            Some(path) => format!("{path}.{name}"),
+            None => name,
+        };
+        let mut args = Vec::new();
+        if self.eat(&Tok::LBracket) {
+            loop {
+                args.push(self.ty()?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RBracket, "']'")?;
+        }
+        Ok(TraitRef { name, args, span })
     }
 
     /// `impl[T: Show] Show for Box[T] { fn ... }` or `impl Point { fn ... }`:
@@ -548,10 +560,10 @@ impl Parser<'_> {
             ));
         }
         let first = self.ty()?;
-        let (trait_name, self_ty) = if self.eat(&Tok::For) {
+        let (trait_ref, self_ty) = if self.eat(&Tok::For) {
             match first {
-                TypeExpr::Named(name, args, span) if args.is_empty() => {
-                    (Some((name, span)), self.ty()?)
+                TypeExpr::Named(name, args, span) => {
+                    (Some(TraitRef { name, args, span }), self.ty()?)
                 }
                 other => {
                     return Err(CompileError::new(
@@ -577,7 +589,7 @@ impl Parser<'_> {
         let mut methods = vec![Item::Impl(ImplDecl {
             generics: generics.clone(),
             bounds: bounds.clone(),
-            trait_name: trait_name.clone(),
+            trait_ref: trait_ref.clone(),
             self_ty: self_ty.clone(),
             package: String::new(),
             span: impl_span,
@@ -591,7 +603,7 @@ impl Parser<'_> {
             let has_self = f.params.first().is_some_and(|p| p.name == "self");
             f.owner = Some(Owner {
                 self_ty: self_ty.clone(),
-                trait_name: trait_name.clone(),
+                trait_name: trait_ref.as_ref().map(|t| (t.name.clone(), t.span)),
                 method: f.name.clone(),
                 has_self,
                 required: false,
@@ -614,7 +626,18 @@ impl Parser<'_> {
     fn trait_decl(&mut self) -> PResult<TraitDecl> {
         let span = self.bump().span;
         let (name, name_span) = self.upper("a trait name")?;
+        let generics = self.generics()?;
         let self_ty = TypeExpr::Named("Self".to_string(), Vec::new(), name_span);
+        // What each method's `Self` is bounded by: this trait, with its own
+        // type parameters as the arguments.
+        let bound = TraitRef {
+            name: name.clone(),
+            args: generics
+                .iter()
+                .map(|g| TypeExpr::Named(g.clone(), Vec::new(), name_span))
+                .collect(),
+            span: name_span,
+        };
         self.expect(Tok::LBrace, "'{'")?;
         let mut methods = Vec::new();
         self.skip_separators();
@@ -640,14 +663,21 @@ impl Parser<'_> {
                 impl_span: span,
             });
             f.name = format!("{name}.{}", f.name);
-            f.generics.insert(0, "Self".to_string());
-            f.bounds.insert(0, vec![(name.clone(), name_span)]);
+            f.generics.splice(
+                0..0,
+                std::iter::once("Self".to_string()).chain(generics.iter().cloned()),
+            );
+            f.bounds.splice(
+                0..0,
+                std::iter::once(vec![bound.clone()]).chain(generics.iter().map(|_| Vec::new())),
+            );
             methods.push(f);
             self.skip_separators();
         }
         self.bump();
         Ok(TraitDecl {
             name,
+            generics,
             public: false,
             package: String::new(),
             methods,

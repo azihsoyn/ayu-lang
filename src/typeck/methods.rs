@@ -407,7 +407,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             .traits
             .iter()
             .find(|t| t.methods.iter().any(|(m, _)| m == method))
-            .map(|t| t.name.clone());
+            .map(|t| t.shown());
         let hint = match (self.types.kind(oty), has) {
             (TyKind::Param(_), Some(t)) => {
                 format!("; to call it, bound the type parameter: `[{n}: {t}]`")

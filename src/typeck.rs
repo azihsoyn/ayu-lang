@@ -1000,9 +1000,67 @@ struct FnSig<'a> {
     params: Vec<Ty>,
     ret: Ty,
     effects: Effects,
-    /// The traits each type parameter must implement (indices into
-    /// `Globals::traits`).
-    bounds: Vec<Vec<usize>>,
+    /// The traits each type parameter must implement, with their type
+    /// arguments.
+    bounds: Vec<Vec<TraitApp>>,
+    /// For a trait's own method: the trait.
+    of_trait: Option<usize>,
+}
+
+/// A trait with its type arguments, as a bound or an impl names it:
+/// `Hole[Part]`. The arguments may mention the type parameters of the
+/// declaration it is in.
+#[derive(Debug, Clone, PartialEq)]
+struct TraitApp {
+    trait_: usize,
+    args: Vec<Ty>,
+}
+
+/// An `impl Trait for Type` block.
+struct ImplDef {
+    trait_: usize,
+    head: Head,
+    /// How many type parameters the block has: `impl[T] ...`.
+    generics: usize,
+    /// The type, and the trait's arguments, which may mention them.
+    self_ty: Ty,
+    args: Vec<Ty>,
+    /// The trait as written, with its arguments: `Hole[Part]`.
+    shown: String,
+    span: Span,
+    /// The function of each of the trait's methods: the block's own, or the
+    /// trait's default.
+    methods: Vec<(String, usize)>,
+}
+
+/// How a type implements a generic trait with given arguments.
+enum Fit {
+    /// The type is not known yet.
+    Unknown,
+    No,
+    One,
+    /// More than one bound or impl fits: each as written, with an impl's line.
+    Many(Vec<(String, Option<usize>)>),
+}
+
+impl MethodSet {
+    /// The function a call goes through: the only one, or the trait's.
+    fn pick(&self) -> usize {
+        match self.fns[..] {
+            [f] => f,
+            _ => self.via.expect("a method of several impls is a trait's"),
+        }
+    }
+}
+
+/// The functions a method name has for a type: one, or, where a type
+/// implements a generic trait more than once (`impl Hole[Part] for Int`
+/// and `impl Hole[Html] for Int`), one for each impl.
+struct MethodSet {
+    fns: Vec<usize>,
+    /// For a trait's method: the trait's own function, which a call goes
+    /// through until it is known which impl it means.
+    via: Option<usize>,
 }
 
 struct Globals<'a> {
@@ -1016,9 +1074,11 @@ struct Globals<'a> {
     trait_names: HashMap<String, usize>,
     /// The methods and associated functions of each type: its own (`impl
     /// Point`), those of the traits it implements, and their defaults.
-    methods: HashMap<(Head, String), usize>,
-    /// The traits each type implements: (trait, type) -> where.
-    impls: HashMap<(usize, Head), Span>,
+    methods: HashMap<(Head, String), MethodSet>,
+    /// The `impl Trait for Type` blocks.
+    impls: Vec<ImplDef>,
+    /// The blocks of each trait and type: (trait, type) -> indices into `impls`.
+    impls_of: HashMap<(usize, Head), Vec<usize>>,
     /// What other packages may not see of a type, by its index.
     insides: HashMap<usize, Insides>,
 }
@@ -1034,8 +1094,42 @@ struct Insides {
 
 struct TraitDef {
     name: String,
+    /// `[P]` in `trait Hole[P]`: a method's type parameters are `Self`,
+    /// then these.
+    generics: Vec<String>,
     /// Each method's function: its first type parameter is `Self`.
     methods: Vec<(String, usize)>,
+}
+
+impl Globals<'_> {
+    /// The name of function `fi` in what the compiler writes out. The
+    /// methods of impls of a generic trait say which impl, as one type may
+    /// have several: `Int.hole (Hole[Part])`.
+    fn fn_name(&self, fi: usize) -> String {
+        format!("{}{}", self.sigs[fi].decl.name, self.impl_note(fi))
+    }
+
+    /// What `fn_name` adds to a function's name: ` (Hole[Part])`.
+    fn impl_note(&self, fi: usize) -> String {
+        if self.sigs[fi].of_trait.is_some() {
+            return String::new();
+        }
+        self.impls
+            .iter()
+            .find(|i| !i.args.is_empty() && i.methods.iter().any(|(_, f)| *f == fi))
+            .map_or(String::new(), |i| format!(" ({})", i.shown))
+    }
+}
+
+impl TraitDef {
+    /// The trait with its type parameters, for a hint: `Hole[P]`.
+    fn shown(&self) -> String {
+        if self.generics.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}[{}]", self.name, self.generics.join(", "))
+        }
+    }
 }
 
 /// What methods are looked up by: a type without its type arguments.
@@ -1345,9 +1439,9 @@ fn param_tys(types: &mut Types, n: usize) -> Vec<Ty> {
 /// Fills in which types implement which traits, and the methods of each
 /// type, and checks each impl against its trait.
 fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(), CompileError> {
-    // Each `impl Trait for Type` block, by its place among the items:
-    // (trait, type, the type's name, the methods it gives).
-    let mut blocks: HashMap<usize, (usize, Head, String, Vec<String>)> = HashMap::new();
+    // Each `impl Trait for Type` block, by its place among the items: its
+    // index in `g.impls`, the type's name, and the methods it gives.
+    let mut blocks: HashMap<usize, (usize, String, Vec<String>)> = HashMap::new();
     let mut order = Vec::new();
     // The block of each method: the parser puts a block's methods right
     // after it. (Spans tell blocks apart only within a file: the prelude's,
@@ -1388,35 +1482,54 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
                 "methods can be defined for named types only, not for a type parameter or a function type",
             ));
         };
-        for traits in &imp.bounds {
-            for (name, span) in traits {
-                if find(&g.trait_names, &imp.package, name).is_none() {
-                    return Err(CompileError::new(*span, format!("unknown trait '{name}'")));
-                }
+        for t in imp.bounds.iter().flatten() {
+            if find(&g.trait_names, &imp.package, &t.name).is_none() {
+                return Err(CompileError::new(
+                    t.span,
+                    format!("unknown trait '{}'", t.name),
+                ));
             }
         }
-        let Some((trait_name, tspan)) = &imp.trait_name else {
+        let Some(tref) = &imp.trait_ref else {
             continue;
         };
-        let Some(&ti) = find(&g.trait_names, &imp.package, trait_name) else {
-            let why = hidden(trait_name, |n| g.trait_names.contains_key(n));
-            return Err(CompileError::new(
-                *tspan,
-                format!("unknown trait '{trait_name}'{why}"),
-            ));
-        };
+        let app = resolve_trait(g, types, &imp.package, &imp.generics, &[], &ptys, tref)?;
         let tname = show(types, &g.adts, &imp.generics, self_ty);
-        if let Some(first) = g.impls.insert((ti, head), imp.span) {
+        let shown = show_trait(types, &g.adts, &g.traits, &imp.generics, &app);
+        // One type may implement a generic trait more than once, with
+        // other arguments: `Hole[Part]` and `Hole[Html]`.
+        if let Some(first) = g
+            .impls_of
+            .get(&(app.trait_, head))
+            .into_iter()
+            .flatten()
+            .map(|&k| &g.impls[k])
+            .find(|i| i.args == app.args)
+        {
             return Err(CompileError::new(
                 imp.span,
                 format!(
-                    "trait '{}' is already implemented for type {tname} (line {})",
-                    g.traits[ti].name, first.line
+                    "trait '{shown}' is already implemented for type {tname} (line {})",
+                    first.span.line
                 ),
             ));
         }
-        blocks.insert(place, (ti, head, tname, Vec::new()));
-        order.push((place, imp.span));
+        blocks.insert(place, (g.impls.len(), tname, Vec::new()));
+        g.impls_of
+            .entry((app.trait_, head))
+            .or_default()
+            .push(g.impls.len());
+        g.impls.push(ImplDef {
+            trait_: app.trait_,
+            head,
+            generics: imp.generics.len(),
+            self_ty,
+            args: app.args,
+            shown,
+            span: imp.span,
+            methods: Vec::new(),
+        });
+        order.push(place);
     }
     let in_trait: std::collections::HashSet<usize> = g
         .traits
@@ -1447,25 +1560,48 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
             ));
         };
         let tname = show(types, &g.adts, &decl.generics, self_ty);
-        if g.methods.insert((head, owner.method.clone()), fi).is_some() {
-            return Err(CompileError::new(
-                decl.span,
-                format!(
-                    "method '{}' is defined twice for type {tname}",
-                    owner.method
-                ),
-            ));
-        }
-        let Some((ti, _, _, given)) = block_of
+        let block = block_of
             .get(&(decl as *const FnDecl))
-            .and_then(|b| blocks.get_mut(b))
-        else {
+            .and_then(|b| blocks.get(b))
+            .map(|(k, _, _)| *k);
+        // The trait's function of this name, for a method of an impl.
+        let via = block.and_then(|k| {
+            g.traits[g.impls[k].trait_]
+                .methods
+                .iter()
+                .find(|(m, _)| *m == owner.method)
+                .map(|(_, tfi)| *tfi)
+        });
+        match g.methods.get_mut(&(head, owner.method.clone())) {
+            // Another impl of the same generic trait.
+            Some(set) if via.is_some() && set.via == via => set.fns.push(fi),
+            Some(_) => {
+                return Err(CompileError::new(
+                    decl.span,
+                    format!(
+                        "method '{}' is defined twice for type {tname}",
+                        owner.method
+                    ),
+                ));
+            }
+            None => {
+                g.methods.insert(
+                    (head, owner.method.clone()),
+                    MethodSet { fns: vec![fi], via },
+                );
+            }
+        }
+        let Some(k) = block else {
             continue;
         };
-        let ti = *ti;
-        given.push(owner.method.clone());
-        let trait_ = &g.traits[ti];
-        let Some(&(_, tfi)) = trait_.methods.iter().find(|(m, _)| *m == owner.method) else {
+        if let Some((_, _, given)) = block_of
+            .get(&(decl as *const FnDecl))
+            .and_then(|b| blocks.get_mut(b))
+        {
+            given.push(owner.method.clone());
+        }
+        let trait_ = &g.traits[g.impls[k].trait_];
+        let Some(tfi) = via else {
             let names: Vec<String> = trait_
                 .methods
                 .iter()
@@ -1481,14 +1617,15 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
                 ),
             ));
         };
-        // The trait's signature, with `Self` as this type.
+        g.impls[k].methods.push((owner.method.clone(), fi));
+        // The trait's signature, with `Self` as this type and the trait's
+        // type parameters as the impl's arguments.
+        let mut with: Vec<Ty> = vec![self_ty];
+        with.extend(g.impls[k].args.iter().copied());
         let want = &g.sigs[tfi];
         let (want_params, want_ret, want_effects) = (want.params.clone(), want.ret, want.effects);
-        let want_params: Vec<Ty> = want_params
-            .iter()
-            .map(|p| types.subst(*p, &[self_ty]))
-            .collect();
-        let want_ret = types.subst(want_ret, &[self_ty]);
+        let want_params: Vec<Ty> = want_params.iter().map(|p| types.subst(*p, &with)).collect();
+        let want_ret = types.subst(want_ret, &with);
         let got = &g.sigs[fi];
         if want_params != got.params
             || want_ret != got.ret
@@ -1519,29 +1656,48 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
                 decl.span,
                 format!(
                     "method '{}' does not match its declaration in trait '{}': expected `{sig}`",
-                    owner.method, g.traits[ti].name
+                    owner.method, g.impls[k].shown
                 ),
             ));
         }
     }
     // What a block leaves out: a default, or an error.
-    for (place, span) in order {
-        let (ti, head, tname, given) = &blocks[&place];
-        for (m, tfi) in g.traits[*ti].methods.clone() {
+    for place in order {
+        let (k, tname, given) = &blocks[&place];
+        let (ti, head) = (g.impls[*k].trait_, g.impls[*k].head);
+        for (m, tfi) in g.traits[ti].methods.clone() {
             if given.contains(&m) {
                 continue;
             }
             let decl = g.sigs[tfi].decl;
             if decl.owner.as_ref().is_some_and(|o| o.required) {
                 return Err(CompileError::new(
-                    span,
+                    g.impls[*k].span,
                     format!(
                         "the impl of trait '{}' for type {tname} is missing the method '{m}'",
-                        g.traits[*ti].name
+                        g.impls[*k].shown
                     ),
                 ));
             }
-            g.methods.entry((*head, m)).or_insert(tfi);
+            g.impls[*k].methods.push((m.clone(), tfi));
+            // The type's own method of this name stays what the name means.
+            match g.methods.get_mut(&(head, m.clone())) {
+                Some(set) if set.via == Some(tfi) => {
+                    if !set.fns.contains(&tfi) {
+                        set.fns.push(tfi);
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    g.methods.insert(
+                        (head, m),
+                        MethodSet {
+                            fns: vec![tfi],
+                            via: Some(tfi),
+                        },
+                    );
+                }
+            }
         }
     }
     Ok(())
@@ -1609,15 +1765,16 @@ fn add_sig<'a>(
     let mut bounds = Vec::new();
     for traits in &f.bounds {
         let mut found = Vec::new();
-        for (name, span) in traits {
-            let Some(&ti) = find(&g.trait_names, &f.package, name) else {
-                let why = hidden(name, |n| g.trait_names.contains_key(n));
-                return Err(CompileError::new(
-                    *span,
-                    format!("unknown trait '{name}'{why}"),
-                ));
-            };
-            found.push(ti);
+        for t in traits {
+            found.push(resolve_trait(
+                g,
+                types,
+                &f.package,
+                &f.generics,
+                &f.effect_params,
+                &ptys,
+                t,
+            )?);
         }
         bounds.push(found);
     }
@@ -1634,8 +1791,78 @@ fn add_sig<'a>(
         ret,
         effects,
         bounds,
+        of_trait: None,
     });
     Ok(g.sigs.len() - 1)
+}
+
+/// A trait as a bound or an impl names it, in `package`, where `generics`
+/// (as `ptys`) and `effect_params` are in scope.
+#[allow(clippy::too_many_arguments)]
+fn resolve_trait(
+    g: &Globals,
+    types: &mut Types,
+    package: &str,
+    generics: &[String],
+    effect_params: &[String],
+    ptys: &[Ty],
+    t: &TraitRef,
+) -> Result<TraitApp, CompileError> {
+    let Some(&ti) = find(&g.trait_names, package, &t.name) else {
+        let why = hidden(&t.name, |n| g.trait_names.contains_key(n));
+        return Err(CompileError::new(
+            t.span,
+            format!("unknown trait '{}'{why}", t.name),
+        ));
+    };
+    let want = g.traits[ti].generics.len();
+    if t.args.len() != want {
+        return Err(CompileError::new(
+            t.span,
+            format!(
+                "trait '{}' takes {want} type argument(s), but {} were given",
+                t.name,
+                t.args.len()
+            ),
+        ));
+    }
+    let args = t
+        .args
+        .iter()
+        .map(|a| {
+            resolve_type(
+                types,
+                &g.adts,
+                &g.type_names,
+                package,
+                generics,
+                effect_params,
+                ptys,
+                a,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(TraitApp { trait_: ti, args })
+}
+
+/// A trait with its arguments, for messages: `Hole[Part]`.
+fn show_trait(
+    types: &Types,
+    adts: &[AdtDef],
+    traits: &[TraitDef],
+    params: &[String],
+    app: &TraitApp,
+) -> String {
+    let name = &traits[app.trait_].name;
+    if app.args.is_empty() {
+        return name.clone();
+    }
+    let args: Vec<String> = app
+        .args
+        .iter()
+        .map(|a| show(types, adts, params, *a))
+        .collect();
+    format!("{name}[{}]", args.join(", "))
 }
 
 /// The program's declarations: its types, constructors, functions' signatures,
@@ -1651,7 +1878,8 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         traits: Vec::new(),
         trait_names: HashMap::new(),
         methods: HashMap::new(),
-        impls: HashMap::new(),
+        impls: Vec::new(),
+        impls_of: HashMap::new(),
     };
     g.type_names.insert("Task".to_string(), TASK);
     g.adts.push(AdtDef {
@@ -1781,6 +2009,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                 g.trait_names.insert(t.name.clone(), g.traits.len());
                 g.traits.push(TraitDef {
                     name: t.name.clone(),
+                    generics: t.generics.clone(),
                     methods: Vec::new(),
                 });
                 continue;
@@ -1949,6 +2178,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
                         ));
                     }
                     g.traits[ti].methods.push((name, fi));
+                    g.sigs[fi].of_trait = Some(ti);
                 }
             }
         }
@@ -2024,7 +2254,10 @@ pub fn declarations(program: &Program) -> Result<String, CompileError> {
             .bounds
             .iter()
             .map(|b| {
-                let names: Vec<&str> = b.iter().map(|t| g.traits[*t].name.as_str()).collect();
+                let names: Vec<String> = b
+                    .iter()
+                    .map(|t| show_trait(&types, &g.adts, &g.traits, &d.generics, t))
+                    .collect();
                 format!("[{}]", names.join(", "))
             })
             .collect();
@@ -2040,25 +2273,29 @@ pub fn declarations(program: &Program) -> Result<String, CompileError> {
     }
     for (i, t) in g.traits.iter().enumerate() {
         let methods: Vec<String> = t.methods.iter().map(|(m, f)| format!("{m}={f}")).collect();
-        out.push(format!("trait {i} {} {}", t.name, methods.join(" ")));
+        out.push(format!("trait {i} {} {}", t.shown(), methods.join(" ")));
     }
     let mut methods: Vec<String> = g
         .methods
         .iter()
-        .map(|((h, m), f)| format!("method {} {m} {f}", head(h)))
+        .flat_map(|((h, m), set)| {
+            set.fns
+                .iter()
+                .map(move |f| format!("method {} {m} {f}", head(h)))
+        })
         .collect();
     methods.sort();
     out.extend(methods);
     let mut impls: Vec<String> = g
         .impls
         .iter()
-        .map(|((t, h), s)| {
+        .map(|i| {
             format!(
                 "impl {} {} {}:{}",
-                g.traits[*t].name,
-                head(h),
-                s.line,
-                s.col
+                i.shown,
+                head(&i.head),
+                i.span.line,
+                i.span.col
             )
         })
         .collect();
@@ -2075,11 +2312,22 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
 
     // Check generic functions once with abstract type parameters, so errors are
     // reported even for functions that are never instantiated.
+    let mut decided = Decided::new();
     for (i, sig) in g.sigs.iter().enumerate() {
         // A trait's method without a body has nothing to check.
         if !sig.decl.generics.is_empty() && !sig.decl.owner.as_ref().is_some_and(|o| o.required) {
             let args = param_tys(&mut types, sig.decl.generics.len());
-            FnChecker::new(&g, &mut types, &mut sites, &mut holes, i, args, false).check()?;
+            FnChecker::new(
+                &g,
+                &mut types,
+                &mut sites,
+                &mut holes,
+                &mut decided,
+                i,
+                args,
+                false,
+            )
+            .check()?;
         }
     }
 
@@ -2105,6 +2353,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
             &mut types,
             &mut sites,
             &mut holes,
+            &mut decided,
             fi,
             args.clone(),
             true,
@@ -2157,6 +2406,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
                 .collect();
             func.name = format!("{}[{}]", func.name, shown.join(", "));
         }
+        func.name += &g.impl_note(fi);
         funcs.push(func);
     }
 
@@ -2179,10 +2429,11 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     let signatures = g
         .sigs
         .iter()
-        .filter(|sig| !sig.decl.prelude)
-        .map(|sig| SigInfo {
-            name: sig.decl.name.clone(),
-            signature: signature_text(&types, &g.adts, sig),
+        .enumerate()
+        .filter(|(_, sig)| !sig.decl.prelude)
+        .map(|(i, sig)| SigInfo {
+            name: g.fn_name(i),
+            signature: signature_text(&types, &g.adts, &g.traits, sig),
             effects: sig.effects,
         })
         .collect();
@@ -2196,12 +2447,28 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     })
 }
 
-fn signature_text(types: &Types, adts: &[AdtDef], sig: &FnSig) -> String {
+fn signature_text(types: &Types, adts: &[AdtDef], traits: &[TraitDef], sig: &FnSig) -> String {
     let d = sig.decl;
     let generics = if d.generics.is_empty() {
         String::new()
     } else {
-        format!("[{}]", d.generics.join(", "))
+        // Each type parameter with its bounds: `[H: Hole[Part] + Show, P]`.
+        let params: Vec<String> = d
+            .generics
+            .iter()
+            .zip(&sig.bounds)
+            .map(|(name, bounds)| {
+                if bounds.is_empty() {
+                    return name.clone();
+                }
+                let shown: Vec<String> = bounds
+                    .iter()
+                    .map(|b| show_trait(types, adts, traits, &d.generics, b))
+                    .collect();
+                format!("{name}: {}", shown.join(" + "))
+            })
+            .collect();
+        format!("[{}]", params.join(", "))
     };
     let params: Vec<String> = d
         .params
@@ -2540,11 +2807,22 @@ struct PendingClosure {
 /// Closure layout: `[0] table index | [8..] captured values`, one slot each.
 pub const CLOSURE_ENV: u32 = 8;
 
+/// The type arguments of the calls a generic function makes whose bounds
+/// are on generic traits, as its check with abstract type parameters
+/// decided them: (function, where, callee) -> type arguments, which may
+/// mention the function's type parameters. Its instances start from them:
+/// with `H: Hole[Part]` and `K: Hole[Html]` both `Int`, the type of `x`
+/// alone does not say which impl `x.hole()` means.
+type Decided = HashMap<(usize, Span, usize), Vec<Ty>>;
+
 struct FnChecker<'g, 'a> {
     g: &'g Globals<'a>,
     types: &'g mut Types,
     sites: &'g mut Sites,
     holes: &'g mut Vec<HoleInfo>,
+    decided: &'g mut Decided,
+    /// The function being checked.
+    fi: usize,
     /// True while checking a `requires` / `ensures` clause.
     in_contract: bool,
     /// Holes seen in this body: (name, span, type, bindings in scope). Reported after inference.
@@ -2572,15 +2850,17 @@ struct FnChecker<'g, 'a> {
     /// Calls to user functions: (function index, type arguments).
     pending: Vec<(usize, Vec<Ty>, Span)>,
     /// The traits each of the function's type parameters implements.
-    bounds: Vec<Vec<usize>>,
+    bounds: Vec<Vec<TraitApp>>,
 }
 
 impl<'g, 'a> FnChecker<'g, 'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         g: &'g Globals<'a>,
         types: &'g mut Types,
         sites: &'g mut Sites,
         holes: &'g mut Vec<HoleInfo>,
+        decided: &'g mut Decided,
         fi: usize,
         type_args: Vec<Ty>,
         concrete: bool,
@@ -2597,6 +2877,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             types,
             sites,
             holes,
+            decided,
+            fi,
             in_contract: false,
             hole_list: Vec::new(),
             decl: sig.decl,
@@ -2746,6 +3028,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             );
         }
         self.expect(self.cur.ret, &body, self.decl.body.span)?;
+        // What the bounds of each call decide about generic traits'
+        // arguments, now that the body's types are known (a later call may
+        // decide what an earlier one needs), and before a type left open
+        // is an error: one that more than one impl fits says so.
+        for (fi, args, span) in self.pending.clone() {
+            if let Some((i, app, fit @ Fit::Many(_))) = self.bound_fits(fi, &args) {
+                let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
+                return self.bound_error(fi, &args, i, &app, fit, span);
+            }
+        }
         self.finish(&mut body)?;
         for (_, c) in requires.iter_mut().chain(ensures.iter_mut()) {
             self.zonk_expr(c)?;
@@ -2785,8 +3077,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut pending = Vec::new();
         for (fi, args, span) in std::mem::take(&mut self.pending) {
             let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
+            if let Some((i, app, fit)) = self.bound_fits(fi, &args) {
+                return self.bound_error(fi, &args, i, &app, fit, span);
+            }
+            let args: Vec<Ty> = args.iter().map(|a| self.zonk(*a)).collect();
             for (i, traits) in self.g.sigs[fi].bounds.iter().enumerate() {
-                for &ti in traits {
+                for app in traits {
+                    let ti = app.trait_;
+                    if !self.g.traits[ti].generics.is_empty() {
+                        continue;
+                    }
                     if !self.implements(args[i], ti) {
                         let n = self.name(args[i]);
                         let callee = &self.g.sigs[fi].decl;
@@ -2818,6 +3118,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                 }
             }
+            if !self.concrete
+                && self.g.sigs[fi]
+                    .bounds
+                    .iter()
+                    .flatten()
+                    .any(|b| !self.g.traits[b.trait_].generics.is_empty())
+                && args.iter().all(|a| {
+                    let mut open = Vec::new();
+                    self.open_vars(*a, &mut open);
+                    open.is_empty()
+                })
+            {
+                self.decided.insert((self.fi, span, fi), args.clone());
+            }
+            let (fi, args) = self.dispatch(fi, args);
             if self.concrete && !args.iter().all(|a| self.types.is_concrete(*a)) {
                 return self.err(
                     span,
@@ -3974,35 +4289,299 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         (needed, ret)
     }
 
-    /// Whether `ty` implements trait `ti`: a type parameter by its bounds, a
-    /// type by an impl. Types not yet known pass (they are checked once the
-    /// function is instantiated).
+    /// Whether `ty` implements trait `ti`, one without type parameters: a
+    /// type parameter by its bounds, a type by an impl. Types not yet known
+    /// pass (they are checked once the function is instantiated).
     fn implements(&self, ty: Ty, ti: usize) -> bool {
         match self.types.kind(ty) {
             TyKind::Param(j) => self
                 .bounds
                 .get(*j as usize)
-                .is_some_and(|b| b.contains(&ti)),
+                .is_some_and(|b| b.iter().any(|a| a.trait_ == ti)),
             TyKind::Var(_) => true,
-            _ => Head::of(self.types, ty).is_some_and(|h| self.g.impls.contains_key(&(ti, h))),
+            _ => Head::of(self.types, ty).is_some_and(|h| self.g.impls_of.contains_key(&(ti, h))),
         }
+    }
+
+    /// Whether `f` succeeds; the solution of the inference variables stays
+    /// as it was.
+    fn trying(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
+        let saved = self.vars.clone();
+        let ok = f(self);
+        self.vars = saved;
+        ok
+    }
+
+    fn unify_all(&mut self, a: &[Ty], b: &[Ty]) -> bool {
+        a.iter().zip(b).all(|(x, y)| self.unify(*x, *y))
+    }
+
+    /// Unifies impl `k` with the type `ty` and the trait's arguments
+    /// `args`; the impl's type arguments, if it fits.
+    fn fit_impl(&mut self, k: usize, ty: Ty, args: &[Ty]) -> Option<Vec<Ty>> {
+        let imp = &self.g.impls[k];
+        let (n, self_ty, iargs) = (imp.generics, imp.self_ty, imp.args.clone());
+        let fresh: Vec<Ty> = (0..n).map(|_| self.fresh()).collect();
+        let st = self.types.subst(self_ty, &fresh);
+        if !self.unify(st, ty) {
+            return None;
+        }
+        let iargs: Vec<Ty> = iargs.iter().map(|a| self.types.subst(*a, &fresh)).collect();
+        self.unify_all(&iargs, args).then_some(fresh)
+    }
+
+    /// The impls of trait `ti` for `ty` that fit the arguments `args`.
+    fn fitting_impls(&mut self, ti: usize, ty: Ty, args: &[Ty]) -> Vec<usize> {
+        let Some(head) = Head::of(self.types, ty) else {
+            return Vec::new();
+        };
+        let all = self
+            .g
+            .impls_of
+            .get(&(ti, head))
+            .cloned()
+            .unwrap_or_default();
+        all.into_iter()
+            .filter(|&k| self.trying(|c| c.fit_impl(k, ty, args).is_some()))
+            .collect()
+    }
+
+    /// The arguments of the bounds of trait `ti` on the function's type
+    /// parameters whose type is `ty`, in this instance, that fit `args`.
+    fn fitting_bounds(&mut self, ti: usize, ty: Ty, args: &[Ty]) -> Vec<Vec<Ty>> {
+        let mut found: Vec<Vec<Ty>> = Vec::new();
+        for (j, bounds) in self.bounds.clone().iter().enumerate() {
+            let Some(&t) = self.type_args.get(j) else {
+                continue;
+            };
+            let here = self.types.intern(TyKind::Param(j as u32));
+            if t != ty && here != ty {
+                continue;
+            }
+            for b in bounds.iter().filter(|b| b.trait_ == ti) {
+                let a: Vec<Ty> = b
+                    .args
+                    .iter()
+                    .map(|x| self.types.subst(*x, &self.type_args))
+                    .collect();
+                if !found.contains(&a) && self.trying(|c| c.unify_all(&a, args)) {
+                    found.push(a);
+                }
+            }
+        }
+        found
+    }
+
+    /// How `ty` implements the generic trait `ti` with the arguments `args`,
+    /// which may still be open: by a bound of the function's type parameter
+    /// or by an impl. Where exactly one way fits, `args` are unified with
+    /// its arguments, so a call's type arguments can follow from its bounds.
+    /// In an instance, a bound of the type parameter `ty` stands for decides
+    /// between the impls (`x.hole()`, with `x: H` and `H: Hole[Part]`).
+    fn fit(&mut self, ty: Ty, ti: usize, args: &[Ty]) -> Fit {
+        let ty = self.zonk(ty);
+        let shown = |c: &mut Self, a: &[Ty]| {
+            let app = TraitApp {
+                trait_: ti,
+                args: a.to_vec(),
+            };
+            show_trait(c.types, &c.g.adts, &c.g.traits, &c.decl.generics, &app)
+        };
+        match self.types.kind(ty) {
+            TyKind::Var(_) => Fit::Unknown,
+            TyKind::Param(_) => {
+                let found = self.fitting_bounds(ti, ty, args);
+                match found.as_slice() {
+                    [] => Fit::No,
+                    [one] => {
+                        let one = one.clone();
+                        self.unify_all(&one, args);
+                        Fit::One
+                    }
+                    _ => Fit::Many(found.iter().map(|a| (shown(self, a), None)).collect()),
+                }
+            }
+            _ => {
+                if self.concrete
+                    && let [one] = self.fitting_bounds(ti, ty, args).as_slice()
+                {
+                    let one = one.clone();
+                    self.unify_all(&one, args);
+                }
+                match self.fitting_impls(ti, ty, args).as_slice() {
+                    [] => Fit::No,
+                    [k] => {
+                        self.fit_impl(*k, ty, args);
+                        Fit::One
+                    }
+                    ks => Fit::Many(
+                        ks.iter()
+                            .map(|&k| {
+                                let i = &self.g.impls[k];
+                                (i.shown.clone(), Some(i.span.line))
+                            })
+                            .collect(),
+                    ),
+                }
+            }
+        }
+    }
+
+    /// Decides what the bounds of `fi` on generic traits say about the type
+    /// arguments `targs` of a call; the first bound that does not hold, and
+    /// how.
+    fn bound_fits(&mut self, fi: usize, targs: &[Ty]) -> Option<(usize, TraitApp, Fit)> {
+        let bounds = self.g.sigs[fi].bounds.clone();
+        for (i, traits) in bounds.iter().enumerate() {
+            for b in traits {
+                if self.g.traits[b.trait_].generics.is_empty() {
+                    continue;
+                }
+                let args: Vec<Ty> = b.args.iter().map(|a| self.types.subst(*a, targs)).collect();
+                match self.fit(targs[i], b.trait_, &args) {
+                    Fit::One | Fit::Unknown => {}
+                    fit => {
+                        let args = args.iter().map(|a| self.zonk(*a)).collect();
+                        return Some((
+                            i,
+                            TraitApp {
+                                trait_: b.trait_,
+                                args,
+                            },
+                            fit,
+                        ));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// The error for a bound on a generic trait that a call's type argument
+    /// does not meet, or meets more than one way.
+    fn bound_error<T>(
+        &mut self,
+        fi: usize,
+        args: &[Ty],
+        i: usize,
+        app: &TraitApp,
+        fit: Fit,
+        span: Span,
+    ) -> Result<T, CompileError> {
+        let n = self.name(args[i]);
+        let callee = &self.g.sigs[fi].decl;
+        let who = match &callee.owner {
+            Some(o) => format!("the method '{}'", o.method),
+            None => format!("'{}'", callee.name),
+        };
+        let param = callee.generics[i].clone();
+        let tr = show_trait(
+            self.types,
+            &self.g.adts,
+            &self.g.traits,
+            &self.decl.generics,
+            app,
+        );
+        let name = &self.g.traits[app.trait_].name;
+        match fit {
+            Fit::Many(ways) => {
+                let listed: Vec<String> = ways
+                    .iter()
+                    .map(|(w, line)| match line {
+                        Some(l) => format!("'{w}' (line {l})"),
+                        None => format!("'{w}'"),
+                    })
+                    .collect();
+                let first = &ways[0].0;
+                let call = match &callee.owner {
+                    Some(o) => format!("the method '{}'", o.method),
+                    None => format!("the call of '{}'", callee.name),
+                };
+                self.err(
+                    span,
+                    format!(
+                        "{call} is ambiguous: type {n} implements trait '{name}' more than one way ({}); say which with a type annotation, or call it from a function bounded by the one you mean, such as `[T: {first}]`",
+                        listed.join(", ")
+                    ),
+                )
+            }
+            _ => {
+                let hint = if matches!(self.types.kind(args[i]), TyKind::Param(_)) {
+                    format!("; add the bound to this function's type parameter: `[{n}: {tr}]`")
+                } else {
+                    format!("; add `impl {tr} for {n} {{ ... }}`")
+                };
+                self.err(
+                    span,
+                    format!("type {n} does not implement trait '{tr}', which {who} needs for {param}{hint}"),
+                )
+            }
+        }
+    }
+
+    /// A call of a generic trait's own method, once the type it is called
+    /// on is known: the function of the impl it means, with that impl's
+    /// type arguments (a default stays the trait's function).
+    fn dispatch(&mut self, fi: usize, args: Vec<Ty>) -> (usize, Vec<Ty>) {
+        let Some(ti) = self.g.sigs[fi].of_trait else {
+            return (fi, args);
+        };
+        let n = self.g.traits[ti].generics.len();
+        if n == 0 || Head::of(self.types, args[0]).is_none() {
+            return (fi, args);
+        }
+        let Some(method) = self.g.sigs[fi]
+            .decl
+            .owner
+            .as_ref()
+            .map(|o| o.method.clone())
+        else {
+            return (fi, args);
+        };
+        let [k] = self.fitting_impls(ti, args[0], &args[1..=n])[..] else {
+            return (fi, args);
+        };
+        let Some(fresh) = self.fit_impl(k, args[0], &args[1..=n]) else {
+            return (fi, args);
+        };
+        let Some(&(_, target)) = self.g.impls[k].methods.iter().find(|(m, _)| *m == method) else {
+            return (fi, args);
+        };
+        if target == fi || self.g.sigs[target].decl.generics.len() != fresh.len() {
+            return (fi, args);
+        }
+        let targs = fresh.iter().map(|t| self.zonk(*t)).collect();
+        (target, targs)
+    }
+
+    /// Adds a call of `fi` with the type arguments `targs` to those to
+    /// instantiate, and infers what its bounds decide now, so that the rest
+    /// of the body sees it (`x.hole()`, with `x: H` and `H: Hole[Part]`, is
+    /// a `Part`); returns its index.
+    fn push_call(&mut self, fi: usize, targs: Vec<Ty>, span: Span) -> usize {
+        if self.concrete
+            && let Some(before) = self.decided.get(&(self.fi, span, fi)).cloned()
+        {
+            for (t, b) in targs.iter().zip(before) {
+                let b = self.types.subst(b, &self.type_args);
+                self.unify(*t, b);
+            }
+        }
+        self.bound_fits(fi, &targs);
+        self.pending.push((fi, targs, span));
+        self.pending.len() - 1
     }
 
     /// The method `name` of values of type `ty`: from an impl or a trait's
     /// default, or for a type parameter, from the traits it is bounded by.
     fn find_method(&self, ty: Ty, name: &str) -> Option<usize> {
         let fi = match self.types.kind(ty) {
-            TyKind::Param(j) => self.bounds.get(*j as usize)?.iter().find_map(|&ti| {
-                self.g.traits[ti]
-                    .methods
-                    .iter()
-                    .find(|(m, _)| m == name)
-                    .map(|(_, fi)| *fi)
-            })?,
-            _ => *self
+            TyKind::Param(j) => self.bound_fn(*j as usize, name)?,
+            _ => self
                 .g
                 .methods
-                .get(&(Head::of(self.types, ty)?, name.to_string()))?,
+                .get(&(Head::of(self.types, ty)?, name.to_string()))?
+                .pick(),
         };
         let has_self = self.g.sigs[fi]
             .decl
@@ -4010,6 +4589,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             .as_ref()
             .is_some_and(|o| o.has_self);
         has_self.then_some(fi)
+    }
+
+    /// The function `name` of a trait the type parameter `j` is bounded by.
+    fn bound_fn(&self, j: usize, name: &str) -> Option<usize> {
+        self.bounds.get(j)?.iter().find_map(|b| {
+            self.g.traits[b.trait_]
+                .methods
+                .iter()
+                .find(|(m, _)| m == name)
+                .map(|(_, fi)| *fi)
+        })
     }
 
     /// `Type.name(args)`: an associated function (one without `self`), and
@@ -4021,17 +4611,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             Some(j) => {
                 let ty = *self.type_args.get(j)?;
                 let fi = match self.types.kind(ty) {
-                    TyKind::Param(p) => self.bounds.get(*p as usize)?.iter().find_map(|&ti| {
-                        self.g.traits[ti]
-                            .methods
-                            .iter()
-                            .find(|(m, _)| m == name)
-                            .map(|(_, fi)| *fi)
-                    })?,
-                    _ => *self
+                    TyKind::Param(p) => self.bound_fn(*p as usize, name)?,
+                    _ => self
                         .g
                         .methods
-                        .get(&(Head::of(self.types, ty)?, name.to_string()))?,
+                        .get(&(Head::of(self.types, ty)?, name.to_string()))?
+                        .pick(),
                 };
                 (fi, SelfType::Ty(ty))
             }
@@ -4045,7 +4630,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     _ => Head::Adt(*find(&self.g.type_names, &self.decl.package, type_name)?),
                 };
                 (
-                    *self.g.methods.get(&(head, name.to_string()))?,
+                    self.g.methods.get(&(head, name.to_string()))?.pick(),
                     SelfType::Head(head),
                 )
             }
@@ -4080,9 +4665,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
         let name = self.g.sigs[fi].decl.name.clone();
         self.require(needed, &name, span)?;
-        self.pending.push((fi, targs, span));
+        let slot = self.push_call(fi, targs, span);
         Ok(TExpr {
-            kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
+            kind: TExprKind::Call(Callee::Pending(slot), all),
             ty: ret,
             span,
         })
@@ -4272,9 +4857,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         all.extend(self.args(method, &open[1..], args, span)?);
         let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
         self.require(needed, method, span)?;
-        self.pending.push((fi, targs, span));
+        let slot = self.push_call(fi, targs, span);
         Ok(TExpr {
-            kind: TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
+            kind: TExprKind::Call(Callee::Pending(slot), all),
             ty: ret,
             span,
         })
@@ -4872,11 +5457,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let all = self.args(method, &open, args, span)?;
                 let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
                 self.require(needed, method, span)?;
-                self.pending.push((fi, targs, span));
-                (
-                    TExprKind::Call(Callee::Pending(self.pending.len() - 1), all),
-                    ret,
-                )
+                let slot = self.push_call(fi, targs, span);
+                (TExprKind::Call(Callee::Pending(slot), all), ret)
             }
             // `T.name(args)` on a type parameter none of whose bounds has it.
             ExprKind::Method(obj, method, _)
@@ -4889,7 +5471,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .traits
                     .iter()
                     .find(|tr| tr.methods.iter().any(|(m, _)| m == method))
-                    .map(|tr| tr.name.clone());
+                    .map(|tr| tr.shown());
                 let hint = match has {
                     Some(tr) => format!("; to call it, bound the type parameter: `[{t}: {tr}]`"),
                     None => String::new(),
@@ -4931,11 +5513,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let args = self.args(name, &open, args, span)?;
                     let (needed, ret) = self.bind_effects(fi, &params, &args, ret);
                     self.require(needed, name, span)?;
-                    self.pending.push((fi, targs, span));
-                    (
-                        TExprKind::Call(Callee::Pending(self.pending.len() - 1), args),
-                        ret,
-                    )
+                    let slot = self.push_call(fi, targs, span);
+                    (TExprKind::Call(Callee::Pending(slot), args), ret)
                 } else if let Some(b) = Builtin::ALL
                     .iter()
                     .find(|b| b.receiver().is_none() && b.source_name() == name)

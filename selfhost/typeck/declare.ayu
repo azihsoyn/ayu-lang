@@ -50,12 +50,24 @@ pub struct FnSig {
   params: List[Ty]
   ret: Ty
   effects: List[Int]
-  // The traits each type parameter must implement: indices into `traits`.
-  bounds: List[List[Int]]
+  // The traits each type parameter must implement, with their type
+  // arguments.
+  bounds: List[List[TraitApp]]
+}
+
+// A trait with its type arguments, as a bound or an impl names it:
+// `Hole[Part]`. The arguments may say `TyParam(i)` for the type parameters
+// of the declaration it is in.
+pub struct TraitApp {
+  trait_index: Int
+  args: List[Ty]
 }
 
 pub struct TraitDef {
   name: String
+  // `[P]` in `trait Hole[P]`: a method's type parameters are `Self`, then
+  // these.
+  generics: List[String]
   // Each method's function: its first type parameter is `Self`.
   methods: List[(String, Int)]
 }
@@ -69,11 +81,12 @@ pub struct Globals {
   sigs: Array[FnSig]
   traits: Array[TraitDef]
   trait_names: Map[String, Int]
-  // `Head method` -> its function: a type's own methods, those of the traits
-  // it implements, and their defaults. A head is a type's name without its
-  // arguments (see `head_of`).
-  methods: Map[String, Int]
-  // `Trait Head` -> where it is implemented.
+  // `Head method` -> its functions: a type's own methods, those of the
+  // traits it implements, and their defaults; one for each impl where a type
+  // implements a generic trait more than once. A head is a type's name
+  // without its arguments (see `head_of`).
+  methods: Map[String, List[Int]]
+  // `Trait[Args] Head` -> where it is implemented.
   impls: Map[String, parser.Span]
   // The capabilities the program declares, as they are shown, by index.
   caps: Array[String]
@@ -266,13 +279,31 @@ fn head_of(adts: Array[AdtDef], t: Ty) -> Option[String] = match t {
   _ => None,
 }
 
-// `t` with `Self` (the first type parameter) as `by`.
-fn subst_self(t: Ty, by: Ty) -> Ty = match t {
-  TyParam(0) => by,
-  TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { subst_self(x, by) })),
-  TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { subst_self(x, by) }), subst_self(r, by), e),
+// `t` with type parameter `i` as `by[i]`.
+fn subst(t: Ty, by: List[Ty]) -> Ty = match t {
+  TyParam(i) => by.get(i).unwrap_or(t),
+  TyAdt(a, args) => TyAdt(a, args.map(fn(x: Ty) -> Ty { subst(x, by) })),
+  TyFn(ps, r, e) => TyFn(ps.map(fn(x: Ty) -> Ty { subst(x, by) }), subst(r, by), e),
   other => other,
 }
+
+// A trait with its arguments, as messages show it: `Hole[Part]`.
+fn show_app(adts: Array[AdtDef], caps: Array[String], traits: Array[TraitDef], params: List[String], app: TraitApp) -> String {
+  let name = traits.at(app.trait_index).name
+  if app.args == Nil {
+    name
+  } else {
+    "${name}[${app.args.map(fn(t: Ty) -> String { show(adts, caps, params, t) }).join(", ")}]"
+  }
+}
+
+// A trait with its type parameters: `Hole[P]`.
+fn show_trait(t: TraitDef) -> String =
+  if t.generics == Nil {
+    t.name
+  } else {
+    "${t.name}[${t.generics.join(", ")}]"
+  }
 
 // For an unknown `path.name`: a note if the package has the item but it is
 // not public. (Without packages, there is none.)
@@ -477,7 +508,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
           return err(t.span, "trait '${t.name}' is defined twice")
         }
         trait_names = trait_names.insert(t.name, traits.len())
-        traits = traits.push(TraitDef { name: t.name, methods: Nil })
+        traits = traits.push(TraitDef { name: t.name, generics: t.generics, methods: Nil })
         None
       },
       _ => None,
@@ -556,7 +587,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
         adts = adts.set(idx, AdtDef { name: d.name, params: d.generics, kind: KEnum(variants.to_list()) })
       },
       parser.FnItem(f) => {
-        let (names, all) = add_sig(adts, type_names, trait_names, fn_names, sigs, f)?
+        let (names, all) = add_sig(adts, type_names, traits, trait_names, fn_names, sigs, f)?
         fn_names = names
         sigs = all
       },
@@ -565,7 +596,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
         var methods: Array[(String, Int)] = Array.new()
         for f in t.methods {
           let fi = sigs.len()
-          let (names, all) = add_sig(adts, type_names, trait_names, fn_names, sigs, f)?
+          let (names, all) = add_sig(adts, type_names, traits, trait_names, fn_names, sigs, f)?
           fn_names = names
           sigs = all
           let name = match f.owner {
@@ -580,7 +611,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
           }
           methods = methods.push((name, fi))
         }
-        traits = traits.set(ti, TraitDef { name: t.name, methods: methods.to_list() })
+        traits = traits.set(ti, TraitDef { name: t.name, generics: t.generics, methods: methods.to_list() })
       },
       parser.ImplItem(_) => {},
       parser.CapabilityItem(_) => {},
@@ -605,6 +636,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
 fn add_sig(
   adts: Array[AdtDef],
   type_names: Map[String, Int],
+  traits: Array[TraitDef],
   trait_names: Map[String, Int],
   fn_names: Map[String, Int],
   sigs: Array[FnSig],
@@ -633,14 +665,11 @@ fn add_sig(
     }
     effects = union(effects, e)
   }
-  var bounds: Array[List[Int]] = Array.new()
-  for traits in f.bounds {
-    var found: Array[Int] = Array.new()
-    for n in traits {
-      match find(trait_names, f.package, n.text) {
-        Some(ti) => found = found.push(ti),
-        None => return err(n.span, "unknown trait '${n.text}'${hidden(n.text, fn(x: String) -> Bool { trait_names.contains(x) })}"),
-      }
+  var bounds: Array[List[TraitApp]] = Array.new()
+  for refs in f.bounds {
+    var found: Array[TraitApp] = Array.new()
+    for t in refs {
+      found = found.push(resolve_trait(adts, type_names, traits, trait_names, f.package, f.generics, f.effect_params, t)?)
     }
     bounds = bounds.push(found.to_list())
   }
@@ -656,14 +685,69 @@ fn add_sig(
   Ok((names, sigs.push(sig)))
 }
 
-// An `impl Trait for Type` block: the trait, the type's head and name, and
-// the methods it gives.
+// A trait as a bound or an impl names it, in package `pkg`, where `params`
+// and `effect_params` are in scope.
+fn resolve_trait(
+  adts: Array[AdtDef],
+  type_names: Map[String, Int],
+  traits: Array[TraitDef],
+  trait_names: Map[String, Int],
+  pkg: String,
+  params: List[String],
+  effect_params: List[String],
+  t: parser.TraitRef,
+) -> Result[TraitApp, TypeError] {
+  let ti = match find(trait_names, pkg, t.name) {
+    Some(ti) => ti,
+    None => return err(t.span, "unknown trait '${t.name}'${hidden(t.name, fn(x: String) -> Bool { trait_names.contains(x) })}"),
+  }
+  let want = traits.at(ti).generics.len()
+  if t.args.len() != want {
+    return err(t.span, "trait '${t.name}' takes ${want} type argument(s), but ${t.args.len()} were given")
+  }
+  var args: Array[Ty] = Array.new()
+  for a in t.args {
+    args = args.push(resolve_type(adts, type_names, pkg, params, effect_params, a)?)
+  }
+  Ok(TraitApp { trait_index: ti, args: args.to_list() })
+}
+
+// An `impl Trait for Type` block: the trait and its arguments (as written,
+// in `shown`), the type, its head and name, and the methods it gives.
 struct Block {
   trait_index: Int
+  args: List[Ty]
+  shown: String
+  self_ty: Ty
   head: String
   type_name: String
   given: List[String]
   span: parser.Span
+}
+
+// `b` that gives the method `name` too.
+fn giving(b: Block, name: String) -> Block = Block {
+  trait_index: b.trait_index,
+  args: b.args,
+  shown: b.shown,
+  self_ty: b.self_ty,
+  head: b.head,
+  type_name: b.type_name,
+  given: Cons(name, b.given),
+  span: b.span,
+}
+
+// `xs` in order.
+fn sorted(xs: List[String]) -> List[String] =
+  xs.fold(Nil, fn(acc: List[String], x: String) -> List[String] { insert_sorted(acc, x) })
+
+fn insert_sorted(xs: List[String], x: String) -> List[String] = match xs {
+  Nil => [x],
+  Cons(y, rest) => if x < y {
+    Cons(x, xs)
+  } else {
+    Cons(y, insert_sorted(rest, x))
+  },
 }
 
 fn named_types_only() -> String = "methods can be defined for named types only, not for a type parameter or a function type"
@@ -707,30 +791,36 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
           Some(h) => h,
           None => return err(type_span(imp.self_ty), named_types_only()),
         }
-        for traits in imp.bounds {
-          for n in traits {
-            if find(g.trait_names, imp.package, n.text) == None {
-              return err(n.span, "unknown trait '${n.text}'")
+        for refs in imp.bounds {
+          for t in refs {
+            if find(g.trait_names, imp.package, t.name) == None {
+              return err(t.span, "unknown trait '${t.name}'")
             }
           }
         }
-        match imp.trait_name {
-          Some(tn) => {
-            let ti = match find(g.trait_names, imp.package, tn.text) {
-              Some(ti) => ti,
-              None => {
-                let names = g.trait_names
-                return err(tn.span, "unknown trait '${tn.text}'${hidden(tn.text, fn(x: String) -> Bool { names.contains(x) })}")
-              },
-            }
+        match imp.trait_ref {
+          Some(tr) => {
+            let app = resolve_trait(g.adts, g.type_names, g.traits, g.trait_names, imp.package, imp.generics, Nil, tr)?
             let tname = show(g.adts, g.caps, imp.generics, self_ty)
-            let key = "${g.traits.at(ti).name} ${head}"
-            match impls.get(key) {
-              Some(first) => return err(imp.span, "trait '${g.traits.at(ti).name}' is already implemented for type ${tname} (line ${first.line})"),
-              None => {},
+            let shown = show_app(g.adts, g.caps, g.traits, imp.generics, app)
+            // One type may implement a generic trait more than once, with
+            // other arguments: `Hole[Part]` and `Hole[Html]`.
+            for other in blocks.values() {
+              if other.trait_index == app.trait_index && other.head == head && other.args == app.args {
+                return err(imp.span, "trait '${shown}' is already implemented for type ${tname} (line ${other.span.line})")
+              }
             }
-            impls = impls.insert(key, imp.span)
-            blocks = blocks.insert(place, Block { trait_index: ti, head: head, type_name: tname, given: Nil, span: imp.span })
+            impls = impls.insert("${shown} ${head}", imp.span)
+            blocks = blocks.insert(place, Block {
+              trait_index: app.trait_index,
+              args: app.args,
+              shown: shown,
+              self_ty: self_ty,
+              head: head,
+              type_name: tname,
+              given: Nil,
+              span: imp.span,
+            })
             order = order.push(place)
           },
           None => {},
@@ -748,6 +838,9 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
     }
   }
   var methods = g.methods
+  // For a method of a trait: the trait's function of its name, by the same
+  // key as `methods`.
+  var via: Map[String, Int] = Map.new()
   var k = 0
   for sig in g.sigs {
     let index = k
@@ -766,36 +859,47 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       None => return err(type_span(owner.self_ty), named_types_only()),
     }
     let tname = show(g.adts, g.caps, decl.generics, self_ty)
+    let block = match block_of.get(index) {
+      Some(b) => blocks.get(b).map(fn(x: Block) -> (Int, Block) { (b, x) }),
+      None => None,
+    }
+    // The trait's function of this name, for a method of an impl.
+    let tfi = match block {
+      Some((_, x)) => g.traits.at(x.trait_index).methods.find(fn(m: (String, Int)) -> Bool {
+        let (name, _) = m
+        name == owner.method
+      }).map(fn(m: (String, Int)) -> Int {
+        let (_, f) = m
+        f
+      }),
+      None => None,
+    }
     let key = "${head} ${owner.method}"
-    if methods.contains(key) {
-      return err(decl.span, "method '${owner.method}' is defined twice for type ${tname}")
-    }
-    methods = methods.insert(key, index)
-    let b = match block_of.get(index) {
-      Some(b) => b,
-      None => continue,
-    }
-    let block = match blocks.get(b) {
-      Some(x) => x,
-      None => continue,
-    }
-    blocks = blocks.insert(b, Block {
-      trait_index: block.trait_index,
-      head: block.head,
-      type_name: block.type_name,
-      given: Cons(owner.method, block.given),
-      span: block.span,
-    })
-    let tr = g.traits.at(block.trait_index)
-    let found = tr.methods.find(fn(m: (String, Int)) -> Bool {
-      let (name, _) = m
-      name == owner.method
-    })
-    let tfi = match found {
-      Some(m) => {
-        let (_, x) = m
-        x
+    match methods.get(key) {
+      Some(fns) => {
+        // Another impl of the same generic trait.
+        if tfi != None && via.get(key) == tfi {
+          methods = methods.insert(key, concat_ints(fns, [index]))
+        } else {
+          return err(decl.span, "method '${owner.method}' is defined twice for type ${tname}")
+        }
       },
+      None => {
+        methods = methods.insert(key, [index])
+        match tfi {
+          Some(t) => via = via.insert(key, t),
+          None => {},
+        }
+      },
+    }
+    let (b, x) = match block {
+      Some(found) => found,
+      None => continue,
+    }
+    blocks = blocks.insert(b, giving(x, owner.method))
+    let tr = g.traits.at(x.trait_index)
+    let want_fi = match tfi {
+      Some(t) => t,
       None => {
         let names = tr.methods.map(fn(m: (String, Int)) -> String {
           let (name, _) = m
@@ -804,10 +908,12 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
         return err(decl.span, "trait '${tr.name}' has no method '${owner.method}'; it has ${names.join(", ")}")
       },
     }
-    // The trait's signature, with `Self` as this type.
-    let want = g.sigs.at(tfi)
-    let want_params = want.params.map(fn(t: Ty) -> Ty { subst_self(t, self_ty) })
-    let want_ret = subst_self(want.ret, self_ty)
+    // The trait's signature, with `Self` as this type and the trait's type
+    // parameters as the impl's arguments.
+    let by = Cons(self_ty, x.args)
+    let want = g.sigs.at(want_fi)
+    let want_params = want.params.map(fn(t: Ty) -> Ty { subst(t, by) })
+    let want_ret = subst(want.ret, by)
     if want_params != sig.params || want_ret != sig.ret || minus(sig.effects, want.effects) != Nil {
       let generics = decl.generics
       let shown = want_params.enumerate().map(fn(e: (Int, Ty)) -> String {
@@ -829,7 +935,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
         " with ${show_effects(g.caps, want.effects)}"
       }
       let text = "fn ${owner.method}(${shown.join(", ")})${ret}${with_e}"
-      return err(decl.span, "method '${owner.method}' does not match its declaration in trait '${tr.name}': expected `${text}`")
+      return err(decl.span, "method '${owner.method}' does not match its declaration in trait '${x.shown}': expected `${text}`")
     }
   }
   // What a block leaves out: a default, or an error.
@@ -849,11 +955,18 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
         None => false,
       }
       if required {
-        return err(block.span, "the impl of trait '${tr.name}' for type ${block.type_name} is missing the method '${name}'")
+        return err(block.span, "the impl of trait '${block.shown}' for type ${block.type_name} is missing the method '${name}'")
       }
+      // The type's own method of this name stays what the name means.
       let key = "${block.head} ${name}"
-      if !methods.contains(key) {
-        methods = methods.insert(key, tfi)
+      match methods.get(key) {
+        Some(fns) => if via.get(key) == Some(tfi) && !has_int(fns, tfi) {
+          methods = methods.insert(key, concat_ints(fns, [tfi]))
+        },
+        None => {
+          methods = methods.insert(key, [tfi])
+          via = via.insert(key, tfi)
+        },
       }
     }
   }
@@ -870,6 +983,9 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
     caps: g.caps,
   })
 }
+
+fn concat_ints(xs: List[Int], ys: List[Int]) -> List[Int] =
+  xs.reverse().fold(ys, fn(acc: List[Int], x: Int) -> List[Int] { Cons(x, acc) })
 
 // ---------------------------------------------------------------- printing
 
@@ -905,8 +1021,8 @@ pub fn dump_globals(g: Globals) -> String {
   for sig in g.sigs {
     let d = sig.decl
     let params = sig.params.map(fn(t: Ty) -> String { show(g.adts, g.caps, d.generics, t) })
-    let bounds = sig.bounds.map(fn(b: List[Int]) -> String {
-      "[${b.map(fn(t: Int) -> String { g.traits.at(t).name }).join(", ")}]"
+    let bounds = sig.bounds.map(fn(b: List[TraitApp]) -> String {
+      "[${b.map(fn(t: TraitApp) -> String { show_app(g.adts, g.caps, g.traits, d.generics, t) }).join(", ")}]"
     })
     let ret = show(g.adts, g.caps, d.generics, sig.ret)
     out = out.push("fn ${i} ${d.name}[${d.generics.join(", ")}](${params.join(", ")}) -> ${ret} with [${show_effects(g.caps, sig.effects)}] bounds ${bounds.join(" ")}")
@@ -918,11 +1034,14 @@ pub fn dump_globals(g: Globals) -> String {
       let (name, f) = m
       "${name}=${f}"
     })
-    out = out.push("trait ${i} ${t.name} ${methods.join(" ")}")
+    out = out.push("trait ${i} ${show_trait(t)} ${methods.join(" ")}")
     i = i + 1
   }
   for key in g.methods.keys() {
-    out = out.push("method ${key} ${g.methods.get_or(key, 0)}")
+    let lines = g.methods.get_or(key, Nil).map(fn(f: Int) -> String { "method ${key} ${f}" })
+    for line in sorted(lines) {
+      out = out.push(line)
+    }
   }
   for key in g.impls.keys() {
     let s = g.impls.get_or(key, parser.Span { line: 0, col: 0 })

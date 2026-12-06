@@ -254,8 +254,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 - **Traits** declare methods. A method with a body is a default, which an impl may leave
   out. `impl Trait for Type` must give every other method, with the trait's signature
   (`Self` replaced by the type); its capabilities may be fewer than the trait's. A type
-  implements a trait at most once. A trait's methods cannot yet have type parameters of
-  their own.
+  implements a trait at most once (a generic trait, once for each list of arguments). A
+  trait's methods cannot yet have type parameters of their own.
 - **Bounds.** `[T: Show + Eq]` lets a generic function call the traits' methods on `T`
   (and use the operators below), and their functions without `self` on the type itself:
   with `trait Make { fn make(n: Int) -> Self }`, `fn build[T: Make](n: Int) -> T =
@@ -263,6 +263,37 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   default method, and `Box.make(n)` calls a trait's default function for `Box`. Every call is checked: the type argument must implement
   the traits, or for a type parameter, be bounded by them. A generic impl can require
   bounds too: `impl[T: Show] Show for List[T]`.
+- **Generic traits.** A trait can have type parameters, which its methods use like the
+  type's: a method of `trait Hole[P]` has the type parameters `Self` and `P`.
+
+  ```
+  trait Hole[P] { fn hole(self) -> P }
+  trait Template[P] { fn from_template(pieces: List[String], parts: List[P]) -> Self }
+
+  impl Hole[Part] for Int { fn hole(self) -> Part = ... }
+  impl Hole[Html] for Int { fn hole(self) -> Html = ... }   // the same type again
+  impl[T: Show] Hole[Text] for List[T] { ... }
+
+  fn part[H: Hole[Part]](x: H) -> Part = x.hole()
+  fn render[T: Template[P], P, H: Hole[P]](pieces: List[String], xs: List[H]) -> T =
+    T.from_template(pieces, xs.map(fn(x: H) -> P { x.hole() }))
+  ```
+
+  - A bound or an impl gives the trait its arguments, as many as it has parameters:
+    `[H: Hole[Part]]`, `[T: Hole[P] + Show, P]`, `pkg.Hole[pkg.Part]`. A type parameter
+    that only a bound mentions (`P` above) is decided by it: `render(pieces, [1, 2])`
+    where a `Sql` is expected is `T = Sql`, and `P` is what `impl Template[...] for Sql`
+    says.
+  - One type can implement a generic trait more than once, with other arguments; with
+    the same arguments it is an error. A method call on a known type that more than one
+    of its impls has (`5.hole()`) means the impl that the arguments fit, decided in this
+    order: the only impl, if there is one; else a bound in scope (in `part` above,
+    `x.hole()` means `Hole[Part]` whatever type `H` is); else the types around it
+    (`let p: Part = 5.hole()`, an argument, the function's result). If that leaves more
+    than one, the call is an error that lists them; a type annotation or a function
+    bounded by the one meant decides it. Associated functions are chosen the same way:
+    `Sql.from_template(pieces, parts)`, `T.from_template(...)`.
+  - Calls go straight to the impl's function, as for any trait (static dispatch, below).
 - **Static dispatch.** Generic functions are instantiated for each type (§9), so a trait
   method call is a direct call; there are no trait objects (*later*).
 - **The standard traits** live in the prelude:

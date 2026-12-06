@@ -3,10 +3,13 @@
 //! Pipeline: source -> [`lexer`] -> [`parser`] -> [`typeck`] -> [`codegen`] -> `.wasm`
 //!
 //! The modules that run programs (`runtime`, `sched`, `replay`, `trace`) need the
-//! `runner` feature, which is on by default. Without it the crate only compiles
-//! programs, and builds for wasm32: the site's playground is the compiler in a page.
+//! `run` feature, and compiling Wasm to machine code (`ayu run`, `ayu test`) the
+//! `runner` feature, which is on by default and includes `run`. With `run` alone
+//! the crate runs code compiled ahead of time: that is `ayu-runner`. Without
+//! either it only compiles programs, and builds for wasm32: the site's playground
+//! is the compiler in a page.
 
-#[cfg(feature = "runner")]
+#[cfg(feature = "run")]
 pub mod admin;
 pub mod ast;
 pub mod budget;
@@ -15,7 +18,7 @@ pub mod codegen;
 pub mod compat;
 #[cfg(feature = "runner")]
 pub mod counterfactual;
-#[cfg(feature = "runner")]
+#[cfg(feature = "run")]
 pub mod db;
 #[cfg(feature = "runner")]
 pub mod dbcheck;
@@ -40,13 +43,13 @@ pub mod module;
 pub mod package;
 pub mod parser;
 pub mod perceus;
-#[cfg(feature = "runner")]
+#[cfg(feature = "run")]
 pub mod replay;
-#[cfg(feature = "runner")]
+#[cfg(feature = "run")]
 pub mod runtime;
-#[cfg(feature = "runner")]
+#[cfg(feature = "run")]
 pub mod sched;
-#[cfg(feature = "runner")]
+#[cfg(feature = "run")]
 pub mod trace;
 pub mod typeck;
 pub mod types;

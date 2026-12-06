@@ -3449,18 +3449,64 @@ package), builds it once more with instrumentation, and replays the recording on
 `ayu build app.ayu --exe [-o app]` writes one executable that runs the program's `main`:
 the file to put in a container image, with nothing else to install.
 
-- **What it is.** A copy of a runner, an `ayu` binary, with the compiled module appended,
-  then its length and the magic number `AYUEXE01` (`src/exe.rs`). At start, `ayu` reads
-  the end of its own file: if the magic is there, it runs the module instead of reading a
-  command line. The runner is not changed, so the module is still checked by Wasmtime as
-  in `ayu run`, with the same capabilities and the same host.
-- **The platform** is the runner's. It is the `ayu` that builds, unless `--runner <file>`
-  names another `ayu` binary, such as one built for Linux. In a container build, the
-  usual way is to build in the target's own image:
+- **What it is.** A copy of a runner with the program appended, then a trailer: the
+  program's SHA-256, its length, its kind and the magic number `AYUEXE02` (`src/exe.rs`).
+  At start, the runner reads the end of its own file: if the magic is there, it runs the
+  program instead of reading a command line. The runner is not changed, so the program
+  runs with the same capabilities and the same host as under `ayu run`.
+- **The runner** is `ayu-runner`: the host (the capabilities, the scheduler, tracing, the
+  admin server, the Postgres client) and Wasmtime's runtime, without the compiler, the
+  verifier, the tools or Cranelift. It is a binary of its own, built with the `run`
+  feature alone (the `runner` feature, `ayu`'s default, adds Cranelift):
+
+  ```sh
+  cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
+  ```
+
+  The `runner` profile is the release profile with LTO, one codegen unit, `panic = "abort"`
+  and symbols stripped, for a smaller binary; it changes only the host's code, since the
+  program's is compiled ahead of time. Without `--runner`, `ayu build --exe` uses the
+  `ayu-runner` next to `ayu`, and if there is none, `ayu` itself (with a note): the
+  executable then carries the whole compiler.
+- **Precompiled.** The program is compiled to machine code when it is built, by
+  Cranelift, for the runner's target, so the executable starts without compiling anything
+  and runs the code `ayu run` would (the same compiler and settings: a benchmark runs at
+  the same speed). One function builds the engine's settings for both sides
+  (`runtime::engine_config`); a module with threads has others (shared memory, epochs), so
+  the payload says which. The code uses only the CPU features every machine of the target
+  has, not the building machine's, so the executable runs on any of them. The payload also
+  keeps the module's `ayu:` custom sections, which explain a failure (`assertion failed at
+  6:25 in 'main'`); the rest of the module is not in the executable.
+- **What is refused.** A payload whose SHA-256 does not match (a damaged file) is refused
+  before anything runs. Wasmtime then checks that the code was compiled by its own
+  version, for this architecture and operating system, with these settings and CPU
+  features no greater than the machine's, and the runner refuses it otherwise
+  (`error: the program's precompiled code does not fit this runner (0.1.0 on
+  aarch64-apple-darwin, Wasmtime 51.0.0): Module was compiled for architecture 'x86_64'`).
+  The hash finds damage, not tampering: whoever can change the file can change the runner
+  too.
+- **The platform** is the runner's, and the code is compiled for it, so a runner for
+  another platform serves as it is: `--runner <file>` names it, and `ayu build --exe`
+  reads its target triple and Wasmtime version from the file, without running it. Each
+  runner carries a line saying them (`ayu-runner --runner-info` prints it:
+  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=51.0.0;jit=0;`).
+  `ayu` has Cranelift's x86-64 and arm64 backends, so on an arm64 Mac an `ayu-runner`
+  built for `aarch64-unknown-linux-gnu` (in a container, say) or `x86_64-apple-darwin`
+  makes executables for that platform. An `ayu-runner` of another Wasmtime version is
+  refused when building: only its own version loads compiled code.
+- **Earlier runners and modules.** A runner with a compiler (a whole `ayu`) also runs a
+  payload that is the Wasm module itself, compiled at start; it gets one when `ayu` cannot
+  compile for it (another Wasmtime version, or an architecture without a backend here).
+  Executables of the first format (`[module] [length] AYUEXE01`) still run, and a runner
+  from before this format, which says nothing about itself, gets that format. `ayu-runner`
+  refuses a Wasm module: it has no compiler.
+- **In a container build**, install both binaries in the build stage, side by side:
 
   ```dockerfile
   FROM rust:1 AS build
   RUN cargo install --git https://github.com/azihsoyn/ayu-lang --locked ayu-lang
+  RUN cargo install --git https://github.com/azihsoyn/ayu-lang --locked ayu-lang \
+        --no-default-features --features ayu-runner --bin ayu-runner --profile runner
   COPY . /app
   RUN ayu build /app/main.ayu --exe -o /app/server
 
@@ -3469,19 +3515,31 @@ the file to put in a container image, with nothing else to install.
   ENTRYPOINT ["/server"]
   ```
 
+  There are no released binaries yet; `cargo install` builds them.
+
 - **Running.** Every argument is the program's (`args()`); the executable takes no flags
   of its own. Output goes to stdout as with `ayu run`, but `main`'s result is not printed.
   A failure is printed to stderr (`error: assertion failed at 3:5 in 'main'`) and the exit
   status is 1. With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the run is traced and its spans are
   exported at the end, named by `OTEL_SERVICE_NAME` or the executable's name. Trace points
   are kept, as `ayu build` keeps them; `--no-trace` leaves them out.
-- **Startup.** The module is compiled when the executable starts (about 10 ms for a
-  small server on an arm64 laptop). The executable is the size of `ayu` (about 15 MB in a
-  release build) plus the module.
+- **Size and startup**, on an arm64 Mac (`ayu-runner` 2.2 MB in the `runner` profile;
+  `ayu` 22.6 MB in a release build). The startup is to the first line printed, and the
+  first format compiled the module at start:
+
+  | program | first format (`ayu` as runner) | `ayu-runner`, precompiled |
+  | --- | --- | --- |
+  | hello world | 18.5 MB, 21 ms | 2.3 MB, 14 ms |
+  | `examples/api` (a server) | 18.7 MB, 29 ms | 3.0 MB, 11 ms |
+  | `examples/db.ayu` (Postgres) | 18.8 MB, 38 ms | 2.9 MB, 11 ms |
+
+  Of the runner, Wasmtime's runtime is about 0.6 MB, the Postgres client about 0.2 MB and
+  the host about 0.2 MB; the rest is the standard library and data. The code of a program
+  is a few times the size of its module (0.8 MB for the server's 0.23 MB).
 - **On macOS**, the appended bytes make `codesign --verify` fail, though the executable
   runs; Linux has no such check.
-- *(later)* Compiled code in the executable, for a larger program's startup; a smaller
-  runner without the compiler; `--target` to fetch a released runner for another platform.
+- *(later)* `--target` to fetch a released runner for another platform; a runner without
+  the Postgres client for programs that do not use `Db`.
 
 **Probes and the shutdown, for Kubernetes** *(implemented under `ayu run` and in
 executables, on Unix)*. With `AYU_ADMIN_PORT` set, the run serves two paths on that port,

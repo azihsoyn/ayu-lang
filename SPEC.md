@@ -1246,6 +1246,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     Where a constructor builds a struct or an enum, the size is known, and the pop is
     written out in place of the call: load the head of that size's list, and if there
     is one, make its link the new head. Only an empty list calls the allocator.
+    A drop function likewise puts the object on its list itself, where it would call
+    `ayu.free`.
     (Modules with threads always call it: it takes a lock.)
   - A value without fields (`Nil`, `None`, a struct with no fields) is a static object,
     one per constructor tag for the whole program, since such a value is only its tag.

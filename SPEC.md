@@ -2327,6 +2327,66 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
 - *(later)* `ayu test` failures save a recording. Replay under greent's M:N scheduler (§8.5). A
   replay can be paused and inspected at a recorded event.
 
+**Omniscient debugging: `ayu why`.** Asked of a recording, `ayu why` answers why a value
+was what it was: the binding that made it, the values, calls and conditions that went into
+that, and so on back to the capability call or the constant it came from.
+
+```
+ayu why run.ayurec shop.ayu:9 sum          # the last time `sum` was bound on line 9
+ayu why run.ayurec shop.ayu:24 acc --nth 2 # the second time (a loop, a function called twice)
+ayu why run.ayurec shop.ayu --output 3     # the third line the program printed
+ayu why run.ayurec main.ayu:9 sum --json   # the same tree as JSON; --depth N (default 6)
+```
+
+```
+why `sum` is 127 at shop.ayu:9 (binding 1 of 1 in the recorded run)
+
+sum = 127                                  shop.ayu:9   sum = sum - 5
+├─ sum = 132                               shop.ayu:7   var sum = price + t
+│  ├─ price = 120  (parameter of total)    shop.ayu:5   fn total(price: Int) -> Int {
+│  │  └─ price = 120                       shop.ayu:19  let price = text.to_int().unwrap_or(0)
+│  │     └─ .unwrap_or(…)  (standard library)
+│  │        └─ text = "120"                shop.ayu:15  let text = match env_var("PRICE") {
+│  │           └─ v = "120"                shop.ayu:16  Some(v) => v,
+│  │              └─ env_var(…)  (capability call: Env)
+│  └─ t = 12                               shop.ayu:6   let t = tax(price, 10)
+│     └─ tax returned 12  …
+└─ because the if condition was true       shop.ayu:8   if sum > 100 {
+   └─ sum = 132  (shown above)
+```
+
+A replay is deterministic, so nothing about values is recorded up front. `ayu why`
+compiles the program again (it must compile to the recorded module; `--program` names a
+package), builds it once more with instrumentation, and replays the recording on that:
+
+- Only `ayu why` builds the module with the observe-only imports of `ayu:why` (`enter`,
+  `val`, `mark`, `chan` and `exit`), and the custom section `ayu:why` that describes each
+  place they are called from: what it binds, the type of the value and the variables its
+  expression reads. Other builds pay nothing.
+- Each binding is an event: a `let`, an assignment, a pattern's variable, a parameter, a
+  function's result and a printed line, with its value. It depends on the last binding of
+  each variable its expression reads, on the results of the calls made since the binding
+  before it, and on the condition of the innermost `if`, `while` or `match` it ran under
+  (or that chose its value). An argument goes to the callee's parameter, so the tree
+  crosses calls. A call of the standard library (the prelude, a `std/` package) or a
+  builtin is one step that depends on its arguments; one that needs a capability is shown
+  as the capability call.
+- A value sent on a channel is followed from the `recv` that took it to the `send`, on
+  its thread, and a spawned task's parameters to the arguments of its `spawn`.
+- Values are shown as the program would print them. A `Secret` or `PII` value, alone or in
+  a field, is `***`. A node already shown is shown once, then marked `(shown above)`, and
+  a node with more causes than fit is marked `…` (raise `--depth`).
+- It is an error to name a line that binds nothing, a variable not bound on that line,
+  one the run never bound there, or an `--nth` beyond the times it was.
+- `ayu why` is also an `ayu mcp` tool (§12.10), so an agent finds the cause of a bug by
+  following the tree rather than by adding prints.
+- *(later)* The names of a closure's variables (its events are left out), the values a
+  capability call returned (shown as the call), a `task.join()` linked to the task's
+  result, the choice between the branches of an `if` written inside an expression (the
+  dependencies are those of both), a `send` taken back by a cancelled `select`, the exact
+  order of output lines printed by several threads for `--output`, and stepping through a
+  replay (DAP).
+
 ### 12.9 Executables
 
 `ayu build app.ayu --exe [-o app]` writes one executable that runs the program's `main`:
@@ -2388,6 +2448,7 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 | `test` | `path`, `filter`, `preemptions` | `ayu test --json`; with `preemptions`, `--systematic` (§8.5) |
 | `lint` | `path` | `ayu lint --json` |
 | `caps` | `path` | `ayu caps` |
+| `why` | `recording`, `at`, `variable`, `nth`, `output`, `program`, `depth` | `ayu why --json`: why a variable or a printed line had its value in a recorded run (§12.8) |
 | `endpoints` | `path` | `ayu endpoints`: the typed endpoints and their request and response types (§10.6) |
 | `symbols` | `path` | each function: signature, capabilities, `requires` and `ensures`, where it is declared |
 | `methods` | `type` | the methods of a built-in type (`String`, `Array[Int]`, `Conn`, ...) |
@@ -2397,12 +2458,13 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 - **Always current.** The specification is compiled into `ayu`, and `methods` asks the
   type checker, through the same table its errors list methods from. A new feature is in
   the answers as soon as SPEC.md and the compiler have it, with nothing else to update.
-- **Isolated.** `check`, `verify`, `test`, `lint` and `caps` run as their own `ayu`
+- **Isolated.** `check`, `verify`, `test`, `lint`, `caps` and `why` run as their own `ayu`
   process, so a test that never ends is stopped after 120 s and the server goes on. A
   command that finds problems still answers with them; the tool result is an error only
   when the command printed nothing.
 - Paths are relative to the directory the server was started in. `ayu mcp` runs no
-  program itself and writes no file.
+  program itself and writes no file; `why` replays a recording, which touches nothing
+  outside.
 - *(later)* `ayu api`, `holes` with the conditions a hole's value must meet (§7.3), and
   structural queries and rewrites over the syntax tree.
 
@@ -2602,7 +2664,7 @@ The query graph is exposed as a tool, so humans and AI agents can ask what a cha
 | Command | Answers |
 | --- | --- |
 | `ayu deps [pkg]` | The package graph, or the item-level graph of one package |
-| `ayu why <a> <b>` | One shortest dependency path from item or package `a` to `b` |
+| `ayu why <a> <b>` | One shortest dependency path from item or package `a` to `b` (when `a` is not a recording: with one, `ayu why` explains a value of a recorded run, §12.8) |
 | `ayu impact [<rev>]` | What the working-tree changes (or changes since `<rev>`) affect |
 | `ayu test --affected [<rev>]` | Runs only the tests that the changes can affect |
 
@@ -3766,15 +3828,6 @@ deterministically (§8.5), and contracts are checked by Z3 (§7). Decided as dir
 none is built yet, and each lands behind an experimental flag first (see "Experimental
 features").
 
-- **Omniscient debugging: `ayu why`.** Asked of a recorded run, `ayu why <recording>
-  <function>:<line> <variable>` answers why a value is what it is: the assignment that
-  made it, the values that went into that, and so on back to the capability call or the
-  constant it came from, as a tree that crosses function calls, tasks and channels (a
-  value received is traced to its `send`). A replay is deterministic, so the run is
-  re-executed with the instrumentation it needs instead of recording everything up front.
-  `ayu why --output <n>` starts from the n-th thing the program wrote. It is also an
-  `ayu mcp` tool, so an agent finds the cause of a bug by following the tree rather than by
-  adding prints.
 - **Differential testing on production traffic.** Regression replay (above), for many
   recordings at once: `ayu replay --against <new version> <recordings...>` runs each
   sampled production request on the new code, feeding it the recorded answers of the

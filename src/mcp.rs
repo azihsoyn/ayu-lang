@@ -4,8 +4,8 @@
 //! stdout, one message per line (the MCP stdio transport). The tools answer
 //! what an agent writing Ayu needs to ask:
 //!
-//! - `check`, `verify`, `test`, `lint`, `caps`: the commands, with their
-//!   `--json` output. Each runs as its own `ayu` process, so a program that
+//! - `check`, `verify`, `test`, `lint`, `caps`, `why`: the commands, with
+//!   their `--json` output. Each runs as its own `ayu` process, so a program that
 //!   runs away is stopped after a time limit and the server goes on.
 //! - `symbols`: the functions of a program, with their signatures,
 //!   capabilities and contracts.
@@ -183,6 +183,43 @@ const TOOLS: &[Tool] = &[
         &[PATH],
     ),
     (
+        "why",
+        "Explain why a variable had its value in a run recorded with `ayu run --record`: the binding that made it, the values, calls and conditions that went into that, back to capability calls (env_var, read_file, ...) and constants, as a JSON tree. The recording is replayed on the program built with instrumentation; secrets are shown as ***.",
+        &[
+            (
+                "recording",
+                "The .ayurec file the run was recorded to",
+                true,
+            ),
+            (
+                "at",
+                "Where the variable is bound, as <file>:<line> (such as main.ayu:12); not needed with `output`",
+                false,
+            ),
+            ("variable", "The variable bound there", false),
+            (
+                "nth",
+                "Which time it was bound, from 1 (default: the last), for a line in a loop or a function called more than once",
+                false,
+            ),
+            (
+                "output",
+                "Instead of a variable: the n-th line the program printed, from 1",
+                false,
+            ),
+            (
+                "program",
+                "The program that was recorded (a .ayu file or a package directory), if not the file of `at`",
+                false,
+            ),
+            (
+                "depth",
+                "How many levels of the tree to show (default 6)",
+                false,
+            ),
+        ],
+    ),
+    (
         "endpoints",
         "List the program's typed HTTP endpoints (std/http): method, path, and the JSON request and response types each one takes, as JSON.",
         &[PATH],
@@ -278,6 +315,34 @@ fn call(name: &str, args: &Value) -> Result<String, String> {
         }
         "lint" => command(&["lint", "--json", path()?]),
         "caps" => command(&["caps", path()?]),
+        "why" => {
+            let mut a = vec![
+                "why",
+                "--json",
+                arg("recording").ok_or("'why' needs a `recording`")?,
+            ];
+            match (arg("output"), arg("at"), arg("variable")) {
+                (Some(n), _, _) => {
+                    let program = arg("program").ok_or("'why' with `output` needs a `program`")?;
+                    a.extend([program, "--output", n]);
+                }
+                (None, Some(at), Some(variable)) => {
+                    a.extend([at, variable]);
+                    if let Some(p) = arg("program") {
+                        a.extend(["--program", p]);
+                    }
+                }
+                _ => {
+                    return Err("'why' needs `at` and `variable`, or `output` and `program`".into());
+                }
+            }
+            for (key, flag) in [("nth", "--nth"), ("depth", "--depth")] {
+                if let Some(v) = arg(key) {
+                    a.extend([flag, v]);
+                }
+            }
+            command(&a)
+        }
         "endpoints" => command(&["endpoints", path()?]),
         "symbols" => symbols(path()?),
         "methods" => methods(arg("type").ok_or("'methods' needs a `type`")?),

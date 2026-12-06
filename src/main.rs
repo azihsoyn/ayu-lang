@@ -18,6 +18,13 @@ usage:
           [-- program args...]                  (what `args()` returns)
   ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
                                                 (replay a recorded run, without the network)
+  ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json]
+          [--program <program>]                 (why the variable bound on that line had its
+                                                 value in the recorded run: the bindings,
+                                                 calls and conditions it came from, as a
+                                                 tree; the last binding unless --nth)
+  ayu why <file.ayurec> <program> --output N [--depth D] [--json]
+                                                (the same, for the N-th line it printed)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
           [--systematic [--preemptions K]] [--schedule S]
                                                 (run the program's `test` blocks;
@@ -44,8 +51,9 @@ usage:
                                                  recursively, `.` by default; --check only
                                                  lists the files that would change)
   ayu mcp                                       (a Model Context Protocol server on stdio:
-                                                 check, verify, test, lint, caps, symbols,
-                                                 methods, docs and fmt as tools for AI agents)
+                                                 check, verify, test, lint, caps, why,
+                                                 symbols, methods, docs and fmt as tools
+                                                 for AI agents)
   ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                  fetch them, and write ayu.lock)
 
@@ -89,6 +97,7 @@ fn run_embedded(wasm: &[u8]) -> Result<()> {
         path: None,
         replay: None,
         args: std::sync::Arc::new(std::env::args().skip(1).collect()),
+        why: None,
     };
     let (host, failure) = match ayu::runtime::run_with(wasm, "main", &[], options) {
         Ok((_, host)) => (host, None),
@@ -674,6 +683,7 @@ fn real_main() -> Result<()> {
             );
             Ok(())
         }
+        Some("why") => why(&args[1..]),
         Some("caps") => {
             let [_, input] = args.as_slice() else {
                 bail!("{USAGE}")
@@ -795,6 +805,7 @@ fn real_main() -> Result<()> {
                 path: None,
                 replay: replay.clone(),
                 args: std::sync::Arc::new(program_args),
+                why: None,
             };
             if perf_map {
                 eprintln!(
@@ -880,6 +891,204 @@ fn real_main() -> Result<()> {
         }
         _ => bail!("{USAGE}"),
     }
+}
+
+/// `ayu why`: replays a recording on the program built with the `ayu:why`
+/// hooks, and explains a value from the log they write (see `ayu::why`).
+fn why(args: &[String]) -> Result<()> {
+    use ayu::why::{Target, find, tree};
+    let mut json = false;
+    let mut nth = None;
+    let mut depth = 6;
+    let mut output = None;
+    let mut program = None;
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (a.as_str(), None),
+        };
+        let mut value = |what: &str| -> Result<String> {
+            inline
+                .clone()
+                .or_else(|| it.next().cloned())
+                .with_context(|| format!("{flag} needs {what}"))
+        };
+        let number = |value: Result<String>| -> Result<usize> {
+            let v = value?;
+            v.parse::<usize>()
+                .ok()
+                .filter(|n| *n > 0)
+                .with_context(|| format!("{flag} needs a number from 1, not {v}"))
+        };
+        match flag {
+            "--json" => json = true,
+            "--nth" => nth = Some(number(value("a number"))?),
+            "--depth" => depth = number(value("a number"))?,
+            "--output" => output = Some(number(value("a number"))?),
+            "--program" => program = Some(value("a program")?),
+            f if f.starts_with("--") => bail!("unknown flag {f}\n{USAGE}"),
+            _ => rest.push(a.as_str()),
+        }
+    }
+    // What to explain, and the programs the recording may be of.
+    let (recording, place, candidates) = match (rest.as_slice(), output) {
+        ([recording, path], Some(_)) => (
+            *recording,
+            None,
+            vec![program.clone().unwrap_or(path.to_string())],
+        ),
+        ([recording, place, name], None) => {
+            let (file, line) = place
+                .rsplit_once(':')
+                .and_then(|(f, l)| Some((f, l.parse::<usize>().ok()?)))
+                .with_context(|| format!("{place} is not <file>:<line>, such as main.ayu:12"))?;
+            // The file is the program, or one file of the package that is
+            // its directory.
+            let candidates = match &program {
+                Some(p) => vec![p.clone()],
+                None => {
+                    let dir = Path::new(file)
+                        .parent()
+                        .filter(|d| !d.as_os_str().is_empty());
+                    let dir = dir.map_or(".".to_string(), |d| d.display().to_string());
+                    vec![file.to_string(), dir]
+                }
+            };
+            (*recording, Some((file, line, name.to_string())), candidates)
+        }
+        _ => bail!("{USAGE}"),
+    };
+    let (replay, header) =
+        ayu::replay::Replay::load(Path::new(recording)).map_err(|e| anyhow::anyhow!(e))?;
+    // The program as `ayu run --record` built it: it must be the module in
+    // the recording, or the replay would not be of this source.
+    let recorded = codegen::Options {
+        record: true,
+        trace: true,
+        ..codegen::Options::default()
+    };
+    let mut found = None;
+    for candidate in &candidates {
+        let mut files = Vec::new();
+        let Ok(typed) = ayu::check_path(Path::new(candidate), ayu::Mode::Build, &mut files) else {
+            continue;
+        };
+        if ayu::generate_with(&typed, recorded) == header.wasm {
+            found = Some((typed, files));
+            break;
+        }
+    }
+    let Some((mut typed, files)) = found else {
+        bail!(
+            "{} is not the program recorded in {recording}: it compiles to another module. Was it changed since it was recorded (or recorded with --verify)? Name the program with --program if it is a package",
+            candidates.join(" or ")
+        );
+    };
+    // A function of a standard package is one step, as the prelude's are:
+    // what it computes inside is not the program's.
+    for f in &mut typed.funcs {
+        if files
+            .get(f.span.file as usize)
+            .is_some_and(|p| p.starts_with("<std>"))
+        {
+            f.prelude = true;
+        }
+    }
+    let wasm = ayu::generate_with(
+        &typed,
+        codegen::Options {
+            why: true,
+            ..recorded
+        },
+    );
+    let log = std::sync::Arc::new(
+        ayu::why::Log::for_module(&wasm)
+            .context("the instrumented module has no ayu:why section")?,
+    );
+    let options = ayu::runtime::RunOptions {
+        replay: Some(std::sync::Arc::new(replay)),
+        why: Some(log.clone()),
+        ..ayu::runtime::RunOptions::default()
+    };
+    // The run is the recorded one, so it ends as that did; a replay that
+    // diverged is the only failure that stops here.
+    let ended = match ayu::runtime::run_with(&wasm, &header.entry, &header.args, options) {
+        Ok(_) => None,
+        Err(e) => {
+            let message = e.downcast::<ayu::runtime::Failure>()?.message;
+            if message.contains("diverged") {
+                bail!("{message}");
+            }
+            (!message.contains(ayu::replay::END)).then_some(message)
+        }
+    };
+    let events = log.events();
+    let target = match &place {
+        Some((file, line, name)) => {
+            let wanted = std::fs::canonicalize(file).with_context(|| format!("reading {file}"))?;
+            let index = files
+                .iter()
+                .position(|f| std::fs::canonicalize(f).is_ok_and(|f| f == wanted))
+                .with_context(|| format!("{file} is not a file of the recorded program"))?;
+            Target::Var {
+                file: index as u32,
+                line: *line,
+                name: name.clone(),
+                nth,
+            }
+        }
+        None => Target::Output(output.unwrap_or(1)),
+    };
+    let (root, index, count) =
+        find(&log.sites, &events, &target).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let sources = ayu::why::Sources {
+        names: files.iter().map(|f| f.display().to_string()).collect(),
+        lines: files
+            .iter()
+            .map(|f| {
+                std::fs::read_to_string(f)
+                    .unwrap_or_default()
+                    .lines()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .collect(),
+    };
+    let node = tree(&log.sites, &events, root, depth, &sources);
+    let value = node.value.clone().unwrap_or_default();
+    if json {
+        use ayu::json::quote;
+        let mut fields = match &place {
+            Some((file, line, name)) => format!(
+                r#""variable":{},"file":{},"line":{line},"value":{},"nth":{index},"bindings":{count}"#,
+                quote(name),
+                quote(file),
+                quote(&value)
+            ),
+            None => format!(
+                r#""output":{index},"value":{},"outputs":{count}"#,
+                quote(&value)
+            ),
+        };
+        if let Some(m) = &ended {
+            fields.push_str(&format!(r#","run_failed":{}"#, quote(m)));
+        }
+        println!("{}", ayu::why::json(&node, &sources, &fields));
+    } else {
+        let mut header = match &place {
+            Some((file, line, name)) => format!(
+                "why `{name}` is {value} at {file}:{line} (binding {index} of {count} in the recorded run)"
+            ),
+            None => format!("why output #{index} is {value} (of {count} lines printed)"),
+        };
+        if let Some(m) = &ended {
+            header.push_str(&format!("\nthe recorded run failed afterwards: {m}"));
+        }
+        print!("{}", ayu::why::text(&node, &sources, &header));
+    }
+    Ok(())
 }
 
 /// Separates `--flags` from positional arguments.

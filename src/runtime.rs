@@ -130,6 +130,9 @@ pub struct Host {
     /// The string the last `Env` or `Fs` call left for `take` (see
     /// `Builtin::takes`).
     pending: Vec<u8>,
+    /// The log of an `ayu why` build, and this thread's calls in it.
+    pub why: Option<Arc<crate::why::Log>>,
+    why_thread: crate::why::Thread,
 }
 
 impl Host {
@@ -159,6 +162,8 @@ pub struct RunOptions {
     pub replay: Option<Arc<Replay>>,
     /// The program's arguments, which `args()` returns.
     pub args: Arc<Vec<String>>,
+    /// The log the `ayu:why` hooks of a module built for `ayu why` write.
+    pub why: Option<Arc<crate::why::Log>>,
 }
 
 /// Instantiates `wasm` and calls the exported function `name` with `args`.
@@ -228,6 +233,7 @@ struct Threads {
     sched: Option<Arc<Sched>>,
     replay: Option<Arc<Replay>>,
     args: Arc<Vec<String>>,
+    why: Option<Arc<crate::why::Log>>,
 }
 
 impl std::fmt::Debug for Threads {
@@ -249,6 +255,7 @@ impl Threads {
                 tid: tid as u32,
                 replay: self.replay.clone(),
                 args: self.args.clone(),
+                why: self.why.clone(),
                 name,
                 ..Host::default()
             },
@@ -420,6 +427,7 @@ fn define_externs(linker: &mut Linker<Host>, module: &Module, externs: Vec<HostF
             || m == crate::codegen::SCHED_MODULE
             || m == crate::codegen::REPLAY_MODULE
             || m == crate::codegen::TRACE_MODULE
+            || m == crate::why::MODULE
     };
     let mut externs: HashMap<(String, String), HostFn> = externs
         .into_iter()
@@ -829,6 +837,9 @@ impl Runner {
         {
             define_replay(&mut linker)?;
         }
+        if module.imports().any(|i| i.module() == crate::why::MODULE) {
+            define_why(&mut linker)?;
+        }
         define_externs(&mut linker, &module, externs)?;
         Ok(Runner {
             core: Arc::new(Core {
@@ -860,6 +871,7 @@ impl Runner {
                 trace: options.trace.then(Recording::start),
                 replay: options.replay.clone(),
                 args: options.args.clone(),
+                why: options.why.clone(),
                 ..Host::default()
             },
         );
@@ -892,6 +904,7 @@ impl Runner {
                     }),
                     replay: options.replay.clone(),
                     args: options.args.clone(),
+                    why: options.why.clone(),
                 }))
             }
         };
@@ -1928,6 +1941,91 @@ fn define_dom(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(m, "value", |_: i32, _: i32| -> i32 { 0 })
         .map_err(e)?;
     Ok(())
+}
+
+/// The `ayu:why` hooks of a module built for `ayu why` (see
+/// [`crate::why`]). They only write the log: nothing the program sees.
+fn define_why(linker: &mut Linker<Host>) -> Result<()> {
+    let m = crate::why::MODULE;
+    let e = |e: wasmtime::Error| anyhow!("{e}");
+    linker
+        .func_wrap(m, "enter", |mut caller: Caller<'_, Host>, site: i32| {
+            let host = caller.data_mut();
+            if let Some(log) = host.why.clone() {
+                log.enter(&mut host.why_thread, site as u32);
+            }
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "val",
+            |mut caller: Caller<'_, Host>, site: i32, v: i64| {
+                let Some(log) = caller.data().why.clone() else {
+                    return;
+                };
+                let memory = caller.get_export("memory");
+                let text = log.render(site as u32, v, &|addr, len| {
+                    read_memory(&caller, memory.clone(), addr, len)
+                });
+                let host = caller.data_mut();
+                let thread = host.thread().to_string();
+                log.value(&mut host.why_thread, &thread, site as u32, text);
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "mark", |mut caller: Caller<'_, Host>, site: i32| {
+            let host = caller.data_mut();
+            if let Some(log) = host.why.clone() {
+                let thread = host.thread().to_string();
+                log.mark(&mut host.why_thread, &thread, site as u32);
+            }
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "chan",
+            |mut caller: Caller<'_, Host>, site: i32, chan: i32| {
+                let host = caller.data_mut();
+                if let Some(log) = host.why.clone() {
+                    let thread = host.thread().to_string();
+                    log.chan(&mut host.why_thread, &thread, site as u32, chan as u32);
+                }
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(m, "exit", |mut caller: Caller<'_, Host>| {
+            let host = caller.data_mut();
+            if let Some(log) = host.why.clone() {
+                log.exit(&mut host.why_thread);
+            }
+        })
+        .map_err(e)?;
+    Ok(())
+}
+
+/// Reads `len` bytes at `addr` of the module's memory, shared or not.
+fn read_memory(
+    caller: &Caller<'_, Host>,
+    memory: Option<wasmtime::Extern>,
+    addr: u32,
+    len: u32,
+) -> Option<Vec<u8>> {
+    let (start, end) = (addr as usize, addr as usize + len as usize);
+    match memory? {
+        wasmtime::Extern::Memory(m) => m.data(caller).get(start..end).map(<[u8]>::to_vec),
+        wasmtime::Extern::SharedMemory(m) => {
+            let data = m.data();
+            // SAFETY: the bytes of a value the thread itself holds; other
+            // threads do not write an object they share.
+            data.get(start..end)
+                .map(|cells| cells.iter().map(|c| unsafe { *c.get() }).collect())
+        }
+        _ => None,
+    }
 }
 
 /// The `ayu:replay` hooks of a recording build (see [`crate::replay`]).

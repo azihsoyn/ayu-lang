@@ -59,6 +59,42 @@ results        2.1 ms     1.2 ms    15.1 ms     1.2 ms    12.4x
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.
 
+## Other languages
+
+[other/](other) has the same programs in Go ([other/go](other/go)) and MoonBit
+([other/moonbit](other/moonbit)), each written the way that language is usually written,
+and a script that runs them all and checks that every one returns Ayu's number:
+
+```sh
+python3 bench/other/compare.py              # needs `go` and `moon`; one that is missing is left out
+python3 bench/other/compare.py --runs 15 maps words
+```
+
+Neither is part of `ayu-bench` or of CI, so building Ayu needs neither toolchain. On the
+same laptop (`--runs 15`, Go 1.26, moon 0.1.20260629):
+
+| benchmark | ayu | rust | go | moonbit wasm-gc | moonbit native |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `fib` | 125.0 ms | 55.9 ms | 82.9 ms | 97.2 ms | 56.3 ms |
+| `collatz` | 163.6 ms | 95.3 ms | 145.3 ms | 146.7 ms | 96.1 ms |
+| `lists` | 76.5 ms | 1.1 ms | 4.9 ms | 8.9 ms | 2.7 ms |
+| `sieve` | 12.2 ms | 4.3 ms | 3.6 ms | 7.7 ms | 3.8 ms |
+| `trees` | 87.6 ms | 248.9 ms | 125.9 ms | 75.5 ms | 91.8 ms |
+| `maps` | 33.6 ms | 8.2 ms | 3.0 ms | 4.9 ms | 5.2 ms |
+| `strings` | 14.6 ms | 8.8 ms | 8.5 ms | 9.7 ms | 11.3 ms |
+| `words` | 18.5 ms | 8.4 ms | 3.4 ms | 6.1 ms | 5.4 ms |
+| `results` | 15.0 ms | 1.2 ms | 3.5 ms | 9.7 ms | 1.1 ms |
+
+- Every time is the median of the program's own runs, so starting a process or a virtual
+  machine is not in it.
+- `moonbit wasm-gc` is the nearest to Ayu: a Wasm module too, but one that uses Wasm's
+  garbage collector, run by `moon run` (V8) where Ayu's is run by Wasmtime. `moonbit
+  native` is MoonBit's C backend.
+- `lists` is an array in the other languages, as in Rust. `maps` and `words` use each
+  language's built-in map, a hash table in Go and MoonBit, where Ayu's `Map` and Rust's
+  `BTreeMap` keep their keys in order.
+- `results` is `(value, error)` in Go and a function that `raise`s in MoonBit.
+
 ## Comparing two versions of the compiler
 
 A change to the compiler is measured against the compiler before it, not only against

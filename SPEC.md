@@ -1227,7 +1227,12 @@ Ordinary builds do not include the shim and pay nothing for it.
     nothing. Inspecting means a `match` (unless an arm reuses the memory, which needs
     ownership), a field read, `len()`, or passing it on to another borrowed parameter;
     the variables a pattern binds in a borrowed value are borrowed too, under the same
-    rule. The largest consistent set is found by starting from every candidate and
+    rule, and so is a variable that is only ever assigned borrowed values: a borrowed
+    parameter or variable, or a field of one (`var rest = xs`, then `rest = tail` in a
+    loop; `var t = self.tree`, then `t = l` down a tree). Whatever is borrowed is a
+    parameter's value or a part of one, which the caller keeps alive until the function
+    returns. So the loops of `len`, `fold`, `get` and `find` on a list and of `Map.get`
+    count nothing. The largest consistent set is found by starting from every candidate and
     dropping those with other reads, across all functions, until nothing changes.
     Parameters of exported functions, tests, closures and spawned functions stay owned,
     as their callers pass references. An argument for a borrowed parameter is a

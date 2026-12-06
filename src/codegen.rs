@@ -2837,6 +2837,25 @@ impl Ctx<'_> {
                     }
                 }
             }
+            // A borrowed variable holds no reference: what it is assigned
+            // is a borrowed local or a field of one (see `perceus::borrow`),
+            // read as it is.
+            TExprKind::SetLocal(i, v) if self.borrowed.get(*i as usize) == Some(&true) => {
+                match &v.kind {
+                    TExprKind::Local(w) => {
+                        s.local_get(self.local(*w));
+                    }
+                    TExprKind::Load { obj, offset } => {
+                        let TExprKind::Local(w) = obj.kind else {
+                            unreachable!("a field of a borrowed local")
+                        };
+                        s.local_get(self.local(w));
+                        self.load(s, v.ty, *offset);
+                    }
+                    _ => unreachable!("a borrowed variable is assigned a borrowed value"),
+                }
+                s.local_set(self.local(*i));
+            }
             TExprKind::SetLocal(i, v) => {
                 self.expr(s, v);
                 if self.vt(v.ty).is_some() {

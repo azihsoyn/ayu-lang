@@ -1,0 +1,207 @@
+// Borrowed variables: a variable that is only ever assigned borrowed values
+// (a borrowed parameter, a part of one, another such variable) and only
+// inspected holds no reference, so a loop that walks a list or a tree counts
+// nothing. These cases check which variables that is, that the others still
+// own their values, and that nothing is freed early or leaks.
+
+struct Bag { items: List[String], extra: List[String], n: Int }
+
+enum Tree {
+  Leaf
+  Node(Tree, Int, Tree)
+}
+
+fn build(n: Int) -> List[String] {
+  var xs = Nil
+  var i = n
+  while i > 0 {
+    xs = Cons("s${i}", xs)
+    i = i - 1
+  }
+  xs
+}
+
+fn grow(n: Int) -> Tree {
+  var t = Leaf
+  var i = 0
+  while i < n {
+    t = insert(t, (i * 7) % n)
+    i = i + 1
+  }
+  t
+}
+
+fn insert(t: Tree, x: Int) -> Tree = match t {
+  Leaf => Node(Leaf, x, Leaf)
+  Node(l, v, r) => if x < v { Node(insert(l, x), v, r) } else { Node(l, v, insert(r, x)) }
+}
+
+// Borrowed: `rest` is assigned the parameter, then a part of itself.
+fn chars(xs: List[String]) -> Int {
+  var n = 0
+  var rest = xs
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        n = n + x.len()
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  n
+}
+
+// Borrowed: a field of a borrowed parameter, then the other field.
+fn both(b: Bag) -> Int {
+  var rest = b.items
+  var n = 0
+  var lists = 2
+  while lists > 0 {
+    match rest {
+      Cons(x, tail) => {
+        n = n + x.len()
+        rest = tail
+      }
+      Nil => {
+        rest = b.extra
+        lists = lists - 1
+      }
+    }
+  }
+  n + b.n
+}
+
+// Borrowed: down a tree, to the left or to the right.
+fn has(t: Tree, x: Int) -> Bool {
+  var at = t
+  var found = false
+  var going = true
+  while going {
+    match at {
+      Leaf => going = false
+      Node(l, v, r) => {
+        if x < v {
+          at = l
+        } else if x > v {
+          at = r
+        } else {
+          found = true
+          going = false
+        }
+      }
+    }
+  }
+  found
+}
+
+// Borrowed, through another borrowed variable, and passed on to `chars`.
+fn skip(xs: List[String], k: Int) -> Int {
+  var rest = xs
+  var i = 0
+  while i < k {
+    let here = rest
+    match here {
+      Cons(_, tail) => rest = tail
+      Nil => {}
+    }
+    i = i + 1
+  }
+  chars(rest)
+}
+
+// Owned: the variable is returned.
+fn after(xs: List[String], k: Int) -> List[String] {
+  var rest = xs
+  var i = 0
+  while i < k {
+    match rest {
+      Cons(_, tail) => rest = tail
+      Nil => {}
+    }
+    i = i + 1
+  }
+  rest
+}
+
+// Owned: one of the values assigned is new.
+fn padded(xs: List[String], k: Int) -> Int {
+  var rest = xs
+  if k > 0 {
+    rest = Cons("pad", build(k))
+  }
+  chars(rest)
+}
+
+// Owned: a closure keeps the variable.
+fn later(xs: List[String]) -> fn() -> Int {
+  var rest = xs
+  match rest {
+    Cons(_, tail) => rest = tail
+    Nil => {}
+  }
+  let kept = rest
+  fn() -> Int { chars(kept) }
+}
+
+// The parameter is returned, so it is owned, and so is the variable.
+fn longest(xs: List[String]) -> List[String] {
+  var rest = xs
+  var n = 0
+  var going = true
+  while going {
+    match rest {
+      Cons(_, tail) => {
+        n = n + 1
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  if n > 2 { xs } else { Nil }
+}
+
+pub fn main() with Stdio {
+  let xs = build(12)
+  let bag = Bag { items: xs, extra: build(3), n: 100 }
+  print(chars(xs))
+  print(both(bag))
+  let t = grow(50)
+  print(if has(t, 21) && !has(t, 50) { 1 } else { 0 })
+  print(skip(xs, 9) * 100 + skip(xs, 40))
+  print(chars(after(xs, 10)) * 100 + chars(after(build(4), 1)))
+  print(padded(xs, 0) * 100 + padded(xs, 2))
+  print(later(xs)() + chars(longest(xs)) + chars(longest(build(2))))
+}
+
+// Memory must not grow with the number of rounds.
+pub fn churn(rounds: Int) -> Int {
+  let xs = build(30)
+  let t = grow(40)
+  var total = 0
+  var i = 0
+  while i < rounds {
+    let bag = Bag { items: build(5), extra: xs, n: i % 3 }
+    total = total + chars(xs) + both(bag) + skip(build(6), 2) + chars(after(build(8), 3))
+    total = total + padded(xs, i % 2) + later(build(4))() + chars(longest(build(i % 5)))
+    total = total + if has(t, i % 60) { 1 } else { 0 }
+    i = i + 1
+  }
+  total + chars(xs)
+}
+
+fn worker(input: Chan[List[String]], out: Chan[Int]) with Spawn {
+  let xs = input.recv()
+  out.send(chars(xs) + skip(xs, 2))
+}
+
+test "borrowed variables across threads" with Spawn {
+  let input = chan(1)
+  let out = chan(1)
+  spawn worker(input, out)
+  let xs = build(10)
+  input.send(xs)
+  assert_eq(out.recv(), 21 + 17)
+  assert_eq(chars(xs), 21)
+}

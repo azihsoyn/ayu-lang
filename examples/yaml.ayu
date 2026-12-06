@@ -1,0 +1,104 @@
+// std/yaml: YAML read as a type, where the type says what a value is.
+//
+//   ayu run examples/yaml.ayu
+//   ayu test examples/yaml.ayu
+
+import "std/json"
+import "std/yaml"
+
+struct Release derives Eq, Show, Json {
+  name: String
+  version: String
+  country: String
+  replicas: Int
+  ratio: Float
+  canary: Bool
+  regions: List[String]
+  owner: Option[String]
+  notes: String
+  database: Database
+}
+
+struct Database derives Eq, Show, Json {
+  host: String
+  port: Int
+}
+
+fn release() -> String =
+  [
+    "# A release.",
+    "name: reel",
+    "version: 1.10          # text, because the field is",
+    "country: NO            # and not false",
+    "replicas: 3",
+    "ratio: 1",
+    "canary: true",
+    "regions: [tokyo, 0451, osaka]",
+    "notes: |",
+    "  Cast further.",
+    "  Reel slower.",
+    "database:",
+    "  host: db.internal",
+    "  port: 5432",
+  ].join("\n")
+
+pub fn main() with Stdio {
+  let read: Result[Release, json.Error] = yaml.read(release())
+  match read {
+    Ok(r) => print("${r.name} ${r.version} in ${r.country}: ${r.regions.join(", ")}")
+    Err(why) => print("not read: ${why}")
+  }
+}
+
+test "the type says what a value without quotes is" {
+  let read: Result[Release, json.Error] = yaml.read(release())
+  assert_eq(read, Ok(Release {
+    name: "reel",
+    // What other readers make the number 1.1, and false.
+    version: "1.10",
+    country: "NO",
+    replicas: 3,
+    ratio: 1.0,
+    canary: true,
+    regions: ["tokyo", "0451", "osaka"],
+    owner: None,
+    notes: "Cast further.\nReel slower.\n",
+    database: Database { host: "db.internal", port: 5432 },
+  }))
+  // In quotes it is text, whatever the field: nothing is guessed that way.
+  let quoted: Result[Database, json.Error] = yaml.read("host: h\nport: \"5432\"")
+  assert_eq(quoted.map_err(fn(e: json.Error) -> String { "${e}" }), Err("port: expected an Int, found \"5432\""))
+  // `yes`, `no`, `on` and `off` are a Bool where the field is one (and
+  // text where it is not: `country: NO` above).
+  let word: Result[Release, json.Error] = yaml.read(release().split("canary: true").join("canary: NO"))
+  assert_eq(word.map(fn(r: Release) -> String { "${r.canary} ${r.country}" }), Ok("false NO"))
+  let other: Result[Release, json.Error] = yaml.read(release().split("canary: true").join("canary: maybe"))
+  assert_eq(other.map_err(fn(e: json.Error) -> String { "${e}" }), Err("canary: expected a Bool, found \"maybe\""))
+}
+
+fn as_json(text: String) -> String = match yaml.parse(text) {
+  Ok(v) => json.write(v)
+  Err(why) => "${why}"
+}
+
+test "without a type, a value is what YAML 1.2 says" {
+  assert_eq(as_json("a: 1.10\nb: NO\nc: yes\nd: ~\ne: 0x1f\nf:"), "{\"a\":1.1,\"b\":\"NO\",\"c\":\"yes\",\"d\":null,\"e\":31,\"f\":null}")
+  assert_eq(as_json("- a\n- - b\n  - c\n- k: v\n  l: [1, {m: n}]"), "[\"a\",[\"b\",\"c\"],{\"k\":\"v\",\"l\":[1,{\"m\":\"n\"}]}]")
+  assert_eq(as_json("items:\n- 1\n- 2\nnext: x"), "{\"items\":[1,2],\"next\":\"x\"}")
+  assert_eq(as_json("s: 'it''s'\nt: \"tab\\there\"\nu: one\n  two\n\n  three"), "{\"s\":\"it's\",\"t\":\"tab\\there\",\"u\":\"one two\\nthree\"}")
+  assert_eq(as_json("a: |\n  x\n   y\nb: >-\n  one\n  two\n\n  three\nc: |+\n  z\n\n"), "{\"a\":\"x\\n y\\n\",\"b\":\"one two\\nthree\",\"c\":\"z\\n\\n\"}")
+  assert_eq(as_json("--- # one document\nurl: http://example.com:80/a#b\n..."), "{\"url\":\"http://example.com:80/a#b\"}")
+}
+
+test "what is not read is an error, and never something else" {
+  assert_eq(as_json("base: &base\n  a: 1"), "1:7: an anchor ('&') is not read yet")
+  assert_eq(as_json("copy: *base"), "1:7: an alias ('*') is not read yet")
+  assert_eq(as_json("<<: {a: 1}"), "1:1: a merge key ('<<') is not read")
+  assert_eq(as_json("a: !!python/object:os.system x"), "1:4: a tag ('!') is not read")
+  assert_eq(as_json("a: 1\n---\nb: 2"), "2:1: a second document is not read")
+  assert_eq(as_json("a: 1\na: 2"), "2:1: the key is written twice in its mapping")
+  assert_eq(as_json("a:\n\tb: 1"), "2:1: a tab cannot indent: write spaces")
+  assert_eq(as_json("a: b: c"), "1:4: a mapping in a mapping starts on a line of its own")
+  assert_eq(as_json("a:\n  b: 1\n c: 2"), "3:2: expected a line that is indented as the keys before it")
+  assert_eq(as_json("a: [1, 2"), "1:9: expected ',' or ']'")
+}

@@ -143,11 +143,18 @@ test "a file's settings, and the environment over them" {
   let list: Result[Service, json.Error] = config.from_file("settings.json", "[1]", Nil)
   assert_eq(why(list), "settings.json: expected an object")
   let other: Result[Service, json.Error] = config.from_file("settings.ini", "", Nil)
-  assert_eq(why(other), "settings.ini: is not in a format that is read: .json and .toml are")
+  assert_eq(why(other), "settings.ini: is not in a format that is read: .json, .toml, .yaml and .yml are")
   // TOML is read as JSON is: the same fields, and the same errors.
   let text = "port = 8080\n\n[db]\nurl = \"db://file\"\npool = 4"
   let same: Result[Service, json.Error] = config.from_file("settings.toml", text, [("DB_POOL", "8")])
   assert_eq(same, Ok(Service { port: 8080, db: Database { url: "db://file", pool: 8, replicas: None }, smtp: None }))
+  // And YAML, where the field says what a value without quotes is: the
+  // `url` below is text, though it is written as a number.
+  let yaml = "port: 8080\ndb:\n  url: 5432\n  pool: 4\n"
+  let third: Result[Service, json.Error] = config.from_file("settings.yaml", yaml, [("DB_POOL", "8")])
+  assert_eq(third, Ok(Service { port: 8080, db: Database { url: "5432", pool: 8, replicas: None }, smtp: None }))
+  let quoted: Result[Service, json.Error] = config.from_file("settings.yml", "port: \"8080\"\ndb:\n  url: x\n", Nil)
+  assert_eq(why(quoted), "port: expected an Int, in settings.yml")
   let twice: Result[Service, json.Error] = config.from_file("settings.toml", "port = 1\nport = 2", Nil)
   assert_eq(why(twice), "settings.toml: 2:1: `port` is set twice")
 }

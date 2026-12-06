@@ -35,6 +35,7 @@
 
 import "std/json"
 import "std/toml"
+import "std/yaml"
 
 // The environment as a `T`.
 pub fn read[T: json.FromJson]() -> Result[T, json.Error] with Env = from(env_vars())
@@ -56,7 +57,7 @@ pub fn from_prefixed[T: json.FromJson](prefix: String, vars: List[(String, Strin
 // The settings in the file at `path`, and the environment over them: a
 // variable that is set is read in place of what the file has, so the file
 // holds what is the same everywhere and the environment what is not (and
-// what is secret). The file's format is its name's ending: `.json` or `.toml`.
+// what is secret). The file's format is its name's ending: `.json`, `.toml`, or `.yaml` (`.yml`).
 pub fn load[T: json.FromJson](path: String) -> Result[T, json.Error] with Fs, Env = load_prefixed(path, "")
 
 // As `load`, of the variables whose names start with `prefix`.
@@ -78,6 +79,22 @@ pub fn from_file_prefixed[T: json.FromJson](
   prefix: String,
   vars: List[(String, String)],
 ) -> Result[T, json.Error] {
+  if name.ends_with(".yaml") || name.ends_with(".yml") {
+    // In YAML the type says what a value without quotes is (`std/yaml`), so
+    // it is read with what was written at hand.
+    let d = match yaml.document(text) {
+      Ok(d) => d
+      Err(why) => return Err(json.Error { path: name, message: why.message })
+    }
+    return yaml.read_document(d, fn(v: json.Value) -> Result[T, json.Error] {
+      match v {
+        json.Object(_) => layered(v, name, prefix, vars)
+        // (A file with nothing in it has no settings.)
+        json.Null => layered(json.Object(Nil), name, prefix, vars)
+        _ => Err(json.Error { path: name, message: "expected a mapping" })
+      }
+    })
+  }
   let base = parsed(name, text)?
   layered(base, name, prefix, vars)
 }
@@ -90,7 +107,7 @@ fn parsed(name: String, text: String) -> Result[json.Value, json.Error] {
   } else if name.ends_with(".toml") {
     toml.parse(text)
   } else {
-    return Err(json.Error { path: name, message: "is not in a format that is read: .json and .toml are" })
+    return Err(json.Error { path: name, message: "is not in a format that is read: .json, .toml, .yaml and .yml are" })
   }
   match read {
     Ok(json.Object(fields)) => Ok(json.Object(fields))

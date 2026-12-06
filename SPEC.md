@@ -2885,6 +2885,45 @@ let v: json.Value = toml.parse(text)?         // or the value, as it is
   hold a secret.
 - **Not yet**: writing TOML.
 
+**`std/yaml`** reads YAML, as the value `std/json` reads JSON as. It is pure.
+
+```
+import "std/yaml"
+
+let settings: Settings = yaml.read(text)?     // the type asked for says what to read
+let v: json.Value = yaml.parse(text)?         // or the value, as it is
+```
+
+- **The type says what a value written without quotes is.** `version: 1.10` is the
+  text `1.10` for a `String` field and a number for a `Float`; `country: NO` is text.
+  A value in quotes is text, whatever the field (`port: "8080"` is an error for an
+  `Int`). `yes`, `no`, `on` and `off` (YAML 1.1's words, as `Yes` and `YES` too) are
+  a `Bool` where the field is one, and text anywhere else: `country: NO` is `"NO"`
+  for a `String` and `enabled: NO` is `false` for a `Bool`. (`y` and `n` are not.)
+  - Without a type (`yaml.parse`, or a field that is a `json.Value`), a value is what
+    YAML 1.2's core schema says: `1.10` is the number 1.1, `0x1f` is 31, `~` and
+    nothing are null, and `yes` is text.
+  - How: the text is read as that value, with what else each value without quotes
+    may be kept beside it (`yaml.document(text)`): the text that was written, for a
+    number, `true` and `false`; the `Bool`, for `yes` and the like. Where the type
+    refuses a value, it is given the other (`yaml.read_document(d, read)`).
+- **What it reads** is the YAML that settings are written in: mappings and sequences
+  in blocks and between brackets (`[a, b]`, `{a: 1}`), strings in both quotes and
+  without, over lines or not, `|` and `>` blocks with `-`, `+` and an indent,
+  comments, one document with `---` and `...` or without.
+- **What it does not read is an error, never read as something else**: anchors and
+  aliases (`&a`, `*a`) and merge keys (`<<`), which are to come; tags (`!!str`),
+  which are not, as a tag is how a file makes the reader build what the file chooses;
+  keys that are not text (`? [a, b]`); a second document; directives. A key written
+  twice in a mapping and a tab that indents are errors too.
+- Other languages: PyYAML and Ruby's Psych read YAML 1.1, where `NO` is false and
+  `1.10` is 1.1, and both changed their `load` to refuse tags after code was run
+  through them; Go's yaml.v3 and Rust's serde let the type being read decide, as
+  here; StrictYAML reads a part of YAML and refuses the rest, as here.
+- Text that is not YAML is reported with its line and column, and never with what is
+  written there.
+- **Not yet**: anchors and aliases; writing YAML.
+
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).
 
@@ -2973,9 +3012,10 @@ pub fn main() with Env, Stdio {
   - `config.load_prefixed(path, "APP_")` takes only the variables that start so.
     `config.from_file(name, text, vars)` and `from_file_prefixed` are pure: a test
     gives them the file's text and the variables.
-  - The format is the name's ending: `.json` or `.toml` (`std/toml`, below); `.yaml`
-    is to come. Each is read into the same `json.Value`, so all of the above is one
-    behavior.
+  - The format is the name's ending: `.json`, `.toml` (`std/toml`), or `.yaml` and
+    `.yml` (`std/yaml`). Each is read into the same `json.Value`, so all of the above
+    is one behavior. In YAML the field says what a value without quotes is, as it
+    does for a variable.
   - Other languages: the environment over a file is the order of Spring Boot, .NET's
     configuration, Rust's figment and config, and pydantic-settings.
 

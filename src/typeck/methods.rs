@@ -100,8 +100,8 @@ enum Op {
     Cancel,
     /// `ch.send(x)`, `ch.recv()` and `ch.close()`.
     Chan,
-    /// `r.context(note)`: adds a note to an `Err`'s provenance (SPEC §5).
-    Context,
+    /// `r.note(t"...")`: adds a note to an `Err`'s provenance (SPEC §5).
+    Note,
 }
 
 /// A method the compiler implements.
@@ -261,7 +261,7 @@ const METHODS: &[Method] = &[
     m(R::Chan, "send", "send(value)", Op::Chan),
     m(R::Chan, "recv", "recv()", Op::Chan),
     m(R::Chan, "close", "close()", Op::Chan),
-    m(R::Result, "context", "context(note)", Op::Context),
+    m(R::Result, "note", "note(t\"...\")", Op::Note),
 ];
 
 impl<'g, 'a> FnChecker<'g, 'a> {
@@ -355,6 +355,22 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             let name = format!("{prefix}_{method}");
             if self.prelude_fn(&name).is_some() {
                 return self.prelude_method(&name, obj, method, args, span);
+            }
+        }
+        // Ways of reading a provenance it does not have, and the old name
+        // of `note`.
+        if on == Receiver::Result {
+            match method {
+                "trace" | "notes" => {
+                    return self.err(
+                        span,
+                        super::provenance::only_in_logs(&format!("r.{method}()")),
+                    );
+                }
+                "context" => {
+                    return self.err(span, "type Result has no method 'context'; a note on an error is `r.note(t\"...\")`");
+                }
+                _ => {}
             }
         }
         let n = self.name(oty);
@@ -619,7 +635,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.mark_join(joined, ret, span)
             }
             Op::Chan => self.chan_method(obj, oty, method, args, span),
-            Op::Context => self.context(obj, args, span),
+            Op::Note => self.note(obj, args, span),
         }
     }
 

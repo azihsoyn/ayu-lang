@@ -356,10 +356,11 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     Its default is `R.from_template(pieces, parts)`, so a template that does not need
     them implements only `from_template`; logs name their attributes with them (§12.7,
     structured logs). It too is called only by a literal.
-  - **Holes that are errors.** When a hole is a variable an `Err(e)` pattern bound, or a
-    `Result`, the literal is `R.from_template_errors(pieces, parts, names, errors)`:
-    `errors` holds each hole's provenance (§5), `Nil` for the others. Its default is
-    `from_template_named`, so only logs see them.
+  - **Holes that are errors.** When a hole is a variable that has an error's provenance
+    (§5), or a `Result`, the literal is `R.from_template_errors(pieces, parts, names,
+    errors)`: `errors` holds each hole's provenance, `Nil` for the others. Its default is
+    `from_template_named`, and only the prelude's impls define it (an impl of the
+    program's own that does is a compile error), so only logs see them.
   - The typed program keeps each literal as written beside the call it becomes: its
     pieces, its holes' types and the type it makes (`TemplateInfo` on each function), so
     that `ayu check --db` can prepare each template's static text against a database
@@ -770,15 +771,16 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
   - Their methods are prelude functions (`option_<name>`, `result_<name>`): on an
     `Option`, `is_some()`, `is_none()`, `unwrap_or(default)`, `map(f)` and `ok_or(e)`; on
     a `Result`, `is_ok()`, `is_err()`, `ok()` and `err()` (each side as an `Option`),
-    `unwrap_or(default)`, `map(f)`, `map_err(f)`, `trace()` and `notes()` (below), and
-    `context(note)`, which the compiler implements.
+    `unwrap_or(default)`, `map(f)`, `map_err(f)`, and `note(t"...")` (below), which the
+    compiler implements.
 - **Error provenance (implemented).** An `Err` carries where it came from, as Zig's error
   return traces do, without a change to its type: `Result[T, E]` keeps its `E` (`String`,
-  `db.Error`, ...), `?` needs the same `E` as before, and no program has to change.
+  `db.Error`, ...), `?` needs the same `E` as before, and no program has to change. It is
+  shown only in logs.
 
   ```
   fn load(path: String) -> Result[Config, String] {
-    let text = read_file(path).context(t"reading config ${path}")?
+    let text = read_file(path).note(t"reading config ${path}")?
     parse(text)
   }
 
@@ -795,11 +797,23 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     is `file:line function`, such as `config.ayu:12 load`; a program given as text (the
     playground, a test that compiles a string) is `<text>`. Places in the prelude are not
     recorded: the trace shows the program and its packages.
-  - **Notes.** `r.context(t"reading config ${path}")` gives `r` back, with the note added
+  - **Notes.** `r.note(t"reading config ${path}")` gives `r` back, with the note added
     when it is an `Err`. The note is a `LogMessage` (§12.7): a template literal whose holes
     are its attributes, so a `Secret` in it is a type error (with the `.expose()` hint)
     and a `PII` is `***`, and a String is not one. It is made only for an `Err`: on `Ok`
     the literal is not evaluated, and costs nothing.
+  - **Only logs show it.** A log line whose hole is the error, `${e}` or `${r}`, writes
+    the trace and the notes as `err.trace` and `err.notes` (§12.7). No expression of the
+    program reads it: `r.trace()`, `r.notes()`, `error_trace(e)` and `error_notes(e)` do
+    not exist, and each is a compile error that says to log the error instead.
+    Equal errors are equal everywhere, as `==` says, so a pure function gives equal
+    results for equal arguments: the verifier treats a pure callee as a function of its
+    arguments (§7.1), and `ayu diff` reports `same` only as a proof, which a result made
+    of `file:line` strings would break whenever a line moved. Adding a note, a `?` or a
+    blank line changes what a log line shows, not what any function returns (`ayu diff`
+    says `same`). For the same reason, only the prelude's impls of `Template` define
+    `from_template_errors`, which hands a log line the provenance (§4). Tools see it where
+    the logs do: a recording holds the lines, and a replay prints them again.
   - **Where it lives.** In a hidden second field of the `Err` cell (`[8] the error | [16]
     the provenance`): an immutable, reference-counted list of steps, newest first, which
     errors made from one another share. Inside a function, a variable that an `Err(e)`
@@ -807,23 +821,21 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     holds the provenance; the type checker leaves out a companion that nothing reads, so
     a `match` that only looks at `e` takes nothing more out of the cell.
   - **What keeps it.** The `Result` value, wherever it goes (returned, stored, sent on a
-    channel, a task's result); `?`; `Err(e)` built again from the bound variable `e`,
+    channel, a task's result); `?`; `Err(e)` built again from a variable that has it,
     which adds no place; `r.map_err(f)` (the error changes, not where it went), `r.map(f)`
-    and `r.context(...)`; `join` and `try_join`.
+    and `r.note(...)`; `join` and `try_join`. A variable has it when an `Err(e)` pattern
+    of the same function bound it, or when it is moved into another: `let e2 = e` (a
+    `let`, not a `var`) gives `e2` the provenance of `e`, and so does a `let` whose value
+    is a `match`, an `if` or a block that yields such a variable in every arm that yields a
+    value (`let e = match r { Ok(x) => return Ok(x), Err(e) => e }`). So extracting a
+    variable does not change a log.
   - **What loses it.** Only the error goes on when `e` is passed as an argument
-    (`forget(e)` starts a new trace where it makes its `Err`), copied into another
-    variable, captured by a closure or put in another value (`Some(e)`, a struct), and
+    (`forget(e)` starts a new trace where it makes its `Err`), assigned to a `var`,
+    captured by a closure or put in another value (`Some(e)`, a struct, `"${e}!"`), and
     `Err(f(e))` is a new error (`map_err` keeps the old one's provenance). `r.ok()`,
     `r.err()` and `r.unwrap_or(d)` give plain values, which have none.
-  - **Not part of the value.** `==`, `match`, `Show` and `ayu check --verify` see the
-    error alone: two errors that differ only in where they went are equal.
-  - **Reading it.** On a `Result`, `r.trace()` (a `List[String]` of places, oldest first)
-    and `r.notes()` (a `List[LogMessage]`, oldest first); both are empty for `Ok`. For a
-    variable an `Err(e)` pattern of the same function bound, `error_trace(e)` and
-    `error_notes(e)`; any other argument is a compile error that says so, since a plain
-    value has nothing to read. These four are the whole surface: a value never carries
-    provenance, so no method of `E` changes, and code that holds the `Result` or matched
-    it can read what it carries. A log line writes both (§12.7).
+  - **Not part of the value.** `==`, `match`, `Show`, `ayu check --verify` and `ayu diff`
+    see the error alone: two errors that differ only in where they went are equal.
   - **Cost.** Only an error's path pays: making an `Err` and each `?` that passes one on
     is a call of the prelude (`error_made`, `error_passed`) that adds a step, a cell and
     a list cell. The `Ok` path of `?` is the code it was, and allocates nothing more
@@ -2024,10 +2036,10 @@ is the same one the command line runs; `ayu.js` supplies its host imports.
 - Its failures are thrown as `AyuFailure`, with the message the command-line runner
   prints. The message is read from the module's `ayu:sites` section, so the page needs
   nothing else.
-- What a page can do is checked when it is built. It supplies `Stdio` (printing) and `Dom`.
-  A program that uses another capability is rejected, with the capability named (`ayu
-  caps` shows which functions use it), and so is a program with threads, rather than
-  failing when the page loads.
+- What a page can do is checked when it is built. It supplies `Stdio` (printing), `Log`
+  (each line printed as JSON, from `info` up) and `Dom`. A program that uses another
+  capability is rejected, with the capability named (`ayu caps` shows which functions use
+  it), and so is a program with threads, rather than failing when the page loads.
 - Pages are built without trace points for now.
 
 **Web apps (`std/html`).** Pages are written in the style of Elm. An app is three things:
@@ -3217,9 +3229,9 @@ fn sign_in(user: User, ip: String) with Log {
   a Secret is never shown, printed or written as JSON; take the value out with
   `.expose()` where it is needed`. A type of the program's own is logged through one
   that is: `impl Hole[LogValue] for UserId { fn hole(self) -> LogValue = self.id.hole() }`.
-- **Errors.** A hole that is a variable an `Err(e)` pattern bound, or a `Result` that is
-  an `Err`, is logged as its value is, and its provenance (§5) adds two fields after the
-  attributes: `err.trace`, the places it went, oldest first, and `err.notes`, each note
+- **Errors.** A hole that is a variable an `Err(e)` pattern bound (or one it was moved
+  into, `let e2 = e`), or a `Result` that is an `Err`, is logged as its value is, and its
+  provenance (§5) adds two fields after the attributes, the only place a program shows it: `err.trace`, the places it went, oldest first, and `err.notes`, each note
   as an object with its `msg`, its `template` and its `attrs`. They come from the first
   such hole; a hole named `err.trace` or `err.notes` is written `attr.<name>`.
 

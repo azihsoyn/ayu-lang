@@ -2441,6 +2441,7 @@ pub fn check(program: &Program, files: &[String]) -> Result<TProgram, CompileErr
     }
     // Instances added on demand (generic and prelude functions), as opposed
     // to the program's own functions, however many there are.
+    provenance::check_template_impls(&g)?;
     let roots = queue.len();
     let mut funcs = Vec::new();
     let mut all_closures: Vec<TFunc> = Vec::new();
@@ -4930,7 +4931,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let (template, from_template) = of("Template", "from_template", 2)?;
         let named = of("Template", "from_template_named", 3).map(|(_, fi)| fi);
-        let errors = of("Template", "from_template_errors", 4).map(|(_, fi)| fi);
+        // Only the prelude's trait is given an error's provenance.
+        let errors = of("Template", "from_template_errors", 4)
+            .filter(|&(ti, _)| provenance::gives_provenance(self.g, ti))
+            .map(|(_, fi)| fi);
         let (hole, hole_fn) = of("Hole", "hole", 1)?;
         Some(TemplateTraits {
             template,
@@ -5683,7 +5687,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     span,
                 } => {
                     let annotated = ty.as_ref().map(|t| self.resolve(t)).transpose()?;
-                    let value = self.expr_with(value, annotated)?;
+                    let mut value = self.expr_with(value, annotated)?;
                     let ty = match annotated {
                         Some(t) => {
                             self.expect(t, &value, *span)?;
@@ -5698,6 +5702,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                     // Declared after the initializer, so `let x = x + 1` refers to the outer x.
                     let idx = self.declare(name, ty, *mutable, *span);
+                    // `let e2 = e` keeps an error's provenance (SPEC §5).
+                    if !*mutable {
+                        self.alias_companion(idx, &mut value);
+                    }
                     TExpr {
                         kind: TExprKind::SetLocal(idx, Box::new(value)),
                         ty: Types::UNIT,
@@ -6072,10 +6080,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.assert(name, args, span)?
             }
             ExprKind::Call(name, args) => {
-                // A program's own `error_trace` comes first.
-                let own = matches!(name.as_str(), "error_trace" | "error_notes")
-                    && (self.find_fn(name).is_some() || self.var_visible(name));
-                if !own && let Some(r) = self.provenance_call(name, args, span) {
+                // Reading a provenance, which only logs do (SPEC §5); a
+                // program's own function of the name comes first.
+                if matches!(name.as_str(), "error_trace" | "error_notes")
+                    && self.find_fn(name).is_none()
+                    && !self.var_visible(name)
+                {
+                    return self.err(span, provenance::only_in_logs(name));
+                }
+                if let Some(r) = self.provenance_call(name, args, span) {
                     return r;
                 }
                 if let Some(v) = self.find_var(name, span)? {

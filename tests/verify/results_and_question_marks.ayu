@@ -24,3 +24,14 @@ fn again(n: Int) -> Result[Int, String]
 fn wrong(n: Int) -> Result[Int, String]
   ensures match result { Ok(_) => true, Err(e) => e == "even" }
   = half(n)
+
+// A note and an error moved into another variable: still the error alone.
+fn noted(n: Int) -> Result[Int, String]
+  ensures match result { Ok(h) => h + h == n, Err(e) => e == "odd" }
+  = match half(n).note(t"halving ${n}") {
+    Ok(h) => Ok(h)
+    Err(e) => {
+      let e2 = e
+      Err(e2)
+    }
+  }

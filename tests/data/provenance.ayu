@@ -1,5 +1,5 @@
 // Error provenance (SPEC §5): where an `Err` was made, the `?`s it passed
-// and the notes `.context` added.
+// and the notes `.note` added. Only a log line shows it.
 
 fn digit(s: String) -> Result[Int, String] = match s.to_int() {
   Some(n) => Ok(n)
@@ -8,12 +8,12 @@ fn digit(s: String) -> Result[Int, String] = match s.to_int() {
 
 fn sum(a: String, b: String) -> Result[Int, String] {
   let x = digit(a)?
-  let y = digit(b).context(t"second operand ${b}")?
+  let y = digit(b).note(t"second operand ${b}")?
   Ok(x + y)
 }
 
 fn total(a: String, b: String) -> Result[Int, String] {
-  let s = sum(a, b).context(t"adding ${PII.new(a)}")?
+  let s = sum(a, b).note(t"adding ${PII.new(a)}")?
   Ok(s * 2)
 }
 
@@ -21,6 +21,24 @@ fn total(a: String, b: String) -> Result[Int, String] {
 fn rewrapped(a: String) -> Result[Int, String] = match digit(a) {
   Ok(n) => Ok(n)
   Err(e) => Err(e)
+}
+
+// Moved into another variable first: the same provenance.
+fn aliased(a: String) -> Result[Int, String] = match digit(a) {
+  Ok(n) => Ok(n)
+  Err(e) => {
+    let e2 = e
+    Err(e2)
+  }
+}
+
+// A `match` whose other arms leave: the same provenance.
+fn early(a: String) -> Result[Int, String] {
+  let e = match digit(a) {
+    Ok(n) => return Ok(n)
+    Err(e) => e
+  }
+  Err(e)
 }
 
 // A plain argument has none: `forget` starts a new one.
@@ -31,15 +49,19 @@ fn passed_on(a: String) -> Result[Int, String] = match digit(a) {
   Err(e) => forget(e)
 }
 
+// Put inside another value: a new error.
+fn wrapped(a: String) -> Result[Int, String] = match digit(a) {
+  Ok(n) => Ok(n)
+  Err(e) => {
+    let e2 = "wrapped: ${e}"
+    Err(e2)
+  }
+}
+
 fn mapped(a: String) -> Result[Int, Int] = digit(a).map_err(fn(e: String) -> Int { e.len() })
 
 // The note is made only for an `Err`: here it would divide by zero.
-fn lazy(n: Int) -> Result[Int, String] = digit("${n}").context(t"never ${10 / (n - n)}")
-
-fn bound(r: Result[Int, String]) -> String = match r {
-  Ok(_) => "ok"
-  Err(e) => "${e} ${error_trace(e)} ${error_notes(e).len()}"
-}
+fn lazy(n: Int) -> Result[Int, String] = digit("${n}").note(t"never ${10 / (n - n)}")
 
 fn worker(a: String) -> Result[Int, String] {
   let n = digit(a)?
@@ -61,7 +83,8 @@ pub fn churn(n: Int) -> Int {
     match r {
       Ok(_) => {}
       Err(e) => {
-        if error_trace(e).len() == 3 && error_notes(e).len() == 2 {
+        let e2 = e
+        if e2.len() > 0 {
           failed = failed + 1
         }
       }
@@ -71,19 +94,23 @@ pub fn churn(n: Int) -> Int {
   failed
 }
 
-pub fn main() with Stdio, Spawn {
-  print("${total("1", "2").trace()}")
-  print("${total("x", "2").trace()}")
+pub fn main() with Log, Spawn {
+  log_info(t"ok ${total("1", "2")}")
+  log_info(t"first ${total("x", "2")}")
   let r = total("1", "y")
-  print("${r.trace()}")
-  for m in r.notes() {
-    print("${m.text} | ${m.template} | ${m.attrs}")
+  log_info(t"second ${r}")
+  match total("x", "2") {
+    Ok(_) => {}
+    Err(e) => log_info(t"bound ${e}")
   }
-  print(bound(total("x", "2")))
-  print("${rewrapped("x").trace()}")
-  print("${passed_on("x").trace()}")
-  print("${mapped("x").trace()} ${mapped("x").notes().len()}")
-  print("${lazy(3).unwrap_or(0)}")
-  print("${joined("x").trace()}")
-  print("${r.unwrap_or(-1)} ${r.ok()} ${r.err()} ${r == total("1", "y")}")
+  log_info(t"rewrapped ${rewrapped("x")}")
+  log_info(t"aliased ${aliased("x")}")
+  log_info(t"early ${early("x")}")
+  log_info(t"passed_on ${passed_on("x")}")
+  log_info(t"wrapped ${wrapped("x")}")
+  log_info(t"mapped ${mapped("x")}")
+  log_info(t"lazy ${lazy(3)}")
+  log_info(t"joined ${joined("x")}")
+  // The value is the error alone: `==`, `ok()` and `err()`.
+  log_info(t"value ${r.unwrap_or(-1)} ${r.ok()} ${r.err()} ${r == total("1", "y")}")
 }

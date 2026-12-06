@@ -1,5 +1,5 @@
 //! An error's provenance (SPEC §5): where an `Err` was made, the `?`s it
-//! passed, and the notes `.context(t"...")` added to it.
+//! passed, and the notes `.note(t"...")` added to it.
 //!
 //! It is a `List[ErrorStep]` (the prelude's), newest first, that travels in a
 //! hidden second field of every `Err` cell: `[tag] | [8] the error | [16]
@@ -8,9 +8,15 @@
 //! leaves it out. A variable that an `Err(e)` pattern binds gets a hidden
 //! companion local (named `?prov`) holding the provenance, within the
 //! function: `Err(e)` built again from that variable takes it back, and
-//! `error_trace(e)`, `.context` and a log line read it. Companions that
-//! nothing reads are dropped from their patterns once the program is
-//! checked, so a `match` that only looks at the error costs nothing more.
+//! `.note` and a log line read it. `let e2 = e` (not `var`), or a `let`
+//! whose `match` or `if` yields such a variable in every arm that yields a
+//! value, gives `e2` a companion too. Companions that nothing reads are
+//! dropped once the program is checked, so a `match` that only looks at the
+//! error costs nothing more.
+//!
+//! Only a log line shows it: no expression of the program has it as a
+//! value, so equal errors are equal everywhere, as the verifier and
+//! `ayu diff` assume of pure code.
 //!
 //! An `Err` made from any other value starts a provenance at the place it is
 //! made, a `?` that passes an `Err` on adds its own place, and a `join` adds
@@ -87,6 +93,14 @@ const ADD_NOTE: &str = "?error_note";
 /// of a task's result: `Err(?e)` built from it adds the place.
 pub(super) const PASSED: &str = "?e";
 const JOINED: &str = "?je";
+
+/// The error for a way of reading a provenance the language does not have:
+/// `error_trace(e)`, `r.trace()`, ...
+pub(super) fn only_in_logs(what: &str) -> String {
+    format!(
+        "'{what}' does not exist: an error's provenance is visible only in logs, so equal errors stay equal in pure code; log the error, `log_error(t\"failed: ${{e}}\")` (with `Log`), to see where it went"
+    )
+}
 
 impl FnChecker<'_, '_> {
     pub(super) fn prov(&mut self) -> Option<Prov> {
@@ -230,9 +244,8 @@ impl FnChecker<'_, '_> {
         fields.push((pat, p.steps));
     }
 
-    /// The functions on a variable's provenance: `error_trace(e)` and
-    /// `error_notes(e)` for any program; `error_provenance(e)` and
-    /// `error_with(e, steps)` for the prelude; and the compiler's own.
+    /// The functions on a variable's provenance: `error_provenance(e)` and
+    /// `error_with(e, steps)` for the prelude, and the compiler's own.
     /// `None` when `name` is none of them.
     pub(super) fn provenance_call(
         &mut self,
@@ -241,9 +254,8 @@ impl FnChecker<'_, '_> {
         span: Span,
     ) -> Option<Result<TExpr, CompileError>> {
         let prelude = self.decl.prelude;
-        let public = matches!(name, "error_trace" | "error_notes");
         let own = matches!(name, "error_provenance" | "error_with") && prelude;
-        if !public && !own && name != PROVENANCE_OF && name != ADD_NOTE {
+        if !own && name != PROVENANCE_OF && name != ADD_NOTE {
             return None;
         }
         Some(self.provenance_call_inner(name, args, span))
@@ -277,20 +289,7 @@ impl FnChecker<'_, '_> {
                 ),
             );
         }
-        let ex = |kind| Expr { kind, span };
         match name {
-            "error_trace" | "error_notes" => {
-                if self.companion(&args[0]).is_none() {
-                    return self.no_companion(name, span);
-                }
-                let of = if name == "error_trace" {
-                    "error_steps_trace"
-                } else {
-                    "error_steps_notes"
-                };
-                let steps = ex(ExprKind::Call(PROVENANCE_OF.into(), vec![args[0].clone()]));
-                self.expr(&ex(ExprKind::Call(of.into(), vec![steps])))
-            }
             "error_with" => {
                 let value = self.expr(&args[0])?;
                 let steps = self.expr(&args[1])?;
@@ -353,14 +352,108 @@ impl FnChecker<'_, '_> {
         self.err(
             span,
             format!(
-                "'{name}' takes a variable that an `Err(e)` pattern of this function binds, such as `e` in `Err(e) => {name}(e)`: only there does an error keep its provenance (a value passed in, copied or captured has none)"
+                "'{name}' takes a variable that an `Err(e)` pattern of this function binds, such as `e` in `Err(e) => {name}(e)`: only there does an error keep its provenance (a value passed in or captured has none)"
             ),
         )
     }
 
-    /// `r.context(note)`: `{ let c = r; match c { Err(e) => Err(e) with the
+    /// For `let name = value` (not `var`), where the variable is local
+    /// `idx`: when every arm of `value` that yields a value yields a
+    /// variable with a companion (`let e2 = e`, or `let e = match r {
+    /// Err(e) => e, Ok(x) => return Ok(x) }`), `idx` gets a companion too,
+    /// set where each arm yields. So moving an error into another local
+    /// keeps its provenance; putting it in another value, or passing it to
+    /// a function, does not.
+    pub(super) fn alias_companion(&mut self, idx: u32, value: &mut TExpr) {
+        let Some(p) = self.prov() else {
+            return;
+        };
+        if !self.forwards(value) {
+            return;
+        }
+        let c = self.new_local(p.steps, Some(COMPANION), value.span);
+        self.set_companion(value, c, p.steps);
+        self.cur.companions.insert(idx, c);
+    }
+
+    /// Whether every arm of `e` that yields a value yields a variable with
+    /// a companion, and at least one does.
+    fn forwards(&self, e: &TExpr) -> bool {
+        let mut some = false;
+        self.forwards_inner(e, &mut some) && some
+    }
+
+    fn forwards_inner(&self, e: &TExpr, some: &mut bool) -> bool {
+        match &e.kind {
+            TExprKind::Local(i) if self.cur.companions.contains_key(i) => {
+                *some = true;
+                true
+            }
+            _ if self.shallow(e.ty) == Types::NEVER => true,
+            TExprKind::Block(_, Some(tail)) => self.forwards_inner(tail, some),
+            TExprKind::If(_, then, Some(els)) => {
+                self.forwards_inner(then, some) && self.forwards_inner(els, some)
+            }
+            TExprKind::Match { arms, .. } => {
+                arms.iter().all(|a| self.forwards_inner(&a.body, some))
+            }
+            _ => false,
+        }
+    }
+
+    /// Sets the companion `c` where each arm of `e` yields a variable with
+    /// one (see [`Self::forwards`]).
+    fn set_companion(&self, e: &mut TExpr, c: u32, steps: Ty) {
+        match &mut e.kind {
+            TExprKind::Local(i) => {
+                let Some(&from) = self.cur.companions.get(i) else {
+                    return;
+                };
+                let span = e.span;
+                let read = std::mem::replace(
+                    e,
+                    TExpr {
+                        kind: TExprKind::Unit,
+                        ty: Types::UNIT,
+                        span,
+                    },
+                );
+                let ty = read.ty;
+                let set = TExpr {
+                    kind: TExprKind::SetLocal(
+                        c,
+                        Box::new(TExpr {
+                            kind: TExprKind::Local(from),
+                            ty: steps,
+                            span,
+                        }),
+                    ),
+                    ty: Types::UNIT,
+                    span,
+                };
+                *e = TExpr {
+                    kind: TExprKind::Block(vec![set], Some(Box::new(read))),
+                    ty,
+                    span,
+                };
+            }
+            TExprKind::Block(_, Some(tail)) => self.set_companion(tail, c, steps),
+            TExprKind::If(_, then, Some(els)) => {
+                self.set_companion(then, c, steps);
+                self.set_companion(els, c, steps);
+            }
+            TExprKind::Match { arms, .. } => {
+                for a in arms {
+                    self.set_companion(&mut a.body, c, steps);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `r.note(t"...")`: `{ let c = r; match c { Err(e) => Err(e) with the
     /// note added, _ => c } }`. The note is made only when `r` is an `Err`.
-    pub(super) fn context(
+    pub(super) fn note(
         &mut self,
         obj: TExpr,
         args: &[Expr],
@@ -370,7 +463,7 @@ impl FnChecker<'_, '_> {
             return self.err(
                 span,
                 format!(
-                    "'context' takes one argument, a note such as t\"reading {{path}}\", but {} were given",
+                    "'note' takes one argument, a note such as t\"reading {{path}}\", but {} were given",
                     args.len()
                 ),
             );
@@ -383,7 +476,7 @@ impl FnChecker<'_, '_> {
         let var = |n: &str| ex(ExprKind::Var(n.to_string()));
         self.cur.scopes.push(HashMap::new());
         let ty = obj.ty;
-        let tmp = self.declare("?context", ty, false, span);
+        let tmp = self.declare("?note", ty, false, span);
         let set = TExpr {
             kind: TExprKind::SetLocal(tmp, Box::new(obj)),
             ty: Types::UNIT,
@@ -405,11 +498,11 @@ impl FnChecker<'_, '_> {
             Arm {
                 pat: pat(PatternKind::Wild),
                 guard: None,
-                body: var("?context"),
+                body: var("?note"),
                 span,
             },
         ];
-        let m = self.expr(&ex(ExprKind::Match(Box::new(var("?context")), arms)));
+        let m = self.expr(&ex(ExprKind::Match(Box::new(var("?note")), arms)));
         self.cur.scopes.pop();
         let m = m?;
         let ty = m.ty;
@@ -548,6 +641,44 @@ impl FnChecker<'_, '_> {
     }
 }
 
+const ERRORS: &str = "from_template_errors";
+
+/// Whether trait `ti` is the prelude's `Template`, which gives a log line an
+/// error's provenance: an impl of the prelude (`LogMessage`'s) defines its
+/// `from_template_errors`. A program's own trait of that name replaces the
+/// prelude's, and the prelude's impls with it.
+pub(super) fn gives_provenance(g: &Globals, ti: usize) -> bool {
+    g.impls.iter().any(|i| {
+        i.trait_ == ti
+            && i.methods
+                .iter()
+                .any(|&(ref m, fi)| m == ERRORS && g.sigs[fi].decl.prelude)
+    })
+}
+
+/// Only the prelude's impls define `from_template_errors`, which sees a
+/// provenance (for a log line, SPEC §12.7): one of the program's own would
+/// read it as a value.
+pub(super) fn check_template_impls(g: &Globals) -> Result<(), CompileError> {
+    for ti in (0..g.traits.len()).filter(|&ti| gives_provenance(g, ti)) {
+        let defaults = &g.traits[ti].methods;
+        for i in g.impls.iter().filter(|i| i.trait_ == ti) {
+            if let Some(&(_, fi)) = i.methods.iter().find(|(m, _)| m == ERRORS)
+                && !g.sigs[fi].decl.prelude
+                && !defaults.iter().any(|&(_, d)| d == fi)
+            {
+                return Err(CompileError::new(
+                    g.sigs[fi].decl.span,
+                    format!(
+                        "'{ERRORS}' is the prelude's: it passes an error's provenance to a log line, and provenance is visible only in logs; define `from_template_named` instead"
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether `f` is one of the prelude's functions that make an `Err` with a
 /// provenance (`error_made`, `error_passed`: `Err` of their first argument)
 /// or add a note (`error_step_note`), which the compiler calls: tools that
@@ -567,15 +698,33 @@ pub fn is_helper(f: &TFunc) -> Option<bool> {
 /// The name of a companion local.
 pub(super) const COMPANION: &str = "?prov";
 
-/// Leaves out of their patterns the companions nothing reads: an `Err(e)`
-/// arm that only looks at `e` does not take the provenance out of the cell.
+/// Leaves out the companions nothing reads: an `Err(e)` arm that only looks
+/// at `e` does not take the provenance out of the cell, and `let e2 = e`
+/// copies it only if `e2`'s is read. A companion is read if an expression
+/// other than the setting of a companion reads it, or the setting of one
+/// that is read does.
 pub(super) fn prune_companions(funcs: &mut [TFunc]) {
-    use std::collections::HashSet;
-    fn reads(e: &TExpr, out: &mut HashSet<u32>) {
+    use std::collections::{HashMap, HashSet};
+    /// Reads outside the setting of a companion go to `out`; those inside
+    /// the setting of companion `c` to `deps[c]`.
+    fn reads(
+        e: &TExpr,
+        hidden: &HashSet<u32>,
+        out: &mut HashSet<u32>,
+        deps: &mut HashMap<u32, HashSet<u32>>,
+    ) {
+        if let TExprKind::SetLocal(c, v) = &e.kind
+            && hidden.contains(c)
+        {
+            let mut inner = HashSet::new();
+            reads(v, hidden, &mut inner, deps);
+            deps.entry(*c).or_default().extend(inner);
+            return;
+        }
         if let TExprKind::Local(i) | TExprKind::Move(i) = e.kind {
             out.insert(i);
         }
-        for_each_child_ref(e, &mut |c| reads(c, out));
+        for_each_child_ref(e, &mut |c| reads(c, hidden, out, deps));
     }
     fn prune(p: &mut TPat, gone: &HashSet<u32>) {
         match p {
@@ -585,6 +734,12 @@ pub(super) fn prune_companions(funcs: &mut [TFunc]) {
         }
     }
     fn walk(e: &mut TExpr, gone: &HashSet<u32>) {
+        if let TExprKind::SetLocal(c, _) = &e.kind
+            && gone.contains(c)
+        {
+            e.kind = TExprKind::Unit;
+            return;
+        }
         if let TExprKind::Match { arms, .. } = &mut e.kind {
             for a in arms.iter_mut() {
                 prune(&mut a.pat, gone);
@@ -604,12 +759,21 @@ pub(super) fn prune_companions(funcs: &mut [TFunc]) {
             continue;
         }
         let mut read = HashSet::new();
-        reads(&f.body, &mut read);
+        let mut deps = HashMap::new();
+        reads(&f.body, &hidden, &mut read, &mut deps);
         for (_, c) in f.requires.iter().chain(&f.ensures) {
-            reads(c, &mut read);
+            reads(c, &hidden, &mut read, &mut deps);
         }
         for c in &f.trusted {
-            reads(c, &mut read);
+            reads(c, &hidden, &mut read, &mut deps);
+        }
+        let mut todo: Vec<u32> = read.iter().copied().collect();
+        while let Some(c) = todo.pop() {
+            for &d in deps.get(&c).into_iter().flatten() {
+                if read.insert(d) {
+                    todo.push(d);
+                }
+            }
         }
         let gone: HashSet<u32> = hidden.difference(&read).copied().collect();
         if !gone.is_empty() {

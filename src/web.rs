@@ -12,7 +12,7 @@ use std::path::Path;
 pub const RUNTIME: &str = include_str!("web/ayu.js");
 
 /// The import modules a page supplies.
-const SUPPORTED: &[&str] = &["ayu:stdio", "ayu:dom", "ayu:trace", "ayu:random"];
+const SUPPORTED: &[&str] = &["ayu:stdio", "ayu:dom", "ayu:trace", "ayu:random", "ayu:log"];
 
 /// Imports a page supplies from modules it does not supply whole: the clock
 /// can be read, but a page cannot sleep.

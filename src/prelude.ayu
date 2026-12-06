@@ -474,21 +474,6 @@ fn result_map_err[T, E, F, e](r: Result[T, E], f: fn(E) -> F with e) -> Result[T
   }
 }
 
-// The places an `Err` passed, oldest first, such as `"config.ayu:12 load"`:
-// where it was made, then each `?` that passed it on (SPEC §5). Empty for
-// `Ok`.
-fn result_trace[T, E](r: Result[T, E]) -> List[String] = match r {
-  Ok(_) => Nil,
-  Err(e) => error_trace(e),
-}
-
-// The notes `.context(t"...")` added to an `Err`, oldest first. Empty for
-// `Ok`.
-fn result_notes[T, E](r: Result[T, E]) -> List[LogMessage] = match r {
-  Ok(_) => Nil,
-  Err(e) => error_notes(e),
-}
-
 // The strings of `xs`, with `sep` between them. The bytes go into one
 // `Bytes` of the length of the result, so joining takes time in proportion
 // to it; `out + sep + x` would copy what came before for each element.
@@ -871,7 +856,8 @@ trait Show {
 // When a hole is an error with a provenance (SPEC §5: a variable an `Err(e)`
 // pattern bound, or a `Result`), the literal is `R.from_template_errors(
 // pieces, parts, names, errors)`: `errors` holds each hole's provenance
-// (`Nil` for the others). Its default forgets them; logs write them.
+// (`Nil` for the others). Its default forgets them; logs write them. Only
+// the prelude's impls define it: provenance is visible only in logs.
 trait Template[P] {
   fn from_template(pieces: List[String], parts: List[P]) -> Self
   fn from_template_named(pieces: List[String], parts: List[P], names: List[String]) -> Self =
@@ -1370,10 +1356,10 @@ fn log_hex(n: Int) -> Int = if n < 10 { 48 + n } else { 87 + n }
 // ---------------------------------------------------------- error provenance
 //
 // An `Err` carries its provenance (SPEC §5): where it was made, the `?`s
-// that passed it on, and the notes `.context(t"...")` added, newest first.
+// that passed it on, and the notes `.note(t"...")` added, newest first.
 // The compiler keeps it in a hidden field of the `Err`, and beside the
-// variable an `Err(e)` pattern binds. `error_trace(e)` and `error_notes(e)`
-// read it there, `r.trace()` and `r.notes()` on a `Result`. Only the
+// variable an `Err(e)` pattern binds. Only a log line shows it
+// (`from_template_errors`), so no program reads it as a value. Only the
 // prelude calls `error_provenance(e)`, which gives the steps, and
 // `error_with(e, steps)`, which makes an `Err` with them.
 
@@ -1385,13 +1371,13 @@ pub enum ErrorStep {
 
 // What the compiler calls where an `Err` is made (`Err(x)` outside the
 // prelude, a failed network call), where `?` or `join` passes one on, and
-// for `.context`: an error's path is a call, which keeps the code of the
+// for `.note`: an error's path is a call, which keeps the code of the
 // `Ok` path as it was.
 fn error_made[T, E](e: E, at: String) -> Result[T, E] = error_with(e, Cons(ErrorAt(at), Nil))
 fn error_passed[T, E](e: E, steps: List[ErrorStep], at: String) -> Result[T, E] = error_with(e, Cons(ErrorAt(at), steps))
 fn error_step_note(note: LogMessage, rest: List[ErrorStep]) -> List[ErrorStep] = Cons(ErrorNote(note), rest)
 
-// The places, oldest first.
+// The places, oldest first, for a log line's `err.trace`.
 fn error_steps_trace(steps: List[ErrorStep]) -> List[String] =
   steps.fold(Nil, fn(acc: List[String], s: ErrorStep) -> List[String] {
     match s {
@@ -1400,7 +1386,7 @@ fn error_steps_trace(steps: List[ErrorStep]) -> List[String] =
     }
   })
 
-// The notes, oldest first.
+// The notes, oldest first, for a log line's `err.notes`.
 fn error_steps_notes(steps: List[ErrorStep]) -> List[LogMessage] =
   steps.fold(Nil, fn(acc: List[LogMessage], s: ErrorStep) -> List[LogMessage] {
     match s {

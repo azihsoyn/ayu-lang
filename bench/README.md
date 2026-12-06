@@ -95,6 +95,34 @@ same laptop (`--runs 15`, Go 1.26, moon 0.1.20260629):
   `BTreeMap` keep their keys in order.
 - `results` is `(value, error)` in Go and a function that `raise`s in MoonBit.
 
+## Tasks and channels
+
+[concurrent/tasks.ayu](concurrent/tasks.ayu) has four workloads on `spawn` and channels,
+and [concurrent/go](concurrent/go) the same with goroutines:
+
+```sh
+python3 bench/concurrent/compare.py   # needs `go`; without it, Ayu alone
+```
+
+On the same laptop (medians of 5, each timed by the program itself; Go 1.26):
+
+| workload | | ayu run | go |
+| --- | --- | ---: | ---: |
+| `pingpong` | 100 pairs of tasks, 1,000 round trips each over unbuffered channels | 931.7 ms | 3.0 ms |
+| `spawn` | start and join 10,000 tasks | 232.9 ms | 3.3 ms |
+| `pipeline` | 200,000 numbers through a channel of 64 to 4 workers | 222.8 ms | 9.3 ms |
+| `parallel` | `fib(35)` in 8 tasks | 47.7 ms | 22.5 ms |
+
+`ayu run` is Wasmtime, where a task is a thread of the operating system: starting and
+joining one takes about 23 µs here, and a send that has to wait goes through the kernel
+to wake the other thread. A goroutine is scheduled by Go's runtime, inside the program.
+The first three rows measure that. `parallel` only computes: it is 2.1 times Go's, where
+`fib` alone is 1.5 times, and a program with threads is compiled with a check at each
+call and loop that lets the runner stop them.
+
+Ayu leaves scheduling to the host (SPEC §8), so the first three rows are the host's: one
+that runs guest threads as fibers would change them without a change to the module.
+
 ## Comparing two versions of the compiler
 
 A change to the compiler is measured against the compiler before it, not only against

@@ -2734,11 +2734,9 @@ pub fn main() with Env, Stdio {
 - **A list is the items between commas**: `hosts: List[String]` reads `HOSTS=a, b` as
   two, and `HOSTS=` as none. The field says so, not the variable: `greeting: String`
   reads `GREETING=hello, world` as it is.
-- **The settings of a part are read with its prefix**: `config.read_prefixed("DB_")`
-  as a `Database`, next to `config.read()` as the rest. (A struct inside a struct,
-  `db: Database` from `DB_URL`, is not read: which variables are a field's own would
-  be a guess.)
-- **Not yet**: settings from a file.
+- **Not yet**: a struct inside a struct (`db: Database` from `DB_URL`), and settings
+  from a file. Until then the settings of a part are read with its prefix:
+  `config.read_prefixed("DB_")` as a `Database`, next to `config.read()` as the rest.
 
 **`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
 response.

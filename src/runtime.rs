@@ -469,12 +469,25 @@ fn define_externs(linker: &mut Linker<Host>, module: &Module, externs: Vec<HostF
     Ok(())
 }
 
+/// The deterministic scheduler and the calling thread's id, in a test build
+/// with threads.
+fn sched_of(caller: &Caller<'_, Host>) -> Option<(Arc<Sched>, u32)> {
+    let h = caller.data();
+    Some((h.threads.as_ref()?.sched.clone()?, h.tid))
+}
+
+/// The clock of deadlines (SPEC §8.2), in nanoseconds: since the first time
+/// it was read, or the deterministic scheduler's virtual clock.
+fn deadline_clock(sched: Option<&Sched>) -> i64 {
+    static START: LazyLock<std::time::Instant> = LazyLock::new(std::time::Instant::now);
+    match sched {
+        Some(s) => s.now() as i64,
+        None => START.elapsed().as_nanos() as i64,
+    }
+}
+
 /// The host side of the `ayu:sched` imports (see [`crate::sched`]).
 fn define_sched(linker: &mut Linker<Host>) -> Result<()> {
-    fn sched_of(caller: &Caller<'_, Host>) -> Option<(Arc<Sched>, u32)> {
-        let h = caller.data();
-        Some((h.threads.as_ref()?.sched.clone()?, h.tid))
-    }
     let module = crate::codegen::SCHED_MODULE;
     linker
         .func_wrap(
@@ -557,6 +570,18 @@ fn define_sched(linker: &mut Linker<Host>) -> Result<()> {
                     return Ok(());
                 };
                 sched.yield_now(me).map_err(wasmtime::Error::msg)
+            },
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    linker
+        .func_wrap(
+            module,
+            "idle",
+            |caller: Caller<'_, Host>| -> wasmtime::Result<()> {
+                let Some((sched, me)) = sched_of(&caller) else {
+                    return Ok(());
+                };
+                sched.idle(me).map_err(wasmtime::Error::msg)
             },
         )
         .map_err(|e| anyhow!("{e}"))?;
@@ -886,6 +911,9 @@ impl Runner {
                 linker
                     .define(&store, "env", "memory", memory.clone())
                     .map_err(|e| anyhow!("{e}"))?;
+                if SIGNALS.load(Ordering::SeqCst) {
+                    MEMORIES.lock().unwrap().push(memory.clone());
+                }
                 store.set_epoch_deadline(1);
                 store.epoch_deadline_trap();
                 Some(Arc::new(Threads {
@@ -1020,6 +1048,37 @@ static SOCKETS: LazyLock<Mutex<Sockets>> = LazyLock::new(Mutex::default);
 /// The signal that began a graceful shutdown, once one has.
 static SHUTDOWN: Mutex<Option<&'static str>> = Mutex::new(None);
 
+/// Whether this process handles the signals ([`handle_signals`]): then the
+/// shared memories of its runs are kept, for a shutdown's grace period to
+/// end by cancelling their tasks.
+static SIGNALS: AtomicBool = AtomicBool::new(false);
+static MEMORIES: Mutex<Vec<SharedMemory>> = Mutex::new(Vec::new());
+
+/// How long the requests in flight have to finish after the first signal,
+/// before their tasks are cancelled: `AYU_GRACE_MS`, or 25 seconds (within
+/// Kubernetes's 30-second default, leaving time to clean up).
+fn grace_period() -> std::time::Duration {
+    let ms = std::env::var("AYU_GRACE_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(25_000);
+    std::time::Duration::from_millis(ms)
+}
+
+/// Cancels every task of every run (SPEC §8.2): the end of a shutdown's
+/// grace period. Their waits give `Err("cancelled")`.
+fn cancel_every_task() {
+    for memory in MEMORIES.lock().unwrap().iter() {
+        let data = memory.data();
+        let at = crate::codegen::SHUTDOWN_CELL as usize;
+        if let Some(cells) = data.get(at..at + 4) {
+            // SAFETY: an aligned i32 in bounds, which the guest reads atomically.
+            unsafe { &*(cells[0].get() as *const std::sync::atomic::AtomicI32) }
+                .store(1, Ordering::SeqCst);
+        }
+    }
+}
+
 /// Begins a graceful shutdown, because of `signal`: every listener closes, so
 /// a server's `accept` loop ends and the requests in flight finish (the
 /// program waits for its tasks). Returns whether a listener was open.
@@ -1068,6 +1127,7 @@ pub fn handle_signals(before_exit: impl Fn() + Send + 'static) {
     else {
         return;
     };
+    SIGNALS.store(true, Ordering::SeqCst);
     std::thread::spawn(move || {
         let mut stopping = false;
         for signal in signals.forever() {
@@ -1079,9 +1139,18 @@ pub fn handle_signals(before_exit: impl Fn() + Send + 'static) {
             };
             if !stopping && shut_down(name) {
                 stopping = true;
+                let grace = grace_period();
                 eprintln!(
-                    "\n{name}: stopping: the listeners are closed, and the requests in flight finish (another signal stops at once)"
+                    "\n{name}: stopping: the listeners are closed, and the requests in flight finish, or are cancelled after {} ms (AYU_GRACE_MS; another signal stops at once)",
+                    grace.as_millis()
                 );
+                std::thread::spawn(move || {
+                    std::thread::sleep(grace);
+                    eprintln!(
+                        "{name}: the grace period is over: cancelling the requests in flight"
+                    );
+                    cancel_every_task();
+                });
                 continue;
             }
             before_exit();
@@ -1471,6 +1540,17 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                 }
                 let stop = stopper(&caller);
                 let cancel = Cancel::of(&mut caller);
+                // The deterministic scheduler's time is virtual: the thread
+                // waits for the clock to reach its time, while others run.
+                if let Some((sched, me)) = sched_of(&caller) {
+                    let until = sched.now() + (ms.max(0) as u64).saturating_mul(1_000_000);
+                    while !cancel.is_set() && sched.now() < until {
+                        if sched.sleep(me, until).is_err() {
+                            break;
+                        }
+                    }
+                    return;
+                }
                 let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);
                 while !stop() && !cancel.is_set() {
                     let left = until.saturating_duration_since(Instant::now());
@@ -1479,6 +1559,34 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
                     }
                     std::thread::sleep(left.min(Duration::from_millis(10)));
                 }
+            },
+        )
+        .map_err(e)?;
+    // A school's deadline, and whether one passed (SPEC §8.2). Not recorded:
+    // they are not the program's own reads of the clock.
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "deadline",
+            |caller: Caller<'_, Host>, ms: i64| -> i64 {
+                let sched = sched_of(&caller).map(|(s, _)| s);
+                let at = deadline_clock(sched.as_deref())
+                    .saturating_add(ms.max(0).saturating_mul(1_000_000))
+                    .max(1); // 0 is no deadline
+                if let Some(s) = sched {
+                    s.add_deadline(at as u64);
+                }
+                at
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "passed",
+            |caller: Caller<'_, Host>, at: i64| -> i32 {
+                let sched = sched_of(&caller).map(|(s, _)| s);
+                i32::from(deadline_clock(sched.as_deref()) >= at)
             },
         )
         .map_err(e)?;
@@ -1749,6 +1857,8 @@ fn outcome(r: Result<i64, String>) -> Outcome {
 struct Cancel {
     task: i32,
     memory: Option<SharedMemory>,
+    /// The deterministic scheduler, whose clock deadlines are on.
+    sched: Option<Arc<Sched>>,
 }
 
 impl Cancel {
@@ -1761,7 +1871,12 @@ impl Cancel {
             Some(wasmtime::Extern::SharedMemory(m)) if task != 0 => Some(m),
             _ => None,
         };
-        Cancel { task, memory }
+        let sched = sched_of(caller).map(|(s, _)| s);
+        Cancel {
+            task,
+            memory,
+            sched,
+        }
     }
 
     /// Whether the task can be cancelled at all: if not, a wait need not be
@@ -1771,8 +1886,8 @@ impl Cancel {
     }
 
     fn is_set(&self) -> bool {
-        use crate::codegen::{TASK_CANCEL, TASK_PARENT};
-        use std::sync::atomic::AtomicI32;
+        use crate::codegen::{SHUTDOWN_CELL, TASK_CANCEL, TASK_DEADLINE, TASK_PARENT};
+        use std::sync::atomic::{AtomicI32, AtomicI64};
         let Some(memory) = &self.memory else {
             return false;
         };
@@ -1785,6 +1900,24 @@ impl Cancel {
             // writes atomically (or before the task starts).
             Some(unsafe { &*(cells[0].get() as *const AtomicI32) }.load(Ordering::SeqCst))
         };
+        if task == 0 {
+            return false;
+        }
+        // Every task, once a shutdown's grace period is over.
+        if cell(i64::from(SHUTDOWN_CELL)).unwrap_or(0) != 0 {
+            return true;
+        }
+        // The task's deadline, which has those of the tasks above it in it.
+        let deadline = usize::try_from(i64::from(task) + i64::from(TASK_DEADLINE))
+            .ok()
+            .and_then(|at| data.get(at..at + 8))
+            // SAFETY: an aligned i64, written before the task started.
+            .map_or(0, |cells| {
+                unsafe { &*(cells[0].get() as *const AtomicI64) }.load(Ordering::SeqCst)
+            });
+        if deadline != 0 && deadline_clock(self.sched.as_deref()) >= deadline {
+            return true;
+        }
         let mut t = task;
         // A chain of tasks is far shorter; the bound only guards against a
         // corrupt memory.

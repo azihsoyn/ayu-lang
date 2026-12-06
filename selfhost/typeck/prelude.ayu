@@ -269,7 +269,7 @@ fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.EUnary(_, x) => [x],
   parser.EAssign(_, x) => [x],
   parser.ETry(x) => [x],
-  parser.ESchool(x) => [x],
+  parser.ESchool(x, deadline) => Cons(x, opt_list(deadline)),
   parser.ELambda(_, _, body) => [body],
   parser.EApply(x, args) => Cons(x, args),
   parser.EMethod(x, _, args) => Cons(x, args),
@@ -282,11 +282,11 @@ fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.EWhile(c, contracts, b) => cat(Cons(c, contracts.map(fn(k: parser.Contract) -> parser.Expr { k.expr })), block_exprs(b)),
   parser.EFor(_, c, b) => Cons(c, block_exprs(b)),
   parser.EReturn(x) => opt_list(x),
-  parser.ESelect(arms, default) => {
+  parser.ESelect(arms, default, cancelled) => {
     let parts = arms.fold(Nil, fn(acc: List[parser.Expr], arm: parser.SelectArm) -> List[parser.Expr] {
       cat(acc, [arm.chan, arm.body])
     })
-    cat(parts, opt_list(default))
+    cat(cat(parts, opt_list(default)), opt_list(cancelled))
   },
   _ => Nil,
 }
@@ -481,15 +481,16 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
     parser.EReturn(v) => parser.EReturn(v.map(x)),
     parser.EAssign(n, v) => parser.EAssign(n, x(v)),
     parser.ETry(a) => parser.ETry(x(a)),
-    parser.ESelect(arms, default) => parser.ESelect(
+    parser.ESelect(arms, default, cancelled) => parser.ESelect(
       arms.map(fn(a: parser.SelectArm) -> parser.SelectArm {
         parser.SelectArm { bind: a.bind, closed: a.closed, chan: x(a.chan), body: x(a.body), span: a.span }
       }),
       default.map(x),
+      cancelled.map(x),
     ),
     parser.ETemplate(parts) => parser.ETemplate(parts.map(x)),
     parser.EMethod(o, m, args) => parser.EMethod(x(o), m, args.map(x)),
-    parser.ESchool(b) => parser.ESchool(x(b)),
+    parser.ESchool(b, deadline) => parser.ESchool(x(b), deadline.map(x)),
     parser.ESpawn(f, args) => parser.ESpawn(f, args.map(x)),
     other => other,
   }

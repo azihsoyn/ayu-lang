@@ -513,7 +513,7 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         | K::Break
         | K::Continue
         | K::Hole(_)
-        | K::Cancelled => Vec::new(),
+        | K::Cancelled(_) => Vec::new(),
         K::Num(_, xs) | K::StrOp(_, xs) | K::ArrayOp(_, xs, _) | K::Call(_, xs) => {
             xs.iter().collect()
         }
@@ -530,10 +530,19 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         | K::Close { chan: x, .. }
         | K::ChanNew { capacity: x, .. }
         | K::Recv { chan: x, .. }
-        | K::School { body: x, .. }
+        | K::School {
+            body: x,
+            deadline: None,
+            ..
+        }
         | K::Join { task: x, .. }
         | K::Cancel { task: x, .. } => vec![x],
         K::Binary(_, l, r) | K::While(l, r) => vec![l, r],
+        K::School {
+            body,
+            deadline: Some(d),
+            ..
+        } => vec![&d.at, body],
         K::ForChan { chan, body, .. } => vec![chan, body],
         K::Send { chan, value, .. } => vec![chan, value],
         K::Block(stmts, tail) => stmts.iter().chain(tail.as_deref()).collect(),
@@ -543,9 +552,15 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
             .collect(),
         K::Return(v) => v.as_deref().into_iter().collect(),
         K::CallClosure { callee, args, .. } => std::iter::once(&**callee).chain(args).collect(),
-        K::Select { arms, default, .. } => arms
+        K::Select {
+            arms,
+            default,
+            cancelled,
+            ..
+        } => arms
             .iter()
             .flat_map(|a| [&a.chan, &a.body])
+            .chain(cancelled.as_deref())
             .chain(default.as_deref())
             .collect(),
         K::Assert { cond, values, .. } => std::iter::once(&**cond).chain(values).collect(),

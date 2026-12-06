@@ -7,7 +7,9 @@
 // Every call that waits gives a `Result`, so `?` passes it on:
 // `task.cancel()` asks a task to stop, and its waits then give
 // `Err("cancelled")`. A task in a long loop with no wait asks
-// `cancelled()` itself.
+// `cancelled()` itself, and a `select` says what to do then in a
+// `cancelled() => ...` arm. `school(deadline_ms: 5000) { ... }` cancels the
+// tasks still running in it when the time is up.
 //
 // A task never outlives the code that started it. A function waits for the
 // tasks it spawned before it returns, and `school { ... }` does the same for
@@ -52,6 +54,13 @@ fn wait_forever(ch: Chan[Int]) -> Result[Int, String] with Spawn {
   Ok(v)
 }
 
+// Takes the first of two channels to have a value, or stops if cancelled.
+fn first(a: Chan[Int], b: Chan[Int]) -> String with Spawn = select {
+  v = a.recv() => "a: ${v}"
+  v = b.recv() => "b: ${v}"
+  cancelled() => "stopped"
+}
+
 pub fn main() with Stdio, Spawn {
   let (a, b) = school {
     let a = spawn fib(20)
@@ -68,6 +77,11 @@ pub fn main() with Stdio, Spawn {
     Ok(Err(why)) => print(why) // cancelled
     _ => print("still waiting?")
   }
+
+  let quiet: Chan[Int] = chan(0)
+  let s = spawn first(never, quiet)
+  s.cancel()
+  print(s.join().unwrap_or("?")) // stopped
 }
 
 test "the two halves add up" with Spawn {
@@ -85,4 +99,12 @@ test "a cancelled task stops waiting" with Spawn {
 
 test "squares arrive in order and the channel closes" with Spawn {
   assert_eq(sum_of_squares(10), 385)
+}
+
+test "a cancelled select takes its cancelled() arm" with Spawn {
+  let a: Chan[Int] = chan(1)
+  let b: Chan[Int] = chan(0)
+  let s = spawn first(a, b)
+  s.cancel()
+  assert_eq(s.join(), Ok("stopped"))
 }

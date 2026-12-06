@@ -1730,8 +1730,14 @@ fn keyword_expr(c: Cx, i: Int, k: String, ns: Bool) -> Result[(Expr, Int), Parse
       done(kind, j)
     },
     "school" => {
-      let (b, j) = block(c, i + 1)?
-      done(ESchool(Expr { kind: EBlock(b), span: b.span }), j)
+      let (deadline, j) = if punct(c, i + 1, "(") {
+        let (ms, k) = school_deadline(c, i + 1)?
+        (Some(ms), k)
+      } else {
+        (None, i + 1)
+      }
+      let (b, k) = block(c, j)?
+      done(ESchool(Expr { kind: EBlock(b), span: b.span }, deadline), k)
     },
     "if" => if_expr(c, i),
     "match" => {
@@ -2021,12 +2027,13 @@ fn while_loop(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   Ok((EWhile(cond, contracts.to_list(), body), k))
 }
 
-// The arms of `select { v = ch.recv() => body, ch.closed() => body, else => body }`,
-// at the `{`.
+// The arms of `select { v = ch.recv() => body, ch.closed() => body,
+// cancelled() => body, else => body }`, at the `{`.
 fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   var j = skip_separators(c, expect(c, i, "{", "'{'")?)
   var arms: Array[SelectArm] = Array.new()
   var default: Option[Expr] = None
+  var cancelled: Option[Expr] = None
   while !punct(c, j, "}") {
     let s = span(c, j)
     if kw(c, j, "else") {
@@ -2043,25 +2050,51 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
         EAssign(name, value) => (Some(name), value),
         _ => (None, head),
       }
-      let (chan, closed) = match call.kind {
-        EMethod(obj, m, Nil) if m == "recv" => (obj, false),
-        EMethod(obj, m, Nil) if m == "closed" && bind.is_none() => (obj, true),
+      // `None` for the `cancelled()` arm.
+      let waits = match call.kind {
+        EMethod(obj, m, Nil) if m == "recv" => Some((obj, false)),
+        EMethod(obj, m, Nil) if m == "closed" && bind.is_none() => Some((obj, true)),
+        ECall(f, Nil) if f == "cancelled" && bind.is_none() => None,
         _ => return fail(
           s,
-          "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `else => ...`)",
+          "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `cancelled() => ...`, `else => ...`)",
         ),
       }
       let k2 = expect(c, k, "=>", "'=>'")?
-      let (body, k3) = expr(c, k2, false)?
-      arms = arms.push(SelectArm { bind: bind, closed: closed, chan: chan, body: body, span: s })
-      j = k3
+      match waits {
+        Some((chan, closed)) => {
+          let (body, k3) = expr(c, k2, false)?
+          arms = arms.push(SelectArm { bind: bind, closed: closed, chan: chan, body: body, span: s })
+          j = k3
+        },
+        None => {
+          if cancelled.is_some() {
+            return fail(s, "a select has at most one `cancelled()` arm")
+          }
+          let (body, k3) = expr(c, k2, false)?
+          cancelled = Some(body)
+          j = k3
+        },
+      }
     }
     if !ends_element(c, j) {
       return unexpected(c, j, "',' or a new line")
     }
     j = skip_separators(c, j)
   }
-  Ok((ESelect(arms.to_list(), default), j + 1))
+  Ok((ESelect(arms.to_list(), default, cancelled), j + 1))
+}
+
+// The setting of `school(deadline_ms: ms) { ... }`, at the `(`: the
+// deadline's expression, and where the block starts.
+fn school_deadline(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  if !word(c, i + 1, "deadline_ms") {
+    return fail(span(c, i), "a school's one setting is its deadline: `school(deadline_ms: ms) { ... }`")
+  }
+  let j = expect(c, i + 2, ":", "':'")?
+  let (ms, k) = expr(c, j, false)?
+  let k2 = expect(c, k, ")", "')'")?
+  Ok((ms, k2))
 }
 
 // The arms of a `match`, at the `{`.

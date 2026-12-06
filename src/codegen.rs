@@ -24,7 +24,8 @@
 //! and is advanced with an atomic add. A task is a heap object:
 //! `[0] state (0 running, 1 done, 2 failed, 3 failed and handled by `try_join`) | [4] failed site | [8] which function |
 //! [12] next task in its school | [16] result | [24] [32] failed values |
-//! [40] cancelled | [44] parent task | [48] address it waits at | [56..] arguments`.
+//! [40] cancelled | [44] parent task | [48] address it waits at | [56] deadline |
+//! [64..] arguments`.
 //! `wasi_thread_start` calls the function, stores the result, sets the state
 //! and wakes any `join` waiting on it.
 //!
@@ -35,7 +36,11 @@
 //! stores the address it waits at; `cancel` sets the flag and wakes that
 //! address. Tasks below it see the flag the next time their waits time out
 //! (every 10 ms), or at once under the deterministic scheduler, where
-//! `cancel` wakes every waiting thread.
+//! `cancel` wakes every waiting thread. A task is also cancelled once its
+//! deadline passes (a `school(deadline_ms: ...)` it or a task above it was
+//! spawned in; a second global holds the deadline for the tasks the thread
+//! spawns now), and once the host sets the shutdown cell, when the requests
+//! of a stopping server have had their grace period.
 //!
 //! Schools (SPEC §8.2): every function in a threaded module is a school, and so
 //! is every `school { }` block. A school links the tasks spawned in it through
@@ -86,7 +91,10 @@ const FREE_LISTS: u32 = 8;
 const FREE_LOCK: u32 = 4;
 const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
-const STATIC_START: u32 = FREE_LISTS + 4 * 130;
+const STATIC_START: u32 = FREE_LISTS + 4 * 132;
+/// In modules with threads: 1 once every task is cancelled, which the host
+/// sets when a shutdown's grace period is over (SPEC §8.2).
+pub const SHUTDOWN_CELL: u32 = FREE_LISTS + 4 * 130;
 /// In modules with threads: the number of sends so far (wrapping), which a
 /// `select` with no ready channel sleeps on. In the free-list slot after the last.
 const SEND_COUNT: u32 = FREE_LISTS + 4 * 129;
@@ -159,7 +167,11 @@ pub const TASK_CANCEL: u32 = 40;
 pub const TASK_PARENT: u32 = 44;
 /// The address the task waits at, for `cancel` to wake it.
 const TASK_WAITING: u32 = 48;
-const TASK_ARGS: u32 = 56;
+/// An i64: when the task is cancelled, on the clock of `ayu:clock.passed`,
+/// or 0 for never. A task takes the deadline its spawner's thread had for
+/// the tasks it spawned, so the deadlines of the tasks above it are in it.
+pub const TASK_DEADLINE: u32 = 56;
+const TASK_ARGS: u32 = 64;
 /// The `ayu.fail` exception tag, in modules with threads.
 const FAIL_TAG: u32 = 0;
 /// Helper functions that follow `ayu.alloc` in modules with threads.
@@ -186,6 +198,11 @@ const TASK_JOIN: u32 = 7;
 /// for the host, whose `sleep` ends early in a cancelled task.
 fn task_global(trace: bool) -> u32 {
     TRACE_ON + u32::from(trace)
+}
+/// The global after it, an i64: the deadline of the tasks the thread spawns
+/// now (0 for none), which a `school(deadline_ms: ...)` sets for its block.
+fn deadline_global(trace: bool) -> u32 {
+    task_global(trace) + 1
 }
 /// Locals that codegen adds to every function in a threaded module, after the
 /// type checker's: the function's school, then scratch values.
@@ -334,9 +351,12 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             .filter(|(_, l)| **l)
             .map(|(f, _)| f)
     };
+    // `ayu.cancelled` asks the host whether a deadline passed, in a module
+    // that has deadlines.
+    let used = |b: Builtin| live_funcs().any(|f| uses_builtin(&f.body, b));
     let used_builtins: Vec<Builtin> = Builtin::ALL
         .into_iter()
-        .filter(|b| live_funcs().any(|f| uses_builtin(&f.body, *b)))
+        .filter(|b| used(*b) || (*b == Builtin::ClockPassed && used(Builtin::ClockDeadline)))
         .collect();
 
     let mut types = TypeSection::new();
@@ -406,15 +426,17 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         imports.import(SCHED_MODULE, "wait", EntityType::Function(wait));
         imports.import(SCHED_MODULE, "notify", EntityType::Function(notify));
         imports.import(SCHED_MODULE, "yield", EntityType::Function(yield_));
+        imports.import(SCHED_MODULE, "idle", EntityType::Function(yield_));
         let first = import_count;
         SchedImports {
             wait: first,
             notify: first + 1,
             yield_: first + 2,
+            idle: first + 3,
         }
     });
     if sched.is_some() {
-        import_count += 3;
+        import_count += 4;
     }
     let replay = (threaded && options.record).then(|| {
         let hook = add_type(&mut types, &[Types::BOOL], Types::UNIT);
@@ -804,13 +826,17 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         let task_drop = rc.as_ref().and_then(|r| r.task_drop_index());
         let me = task_global(trace.is_some());
         let cancelled = alloc_index + 1 + CANCELLED;
+        let passed = used_builtins
+            .iter()
+            .position(|b| *b == Builtin::ClockPassed)
+            .map(|i| i as u32);
         let bodies = [
             task_wait_function(sched),
             school_end_function(alloc_index + 1 + TASK_WAIT, task_drop),
             school_prune_function(alloc_index + 1 + TASK_WAIT, task_drop),
             adopt_function(),
             task_settle_function(sched, me, cancelled),
-            cancelled_function(me),
+            cancelled_function(me, passed),
             cancel_function(sched),
             task_join_function(sched, me, cancelled),
         ];
@@ -957,7 +983,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         name("wasi.thread-spawn");
     }
     if sched.is_some() {
-        for n in ["wait", "notify", "yield"] {
+        for n in ["wait", "notify", "yield", "idle"] {
             name(&format!("{SCHED_MODULE}.{n}"));
         }
     }
@@ -1077,6 +1103,14 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             &ConstExpr::i32_const(0),
         );
         exports.export("ayu_task", ExportKind::Global, task_global(trace.is_some()));
+        globals.global(
+            GlobalType {
+                val_type: ValType::I64,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i64_const(0),
+        );
     }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
@@ -1419,12 +1453,14 @@ enum WaitFor {
 }
 
 /// The `ayu:sched` imports: `wait(addr, expected, offset, wide, what)`,
-/// `notify(addr, offset)` and `yield()`.
+/// `notify(addr, offset)`, `yield()`, and `idle()`, a yield at which time
+/// may pass (the program's own `cancelled()`).
 #[derive(Clone, Copy)]
 struct SchedImports {
     wait: u32,
     notify: u32,
     yield_: u32,
+    idle: u32,
 }
 
 /// With `[addr, expected, timeout]` on the stack, waits like
@@ -1611,13 +1647,35 @@ fn task_join_function(sched: Option<SchedImports>, me: u32, cancelled: u32) -> F
 }
 
 /// `ayu.cancelled() -> bool`: whether the running task, or a task above it,
-/// is cancelled.
-fn cancelled_function(me: u32) -> Function {
+/// is cancelled; or its deadline passed (with `passed`, the import that
+/// says so, in a module with deadlines); or the host cancelled every task.
+fn cancelled_function(me: u32, passed: Option<u32>) -> Function {
     let ([], mut l) = Locals::params();
     let task = l.i32();
+    let deadline = l.i64();
     let mut f = l.function();
     let mut s = f.instructions();
-    s.global_get(me).local_set(task);
+    s.global_get(me).local_tee(task);
+    s.i32_eqz().if_(BlockType::Empty);
+    s.i32_const(0).return_(); // the main thread is never cancelled
+    s.end();
+    s.i32_const(0).i32_atomic_load(mem(SHUTDOWN_CELL, 2));
+    s.if_(BlockType::Empty);
+    s.i32_const(1).return_();
+    s.end();
+    if let Some(passed) = passed {
+        s.local_get(task)
+            .i64_load(mem(TASK_DEADLINE, 3))
+            .local_tee(deadline)
+            .i64_eqz()
+            .i32_eqz();
+        s.if_(BlockType::Empty);
+        s.local_get(deadline).call(passed);
+        s.if_(BlockType::Empty);
+        s.i32_const(1).return_();
+        s.end();
+        s.end();
+    }
     s.block(BlockType::Empty).loop_(BlockType::Empty);
     s.local_get(task).i32_eqz().br_if(1);
     s.local_get(task).i32_atomic_load(mem(TASK_CANCEL, 2));
@@ -2501,6 +2559,12 @@ impl Ctx<'_> {
         let mut s = f.instructions();
         let task = 1;
         s.local_get(task).global_set(self.me());
+        if self.deadlines() {
+            // The tasks it spawns are cancelled at its deadline too.
+            s.local_get(task)
+                .i64_load(mem(TASK_DEADLINE, 3))
+                .global_set(self.deadline_global());
+        }
         // A failure in the task is caught here and recorded for `join`.
         s.block(BlockType::Empty);
         s.try_table(
@@ -2602,6 +2666,16 @@ impl Ctx<'_> {
     /// The global that holds the running thread's task.
     fn me(&self) -> u32 {
         task_global(self.trace.is_some())
+    }
+
+    /// The global that holds the deadline of the tasks the thread spawns.
+    fn deadline_global(&self) -> u32 {
+        deadline_global(self.trace.is_some())
+    }
+
+    /// Whether the module has school deadlines (SPEC §8.2).
+    fn deadlines(&self) -> bool {
+        self.used_builtins.contains(&Builtin::ClockDeadline)
     }
 
     /// See [`emit_cancel_check`].
@@ -4000,6 +4074,11 @@ impl Ctx<'_> {
                 if let Some(rc) = self.rc.filter(|r| r.task_drop_index().is_some()) {
                     s.global_get(self.me()).call(rc.dup_index()).drop();
                 }
+                if self.deadlines() {
+                    s.local_get(tmp)
+                        .global_get(self.deadline_global())
+                        .i64_store(mem(TASK_DEADLINE, 3));
+                }
                 s.local_get(tmp)
                     .i32_const(case as i32)
                     .i32_store(mem(TASK_CASE, 2));
@@ -4245,6 +4324,7 @@ impl Ctx<'_> {
             TExprKind::Select {
                 arms,
                 default,
+                cancelled,
                 tmps,
             } => {
                 let [chosen, seen] = tmps.map(|t| self.local(t));
@@ -4305,6 +4385,16 @@ impl Ctx<'_> {
                     s.end();
                     self.unlock(s, ch);
                 }
+                // With no arm ready: a `cancelled()` arm in a cancelled task
+                // (`cancel` wakes the select, as it waits at the send count).
+                if cancelled.is_some() {
+                    self.cancel_check(s, &|s| {
+                        s.i32_const(SEND_COUNT as i32);
+                    });
+                    s.if_(BlockType::Empty);
+                    s.i32_const(arms.len() as i32).local_set(chosen).br(2);
+                    s.end();
+                }
                 if default.is_some() {
                     s.i32_const(-1).local_set(chosen).br(1);
                 }
@@ -4319,6 +4409,7 @@ impl Ctx<'_> {
                 // Run the chosen arm's body.
                 let bt = block_type(self.types, e.ty);
                 let mut bodies: Vec<&TExpr> = arms.iter().map(|a| &a.body).collect();
+                bodies.extend(cancelled.as_deref());
                 if let Some(d) = default {
                     bodies.push(d);
                 }
@@ -4450,18 +4541,43 @@ impl Ctx<'_> {
                 s.local_get(tmp);
                 self.drop_value(s, task.ty);
             }
-            TExprKind::Cancelled => {
+            TExprKind::Cancelled(idle) => {
                 if self.threaded {
                     // A loop that only checks `cancelled()` must let the
-                    // deterministic scheduler run the task that cancels it.
-                    emit_yield(s, self.sched);
+                    // deterministic scheduler run the task that cancels it,
+                    // or, if no other can run, let its deadline come.
+                    match self.sched {
+                        Some(sc) if *idle => {
+                            s.call(sc.idle);
+                        }
+                        _ => emit_yield(s, self.sched),
+                    }
                     s.call(self.helper(CANCELLED));
                 } else {
                     s.i32_const(0);
                 }
             }
-            TExprKind::School { body, list } => {
+            TExprKind::School {
+                body,
+                list,
+                deadline,
+            } => {
                 let list = self.local(*list);
+                // With a deadline, the tasks spawned in the block (and those
+                // they spawn) take the earlier of it and the one the thread
+                // had, until the block ends.
+                let saved = deadline.as_ref().map(|d| {
+                    let [saved, at] = d.tmps.map(|t| self.local(t));
+                    let g = self.deadline_global();
+                    s.global_get(g).local_set(saved);
+                    self.expr(s, &d.at);
+                    s.local_set(at);
+                    s.local_get(saved).local_get(at);
+                    s.local_get(saved).i64_eqz().i32_eqz();
+                    s.local_get(saved).local_get(at).i64_lt_s().i32_and();
+                    s.select().global_set(g);
+                    saved
+                });
                 s.i32_const(0).local_set(list);
                 let inner = Ctx {
                     school: Some(list),
@@ -4469,6 +4585,9 @@ impl Ctx<'_> {
                 };
                 inner.expr(s, body);
                 self.end_school(s, list, body.ty);
+                if let Some(saved) = saved {
+                    s.local_get(saved).global_set(self.deadline_global());
+                }
                 if self.is_task(body.ty) {
                     self.adopt(s);
                 }
@@ -4908,7 +5027,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Move(_)
         | TExprKind::Break
         | TExprKind::Continue
-        | TExprKind::Cancelled
+        | TExprKind::Cancelled(_)
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -4945,12 +5064,20 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::Join { task, .. } | TExprKind::Cancel { task, .. } => uses_builtin(task, b),
         TExprKind::Close { chan, .. } => uses_builtin(chan, b),
         TExprKind::ForChan { chan, body, .. } => uses_builtin(chan, b) || uses_builtin(body, b),
-        TExprKind::Select { arms, default, .. } => {
+        TExprKind::Select {
+            arms,
+            default,
+            cancelled,
+            ..
+        } => {
             arms.iter()
                 .any(|a| uses_builtin(&a.chan, b) || uses_builtin(&a.body, b))
                 || default.as_ref().is_some_and(|d| uses_builtin(d, b))
+                || cancelled.as_ref().is_some_and(|d| uses_builtin(d, b))
         }
-        TExprKind::School { body, .. } => uses_builtin(body, b),
+        TExprKind::School { body, deadline, .. } => {
+            uses_builtin(body, b) || deadline.as_ref().is_some_and(|d| uses_builtin(&d.at, b))
+        }
         TExprKind::ChanNew { capacity, .. } => uses_builtin(capacity, b),
         TExprKind::Send { chan, value, .. } => uses_builtin(chan, b) || uses_builtin(value, b),
         TExprKind::Recv { chan, .. } => uses_builtin(chan, b),

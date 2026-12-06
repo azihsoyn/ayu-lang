@@ -774,7 +774,13 @@ impl Pass<'_> {
                 Some(v) => self.walk(v, self.exit, mark),
                 None => self.exit.clone(),
             },
-            TExprKind::School { body, .. } => self.walk(body, after, mark),
+            TExprKind::School { body, deadline, .. } => {
+                let live = self.walk(body, after, mark);
+                match deadline {
+                    Some(d) => self.walk(&mut d.at, &live, mark),
+                    None => live,
+                }
+            }
             // Inside a loop this pass walks (`while`); in a channel's `for`,
             // whose body it does not walk, these are not reached.
             TExprKind::Break => self.loops.borrow().last().expect("a loop").0.clone(),

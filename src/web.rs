@@ -26,6 +26,7 @@ const SCHEDULED: &[(&str, &str)] = &[
     (crate::codegen::SCHED_MODULE, "wait"),
     (crate::codegen::SCHED_MODULE, "notify"),
     (crate::codegen::SCHED_MODULE, "yield"),
+    (crate::codegen::SCHED_MODULE, "idle"),
 ];
 
 /// Checks that a page can run `wasm`: it imports only what the runtime

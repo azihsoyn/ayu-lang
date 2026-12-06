@@ -1209,12 +1209,18 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
   stops any process, with the status a shell gives it (128 + the signal's number: 130
   for ^C). So does any program on a second signal, when a request does not finish.
 - `ayu run --record` writes out what it recorded before such an exit.
+- **The requests still in flight after a grace period are cancelled**: `AYU_GRACE_MS`
+  milliseconds after the first signal (25 seconds if not set, within Kubernetes's
+  default of 30 before it kills the process), every task is cancelled, so their waits
+  give `Err("cancelled")` and they end through their own clean-up (below). The run
+  prints `SIGTERM: the grace period is over: ...`, and ends as before once they have.
+  `std/http` answers such a request 503 (§13.6).
 - *(next)* A program that handles the signals itself (a tool that cleans up on ^C, a
   server that reloads on SIGHUP); readiness, which reports "not ready" once the shutdown
-  begins, with health checks the program defines; a deadline after which the requests
-  still in flight are cancelled.
+  begins, with health checks the program defines, and a drain delay before the listeners
+  close (§16, "Cloud native, 1").
 
-**Cancellation** *(stages 1 and 2 implemented; stage 3 designed)*. Cancelling a task asks
+**Cancellation** *(implemented)*. Cancelling a task asks
 it to stop; it stops itself, through its own `?` and its own clean-up, so no code is cut off
 half way:
 
@@ -1255,24 +1261,68 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   back: `Err` means the value was not sent.
 - `for v in ch` in a cancelled task ends, as if the channel were closed, when it would
   wait. `try_join` in a cancelled task gives `Err("cancelled")` when it would wait.
-  `select` is not interrupted yet: a `select` without `else` in a cancelled task waits
-  as before (a `cancelled` arm is the next step); one with `else` never waits.
+- **`select` has a `cancelled() => ...` arm**, ready when no channel arm is and the task
+  is cancelled: at once if it is already, or when the cancellation comes while the
+  select waits. Like a call that need not wait, an arm whose channel is ready is still
+  taken in a cancelled task, whatever the arm's place; with `else` too, `cancelled()`
+  comes first. A select has at most one, and binds nothing (`v = cancelled()` is an
+  error).
+
+  ```
+  select {
+    job = jobs.recv() => run(job)
+    cancelled() => return Err("cancelled")
+  }
+  ```
+
+  A `select` without the arm has no `Result` to give `Err` in, so in a cancelled task
+  it goes on waiting for its channels, as before. That is the rule that changes least:
+  the arms say everything a select can do, and the program says what cancellation
+  does by writing the arm. Such a task holds up the school (or the shutdown) that waits
+  for it; under `ayu test` a run in which it is the last to wait is a deadlock, which
+  says `waits in a select`. One with `else` never waits.
 - The error is the text `cancelled`, a `String` like the network calls' errors, so `?`
   passes it on in the same functions; a typed error comes with the typed `NetError`.
 - `join` on a task that failed fails as before; `try_join` stays the way to handle a
   failure. A cancelled task that ends with `Err("cancelled")` has simply returned that.
-- What cancels: `cancel()`; a school's deadline, `school(deadline_ms: 5000) { ... }`,
-  which cancels the block's tasks when it passes; and the shutdown deadline, which
-  cancels the requests still in flight some seconds after the first signal (§8.2,
-  above). Each waits for the tasks to end, as a school does.
+- What cancels: `cancel()`; a school's deadline; and the shutdown's grace period, which
+  cancels the requests still in flight `AYU_GRACE_MS` after the first signal (above).
+  Each lets the tasks end themselves, and what waits for them waits as before.
+- **A school's deadline**, `school(deadline_ms: ms) { ... }`, is `ms` milliseconds
+  from the block's start (an `Int` expression, evaluated there; 0 or less has passed
+  already). When it passes, the tasks spawned in the block, and those they spawn, are
+  cancelled, as if `cancel()` were called on each: their waits give `Err("cancelled")`
+  and `cancelled()` is true. It needs `Clock`, since what runs then depends on the time.
+
+  ```
+  let (a, b) = school(deadline_ms: 2000) {
+    let a = spawn fetch(primary)
+    let b = spawn fetch(mirror)
+    (a.join(), b.join())
+  }                                     // at most about two seconds
+  ```
+
+  - The block's own code is not cancelled (the main thread never is): a `join` in it
+    gives what the cancelled task returned. The block still ends by waiting for its
+    tasks, so it ends once they have stopped, soon after the deadline if they wait
+    through calls that give `Err`.
+  - The deadline is passed down, as Go's `context` is: a task takes the deadline of
+    the code that spawns it, so a function called in the block that spawns tasks of its
+    own, and the tasks those spawn, have it too. Nested deadlines take the earlier.
+    A task the block hands over (its value) keeps its deadline.
+  - Only the tasks see it, at their next wait or `cancelled()`: every 10 ms while they
+    wait, as for a task below a cancelled one.
 - A linear value alive in a cancelled task is still used exactly once: the error path
   must end it, as any `?` must.
 - `ayu test`'s deterministic scheduler runs cancellation deterministically: `cancel` is
   an ordinary step of the schedule, and `cancelled()` is a point where it may switch
-  threads (so a loop that checks it lets the canceller run). *(later)* It explores a
+  threads (so a loop that checks it lets the canceller run; `--systematic` lets the
+  others go first there, so this is no preemption). Time is virtual under it (§8.5), so
+  deadlines are deterministic too: a school's deadline passes when every thread waits
+  (or only one checking `cancelled()` can run) and the deadline is the next thing on
+  the clock, and `sleep_ms(60000)` in a test takes no minute. *(later)* It explores a
   cancellation arriving at each wait, so a test can show that a task cleans up wherever
-  it is cancelled. A loop that only checks `cancelled()` never ends under
-  `--systematic` without a preemption, as any loop that never waits.
+  it is cancelled.
 - How it works: a task records the task that spawned it (and holds a reference to it),
   and a task is cancelled if it or any task above it is marked, so `cancelled()` walks
   up the chain. Before a wait it can stop, a task stores the address it waits at in its
@@ -1288,10 +1338,21 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   waits without slices. A transaction belongs to the thread that began it; when a
   task's thread ends, by returning or on a failure, the host rolls back what it left
   open.
+- Deadlines: each thread keeps, in a second global, the deadline of the tasks it spawns
+  now, which a task starts with its own; `spawn` copies it into the new task's record,
+  and a school with a deadline sets it to the earlier of the two for its block. The
+  host gives a deadline (`ayu:clock.deadline(ms)`) and says whether one passed
+  (`ayu:clock.passed`), on a monotonic clock or the scheduler's virtual one; these are
+  not recorded for replay, as they are not the program's reads of the clock.
+  `cancelled()` checks the task's deadline before the marks above it, and so do the
+  host's waits. A select with a `cancelled()` arm stores the address it waits at (the
+  count of sends), so `cancel` wakes it. The shutdown cancels every task by setting a
+  word of the shared memory that `cancelled()` and the host's waits read.
 - Stages: (1) `cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and
   `sleep_ms` *(implemented)*; (2) the network calls and the `Db` calls, and the rollback
-  of a transaction whose task ends without ending it *(implemented)*; (3) school
-  deadlines and the shutdown deadline.
+  of a transaction whose task ends without ending it *(implemented)*; (3) the
+  `cancelled()` arm of `select`, school deadlines and the shutdown's grace period
+  *(implemented)*.
 
 ### 8.3 Sharing rules (no data races by construction)
 
@@ -1334,7 +1395,9 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
     `else` instead of waiting. Otherwise it sleeps until the next send on any channel
     (a global send counter it waits on) and tries again; deadlock reports say "waits in
     a select". An arm `ch.closed() => ...` is ready once the channel is closed and
-    empty; a `recv` arm on such a channel never is. Not yet: `send` arms and timeouts.
+    empty; a `recv` arm on such a channel never is. An arm `cancelled() => ...` is
+    ready in a cancelled task when no other is (§8.2). Not yet: `send` arms and
+    timeouts.
   - `ch.close()` (needs `Spawn`): values sent before it are still received. Then
     `send` fails, as does a second `close` and `recv()` on the closed channel once
     it is empty (each like a broken `requires`, as Go panics). `for v in ch { body }`
@@ -1355,8 +1418,9 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   per thread, to address 0, and allocation takes it with an atomic add. A task is a heap
   object: `[0] state | [4] failed site | [8] function | [12] next task in the school |
   [16] result | [24] [32] failed values | [40] cancelled | [44] the task that spawned it |
-  [48] the address it waits at | [56..] arguments`. Each thread keeps its task in a global,
-  `ayu_task` (0 in the main thread). `wasi_thread_start` calls the
+  [48] the address it waits at | [56] deadline | [64..] arguments`. Each thread keeps its
+  task in a global, `ayu_task` (0 in the main thread), and the deadline of the tasks it
+  spawns in another. `wasi_thread_start` calls the
   function, stores the result, sets the state and wakes `join` with
   `memory.atomic.notify`. `join` waits with `memory.atomic.wait32`.
 - **Schools** link their tasks through the `next` field and wait for them at the end
@@ -1426,6 +1490,14 @@ Ordinary builds do not include the shim and pay nothing for it.
   The host runs one thread at a time. At each of those points it picks the next runnable
   thread with SplitMix64 seeded by the schedule seed, so a seed determines the whole
   interleaving and the program's output.
+- Time is virtual: it stands still while a thread can run. `sleep_ms` waits for the
+  virtual clock to reach its end, and when no thread can run the clock jumps to the
+  next timer, the end of a sleep or a school's deadline (§8.2); a deadline wakes every
+  waiting thread, which checks again whether it is cancelled. The program's own
+  `cancelled()` calls `ayu:sched.idle`, a yield at which the clock also moves on if no
+  other thread can run, so a loop that only checks it reaches its deadline. A run is
+  deadlocked only when no thread can run and no timer is left. (`now_ms` and
+  `monotonic_ns` still read the real clock.)
 - `ayu test --seed S` (default 1) and `--explore N`, which tries the `N` seeds from `S` on
   and stops at the first failure. A failure prints its seed, and rerunning that
   seed replays it; the seed is the replay key, so no trace file is needed yet. `--json`
@@ -3342,6 +3414,9 @@ pub fn main() with Net, Spawn, Stdio {
   says `with Fs` on its function and on `main`, and one that does not, does not have it.
   The error is why it could not listen, or why it stopped. A signal (SIGTERM, ^C) closes
   the listener: then it returns `Ok(())` once the requests in flight are answered (§8.2).
+  A request still running when the grace period is over is cancelled, and answered
+  `503 the server is stopping` if its handler has not given a response (a cancelled
+  handler is not a failure: `on_failure`, below, is not called).
   - `serve` listens on localhost: only this machine reaches it.
 - **A server set up another way is a `Server` and its methods**, each giving the server
   with one thing changed, and `run` starting it:
@@ -3667,6 +3742,8 @@ shows what makes the language different. The features are then deepened afterwar
      failures that travel through `join` and schools as Wasm exceptions
    - done: `task.try_join()`, which turns a task's failure into an `Err`
    - done: `select` over `recv` and `closed()` arms, with an optional `else`
+   - done: cancellation (§8.2): `cancel`, `cancelled`, the `Result` of every wait, the
+     `cancelled()` arm of `select`, school deadlines, and the shutdown's grace period
    - done: `close` and `for v in ch`
    - `select` on `send` and timeouts, `Mutex` and `Atomic`
    - the escape analysis that marks objects as shared
@@ -3743,9 +3820,10 @@ covers part of one, it is named.
 
 **Language**
 
-- **Cancellation**: designed in §8.2; stage 1 (`cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and `sleep_ms`) and stage 2 (the network and `Db` calls, and rolling back a transaction its task leaves open) are implemented.
-- **Deadlines on schools**, passed down to the tasks in them and recorded on their OTel
-  spans: Go's `context`, as part of the language.
+- **Cancellation**: implemented, §8.2. Left: exploring a cancellation at each wait under
+  `ayu test --systematic`, and a typed error with the typed `NetError`.
+- **Deadlines on schools**, passed down to the tasks in them (implemented, §8.2) and
+  recorded on their OTel spans: Go's `context`, as part of the language.
 - **Linear types, the rest** (§4): an error path that hands the resource back
   (`Err((tx, e))`); the host closing a linear handle when a task traps; `Conn` and other
   resources of the standard library as linear types; generic code that keeps a value
@@ -3866,6 +3944,8 @@ on; the same pieces work with other orchestrators and with other Proxy-Wasm host
   the server keeps accepting for a drain delay (`AYU_DRAIN_MS`, for the endpoints to be
   removed everywhere), then closes its listener and lets the requests in flight finish
   within the remaining grace period, then cancels them (§8.2). No `preStop` hook needed.
+  (The last step is built: `AYU_GRACE_MS` after the signal, the requests in flight are
+  cancelled. Readiness, the probes and the drain delay are not.)
 - **Logs, traces and settings** as already planned: JSON lines on stdout with the trace
   ids, OpenTelemetry from the standard variables (§12.7), settings from the environment
   (`std/config`).

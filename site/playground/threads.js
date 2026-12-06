@@ -244,6 +244,10 @@ export async function runScheduled(wasm, options = {}) {
           return sched.yieldNow(tid);
         }),
         yield: new WebAssembly.Suspending(() => sched.yieldNow(tid)),
+        // The program's own `cancelled()`. `src/sched.rs` lets virtual time
+        // pass there for `sleep_ms` and school deadlines, which a page does
+        // not offer, so here it is a yield.
+        idle: new WebAssembly.Suspending(() => sched.yieldNow(tid)),
       },
     });
 

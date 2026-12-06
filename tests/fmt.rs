@@ -156,3 +156,12 @@ fn the_repository_is_formatted() {
         assert_eq!(out, src, "{} is not formatted", file.display());
     }
 }
+
+#[test]
+fn a_school_deadline_is_written_like_a_call() {
+    let src = "fn f() with Clock {\n  school ( deadline_ms : 5 ) { () }\n}\n";
+    assert_eq!(
+        format(src).unwrap(),
+        "fn f() with Clock {\n  school(deadline_ms: 5) { () }\n}\n"
+    );
+}

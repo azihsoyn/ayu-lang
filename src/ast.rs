@@ -413,9 +413,11 @@ pub enum ExprKind {
     Try(Box<Expr>),
     /// `select { v = ch.recv() => body, ..., else => body }`: waits until one
     /// of the channels has a value (or, with `else`, runs `else` if none has).
+    /// `cancelled() => body` runs when none has and the task is cancelled.
     Select {
         arms: Vec<SelectArm>,
         default: Option<Box<Expr>>,
+        cancelled: Option<Box<Expr>>,
     },
     /// `"text"`.
     Str(String),
@@ -428,7 +430,9 @@ pub enum ExprKind {
     /// `value.name(args)`: for now only the builtin methods of `Task` and `Chan`.
     Method(Box<Expr>, String, Vec<Expr>),
     /// `school { ... }`: waits, at its end, for every task spawned directly inside.
-    School(Box<Expr>),
+    /// With `school(deadline_ms: ms) { ... }`, the deadline: its tasks are
+    /// cancelled when it passes.
+    School(Box<Expr>, Option<Box<Expr>>),
     /// `spawn f(args)`: runs the call on a new thread and yields a `Task`.
     Spawn(String, Vec<Expr>),
 }
@@ -507,14 +511,14 @@ impl Expr {
             | ExprKind::Unary(_, x)
             | ExprKind::Assign(_, x)
             | ExprKind::Try(x)
-            | ExprKind::School(x)
+            | ExprKind::School(x, None)
             | ExprKind::Return(Some(x))
             | ExprKind::Lambda { body: x, .. } => x.walk_mut(f),
             ExprKind::Apply(x, args) | ExprKind::Method(x, _, args) => {
                 x.walk_mut(f);
                 args.iter_mut().for_each(|a| a.walk_mut(f));
             }
-            ExprKind::Binary(_, a, b) => {
+            ExprKind::Binary(_, a, b) | ExprKind::School(a, Some(b)) => {
                 a.walk_mut(f);
                 b.walk_mut(f);
             }
@@ -546,12 +550,16 @@ impl Expr {
                 c.walk_mut(f);
                 block(b, f);
             }
-            ExprKind::Select { arms, default } => {
+            ExprKind::Select {
+                arms,
+                default,
+                cancelled,
+            } => {
                 for arm in arms {
                     arm.chan.walk_mut(f);
                     arm.body.walk_mut(f);
                 }
-                if let Some(d) = default {
+                for d in default.iter_mut().chain(cancelled) {
                     d.walk_mut(f);
                 }
             }

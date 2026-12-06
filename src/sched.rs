@@ -14,22 +14,33 @@
 //! every path depth first, up to a number of preemptions: a preemption
 //! takes the processor from a thread that could go on.
 //!
-//! When no thread can run and some are waiting, the run is deadlocked; the
-//! scheduler reports what each thread waits for, and where.
+//! Time is virtual: it stands still while a thread can run, and when none
+//! can, it jumps to the next timer, a `sleep_ms` ending or a school's
+//! deadline (SPEC §8.2). A deadline wakes every waiting thread, so the tasks
+//! under it see that they are cancelled. The program's own `cancelled()`
+//! ([`Sched::idle`]) also lets time pass if no other thread can run, so a
+//! loop that only checks it reaches its deadline.
+//!
+//! When no thread can run, none sleeps and no deadline is left, the run is
+//! deadlocked; the scheduler reports what each thread waits for, and where.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 /// The address `cancel` wakes: every waiting thread.
 pub const WAKE_ALL: u32 = u32::MAX;
+/// The address a sleeping thread waits at: no `notify` names it.
+const SLEEPING: u32 = u32::MAX - 1;
 
 #[derive(Debug, Clone)]
 enum State {
     Runnable,
-    /// Waiting at an address until another thread notifies it.
+    /// Waiting at an address until another thread notifies it, or, with
+    /// `until`, until the virtual clock reaches it.
     Blocked {
         addr: u32,
         what: String,
+        until: Option<u64>,
     },
     Done,
     /// Ended by a failure, which deadlock reports mention: the tasks left
@@ -54,6 +65,13 @@ struct Inner {
     deadlock: Option<String>,
     /// Set when the run is over: every waiting thread returns an error.
     aborted: bool,
+    /// The virtual clock, in nanoseconds from the run's start.
+    now: u64,
+    /// The deadlines still to come.
+    deadlines: BTreeSet<u64>,
+    /// The running thread is at its own `cancelled()`: for a systematic
+    /// run, the next choice puts it last.
+    yielding: bool,
 }
 
 impl Sched {
@@ -67,6 +85,9 @@ impl Sched {
                 path: None,
                 deadlock: None,
                 aborted: false,
+                now: 0,
+                deadlines: BTreeSet::new(),
+                yielding: false,
             }),
             turn: Condvar::new(),
         }
@@ -105,9 +126,93 @@ impl Sched {
     /// wait for deadlock reports.
     pub fn block(&self, me: u32, addr: u32, what: String) -> Result<(), String> {
         let mut g = self.lock();
-        g.threads.insert(me, State::Blocked { addr, what });
+        g.threads.insert(
+            me,
+            State::Blocked {
+                addr,
+                what,
+                until: None,
+            },
+        );
         self.pick(&mut g);
         self.wait_for(g, me)
+    }
+
+    /// Thread `me` sleeps until the virtual clock reaches `until`, or a
+    /// `cancel` or a deadline wakes it (it checks again whether to sleep on).
+    pub fn sleep(&self, me: u32, until: u64) -> Result<(), String> {
+        let mut g = self.lock();
+        g.threads.insert(
+            me,
+            State::Blocked {
+                addr: SLEEPING,
+                what: "sleeps".to_string(),
+                until: Some(until),
+            },
+        );
+        self.pick(&mut g);
+        self.wait_for(g, me)
+    }
+
+    /// The virtual clock, in nanoseconds.
+    pub fn now(&self) -> u64 {
+        self.lock().now
+    }
+
+    /// A deadline at `at` on the virtual clock: when time reaches it, every
+    /// waiting thread wakes.
+    pub fn add_deadline(&self, at: u64) {
+        let mut g = self.lock();
+        if at > g.now {
+            g.deadlines.insert(at);
+        }
+    }
+
+    /// A switch point at the program's own `cancelled()`: if no other thread
+    /// can run, time moves on to the next timer first.
+    pub fn idle(&self, me: u32) -> Result<(), String> {
+        let mut g = self.lock();
+        let others = g
+            .threads
+            .iter()
+            .any(|(t, s)| *t != me && matches!(s, State::Runnable));
+        if !others {
+            Self::advance(&mut g);
+        }
+        g.yielding = true;
+        self.pick(&mut g);
+        g.yielding = false;
+        self.wait_for(g, me)
+    }
+
+    /// Moves the virtual clock to the next timer and wakes the threads it
+    /// is for: the sleepers whose time has come, and at a deadline every
+    /// waiting thread. False if there is no timer.
+    fn advance(g: &mut Inner) -> bool {
+        let next_sleep = g
+            .threads
+            .values()
+            .filter_map(|s| match s {
+                State::Blocked { until, .. } => *until,
+                _ => None,
+            })
+            .min();
+        let next_deadline = g.deadlines.iter().next().copied();
+        let Some(next) = next_sleep.into_iter().chain(next_deadline).min() else {
+            return false;
+        };
+        g.now = g.now.max(next);
+        let now = g.now;
+        let deadline = next_deadline.is_some_and(|d| d <= now);
+        g.deadlines.retain(|d| *d > now);
+        for state in g.threads.values_mut() {
+            if let State::Blocked { until, .. } = state
+                && (deadline || until.is_some_and(|u| u <= now))
+            {
+                *state = State::Runnable;
+            }
+        }
+        true
     }
 
     /// Makes every thread waiting at `addr` runnable again; at
@@ -149,12 +254,19 @@ impl Sched {
     }
 
     fn pick(&self, g: &mut Inner) {
-        let runnable: Vec<u32> = g
-            .threads
-            .iter()
-            .filter(|(_, s)| matches!(s, State::Runnable))
-            .map(|(t, _)| *t)
-            .collect();
+        let mut runnable: Vec<u32> = Vec::new();
+        loop {
+            runnable.extend(
+                g.threads
+                    .iter()
+                    .filter(|(_, s)| matches!(s, State::Runnable))
+                    .map(|(t, _)| *t),
+            );
+            // With every thread waiting, time passes.
+            if !runnable.is_empty() || g.aborted || !Self::advance(g) {
+                break;
+            }
+        }
         if runnable.is_empty() {
             // (After an abort, threads stop: that is not a deadlock.)
             if !g.aborted {
@@ -182,11 +294,18 @@ impl Sched {
             // The running thread first, if it can go on: option 0 never
             // preempts.
             let current = g.current;
-            let preemptive = runnable.contains(&current);
+            let yielding = std::mem::take(&mut g.yielding);
+            let preemptive = runnable.contains(&current) && !yielding;
             let mut options = runnable;
             if preemptive {
                 options.retain(|t| *t != current);
                 options.insert(0, current);
+            } else if yielding && options.contains(&current) {
+                // A thread that checks `cancelled()` lets the others go
+                // first: switching then is no preemption, so a loop that
+                // only checks it still lets its canceller run.
+                options.retain(|t| *t != current);
+                options.push(current);
             }
             if options.len() > 1 {
                 let mut taken = path.taken.lock().unwrap_or_else(|e| e.into_inner());

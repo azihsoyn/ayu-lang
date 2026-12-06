@@ -1771,12 +1771,17 @@ impl Parser<'_> {
             }
             Tok::School => {
                 self.bump();
+                let deadline = if self.peek() == &Tok::LParen {
+                    Some(Box::new(self.school_deadline()?))
+                } else {
+                    None
+                };
                 let body_span = self.span();
                 let body = Expr {
                     kind: ExprKind::Block(self.block()?),
                     span: body_span,
                 };
-                ExprKind::School(Box::new(body))
+                ExprKind::School(Box::new(body), deadline)
             }
             Tok::If => return self.if_expr(),
             Tok::Match => {
@@ -1901,12 +1906,33 @@ impl Parser<'_> {
         })
     }
 
-    /// The arms of `select { v = ch.recv() => body, ch.recv() => body, else => body }`.
+    /// The setting of `school(deadline_ms: ms) { ... }`, at the `(`: the
+    /// deadline's expression.
+    fn school_deadline(&mut self) -> PResult<Expr> {
+        let span = self.bump().span;
+        if self.peek() != &Tok::Lower("deadline_ms".into()) {
+            return Err(CompileError::new(
+                span,
+                "a school's one setting is its deadline: `school(deadline_ms: ms) { ... }`",
+            ));
+        }
+        self.bump();
+        self.expect(Tok::Colon, "':'")?;
+        let saved = std::mem::replace(&mut self.no_struct, false);
+        let ms = self.expr()?;
+        self.no_struct = saved;
+        self.expect(Tok::RParen, "')'")?;
+        Ok(ms)
+    }
+
+    /// The arms of `select { v = ch.recv() => body, ch.recv() => body,
+    /// cancelled() => body, else => body }`.
     fn select_arms(&mut self) -> PResult<ExprKind> {
         self.expect(Tok::LBrace, "'{'")?;
         let saved = std::mem::replace(&mut self.no_struct, false);
         let mut arms = Vec::new();
         let mut default = None;
+        let mut cancelled = None;
         self.skip_separators();
         while self.peek() != &Tok::RBrace {
             let span = self.span();
@@ -1931,31 +1957,50 @@ impl Parser<'_> {
                         },
                     ),
                 };
-                let (chan, closed) = match call.kind {
+                // `None` for the `cancelled()` arm.
+                let waits = match call.kind {
                     ExprKind::Method(obj, m, args) if m == "recv" && args.is_empty() => {
-                        (*obj, false)
+                        Some((*obj, false))
                     }
                     ExprKind::Method(obj, m, args)
                         if m == "closed" && args.is_empty() && bind.is_none() =>
                     {
-                        (*obj, true)
+                        Some((*obj, true))
+                    }
+                    ExprKind::Call(f, args)
+                        if f == "cancelled" && args.is_empty() && bind.is_none() =>
+                    {
+                        None
                     }
                     _ => {
                         return Err(CompileError::new(
                             span,
-                            "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `else => ...`)",
+                            "a select arm waits for a value or the end of a channel: `v = ch.recv() => ...`, `ch.recv() => ...` or `ch.closed() => ...` (or `cancelled() => ...`, `else => ...`)",
                         ));
                     }
                 };
                 self.expect(Tok::FatArrow, "'=>'")?;
-                let body = self.expr()?;
-                arms.push(SelectArm {
-                    bind,
-                    closed,
-                    chan,
-                    body,
-                    span,
-                });
+                match waits {
+                    Some((chan, closed)) => {
+                        let body = self.expr()?;
+                        arms.push(SelectArm {
+                            bind,
+                            closed,
+                            chan,
+                            body,
+                            span,
+                        });
+                    }
+                    None => {
+                        if cancelled.is_some() {
+                            return Err(CompileError::new(
+                                span,
+                                "a select has at most one `cancelled()` arm",
+                            ));
+                        }
+                        cancelled = Some(Box::new(self.expr()?));
+                    }
+                }
             }
             if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
                 return Err(self.unexpected("',' or a new line"));
@@ -1964,7 +2009,11 @@ impl Parser<'_> {
         }
         self.bump();
         self.no_struct = saved;
-        Ok(ExprKind::Select { arms, default })
+        Ok(ExprKind::Select {
+            arms,
+            default,
+            cancelled,
+        })
     }
 
     fn arms(&mut self) -> PResult<Vec<Arm>> {

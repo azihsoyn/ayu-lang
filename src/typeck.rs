@@ -152,6 +152,12 @@ pub enum Builtin {
     ClockMonotonic,
     /// `sleep_ms(ms)`
     ClockSleep,
+    /// The deadline of `school(deadline_ms: ms)`: `ms` from now, on the
+    /// clock `ClockPassed` reads (virtual under the deterministic scheduler).
+    ClockDeadline,
+    /// Whether a deadline has passed. Called by `ayu.cancelled`, not by
+    /// programs.
+    ClockPassed,
     /// `random_bits()`: 64 random bits.
     RandomBits,
     /// `arg_count()`: how many arguments the program was given.
@@ -203,7 +209,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 45] = [
+    pub const ALL: [Builtin; 47] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Listen,
@@ -230,6 +236,8 @@ impl Builtin {
         Builtin::ClockNow,
         Builtin::ClockMonotonic,
         Builtin::ClockSleep,
+        Builtin::ClockDeadline,
+        Builtin::ClockPassed,
         Builtin::RandomBits,
         Builtin::EnvArgCount,
         Builtin::EnvArg,
@@ -280,6 +288,8 @@ impl Builtin {
             Builtin::ClockNow => "now",
             Builtin::ClockMonotonic => "monotonic",
             Builtin::ClockSleep => "sleep",
+            Builtin::ClockDeadline => "deadline",
+            Builtin::ClockPassed => "passed",
             Builtin::RandomBits => "bits",
             Builtin::EnvArgCount => "arg_count",
             Builtin::EnvArg => "arg",
@@ -343,7 +353,10 @@ impl Builtin {
             | Builtin::Close => Some(Types::CONN),
             Builtin::Print | Builtin::PrintStr | Builtin::Listen | Builtin::ListenOn => None,
             // Not callable from source: a receiver no value has.
-            Builtin::NetFailed | Builtin::NetError => Some(Types::NEVER),
+            Builtin::NetFailed
+            | Builtin::NetError
+            | Builtin::ClockDeadline
+            | Builtin::ClockPassed => Some(Types::NEVER),
             _ => None,
         }
     }
@@ -380,6 +393,9 @@ impl Builtin {
             Builtin::ClockNow => "now_ms",
             Builtin::ClockMonotonic => "monotonic_ns",
             Builtin::ClockSleep => "sleep_ms",
+            // Not names a program can call or take.
+            Builtin::ClockDeadline => "school(deadline_ms:)",
+            Builtin::ClockPassed => "school(deadline_ms:) passed",
             Builtin::RandomBits => "random_bits",
             Builtin::EnvArg => "env_arg",
             Builtin::EnvLookup => "env_lookup",
@@ -426,7 +442,12 @@ impl Builtin {
             | Builtin::RandomBits
             | Builtin::EnvArgCount
             | Builtin::EnvList => Vec::new(),
-            Builtin::ClockSleep | Builtin::EnvArg | Builtin::EnvTake | Builtin::FsTake => {
+            Builtin::ClockSleep
+            | Builtin::ClockDeadline
+            | Builtin::ClockPassed
+            | Builtin::EnvArg
+            | Builtin::EnvTake
+            | Builtin::FsTake => {
                 vec![Types::INT]
             }
             Builtin::EnvLookup | Builtin::FsRead | Builtin::FsExists | Builtin::FsList => {
@@ -464,8 +485,10 @@ impl Builtin {
             | Builtin::DomClose
             | Builtin::DomCommit
             | Builtin::ClockSleep => Types::UNIT,
+            Builtin::ClockPassed => Types::BOOL,
             Builtin::ClockNow
             | Builtin::ClockMonotonic
+            | Builtin::ClockDeadline
             | Builtin::RandomBits
             | Builtin::EnvArgCount
             | Builtin::EnvArg
@@ -497,7 +520,11 @@ impl Builtin {
             | Builtin::DomClose
             | Builtin::DomCommit
             | Builtin::DomValue => Effect::Dom,
-            Builtin::ClockNow | Builtin::ClockMonotonic | Builtin::ClockSleep => Effect::Clock,
+            Builtin::ClockNow
+            | Builtin::ClockMonotonic
+            | Builtin::ClockSleep
+            | Builtin::ClockDeadline
+            | Builtin::ClockPassed => Effect::Clock,
             Builtin::RandomBits => Effect::Random,
             Builtin::EnvArgCount
             | Builtin::EnvArg
@@ -902,6 +929,9 @@ pub enum TExprKind {
     Select {
         arms: Vec<TSelectArm>,
         default: Option<Box<TExpr>>,
+        /// `cancelled() => ...`: run when no arm is ready and the task is
+        /// cancelled.
+        cancelled: Option<Box<TExpr>>,
         tmps: [u32; 2],
     },
     /// `chan.recv()`: waits for a value and dequeues it. Locals: the channel,
@@ -919,6 +949,7 @@ pub enum TExprKind {
     School {
         body: Box<TExpr>,
         list: u32,
+        deadline: Option<SchoolDeadline>,
     },
     /// Waits until a task has ended, without failing: an `Int`, 0 if it
     /// finished, 1 if it failed, 2 if the waiting task was cancelled first.
@@ -944,8 +975,11 @@ pub enum TExprKind {
         tmp: u32,
     },
     /// `cancelled()`: whether the running task, or one that spawned it, was
-    /// cancelled.
-    Cancelled,
+    /// cancelled. `true` for the program's own `cancelled()`, where the
+    /// deterministic scheduler lets time pass if no other thread can run
+    /// (a loop that only checks it waits for a deadline); `false` for the
+    /// check after `sleep_ms`.
+    Cancelled(bool),
     /// Fails with `site` unless `cond` holds. `values` are reported with the
     /// failure (the two sides of `assert_eq`).
     Assert {
@@ -966,6 +1000,16 @@ pub struct Cancellable {
     /// the `Ok` built around it.
     pub value: u32,
     pub result: u32,
+}
+
+/// The deadline of `school(deadline_ms: ms) { ... }` (SPEC §8.2).
+#[derive(Debug)]
+pub struct SchoolDeadline {
+    /// The deadline: a call of [`Builtin::ClockDeadline`], an `Int`.
+    pub at: Box<TExpr>,
+    /// Locals (`Int`s): the deadline the thread's tasks had before the
+    /// school, restored at its end, and this one.
+    pub tmps: [u32; 2],
 }
 
 #[derive(Debug)]
@@ -2551,7 +2595,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Move(_)
         | TExprKind::Break
         | TExprKind::Continue
-        | TExprKind::Cancelled
+        | TExprKind::Cancelled(_)
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -2608,7 +2652,12 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             }
         }
         TExprKind::Cancel { task, .. } => f(task),
-        TExprKind::School { body, .. } => f(body),
+        TExprKind::School { body, deadline, .. } => {
+            if let Some(d) = deadline {
+                f(&mut d.at);
+            }
+            f(body);
+        }
         TExprKind::ChanNew { capacity, .. } => f(capacity),
         TExprKind::Send {
             chan,
@@ -2629,10 +2678,18 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             f(chan);
             f(body);
         }
-        TExprKind::Select { arms, default, .. } => {
+        TExprKind::Select {
+            arms,
+            default,
+            cancelled,
+            ..
+        } => {
             for a in arms.iter_mut() {
                 f(&mut a.chan);
                 f(&mut a.body);
+            }
+            if let Some(d) = cancelled {
+                f(d);
             }
             if let Some(d) = default {
                 f(d);
@@ -2659,7 +2716,7 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
         | TExprKind::Move(_)
         | TExprKind::Break
         | TExprKind::Continue
-        | TExprKind::Cancelled
+        | TExprKind::Cancelled(_)
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -2716,7 +2773,12 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             }
         }
         TExprKind::Cancel { task, .. } => f(task),
-        TExprKind::School { body, .. } => f(body),
+        TExprKind::School { body, deadline, .. } => {
+            if let Some(d) = deadline {
+                f(&d.at);
+            }
+            f(body);
+        }
         TExprKind::ChanNew { capacity, .. } => f(capacity),
         TExprKind::Send {
             chan,
@@ -2737,10 +2799,18 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             f(chan);
             f(body);
         }
-        TExprKind::Select { arms, default, .. } => {
+        TExprKind::Select {
+            arms,
+            default,
+            cancelled,
+            ..
+        } => {
             for a in arms {
                 f(&a.chan);
                 f(&a.body);
+            }
+            if let Some(d) = cancelled {
+                f(d);
             }
             if let Some(d) = default {
                 f(d);
@@ -4263,7 +4333,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         );
         let pick = e(
             TExprKind::If(
-                Box::new(e(TExprKind::Cancelled, Types::BOOL)),
+                Box::new(e(TExprKind::Cancelled(false), Types::BOOL)),
                 cancel.err,
                 Some(Box::new(ok)),
             ),
@@ -5179,6 +5249,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         &mut self,
         arms: &[SelectArm],
         default: Option<&Expr>,
+        cancelled: Option<&Expr>,
         span: Span,
     ) -> Result<TExpr, CompileError> {
         if self.in_contract {
@@ -5221,14 +5292,18 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 body,
             });
         }
-        let default = match default {
-            Some(d) => {
-                let d = self.expr(d)?;
-                ty = self.join(ty, d.ty, d.span)?;
-                Some(Box::new(d))
+        let mut other = |this: &mut Self, d: Option<&Expr>| -> Result<_, CompileError> {
+            match d {
+                Some(d) => {
+                    let d = this.expr(d)?;
+                    ty = this.join(ty, d.ty, d.span)?;
+                    Ok(Some(Box::new(d)))
+                }
+                None => Ok(None),
             }
-            None => None,
         };
+        let cancelled = other(self, cancelled)?;
+        let default = other(self, default)?;
         let tmps = [
             self.new_local(Types::BOOL, None, span),
             self.new_local(Types::BOOL, None, span),
@@ -5237,6 +5312,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             kind: TExprKind::Select {
                 arms: tarms,
                 default,
+                cancelled,
                 tmps,
             },
             ty,
@@ -5698,7 +5774,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     return self.err(span, "`cancelled()` is not allowed in contracts");
                 }
                 self.require(Effects::one(Effect::Spawn), "cancelled", span)?;
-                (TExprKind::Cancelled, Types::BOOL)
+                (TExprKind::Cancelled(true), Types::BOOL)
             }
             ExprKind::Call(name, args) if name == "chan" => {
                 if self.in_contract {
@@ -6047,8 +6123,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             ExprKind::For(pat, iter, body) => return self.for_expr(pat, iter, body, span),
             ExprKind::Try(inner) => return self.try_expr(inner, span),
-            ExprKind::Select { arms, default } => {
-                return self.select_expr(arms, default.as_deref(), span);
+            ExprKind::Select {
+                arms,
+                default,
+                cancelled,
+            } => {
+                return self.select_expr(arms, default.as_deref(), cancelled.as_deref(), span);
             }
             ExprKind::Hole(name) => {
                 if self.in_contract {
@@ -6108,10 +6188,33 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     "`return` inside a `school` block is not supported yet; let the block end instead",
                 );
             }
-            ExprKind::School(body) => {
+            ExprKind::School(body, deadline) => {
                 if self.in_contract {
                     return self.err(span, "`school` is not allowed in contracts");
                 }
+                let deadline = match deadline {
+                    Some(ms) => {
+                        let at = self.expr(ms)?;
+                        self.expect(Types::INT, &at, ms.span)?;
+                        // A deadline makes what runs depend on the time.
+                        self.require(Effects::one(Effect::Clock), "school(deadline_ms:)", ms.span)?;
+                        Some(SchoolDeadline {
+                            at: Box::new(TExpr {
+                                kind: TExprKind::Call(
+                                    Callee::Builtin(Builtin::ClockDeadline),
+                                    vec![at],
+                                ),
+                                ty: Types::INT,
+                                span: ms.span,
+                            }),
+                            tmps: [
+                                self.new_local(Types::INT, None, span),
+                                self.new_local(Types::INT, None, span),
+                            ],
+                        })
+                    }
+                    None => None,
+                };
                 self.cur.school_depth += 1;
                 let body = self.expr(body);
                 self.cur.school_depth -= 1;
@@ -6122,6 +6225,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     TExprKind::School {
                         body: Box::new(body),
                         list,
+                        deadline,
                     },
                     ty,
                 )

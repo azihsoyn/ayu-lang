@@ -34,6 +34,7 @@
 // a test gives `config.from` the variables it wants.
 
 import "std/json"
+import "std/toml"
 
 // The environment as a `T`.
 pub fn read[T: json.FromJson]() -> Result[T, json.Error] with Env = from(env_vars())
@@ -55,7 +56,7 @@ pub fn from_prefixed[T: json.FromJson](prefix: String, vars: List[(String, Strin
 // The settings in the file at `path`, and the environment over them: a
 // variable that is set is read in place of what the file has, so the file
 // holds what is the same everywhere and the environment what is not (and
-// what is secret). The file's format is its name's ending: `.json`.
+// what is secret). The file's format is its name's ending: `.json` or `.toml`.
 pub fn load[T: json.FromJson](path: String) -> Result[T, json.Error] with Fs, Env = load_prefixed(path, "")
 
 // As `load`, of the variables whose names start with `prefix`.
@@ -84,10 +85,14 @@ pub fn from_file_prefixed[T: json.FromJson](
 // A file's text as the value it is, by the format its name ends with. An
 // error does not say what the file holds, as one of a variable does not.
 fn parsed(name: String, text: String) -> Result[json.Value, json.Error] {
-  if !name.ends_with(".json") {
-    return Err(json.Error { path: name, message: "is not in a format that is read: .json is" })
+  let read = if name.ends_with(".json") {
+    json.parse(text)
+  } else if name.ends_with(".toml") {
+    toml.parse(text)
+  } else {
+    return Err(json.Error { path: name, message: "is not in a format that is read: .json and .toml are" })
   }
-  match json.parse(text) {
+  match read {
     Ok(json.Object(fields)) => Ok(json.Object(fields))
     Ok(_) => Err(json.Error { path: name, message: "expected an object" })
     Err(why) => Err(json.Error { path: name, message: without_value(why.message) })

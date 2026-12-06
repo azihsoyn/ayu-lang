@@ -2764,6 +2764,31 @@ of an array or an object, only on how deep they nest.
   - The error for a name is that of the form that was read furthest:
     `ids[0]: expected an Int, found "x"`, not `ids: expected an array`.
 
+**`std/toml`** reads TOML, as the value `std/json` reads JSON as. It is pure.
+
+```
+import "std/toml"
+
+let settings: Settings = toml.read(text)?     // the type asked for says what to read
+let v: json.Value = toml.parse(text)?         // or the value, as it is
+```
+
+- **One way to read a type, whatever it is written in**: a table is an object, with
+  its keys in the order they were written, and an array is an array, so a type's
+  `FromJson` (`derives FromJson`) reads it from TOML too. An error says where the
+  value did not fit, as for JSON: `db.pool: expected an Int`.
+- It is TOML 1.0: tables and arrays of tables (`[a.b]`, `[[a]]`), dotted and quoted
+  keys, inline tables, the four kinds of string, numbers in four bases with `_`,
+  `inf` and `nan`. What TOML refuses is refused: a key set twice, a table written
+  twice, adding to what was written inline.
+- **A date or a time is the text it is written as** (`1979-05-27T07:32:00Z`), after
+  it is checked to be one: a `String` field takes it. There is no type for a moment
+  yet.
+- Text that is not TOML is reported with its line and column, and never with what is
+  written there (a key that is set twice is named; its value is not): settings may
+  hold a secret.
+- **Not yet**: writing TOML.
+
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).
 
@@ -2852,8 +2877,8 @@ pub fn main() with Env, Stdio {
   - `config.load_prefixed(path, "APP_")` takes only the variables that start so.
     `config.from_file(name, text, vars)` and `from_file_prefixed` are pure: a test
     gives them the file's text and the variables.
-  - The format is the name's ending. `.json` is read; `.toml` and `.yaml` are to
-    come, each read into the same `json.Value`, so that all of the above is one
+  - The format is the name's ending: `.json` or `.toml` (`std/toml`, below); `.yaml`
+    is to come. Each is read into the same `json.Value`, so all of the above is one
     behavior.
   - Other languages: the environment over a file is the order of Spring Boot, .NET's
     configuration, Rust's figment and config, and pydantic-settings.

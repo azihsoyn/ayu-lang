@@ -2939,6 +2939,13 @@ pub fn main() with Net, Spawn, Stdio {
     - They are the impls of a trait, `http.Sent` (`fn read(req: Request, at: Route) ->
       Result[Self, http.Error]`). A type of the program may implement it too: one read
       from a header, say.
+    - **Who asks and what they may do is the program's to write**, not `std/http`'s
+      (`examples/auth`): a `Token` of the program implements `http.Sent`, so an endpoint
+      that takes one answers 401 without it; the program's own functions turn a token
+      into an opaque `Member` or `Admin` (§13.1), which the functions that need the
+      check take as a parameter; and what reads across tenants has a capability of the
+      program (§6.1). The language keeps the checks from being skipped; it does not say
+      what they are.
     - That a path's `:name` parts are the fields of its `http.Path[T]` is not checked
       when the program is compiled: the path is a value. `ayu endpoints` checks it.
 

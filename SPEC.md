@@ -2073,7 +2073,9 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 
 Generating WIT bindings is a natural fit for AI-friendly interop, but components do not
 support threads yet. This is revisited once shared-everything-threads lands in the
-component model.
+component model. Plugins written in Ayu (§10.7) do not wait for it: they are core
+modules whose boundary already follows the component model's canonical ABI, and
+components are the later step for plugins in other languages.
 
 ### 10.6 Full-stack apps *(planned)*
 
@@ -2286,6 +2288,518 @@ What it gives beyond types that agree:
   - Later: running both sides in the site's playground, the server as a function call in
     the page.
 
+### 10.7 Plugins at run time *(planned)*
+
+Part of an application can be built and shipped as a separate Wasm module, a **plugin**,
+and loaded, and replaced, while the program keeps running: a server updates its search
+or pricing plugin without a restart and without dropping a request. The interface is an
+ordinary trait. The program declares a **slot** for it, with the capabilities a plugin in
+that slot may have written in the source, and the boundary checks what the type checker
+cannot see across it: that the module is signed by someone allowed to fill that slot,
+that its exports have exactly the interface's types, that it touches only what the slot
+grants, that it stays within its limits, and that it keeps the trait's contracts.
+Nothing here is implemented; this section fixes the design of a first version and the
+steps after it.
+
+```
+// package github.com/example/search-api: the interface, shared by both sides
+pub struct Doc { id: Int, title: String, score: Float }
+
+pub trait SearchEngine {
+  fn search(self, q: String, limit: Int) -> List[Doc] with Db
+}
+```
+
+```
+// the plugin, its own package and its own build:
+//   ayu build --plugin -o fts.wasm && ayu sign --key release.key fts.wasm
+import "github.com/example/search-api" as api
+
+struct Fts { table: String }
+
+impl api.SearchEngine for Fts {
+  fn search(self, q: String, limit: Int) -> List[api.Doc] with Db = ...
+}
+
+@plugin(api.SearchEngine)
+pub fn start() -> Fts = Fts { table: "docs" }
+```
+
+```
+// the program: a slot, filled at start and replaced while it runs
+import "std/plugin"
+import "github.com/example/search-api" as api
+
+fn find(search: plugin.Slot[api.SearchEngine], q: String) -> List[api.Doc] with Db, Plugin =
+  match search.search(q, 10) {           // Result[List[api.Doc], plugin.CallError]
+    Ok(docs) => docs,
+    Err(_) => [],                        // a failed call is a value: fall back
+  }
+
+pub fn main() with Fs, Net, Db, Plugin, Log {
+  let search = plugin.slot[api.SearchEngine]("search", [plugin.Db],
+    plugin.limits().memory_mb(64).timeout_ms(200))
+  // serve requests, calling find(search, q) ...
+}
+```
+
+```toml
+# ayu.toml: who may sign a plugin for each slot
+[slots.search]
+keys  = ["ed25519:4f1c...e2a9"]          # release key; more than one during a rotation
+watch = "/plugins/search"                # optional: load what appears here
+canary = { share = 5, promote_after_ms = 3600000 }   # optional: start each one as a canary
+```
+
+**Decisions**, each with the reason for it:
+
+1. **The interface is a trait; a plugin says so with one attribute.**
+   - An interface is a `pub` trait whose methods all take `self`. It lives in a package
+     that both sides import, usually a module of its own, so that its version is a tag
+     (§13.2). No new declaration: a trait already says what must be implemented, and
+     `ayu compat` (§16, "Compatibility of versions, proved") compares a package's
+     versions.
+   - A plugin package marks one function `@plugin(Trait)`: it takes no parameters and
+     returns a value of a type that implements the trait. That value is the plugin's
+     `self`, made once per instance, and it may declare capabilities like any function.
+     `ayu build --plugin` builds the package into a plugin module, and is an error
+     without exactly one `@plugin` function. The attribute rather than a flag
+     (`--plugin <trait>`), because the source then says what it is, and `ayu caps` and
+     `lint` see it.
+   - The first version takes traits without type parameters. A generic trait given its
+     arguments (`Slot[Store[Doc]]`) comes later.
+
+2. **What crosses, and how: the component model's canonical ABI, without components.**
+   - The two sides have separate linear memories, so every value is copied. The copy
+     follows the canonical ABI of the component model: its value types, and its rules for
+     lowering a value into a memory and lifting it out (flattening into core parameters
+     and results, strings as UTF-8, lists as a pointer and a length, allocation in the
+     receiver through a `realloc` function it exports, `cabi_realloc` by convention).
+     Plugins stay core modules; nothing else of the component model is adopted until
+     components have threads (§10.5).
+   - Why the canonical ABI rather than an encoding of Ayu's own: its rules are written
+     down and already implemented by others; lifting validates what it reads (string
+     encoding, `char` ranges, discriminants, bounds), so a module that sends nonsense
+     fails the call instead of corrupting the program; and the step to components and
+     WIT for plugins in other languages (decision 10) becomes a change of packaging, not
+     of the boundary.
+   - A type crosses if it is `Int` (`s64`), `Float` (`f64`), `Bool`, `Char` (`char`),
+     `String` (`string`), `Bytes` (`list<u8>`), `()`, or a tuple, `List`, `Array`
+     (`list`), `Option`, `Result`, struct (`record`) or enum (`variant`, or `enum` when
+     no case has data) of types that cross; a `Map` crosses as a list of pairs, and
+     `Secret[T]` and `PII[T]` as `T`, keeping their type on both sides. It must be
+     declared in the interface's package, the prelude or `std`. Nothing else does: no
+     function types (a closure is code and an environment in the sender's memory), no
+     `Chan`, `Task`, `Mutex`, `Atomic` or `Ptr` (addresses in one memory, which the other
+     side has no threads in), and no `Slot`. The compiler rejects an interface whose
+     signature names one, at the trait.
+   - **Linear values cross by moving.** Passing a linear value is already a use (§4), so
+     the sender cannot touch it after the call, and the receiver gets the only copy. This
+     holds for linear types made of data. One that stands for something the host holds
+     (a transaction of `std/db`) does not cross in the first version: its handle means
+     something only in the instance whose imports made it. *(later)* The canonical ABI's
+     owned resource handles (`own<T>`) are the model for moving one.
+
+3. **Slots: what may be loaded, declared in the source; what is loaded, decided at run
+   time.**
+   - `plugin.slot[I](name, grant, limits) -> plugin.Slot[I]` declares a slot. The name
+     and the grant must be literals (a string and a list of `plugin.Cap` values,
+     `plugin.Db`, `plugin.Net`, ...), so `ayu caps` lists each slot with its interface
+     and its grant, and a program's reviewers see everything a plugin could ever be
+     given without running it. Two slots of one name are a compile error.
+   - A slot is a handle, shared by any number of tasks, like a channel. It starts empty;
+     with a `watch` directory configured it is filled before `main` goes on (decision 4).
+   - `slot.method(args)` calls the current plugin: the trait's methods, each giving
+     `Result[R, plugin.CallError]` instead of `R`, because a call across the boundary can
+     fail in ways the trait's own signature does not say. `Slot[I]` does not implement
+     `I`; an adapter that does, deciding what a failed call means, is ordinary code.
+     `Slot[I]` and `slot[I]` are the only places a trait stands where a type goes; Ayu
+     has no trait objects (§4), and a slot is not one.
+   - `plugin.CallError`: `Empty` (nothing loaded, or what was loaded was revoked,
+     decision 5), `Trapped(String)` (a Wasm trap,
+     with wasmtime's message), `Failed(String)` (a failure of Ayu code in the plugin: a
+     `panic`, a broken `requires` of its own), `Contract(String)` (decision 8),
+     `Capability(String)` (a host call outside what this method may do),
+     `OutOfFuel`, `Timeout`, `OutOfMemory`, `TooManyCalls`, `Malformed(String)` (a
+     result that does not lift as the type) and `Cancelled`.
+   - **A plugin's failure is the caller's value, never the caller's crash.** The plugin
+     runs in a store of its own (decision 6), and a trap in it unwinds to the host's call
+     into wasmtime, where it becomes `Err`. The program's threads, memory and tasks are
+     untouched. An instance that trapped or was interrupted is dropped, not returned to
+     the pool: its memory may be half updated, and wasmtime's fuel count is not exact
+     after a trap.
+
+4. **Reloading while running: verify everything first, then switch new calls; never a
+   half swap.**
+   - A slot is filled or refilled in two ways, both through the same steps:
+     - `slot.load(path)` or `slot.load_bytes(bytes)`, from the program's own code, which
+       gives `Result[plugin.Loaded, plugin.Error]` (`Loaded` has the digest, the
+       plugin's and the interface's versions, and the signer);
+     - a `watch` directory, from the slot's configuration: the host loads the newest
+       module that appears there (written under another name and renamed in, so a
+       half-written file is never read), at start and whenever one is added. This is
+       what a deployment uses: copy a signed module in, or update a mounted volume.
+   - Not in the first version: an endpoint on the admin port (§12.9). That port answers
+     on every address without authentication, which is right for probes and wrong for
+     uploading code. A program that wants an upload endpoint writes one, with its own
+     authentication, and calls `load_bytes`; the signature is checked all the same.
+   - **The steps of a load**, each of which, on failure, leaves the slot as it was:
+     1. read the module and compute its SHA-256;
+     2. check its signature against the slot's keys (decision 5), and its digest against
+        a pin, if the slot has one;
+     3. check it against the interface (decision 7) and its imports against the grant
+        (decision 5);
+     4. compile it (the host's own compilation; decision 6);
+     5. instantiate one instance and run `@plugin`'s function.
+
+     Only then does the slot switch. A failure is reported three ways: `Err` to the
+     caller of `load` (a watched directory has none), a log line at `warn` with the
+     reason (`plugin slot 'search': fts-1.4.0.wasm refused: not signed by a key of this
+     slot`), and a counter, `ayu_plugin_load_failures_total{slot}`. The old plugin keeps
+     serving throughout.
+   - **The switch.** The slot holds a pointer to its current version, and a call takes
+     the version that is current when it starts. Switching replaces the pointer
+     atomically: calls that start afterwards go to the new version, calls already
+     running finish on the old one, and the old version's instances are dropped when the
+     last of those calls returns. Loads into one slot are serialized; a module with the
+     digest of the current one is a no-op.
+   - **Rollback.** The slot keeps the version before the current one, compiled and ready.
+     `slot.rollback()` switches back to it the same way (`Err` if there is none). Loading
+     a module whose own version is older than the current one is otherwise refused
+     (`Downgrade`), so a validly signed old version with a known bug cannot be put back
+     by whoever can write to the watched directory.
+   - **Canary: a new version takes a share of the calls first.** Instead of switching
+     every call at once, a version can start as the slot's canary:
+     - `slot.canary(path, policy)` or `slot.canary_bytes(bytes, policy)` loads a module
+       through the same five steps and, if they pass, sends it the policy's share of the
+       calls; the rest stay on the current version. A watched directory does the same
+       when its slot's configuration has a `canary` entry. `plugin.canary()` is the
+       policy, set like the limits: `share(percent)` (5 by default),
+       `promote_after_ms(ms)` and `promote_after_calls(n)` (neither by default: promotion
+       is then manual), `max_error_rate_increase(points)` (1 percentage point by
+       default) and `min_calls(n)` (500 by default).
+     - `slot.promote()` makes the canary the current version, as a switch would, and the
+       version it replaces becomes the kept previous one; so does reaching
+       `promote_after_ms` or `promote_after_calls` without having been rolled back.
+       `slot.rollback()` during a canary drops the canary and leaves the current version
+       as it was.
+     - **Automatic rollback.** Once the canary has served `min_calls` calls, its error
+       rate since it started is compared with the current version's over the same time,
+       after every call it serves; when it is higher by more than
+       `max_error_rate_increase` points, the canary is dropped. The errors that count are
+       those that are the plugin's fault: `Trapped`, `Failed` (a `panic` in the plugin is
+       a bug in it), `Contract`, `Malformed`, `Capability`, `OutOfFuel`, `OutOfMemory`,
+       `TooManyCalls` and `Timeout`. `Cancelled` and `Empty` do not: the caller or the
+       slot caused them, not the version. A call's `Ok` result that the program's own
+       code then treats as wrong is invisible here; that is what promotion by hand is
+       for.
+     - **Routing.** `slot.route(key).method(args)` routes by a key the caller gives (an
+       account, a tenant, a user id; a `String`): the call goes to the canary when the
+       SHA-256 of the canary's digest and the key, read as a number, falls in the share.
+       The same key always reaches the same version for the life of one canary, in every
+       process of a fleet, and the next canary draws a different set of keys. A call
+       without a key goes to the canary at random, with the share as its probability.
+       *(later)* The actor of the call (§16, "Authentication and authorization") as the
+       default key.
+     - One canary per slot at a time. `load` or `canary` while one runs is refused
+       (`CanaryRunning`): promote it or roll it back first. Revocation (decision 5)
+       applies to it like any version.
+     - During a canary both versions have instances, each with its own pool and the
+       slot's limits, so a slot's memory can double for that time. Every call is counted
+       in `ayu_plugin_calls_total{slot,version,result}`, `result` being `ok` or the
+       `CallError` case; a canary's start, promotion and rollback (with its reason, the
+       two error rates and the call counts) are log lines, `info` for the first two and
+       `warn` for a rollback, and trace events.
+   - **Why this is safe, and simpler than "Changing code while it runs" (§16).** A
+     plugin instance keeps nothing between calls that the program depends on: a
+     long-lived instance means one that was set up once, by `@plugin`'s function, and
+     every call sees that `self`, which is immutable. So a swap has no state to carry
+     over, no migration function, and no task stopped halfway through old code: the
+     only thing that changes is which version the next call is given. The research item
+     keeps a running program's state across a change of its own code; a slot never has
+     that problem.
+   - Every load, refusal, swap, canary, promotion, rollback and revocation is a log line
+     and a trace event: the slot, the digest, the plugin's and the interface's versions,
+     the key that signed it, and the time.
+
+5. **Trust and capabilities: signed modules, denied unless granted, enforced by
+   linking.**
+   - **Signatures.** A module that arrives after the program was built cannot be pinned
+     by the program's build, so a slot names who may sign for it: `keys` in the slot's
+     section of `ayu.toml`, ed25519 public keys, more than one during a rotation. A
+     deployment may give the keys instead in a file named by `AYU_PLUGIN_TRUST`, in the
+     same form, so that a key is rotated without rebuilding.
+   - `ayu sign --key k plugin.wasm` appends a custom section, `ayu:signature`, at the
+     end of the module: the key's id and an ed25519 signature over a fixed context
+     string and the SHA-256 of every byte before the first `ayu:signature` section. A
+     module may carry several, one per key that signs it. The `ayu:plugin` section,
+     which names the interface and the versions, comes before them, so it is signed too.
+   - A module without a valid signature by one of the slot's keys is refused
+     (`Unsigned`, `BadSignature`, `UnknownKey`). Unsigned modules load only under
+     `ayu run --allow-unsigned-plugins`, for local development, and each such load is a
+     `warn` log line; an executable (§12.9) has no such switch.
+   - **Revocation unloads at once.** A version stays in its slot only while at least one
+     key that signed it is still trusted for that slot.
+     - The trust file is watched: the host re-reads `AYU_PLUGIN_TRUST` when it changes
+       (a file-system notification, and a check of its modification time every second
+       where there is none). Not on a signal: a key is revoked because something went
+       wrong, and that must not wait for someone to remember a second step. A key
+       removed from `ayu.toml` is gone in the next build of the program, which a deploy
+       starts fresh.
+     - When a key leaves the trust, every version in a slot that only it signed is taken
+       out. If that is the current version, the slot rolls back to the kept previous
+       one when that is signed by a key still trusted, and is otherwise empty, so new
+       calls give `Err(Empty)`. A revoked canary is dropped; a revoked previous version
+       is forgotten. Calls already running finish, as they do for a swap.
+     - **How fast:** calls that start after the file was re-read, within about a second
+       of the change, no longer reach the revoked version, and the last call on it ends
+       within its `timeout_ms`. So a revocation is complete at most about one second
+       plus the slot's `timeout_ms` after the file changes.
+     - Each revocation is a log line at `error` (the slot, the key, the digest, and what
+       the slot holds now), a trace event, and a count in
+       `ayu_plugin_revocations_total{slot}`.
+     - A trust file that cannot be read or parsed leaves the keys as they were and
+       refuses every load until a valid one is read, with an `error` log line and
+       `ayu_plugin_trust_errors_total`: a broken file must neither empty every slot nor
+       let anything new in.
+   - A slot may also pin digests (`pin = ["sha256:..."]`), which then must match as
+     well: for a deployment that wants to list exactly the builds it runs.
+   - **Capabilities.** Loading and calling plugins is a capability of its own, `Plugin`,
+     whose imports are `ayu:plugin` (to be added to §6.1's table), so the import section
+     stays an exact list of what a program can do, `ayu caps` shows the functions that
+     declare slots or call them, and a dependency's budget (§13.2) can leave it out.
+   - The grant may name only capabilities that some method of the trait declares; the
+     trait is the most a plugin can be given, and a slot may give less.
+   - **The host holds what it grants.** `plugin.slot` needs, after `with`, every
+     capability in its grant, as well as `Plugin`. A call `search.search(q, 10)` needs
+     `Plugin` and what `search` declares, checked like any call. So the authority a
+     plugin can exercise is authority its caller visibly has, and
+     `restrict Net { search.search(q, 10) }` works as it does for in-process code (§6.1):
+     a type error when `search` declares `Net`. `restrict` is the compile-time form, for
+     code compiled into the program; a grant is the run-time form, for code that was not.
+   - **Enforcement is in what the instance is linked with.** The loader links each
+     instance with the host functions of the granted capabilities and nothing else, plus
+     `ayu:trace`, which only observes (§12.7). An import of anything else cannot be
+     satisfied, so the module cannot be instantiated; checking the imports first only
+     gives a better error (`NotGranted`). A signature says who vouches for a module,
+     not what it may do: a module signed by the right key is still held to the grant.
+   - **Each call is held to its own method's capabilities.** During a call to `search`,
+     a host function of a granted capability that `search` does not declare fails the
+     call with `Capability`, so a method the trait calls pure does no I/O even in a
+     plugin granted `Db` for another method.
+   - Not in the first version: `Spawn` (decision 6), `Ffi`, `Env` and `Stdio` (a plugin
+     reports through its results, and logs through `Log` when granted). Custom
+     capabilities (§6.1) have no imports, so nothing at run time can hold a plugin to
+     them; they are a matter of trust (decision 8).
+   - *(later)* Narrowed grants, the run-time half of "Narrower capabilities" (§16): `Fs`
+     under a directory, `Net` to some hosts, a database role.
+   - This is the run-time counterpart of capability budgets (§13.2): a budget limits a
+     dependency built from source, at build time, from its types; a grant limits a
+     module that arrives built, at load time, by its imports.
+
+6. **Isolation, limits and threads: a store per instance, pooled; no threads in a
+   plugin.**
+   - Plugins get a wasmtime `Engine` of their own, configured with fuel
+     (`Config::consume_fuel`) and epoch interruption (`Config::epoch_interruption`).
+     Fuel instruments all code an engine compiles, so the program's own code, in its
+     own engine, pays nothing for it. Values cross through the host's Rust code, which
+     reads one memory and writes the other, so the two engines share nothing.
+   - Each instance has its own `Store`, memory and limits; a store is used by one thread
+     at a time (calls take it by `&mut`).
+   - **What wasmtime enforces**, given the store's settings:
+     - memory, with `StoreLimits` (`StoreLimitsBuilder::memory_size`, applied when the
+       memory is created and whenever it grows) and `trap_on_grow_failure(true)`, so
+       running out is a trap the host reports as `OutOfMemory`;
+     - computation, with fuel (`Store::set_fuel` before each call): deterministic, so
+       the same call on the same input always finishes or always runs out;
+     - wall-clock time and cancellation, with epoch interruption: a ticker advances the
+       plugin engine's epoch (every 10 ms, to be measured), and the store's
+       `epoch_deadline_callback` checks the call's deadline and its task's cancellation
+       at each tick (`UpdateDeadline::Interrupt` or `Continue`). A callback, not a
+       lowered deadline, because lowering the deadline does not affect Wasm frames
+       already running;
+     - stack depth, with `Config::max_wasm_stack` on the plugin engine.
+   - **What the host enforces**, in its own host functions: host calls per call
+     (`TooManyCalls`), the per-method capability check, the size of what is copied each
+     way, and the number of instances.
+   - Every limit is set with `plugin.limits()`: `memory_mb`, `fuel`, `timeout_ms`,
+     `host_calls`, `max_copy_kb` and `instances`, with conservative defaults.
+   - **Instances are pooled and reused.** A version of a plugin has a pool of instances
+     (`instances`, 1 by default), each set up once and serving one call at a time; a
+     call that finds none free waits, and that wait gives `Cancelled` in a cancelled
+     task (§8.2). `plugin.limits().fresh()` gives each call a new instance instead, for
+     calls that must not share one, such as calls for different tenants: an Ayu plugin
+     keeps nothing between calls, but the host cannot know that of every module it is
+     given, and only a new instance guarantees it. Instantiating from a prepared
+     `InstancePre` and wasmtime's pooling allocator make that cheaper; both are measured
+     in phase 1. An instance is also replaced when its memory passes a high-water mark.
+   - **Cancellation.** A call in a cancelled task gives `Cancelled` without entering the
+     plugin. One running when its task is cancelled, or past the task's deadline (§8.2)
+     or its own `timeout_ms`, whichever is earlier, is interrupted at the next epoch tick
+     and gives `Cancelled` or `Timeout`; the instance is dropped. Host functions the
+     plugin calls (`Db`) already give their own `cancelled` errors (§6.1).
+   - **Compiled code** is cached by digest, compiled by the host itself. wasmtime's
+     `Module::deserialize` is `unsafe` and trusts its input, so compiled artifacts from
+     anyone else are never accepted.
+   - **No threads in a plugin.** A plugin module may not import `wasi.thread-spawn` or a
+     shared memory (`NotGranted` for `Spawn`). Each call runs on the caller's thread,
+     synchronously; concurrency comes from the program's tasks and the pool. This is the
+     simplest model that is safe: the memory is an ordinary one, which `StoreLimits`
+     limits (a shared memory grows outside the store's limiter in wasmtime, bounded only
+     by the maximum its type declares); a trap ends one call, not a group of threads
+     that would all have to be stopped; draining a version for a swap means waiting for
+     calls, not for threads; and the plugin needs no locks. *(later)* Plugins with
+     threads, if a need appears that a pool does not meet.
+
+7. **Interfaces and versions, checked at load time.**
+   - **The types, exactly.** The `ayu:plugin` section describes each method of the
+     interface in canonical ABI types. The loader requires every method of the
+     program's interface to be there with exactly the program's types, and each export's
+     core function type to be what the canonical ABI flattens those types to; exports
+     the program does not use are ignored. This check needs no trust: it compares the
+     module with the program, and a module that describes itself falsely still has to
+     lift every value it returns (decision 2), so it fails its calls with `Malformed`.
+     A mismatch is `WrongInterface`, naming the method and the types.
+   - **The version.** The section names the interface module's path and the version the
+     plugin was built against. The loader accepts the program's interface module at the
+     same major version (`Incompatible` otherwise). That a major version means what it
+     should is checked when the interface is released, not when a plugin is loaded:
+     each release of an interface module runs `ayu compat` against the one before it, in
+     the implementer's direction (a plugin built against the earlier one still meets
+     it: no new method, no stronger `ensures` asked of it, no capability added), and a
+     breaking change needs a new major version. No solver runs in the server.
+   - *(later)* Adapters between major versions are ordinary Ayu: an
+     `impl v2.SearchEngine for FromV1` that holds a `Slot[v1.SearchEngine]`.
+
+8. **Contracts: proved where the source is known, checked at the boundary where it is
+   not, trusted only where nothing else is possible, and said which.**
+   - Contracts on trait methods (`requires` and `ensures` in a trait, kept by every
+     `impl`) are new to the language. Their design is its own step, in phase 3; this
+     section fixes only what the boundary does with them.
+   - `requires` is the caller's obligation, and the caller is the program, built from
+     source: proved, or checked before the call, as for any function (§7.1).
+   - `ensures` is the plugin's promise, and the level at which the program can rely on
+     it is stated:
+
+     | Level | When | What holds |
+     | --- | --- | --- |
+     | Run-time enforcement | Every plugin loaded into a slot, by default | After each call the result is lifted and the trait's `ensures` checked in the program's own code before the caller sees it; a broken one is `Contract`. Capabilities and limits are enforced the same way |
+     | Static proof | A plugin built from source in the program's own build and pinned by digest | The verifier proved the `impl` keeps the trait's contracts, and the slot's pin says this module is that build; the boundary may skip checking `ensures` |
+     | Trust | What neither reaches | Custom capabilities; what a granted capability was used for (which rows a plugin with `Db` wrote); anything the contracts do not state; and, for the signer's key, that it signs only what it should |
+
+   - An interface's contracts may name the arguments and `result`, not `self`, which
+     lives in the plugin's memory. Contracts are pure (§7.1), so the program checks them
+     without the plugin's help. `ayu status` (§16) lists each interface's contracts at
+     the level they hold.
+   - A signature is not a proof: it says who built a module, not what the module does.
+
+9. **Record and replay, and tracing: a plugin call is a capability call.**
+   - A call goes through `ayu:plugin`, so `ayu run --record` (§12.8) records its result,
+     or its `CallError`, with the digest of the version that served it, and a replay
+     gives the recorded result without loading any plugin. A load, swap, canary,
+     promotion, rollback or revocation is recorded as an event, in its place among the
+     calls; since each call names its version, a replay of a run in which a slot was
+     swapped is as exact as any other. A canary's random choice for a call without a key
+     is drawn from the host's random source and recorded with the call, as `Random` is
+     (§12.8), and a keyed choice is a function of the key and the digest, so a replay of
+     a canary run sends every call where it went. A timeout or an interruption replays
+     as what was recorded.
+   - The plugin's own host calls are recorded too, nested under the call, so `ayu why`
+     can show a plugin call as the source of a value and *(later)* a replay can run
+     inside the plugin as well.
+   - Each call is a span (§12.7), `plugin search SearchEngine.search`, with the digest,
+     the versions, the fuel used, the bytes copied each way, and the outcome. A plugin
+     built with trace points records its own spans as children of that span through its
+     `ayu:trace` import.
+
+10. **Relation to other plans, and what is not in the first version.**
+    - Components and WIT (§10.5) are for plugins in other languages, once components
+      have threads. The boundary already uses the canonical ABI, so a slot can later
+      take a component whose interface is the WIT form of the trait.
+    - Toolchain plugins (§12.4) use the same loader, with interfaces the toolchain
+      defines, and the same grants, limits and signatures.
+    - "Changing code while it runs" (§16) stays a separate research item: it keeps the
+      state of a running program across a change of its own code, which slots avoid by
+      keeping no state in plugins (decision 4).
+    - Not in the first version: finding plugins by the capability or the interface they
+      offer; composing plugins into pipelines; downloading plugins from a registry;
+      compiler plugins beyond §12.4; an admin endpoint for loading (decision 4); more
+      than one canary per slot at a time.
+
+**Phases.** Each lands behind an experimental flag (§16, "Experimental features").
+
+| Phase | What | For |
+| --- | --- | --- |
+| 1 | A trusted local plugin in a slot, reloaded while running: the attribute, `ayu build --plugin`, the canonical ABI at the boundary, the exact check of types, `slot`, `load`, the watched directory, the switch and its draining, `rollback`, a canary split by hand (`canary`, `route`, `promote`, and `rollback` of the canary), per-version metrics, pooled instances, traps as `CallError`; only under `--allow-unsigned-plugins`, linked with the whole grant | Proving the shape, and that a swap never drops or breaks a call |
+| 2 | Signatures (`ayu sign`, slot keys, pins, `Downgrade`), revocation from the watched trust file, a canary's automatic rollback on errors and automatic promotion, grants enforced by linking with the per-method check, and limits: memory, fuel, timeout, host calls, cancellation, `fresh` | Running code the program does not trust; nothing untrusted is loaded before this |
+| 3 | Contracts on trait methods (designed in this phase), `ensures` checked after each call, static proofs for pinned plugins built from source, the major version check with `ayu compat` at each interface release | Plugins released apart from the program |
+
+- **Phase 1, accepted when:** a program calls each method of a trait through a slot with
+  every kind of type that crosses and gets the same results as calling the `impl`
+  directly; an interface that names a closure, a `Chan` or a non-data linear type is a
+  compile error at the trait; a non-literal grant or slot name is a compile error, and
+  `ayu caps` lists each slot with its grant; under load, a new version dropped into the
+  watched directory takes every call that starts after the switch, while calls already
+  running finish on the old version, none fails, and the old version's instances are
+  freed once they have; a module that is not a plugin, has a method of the wrong type, or
+  traps in `@plugin`'s function is refused, logged and counted, and the old version keeps
+  serving every call; `rollback` restores the previous version; a plugin that traps gives
+  `Trapped` while other calls go on, and its instance is not reused; a recording of a run
+  with a swap replays exactly, without the plugin files; a canary at 10% takes about a
+  tenth of the calls without a key, every call routed by one key reaches the same version
+  until the canary ends, and calls are counted per version; `promote` makes the canary
+  current with no call dropped, and `rollback` during a canary leaves the current version
+  serving; a recording of a canary run, keyed and random calls mixed, replays with every
+  call on the version it was served by.
+- **Phase 2, accepted when:** an unsigned module, one signed by a key not of the slot, one
+  whose bytes or `ayu:plugin` section were changed after signing, and an older version
+  than the current one are each refused with the old version still serving;
+  `--allow-unsigned-plugins` is absent from executables; a plugin that imports a
+  capability its slot does not grant is refused, and one that uses a granted capability
+  in a method declared pure gives `Capability`; a loop without end gives `OutOfFuel`, or
+  `Timeout` with only a timeout; growing past `memory_mb` gives `OutOfMemory`; too many
+  host calls give `TooManyCalls`; a call in a task cancelled while the plugin spins, or
+  past its school's deadline, returns within two epoch ticks; a module that imports
+  `wasi.thread-spawn` or a shared memory is refused; eight tasks calling a pool of four
+  instances all get correct results, and under `fresh` no call sees another's instance;
+  a canary that traps on a share of its calls above the threshold is rolled back once it
+  has served `min_calls`, logged at `warn`, while one whose errors are only `Cancelled`
+  is not; a canary without regressions is promoted after `promote_after_calls`; removing
+  a key from the trust file takes its versions out of their slots within the stated time,
+  rolling back to a previous version signed by another key, or leaving the slot empty
+  with calls giving `Empty`, while calls in flight finish; an unparseable trust file
+  changes nothing loaded and refuses new loads.
+- **Phase 3, accepted when:** a result that breaks `ensures` gives `Contract`; a pinned
+  plugin built from source is proved and its calls do not check `ensures`; a plugin
+  built against an earlier minor version of the interface loads, and one built against
+  another major version is refused with `Incompatible`; releasing an interface version
+  that `ayu compat` finds breaking for implementers without a new major version fails.
+- **Measured in each phase**, in `bench/`, against calling the same `impl` in the
+  program: the time to load (reading, verifying, compiling, and with compiled code
+  cached), the time from the start of a load to the switch and from the switch to the
+  first call on the new version, how long the old version takes to drain under load, the
+  time to instantiate (with and without `InstancePre` and the pooling allocator), the
+  overhead of an empty call, the cost of copying per KB each way, and the memory one
+  instance holds after `start`, and, during a canary, the cost of routing a call and the
+  memory of the two pools. Phase 2 adds checking a signature, the time from a change of
+  the trust file to the last call on a revoked version, fuel on a
+  compute-bound plugin and the epoch callback; phase 3, checking `ensures`. The numbers
+  decide the defaults (pool size, the epoch tick) and are reported as measured, never as
+  promises.
+
+#### Not decided
+
+- The names `Plugin` (the capability) and `Slot`.
+- Where a slot's keys live by default (`ayu.toml`, built into the program, or only a
+  deployment's trust file). (Decided: a revoked key's versions are unloaded at once,
+  decision 5.)
+- Whether "older" for `Downgrade` is the plugin's own version alone, or also a counter
+  the signer increments, so a key can retire a build without a new version number.
+- An admin endpoint for loading, once the admin port (§12.9) has authentication of its
+  own.
+- Whether `fresh` becomes the default for slots whose calls carry an actor of another
+  tenant (§16, "Authentication and authorization").
+
 ## 11. Prompts *(draft, see note)*
 
 Reserved for native, injection-safe LLM prompting. The design is under discussion.
@@ -2491,6 +3005,8 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   third-party lint plugin is therefore safe by construction.
 - This plays the same role as Go's `go/analysis` analyzers, Clippy lints or ESLint plugins,
   but plugins are sandboxed and their capabilities are visible.
+- They are loaded as a program's plugins are (§10.7), with the same grants, limits and
+  signatures; the toolchain defines their interfaces.
 
 ### 12.5 Project manifest
 
@@ -4402,6 +4918,15 @@ covers part of one, it is named.
   boundary); a recording replays the calls to other services. After cancellation.
 - **Durable execution**: a function `with Durable` is a workflow that resumes after a
   crash by replaying its recorded capability calls. After the production runtime.
+- **Plugins at run time** (§10.7): part of an application shipped as a separate Wasm
+  module and loaded, or replaced, while the server runs. A trait is the interface and a
+  slot in the source names it with a literal grant; modules are signed, checked against
+  the interface's types, linked with only what is granted, held to limits on memory,
+  fuel and time, and swapped without dropping a call, through a canary that rolls back
+  on errors; a revoked key unloads what it signed. In three phases: a trusted local
+  plugin reloaded in a slot, with a canary split by hand, then signatures, revocation,
+  automatic canary rollback, grants and limits (before anything untrusted is loaded),
+  then contracts and versions.
 - **CLI programs**: `derives Args` for command-line arguments, and `std/cli` (standard
   input, exit codes, colored output).
 

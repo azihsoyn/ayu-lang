@@ -3079,6 +3079,9 @@ impl Ctx<'_> {
             self.store(&mut s, func.ret, TASK_RESULT);
             s.end();
         }
+        // Before the task says it has ended: whoever waited for it may
+        // read the counts next.
+        self.bench_leave(&mut s);
         s.local_get(task)
             .i32_const(1)
             .i32_atomic_store(mem(TASK_STATE, 2));
@@ -3087,7 +3090,6 @@ impl Ctx<'_> {
         s.drop();
         self.drop_task_ref(&mut s, task);
         leave_cache(&mut s, cache);
-        self.bench_leave(&mut s);
         s.return_();
         s.end(); // try_table
         s.end(); // block: the task failed
@@ -3100,6 +3102,7 @@ impl Ctx<'_> {
         s.local_get(task)
             .global_get(FAIL_VALUES[1])
             .i64_store(mem(TASK_RIGHT, 3));
+        self.bench_leave(&mut s);
         s.local_get(task)
             .i32_const(2)
             .i32_atomic_store(mem(TASK_STATE, 2));
@@ -3108,7 +3111,6 @@ impl Ctx<'_> {
         s.drop();
         self.drop_task_ref(&mut s, task);
         leave_cache(&mut s, cache);
-        self.bench_leave(&mut s);
         s.end();
         f
     }
@@ -4120,7 +4122,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// At the end of a task: adds what it allocated to the module's counts.
+    /// At the end of a task, before it is seen to have ended: adds what it
+    /// allocated to the module's counts. It allocates nothing after.
     fn bench_leave(&self, s: &mut InstructionSink<'_>) {
         let Some(b) = self.bench else { return };
         for i in 0..2 {

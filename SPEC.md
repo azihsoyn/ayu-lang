@@ -419,6 +419,7 @@ enum Status derives Json {
   | Attribute | Before | Says |
   | --- | --- | --- |
   | `@allow(rule, ...)` | a function | these lint rules do not report here (§12.3) |
+  | `@health(ready)` | a function `fn() -> Result[(), String]` of the main package | it is the program's readiness check, which the admin server's `/readyz` calls (§12.9) |
   | `@json(...)` | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
 
 - Anything else is an error, never ignored, so that a misspelling cannot silently do
@@ -1205,20 +1206,23 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
   SIGTERM`), `listener.is_open()` is false, so the loop above ends, and the school waits
   for the requests in flight. `http.serve` returns `Ok(())` then. The run prints
   `SIGTERM: stopping: ...` to stderr and ends as it normally would, with status 0.
+  With an admin port (`AYU_ADMIN_PORT`, §12.9) the signal first turns readiness off,
+  and the listeners close only after a drain delay (`AYU_DRAIN_MS`, 5 seconds there,
+  none without an admin port), while the platform stops sending requests.
 - **A program with no listener open** (a command-line tool) stops at once, as a signal
   stops any process, with the status a shell gives it (128 + the signal's number: 130
   for ^C). So does any program on a second signal, when a request does not finish.
 - `ayu run --record` writes out what it recorded before such an exit.
 - **The requests still in flight after a grace period are cancelled**: `AYU_GRACE_MS`
   milliseconds after the first signal (25 seconds if not set, within Kubernetes's
-  default of 30 before it kills the process), every task is cancelled, so their waits
+  default of 30 before it kills the process; the drain delay is part of it), every
+  task is cancelled, so their waits
   give `Err("cancelled")` and they end through their own clean-up (below). The run
   prints `SIGTERM: the grace period is over: ...`, and ends as before once they have.
   `std/http` answers such a request 503 (§13.6).
 - *(next)* A program that handles the signals itself (a tool that cleans up on ^C, a
-  server that reloads on SIGHUP); readiness, which reports "not ready" once the shutdown
-  begins, with health checks the program defines, and a drain delay before the listeners
-  close (§16, "Cloud native, 1").
+  server that reloads on SIGHUP). Readiness, the program's readiness check and the drain
+  delay are in §12.9.
 
 **Cancellation** *(implemented)*. Cancelling a task asks
 it to stop; it stops itself, through its own `?` and its own clean-up, so no code is cut off
@@ -2514,9 +2518,88 @@ the file to put in a container image, with nothing else to install.
 - **On macOS**, the appended bytes make `codesign --verify` fail, though the executable
   runs; Linux has no such check.
 - *(later)* Compiled code in the executable, for a larger program's startup; a smaller
-  runner without the compiler; `--target` to fetch a released runner for another platform;
-  health checks, with the cloud-native plans (§16). SIGTERM already stops a server
-  gracefully (§8.2).
+  runner without the compiler; `--target` to fetch a released runner for another platform.
+
+**Probes and the shutdown, for Kubernetes** *(implemented under `ayu run` and in
+executables, on Unix)*. With `AYU_ADMIN_PORT` set, the run serves two paths on that port,
+on every address, apart from the program's own ports:
+
+```yaml
+livenessProbe:  { httpGet: { path: /livez,  port: 9000 } }
+readinessProbe: { httpGet: { path: /readyz, port: 9000 } }
+env: [{ name: AYU_ADMIN_PORT, value: "9000" }]
+```
+
+- **The host answers them, not Ayu code**, each on a thread of its own, so a probe never
+  waits behind the program's requests. `200` with the body `ok`, or `503` with the
+  reason (`not ready: shutting down (SIGTERM)`); `GET` and `HEAD`; any other path is
+  `404`. Without `AYU_ADMIN_PORT` there is no admin server and nothing below changes. A
+  port that cannot be bound stops the run before `main` starts.
+- **`/livez`: the host is not wedged.** Under Wasmtime every task is an OS thread, which
+  the OS schedules, so there is no scheduler of Ayu's own whose progress could be
+  measured; what can wedge is the host, and the socket table every network call goes
+  through is where it would. `/livez` fails when that table has been held for 500 ms.
+  A busy program holds it only for moments, so liveness does not fail because the
+  program is busy, and a restart is asked for only when one would help. Under greent
+  (§8.4) it becomes the scheduler's own progress.
+- **`/readyz`** is `503` once a shutdown has begun (the first signal), and before the
+  program has a listener open, since a request sent then would be refused. Otherwise it
+  is the program's readiness check, if it gives one, and `200` if it does not. A
+  program that opens no listener (a queue worker) is never ready: it is not behind a
+  Service, and its liveness is what matters.
+- **The program gives its readiness check** with the attribute `@health(ready)` (§4) on
+  a function of its main package that takes nothing and returns `Result[(), String]`:
+  `Ok(())` is ready, and `Err(why)` is `503` with `why`. Only the program knows what
+  ready means (its database is reachable, a cache is warm), so it is a function, typed
+  like any other: its capabilities are declared and checked as any function's, and it
+  needs none of `main`'s. A program has at most one; it is not a method and takes no
+  type parameters. It need not be `pub`, and nothing calls it in the program, so the
+  `unused-function` lint does not report it.
+
+  ```
+  @health(ready)
+  fn ready() -> Result[(), String] with Fs {
+    if file_exists("/etc/app/maintenance") { Err("in maintenance") } else { Ok(()) }
+  }
+  ```
+
+  It takes nothing, and Ayu has no global state, so it reaches what it checks itself
+  (reads a file, opens a connection of its own with `db.open`). *(later)* A value the
+  running program shares with it, such as its database pool.
+
+- **How the host calls it.** The module exports it as `ayu_ready` (and the drop of its
+  result as `ayu_ready_drop`), and a module with a readiness check uses the shared
+  memory, as one that spawns does. `/readyz` calls it in an instance of its own, on a
+  thread of its own, sharing the run's memory: what a spawned task's thread does. So
+  it runs alongside the program, like a task that is never cancelled; it may spawn,
+  and a transaction it leaves open rolls back. One runs at a time: a probe that comes
+  while one runs waits for that one. A check that does not return within
+  `AYU_READY_TIMEOUT_MS` (800 ms, under the probe's default `timeoutSeconds` of 1) is
+  `503` (`the readiness check has not returned after 812 ms`), and stays so until it
+  returns; one that fails (a broken contract, an assertion) is `503` with the failure,
+  and the program goes on.
+- **A shutdown that matches Kubernetes's.** On SIGTERM (or ^C, SIGHUP, SIGQUIT) with a
+  listener open:
+
+  | After the signal | What happens |
+  | --- | --- |
+  | at once | `/readyz` is `503`: the endpoints controller takes the pod out of the Service. The listeners stay open, and new requests are still served |
+  | `AYU_DRAIN_MS` (5 s with an admin port, else 0) | the listeners close (`SIGTERM: the drain is over: ...`); the requests in flight go on |
+  | `AYU_GRACE_MS` (25 s) | the tasks still running are cancelled (§8.2) |
+  | when they have ended | the run ends with status 0 |
+
+  The drain is part of the grace period, not added to it (a drain longer than the grace
+  period ends with it). With the defaults, the pod stops getting new connections 5 s
+  after the signal, its requests in flight have 20 s more, and those still running then
+  have the last 5 s of Kubernetes's default `terminationGracePeriodSeconds` of 30 to
+  end through their own clean-up before SIGKILL: 5 + 20 + 5 = 30. A pod given a longer
+  period raises `AYU_GRACE_MS` with it (and keeps it a few seconds under). No `preStop`
+  hook is needed. A second signal stops the process at once, as before; a program with
+  no listener open stops at once on the first.
+- **Recording.** The probes are the host's and not the program's behaviour, so `ayu run
+  --record` serves them too, but leaves the readiness check out (readiness then follows
+  the listener alone): calling it would run Ayu code outside the recording, which a
+  replay could not repeat. `ayu replay` serves no probes.
 
 ### 12.10 `ayu mcp`: the toolchain for AI agents
 
@@ -3884,11 +3967,10 @@ covers part of one, it is named.
 - **The production runtime is a greent-style host** (§8.4): M:N scheduling, Ayu's
   imports, OTel and shutdown in one, shipped with `--exe` (§12.9). Imports may later move
   to `wasi:sockets` and `wasi:http`, so that Spin or wasmCloud can run a module.
-- **Health and readiness** (§8.2): readiness reports "not ready" once a shutdown begins;
-  liveness and readiness are separate; a health check is a function the program gives,
-  returning `Result`, since only the program knows what healthy means. A program can
-  also receive the signals itself, on a channel (a tool that cleans up on ^C, a server
-  that reloads on SIGHUP).
+- **Health and readiness**: built (§12.9): `/livez` and `/readyz` on an admin port,
+  and the program's readiness check, `@health(ready)`. Still to come: a program can
+  receive the signals itself, on a channel (a tool that cleans up on ^C, a server that
+  reloads on SIGHUP).
 - **Structured logs**: JSON lines on stdout by default, with the trace and span ids, for
   CloudWatch, Loki and OTel collectors.
 - **TLS, an HTTP client and database drivers** in the host (rustls and existing crates),
@@ -3936,23 +4018,17 @@ covers part of one, it is named.
 
 **Cloud native**
 
-Decided as a direction; nothing here is built yet. Four parts, each usable without the
+Decided as a direction; of it, the probes and the shutdown of part 1 are built
+(§12.9). Four parts, each usable without the
 others. Kubernetes and Envoy are the targets because they are what a service is deployed
 on; the same pieces work with other orchestrators and with other Proxy-Wasm hosts.
 
 **Cloud native, 1: running on Kubernetes**
 
-- **Probes.** `ayu run` (and an `--exe`, §12.9) serves `/livez` and `/readyz` on an admin
-  port of its own (`AYU_ADMIN_PORT`, never the program's port), so a probe never queues
-  behind requests. Liveness is "the scheduler is making progress"; readiness is the
-  program's own health function (§16, "Health and readiness") and is "not ready" once a
-  shutdown begins.
-- **A shutdown that matches the platform's.** On SIGTERM: readiness turns "not ready",
-  the server keeps accepting for a drain delay (`AYU_DRAIN_MS`, for the endpoints to be
-  removed everywhere), then closes its listener and lets the requests in flight finish
-  within the remaining grace period, then cancels them (§8.2). No `preStop` hook needed.
-  (The last step is built: `AYU_GRACE_MS` after the signal, the requests in flight are
-  cancelled. Readiness, the probes and the drain delay are not.)
+- **Probes and a shutdown that matches the platform's**: built, in §12.9 (`/livez`,
+  `/readyz` and `@health(ready)` on `AYU_ADMIN_PORT`; on SIGTERM, not ready at once,
+  the listeners closed after `AYU_DRAIN_MS`, the requests cancelled at `AYU_GRACE_MS`).
+  Liveness becomes "the scheduler is making progress" under greent (§8.4).
 - **Logs, traces and settings** as already planned: JSON lines on stdout with the trace
   ids, OpenTelemetry from the standard variables (§12.7), settings from the environment
   (`std/config`).

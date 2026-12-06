@@ -333,7 +333,7 @@ fn attributes_are_checked_where_they_stand() {
     for (src, want) in [
         (
             "@deny(x)\nfn f() {}",
-            "1:1: unknown attribute '@deny'; the attributes are @allow and @json",
+            "1:1: unknown attribute '@deny'; the attributes are @allow, @health and @json",
         ),
         (
             "@json(strict)\nfn f() {}",
@@ -358,6 +358,38 @@ fn attributes_are_checked_where_they_stand() {
         (
             "struct P {}\nimpl P {\n  @json(x)\n  fn f(self) = 1\n}",
             "3:3: `@json` goes before a type",
+        ),
+        (
+            "@health(ready) struct P {}",
+            "1:1: `@health` goes before a function",
+        ),
+        (
+            "@health(live) fn f() {}",
+            "1:9: `@health` takes `ready`: `@health(ready)` marks the program's readiness check",
+        ),
+        (
+            "@health(ready: true) fn f() {}",
+            "1:9: `@health` takes `ready`",
+        ),
+        (
+            "@health(ready)\nfn ready() -> Result[Int, String] = Ok(1)",
+            "1:1: the readiness check 'ready' must be `fn ready() -> Result[(), String]`",
+        ),
+        (
+            "@health(ready)\nfn ready(n: Int) -> Result[(), String] = Ok(())",
+            "1:1: the readiness check 'ready' must be `fn ready() -> Result[(), String]`",
+        ),
+        (
+            "@health(ready)\nfn a() -> Result[(), String] = Ok(())\n@health(ready)\nfn b() -> Result[(), String] = Ok(())",
+            "3:1: a program has one readiness check, and 'a' is one already",
+        ),
+        (
+            "struct P {}\nimpl P {\n  @health(ready)\n  fn f() -> Result[(), String] = Ok(())\n}",
+            "3:3: `@health(ready)` goes before a function of the program's main package",
+        ),
+        (
+            "@health(ready)\nfn ready() -> Result[(), String] = { print(\"x\"); Ok(()) }",
+            "calling 'print' needs the capability Stdio, which 'ready' does not declare",
         ),
     ] {
         let err = compile_err(src);
@@ -8396,6 +8428,238 @@ fn a_signal_shuts_a_server_down_gracefully() {
     kill("-INT", child.id());
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(130));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `GET path` on localhost's `port`: the status and the body, or `None` if
+/// nothing listens there.
+fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
+    use std::io::{Read, Write};
+    let mut conn = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
+    conn.set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .unwrap();
+    write!(
+        conn,
+        "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"
+    )
+    .ok()?;
+    let mut response = String::new();
+    conn.read_to_string(&mut response).ok()?;
+    let status = response.get(9..12)?.parse().ok()?;
+    let body = response.split_once("\r\n\r\n")?.1.to_string();
+    Some((status, body))
+}
+
+/// Starts `ayu run` on `file` with `env`, and waits until `port` answers.
+fn start_server(file: &std::path::Path, env: &[(&str, &str)], port: u16) -> std::process::Child {
+    use std::process::{Command, Stdio};
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ayu"));
+    cmd.args(["run", file.to_str().unwrap()])
+        .env_remove("AYU_ADMIN_PORT")
+        .env_remove("AYU_DRAIN_MS")
+        .env_remove("AYU_GRACE_MS")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let child = cmd.spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the server did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    child
+}
+
+fn hello_server(port: u16) -> String {
+    format!(
+        "import \"std/http\"\n\
+         fn hello(req: http.Request) -> http.Response {{\n  http.text(200, \"hello\\n\")\n}}\n\
+         pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, hello) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
+    )
+}
+
+/// The admin port (SPEC §12.9): `/livez` and `/readyz` from the host, and a
+/// SIGTERM that turns readiness off at once, keeps accepting for the drain,
+/// then closes the listeners and ends cleanly.
+#[test]
+fn probes_and_the_drain_on_the_admin_port() {
+    let dir = std::env::temp_dir().join(format!("ayu-probes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (port, admin) = (18960, 18961);
+    let server = dir.join("server.ayu");
+    std::fs::write(&server, hello_server(port)).unwrap();
+    let child = start_server(
+        &server,
+        &[
+            ("AYU_ADMIN_PORT", &admin.to_string()),
+            ("AYU_DRAIN_MS", "1500"),
+        ],
+        port,
+    );
+    assert_eq!(http_get(admin, "/livez"), Some((200, "ok\n".into())));
+    assert_eq!(http_get(admin, "/readyz"), Some((200, "ok\n".into())));
+    assert_eq!(
+        http_get(admin, "/readyz?verbose"),
+        Some((200, "ok\n".into()))
+    );
+    assert_eq!(http_get(admin, "/").map(|r| r.0), Some(404));
+    assert_eq!(http_get(port, "/"), Some((200, "hello\n".into())));
+
+    let signalled = std::time::Instant::now();
+    std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    // Not ready at once; the program's port still accepts during the drain.
+    let deadline = signalled + std::time::Duration::from_millis(500);
+    let readyz = loop {
+        let r = http_get(admin, "/readyz");
+        if r.as_ref().is_some_and(|r| r.0 == 503) || std::time::Instant::now() > deadline {
+            break r;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(
+        readyz,
+        Some((503, "not ready: shutting down (SIGTERM)\n".into()))
+    );
+    assert_eq!(http_get(port, "/"), Some((200, "hello\n".into())));
+    assert_eq!(http_get(admin, "/livez").map(|r| r.0), Some(200));
+    assert!(signalled.elapsed() < std::time::Duration::from_millis(1200));
+    let out = child.wait_with_output().unwrap();
+    let took = signalled.elapsed();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("stopped cleanly"), "{stdout}{stderr}");
+    assert!(
+        took >= std::time::Duration::from_millis(1450),
+        "{took:?}: {stderr}"
+    );
+    assert!(
+        stderr.contains("the listeners close after 1500 ms (AYU_DRAIN_MS)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("SIGTERM: the drain is over: the listeners are closed"),
+        "{stderr}"
+    );
+    // The program's port is closed once the drain is over.
+    assert_eq!(http_get(port, "/"), None);
+
+    // No admin port: no admin server, and the listeners close at once.
+    let child = start_server(&server, &[], port);
+    assert_eq!(http_get(admin, "/livez"), None);
+    std::process::Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("SIGTERM: stopping: the listeners are closed"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("drain"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `@health(ready)` gives `/readyz` the program's own check (SPEC §12.9):
+/// `Ok` is ready, `Err` says why not, a check that fails or hangs is not
+/// ready (within `AYU_READY_TIMEOUT_MS`), and `--record` leaves it out.
+#[test]
+fn a_readiness_check_decides_readyz() {
+    let dir = std::env::temp_dir().join(format!("ayu-ready-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (port, admin) = (18962, 18963);
+    let state = dir.join("state");
+    std::fs::write(&state, "starting").unwrap();
+    let server = dir.join("server.ayu");
+    std::fs::write(
+        &server,
+        format!(
+            "import \"std/http\"\n\
+             fn hello(req: http.Request) -> http.Response {{\n  http.text(200, \"hello\\n\")\n}}\n\
+             @health(ready)\n\
+             fn ready() -> Result[(), String] with Fs, Clock {{\n  let s = read_file({state:?})?.trim()\n  if s == \"hang\" {{\n    let _ = sleep_ms(60000)\n  }}\n  assert(s != \"fail\")\n  if s == \"ok\" {{ Ok(()) }} else {{ Err(\"the state is ${{s}}\") }}\n}}\n\
+             pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, hello) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
+        ),
+    )
+    .unwrap();
+    let mut child = start_server(
+        &server,
+        &[
+            ("AYU_ADMIN_PORT", &admin.to_string()),
+            ("AYU_READY_TIMEOUT_MS", "300"),
+        ],
+        port,
+    );
+    assert_eq!(
+        http_get(admin, "/readyz"),
+        Some((503, "not ready: the state is starting\n".into()))
+    );
+    std::fs::write(&state, "ok").unwrap();
+    assert_eq!(http_get(admin, "/readyz"), Some((200, "ok\n".into())));
+    // A check that fails is not ready, and the program goes on.
+    std::fs::write(&state, "fail").unwrap();
+    let (status, body) = http_get(admin, "/readyz").unwrap();
+    assert_eq!(status, 503);
+    assert!(
+        body.starts_with("not ready: the readiness check failed: assertion failed"),
+        "{body}"
+    );
+    assert_eq!(http_get(port, "/"), Some((200, "hello\n".into())));
+    // A check that hangs is not ready within the time limit; liveness is
+    // not held up by it.
+    std::fs::write(&state, "hang").unwrap();
+    let asked = std::time::Instant::now();
+    let (status, body) = http_get(admin, "/readyz").unwrap();
+    let took = asked.elapsed();
+    assert_eq!(status, 503);
+    assert!(
+        body.starts_with("not ready: the readiness check has not returned after"),
+        "{body}"
+    );
+    assert!(
+        took >= std::time::Duration::from_millis(250) && took < std::time::Duration::from_secs(5),
+        "{took:?}"
+    );
+    assert_eq!(http_get(admin, "/livez"), Some((200, "ok\n".into())));
+    assert_eq!(http_get(port, "/"), Some((200, "hello\n".into())));
+    child.kill().unwrap();
+    let _ = child.wait();
+
+    // Under `--record` the check is not run: it would be Ayu code outside
+    // the recording. Readiness follows the listener.
+    std::fs::write(&state, "starting").unwrap();
+    let recording = dir.join("server.ayurec");
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"));
+    let mut child = cmd
+        .args([
+            "run",
+            &format!("--record={}", recording.display()),
+            server.to_str().unwrap(),
+        ])
+        .env("AYU_ADMIN_PORT", admin.to_string())
+        .env_remove("AYU_DRAIN_MS")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while http_get(port, "/").is_none() {
+        assert!(std::time::Instant::now() < deadline, "did not start");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(http_get(admin, "/readyz"), Some((200, "ok\n".into())));
+    child.kill().unwrap();
+    let _ = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 }
 

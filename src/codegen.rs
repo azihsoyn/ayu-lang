@@ -393,7 +393,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         collect_spawns(&f.body, &mut spawn_targets);
     }
     let spawns = !spawn_targets.is_empty();
-    let threaded = live_funcs().any(|f| uses_threads(&f.body));
+    // A readiness check runs in an instance of its own, on the host's
+    // thread (SPEC §12.9), so its module shares its memory.
+    let threaded = live_funcs().any(|f| f.ready || uses_threads(&f.body));
     let thread_spawn = spawns.then(|| {
         // Bool is an i32, so this is the type (i32) -> i32.
         let ty = add_type(&mut types, &[Types::BOOL], Types::BOOL);
@@ -610,6 +612,9 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         functions.function(ty);
         if f.export {
             exports.export(&f.name, ExportKind::Func, import_count + i as u32);
+        }
+        if f.ready {
+            exports.export(READY_EXPORT, ExportKind::Func, import_count + i as u32);
         }
         if let Some(test) = &f.test {
             exports.export(
@@ -1072,6 +1077,14 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         &ConstExpr::i32_const(0),
     );
     exports.export("memory", ExportKind::Memory, 0);
+    // The host drops what the readiness check returns once it has read it.
+    if let Some(drop) = live_funcs()
+        .find(|f| f.ready)
+        .zip(rc.as_ref())
+        .and_then(|(f, rc)| rc.drops.get(&f.ret))
+    {
+        exports.export(READY_DROP_EXPORT, ExportKind::Func, *drop);
+    }
     for _ in FAIL_VALUES {
         globals.global(
             GlobalType {
@@ -1387,7 +1400,10 @@ fn shared_alloc_function(heap_start: i32) -> Function {
 pub fn reachable(program: &TProgram) -> Vec<bool> {
     let mut live = vec![false; program.funcs.len()];
     let mut work: Vec<usize> = (0..program.funcs.len())
-        .filter(|&i| program.funcs[i].export || program.funcs[i].test.is_some())
+        .filter(|&i| {
+            let f = &program.funcs[i];
+            f.export || f.ready || f.test.is_some()
+        })
         .collect();
     for &i in &work {
         live[i] = true;
@@ -1437,6 +1453,11 @@ pub fn uses_threads(e: &TExpr) -> bool {
     for_each_child_ref(e, &mut |c| found |= uses_threads(c));
     found
 }
+
+/// The export of the program's readiness check, `@health(ready)` (SPEC
+/// §12.9), and of the function that drops the `Result` it returns.
+pub const READY_EXPORT: &str = "ayu_ready";
+pub const READY_DROP_EXPORT: &str = "ayu_ready_drop";
 
 /// The module of the deterministic scheduler's imports.
 pub const SCHED_MODULE: &str = "ayu:sched";

@@ -691,6 +691,9 @@ pub struct TFunc {
     pub method: bool,
     /// The lint rules `@allow(...)` turns off.
     pub allow: Vec<String>,
+    /// The program's readiness check, `@health(ready)` (SPEC §12.9): the
+    /// module exports it as `ayu_ready` for the host's `/readyz`.
+    pub ready: bool,
     /// Defined in the prelude.
     pub prelude: bool,
     pub ret: Ty,
@@ -2373,6 +2376,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
     let mut sites = Sites::default();
     let mut holes = Vec::new();
     let g = declare(program, &mut types)?;
+    check_health(&g, &mut types)?;
 
     // Check generic functions once with abstract type parameters, so errors are
     // reported even for functions that are never instantiated.
@@ -2509,6 +2513,40 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         holes,
         signatures,
     })
+}
+
+/// The rules of `@health(ready)` (SPEC §12.9): one function of the main
+/// package, `fn() -> Result[(), String]`, with any capabilities, which the
+/// host calls for `/readyz`.
+fn check_health(g: &Globals, types: &mut Types) -> Result<(), CompileError> {
+    let want = types.intern(TyKind::Adt(RESULT, vec![Types::UNIT, Types::STRING]));
+    let mut first: Option<&FnDecl> = None;
+    for sig in &g.sigs {
+        let d = sig.decl;
+        let Some(attr) = d.attrs.iter().find(|a| a.name == "health") else {
+            continue;
+        };
+        let fail = |msg: String| Err(CompileError::new(attr.span, msg));
+        if d.owner.is_some() || !d.package.is_empty() || d.test.is_some() {
+            return fail(
+                "`@health(ready)` goes before a function of the program's main package, not a method or a package's function".into(),
+            );
+        }
+        if !d.generics.is_empty() || !d.params.is_empty() || sig.ret != want {
+            return fail(format!(
+                "the readiness check '{}' must be `fn {}() -> Result[(), String]`: the host calls it with no arguments, and `Err` says why the program is not ready",
+                d.name, d.name
+            ));
+        }
+        if let Some(f) = first {
+            return fail(format!(
+                "a program has one readiness check, and '{}' is one already",
+                f.name
+            ));
+        }
+        first = Some(d);
+    }
+    Ok(())
 }
 
 fn signature_text(types: &Types, adts: &[AdtDef], traits: &[TraitDef], sig: &FnSig) -> String {
@@ -3171,6 +3209,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 used_effects: None,
                 method: false,
                 allow: Vec::new(),
+                ready: false,
                 params,
                 param_names: Vec::new(),
                 prelude: self.decl.prelude,
@@ -3297,6 +3336,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 .then_some(self.used_effects),
             method: self.decl.owner.is_some(),
             allow: self.decl.allowed().map(String::from).collect(),
+            ready: self.decl.attrs.iter().any(|a| a.name == "health"),
             prelude: self.decl.prelude,
             ret: self.cur.ret,
             effects: self.effects,

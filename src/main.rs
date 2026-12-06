@@ -91,6 +91,7 @@ fn embedded_module() -> Option<Vec<u8>> {
 /// printed and the exit status is 1.
 fn run_embedded(wasm: &[u8]) -> Result<()> {
     ayu::runtime::handle_signals(|| {});
+    ayu::admin::start(true)?;
     let otlp = ayu::trace::otlp_endpoint();
     let options = ayu::runtime::RunOptions {
         echo: true,
@@ -813,6 +814,7 @@ fn real_main() -> Result<()> {
                 match record {
                     None => {
                         ayu::runtime::handle_signals(|| {});
+                        ayu::admin::start(true)?;
                         (wasm, name, int_args, None, None)
                     }
                     Some(file) => {
@@ -837,6 +839,10 @@ fn real_main() -> Result<()> {
                                 on_stop.events()
                             );
                         });
+                        // The probes are the host's, not the program's
+                        // behaviour; a readiness check would run Ayu code
+                        // outside the recording, so it is left out.
+                        ayu::admin::start(false)?;
                         (wasm, name, int_args, Some(r), Some(file))
                     }
                 }

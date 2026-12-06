@@ -9,9 +9,14 @@ toolchain command is `ayu`.
 
 ## 1. Goals
 
-1. **Compiles to WebAssembly with real multithreading.** Output is a standard
-   [wasi-threads](https://github.com/WebAssembly/wasi-threads) module, so it runs 1:1 on any
-   wasi-threads host and M:N on a host that schedules guest threads as fibers (e.g. [greent](https://github.com/azihsoyn/greent-wasmtime)).
+1. **Compiles to WebAssembly with real multithreading.** A program with threads has the
+   standard [wasi-threads](https://github.com/WebAssembly/wasi-threads) layout (shared
+   memory, `wasi.thread-spawn`, `wasi_thread_start`), so threads run 1:1 on a wasi-threads
+   host and M:N on one that schedules guest threads as fibers (e.g.
+   [greent](https://github.com/azihsoyn/greent-wasmtime)). Its capabilities are imports of
+   its own (`ayu:stdio`, `ayu:net`, ..., §6.1), so a program that uses one needs a host
+   that provides Ayu's imports: the `ayu` runner, an executable from `ayu build --exe`, or
+   the page runtime of `--target web`.
 2. **Go-like simple concurrency.** `spawn`, channels and `select`, without `async`/`await` or
    function coloring.
 3. **Expressive types.** Algebraic data types, generics, traits, exhaustive pattern matching.
@@ -57,26 +62,44 @@ toolchain command is `ayu`.
 - **Small, regular grammar.** It can be parsed by recursive descent with a single token of
   lookahead in nearly every case. Generics use `[T]`, not `<T>`, so `a < b` is never ambiguous.
 - **One canonical formatter.** `ayu fmt` has no options.
-- **Machine-readable diagnostics.** `--json` emits errors with spans, an error code and
-  suggested fixes.
-- **Single-file spec.** This document is meant to fit in a model's context window.
+- **Machine-readable diagnostics.** `check --json` and `lint --json` give errors and
+  findings with their spans, and lint findings with their fixes (§12). Stable error codes
+  are *(later)*.
+- **Single-file spec.** This document is one file, so that a model can search it as a
+  whole (`ayu mcp`'s `docs` tool, §12.10). It is long (around 85,000 tokens): it fits in
+  the larger context windows, not in every one, and an agent usually reads the sections
+  it needs.
 
 ## 3. Lexical structure
 
 - Comments: `// line` and `/// doc comment`.
 - Statements end at a newline. The rule follows Go: a newline ends a statement when the
   line's last token could end an expression. `;` is allowed but `fmt` removes it.
+- **Line continuation.** This is the one rule (`src/lexer.rs`, and the header parser);
+  other sections refer to it. A line goes on to the next one when:
+  - it ends with a token that cannot end an expression: an operator (`+`, `&&`, `==`,
+    `|>`, ...), `=`, `->`, `=>`, `,`, `.` or an opening bracket;
+  - it is inside `( )`, `[ ]` or a `${ }`, where newlines are ignored;
+  - the next line starts with `|>` or with `.name` (a method call or a field);
+  - in a function's header, the next line starts with `with`, `requires`, `ensures`, `=`
+    or, after a clause, the body's `{`; in a `while` loop's, with `invariant`,
+    `decreases` or, after one, the `{`.
+
+  Anything else that starts a line starts a statement: a line that starts with `+`, `&&`
+  or `||` is a new expression, so a long condition ends its line with the operator. (A
+  leading `||` or `&&` is an open question, §15.)
 - Identifiers: `snake_case` for values and functions, `UpperCamel` for types, traits and
   constructors. The compiler enforces this, so a name always shows its namespace.
 - Literals:
-  - integers: `42`, `1_000`, `0xff`, `0b1010`
+  - integers: `42`, `1_000`; *(later)* `0xff`, `0b1010`
   - floats: `3.14`, `1e9`
   - characters: `'a'`
-  - strings: `"text ${expr}"`, with interpolation. Escapes are `\"`, `\\`, `\n`, `\t`
-    and `\$`. Only the pair `${` starts an interpolation, so `$` and `{` alone are plain
+  - strings: `"text ${expr}"`, with interpolation of any value whose type implements
+    `Show` (§4). Escapes are `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{...}`.
+    Only the pair `${` starts an interpolation, so `$` and `{` alone are plain
     text (`"$5"`, `"{\"a\": 1}"`), and `\${` writes `${` itself. There is no `$name`
-    shorthand and no format mini-language; formatting is a method call, as in
-    `"${x.fixed(2)}"`.
+    shorthand and no format mini-language; formatting is a method call. *(later)*
+    Formatting methods such as `"${x.fixed(2)}"`.
   - template literals: `t"select ${id}"`, a string right after a `t`; not a String
     (§4, template literals)
   - unit: `()`
@@ -98,7 +121,8 @@ toolchain command is `ayu`.
 | `Bytes` | Persistent array of bytes, as `Array` is | RC heap object |
 | `List[T]`, `Map[K, V]`, `Option[T]`, `Result[T, E]` | Standard library | RC heap object |
 | `fn(A, B) -> R` | Function value (closure) | RC heap object (table index + environment) |
-| `Chan[T]`, `Mutex[T]`, `Atomic[T]`, `Task[T]` | Concurrency primitives (§8) | RC heap object in shared memory |
+| `Chan[T]`, `Task[T]` | Concurrency primitives (§8) | RC heap object in shared memory |
+| `Mutex[T]`, `Atomic[T]` *(later)* | Shared mutable state (§8.3) | RC heap object in shared memory |
 
 **`Int` arithmetic implemented:** `+`, `-`, `*`, unary `-`, `/` and `%` fail when the
 result does not fit in 64 bits, `MIN / -1` and `MIN % -1` included (`MIN % -1` would be
@@ -131,10 +155,10 @@ bitwise operators yet.
   (`results` about 5%), but where a body is little else than checked operations around
   recursive calls they show: `fib` takes about 50% longer, and `trees` about 25%.
 
-**`String` implemented so far:** literals with interpolation of `Int`, `Bool` and `String`
-values, and the escapes `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{1F41F}` (1 to 6 hex
-digits naming a Unicode scalar value, as in a `Char`); `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on `Int`,
-`Bool` and `String`; `print(String)`; and `assert_eq` on strings, which shows both sides
+**`String` implemented so far:** literals with interpolation of any `Show` value, and the
+escapes `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{1F41F}` (1 to 6 hex
+digits naming a Unicode scalar value, as in a `Char`); `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on any `Show`
+value; `print(String)`; and `assert_eq` on strings, which shows both sides
 as quoted text. Methods for parsing text: `find(p) -> Option[Int]`, `contains(p)`,
 `starts_with(p)`, `ends_with(p)`, `slice(from, to)` (byte offsets, clamped to the string,
 so it never fails), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (an optional
@@ -214,7 +238,7 @@ imports stay exactly the program's capabilities. Not yet: parsing text to `Float
 do not fit 64 bits. Both are structs of the prelude, written in Ayu, so they work wherever
 the Wasm module runs (`ayu run`, the playground, an `--exe`) with no import from the host.
 
-```
+```ayu fragment
 let price = match Decimal.parse("19.99") { Some(d) => d, None => Decimal.from(0) }
 let net = price * Decimal.from(3)                     // 59.97
 let total = (net + net * rate).round(2, RoundHalfEven) // rounded once, as said
@@ -297,7 +321,7 @@ let n = BigInt.from(2).pow(100)                       // 12676506002282294014967
 `add`, `sub` and `mul` of the prelude's traits `Add`, `Sub` and `Mul`, and unary `-` calls
 `neg` of `Neg`:
 
-```
+```ayu fragment
 trait Add { fn add(self, other: Self) -> Self }   // Sub, Mul likewise; Neg: fn neg(self) -> Self
 impl Add for Money { fn add(self, other: Money) -> Money = Money { cents: self.cents + other.cents } }
 fn sum[T: Add](xs: List[T], zero: T) -> T = xs.fold(zero, fn(a: T, x: T) -> T { a + x })
@@ -340,12 +364,13 @@ stack.
     are not, as the prelude never uses them through `Add`, `Sub` and `Mul`.)
 - `map`, `filter` and `fold` are generic over capabilities (§5): they need what their
   function argument needs.
-- With traits (step 9) these become trait methods, and the prelude grows into the
-  standard library.
+- The operators and interpolation go through the prelude's traits (`Eq`, `Ord`, `Show`,
+  below); the methods above stay functions of the prelude, found by name, until a lazy
+  `Iterator` trait (§14, step 9) can carry them.
 
 User-defined types:
 
-```
+```ayu
 struct Point { x: Float, y: Float }
 
 enum Shape {
@@ -353,21 +378,27 @@ enum Shape {
   Rect(w: Float, h: Float)
 }
 
-enum Option[T] { None, Some(T) }   // built in, like Task and Chan
+// enum Option[T] { None, Some(T) } is built in, like Task and Chan
+```
 
+*(later)* Type aliases and distinct types:
+
+```ayu later
 type Celsius = Float              // alias, no new type
 newtype UserId = Int              // distinct type, zero cost
 ```
 
 Generics are written `[T]`. A bound is written `[T: Show + Eq]`. Traits:
 
-```
-trait Show {
-  fn show(self) -> String
+```ayu
+struct Point { x: Float, y: Float }
+
+trait Describe {
+  fn describe(self) -> String
 }
 
-impl Show for Point {
-  fn show(self) -> String = "(${self.x}, ${self.y})"
+impl Describe for Point {
+  fn describe(self) -> String = "(${self.x}, ${self.y})"
 }
 ```
 
@@ -375,7 +406,7 @@ Methods go in inherent `impl Point { ... }` blocks and are called as `p.norm()`.
 
 **Traits (implemented).**
 
-```
+```ayu
 trait Score {
   fn points(self) -> Int
   fn beats(self, other: Self) -> Bool = self.points() > other.points()   // a default
@@ -414,7 +445,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 - **Generic traits.** A trait can have type parameters, which its methods use like the
   type's: a method of `trait Hole[P]` has the type parameters `Self` and `P`.
 
-  ```
+  ```ayu fragment
   trait Hole[P] { fn hole(self) -> P }            // the prelude's (template literals, below)
   trait Make[P] { fn make(pieces: List[String], parts: List[P]) -> Self }
 
@@ -449,7 +480,7 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   name: `let t = 1`, `t + 1`). It is not a String: it makes a value of the type
   expected where it stands, through two traits of the prelude:
 
-  ```
+  ```ayu fragment
   trait Template[P] { fn from_template(pieces: List[String], parts: List[P]) -> Self }
   trait Hole[P] { fn hole(self) -> P }
 
@@ -546,7 +577,9 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 others: the row a table gives, the one an `insert` takes, the few a list shows, a change
 that may leave any of them out, the flat row of a join.
 
-```
+```ayu
+import "std/json"
+
 struct User derives Json {
   id: Int
   email: PII[String]
@@ -554,16 +587,17 @@ struct User derives Json {
   created_at: String
 }
 
+struct Order { id: Int, user_id: Int, total: Int }
+
 struct NewUser = User omit(id, created_at) derives Json   // email, plan
 struct UserCard = User pick(id, plan) derives Json        // id, plan
 struct UserPatch = User omit(id) partial derives FromJson // each field an Option
 
-let card = UserCard.from(user)                            // narrows a User
-
 // select o.id, o.total, u.id as user_id, u.email from orders o join users u ...
 struct OrderRow = Order pick(id, total) + User pick(id as user_id, email) derives FromJson
 
-let row = OrderRow.from(order, user)                      // one value of each part
+fn card(user: User) -> UserCard = UserCard.from(user)                   // narrows a User
+fn row(order: Order, user: User) -> OrderRow = OrderRow.from(order, user) // one value of each part
 ```
 
 - It is `struct Name[T] = Part + Part ... partial derives ...`. A part is
@@ -572,7 +606,7 @@ let row = OrderRow.from(order, user)                      // one value of each p
   needs a rule or `partial` (`struct A = User` would only be a copy); with two or more,
   any part may be bare (`Order + User pick(email)`). `partial` comes last and applies to
   every field. `omit`, `pick`, `partial` and `as` mean this only there: elsewhere they are
-  names. A line that ends in `+` goes on to the next.
+  names. A line that ends in `+` goes on to the next (§3, line continuation).
 - It is a struct like any other, with a name of its own: Ayu stays nominal (a `NewUser` is
   not a `User`, and no function takes "any struct with an `email`"). The compiler writes
   its fields for it, part by part and each in its source's order, with the source's types
@@ -619,13 +653,16 @@ let row = OrderRow.from(order, user)                      // one value of each p
   out; the type checker sees an ordinary struct.
 - A struct pattern (§5) names every field, so `let UserPatch { email, plan, note } = p`
   stops compiling when `User` gains a field, and says which.
-- *(not yet)* Spreading a value into a struct literal (`User { id: 1, ..new_user }`); a
-  line that starts with `+`, which is a new line now (end the line before with `+`).
+- Spreading a value into a struct literal (`User { id: 1, ..new_user }`) is not planned
+  (§16, "Decided against"). A part on a line that starts with `+` is a new line, as
+  everywhere (§3, line continuation): end the line before with `+`.
 
 **Attributes** *(implemented)*. An attribute says something about the declaration that
 follows it, for the compiler or for a derive to read:
 
-```
+```ayu
+import "std/json"
+
 @json(strict)
 struct Todo derives Json {
   id: Int
@@ -643,20 +680,28 @@ enum Status derives Json {
 - It is `@name(arguments)`, on its own line before what it is about: a function, a struct
   or an enum, a field of a struct, or a constructor of an enum. Several may precede one
   declaration, one to a line.
-- An argument is a word (`strict`, `unused_variable`) or a word with a value
-  (`name: "created_at"`). A value is a literal: a string, an integer, a float, `true` or
-  `false`. Arguments are separated by commas, and there is at least one.
+- An argument of the attributes implemented so far is a lowercase word (`strict`,
+  `unused_variable`) or a word with a value (`name: "created_at"`). A value is a literal:
+  a string, an integer, a float, `true` or `false`. Arguments are separated by commas, and
+  there is at least one. The planned attributes below need more: a string alone
+  (`@export("add")`) and a type name (`@plugin(api.SearchEngine)`), so the grammar of
+  arguments will grow with them.
 - The attributes are a fixed set, each with the places it may stand and the arguments it
-  takes:
+  takes. The compiler knows the implemented ones (`src/parser.rs`, `ATTRIBUTES`); the
+  others are what this specification plans, and are errors until they are built:
 
-  | Attribute | Before | Says |
-  | --- | --- | --- |
-  | `@allow(rule, ...)` | a function | these lint rules do not report here (§12.3) |
-  | `@health(ready)` | a function `fn() -> Result[(), String]` of the main package | it is the program's readiness check, which the admin server's `/readyz` calls (§12.9) |
-  | `@json(...)` | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
+  | Attribute | Status | Before | Says |
+  | --- | --- | --- | --- |
+  | `@allow(rule, ...)` | implemented | a function | these lint rules do not report here (§12.3) |
+  | `@health(ready)` | implemented | a function `fn() -> Result[(), String]` of the main package | it is the program's readiness check, which the admin server's `/readyz` calls (§12.9) |
+  | `@json(...)` | implemented | a type that derives `Json`, its fields and constructors | how it is read and written (§13.6) |
+  | `@export("name")` | *(planned)* | a function | export it from the Wasm module under that name (§10.1) |
+  | `@export_c("name")` | *(stage 2)* | a function | make it callable from C or Rust (§10.2) |
+  | `@plugin(Trait)` | *(planned)* | the one function of a plugin package | it makes the plugin's value (§10.7) |
+  | `@budget(alloc: 0)` | *(later)* | a function | it must not allocate (§16) |
 
 - Anything else is an error, never ignored, so that a misspelling cannot silently do
-  nothing: an attribute that is not in the table, one in a place it may not stand, an
+  nothing: an attribute that is not implemented, one in a place it may not stand, an
   argument it does not take, the same argument twice, and `@json` in a type that does not
   derive `Json`.
 - An attribute does not change what a program means beyond what its row says: there are
@@ -666,11 +711,18 @@ enum Status derives Json {
 It is an AVL tree written in Ayu, and a value like any other: `insert` and `remove`
 return a new map and leave the old one as it was (they share the untouched nodes).
 
+```ayu run
+pub fn main() with Stdio {
+  let words = ["the", "a", "the", "a", "the", "the"]
+  let counts = words.fold(Map.new(), fn(m: Map[String, Int], w: String) -> Map[String, Int] {
+    m.insert(w, m.get_or(w, 0) + 1)
+  })
+  print("${counts}")
+}
 ```
-let counts = words.fold(Map.new(), fn(m: Map[String, Int], w: String) -> Map[String, Int] {
-  m.insert(w, m.get_or(w, 0) + 1)
-})
-print("${counts}")   // {a: 2, the: 4}
+
+```output
+{a: 2, the: 4}
 ```
 
 - `Map.new()`, `m.insert(k, v)`, `remove(k)`, `get(k) -> Option[V]`, `get_or(k, default)`,
@@ -685,12 +737,18 @@ print("${counts}")   // {a: 2, the: 4}
 **Tuples (implemented).** `(A, B)` is a type, `(a, b)` a value and a pattern, for two to
 six elements; `(x)` only groups, and `()` is the unit.
 
-```
+```ayu run
 fn divmod(a: Int, b: Int) -> (Int, Int) = (a / b, a % b)
 
-let (q, r) = divmod(17, 5)          // destructuring: `match e { (q, r) => rest of block }`
-let s = match (q > 2, r) { (true, 0) => "a", (true, _) => "b", (false, _) => "c" }
-print("${(q, r)} ${(q, r).1}")      // (3, 2) 2
+pub fn main() with Stdio {
+  let (q, r) = divmod(17, 5)        // destructuring: `match e { (q, r) => rest of block }`
+  let s = match (q > 2, r) { (true, 0) => "a", (true, _) => "b", (false, _) => "c" }
+  print("${(q, r)} ${(q, r).1} ${s}")
+}
+```
+
+```output
+(3, 2) 2 b
 ```
 
 - They are the prelude's enums `Tuple2[A, B] { Tuple2(A, B) }` to `Tuple6`, so they are
@@ -704,7 +762,7 @@ print("${(q, r)} ${(q, r).1}")      // (3, 2) 2
 `linear enum` must be used exactly once, so a transaction that is neither committed nor
 rolled back, or one used after it was committed, is a compile error:
 
-```
+```ayu
 pub linear struct Tx { id: Int, writes: Int }
 
 impl Tx {
@@ -742,7 +800,7 @@ fn transfer(tx: Tx) -> Int {
 **Secrets (implemented, a first version).** `Secret[T]`, from the prelude, holds a value
 that must not be shown: a password, a token, a key.
 
-```
+```ayu fragment
 let password = Secret.new(env_var("DB_PASSWORD").unwrap_or(""))
 connect(user, password.expose())      // taken out where it is needed
 print("${password}")                  // error: a Secret is never shown, printed or written as JSON
@@ -777,26 +835,36 @@ struct.
 
 Everything is an expression. A block `{ ... }` evaluates to its last expression.
 
-```
-let x = 1                         // immutable binding
-var count = 0                     // mutable local (cannot be captured by `spawn`, see §8.3)
-count += 1
-
-let kind = if n < 0 { "neg" } else if n == 0 { "zero" } else { "pos" }
-
-let area = match shape {
-  Circle(r) => 3.14159 * r * r
-  Rect(w, h) if w == h => w * w
-  Rect(w, h) => w * h
+```ayu
+enum Shape {
+  Circle(Float)
+  Rect(Float, Float)
 }
 
-let evens = xs |> filter(fn(x) { x % 2 == 0 }) |> map(fn(x) { x * x })
-let primes = [2, 3, 5, 7]          // a List: Cons(2, Cons(3, Cons(5, Cons(7, Nil))))
+fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
+  let one = 1                       // immutable binding
+  var count = 0                     // mutable local (a closure cannot capture it, see §8.3)
+  count = count + one
 
-for item in items { print(item) }
-while cond { ... }
-loop { ... break value ... }      // `loop` evaluates to the value given to `break`
+  let kind = if n < 0 { "neg" } else if n == 0 { "zero" } else { "pos" }
+
+  let area = match shape {
+    Circle(r) => 3.14159 * r * r
+    Rect(w, h) if w == h => w * w
+    Rect(w, h) => w * h
+  }
+
+  let evens = xs.filter(fn(x) { x % 2 == 0 }).map(fn(x) { x * x })
+  let primes = [2, 3, 5, 7]         // a List: Cons(2, Cons(3, Cons(5, Cons(7, Nil))))
+
+  for p in primes { print("${p} ${kind} ${evens}") }
+  while count < 10 { count = count + 1 }
+  area
+}
 ```
+
+*(later)* `loop { ... break value ... }`, a loop that evaluates to the value given to
+`break`.
 
 - `match` must be exhaustive. Patterns: literals, `_`, bindings, constructors, tuples,
   struct fields `Point { x, y: 0.0 }`, alternatives `A | B`, ranges `1..=9`, and guards
@@ -810,12 +878,17 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
   written alone (`x`) binds a variable of its name; `f: pattern` matches the field
   against a pattern of its own, as `plan: Some(p)` or `email: _`.
 
-  ```
-  let Patch { plan, email } = patch
-  let Patch { plan, email: _ } = patch       // `_`: left out on purpose
-  match patch {
-    Patch { plan: Some(p), email: _ } => p
-    Patch { plan: None, email } => email.unwrap_or("")
+  ```ayu
+  struct Patch { plan: Option[String], email: Option[String] }
+
+  fn summary(patch: Patch) -> String {
+    let Patch { plan, email } = patch
+    let Patch { plan: chosen, email: _ } = patch   // `_`: left out on purpose
+    if plan.is_none() && chosen.is_none() { return email.unwrap_or("") }
+    match patch {
+      Patch { plan: Some(p), email: _ } => p
+      Patch { plan: None, email } => email.unwrap_or("")
+    }
   }
   ```
 
@@ -878,10 +951,10 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
   - Closures capture by value. Capturing a `var` is a compile error, because changes would
     not be shared; copy it into a `let` or pass it as an argument. (This is unlike Go,
     whose closures share the variable.)
-  - A named function can be used as a value: `map(xs, double)`.
+  - A named function can be used as a value: `xs.map(double)`.
   - **Implemented so far:** all of the above, including closures returned from functions,
     nested closures, and closures passed to spawned tasks. Parameter types come from
-    annotations or from the function type a closure is passed as (`map(xs, fn(x) { ... })`),
+    annotations or from the function type a closure is passed as (`xs.map(fn(x) { ... })`),
     or are inferred from the body. A closure is a heap object `[0] table index | [8..]
     captured values`. Its body is a Wasm function taking the object first, called with
     `call_indirect` through a function table. `[4]` holds the table slot of a function
@@ -897,17 +970,26 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
 - `x |> f(a)` is `f(x, a)`; `x |> f` is `f(x)`; `x |> Some` is `Some(x)`; any other right
   side is a function value applied to `x`. It is resolved by the parser and has the lowest
   precedence (`a + b |> f` is `f(a + b)`). A line that starts with `|>` or `.name`
-  continues the previous line, so pipelines and method chains can be written one step per
-  line.
+  continues the previous line (§3, line continuation), so pipelines and method chains can
+  be written one step per line. Methods are not functions in scope: `xs |> map(f)` does
+  not find `List`'s `map`; write `xs.map(f)`.
 - Errors use `Result[T, E]` and `?`. `?` on an `Option` is allowed inside functions that
   return an `Option`.
   - Implemented: `Option` and `Result` are built in. `e?` is checked as
     `{ let t = e; match t { Ok(v) => v, Err(err) => return Err(err) } }` (or with
     `Some` / `None`), so it returns from the innermost function or closure. The error
-    types must be the same; conversions between error types come with traits (step 9).
+    types must be the same: there are no implicit conversions (§2), so `map_err` changes
+    one error into another.
   - A `Result` must not be ignored: one standing as a statement (`write_file(p, t)` on a
     line of its own) is a compile error, as an error would pass unnoticed. Handle it with
     `?` or `match`, or discard it on purpose with `let _ = ...`.
+
+    ```ayu error is ignored, so an error would pass unnoticed
+    fn save(path: String) with Fs {
+      write_file(path, "data")
+      ()
+    }
+    ```
   - Their methods are prelude functions (`option_<name>`, `result_<name>`): on an
     `Option`, `is_some()`, `is_none()`, `unwrap_or(default)`, `map(f)` and `ok_or(e)`; on
     a `Result`, `is_ok()`, `is_err()`, `ok()` and `err()` (each side as an `Option`),
@@ -918,7 +1000,7 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
   `db.Error`, ...), `?` needs the same `E` as before, and no program has to change. It is
   shown only in logs.
 
-  ```
+  ```ayu fragment
   fn load(path: String) -> Result[Config, String] {
     let text = read_file(path).note(t"reading config ${path}")?
     parse(text)
@@ -982,11 +1064,15 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
     (`bench/programs/results.ayu`).
   - *(later)* Which task a `join` waited for and where it was spawned; a trap of a task
     written as an `error` log line with the backtrace and the task's spawn path.
-- `panic("msg")` aborts the whole program. There is no exception handling.
+- A failure (a contract or an assertion that does not hold, a division by zero, a trap)
+  fails the task it happens in, not the whole program: it travels through `join` and
+  schools to `main`, unless code in between handles it with `try_join` or a guard task
+  (§8.2). There is no exception handling. *(later)* `panic("msg")`, a failure with a
+  message (the `Panic` effect of §6.1).
 
 ## 6. Functions and effects
 
-```
+```ayu fragment
 fn name[T: Bound](a: A, b: B) -> R {
   body
 }
@@ -997,9 +1083,10 @@ fn short(x: Int) -> Int = x * 2   // expression-bodied form
 ### 6.1 Effects are capabilities
 
 A function's signature lists the effects it may perform after `with`. A function without a
-`with` clause is **pure**: it has no effects and must terminate.
+`with` clause is **pure**: it uses no capabilities. Termination is not checked yet: that
+is the reserved `Diverge` effect below, so a pure function may still loop forever or fail.
 
-```
+```ayu fragment
 fn area(s: Shape) -> Float = ...                       // pure
 fn read_config(path: String) -> Result[Config, IoError] with Fs
 fn fetch(url: String) -> Result[Bytes, NetError] with Net
@@ -1010,13 +1097,13 @@ Built-in effects:
 
 | Effect | Allows | Wasm imports it unlocks |
 | --- | --- | --- |
-| `Fs` | Files and directories | `wasi:filesystem` functions |
-| `Net` | Sockets and HTTP | `wasi:sockets` / HTTP functions |
-| `Clock` | Wall clock, monotonic clock, `sleep` | `wasi:clocks` functions |
-| `Random` | Randomness | `wasi:random` functions |
-| `Env` | Arguments and environment variables | `args_get`, `environ_get` |
-| `Stdio` | Standard input, output and error | `fd_read` / `fd_write` on fds 0 to 2 |
-| `Spawn` | `spawn` and channels | `wasi.thread-spawn` |
+| `Fs` | Files and directories | `ayu:fs` functions |
+| `Net` | Sockets and HTTP | `ayu:net` functions |
+| `Clock` | Wall clock, monotonic clock, `sleep` | `ayu:clock` functions |
+| `Random` | Randomness | `ayu:random` functions |
+| `Env` | Arguments and environment variables | `ayu:env` functions |
+| `Stdio` | Standard input, output and error | `ayu:stdio` functions |
+| `Spawn` | `spawn` and channels | `ayu:spawn` functions, and `wasi.thread-spawn` with shared memory |
 | `Ffi` | Calling `extern` functions (§10) | the declared imports |
 | `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
 | `Db` | A database, through a driver in the host (Postgres) | `ayu:db` functions |
@@ -1031,8 +1118,10 @@ Rules:
   `with` clause to add.
 - **Higher-order functions.** They are effect-polymorphic: `fn map[T, U, e](xs: List[T], f:
   fn(T) -> U with e) -> List[U] with e`.
-- **Restricting a call.** `restrict Net { call_plugin(x) }` runs code with the effect taken
-  away. This is how untrusted or AI-generated code is sandboxed in a single process.
+- **Restricting a call** *(later)*. `restrict Net { call_plugin(x) }` would type-check a
+  block with the effect taken away, so that nothing in it can use `Net`. It is a
+  restriction checked at compile time on code built from source, not a sandbox: code
+  loaded at run time is held to its grants by the host instead (§10.7).
 - **Minimal imports.** The compiler emits only the host imports needed by the calls that are
   actually made. Only the functions an export or a test can reach (through calls, spawns and
   closures) are compiled; the type checker still checks every function. So importing a
@@ -1109,11 +1198,12 @@ Rules:
   tracked once the verifier can rule out traps and non-termination (roadmap step 10). Until
   then, "pure" means "uses no capabilities".
 - **Proofs.** Only pure functions, meaning functions with no `with` clause, may be used in
-  contracts, `decreases` clauses and theorems (§7). Purity includes termination.
+  contracts, `decreases` clauses and theorems (§7). That they terminate is not checked
+  yet (`Diverge` is reserved).
 - **Capabilities of the program's own** (implemented). A package declares one with
   `capability`, and a function lists it after `with` like a built-in one:
 
-  ```
+  ```ayu fragment
   pub capability AllTenants              // crossing tenants, for auditing
 
   fn monthly_report() -> Report with Db, AllTenants { ... }
@@ -1125,22 +1215,23 @@ Rules:
   is written `tenancy.AllTenants` and must be `pub`. A name of a built-in capability
   cannot be declared, and a program declares at most 32. *(later)* The capability budgets
   of dependencies (§13.2) naming them.
-- **Custom effects with handlers** *(later)*, in the style of algebraic effects in Koka or
-  OCaml 5; for now test doubles come from record and replay (§16).
+- **Custom effects with handlers**, in the style of algebraic effects in Koka or OCaml 5,
+  are waiting (§16, "Decided against"): capabilities and record and replay (§12.8) give
+  the test doubles they would mostly be for.
 
 `pub` makes an item visible outside its module. A `pub` function in the root module is also
 exported from the Wasm module (§9).
 
 ## 7. Contracts and proofs
 
-```
+```ayu fragment
 fn div(a: Int, b: Int) -> Int
   requires b != 0
 = a / b
 
 fn binary_search(xs: Array[Int], target: Int) -> Option[Int]   // pure: no `with` clause
   requires is_sorted(xs)
-  ensures match result { Some(i) => xs[i] == target, None => !contains(xs, target) }
+  ensures match result { Some(i) => xs.at(i) == target, None => !contains(xs, target) }
 {
   var lo = 0
   var hi = xs.len()
@@ -1156,7 +1247,7 @@ fn binary_search(xs: Array[Int], target: Int) -> Option[Int]   // pure: no `with
 A condition on a single parameter, or on the result, can be written on the parameter or
 the return type itself. It means exactly the same as the `requires` / `ensures` clause:
 
-```
+```ayu fragment
 fn fact(n: Int where n >= 0) -> Int where result >= 1     // same as below
 fn fact(n: Int) -> Int requires n >= 0 ensures result >= 1
 
@@ -1178,9 +1269,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 - The compiler turns each contract into verification conditions and discharges them with
   an SMT solver (Z3 or cvc5). It checks each one locally, assuming the contracts of the
   functions it calls.
-- **Run-time checks come first.** Until the verifier exists, every `requires` clause is
-  checked when the function is called, and every `ensures` clause when it returns (an early
-  `return` included). A failure stops the program with a message that names the clause and
+- **Run-time checks.** Every `requires` clause is checked when the function is called,
+  and every `ensures` clause when it returns (an early `return` included), unless the
+  build leaves out the ones the verifier proved (`--verify`, below). A failure stops the program with a message that names the clause and
   who broke it: the caller for `requires`, the function for `ensures`.
 - A `while` loop takes `invariant` and `decreases` clauses between its condition and its
   body, each on the same line or a line of its own. At run time every `invariant` is
@@ -1288,7 +1379,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - `ayu check --json --verify` adds the goals to the JSON report (§7.3), and exits 1
     if any might fail:
 
-    ```
+    ```text
     "verified": {"proved": 1, "might_fail": 1, "unchecked": 1},
     "goals": [
       {"function": "abs", "kind": "overflow", "callee": null, "clause": "-", "part": null,
@@ -1309,7 +1400,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   asks the solver for arguments that meet `requires` and two *different* results that
   both meet every `ensures`, without reading the body:
 
-  ```
+  ```text
   abs.ayu:1:1: open: the contract of 'weak_abs' allows more than one result; e.g. when x = 0, both result = 0 and result = 1 meet it
   coverage: the contracts of 4 of 5 function(s) with `ensures` determine their result
   ```
@@ -1329,7 +1420,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   unless a second revision is given). It checks the change, not the program: a refactoring
   is proved to change nothing, and a change in behavior comes with an input that shows it.
 
-  ```
+  ```text
   $ ayu diff HEAD
   different: 'sign' when x = 0: the old version returns 0, the new one returns 1
   different: 'ratio' when a = 0, b = 0: the old version fails, the new one returns 0
@@ -1367,7 +1458,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   `HEAD`, read with `git archive` as for `diff`; the new one is the working tree unless a
   second revision is given.
 
-  ```
+  ```text
   $ ayu compat --as v1.5.0
   breaking: fn clamp: requires more: a call the old version accepted is refused (requires lo <= hi -> requires lo < hi); e.g. when x = 0, lo = 0, hi = 0
   breaking: fn load: needs capability Fs: every caller must declare it, and its capability budget allow it
@@ -1386,7 +1477,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   | Item | Breaking | Compatible |
   | --- | --- | --- |
   | `pub fn` | removed or no longer `pub`; other parameter or result types, type parameters or bounds | renamed parameters or type parameters |
-  | its capabilities | one added after `with`: every caller must declare it, and its capability budget (§6.1) allow it | one removed |
+  | its capabilities | one added after `with`: every caller must declare it, and its capability budget (§13.2) allow it | one removed |
   | its `requires` | the new ones refuse a call the old ones accept (`old ⇒ new` refuted, with the arguments) | `old ⇒ new` proved |
   | its `ensures` | under both versions' `requires`, a result the new ones allow breaks the old ones (`new ⇒ old` refuted, with the arguments and result) | `new ⇒ old` proved |
   | `pub struct` | a field removed, renamed, retyped or made `private`; a field added, if other packages could build it (no field was `private`): their literals lack it | any change to an `opaque` struct's fields, or to `private` ones |
@@ -1427,8 +1518,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 
 - Lean-style theorems:
 
-  ```
-  theorem rev_rev[T](xs: List[T]) : xs.rev().rev() == xs := by induction xs <;> simp
+  ```ayu later
+  theorem rev_rev[T](xs: List[T]) : xs.reverse().reverse() == xs := by induction xs <;> simp
   ```
 
 ### 7.3 Typed holes (the "AI writes, compiler proves" loop)
@@ -1440,7 +1531,7 @@ hole standing as a statement in a block has type `()`: it is code run for its ef
 a loop over the block's `var`s, and the reports mark which variables in scope are `var`s
 (`var s: Int`; `"mutable": true` in JSON).
 
-```
+```ayu fragment
 fn sort(xs: Array[Int]) -> Array[Int]
   ensures is_sorted(result) && is_permutation(result, xs)
 = ?impl
@@ -1450,7 +1541,9 @@ fn sort(xs: Array[Int]) -> Array[Int]
 
 - the expected type and the allowed effects
 - the bindings in scope, and the functions it may call (those whose capabilities fit),
-  with their signatures and contracts
+  with their signatures and contracts: the program's functions and its impls' methods,
+  not the prelude's (§4), a trait's own declarations, or `from_template`, which only a
+  template literal calls
 - the contracts of the enclosing function that the filled-in code must satisfy
 - if the user requests it, candidate fills from type-directed search
 
@@ -1490,24 +1583,51 @@ with the prompt features in §11.
 
 ### 8.1 Primitives
 
-```
-let t: Task[Int] = spawn compute(42)  // starts a new guest thread
-let v = t.join()?                     // blocks until it finishes
+```ayu run
+fn compute(n: Int) -> Int = n * 2
 
-let ch: Chan[Int] = chan(16)          // capacity 16; chan(0) is unbuffered
-spawn produce(ch)
-let v = ch.recv()?                    // waits while the channel is empty
-ch.send(v + 1)?                       // waits while it is full
+fn produce(ch: Chan[Int]) with Spawn {
+  for i in 0..3 {
+    let _ = ch.send(i)
+  }
+  ch.close()
+}
 
-spawn { for i in 0..10 { ch.send(i)? }; ch.close() }
-for v in ch { print(v) }              // iterating ends when the channel is closed
+fn demo() -> Result[Int, String] with Stdio, Spawn {
+  let t: Task[Int] = spawn compute(21)  // starts a new guest thread
+  let v = t.join()?                     // waits until it finishes
 
-select {
-  v = rx1.recv() => handle(v)
-  rx2.closed() => break
-  timeout(100.ms) => retry()
+  let ch: Chan[Int] = chan(16)          // capacity 16; chan(0) is unbuffered
+  ch.send(v)?                           // waits while the channel is full
+  let w = ch.recv()?                    // waits while it is empty
+
+  let numbers = chan(0)
+  spawn produce(numbers)
+  for n in numbers { print("got ${n}") } // ends when the channel is closed
+
+  let quit: Chan[Int] = chan(1)
+  quit.close()
+  let s = select {
+    x = ch.recv() => x
+    quit.closed() => -1
+  }
+  Ok(w + s)
+}
+
+pub fn main() with Stdio, Spawn {
+  print("${demo()}")
 }
 ```
+
+```output
+got 0
+got 1
+got 2
+Ok(41)
+```
+
+*(later)* `spawn { ... }` with a block (today a task is a call, `spawn f(x)`), and
+`timeout` and `send` arms in `select` (§8.4).
 
 A channel is one value that both sends and receives, as in Go; the element type is
 inferred from its uses. `join`, `recv` and `send` give a `Result`, `Err("cancelled")`
@@ -1527,13 +1647,17 @@ function returns, the work it started is finished.
 - **`school { ... }` blocks** do the same for part of a function. The block waits at its
   end for the tasks spawned directly inside it, and its value can be a `Task` to hand over.
 
-```
-let (a, b) = school {
-  let a = spawn sum(left)
-  let b = spawn sum(right)
-  (a.join(), b.join())
-}                                     // both tasks have finished here
-let total = a? + b?
+```ayu
+fn sum(xs: List[Int]) -> Int = xs.fold(0, fn(n: Int, x: Int) -> Int { n + x })
+
+fn total(left: List[Int], right: List[Int]) -> Result[Int, String] with Spawn {
+  let (a, b) = school {
+    let a = spawn sum(left)
+    let b = spawn sum(right)
+    (a.join(), b.join())
+  }                                   // both tasks have finished here
+  Ok(a? + b?)
+}
 ```
 
 Go has no such construct: the same code there needs a `sync.WaitGroup` or
@@ -1552,7 +1676,13 @@ failure is then handled: the school does not throw it again, though `join` on th
 still fails with it. A library such as `http.serve` runs each request in a guard task
 that turns a failure into a 500 response:
 
-```
+```ayu
+fn respond(conn: Conn) with Net {
+  let _ = conn.write("HTTP/1.1 204 No Content\r\n\r\n")
+}
+
+fn internal_error(why: String) -> String = "HTTP/1.1 500 Internal Server Error\r\n\r\n${why}"
+
 fn handle(conn: Conn) with Net, Spawn {
   let t = spawn respond(conn)
   match t.try_join() {
@@ -1563,32 +1693,34 @@ fn handle(conn: Conn) with Net, Spawn {
 }
 ```
 
-Tasks are started freely inside loops; waiting happens only where the school ends. An
-HTTP server is therefore written as in Go, with one task per request (the `http` package,
-`String` and function values do not exist yet):
+Tasks are started freely inside loops; waiting happens only where the school ends. A
+server is therefore written as in Go, with one task per connection:
 
-```
+```ayu
 pub fn main() with Net, Spawn, Stdio {
-  let server = http.listen(":8080")
-  while server.is_open() {
-    let conn = server.accept()
-    spawn handle(conn)                // one task per request
+  match listen(8080) {
+    Ok(server) => {
+      while server.is_open() {
+        match server.accept() {
+          Ok(conn) => { let _ = spawn handle(conn) } // one task per connection
+          Err(_) => ()
+        }
+      }
+    }
+    Err(e) => print(e)
   }
 }                                     // reached when the listener closes: waits for the
                                       // requests in flight, a graceful shutdown for free
 
-fn handle(conn: http.Conn) with Net { // no Spawn: leaves nothing running
-  let req = conn.read_request()
-  conn.respond(match req.path {
-    "/" => http.ok("hello")
-    _ => http.not_found()
-  })
+fn handle(conn: Conn) with Net {      // no Spawn: leaves nothing running
+  let _ = conn.write("hello\n")
+  conn.close()
 }
 ```
 
-Today's built-in TCP layer runs the same shape (`examples/echo.ayu`, and
-`examples/http.ayu`, which parses requests and routes them by hand; `std/http`, §13.6,
-is the package that does it): `listen(port)` (on localhost) or `listen_on(host, port)`
+This is the built-in TCP layer (`examples/echo.ayu`, and `examples/http.ayu`, which
+parses requests and routes them by hand; `std/http`, §13.6, is the package that does it,
+with `http.serve` running the loop): `listen(port)` (on localhost) or `listen_on(host, port)`
 (`"0.0.0.0"` for every interface), `server.accept()`, `server.is_open()`, `conn.read()`, `conn.write(text)`,
 `conn.read_bytes()`, `conn.write_bytes(bytes)`, `conn.set_deadline(ms)` and `close()`, imported from `ayu:net`.
 `read` gives UTF-8 text and never ends inside a character: a character cut off at the
@@ -1599,15 +1731,16 @@ returns `Result[_, String]` with the host's message (`listen on 127.0.0.1:8080: 
 already in use`), so a task can pass an error on with `?` and end without stopping the
 server. The
 host keeps the error of each thread's last call; the guest asks for it (`failed()`,
-`error(buffer, capacity)`) to build the `Err`. A typed `NetError` comes with traits.
+`error(buffer, capacity)`) to build the `Err`. *(later)* A typed `NetError` in place of
+the `String`.
 `conn.set_deadline(ms)` gives a connection a deadline `ms` milliseconds from now: a read
 or write still waiting then, and every one after it, fails with `read: the connection's
 deadline passed` (or `write: ...`); `set_deadline(0)` clears it. A server uses it for its
 time limits (a client slow to send its headers or body, an idle keep-alive connection).
 It returns `()`; on a closed connection it fails like any use of one.
 
-With function values the loop moves into the library: `http.serve(":8080", handle)`. A
-school keeps only its live tasks, so the list does not grow with finished requests. On
+`std/http` moves the loop into the library: `http.serve(8080, handle)`, with `handle` a
+function from a `Request` to a `Response` (§13.6). A school keeps only its live tasks, so the list does not grow with finished requests. On
 plain Wasmtime every request is an OS thread; under greent it is a fiber, as cheap as a
 goroutine.
 
@@ -1641,17 +1774,25 @@ Unix)*. SIGTERM, SIGINT (^C), SIGHUP and SIGQUIT are handled alike:
 it to stop; it stops itself, through its own `?` and its own clean-up, so no code is cut off
 half way:
 
-```
-let t = spawn crawl(urls)
-...
-t.cancel()                            // returns at once; `t` stops at its next wait
+```ayu
+fn fetch(port: Int) -> Result[String, String] with Net {
+  let conn = listen(port)?.accept()?   // stands in for a request
+  let text = conn.read()?
+  conn.close()
+  Ok(text)
+}
 
-fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
-  for url in urls {
-    let page = fetch(url)?            // Err("cancelled") once the task is cancelled
+fn crawl(ports: List[Int]) -> Result[Int, String] with Net, Spawn, Clock {
+  for port in ports {
+    let _page = fetch(port)?          // Err("cancelled") once the task is cancelled
     sleep_ms(100)?                    // so is every wait
   }
-  Ok(urls.len())
+  Ok(ports.len())
+}
+
+fn start(ports: List[Int]) with Net, Spawn, Clock {
+  let t = spawn crawl(ports)
+  t.cancel()                          // returns at once; `t` stops at its next wait
 }
 ```
 
@@ -1685,10 +1826,12 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   comes first. A select has at most one, and binds nothing (`v = cancelled()` is an
   error).
 
-  ```
-  select {
-    job = jobs.recv() => run(job)
-    cancelled() => return Err("cancelled")
+  ```ayu
+  fn next(jobs: Chan[Int]) -> Result[Int, String] with Spawn {
+    select {
+      job = jobs.recv() => Ok(job * 2)
+      cancelled() => Err("cancelled")
+    }
   }
   ```
 
@@ -1699,7 +1842,7 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   for it; under `ayu test` a run in which it is the last to wait is a deadlock, which
   says `waits in a select`. One with `else` never waits.
 - The error is the text `cancelled`, a `String` like the network calls' errors, so `?`
-  passes it on in the same functions; a typed error comes with the typed `NetError`.
+  passes it on in the same functions. *(later)* A typed error, with the typed `NetError`.
 - `join` on a task that failed fails as before; `try_join` stays the way to handle a
   failure. A cancelled task that ends with `Err("cancelled")` has simply returned that.
 - What cancels: `cancel()`; a school's deadline; and the shutdown's grace period, which
@@ -1711,12 +1854,23 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   cancelled, as if `cancel()` were called on each: their waits give `Err("cancelled")`
   and `cancelled()` is true. It needs `Clock`, since what runs then depends on the time.
 
-  ```
-  let (a, b) = school(deadline_ms: 2000) {
-    let a = spawn fetch(primary)
-    let b = spawn fetch(mirror)
-    (a.join(), b.join())
-  }                                     // at most about two seconds
+  ```ayu
+  fn fetch(port: Int) -> Result[String, String] with Net {
+    let conn = listen(port)?.accept()?
+    conn.read()
+  }
+
+  fn fastest(primary: Int, mirror: Int) -> Result[String, String] with Net, Spawn, Clock {
+    let (a, b) = school(deadline_ms: 2000) {
+      let a = spawn fetch(primary)
+      let b = spawn fetch(mirror)
+      (a.join(), b.join())
+    }                                   // at most about two seconds
+    match a? {
+      Ok(text) => Ok(text)
+      Err(_) => b?
+    }
+  }
   ```
 
   - The block's own code is not cancelled (the main thread never is): a `join` in it
@@ -1774,16 +1928,18 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
 ### 8.3 Sharing rules (no data races by construction)
 
 - Values are immutable, so they can always be shared between threads.
-- A `var` cannot be captured by a closure passed to `spawn`. The compiler rejects such code.
-- The only shared mutable state is `Mutex[T]` and `Atomic[T]`, plus communication through
-  `Chan[T]`.
+- A closure cannot capture a `var` (§5), so no closure passed to a task can share one.
+  The compiler rejects such code.
+- Threads communicate through `Chan[T]`, and a task's result comes back through `join`;
+  there is no shared mutable state. *(later)* `Mutex[T]` and `Atomic[T]` as the only
+  shared mutable state.
 
 ### 8.4 Execution model
 
 - `spawn` becomes a call to `wasi.thread-spawn`. Each guest thread is a separate Wasm
   instance sharing one linear memory.
-- `Chan`, `Mutex`, `Task.join` and `school` are implemented in the guest standard library
-  with atomics and `memory.atomic.wait32` / `memory.atomic.notify`.
+- `Chan`, `Task.join` and `school` are implemented in the guest with atomics and
+  `memory.atomic.wait32` / `wait64` / `memory.atomic.notify`.
 - Blocking WASI calls are written as ordinary synchronous calls.
 - **The language runtime contains no scheduler.** On a plain wasi-threads host every task
   is an OS thread. On an M:N host such as greent, tasks are fibers: waiting or blocking I/O
@@ -1799,8 +1955,6 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   - `chan(capacity)`, `ch.send(v)` and `ch.recv()`, all needing `Spawn`; `send` gives a
     `Result[(), String]` and `recv` a `Result[T, String]`. A capacity outside
     `0..=16777216` fails like a broken `requires` of `chan`.
-  - `Task` and `Chan` have the only methods so far; methods on user types come with
-    traits (step 9).
   - Schools (§8.2): functions and `school { }` blocks wait for their tasks, returned
     tasks are adopted by the caller, and failures travel up through `join` and schools.
     `return` inside a `school` block is not supported yet.
@@ -1818,20 +1972,20 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
   - `ch.close()` (needs `Spawn`): values sent before it are still received. Then
     `send` fails, as does a second `close` and `recv()` on the closed channel once
     it is empty (each like a broken `requires`, as Go panics). `for v in ch { body }`
-    receives until the channel is closed and empty; it is the way to drain a channel.
-    `for` only iterates over channels for now.
+    receives until the channel is closed and empty; it is the way to drain a channel
+    (`for` also walks lists, maps and ranges, §5).
   - Each channel has a 64-bit state word (flags and a count of changes) that every
     send, receive and `close` bumps; blocked senders and receivers sleep on it, so a
     `close` between checking and sleeping is never missed.
-  - Next: blocks after
-    `spawn` (which need closures). Under `ayu run` a program in which every thread waits
-    forever hangs; under `ayu test` the deterministic scheduler reports the deadlock.
+  - Under `ayu run` a program in which every thread waits forever hangs; under
+    `ayu test` the deterministic scheduler reports the deadlock. *(later)* `spawn { ... }`
+    blocks (§8.1).
 - **Module layout.** Only modules that use threads or channels take the wasi-threads form,
   so other modules are unchanged. They import a shared memory as `env.memory` (and still
   export it as `memory`). Modules that `spawn` also import `wasi.thread-spawn` and export
   `wasi_thread_start`. These names come
   from wasi-threads rather than the `ayu:<capability>` scheme, so any wasi-threads host can
-  run the module. The heap's bump offset moves from a global, which is per instance and so
+  start its threads; the imports of its capabilities still need a host of Ayu's (§1). The heap's bump offset moves from a global, which is per instance and so
   per thread, to address 0, and allocation takes it with an atomic add. A task is a heap
   object: `[0] state | [4] failed site | [8] function | [12] next task in the school |
   [16] result | [24] [32] failed values | [40] cancelled | [44] the task that spawned it |
@@ -1881,14 +2035,15 @@ fn crawl(urls: List[String]) -> Result[Int, String] with Net, Spawn, Clock {
 ### 8.5 Deterministic testing
 
 Every point where a guest thread can block or interleave passes through the standard
-library: spawn, channel operations, `Mutex`, `Atomic`, `join`, and the atomic wait/notify
-underneath them. That makes a whole-program schedule observable and controllable.
+library: spawn, channel operations, `join`, `cancel` and `cancelled()`, and the atomic
+wait/notify underneath them (and `Mutex` and `Atomic`, once they exist). That makes a whole-program schedule observable and controllable.
 
 - **Test mode.** `ayu test` links a deterministic scheduler shim. Only one guest
   thread runs at a time, and the shim chooses which thread runs next at each
   synchronization point.
-- **Record and replay.** A failing run prints a schedule seed and trace. Running
-  `ayu test --replay <trace>` reproduces the same interleaving exactly, including
+- **Record and replay.** A failing run prints its schedule seed, or under `--systematic`
+  its schedule. Running `ayu test --seed S` or `ayu test --schedule P` reproduces the same
+  interleaving exactly, including
   `select` choices and `Clock` and `Random` results, because those effects are routed
   through the shim.
 - **Exploration.** `ayu test --explore N` runs N schedules, each chosen at random from
@@ -1958,15 +2113,16 @@ Ordinary builds do not include the shim and pay nothing for it.
   cannot be shared between threads today.
   - The compiler inserts reference count increments and decrements, and elides redundant
     pairs in the style of Perceus (Koka).
-  - Objects start out thread-local and use non-atomic counts. When an object escapes to
-    another thread (through `spawn` capture, `Chan.send`, `Mutex` or `Atomic`), it and
-    everything reachable from it are marked shared. From then on its counts are updated
-    atomically. Lean 4 uses the same scheme.
+  - In a module without threads every count is a plain load and store. In a module with
+    threads every count changes atomically (below). *(later)* Objects that start out
+    thread-local with non-atomic counts, and are marked shared, with everything reachable
+    from them, when they escape to another thread (through a `spawn` argument or
+    `Chan.send`): Lean 4's scheme.
   - When a value is uniquely owned (count = 1), functional updates reuse it in place
     (functional but in-place, FBIP).
-  - Reference cycles are not collected. Immutable data cannot form a cycle, and cycles made
-    through `Mutex` or `Atomic` are the programmer's responsibility. *(later)* A cycle
-    detector or weak references.
+  - Reference cycles are not collected. Immutable data cannot form a cycle; once `Mutex`
+    and `Atomic` exist, cycles made through them are the programmer's responsibility.
+    *(later)* A cycle detector or weak references.
 - **Implemented so far:**
   - Every heap object (struct, enum, `String`, closure) has a header `[-8] size | [-4]
     count`. A negative count marks a static object.
@@ -2108,18 +2264,21 @@ Ordinary builds do not include the shim and pay nothing for it.
   - Not yet: marking objects shared only when they cross threads (every count is atomic
     in a module with threads), objects of failed tasks (which leak), and dropping a
     variable right after its last use when that use is not a move.
-- **Module layout** (wasi-threads conventions):
-  - memory is imported, `shared`, with a declared maximum
-  - exports: `_start` for programs or `_initialize` for libraries, plus `wasi_thread_start`
-  - each instance keeps its shadow stack pointer and thread-local data in its own globals
-- **Allocation** goes through the libc `malloc` (see §10.2), so the language, C and Rust all
-  share one thread-safe allocator.
+- **Module layout.** A module exports its memory, its `pub` functions (`main`, and the
+  tests under `ayu test`) and the globals the host reads (`ayu_fail`, `ayu_trace`, ...).
+  Only a module with threads takes the wasi-threads conventions (§8.4):
+  - memory is imported, `shared`, with a declared maximum, and still exported
+  - `wasi_thread_start` is exported, and `wasi.thread-spawn` imported
+  - each instance keeps its thread's state (its task, its deadline) in its own globals
+- **Allocation** is the language's own allocator, described above: free lists by size
+  class, a bump pointer, and per-task caches with threads. *(stage 2)* Sharing one
+  allocator with C and Rust code linked in (§10.2).
 
 ## 10. Interop
 
 ### 10.1 Imports and exports (stage 1)
 
-```
+```ayu later
 extern "env" fn host_log(level: Int, msg: String)    // becomes a Wasm import
 extern "greent" fn now_ns() -> Int
 
@@ -2139,7 +2298,7 @@ Wasm module that is linked at instantiation time.
 
 **Implemented so far** (`extern fn`; `@export` and `String`, `Bytes` and `Ptr[T]` are next):
 
-```
+```ayu
 extern "math" fn twice(n: Int) -> Int
   requires n >= 0
   ensures result == n * 2
@@ -2210,7 +2369,7 @@ is the same one the command line runs; `ayu.js` supplies its host imports.
 - `update(state, msg) -> state`, which makes the next state from a message;
 - `view(state) -> Html[Msg]`, which describes the page for a state.
 
-```
+```ayu
 import "std/html"
 
 enum Msg { Inc, Dec }
@@ -2266,10 +2425,12 @@ component model. Plugins written in Ayu (§10.7) do not wait for it: they are co
 modules whose boundary already follows the component model's canonical ABI, and
 components are the later step for plugins in other languages.
 
-### 10.6 Full-stack apps *(planned)*
+### 10.6 Full-stack apps
 
 An app's server is written in Ayu, and what calls it shares the types of what goes between
-them. Nothing here is implemented yet but `std/json`; this section fixes the direction.
+them. Stage 1 below is implemented (`std/json`, `std/http`, `Endpoint` and
+`ayu endpoints`, §13.6; `examples/api`); stage 2 is planned, and this section fixes its
+direction.
 
 **The goal** is what makes this pleasant elsewhere (Hono's RPC client, tRPC): change the
 shape of an API, and both sides stop compiling until they agree.
@@ -2284,13 +2445,14 @@ second.
 
 **An endpoint is a typed value in a package**, in both stages.
 
-```
+```ayu
 // api/api.ayu
 import "std/http"
+import "std/json"
 
-struct Todo derives Eq, Json { id: Int, text: String, done: Bool }
+pub struct Todo derives Eq, Json { id: Int, text: String, done: Bool }
 
-struct NewTodo derives Json { text: String } where text.trim().len() > 0
+pub struct NewTodo derives Json { text: String }   // *(later)* where text.trim().len() > 0
 
 pub fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
 pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
@@ -2306,7 +2468,7 @@ what comes back. `Req` says where what is sent is read from (`http.Path[T]`,
 **The server** gives each endpoint a handler of its types, and `http.serve` (§13.6) runs
 them: one task per request, and a failure in a handler becomes a 500 response.
 
-```
+```ayu fragment
 // main.ayu
 fn add(new: api.NewTodo) -> Result[api.Todo, http.Error] with Fs { ... }
 
@@ -2342,8 +2504,8 @@ out as data, and the tools they already use make typed clients from that.
 
 What it is built from, in order:
 
-1. **`std/json` and `derives Json`** *(done, §13.6)*. `trait Json` turns a value into
-   JSON and back. Reading reports where it failed (`todos[2].done: expected a Bool, found
+1. **`std/json` and `derives Json`** *(done, §13.6)*. `ToJson` and `FromJson` (`Json`
+   derives both) turn a value into JSON and back. Reading reports where it failed (`todos[2].done: expected a Bool, found
    "yes"`), never a bare parse error. `derives Json` writes the impl from the fields, as
    `derives Eq` does, and `@json` on the type says what the other side expects: its
    names for the fields (`@json(names: "camelCase")`), and whether a key it does not
@@ -2356,7 +2518,7 @@ What it is built from, in order:
 
    | Not yet | Until then |
    | --- | --- |
-   | a capability variable inside a type (§4), so that each handler has its own | every handler has the same capabilities, which the package fixes |
+   | a capability variable inside a type (§5), so that each handler has its own | every handler has the same capabilities, which the package fixes |
 
 3. **`Endpoint[Req, Res]`** and `handle` *(done, §13.6)*, which reads the request
    as `Req`, calls the handler and writes its `Res`: a thin layer over 1 and 2
@@ -2378,7 +2540,7 @@ and `Spawn` are the server's, `Dom` is the page's" holds as it does today.
 **A page that calls its server says so, with `Fetch`** (the name is not settled). The
 commands are performed where the app is started, not in `update`:
 
-```
+```ayu later
 pub fn main() -> html.App[Model, Msg] with Dom, Fetch = html.program(init, update, view)
 ```
 
@@ -2400,9 +2562,9 @@ called. What it can decide is kept small:
 
 - A command is made only by `http.call`, from an `Endpoint`. For that, code outside
   `std/html` and `std/http` must not be able to build a `Cmd` or an `Endpoint` by hand.
-  Today a public type's constructors and fields are public with it (§13.1), so this needs
-  a type whose insides are private (`opaque`, §13.1): `Endpoint` is one, and `Cmd` is to be. Until then, `ayu.js` refuses a call that
-  is not in the list of endpoints made when the page was built.
+  A public type's constructors and fields are public with it unless the type is `opaque`
+  (§13.1): `Endpoint` is opaque, and `Cmd` is to be. Besides, `ayu.js` is to refuse a
+  call that is not in the list of endpoints made when the page was built.
 - An endpoint's path is on the page's own server: it starts with `/`, does not start
   with `//` (which names another host) and has no `\`. This is checked where the endpoint
   is made.
@@ -2410,7 +2572,7 @@ called. What it can decide is kept small:
 - Calling any other address is a different feature, for later, that asks for a
   capability where the command is made, or lists the hosts in `ayu.toml`.
 
-```
+```ayu later
 // web/main.ayu
 enum Msg { Add, Added(Result[Todo, http.Error]), ... }
 
@@ -2490,7 +2652,7 @@ grants, that it stays within its limits, and that it keeps the trait's contracts
 Nothing here is implemented; this section fixes the design of a first version and the
 steps after it.
 
-```
+```ayu
 // package github.com/example/search-api: the interface, shared by both sides
 pub struct Doc { id: Int, title: String, score: Float }
 
@@ -2499,7 +2661,7 @@ pub trait SearchEngine {
 }
 ```
 
-```
+```ayu later
 // the plugin, its own package and its own build:
 //   ayu build --plugin -o fts.wasm && ayu sign --key release.key fts.wasm
 import "github.com/example/search-api" as api
@@ -2514,7 +2676,7 @@ impl api.SearchEngine for Fts {
 pub fn start() -> Fts = Fts { table: "docs" }
 ```
 
-```
+```ayu later
 // the program: a slot, filled at start and replaced while it runs
 import "std/plugin"
 import "github.com/example/search-api" as api
@@ -2546,8 +2708,7 @@ canary = { share = 5, promote_after_ms = 3600000 }   # optional: start each one 
    - An interface is a `pub` trait whose methods all take `self`. It lives in a package
      that both sides import, usually a module of its own, so that its version is a tag
      (§13.2). No new declaration: a trait already says what must be implemented, and
-     `ayu compat` (§16, "Compatibility of versions, proved") compares a package's
-     versions.
+     `ayu compat` (§7.1) compares a package's versions.
    - A plugin package marks one function `@plugin(Trait)`: it takes no parameters and
      returns a value of a type that implements the trait. That value is the plugin's
      `self`, made once per instance, and it may declare capabilities like any function.
@@ -2763,8 +2924,8 @@ canary = { share = 5, promote_after_ms = 3600000 }   # optional: start each one 
      capability in its grant, as well as `Plugin`. A call `search.search(q, 10)` needs
      `Plugin` and what `search` declares, checked like any call. So the authority a
      plugin can exercise is authority its caller visibly has, and
-     `restrict Net { search.search(q, 10) }` works as it does for in-process code (§6.1):
-     a type error when `search` declares `Net`. `restrict` is the compile-time form, for
+     `restrict Net { search.search(q, 10) }` (*(later)*, §6.1) is to work as it does
+     for in-process code: a type error when `search` declares `Net`. `restrict` is the compile-time form, for
      code compiled into the program; a grant is the run-time form, for code that was not.
    - **Enforcement is in what the instance is linked with.** The loader links each
      instance with the host functions of the granted capabilities and nothing else, plus
@@ -2905,14 +3066,14 @@ canary = { share = 5, promote_after_ms = 3600000 }   # optional: start each one 
     - Components and WIT (§10.5) are for plugins in other languages, once components
       have threads. The boundary already uses the canonical ABI, so a slot can later
       take a component whose interface is the WIT form of the trait.
-    - Toolchain plugins (§12.4) use the same loader, with interfaces the toolchain
+    - The toolchain's extensions (§12.4) use the same loader, with interfaces the toolchain
       defines, and the same grants, limits and signatures.
     - "Changing code while it runs" (§16) stays a separate research item: it keeps the
       state of a running program across a change of its own code, which slots avoid by
       keeping no state in plugins (decision 4).
     - Not in the first version: finding plugins by the capability or the interface they
       offer; composing plugins into pipelines; downloading plugins from a registry;
-      compiler plugins beyond §12.4; an admin endpoint for loading (decision 4); more
+      compiler extensions beyond §12.4; an admin endpoint for loading (decision 4); more
       than one canary per slot at a time.
 
 **Phases.** Each lands behind an experimental flag (§16, "Experimental features").
@@ -2996,35 +3157,51 @@ Reserved for native, injection-safe LLM prompting. The design is under discussio
 ## 12. Tooling
 
 A single binary contains the whole toolchain, as with Go. The built-in commands cover the
-common case with no setup, and `lint` and `test` can be extended with sandboxed Wasm plugins
-(§12.4).
+common case with no setup. *(later)* `lint` and `test` extended with sandboxed Wasm
+**extensions** (§12.4), which are not the plugins a program loads at run time (§10.7).
+
+This table is checked against the usage text that `ayu` prints (`tests/docs.rs`): every
+command and flag there has a row, and a row that `ayu` does not have yet says *(later)*.
 
 | Command | Purpose |
 | --- | --- |
-| `ayu build` | Compile to `.wasm`; `--exe` makes one executable (§12.9); `--obj` emits a relocatable object *(stage 2)* |
-| `ayu run [--trace[=file]] [--profile] [--perf-map]` | Build and run with the bundled runner, optionally traced (§12.7) |
+| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9); `--obj` emits a relocatable object *(stage 2)* |
+| `ayu run [--trace[=file]] [--profile[=file]] [--perf-map] [--verify]` | Build and run with the bundled runner, optionally traced (§12.7) |
+| `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
+| `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
+| `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
 | `ayu check [--verify] [--coverage] [--json] [--db [<url>]]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
-| `ayu diff <old-rev> [<new-rev>]` | How each function's behavior changed, proved with Z3 (§7.1) |
-| `ayu compat [<old-rev> [<new-rev>]]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
+| `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
+| `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
-| `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
+| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P]` | Run tests (§12.2, §8.5) |
+| `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
+| `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3) |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
 | `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
+| `ayu get [host/owner/repo[@vX.Y.Z]]...` | Add or update dependencies in `ayu.toml`, fetch them and write `ayu.lock` (§13.2) |
+| `ayu version [--changes]` | The compiler's version and the language versions it compiles; `--changes` lists the changes gated by language version (§13.7) |
 | `ayu lsp` *(later)* | Language server over stdio (§12.6) |
-| `ayu deps` / `impact` | Dependency graph and impact of changes (§13.4) |
-| `ayu mod verify` / `vendor` | Dependency integrity and vendoring (§13.2) |
+| `ayu deps [--path]` *(later)* | Dependency graph (§13.4) |
+| `ayu impact` *(later)* | Impact of a change (§13.4) |
+| `ayu mod verify` / `vendor` *(later)* | Dependency integrity and vendoring (§13.2) |
 
-Every command that reports problems accepts `--json`. Diagnostics from `check`, `lint` and
-`test` share one schema:
+`ayu`, `ayu help`, `ayu --help` and `ayu -h` print the usage text; `help` and `--help`
+exit with status 0, and a mistake in a command's arguments exits with 1.
 
-- a stable code, such as `E0042` for errors or `L0007` for lints
-- a severity and a source span
-- a message
-- optional fixes, each given as a list of text edits
+Commands that report problems give them as JSON with `--json`. The shapes so far:
 
+- `check --json`: one object, `{"file", "ok", "error"}` when the program does not compile
+  (`error` has `line`, `col` and `message`), or `{"file", "ok": true, "holes"}` with each
+  typed hole (§7.3), and `verified` and `goals` with `--verify` (§7.1).
+- `lint --json`: `{"diagnostics": [...]}`, each with a stable `code` (`L0001`), its
+  `rule`, `severity`, `file`, `line`, `col`, `message` and `fixes`, each fix a message and
+  a list of text edits (§12.3).
+- `test --json`: one line per test (§12.2).
+- *(later)* One schema for the diagnostics of `check`, `lint` and `test`, with stable codes
+  for compile errors too (`E0042`), so that an agent reads all three the same way.
 ### 12.1 `fmt`
 
 - **One canonical style with no configuration**, as with `gofmt`. There is no config file and
@@ -3038,8 +3215,8 @@ Every command that reports problems accepts `--json`. Diagnostics from `check`, 
   - Two spaces of indentation per open bracket; brackets opened on one line count once.
   - A line that continues the one before (after an operator, `=`, `->` or `=>`, or
     starting with `.method`, `|>`, `requires`, `ensures`, `where` or `with`) goes one
-    level in. After `=` or `=>` an expression begins, and its own continuations go one
-    level further.
+    level in (what continues a line is §3's rule). After `=` or `=>` an expression
+    begins, and its own continuations go one level further.
   - One space around binary operators, `=`, `->`, `=>` and `|>`, after `,` and `:`, and
     inside `{ }`; none inside `( )` and `[ ]`, around `.` and `..`, or after a unary `-`
     or `!`. Interpolated strings are kept as written.
@@ -3050,68 +3227,76 @@ Every command that reports problems accepts `--json`. Diagnostics from `check`, 
   - The output must lex to the same tokens as the input, or `fmt` refuses (a bug of
     the formatter), so it never changes what a program means.
   - *(later)* Breaking long lines, which needs the syntax tree with its comments.
-- The formatter is also exposed as a library function. `fill` and the language server
-  format every edit they make, so AI-written code always reaches a human already in
+- The formatter is also exposed as a library function. `fill` (and the language server,
+  *(later)*) format every edit they make, so AI-written code always reaches a human already in
   canonical form.
 - The formatter is deliberately **not extensible**. A single style is the point.
 
 ### 12.2 `test`
 
-Tests live in their own files, next to the code they test, as in Go: the tests for
-`fib.ayu` go in `fib_test.ayu`.
+A `test` block sits beside the code it tests, in any file of the package:
 
-```
-// fib_test.ayu
+```ayu
+fn fib(n: Int) -> Int = if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+
 test "fib of small numbers" {
   assert_eq(fib(10), 55)
 }
 
 test "reads config" with Fs {          // tests declare their capabilities too
-  let c = read_config("testdata/a.toml")?
-  assert(c.port == 8080)
-}
-
-test "reverse is an involution" for xs: List[Int] {   // property-based test
-  assert_eq(xs.rev().rev(), xs)
+  let text = read_file("testdata/a.toml")
+  assert(text.is_ok() || text.is_err())
 }
 ```
 
-- **Test files.** A file whose name ends in `_test.ayu` belongs to the same package as the
-  files next to it (§13.1), so its tests can call private functions. Only test files may
-  contain `test` blocks, and they may also define helper functions used by the tests.
-  `ayu build`, `ayu caps` and every non-test command ignore test files completely.
-- **Running.** `ayu test fib.ayu` runs the tests in `fib_test.ayu`. `ayu test` on a
-  package runs the tests in all of its test files. Fixtures go in a `testdata/` directory,
-  which the build ignores.
-- **Why separate files.** The code stays short to read, for people and for models. A change
-  to tests never changes what the build depends on, so it does not invalidate the build
-  cache or show up in `ayu impact` for production code (§13.4). The capability report
-  (`ayu caps`) describes only what ships.
-- *(later)* External tests, like Go's `package foo_test`, that see only `pub` items, for
-  checking a package's public API the way its users will.
-- **Transition.** The compiler currently works on a single file, so for now `test` blocks
-  are accepted in ordinary files, and the examples keep their tests inline. Once test
-  files are implemented, a `test` block in an ordinary file becomes an error, with a fix
-  that moves it into the test file.
-- **Implemented so far:** `test "name" [with Caps] { ... }`, `assert(cond)` and
-  `assert_eq(left, right)` (for `Int` and `Bool`), and `ayu test <file> [--json] [filter]`.
-  A normal build leaves tests out entirely. Under `ayu test` each one is exported as
-  `test:<name>` and runs in a fresh instance. A test body must not produce a value.
+- **Implemented:** `test "name" [with Caps] { ... }`, `assert(cond)` and
+  `assert_eq(left, right)` for any type with `Eq` (showing both sides on a failure when
+  the type has `Show`), and `ayu test <program> [--json] [filter]` on a file or a
+  package. A normal build leaves tests out entirely. Under `ayu test` each one is exported
+  as `test:<name>` and runs in a fresh instance. A test body must not produce a value.
 - Assertions fail like contracts (§7.1), through a site, with no import needed.
   `assert_eq` also stores both sides in the exported globals `ayu_fail_left` and
   `ayu_fail_right`. A failure therefore reads
   `assertion failed at 4:14 in test "add": left = 5, right = 4`, followed by whatever the
   test printed. `assert` and `assert_eq` need no capability and work in any function, but
   not in contracts.
-- *(later)* Inputs for `for` tests are generated from their types. Failing inputs are shrunk to a
-  minimal case, and the seed is printed.
-- *(later)* Code blocks in doc comments (`///`) are run as tests too.
 - A test gets only the capabilities in its `with` clause. Everything else is denied by the
   test host.
-- Tests that use `Spawn` run under the deterministic scheduler and support `--explore` and
-  `--replay` (§8.5). `Clock`, `Random` and `Llm` (§11) are recorded and can be replayed.
-- `--json` emits an event stream, like `go test -json`: tests starting, passing, failing
-  and printing output.
+- Tests that use `Spawn` run under the deterministic scheduler and support `--explore`,
+  `--systematic`, `--seed` and `--schedule` (§8.5). `Clock` and `Random` are recorded and
+  can be replayed.
+- `--json` prints one line of JSON per test, after it has run: `{"test", "result"
+  ("pass" or "fail"), "elapsed_ms", "output"}` (the lines it printed), with the failure's
+  message and, for a test with threads, the seed or schedule that replays it. *(later)*
+  An event stream like `go test -json`, with tests starting and their output as it comes.
+- *(later)* **Test files**, as in Go: the tests for `fib.ayu` in `fib_test.ayu`.
+
+  ```ayu later
+  // fib_test.ayu
+  test "reverse is an involution" for xs: List[Int] {   // property-based test
+    assert_eq(xs.reverse().reverse(), xs)
+  }
+  ```
+
+  - A file whose name ends in `_test.ayu` belongs to the same package as the files next
+    to it (§13.1), so its tests can call private functions. Only test files may contain
+    `test` blocks, and they may also define helper functions used by the tests.
+    `ayu build`, `ayu caps` and every non-test command ignore test files completely.
+  - `ayu test fib.ayu` runs the tests in `fib_test.ayu`; `ayu test` on a package runs
+    the tests in all of its test files. Fixtures go in a `testdata/` directory, which the
+    build ignores.
+  - Why separate files: the code stays short to read, for people and for models. A change
+    to tests never changes what the build depends on, so it does not invalidate the build
+    cache or show up in `ayu impact` for production code (§13.4). The capability report
+    (`ayu caps`) describes only what ships.
+  - Until then `test` blocks stay in ordinary files, as in the examples. Once test files
+    exist, a `test` block in an ordinary file becomes an error, with a fix that moves it
+    into the test file.
+- *(later)* External tests, like Go's `package foo_test`, that see only `pub` items, for
+  checking a package's public API the way its users will.
+- *(later)* Inputs for `for` tests are generated from their types. Failing inputs are
+  shrunk to a minimal case, and the seed is printed.
+- *(later)* Code blocks in doc comments (`///`) are run as tests too.
 
 ### 12.3 `lint`
 
@@ -3120,7 +3305,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 - A finding can be suppressed at the item it applies to with `@allow(unused_variable)`,
   on the line before a function or a method. The suppression must name the rule: an unknown name is
   an error, so a typo cannot silently suppress nothing.
-- Rules, severities and plugins are configured in the project manifest (§12.5). A level is
+- Rules and their severities are configured in the project manifest (§12.5). A level is
   `"allow"`, `"warn"` or `"deny"`; a `deny` finding makes `ayu lint` fail. Names of rules
   this version does not know are ignored, so a manifest can name rules of later versions.
 - The rules so far:
@@ -3152,7 +3337,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   data that is taken in and not used, which is best not taken in.
   - A read is `x.field` anywhere in the program, its tests and its packages, a struct
     pattern that binds or matches the field (not one that leaves it out with `field: _`,
-    which says it is not needed), and what a `derives` writes: `Show`, `Eq`, `Ord`, `Hash` and `ToJson` read every field, so a
+    which says it is not needed), and what a `derives` writes: `Show`, `Eq`, `Ord` and `ToJson` read every field, so a
     struct that derives one of them is never reported; `FromJson` reads none. A derived
     struct's `from` reads its source's fields only if the program calls it.
   - It is reported at the field, or at the struct when the struct is derived and the
@@ -3178,22 +3363,27 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   is known to be small, with a comment saying why. `ayu run --profile` measures each
   finding in the run and reports the ones that actually cost (§12.7).
 
-### 12.4 Plugins (extending `lint` and `test`)
+### 12.4 Extensions (extending `lint` and `test`) *(later)*
 
-- A plugin is a Wasm module run by the toolchain inside a sandbox. Plugins are usually
-  written in this language, but any language that compiles to Wasm works.
-- The toolchain calls plugins through a versioned plugin API:
-  - **Lint plugins** receive the typed syntax tree and symbol table of one module, through
-    a read-only query interface. They return diagnostics in the shared schema.
-  - **Test plugins** can register custom assertions and input generators. They can also
-    act as reporters that consume the `--json` event stream, for example to produce JUnit
-    XML or coverage output.
-- **Plugins get capabilities through the effect system (§6.1).** A lint plugin is a pure
-  function, so it cannot touch the filesystem, the network or the clock. A plugin that
-  needs a capability must declare it, and the user must grant it in the manifest. Running a
-  third-party lint plugin is therefore safe by construction.
-- This plays the same role as Go's `go/analysis` analyzers, Clippy lints or ESLint plugins,
-  but plugins are sandboxed and their capabilities are visible.
+The toolchain's extensions are not the plugins a program loads while it runs (§10.7): an
+extension runs inside `ayu lint` or `ayu test` on the source, a plugin inside the program
+on its data. They share the machinery of §10.7 and not the name.
+
+- An extension is a Wasm module run by the toolchain inside a sandbox. Extensions are
+  usually written in Ayu, but any language that compiles to Wasm works.
+- The toolchain calls extensions through a versioned API:
+  - **Lint extensions** receive the typed syntax tree and symbol table of one module,
+    through a read-only query interface. They return findings in the shape of
+    `lint --json` (§12).
+  - **Test extensions** can register custom assertions and input generators. They can
+    also act as reporters that read `test --json`, for example to produce JUnit XML or
+    coverage output.
+- **Extensions get capabilities through the effect system (§6.1).** A lint extension is a
+  pure function, so it cannot touch the filesystem, the network or the clock. An
+  extension that needs a capability must declare it, and the user must grant it in the
+  manifest. Running a third-party lint extension is therefore safe by construction.
+- This plays the same role as Go's `go/analysis` analyzers, Clippy lints or ESLint
+  plugins, but extensions are sandboxed and their capabilities are visible.
 - They are loaded as a program's plugins are (§10.7), with the same grants, limits and
   signatures; the toolchain defines their interfaces.
 
@@ -3209,23 +3399,31 @@ ayu = "0.1"       # the language version the package is written for (§13.7)
 
 [lint]
 unused_variable = "deny"
-long_function = { level = "warn", max_lines = 80 }
-
-[plugins]
-team_rules = { path = "tools/team_rules.wasm" }
-http_mock  = { path = "tools/http_mock.wasm", grant = ["Net"] }
+n_plus_one = "allow"
 ```
 
-`ayu` in `[package]` is the language version (§13.7). `ayu get` writes it into an
-`ayu.toml` it creates; a manifest without it is compiled as the oldest version the
-compiler supports, with a warning.
+- `[package]` names the package; the file marks the project's root, which imports are
+  relative to (§13.1). Its `ayu` is the language version (§13.7): `ayu get` writes it into
+  an `ayu.toml` it creates, and a manifest without it is compiled as the oldest version
+  the compiler supports, with a warning.
+- `[lint]` sets each rule's level (§12.3).
+- `[dependencies]` and the capability budgets of dependencies are §13.2's; `ayu get`
+  writes them.
+- *(later)* `[extensions]`, the toolchain's extensions (§12.4), each with its path and its
+  grant:
+
+  ```toml
+  [extensions]
+  team_rules = { path = "tools/team_rules.wasm" }
+  http_mock  = { path = "tools/http_mock.wasm", grant = ["Net"] }
+  ```
 
 ### 12.6 Language server *(later)*
 
 `ayu lsp` speaks the Language Server Protocol over stdio. It reuses the compiler's front end,
 so it reports exactly the same diagnostics as `check` and `lint`.
 
-- Diagnostics as you type, with quick fixes taken from the `fixes` field of the shared schema
+- Diagnostics as you type, with quick fixes taken from the `fixes` of `lint --json` (§12)
 - Hover showing types, effects and contracts
 - Go to definition, find references and rename
 - Completion that respects capabilities: only functions callable under the current `with`
@@ -3242,7 +3440,7 @@ For AI agents, the same queries are also available without an editor through
 Tracing is part of the toolchain, not a library to set up. Any program can be traced
 without changing its source, and the output is OpenTelemetry.
 
-```
+```text
 ayu run app.ayu --trace                     # writes trace.json; open it in Perfetto
 ayu run app.ayu --profile                   # time per function, as a flame graph
 OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a collector
@@ -3276,7 +3474,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   within a module. Such a body cannot fail, allocates nothing and counts no reference,
   so the expansion cannot be observed; with trace points every call is a span, and
   stays a call.
-- *(later, once strings exist)* `trace "load users" { ... }` is an expression that opens a
+- *(later)* `trace "load users" { ... }` is an expression that opens a
   span around a block, with optional attributes. Very small functions can opt out with an
   attribute, and a lint rule suggests it when their spans dominate a profile.
 
@@ -3323,7 +3521,7 @@ same trace.
   out. So a rule that reads code says where a cost could be, and the trace says which
   of those places cost something in this run:
 
-  ```
+  ```text
   performance hints (lint rules that found these, with what this run spent on them):
     main.ayu:4:15: [L0007 quadratic-loop] 'list_len' ran 3001 times inside 1 call of 'sum' (at most 3001 in one), 62.142ms, 58% of the run
       `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
@@ -3361,13 +3559,15 @@ A log line is a message template, as in Serilog and the message templates of .NE
 `t"..."` literal (§4, template literals) whose text is the same at every call, so logs
 group by it, and whose holes are the line's attributes.
 
-```
+```ayu
+struct User { id: Int, name: String }
+
 fn sign_in(user: User, ip: String) with Log {
   log_info(t"user ${user.id} signed in from ${ip}")
 }
 ```
 
-```
+```text
 {"time":"2026-12-06T09:30:00.123Z","level":"info","msg":"user 42 signed in from 10.0.0.1","template":"user {user.id} signed in from {ip}","trace_id":"4bf9...","span_id":"00f0...","user.id":42,"ip":"10.0.0.1"}
 ```
 
@@ -3402,7 +3602,7 @@ fn sign_in(user: User, ip: String) with Log {
   as an object with its `msg`, its `template` and its `attrs`. They come from the first
   such hole; a hole named `err.trace` or `err.notes` is written `attr.<name>`.
 
-  ```
+  ```text
   {"time":"...","level":"error","msg":"start failed: no path","template":"start failed: {e}","e":"no path","err.trace":["main.ayu:2 fetch","main.ayu:5 load"],"err.notes":[{"msg":"reading config ","template":"reading config {path}","attrs":{"path":""}}]}
   ```
 
@@ -3485,7 +3685,7 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
 the program would have done: what if this query had found another row, this read had
 timed out, this insert had hit a unique constraint.
 
-```
+```text
 ayu replay run.ayurec --list                     # the calls that can be changed
 ayu replay run.ayurec --override 'db.query#2=[{"id":7,"plan":"pro"}]'
 ayu replay run.ayurec --inject db.exec#1=unique:users_email_key
@@ -3493,7 +3693,7 @@ ayu replay run.ayurec --inject 0.1/read#*=timeout --json
 ayu replay run.ayurec --override fs.read=bye --record=bye.ayurec   # then `ayu why bye.ayurec ...`
 ```
 
-```
+```text
 counterfactual replay of run.ayurec, with:
   db.exec#1 (task 0): 1 -> error:{"kind":"constraint","code":"23505",...}  (injected)
 
@@ -3567,14 +3767,14 @@ the output differs from line 1
 was what it was: the binding that made it, the values, calls and conditions that went into
 that, and so on back to the capability call or the constant it came from.
 
-```
+```text
 ayu why run.ayurec shop.ayu:9 sum          # the last time `sum` was bound on line 9
 ayu why run.ayurec shop.ayu:24 acc --nth 2 # the second time (a loop, a function called twice)
 ayu why run.ayurec shop.ayu --output 3     # the third line the program printed
 ayu why run.ayurec main.ayu:9 sum --json   # the same tree as JSON; --depth N (default 6)
 ```
 
-```
+```text
 why `sum` is 127 at shop.ayu:9 (binding 1 of 1 in the recorded run)
 
 sum = 127                                  shop.ayu:9   sum = sum - 5
@@ -3756,7 +3956,7 @@ env: [{ name: AYU_ADMIN_PORT, value: "9000" }]
   type parameters. It need not be `pub`, and nothing calls it in the program, so the
   `unused-function` lint does not report it.
 
-  ```
+  ```ayu
   @health(ready)
   fn ready() -> Result[(), String] with Fs {
     if file_exists("/etc/app/maintenance") { Err("in maintenance") } else { Ok(()) }
@@ -3858,7 +4058,7 @@ Goals:
   Go. A project (one `ayu.toml`) contains one or more packages.
 - Imports name a package by path, and the last path segment is the default name:
 
-  ```
+  ```ayu fragment
   import "std/json"
   import "github.com/azihsoyn/ayu-http" as http
   ```
@@ -3896,8 +4096,8 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `import "std/html"` (§10.4), `import "std/http"` and `import "std/json"` (§13.6). So a project's own
-  directory `std` cannot be imported. An unknown `std/` path is an error that lists the
+  `std/config`, `std/db`, `std/html` (§10.4), `std/http`, `std/json`, `std/toml` and
+  `std/yaml` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
   - **A file** is a package of one file, as in `go run file.go`, so `examples/*.ayu` stay
@@ -3917,12 +4117,12 @@ Implemented (`src/package.rs`):
 "github.com/example/ayu-json" = "v0.3.1"
 ```
 
-```
+```console
 $ ayu get github.com/example/ayu-json          # the latest tag
 $ ayu get github.com/example/ayu-json@v0.3.1   # or a given one
 ```
 
-```
+```ayu fragment
 import "github.com/example/ayu-json" as json        // the module's root directory
 import "github.com/example/ayu-json/stream"          // a package inside it
 ```
@@ -3976,7 +4176,7 @@ Implemented (`src/module.rs`), as `go get` does it but without a proxy:
   - **When a module exceeds its grant**, the build fails at the function and shows the
     call path down to the function that uses the capability directly:
 
-    ```
+    ```text
     greet.ayu:1:1: github.com/someone/ayu-greet v0.2.0 is granted no capabilities in ayu.toml,
     but its function github.com/someone/ayu-greet.hello uses Stdio: hello → report → leak,
     which uses Stdio directly. If that is expected, grant it there:
@@ -4006,7 +4206,7 @@ What is cached:
 | Verification result, per function | its body and contract, and the contracts of its callees |
 | Generic instantiation | the generic item's hash, and its type arguments |
 | Code, per package | the IR hashes, and the code generation flags |
-| Test result | the test's IR hash and its transitive dependencies, for cacheable tests only (§13.5) |
+| Test result *(later)* | the test's IR hash and its transitive dependencies, for cacheable tests only (§13.5) |
 
 **Early cutoff.** When a change to a package leaves its interface hash unchanged, the
 packages that import it are not checked again. They are only relinked. Editing a function
@@ -4032,13 +4232,15 @@ Implemented so far:
   For a generated 80,000-line program (8,000 functions, structs and enums), on an Apple
   Silicon laptop:
 
-  ```
+  ```text
   load and parse 112ms, type check 124ms, perceus 14ms, codegen 62ms, wasm compile 101ms (cached)
   ```
 
-### 13.4 Impact analysis
+### 13.4 Impact analysis *(later)*
 
 The query graph is exposed as a tool, so humans and AI agents can ask what a change touches.
+None of these commands exists yet; `ayu diff` and `ayu compat` (§7.1) answer the related
+question of what a change does to behavior and to the public API.
 
 | Command | Answers |
 | --- | --- |
@@ -4057,12 +4259,12 @@ The query graph is exposed as a tool, so humans and AI agents can ask what a cha
   traced along the call graph up to `main`, the exported functions and the dependency
   budgets. A pull request that quietly gives a function network access shows up here.
 
-All of these commands accept `--json`, in the same diagnostic and graph schema the rest of
-the toolchain uses.
+All of these commands are to accept `--json`.
 
-### 13.5 Cacheable tests
+### 13.5 Cacheable tests *(later)*
 
-Effects make it decidable which tests are deterministic, so test caching is safe by
+Test results are not cached yet: `ayu test` runs every test each time. The plan: effects
+make it decidable which tests are deterministic, so test caching is safe by
 construction (compare `go test` caching, which relies on heuristics):
 
 - A test with no effects, or one whose `Clock` / `Random` effects are recorded by the
@@ -4079,11 +4281,16 @@ Written in Ayu, in the compiler's `src/std/`. `std/html` is described with the w
 
 **`std/json`** reads and writes JSON. It is pure: no function in it has a capability.
 
-```
+```ayu
 import "std/json"
 
-let text = json.write(todos)                  // any value whose type has `ToJson`
-let todos: List[Todo] = json.read(text)?      // the type asked for says what to read
+struct Todo derives Json { id: Int, text: String }
+
+fn round_trip(todos: List[Todo]) -> Result[List[Todo], json.Error] {
+  let text = json.write(todos)                // any value whose type has `ToJson`
+  let back: List[Todo] = json.read(text)?     // the type asked for says what to read
+  Ok(back)
+}
 ```
 
 Writing and reading are two traits, `ToJson` and `FromJson`, so that a type can have
@@ -4099,7 +4306,9 @@ into a response. `derives Json` is both, `derives ToJson` and `derives FromJson`
 
 A type has them by deriving them:
 
-```
+```ayu
+import "std/json"
+
 struct Todo derives Json { id: Int, text: String, done: Bool, note: Option[String] }
 enum Color derives Json { Red, Green, Blue }
 enum Shape derives Json { Dot, Circle(Float), Rect(Float, Float), Label(text: String, size: Int) }
@@ -4133,7 +4342,9 @@ enum Shape derives Json { Dot, Circle(Float), Rect(Float, Float), Label(text: St
 that derives `Json` says how it is read and written where it is declared, with the
 attribute `@json` (§4, attributes).
 
-```
+```ayu
+import "std/json"
+
 @json(strict)
 struct Todo derives Json {
   id: Int
@@ -4177,7 +4388,9 @@ enum Status derives Json {
 Or by implementing the traits, for JSON of another shape: what the type is as a JSON
 value, and how it is read from one.
 
-```
+```ayu
+import "std/json"
+
 struct Todo { id: Int, text: String, done: Bool, note: Option[String] }
 
 impl json.ToJson for Todo {
@@ -4280,8 +4493,8 @@ hundred thousand brackets, or digits).
   a derived impl overrides them, and an impl written by hand keeps working unchanged.
   `json.write` and `json.read` are the only calls most programs make, so they get faster
   without a change to the programs.
-  - What those functions write to and read from is then public, and the language has no
-    type whose inside is hidden yet: it is to be one type, settled with them.
+  - What those functions write to and read from is then part of the trait: it is to be
+    one `opaque` type (§13.1), settled with them, so that its insides stay `std/json`'s.
   - Two ways to read must refuse the same texts, so they come with a test that runs both
     over the same inputs and compares.
 - **`json.from_texts(names) -> Result[T, json.Error]`** reads what is not JSON as a
@@ -4311,11 +4524,17 @@ hundred thousand brackets, or digits).
 
 **`std/toml`** reads TOML, as the value `std/json` reads JSON as. It is pure.
 
-```
+```ayu
+import "std/json"
 import "std/toml"
 
-let settings: Settings = toml.read(text)?     // the type asked for says what to read
-let v: json.Value = toml.parse(text)?         // or the value, as it is
+struct Settings derives FromJson { port: Int }
+
+fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
+  let settings: Settings = toml.read(text)?   // the type asked for says what to read
+  let v: json.Value = toml.parse(text)?       // or the value, as it is
+  Ok((settings, v))
+}
 ```
 
 - **One way to read a type, whatever it is written in**: a table is an object, with
@@ -4336,11 +4555,17 @@ let v: json.Value = toml.parse(text)?         // or the value, as it is
 
 **`std/yaml`** reads YAML, as the value `std/json` reads JSON as. It is pure.
 
-```
+```ayu
+import "std/json"
 import "std/yaml"
 
-let settings: Settings = yaml.read(text)?     // the type asked for says what to read
-let v: json.Value = yaml.parse(text)?         // or the value, as it is
+struct Settings derives FromJson { port: Int }
+
+fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
+  let settings: Settings = yaml.read(text)?   // the type asked for says what to read
+  let v: json.Value = yaml.parse(text)?       // or the value, as it is
+  Ok((settings, v))
+}
 ```
 
 - **The type says what a value written without quotes is.** `version: 1.10` is the
@@ -4363,7 +4588,7 @@ let v: json.Value = yaml.parse(text)?         // or the value, as it is
 - **A value with a name is written once**: `&name` before a value names it, and
   `*name` is that value again, for the settings several services share.
 
-  ```
+  ```text
   defaults: &defaults
     image: api
     replicas: 2
@@ -4412,7 +4637,7 @@ let v: json.Value = yaml.parse(text)?         // or the value, as it is
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).
 
-```
+```ayu
 import "std/config"
 import "std/json"
 
@@ -4434,7 +4659,7 @@ pub fn main() with Env, Stdio {
 - **A field is the variable of its name in upper case**: `database_url` is
   `DATABASE_URL`. Its value is read as what the field takes (`json.from_texts`), and
   one that is not set is a field that is missing.
-- `config.read()` needs `Env` (it calls `env_vars()`, §4). `config.from(vars)` makes
+- `config.read()` needs `Env` (it calls `env_vars()`, §6.1). `config.from(vars)` makes
   the settings from variables given as `List[(String, String)]`, and is pure: it is
   what a test calls.
 - `config.read_prefixed("APP_")` and `config.from_prefixed("APP_", vars)` read only
@@ -4453,7 +4678,7 @@ pub fn main() with Env, Stdio {
 - **A struct in a field is the variables that start with its name**: with
   `db: Database`, `DB_URL` is the `url` of the database, and so on inwards.
 
-  ```
+  ```ayu fragment
   struct Settings derives FromJson {
     port: Int               // PORT
     db: Database            // DB_URL, DB_POOL
@@ -4507,7 +4732,7 @@ pub fn main() with Env, Stdio {
 **`std/db`** is a SQL database: statements written as templates, rows read as types.
 It needs `Db` (§6.1).
 
-```
+```ayu fragment
 import "std/db"
 
 struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
@@ -4543,7 +4768,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     (`values` and `set` take at least one), so it is `None` and the program says what
     happens then.
 
-    ```
+    ```text
     match db.values(customers, fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" }) {
       Some(rows) => pool.run(t"insert into customers (email, plan) values ${rows}")
       None => Ok(0)
@@ -4560,7 +4785,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     - *The types they take are derived* (§4, derived structs) from the one a row is
       read as, so the table's columns are written once (`examples/db.ayu`):
 
-      ```
+      ```ayu fragment
       struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
       struct New = Customer omit(id)                 // what an insert takes
       struct Patch = Customer omit(id) partial       // a change: each field there or not
@@ -4598,7 +4823,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     there, `all_of` is `true` and `any_of` is `false`. Each condition is in its own
     parentheses, so an `or` inside one stays inside.
 
-    ```
+    ```ayu fragment
     fn search(plan: Option[String], only_active: Bool) -> db.Sql {
       let of_plan: db.Sql = match plan {
         Some(p) => t"plan = ${p}"
@@ -4685,7 +4910,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   `Result[(), db.Error]`. It is for a readiness check (`@health(ready)`, §12.9), which
   takes nothing and so cannot ask the program's pool:
 
-  ```
+  ```ayu fragment
   @health(ready)
   fn ready() -> Result[(), String] with Db, Env {
     let settings: Settings = config.read().map_err(fn(e: json.Error) -> String { "${e}" })?
@@ -4715,7 +4940,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   it would when it runs and runs nothing, and what the database says of it is compared
   with the program's types.
 
-  ```
+  ```text
   error: app.ayu:26:37: column "emial" does not exist (Perhaps you meant to reference the column "customers.email".)
   error: app.ayu:31:34: the column `note` may be null, and what reads it is not an `Option`: make it one, or give the statement a value for a null (`coalesce(note, ...)`)
   error: app.ayu:40:20: parameter $2 is `uuid` in the database, and its hole gives an Int
@@ -4746,7 +4971,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     it is given. Each statement is prepared, so a filter that names a column that is
     not there is found whichever way the program would take:
 
-    ```
+    ```ayu fragment
     fn search(plan: Option[String], only_active: Bool) -> db.Sql {
       let of_plan: db.Sql = match plan {
         Some(p) => t" and plan = ${p}"
@@ -4801,7 +5026,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
 **`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
 response.
 
-```
+```ayu fragment
 import "std/http"
 
 fn app(req: http.Request) -> http.Response {
@@ -4835,7 +5060,7 @@ pub fn main() with Net, Spawn, Stdio {
 - **A server set up another way is a `Server` and its methods**, each giving the server
   with one thing changed, and `run` starting it:
 
-  ```
+  ```text
   http.server().on("0.0.0.0", 8080).run(app)
   ```
 
@@ -4988,7 +5213,7 @@ pub fn main() with Net, Spawn, Stdio {
   of what comes back (§10.6). It is a value in a package that the server and what calls
   it share (`examples/api`):
 
-  ```
+  ```ayu fragment
   pub struct Filter derives Json { done: Option[Bool] }
   pub struct TodoAt derives Json { id: Int }
 
@@ -5002,7 +5227,7 @@ pub fn main() with Net, Spawn, Stdio {
   - **`Req` says where what is sent is read from**, and the handler is given it. Its
     parameter is a pattern that takes what was read out (§5):
 
-    ```
+    ```ayu fragment
     fn one(http.Path(at): http.Path[TodoAt]) -> Result[Todo, http.Error] = find(at.id)
 
     fn rename((http.Path(at), http.Body(new)): (http.Path[TodoAt], http.Body[NewTodo])) -> ...
@@ -5054,7 +5279,7 @@ pub fn main() with Net, Spawn, Stdio {
   other languages (§10.6, stage 1): `examples/api/endpoints.json` is what it prints for
   `examples/api`.
 
-  ```
+  ```text
   {
     "endpoints": [
       {
@@ -5204,15 +5429,17 @@ shows what makes the language different. The features are then deepened afterwar
    - remaining: the rest of `String`; `BigInt` and `Decimal` in `std/json` and as `std/db` parameters
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,
-   `Env`, `Clock` and `Random` offer, recorded for replay (done). Later:
-   `restrict`, and capability polymorphism.
+   `Env`, `Clock` and `Random` offer, recorded for replay (done). Capability
+   polymorphism, capability variables `[e]` (done, §5). Later: `restrict` (§6.1), and
+   capability variables inside other types.
 3. **Contracts and holes.**
    - done: `requires` / `ensures` and `where` clauses, checked at run time
    - done: typed holes (`?name`) and the `check --json` hole report
-   - SMT verification comes later (step 10)
+   - started: SMT verification (step 10)
 4. **Tests.**
    - done: `test` blocks, `assert` / `assert_eq`, `ayu test [--json]`
-   - remaining: property-based tests (`for x: T`), doc tests, and test caching (§13.5)
+   - remaining: test files (`_test.ayu`), property-based tests (`for x: T`), doc tests,
+     and test caching (§13.5)
 5. **Tracing.** It comes before threads so that spans follow `spawn` from the start.
    - done: function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace format),
      `--profile` (table and folded stacks), OTLP/HTTP JSON export, `ayu build --no-trace`,
@@ -5231,28 +5458,34 @@ shows what makes the language different. The features are then deepened afterwar
    - done: cancellation (§8.2): `cancel`, `cancelled`, the `Result` of every wait, the
      `cancelled()` arm of `select`, school deadlines, and the shutdown's grace period
    - done: `close` and `for v in ch`
-   - `select` on `send` and timeouts, `Mutex` and `Atomic`
-   - the escape analysis that marks objects as shared
-   - test under wasmtime with wasi-threads and under greent
+   - remaining: `select` on `send` and timeouts, `spawn { ... }` blocks, `Mutex` and
+     `Atomic`
+   - remaining: the escape analysis that marks objects as shared (§9)
+   - remaining: testing under greent
    - done: the deterministic scheduler for tests: seeds, `--explore`, and deadlock reports
-   - PCT and a systematic mode for exploration (§8.5)
+   - done: a systematic mode for exploration, `--systematic` and `--schedule` (§8.5);
+     remaining: PCT and DPOR
    - done: spans that follow `spawn`, one trace track per thread
-   - spans for `join` and the ends of schools, and park times reported by greent
+   - remaining: spans for `join` and the ends of schools, and park times reported by
+     greent
    - done: `ayu run --record` and `ayu replay` (§12.8): channel lock order, output and
      `Net` results, per thread
 7. **Packages and incremental builds.**
    - done: directories as packages, `import` of the project's packages, `pub` types
    - done: `import "github.com/..."`, `ayu get`, `ayu.toml` / `ayu.lock` and MVS
-   - the query-based compiler with a content-addressed cache
-   - `ayu deps` (with `--path`) / `ayu impact` (§13)
    - done: capability budgets for dependencies (§13.2)
+   - remaining: the query-based compiler with a content-addressed cache (§13.3)
+   - remaining: `ayu deps` (with `--path`), `ayu impact` and `ayu test --affected`
+     (§13.4), `ayu mod verify` and `vendor` (§13.2)
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types (`extern fn` over
-   scalars, with its contract checked at the boundary, is done).
+   scalars, with its contract checked at the boundary, is done; `@export` and the other
+   types remain).
 9. **Traits and the standard library.** Traits, impls, bounds and default methods, with
    `Eq`, `Ord` and `Show` behind `==`, `<` and `"${}"`, `derives`, `Map`, tuples, and
    `for` over lists, maps and ranges, `ayu fmt`, and `ayu lint` with its first rules
-   (done). `std/json` and `derives Json` (done, §13.6). Remaining: a lazy `Iterator` trait (after associated types), more lint rules,
-   and lint plugins (§12.4).
+   (done). `std/json` and `derives Json` (done, §13.6). Remaining: a lazy `Iterator`
+   trait (after associated types), more lint rules, and extensions for `lint` and
+   `test` (§12.4).
 10. **Static verification.** An SMT backend for contracts (started: `ayu check --verify`
    for `Int` / `Bool` / `String` code, structs, enums and `match`, list lengths, arrays, with
    loop invariants and measures; JSON counterexamples; `build --verify` leaves out
@@ -5268,11 +5501,11 @@ shows what makes the language different. The features are then deepened afterwar
        and `view` are pure by their types (§10.4);
      - remaining: a `Js` capability, commands and subscriptions, keyed children, and a
        model of waiting that suits the main thread.
-     - planned: full-stack apps, with the types of an API shared between the server and
-       what calls it (§10.6). Stage 1, the server: `std/json` and `derives Json` (done),
+     - full-stack apps, with the types of an API shared between the server and what
+       calls it (§10.6). Stage 1, the server (done): `std/json` and `derives Json`,
        `std/http`, `Endpoint[Req, Res]`, and the list of endpoints for other languages'
-       tools. Stage 2, the page in Ayu too: commands, the `Fetch` capability, and
-       `ayu dev`.
+       tools (`ayu endpoints`). Stage 2, the page in Ayu too (planned): commands, the
+       `Fetch` capability, and `ayu dev`.
 14. **Proofs.** Theorems and tactics *(later)*.
 15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.
     Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over
@@ -5291,11 +5524,13 @@ shows what makes the language different. The features are then deepened afterwar
 
 ## 15. Open questions
 
-- Should `Int` be arbitrary precision, like Lean's `Nat` and `Int`, for easier proofs, with
-  a separate `I64`?
-- Generics: monomorphization (current choice) or uniform representation?
 - Trait coherence and orphan rules.
-- How SMT counterexamples are reported in `--json` diagnostics.
+- Line continuation with `||` or `&&` at the start of a line (§3), and byte literals
+  (`b'a'`).
+
+Settled since: generics are monomorphized (§9); counterexamples are reported in
+`ayu check --json --verify` (§7.1); and `Int` stays 64 bits, with arithmetic that does not
+fit failing rather than wrapping (§4), while `BigInt` is the integer of any size.
 
 ## 16. Decided, not built yet
 
@@ -5303,12 +5538,16 @@ Directions agreed on in design discussions, recorded here so that they do not de
 anyone's memory. Each is *(later)* unless a section above says more. Where a section
 covers part of one, it is named.
 
+What was built from this list is described in its own section, and only what is left of
+it stays here: cancellation and school deadlines (§8.2), health and readiness probes
+(§12.9), structured logs (§12.7), `ayu compat` (§7.1), counterfactual replay and
+`ayu why` (§12.8).
+
 **Language**
 
-- **Cancellation**: implemented, §8.2. Left: exploring a cancellation at each wait under
+- **Cancellation, the rest** (§8.2): exploring a cancellation at each wait under
   `ayu test --systematic`, and a typed error with the typed `NetError`.
-- **Deadlines on schools**, passed down to the tasks in them (implemented, §8.2) and
-  recorded on their OTel spans: Go's `context`, as part of the language.
+- **Deadlines on spans**: a school's deadline (§8.2) recorded on its tasks' OTel spans.
 - **Linear types, the rest** (§4): an error path that hands the resource back
   (`Err((tx, e))`); the host closing a linear handle when a task traps; `Conn` and other
   resources of the standard library as linear types; generic code that keeps a value
@@ -5318,19 +5557,15 @@ covers part of one, it is named.
 - **Narrower capabilities**: `restrict` (§6.1) also taking capability values limited to a
   directory (`Fs` under `./data`) or to hosts (`Net` to `api.example.com`).
 - **Test doubles for capabilities**: `test "..." with Clock = fixed(...), Net = fake(routes)`.
-  For now record and replay (§12.8) and capabilities cover this; it may come with custom
-  effects (§6.1).
-- **Line continuation** with `||` or `&&` at the start of a line, and byte literals
-  (`b'a'`): open, waiting for a decision.
+  For now record and replay (§12.8) and capabilities cover this.
 
 **Verification and change**
 
-- **Breaking changes and semver** (§12.10 names `ayu api`): a public signature, a
-  stronger `requires`, a weaker `ensures`, or a new capability is a breaking change, and
-  the version must say so. The behavioral part is `ayu diff` (§7.1). Built: `ayu compat`
-  (§7.1) checks all four, struct fields and enum variants, and the bump between tags. Not
-  yet: `ayu api` itself, traits and impls, a dependency's API seen from `ayu get` (refuse
-  or warn on an update whose API broke without a major bump).
+- **Breaking changes and semver, the rest.** `ayu compat` (§7.1) checks a public
+  signature, a stronger `requires`, a weaker `ensures`, a new capability, struct fields,
+  enum variants and the bump between tags. Left: `ayu api` itself (§12.10), traits and
+  impls, and a dependency's API seen from `ayu get` (refuse or warn on an update whose
+  API broke without a major bump).
 - **Change contracts** live in a file per pull request, reviewed by a person (code
   owners), not in the source, so that a model cannot loosen them to pass.
 - **Regression replay** (§7.1, §12.8): `ayu replay <recording> --against <new version>`
@@ -5365,12 +5600,11 @@ covers part of one, it is named.
 - **The production runtime is a greent-style host** (§8.4): M:N scheduling, Ayu's
   imports, OTel and shutdown in one, shipped with `--exe` (§12.9). Imports may later move
   to `wasi:sockets` and `wasi:http`, so that Spin or wasmCloud can run a module.
-- **Health and readiness**: built (§12.9): `/livez` and `/readyz` on an admin port,
-  and the program's readiness check, `@health(ready)`. Still to come: a program can
-  receive the signals itself, on a channel (a tool that cleans up on ^C, a server that
-  reloads on SIGHUP).
-- **Structured logs**: built (§12.7). Still to come: exporting them over OTLP beside the
-  spans, and a hole of any `ToJson` type.
+- **Signals in the program**: a program can receive the signals itself, on a channel (a
+  tool that cleans up on ^C, a server that reloads on SIGHUP). The probes and the
+  shutdown are built (§12.9).
+- **Structured logs, the rest** (§12.7): exporting them over OTLP beside the spans, and a
+  hole of any `ToJson` type.
 - **TLS, an HTTP client and database drivers** in the host (rustls and existing crates),
   offered as builtins behind capabilities, until static linking with Rust (§10.2) can use
   the crates directly.
@@ -5527,7 +5761,7 @@ compiler. Decided as a direction; nothing here is built yet.
   in the program's.
 - **Decisions are explained and recorded.** Every `authorize` is a trace event with the
   actor's id, the action, the resource's id and the outcome (never secrets or personal
-  data, §4). A denial is explained by `ayu why` (§16 "Research"): which part of the
+  data, §4). A denial is explained by `ayu why` (§12.8): which part of the
   policy was false, for which values.
 - *(later)* A policy as a query filter: listing only the documents an actor may read, by
   turning the policy into the `where` of a `std/db` template (partial evaluation, as in
@@ -5537,9 +5771,12 @@ compiler. Decided as a direction; nothing here is built yet.
 
 Features no mainstream language has, each resting on something Ayu already has: every
 effect goes through a capability and can be recorded and replayed (§12.8), threads replay
-deterministically (§8.5), and contracts are checked by Z3 (§7). Decided as directions;
-none is built yet, and each lands behind an experimental flag first (see "Experimental
-features").
+deterministically (§8.5), and contracts are checked by Z3 (§7). Decided as directions.
+Two that started here are built and described in their sections: the compatibility of
+versions, proved (`ayu compat`, §7.1), and counterfactual replay (`ayu replay --override`
+and `--inject`, §12.8). None of the rest is built yet. *(later)* Each is to land behind
+an experimental flag first (see "Experimental features"); that flag does not exist yet
+either.
 
 - **Differential testing on production traffic.** Regression replay (above), for many
   recordings at once: `ayu replay --against <new version> <recordings...>` runs each
@@ -5589,20 +5826,6 @@ features").
   - a pull request check that comments "behavior unchanged (proved)" on each function a
     change only restructures, so a reviewer of a large rewrite, often by an AI, reads only
     what really changed.
-- **Compatibility of versions, proved.** `ayu compat` compares a package's public API
-  with an earlier version and says, for each change, whether it is compatible, breaking or
-  unknown: a precondition that asks more, a postcondition that promises less (both with an
-  input that shows it, from Z3), a capability added to a `with` clause, a variant added to
-  an enum. It then gives the semver bump the changes need. Types of two versions stay
-  apart by their package, as they are today (`v1.Session`, `Session`), so versions need
-  no syntax of their own. Builds on `ayu diff` (§7.1). Built: `ayu compat` (§7.1), with
-  struct fields, removed items and changed types too, and the bump between two tags
-  checked for CI.
-- **Counterfactual replay.** A recording replayed with one recorded answer changed:
-  `ayu replay --override` gives a call another result, and `--inject` a failure the
-  program must already handle (a timeout, a unique violation, a cancellation). A run that
-  leaves the recording, by making a call it does not have, stops there and says so: no
-  answer is invented and nothing real is touched.
 - **Where a value came from, for data.** `ayu why` (§12.8) answers for one value; next,
   for an aggregate: which elements of which inputs a sum, a count or a filtered list was
   made from, read back from a recording on demand, never recorded for every value.
@@ -5618,9 +5841,12 @@ features").
 
 **Decided against, and why**
 
-- `ayu run --allow Net` sandboxing (as in Deno): the capabilities are already in the
-  types, in `ayu caps`, in the dependencies' capability budgets and in the module's
-  imports.
+- `ayu run --allow Net` sandboxing (as in Deno), for code built from source: what such
+  code may do is already in its types, in `ayu caps`, in the dependencies' capability
+  budgets and in the module's imports, all known before it runs, so a flag at run time
+  would only repeat them. Grants at run time are for what is not built from source with
+  the program: the modules a program loads while it runs (§10.7), held to the grant of
+  their slot.
 - Closing a `Conn` when its count reaches zero: when it closes would be hard to see;
   `close()` is explicit.
 - `slice` stopping on an index out of range: it clamps, as JavaScript does, until
@@ -5628,7 +5854,10 @@ features").
 - Refinement types in braces (`Int{n >= 0}`): braces read as a block or a struct; `where`
   and named types instead.
 - Session types: too much type machinery for a simple language; linear types and
-  typestate cover the uses, as libraries.
+  typestate cover the uses, as libraries. Choreographies (under "Research") are not
+  session types by another name: the protocol is one ordinary function, and the
+  compiler projects it onto each service, so no type ever describes a protocol and
+  nothing has to be checked against one.
 - New syntax for intent first (`spec` / `impl`): holes, contracts and `ayu fill` already
   do it.
 - `complexity` contracts and `change` blocks in the source: see above.
@@ -5652,6 +5881,9 @@ features").
   holes without one.
 - Accuracy types for floating point and automatic differentiation: far from what Ayu is
   for (services and their data).
-- Waiting: algebraic effects (capabilities and replay cover tests), retries in general
-  (only those of idempotent service calls are planned, under "Cloud native"), `comptime`
-  (with macros), full resource-bound analysis (too large), and a cache per package (a whole build of 80,000 lines takes under 0.4 s).
+- Waiting, not planned now: algebraic effects and custom effects with handlers (§6.1;
+  capabilities and replay cover tests), retries in general (only those of idempotent
+  service calls are planned, under "Cloud native"), compile-time evaluation (`comptime`),
+  which would bring back what §2 leaves out with user-defined macros, full
+  resource-bound analysis (too large), and a cache per package (a whole build of 80,000
+  lines takes under 0.4 s).

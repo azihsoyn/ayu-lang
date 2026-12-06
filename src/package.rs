@@ -366,6 +366,14 @@ const STD: &[(&str, &[(&str, &str)])] = &[
     ("std/yaml", &[("yaml.ayu", include_str!("std/yaml.ayu"))]),
 ];
 
+/// The files of the standard package `path` (`std/yaml`), as built into the
+/// compiler: name and text. `ayu lint std/yaml` lints them.
+pub fn std_files(path: &str) -> Option<&'static [(&'static str, &'static str)]> {
+    STD.iter()
+        .find(|(p, _)| *p == path)
+        .map(|(_, files)| *files)
+}
+
 /// For a web app: `main` returns the `std/html.App` it starts, and the page
 /// calls `ayu_dispatch(app, handler)` for each event (see `std/html`). That
 /// function is generated here, for `main`'s own types.

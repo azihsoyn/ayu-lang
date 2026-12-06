@@ -69,7 +69,9 @@ usage:
   ayu caps <program>                            (capabilities of every function)
   ayu endpoints <program>                       (its typed endpoints and their types, as JSON)
   ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
-                                                 fixes; the program defaults to `.`)
+                                                 fixes; the program defaults to `.`; a
+                                                 standard package by its import path, as
+                                                 `ayu lint std/yaml`)
   ayu fill <program> [--tries N]                (have a model fill in the holes until the
                                                  code compiles and its contracts are proved;
                                                  runs $AYU_FILL_CMD, e.g. `claude -p`, with
@@ -727,6 +729,9 @@ fn real_main() -> Result<()> {
                 [one] => one,
                 _ => bail!("{USAGE}"),
             };
+            if fix && let Some(std) = ayu::lint::std_package(Path::new(input)) {
+                bail!("{std} is built into the compiler: fix it in the compiler's source, src/std");
+            }
             let findings = ayu::lint::lint(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
             let denied = findings
                 .iter()

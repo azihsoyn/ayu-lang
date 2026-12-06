@@ -35,6 +35,13 @@ CI runs these three, with warnings as errors.
   reports for it in a `.goals` file. A change to what is proved updates them:
   `AYU_BLESS=1 cargo test --test verify` writes them, and their diff is part of the review. Where Z3's
   version decides which counterexample it finds, the line ends `e.g. when ...` instead.
+- The repository's Ayu code is linted by `cargo test --test lint`: the standard packages
+  (`ayu lint std/yaml`, SPEC §12.3; a file of `src/std` cannot be linted on its own),
+  `examples/`, `tour/`, `selfhost/` and `x/`. Its findings must be those
+  [tests/lint_kept.txt](tests/lint_kept.txt) keeps, without line and column: a new one
+  fails, and so does a fixed one still listed. Fix a new finding, or keep it with
+  `AYU_BLESS=1 cargo test --test lint`, which writes the file; its diff is part of the
+  review, and a fix drops its line the same way.
 - A change to `src/lexer.rs` or `src/parser.rs` changes `selfhost/lexer` or
   `selfhost/parser` the same way: `tests/selfhost.rs` compares them over every Ayu file in
   the repository. A change to `src/ast.rs` also changes `selfhost/parser/ast.ayu` and the

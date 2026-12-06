@@ -353,6 +353,9 @@ impl<'a> Lister<'a> {
             "List" => format!("{{\"kind\": \"list\", \"items\": {}}}", of(0, self)?),
             "Option" => format!("{{\"kind\": \"option\", \"of\": {}}}", of(0, self)?),
             "Map" => format!("{{\"kind\": \"map\", \"values\": {}}}", of(1, self)?),
+            // Read and written as what they hold; a secret is only read.
+            "PII" => format!("{{\"kind\": \"pii\", \"of\": {}}}", of(0, self)?),
+            "Secret" => format!("{{\"kind\": \"secret\", \"of\": {}}}", of(0, self)?),
             // A type whose `Json` is written by hand, or one this does not know.
             _ => kind("custom"),
         })
@@ -561,6 +564,8 @@ mod tests {
              @json(names: \"kebab-case\")\n\
              enum Shape derives Json {\n  Dot\n  Circle(Float)\n  Rect(Float, Float)\n  Label(text: String, size: Option[Int])\n  BigOne(Shape)\n}\n\
              struct Tree derives Json { children: List[Tree], extra: Map[String, json.Value] }\n\
+             struct Login derives FromJson { email: PII[String], password: Secret[String] }\n\
+             fn login() -> http.Endpoint[http.Body[Login], ()] = http.post(\"/login\")\n\
              struct Stamp { at: Int }\n\
              impl json.ToJson for Stamp {\n  fn to_json(self) -> json.Value = json.value(self.at)\n}\n\
              fn shape() -> http.Endpoint[http.Body[Shape], Tree] = http.post(\"/shape\")\n\
@@ -568,6 +573,9 @@ mod tests {
              pub fn main() {}",
         );
         assert!(out.contains("\"kind\": \"tagged\""), "{out}");
+        // Personal data and a secret are what they hold, and say which they are.
+        assert!(out.contains("{\"name\": \"email\", \"type\": {\"kind\": \"pii\", \"of\": {\"kind\": \"string\"}}, \"required\": true"), "{out}");
+        assert!(out.contains("{\"name\": \"password\", \"type\": {\"kind\": \"secret\", \"of\": {\"kind\": \"string\"}}, \"required\": true"), "{out}");
         assert!(out.contains("{\"type\": \"dot\"},"), "{out}");
         assert!(
             out.contains("{\"type\": \"circle\", \"value\": {\"kind\": \"float\"}}"),

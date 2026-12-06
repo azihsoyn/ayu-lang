@@ -31,6 +31,10 @@ toolchain command is `ayu`.
     tools that show what depends on what (§13).
 12. **Tracing out of the box.** Every program can be traced with OpenTelemetry without
     changing its source, and traces follow work across tasks and threads (§12.7).
+13. **Enterprise SaaS native.** What a business application must not get wrong is in the
+    types: an API's contract (§10.6), its settings (§13.6, `std/config`), secrets and
+    personal data that must not reach a log (§4, Secrets), and what each dependency may
+    touch (§6).
 
 ## 2. Design principles ("AI-native")
 
@@ -413,9 +417,12 @@ connect(user, password.expose())      // taken out where it is needed
 print("${password}")                  // error: a Secret is never shown, printed or written as JSON
 ```
 
-- It implements neither `Show` nor `Json`, so the type checker already refuses to print
+- It implements neither `Show` nor `ToJson`, so the type checker already refuses to print
   it, put it in a string or a response, or log it, and a type that holds one cannot
   derive `Show` or `Json`. The error says to use `expose()`.
+- It is read: `Secret[T]` has `FromJson` (§13.6) when `T` has, so a request's password
+  and a setting from the environment (`std/config`) are secrets from the start, and the
+  type that holds them derives `FromJson`.
 - `Secret.new(v)` makes one and `s.expose()` gives the value back: the places a secret
   leaves its wrapper are explicit, and a review or `grep` finds them.
 - `PII[T]`, next to it, is for personal data (a customer's name, email, address): data
@@ -423,9 +430,10 @@ print("${password}")                  // error: a Secret is never shown, printed
   `Show` is `***`, so a struct holding one keeps `derives Show` and shows `email: ***`;
   it has `Eq` when `T` has. `PII.new(v)` and `expose()` work as for `Secret`. Card
   numbers and keys stay `Secret`. (An abbreviation that does not read as a word is
-  written in capitals: `PII`, not `Pii`.) *(next)* `std/json` reads and writes it as `T`,
-  and its errors do not quote what was found.
-- *(later)* `std/config` reading a `Secret` field without quoting it in errors; keeping a
+  written in capitals: `PII`, not `Pii`.) `std/json` reads and writes it as `T`.
+- An error of reading either does not quote what was found (`password: expected a
+  String`), since an error is logged.
+- *(later)* Keeping a
   secret's environment variable out of `ayu run --record`; zeroing its memory when it is
   freed; and following a value once exposed (information flow), so that what is computed
   from a secret is not shown either.
@@ -2503,7 +2511,9 @@ impl json.FromJson for Todo {
 - **`trait ToJson`** has `to_json(self) -> Value`, and **`trait FromJson`**
   `from_json(v: Value) -> Result[Self, Error]`. `Bool`, `Int`, `Float`, `String`, `Value`, `List[T]`, `Option[T]` (`None` is
   `null`), `Map[String, T]` (an object, in the order of the keys) and `()` (`null`: what
-  an endpoint that takes nothing is sent, §13.6 `std/http`) implement both.
+  an endpoint that takes nothing is sent, §13.6 `std/http`) implement both. So does
+  `PII[T]`, as `T`; `Secret[T]` implements `FromJson` only (§4, Secrets). An error of
+  reading either leaves out what was found.
 - **Through the traits**, writing for any `T: ToJson` and reading for any `T: FromJson`:
   - `json.write(x)` is text without spaces, and `json.pretty(x)` text indented for people.
   - `json.read(text) -> Result[T, Error]` parses and reads. The `T` is the type the result
@@ -2630,6 +2640,8 @@ pub fn main() with Env, Stdio {
   `DATABASE_URL: is not set`. An error is printed and kept in logs, and a variable
   may hold a secret, whether or not its field says so. It is the first variable that
   does not fit, not all of them.
+- **A secret is a `Secret` from the start**: `db_password: Secret[String]` in a type
+  that derives `FromJson`. The settings then cannot be printed or sent.
 - **Not yet**: a struct inside a struct (`db: Database` from `DB_URL`), a list from
   one variable (`HOSTS=a,b`), and settings from a file.
 
@@ -2854,6 +2866,8 @@ pub fn main() with Net, Spawn, Stdio {
     | `list` | `List[T]`, an array | `items` |
     | `option` | `Option[T]`: `null`, or the value | `of` |
     | `map` | `Map[String, T]`, an object with any keys | `values` |
+    | `pii` | `PII[T]`: personal data, as `T` | `of` |
+    | `secret` | `Secret[T]`: as `T`, and only ever read | `of` |
     | `ref` | a type of the program, by its name in `types` | `name`, and `args` for its type parameters |
     | `param` | a type parameter of the type it is in | `name` |
 

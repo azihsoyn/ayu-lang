@@ -5504,6 +5504,17 @@ fn derived_json() {
             "type Login does not implement trait 'std/json.FromJson', which 'std/json.read' needs"
         )
     );
+    // A secret is read and never written: what holds one has no `ToJson`.
+    let holds = |derives: &str| {
+        compile_err(&format!(
+            "import \"std/json\"\nstruct Login derives {derives} {{ password: Secret[String] }}\npub fn main() {{}}"
+        ))
+    };
+    assert!(holds("Json").contains("Secret"), "{}", holds("Json"));
+    assert!(compile(
+        "import \"std/json\"\nstruct Login derives FromJson { password: Secret[String], email: PII[String] }\npub fn main() {}"
+    )
+    .is_ok());
     assert!(only("Json, ToJson", "").contains("3:28: 'ToJson' is derived twice"));
     assert!(only("FromJson, Json", "").contains("3:32: 'Json' is derived twice"));
     assert_eq!(

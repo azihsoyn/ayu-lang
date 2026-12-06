@@ -151,9 +151,21 @@ bitwise operators yet.
   `c` written in the code) check that `x` is in range; `a + b` and `a - b` test the
   operands' and the result's signs; `a * b` tests that both fit in 32 bits, and only if
   they do not, divides. A divisor written as a number other than 0 and -1 needs no check
-  at all. On the benchmarks of `bench/` the checks cost little or nothing measurable
-  (`results` about 5%), but where a body is little else than checked operations around
-  recursive calls they show: `fib` takes about 50% longer, and `trees` about 25%.
+  at all.
+- The compiler leaves out the checks it proves cannot fail, in every build: it follows
+  the interval each `Int` variable lies in through a function, from literals, `len()`
+  (never negative), `x % c`, and the conditions of `if`, `while`, `match` arms and guards,
+  `assert` and `requires`, on each side of the branch (an early `return` included); a
+  loop's variables are followed until their intervals stop growing. So `n - 1` in the
+  `else` of `if n < 2` and `i + 1` in `for i in 0..n` have no check; a division has no
+  zero check where its divisor cannot be 0, and no `MIN / -1` check where the dividend
+  cannot be `MIN` or the divisor -1. Their sites stay, as empty lines of `ayu:sites`
+  (§7.1). It changes no result: it is not `--verify`, and `AYU_NO_RANGE=1` turns it off.
+- On the benchmarks of `bench/` the checks left cost little or nothing measurable, but
+  where a body is little else than checked operations around recursive calls they show:
+  `fib`, with only its `+` checked, takes about 15% longer than with no checks (it was 50%
+  with `n - 1` and `n - 2` checked too), and `trees`, whose `depth - 1` and sums are not
+  proved, about 25%.
 
 **`String` implemented so far:** literals with interpolation of any `Show` value, and the
 escapes `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{1F41F}` (1 to 6 hex
@@ -1579,7 +1591,8 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   fail (`divide`, `overflow`) are *sites*. A failing site stores its id in the exported
   global `ayu_fail` and traps. The custom section `ayu:sites` describes every site, one per
   line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`, and site `n` is line `n`
-  (an empty line for a site of code that was not compiled). Any host can therefore explain a failure, and failing needs no
+  (an empty line for a site of code that was not compiled, or of a check the compiler
+  proved cannot fail, §4). Any host can therefore explain a failure, and failing needs no
   import, so the import section still lists only capabilities (§6.1).
 - A pure function's contract may also be used to prove that a `Panic` effect cannot happen.
   For example, with `requires b != 0`, the division above cannot trap, so `div` does not

@@ -3182,12 +3182,12 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   it if it gives `Err`. `tx` has `one`, `maybe`, `rows` and `run`, as a pool does.
   None of it takes effect either if the task fails or is cancelled half way: the
   host rolls back a transaction its task leaves open (§6.1). In a cancelled task a
-  statement gives `Other("", "cancelled")`, shown as `cancelled`, and one running when
-  the cancellation comes is stopped.
+  statement gives `Cancelled`, and one running when the cancellation comes is
+  stopped.
 - **`db.Error`** is an enum to match on: `Unique(constraint)`,
   `ForeignKey(constraint)`, `NotNull(message)`, `Check(constraint)`, `Conflict` (a
   serialization failure or a deadlock: the same statements may pass when run again),
-  `Timeout`, `TooManyRows`, `NoRow`, `ManyRows`, `Closed`, `Connect(message)`,
+  `Timeout`, `Cancelled`, `TooManyRows`, `NoRow`, `ManyRows`, `Closed`, `Connect(message)`,
   `Row(json.Error)` (a row is not what the type reads) and `Other(code, message)`.
   - **An error does not say what a row or a parameter held.** The database's detail
     (`Key (email)=(...) already exists`) is left out; a row that does not fit says
@@ -3281,9 +3281,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   - Other languages: Rust's sqlx checks its `query!` so when the program is compiled,
     and SafeQL does for TypeScript as a lint; both ask a database, as here. sqlc and
     Prisma's TypedSQL read the statements from files of their own and write code.
-- **Not yet**: a running statement stopped when its task is cancelled, and a
-  transaction rolled back when its task fails (§8.2, stage 2; until then the
-  statement's time limit ends it); `begin` and `commit` apart from one function (a
+- **Not yet**: `begin` and `commit` apart from one function (a
   `db.Tx` is passed to other functions as it is; a transaction that outlives the
   function that began it would be a linear value (§4), which a statement cannot yet
   borrow, so each would have to give it back); rows read one at a time; TLS; other databases.

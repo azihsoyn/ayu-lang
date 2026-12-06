@@ -1823,7 +1823,10 @@ end of what arrived waits for the next `read`, and bytes that are not UTF-8 are 
 Both give at most 4 KiB, and nothing at the end of input. Every call but `close`
 returns `Result[_, String]` with the host's message (`listen on 127.0.0.1:8080: Address
 already in use`), so a task can pass an error on with `?` and end without stopping the
-server. The
+server. Port 0 is any free port the system chooses: `server.port()` says which, and
+the host writes it to stderr (`listening on 127.0.0.1:53817 (port 0: the system chose
+it)`), for whoever started a server whose listener the program does not hold
+(`http.serve(0, handle)`), such as a test. The
 host keeps the error of each thread's last call; the guest asks for it (`failed()`,
 `error(buffer, capacity)`) to build the `Err`. *(later)* A typed `NetError` in place of
 the `String`.
@@ -4071,7 +4074,9 @@ env: [{ name: AYU_ADMIN_PORT, value: "9000" }]
   waits behind the program's requests. `200` with the body `ok`, or `503` with the
   reason (`not ready: shutting down (SIGTERM)`); `GET` and `HEAD`; any other path is
   `404`. Without `AYU_ADMIN_PORT` there is no admin server and nothing below changes. A
-  port that cannot be bound stops the run before `main` starts.
+  port that cannot be bound stops the run before `main` starts. `AYU_ADMIN_PORT=0` is
+  any free port, and the run writes which to stderr (`the admin server listens on port
+  53818 (AYU_ADMIN_PORT=0: the system chose it)`).
 - **`/livez`: the host is not wedged.** Under Wasmtime every task is an OS thread, which
   the OS schedules, so there is no scheduler of Ayu's own whose progress could be
   measured; what can wedge is the host, and the socket table every network call goes

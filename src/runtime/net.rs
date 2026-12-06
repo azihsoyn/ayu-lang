@@ -320,6 +320,13 @@ fn listen_at(host: &str, port: i64) -> Outcome {
             .map_err(|err| format!("listen on {host}:{port}: {err}"))?;
         l.set_nonblocking(true)
             .map_err(|err| format!("listen on {host}:{port}: {err}"))?;
+        // Port 0 is any free port: say which, for whoever started the program
+        // (a `std/http` server does not give its listener to the program).
+        if port == 0
+            && let Ok(addr) = l.local_addr()
+        {
+            eprintln!("listening on {addr} (port 0: the system chose it)");
+        }
         table.next += 1;
         let h = table.next;
         table.listeners.insert(h, l);

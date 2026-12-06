@@ -1243,6 +1243,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     list. Reused memory still holds the freed object: whoever allocates writes
     every field it will read. Only tasks and channels, whose states and counters start
     at zero, are filled with zeros first.
+    Where a constructor builds a struct or an enum, the size is known, and the pop is
+    written out in place of the call: load the head of that size's list, and if there
+    is one, make its link the new head. Only an empty list calls the allocator.
+    (Modules with threads always call it: it takes a lock.)
   - A value without fields (`Nil`, `None`, a struct with no fields) is a static object,
     one per constructor tag for the whole program, since such a value is only its tag.
     Building one allocates nothing, and counting ignores it.

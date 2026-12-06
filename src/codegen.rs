@@ -2000,6 +2000,35 @@ impl Ctx<'_> {
         }
     }
 
+    /// A new object of `size` bytes, a constant, with count 1. `tmp` is an
+    /// i32 local to use.
+    ///
+    /// The allocator's first case is written out here, without the call: a
+    /// freed object of this size is taken off its list (see
+    /// `alloc_function`, which this must agree with). An empty list, and a
+    /// module with threads, calls the allocator.
+    fn alloc(&self, s: &mut InstructionSink<'_>, size: u32, tmp: u32) {
+        if self.threaded || size > SMALL_MAX as u32 {
+            s.i32_const(size as i32).call(self.alloc_index);
+            return;
+        }
+        let rounded = size.div_ceil(8).max(1) * 8;
+        let list = (FREE_LISTS + rounded / 2) as i32;
+        s.i32_const(list).i32_load(mem(0, 2)).local_tee(tmp);
+        s.if_(BlockType::Result(ValType::I32));
+        s.i32_const(list).local_get(tmp).i32_load(mem(0, 2));
+        s.i32_store(mem(0, 2));
+        s.local_get(tmp)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_const(1)
+            .i32_store(mem(HDR_RC, 2));
+        s.local_get(tmp);
+        s.else_();
+        s.i32_const(size as i32).call(self.alloc_index);
+        s.end();
+    }
+
     /// The Wasm local index of the type checker's local `i`. Parameters of type
     /// `()` have no Wasm parameter, so later indices shift down. (Other locals
     /// of type `()` keep an unused slot.)
@@ -3330,20 +3359,19 @@ impl Ctx<'_> {
             TExprKind::Alloc { tmp, tag, fields } => {
                 let header = if tag.is_some() { ENUM_HEADER } else { 0 };
                 let size = header + SLOT * fields.len() as u32;
+                let t = self.local(*tmp);
                 match self.reuse {
                     Some((token, n)) if tag.is_some() && fields.len() == n => {
                         // The memory of a uniquely owned scrutinee, if there is one.
                         let token = self.local(token);
                         s.local_get(token).i32_eqz();
                         s.if_(BlockType::Result(ValType::I32));
-                        s.i32_const(size as i32).call(self.alloc_index);
+                        self.alloc(s, size, t);
                         s.else_();
                         s.local_get(token).i32_const(0).local_set(token);
                         s.end();
                     }
-                    _ => {
-                        s.i32_const(size as i32).call(self.alloc_index);
-                    }
+                    _ => self.alloc(s, size, t),
                 }
                 s.local_set(self.local(*tmp));
                 if let Some(tag) = tag {

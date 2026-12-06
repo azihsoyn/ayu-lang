@@ -13,7 +13,8 @@
 //! | [`net`] | `Net`: the socket table, `accept` and its deadlines |
 //! | [`db`], [`log`] | `Db` and `Log`, the host side of [`crate::db`] and [`crate::log`] |
 //! | [`dom`] | `ayu:dom`, which draws nothing outside a browser |
-//! | [`threads`] | wasi-threads: spawning, stopping and failing tasks |
+//! | [`threads`] | wasi-threads: spawning, stopping and failing tasks, one OS thread each |
+//! | [`greent`] | the same on greent: tasks as green threads (`ayu run`) |
 //! | [`sched`] | the deterministic scheduler's hooks (test builds) |
 //! | [`record`] | record and replay of capability calls, and the replay hooks |
 //! | [`hooks`] | trace points and `ayu why`'s log |
@@ -45,7 +46,9 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicI32};
 use std::sync::{Arc, Mutex};
-use wasmtime::{Config, Engine, Linker, MemoryType, Module, SharedMemory, Store, Val, ValType};
+use wasmtime::{
+    Caller, Config, Engine, Linker, MemoryType, Module, SharedMemory, Store, Val, ValType,
+};
 
 /// A host function error with a formatted message.
 macro_rules! err {
@@ -64,6 +67,8 @@ mod db;
 mod dom;
 mod failure;
 mod fs;
+#[cfg(feature = "runner")]
+mod greent;
 mod hooks;
 mod log;
 mod memory;
@@ -88,6 +93,8 @@ pub use benching::{
 #[cfg(feature = "runner")]
 pub use cache::{enable_compile_cache, finish_compile_cache};
 pub use failure::{Failure, SiteRecord, sites};
+#[cfg(feature = "runner")]
+pub use greent::greent_selected;
 pub use net::{host_responsive, listener_open};
 pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
 pub use shutdown::{begin_shutdown, handle_signals, shutting_down};
@@ -184,6 +191,14 @@ pub struct Host {
     /// The virtual clock of a run without threads whose time is virtual
     /// (see [`RunOptions::virtual_time`]), in nanoseconds.
     virtual_clock: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// This thread's task, for what the host keeps for it (a transaction).
+    task: TaskKey,
+    /// Shared with the other threads of a run on greent.
+    #[cfg(feature = "runner")]
+    greent: Option<Arc<greent::Run>>,
+    /// Whether this thread has told the greent run its shared memory.
+    #[cfg(feature = "runner")]
+    memory_told: bool,
 }
 
 impl Host {
@@ -192,6 +207,85 @@ impl Host {
             "0"
         } else {
             &self.name
+        }
+    }
+}
+
+/// A task's name in the host, unique in the process: what the host keeps
+/// for a task (a database transaction) is kept by it. One per thread's
+/// [`Host`], drawn when the host state is made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TaskKey(u64);
+
+impl Default for TaskKey {
+    fn default() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        TaskKey(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+/// What a store that runs Ayu's host functions holds: a thread's [`Host`],
+/// as it is (each task an OS thread, [`threads`]) or in the state greent
+/// keeps for each green thread ([`greent`]). The host functions that every
+/// run links are written once, for both.
+trait Data: Send + Sized + 'static {
+    fn host(&mut self) -> &mut Host;
+
+    /// Runs `f`, which may wait for long (on a socket, or a database),
+    /// without keeping other tasks from running: on greent, on a thread of
+    /// its own while the green thread waits.
+    fn blocking<R: Send + 'static>(
+        caller: &mut Caller<'_, Self>,
+        f: impl FnOnce() -> R + Send + 'static,
+    ) -> wasmtime::Result<R>;
+
+    /// Waits `d`; on greent, only the green thread waits.
+    fn sleep(caller: &mut Caller<'_, Self>, d: std::time::Duration) -> wasmtime::Result<()>;
+
+    /// What tells whether the run is ending, for a wait to stop.
+    fn stop_flag(&mut self) -> StopFlag;
+}
+
+impl Data for Host {
+    fn host(&mut self) -> &mut Host {
+        self
+    }
+
+    fn blocking<R: Send + 'static>(
+        _: &mut Caller<'_, Self>,
+        f: impl FnOnce() -> R + Send + 'static,
+    ) -> wasmtime::Result<R> {
+        Ok(f())
+    }
+
+    fn sleep(_: &mut Caller<'_, Self>, d: std::time::Duration) -> wasmtime::Result<()> {
+        std::thread::sleep(d);
+        Ok(())
+    }
+
+    fn stop_flag(&mut self) -> StopFlag {
+        StopFlag::Threads(self.threads.clone())
+    }
+}
+
+/// Whether a run is ending: then nobody waits for a host call's result.
+#[derive(Clone)]
+enum StopFlag {
+    /// Each task an OS thread: set when `main` returns or a task fails.
+    Threads(Option<Arc<Threads>>),
+    /// On greent: the run was stopped.
+    #[cfg(feature = "runner")]
+    Greent(greent_wasmtime::RunHandle),
+}
+
+impl StopFlag {
+    pub(super) fn is_set(&self) -> bool {
+        match self {
+            StopFlag::Threads(t) => t
+                .as_ref()
+                .is_some_and(|t| t.stopping.load(std::sync::atomic::Ordering::SeqCst)),
+            #[cfg(feature = "runner")]
+            StopFlag::Greent(run) => run.is_stopped(),
         }
     }
 }
@@ -231,6 +325,11 @@ pub struct RunOptions {
     /// text. Only the module's global `ayu_debug` says so; what the program
     /// computes is the same either way.
     pub debug: bool,
+    /// Run a module with threads on greent, which schedules its tasks as
+    /// green threads (SPEC §8.4), unless something in the options needs a
+    /// thread of the operating system for each task (see `greent::fits`).
+    /// `ayu run` sets it ([`greent_selected`]).
+    pub greent: bool,
 }
 
 /// The environment variable that chooses a run's mode (SPEC §12.12):
@@ -289,6 +388,9 @@ pub fn run_with(
     args: &[i64],
     options: RunOptions,
 ) -> Result<(Option<i64>, Host)> {
+    if greent::fits(wasm, &options) {
+        return greent::run(wasm, name, args, options);
+    }
     Runner::with_perf_map(wasm, options.perf_map)?.call(name, args, options)
 }
 
@@ -316,7 +418,11 @@ struct Core {
 /// The imports of the program's `extern` functions: those of a module that
 /// is not the runner's own. Each is one of `externs`; any other fails when
 /// called, saying that this host does not provide it.
-fn define_externs(linker: &mut Linker<Host>, module: &Module, externs: Vec<HostFn>) -> Result<()> {
+fn define_externs<T: Data>(
+    linker: &mut Linker<T>,
+    module: &Module,
+    externs: Vec<HostFn>,
+) -> Result<()> {
     let ours = |m: &str| {
         m.starts_with("ayu:")
             || m == "wasi"
@@ -686,7 +792,7 @@ impl Runner {
         let mut outputs: Vec<Val> = ty.results().map(|_| Val::I64(0)).collect();
         let result = func.call(&mut store, &inputs, &mut outputs);
         // The main task has ended: a transaction it left open rolls back.
-        crate::db::end_thread();
+        crate::db::end_task(store.data().task.0);
         if ready {
             ready::unregister();
         }

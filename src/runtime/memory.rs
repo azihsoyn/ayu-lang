@@ -1,7 +1,7 @@
 //! Reading and writing the guest's linear memory, shared (in a module with
 //! threads) or not.
 
-use super::Host;
+use super::Data;
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker};
@@ -32,21 +32,30 @@ pub(super) fn read_object(
             let len = u32::from_le_bytes(data.get(ptr..ptr + 4)?.try_into().ok()?) as usize;
             data.get(ptr + start..ptr + start + len)?.to_vec()
         }
-        wasmtime::Extern::SharedMemory(m) => {
-            let data = m.data();
-            // SAFETY: a string is immutable once built, and the thread passing
-            // it finished writing it before the call.
-            let cell = |i: usize| data.get(i).map(|c| unsafe { *c.get() });
-            let len =
-                u32::from_le_bytes([cell(ptr)?, cell(ptr + 1)?, cell(ptr + 2)?, cell(ptr + 3)?])
-                    as usize;
-            (ptr + start..ptr + start + len)
-                .map(cell)
-                .collect::<Option<Vec<u8>>>()?
-        }
+        wasmtime::Extern::SharedMemory(m) => shared_object(&m, ptr, start)?,
         _ => return None,
     };
     Some(bytes)
+}
+
+/// [`read_object`] in a shared memory.
+fn shared_object(m: &wasmtime::SharedMemory, ptr: usize, start: usize) -> Option<Vec<u8>> {
+    let data = m.data();
+    // SAFETY: a string is immutable once built, and the thread passing
+    // it finished writing it before the call.
+    let cell = |i: usize| data.get(i).map(|c| unsafe { *c.get() });
+    let len =
+        u32::from_le_bytes([cell(ptr)?, cell(ptr + 1)?, cell(ptr + 2)?, cell(ptr + 3)?]) as usize;
+    (ptr + start..ptr + start + len)
+        .map(cell)
+        .collect::<Option<Vec<u8>>>()
+}
+
+/// [`read_string`] in a shared memory, without a store.
+#[cfg(feature = "runner")]
+pub(super) fn read_shared_string(m: &wasmtime::SharedMemory, ptr: i64) -> Option<String> {
+    let bytes = shared_object(m, usize::try_from(ptr).ok()?, 4)?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Copies `bytes` into linear memory at `ptr`.
@@ -77,14 +86,14 @@ pub(super) fn write_bytes(
 }
 
 /// The string argument at `ptr`.
-pub(super) fn string_arg(caller: &mut Caller<'_, Host>, ptr: i32) -> String {
+pub(super) fn string_arg<T: Data>(caller: &mut Caller<'_, T>, ptr: i32) -> String {
     let memory = caller.get_export("memory");
     read_string(caller, memory, ptr as u32 as i64).unwrap_or_default()
 }
 
 /// Reads `len` bytes at `addr` of the module's memory, shared or not.
-pub(super) fn read_memory(
-    caller: &Caller<'_, Host>,
+pub(super) fn read_memory<T: Data>(
+    caller: &Caller<'_, T>,
     memory: Option<wasmtime::Extern>,
     addr: u32,
     len: u32,
@@ -106,13 +115,13 @@ pub(super) fn read_memory(
 /// Links `module`'s `take(buf, n)`: copies at most `n` bytes of the string
 /// the thread's last call to that module left (see `Builtin::takes`) into
 /// the buffer at `buf`.
-pub(super) fn link_take(linker: &mut Linker<Host>, module: &str) -> Result<()> {
+pub(super) fn link_take<T: Data>(linker: &mut Linker<T>, module: &str) -> Result<()> {
     linker
         .func_wrap(
             module,
             "take",
-            |mut caller: Caller<'_, Host>, buf: i32, n: i32| -> wasmtime::Result<()> {
-                let bytes = std::mem::take(&mut caller.data_mut().pending);
+            |mut caller: Caller<'_, T>, buf: i32, n: i32| -> wasmtime::Result<()> {
+                let bytes = std::mem::take(&mut caller.data_mut().host().pending);
                 let n = (n.max(0) as usize).min(bytes.len());
                 let memory = caller.get_export("memory");
                 write_bytes(&mut caller, memory, buf as u32 as usize, &bytes[..n])

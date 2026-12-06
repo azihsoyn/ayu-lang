@@ -10046,9 +10046,16 @@ fn probes_and_the_drain_on_the_admin_port() {
 /// `@health(ready)` gives `/readyz` the program's own check (SPEC §12.9):
 /// `Ok` is ready, `Err` says why not, a check that fails or hangs is not
 /// ready (within `AYU_READY_TIMEOUT_MS`), and `--record` leaves it out.
+/// On greent (the default) and on OS threads.
 #[test]
 fn a_readiness_check_decides_readyz() {
-    let dir = std::env::temp_dir().join(format!("ayu-ready-{}", std::process::id()));
+    for runtime in ["greent", "threads"] {
+        readiness_check_decides_readyz(runtime);
+    }
+}
+
+fn readiness_check_decides_readyz(runtime: &str) {
+    let dir = std::env::temp_dir().join(format!("ayu-ready-{}-{runtime}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("state");
     std::fs::write(&state, "starting").unwrap();
@@ -10066,7 +10073,11 @@ fn a_readiness_check_decides_readyz() {
     .unwrap();
     let (mut child, port) = start_server(
         &server,
-        &[("AYU_ADMIN_PORT", "0"), ("AYU_READY_TIMEOUT_MS", "1000")],
+        &[
+            ("AYU_ADMIN_PORT", "0"),
+            ("AYU_READY_TIMEOUT_MS", "1000"),
+            ("AYU_RUNTIME", runtime),
+        ],
     );
     let admin = child.admin_port();
     assert_eq!(
@@ -10079,10 +10090,12 @@ fn a_readiness_check_decides_readyz() {
     std::fs::write(&state, "fail").unwrap();
     let (status, body) = http_get(admin, "/readyz").unwrap();
     assert_eq!(status, 503);
-    assert!(
-        body.starts_with("not ready: the readiness check failed: assertion failed"),
-        "{body}"
-    );
+    // greent does not give Ayu the failed thread's site yet (SPEC §8.4).
+    let failed = match runtime {
+        "threads" => "not ready: the readiness check failed: assertion failed",
+        _ => "not ready: the readiness check failed: a check failed in ready",
+    };
+    assert!(body.starts_with(failed), "{body}");
     assert_eq!(http_get(port, "/"), Some((200, "hello\n".into())));
     // A check that hangs is not ready within the time limit; liveness is
     // not held up by it.
@@ -12854,4 +12867,50 @@ fn only_a_function_with_log_can_turn_tracing_off() {
         err.contains("'trace_enable' is the prelude's; call set_tracing"),
         "{err}"
     );
+}
+
+/// `ayu run` runs a module with threads on greent (SPEC §8.4): its output is
+/// the same as on OS threads (`AYU_RUNTIME=threads`), and a task waiting in
+/// `sleep_ms` parks only its green thread, so five of them on one worker
+/// (`AYU_WORKERS=1`) take the time of one.
+#[test]
+fn greent_runs_threaded_programs() {
+    let dir = std::env::temp_dir().join(format!("ayu-greent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |file: &std::path::Path, env: &[(&str, &str)]| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"));
+        cmd.args(["run", file.to_str().unwrap()]);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    for example in ["examples/spawn.ayu", "examples/chan.ayu"] {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(example);
+        let greent = run(&file, &[]);
+        let threads = run(&file, &[("AYU_RUNTIME", "threads")]);
+        assert!(greent.0, "{example}: {}", greent.2);
+        assert_eq!(greent.1, threads.1, "{example}");
+    }
+    let sleepy = dir.join("sleepy.ayu");
+    std::fs::write(
+        &sleepy,
+        "fn nap(i: Int) -> Int with Clock {\n  let _ = sleep_ms(300)\n  i\n}\n\
+         pub fn main() -> Int with Clock, Spawn {\n  let a = spawn nap(1)\n  let b = spawn nap(2)\n  let c = spawn nap(3)\n  let d = spawn nap(4)\n  let e = spawn nap(5)\n  \
+         match (a.join(), b.join(), c.join(), d.join(), e.join()) {\n    (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => a + b + c + d + e\n    _ => 0\n  }\n}\n",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let (ok, out, err) = run(&sleepy, &[("AYU_WORKERS", "1")]);
+    let took = started.elapsed();
+    assert!(ok && out.contains("=> 15"), "{out}{err}");
+    assert!(took < std::time::Duration::from_millis(1300), "{took:?}");
+    let (ok, _, err) = run(&sleepy, &[("AYU_WORKERS", "none")]);
+    assert!(!ok && err.contains("AYU_WORKERS"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

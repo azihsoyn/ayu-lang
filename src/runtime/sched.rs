@@ -1,8 +1,8 @@
 //! The host side of the `ayu:sched` imports of a test build, whose threads
 //! run under the deterministic scheduler ([`crate::sched`]).
 
-use super::Host;
 use super::failure::format_path;
+use super::{Data, Host};
 use crate::sched::Sched;
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
@@ -12,8 +12,8 @@ use wasmtime::{Caller, Linker};
 
 /// The deterministic scheduler and the calling thread's id, in a test build
 /// with threads.
-pub(super) fn sched_of(caller: &Caller<'_, Host>) -> Option<(Arc<Sched>, u32)> {
-    let h = caller.data();
+pub(super) fn sched_of<T: Data>(caller: &mut Caller<'_, T>) -> Option<(Arc<Sched>, u32)> {
+    let h = caller.data_mut().host();
     Some((h.threads.as_ref()?.sched.clone()?, h.tid))
 }
 
@@ -31,7 +31,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
              wide: i32,
              what: i32|
              -> wasmtime::Result<()> {
-                let Some((sched, me)) = sched_of(&caller) else {
+                let Some((sched, me)) = sched_of(&mut caller) else {
                     return Ok(());
                 };
                 let at = (addr as u32).wrapping_add(offset as u32);
@@ -83,8 +83,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             module,
             "notify",
-            |caller: Caller<'_, Host>, addr: i32, offset: i32| -> wasmtime::Result<()> {
-                let Some((sched, me)) = sched_of(&caller) else {
+            |mut caller: Caller<'_, Host>, addr: i32, offset: i32| -> wasmtime::Result<()> {
+                let Some((sched, me)) = sched_of(&mut caller) else {
                     return Ok(());
                 };
                 sched.wake((addr as u32).wrapping_add(offset as u32));
@@ -96,8 +96,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             module,
             "yield",
-            |caller: Caller<'_, Host>| -> wasmtime::Result<()> {
-                let Some((sched, me)) = sched_of(&caller) else {
+            |mut caller: Caller<'_, Host>| -> wasmtime::Result<()> {
+                let Some((sched, me)) = sched_of(&mut caller) else {
                     return Ok(());
                 };
                 sched.yield_now(me).map_err(wasmtime::Error::msg)
@@ -108,8 +108,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             module,
             "idle",
-            |caller: Caller<'_, Host>| -> wasmtime::Result<()> {
-                let Some((sched, me)) = sched_of(&caller) else {
+            |mut caller: Caller<'_, Host>| -> wasmtime::Result<()> {
+                let Some((sched, me)) = sched_of(&mut caller) else {
                     return Ok(());
                 };
                 sched.idle(me).map_err(wasmtime::Error::msg)

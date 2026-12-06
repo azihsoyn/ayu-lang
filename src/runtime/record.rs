@@ -2,21 +2,16 @@
 //! through [`host_call`], which makes it for real, records it, or answers it
 //! from a recording; and the `ayu:replay` hooks of a recording build.
 
-use super::Host;
+use super::{Data, Host};
 use crate::replay::{Asked, Outcome};
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
-use std::sync::atomic::Ordering;
 use wasmtime::{Caller, Linker};
 
-/// A function that tells whether the run is stopping, for waits in a replay.
-pub(super) fn stopper(caller: &Caller<'_, Host>) -> impl Fn() -> bool + use<> {
-    let threads = caller.data().threads.clone();
-    move || {
-        threads
-            .as_ref()
-            .is_some_and(|t| t.stopping.load(Ordering::SeqCst))
-    }
+/// A function that tells whether the run is stopping, for waits.
+pub(super) fn stopper<T: Data>(caller: &mut Caller<'_, T>) -> impl Fn() -> bool + use<T> {
+    let flag = caller.data_mut().stop_flag();
+    move || flag.is_set()
 }
 
 /// A capability call: made for real, recorded, or answered from a recording
@@ -25,21 +20,38 @@ pub(super) fn stopper(caller: &Caller<'_, Host>) -> impl Fn() -> bool + use<> {
 /// `asked` is what the call was asked, which a recording keeps so that a
 /// replay notices a call asked something else (made only when recording or
 /// replaying).
-pub(super) fn host_call(
-    caller: &mut Caller<'_, Host>,
+pub(super) fn host_call<T: Data>(
+    caller: &mut Caller<'_, T>,
     call: &str,
     asked: impl FnOnce() -> Asked,
     real: impl FnOnce() -> Outcome,
 ) -> wasmtime::Result<Outcome> {
-    match caller.data().replay.clone() {
+    match caller.data_mut().host().replay.clone() {
         None => Ok(real()),
         Some(r) => {
-            let thread = caller.data().thread().to_string();
+            let thread = caller.data_mut().host().thread().to_string();
             let stop = stopper(caller);
             r.call(&thread, call, &asked(), &stop, real)
                 .map_err(|e| err!("{e}"))
         }
     }
+}
+
+/// A [`host_call`] that may wait for long (see [`Data::blocking`]): outside
+/// a recorded or replayed run, `real` runs without keeping other tasks from
+/// running (it owns `input`, which `asked` reads too). A recorded run is not
+/// on greent, so there it waits as before.
+pub(super) fn blocking_call<T: Data, I: Send + 'static>(
+    caller: &mut Caller<'_, T>,
+    call: &str,
+    input: I,
+    asked: impl FnOnce(&I) -> Asked,
+    real: impl FnOnce(&I) -> Outcome + Send + 'static,
+) -> wasmtime::Result<Outcome> {
+    if caller.data_mut().host().replay.is_none() {
+        return T::blocking(caller, move || real(&input));
+    }
+    host_call(caller, call, || asked(&input), || real(&input))
 }
 
 /// What a call with no arguments was asked.
@@ -49,14 +61,27 @@ pub(super) fn nothing() -> Asked {
 
 /// A call that may leave a string for `take` (see [`host_call`]): the
 /// outcome's bytes.
-pub(super) fn leaving_call(
-    caller: &mut Caller<'_, Host>,
+pub(super) fn leaving_call<T: Data>(
+    caller: &mut Caller<'_, T>,
     call: &str,
     asked: impl FnOnce() -> Asked,
     real: impl FnOnce() -> Outcome,
 ) -> wasmtime::Result<i64> {
     let o = host_call(caller, call, asked, real)?;
-    caller.data_mut().pending = o.bytes;
+    caller.data_mut().host().pending = o.bytes;
+    Ok(o.ret)
+}
+
+/// A [`leaving_call`] that may wait for long (see [`blocking_call`]).
+pub(super) fn blocking_leaving_call<T: Data, I: Send + 'static>(
+    caller: &mut Caller<'_, T>,
+    call: &str,
+    input: I,
+    asked: impl FnOnce(&I) -> Asked,
+    real: impl FnOnce(&I) -> Outcome + Send + 'static,
+) -> wasmtime::Result<i64> {
+    let o = blocking_call(caller, call, input, asked, real)?;
+    caller.data_mut().host().pending = o.bytes;
     Ok(o.ret)
 }
 
@@ -92,8 +117,9 @@ pub(super) fn outcome(r: Result<i64, String>) -> Outcome {
 }
 
 /// Whether this run replays a recording: then nothing real happens.
-pub(super) fn replaying(caller: &Caller<'_, Host>) -> bool {
-    caller.data().replay.as_ref().is_some_and(|r| r.is_replay())
+pub(super) fn replaying<T: Data>(caller: &mut Caller<'_, T>) -> bool {
+    let host = caller.data_mut().host();
+    host.replay.as_ref().is_some_and(|r| r.is_replay())
 }
 
 /// Links the `ayu:replay` hooks of a recording build.
@@ -113,11 +139,11 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "lock",
-            |caller: Caller<'_, Host>, addr: i32| -> wasmtime::Result<()> {
+            |mut caller: Caller<'_, Host>, addr: i32| -> wasmtime::Result<()> {
                 let Some(r) = caller.data().replay.clone() else {
                     return Ok(());
                 };
-                let stop = stopper(&caller);
+                let stop = stopper(&mut caller);
                 r.lock(addr as u32, caller.data().thread(), &stop)
                     .map_err(|e| err!("{e}"))
             },

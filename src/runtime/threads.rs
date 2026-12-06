@@ -71,7 +71,7 @@ impl Threads {
         super::scale::fill(&mut store, self.max_work);
         let failure = self.run_in(&mut store, tid, arg);
         // The task has ended: a transaction it left open rolls back.
-        crate::db::end_thread();
+        crate::db::end_task(store.data().task.0);
         if let Some(s) = &self.sched {
             s.finish(tid as u32, failure.as_deref());
         }

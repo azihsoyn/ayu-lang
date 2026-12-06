@@ -1,22 +1,22 @@
 //! Hooks the program does not see: trace points (SPEC §12.7) and the
 //! `ayu:why` log of a module built for `ayu why`.
 
-use super::Host;
 use super::memory::read_memory;
+use super::{Data, Host};
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker};
 
 /// Links the trace points' `enter` and `exit`, which record into the
 /// thread's trace when the run is traced.
-pub(super) fn link_trace(linker: &mut Linker<Host>) -> Result<()> {
+pub(super) fn link_trace<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     for (name, enter) in [("enter", true), ("exit", false)] {
         linker
             .func_wrap(
                 crate::codegen::TRACE_MODULE,
                 name,
-                move |mut caller: Caller<'_, Host>, site: i32| {
-                    if let Some(t) = &mut caller.data_mut().trace {
+                move |mut caller: Caller<'_, T>, site: i32| {
+                    if let Some(t) = &mut caller.data_mut().host().trace {
                         t.record(site as u32, enter);
                     }
                 },

@@ -17,24 +17,46 @@ use wasmtime::{Module, Store};
 static READY_CHECKS: AtomicBool = AtomicBool::new(false);
 
 /// The run whose readiness check `/readyz` calls, while its `main` runs:
-/// set and cleared by `Runner::call` ([`register`], [`unregister`]), read
-/// by the admin server's thread ([`has_ready_check`], [`call_ready_check`]).
-static READY: Mutex<Option<Arc<Threads>>> = Mutex::new(None);
+/// set and cleared by `Runner::call` ([`register`], [`unregister`]), or by
+/// a run on greent, and read by the admin server's thread
+/// ([`has_ready_check`], [`call_ready_check`]).
+static READY: Mutex<Option<Registered>> = Mutex::new(None);
+
+/// A run with a readiness check.
+#[derive(Clone)]
+enum Registered {
+    /// Each task an OS thread: the check is called on the admin server's.
+    Threads(Arc<Threads>),
+    /// On greent: the check is a green thread of its own.
+    #[cfg(feature = "runner")]
+    Greent(Arc<super::greent::Run>),
+}
+
+/// Takes the permission [`enable_ready_checks`] gave the run that starts.
+pub(super) fn take_permission() -> bool {
+    READY_CHECKS.swap(false, Ordering::SeqCst)
+}
 
 /// At the start of a call: whether this run gives `/readyz` its readiness
 /// check (a recorded run has none), and if so, registers it while `main`
 /// runs, when the run has threads to call it from. Takes the permission
 /// [`enable_ready_checks`] gave, either way.
 pub(super) fn register(module: &Module, replay: bool, threads: Option<&Arc<Threads>>) -> bool {
-    let ready = READY_CHECKS.swap(false, Ordering::SeqCst)
+    let ready = take_permission()
         && !replay
         && module
             .exports()
             .any(|e| e.name() == crate::codegen::READY_EXPORT);
     if let (true, Some(t)) = (ready, threads) {
-        *READY.lock().unwrap() = Some(t.clone());
+        *READY.lock().unwrap() = Some(Registered::Threads(t.clone()));
     }
     ready
+}
+
+/// Registers a run on greent, once greent has set it up.
+#[cfg(feature = "runner")]
+pub(super) fn register_greent(run: Arc<super::greent::Run>) {
+    *READY.lock().unwrap() = Some(Registered::Greent(run));
 }
 
 /// When `main` has returned, for a call that [`register`]ed.
@@ -57,12 +79,16 @@ pub fn has_ready_check() -> bool {
 /// task's thread does. Its `Result` is read and dropped here. `None` when
 /// the program has none, or its run has ended.
 pub fn call_ready_check() -> Option<Result<(), String>> {
-    let threads = READY.lock().unwrap().clone()?;
+    let threads = match READY.lock().unwrap().clone()? {
+        Registered::Threads(t) => t,
+        #[cfg(feature = "runner")]
+        Registered::Greent(run) => return super::greent::call_ready_check(&run),
+    };
     if threads.stopping.load(Ordering::SeqCst) {
         return None;
     }
     let tid = threads.next_tid.fetch_add(1, Ordering::SeqCst);
-    let mut store = Store::new(
+    let mut store: Store<Host> = Store::new(
         &threads.core.engine,
         Host {
             echo: threads.echo,
@@ -120,6 +146,6 @@ pub fn call_ready_check() -> Option<Result<(), String>> {
         outcome
     })();
     // A transaction the check left open rolls back.
-    crate::db::end_thread();
+    crate::db::end_task(store.data().task.0);
     Some(result)
 }

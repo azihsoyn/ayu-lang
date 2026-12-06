@@ -1,7 +1,7 @@
 //! The `Fs` imports. Every result is recorded, and a replay answers from the
 //! recording: it reads no file, and writes none.
 
-use super::Host;
+use super::Data;
 use super::memory::{link_take, string_arg};
 use super::record::{host_call, leaving_call, left, value};
 use crate::replay::{Arg, Asked};
@@ -10,13 +10,13 @@ use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker};
 
 /// Links the `ayu:fs` imports.
-pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     let e = |e: wasmtime::Error| anyhow!("{e}");
     linker
         .func_wrap(
             "ayu:fs",
             "read",
-            |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i64> {
+            |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
                 leaving_call(
                     &mut caller,
@@ -40,7 +40,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:fs",
             "write",
-            |mut caller: Caller<'_, Host>, path: i32, text: i32| -> wasmtime::Result<i64> {
+            |mut caller: Caller<'_, T>, path: i32, text: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
                 let text = string_arg(&mut caller, text);
                 leaving_call(
@@ -59,7 +59,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:fs",
             "exists",
-            |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i32> {
+            |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i32> {
                 let path = string_arg(&mut caller, path);
                 let o = host_call(
                     &mut caller,
@@ -75,7 +75,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:fs",
             "list",
-            |mut caller: Caller<'_, Host>, path: i32| -> wasmtime::Result<i64> {
+            |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
                 leaving_call(
                     &mut caller,

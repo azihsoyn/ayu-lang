@@ -1086,6 +1086,9 @@ fn real_main() -> Result<()> {
                 skip_scales: false,
                 max_work: None,
                 debug,
+                // A module with threads runs on greent (SPEC §8.4), unless
+                // AYU_RUNTIME=threads, or the run records or traces.
+                greent: ayu::runtime::greent_selected()?,
             };
             if perf_map {
                 eprintln!(

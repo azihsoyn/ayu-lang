@@ -26,18 +26,22 @@ pub(super) fn explain(
     ];
     let memory = instance.get_export(&mut *store, "memory");
     let mut read = |v: i64| read_string(&mut *store, memory.clone(), v);
-    failed_site(wasm, site, values, &mut read).unwrap_or_else(|| {
-        match e.downcast_ref::<wasmtime::Trap>() {
-            Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
-            // A host function failed (e.g. `listen` on a port in use): its
-            // message is the root cause, under the Wasm backtrace.
-            None => format!("runtime error: {}{}", e.root_cause(), call_path(e)),
-        }
-    })
+    failed_site(wasm, site, values, &mut read).unwrap_or_else(|| explain_trap(e))
+}
+
+/// Explains a trap that no failed site of the module explains: a Wasm trap,
+/// or a host function's error, with the call path.
+pub(super) fn explain_trap(e: &wasmtime::Error) -> String {
+    match e.downcast_ref::<wasmtime::Trap>() {
+        Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
+        // A host function failed (e.g. `listen` on a port in use): its
+        // message is the root cause, under the Wasm backtrace.
+        None => format!("runtime error: {}{}", e.root_cause(), call_path(e)),
+    }
 }
 
 /// ` in fib <- main`: where a trap happened, innermost function first.
-fn call_path(e: &wasmtime::Error) -> String {
+pub(super) fn call_path(e: &wasmtime::Error) -> String {
     let Some(bt) = e.downcast_ref::<wasmtime::WasmBacktrace>() else {
         return String::new();
     };

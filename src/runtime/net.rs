@@ -3,10 +3,10 @@
 //! that its task's cancellation (see [`super::cancel`]), a connection's
 //! deadline or the listener's closing ends it.
 
-use super::Host;
+use super::Data;
 use super::cancel::Interrupt;
 use super::memory::{read_object, read_string, write_bytes};
-use super::record::{host_call, outcome, replaying};
+use super::record::{blocking_call, host_call, outcome, replaying};
 use super::shutdown::shutting_down;
 use crate::replay::{Arg, Asked, Outcome};
 use anyhow::{Result, anyhow};
@@ -336,29 +336,43 @@ fn listen_at(host: &str, port: i64) -> Outcome {
 }
 
 /// A `Net` call (see [`host_call`]). Its error becomes the thread's `Net` error.
-fn net_call(
-    caller: &mut Caller<'_, Host>,
+fn net_call<T: Data>(
+    caller: &mut Caller<'_, T>,
     call: &str,
     asked: impl FnOnce() -> Asked,
     real: impl FnOnce() -> Outcome,
 ) -> wasmtime::Result<Outcome> {
     let o = host_call(caller, call, asked, real)?;
-    caller.data_mut().net_error = o.error.clone();
+    caller.data_mut().host().net_error = o.error.clone();
+    Ok(o)
+}
+
+/// A `Net` call that waits (see [`blocking_call`]): on greent, only its
+/// green thread waits.
+fn blocking_net_call<T: Data, I: Send + 'static>(
+    caller: &mut Caller<'_, T>,
+    call: &str,
+    input: I,
+    asked: impl FnOnce(&I) -> Asked,
+    real: impl FnOnce(&I) -> Outcome + Send + 'static,
+) -> wasmtime::Result<Outcome> {
+    let o = blocking_call(caller, call, input, asked, real)?;
+    caller.data_mut().host().net_error = o.error.clone();
     Ok(o)
 }
 
 /// Links the `ayu:net` imports: TCP on localhost. Calls block the calling
-/// thread (a task). `listen`, `accept`, `read` and `write` record their
+/// task (on greent, its green thread alone). `listen`, `accept`, `read` and `write` record their
 /// error in the thread's host state instead of trapping; the guest asks
 /// `failed()` and then `error(buffer, capacity)` to build an `Err`.
-pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     let m = "ayu:net";
     let e = |e: wasmtime::Error| anyhow!("{e}");
     linker
         .func_wrap(
             m,
             "listen",
-            |mut caller: Caller<'_, Host>, port: i64| -> wasmtime::Result<i32> {
+            |mut caller: Caller<'_, T>, port: i64| -> wasmtime::Result<i32> {
                 let o = net_call(
                     &mut caller,
                     "listen",
@@ -373,7 +387,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "listen_on",
-            |mut caller: Caller<'_, Host>, host: i32, port: i64| -> wasmtime::Result<i32> {
+            |mut caller: Caller<'_, T>, host: i32, port: i64| -> wasmtime::Result<i32> {
                 let memory = caller.get_export("memory");
                 let host = read_string(&mut caller, memory, host as u32 as i64).unwrap_or_default();
                 let o = net_call(
@@ -390,13 +404,14 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "accept",
-            |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i32> {
+            |mut caller: Caller<'_, T>, l: i32| -> wasmtime::Result<i32> {
                 let interrupt = Interrupt::of(&mut caller);
-                let o = net_call(
+                let o = blocking_net_call(
                     &mut caller,
                     "accept",
-                    || Asked::new(&[Arg::Int(l.into())]),
-                    || outcome(Sockets::accept(l, &interrupt)),
+                    interrupt,
+                    |_| Asked::new(&[Arg::Int(l.into())]),
+                    move |interrupt| outcome(Sockets::accept(l, interrupt)),
                 )?;
                 Ok(o.ret as i32)
             },
@@ -406,7 +421,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "port",
-            |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i64> {
+            |mut caller: Caller<'_, T>, l: i32| -> wasmtime::Result<i64> {
                 let o = net_call(
                     &mut caller,
                     "port",
@@ -431,7 +446,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "is_open",
-            |mut caller: Caller<'_, Host>, l: i32| -> wasmtime::Result<i32> {
+            |mut caller: Caller<'_, T>, l: i32| -> wasmtime::Result<i32> {
                 let o = net_call(
                     &mut caller,
                     "is_open",
@@ -443,8 +458,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         )
         .map_err(e)?;
     linker
-        .func_wrap(m, "close_listener", |caller: Caller<'_, Host>, l: i32| {
-            if !replaying(&caller) {
+        .func_wrap(m, "close_listener", |mut caller: Caller<'_, T>, l: i32| {
+            if !replaying(&mut caller) {
                 SOCKETS.lock().unwrap().listeners.remove(&l);
             }
         })
@@ -453,14 +468,15 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "read",
-            |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
+            |mut caller: Caller<'_, T>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
                 let interrupt = Interrupt::of(&mut caller);
-                let o = net_call(
+                let o = blocking_net_call(
                     &mut caller,
                     "read",
-                    || Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())]),
-                    || {
-                        let r = Sockets::read_text(c, cap.max(0) as usize, &interrupt);
+                    interrupt,
+                    |_| Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())]),
+                    move |interrupt| {
+                        let r = Sockets::read_text(c, cap.max(0) as usize, interrupt);
                         Outcome {
                             ret: r.as_ref().map_or(0, |b| b.len() as i64),
                             bytes: r.as_ref().cloned().unwrap_or_default(),
@@ -479,14 +495,15 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "read_bytes",
-            |mut caller: Caller<'_, Host>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
+            |mut caller: Caller<'_, T>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
                 let interrupt = Interrupt::of(&mut caller);
-                let o = net_call(
+                let o = blocking_net_call(
                     &mut caller,
                     "read_bytes",
-                    || Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())]),
-                    || {
-                        let r = Sockets::read_bytes(c, cap.max(0) as usize, &interrupt);
+                    interrupt,
+                    |_| Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())]),
+                    move |interrupt| {
+                        let r = Sockets::read_bytes(c, cap.max(0) as usize, interrupt);
                         Outcome {
                             ret: r.as_ref().map_or(0, |b| b.len() as i64),
                             bytes: r.as_ref().cloned().unwrap_or_default(),
@@ -505,15 +522,18 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "write",
-            |mut caller: Caller<'_, Host>, c: i32, ptr: i32| -> wasmtime::Result<()> {
+            |mut caller: Caller<'_, T>, c: i32, ptr: i32| -> wasmtime::Result<()> {
                 let memory = caller.get_export("memory");
                 let text = read_string(&mut caller, memory, ptr as u32 as i64).unwrap_or_default();
                 let interrupt = Interrupt::of(&mut caller);
-                net_call(
+                blocking_net_call(
                     &mut caller,
                     "write",
-                    || Asked::new(&[Arg::Int(c.into())]).wrote(text.as_bytes()),
-                    || outcome(Sockets::write(c, text.as_bytes(), &interrupt).map(|()| 0)),
+                    (text, interrupt),
+                    |(text, _)| Asked::new(&[Arg::Int(c.into())]).wrote(text.as_bytes()),
+                    move |(text, interrupt)| {
+                        outcome(Sockets::write(c, text.as_bytes(), interrupt).map(|()| 0))
+                    },
                 )?;
                 Ok(())
             },
@@ -523,16 +543,19 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "write_bytes",
-            |mut caller: Caller<'_, Host>, c: i32, ptr: i32| -> wasmtime::Result<()> {
+            |mut caller: Caller<'_, T>, c: i32, ptr: i32| -> wasmtime::Result<()> {
                 let memory = caller.get_export("memory");
                 let bytes =
                     read_object(&mut caller, memory, ptr as u32 as i64, 8).unwrap_or_default();
                 let interrupt = Interrupt::of(&mut caller);
-                net_call(
+                blocking_net_call(
                     &mut caller,
                     "write_bytes",
-                    || Asked::new(&[Arg::Int(c.into())]).wrote(&bytes),
-                    || outcome(Sockets::write(c, &bytes, &interrupt).map(|()| 0)),
+                    (bytes, interrupt),
+                    |(bytes, _)| Asked::new(&[Arg::Int(c.into())]).wrote(bytes),
+                    move |(bytes, interrupt)| {
+                        outcome(Sockets::write(c, bytes, interrupt).map(|()| 0))
+                    },
                 )?;
                 Ok(())
             },
@@ -542,7 +565,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             m,
             "set_deadline",
-            |mut caller: Caller<'_, Host>, c: i32, ms: i64| -> wasmtime::Result<()> {
+            |mut caller: Caller<'_, T>, c: i32, ms: i64| -> wasmtime::Result<()> {
                 let o = net_call(
                     &mut caller,
                     "set_deadline",
@@ -557,16 +580,21 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         )
         .map_err(e)?;
     linker
-        .func_wrap(m, "failed", |caller: Caller<'_, Host>| -> i32 {
-            caller.data().net_error.is_some() as i32
+        .func_wrap(m, "failed", |mut caller: Caller<'_, T>| -> i32 {
+            caller.data_mut().host().net_error.is_some() as i32
         })
         .map_err(e)?;
     linker
         .func_wrap(
             m,
             "error",
-            |mut caller: Caller<'_, Host>, buf: i32, cap: i32| -> wasmtime::Result<i32> {
-                let msg = caller.data_mut().net_error.take().unwrap_or_default();
+            |mut caller: Caller<'_, T>, buf: i32, cap: i32| -> wasmtime::Result<i32> {
+                let msg = caller
+                    .data_mut()
+                    .host()
+                    .net_error
+                    .take()
+                    .unwrap_or_default();
                 // At most `cap` bytes, cut at a character boundary.
                 let mut n = msg.len().min(cap.max(0) as usize);
                 while !msg.is_char_boundary(n) {
@@ -584,8 +612,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         )
         .map_err(e)?;
     linker
-        .func_wrap(m, "close", |caller: Caller<'_, Host>, c: i32| {
-            if replaying(&caller) {
+        .func_wrap(m, "close", |mut caller: Caller<'_, T>, c: i32| {
+            if replaying(&mut caller) {
                 return;
             }
             let mut table = SOCKETS.lock().unwrap();

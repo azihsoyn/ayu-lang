@@ -2307,8 +2307,37 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   which may switch threads there.
 - **Ending a run.** The called function, being a school, waits for its tasks. Tasks left
   behind by a failure that unwound their school are stopped when the call ends, and a trap
-  in any thread stops every thread. `ayu run` stops threads with Wasmtime's epoch
-  interruption.
+  in any thread stops every thread. On OS threads the runner stops them with Wasmtime's
+  epoch interruption; on greent, greent stops the run (below).
+- **The runtimes.** `ayu run` runs a module with threads on
+  [greent](https://github.com/azihsoyn/greent-wasmtime) (a pinned commit, embedded as a
+  library): its tasks are green threads that a few threads of the operating system, the
+  workers, take turns running, as many as the machine has cores (`AYU_WORKERS` sets the
+  number; greent's own `GREENT_*` variables are read too). Each green thread is an instance
+  of the module of its own, as on OS threads. greent does the wasi-threads imports itself:
+  `wasi.thread-spawn`, and `memory.atomic.wait32/64` and `notify`, which it rewrites into
+  calls to its scheduler, so a `join`, a channel or a lock that waits parks the green thread
+  and the worker runs another. The host's calls that wait park only their green thread too:
+  `accept`, `read` and `write` on a socket and every `Db` call run on a pool of OS threads
+  while the green thread is parked (greent's `block_on`), and `sleep_ms` waits on greent's
+  timer, each still in slices of
+  10 ms that see the task's cancellation, its deadline and the end of a shutdown's grace
+  period (§8.2, §12.9). The readiness check is a green thread of its own, called from the
+  admin server's thread (greent's `call_aside`). When the called function returns, the
+  run is stopped: the tasks still running end at their next wait or preemption.
+  `AYU_RUNTIME=threads` runs every task on an OS thread of its own, with Wasmtime's own
+  threads, as before; so does everything that needs one OS thread per task or Ayu's own
+  control of each thread: `ayu test` (the deterministic scheduler, §8.5), `ayu run
+  --record`, `ayu replay` and `ayu why`, tracing (`--trace`, `--profile`, OTLP), `--perf-map`,
+  a module without threads, and executables (§12.9), whose code is compiled ahead of time,
+  which greent cannot load yet. Wasmtime is greent's patched one in every case, so the binary
+  has one Wasmtime. On greent, for now: a failed check that ends the main thread (or the
+  readiness check) is reported without its site (`a check failed in main (greent does not
+  say which yet; AYU_RUNTIME=threads names it)`), since greent does not let the host read a
+  failed thread's globals; a trap of the machine in a task ends the run, since greent does
+  not say which task the thread ran; the stacks of parked green threads are not
+  compacted; and preemption is by checks in the code, not by signals. The runtime takes about 1% of a core while the program is idle, for greent's
+  preemption tick.
 - Tracing follows tasks (§12.7): every thread records its own spans, and a task's first
   span is a child of the span that spawned it.
 

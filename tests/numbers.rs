@@ -500,7 +500,7 @@ fn prelude_names_stay_out_of_the_way() {
 enum Dir { Up, Down, Floor, Ceiling }
 pub fn main() with Stdio {
   let d = Up
-  let x = match Decimal.parse("2.5") { Some(v) => v.round(0, RoundHalfEven), None => Decimal.from(0) }
+  let x = match Decimal.parse("2.5") { Some(v) => v.round(scale: 0, round: RoundHalfEven), None => Decimal.from(0) }
   print("${x} ${match d { Up => 1, Down => 2, Floor => 3, Ceiling => 4 }}")
 }
 "#;
@@ -578,8 +578,8 @@ pub fn main() with Stdio {{
   print("${{dec("1.0") == dec("1.00")}} ${{dec("1.0").same_representation(dec("1.00"))}} ${{dec("1.00").same_representation(dec("1.00"))}}")
   print("${{dec("-0.00") == dec("0")}} ${{dec("0.1") < dec("0.10000001")}} ${{dec("-2") < dec("-1.5")}} ${{dec("2.50").compare(dec("2.5"))}}")
   print("${{dec("1.500").normalized()}} ${{dec("100").normalized()}} ${{dec("0.000").normalized()}} ${{dec("-20.0").normalized()}}")
-  print("${{dec("1.50").rescale(1)}} ${{dec("1.50").rescale(0)}} ${{dec("1.5").rescale(4)}} ${{dec("-7.000").rescale(0)}}")
-  print("${{dec("12.30").coefficient()}} ${{Decimal.new(BigInt.from(-1230), 2)}} ${{Decimal.new(BigInt.from(5), 0)}} ${{dec("-0.1").sign()}}")
+  print("${{dec("1.50").rescale(scale: 1)}} ${{dec("1.50").rescale(scale: 0)}} ${{dec("1.5").rescale(scale: 4)}} ${{dec("-7.000").rescale(scale: 0)}}")
+  print("${{dec("12.30").coefficient()}} ${{Decimal.new(BigInt.from(-1230), scale: 2)}} ${{Decimal.new(BigInt.from(5), scale: 0)}} ${{dec("-0.1").sign()}}")
   // 0.1 added ten times is exactly 1, as a Float's is not.
   var total = Decimal.from(0)
   var i = 0
@@ -633,7 +633,7 @@ fn decimal_rounding_modes() {
     let inputs: Vec<String> = table.iter().map(|t| t.0.to_string()).collect();
     let calls: Vec<String> = modes
         .iter()
-        .map(|m| format!("${{d.round(0, {m})}}"))
+        .map(|m| format!("${{d.round(scale: 0, round: {m})}}"))
         .collect();
     let src = format!(
         r#"{HELPERS}
@@ -643,9 +643,9 @@ pub fn main() with Stdio {{
     print("{}")
   }}
   // Ties at the last digit kept, and a value that rounds to zero.
-  print("${{dec("0.125").round(2, RoundHalfEven)}} ${{dec("0.135").round(2, RoundHalfEven)}} ${{dec("-0.125").round(2, RoundHalfUp)}} ${{dec("-0.125").round(2, RoundHalfDown)}}")
-  print("${{dec("-0.004").round(2, RoundHalfUp)}} ${{dec("-0.004").round(2, RoundFloor)}} ${{dec("0.0050001").round(2, RoundHalfDown)}} ${{dec("2.5").round(3, RoundDown)}}")
-  print("${{dec("999.995").round(2, RoundHalfUp)}} ${{dec("-999.995").round(2, RoundHalfEven)}} ${{dec("123456789012345678901.5").round(0, RoundHalfEven)}}")
+  print("${{dec("0.125").round(scale: 2, round: RoundHalfEven)}} ${{dec("0.135").round(scale: 2, round: RoundHalfEven)}} ${{dec("-0.125").round(scale: 2, round: RoundHalfUp)}} ${{dec("-0.125").round(scale: 2, round: RoundHalfDown)}}")
+  print("${{dec("-0.004").round(scale: 2, round: RoundHalfUp)}} ${{dec("-0.004").round(scale: 2, round: RoundFloor)}} ${{dec("0.0050001").round(scale: 2, round: RoundHalfDown)}} ${{dec("2.5").round(scale: 3, round: RoundDown)}}")
+  print("${{dec("999.995").round(scale: 2, round: RoundHalfUp)}} ${{dec("-999.995").round(scale: 2, round: RoundHalfEven)}} ${{dec("123456789012345678901.5").round(scale: 0, round: RoundHalfEven)}}")
 }}
 "#,
         ayu_list(&inputs),
@@ -663,10 +663,10 @@ fn decimal_division_says_its_scale_and_rounding() {
     let src = format!(
         r#"{HELPERS}
 pub fn main() with Stdio {{
-  print("${{dec("7").div(dec("2"), 0, RoundHalfEven)}} ${{dec("5").div(dec("2"), 0, RoundHalfEven)}} ${{dec("0.07").div(dec("0.7"), 3, RoundHalfEven)}} ${{dec("100").div(dec("0.03"), 2, RoundHalfUp)}}")
-  print("${{dec("1").div(dec("3"), 4, RoundHalfEven)}} ${{dec("2").div(dec("3"), 2, RoundDown)}} ${{dec("2").div(dec("3"), 2, RoundHalfUp)}}")
-  print("${{dec("-2").div(dec("3"), 2, RoundFloor)}} ${{dec("-2").div(dec("3"), 2, RoundCeiling)}} ${{dec("2").div(dec("-3"), 0, RoundUp)}}")
-  print("${{dec("10.00").div(dec("4"), 1, RoundHalfEven)}} ${{dec("1.000").div(dec("0.125"), 0, RoundDown)}}")
+  print("${{dec("7").div(dec("2"), scale: 0, round: RoundHalfEven)}} ${{dec("5").div(dec("2"), scale: 0, round: RoundHalfEven)}} ${{dec("0.07").div(dec("0.7"), scale: 3, round: RoundHalfEven)}} ${{dec("100").div(dec("0.03"), scale: 2, round: RoundHalfUp)}}")
+  print("${{dec("1").div(dec("3"), scale: 4, round: RoundHalfEven)}} ${{dec("2").div(dec("3"), scale: 2, round: RoundDown)}} ${{dec("2").div(dec("3"), scale: 2, round: RoundHalfUp)}}")
+  print("${{dec("-2").div(dec("3"), scale: 2, round: RoundFloor)}} ${{dec("-2").div(dec("3"), scale: 2, round: RoundCeiling)}} ${{dec("2").div(dec("-3"), scale: 0, round: RoundUp)}}")
+  print("${{dec("10.00").div(dec("4"), scale: 1, round: RoundHalfEven)}} ${{dec("1.000").div(dec("0.125"), scale: 0, round: RoundDown)}}")
 }}
 "#
     );
@@ -683,10 +683,12 @@ pub fn main() with Stdio {{
     let e = compile_err("fn f(a: Decimal, b: Decimal) -> Decimal = a / b");
     assert!(e.contains("expected Int, found Decimal"), "{e}");
     let e = failure(
-        "pub fn main() -> Decimal = Decimal.from(1).div(Decimal.from(0), 2, RoundHalfEven)",
+        "pub fn main() -> Decimal = Decimal.from(1).div(Decimal.from(0), scale: 2, round: RoundHalfEven)",
     );
     assert!(e.contains("requires !other.is_zero() && scale >= 0"), "{e}");
-    let e = failure("pub fn main() -> Decimal = Decimal.from(1).round(-1, RoundHalfEven)");
+    let e = failure(
+        "pub fn main() -> Decimal = Decimal.from(1).round(scale: -1, round: RoundHalfEven)",
+    );
     assert!(e.contains("requires scale >= 0"), "{e}");
 }
 
@@ -700,9 +702,9 @@ pub fn main() with Stdio {{
   let price = dec("19.99")
   let tax = dec("0.0825")
   let gross = price * dec("3")
-  let with_tax = (gross + gross * tax).round(2, RoundHalfEven)
+  let with_tax = (gross + gross * tax).round(scale: 2, round: RoundHalfEven)
   print("${{gross}} ${{gross * tax}} ${{with_tax}}")
-  let share = with_tax.div(Decimal.from(3), 2, RoundDown)
+  let share = with_tax.div(Decimal.from(3), scale: 2, round: RoundDown)
   let last = with_tax - share * Decimal.from(2)
   print("${{share}} ${{last}} ${{share + share + last == with_tax}}")
 }}
@@ -798,7 +800,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   }}
   let sum: String = pool.one(t"select sum(amount)::text from ayu_numbers")?
   let mine = match Decimal.parse(sum) {{ Some(d) => d, None => Decimal.from(-1) }}
-  let expected = big + small + Decimal.new(BigInt.from(123), 1)
+  let expected = big + small + Decimal.new(BigInt.from(123), scale: 1)
   print("${{mine == expected}} ${{mine}}")
   let _ = pool.run(t"drop table ayu_numbers")?
   Ok(())

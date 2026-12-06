@@ -113,7 +113,10 @@ fn dump_owner(o: Owner) -> String =
 
 fn dump_fn(f: FnDecl) -> String {
   let bounds = list(f.bounds, fn(b: List[TraitRef]) -> String { list(b, dump_trait_ref) })
-  let params = list(f.params, fn(p: Param) -> String { "(${p.name}${at(p.span)} ${dump_ty(p.ty)})" })
+  let params = list(f.params, fn(p: Param) -> String {
+    let labelled = if p.labelled { " labelled" } else { "" }
+    "(${p.name}${at(p.span)} ${dump_ty(p.ty)}${labelled})"
+  })
   let header = "${f.name} ${opt(f.owner, dump_owner)} ${f.public} ${list(f.generics, plain)} ${bounds} ${list(f.effect_params, plain)} ${params}"
   let rest = "${opt(f.ret, dump_ty)} ${list(f.effects, name)} ${list(f.contracts, dump_contract)} ${opt(f.test, text)} ${list(f.attrs, dump_attr)}"
   "(fn${at(f.span)} ${header} ${rest} ${dump_expr(f.body)})"
@@ -207,5 +210,6 @@ fn dump_expr(e: Expr) -> String {
     ESchool(body, deadline) => "(school${a} ${dump_expr(body)} ${opt(deadline, dump_expr)})",
     EMeasure(body) => "(measure${a} ${dump_expr(body)})",
     ESpawn(f, args) => "(spawn${a} ${f} ${dump_exprs(args)})",
+    ELabelled(l, x) => "(label${a} ${l} ${dump_expr(x)})",
   }
 }

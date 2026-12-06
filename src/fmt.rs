@@ -392,6 +392,8 @@ impl Formatter {
             | Tok::Where
             | Tok::With => true,
             Tok::Dot => next.is_some_and(|n| matches!(n.tok, Tok::Lower(_))),
+            // The `*` before labelled parameters, not a product.
+            Tok::Star if next.is_some_and(|n| matches!(n.tok, Tok::Comma | Tok::RParen)) => false,
             t => binary(t) && *t != Tok::Minus || matches!(t, Tok::Assign | Tok::Arrow),
         };
         let after = self.prev.as_ref().is_some_and(|p| {

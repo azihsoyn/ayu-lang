@@ -1791,6 +1791,30 @@ fn link_impls(g: &mut Globals, types: &mut Types, program: &Program) -> Result<(
                 ),
             ));
         }
+        // A call through the trait and a call of the impl's own method are
+        // written alike: the labels are the trait's.
+        let labels = |d: &FnDecl| -> Vec<String> {
+            d.params
+                .iter()
+                .filter(|p| p.labelled)
+                .map(|p| format!("`{}:`", p.name))
+                .collect()
+        };
+        let want_labels = labels(g.sigs[tfi].decl);
+        if want_labels != labels(decl) {
+            let shown = if want_labels.is_empty() {
+                "none".to_string()
+            } else {
+                want_labels.join(", ")
+            };
+            return Err(CompileError::new(
+                decl.span,
+                format!(
+                    "method '{}' does not match its declaration in trait '{}': its labelled parameters are the trait's ({shown})",
+                    owner.method, g.impls[k].shown
+                ),
+            ));
+        }
     }
     // What a block leaves out: a default, or an error.
     for place in order {
@@ -2671,6 +2695,7 @@ fn signature_text(types: &Types, adts: &[AdtDef], traits: &[TraitDef], sig: &FnS
         .zip(&sig.params)
         .map(|(p, t)| format!("{}: {}", p.name, show(types, adts, &d.generics, *t)))
         .collect();
+    let params = with_star(&d.params, params);
     let mut text = format!("fn {}{generics}({})", d.name, params.join(", "));
     if sig.ret != Types::UNIT {
         text += &format!(" -> {}", show(types, adts, &d.generics, sig.ret));
@@ -2688,6 +2713,15 @@ fn signature_text(types: &Types, adts: &[AdtDef], traits: &[TraitDef], sig: &FnS
         text += &format!(" {kw} {}", c.text);
     }
     text
+}
+
+/// The parameters of a signature as shown, `shown`, with the `*` before the
+/// first labelled one, as they are declared: `other: Decimal, *, scale: Int`.
+pub fn with_star(params: &[Param], mut shown: Vec<String>) -> Vec<String> {
+    if let Some(i) = params.iter().position(|p| p.labelled) {
+        shown.insert(i, "*".to_string());
+    }
+    shown
 }
 
 /// Adds `by` to the function index of every closure made in `e`.
@@ -3173,6 +3207,32 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     fn err<T>(&self, span: Span, msg: impl Into<String>) -> Result<T, CompileError> {
         Err(CompileError::new(span, msg))
+    }
+
+    /// The arguments of a call of the function `fi` named `callee`, checked
+    /// against its labelled parameters and without their labels: then they
+    /// are in the order of its parameters (SPEC §6). The first `skip`
+    /// parameters are not among `args` (a method's receiver).
+    fn labelled_args<'e>(
+        &self,
+        fi: usize,
+        skip: usize,
+        callee: &str,
+        args: &'e [Expr],
+        span: Span,
+    ) -> Result<std::borrow::Cow<'e, [Expr]>, CompileError> {
+        let decl = self.g.sigs[fi].decl;
+        if !decl.params.iter().any(|p| p.labelled) && !args.iter().any(|a| label_of(a).is_some()) {
+            return Ok(std::borrow::Cow::Borrowed(args));
+        }
+        let params: Vec<(&str, bool)> = decl
+            .params
+            .iter()
+            .skip(skip)
+            .map(|p| (p.name.as_str(), p.labelled))
+            .collect();
+        check_labels(callee, &params, args, span)?;
+        Ok(std::borrow::Cow::Owned(unlabelled(args)))
     }
 
     fn name(&mut self, ty: Ty) -> String {
@@ -5497,8 +5557,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let ret = self.types.subst(sret, &targs);
         let open = self.open_params(&params);
         self.expect(open[0], &obj, span)?;
+        let args = self.labelled_args(fi, 1, method, args, span)?;
         let mut all = vec![obj];
-        all.extend(self.args(method, &open[1..], args, span)?);
+        all.extend(self.args(method, &open[1..], &args, span)?);
         let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
         self.require(needed, method, span)?;
         let slot = self.push_call(fi, targs, span);
@@ -5907,6 +5968,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     fn expr(&mut self, e: &Expr) -> Result<TExpr, CompileError> {
         let span = e.span;
         let (kind, ty) = match &e.kind {
+            // A call of a function declared with labels has dropped them
+            // (`labelled_args`), so this one labels an argument of a call
+            // that takes its arguments by position.
+            ExprKind::Labelled(label, _) => {
+                return self.err(
+                    span,
+                    format!("`{label}:` labels an argument, but this call takes its arguments by position: only a function declared with labelled parameters (after `*`) takes labels, and a function value, a builtin or a constructor takes none"),
+                );
+            }
             ExprKind::Int(n) => (TExprKind::Int(*n), Types::INT),
             ExprKind::Float(x) => (TExprKind::Float(*x), Types::FLOAT),
             ExprKind::Char(c) => (TExprKind::Char(*c), Types::CHAR),
@@ -5937,17 +6007,31 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 Some(v) => (TExprKind::Local(v.index), v.ty),
                 None if self.find_fn(name).is_some() => {
                     // A function used as a value: `fn(a, b) { name(a, b) }`.
-                    let n = self.g.sigs[self.find_fn(name).unwrap()].params.len();
-                    let params: Vec<(String, Option<TypeExpr>, Span)> =
-                        (0..n).map(|i| (format!("${i}"), None, span)).collect();
+                    // Its labels are its declaration's, not its type's: the
+                    // value is called by position, and the call inside
+                    // writes them (`fn(a, b) { name(a, scale: b) }`).
+                    let decl = self.g.sigs[self.find_fn(name).unwrap()].decl;
+                    let params: Vec<(String, Option<TypeExpr>, Span)> = (0..decl.params.len())
+                        .map(|i| (format!("${i}"), None, span))
+                        .collect();
                     let call = Expr {
                         kind: ExprKind::Call(
                             name.clone(),
                             params
                                 .iter()
-                                .map(|(p, _, _)| Expr {
-                                    kind: ExprKind::Var(p.clone()),
-                                    span,
+                                .zip(&decl.params)
+                                .map(|((p, _, _), d)| {
+                                    let var = Expr {
+                                        kind: ExprKind::Var(p.clone()),
+                                        span,
+                                    };
+                                    if !d.labelled {
+                                        return var;
+                                    }
+                                    Expr {
+                                        kind: ExprKind::Labelled(d.name.clone(), Box::new(var)),
+                                        span,
+                                    }
                                 })
                                 .collect(),
                         ),
@@ -6256,7 +6340,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .collect();
                 let ret = self.types.subst(sret, &targs);
                 let open = self.open_params(&params);
-                let all = self.args(method, &open, args, span)?;
+                let args = self.labelled_args(fi, 0, method, args, span)?;
+                let all = self.args(method, &open, &args, span)?;
                 let (needed, ret) = self.bind_effects(fi, &params, &all, ret);
                 self.require(needed, method, span)?;
                 let slot = self.push_call(fi, targs, span);
@@ -6323,7 +6408,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         .collect();
                     let ret = self.types.subst(sret, &targs);
                     let open = self.open_params(&params);
-                    let args = self.args(name, &open, args, span)?;
+                    let args = self.labelled_args(fi, 0, name, args, span)?;
+                    let args = self.args(name, &open, &args, span)?;
                     let (needed, ret) = self.bind_effects(fi, &params, &args, ret);
                     self.require(needed, name, span)?;
                     let slot = self.push_call(fi, targs, span);

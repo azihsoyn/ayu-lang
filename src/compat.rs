@@ -7,7 +7,10 @@
 //! - **Functions.** A removed one, or one whose parameter or result types
 //!   (or type parameters and their bounds) changed, is breaking. A new
 //!   capability after `with` is breaking: every caller would have to
-//!   declare it, and its capability budget allow it. When the contract's
+//!   declare it, and its capability budget allow it. So is a change to its
+//!   labelled parameters (one added, removed or renamed, or a parameter
+//!   becoming labelled or positional): calls write the labels. Renaming a
+//!   positional parameter is not, as no call writes its name. When the contract's
 //!   text changed, the solver checks that the new version asks no more
 //!   (`old.requires ⇒ new.requires`) and promises no less (under both
 //!   `requires`, `new.ensures ⇒ old.ensures`); a refutation is breaking,
@@ -366,11 +369,28 @@ fn show_fn(f: &FnDecl) -> String {
         .iter()
         .map(|p| format!("{}: {}", p.name, show_type(&p.ty)))
         .collect();
+    let ps = crate::typeck::with_star(&f.params, ps);
     let ret = f
         .ret
         .as_ref()
         .map_or(String::new(), |t| format!(" -> {}", show_type(t)));
     format!("fn {}{gens}({}){ret}", f.name, ps.join(", "))
+}
+
+/// The labelled parameters, in order, as calls write them: `scale: round:`,
+/// or `(none)`.
+fn labels(f: &FnDecl) -> String {
+    let ls: Vec<String> = f
+        .params
+        .iter()
+        .filter(|p| p.labelled)
+        .map(|p| format!("{}:", p.name))
+        .collect();
+    if ls.is_empty() {
+        "(none)".into()
+    } else {
+        ls.join(" ")
+    }
 }
 
 /// The capabilities after `with`, without capability variables.
@@ -410,6 +430,16 @@ fn compare_fn(
     n: &FnDecl,
 ) -> Result<Vec<Entry>, String> {
     let mut out = Vec::new();
+    // Calls write the labels, so they are part of the signature (SPEC §6).
+    let (ol, nl) = (labels(o), labels(n));
+    if ol != nl {
+        out.push(Entry::new(
+            item,
+            Verdict::Breaking,
+            format!("labels changed: {ol} -> {nl}; every call that writes them must change"),
+        ));
+        return Ok(out);
+    }
     if fn_key(o) != fn_key(n) {
         out.push(Entry::new(
             item,

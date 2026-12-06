@@ -861,6 +861,8 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
   var patterns: Array[(String, Pattern)] = Array.new()
   // `where` clauses on parameters and on the return type come first.
   var contracts: Array[Contract] = Array.new()
+  // After `*`: the parameters are labelled.
+  var labelled = false
   while !punct(c, j, ")") {
     let ps = span(c, j)
     let own_self = match self_ty {
@@ -872,13 +874,30 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
       None => None,
     }
     if own_self.is_some() {
-      params = params.push(Param { name: "self", ty: own_self.unwrap_or(TUnit(ps)), span: ps })
+      params = params.push(Param { name: "self", ty: own_self.unwrap_or(TUnit(ps)), span: ps, labelled: false })
       if punct(c, j + 1, ",") {
         j = j + 2
         continue
       }
       j = j + 1
       break
+    }
+    if punct(c, j, "*") {
+      if labelled {
+        return fail(ps, "`*` is written once: every parameter after it is labelled")
+      }
+      labelled = true
+      j = j + 1
+      if !punct(c, j, ")") {
+        j = expect(c, j, ",", "','")?
+      }
+      if punct(c, j, ")") {
+        return fail(ps, "`*` goes before the labelled parameters, as in `fn div(self, other: Decimal, *, scale: Int)`; without any, leave it out")
+      }
+      continue
+    }
+    if labelled && at_param_pattern(c, j) {
+      return fail(ps, "a labelled parameter is a name, its label; take the value apart in the body")
     }
     let (pname, k2) = if at_param_pattern(c, j) {
       let (pat, k1) = pattern(c, j)?
@@ -900,7 +919,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
       contracts = contracts.push(clause)
       j = k4
     }
-    params = params.push(Param { name: pname, ty: t, span: ps })
+    params = params.push(Param { name: pname, ty: t, span: ps, labelled: labelled })
     if punct(c, j, ",") {
       j = j + 1
     } else {
@@ -1788,7 +1807,14 @@ fn call_args(c: Cx, i: Int) -> Result[(List[Expr], Int), ParseError] {
   var j = expect(c, i, "(", "'('")?
   var args: Array[Expr] = Array.new()
   while !punct(c, j, ")") {
-    let (e, k) = expr(c, j, false)?
+    // `scale: 2`: the argument of a labelled parameter.
+    let (e, k) = if is_lower(c, j) && punct(c, j + 1, ":") {
+      let (label, _) = lower(c, j, "a label")?
+      let (value, k1) = expr(c, j + 2, false)?
+      (Expr { kind: ELabelled(label, value), span: span(c, j) }, k1)
+    } else {
+      expr(c, j, false)?
+    }
     args = args.push(e)
     j = k
     if punct(c, j, ",") {
@@ -2241,16 +2267,197 @@ fn select_arms(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   Ok((ESelect(arms.to_list(), default, cancelled), j + 1))
 }
 
-// The setting of `school(deadline_ms: ms) { ... }`, at the `(`: the
-// deadline's expression, and where the block starts.
+// The arguments of `school(deadline_ms: ms) { ... }`, at the `(`: the
+// deadline's expression, and where the block starts. `deadline_ms` is a
+// labelled parameter like any other, checked as a call's arguments are.
 fn school_deadline(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
-  if !word(c, i + 1, "deadline_ms") {
-    return fail(span(c, i), "a school's one setting is its deadline: `school(deadline_ms: ms) { ... }`")
+  let (args, j) = call_args(c, i)?
+  check_labels("school", [("deadline_ms", true)], args, span(c, i))?
+  match unlabelled(args) {
+    Cons(ms, Nil) => Ok((ms, j)),
+    _ => fail(span(c, i), "a school takes one argument"),
   }
-  let j = expect(c, i + 2, ":", "':'")?
-  let (ms, k) = expr(c, j, false)?
-  let k2 = expect(c, k, ")", "')'")?
-  Ok((ms, k2))
+}
+
+// ------------------------------------------------------------ labels
+
+// The label of an argument written `name: value`.
+fn label_of(arg: Expr) -> Option[String] = match arg.kind {
+  ELabelled(name, _) => Some(name),
+  _ => None,
+}
+
+// The arguments without their labels, in the order written. Once
+// `check_labels` has accepted them, that is the order of the parameters.
+fn unlabelled(args: List[Expr]) -> List[Expr] = args.map(fn(a: Expr) -> Expr {
+  match a.kind {
+    ELabelled(_, x) => x,
+    _ => a,
+  }
+})
+
+// A call of `callee` as its declaration says to write it, for a message:
+// `div(other, scale: ..., round: ...)`.
+fn call_shape(callee: String, params: List[(String, Bool)]) -> String {
+  let shown = params.map(fn(p: (String, Bool)) -> String {
+    let (n, labelled) = p
+    if labelled {
+      "${n}: ..."
+    } else {
+      n
+    }
+  })
+  "${callee}(${shown.join(", ")})"
+}
+
+// How many single-byte edits make `a` into `b` (names are ASCII).
+fn edit_distance(a: String, b: String) -> Int {
+  let x = a.to_bytes()
+  let y = b.to_bytes()
+  var row: Array[Int] = Array.new()
+  var j = 0
+  while j <= y.len() {
+    row = row.push(j)
+    j = j + 1
+  }
+  var i = 0
+  while i < x.len() {
+    var diag = row.at(0)
+    row = row.set(0, i + 1)
+    var k = 0
+    while k < y.len() {
+      let cost = if x.at(i) == y.at(k) { 0 } else { 1 }
+      var next = diag + cost
+      if row.at(k) + 1 < next {
+        next = row.at(k) + 1
+      }
+      if row.at(k + 1) + 1 < next {
+        next = row.at(k + 1) + 1
+      }
+      diag = row.at(k + 1)
+      row = row.set(k + 1, next)
+      k = k + 1
+    }
+    i = i + 1
+  }
+  row.at(y.len())
+}
+
+// The index of the parameter named `label`, or -1.
+fn param_index(params: List[(String, Bool)], label: String) -> Int {
+  var i = 0
+  for (n, _) in params {
+    if n == label {
+      return i
+    }
+    i = i + 1
+  }
+  - 1
+}
+
+fn label_required(name: String, callee: String, shape: String) -> String =
+  "`${name}:` is required: `${callee}` takes it by its label, as in `${shape}`"
+
+// What `check_labels` adds to "has no parameter `x`": a label it may have
+// meant, or the labels there are.
+fn unknown_label_hint(params: List[(String, Bool)], label: String, shape: String) -> String {
+  let labels = params.filter(fn(p: (String, Bool)) -> Bool {
+    let (_, l) = p
+    l
+  }).map(fn(p: (String, Bool)) -> String {
+    let (n, _) = p
+    n
+  })
+  var best = ""
+  var best_d = -1
+  for n in labels {
+    let longer = if n.len() > label.len() { n.len() } else { label.len() }
+    let limit = if longer / 3 > 1 { longer / 3 } else { 1 }
+    let d = edit_distance(n, label)
+    if d <= limit && (best_d < 0 || d < best_d) {
+      best = n
+      best_d = d
+    }
+  }
+  if best_d >= 0 {
+    "; did you mean `${best}:`?"
+  } else if labels == Nil {
+    "; it takes its arguments by position: `${shape}`"
+  } else {
+    let shown = labels.map(fn(n: String) -> String { "`${n}:`" })
+    "; its labels are ${shown.join(", ")}"
+  }
+}
+
+// Checks the arguments of a call of `callee` against its parameters, each a
+// name and whether it is labelled: the positional ones come first and are
+// written without a label, then each labelled one with its label, in the
+// order of the declaration (`ast::check_labels`). `at` is the call's.
+fn check_labels(callee: String, params: List[(String, Bool)], args: List[Expr], at: Span) -> Result[(), ParseError] {
+  let ps = params.to_array()
+  let xs = args.to_array()
+  let shape = call_shape(callee, params)
+  let count = "'${callee}' takes ${ps.len()} argument(s), but ${xs.len()} were given"
+  // The parameter the next argument is for.
+  var next = 0
+  var k = 0
+  while k < xs.len() {
+    let arg = xs.at(k)
+    k = k + 1
+    let label = match label_of(arg) {
+      Some(l) => l,
+      None => {
+        if next >= ps.len() {
+          return fail(at, count)
+        }
+        let (name, labelled) = ps.at(next)
+        if labelled {
+          return fail(arg.span, label_required(name, callee, shape))
+        }
+        next = next + 1
+        continue
+      },
+    }
+    let found = param_index(params, label)
+    if found < 0 {
+      return fail(arg.span, "'${callee}' has no parameter `${label}`${unknown_label_hint(params, label, shape)}")
+    }
+    let (_, labelled) = ps.at(found)
+    if !labelled {
+      return fail(arg.span, "`${label}` is passed by position: write the argument without `${label}:`, as in `${shape}`")
+    }
+    if found < next {
+      return fail(arg.span, "`${label}:` is given twice")
+    }
+    if found > next {
+      let (want, want_labelled) = ps.at(next)
+      if !want_labelled {
+        return fail(arg.span, "`${want}` is missing before `${label}:`: the arguments passed by position come first, as in `${shape}`")
+      }
+      // `want` is given later: the order is wrong. If not, it is missing.
+      var later = false
+      var r = k
+      while r < xs.len() {
+        if label_of(xs.at(r)) == Some(want) {
+          later = true
+        }
+        r = r + 1
+      }
+      if later {
+        return fail(arg.span, "`${want}:` comes before `${label}:`: labelled arguments are written in the order `${callee}` declares them, as in `${shape}`")
+      }
+      return fail(arg.span, label_required(want, callee, shape))
+    }
+    next = next + 1
+  }
+  if next < ps.len() {
+    let (name, labelled) = ps.at(next)
+    if labelled {
+      return fail(at, label_required(name, callee, shape))
+    }
+    return fail(at, count)
+  }
+  Ok(())
 }
 
 // The arms of a `match`, at the `{`.

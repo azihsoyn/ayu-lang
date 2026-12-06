@@ -1274,6 +1274,8 @@ impl Parser<'_> {
         let mut patterns = Vec::new();
         // `where` clauses on parameters and on the return type come first.
         let mut param_contracts = Vec::new();
+        // After `*`: the parameters are labelled.
+        let mut labelled = false;
         while self.peek() != &Tok::RParen {
             if let (Some(st), Tok::Lower(w)) = (self_ty, self.peek())
                 && w == "self"
@@ -1285,11 +1287,38 @@ impl Parser<'_> {
                     name: "self".to_string(),
                     ty: st.clone(),
                     span: pspan,
+                    labelled: false,
                 });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
                 continue;
+            }
+            if self.peek() == &Tok::Star {
+                let span = self.bump().span;
+                if labelled {
+                    return Err(CompileError::new(
+                        span,
+                        "`*` is written once: every parameter after it is labelled",
+                    ));
+                }
+                labelled = true;
+                if self.peek() != &Tok::RParen {
+                    self.expect(Tok::Comma, "','")?;
+                }
+                if self.peek() == &Tok::RParen {
+                    return Err(CompileError::new(
+                        span,
+                        "`*` goes before the labelled parameters, as in `fn div(self, other: Decimal, *, scale: Int)`; without any, leave it out",
+                    ));
+                }
+                continue;
+            }
+            if labelled && self.at_param_pattern() {
+                return Err(CompileError::new(
+                    self.span(),
+                    "a labelled parameter is a name, its label; take the value apart in the body",
+                ));
             }
             let (pname, pspan) = if self.at_param_pattern() {
                 self.param_pattern(params.len(), &mut patterns)?
@@ -1317,6 +1346,7 @@ impl Parser<'_> {
                 name: pname,
                 ty,
                 span: pspan,
+                labelled,
             });
             if !self.eat(&Tok::Comma) {
                 break;
@@ -1729,6 +1759,20 @@ impl Parser<'_> {
         let saved = std::mem::replace(&mut self.no_struct, false);
         let mut args = Vec::new();
         while self.peek() != &Tok::RParen {
+            // `scale: 2`: the argument of a labelled parameter.
+            if let (Tok::Lower(label), Tok::Colon) = (self.peek().clone(), self.peek_at(1)) {
+                let span = self.bump().span;
+                self.bump();
+                let value = self.expr()?;
+                args.push(Expr {
+                    kind: ExprKind::Labelled(label, Box::new(value)),
+                    span,
+                });
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+                continue;
+            }
             args.push(self.expr()?);
             if !self.eat(&Tok::Comma) {
                 break;
@@ -2096,22 +2140,14 @@ impl Parser<'_> {
         })
     }
 
-    /// The setting of `school(deadline_ms: ms) { ... }`, at the `(`: the
-    /// deadline's expression.
+    /// The arguments of `school(deadline_ms: ms) { ... }`, at the `(`: the
+    /// deadline's expression. `deadline_ms` is a labelled parameter like any
+    /// other, checked as a call's arguments are.
     fn school_deadline(&mut self) -> PResult<Expr> {
-        let span = self.bump().span;
-        if self.peek() != &Tok::Lower("deadline_ms".into()) {
-            return Err(CompileError::new(
-                span,
-                "a school's one setting is its deadline: `school(deadline_ms: ms) { ... }`",
-            ));
-        }
-        self.bump();
-        self.expect(Tok::Colon, "':'")?;
-        let saved = std::mem::replace(&mut self.no_struct, false);
-        let ms = self.expr()?;
-        self.no_struct = saved;
-        self.expect(Tok::RParen, "')'")?;
+        let span = self.span();
+        let args = self.args()?;
+        check_labels("school", &[("deadline_ms", true)], &args, span)?;
+        let [ms] = <[Expr; 1]>::try_from(unlabelled(&args)).expect("one argument, checked");
         Ok(ms)
     }
 

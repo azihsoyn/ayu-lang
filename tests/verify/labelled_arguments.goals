@@ -1,0 +1,9 @@
+7:3: proved: ensures result >= low && result <= high (clamp)
+10:29: proved: 'clamp' requires low <= high (percent)
+12:31: might fail: 'clamp' requires low <= high (backwards), e.g. when ...
+15:3: proved: ensures result == at (pinned)
+16:5: proved: 'clamp' requires low <= high (pinned)
+20:3: proved: ensures result < by (bounded)
+24:3: proved: ensures result < 10 (digit)
+25:5: proved: 'bounded' requires by > 0 (digit)
+proved: 1 operation(s) do not overflow

@@ -439,7 +439,8 @@ fn trait_ref(t: &TraitRef) -> String {
 fn dump_fn(f: &FnDecl) -> String {
     let bounds = list(&f.bounds, |b| list(b, trait_ref));
     let params = list(&f.params, |p| {
-        format!("({}{} {})", p.name, at(p.span), dump_ty(&p.ty))
+        let labelled = if p.labelled { " labelled" } else { "" };
+        format!("({}{} {}{labelled})", p.name, at(p.span), dump_ty(&p.ty))
     });
     format!(
         "(fn{} {} {} {} {} {} {} {} {} {} {} {} {} {})",
@@ -659,6 +660,7 @@ fn dump_expr(e: &Expr) -> String {
             opt(deadline.as_deref(), dump_expr)
         ),
         ExprKind::Spawn(f, args) => format!("(spawn{a} {f} {})", dump_exprs(args)),
+        ExprKind::Labelled(l, x) => format!("(label{a} {l} {})", dump_expr(x)),
     }
 }
 
@@ -741,6 +743,24 @@ fn parser_agrees_on_edge_cases() {
         "fn f() = school() { 1 }",
         "fn f() = school(deadline_ms 5) { 1 }",
         "fn f() = school(deadline_ms: 5 { 1 }",
+        "fn f() = school(5) { 1 }",
+        "fn f() = school(deadline: 5) { 1 }",
+        "fn f() = school(deadline_ms: 5, 6) { 1 }",
+        "fn f() = school(deadline_ms: 5, deadline_ms: 6) { 1 }",
+        "fn f(x: Int, *, low: Int, high: Int) = g(x, low: 1, high: h(a: 2)) + x.m(b: 3) + C(d: 4) |> k(e: 5)",
+        "fn f(*, a: Int) = spawn g(1, b: 2)",
+        "fn f(
+  a: Int,
+  *,
+  b: Int,
+) = 1",
+        "fn f(a: Int, *) = 1",
+        "fn f(a: Int, *,) = 1",
+        "fn f(*, a: Int, *, b: Int) = 1",
+        "fn f(*, (a, b): (Int, Int)) = 1",
+        "fn f(* a: Int) = 1",
+        "fn f() = g(a: )",
+        "impl P { fn f(self, *, a: Int) = 1 }",
         "fn f() = select { c.send(1) => 1 }",
         "fn f() = school { let t = spawn g() }",
         "fn f() = \"a${b}c${ \"d${e}\" }${f.g(1)}\"",
@@ -1135,6 +1155,10 @@ fn declarations_agree_on_edge_cases() {
         "trait T { fn f(self, x: Self, y: Int) -> Self with Stdio }\nstruct P {}\nimpl T for P { fn f(self, x: P, y: Int) -> P with Net = self }",
         "trait T { fn f(x: Self) }\nstruct P {}\nimpl T for P { fn f(x: Int) = 1 }",
         "trait T { fn f(self) with Stdio, Net }\nstruct P {}\nimpl T for P { fn f(self) with Net = 1 }",
+        "trait T { fn f(self, *, by: Int) }\nstruct P {}\nimpl T for P { fn f(self, by: Int) = 1 }",
+        "trait T { fn f(self, x: Int) }\nstruct P {}\nimpl T for P { fn f(self, *, x: Int) = 1 }",
+        "trait T { fn f(self, *, by: Int) }\nstruct P {}\nimpl T for P { fn f(self, *, times: Int) = 1 }",
+        "trait T { fn f(self, *, by: Int) }\nstruct P {}\nimpl T for P { fn f(self, *, by: Int) = 1 }",
         "trait T { fn f(self) }\nimpl T for Nope { fn f(self) = 1 }",
         "impl Nope for Int { fn f(self) = 1 }",
         "import \"lib\"\nimpl lib.Nope for Int { fn f(self) = 1 }",

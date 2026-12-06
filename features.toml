@@ -170,3 +170,9 @@ id = "language-versions"
 status = "implemented"
 spec = "13.7"
 readme = "language version"
+
+[[feature]]
+id = "labelled-parameters"
+status = "implemented"
+spec = "6"
+readme = "labelled"

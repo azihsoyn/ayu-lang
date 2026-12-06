@@ -349,7 +349,7 @@ fn add_app_dispatch(items: List[parser.Item]) -> List[parser.Item] {
     _ => f.body,
   }
   let params = match f.params {
-    Cons(first, rest) => Cons(parser.Param { name: first.name, ty: ret, span: first.span }, rest),
+    Cons(first, rest) => Cons(parser.Param { name: first.name, ty: ret, span: first.span, labelled: first.labelled }, rest),
     Nil => Nil,
   }
   let dispatch = parser.FnDecl {

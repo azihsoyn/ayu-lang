@@ -423,12 +423,19 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 if !sig.decl.prelude || name == "to_string" {
                     continue;
                 }
-                let params: Vec<&str> = sig
+                // As a call writes them: `round(scale: ..., round: ...)`.
+                let params: Vec<String> = sig
                     .decl
                     .params
                     .iter()
                     .skip(1)
-                    .map(|p| p.name.as_str())
+                    .map(|p| {
+                        if p.labelled {
+                            format!("{}: ...", p.name)
+                        } else {
+                            p.name.clone()
+                        }
+                    })
                     .collect();
                 has.push(format!("{name}({})", params.join(", ")));
             }

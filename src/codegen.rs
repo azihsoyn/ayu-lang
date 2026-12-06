@@ -1958,23 +1958,48 @@ fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32
     }
 }
 
-/// Takes the allocator lock at [`FREE_LOCK`]. It is held only inside the
-/// allocator, which never blocks or yields, so the wait is short (and under
-/// the deterministic scheduler, never happens).
+/// Takes the allocator lock at [`FREE_LOCK`]: 0 when free, 1 when held, 2
+/// when held and a thread may be waiting for it. It is held only inside the
+/// allocator, which never blocks or yields, so it is nearly always free (and
+/// under the deterministic scheduler, always). A thread that finds it held
+/// sleeps instead of spinning: the holder may have been stopped by the host
+/// in the middle, and spinning would burn the time it needs to finish.
 fn spin_lock(s: &mut InstructionSink<'_>) {
-    s.loop_(BlockType::Empty);
+    s.block(BlockType::Empty);
     s.i32_const(FREE_LOCK as i32)
         .i32_const(0)
         .i32_const(1)
         .i32_atomic_rmw_cmpxchg(mem(0, 2))
+        .i32_eqz()
         .br_if(0);
+    s.loop_(BlockType::Empty);
+    s.i32_const(FREE_LOCK as i32)
+        .i32_const(2)
+        .i32_atomic_rmw_xchg(mem(0, 2))
+        .i32_eqz()
+        .br_if(1);
+    s.i32_const(FREE_LOCK as i32)
+        .i32_const(2)
+        .i64_const(-1)
+        .memory_atomic_wait32(mem(0, 2))
+        .drop()
+        .br(0);
+    s.end();
     s.end();
 }
 
 fn unlock(s: &mut InstructionSink<'_>) {
     s.i32_const(FREE_LOCK as i32)
         .i32_const(0)
-        .i32_atomic_store(mem(0, 2));
+        .i32_atomic_rmw_xchg(mem(0, 2))
+        .i32_const(2)
+        .i32_eq();
+    s.if_(BlockType::Empty);
+    s.i32_const(FREE_LOCK as i32)
+        .i32_const(1)
+        .memory_atomic_notify(mem(0, 2))
+        .drop();
+    s.end();
 }
 
 /// Bump allocator: rounds `size` up to 8 bytes, reuses a freed object of that

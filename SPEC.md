@@ -1729,8 +1729,11 @@ Ordinary builds do not include the shim and pay nothing for it.
     their captured values.
   - With threads, counts change atomically: a drop subtracts atomically, and only the
     thread that takes a count from 1 to 0 frees. The free lists are shared and guarded by
-    a spin lock that is held only inside the allocator, which never blocks, so the
-    deterministic scheduler never switches threads while it is held. Ownership moves with
+    a lock that is held only inside the allocator, which never blocks, so the
+    deterministic scheduler never switches threads while it is held. A thread that finds
+    it held sleeps (`memory.atomic.wait32`) until it is freed, and freeing it wakes a
+    thread only if one sleeps: a host may stop the thread that holds it, and the others
+    must not spin until it runs again. Ownership moves with
     `spawn` arguments and `send`; `recv` returns an owned value; `join` adds a reference,
     because the task keeps its result.
   - A task starts with three references: the `spawn` expression's value, the school's

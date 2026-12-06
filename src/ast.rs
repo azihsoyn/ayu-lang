@@ -169,16 +169,25 @@ pub struct StructDecl {
     pub span: Span,
 }
 
-/// `= User omit(id, created_at) partial`: a struct whose fields are copied
-/// from another struct (SPEC §4, derived structs).
+/// `= User omit(id, created_at) partial`, or `= Order pick(id) + User
+/// pick(id as user_id)`: a struct whose fields are copied from other structs
+/// (SPEC §4, derived structs).
 #[derive(Debug, Clone)]
 pub struct Derivation {
+    /// The structs the fields come from, joined by `+`: one at least.
+    pub parts: Vec<DerivedPart>,
+    /// `partial`: each field kept becomes an `Option`.
+    pub partial: bool,
+}
+
+/// `User pick(id as user_id, email)`: one struct a derived struct copies
+/// fields from, and which.
+#[derive(Debug, Clone)]
+pub struct DerivedPart {
     /// The struct the fields come from, with its type arguments: `Paged[T]`.
     pub source: TypeExpr,
     /// Which of its fields are kept.
     pub selection: Selection,
-    /// `partial`: each field kept becomes an `Option`.
-    pub partial: bool,
 }
 
 /// Which fields of the source a derived struct keeps.
@@ -189,7 +198,17 @@ pub enum Selection {
     /// `omit(id, created_at)`: every field but these.
     Omit(Vec<(String, Span)>),
     /// `pick(id, plan)`: only these.
-    Pick(Vec<(String, Span)>),
+    Pick(Vec<Picked>),
+}
+
+/// A field `pick(...)` keeps: `email`, or `id as user_id`.
+#[derive(Debug, Clone)]
+pub struct Picked {
+    /// The source's field.
+    pub name: String,
+    pub span: Span,
+    /// `as user_id`: the name it has in the derived struct.
+    pub rename: Option<(String, Span)>,
 }
 
 #[derive(Debug, Clone)]

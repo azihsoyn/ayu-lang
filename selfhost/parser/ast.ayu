@@ -67,15 +67,30 @@ pub struct StructDecl {
   span: Span
 }
 
-// `= User omit(id, created_at) partial`: a struct whose fields are copied
-// from another struct.
+// `= User omit(id, created_at) partial`, or `= Order pick(id) + User
+// pick(id as user_id)`: a struct whose fields are copied from other structs.
 pub struct Derivation {
+  // The structs the fields come from, joined by `+`: one at least.
+  parts: List[DerivedPart]
+  // `partial`: each field kept becomes an `Option`.
+  partial: Bool
+}
+
+// `User pick(id as user_id, email)`: one struct a derived struct copies
+// fields from, and which.
+pub struct DerivedPart {
   // The struct the fields come from, with its type arguments: `Paged[T]`.
   source: TypeExpr
   // Which of its fields are kept.
   selection: Selection
-  // `partial`: each field kept becomes an `Option`.
-  partial: Bool
+}
+
+// A field `pick(...)` keeps: `email`, or `id as user_id`.
+pub struct Picked {
+  // The source's field.
+  name: Name
+  // `as user_id`: the name it has in the derived struct.
+  rename: Option[Name]
 }
 
 // Which fields of the source a derived struct keeps.
@@ -85,7 +100,7 @@ pub enum Selection {
   // `omit(id, created_at)`: every field but these.
   SelectOmit(List[Name])
   // `pick(id, plan)`: only these.
-  SelectPick(List[Name])
+  SelectPick(List[Picked])
 }
 
 pub struct Field {

@@ -1038,8 +1038,9 @@ impl Parser<'_> {
 
     /// `struct NewUser = User omit(id) derives Json`, after the name and its
     /// type parameters: a struct whose fields `crate::derived` copies from
-    /// another once every package is loaded. Its `derives` clause is
-    /// checked here, and expanded then.
+    /// others once every package is loaded. Its parts are joined by `+`
+    /// (`= Order pick(id) + User pick(id as user_id)`), and one alone needs a
+    /// rule. Its `derives` clause is checked here, and expanded then.
     fn derived_struct(
         &mut self,
         name: String,
@@ -1048,6 +1049,56 @@ impl Parser<'_> {
         span: Span,
     ) -> PResult<StructDecl> {
         self.bump();
+        let mut parts = Vec::new();
+        loop {
+            parts.push(self.derived_part()?);
+            if !self.eat(&Tok::Plus) {
+                break;
+            }
+        }
+        let word = |p: &Self, w: &str| matches!(p.peek(), Tok::Lower(x) if x == w);
+        let bare = matches!(parts.last(), Some(p) if matches!(p.selection, Selection::All));
+        if parts.len() == 1 && bare && !word(self, "partial") {
+            return Err(self.unexpected("`omit(...)`, `pick(...)`, `partial` or `+`"));
+        }
+        let partial = word(self, "partial");
+        if partial {
+            self.bump();
+        }
+        let derives = self.derives()?;
+        if !matches!(self.peek(), Tok::Semi | Tok::Eof) {
+            let what = if !derives.is_empty() {
+                "a new line"
+            } else if partial {
+                "`derives` or a new line"
+            } else if bare {
+                "`omit(...)`, `pick(...)`, `+`, `partial`, `derives` or a new line"
+            } else {
+                "`+`, `partial`, `derives` or a new line"
+            };
+            return Err(self.unexpected(what));
+        }
+        let json = derives
+            .iter()
+            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
+        check_places(&attrs, Place::Type(&name, json))?;
+        crate::derive::check_clause(&derives, &self.packages)?;
+        Ok(StructDecl {
+            name,
+            public: false,
+            package: String::new(),
+            generics,
+            derives,
+            fields: Vec::new(),
+            attrs,
+            derivation: Some(Derivation { parts, partial }),
+            span,
+        })
+    }
+
+    /// `User pick(id as user_id, email)`, `Paged[T] omit(cursor)` or
+    /// `User`: one part of a derived struct.
+    fn derived_part(&mut self) -> PResult<DerivedPart> {
         let package = self.package_prefix();
         let (mut source, source_span) = self.upper("the struct to derive from")?;
         if let Some(path) = package {
@@ -1068,62 +1119,51 @@ impl Parser<'_> {
             let omit = word(self, "omit");
             self.bump();
             self.expect(Tok::LParen, "'('")?;
-            let mut names: Vec<(String, Span)> = Vec::new();
+            let mut names: Vec<Picked> = Vec::new();
             loop {
                 let (field, at) = self.lower("a field name")?;
-                if names.iter().any(|(n, _)| *n == field) {
+                if names.iter().any(|n| n.name == field) {
                     return Err(CompileError::new(at, format!("'{field}' is named twice")));
                 }
-                names.push((field, at));
+                let mut rename = None;
+                if word(self, "as") {
+                    if omit {
+                        return Err(CompileError::new(
+                            self.span(),
+                            "a field is renamed only in `pick(...)`: `pick(x as y)`",
+                        ));
+                    }
+                    self.bump();
+                    let (to, to_at) = self.lower("the field's new name")?;
+                    if to == field {
+                        return Err(CompileError::new(
+                            to_at,
+                            format!("'{field}' is renamed to itself"),
+                        ));
+                    }
+                    rename = Some((to, to_at));
+                }
+                names.push(Picked {
+                    name: field,
+                    span: at,
+                    rename,
+                });
                 if !self.eat(&Tok::Comma) {
                     break;
                 }
             }
             self.expect(Tok::RParen, "')'")?;
             if omit {
-                Selection::Omit(names)
+                Selection::Omit(names.into_iter().map(|n| (n.name, n.span)).collect())
             } else {
                 Selection::Pick(names)
             }
-        } else if word(self, "partial") {
-            Selection::All
         } else {
-            return Err(self.unexpected("`omit(...)`, `pick(...)` or `partial`"));
+            Selection::All
         };
-        let partial = word(self, "partial");
-        if partial {
-            self.bump();
-        }
-        let derives = self.derives()?;
-        if !matches!(self.peek(), Tok::Semi | Tok::Eof) {
-            let what = if !derives.is_empty() {
-                "a new line"
-            } else if partial {
-                "`derives` or a new line"
-            } else {
-                "`partial`, `derives` or a new line"
-            };
-            return Err(self.unexpected(what));
-        }
-        let json = derives
-            .iter()
-            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
-        check_places(&attrs, Place::Type(&name, json))?;
-        crate::derive::check_clause(&derives, &self.packages)?;
-        Ok(StructDecl {
-            name,
-            public: false,
-            package: String::new(),
-            generics,
-            derives,
-            fields: Vec::new(),
-            attrs,
-            derivation: Some(Derivation {
-                source: TypeExpr::Named(source, args, source_span),
-                selection,
-                partial,
-            }),
-            span,
+        Ok(DerivedPart {
+            source: TypeExpr::Named(source, args, source_span),
+            selection,
         })
     }
 

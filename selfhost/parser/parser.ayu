@@ -1112,9 +1112,66 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
 }
 
 // `struct NewUser = User omit(id) derives Json`, after the `=`: a struct
-// whose fields `selfhost/typeck/derived.ayu` copies from another once every
-// package is loaded. Its `derives` clause is checked here, and expanded then.
+// whose fields `selfhost/typeck/derived.ayu` copies from others once every
+// package is loaded. Its parts are joined by `+` (`= Order pick(id) + User
+// pick(id as user_id)`), and one alone needs a rule. Its `derives` clause is
+// checked here, and expanded then.
 fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[String], attrs: List[Attribute], s: Span) -> Result[(StructDecl, Int), ParseError] {
+  var parts: Array[DerivedPart] = Array.new()
+  var j = i
+  while true {
+    let (part, k) = derived_part(c, j)?
+    parts = parts.push(part)
+    j = k
+    if punct(c, j, "+") {
+      j = j + 1
+    } else {
+      break
+    }
+  }
+  let bare = match parts.at(parts.len() - 1).selection {
+    SelectAll => true,
+    _ => false,
+  }
+  if parts.len() == 1 && bare && !word(c, j, "partial") {
+    return unexpected(c, j, "`omit(...)`, `pick(...)`, `partial` or `+`")
+  }
+  let partial = word(c, j, "partial")
+  if partial {
+    j = j + 1
+  }
+  let (derived, k) = derives(c, j)?
+  if !semi(c, k) && !at_eof(c, k) {
+    let what = if derived.len() > 0 {
+      "a new line"
+    } else if partial {
+      "`derives` or a new line"
+    } else if bare {
+      "`omit(...)`, `pick(...)`, `+`, `partial`, `derives` or a new line"
+    } else {
+      "`+`, `partial`, `derives` or a new line"
+    }
+    return unexpected(c, k, what)
+  }
+  check_places(attrs, PType(name, derives_json(derived)))?
+  check_clause(derived, c.packages)?
+  let d = StructDecl {
+    name: name,
+    public: public,
+    package: "",
+    generics: generics,
+    derives: derived,
+    fields: Nil,
+    attrs: attrs,
+    derivation: Some(Derivation { parts: parts.to_list(), partial: partial }),
+    span: s,
+  }
+  Ok((d, k))
+}
+
+// `User pick(id as user_id, email)`, `Paged[T] omit(cursor)` or `User`:
+// one part of a derived struct, at its source.
+fn derived_part(c: Cx, i: Int) -> Result[(DerivedPart, Int), ParseError] {
   let (prefix, j0) = match package_prefix(c, i) {
     Some((path, k)) => ("${path}.", k),
     None => ("", i),
@@ -1141,7 +1198,7 @@ fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[Stri
   if word(c, j, "omit") || word(c, j, "pick") {
     let omit = word(c, j, "omit")
     j = expect(c, j + 1, "(", "'('")?
-    var names: Array[Name] = Array.new()
+    var names: Array[Picked] = Array.new()
     var seen: Map[String, Bool] = Map.new()
     while true {
       let at = span(c, j)
@@ -1150,8 +1207,21 @@ fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[Stri
         return fail(at, "'${field}' is named twice")
       }
       seen = seen.insert(field, true)
-      names = names.push(Name { text: field, span: at })
       j = k
+      var rename: Option[Name] = None
+      if word(c, j, "as") {
+        if omit {
+          return fail(span(c, j), "a field is renamed only in `pick(...)`: `pick(x as y)`")
+        }
+        let to_at = span(c, j + 1)
+        let (to, k2) = lower(c, j + 1, "the field's new name")?
+        if to == field {
+          return fail(to_at, "'${field}' is renamed to itself")
+        }
+        rename = Some(Name { text: to, span: to_at })
+        j = k2
+      }
+      names = names.push(Picked { name: Name { text: field, span: at }, rename: rename })
       if punct(c, j, ",") {
         j = j + 1
       } else {
@@ -1159,39 +1229,13 @@ fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[Stri
       }
     }
     j = expect(c, j, ")", "')'")?
-    selection = if omit { SelectOmit(names.to_list()) } else { SelectPick(names.to_list()) }
-  } else if !word(c, j, "partial") {
-    return unexpected(c, j, "`omit(...)`, `pick(...)` or `partial`")
-  }
-  let partial = word(c, j, "partial")
-  if partial {
-    j = j + 1
-  }
-  let (derived, k) = derives(c, j)?
-  if !semi(c, k) && !at_eof(c, k) {
-    let what = if derived.len() > 0 {
-      "a new line"
-    } else if partial {
-      "`derives` or a new line"
+    selection = if omit {
+      SelectOmit(names.to_list().map(fn(p: Picked) -> Name { p.name }))
     } else {
-      "`partial`, `derives` or a new line"
+      SelectPick(names.to_list())
     }
-    return unexpected(c, k, what)
   }
-  check_places(attrs, PType(name, derives_json(derived)))?
-  check_clause(derived, c.packages)?
-  let d = StructDecl {
-    name: name,
-    public: public,
-    package: "",
-    generics: generics,
-    derives: derived,
-    fields: Nil,
-    attrs: attrs,
-    derivation: Some(Derivation { source: TNamed(prefix + source, args.to_list(), source_span), selection: selection, partial: partial }),
-    span: s,
-  }
-  Ok((d, k))
+  Ok((DerivedPart { source: TNamed(prefix + source, args.to_list(), source_span), selection: selection }, j))
 }
 
 // `enum Name[T] derives Eq { A, B(Type, name: Type), ... }`, at `enum`.

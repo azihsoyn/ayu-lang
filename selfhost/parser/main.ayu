@@ -52,12 +52,17 @@ test "types and impls" {
 }
 
 test "derived structs" {
-  // The source and the rule; the fields and the derived impls come once
+  // The parts and their rules; the fields and the derived impls come once
   // every package is loaded (`selfhost/typeck/derived.ayu`).
   assert_eq(
     tree("struct P[T] = Q[T] omit(a, b) partial derives Eq"),
-    "(struct@1:1 P false [T] [Eq@1:47] [] [] (from (named@1:15 Q [(named@1:17 T [])]) (omit [a@1:25 b@1:28]) true))",
+    "(struct@1:1 P false [T] [Eq@1:47] [] [] (from [((named@1:15 Q [(named@1:17 T [])]) (omit [a@1:25 b@1:28]))] true))",
+  )
+  assert_eq(
+    tree("struct P = Q pick(a as b) + R"),
+    "(struct@1:1 P false [] [] [] [] (from [((named@1:12 Q []) (pick [(a@1:19 b@1:24)])) ((named@1:29 R []) all)] false))",
   )
   assert_eq(tree("struct P = Q pick(a, a)"), "error 1:22: 'a' is named twice")
-  assert_eq(tree("struct P = Q"), "error 1:13: expected `omit(...)`, `pick(...)` or `partial`, found end of line (or ';')")
+  assert_eq(tree("struct P = Q omit(a as b)"), "error 1:21: a field is renamed only in `pick(...)`: `pick(x as y)`")
+  assert_eq(tree("struct P = Q"), "error 1:13: expected `omit(...)`, `pick(...)`, `partial` or `+`, found end of line (or ';')")
 }

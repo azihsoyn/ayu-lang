@@ -14,6 +14,10 @@
 // Its `derives` clause is its own, as for any struct, so a type read from a
 // request can derive only `FromJson`. `UserCard.from(user)` makes one from a
 // `User`; going back needs the fields it left out, so it is a struct literal.
+//
+// The flat row of a join takes fields from several structs, joined by `+`.
+// `pick(id as user_id)` renames a field, as two fields of one name would be
+// an error, and `OrderLine.from(order, user)` takes one value of each part.
 
 import "std/json"
 
@@ -29,6 +33,9 @@ struct NewUser = User omit(id, created_at) derives Json
 struct UserCard = User pick(id, plan) derives Json, Eq, Show
 struct UserPatch = User omit(id, created_at) partial derives FromJson, Show
 
+struct Order { id: Int, total: Int, user_id: Int }
+struct OrderLine = Order pick(id, total) + User pick(id as user_id, plan) derives Json, Eq, Show
+
 fn apply(user: User, patch: UserPatch) -> User = User {
   id: user.id
   email: patch.email.unwrap_or(user.email)
@@ -40,6 +47,8 @@ pub fn main() with Stdio {
   let user = User { id: 1, email: PII.new("ayu@example.com"), plan: "free", created_at: "2026-12-06" }
   print(json.write(NewUser.from(user)))
   print(json.write(UserCard.from(user)))
+  let order = Order { id: 10, total: 2500, user_id: 1 }
+  print(json.write(OrderLine.from(order, user)))
 
   match json.read("{\"plan\": \"pro\"}") {
     Ok(patch) => print("${apply(user, patch)}")
@@ -55,4 +64,10 @@ test "a card has the user's id and plan" {
 test "a patch may leave every field out" {
   let patch: Result[UserPatch, json.Error] = json.read("{}")
   assert(patch.is_ok())
+}
+
+test "a line of a join takes fields from both parts" {
+  let user = User { id: 7, email: PII.new("a@example.com"), plan: "pro", created_at: "" }
+  let order = Order { id: 3, total: 100, user_id: 7 }
+  assert_eq(OrderLine.from(order, user), OrderLine { id: 3, total: 100, user_id: 7, plan: "pro" })
 }

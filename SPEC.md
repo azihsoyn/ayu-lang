@@ -402,8 +402,8 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 - *(later)* Trait objects; supertraits; associated types; `Hash`.
 
 **Derived structs** *(implemented)*. A struct can be declared as some of the fields of
-another: the row a table gives, the one an `insert` takes, the few a list shows, a change
-that may leave any of them out.
+others: the row a table gives, the one an `insert` takes, the few a list shows, a change
+that may leave any of them out, the flat row of a join.
 
 ```
 struct User derives Json {
@@ -418,43 +418,66 @@ struct UserCard = User pick(id, plan) derives Json        // id, plan
 struct UserPatch = User omit(id) partial derives FromJson // each field an Option
 
 let card = UserCard.from(user)                            // narrows a User
+
+// select o.id, o.total, u.id as user_id, u.email from orders o join users u ...
+struct OrderRow = Order pick(id, total) + User pick(id as user_id, email) derives FromJson
+
+let row = OrderRow.from(order, user)                      // one value of each part
 ```
 
-- It is `struct Name[T] = Source[Args] rule derives ...`, where the rule is `omit(f, ...)`
-  (every field but these), `pick(f, ...)` (only these) or `partial`, and `partial` may
-  follow either of the others (`omit(id) partial`). `omit`, `pick` and `partial` mean this
-  only there: elsewhere they are names.
+- It is `struct Name[T] = Part + Part ... partial derives ...`. A part is
+  `Source[Args] rule`, where the rule is `omit(f, ...)` (every field but these) or
+  `pick(f, ...)` (only these), and a part without one keeps every field. One part alone
+  needs a rule or `partial` (`struct A = User` would only be a copy); with two or more,
+  any part may be bare (`Order + User pick(email)`). `partial` comes last and applies to
+  every field. `omit`, `pick`, `partial` and `as` mean this only there: elsewhere they are
+  names. A line that ends in `+` goes on to the next.
 - It is a struct like any other, with a name of its own: Ayu stays nominal (a `NewUser` is
   not a `User`, and no function takes "any struct with an `email`"). The compiler writes
-  its fields for it, in the source's order, with the source's types and its type
-  arguments put in (`struct Page[T] = Paged[T] pick(items, total)`). `partial` makes each
-  field an `Option`; one that is an `Option` already stays as it is, not
-  `Option[Option[T]]`.
+  its fields for it, part by part and each in its source's order, with the source's types
+  and its type arguments put in (`struct Page[T] = Paged[T] pick(items, total)`).
+  `partial` makes each field an `Option`; one that is an `Option` already stays as it is,
+  not `Option[Option[T]]`.
+- `pick(id as user_id)` renames a field: it has the source's type and what the field says
+  of itself, but its name in the struct is the new one. Only `pick` renames: an `omit` or a
+  bare part keeps the names, so to rename a field, pick it.
+- Two fields of one name are an error, from two parts or from a rename, and the error
+  names both and says `pick(id as ...)`, as `std/db` refuses a row with two columns of one
+  name. A join of two tables with an `id` picks one of them under another name.
 - What a field says of itself is copied with it: its `@json(...)`, `private`, and a type
-  such as `PII[String]` or `Secret[String]`. A `@json` on a field of a struct that does not
-  derive `Json` means nothing there, and is not an error. What the source says of itself
-  is not copied: its `derives`, its `@json(...)` and its modifiers (`opaque`, `linear`).
-  A derived struct says its own, as a struct does, and nothing is implied (§2).
+  such as `PII[String]` or `Secret[String]`. A renamed field leaves behind the
+  `name: "..."` of its `@json`, as the new name is the point, and keeps the rest
+  (`omit_none`); the derived struct's own `@json(names: ...)` applies to it as to any
+  field. A `@json` on a field of a struct that does not derive `Json` means nothing there,
+  and is not an error. What a source says of itself is not copied: its `derives`, its
+  `@json(...)` and its modifiers (`opaque`, `linear`). A derived struct says its own, as a
+  struct does, and nothing is implied (§2).
 - `Name.from(source)` makes one from a value of the source, taking the fields it keeps
-  (and, for `partial`, putting each in `Some`). The source's methods are not copied, and
-  there is no way back but a struct literal: a `User` from a `NewUser` needs the fields
-  the `NewUser` does not have.
+  (and, for `partial`, putting each in `Some`). With several parts it takes one value of
+  each, in the parts' order: `OrderRow.from(order, user)`, as each field comes from one
+  part, and a renamed field from its original. It is still only a narrowing. The sources'
+  methods are not copied, and there is no way back but a struct literal: a `User` from a
+  `NewUser` needs the fields the `NewUser` does not have.
 - A derived struct may be the source of another, declared before or after it.
 - It may be `pub`. A struct of another package can be a source only if it is `pub` and
   not `opaque`, and only for the fields that package lets others see: keeping a `private`
-  field, by `pick` or by an `omit` that leaves it in, is an error. Within a package a
-  derived struct keeps `private` on the fields it copies.
+  field, by `pick` or by an `omit` (or a bare part) that leaves it in, is an error. Within
+  a package a derived struct keeps `private` on the fields it copies. Each part follows
+  these rules on its own.
 - Errors: a source that is not a struct (an enum, a built-in type, an unknown name), a
-  field the source does not have, one named twice, a rule that keeps no field, the wrong
-  number of type arguments, and a struct derived from itself, through others or not.
-- `std/db` reads rows into a derived struct as into any other (`pool.rows` with a `pick`
-  struct that `derives FromJson`), and `ayu check --db` compares its fields with the
-  statement's columns.
-- How: the parser keeps the source and the rule (and checks the `derives` clause). Once
+  field the source does not have, one named twice in a rule, a rename in `omit`, a rename
+  to the same name, a struct that would have no fields or a part that keeps none, two
+  fields of one name, the wrong number of type arguments, and a struct derived from
+  itself, through any part and through others or not.
+- `std/db` reads rows into a derived struct as into any other (`pool.rows` with a struct
+  of parts that `derives FromJson`, its columns named as its fields: `u.id as user_id`),
+  and `ayu check --db` compares its fields with the statement's columns.
+- How: the parser keeps the parts and their rules (and checks the `derives` clause). Once
   every package is loaded, the fields are copied, as another package names their types,
   and then `from` and the `derives` impls are written from them, as for a struct written
   out; the type checker sees an ordinary struct.
-- *(not yet)* Spreading a value into a struct literal (`User { id: 1, ..new_user }`).
+- *(not yet)* Spreading a value into a struct literal (`User { id: 1, ..new_user }`); a
+  line that starts with `+`, which is a new line now (end the line before with `+`).
 
 **Attributes** *(implemented)*. An attribute says something about the declaration that
 follows it, for the compiler or for a derive to read:

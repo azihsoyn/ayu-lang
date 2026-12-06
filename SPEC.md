@@ -9,6 +9,26 @@ toolchain command is `ayu`.
 
 ## 1. Goals
 
+**Where Ayu is going.** Two aims decide what gets built, and what does not:
+
+- **Know what a program will do before it runs.** The name says it: 鮎 is the fish with
+  divination in its character. Every feature should let a person, or a tool, learn more about
+  a program without running it in production: its shape (types), what it may touch
+  (capabilities, §6), what it computes and where it can fail (contracts and proofs, §7.1),
+  whether every interleaving is right (§8.5), what a change breaks or changes (`ayu compat`,
+  `ayu diff`), and how its work grows with its input. What already happened can be known
+  exactly too (record and replay, §12.8). This is what lets people trust code they did not
+  read line by line, which matters more as AI agents write more of it.
+- **Speed in the class of Go and Rust, always pursued.** Ayu may not match them everywhere,
+  but the gap is measured against their versions of the same programs (`bench/`) and kept
+  closing. What Ayu knows ahead of time is also how it gets faster: a check that is proved
+  away costs nothing (§4, Int arithmetic), and a fact the compiler knows is one the machine
+  does not have to test.
+
+A feature that serves neither aim needs a strong reason. One that makes programs harder to
+predict, such as implicit conversions or user macros (§16, "Decided against"), is turned
+down even when it is convenient.
+
 1. **Compiles to WebAssembly with real multithreading.** A program with threads has the
    standard [wasi-threads](https://github.com/WebAssembly/wasi-threads) layout (shared
    memory, `wasi.thread-spawn`, `wasi_thread_start`), so threads run 1:1 on a wasi-threads
@@ -24,7 +44,9 @@ toolchain command is `ayu`.
 4. **Functional feel.** Immutable values by default, first-class functions, pipelines.
 5. **Verification.** Contracts (`requires` / `ensures` / `invariant` / `decreases`) checked
    statically by an SMT solver. Lean-style theorems and tactics later.
-6. **Expressiveness over raw speed.** Performance is delegated to the runtime and host.
+6. **Fast.** Compiled ahead of time to native code through Wasm, M:N scheduled on the
+   host, with checks the compiler proves unnecessary left out. Measured against Go and Rust
+   versions of the same programs (`bench/README.md`).
 7. **AI-native.** Easy for both humans and language models to read, write and repair (see §2).
    Typed holes let an AI fill in code that the compiler then verifies (§7.3).
 8. **Interop.** Call into and be called from C, Rust and other Wasm code (see §10).

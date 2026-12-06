@@ -2807,7 +2807,7 @@ pub fn main() with Net, Spawn, Stdio {
     | --- | --- |
     | the request said `Connection: close`, or is HTTP/1.0 | the response says `Connection: close` |
     | the request was refused (400, 408, 411, 413, 431) | what follows it cannot be told from its body |
-    | the request was a `HEAD`, or the response was sent `as_is()` with a body its status has not | its head says a length its body may not have |
+    | the response was sent `as_is()` with a body its status has not | what follows it could be read as the next response |
     | the next request does not begin within the idle time | nothing is sent: the one who asks sees the close |
     | the server is stopping (SIGTERM, `stop_after`) | a waiting connection sees it within a second |
 
@@ -2886,6 +2886,12 @@ pub fn main() with Net, Spawn, Stdio {
   line break is left out, so that what a program puts in a value cannot become a second
   header. `http.render(res)` is the bytes sent, and `http.parse(text)` reads a request written
   as text.
+  - **A `HEAD` is answered with the head alone**: the response's head as it is,
+    `Content-Length` and all, and no body (RFC 9110). The handler is the program's:
+    a pattern `"HEAD /path"` routes it.
+  - **A request that is refused is read a little further before the close** (a second,
+    256 KiB): closing on bytes that were not read resets the connection, and the answer
+    that says why would be lost with it (RFC 9112).
   - **A status that has no body is sent without one**: for 1xx, 204, 205 and 304 the
     response's body and `Content-Length` are left out, whatever the program gave. What
     reads such a response takes the bytes after its head for the next response, so a
@@ -3032,8 +3038,8 @@ pub fn main() with Net, Spawn, Stdio {
 - **Not yet**:
   - The list does not say which endpoints a server gives a handler, nor the statuses a
     handler answers with when it gives an `Err`.
-  - Also: a body sent in chunks (`Transfer-Encoding`), a `HEAD` answered without its
-    body, and a limit on the requests of one connection.
+  - Also: a body sent in chunks (`Transfer-Encoding`), a `HEAD` answered by the
+    handler of its `GET`, and a limit on the requests of one connection.
 
 ## 14. Roadmap
 

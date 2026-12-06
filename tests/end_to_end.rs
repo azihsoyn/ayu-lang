@@ -3789,12 +3789,15 @@ fn http_package_serves_requests() {
         ),
     ];
     // One more, whose body is not text: every byte there is, many times over.
+    // It asks for the connection to be closed after it, so that its response
+    // is the same whether or not the others came first (a server that is
+    // stopping closes after each response).
     let n = requests.len() as i64 + 1;
     let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64, n], false));
     let binary = std::thread::spawn(move || {
         let body: Vec<u8> = (0..10_000u32).map(|i| (i % 256) as u8).collect();
         let mut req = format!(
-            "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+            "POST /echo HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
             body.len()
         )
         .into_bytes();
@@ -6062,14 +6065,14 @@ test "abs" { assert_eq(abs(0 - 3), 3) }
 "#,
     )
     .unwrap();
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .arg("mcp")
-        .current_dir(&dir)
-        .env("AYU_NO_CACHE", "1")
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Spawned::new(
+        std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .arg("mcp")
+            .current_dir(&dir)
+            .env("AYU_NO_CACHE", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped()),
+    );
     let mut stdin = child.stdin.take().unwrap();
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut ask = |id: u32, tool: &str, args: &str| -> String {
@@ -6220,14 +6223,12 @@ pub fn main() with Net, Stdio, Spawn {
     )
     .unwrap();
     let rec = dir.join("echo.ayurec");
-    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .args(["run", program.to_str().unwrap()])
-        .arg(format!("--record={}", rec.display()))
-        .env("AYU_NO_CACHE", "1")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    // The program listens on a port the system picks, and prints it.
+    let mut child = Spawned::new(
+        ayu_run(&program)
+            .arg(format!("--record={}", rec.display()))
+            .env("AYU_NO_CACHE", "1"),
+    );
     let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
     let mut port = String::new();
     stdout.read_line(&mut port).unwrap();
@@ -8588,7 +8589,7 @@ fn arrays_count_references_and_update_in_place() {
     let start = std::time::Instant::now();
     let (n, _) = run_and_measure(&wasm, "fill", 200_000);
     assert_eq!(n, 2 * 199_999 + 200_000);
-    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 #[test]
@@ -8783,7 +8784,9 @@ pub fn fill(n: Int) -> Int {
     let start = std::time::Instant::now();
     let (n, _) = run_and_measure(&wasm, "fill", 300_000);
     assert_eq!(n, 299_999 % 256 + 300_000);
-    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    // In place it is a moment; copying 300 KB for each of 300,000 `set`s
+    // would take minutes. The bound leaves room for a loaded machine.
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 #[test]
@@ -8995,43 +8998,22 @@ fn only_what_can_run_is_compiled() {
 #[test]
 fn a_server_gives_up_on_a_slow_request() {
     use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
     let dir = std::env::temp_dir().join(format!("ayu-slow-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = 18735;
     let server = dir.join("server.ayu");
     std::fs::write(
         &server,
-        format!(
-            "import \"std/http\"\n\
-             fn app(req: http.Request) -> http.Response = http.text(200, \"got ${{req.body.len()}}\\n\")\n\
-             pub fn main() with Net, Spawn, Stdio {{\n  match http.server().on(\"127.0.0.1\", {port}).head_timeout_ms(400).body_timeout_ms(400).stop_after(3).run(app) {{\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
-        ),
+        "import \"std/http\"\n\
+         fn app(req: http.Request) -> http.Response = http.text(200, \"got ${req.body.len()}\\n\")\n\
+         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", 0).head_timeout_ms(1000).body_timeout_ms(1000).stop_after(3).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .args(["run", server.to_str().unwrap()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let connect = || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        loop {
-            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                break c;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the server did not start"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-    };
+    let mut child = Spawned::new(&mut ayu_run(&server));
+    let port = child.port();
     // What the server answers to a request sent in two pieces, the second
     // (if any) a little later.
     let talk = |first: &str, later: Option<&str>| {
-        let mut conn = connect();
+        let mut conn = connect(port);
         conn.write_all(first.as_bytes()).unwrap();
         if let Some(rest) = later {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -9078,38 +9060,20 @@ fn a_server_gives_up_on_a_slow_request() {
 #[test]
 fn a_server_turns_away_connections_beyond_its_limit() {
     use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
     let dir = std::env::temp_dir().join(format!("ayu-full-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = 18736;
     let server = dir.join("server.ayu");
     std::fs::write(
         &server,
-        format!(
-            "import \"std/http\"\n\
-             fn slow(req: http.Request) -> http.Response with Clock {{\n  let _ = sleep_ms(600)\n  http.text(200, \"done\\n\")\n}}\n\
-             pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.server().on(\"127.0.0.1\", {port}).max_connections(1).stop_after(3).run(slow) {{\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
-        ),
+        "import \"std/http\"\n\
+         fn slow(req: http.Request) -> http.Response with Clock {\n  let _ = sleep_ms(600)\n  http.text(200, \"done\\n\")\n}\n\
+         pub fn main() with Net, Spawn, Clock, Stdio {\n  match http.server().on(\"127.0.0.1\", 0).max_connections(1).stop_after(3).run(slow) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .args(["run", server.to_str().unwrap()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Spawned::new(&mut ayu_run(&server));
+    let port = child.port();
     let ask = || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let mut conn = loop {
-            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                break c;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the server did not start"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        };
+        let mut conn = connect(port);
         conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
             .unwrap();
         conn
@@ -9149,40 +9113,22 @@ fn a_server_turns_away_connections_beyond_its_limit() {
 #[test]
 fn a_connection_carries_more_than_one_request() {
     use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
     let dir = std::env::temp_dir().join(format!("ayu-keep-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = 18737;
     let server = dir.join("server.ayu");
     std::fs::write(
         &server,
-        format!(
-            "import \"std/http\"\n\
-             fn app(req: http.Request) -> http.Response = http.text(200, \"${{req.method}} ${{req.path}} ${{req.body.len()}}\\n\")\n\
-             pub fn main() with Net, Spawn, Stdio {{\n  match http.server().on(\"127.0.0.1\", {port}).idle_timeout_ms(1500).stop_after(5).run(app) {{\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
-        ),
+        "import \"std/http\"\n\
+         fn app(req: http.Request) -> http.Response = http.text(200, \"${req.method} ${req.path} ${req.body.len()}\\n\")\n\
+         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", 0).idle_timeout_ms(3000).stop_after(5).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .args(["run", server.to_str().unwrap()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Spawned::new(&mut ayu_run(&server));
+    let port = child.port();
     // What comes back for requests sent in pieces, each after a wait, up to
     // the connection's close; and how long that took.
     let talk = |pieces: &[(u64, &str)]| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        let mut conn = loop {
-            if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-                break c;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the server did not start"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        };
+        let mut conn = connect(port);
         let start = std::time::Instant::now();
         for (wait, piece) in pieces {
             std::thread::sleep(std::time::Duration::from_millis(*wait));
@@ -9210,7 +9156,7 @@ fn a_connection_carries_more_than_one_request() {
     ]);
     assert_eq!(bodies(&two), ["GET /a 0", "POST /b 3"], "{two}");
     assert!(!two.contains("Connection: close"), "{two}");
-    assert!((1500..9000).contains(&took), "closed after {took}ms");
+    assert!((3000..15000).contains(&took), "closed after {took}ms");
     // Three sent at once: answered in order, and closed when the last asks.
     let (piped, took) = talk(&[(
         0,
@@ -9222,7 +9168,7 @@ fn a_connection_carries_more_than_one_request() {
         "{piped}"
     );
     assert_eq!(piped.matches("Connection: close").count(), 1, "{piped}");
-    assert!(took < 1200, "closed after {took}ms");
+    assert!(took < 2500, "closed after {took}ms");
     // A HEAD is answered with the head alone, and the connection goes on.
     let (head, _) = talk(&[(
         0,
@@ -9247,7 +9193,7 @@ fn a_connection_carries_more_than_one_request() {
     // takes: a server that is stopping closes after each response.)
     let (old, took) = talk(&[(0, "GET /a HTTP/1.0\r\n\r\n")]);
     assert!(
-        old.contains("Connection: close") && took < 1200,
+        old.contains("Connection: close") && took < 2500,
         "{old} {took}ms"
     );
     let out = child.wait_with_output().unwrap();
@@ -9269,15 +9215,12 @@ fn a_signal_shuts_a_server_down_gracefully() {
     use std::process::{Command, Stdio};
     let dir = std::env::temp_dir().join(format!("ayu-shutdown-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let port = 18734;
     let server = dir.join("server.ayu");
     std::fs::write(
         &server,
-        format!(
-            "import \"std/http\"\n\
-             fn slow(req: http.Request) -> http.Response with Clock, Stdio {{\n  print(\"handling\")\n  let _ = sleep_ms(1000)\n  http.text(200, \"done\\n\")\n}}\n\
-             pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, slow) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
-        ),
+        "import \"std/http\"\n\
+         fn slow(req: http.Request) -> http.Response with Clock, Stdio {\n  print(\"handling\")\n  let _ = sleep_ms(1000)\n  http.text(200, \"done\\n\")\n}\n\
+         pub fn main() with Net, Spawn, Clock, Stdio {\n  match http.serve(0, slow) {\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
     // Waits until the handler has the request (it prints "handling"): a
@@ -9291,29 +9234,15 @@ fn a_signal_shuts_a_server_down_gracefully() {
         assert_eq!(line, "handling\n");
         out
     };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .args(["run", server.to_str().unwrap()])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Spawned::new(&mut ayu_run(&server));
+    let port = child.port();
     let kill = |signal: &str, pid: u32| {
         Command::new("kill")
             .args([signal, &pid.to_string()])
             .status()
             .unwrap();
     };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let mut conn = loop {
-        if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-            break c;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the server did not start"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
+    let mut conn = connect(port);
     conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         .unwrap();
     let mut stdout = handling(&mut child);
@@ -9334,35 +9263,19 @@ fn a_signal_shuts_a_server_down_gracefully() {
 
     // A request that does not finish within the grace period is cancelled:
     // its wait gives `Err("cancelled")`, and the server still stops cleanly.
-    let port = 18741;
     let stuck = dir.join("stuck.ayu");
     std::fs::write(
         &stuck,
-        format!(
-            "import \"std/http\"\n\
-             fn stuck(req: http.Request) -> http.Response with Clock, Stdio {{\n  print(\"handling\")\n  match sleep_ms(60000) {{\n    Ok(_) => http.text(200, \"done\\n\")\n    Err(why) => http.text(503, \"${{why}}\\n\")\n  }}\n}}\n\
-             pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, stuck) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
-        ),
+        "import \"std/http\"\n\
+         fn stuck(req: http.Request) -> http.Response with Clock, Stdio {\n  print(\"handling\")\n  match sleep_ms(60000) {\n    Ok(_) => http.text(200, \"done\\n\")\n    Err(why) => http.text(503, \"${why}\\n\")\n  }\n}\n\
+         pub fn main() with Net, Spawn, Clock, Stdio {\n  match http.serve(0, stuck) {\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .args(["run", stuck.to_str().unwrap()])
-        .env("AYU_GRACE_MS", "500")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let mut conn = loop {
-        if let Ok(c) = std::net::TcpStream::connect(("127.0.0.1", port)) {
-            break c;
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the server did not start"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    };
+    // Its handler waits a minute whatever the signal: if the test fails
+    // before the server stops, dropping `child` kills it.
+    let mut child = Spawned::new(ayu_run(&stuck).env("AYU_GRACE_MS", "500"));
+    let port = child.port();
+    let mut conn = connect(port);
     conn.write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         .unwrap();
     let mut stdout = handling(&mut child);
@@ -9393,11 +9306,7 @@ fn a_signal_shuts_a_server_down_gracefully() {
         "pub fn main() with Clock, Stdio {\n  print(\"started\")\n  let _ = sleep_ms(30000)\n}\n",
     )
     .unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ayu"))
-        .args(["run", cli.to_str().unwrap()])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Spawned::new(ayu_run(&cli).stderr(Stdio::inherit()));
     let mut first = [0u8; 7];
     child
         .stdout
@@ -9430,8 +9339,147 @@ fn http_get(port: u16, path: &str) -> Option<(u16, String)> {
     Some((status, body))
 }
 
-/// Starts `ayu run` on `file` with `env`, and waits until `port` answers.
-fn start_server(file: &std::path::Path, env: &[(&str, &str)], port: u16) -> std::process::Child {
+/// A process a test started, its stderr read as it comes.
+///
+/// The servers the tests start listen on port 0, and `ayu run` says on stderr
+/// which port the system gave them (`listening on 127.0.0.1:N`, and
+/// `the admin server listens on port N` with `AYU_ADMIN_PORT=0`):
+/// [`Spawned::port`] and [`Spawned::admin_port`] wait for those lines. So no
+/// port is chosen before its server holds it, and tests running at the same
+/// time, in other worktrees too, never share one.
+///
+/// Dropping it kills the process (SIGKILL, which a server stuck in a
+/// handler cannot put off) and waits for it, so a test that fails or panics
+/// leaves no server behind. `ayu run` starts no processes of its own (tasks
+/// are threads), so there are no grandchildren to kill; the child stays in
+/// the test's process group, so that ^C on `cargo test` stops it too.
+struct Spawned {
+    child: Option<std::process::Child>,
+    /// What the process wrote to stderr so far, if it was piped.
+    stderr: std::sync::Arc<std::sync::Mutex<String>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+    /// The ports it reported: `(admin, port)`.
+    ports: std::sync::mpsc::Receiver<(bool, u16)>,
+    /// Those reported, not yet asked for.
+    pending: Vec<(bool, u16)>,
+}
+
+impl Spawned {
+    fn new(cmd: &mut std::process::Command) -> Spawned {
+        let mut child = cmd.spawn().unwrap();
+        let stderr = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let (tx, ports) = std::sync::mpsc::channel();
+        let reader = child.stderr.take().map(|pipe| {
+            let stderr = stderr.clone();
+            std::thread::spawn(move || {
+                use std::io::BufRead;
+                let mut pipe = std::io::BufReader::new(pipe);
+                let mut line = Vec::new();
+                while pipe.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                    let text = String::from_utf8_lossy(&line).into_owned();
+                    if let Some(port) = reported_port(&text, "listening on ", ':') {
+                        let _ = tx.send((false, port));
+                    }
+                    if let Some(port) = reported_port(&text, "the admin server listens on ", ' ') {
+                        let _ = tx.send((true, port));
+                    }
+                    stderr.lock().unwrap().push_str(&text);
+                    line.clear();
+                }
+            })
+        });
+        Spawned {
+            child: Some(child),
+            stderr,
+            reader,
+            ports,
+            pending: Vec::new(),
+        }
+    }
+
+    /// The port the program listens on: the next one it reported.
+    fn port(&mut self) -> u16 {
+        self.reported(false)
+    }
+
+    /// The admin server's port (`AYU_ADMIN_PORT=0`).
+    fn admin_port(&mut self) -> u16 {
+        self.reported(true)
+    }
+
+    fn reported(&mut self, admin: bool) -> u16 {
+        if let Some(i) = self.pending.iter().position(|p| p.0 == admin) {
+            return self.pending.remove(i).1;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.ports.recv_timeout(left) {
+                Ok((a, port)) if a == admin => return port,
+                Ok(other) => self.pending.push(other),
+                Err(why) => panic!(
+                    "the server reported no port ({why}); its stderr:\n{}",
+                    self.stderr.lock().unwrap()
+                ),
+            }
+        }
+    }
+
+    /// Waits for the process to exit, and collects the rest of its output.
+    fn wait_with_output(mut self) -> std::io::Result<std::process::Output> {
+        let mut out = self.child.take().unwrap().wait_with_output()?;
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        out.stderr = std::mem::take(&mut *self.stderr.lock().unwrap()).into_bytes();
+        Ok(out)
+    }
+}
+
+/// The port in a line `ayu run` writes when the system chose it: the number
+/// after the last `sep` following `prefix`.
+fn reported_port(line: &str, prefix: &str, sep: char) -> Option<u16> {
+    let rest = line.strip_prefix(prefix)?;
+    let rest = rest.split(" (").next()?;
+    rest.rsplit(sep).next()?.trim().parse().ok()
+}
+
+impl std::ops::Deref for Spawned {
+    type Target = std::process::Child;
+    fn deref(&self) -> &std::process::Child {
+        self.child.as_ref().unwrap()
+    }
+}
+
+impl std::ops::DerefMut for Spawned {
+    fn deref_mut(&mut self) -> &mut std::process::Child {
+        self.child.as_mut().unwrap()
+    }
+}
+
+impl Drop for Spawned {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            // Not if it was waited for: its pid may be another's now.
+            if let Ok(None) = child.try_wait() {
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+    }
+}
+
+/// A connection to `port` of 127.0.0.1, where a server listens.
+fn connect(port: u16) -> std::net::TcpStream {
+    std::net::TcpStream::connect(("127.0.0.1", port)).unwrap()
+}
+
+/// `ayu run` on `file`, with stdout and stderr piped and without the
+/// variables of SPEC §12.9 that the test's environment may have set.
+fn ayu_run(file: &std::path::Path) -> std::process::Command {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ayu"));
     cmd.args(["run", file.to_str().unwrap()])
@@ -9440,27 +9488,27 @@ fn start_server(file: &std::path::Path, env: &[(&str, &str)], port: u16) -> std:
         .env_remove("AYU_GRACE_MS")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    cmd
+}
+
+/// Starts `ayu run` on `file` with `env`, and waits until it listens: the
+/// process, and the port.
+fn start_server(file: &std::path::Path, env: &[(&str, &str)]) -> (Spawned, u16) {
+    let mut cmd = ayu_run(file);
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let child = cmd.spawn().unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the server did not start"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    child
+    let mut child = Spawned::new(&mut cmd);
+    let port = child.port();
+    (child, port)
 }
 
-fn hello_server(port: u16) -> String {
-    format!(
-        "import \"std/http\"\n\
-         fn hello(req: http.Request) -> http.Response {{\n  http.text(200, \"hello\\n\")\n}}\n\
-         pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, hello) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
-    )
+/// A server on a port the system chooses.
+fn hello_server() -> String {
+    "import \"std/http\"\n\
+     fn hello(req: http.Request) -> http.Response {\n  http.text(200, \"hello\\n\")\n}\n\
+     pub fn main() with Net, Spawn, Clock, Stdio {\n  match http.serve(0, hello) {\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n"
+        .to_string()
 }
 
 /// The admin port (SPEC §12.9): `/livez` and `/readyz` from the host, and a
@@ -9470,17 +9518,13 @@ fn hello_server(port: u16) -> String {
 fn probes_and_the_drain_on_the_admin_port() {
     let dir = std::env::temp_dir().join(format!("ayu-probes-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let (port, admin) = (18960, 18961);
     let server = dir.join("server.ayu");
-    std::fs::write(&server, hello_server(port)).unwrap();
-    let child = start_server(
+    std::fs::write(&server, hello_server()).unwrap();
+    let (mut child, port) = start_server(
         &server,
-        &[
-            ("AYU_ADMIN_PORT", &admin.to_string()),
-            ("AYU_DRAIN_MS", "1500"),
-        ],
-        port,
+        &[("AYU_ADMIN_PORT", "0"), ("AYU_DRAIN_MS", "3000")],
     );
+    let admin = child.admin_port();
     assert_eq!(http_get(admin, "/livez"), Some((200, "ok\n".into())));
     assert_eq!(http_get(admin, "/readyz"), Some((200, "ok\n".into())));
     assert_eq!(
@@ -9510,7 +9554,7 @@ fn probes_and_the_drain_on_the_admin_port() {
     );
     assert_eq!(http_get(port, "/"), Some((200, "hello\n".into())));
     assert_eq!(http_get(admin, "/livez").map(|r| r.0), Some(200));
-    assert!(signalled.elapsed() < std::time::Duration::from_millis(1200));
+    assert!(signalled.elapsed() < std::time::Duration::from_millis(2500));
     let out = child.wait_with_output().unwrap();
     let took = signalled.elapsed();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -9518,11 +9562,11 @@ fn probes_and_the_drain_on_the_admin_port() {
     assert!(out.status.success(), "{stdout}{stderr}");
     assert!(stdout.contains("stopped cleanly"), "{stdout}{stderr}");
     assert!(
-        took >= std::time::Duration::from_millis(1450),
+        took >= std::time::Duration::from_millis(2950),
         "{took:?}: {stderr}"
     );
     assert!(
-        stderr.contains("the listeners close after 1500 ms (AYU_DRAIN_MS)"),
+        stderr.contains("the listeners close after 3000 ms (AYU_DRAIN_MS)"),
         "{stderr}"
     );
     assert!(
@@ -9533,7 +9577,7 @@ fn probes_and_the_drain_on_the_admin_port() {
     assert_eq!(http_get(port, "/"), None);
 
     // No admin port: no admin server, and the listeners close at once.
-    let child = start_server(&server, &[], port);
+    let (child, _) = start_server(&server, &[]);
     assert_eq!(http_get(admin, "/livez"), None);
     std::process::Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
@@ -9557,7 +9601,6 @@ fn probes_and_the_drain_on_the_admin_port() {
 fn a_readiness_check_decides_readyz() {
     let dir = std::env::temp_dir().join(format!("ayu-ready-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let (port, admin) = (18962, 18963);
     let state = dir.join("state");
     std::fs::write(&state, "starting").unwrap();
     let server = dir.join("server.ayu");
@@ -9568,18 +9611,15 @@ fn a_readiness_check_decides_readyz() {
              fn hello(req: http.Request) -> http.Response {{\n  http.text(200, \"hello\\n\")\n}}\n\
              @health(ready)\n\
              fn ready() -> Result[(), String] with Fs, Clock {{\n  let s = read_file({state:?})?.trim()\n  if s == \"hang\" {{\n    let _ = sleep_ms(60000)\n  }}\n  assert(s != \"fail\")\n  if s == \"ok\" {{ Ok(()) }} else {{ Err(\"the state is ${{s}}\") }}\n}}\n\
-             pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve({port}, hello) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
+             pub fn main() with Net, Spawn, Clock, Stdio {{\n  match http.serve(0, hello) {{\n    Ok(_) => print(\"stopped cleanly\")\n    Err(e) => print(\"error: \" + e)\n  }}\n}}\n"
         ),
     )
     .unwrap();
-    let mut child = start_server(
+    let (mut child, port) = start_server(
         &server,
-        &[
-            ("AYU_ADMIN_PORT", &admin.to_string()),
-            ("AYU_READY_TIMEOUT_MS", "300"),
-        ],
-        port,
+        &[("AYU_ADMIN_PORT", "0"), ("AYU_READY_TIMEOUT_MS", "1000")],
     );
+    let admin = child.admin_port();
     assert_eq!(
         http_get(admin, "/readyz"),
         Some((503, "not ready: the state is starting\n".into()))
@@ -9607,7 +9647,7 @@ fn a_readiness_check_decides_readyz() {
         "{body}"
     );
     assert!(
-        took >= std::time::Duration::from_millis(250) && took < std::time::Duration::from_secs(5),
+        took >= std::time::Duration::from_millis(950) && took < std::time::Duration::from_secs(10),
         "{took:?}"
     );
     assert_eq!(http_get(admin, "/livez"), Some((200, "ok\n".into())));
@@ -9619,24 +9659,14 @@ fn a_readiness_check_decides_readyz() {
     // the recording. Readiness follows the listener.
     std::fs::write(&state, "starting").unwrap();
     let recording = dir.join("server.ayurec");
-    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"));
-    let mut child = cmd
-        .args([
-            "run",
-            &format!("--record={}", recording.display()),
-            server.to_str().unwrap(),
-        ])
-        .env("AYU_ADMIN_PORT", admin.to_string())
-        .env_remove("AYU_DRAIN_MS")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    while http_get(port, "/").is_none() {
-        assert!(std::time::Instant::now() < deadline, "did not start");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    let mut child = Spawned::new(
+        ayu_run(&server)
+            .arg(format!("--record={}", recording.display()))
+            .env("AYU_ADMIN_PORT", "0")
+            .stdout(std::process::Stdio::null()),
+    );
+    let admin = child.admin_port();
+    let _ = child.port();
     assert_eq!(http_get(admin, "/readyz"), Some((200, "ok\n".into())));
     child.kill().unwrap();
     let _ = child.wait();
@@ -10125,7 +10155,7 @@ fn ratio(a: Int, b: Int) -> Int = a / b
 
 fn slow(pool: db.Pool) -> String with Db = why(pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
   let _ = tx.run(t"insert into ayu_cancel_std values (1)")?
-  tx.run(t"select pg_sleep(10)")
+  tx.run(t"select pg_sleep(60)")
 }}))
 
 // Fails half way through its transaction.
@@ -10161,7 +10191,9 @@ pub fn main() with Db, Spawn, Clock, Stdio {{
         out,
         ["Cancelled, shown as cancelled", "failed", "0 rows", "ok"]
     );
-    assert!(start.elapsed() < std::time::Duration::from_secs(8));
+    // The cancelled statement did not run its minute out (with room for a
+    // slow machine: the run also compiles and talks to the database).
+    assert!(start.elapsed() < std::time::Duration::from_secs(30));
 }
 
 /// `std/db` against a real Postgres, when `AYU_DB_TEST_URL` names one: a

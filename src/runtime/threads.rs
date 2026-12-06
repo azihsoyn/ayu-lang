@@ -121,8 +121,21 @@ impl Threads {
                 let err = wasmtime::Error::msg("failed");
                 Some(explain(&self.core.wasm, &instance, store, &err))
             }
-            // Interrupted, or stopped while waiting in a replay.
+            // Interrupted, or stopped while waiting in a replay. A task that
+            // had already failed, and said so (its failure may be what ended
+            // the run), can still be interrupted on its way out, in the calls
+            // `wasi_thread_start` makes after it woke its joiners: its own
+            // failure is why it stopped. `ayu_fail` is set only by a failure
+            // this instance threw, and only `wasi_thread_start` catches one.
             Err(_) if self.stopping.load(Ordering::SeqCst) => {
+                let failed = instance
+                    .get_global(&mut store, "ayu_fail")
+                    .and_then(|g| g.get(&mut store).i32())
+                    .unwrap_or(0);
+                if failed != 0 {
+                    let err = wasmtime::Error::msg("failed");
+                    return Some(explain(&self.core.wasm, &instance, store, &err));
+                }
                 Some("stopped because the run ended".to_string())
             }
             Err(_) if self.sched.as_ref().is_some_and(|s| s.is_aborted()) => Some(

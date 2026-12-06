@@ -530,10 +530,10 @@ fn given_arg(args: Array[AttrArg], name: String) -> Bool {
   false
 }
 
-// Whether the type's `derives` clause has `Json`.
+// Whether the type's `derives` clause has `Json`, or one of its two traits.
 fn derives_json(derived: List[Name]) -> Bool {
   for d in derived {
-    if d.text == "Json" {
+    if d.text == "Json" || d.text == "ToJson" || d.text == "FromJson" {
       return true
     }
   }

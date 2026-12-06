@@ -901,7 +901,9 @@ impl Parser<'_> {
         let (name, _) = self.upper("a struct name")?;
         let generics = self.generics()?;
         let derives = self.derives()?;
-        let json = derives.iter().any(|(d, _)| d == "Json");
+        let json = derives
+            .iter()
+            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
         check_places(&attrs, Place::Type(&name, json))?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut fields = Vec::new();
@@ -941,7 +943,9 @@ impl Parser<'_> {
         let (name, _) = self.upper("an enum name")?;
         let generics = self.generics()?;
         let derives = self.derives()?;
-        let json = derives.iter().any(|(d, _)| d == "Json");
+        let json = derives
+            .iter()
+            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
         check_places(&attrs, Place::Type(&name, json))?;
         self.expect(Tok::LBrace, "'{'")?;
         let mut variants = Vec::new();

@@ -5,15 +5,20 @@
 //! the trait's name in the `derives` clause, so that an error in it (a field
 //! whose type does not implement the trait) points there.
 //!
-//! `Json` is the trait of the standard package `std/json` (SPEC §13.6), which
-//! the file imports under any name: the impl names the package by its path.
+//! `ToJson` and `FromJson` are the traits of the standard package `std/json`
+//! (SPEC §13.6), which the file imports under any name: the impl names the
+//! package by its path. `Json` derives both.
 
 use crate::ast::{AttrArg, AttrValue, Attribute, EnumDecl, Item, StructDecl, TypeExpr};
 use crate::error::{CompileError, Span};
 use std::collections::HashMap;
 
 /// The traits that can be derived.
-pub const DERIVABLE: [&str; 4] = ["Eq", "Ord", "Show", "Json"];
+pub const DERIVABLE: [&str; 6] = ["Eq", "Ord", "Show", "Json", "FromJson", "ToJson"];
+
+/// What `std/json` derives: `Json` is both of the others, which are its
+/// traits (one to write a value, one to read it).
+pub const JSON_DERIVES: [&str; 3] = ["Json", "ToJson", "FromJson"];
 
 /// The package of the `Json` trait, and the name the derived impl has for it.
 const JSON: (&str, &str) = ("json", "std/json");
@@ -676,51 +681,84 @@ fn expand(
             return Err(CompileError::new(
                 *span,
                 format!(
-                    "cannot derive '{name}'; the traits that can be derived are Eq, Ord, Show and Json"
+                    "cannot derive '{name}'; the traits that can be derived are Eq, Ord, Show, Json, FromJson and ToJson"
                 ),
             ));
         }
-        if derives[..i].iter().any(|(n, _)| n == name) {
+        let json = JSON_DERIVES.contains(&name.as_str());
+        // (`Json` is `ToJson` and `FromJson`: with either, one is derived twice.)
+        if derives[..i].iter().any(|(n, _)| {
+            n == name
+                || (json && JSON_DERIVES.contains(&n.as_str()) && (n == "Json" || name == "Json"))
+        }) {
             return Err(CompileError::new(
                 *span,
                 format!("'{name}' is derived twice"),
             ));
         }
-        let json = name == "Json";
         if json && !packages.values().any(|path| path == JSON.1) {
             return Err(CompileError::new(
                 *span,
-                "`Json` is the trait of the standard package: to derive it, add `import \"std/json\"`",
+                format!(
+                    "`{name}` is the trait of the standard package: to derive it, add `import \"std/json\"`"
+                ),
             ));
         }
-        // The trait as the impl names it.
-        let name = if json { "json.Json" } else { name.as_str() };
-        let (params, ty) = if generics.is_empty() {
-            (String::new(), type_name.to_string())
+        let ty = if generics.is_empty() {
+            type_name.to_string()
         } else {
-            let bounded: Vec<String> = generics.iter().map(|g| format!("{g}: {name}")).collect();
-            (
-                format!("[{}]", bounded.join(", ")),
-                format!("{type_name}[{}]", generics.join(", ")),
-            )
+            format!("{type_name}[{}]", generics.join(", "))
         };
-        let src = format!(
-            "impl{params} {name} for {ty} {{\n  {}\n}}\n",
-            method(if json { "Json" } else { name }, &ty)
-        );
-        let mut tokens = crate::lexer::lex(&src).map_err(|e| internal(*span, &src, e))?;
-        for t in &mut tokens {
-            t.span = *span;
-        }
-        let program = if json {
-            crate::parser::parse_written(tokens, &src, JSON.0, JSON.1)
+        // The traits to implement, and the method of each.
+        let impls: Vec<(String, String)> = if json {
+            let both = method("Json", &ty);
+            let wanted: &[&str] = if name == "Json" {
+                &JSON_DERIVES[1..]
+            } else {
+                &[name.as_str()]
+            };
+            wanted
+                .iter()
+                .map(|t| (format!("json.{t}"), json_half(&both, t)))
+                .collect()
         } else {
-            crate::parser::parse(tokens, &src)
+            vec![(name.clone(), method(name, &ty))]
+        };
+        for (name, body) in impls {
+            let params = if generics.is_empty() {
+                String::new()
+            } else {
+                let bounded: Vec<String> =
+                    generics.iter().map(|g| format!("{g}: {name}")).collect();
+                format!("[{}]", bounded.join(", "))
+            };
+            let src = format!("impl{params} {name} for {ty} {{\n  {body}\n}}\n");
+            let mut tokens = crate::lexer::lex(&src).map_err(|e| internal(*span, &src, e))?;
+            for t in &mut tokens {
+                t.span = *span;
+            }
+            let program = if json {
+                crate::parser::parse_written(tokens, &src, JSON.0, JSON.1)
+            } else {
+                crate::parser::parse(tokens, &src)
+            }
+            .map_err(|e| internal(*span, &src, e))?;
+            items.extend(program.items);
         }
-        .map_err(|e| internal(*span, &src, e))?;
-        items.extend(program.items);
     }
     Ok(items)
+}
+
+/// The method of one of `std/json`'s traits, from the two written for a type:
+/// `to_json`, then `from_json`.
+fn json_half(both: &str, of: &str) -> String {
+    const READ: &str = "\n  fn from_json(";
+    let at = both.find(READ).unwrap_or(both.len());
+    if of == "ToJson" {
+        both[..at].to_string()
+    } else {
+        both[at..].trim_start().to_string()
+    }
 }
 
 fn internal(at: Span, src: &str, e: CompileError) -> CompileError {

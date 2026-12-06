@@ -2,20 +2,24 @@
 //
 //   import "std/json"
 //
-//   let text = json.write(todos)                   // any value whose type has Json
+//   let text = json.write(todos)                   // any value whose type has ToJson
 //   let todos: List[Todo] = json.read(text)?       // the type says what to read
 //
-// A type has `Json` by implementing the trait: what it is as a JSON value,
-// and how it is read from one.
+// A type is written by implementing `ToJson`, what it is as a JSON value,
+// and read by implementing `FromJson`, how it is read from one. `derives
+// Json` writes both from the type's fields; by hand they are:
 //
 //   struct Todo { id: Int, text: String, done: Bool }
 //
-//   impl json.Json for Todo {
+//   impl json.ToJson for Todo {
 //     fn to_json(self) -> json.Value = json.Object([
 //       ("id", json.value(self.id)),
 //       ("text", json.value(self.text)),
 //       ("done", json.value(self.done)),
 //     ])
+//   }
+//
+//   impl json.FromJson for Todo {
 //     fn from_json(v: json.Value) -> Result[Todo, json.Error] =
 //       Ok(Todo { id: v.field("id")?, text: v.field("text")?, done: v.field("done")? })
 //   }
@@ -58,13 +62,13 @@ impl Show for Value {
 // ---------------------------------------------------------------- writing
 
 // `x` as JSON text, without spaces.
-pub fn write[T: Json](x: T) -> String = text(x.to_json())
+pub fn write[T: ToJson](x: T) -> String = text(x.to_json())
 
 // As `write`, as bytes, to send or to store.
-pub fn write_bytes[T: Json](x: T) -> Bytes = emit(Bytes.new(), x.to_json(), -1)
+pub fn write_bytes[T: ToJson](x: T) -> Bytes = emit(Bytes.new(), x.to_json(), -1)
 
 // `x` as JSON text for people: one item per line, indented by two spaces.
-pub fn pretty[T: Json](x: T) -> String = finish(emit(Bytes.new(), x.to_json(), 0))
+pub fn pretty[T: ToJson](x: T) -> String = finish(emit(Bytes.new(), x.to_json(), 0))
 
 fn text(v: Value) -> String = finish(emit(Bytes.new(), v, -1))
 
@@ -1099,24 +1103,30 @@ fn reads_as(shown: String, x: Float) -> Bool = match number(shown.to_bytes(), 0)
 
 // ----------------------------------------------------------------- values
 
-// What can be written as JSON and read from it.
-//
-// `to_json` is the value as JSON; `from_json` reads it back, or says why the
-// JSON does not fit. Call them through `json.write`, `json.read`,
-// `json.value` and `json.from`.
-pub trait Json {
+// What can be written as JSON: `to_json` is the value as JSON. Call it
+// through `json.write` and `json.value`.
+pub trait ToJson {
   fn to_json(self) -> Value
+}
+
+// What can be read from JSON: `from_json` reads the value, or says why the
+// JSON does not fit. Call it through `json.read` and `json.from`.
+//
+// The two are apart so that a type can have one and not the other: what is
+// only ever sent to a server is read and never written. `derives Json` is
+// both; `derives ToJson` and `derives FromJson` are each.
+pub trait FromJson {
   fn from_json(v: Value) -> Result[Self, Error]
 }
 
 // Reads text as a `T`: `let todos: List[Todo] = json.read(text)?`.
-pub fn read[T: Json](source: String) -> Result[T, Error] {
+pub fn read[T: FromJson](source: String) -> Result[T, Error] {
   let v = parse(source)?
   T.from_json(v)
 }
 
 // As `read`, for text that is still bytes.
-pub fn read_bytes[T: Json](b: Bytes) -> Result[T, Error] {
+pub fn read_bytes[T: FromJson](b: Bytes) -> Result[T, Error] {
   let v = parse_bytes(b)?
   T.from_json(v)
 }
@@ -1135,7 +1145,7 @@ pub fn inside[T](name: String, r: Result[T, Error]) -> Result[T, Error] = match 
 }
 
 // `x` as a JSON value.
-pub fn value[T: Json](x: T) -> Value = x.to_json()
+pub fn value[T: ToJson](x: T) -> Value = x.to_json()
 
 // The fields of an object without those of `names` that are null: what a
 // type that leaves a `None` out (`@json(omit_none)`) writes.
@@ -1146,7 +1156,7 @@ pub fn omit_nulls(fields: List[(String, Value)], names: List[String]) -> List[(S
   })
 
 // Reads a JSON value as a `T`.
-pub fn from[T: Json](v: Value) -> Result[T, Error] = T.from_json(v)
+pub fn from[T: FromJson](v: Value) -> Result[T, Error] = T.from_json(v)
 
 // What was found is named, not written out: it may be as long as the text.
 fn expected[T](what: String, found: Value) -> Result[T, Error] {
@@ -1209,7 +1219,7 @@ impl Value {
   }
 
   // The field `name` of an object, read as a `T`. A missing field is an error.
-  pub fn field[T: Json](self, name: String) -> Result[T, Error] = match self {
+  pub fn field[T: FromJson](self, name: String) -> Result[T, Error] = match self {
     Object(fields) => match find(fields, name) {
       Some(v) => match T.from_json(v) {
         Ok(x) => Ok(x)
@@ -1221,7 +1231,7 @@ impl Value {
   }
 
   // As `field`, for a field that may be missing or null: `None`.
-  pub fn maybe[T: Json](self, name: String) -> Result[Option[T], Error] = match self {
+  pub fn maybe[T: FromJson](self, name: String) -> Result[Option[T], Error] = match self {
     Object(fields) => match find(fields, name) {
       None => Ok(None)
       Some(Null) => Ok(None)
@@ -1234,7 +1244,7 @@ impl Value {
   }
 
   // The item at `i` of an array, read as a `T`. A missing item is an error.
-  pub fn nth[T: Json](self, i: Int) -> Result[T, Error] = match self {
+  pub fn nth[T: FromJson](self, i: Int) -> Result[T, Error] = match self {
     Array(items) => match items.get(i) {
       Some(v) => match T.from_json(v) {
         Ok(x) => Ok(x)
@@ -1281,30 +1291,42 @@ impl Value {
   }
 }
 
-impl Json for Value {
+impl ToJson for Value {
   fn to_json(self) -> Value = self
+}
+
+impl FromJson for Value {
   fn from_json(v: Value) -> Result[Value, Error] = Ok(v)
 }
 
 // Nothing: `null`. (What an endpoint that takes or gives nothing has.)
-impl Json for () {
+impl ToJson for () {
   fn to_json(self) -> Value = Null
+}
+
+impl FromJson for () {
   fn from_json(v: Value) -> Result[(), Error] = match v {
     Null => Ok(())
     other => expected("null", other)
   }
 }
 
-impl Json for Bool {
+impl ToJson for Bool {
   fn to_json(self) -> Value = Bool(self)
+}
+
+impl FromJson for Bool {
   fn from_json(v: Value) -> Result[Bool, Error] = match v {
     Bool(b) => Ok(b)
     other => expected("a Bool", other)
   }
 }
 
-impl Json for Int {
+impl ToJson for Int {
   fn to_json(self) -> Value = Int(self)
+}
+
+impl FromJson for Int {
   fn from_json(v: Value) -> Result[Int, Error] = match v {
     Int(n) => Ok(n)
     other => expected("an Int", other)
@@ -1312,8 +1334,11 @@ impl Json for Int {
 }
 
 // A number: one written as an Int is read as a Float too.
-impl Json for Float {
+impl ToJson for Float {
   fn to_json(self) -> Value = Float(self)
+}
+
+impl FromJson for Float {
   fn from_json(v: Value) -> Result[Float, Error] = match v {
     Float(x) => Ok(x)
     Int(n) => Ok(n.to_float())
@@ -1321,23 +1346,29 @@ impl Json for Float {
   }
 }
 
-impl Json for String {
+impl ToJson for String {
   fn to_json(self) -> Value = String(self)
+}
+
+impl FromJson for String {
   fn from_json(v: Value) -> Result[String, Error] = match v {
     String(s) => Ok(s)
     other => expected("a String", other)
   }
 }
 
-impl[T: Json] Json for List[T] {
+impl[T: ToJson] ToJson for List[T] {
   fn to_json(self) -> Value = Array(self.map(fn(x: T) -> Value { x.to_json() }))
+}
+
+impl[T: FromJson] FromJson for List[T] {
   fn from_json(v: Value) -> Result[List[T], Error] = match v {
     Array(items) => read_items(items)
     other => expected("an array", other)
   }
 }
 
-fn read_items[T: Json](items: List[Value]) -> Result[List[T], Error] {
+fn read_items[T: FromJson](items: List[Value]) -> Result[List[T], Error] {
   var done: List[T] = []
   var i = 0
   for x in items {
@@ -1355,11 +1386,14 @@ fn read_items[T: Json](items: List[Value]) -> Result[List[T], Error] {
 }
 
 // `None` is null.
-impl[T: Json] Json for Option[T] {
+impl[T: ToJson] ToJson for Option[T] {
   fn to_json(self) -> Value = match self {
     Some(x) => x.to_json()
     None => Null
   }
+}
+
+impl[T: FromJson] FromJson for Option[T] {
   fn from_json(v: Value) -> Result[Option[T], Error] = match v {
     Null => Ok(None)
     other => match T.from_json(other) {
@@ -1370,15 +1404,18 @@ impl[T: Json] Json for Option[T] {
 }
 
 // An object with the map's keys as its field names, in their order.
-impl[T: Json] Json for Map[String, T] {
+impl[T: ToJson] ToJson for Map[String, T] {
   fn to_json(self) -> Value = Object(self.entries().map(fn(e: (String, T)) -> (String, Value) { (e.0, e.1.to_json()) }))
+}
+
+impl[T: FromJson] FromJson for Map[String, T] {
   fn from_json(v: Value) -> Result[Map[String, T], Error] = match v {
     Object(fields) => read_fields(fields)
     other => expected("an object", other)
   }
 }
 
-fn read_fields[T: Json](fields: List[(String, Value)]) -> Result[Map[String, T], Error] {
+fn read_fields[T: FromJson](fields: List[(String, Value)]) -> Result[Map[String, T], Error] {
   var done: Map[String, T] = Map.new()
   for f in fields {
     match T.from_json(f.1) {
@@ -1404,7 +1441,7 @@ fn read_fields[T: Json](fields: List[(String, Value)]) -> Result[Map[String, T],
 // One text is a number or a Bool if it is written as one, or text, or a list
 // of one; several are a list. A type that is not an object's (`()`, or an
 // `Option`) reads `null` whatever the names are.
-pub fn from_texts[T: Json](names: List[(String, List[String])]) -> Result[T, Error] {
+pub fn from_texts[T: FromJson](names: List[(String, List[String])]) -> Result[T, Error] {
   var given = names.map(fn(n: (String, List[String])) -> Given { Given { name: n.0, texts: n.1, form: 0, why: None } })
   // (Each turn moves one name to its next form, and a name has four at most.)
   while true {
@@ -1449,7 +1486,7 @@ struct Given {
   why: Option[Error]
 }
 
-fn without_names[T: Json](why: Error) -> Result[T, Error] {
+fn without_names[T: FromJson](why: Error) -> Result[T, Error] {
   if why.path != "" {
     return Err(why)
   }

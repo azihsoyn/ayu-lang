@@ -29,20 +29,20 @@
 import "std/json"
 
 // The environment as a `T`.
-pub fn read[T: json.Json]() -> Result[T, json.Error] with Env = from(env_vars())
+pub fn read[T: json.FromJson]() -> Result[T, json.Error] with Env = from(env_vars())
 
 // As `read`, of the variables whose names start with `prefix`, without it:
 // with `"APP_"`, the field `port` is `APP_PORT`. A type that refuses the
 // fields it does not know (`@json(strict)`) then refuses a misspelled
 // variable too, which it cannot among all of the environment's.
-pub fn read_prefixed[T: json.Json](prefix: String) -> Result[T, json.Error] with Env = from_prefixed(prefix, env_vars())
+pub fn read_prefixed[T: json.FromJson](prefix: String) -> Result[T, json.Error] with Env = from_prefixed(prefix, env_vars())
 
 // Variables, each a name and its value, as a `T`: what `read` does with the
 // environment's.
-pub fn from[T: json.Json](vars: List[(String, String)]) -> Result[T, json.Error] = from_prefixed("", vars)
+pub fn from[T: json.FromJson](vars: List[(String, String)]) -> Result[T, json.Error] = from_prefixed("", vars)
 
 // As `from`, of the variables whose names start with `prefix`.
-pub fn from_prefixed[T: json.Json](prefix: String, vars: List[(String, String)]) -> Result[T, json.Error] {
+pub fn from_prefixed[T: json.FromJson](prefix: String, vars: List[(String, String)]) -> Result[T, json.Error] {
   let names = vars.filter(fn(v: (String, String)) -> Bool { v.0.starts_with(prefix) }).map(fn(v: (String, String)) -> (String, List[String]) {
     (cased(v.0.slice(prefix.len(), v.0.len()), false), [v.1])
   })

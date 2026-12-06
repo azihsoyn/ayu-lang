@@ -262,7 +262,11 @@ impl<'a> Lister<'a> {
         let Some(Decl::Struct(s)) = self.find(name, &f.package) else {
             return Ok(());
         };
-        if !s.derives.iter().any(|(d, _)| d == "Json") {
+        if !s
+            .derives
+            .iter()
+            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()))
+        {
             return Ok(());
         }
         let (_, keys) = crate::derive::json_struct(s)?;
@@ -371,7 +375,11 @@ impl<'a> Lister<'a> {
 
     fn of_struct(&mut self, s: &StructDecl) -> Result<String, CompileError> {
         let params = params(&s.generics);
-        if !s.derives.iter().any(|(d, _)| d == "Json") {
+        if !s
+            .derives
+            .iter()
+            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()))
+        {
             return Ok(format!("{{\"kind\": \"custom\", \"params\": {params}}}"));
         }
         let (strict, keys) = crate::derive::json_struct(s)?;
@@ -409,7 +417,11 @@ impl<'a> Lister<'a> {
 
     fn of_enum(&mut self, e: &EnumDecl) -> Result<String, CompileError> {
         let params = params(&e.generics);
-        if !e.derives.iter().any(|(d, _)| d == "Json") {
+        if !e
+            .derives
+            .iter()
+            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()))
+        {
             return Ok(format!("{{\"kind\": \"custom\", \"params\": {params}}}"));
         }
         let owns: Vec<&str> = e.variants.iter().map(|v| own(&v.name)).collect();
@@ -550,7 +562,7 @@ mod tests {
              enum Shape derives Json {\n  Dot\n  Circle(Float)\n  Rect(Float, Float)\n  Label(text: String, size: Option[Int])\n  BigOne(Shape)\n}\n\
              struct Tree derives Json { children: List[Tree], extra: Map[String, json.Value] }\n\
              struct Stamp { at: Int }\n\
-             impl json.Json for Stamp {\n  fn to_json(self) -> json.Value = json.value(self.at)\n  fn from_json(v: json.Value) -> Result[Stamp, json.Error] = Ok(Stamp { at: 0 })\n}\n\
+             impl json.ToJson for Stamp {\n  fn to_json(self) -> json.Value = json.value(self.at)\n}\n\
              fn shape() -> http.Endpoint[http.Body[Shape], Tree] = http.post(\"/shape\")\n\
              fn stamp() -> http.Endpoint[(), Stamp] = http.delete(\"/stamp\")\n\
              pub fn main() {}",

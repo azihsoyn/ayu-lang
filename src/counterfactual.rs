@@ -16,7 +16,7 @@
 //! [`Replay::call`]).
 
 use crate::json::quote;
-use crate::replay::{Call, Header, LEFT, Outcome, Replay, Seen, Wrote, shown};
+use crate::replay::{Call, Header, LEFT, Outcome, REDACTED, Replay, Seen, Wrote, shown};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -154,6 +154,9 @@ fn answer(kind: &str, o: &Outcome) -> String {
     let Some(shape) = shape(kind) else {
         return format!("{} {}", o.ret, shown(&o.bytes));
     };
+    if o.error.as_deref() == Some(REDACTED) {
+        return "redacted".to_string();
+    }
     if let Some(e) = &o.error {
         return failed(e.clone());
     }
@@ -609,12 +612,15 @@ pub struct Report {
     pub recorded: Ending,
     pub counterfactual: Ending,
     pub seen: Seen,
+    /// What to warn about the recording (see [`Replay::warning`]).
+    pub warning: Option<String>,
 }
 
 /// Replays `recording` faithfully and with `changes`, and compares them.
 /// With `record`, the counterfactual run is recorded there.
 pub fn run(recording: &Path, changes: &[Change], record: Option<&Path>) -> Result<Report, String> {
     let (faithful, header) = Replay::load(recording)?;
+    let warning = faithful.warning(&header);
     let (mut changed, _) = Replay::load(recording)?;
     let (answers, applied) = resolve(&faithful.calls(), changes)?;
     changed
@@ -639,6 +645,7 @@ pub fn run(recording: &Path, changes: &[Change], record: Option<&Path>) -> Resul
         recorded,
         counterfactual,
         seen,
+        warning,
     })
 }
 

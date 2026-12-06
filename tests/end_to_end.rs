@@ -2307,6 +2307,64 @@ test "a deadline cancels a select" with Spawn, Clock {
 }
 
 #[test]
+fn clocks_are_virtual_under_ayu_test() {
+    let src = r#"
+fn napper(ms: Int) -> Int with Spawn, Clock {
+  let _ = sleep_ms(ms)
+  monotonic_ns()
+}
+test "with threads" with Spawn, Clock, Stdio {
+  let start = now_ms()
+  let m = monotonic_ns()
+  let _ = sleep_ms(250)
+  print("${start} ${m} ${now_ms() - start} ${monotonic_ns() - m}")
+  let a = spawn napper(40)
+  let b = spawn napper(10)
+  print("${a.join()} ${b.join()}")
+}
+test "without threads" with Clock, Stdio {
+  let start = now_ms()
+  let _ = sleep_ms(60000)
+  print("${start} ${now_ms() - start} ${monotonic_ns()}")
+}
+"#;
+    let wasm = ayu::compile_tests(src).unwrap();
+    let start = std::time::Instant::now();
+    let run = |seed| {
+        ayu::runtime::run_tests_with(
+            &wasm,
+            "",
+            ayu::runtime::TestOptions {
+                seed,
+                ..Default::default()
+            },
+        )
+        .into_iter()
+        .map(|r| {
+            assert!(r.failure.is_none(), "{}: {:?}", r.name, r.failure);
+            r.output.iter().map(|v| v.to_string()).collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>()
+    };
+    let first = run(1);
+    // 2026-01-01T00:00:00Z, and each clock moves only by the sleeps.
+    assert_eq!(
+        first,
+        [
+            vec![
+                "1767225600000 0 250 250000000".to_string(),
+                "Ok(290000000) Ok(260000000)".to_string(),
+            ],
+            vec!["1767225600000 60000 60000000000".to_string()],
+        ]
+    );
+    for seed in 2..12 {
+        assert_eq!(run(seed), first);
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(60));
+}
+
+#[test]
 fn school_and_select_syntax_errors() {
     assert!(
         compile_err("pub fn f() with Spawn, Clock { school(budget: 5) { () } }")

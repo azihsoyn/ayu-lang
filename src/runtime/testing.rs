@@ -131,6 +131,7 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
             for seed in options.seed..options.seed.saturating_add(seeds) {
                 let run = RunOptions {
                     seed: Some(seed),
+                    virtual_time: true,
                     ..RunOptions::default()
                 };
                 let result = match &runner {
@@ -185,6 +186,7 @@ fn run_systematic(
         let path = Arc::new(Path::new(prefix));
         let run = RunOptions {
             path: Some(path.clone()),
+            virtual_time: true,
             ..RunOptions::default()
         };
         let (failure, output) = match runner.call(export, &[], run) {

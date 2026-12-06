@@ -79,7 +79,7 @@ fn recording(dir: &Dir, program: &str, file: &str, events: &[String]) -> String 
         ..ayu::codegen::Options::default()
     };
     let wasm = ayu::generate_with(&typed, options);
-    let mut text = format!("ayu-recording 1\nentry main \nmodule {}\n", hex(&wasm));
+    let mut text = format!("ayu-recording 2\nentry main \nmodule {}\n", hex(&wasm));
     for e in events {
         text.push_str(e);
         text.push('\n');
@@ -491,5 +491,183 @@ fn network_reads_time_out_or_are_cancelled() {
     assert!(
         err.contains("the recording has no read call in task 1"),
         "{err}"
+    );
+}
+
+/// Cancellations that timing decides: a `cancel` from another thread seen
+/// by a `recv` and by a loop that counts until `cancelled()`, a school's
+/// deadline ending a `sleep_ms`, such a loop and a `recv`, and (in `waits`)
+/// a `join` and an unbuffered `send`'s wait for its value to be taken.
+const CANCELS: &str = r#"
+fn worker(ch: Chan[Int]) -> Int with Spawn {
+  var got = 0
+  while true {
+    match ch.recv() {
+      Ok(v) => got = got + v
+      Err(_) => return got
+    }
+  }
+  got
+}
+
+fn spinner() -> Int with Spawn {
+  var n = 0
+  while !cancelled() {
+    n = n + 1
+  }
+  n
+}
+
+fn stuck(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let v = ch.recv()?
+  Ok(v)
+}
+
+fn parent(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  let t = spawn stuck(ch)
+  let r = t.join()?
+  r
+}
+
+fn sleeper() -> Result[Int, String] with Spawn, Clock {
+  sleep_ms(60000)?
+  Ok(1)
+}
+
+pub fn main() with Spawn, Stdio, Clock {
+  let ch: Chan[Int] = chan(0)
+  let w = spawn worker(ch)
+  let s = spawn spinner()
+  var i = 0
+  while i < 5 {
+    let _ = ch.send(i)
+    i = i + 1
+  }
+  let _ = sleep_ms(3)
+  w.cancel()
+  s.cancel()
+  print("worker ${w.join()} spinner ${s.join()}")
+  let other: Chan[Int] = chan(0)
+  let (a, b, c) = school(deadline_ms: 20) {
+    let a = spawn sleeper()
+    let b = spawn spinner()
+    let c = spawn parent(other)
+    (a.join(), b.join(), c.join())
+  }
+  print("deadline ${a} ${b} ${c}")
+}
+
+// Takes far longer than the deadline, and never checks it.
+fn busy() -> Int {
+  var n = 0
+  while n < 200000000 {
+    n = n + 1
+  }
+  n
+}
+
+fn waits_for_busy() -> Result[Int, String] with Spawn {
+  let t = spawn busy()
+  t.join()
+}
+
+fn hands_off(ch: Chan[Int]) -> Result[Int, String] with Spawn {
+  ch.send(1)?
+  Ok(1)
+}
+
+pub fn waits() with Spawn, Stdio, Clock {
+  let ch: Chan[Int] = chan(0)
+  let (a, b) = school(deadline_ms: 10) {
+    let a = spawn waits_for_busy()
+    let b = spawn hands_off(ch)
+    (a.join(), b.join())
+  }
+  print("waits ${a} ${b}")
+}
+"#;
+
+/// A replay gives every check of a cancellation the answer it had in the
+/// recorded run, so what timing decided then is decided the same way in
+/// every replay (SPEC §8.2, §12.8).
+#[test]
+fn cancellations_and_deadlines_replay_exactly() {
+    let dir = Dir::new("cancels");
+    let program = dir.write("cancels.ayu", CANCELS);
+    for (entry, file, kind) in [("main", "c.ayurec", "check"), ("waits", "w.ayurec", "wait")] {
+        let record = format!("--record={file}");
+        let (ok, recorded, err) = dir.ayu(&["run", &program, entry, &record], &[]);
+        assert!(ok, "{recorded}\n{err}");
+        let text = std::fs::read_to_string(dir.0.join(file)).unwrap();
+        assert!(text.starts_with("ayu-recording 2\n"));
+        let decided: Vec<&str> = text.lines().filter(|l| l.starts_with("C ")).collect();
+        assert!(
+            decided.iter().any(|l| l.ends_with(kind)),
+            "{entry}: {decided:?}"
+        );
+        for _ in 0..20 {
+            let (ok, out, err) = dir.ayu(&["replay", file], &[]);
+            assert!(ok && err.contains("the run matched the recording"), "{err}");
+            assert_eq!(out, recorded, "{entry}");
+        }
+    }
+}
+
+/// A recording made before cancellations were recorded (`ayu-recording 1`,
+/// by the `ayu` before them, of a task that sends twice on an unbuffered
+/// channel to `main`, then `env_var("GREETING")`) still replays, with a
+/// warning. (Its module has no `ayu:replay.cancelled`: a cancellation in
+/// such a recording is decided by timing, as it was then.)
+#[test]
+fn a_recording_without_cancellations_still_replays() {
+    let dir = Dir::new("v1");
+    let rec = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/v1_threads.recording");
+    let (ok, out, err) = dir.ayu(&["replay", rec.to_str().unwrap()], &[]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(out, "Ok(20) Ok(22) Ok(Ok(2))\nhello\n");
+    assert!(
+        err.contains("warning: this recording was made before cancellations were recorded"),
+        "{err}"
+    );
+}
+
+const SECRETS: &str = r#"
+pub fn main() with Stdio, Env {
+  let key = env_var("API_KEY").unwrap_or("none")
+  print("greeting ${env_var("GREETING").unwrap_or("none")}")
+  print("key has ${key.len()} characters")
+}
+"#;
+
+/// `AYU_RECORD_REDACT` keeps the values of the variables it names out of a
+/// recording; a replay that reads one stops, unless `--override` gives it.
+#[test]
+fn redacted_variables_are_left_out_of_a_recording() {
+    let dir = Dir::new("redact");
+    let program = dir.write("secrets.ayu", SECRETS);
+    let (ok, out, err) = dir.ayu(
+        &["run", &program, "--record=s.ayurec"],
+        &[
+            ("API_KEY", "s3cret-value"),
+            ("GREETING", "hello"),
+            ("AYU_RECORD_REDACT", "DB_PASSWORD, API_KEY"),
+        ],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "greeting hello\nkey has 12 characters\n");
+    let text = std::fs::read_to_string(dir.0.join("s.ayurec")).unwrap();
+    assert!(!text.contains(&hex(b"s3cret-value")), "{text}");
+    assert!(text.contains(&hex(b"hello")));
+    let err = dir.fails(&["replay", "s.ayurec"]);
+    assert!(
+        err.contains(r#"env.lookup("API_KEY") in task 0 read a value that was redacted in the recording (AYU_RECORD_REDACT): give it with `ayu replay <recording> --override env.lookup#1=<value>`"#),
+        "{err}"
+    );
+    let list = dir.ok(&["replay", "s.ayurec", "--list"]);
+    assert!(list.contains("redacted"), "{list}");
+    let report = dir.ok(&["replay", "s.ayurec", "--override", "env.lookup#1=abc"]);
+    assert!(
+        report.contains("counterfactual:\n  | greeting hello\n  | key has 3 characters\n"),
+        "{report}"
     );
 }

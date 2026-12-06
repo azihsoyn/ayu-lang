@@ -9,7 +9,11 @@
 //! - what each capability import returned, per thread: the results of `Net`
 //!   calls (in order, for each thread);
 //! - for each channel, the order in which threads took its lock;
-//! - the order of output lines, which threads may print concurrently.
+//! - the order of output lines, which threads may print concurrently;
+//! - each check of a cancellation that found the task cancelled: a
+//!   `cancel` from another thread, a school's deadline or the shutdown
+//!   reach a thread through shared memory or the clock, under no channel's
+//!   lock (see [`Replay::cancelled`]).
 //!
 //! A recording holds exactly that, plus the module itself. Replaying runs the
 //! module on real threads, in parallel, but makes every thread take each
@@ -42,6 +46,36 @@ use std::time::{Duration, Instant};
 /// The message that ends a replay whose recording was cut short (a server
 /// stopped with ^C): the program wanted more than was recorded.
 pub const END: &str = "the replay reached the end of the recording";
+
+/// The first line of a recording. Version 2 added the decisions of
+/// cancellation checks (`C`); a version 1 recording still replays, its
+/// cancellations decided by timing as they were then.
+const MAGIC: &str = "ayu-recording 2";
+const MAGIC_V1: &str = "ayu-recording 1";
+
+/// The kinds of cancellation check (see [`Replay::cancelled`]): one whose
+/// count is the program's own (its `cancelled()`, and a channel operation's
+/// check, each after taking the channel's lock), and the checks inside a
+/// wait whose turns no event records (`join`, `try_join`, an unbuffered
+/// `send` waiting for its value to be taken), decided once per wait.
+pub const CHECK: i32 = 0;
+pub const WAIT: i32 = 1;
+
+/// The error a recorded answer is replaced with when the variable it read
+/// is named in `AYU_RECORD_REDACT` (see [`redacted_names`]).
+pub const REDACTED: &str = "ayu:redacted";
+
+/// The variables whose values a recording leaves out: `AYU_RECORD_REDACT`,
+/// names separated by commas.
+pub fn redacted_names() -> Vec<String> {
+    std::env::var("AYU_RECORD_REDACT")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect()
+}
 
 /// How long a replay waits without any progress before it calls the run
 /// diverged from the recording.
@@ -215,6 +249,30 @@ pub struct Replay {
     chans: Mutex<HashMap<u32, String>>,
     /// Events written or consumed, to report and to notice a stalled replay.
     events: AtomicU64,
+    /// Where each thread is: its events so far, and the checks of a
+    /// cancellation it made since the last one (see [`Replay::cancelled`]).
+    positions: Mutex<HashMap<String, Position>>,
+}
+
+/// A thread's place in a recording, which names a check of a cancellation:
+/// the thread's events (calls, lock turns, lines) before it, and the
+/// checks of its kind since the last of those events.
+#[derive(Default)]
+struct Position {
+    events: usize,
+    /// `events` when `checks` and `waits` were last reset.
+    at: usize,
+    checks: usize,
+    waits: usize,
+}
+
+/// A recorded decision that a check found its task cancelled: the thread,
+/// its events before the check, the check's place among those of its kind
+/// since then, and the kind.
+type Decision = (String, usize, usize, i32);
+
+fn kind_name(kind: i32) -> &'static str {
+    if kind == WAIT { "wait" } else { "check" }
 }
 
 impl std::fmt::Debug for Replay {
@@ -238,6 +296,8 @@ struct Out {
     file: std::io::BufWriter<std::fs::File>,
     /// Channel addresses -> names, in this run.
     chans: HashMap<u32, String>,
+    /// The variables whose values are left out (`AYU_RECORD_REDACT`).
+    redact: Vec<String>,
 }
 
 impl Out {
@@ -246,7 +306,7 @@ impl Out {
         let args: Vec<String> = header.args.iter().map(i64::to_string).collect();
         write!(
             file,
-            "ayu-recording 1\nentry {} {}\nmodule {}\n",
+            "{MAGIC}\nentry {} {}\nmodule {}\n",
             header.entry,
             args.join(" "),
             hex(&header.wasm)
@@ -255,7 +315,34 @@ impl Out {
         Ok(Out {
             file,
             chans: HashMap::new(),
+            redact: redacted_names(),
         })
+    }
+
+    /// `C thread events nth kind`: a check that found its task cancelled.
+    fn decided(&mut self, (thread, events, nth, kind): &Decision) {
+        let _ = writeln!(self.file, "C {thread} {events} {nth} {}", kind_name(*kind));
+    }
+
+    /// Whether the answer of `call`, asked `asked`, holds the value of a
+    /// variable named in `AYU_RECORD_REDACT`.
+    fn redacts(&self, call: &str, asked: &Asked, o: &Outcome) -> bool {
+        if self.redact.is_empty() {
+            return false;
+        }
+        match call {
+            "env.lookup" => self
+                .redact
+                .iter()
+                .any(|n| asked.args == crate::json::quote(n)),
+            // The list alternates names and values.
+            "env.list" => o
+                .bytes
+                .split(|b| *b == 0)
+                .step_by(2)
+                .any(|name| self.redact.iter().any(|n| n.as_bytes() == name)),
+            _ => false,
+        }
     }
 
     fn lock(&mut self, chan: &str, thread: &str) {
@@ -273,6 +360,16 @@ impl Out {
     /// added later, so a recording without them still loads, and an older
     /// `ayu` reads a newer recording.
     fn call(&mut self, thread: &str, call: &str, o: &Outcome, asked: &Asked) {
+        let redacted = Outcome {
+            ret: -1,
+            bytes: Vec::new(),
+            error: Some(REDACTED.to_string()),
+        };
+        let o = if self.redacts(call, asked, o) {
+            &redacted
+        } else {
+            o
+        };
         let file = &mut self.file;
         let _ = write!(file, "N {thread} {call} {} ", o.ret);
         let _ = write_hex(file, &o.bytes);
@@ -300,6 +397,9 @@ struct Playback {
     turn: Condvar,
     /// The recording ended normally (rather than being cut short).
     complete: bool,
+    /// The recording has the decisions of cancellation checks (version 2):
+    /// without them, a check is decided by timing, as it was recorded.
+    decides: bool,
     /// Set for a counterfactual replay.
     cf: Option<Box<Counterfactual>>,
 }
@@ -322,6 +422,10 @@ struct Script {
     output: VecDeque<(String, String)>,
     /// Thread -> its capability calls, in order.
     calls: HashMap<String, VecDeque<Call>>,
+    /// Thread -> the checks that found its task cancelled: the thread's
+    /// events before each, its place among the checks of its kind since
+    /// then, and the kind.
+    decided: HashMap<String, std::collections::HashSet<(usize, usize, i32)>>,
 }
 
 /// Whose turn it is at a point of the replay.
@@ -339,6 +443,7 @@ impl Replay {
             mode: Mode::Record(Mutex::new(Out::create(path, header)?)),
             chans: Mutex::default(),
             events: AtomicU64::new(0),
+            positions: Mutex::default(),
         })
     }
 
@@ -390,9 +495,11 @@ impl Replay {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let bad = |n: usize, why: &str| format!("{}:{}: {why}", path.display(), n + 1);
         let mut lines = text.lines().enumerate();
-        if lines.next().map(|(_, l)| l) != Some("ayu-recording 1") {
-            return Err(bad(0, "not an Ayu recording (made by `ayu run --record`)"));
-        }
+        let decides = match lines.next().map(|(_, l)| l) {
+            Some(MAGIC) => true,
+            Some(MAGIC_V1) => false,
+            _ => return Err(bad(0, "not an Ayu recording (made by `ayu run --record`)")),
+        };
         let mut header = Header {
             wasm: Vec::new(),
             entry: String::new(),
@@ -473,6 +580,21 @@ impl Replay {
                     seq += 1;
                     script.calls.entry(thread).or_default().push_back(c);
                 }
+                "C" => {
+                    let thread = field()?.to_string();
+                    let events = field()?.parse().map_err(|_| bad(n, "bad check"))?;
+                    let nth = field()?.parse().map_err(|_| bad(n, "bad check"))?;
+                    let kind = match field()? {
+                        "check" => CHECK,
+                        "wait" => WAIT,
+                        _ => return Err(bad(n, "bad check")),
+                    };
+                    script
+                        .decided
+                        .entry(thread)
+                        .or_default()
+                        .insert((events, nth, kind));
+                }
                 "E" => complete = true,
                 "" => {}
                 _ => return Err(bad(n, "unknown event")),
@@ -486,12 +608,122 @@ impl Replay {
                 state: Mutex::new(script),
                 turn: Condvar::new(),
                 complete,
+                decides,
                 cf: None,
             }),
             chans: Mutex::default(),
             events: AtomicU64::new(0),
+            positions: Mutex::default(),
         };
         Ok((replay, header))
+    }
+
+    /// What to warn about before replaying: a recording made before the
+    /// decisions of cancellation checks were recorded, of a module with
+    /// tasks, whose replay cancels them as timing has it.
+    pub fn warning(&self, header: &Header) -> Option<String> {
+        let Mode::Replay(p) = &self.mode else {
+            return None;
+        };
+        let tasks = header.wasm.windows(8).any(|w| w == b"ayu_task");
+        (!p.decides && tasks).then(|| {
+            "warning: this recording was made before cancellations were recorded (ayu-recording 1): in the replay a cancellation, a school's deadline or the shutdown takes effect as timing has it, which may differ from the recorded run".to_string()
+        })
+    }
+
+    /// One more event of `thread`: a call, a lock turn or a line.
+    fn moved(&self, thread: &str) {
+        let mut ps = self.positions.lock().unwrap();
+        match ps.get_mut(thread) {
+            Some(p) => p.events += 1,
+            None => {
+                ps.insert(
+                    thread.to_string(),
+                    Position {
+                        events: 1,
+                        ..Position::default()
+                    },
+                );
+            }
+        }
+    }
+
+    /// A check by `thread` of whether its task is cancelled (SPEC §8.2):
+    /// `live` is what the run's memory and clock say (1 or 0), or -1 for
+    /// the question a wait of kind [`WAIT`] asks as it starts.
+    ///
+    /// A cancellation reaches a thread through shared memory (a `cancel`'s
+    /// mark, the shutdown's word) or the clock (a deadline), which no
+    /// channel lock orders, so when a check sees it depends on timing.
+    /// Recording, a check that finds the task cancelled is written as a
+    /// decision, named by the thread's place: its events so far, and the
+    /// check's place among those of its kind since the last one. Replaying,
+    /// a check is answered from the recording alone: cancelled where a
+    /// decision was recorded, and not otherwise, whatever the timing.
+    ///
+    /// A [`CHECK`]'s place is the program's own: each `cancelled()` and
+    /// each channel operation (which takes the channel's lock, an event,
+    /// before it checks) counts. A wait that takes no lock between its
+    /// checks (`join`, `try_join`, an unbuffered `send` waiting for its
+    /// value to be taken) checks as often as its timeouts come, so it is
+    /// decided once, as it starts ([`WAIT`] with -1): in the replay its own
+    /// checks answer no, and the decision recorded for the wait yes.
+    pub fn cancelled(&self, thread: &str, live: i32, kind: i32) -> bool {
+        // (Looked up by `&str` first: a loop that only checks `cancelled()`
+        // comes here on every turn.)
+        let place = {
+            let mut ps = self.positions.lock().unwrap();
+            if !ps.contains_key(thread) {
+                ps.insert(thread.to_string(), Position::default());
+            }
+            let p = ps.get_mut(thread).expect("inserted");
+            if p.at != p.events {
+                (p.at, p.checks, p.waits) = (p.events, 0, 0);
+            }
+            let nth = if kind == WAIT {
+                if live < 0 {
+                    p.waits += 1;
+                }
+                p.waits.saturating_sub(1)
+            } else {
+                p.checks += 1;
+                p.checks - 1
+            };
+            (p.events, nth, kind)
+        };
+        let decision = || (thread.to_string(), place.0, place.1, place.2);
+        let p = match &self.mode {
+            Mode::Record(out) => {
+                if live == 1 {
+                    out.lock().unwrap().decided(&decision());
+                    self.events.fetch_add(1, Ordering::Relaxed);
+                }
+                return live == 1;
+            }
+            Mode::Replay(p) => p,
+        };
+        if !p.decides {
+            return live == 1;
+        }
+        // A wait's own checks: it was decided as it started.
+        if kind == WAIT && live >= 0 {
+            return false;
+        }
+        let yes = p
+            .state
+            .lock()
+            .unwrap()
+            .decided
+            .get_mut(thread)
+            .is_some_and(|d| d.remove(&place));
+        if yes {
+            if let Some(out) = self.out() {
+                out.lock().unwrap().decided(&decision());
+            }
+            self.events.fetch_add(1, Ordering::SeqCst);
+            p.turn.notify_all();
+        }
+        yes
     }
 
     pub fn is_replay(&self) -> bool {
@@ -562,6 +794,7 @@ impl Replay {
                 s.output.len()
                     + s.locks.values().map(VecDeque::len).sum::<usize>()
                     + s.calls.values().map(VecDeque::len).sum::<usize>()
+                    + s.decided.values().map(|d| d.len()).sum::<usize>()
             }
         }
     }
@@ -618,6 +851,7 @@ impl Replay {
                 let name = out.chans.get(&addr).cloned();
                 out.lock(name.as_deref().unwrap_or(&format!("@{addr}")), thread);
                 self.events.fetch_add(1, Ordering::Relaxed);
+                self.moved(thread);
             }
             Mode::Replay(p) => {
                 let name = self.chan_name(addr);
@@ -627,6 +861,7 @@ impl Replay {
                 if let Some(out) = self.out() {
                     out.lock().unwrap().lock(&name, thread);
                 }
+                self.moved(thread);
                 self.events.fetch_add(1, Ordering::SeqCst);
                 p.turn.notify_all();
             }
@@ -655,6 +890,7 @@ impl Replay {
                 out.print(thread, text);
                 emit();
                 drop(out);
+                self.moved(thread);
                 self.events.fetch_add(1, Ordering::Relaxed);
                 return Ok(());
             }
@@ -681,6 +917,7 @@ impl Replay {
         }
         emit();
         drop(s);
+        self.moved(thread);
         self.events.fetch_add(1, Ordering::SeqCst);
         p.turn.notify_all();
         Ok(())
@@ -710,6 +947,7 @@ impl Replay {
             Mode::Record(out) => {
                 let o = real();
                 out.lock().unwrap().call(thread, call, &o, asked);
+                self.moved(thread);
                 self.events.fetch_add(1, Ordering::Relaxed);
                 return Ok(o);
             }
@@ -779,8 +1017,15 @@ impl Replay {
                 out.lock().unwrap().call(thread, call, &outcome, asked);
             }
         }
+        self.moved(thread);
         self.events.fetch_add(1, Ordering::SeqCst);
         p.turn.notify_all();
+        if outcome.error.as_deref() == Some(REDACTED) {
+            return Err(format!(
+                "{now} in task {thread} read a value that was redacted in the recording (AYU_RECORD_REDACT): give it with `ayu replay <recording> --override {}#{}=<value>`",
+                recorded.name, recorded.nth
+            ));
+        }
         Ok(outcome)
     }
 
@@ -997,6 +1242,50 @@ mod tests {
                 .unwrap_err()
                 .contains("diverged")
         );
+        assert_eq!(p.left(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checks_of_a_cancellation_replay_as_recorded() {
+        let dir = std::env::temp_dir().join(format!("ayu-rec-c-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.ayurec");
+        let header = Header {
+            wasm: b"\0asm".to_vec(),
+            entry: "main".into(),
+            args: vec![],
+        };
+        let never = || false;
+        let r = Replay::record(&path, &header).unwrap();
+        // Three checks found nothing, the fourth the cancellation.
+        for live in [0, 0, 0, 1] {
+            assert_eq!(r.cancelled("0.1", live, CHECK), live == 1);
+        }
+        r.chan(64, "0", 1);
+        r.locked(64, "0.1");
+        // A wait: asked as it starts, then checked as its timeouts come.
+        assert!(!r.cancelled("0.1", -1, WAIT));
+        assert!(!r.cancelled("0.1", 0, WAIT));
+        assert!(!r.cancelled("0.1", 0, WAIT));
+        // A second wait, cancelled; the first was not.
+        assert!(!r.cancelled("0.1", -1, WAIT));
+        assert!(r.cancelled("0.1", 1, WAIT));
+        r.finish();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("C 0.1 0 3 check\n"), "{text}");
+        assert!(text.contains("C 0.1 1 1 wait\n"), "{text}");
+        let (p, _) = Replay::load(&path).unwrap();
+        // Whatever the run's memory says now.
+        for (live, was) in [(1, false), (1, false), (0, false), (0, true), (0, false)] {
+            assert_eq!(p.cancelled("0.1", live, CHECK), was);
+        }
+        p.chan(64, "0", 1);
+        p.lock(64, "0.1", &never).unwrap();
+        p.locked(64, "0.1");
+        assert!(!p.cancelled("0.1", -1, WAIT));
+        assert!(!p.cancelled("0.1", 1, WAIT));
+        assert!(p.cancelled("0.1", -1, WAIT));
         assert_eq!(p.left(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }

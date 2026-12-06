@@ -958,6 +958,9 @@ fn real_main() -> Result<()> {
                 }
                 let (replay, header) =
                     ayu::replay::Replay::load(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+                if let Some(w) = replay.warning(&header) {
+                    eprintln!("{w}");
+                }
                 let r = std::sync::Arc::new(replay);
                 (header.wasm, header.entry, header.args, Some(r), None)
             } else {
@@ -1028,6 +1031,7 @@ fn real_main() -> Result<()> {
                 replay: replay.clone(),
                 args: std::sync::Arc::new(program_args),
                 why: None,
+                virtual_time: false,
             };
             if perf_map {
                 eprintln!(
@@ -1174,6 +1178,9 @@ fn counterfactual(args: &[String]) -> Result<()> {
     }
     let report = ayu::counterfactual::run(Path::new(&input), &changes, record.as_deref())
         .map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(w) = &report.warning {
+        eprintln!("{w}");
+    }
     if json {
         print!("{}", report.json());
     } else {
@@ -1263,6 +1270,9 @@ fn why(args: &[String]) -> Result<()> {
     };
     let (replay, header) =
         ayu::replay::Replay::load(Path::new(recording)).map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(w) = replay.warning(&header) {
+        eprintln!("{w}");
+    }
     // The program as `ayu run --record` built it: it must be the module in
     // the recording, or the replay would not be of this source.
     let recorded = codegen::Options {

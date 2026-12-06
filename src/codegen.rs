@@ -366,13 +366,17 @@ impl BenchGen {
 /// The module of the record and replay hooks.
 pub const REPLAY_MODULE: &str = "ayu:replay";
 
-/// The `ayu:replay` imports, each taking a channel's address: `chan` when it
-/// is made, `lock` before taking its lock and `locked` once it holds it.
+/// The `ayu:replay` imports: `chan`, `lock` and `locked`, each taking a
+/// channel's address, when it is made, before taking its lock and once it
+/// holds it; and `cancelled(live, kind) -> bool`, through which every check
+/// of whether the task is cancelled passes, so that a recording keeps what
+/// it found and a replay gives that (see `crate::replay::Replay::cancelled`).
 #[derive(Clone, Copy)]
 struct ReplayImports {
     chan: u32,
     lock: u32,
     locked: u32,
+    cancelled: u32,
 }
 
 fn val_type(types: &Types, ty: Ty) -> Option<ValType> {
@@ -506,15 +510,18 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         for n in ["chan", "lock", "locked"] {
             imports.import(REPLAY_MODULE, n, EntityType::Function(hook));
         }
+        let decide = add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL);
+        imports.import(REPLAY_MODULE, "cancelled", EntityType::Function(decide));
         let first = import_count;
         ReplayImports {
             chan: first,
             lock: first + 1,
             locked: first + 2,
+            cancelled: first + 3,
         }
     });
     if replay.is_some() {
-        import_count += 3;
+        import_count += 4;
     }
 
     // Trace points call `ayu:trace.enter(site)` / `exit(site)`, with one site
@@ -930,15 +937,16 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             .iter()
             .position(|b| *b == Builtin::ClockPassed)
             .map(|i| i as u32);
+        let decide = replay.map(|r| r.cancelled);
         let bodies = [
             task_wait_function(sched),
             school_end_function(alloc_index + 1 + TASK_WAIT, task_drop),
             school_prune_function(alloc_index + 1 + TASK_WAIT, task_drop),
             adopt_function(),
-            task_settle_function(sched, me, cancelled),
+            task_settle_function(sched, me, cancelled, decide),
             cancelled_function(me, passed),
             cancel_function(sched),
-            task_join_function(sched, me, cancelled),
+            task_join_function(sched, me, cancelled, decide),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -1092,7 +1100,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         }
     }
     if replay.is_some() {
-        for n in ["chan", "lock", "locked"] {
+        for n in ["chan", "lock", "locked", "cancelled"] {
             name(&format!("{REPLAY_MODULE}.{n}"));
         }
     }
@@ -1706,10 +1714,15 @@ fn task_wait_function(sched: Option<SchedImports>) -> Function {
 /// With nothing on the stack, leaves 1 if the running task is cancelled and
 /// about to wait at the address `addr` pushes, 0 otherwise. The address is
 /// stored first, so a `cancel` that comes after the check wakes it.
+///
+/// In a recording build, the answer passes through `decide`, the
+/// `ayu:replay.cancelled` hook, with the kind of the check
+/// (`crate::replay::CHECK` or `WAIT`).
 fn emit_cancel_check(
     s: &mut InstructionSink<'_>,
     me: u32,
     cancelled: u32,
+    decide: Option<(u32, i32)>,
     addr: &dyn Fn(&mut InstructionSink<'_>),
 ) {
     s.global_get(me);
@@ -1718,8 +1731,23 @@ fn emit_cancel_check(
     addr(s);
     s.i32_atomic_store(mem(TASK_WAITING, 2));
     s.call(cancelled);
+    if let Some((hook, kind)) = decide {
+        s.i32_const(kind).call(hook);
+    }
     s.else_();
     s.i32_const(0); // the main thread is never cancelled
+    s.end();
+}
+
+/// In a recording build, leaves whether the replay says that the wait about
+/// to start (one of kind `crate::replay::WAIT`) is cancelled: always 0 in
+/// the recorded run, whose checks inside the wait decide.
+fn emit_wait_decided(s: &mut InstructionSink<'_>, me: u32, hook: u32) {
+    s.global_get(me);
+    s.if_(BlockType::Result(ValType::I32));
+    s.i32_const(-1).i32_const(crate::replay::WAIT).call(hook);
+    s.else_();
+    s.i32_const(0);
     s.end();
 }
 
@@ -1727,15 +1755,27 @@ fn emit_cancel_check(
 /// without throwing its failure: 0 if it finished, 1 if it failed, 2 if the
 /// running task was cancelled first. A failure is marked as handled (state
 /// 3), so its school does not throw it again.
-fn task_settle_function(sched: Option<SchedImports>, me: u32, cancelled: u32) -> Function {
+fn task_settle_function(
+    sched: Option<SchedImports>,
+    me: u32,
+    cancelled: u32,
+    decide: Option<u32>,
+) -> Function {
     let ([task], l) = Locals::params();
     let mut f = l.function();
     let mut s = f.instructions();
+    if let Some(hook) = decide {
+        emit_wait_decided(&mut s, me, hook);
+        s.if_(BlockType::Empty);
+        s.i32_const(2).return_();
+        s.end();
+    }
     s.block(BlockType::Empty).loop_(BlockType::Empty);
     s.local_get(task)
         .i32_atomic_load(mem(TASK_STATE, 2))
         .br_if(1);
-    emit_cancel_check(&mut s, me, cancelled, &|s| {
+    let wait = decide.map(|h| (h, crate::replay::WAIT));
+    emit_cancel_check(&mut s, me, cancelled, wait, &|s| {
         s.local_get(task).i32_const(TASK_STATE as i32).i32_add();
     });
     s.if_(BlockType::Empty);
@@ -1764,15 +1804,27 @@ fn task_settle_function(sched: Option<SchedImports>, me: u32, cancelled: u32) ->
 /// `ayu.task_join(task) -> cancelled`: waits until the task has ended, and
 /// throws its failure again, like `ayu.task_wait`; returns 1 instead of
 /// waiting if the running task is cancelled.
-fn task_join_function(sched: Option<SchedImports>, me: u32, cancelled: u32) -> Function {
+fn task_join_function(
+    sched: Option<SchedImports>,
+    me: u32,
+    cancelled: u32,
+    decide: Option<u32>,
+) -> Function {
     let ([task], l) = Locals::params();
     let mut f = l.function();
     let mut s = f.instructions();
+    if let Some(hook) = decide {
+        emit_wait_decided(&mut s, me, hook);
+        s.if_(BlockType::Empty);
+        s.i32_const(1).return_();
+        s.end();
+    }
     s.block(BlockType::Empty).loop_(BlockType::Empty);
     s.local_get(task)
         .i32_atomic_load(mem(TASK_STATE, 2))
         .br_if(1);
-    emit_cancel_check(&mut s, me, cancelled, &|s| {
+    let wait = decide.map(|h| (h, crate::replay::WAIT));
+    emit_cancel_check(&mut s, me, cancelled, wait, &|s| {
         s.local_get(task).i32_const(TASK_STATE as i32).i32_add();
     });
     s.if_(BlockType::Empty);
@@ -2944,7 +2996,7 @@ impl Ctx<'_> {
         self.unlock(s, ch);
         // Checked after the unlock, which may switch threads under the
         // deterministic scheduler: nothing runs between it and the wait.
-        self.cancel_check(s, &|s| {
+        self.cancel_check(s, crate::replay::CHECK, &|s| {
             s.local_get(ch).i32_const(CHAN_STATE as i32).i32_add();
         });
         s.if_(BlockType::Empty);
@@ -3381,9 +3433,16 @@ impl Ctx<'_> {
         self.used_builtins.contains(&Builtin::ClockDeadline)
     }
 
-    /// See [`emit_cancel_check`].
-    fn cancel_check(&self, s: &mut InstructionSink<'_>, addr: &dyn Fn(&mut InstructionSink<'_>)) {
-        emit_cancel_check(s, self.me(), self.helper(CANCELLED), addr);
+    /// See [`emit_cancel_check`]; `kind` is the check's for a recording
+    /// (`crate::replay::CHECK` or `WAIT`).
+    fn cancel_check(
+        &self,
+        s: &mut InstructionSink<'_>,
+        kind: i32,
+        addr: &dyn Fn(&mut InstructionSink<'_>),
+    ) {
+        let decide = self.replay.map(|r| (r.cancelled, kind));
+        emit_cancel_check(s, self.me(), self.helper(CANCELLED), decide, addr);
     }
 
     /// Leaves `Ok(value)` of the `Result` type `ty`, with the value in local
@@ -4995,7 +5054,7 @@ impl Ctx<'_> {
                     .i64_atomic_load(mem(CHAN_STATE, 3))
                     .local_set(n);
                 self.unlock(s, ch);
-                self.cancel_check(s, &|s| {
+                self.cancel_check(s, crate::replay::CHECK, &|s| {
                     s.local_get(ch).i32_const(CHAN_STATE as i32).i32_add();
                 });
                 s.if_(BlockType::Empty);
@@ -5008,37 +5067,49 @@ impl Ctx<'_> {
                 // Unbuffered: wait until this value (number n) has been received.
                 s.local_get(ch).i32_load8_u(mem(CHAN_UNBUFFERED, 0));
                 s.if_(BlockType::Empty);
+                // Cancelled: take the value back if nobody has taken it, so
+                // that `Err` means it was not sent. `depth` is the label of
+                // the unbuffered `if`'s end, from the `if` this is in.
+                let take_back = |s: &mut InstructionSink<'_>, depth: u32| {
+                    self.lock(s, ch);
+                    s.local_get(ch)
+                        .i64_atomic_load(mem(CHAN_HEAD, 3))
+                        .local_get(n)
+                        .i64_lt_u();
+                    s.if_(BlockType::Empty);
+                    s.local_get(ch)
+                        .local_get(n)
+                        .i64_const(1)
+                        .i64_sub()
+                        .i64_atomic_store(mem(CHAN_TAIL, 3));
+                    self.bump_changes(s, ch);
+                    self.unlock(s, ch);
+                    self.notify(s, ch, CHAN_TAIL);
+                    drop_val(s);
+                    s.br(depth + 2); // to the cancelled path
+                    s.end();
+                    self.unlock(s, ch);
+                    s.br(depth); // received meanwhile: sent
+                };
+                // In a replay, the recording decides whether the wait is
+                // cancelled, as it starts (`crate::replay::WAIT`).
+                if let Some(r) = self.replay {
+                    emit_wait_decided(s, self.me(), r.cancelled);
+                    s.if_(BlockType::Empty);
+                    take_back(s, 1);
+                    s.end();
+                }
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 s.local_get(ch)
                     .i64_atomic_load(mem(CHAN_HEAD, 3))
                     .local_get(n)
                     .i64_ge_u()
                     .br_if(1);
-                self.cancel_check(s, &|s| {
+                self.cancel_check(s, crate::replay::WAIT, &|s| {
                     s.local_get(ch).i32_const(CHAN_HEAD as i32).i32_add();
                 });
                 s.if_(BlockType::Empty);
-                // Cancelled: take the value back if nobody has taken it, so
-                // that `Err` means it was not sent.
-                self.lock(s, ch);
-                s.local_get(ch)
-                    .i64_atomic_load(mem(CHAN_HEAD, 3))
-                    .local_get(n)
-                    .i64_lt_u();
-                s.if_(BlockType::Empty);
-                s.local_get(ch)
-                    .local_get(n)
-                    .i64_const(1)
-                    .i64_sub()
-                    .i64_atomic_store(mem(CHAN_TAIL, 3));
-                self.bump_changes(s, ch);
-                self.unlock(s, ch);
-                self.notify(s, ch, CHAN_TAIL);
-                drop_val(s);
-                s.br(5); // to the cancelled path
-                s.end();
-                self.unlock(s, ch);
-                s.br(2); // received meanwhile: sent
+                take_back(s, 3);
                 s.end();
                 s.local_get(ch)
                     .local_get(ch)
@@ -5165,7 +5236,7 @@ impl Ctx<'_> {
                 // With no arm ready: a `cancelled()` arm in a cancelled task
                 // (`cancel` wakes the select, as it waits at the send count).
                 if cancelled.is_some() {
-                    self.cancel_check(s, &|s| {
+                    self.cancel_check(s, crate::replay::CHECK, &|s| {
                         s.i32_const(SEND_COUNT as i32);
                     });
                     s.if_(BlockType::Empty);
@@ -5330,6 +5401,9 @@ impl Ctx<'_> {
                         _ => emit_yield(s, self.sched),
                     }
                     s.call(self.helper(CANCELLED));
+                    if let Some(r) = self.replay {
+                        s.i32_const(crate::replay::CHECK).call(r.cancelled);
+                    }
                 } else {
                     s.i32_const(0);
                 }

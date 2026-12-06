@@ -491,6 +491,160 @@ pub fn relate(old: &TProgram, fo: usize, new: &TProgram, fnew: usize) -> Result<
     })
 }
 
+/// Whether one set of contract clauses implies another ([`contracts`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Implied {
+    Holds,
+    /// Arguments where it does not hold (then `result`, for a
+    /// postcondition).
+    Fails(Vec<(String, String)>),
+    Unknown(String),
+}
+
+/// Compares the contracts of function `fo` of `old` with `fnew` of `new`,
+/// which take the same parameter types and return the same type, as a
+/// caller written against the old version sees them (`ayu compat`, SPEC
+/// §7.1). First, whether the new version asks no more: `old.requires ⇒
+/// new.requires`. Second, whether it promises no less: under both versions'
+/// `requires`, `new.ensures ⇒ old.ensures`. The bodies are not read.
+///
+/// A function a contract calls is a different unknown function in each
+/// version (its body may have changed), constrained only by its contract
+/// there: a proof holds whatever it does, but a counterexample may not be
+/// real, so it is reported as unknown.
+pub fn contracts(
+    old: &TProgram,
+    fo: usize,
+    new: &TProgram,
+    fnew: usize,
+) -> Result<(Implied, Implied), String> {
+    let solver = std::env::var("AYU_SMT").unwrap_or_else(|_| "z3".to_string());
+    let (to, tn) = (
+        RefCell::new(old.types.clone()),
+        RefCell::new(new.types.clone()),
+    );
+    let mut a = Cx::new(old, fo, &to);
+    a.prefix = "o_";
+    a.ufs_per_version = true;
+    let mut b = Cx::new(new, fnew, &tn);
+    b.prefix = "n_";
+    b.ufs_per_version = true;
+    let ((oreq, oens), (nreq, nens)) = match (a.contract_terms(), b.contract_terms()) {
+        (Ok(x), Ok(y)) => (x, y),
+        (Err(why), _) | (_, Err(why)) => {
+            let why = Implied::Unknown(format!("the verifier does not handle {why} yet"));
+            return Ok((why.clone(), why));
+        }
+    };
+    let ((da, shapes), (db, _)) = (a.datatypes(), b.datatypes());
+    let datatypes = match (da.is_empty(), db.is_empty()) {
+        (true, _) => db,
+        (_, true) => da,
+        _ if da == db => da,
+        _ => {
+            let why = Implied::Unknown("the versions use different structs or enums".into());
+            return Ok((why.clone(), why));
+        }
+    };
+    let mut preamble = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
+    preamble +=
+        "(declare-sort Unit 0)\n(declare-const unit Unit)\n(declare-fun blen (String) Int)\n";
+    let opaque: BTreeSet<String> = a
+        .opaque
+        .borrow()
+        .iter()
+        .chain(b.opaque.borrow().iter())
+        .cloned()
+        .collect();
+    for sort in &opaque {
+        preamble += &format!("(declare-sort {sort} 0)\n");
+    }
+    preamble += &datatypes;
+    let mut seen = BTreeSet::new();
+    for d in a.decls.iter().chain(&b.decls) {
+        if seen.insert(d.clone()) {
+            preamble += d;
+            preamble.push('\n');
+        }
+    }
+    for fact in a.facts.iter().chain(&b.facts) {
+        preamble += &format!("(assert {fact})\n");
+    }
+    let all = |xs: &[String]| match xs {
+        [] => "true".to_string(),
+        [x] => x.clone(),
+        xs => format!("(and {})", xs.join(" ")),
+    };
+    let params: Vec<(String, String)> =
+        b.f.param_names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| b.env.contains_key(&(*i as u32)))
+            .map(|(i, n)| (n.clone(), format!("p{i}")))
+            .collect();
+    let guessed = a.approx || b.approx || !a.ufs.is_empty() || !b.ufs.is_empty();
+    let ask = |assertions: Vec<String>, extra: &[&str]| -> Result<Implied, String> {
+        let mut script = preamble.clone();
+        for x in assertions {
+            script += &format!("(assert {x})\n");
+        }
+        script += "(check-sat)\n";
+        let mut wanted: Vec<&str> = params.iter().map(|(_, p)| p.as_str()).collect();
+        wanted.extend(extra);
+        if !wanted.is_empty() {
+            script += &format!("(get-value ({}))\n", wanted.join(" "));
+        }
+        if std::env::var_os("AYU_SMT_DUMP").is_some() {
+            eprintln!("; compat {}\n{script}", b.f.name);
+        }
+        let text = run_smt(&solver, &script)?;
+        let mut lines = text.lines();
+        Ok(match lines.next().map(str::trim) {
+            Some("unsat") => Implied::Holds,
+            Some("sat") if guessed => Implied::Unknown(
+                "the solver found a case, but the contracts call functions (or use values) it only approximates, so the case may not be real".into(),
+            ),
+            Some("sat") => {
+                let rest: String = lines.collect::<Vec<_>>().join(" ");
+                let mut values: Vec<(String, String)> = params
+                    .iter()
+                    .map(|(n, p)| (n.clone(), value_of(&rest, p, &shapes)))
+                    .collect();
+                for x in extra {
+                    values.push(("result".into(), value_of(&rest, x, &shapes)));
+                }
+                Implied::Fails(values)
+            }
+            Some("unknown") | Some("timeout") => {
+                Implied::Unknown("the solver could not decide it in time".into())
+            }
+            _ => Implied::Unknown(format!(
+                "the solver did not take it: {}",
+                text.lines().next().unwrap_or("").trim()
+            )),
+        })
+    };
+    let pre = if nreq.is_empty() {
+        Implied::Holds
+    } else {
+        ask(vec![all(&oreq), format!("(not {})", all(&nreq))], &[])?
+    };
+    let post = if oens.is_empty() {
+        Implied::Holds
+    } else {
+        ask(
+            vec![
+                all(&oreq),
+                all(&nreq),
+                all(&nens),
+                format!("(not {})", all(&oens)),
+            ],
+            &["res"],
+        )?
+    };
+    Ok((pre, post))
+}
+
 /// Runs the solver on `script`: what it printed.
 fn run_smt(solver: &str, script: &str) -> Result<String, String> {
     let mut child = Command::new(solver)
@@ -581,6 +735,9 @@ struct Cx<'p> {
     /// Starts the names of fresh constants, so that two versions of a
     /// function can share one script ([`relate`]).
     prefix: &'static str,
+    /// Each version's callees are its own unknown functions, even with the
+    /// same name and contract ([`contracts`]).
+    ufs_per_version: bool,
     /// Some value was only approximated: an arbitrary value stands for it
     /// (past a loop, say), so a model of the script may be one the program
     /// cannot reach.
@@ -671,6 +828,7 @@ impl<'p> Cx<'p> {
             overflow: false,
             opaque: RefCell::new(BTreeSet::new()),
             prefix: "",
+            ufs_per_version: false,
             approx: false,
         }
     }
@@ -1159,6 +1317,52 @@ impl<'p> Cx<'p> {
             results[0].clone(),
             results[1].clone(),
         ))
+    }
+
+    /// For [`contracts`]: declares the parameters, and translates the
+    /// `requires`, then the `ensures` of a result named `res`.
+    fn contract_terms(&mut self) -> Result<(Vec<String>, Vec<String>), Unsupported> {
+        let f = self.f;
+        for (i, ty) in f.params.iter().enumerate() {
+            if let Some(sort) = self.sort(*ty) {
+                let n = format!("p{i}");
+                self.decls.push(format!("(declare-const {n} {sort})"));
+                if let Some(b) = bounds(&sort, &n) {
+                    self.facts.push(b);
+                }
+                self.env.insert(i as u32, n);
+            }
+        }
+        self.in_contract = true;
+        let mut requires = Vec::new();
+        for (_, c) in &f.requires {
+            let v = self.expr(c, "true")?;
+            requires.push(
+                v.term
+                    .ok_or("a `requires` clause the verifier cannot read")?,
+            );
+        }
+        let mut ensures = Vec::new();
+        if !f.ensures.is_empty() {
+            let sort = self
+                .sort(f.ret)
+                .ok_or("a result of a type it does not model")?;
+            self.decls.push(format!("(declare-const res {sort})"));
+            if let Some(b) = bounds(&sort, "res") {
+                self.facts.push(b);
+            }
+            let r = f.result_local.expect("ensures has a result local");
+            self.env.insert(r, "res".into());
+            for (_, c) in &f.ensures {
+                let v = self.expr(c, "true")?;
+                ensures.push(
+                    v.term
+                        .ok_or("an `ensures` clause the verifier cannot read")?,
+                );
+            }
+        }
+        self.in_contract = false;
+        Ok((requires, ensures))
     }
 
     /// Translates `e`, evaluated when `pc` holds.
@@ -1980,7 +2184,11 @@ impl<'p> Cx<'p> {
             contract
         )
         .replace(['|', '\\'], "_");
-        let n = format!("|{}|", &n[1..n.len() - 1]);
+        let n = if self.ufs_per_version {
+            format!("|{}{}|", self.prefix, &n[1..n.len() - 1])
+        } else {
+            format!("|{}|", &n[1..n.len() - 1])
+        };
         self.decls
             .push(format!("(declare-fun {n} ({}) {sort})", sorts.join(" ")));
         self.ufs.insert(g, n.clone());

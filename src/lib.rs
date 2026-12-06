@@ -12,6 +12,7 @@ pub mod ast;
 pub mod budget;
 pub mod caps;
 pub mod codegen;
+pub mod compat;
 #[cfg(feature = "runner")]
 pub mod db;
 #[cfg(feature = "runner")]

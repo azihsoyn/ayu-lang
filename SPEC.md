@@ -1191,6 +1191,58 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   - Only what changed is printed, then a count; `--all` prints every function, and `--json`
     gives a list of `{"function", "change", ...}` with `arguments`, `old` and `new` for
     `different`. The old version is read with `git archive`.
+- **API compatibility.** `ayu compat [<old-rev> [<new-rev>]] [<program>]` says whether the
+  public API (the main package's `pub` items) still serves the callers written against an
+  old version, and which version bump the changes need. Where `ayu diff` asks whether
+  behavior changed, `compat` asks whether a caller can tell: each change is `compatible`,
+  `breaking` or `unknown`, with a reason. The old version is the latest `vX.Y.Z` tag, else
+  `HEAD`, read with `git archive` as for `diff`; the new one is the working tree unless a
+  second revision is given.
+
+  ```
+  $ ayu compat --as v1.5.0
+  breaking: fn clamp: requires more: a call the old version accepted is refused (requires lo <= hi -> requires lo < hi); e.g. when x = 0, lo = 0, hi = 0
+  breaking: fn load: needs capability Fs: every caller must declare it, and its capability budget allow it
+  breaking: enum Shape: variant 'Triangle' added: a match written against the old version is no longer exhaustive
+  breaking: fn legacy: removed (or renamed)
+  compatible: fn perimeter: added
+  compatible: struct Canvas: its fields changed, but it is opaque: other packages never saw them
+  compat v1.4.0..working tree: 4 breaking, 2 compatible, 0 unknown, 2 unchanged
+  needs a major bump (next: v2.0.0)
+  v1.4.0 -> v1.5.0 is a minor bump: a breaking change needs a major one
+  not checked: behavior the contracts do not state (`ayu diff` compares it), termination, resource use, traits and their impls
+  ```
+
+  The rules, matched by name; an added item is always compatible:
+
+  | Item | Breaking | Compatible |
+  | --- | --- | --- |
+  | `pub fn` | removed or no longer `pub`; other parameter or result types, type parameters or bounds | renamed parameters or type parameters |
+  | its capabilities | one added after `with`: every caller must declare it, and its capability budget (§6.1) allow it | one removed |
+  | its `requires` | the new ones refuse a call the old ones accept (`old ⇒ new` refuted, with the arguments) | `old ⇒ new` proved |
+  | its `ensures` | under both versions' `requires`, a result the new ones allow breaks the old ones (`new ⇒ old` refuted, with the arguments and result) | `new ⇒ old` proved |
+  | `pub struct` | a field removed, renamed, retyped or made `private`; a field added, if other packages could build it (no field was `private`): their literals lack it | any change to an `opaque` struct's fields, or to `private` ones |
+  | `pub enum` | a variant added (a `match` written against the old version is no longer exhaustive), removed, or with another payload | any change to an `opaque` enum's variants |
+  | both | becoming `opaque`; other type parameters; a trait dropped from `derives` | a trait added to `derives`; no longer `opaque` |
+
+  - The contracts are compared when their text changed, by the solver, as `--verify` reads
+    them; the bodies are not read. A function a contract calls is a different unknown
+    function in each version (its body may have changed), so a proof holds whatever it
+    does, but a counterexample may not be real: that is `unknown`, as are a generic
+    function's contract (there is no instance to read), what the verifier does not model,
+    and a timeout. `unknown` is never counted as compatible.
+  - **Semver.** The bump needed is major for a breaking change, minor for any other
+    change, and patch when the API is the same. Before 1.0 everything moves down one place,
+    as Cargo and Go read 0.x: a minor bump may break, a patch bump may add. When both
+    versions are known (the revisions are `vX.Y.Z` tags, or `--as vX.Y.Z` names the version
+    the working tree will be released as), a breaking change without a major bump exits
+    with 1, for CI. A missing minor bump is only a note. `--strict` counts `unknown` as
+    breaking.
+  - Not checked, and printed so: behavior the contracts do not state (`ayu diff` compares
+    it), termination, resource use, traits and their impls, and the package's own
+    capabilities.
+  - `--json` gives `{"old", "new", "changes", "unchanged", "needs", "bump", "ok",
+    "not_checked"}`, each change `{"item", "verdict", "reason", "example"}`.
 - **How failures are reported.** Contract clauses and holes are *sites*. A failing site
   stores its id in the exported global `ayu_fail` and traps. The custom section `ayu:sites`
   describes every site, one per line: `kind<TAB>function<TAB>line<TAB>col<TAB>source text`,
@@ -2252,6 +2304,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu diff <old-rev> [<new-rev>]` | How each function's behavior changed, proved with Z3 (§7.1) |
+| `ayu compat [<old-rev> [<new-rev>]]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
 | `ayu test [--explore N] [--replay T] [--json]` | Run tests (§12.2, §8.5) |
 | `ayu lint [--fix] [--json]` | Run built-in and plugin lint rules (§12.3) |
@@ -2915,6 +2968,7 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 | `verify` | `path` | `ayu check --verify --json`: each goal proved, refuted with a counterexample, or unchecked |
 | `coverage` | `path` | `ayu check --coverage --json`: contracts that leave a result open, with two results they both allow (§7) |
 | `diff` | `old`, `new`, `path` | `ayu diff --json`: how each function's behavior changed since a git revision (§7) |
+| `compat` | `old`, `new`, `path` | `ayu compat --json`: each change to the public API compatible, breaking or unknown, and the bump it needs (§7.1) |
 | `test` | `path`, `filter`, `preemptions` | `ayu test --json`; with `preemptions`, `--systematic` (§8.5) |
 | `lint` | `path` | `ayu lint --json` |
 | `caps` | `path` | `ayu caps` |
@@ -2935,8 +2989,9 @@ transport), with the protocol versions 2024-11-05, 2025-03-26 and 2025-06-18.
 - Paths are relative to the directory the server was started in. `ayu mcp` runs no
   program itself and writes no file; `why` replays a recording, which touches nothing
   outside.
-- *(later)* `ayu api`, `holes` with the conditions a hole's value must meet (§7.3), and
-  structural queries and rewrites over the syntax tree.
+- *(later)* `ayu api` (the public API as JSON; `compat` compares two versions of it),
+  `holes` with the conditions a hole's value must meet (§7.3), and structural queries and
+  rewrites over the syntax tree.
 
 ## 13. Packages, builds and caching
 
@@ -4286,7 +4341,10 @@ covers part of one, it is named.
 
 - **Breaking changes and semver** (§12.10 names `ayu api`): a public signature, a
   stronger `requires`, a weaker `ensures`, or a new capability is a breaking change, and
-  the version must say so. The behavioral part is `ayu diff` (§7.1).
+  the version must say so. The behavioral part is `ayu diff` (§7.1). Built: `ayu compat`
+  (§7.1) checks all four, struct fields and enum variants, and the bump between tags. Not
+  yet: `ayu api` itself, traits and impls, a dependency's API seen from `ayu get` (refuse
+  or warn on an update whose API broke without a major bump).
 - **Change contracts** live in a file per pull request, reviewed by a person (code
   owners), not in the source, so that a model cannot loosen them to pass.
 - **Regression replay** (§7.1, §12.8): `ayu replay <recording> --against <new version>`
@@ -4540,7 +4598,9 @@ features").
   input that shows it, from Z3), a capability added to a `with` clause, a variant added to
   an enum. It then gives the semver bump the changes need. Types of two versions stay
   apart by their package, as they are today (`v1.Session`, `Session`), so versions need
-  no syntax of their own. Builds on `ayu diff` (§7.1).
+  no syntax of their own. Builds on `ayu diff` (§7.1). Built: `ayu compat` (§7.1), with
+  struct fields, removed items and changed types too, and the bump between two tags
+  checked for CI.
 - **Counterfactual replay.** A recording replayed with one recorded answer changed:
   `ayu replay --override` gives a call another result, and `--inject` a failure the
   program must already handle (a timeout, a unique violation, a cancellation). A run that

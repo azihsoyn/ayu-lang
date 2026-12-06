@@ -23,10 +23,12 @@ pub enum Effect {
     Dom,
     /// A database, through a driver in the host (`std/db`).
     Db,
+    /// Structured logs: `log_info(t"...")` and the other levels.
+    Log,
 }
 
 impl Effect {
-    pub const ALL: [Effect; 10] = [
+    pub const ALL: [Effect; 11] = [
         Effect::Stdio,
         Effect::Fs,
         Effect::Net,
@@ -37,6 +39,7 @@ impl Effect {
         Effect::Ffi,
         Effect::Dom,
         Effect::Db,
+        Effect::Log,
     ];
 
     pub fn name(self) -> &'static str {
@@ -51,6 +54,7 @@ impl Effect {
             Effect::Ffi => "Ffi",
             Effect::Dom => "Dom",
             Effect::Db => "Db",
+            Effect::Log => "Log",
         }
     }
 
@@ -67,6 +71,7 @@ impl Effect {
             Effect::Ffi => "ayu:ffi",
             Effect::Dom => "ayu:dom",
             Effect::Db => "ayu:db",
+            Effect::Log => "ayu:log",
         }
     }
 

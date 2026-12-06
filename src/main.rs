@@ -118,7 +118,7 @@ fn run_embedded(wasm: &[u8]) -> Result<()> {
         let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| name.clone());
         let sites = ayu::runtime::sites(wasm);
         let spans = ayu::trace::all_spans(rec, &sites, rec.now(), failure.as_deref());
-        let body = ayu::trace::otlp_json(&spans, &service, &name, rec.start_unix_nanos);
+        let body = ayu::trace::otlp_json(&spans, &service, &name, rec.start_unix_nanos, rec.seed);
         ayu::trace::export_otlp(url, &body)?;
     }
     if let Some(msg) = failure {
@@ -930,7 +930,13 @@ fn real_main() -> Result<()> {
                             .file_stem()
                             .map_or("ayu".into(), |s| s.to_string_lossy().into_owned())
                     });
-                    let body = ayu::trace::otlp_json(&spans, &service, input, rec.start_unix_nanos);
+                    let body = ayu::trace::otlp_json(
+                        &spans,
+                        &service,
+                        input,
+                        rec.start_unix_nanos,
+                        rec.seed,
+                    );
                     ayu::trace::export_otlp(url, &body)?;
                     eprintln!("trace: {} spans exported to {url}", spans.len());
                 }

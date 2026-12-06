@@ -1068,6 +1068,10 @@ fn declarations_agree_on_edge_cases() {
         "capability Net",
         "capability A\ncapability A",
         "fn f() with lib.Nope = ()",
+        // logs: the built-in capability `Log`, and the builtin beneath
+        "capability Audit\nfn f(m: LogMessage) with Log, Audit = log_info(m)",
+        "capability Log",
+        "fn log_write() = ()",
         // a default does not replace the type's own method of its name
         "trait T { fn g(self) -> Int = 1 }\nstruct P {}\nimpl P { fn g(self) -> Int = 2 }\nimpl T for P {}",
         // generic traits: one type implements one more than once

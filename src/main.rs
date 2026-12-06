@@ -71,9 +71,10 @@ usage:
                                                  recursively, `.` by default; --check only
                                                  lists the files that would change)
   ayu mcp                                       (a Model Context Protocol server on stdio:
-                                                 check, verify, diff, compat, test, lint,
-                                                 caps, why, symbols, methods, docs and fmt
-                                                 as tools for AI agents)
+                                                 check, verify, coverage, diff, compat, test,
+                                                 lint, caps, why, endpoints, symbols,
+                                                 methods, docs and fmt as tools for AI
+                                                 agents)
   ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                  fetch them, and write ayu.lock)
   ayu version [--changes]                       (the compiler's version and the language
@@ -208,6 +209,11 @@ fn real_main() -> Result<()> {
         ayu::runtime::enable_compile_cache(home.join("cache").join("compiled"));
     }
     match args.first().map(String::as_str) {
+        // Asking for the usage is not a mistake: it goes to stdout, with status 0.
+        Some("help" | "--help" | "-h") => {
+            println!("{USAGE}");
+            Ok(())
+        }
         Some("build") => {
             // `--target web` is one flag.
             let mut joined = Vec::new();

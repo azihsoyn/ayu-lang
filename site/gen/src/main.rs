@@ -18,18 +18,15 @@
 //! It also writes `site/theme/ayu-keywords.js`, the words to highlight in Ayu
 //! code, from `src/lexer.rs` and `src/parser.rs`.
 
+mod markdown;
+
+use markdown::*;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 const REPO: &str = "https://github.com/azihsoyn/ayu-lang";
-
-/// Words that start a line of Ayu code, to tell it from other untagged blocks.
-const AYU_WORDS: &[&str] = &[
-    "pub", "fn", "let", "var", "struct", "enum", "trait", "impl", "import", "test", "select",
-    "spawn", "school", "type", "newtype", "extern", "theorem", "for",
-];
 
 const LOGO: &str = r#"<p align="center">
   <img class="logo logo-light" src="assets/ayu.svg" width="440" alt="Ayu logo: a sweetfish leaping over brushed waves, with the word ayu">
@@ -325,8 +322,8 @@ impl Site {
             "spec/index.md",
             &format!(
                 "{title}\n\n{}\n\nThe specification is one file, \
-                 [SPEC.md]({REPO}/blob/main/SPEC.md), so that it fits in a model's context \
-                 window. These pages are that file, cut at its headings.\n\n{}\n",
+                 [SPEC.md]({REPO}/blob/main/SPEC.md), so that it can be searched as a \
+                 whole. These pages are that file, cut at its headings.\n\n{}\n",
                 map_prose(rest, links),
                 contents.join("\n")
             ),
@@ -526,36 +523,6 @@ impl Site {
 
 // ------------------------------------------------------------------ Markdown
 
-fn is_fence(line: &str) -> bool {
-    line.trim_start().starts_with("```")
-}
-
-/// Whether `line` starts with `word` as a whole word.
-fn starts_with_word(line: &str, word: &str) -> bool {
-    line.strip_prefix(word).is_some_and(|rest| {
-        !rest
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
-    })
-}
-
-/// Guesses what an untagged code block holds.
-fn fence_language(body: &[&str]) -> &'static str {
-    if body.iter().any(|line| line.starts_with("$ ")) {
-        "console"
-    } else if body.iter().any(|line| line.contains("─▶")) {
-        "text"
-    } else if body.iter().any(|line| {
-        let line = line.trim_start();
-        AYU_WORDS.iter().any(|word| starts_with_word(line, word))
-    }) {
-        "ayu"
-    } else {
-        "text"
-    }
-}
-
 /// Tags untagged code blocks, and applies `prose` to the lines outside them.
 fn map_prose(text: &str, prose: impl Fn(&str) -> String) -> String {
     let mut out: Vec<String> = Vec::new();
@@ -573,7 +540,7 @@ fn map_prose(text: &str, prose: impl Fn(&str) -> String) -> String {
                 let tag = if tag.is_empty() {
                     fence_language(&body)
                 } else {
-                    tag
+                    site_language(tag, || runs_in_a_page(&body.join("\n")))
                 };
                 out.push(format!("{indent}```{tag}"));
                 out.extend(body.iter().map(|l| l.to_string()));
@@ -618,100 +585,9 @@ fn section_links(text: &str, sections: &BTreeMap<String, String>, prefix: &str) 
     out
 }
 
-fn slug(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c);
-        } else if !matches!(c, '`' | '*' | '"' | '\'' | '(' | ')') && !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    out.trim_matches('-').to_string()
-}
-
 // ------------------------------------------------------------------- SPEC.md
 
-struct SpecPage {
-    /// "7" or "7.3".
-    number: String,
-    title: String,
-    file: String,
-    /// 1 for a section, 2 for a subsection.
-    depth: usize,
-    body: Vec<String>,
-}
-
-/// A heading `## 7. Title` or `### 7.3 Title`: its number and title.
-fn spec_heading(line: &str) -> Option<(String, &str, usize)> {
-    let all_digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
-    if let Some(rest) = line.strip_prefix("## ") {
-        let (number, title) = rest.split_once(". ")?;
-        all_digits(number).then(|| (number.to_string(), title, 1))
-    } else if let Some(rest) = line.strip_prefix("### ") {
-        let (number, title) = rest.split_once(' ')?;
-        let (major, minor) = number.split_once('.')?;
-        (all_digits(major) && all_digits(minor)).then(|| (number.to_string(), title, 2))
-    } else {
-        None
-    }
-}
-
-/// Cuts SPEC.md at its `##` and `###` headings: the text before the first
-/// section, and a page for each.
-fn split_spec(spec: &str) -> (String, Vec<SpecPage>) {
-    let mut preamble: Vec<&str> = Vec::new();
-    let mut pages: Vec<SpecPage> = Vec::new();
-    let mut in_block = false;
-    for line in spec.split('\n') {
-        if is_fence(line) {
-            in_block = !in_block;
-        }
-        let heading = if in_block { None } else { spec_heading(line) };
-        if let Some((number, title, depth)) = heading {
-            let name: Vec<String> = number
-                .split('.')
-                .enumerate()
-                .map(|(i, n)| if i == 0 { format!("{n:0>2}") } else { n.into() })
-                .collect();
-            let dot = if depth == 1 { "." } else { "" };
-            pages.push(SpecPage {
-                title: format!("{number}{dot} {title}"),
-                file: format!("{}-{}.md", name.join("-"), slug(title)),
-                number,
-                depth,
-                body: Vec::new(),
-            });
-        } else if let Some(page) = pages.last_mut() {
-            page.body.push(line.to_string());
-        } else {
-            preamble.push(line);
-        }
-    }
-    (preamble.join("\n"), pages)
-}
-
 // ----------------------------------------------------------------- README.md
-
-/// The README cut at its `##` headings, in order. The text before the first
-/// heading has the name "".
-fn readme_sections(readme: &str) -> Vec<(String, String)> {
-    let mut sections: Vec<(String, Vec<&str>)> = vec![(String::new(), Vec::new())];
-    let mut in_block = false;
-    for line in readme.split('\n') {
-        if is_fence(line) {
-            in_block = !in_block;
-        }
-        match line.strip_prefix("## ") {
-            Some(name) if !in_block => sections.push((name.to_string(), Vec::new())),
-            _ => sections.last_mut().expect("never empty").1.push(line),
-        }
-    }
-    sections
-        .into_iter()
-        .map(|(name, lines)| (name, lines.join("\n").trim_matches('\n').to_string()))
-        .collect()
-}
 
 /// Replaces the README's centered logo with one that follows the book's theme.
 fn replace_logo(intro: &str) -> String {
@@ -1007,6 +883,17 @@ mod tests {
             "a S7\n```ayu\nfn f() -> Int = 1\n```\n```console\n$ ayu run §7\n```\n```js\nlet x\n```"
         );
         assert_eq!(fence_language(&["format: a, b"]), "text");
+    }
+
+    #[test]
+    fn checked_tags_render_as_ayu() {
+        let text = "```ayu later\ntype A = Int\n```\n```ayu run\npub fn main() with Stdio {}\n```\n\
+                    ```output\n1\n```\n```ayu run\nimport \"util\"\n```\n```ayu error expected\nx\n```";
+        assert_eq!(
+            map_prose(text, str::to_string),
+            "```ayu\ntype A = Int\n```\n```ayu,run\npub fn main() with Stdio {}\n```\n\
+             ```text\n1\n```\n```ayu\nimport \"util\"\n```\n```ayu\nx\n```"
+        );
     }
 
     #[test]

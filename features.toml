@@ -1,0 +1,172 @@
+# What is built, as the documents claim it. `tests/docs.rs` holds SPEC.md and README.md
+# to this list, so that a status written in prose cannot drift from it:
+#
+# - an `implemented` feature's SPEC section has no *(later)* or *(planned)* in its
+#   heading, and README.md's "Current limitations" do not name it (`readme`);
+# - a `planned` or `later` feature's section says so, and the limitations name it
+#   when `readme` is given;
+# - a `decided-against` feature is in SPEC §16's "Decided against" list (`against`).
+#
+# It lists the features whose status was ever written wrong, not every feature: add one
+# when its status changes, or when a document gets it wrong. Keys: id, status
+# (implemented | partial | planned | later | decided-against), spec (the section), and
+# optionally readme (words of the limitations line) and against (words of that list).
+
+[[feature]]
+id = "floats"
+status = "implemented"
+spec = "4"
+readme = "floats"
+
+[[feature]]
+id = "generic-pub-functions"
+status = "implemented"
+spec = "13.1"
+readme = "cannot be generic"
+
+[[feature]]
+id = "traits"
+status = "implemented"
+spec = "4"
+
+[[feature]]
+id = "full-stack-stage-1"
+status = "implemented"
+spec = "10.6"
+
+[[feature]]
+id = "cancellation"
+status = "implemented"
+spec = "8.2"
+
+[[feature]]
+id = "systematic-testing"
+status = "implemented"
+spec = "8.5"
+
+[[feature]]
+id = "capability-polymorphism"
+status = "implemented"
+spec = "5"
+
+[[feature]]
+id = "contract-verification"
+status = "partial"
+spec = "7.1"
+
+[[feature]]
+id = "test-files"
+status = "later"
+spec = "12.2"
+readme = "test files"
+
+[[feature]]
+id = "mutex-atomic"
+status = "later"
+spec = "8.3"
+readme = "mutex"
+
+[[feature]]
+id = "spawn-blocks"
+status = "later"
+spec = "8.1"
+readme = "spawn { ... }"
+
+[[feature]]
+id = "loop-break-value"
+status = "later"
+spec = "5"
+readme = "break value"
+
+[[feature]]
+id = "type-aliases"
+status = "later"
+spec = "4"
+readme = "type aliases"
+
+[[feature]]
+id = "hex-binary-literals"
+status = "later"
+spec = "3"
+readme = "hexadecimal"
+
+[[feature]]
+id = "restrict"
+status = "later"
+spec = "6.1"
+readme = "restrict"
+
+[[feature]]
+id = "toolchain-extensions"
+status = "later"
+spec = "12.4"
+readme = "extensions"
+
+[[feature]]
+id = "language-server"
+status = "later"
+spec = "12.6"
+readme = "language server"
+
+[[feature]]
+id = "impact-analysis"
+status = "later"
+spec = "13.4"
+readme = "ayu impact"
+
+[[feature]]
+id = "test-caching"
+status = "later"
+spec = "13.5"
+
+[[feature]]
+id = "run-time-plugins"
+status = "planned"
+spec = "10.7"
+
+[[feature]]
+id = "theorems"
+status = "later"
+spec = "7.2"
+
+[[feature]]
+id = "deno-style-allow-flags"
+status = "decided-against"
+spec = "16"
+against = "`ayu run --allow Net`"
+
+[[feature]]
+id = "session-types"
+status = "decided-against"
+spec = "16"
+against = "Session types"
+
+[[feature]]
+id = "struct-spread"
+status = "decided-against"
+spec = "16"
+against = "`{ ..x }` spread"
+
+[[feature]]
+id = "algebraic-effects"
+status = "decided-against"
+spec = "16"
+against = "algebraic effects and custom effects with handlers"
+
+[[feature]]
+id = "int-overflow-fails"
+status = "implemented"
+spec = "4"
+readme = "overflow"
+
+[[feature]]
+id = "exact-numbers"
+status = "implemented"
+spec = "4"
+readme = "BigInt"
+
+[[feature]]
+id = "language-versions"
+status = "implemented"
+spec = "13.7"
+readme = "language version"

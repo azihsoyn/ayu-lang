@@ -1095,6 +1095,33 @@ fn hole_report() {
 }
 
 #[test]
+fn a_hole_lists_no_prelude_trait_methods_and_no_from_template() {
+    let src = "trait Score { fn points(self) -> Int }\n\
+               struct Card { rank: Int }\n\
+               impl Score for Card { fn points(self) -> Int = self.rank }\n\
+               struct Sql { text: String }\n\
+               impl Template[String] for Sql {\n\
+                 fn from_template(pieces: List[String], parts: List[String]) -> Sql = Sql { text: pieces.join(\"?\") }\n\
+               }\n\
+               fn f(c: Card) -> Int = ?todo\n";
+    let program = ayu::check(src).unwrap();
+    let report = ayu::holes::report(&program, "x.ayu");
+    // The impl's method, which code can call, is listed ...
+    assert!(report.contains("can call:     fn Card.points"), "{report}");
+    // ... and neither the traits' own declarations (the prelude's included),
+    // nor what only a template literal may call (SPEC §4).
+    for hidden in [
+        "Score.points",
+        "Eq.eq",
+        "Show.to_string",
+        "Hole.hole",
+        "from_template",
+    ] {
+        assert!(!report.contains(hidden), "{hidden} in {report}");
+    }
+}
+
+#[test]
 fn hole_report_json() {
     let json = ayu::holes::json("x.ayu", &ayu::check(HOLE));
     assert!(json.starts_with(r#"{"file":"x.ayu","ok":true,"holes":[{"name":"negate","function":"abs","line":5,"col":14,"expected":"Int","capabilities":[],"in_scope":[{"name":"x","type":"Int","mutable":false}],"requires":[],"ensures":["result >= 0"]"#), "{json}");

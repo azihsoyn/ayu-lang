@@ -18,6 +18,17 @@ struct Customer derives Eq, Show, FromJson {
   plan: String
 }
 
+// The shapes of a customer that the statements need are derived from it, so
+// a column added to `Customer` is added to them.
+// What an insert takes: the database gives the id.
+struct New = Customer omit(id)
+
+// What a list shows.
+struct Card = Customer pick(id, plan) derives Eq, Show, FromJson
+
+// A change: each field is there or not.
+struct Patch = Customer omit(id) partial
+
 // What is in a `${...}` is a parameter, never a part of the statement.
 fn by_plan(plan: String, limit: Int) -> db.Sql =
   t"select id, email, plan from example_customers where plan = ${plan} order by id limit ${limit}"
@@ -60,6 +71,9 @@ fn tour(pool: db.Pool) -> Result[(), db.Error] with Db, Stdio {
   print("${free.len()} on free")
   let more = signup_all(pool, [New { email: PII.new("tai@sea.example"), plan: "free" }, New { email: PII.new("unagi@lake.example"), plan: "pro" }])?
   print("${more} more")
+  let changed = change(pool, second, Patch { email: None, plan: Some("pro") })?
+  let cards: List[Card] = pool.rows(t"select id, plan from example_customers order by id limit 2")?
+  print("${changed} changed: ${cards}")
   let _ = pool.run(t"drop table example_customers")?
   pool.close()
 }
@@ -88,11 +102,6 @@ test "SQL in SQL, and a name in quotes" {
   assert_eq(search(None, "id\"; drop table x; --").text(), "select id, email, plan from example_customers order by \"id\"\"; drop table x; --\"")
 }
 
-struct New {
-  email: PII[String]
-  plan: String
-}
-
 // Many rows in one statement: each row is SQL with its own parameters. With
 // no rows there is no statement to write, and the program says what then.
 fn signup_all(pool: db.Pool, customers: List[New]) -> Result[Int, db.Error] with Db = match db.values(customers, row) {
@@ -103,16 +112,22 @@ fn signup_all(pool: db.Pool, customers: List[New]) -> Result[Int, db.Error] with
 fn row(c: New) -> db.Sql = t"(${c.email}, ${c.plan})"
 
 // The fields that were given, and the others as they are.
-fn changes(plan: Option[String], email: Option[PII[String]]) -> Option[db.Sql] {
-  let of_plan: db.Sql = match plan {
+fn changes(patch: Patch) -> Option[db.Sql] {
+  let of_plan: db.Sql = match patch.plan {
     Some(p) => t"plan = ${p}"
     None => t""
   }
-  let of_email: db.Sql = match email {
+  let of_email: db.Sql = match patch.email {
     Some(e) => t"email = ${e}"
     None => t""
   }
   db.set([of_plan, of_email])
+}
+
+// With nothing to change there is no statement, and the program says so.
+fn change(pool: db.Pool, id: Int, patch: Patch) -> Result[Int, db.Error] with Db = match changes(patch) {
+  Some(fields) => pool.run(t"update example_customers set ${fields} where id = ${id}")
+  None => Ok(0)
 }
 
 fn text_of(sql: Option[db.Sql]) -> Option[String] = match sql {
@@ -124,9 +139,9 @@ test "parts joined into one statement" {
   let customers = [New { email: PII.new("a@x.example"), plan: "free" }, New { email: PII.new("b@x.example"), plan: "pro" }]
   assert_eq(text_of(db.values(customers, row)), Some("($1, $2), ($3, $4)"))
   assert_eq(text_of(db.values(Nil, row)), None)
-  assert_eq(text_of(changes(Some("pro"), Some(PII.new("c@x.example")))), Some("plan = $1, email = $2"))
-  assert_eq(text_of(changes(Some("pro"), None)), Some("plan = $1"))
-  assert_eq(text_of(changes(None, None)), None)
+  assert_eq(text_of(changes(Patch { email: Some(PII.new("c@x.example")), plan: Some("pro") })), Some("plan = $1, email = $2"))
+  assert_eq(text_of(changes(Patch { email: None, plan: Some("pro") })), Some("plan = $1"))
+  assert_eq(text_of(changes(Patch { email: None, plan: None })), None)
   let conditions: List[db.Sql] = [t"plan = ${"pro"}", t"id > ${10}"]
   let filtered: db.Sql = t"select id from example_customers where ${db.join(conditions, t" and ")}"
   assert_eq(filtered.text(), "select id from example_customers where plan = $1 and id > $2")
@@ -159,6 +174,9 @@ test "a row is read by its columns' names, and one column as its value" {
   assert_eq(rows, Ok([Customer { id: 1, email: PII.new("ayu@river.example"), plan: "free" }]))
   let ids: Result[List[Int], db.Error] = db.read_rows("[{\"id\": 1}, {\"id\": 2}]")
   assert_eq(ids, Ok([1, 2]))
+  // A derived struct reads the columns it keeps.
+  let cards: Result[List[Card], db.Error] = db.read_rows("[{\"id\": 1, \"plan\": \"free\"}]")
+  assert_eq(cards, Ok([Card.from(Customer { id: 1, email: PII.new("ayu@river.example"), plan: "free" })]))
   let none: Result[List[Option[String]], db.Error] = db.read_rows("[{\"note\": null}]")
   assert_eq(none, Ok([None]))
 }

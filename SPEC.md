@@ -3520,6 +3520,31 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
       `push_values`, Kysely). The first does something the statement does not say,
       and the others are found when the program runs. Here it is in the type, so
       the case is written, and what is in `Some` is always SQL that can be sent.
+    - *The types they take are derived* (§4, derived structs) from the one a row is
+      read as, so the table's columns are written once (`examples/db.ayu`):
+
+      ```
+      struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
+      struct New = Customer omit(id)                 // what an insert takes
+      struct Patch = Customer omit(id) partial       // a change: each field there or not
+      struct Card = Customer pick(id, plan) derives FromJson  // what a list reads
+
+      fn changes(patch: Patch) -> Option[db.Sql] {
+        let of_plan: db.Sql = match patch.plan {
+          Some(p) => t"plan = ${p}"
+          None => t""
+        }
+        let of_email: db.Sql = match patch.email {
+          Some(e) => t"email = ${e}"
+          None => t""
+        }
+        db.set([of_plan, of_email])
+      }
+      ```
+
+      A column added to `Customer` is a field of `New` and of `Patch`. The statements
+      are still the program's: nothing writes `insert` or `set` from a struct's
+      fields, and a field of `Patch` that `changes` does not read is not set.
   - **`db.all_of(conditions)`** and **`db.any_of(conditions)`** are the conditions of
     a `where` that are there or not: `(a) and (b)`, `(a) or (b)`. A condition that is
     no SQL (`t""`) is not there, which is how a search leaves a filter out; with none

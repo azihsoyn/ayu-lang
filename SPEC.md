@@ -2686,6 +2686,10 @@ of an array or an object, only on how deep they nest.
   - A name that is not given is a field that is missing, which an `Option` reads as
     `None`. A type that is not a struct or a map (`()`, an `Option` of one) reads
     `null`, whatever the names.
+  - `json.from_texts_split(names, ",")` also reads one text as the items of a list,
+    for a field that takes one: `a, b` is two, and an empty text is none. A field that
+    takes text reads the same text as it is. The environment has one text for a name,
+    so `std/config` reads it so; a query repeats the name (`?id=1&id=2`), and does not.
   - The error for a name is that of the form that was read furthest:
     `ids[0]: expected an Int, found "x"`, not `ids: expected an array`.
 
@@ -2727,8 +2731,12 @@ pub fn main() with Env, Stdio {
   does not fit, not all of them.
 - **A secret is a `Secret` from the start**: `db_password: Secret[String]` in a type
   that derives `FromJson`. The settings then cannot be printed or sent.
-- **Not yet**: a struct inside a struct (`db: Database` from `DB_URL`), a list from
-  one variable (`HOSTS=a,b`), and settings from a file.
+- **A list is the items between commas**: `hosts: List[String]` reads `HOSTS=a, b` as
+  two, and `HOSTS=` as none. The field says so, not the variable: `greeting: String`
+  reads `GREETING=hello, world` as it is.
+- **Not yet**: a struct inside a struct (`db: Database` from `DB_URL`), and settings
+  from a file. Until then the settings of a part are read with its prefix:
+  `config.read_prefixed("DB_")` as a `Database`, next to `config.read()` as the rest.
 
 **`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
 response.

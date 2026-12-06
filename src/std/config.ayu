@@ -21,7 +21,8 @@
 // A field is the variable of its name in upper case: `database_url` is
 // `DATABASE_URL`. A variable does not say whether `8080` is a number or
 // text, and the field does (`json.from_texts`). A variable that is not set
-// is a field that is missing: an `Option` reads it as `None`.
+// is a field that is missing: an `Option` reads it as `None`. A field that
+// takes a list reads the items between commas: `HOSTS=a, b` is two.
 //
 // Reading the variables needs `Env`. Making the settings from them is pure:
 // a test gives `config.from` the variables it wants.
@@ -46,7 +47,7 @@ pub fn from_prefixed[T: json.FromJson](prefix: String, vars: List[(String, Strin
   let names = vars.filter(fn(v: (String, String)) -> Bool { v.0.starts_with(prefix) }).map(fn(v: (String, String)) -> (String, List[String]) {
     (cased(v.0.slice(prefix.len(), v.0.len()), false), [v.1])
   })
-  let read: Result[T, json.Error] = json.from_texts(names)
+  let read: Result[T, json.Error] = json.from_texts_split(names, ",")
   match read {
     Ok(x) => Ok(x)
     Err(why) => Err(of_variable(prefix, why))

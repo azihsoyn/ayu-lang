@@ -1473,8 +1473,15 @@ fn read_fields[T: FromJson](fields: List[(String, Value)]) -> Result[Map[String,
 // One text is a number or a Bool if it is written as one, or text, or a list
 // of one; several are a list. A type that is not an object's (`()`, or an
 // `Option`) reads `null` whatever the names are.
-pub fn from_texts[T: FromJson](names: List[(String, List[String])]) -> Result[T, Error] {
-  var given = names.map(fn(n: (String, List[String])) -> Given { Given { name: n.0, texts: n.1, form: 0, why: None } })
+pub fn from_texts[T: FromJson](names: List[(String, List[String])]) -> Result[T, Error] = from_texts_split(names, "")
+
+// As `from_texts`, where one text may hold the items of a list with
+// `separator` between them: with `","`, `a, b` is read as a list of two by a
+// field that takes a list, and as the text it is by one that takes text. An
+// empty text is then a list of none. (The environment has one text for each
+// name, so `std/config` reads it so.)
+pub fn from_texts_split[T: FromJson](names: List[(String, List[String])], separator: String) -> Result[T, Error] {
+  var given = names.map(fn(n: (String, List[String])) -> Given { Given { name: n.0, texts: n.1, separator: separator, form: 0, why: None } })
   // (Each turn moves one name to its next form, and a name has four at most.)
   while true {
     let fields = given.map(fn(g: Given) -> (String, Value) { (g.name, form_of(g)) })
@@ -1497,7 +1504,7 @@ pub fn from_texts[T: FromJson](names: List[(String, List[String])]) -> Result[T,
         let name = g.name
         given = given.map(fn(b: Given) -> Given {
           if b.name == name {
-            Given { name: b.name, texts: b.texts, form: b.form + 1, why: Some(furthest) }
+            Given { name: b.name, texts: b.texts, separator: b.separator, form: b.form + 1, why: Some(furthest) }
           } else {
             b
           }
@@ -1512,6 +1519,8 @@ pub fn from_texts[T: FromJson](names: List[(String, List[String])]) -> Result[T,
 struct Given {
   name: String
   texts: List[String]
+  // What is between the items of a list written as one text, or "".
+  separator: String
   // Which of its forms is being read (`forms`), and why those before it did
   // not fit: the error of the one that was read furthest.
   form: Int
@@ -1537,9 +1546,21 @@ fn form_of(g: Given) -> Value = match forms(g).get(g.form) {
 fn forms(g: Given) -> List[Value] {
   let plain = g.texts.map(fn(t: String) -> Value { String(t) })
   let read = g.texts.map(fn(t: String) -> Value { scalar(t) })
-  match (read, plain) {
-    (Cons(r, Nil), Cons(p, Nil)) =>
-      if r == p { [p, Array(plain)] } else { [r, p, Array(read), Array(plain)] }
+  match (read, plain, g.texts) {
+    (Cons(r, Nil), Cons(p, Nil), Cons(text, Nil)) => {
+      // As a list, one text is its items, if it may hold several.
+      let items = if g.separator == "" {
+        [text]
+      } else if text.trim() == "" {
+        Nil
+      } else {
+        text.split(g.separator).map(fn(item: String) -> String { item.trim() })
+      }
+      let as_read = items.map(fn(t: String) -> Value { scalar(t) })
+      let as_text = items.map(fn(t: String) -> Value { String(t) })
+      let one = if r == p { [p] } else { [r, p] }
+      if as_read == as_text { one.append(Array(as_text)) } else { one.append(Array(as_read)).append(Array(as_text)) }
+    }
     _ => if read == plain { [Array(plain)] } else { [Array(read), Array(plain)] }
   }
 }

@@ -373,6 +373,10 @@ fn qualify(item: &mut Item, path: &str) {
             e.package = path.to_string();
         }
         Item::Impl(i) => i.package = path.to_string(),
+        Item::Capability(c) => {
+            c.name = name(c.public, &c.name);
+            c.package = path.to_string();
+        }
         Item::Trait(t) => {
             t.name = name(t.public, &t.name);
             t.package = path.to_string();

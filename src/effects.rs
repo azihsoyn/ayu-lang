@@ -69,14 +69,67 @@ impl Effect {
         Effect::ALL.into_iter().find(|e| e.name() == name)
     }
 
-    fn bit(self) -> u32 {
-        1 << self as u32
+    fn bit(self) -> u64 {
+        1 << self as u64
     }
 }
 
-/// A set of capabilities.
+/// The most capabilities a program may declare of its own (`capability X`).
+pub const MAX_DECLARED: usize = 32;
+
+thread_local! {
+    /// The capabilities the program being compiled declares, by index: their
+    /// names, and the index of each name as items are found (`path.Name` for
+    /// a public one of an imported package, `path:Name` for a private one).
+    static DECLARED: std::cell::RefCell<(Vec<String>, std::collections::HashMap<String, usize>)> =
+        Default::default();
+}
+
+/// Starts the list of declared capabilities over, for a new program.
+pub fn clear_declared() {
+    DECLARED.with(|d| *d.borrow_mut() = Default::default());
+}
+
+/// Declares capability `key` (as items are keyed), shown as `shown`: its
+/// set, or `None` if there are too many.
+pub fn declare(key: &str, shown: &str) -> Option<Effects> {
+    DECLARED.with(|d| {
+        let mut d = d.borrow_mut();
+        let i = d.0.len();
+        if i >= MAX_DECLARED {
+            return None;
+        }
+        d.0.push(shown.to_string());
+        d.1.insert(key.to_string(), i);
+        Some(Effects::declared(i))
+    })
+}
+
+/// The declared capability keyed `key`, if there is one.
+pub fn find_declared(key: &str) -> Option<Effects> {
+    DECLARED.with(|d| d.borrow().1.get(key).map(|&i| Effects::declared(i)))
+}
+
+/// Whether some declared capability is keyed `key`.
+pub fn is_declared(key: &str) -> bool {
+    DECLARED.with(|d| d.borrow().1.contains_key(key))
+}
+
+/// The name declared capability `i` is shown with.
+fn declared_name(i: usize) -> String {
+    DECLARED.with(|d| {
+        d.borrow()
+            .0
+            .get(i)
+            .cloned()
+            .unwrap_or_else(|| format!("capability {i}"))
+    })
+}
+
+/// A set of capabilities: the built-in ones, then those the program
+/// declares, then capability variables.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct Effects(u32);
+pub struct Effects(u64);
 
 impl Effects {
     pub const NONE: Effects = Effects(0);
@@ -106,13 +159,35 @@ impl Effects {
         self.0 == 0
     }
 
+    /// The built-in capabilities in the set.
     pub fn iter(self) -> impl Iterator<Item = Effect> {
         Effect::ALL.into_iter().filter(move |e| self.contains(*e))
     }
 
+    /// The program's declared capability with index `i`.
+    pub fn declared(i: usize) -> Effects {
+        debug_assert!(i < MAX_DECLARED);
+        Effects(1 << (DECLARED_SHIFT + i as u32))
+    }
+
+    /// The names of the declared capabilities in the set.
+    pub fn declared_names(self) -> impl Iterator<Item = String> {
+        (0..MAX_DECLARED)
+            .filter(move |i| self.0 & (1 << (DECLARED_SHIFT + *i as u32)) != 0)
+            .map(declared_name)
+    }
+
+    /// The names of all the capabilities in the set, built-in then declared
+    /// (not the variables).
+    pub fn names(self) -> Vec<String> {
+        let mut names: Vec<String> = self.iter().map(|e| e.name().to_string()).collect();
+        names.extend(self.declared_names());
+        names
+    }
+
     // Capability variables (`fn map[T, U, e](...) with e`) use the bits after
     // the capabilities': the `i`-th effect parameter of the function being
-    // checked is bit `VAR_SHIFT + i`. Bit 31 marks an open set while a call's
+    // checked is bit `VAR_SHIFT + i`. Bit 63 marks an open set while a call's
     // variables are being inferred.
 
     /// The `i`-th capability variable of the function being checked.
@@ -144,9 +219,10 @@ impl Effects {
     pub const OPEN: Effects = Effects(OPEN_BIT);
 }
 
-/// Capability variables follow the capabilities.
-const VAR_SHIFT: u32 = Effect::ALL.len() as u32;
-const OPEN_BIT: u32 = 1 << 31;
+/// Declared capabilities follow the built-in ones, and variables follow them.
+const DECLARED_SHIFT: u32 = Effect::ALL.len() as u32;
+const VAR_SHIFT: u32 = DECLARED_SHIFT + MAX_DECLARED as u32;
+const OPEN_BIT: u64 = 1 << 63;
 /// The most capability variables a function may have.
 pub const MAX_VARS: usize = 7;
 
@@ -161,7 +237,7 @@ pub fn var_name(i: usize) -> String {
 
 impl fmt::Display for Effects {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut names: Vec<String> = self.iter().map(|e| e.name().to_string()).collect();
+        let mut names = self.names();
         names.extend(self.vars().map(var_name));
         f.write_str(&names.join(", "))
     }

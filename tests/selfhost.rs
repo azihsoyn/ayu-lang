@@ -314,6 +314,7 @@ fn dump_item(item: &Item) -> String {
             d.public,
             list(&d.methods, dump_fn)
         ),
+        Item::Capability(d) => format!("(capability{} {} {})", at(d.span), d.name, d.public),
         Item::Impl(d) => format!(
             "(impl{} {} {} {} {})",
             at(d.span),
@@ -625,6 +626,11 @@ fn parser_agrees_on_the_repository() {
 #[test]
 fn parser_agrees_on_edge_cases() {
     let cases = [
+        // capabilities of the program's own
+        "pub capability AllTenants\ncapability Audit\nfn f() with AllTenants, Audit, e = ()",
+        "import \"lib\"\nfn f() with lib.AllTenants = ()",
+        "capability lower",
+        "pub capability",
         // expressions
         "fn f() = a |> g(1) |> h |> Some |> (fn(x) { x })(2)",
         "fn f() = 1..n + 1..=m",

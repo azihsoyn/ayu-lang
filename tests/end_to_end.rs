@@ -7383,3 +7383,69 @@ fn personal_data_shows_as_stars() {
     );
     assert_eq!(call(src, "main", &[]), Some(5));
 }
+
+/// A program's own capability: declared with `capability`, listed after
+/// `with` like a built-in one, and required of every caller.
+#[test]
+fn declared_capabilities_propagate_like_built_in_ones() {
+    let src = "pub capability AllTenants\nfn tenants() -> Int with AllTenants = 3\nfn report(f: fn() -> Int with AllTenants) -> Int with AllTenants = f() * 2\npub fn main() -> Int with AllTenants, Stdio = report(tenants)\n";
+    assert_eq!(call(src, "main", &[]), Some(6));
+    for (src, error) in [
+        (
+            "capability AllTenants\nfn tenants() -> Int with AllTenants = 3\nfn report() -> Int = tenants()\n",
+            "3:22: calling 'tenants' needs the capability AllTenants, which 'report' does not declare; add `with AllTenants` to the signature of 'report'",
+        ),
+        (
+            "capability Net\n",
+            "1:1: capability 'Net' is built in; choose another name",
+        ),
+        (
+            "capability A\ncapability A\n",
+            "2:1: capability 'A' is declared twice",
+        ),
+        (
+            "fn f() with Tenants = ()\n",
+            "unknown capability 'Tenants'; expected one of: Stdio, Fs, Net, Clock, Random, Env, Spawn, Ffi, Dom, or one declared with `capability Tenants`",
+        ),
+    ] {
+        let e = compile_err(src);
+        assert!(e.contains(error), "{src}: {e}");
+    }
+    // Another package's: `pkg.Name`, if it is public.
+    let root = std::env::temp_dir().join(format!("ayu-capabilities-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("ayu.toml", "");
+    write(
+        "tenancy/tenancy.ayu",
+        "pub capability AllTenants\ncapability Inside\npub fn count() -> Int with AllTenants = 3\n",
+    );
+    write(
+        "main.ayu",
+        "import \"tenancy\"\nfn report() -> Int with tenancy.AllTenants = tenancy.count()\npub fn main() -> Int with tenancy.AllTenants = report()\n",
+    );
+    let program = load(&root.join("main.ayu"), ayu::Mode::Build).unwrap();
+    let wasm = ayu::generate(&program);
+    assert_eq!(run(&wasm, "main", &[], false).unwrap().0, Some(3));
+    for (src, error) in [
+        (
+            "import \"tenancy\"\npub fn main() -> Int with tenancy.Inside = 1\n",
+            "unknown capability 'tenancy.Inside' ('Inside' is not `pub` in the package \"tenancy\")",
+        ),
+        (
+            "import \"tenancy\"\npub fn main() -> Int = tenancy.count()\n",
+            "needs the capability tenancy.AllTenants, which 'main' does not declare",
+        ),
+    ] {
+        write("main.ayu", src);
+        let Err(e) = load(&root.join("main.ayu"), ayu::Mode::Build) else {
+            panic!("{src}: expected an error")
+        };
+        assert!(e.contains(error), "{src}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

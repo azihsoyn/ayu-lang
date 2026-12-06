@@ -455,6 +455,11 @@ impl Parser<'_> {
     /// Optional type parameter list: `[A, B]`.
     /// A capability (`Stdio`) or a capability variable (`e`).
     fn capability(&mut self) -> PResult<(String, Span)> {
+        let start = self.span();
+        if let Some(path) = self.package_prefix() {
+            let (name, _) = self.upper("a capability name")?;
+            return Ok((format!("{path}.{name}"), start));
+        }
         if let Tok::Lower(name) = self.peek().clone() {
             let span = self.bump().span;
             return Ok((name, span));
@@ -738,7 +743,7 @@ impl Parser<'_> {
         let function = match self.peek() {
             Tok::Pub => {
                 !matches!(self.peek_at(1), Tok::Struct | Tok::Enum)
-                    && !matches!(self.peek_at(1), Tok::Lower(w) if w == "trait")
+                    && !matches!(self.peek_at(1), Tok::Lower(w) if w == "trait" || w == "capability")
             }
             Tok::Fn => true,
             Tok::Lower(w) => {
@@ -758,6 +763,18 @@ impl Parser<'_> {
             f.attrs = attrs;
         }
         Ok(item)
+    }
+
+    /// `capability Name`, after any `pub`.
+    fn capability_decl(&mut self, public: bool) -> PResult<Item> {
+        let start = self.bump().span;
+        let (name, _) = self.upper("the capability's name")?;
+        Ok(Item::Capability(CapabilityDecl {
+            name,
+            public,
+            package: String::new(),
+            span: start,
+        }))
     }
 
     /// Where `linear` is, if a linear type is declared here: `linear struct`
@@ -811,6 +828,16 @@ impl Parser<'_> {
                 let mut e = self.enum_decl(attrs)?;
                 e.public = true;
                 Ok(Item::Enum(e))
+            }
+            Tok::Lower(w) if w == "capability" && matches!(self.peek_at(1), Tok::Upper(_)) => {
+                self.capability_decl(false)
+            }
+            Tok::Pub
+                if matches!(self.peek_at(1), Tok::Lower(w) if w == "capability")
+                    && matches!(self.peek_at(2), Tok::Upper(_)) =>
+            {
+                self.bump();
+                self.capability_decl(true)
             }
             Tok::Lower(w) if w == "trait" => self.trait_decl().map(Item::Trait),
             Tok::Pub if matches!(self.peek_at(1), Tok::Lower(w) if w == "trait") => {

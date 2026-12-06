@@ -53,6 +53,7 @@ pub fn dump_program(p: Program) -> String {
       StructItem(d) => dump_struct(d),
       EnumItem(d) => dump_enum(d),
       TraitItem(d) => "(trait${at(d.span)} ${d.name} ${d.public} ${list(d.methods, dump_fn)})",
+      CapabilityItem(d) => "(capability${at(d.span)} ${d.name} ${d.public})",
       ImplItem(d) => {
         let bounds = list(d.bounds, fn(b: List[Name]) -> String { list(b, name) })
         "(impl${at(d.span)} ${list(d.generics, plain)} ${bounds} ${opt(d.trait_name, name)} ${dump_ty(d.self_ty)})"

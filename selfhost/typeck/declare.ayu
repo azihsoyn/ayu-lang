@@ -166,7 +166,7 @@ fn resolve_effect(name: String, effect_params: List[String], s: parser.Span) -> 
       } else {
         ""
       }
-      err(s, "unknown capability '${name}'; expected one of: ${capabilities().join(", ")}${hint}")
+      err(s, "unknown capability '${name}'; expected one of: ${capabilities().join(", ")}, or one declared with `capability ${name}`${hint}")
     },
   }
 }
@@ -520,6 +520,7 @@ pub fn declare(p: parser.Program) -> Result[Globals, TypeError] {
         traits = traits.set(ti, TraitDef { name: t.name, methods: methods.to_list() })
       },
       parser.ImplItem(_) => {},
+      parser.CapabilityItem(_) => {},
     }
   }
   let g = Globals {
@@ -634,6 +635,7 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
         fi = t.methods.fold(fi, fn(n: Int, _m: parser.FnDecl) -> Int { n + 1 })
         current = None
       },
+      parser.CapabilityItem(_) => {},
       parser.ImplItem(imp) => {
         current = Some((place, imp.span))
         let self_ty = resolve_type(g.adts, g.type_names, imp.package, imp.generics, Nil, imp.self_ty)?

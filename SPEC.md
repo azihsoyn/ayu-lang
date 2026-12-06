@@ -476,6 +476,8 @@ let row = OrderRow.from(order, user)                      // one value of each p
   every package is loaded, the fields are copied, as another package names their types,
   and then `from` and the `derives` impls are written from them, as for a struct written
   out; the type checker sees an ordinary struct.
+- A struct pattern (§5) names every field, so `let UserPatch { email, plan, note } = p`
+  stops compiling when `User` gains a field, and says which.
 - *(not yet)* Spreading a value into a struct literal (`User { id: 1, ..new_user }`); a
   line that starts with `+`, which is a new line now (end the line before with `+`).
 
@@ -658,15 +660,48 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
 - `match` must be exhaustive. Patterns: literals, `_`, bindings, constructors, tuples,
   struct fields `Point { x, y: 0.0 }`, alternatives `A | B`, ranges `1..=9`, and guards
   `if cond`.
-  - *Implemented:* literals, `_`, bindings, constructors and tuples, nested to any depth,
-    and guards. The check is exact for nested patterns (Maranget's usefulness algorithm):
-    an arm with a guard does not count, and the error names values no arm matches, such
-    as `not covered: Some(false)` or `(true, false)`.
+  - *Implemented:* literals, `_`, bindings, constructors, tuples and struct patterns,
+    nested to any depth, and guards. The check is exact for nested patterns (Maranget's
+    usefulness algorithm): an arm with a guard does not count, and the error names values
+    no arm matches, such as `not covered: Some(false)`, `(true, false)` or
+    `Patch { plan: None, email: _ }`.
+- **Struct patterns (implemented).** `Point { x, y: 0 }` takes a struct apart. A field
+  written alone (`x`) binds a variable of its name; `f: pattern` matches the field
+  against a pattern of its own, as `plan: Some(p)` or `email: _`.
+
+  ```
+  let Patch { plan, email } = patch
+  let Patch { plan, email: _ } = patch       // `_`: left out on purpose
+  match patch {
+    Patch { plan: Some(p), email: _ } => p
+    Patch { plan: None, email } => email.unwrap_or("")
+  }
+  ```
+
+  - **Every field is named.** A field left out is an error that lists those missing and
+    suggests `name: _` for each; there is no `..`, and writing one is an error that says
+    why. This is what makes a struct pattern worth more than field reads: a derived
+    struct (§4) gets a field when its source does, and the code that takes it apart
+    (the `set` of an update built from a `Patch`, §13.6) stops compiling until it says
+    what to do with the new one, instead of dropping it unseen.
+  - A field named twice, a field the struct does not have, a name that is not a struct
+    (a constructor's fields go in parentheses) and a struct of another type are errors.
+  - A generic struct is written without its type arguments, which come from the value:
+    `Page { items, total }`. A struct of another package is written with the package's
+    name, `db.Row { id, value }`; it can be taken apart only where it could be built: not
+    if it is `opaque`, nor if a field is `private` (§13.1).
+  - They go wherever patterns do: `match` arms, `let`, parameters of functions and
+    closures, `for`, and inside constructor, tuple and other struct patterns. In `let`,
+    parameters and `for` the pattern must match every value, so `let Patch { plan:
+    Some(p), email } = patch` is an error naming the value it misses; `match` that.
+  - Taking a linear struct apart uses it, and each linear field it binds must then be
+    used once (`_` on one is an error, as for constructors).
 - **Patterns in parameters and `let` (implemented).** A parameter of a function or a
   closure may be a pattern that matches every value of its type: a tuple, `_`, or a
-  constructor of an enum that has one (`fn len(Meters(m): Meters) -> Int`,
+  constructor of an enum that has one, or a struct pattern (`fn len(Meters(m): Meters) ->
+  Int`, `fn norm(Point { x, y }: Point) -> Int`,
   `pairs.find(fn((name, _): (String, Int)) -> Bool { name == wanted })`). `let` takes the
-  same: `let (q, r) = divmod(17, 5)`, `let Meters(m) = d`.
+  same: `let (q, r) = divmod(17, 5)`, `let Meters(m) = d`, `let Point { x, y } = p`.
   - The body matches the parameter (`fn f(p: T) = match p { pattern => body }`), so a
     pattern that misses a value is an error at the parameter, naming the value.
   - Contracts see the parameter's names, not the names its pattern binds: a function
@@ -675,8 +710,9 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
   `List`, for each `(key, value)` pair of a `Map` in key order, for each Int of a range,
   or for each value received from a channel until it is closed and empty (§8). Its value
   is `()`.
-  - The pattern must match every element: a name, `_`, or a tuple of those, as in
-    `for (i, x) in xs.enumerate()` or `for (k, v) in counts`.
+  - The pattern must match every element: a name, `_`, or a tuple or struct pattern of
+    those, as in `for (i, x) in xs.enumerate()`, `for (k, v) in counts` or
+    `for Point { x, y } in points`.
   - `a..b` is a `Range` (`Range { start: a, end: b }`, from the prelude): the Ints from `a`
     up to, but not including, `b`; `a..=b` includes `b`. A range binds more loosely than
     arithmetic (`0..n + 1`). `for i in 0..n` compiles to a counting loop as fast as
@@ -1764,13 +1800,16 @@ Ordinary builds do not include the shim and pay nothing for it.
     the `match` uniquely owned, so `fn inc(xs) = match xs { Cons(h, t) => Cons(h + 1,
     inc(t)), Nil => Nil }` and `reverse` rewrite a unique list in place; a shared one is
     copied as before. The cell may change element type (`List[Int]` to `List[String]`).
+    A struct pattern does not reuse: a struct's object has no tag, so it is not the size
+    of a constructor's.
   - **Drop specialization.** An arm that takes the owned scrutinee apart (with no guard)
     releases it at once, specialized to the pattern. If its count is 1, the variables
     bound to its fields take over the object's references, the other fields are dropped,
     and the memory is freed or kept for reuse. Otherwise the bound variables get
     references of their own and the object's count goes down by one. So no reference is
     added to a field only to be dropped again when the cell goes, and the cell goes as
-    soon as the arm starts rather than at the function's exit.
+    soon as the arm starts rather than at the function's exit. A struct pattern on an
+    owned struct is released the same way.
   - **A matched variable that only some arms read again** moves into the `match`. In the
     usual loop over a list, `match rest { Cons(x, tail) => { ...; rest = tail }, Nil =>
     going = false }`, the `Cons` arm assigns `rest` before anything reads it, but the
@@ -2332,7 +2371,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 
   | Code | Rule | Finds | Fix |
   |------|------|-------|-----|
-  | L0001 | `unused-variable` | a `let`, `var`, `for` or pattern binding that is never read | rename it to `_x` |
+  | L0001 | `unused-variable` | a `let`, `var`, `for` or pattern binding that is never read | rename it to `_x`; a struct pattern's field written alone, `x: _` |
   | L0002 | `unused-parameter` | a parameter that is never read | rename it to `_x` |
   | L0003 | `unused-function` | a private function that nothing calls | |
   | L0004 | `needless-var` | a `var` that is never assigned after its declaration | `var` → `let` |
@@ -2355,8 +2394,9 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   §13.6) goes on compiling without it: what the caller put in the field is dropped, and
   nothing else says so. The same finding on a struct read from JSON or from a row is
   data that is taken in and not used, which is best not taken in.
-  - A read is `x.field` anywhere in the program, its tests and its packages, and in what
-    a `derives` writes: `Show`, `Eq`, `Ord`, `Hash` and `ToJson` read every field, so a
+  - A read is `x.field` anywhere in the program, its tests and its packages, a struct
+    pattern that binds or matches the field (not one that leaves it out with `field: _`,
+    which says it is not needed), and what a `derives` writes: `Show`, `Eq`, `Ord`, `Hash` and `ToJson` read every field, so a
     struct that derives one of them is never reported; `FromJson` reads none. A derived
     struct's `from` reads its source's fields only if the program calls it.
   - It is reported at the field, or at the struct when the struct is derived and the
@@ -2365,8 +2405,8 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
     package, and a field whose name starts with `_`. `@allow` goes before a function, so
     this rule is turned off only for the whole project, in `ayu.toml`.
   - It says that no code reads the field, not that every function that should read it
-    does: a field read in one place and forgotten in another is not found. *(later)* A
-    pattern that takes a struct apart and must name each field, which is.
+    does: a field read in one place and forgotten in another is not found. A struct
+    pattern (§5), which must name each field, finds that one at compile time.
 - **Performance rules** read cost from what the compiler already knows, without running
   the program. Capabilities say which calls reach the network: `n-plus-one` reports a
   call to a function that needs `Net` in the body of a `for` over a list, an array, a
@@ -2931,16 +2971,19 @@ Implemented (`src/package.rs`):
   import needs `as`. Two imports in a file may not share a name, and a local variable may
   not take an imported package's name.
 - Items of another package are written `name.item`: `geometry.area(s)`, `geometry.Shape`,
-  `geometry.Circle(1.0)`, `geometry.Named { ... }`, and in patterns `geometry.Rect(w, h)`.
+  `geometry.Circle(1.0)`, `geometry.Named { ... }`, and in patterns `geometry.Rect(w, h)`
+  and `geometry.Named { ... }`.
 - `pub` marks functions, structs and enums. A public enum's constructors and a public
   struct's fields are public with it, unless the type hides them:
   - `pub opaque struct Admin { id: Int }` and `pub opaque enum Role { ... }`: outside the
     package the type is a name and its methods. Another package cannot build one, read
-    its fields or name its constructors, in an expression or a pattern; the package's
+    its fields, take it apart with a struct pattern or name its constructors, in an
+    expression or a pattern; the package's
     own functions make them. So holding an `Admin` proves the check that made it ran,
     and a handle scoped to one tenant can only come from the code that checks it.
   - `private name: T` before a field: other packages cannot read that field, nor build
-    the struct (they could not give the field), but read the others. Nor can they derive
+    the struct (they could not give the field) or take it apart with a struct pattern
+    (which names every field), but read the others. Nor can they derive
     a struct that keeps it, or any struct from an opaque one (§4, derived structs).
   - `opaque` comes after `pub` and before `linear` (`pub opaque linear struct Tx`).
     Within a package everything is visible. On an opaque struct `private` is an error, as

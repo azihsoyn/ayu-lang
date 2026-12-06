@@ -2209,7 +2209,11 @@ impl Parser<'_> {
             }
             Tok::Lower(_) if let Some(path) = self.package_prefix() => {
                 let (name, _) = self.upper(&format!("a constructor from the package {path:?}"))?;
-                self.ctor_pattern(format!("{path}.{name}"))?
+                if self.peek() == &Tok::LBrace {
+                    self.struct_pattern(format!("{path}.{name}"))?
+                } else {
+                    self.ctor_pattern(format!("{path}.{name}"))?
+                }
             }
             Tok::Lower(name) => {
                 self.binding("a variable name")?;
@@ -2247,7 +2251,11 @@ impl Parser<'_> {
             }
             Tok::Upper(name) => {
                 self.bump();
-                self.ctor_pattern(name)?
+                if self.peek() == &Tok::LBrace {
+                    self.struct_pattern(name)?
+                } else {
+                    self.ctor_pattern(name)?
+                }
             }
             // `(a, b)`: a tuple; `(p)` is `p`.
             Tok::LParen => {
@@ -2284,7 +2292,48 @@ impl Parser<'_> {
         }
         Ok(PatternKind::Ctor(name, subs))
     }
+
+    /// `Name { a, b: p }`, at the `{`: a struct's fields, each written alone
+    /// (bound to a variable of its name) or with a pattern after a `:`.
+    fn struct_pattern(&mut self, name: String) -> PResult<PatternKind> {
+        self.expect(Tok::LBrace, "'{'")?;
+        let mut fields = Vec::new();
+        self.skip_separators();
+        while self.peek() != &Tok::RBrace {
+            if self.peek() == &Tok::DotDot {
+                return Err(CompileError::new(self.span(), REST_PATTERN));
+            }
+            let (fname, fspan) = self.lower("a field name")?;
+            let pat = if self.eat(&Tok::Colon) {
+                self.pattern()?
+            } else {
+                // Shorthand: `Point { x, y }`.
+                if self.packages.contains_key(&fname) {
+                    return Err(CompileError::new(
+                        fspan,
+                        format!(
+                            "'{fname}' is an imported package; bind the field to another name, as in `{fname}: v`"
+                        ),
+                    ));
+                }
+                Pattern {
+                    kind: PatternKind::Bind(fname.clone()),
+                    span: fspan,
+                }
+            };
+            fields.push((fname, pat, fspan));
+            if !matches!(self.peek(), Tok::Semi | Tok::Comma | Tok::RBrace) {
+                return Err(self.unexpected("',' or '}'"));
+            }
+            self.skip_separators();
+        }
+        self.bump();
+        Ok(PatternKind::Struct(name, fields))
+    }
 }
+
+/// Why a struct pattern has no `..` for the fields it does not name.
+pub const REST_PATTERN: &str = "a struct pattern names every field, so that a field added to the struct is an error here rather than ignored: there is no `..`; name every field, with `f: _` for one left out on purpose";
 
 /// The most elements a tuple may have.
 pub const MAX_TUPLE: usize = 6;

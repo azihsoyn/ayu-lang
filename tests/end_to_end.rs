@@ -3701,13 +3701,19 @@ pub fn main() -> Int = f(2).unwrap_or(0)";
         if let TExprKind::Match { arms: xs, .. } = &e.kind {
             for a in xs {
                 match &a.pat {
-                    TPat::Ctor { tag: 0, fields } => {
+                    TPat::Ctor {
+                        tag: Some(0),
+                        fields,
+                    } => {
                         assert_eq!(fields.len(), 1);
                         assert!(!builds(&a.body), "the Ok arm builds nothing");
                         *arms += 1;
                     }
                     // The error and its provenance, bound for the new `Err`.
-                    TPat::Ctor { tag: 1, fields } => {
+                    TPat::Ctor {
+                        tag: Some(1),
+                        fields,
+                    } => {
                         assert!(matches!(
                             fields.as_slice(),
                             [(TPat::Bind(_), _), (TPat::Bind(_), _)]
@@ -10706,4 +10712,345 @@ fn std_db_reads_a_join_into_a_derived_struct_of_several_parts() {
         printed(&format!("import \"std/db\"\n{src}"))[0].to_string(),
         "Ok(0)"
     );
+}
+
+// ------------------------------------------------------- struct patterns
+
+/// `let Point { x, y } = p` and `Point { x: 0, y }` in a match: a struct
+/// taken apart, naming every field.
+#[test]
+fn struct_patterns_take_a_struct_apart() {
+    let src = r#"
+struct Point { x: Int, y: Int }
+struct Line { from: Point, to: Point, label: String }
+struct Page[T] { items: List[T], total: Int }
+
+fn norm(Point { x, y }: Point) -> Int = x * x + y * y
+
+fn axis(p: Option[Point]) -> String = match p {
+  Some(Point { x: 0, y: 0 }) => "origin",
+  Some(Point { x: 0, y }) => "on the y axis at ${y}",
+  Some(Point { x, y: 0 }) => "on the x axis at ${x}",
+  Some(Point { x: _, y: _ }) => "elsewhere",
+  None => "nowhere",
+}
+
+pub fn main() with Stdio {
+  let p = Point { x: 3, y: 4 }
+  let Point { x, y: why } = p
+  print("${x} ${why} ${norm(p)}")
+  let Line { from: Point { x: x1, y: y1 }, to, label } = Line { from: p, to: Point { x: 1, y: 2 }, label: "l" }
+  print("${x1} ${y1} ${to.x} ${label}")
+  for Point { x, y } in [Point { x: 1, y: 2 }, Point { x: 5, y: 6 }] {
+    print("${x + y}")
+  }
+  for (n, Point { x, y: _ }) in [(10, Point { x: 1, y: 2 })] {
+    print("${n + x}")
+  }
+  let f = fn(Point { x, y }: Point) -> Int { x - y }
+  print("${f(Point { x: 9, y: 2 })}")
+  for q in [Some(Point { x: 0, y: 0 }), Some(Point { x: 0, y: 7 }), Some(Point { x: 2, y: 0 }), Some(p), None] {
+    print(axis(q))
+  }
+  let Page { items, total } = Page { items: ["a", "b"], total: 2 }
+  print("${items} ${total}")
+  let Page { items: nums, total: _ } = Page { items: [1], total: 1 }
+  print("${nums}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "3 4 25",
+            "3 4 1 l",
+            "3",
+            "11",
+            "11",
+            "7",
+            "origin",
+            "on the y axis at 7",
+            "on the x axis at 2",
+            "elsewhere",
+            "nowhere",
+            "[a, b] 2",
+            "[1]",
+        ]
+    );
+}
+
+/// A struct pattern names every field: one left out is an error that lists
+/// them, and so are a field named twice, one the struct does not have, and
+/// `..`.
+#[test]
+fn struct_patterns_name_every_field() {
+    let with = |pat: &str| {
+        compile_err(&format!(
+            "struct Point {{ x: Int, y: Int, z: Int }}\nfn f(p: Point) -> Int {{\n  let {pat} = p\n  0\n}}\n"
+        ))
+    };
+    for (pat, error) in [
+        (
+            "Point { x }",
+            "3:7: this pattern for 'Point' does not name its fields 'y', 'z': a struct pattern names every field; write `y: _, z: _` for one left out on purpose",
+        ),
+        (
+            "Point { x, y }",
+            "does not name its field 'z': a struct pattern names every field; write `z: _`",
+        ),
+        (
+            "Point { x, y, z, w }",
+            "3:24: struct 'Point' has no field 'w'; its fields are x, y, z",
+        ),
+        (
+            "Point { x, y: x, z, x: _ }",
+            "3:27: field 'x' is named twice in this pattern",
+        ),
+        (
+            "Point { x, y: a, z: a }",
+            "'a' is bound twice in this pattern",
+        ),
+        (
+            "Point { x, .. }",
+            "3:18: a struct pattern names every field, so that a field added to the struct is an error here rather than ignored: there is no `..`; name every field, with `f: _` for one left out on purpose",
+        ),
+        ("Pointe { x, y, z }", "unknown struct 'Pointe'"),
+        (
+            "Point { x: Some(a), y, z }",
+            "constructor 'Some' belongs to Option, but the value has type Int",
+        ),
+    ] {
+        let e = with(pat);
+        assert!(e.contains(error), "{pat}: {e}");
+    }
+    let e = compile_err(
+        "struct A { x: Int }\nstruct B { x: Int }\nfn f(a: A) -> Int = match a { B { x } => x }\n",
+    );
+    assert!(
+        e.contains("a pattern for the struct 'B', but the value has type A"),
+        "{e}"
+    );
+    let e = compile_err("fn f(o: Option[Int]) -> Int = match o { Some { x } => x, None => 0 }\n");
+    assert!(e.contains("'Some' is not a struct"), "{e}");
+    // A `let` or `for` pattern must match every value.
+    let e = compile_err(
+        "struct P { a: Option[Int], b: Int }\nfn f(p: P) -> Int {\n  let P { a: Some(n), b } = p\n  n + b\n}\n",
+    );
+    assert!(
+        e.contains("non-exhaustive match: not covered: P { a: None, b: _ }"),
+        "{e}"
+    );
+    let e = compile_err(
+        "struct P { a: Option[Int], b: Int }\nfn f(ps: List[P]) {\n  for P { a: Some(n), b } in ps { }\n}\n",
+    );
+    assert!(
+        e.contains("a `for` pattern must match every element"),
+        "{e}"
+    );
+}
+
+/// Exhaustiveness looks inside struct patterns, and its witness is one.
+#[test]
+fn struct_patterns_in_exhaustive_matches() {
+    let src = "struct S { a: Bool, b: Option[Int] }\nfn f(s: S) -> Int = match s {\n  S { a: true, b: _ } => 1\n  S { a: false, b: Some(n) } => n\n}\n";
+    let e = compile_err(src);
+    assert!(
+        e.contains("non-exhaustive match: not covered: S { a: false, b: None }"),
+        "{e}"
+    );
+    let src = "struct S { a: Bool, b: Bool }\nfn f(o: Option[S]) -> Int = match o {\n  Some(S { a: true, b }) => 1\n  None => 0\n}\n";
+    let e = compile_err(src);
+    assert!(
+        e.contains("not covered: Some(S { a: false, b: true })"),
+        "{e}"
+    );
+    let src = "struct S { a: Bool, b: Bool }\npub fn f(x: Int, y: Int) -> Int = match (S { a: x > 0, b: y > 0 }) {\n  S { a: true, b: true } => 1\n  S { a: true, b: false } => 2\n  S { a: false, b: _ } => 3\n}\n";
+    assert_eq!(call(src, "f", &[1, -1]), Some(2));
+    assert_eq!(call(src, "f", &[-1, 1]), Some(3));
+}
+
+/// A struct of another package: taken apart by its name with the package's,
+/// unless it is opaque or has a private field.
+#[test]
+fn struct_patterns_across_packages() {
+    let root = std::env::temp_dir().join(format!("ayu-struct-patterns-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("ayu.toml", "");
+    write(
+        "db/db.ayu",
+        "pub struct Row[T] { id: Int, value: T }\npub opaque struct Conn { fd: Int }\npub struct User { name: String, private hash: Int }\n\
+         pub fn row(id: Int) -> Row[String] = Row { id: id, value: \"v${id}\" }\n\
+         pub fn conn() -> Conn = Conn { fd: 3 }\n\
+         pub fn user() -> User = User { name: \"x\", hash: 1 }\n",
+    );
+    write(
+        "main.ayu",
+        "import \"db\"\npub fn main() -> Int {\n  let db.Row { id, value } = db.row(4)\n  match db.row(5) {\n    db.Row { id: 5, value: v } => id + v.len() + value.len()\n    db.Row { id: _, value: _ } => 0\n  }\n}\n",
+    );
+    let program = load(&root.join("main.ayu"), ayu::Mode::Build).unwrap();
+    assert_eq!(
+        run(&ayu::generate(&program), "main", &[], false).unwrap().0,
+        Some(8)
+    );
+    for (body, error) in [
+        (
+            "pub fn main() -> Int {\n  let db.Conn { fd } = db.conn()\n  fd\n}",
+            "'db.Conn' cannot be taken apart outside its package \"db\": it is opaque, so its fields are hidden; use its methods",
+        ),
+        (
+            "pub fn main() -> Int {\n  let db.User { name, hash: _ } = db.user()\n  name.len()\n}",
+            "'db.User' cannot be taken apart outside its package \"db\": its field 'hash' is private",
+        ),
+    ] {
+        write("main.ayu", &format!("import \"db\"\n{body}\n"));
+        let Err(e) = load(&root.join("main.ayu"), ayu::Mode::Build) else {
+            panic!("{body}: expected an error")
+        };
+        assert!(e.contains(error), "{body}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Taking apart a linear struct uses it, and each linear field it binds
+/// must then be used once.
+#[test]
+fn struct_patterns_of_linear_structs() {
+    let src = "linear struct Tx { id: Int }\nimpl Tx { fn commit(self) -> Int = self.id }\nlinear struct Pair { a: Tx, b: Tx, n: Int }\n\
+               fn pair() -> Pair = Pair { a: Tx { id: 1 }, b: Tx { id: 2 }, n: 3 }\n";
+    let ok = format!(
+        "{src}pub fn main() -> Int {{\n  let Pair {{ a, b, n }} = pair()\n  a.commit() + b.commit() + n\n}}\n"
+    );
+    assert_eq!(call(&ok, "main", &[]), Some(6));
+    for (body, error) in [
+        (
+            "let Pair { a, b, n } = pair()\na.commit() + n",
+            "`b` (a linear `Tx`) is not used",
+        ),
+        (
+            "let Pair { a, b: _, n } = pair()\na.commit() + n",
+            "`_` drops a linear `Tx`",
+        ),
+        (
+            "let p = pair()\nlet Pair { a, b, n } = p\na.commit() + b.commit() + p.n",
+            "`p` is read after it was used",
+        ),
+    ] {
+        let e = compile_err(&format!("{src}pub fn main() -> Int {{\n{body}\n}}\n"));
+        assert!(e.contains(error), "{body}: {e}");
+    }
+}
+
+/// Struct patterns release what they take apart: an owned scrutinee's fields
+/// move to the variables, a borrowed one's are shared.
+#[test]
+fn struct_patterns_free_what_they_take_apart() {
+    let src = r#"
+struct Person { name: String, tags: List[String], age: Int }
+struct Wrap { inner: Person, note: String }
+
+fn make(i: Int) -> Wrap = Wrap { inner: Person { name: "p${i}", tags: ["t${i}"], age: i }, note: "n${i}" }
+
+// The scrutinee is a temporary: the arm owns it.
+fn owned(i: Int) -> Int = match make(i) {
+  Wrap { inner: Person { name, tags: _, age }, note } => name.len() + note.len() + age - age
+}
+
+// A field moves out of the value taken apart.
+fn kept(i: Int) -> String {
+  let Wrap { inner: Person { name, tags: _, age: _ }, note: _ } = make(i)
+  name
+}
+
+// A borrowed parameter: what the patterns bind is borrowed too.
+fn shared(w: Wrap) -> Int {
+  let Wrap { inner, note: _ } = w
+  let Person { name: _, tags, age: _ } = inner
+  tags.len() + w.note.len()
+}
+
+pub fn churn(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + owned(i) + kept(i).len() + shared(make(i))
+    i = i + 1
+  }
+  total
+}
+"#;
+    let wasm = wasm(src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        let digits = |i: i64| i.to_string().len() as i64;
+        assert_eq!(result, Some((0..n).map(|i| 4 * (1 + digits(i)) + 1).sum()));
+        host.memory_pages
+    };
+    let small = pages(100);
+    assert_eq!(pages(20_000), small, "taken-apart structs were not freed");
+}
+
+/// The reason struct patterns name every field: a derived struct gains a
+/// field when its source does, and the code that takes it apart must then
+/// say what to do with it.
+#[test]
+fn struct_patterns_of_derived_structs() {
+    let program = |customer: &str| {
+        format!(
+            r#"
+struct Customer {{
+{customer}
+}}
+
+struct Patch = Customer omit(id) partial
+
+fn set(column: String, value: Option[String]) -> List[String] = match value {{
+  Some(v) => ["${{column}} = ${{v}}"],
+  None => [],
+}}
+
+fn changes(patch: Patch) -> List[String] {{
+  let Patch {{ plan, email }} = patch
+  set("email", email).fold(set("plan", plan), fn(all: List[String], s: String) -> List[String] {{ all.append(s) }})
+}}
+
+pub fn main() with Stdio {{
+  print("${{changes(Patch {{ plan: Some("pro"), email: None }})}}")
+}}
+"#
+        )
+    };
+    let before = "  id: Int\n  plan: String\n  email: String";
+    assert_eq!(lines(&program(before)), ["[plan = pro]"]);
+    let after = "  id: Int\n  plan: String\n  email: String\n  phone: String";
+    let e = compile_err(&program(after));
+    assert!(
+        e.contains("this pattern for 'Patch' does not name its field 'phone': a struct pattern names every field; write `phone: _` for one left out on purpose"),
+        "{e}"
+    );
+}
+
+/// An `Err(e)` inside a struct pattern binds the error with its provenance.
+#[test]
+fn struct_patterns_keep_an_errors_provenance() {
+    let src = r#"struct Job { name: String, result: Result[Int, String] }
+
+fn fail() -> Result[Int, String] = Err("boom")
+
+fn run() -> Result[Int, String] {
+  let n = fail()?
+  Ok(n)
+}
+
+pub fn main() with Stdio {
+  match (Job { name: "a", result: run() }) {
+    Job { name, result: Ok(n) } => print("${name} ${n}"),
+    Job { name, result: Err(e) } => print("${name} ${e} ${error_trace(e)}"),
+  }
+}
+"#;
+    assert_eq!(lines(src), ["a boom [<text>:3 fail, <text>:6 run]"]);
 }

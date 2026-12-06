@@ -409,3 +409,66 @@ fn a_body_for_a_status_that_has_none() {
             .starts_with("`as_is()` sends the response as it is given")
     );
 }
+
+/// A struct pattern reads the fields it binds or matches, not those it
+/// leaves out with `f: _`; a field it binds and nothing uses is an unused
+/// variable, which the fix leaves out with `f: _`.
+#[test]
+fn struct_patterns_read_the_fields_they_bind() {
+    let dir = project(
+        "struct-patterns",
+        "\
+struct Order {
+  price: Int
+  count: Int
+  note: String
+  tag: String
+  code: Int
+}
+
+fn order() -> Order = Order { price: 20, count: 3, note: \"n\", tag: \"t\", code: 1 }
+
+pub fn main() with Stdio {
+  let Order { price, count, note: _, tag, code: c } = order()
+  print(price * count)
+  match order() {
+    Order { price: 0, count: _, note: _, tag: _, code: _ } => print(\"free\")
+    Order { price: _, count: _, note: _, tag: _, code: _ } => {}
+  }
+}
+",
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    let said: Vec<(usize, usize, &str)> = findings
+        .iter()
+        .map(|f| (f.span.line, f.span.col, f.message.as_str()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (4, 3, "field 'note' of 'Order' is never read"),
+            (12, 38, "variable 'tag' is never used"),
+            (12, 49, "variable 'c' is never used"),
+        ]
+    );
+    assert_eq!(lint::fix(&findings).unwrap(), 2);
+    let fixed = std::fs::read_to_string(dir.join("main.ayu")).unwrap();
+    assert!(
+        fixed.contains("let Order { price, count, note: _, tag: _, code: _c } = order()"),
+        "{fixed}"
+    );
+    // Now nothing reads `tag` either.
+    let messages: Vec<String> = lint::lint(&dir)
+        .unwrap()
+        .iter()
+        .map(|f| f.message.clone())
+        .collect();
+    assert_eq!(
+        messages,
+        [
+            "field 'note' of 'Order' is never read",
+            "field 'tag' of 'Order' is never read"
+        ]
+    );
+}

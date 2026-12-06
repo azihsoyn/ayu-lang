@@ -444,3 +444,20 @@ fn why_is_a_tool_of_ayu_mcp() {
         "{text}"
     );
 }
+
+/// A variable a struct pattern binds came from the value it took apart.
+#[test]
+fn why_follows_a_value_out_of_a_struct_pattern() {
+    let src = "struct Order { price: Int, count: Int }\n\nfn order() -> Order = Order { price: 20, count: 3 }\n\npub fn main() with Stdio {\n  let Order { price, count } = order()\n  let total = price * count\n  print(total)\n}\n";
+    let dir = Dir::new("struct-pattern");
+    std::fs::write(dir.path().join("shop.ayu"), src).unwrap();
+    let (ok, out, err) = dir.ayu(&["run", "shop.ayu", "--record=shop.ayurec"], &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "60\n");
+    let at = format!("shop.ayu:{}", line_of(src, "let total"));
+    let out = dir.why(&["shop.ayurec", &at, "total", "--depth", "10"]);
+    let labels = tree_labels(&out);
+    for l in ["total = 60", "price = 20", "count = 3"] {
+        assert!(labels.iter().any(|x| x == l), "{l} in {out}");
+    }
+}

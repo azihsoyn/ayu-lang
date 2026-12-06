@@ -35,7 +35,7 @@ use crate::ast::{BinOp, Item};
 use crate::effects::Effect;
 use crate::error::Span;
 use crate::typeck::AdtKind;
-use crate::typeck::{Callee, TExpr, TExprKind, TFunc, TProgram, for_each_child_ref};
+use crate::typeck::{Callee, TExpr, TExprKind, TFunc, TPat, TProgram, for_each_child_ref};
 use crate::types::{TyKind, Types};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -320,10 +320,23 @@ impl Cx<'_> {
         self.sources.get(&(span.file as usize)).map(String::as_str)
     }
 
-    /// The edit renaming `name`, declared at `span`, to `_name`.
+    /// The edit renaming `name`, declared at `span`, to `_name`; or, for a
+    /// field a struct pattern binds to its own name (`Order { note }`),
+    /// leaving it out with `note: _`, as `_note` is no field.
     fn underscore(&self, span: Span, name: &str) -> Option<(String, Vec<Edit>)> {
         let src = self.source(span)?;
         let at = find_name(src, offset(src, span)?, name)?;
+        if struct_shorthand(src, at, name) {
+            return Some((
+                format!("leave the field out with `{name}: _`"),
+                vec![Edit {
+                    file: self.files[span.file as usize].clone(),
+                    start: at + name.len(),
+                    end: at + name.len(),
+                    text: ": _".into(),
+                }],
+            ));
+        }
         Some((
             format!("rename it to '_{name}'"),
             vec![Edit {
@@ -714,6 +727,12 @@ impl Cx<'_> {
                     {
                         read.insert((*adt, (*offset / crate::typeck::SLOT) as usize));
                     }
+                    // `let Order { price, note: _ } = o` reads `price`.
+                    if let TExprKind::Match { scrut, arms, .. } = &e.kind {
+                        for arm in arms {
+                            pattern_reads(&arm.pat, scrut.ty, &self.prog.types, &mut read);
+                        }
+                    }
                 });
             }
         }
@@ -870,6 +889,60 @@ fn find_word(s: &str, word: &str) -> Option<usize> {
         from = at + word.len();
     }
     None
+}
+
+/// Whether the binding `name` at byte `at` of `src` is a field of a struct
+/// pattern written alone: inside `Name { ... }`, with no `:` after it.
+fn struct_shorthand(src: &str, at: usize, name: &str) -> bool {
+    let after = src[at + name.len()..].trim_start_matches([' ', '\t']);
+    if !after.starts_with([',', '}', '\n', '\r', ';']) || src[..at].trim_end().ends_with(':') {
+        return false;
+    }
+    // The bracket the binding is in.
+    let mut depth = 0usize;
+    for (i, c) in src[..at].char_indices().rev() {
+        match c {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' if depth == 0 => return false,
+            '{' if depth == 0 => {
+                let before = src[..i].trim_end();
+                let word = before
+                    .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .next()
+                    .unwrap_or("");
+                return word.starts_with(|c: char| c.is_ascii_uppercase());
+            }
+            '(' | '[' | '{' => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The fields of the structs that pattern `p`, of type `ty`, takes apart, as
+/// (struct, field index): those it binds or matches, but not those it
+/// leaves out with `_` (`note: _`).
+fn pattern_reads(
+    p: &TPat,
+    ty: crate::types::Ty,
+    types: &Types,
+    read: &mut HashSet<(usize, usize)>,
+) {
+    let TPat::Ctor { tag, fields } = p else {
+        return;
+    };
+    let adt = match types.kind(ty) {
+        TyKind::Adt(adt, _) => Some(*adt),
+        _ => None,
+    };
+    for (i, (sub, fty)) in fields.iter().enumerate() {
+        if let (None, Some(adt)) = (tag, adt)
+            && !matches!(sub, TPat::Wild)
+        {
+            read.insert((adt, i));
+        }
+        pattern_reads(sub, *fty, types, read);
+    }
 }
 
 fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {

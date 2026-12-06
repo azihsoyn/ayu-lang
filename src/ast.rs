@@ -517,6 +517,9 @@ pub enum PatternKind {
     Bool(bool),
     Str(String),
     Ctor(String, Vec<Pattern>),
+    /// `Point { x, y: 0 }`: a struct taken apart, naming every field. A
+    /// field written alone (`x`) is `x: x`.
+    Struct(String, Vec<(String, Pattern, Span)>),
 }
 
 impl Expr {

@@ -18,6 +18,12 @@
 // The flat row of a join takes fields from several structs, joined by `+`.
 // `pick(id as user_id)` renames a field, as two fields of one name would be
 // an error, and `OrderLine.from(order, user)` takes one value of each part.
+//
+// A derived struct gains a field when its source does, so the code that takes
+// one apart should hear of it. A struct pattern, `let UserPatch { email, plan
+// } = patch`, names every field (`plan: _` leaves one out on purpose; there is
+// no `..`): add `note` to `User` and `apply` stops compiling with "does not
+// name its field 'note'", instead of dropping the note unseen.
 
 import "std/json"
 
@@ -36,11 +42,14 @@ struct UserPatch = User omit(id, created_at) partial derives FromJson, Show
 struct Order { id: Int, total: Int, user_id: Int }
 struct OrderLine = Order pick(id, total) + User pick(id as user_id, plan) derives Json, Eq, Show
 
-fn apply(user: User, patch: UserPatch) -> User = User {
-  id: user.id
-  email: patch.email.unwrap_or(user.email)
-  plan: patch.plan.unwrap_or(user.plan)
-  created_at: user.created_at
+fn apply(user: User, patch: UserPatch) -> User {
+  let UserPatch { email, plan } = patch
+  User {
+    id: user.id
+    email: email.unwrap_or(user.email)
+    plan: plan.unwrap_or(user.plan)
+    created_at: user.created_at
+  }
 }
 
 pub fn main() with Stdio {

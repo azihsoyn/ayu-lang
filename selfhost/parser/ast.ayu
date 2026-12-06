@@ -272,6 +272,15 @@ pub enum PatternKind {
   PStr(String)
   // A constructor; also a tuple, `Tuple2(a, b)`.
   PCtor(String, List[Pattern])
+  // `Point { x, y: p }`: a struct taken apart, naming every field.
+  PStruct(String, List[FieldPat])
+}
+
+// A field of a struct pattern; `x` alone is `x: x`.
+pub struct FieldPat {
+  name: String
+  pat: Pattern
+  span: Span
 }
 
 pub struct Expr {

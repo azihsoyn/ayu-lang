@@ -3592,6 +3592,70 @@ on; the same pieces work with other orchestrators and with other Proxy-Wasm host
   headers out), deterministically, with contracts checked as anywhere else; an
   authentication or rate-limit filter is tested without starting Envoy.
 
+**Research**
+
+Features no mainstream language has, each resting on something Ayu already has: every
+effect goes through a capability and can be recorded and replayed (§12.8), threads replay
+deterministically (§8.5), and contracts are checked by Z3 (§7). Decided as directions;
+none is built yet, and each lands behind an experimental flag first (see "Experimental
+features").
+
+- **Omniscient debugging: `ayu why`.** Asked of a recorded run, `ayu why <recording>
+  <function>:<line> <variable>` answers why a value is what it is: the assignment that
+  made it, the values that went into that, and so on back to the capability call or the
+  constant it came from, as a tree that crosses function calls, tasks and channels (a
+  value received is traced to its `send`). A replay is deterministic, so the run is
+  re-executed with the instrumentation it needs instead of recording everything up front.
+  `ayu why --output <n>` starts from the n-th thing the program wrote. It is also an
+  `ayu mcp` tool, so an agent finds the cause of a bug by following the tree rather than by
+  adding prints.
+- **Differential testing on production traffic.** Regression replay (above), for many
+  recordings at once: `ayu replay --against <new version> <recordings...>` runs each
+  sampled production request on the new code, feeding it the recorded answers of the
+  database and the services it calls, and reports per request whether the response and the
+  capability calls it made (the queries, their parameters, the calls to other services)
+  are the same, and the first difference where not. Nothing real is touched. The runtime
+  samples recordings in production (`AYU_RECORD_SAMPLE=0.01`), with secrets and personal
+  data (§4) left out of them. A deploy is then reviewed as "these 37 of 10,000 requests of
+  today would behave differently, and here is how".
+- **Changing code while it runs.** `ayu run --live` (and the production runtime) swaps
+  in a new version of a running program between requests or messages, keeping its state:
+  values held by long-lived tasks, and what is in their channels. A type whose shape
+  changed needs a migration function, `fn migrate(old: v1.Session) -> Session`, which the
+  compiler requires and checks; a swap the compiler cannot show safe (a task stopped inside
+  a function that no longer exists) waits until no task is there, or is refused. The same
+  check upgrades durable workflows in flight (above).
+- **Information flow types (non-interference).** A generalization of `Secret` and `PII`
+  (§4): values carry labels (`Secret`, `Tenant[t]`, user-defined ones declared like
+  capabilities), and the checker proves that nothing labeled reaches an output not allowed
+  to see it, including through control flow (an `if` on a secret that changes what is
+  printed) and through timing of the capability calls made. Tenant isolation in a SaaS
+  becomes a compile error, not a code review. An explicit, greppable `declassify` is the
+  escape hatch, as `expose()` is for `Secret`. Builds on relational verification (above).
+- **Choreographies.** An interaction among several services is written once, as one
+  function whose values live at named places: `let order = at Shop { read_order() }`,
+  `let paid = order.send(Billing) ...`. The compiler projects it onto each service, giving
+  each the part it runs and the messages it sends and expects, so the services cannot
+  disagree about the protocol and cannot deadlock on it (endpoint projection, as in
+  Choral and HasChor). The places are declared services (§16 "Services"), so the projected
+  code is ordinary Ayu, with the same capabilities, tests and replay; `ayu test` runs the
+  whole choreography in one process.
+- **Synthesis from contracts.** `ayu fill --synth ?name` fills a hole without a model:
+  it enumerates small expressions of the hole's type from the variables in scope and the
+  functions the hole may call, smallest first, and keeps the first one Z3 proves meets the
+  contracts around it. When a model proposes fills (`ayu fill`), the verifier picks among
+  them the same way, and a counterexample goes back to the model. What is filled is always
+  proved, never just plausible.
+- **Equivalence proofs, further.** `ayu diff` (§7) already proves that a pure function's
+  refactoring changes nothing, or gives an input that shows a difference. Next:
+  - loops, by relating the two versions' loops to each other (relational invariants
+    found by the solver), not only by their own invariants;
+  - functions with capabilities, as "the same capability calls with the same arguments, in
+    the same order, give the same result", and in replay when that cannot be proved;
+  - a pull request check that comments "behavior unchanged (proved)" on each function a
+    change only restructures, so a reviewer of a large rewrite, often by an AI, reads only
+    what really changed.
+
 **Decided against, and why**
 
 - `ayu run --allow Net` sandboxing (as in Deno): the capabilities are already in the

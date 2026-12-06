@@ -7014,3 +7014,16 @@ fn secrets_are_never_shown() {
     );
     assert!(e.contains(hint), "{e}");
 }
+
+/// `PII[T]` shows as `***`, so a struct holding one keeps `derives Show`.
+#[test]
+fn personal_data_shows_as_stars() {
+    let src = "struct Customer derives Show { id: Int, email: PII[String] }\npub fn main() -> Int with Stdio {\n  let c = Customer { id: 3, email: PII.new(\"a@b.c\") }\n  print(\"${c}\")\n  if c.email == PII.new(\"a@b.c\") { c.email.expose().len() } else { 0 }\n}\n";
+    assert_eq!(
+        printed(src),
+        vec![ayu::runtime::Value::Str(
+            "Customer { id: 3, email: *** }".into()
+        )]
+    );
+    assert_eq!(call(src, "main", &[]), Some(5));
+}

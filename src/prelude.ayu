@@ -1081,6 +1081,23 @@ impl[T] Secret[T] {
   fn expose(self) -> T = self.hidden
 }
 
+// -------------------------------------------------------------------- PII
+//
+// `PII[T]`: personal data (a name, an email, an address). Unlike a Secret it
+// goes back to its owner and into a store, so `std/json` reads and writes it
+// as `T`; but it shows as `***`, so a log never holds it, and a struct with a
+// `PII` field keeps `derives Show`. `expose()` takes the value out.
+
+pub struct PII[T] { hidden: T }
+
+impl[T] PII[T] {
+  fn new(value: T) -> PII[T] = PII { hidden: value }
+  fn expose(self) -> T = self.hidden
+}
+
+impl[T] Show for PII[T] { fn to_string(self) -> String = "***" }
+impl[T: Eq] Eq for PII[T] { fn eq(self, other: PII[T]) -> Bool = self.hidden.eq(other.hidden) }
+
 // -------------------------------------------------------------------- Map
 //
 // `Map[K, V]`: keys of an ordered type, each with a value. It is a value like

@@ -9889,6 +9889,141 @@ pub fn main() with Db, Stdio {{
     );
 }
 
+/// What has gone wrong with SQL databases in other languages, against a
+/// real Postgres (when `AYU_DB_TEST_URL` names one), and does not here.
+#[test]
+fn std_db_what_went_wrong_elsewhere() {
+    let Ok(url) = std::env::var("AYU_DB_TEST_URL") else {
+        eprintln!("skipped: AYU_DB_TEST_URL is not set");
+        return;
+    };
+    let src = format!(
+        r#"
+import "std/db"
+import "std/json"
+
+struct Tagged derives FromJson {{
+  id: Int
+  tags: List[String]
+}}
+
+fn why[T](r: Result[T, db.Error]) -> String = match r {{
+  Ok(_) => "ok"
+  Err(e) => "${{e}}"
+}}
+
+fn go() -> Result[(), db.Error] with Db, Stdio {{
+  let pool = db.pool(Secret.new("{url}")).max_connections(2).statement_timeout_ms(5000).open()?
+  let _ = pool.run(t"drop table if exists ayu_db_wrong")?
+  let _ = pool.run(t"create table ayu_db_wrong (id bigint primary key, tags text[], small int, name varchar(5), day date)")?
+  // A value is never a part of the statement, whatever it holds: quotes,
+  // a comment, a second statement, a name in quotes.
+  let _ = pool.run(t"insert into ayu_db_wrong (id, name) values (1, 'a')")?
+  let nasty = "x'; drop table ayu_db_wrong; --"
+  let found: Int = pool.one(t"select count(*) from ayu_db_wrong where name = ${{nasty}} or name = ${{"\" or 1=1 --"}}")?
+  let named: Int = pool.one(t"select count(*) as ${{db.ident("n\"; drop table ayu_db_wrong; --")}} from ayu_db_wrong")?
+  print("${{found}} ${{named}}")
+  // Two statements in one are not sent, even as text that is not a template.
+  let two: Result[Int, db.Error] = pool.run(db.unsafe_sql("select 1; drop table ayu_db_wrong"))
+  print(why(two))
+  // An array's items are items, whatever they hold.
+  let items = ["a,b", "{{x}}", "NULL", "", "q\"q", "b\\s", "new\nline", " sp "]
+  let _ = pool.run(t"insert into ayu_db_wrong (id, tags) values (2, ${{items}})")?
+  let back: Tagged = pool.one(t"select id, tags from ayu_db_wrong where id = 2")?
+  let none: List[Int] = []
+  let of_none: Int = pool.one(t"select count(*) from ayu_db_wrong where id = any(${{none}})")?
+  print("${{back.tags == items}} ${{of_none}}")
+  // What the database says of a value that does not fit does not hold the
+  // value: an error is logged.
+  let range: Result[Int, db.Error] = pool.run(t"insert into ayu_db_wrong (id, small) values (3, ${{9999999999}})")
+  print(why(range))
+  let long: Result[Int, db.Error] = pool.run(t"insert into ayu_db_wrong (id, name) values (3, ${{"secret-long-value"}})")
+  print(why(long))
+  let day: Result[Int, db.Error] = pool.run(t"insert into ayu_db_wrong (id, day) values (3, ${{"2026-99-99"}}::date)")
+  print(why(day))
+  let nul: Result[Int, db.Error] = pool.run(t"insert into ayu_db_wrong (id, name) values (3, ${{"a\u{{0}}b"}})")
+  print(why(nul))
+  print(match range {{
+    Err(db.Other(code, message)) => "${{code}}: ${{message}}"
+    _ => "not that"
+  }})
+  // The largest Int is itself there and back.
+  let most: Int = pool.one(t"select ${{9223372036854775807}}::bigint")?
+  print("${{most == 9223372036854775807}}")
+  // What a user typed is not a pattern.
+  let _ = pool.run(t"insert into ayu_db_wrong (id, name) values (4, '50%'), (5, '50x'), (6, 'a_b'), (7, 'axb')")?
+  let typed = "50%"
+  let as_pattern: Int = pool.one(t"select count(*) from ayu_db_wrong where name like ${{typed}}")?
+  let as_text: Int = pool.one(t"select count(*) from ayu_db_wrong where name like ${{db.like_exact(typed)}}")?
+  let under: Int = pool.one(t"select count(*) from ayu_db_wrong where name like ${{db.like_exact("a_b")}}")?
+  print("${{as_pattern}} ${{as_text}} ${{under}}")
+  // More parameters than the protocol counts are refused before they are
+  // sent, and many are made in time.
+  var many: List[Int] = Nil
+  for i in 0..70000 {{
+    many = Cons(i, many)
+  }}
+  let over: Result[Int, db.Error] = match db.values(many, fn(i: Int) -> db.Sql {{ t"(${{i}})" }}) {{
+    Some(rows) => pool.one(t"select count(*) from (values ${{rows}}) v")
+    None => Ok(0)
+  }}
+  print(why(over))
+  var some: List[Int] = Nil
+  for i in 0..60000 {{
+    some = Cons(i, some)
+  }}
+  let under_it: Result[Int, db.Error] = match db.values(some, fn(i: Int) -> db.Sql {{ t"(${{i}})" }}) {{
+    Some(rows) => pool.one(t"select count(*) from (values ${{rows}}) v")
+    None => Ok(0)
+  }}
+  print("${{under_it.ok()}}")
+  // A table that changes under a statement that was run before.
+  let before: List[Tagged] = pool.rows(t"select * from ayu_db_wrong where id = 2")?
+  let _ = pool.run(t"alter table ayu_db_wrong add column more text")?
+  let after: List[Tagged] = pool.rows(t"select * from ayu_db_wrong where id = 2")?
+  print("${{before.len()}} ${{after.len()}}")
+  // A statement that fails in a transaction fails the transaction, and
+  // the pool goes on.
+  let failed: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
+    let _ = tx.run(t"insert into ayu_db_wrong (id) values (1)")
+    tx.one(t"select 1")
+  }})
+  print(why(failed))
+  let n: Int = pool.one(t"select count(*) from ayu_db_wrong")?
+  print("${{n}}")
+  let _ = pool.run(t"drop table ayu_db_wrong")?
+  pool.close()
+}}
+
+pub fn main() with Db, Stdio {{
+  print(why(go()))
+}}
+"#
+    );
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "0 1",
+            "cannot insert multiple commands into a prepared statement (42601)",
+            "true 0",
+            "value is out of range for type integer (22003)",
+            "value too long for type character varying(5) (22001)",
+            "date/time field value out of range (22008)",
+            "invalid byte sequence for encoding (22021)",
+            "22003: value is out of range for type integer",
+            "true",
+            "2 1 1",
+            "the statement has 70000 parameters, and one may have 65535: send the rows in several statements",
+            "Some(60000)",
+            "1 1",
+            "current transaction is aborted, commands ignored until end of transaction block (25P02)",
+            "6",
+            "ok",
+        ]
+    );
+}
+
 #[test]
 fn sql_is_made_by_a_template_only() {
     let with = |body: &str| {

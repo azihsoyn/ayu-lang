@@ -179,6 +179,14 @@ fn filtered(plan: Option[String], only_ids: List[Int]) -> db.Sql {
   t"select id from example_customers where ${db.all_of([of_plan, of_ids])} order by id"
 }
 
+test "what a user typed is not a pattern" {
+  assert_eq(db.like_exact("50%_off\\"), "50\\%\\_off\\\\")
+  assert_eq(db.like_exact("plain"), "plain")
+  // The pattern is a parameter like any other.
+  let search: db.Sql = t"select id from example_customers where email like ${db.like_exact("a_b") + "%"}"
+  assert_eq(search.text(), "select id from example_customers where email like $1")
+}
+
 test "conditions that are there or not" {
   assert_eq(filtered(Some("pro"), [1, 2]).text(), "select id from example_customers where ((plan = $1) and (id = any($2))) order by id")
   assert_eq(filtered(None, [1]).text(), "select id from example_customers where ((id = any($1))) order by id")

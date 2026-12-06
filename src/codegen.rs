@@ -87,8 +87,30 @@ pub const HDR_RC: u32 = 4;
 /// of size `8 * k` is at `FREE_LISTS + 4 * k` (k = 1..=128). Slot 0 heads
 /// the list of larger objects, which is searched first-fit.
 const FREE_LISTS: u32 = 8;
-/// In modules with threads: the spin lock that guards the free lists.
+/// In modules with threads: the lock that guards the free lists, which are
+/// shared: slot `k` heads a stack of batches of freed objects of size
+/// `8 * k`. A batch is a list linked through the objects' first words, and
+/// the header of its first object (the count's place) links to the next batch.
 const FREE_LOCK: u32 = 4;
+/// In modules with threads: the head of the list of caches that no thread
+/// uses, linked through their first words. In the free-list slot after
+/// [`SHUTDOWN_CELL`].
+const CACHES: u32 = FREE_LISTS + 4 * 131;
+/// In modules with threads: the global that holds the running thread's cache
+/// of freed objects, or 0 in a thread that is not a task (the one that runs
+/// `main`), which uses the shared lists. A module with threads keeps the end
+/// of its heap in memory, so the global [`HEAP_PTR`] is free for this.
+///
+/// A cache has 16 bytes for each size `8 * k`, at `16 * k`: `[0]` a list of
+/// freed objects, `[4]` how many, `[8]` a spare batch. Allocating pops the
+/// list and freeing pushes, with no lock and no atomic instruction. Only a
+/// full list ([`BATCH`] objects) or an empty one goes to the shared lists,
+/// a batch at a time.
+const CACHE: u32 = HEAP_PTR;
+const CACHE_SIZE: i32 = 16 * 129;
+const CACHE_COUNT: u32 = 4;
+const CACHE_SPARE: u32 = 8;
+const BATCH: i32 = 32;
 const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
 const STATIC_START: u32 = FREE_LISTS + 4 * 132;
@@ -909,7 +931,11 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
         let ptr = add_type(&mut types, &[Types::BOOL], Types::UNIT);
         let dup = add_type(&mut types, &[Types::BOOL], Types::BOOL);
         functions.function(ptr);
-        codes.function(&free_function(threaded));
+        codes.function(&if threaded {
+            shared_free_function()
+        } else {
+            free_function()
+        });
         functions.function(dup);
         codes.function(&dup_function(threaded));
         // One copy of the type table for all drop functions: they may intern
@@ -1066,7 +1092,7 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             mutable: true,
             shared: false,
         },
-        &ConstExpr::i32_const(strings.heap_start),
+        &ConstExpr::i32_const(if threaded { 0 } else { strings.heap_start }),
     );
     globals.global(
         GlobalType {
@@ -1323,6 +1349,7 @@ fn shared_alloc_function(heap_start: i32) -> Function {
     let ([size], mut l) = Locals::params();
     let object = l.i32();
     let end = l.i32(); // the size with the header, then the new end
+    let cell = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
     // size = max(8, (size + 7) & ~7)
@@ -1338,7 +1365,7 @@ fn shared_alloc_function(heap_start: i32) -> Function {
         .i32_gt_u()
         .select()
         .local_set(size);
-    pop_free_list(&mut s, true, size, object, end);
+    pop_shared(&mut s, size, object, end, cell);
     s.local_get(size)
         .i32_const(HEADER as i32)
         .i32_add()
@@ -1883,12 +1910,8 @@ fn collect_spawns(e: &TExpr, out: &mut Vec<usize>) {
 /// returns it from the enclosing function. Locals `object` and `cell` are
 /// scratch. The object still holds what the freed one held: the code that
 /// allocates writes every field it will read, or fills the object with
-/// zeros first (tasks and channels, whose states and counters start at 0). With `lock`, the lists are shared between threads and guarded by
-/// a spin lock.
-fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, cell: u32) {
-    if lock {
-        spin_lock(s);
-    }
+/// zeros first (tasks and channels, whose states and counters start at 0).
+fn pop_free_list(s: &mut InstructionSink<'_>, size: u32, object: u32, cell: u32) {
     s.local_get(size).i32_const(SMALL_MAX).i32_le_u();
     s.if_(BlockType::Empty);
     {
@@ -1906,75 +1929,246 @@ fn pop_free_list(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32
             .local_get(object)
             .i32_load(mem(0, 2))
             .i32_store(mem(0, 2));
-        s.local_get(object)
-            .i32_const(HEADER as i32)
-            .i32_sub()
-            .i32_const(1)
-            .i32_store(mem(HDR_RC, 2));
-        if lock {
-            unlock(s);
-        }
+        set_count(s, object, &|s| {
+            s.i32_const(1);
+        });
         s.local_get(object).return_();
         s.end();
     }
     s.else_();
-    {
-        // First fit in the list of large objects. `cell` is the cell that
-        // links to `object`: the list head, or the previous object.
-        s.i32_const(FREE_LISTS as i32).local_set(cell);
-        s.block(BlockType::Empty).loop_(BlockType::Empty);
-        s.local_get(cell)
-            .i32_load(mem(0, 2))
-            .local_tee(object)
-            .i32_eqz()
-            .br_if(1);
-        s.local_get(object)
-            .i32_const(HEADER as i32)
-            .i32_sub()
-            .i32_load(mem(HDR_SIZE, 2))
-            .local_get(size)
-            .i32_ge_u();
-        s.if_(BlockType::Empty);
-        s.local_get(cell)
-            .local_get(object)
-            .i32_load(mem(0, 2))
-            .i32_store(mem(0, 2));
-        s.local_get(object)
-            .i32_const(HEADER as i32)
-            .i32_sub()
-            .i32_const(1)
-            .i32_store(mem(HDR_RC, 2));
-        if lock {
-            unlock(s);
-        }
-        s.local_get(object).return_();
-        s.end();
-        s.local_get(object).local_set(cell);
-        s.br(0).end().end();
-    }
+    first_fit(s, false, size, object, cell);
     s.end();
+}
+
+/// Stores what `value` pushes in the header of the object in local `object`,
+/// where its count is.
+fn set_count(s: &mut InstructionSink<'_>, object: u32, value: &dyn Fn(&mut InstructionSink<'_>)) {
+    s.local_get(object).i32_const(HEADER as i32).i32_sub();
+    value(s);
+    s.i32_store(mem(HDR_RC, 2));
+}
+
+/// Pushes the word in the header of the object in local `object`, where its
+/// count is: for the first object of a batch, the next batch.
+fn get_count(s: &mut InstructionSink<'_>, object: u32) {
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_RC, 2));
+}
+
+/// Takes the first object of at least the size in local `size` from the list
+/// of large objects and returns it from the enclosing function. `cell` is
+/// the cell that links to `object`: the list head, or the previous object.
+/// With `lock`, the list is shared between threads.
+fn first_fit(s: &mut InstructionSink<'_>, lock: bool, size: u32, object: u32, cell: u32) {
+    if lock {
+        spin_lock(s);
+    }
+    s.i32_const(FREE_LISTS as i32).local_set(cell);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(cell)
+        .i32_load(mem(0, 2))
+        .local_tee(object)
+        .i32_eqz()
+        .br_if(1);
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_SIZE, 2))
+        .local_get(size)
+        .i32_ge_u();
+    s.if_(BlockType::Empty);
+    s.local_get(cell)
+        .local_get(object)
+        .i32_load(mem(0, 2))
+        .i32_store(mem(0, 2));
+    set_count(s, object, &|s| {
+        s.i32_const(1);
+    });
+    if lock {
+        unlock(s);
+    }
+    s.local_get(object).return_();
+    s.end();
+    s.local_get(object).local_set(cell);
+    s.br(0).end().end();
     if lock {
         unlock(s);
     }
 }
 
-/// Takes the allocator lock at [`FREE_LOCK`]. It is held only inside the
-/// allocator, which never blocks or yields, so the wait is short (and under
-/// the deterministic scheduler, never happens).
+/// Pushes the address of the shared list for the size in local `size`.
+fn shared_list(s: &mut InstructionSink<'_>, size: u32) {
+    s.local_get(size)
+        .i32_const(1)
+        .i32_shr_u()
+        .i32_const(FREE_LISTS as i32)
+        .i32_add();
+}
+
+/// In a module with threads: pops a free object of the size in local `size`
+/// (already rounded) and returns it from the enclosing function, or falls
+/// through if there is none. A task takes it from its cache, which it fills
+/// a batch at a time from the shared lists; the thread that is not a task
+/// takes one object from the shared lists. Locals `object`, `next` and
+/// `cell` are scratch.
+fn pop_shared(s: &mut InstructionSink<'_>, size: u32, object: u32, next: u32, cell: u32) {
+    s.local_get(size).i32_const(SMALL_MAX).i32_le_u();
+    s.if_(BlockType::Empty);
+    s.global_get(CACHE);
+    s.if_(BlockType::Empty);
+    {
+        // cell = the cache's 16 bytes for this size
+        s.global_get(CACHE)
+            .local_get(size)
+            .i32_const(1)
+            .i32_shl()
+            .i32_add()
+            .local_set(cell);
+        s.block(BlockType::Empty); // left with nothing to pop
+        s.block(BlockType::Empty); // left with the list's first object
+        s.local_get(cell)
+            .i32_load(mem(0, 2))
+            .local_tee(object)
+            .br_if(0);
+        // The list is empty: the spare batch becomes the list.
+        s.local_get(cell)
+            .i32_load(mem(CACHE_SPARE, 2))
+            .local_tee(object);
+        s.if_(BlockType::Empty);
+        s.local_get(cell)
+            .i32_const(0)
+            .i32_store(mem(CACHE_SPARE, 2));
+        s.local_get(cell)
+            .i32_const(BATCH)
+            .i32_store(mem(CACHE_COUNT, 2));
+        s.br(1);
+        s.end();
+        // No spare either: a batch from the shared list.
+        spin_lock(s);
+        shared_list(s, size);
+        s.i32_load(mem(0, 2)).local_tee(object);
+        s.if_(BlockType::Empty);
+        shared_list(s, size);
+        get_count(s, object);
+        s.i32_store(mem(0, 2));
+        unlock(s);
+        s.local_get(cell)
+            .i32_const(BATCH)
+            .i32_store(mem(CACHE_COUNT, 2));
+        s.br(1);
+        s.end();
+        unlock(s);
+        s.br(1);
+        s.end();
+        // Pop `object`.
+        s.local_get(cell)
+            .local_get(object)
+            .i32_load(mem(0, 2))
+            .i32_store(mem(0, 2));
+        s.local_get(cell)
+            .local_get(cell)
+            .i32_load(mem(CACHE_COUNT, 2))
+            .i32_const(1)
+            .i32_sub()
+            .i32_store(mem(CACHE_COUNT, 2));
+        set_count(s, object, &|s| {
+            s.i32_const(1);
+        });
+        s.local_get(object).return_();
+        s.end();
+    }
+    s.else_();
+    {
+        // One object from the first batch of the shared list. If the batch
+        // has more, the next object becomes its first and takes over the
+        // link to the next batch.
+        spin_lock(s);
+        shared_list(s, size);
+        s.local_tee(cell).i32_load(mem(0, 2)).local_tee(object);
+        s.if_(BlockType::Empty);
+        s.local_get(object).i32_load(mem(0, 2)).local_tee(next);
+        s.if_(BlockType::Empty);
+        set_count(s, next, &|s| get_count(s, object));
+        s.local_get(cell).local_get(next).i32_store(mem(0, 2));
+        s.else_();
+        s.local_get(cell);
+        get_count(s, object);
+        s.i32_store(mem(0, 2));
+        s.end();
+        set_count(s, object, &|s| {
+            s.i32_const(1);
+        });
+        unlock(s);
+        s.local_get(object).return_();
+        s.end();
+        unlock(s);
+    }
+    s.end();
+    s.else_();
+    first_fit(s, true, size, object, cell);
+    s.end();
+}
+
+/// At the end of a thread: leaves its cache, with the freed objects in it,
+/// for a thread that starts later. `cache` is a scratch local.
+fn leave_cache(s: &mut InstructionSink<'_>, cache: u32) {
+    s.global_get(CACHE).local_set(cache);
+    s.i32_const(0).global_set(CACHE);
+    spin_lock(s);
+    s.local_get(cache)
+        .i32_const(CACHES as i32)
+        .i32_load(mem(0, 2))
+        .i32_store(mem(0, 2));
+    s.i32_const(CACHES as i32)
+        .local_get(cache)
+        .i32_store(mem(0, 2));
+    unlock(s);
+}
+
+/// Takes the allocator lock at [`FREE_LOCK`]: 0 when free, 1 when held, 2
+/// when held and a thread may be waiting for it. It is held only inside the
+/// allocator, which never blocks or yields, so it is nearly always free (and
+/// under the deterministic scheduler, always). A thread that finds it held
+/// sleeps instead of spinning: the holder may have been stopped by the host
+/// in the middle, and spinning would burn the time it needs to finish.
 fn spin_lock(s: &mut InstructionSink<'_>) {
-    s.loop_(BlockType::Empty);
+    s.block(BlockType::Empty);
     s.i32_const(FREE_LOCK as i32)
         .i32_const(0)
         .i32_const(1)
         .i32_atomic_rmw_cmpxchg(mem(0, 2))
+        .i32_eqz()
         .br_if(0);
+    s.loop_(BlockType::Empty);
+    s.i32_const(FREE_LOCK as i32)
+        .i32_const(2)
+        .i32_atomic_rmw_xchg(mem(0, 2))
+        .i32_eqz()
+        .br_if(1);
+    s.i32_const(FREE_LOCK as i32)
+        .i32_const(2)
+        .i64_const(-1)
+        .memory_atomic_wait32(mem(0, 2))
+        .drop()
+        .br(0);
+    s.end();
     s.end();
 }
 
 fn unlock(s: &mut InstructionSink<'_>) {
     s.i32_const(FREE_LOCK as i32)
         .i32_const(0)
-        .i32_atomic_store(mem(0, 2));
+        .i32_atomic_rmw_xchg(mem(0, 2))
+        .i32_const(2)
+        .i32_eq();
+    s.if_(BlockType::Empty);
+    s.i32_const(FREE_LOCK as i32)
+        .i32_const(1)
+        .memory_atomic_notify(mem(0, 2))
+        .drop();
+    s.end();
 }
 
 /// Bump allocator: rounds `size` up to 8 bytes, reuses a freed object of that
@@ -1998,7 +2192,7 @@ fn alloc_function() -> Function {
         .i32_gt_u()
         .select()
         .local_set(size);
-    pop_free_list(&mut s, false, size, object, cell);
+    pop_free_list(&mut s, size, object, cell);
     // Bump: object = heap + 8, end = object + size.
     s.global_get(HEAP_PTR)
         .i32_const(HEADER as i32)
@@ -2231,14 +2425,11 @@ fn array_own_function(rc: &RcPlan, atomic: bool) -> Function {
     f
 }
 
-fn free_function(lock: bool) -> Function {
+fn free_function() -> Function {
     let ([object], mut l) = Locals::params();
     let size = l.i32(); // the size, then the list head cell
     let mut f = l.function();
     let mut s = f.instructions();
-    if lock {
-        spin_lock(&mut s);
-    }
     s.local_get(object)
         .i32_const(HEADER as i32)
         .i32_sub()
@@ -2259,9 +2450,106 @@ fn free_function(lock: bool) -> Function {
         .i32_load(mem(0, 2))
         .i32_store(mem(0, 2));
     s.local_get(size).local_get(object).i32_store(mem(0, 2));
-    if lock {
+    s.end();
+    f
+}
+
+/// `ayu.free(object)` in a module with threads. A task pushes the object on
+/// its cache's list for the size, and when the list is a full batch makes it
+/// the spare, giving the spare it had to the shared list. The thread that is
+/// not a task adds the object to the first batch of the shared list.
+fn shared_free_function() -> Function {
+    let ([object], mut l) = Locals::params();
+    let size = l.i32();
+    let cell = l.i32();
+    let other = l.i32(); // the count, then the spare batch or the first batch
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(object)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_SIZE, 2))
+        .local_tee(size)
+        .i32_const(SMALL_MAX)
+        .i32_le_u();
+    s.if_(BlockType::Empty);
+    s.global_get(CACHE);
+    s.if_(BlockType::Empty);
+    {
+        s.global_get(CACHE)
+            .local_get(size)
+            .i32_const(1)
+            .i32_shl()
+            .i32_add()
+            .local_set(cell);
+        s.local_get(object)
+            .local_get(cell)
+            .i32_load(mem(0, 2))
+            .i32_store(mem(0, 2));
+        s.local_get(cell).local_get(object).i32_store(mem(0, 2));
+        s.local_get(cell)
+            .i32_load(mem(CACHE_COUNT, 2))
+            .i32_const(1)
+            .i32_add()
+            .local_tee(other)
+            .i32_const(BATCH)
+            .i32_eq();
+        s.if_(BlockType::Empty);
+        s.local_get(cell)
+            .i32_load(mem(CACHE_SPARE, 2))
+            .local_tee(other);
+        s.if_(BlockType::Empty);
+        spin_lock(&mut s);
+        set_count(&mut s, other, &|s| {
+            shared_list(s, size);
+            s.i32_load(mem(0, 2));
+        });
+        shared_list(&mut s, size);
+        s.local_get(other).i32_store(mem(0, 2));
+        unlock(&mut s);
+        s.end();
+        s.local_get(cell)
+            .local_get(object)
+            .i32_store(mem(CACHE_SPARE, 2));
+        s.local_get(cell).i32_const(0).i32_store(mem(0, 2));
+        s.i32_const(0).local_set(other);
+        s.end();
+        s.local_get(cell)
+            .local_get(other)
+            .i32_store(mem(CACHE_COUNT, 2));
+    }
+    s.else_();
+    {
+        spin_lock(&mut s);
+        shared_list(&mut s, size);
+        s.local_tee(cell).i32_load(mem(0, 2)).local_set(other);
+        s.local_get(object).local_get(other).i32_store(mem(0, 2));
+        // The object is now the first of the batch, and links to the next.
+        s.local_get(other);
+        s.if_(BlockType::Empty);
+        set_count(&mut s, object, &|s| get_count(s, other));
+        s.else_();
+        set_count(&mut s, object, &|s| {
+            s.i32_const(0);
+        });
+        s.end();
+        s.local_get(cell).local_get(object).i32_store(mem(0, 2));
         unlock(&mut s);
     }
+    s.end();
+    s.else_();
+    {
+        spin_lock(&mut s);
+        s.local_get(object)
+            .i32_const(FREE_LISTS as i32)
+            .i32_load(mem(0, 2))
+            .i32_store(mem(0, 2));
+        s.i32_const(FREE_LISTS as i32)
+            .local_get(object)
+            .i32_store(mem(0, 2));
+        unlock(&mut s);
+    }
+    s.end();
     s.end();
     f
 }
@@ -2616,10 +2904,33 @@ impl Ctx<'_> {
     /// `wasi_thread_start(tid, task)`: runs the task's function with its
     /// arguments, stores the result, marks the task done and wakes joiners.
     fn thread_start(&self, funcs: &[TFunc], why: Option<(u32, u32)>) -> Function {
-        let mut f = Function::new([]);
+        let mut f = Function::new([(1, ValType::I32)]);
         let mut s = f.instructions();
         let task = 1;
+        let cache = 2;
         s.local_get(task).global_set(self.me());
+        // The thread's cache of freed objects: one that an ended thread
+        // left, or a new one.
+        spin_lock(&mut s);
+        s.i32_const(CACHES as i32)
+            .i32_load(mem(0, 2))
+            .local_tee(cache);
+        s.if_(BlockType::Empty);
+        s.i32_const(CACHES as i32)
+            .local_get(cache)
+            .i32_load(mem(0, 2))
+            .i32_store(mem(0, 2));
+        unlock(&mut s);
+        s.else_();
+        unlock(&mut s);
+        s.i32_const(CACHE_SIZE)
+            .call(self.alloc_index)
+            .local_tee(cache)
+            .i32_const(0)
+            .i32_const(CACHE_SIZE)
+            .memory_fill(0);
+        s.end();
+        s.local_get(cache).global_set(CACHE);
         if self.deadlines() {
             // The tasks it spawns are cancelled at its deadline too.
             s.local_get(task)
@@ -2663,6 +2974,7 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
+        leave_cache(&mut s, cache);
         s.return_();
         s.end(); // try_table
         s.end(); // block: the task failed
@@ -2682,6 +2994,7 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
+        leave_cache(&mut s, cache);
         s.end();
         f
     }

@@ -82,3 +82,55 @@ test "a list is the items between commas" {
   let db: Result[Database, json.Error] = config.from_prefixed("DB_", [("DB_URL", "db://x"), ("DB_POOL", "4"), ("DB_REPLICAS", "db://a,db://b")])
   assert_eq(db, Ok(Database { url: "db://x", pool: 4, replicas: Some(["db://a", "db://b"]) }))
 }
+
+// Settings in parts: a field that takes a struct reads the variables that
+// start with its name.
+struct Service derives Eq, Show, Json {
+  port: Int
+  db: Database
+  smtp: Option[Smtp]
+}
+
+@json(strict)
+struct Smtp derives Eq, Show, Json {
+  host: String
+  port: Int
+}
+
+// The variables of both.
+fn and(vars: List[(String, String)], more: List[(String, String)]) -> List[(String, String)] =
+  more.fold(vars, fn(all: List[(String, String)], v: (String, String)) -> List[(String, String)] { all.append(v) })
+
+fn why[T](read: Result[T, json.Error]) -> String = match read {
+  Ok(_) => "read"
+  Err(e) => "${e}"
+}
+
+test "a struct in a field reads the variables that start with its name" {
+  let vars = [("PORT", "8080"), ("DB_URL", "db://x"), ("DB_POOL", "4"), ("HOME", "/root")]
+  let read: Result[Service, json.Error] = config.from(vars)
+  assert_eq(read, Ok(Service { port: 8080, db: Database { url: "db://x", pool: 4, replicas: None }, smtp: None }))
+  // An optional part is there when one of its variables is.
+  let mail: Result[Service, json.Error] = config.from(and(vars, [("SMTP_HOST", "mail.example"), ("SMTP_PORT", "25")]))
+  assert_eq(mail.map(fn(s: Service) -> Option[Smtp] { s.smtp }), Ok(Some(Smtp { host: "mail.example", port: 25 })))
+  // An error names the variable, of whichever part.
+  let none: Result[Service, json.Error] = config.from([("PORT", "8080")])
+  assert_eq(why(none), "DB_URL: is not set")
+  let half: Result[Service, json.Error] = config.from(and(vars, [("SMTP_HOST", "mail.example")]))
+  assert_eq(why(half), "SMTP_PORT: is not set")
+  let bad: Result[Service, json.Error] = config.from(and(vars, [("DB_REPLICAS", "a"), ("SMTP_HOST", "m"), ("SMTP_PORT", "smtp")]))
+  assert_eq(why(bad), "SMTP_PORT: expected an Int")
+  // A strict part refuses a variable that starts as it does and is none of its fields.
+  let typo: Result[Service, json.Error] = config.from(and(vars, [("SMTP_HOST", "m"), ("SMTP_PORT", "25"), ("SMTP_PROT", "25")]))
+  assert_eq(why(typo), "SMTP_PROT: not a field of Smtp")
+}
+
+struct Either derives Eq, Show, Json {
+  db_url: Option[String]
+  db: Option[Database]
+}
+
+test "a variable that two fields could mean is an error" {
+  let read: Result[Either, json.Error] = config.from([("DB_URL", "db://x")])
+  assert_eq(why(read), "DB_URL: may be the field `db_url` or `db.url`: name one of them otherwise")
+}

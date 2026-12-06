@@ -2690,6 +2690,10 @@ of an array or an object, only on how deep they nest.
     for a field that takes one: `a, b` is two, and an empty text is none. A field that
     takes text reads the same text as it is. The environment has one text for a name,
     so `std/config` reads it so; a query repeats the name (`?id=1&id=2`), and does not.
+  - `json.from_texts_placed(names, objects, ",")` takes a name as a place in the object:
+    `["db", "url"]` is the field `url` of the object in the field `db`. `objects` are
+    the places that are objects whether or not a name is in them, so that what is
+    missing in one is said by its own path (`db.url`).
   - The error for a name is that of the form that was read furthest:
     `ids[0]: expected an Int, found "x"`, not `ids: expected an array`.
 
@@ -2734,9 +2738,40 @@ pub fn main() with Env, Stdio {
 - **A list is the items between commas**: `hosts: List[String]` reads `HOSTS=a, b` as
   two, and `HOSTS=` as none. The field says so, not the variable: `greeting: String`
   reads `GREETING=hello, world` as it is.
-- **Not yet**: a struct inside a struct (`db: Database` from `DB_URL`), and settings
-  from a file. Until then the settings of a part are read with its prefix:
-  `config.read_prefixed("DB_")` as a `Database`, next to `config.read()` as the rest.
+- **A struct in a field is the variables that start with its name**: with
+  `db: Database`, `DB_URL` is the `url` of the database, and so on inwards.
+
+  ```
+  struct Settings derives FromJson {
+    port: Int               // PORT
+    db: Database            // DB_URL, DB_POOL
+    smtp: Option[Smtp]      // SMTP_HOST, SMTP_PORT: None when neither is set
+  }
+  ```
+
+  - The type says which variable is which field, so nothing is guessed: `derives`
+    writes what a struct is made of (`json.Shape`, below), and `std/config` places each
+    variable by it. `DB_URL` is `db.url` because `db` takes a struct that has `url`;
+    with no such field it is the field `db_url`, or a variable that is not a setting.
+  - An error names the variable of whichever part: `DB_URL: is not set`,
+    `SMTP_PORT: expected an Int`. An optional part with one variable set and another
+    missing is an error, not `None`.
+  - A variable that two fields could mean (`db_url: String` next to `db: Database`
+    with a `url`) is an error that names both: rename one.
+  - A part with `@json(strict)` refuses a variable that starts with its name and is
+    none of its fields (`SMTP_PROT: not a field of Smtp`), without a prefix for the
+    whole.
+  - A struct whose `FromJson` is written by hand does not say what it is made of,
+    and is read as one value. Other languages: Go's envconfig and Spring Boot read
+    `DB_URL` so, knowing the type; .NET, pydantic-settings and Rust's config need
+    `DB__URL`, not knowing it.
+- **What a type is made of** is `json.shape_of(fn(x: Settings) -> () {})`, a
+  `json.Shape`: `Plain`, `Items(shape)`, `Maybe(shape)` or `Fields(fn() -> List[(String,
+  Shape)])` (a function, so that a type that holds itself can say so). It is
+  `FromJson`'s second method, `shape`, which `derives` writes for a struct and which
+  is `Plain` where it is not written; the function given to `shape_of` is not called,
+  and only names the type.
+- **Not yet**: settings from a file.
 
 **`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
 response.

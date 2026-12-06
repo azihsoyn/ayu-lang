@@ -10,6 +10,9 @@
 A functional, verification-oriented programming language that compiles to WebAssembly, with
 Go-style concurrency on Wasm threads.
 
+**[azihsoyn.github.io/ayu-lang](https://azihsoyn.github.io/ayu-lang/)**: the documentation, a tour
+of the language, and a playground that runs Ayu in the browser.
+
 Built for enterprise SaaS: API contracts, settings, secrets and personal data are types, so
 the mistakes that reach production logs and customers are compile errors.
 

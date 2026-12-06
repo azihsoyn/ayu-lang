@@ -1,6 +1,8 @@
 //! The parts of the compiler written in Ayu (`selfhost/`) against the Rust
 //! ones they stand for: the same input must give the same output.
 
+mod deep;
+
 use ayu::ast::*;
 use ayu::error::Span;
 use ayu::lexer::{Tok, lex};
@@ -1050,6 +1052,32 @@ fn parser_agrees_on_edge_cases() {
     let diffs = with_case_files("parser", &cases, |files| {
         differences("parser", rust_tree, files)
     });
+    assert!(diffs.is_empty(), "{}", diffs.join("\n"));
+}
+
+/// Source as deep as the parser's limits allow, and one level deeper: both
+/// parsers stop at the same place with the same error, and the one in Ayu,
+/// run as WebAssembly, does not run out of stack below the limits.
+#[test]
+fn parser_agrees_on_deep_nesting() {
+    let mut cases = Vec::new();
+    for (_, make, deepest) in deep::CASES {
+        cases.push(make(*deepest));
+        cases.push(make(deepest + 1));
+    }
+    // The Rust parser and `rust_tree` recurse as deep as the source nests:
+    // more than a test thread's stack holds in a debug build.
+    let diffs = std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            let cases: Vec<&str> = cases.iter().map(String::as_str).collect();
+            with_case_files("deep", &cases, |files| {
+                differences("parser", rust_tree, files)
+            })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
     assert!(diffs.is_empty(), "{}", diffs.join("\n"));
 }
 

@@ -25,10 +25,118 @@ pub const OPAQUE_ATTR: &str = " opaque";
 /// `private name: T`, a field hidden outside its package, kept the same way.
 pub const PRIVATE_ATTR: &str = " private";
 
+/// How deeply the source may nest (SPEC §3): brackets, blocks, types,
+/// patterns and prefix operators, each level one. The parser and every stage
+/// after it walk the tree by recursion, so this keeps them within their stack.
+pub const MAX_NESTING: usize = 128;
+
+/// How deep one expression's tree may grow where the source does not nest:
+/// each binary operator, call or field after a value, `|>`, list element and
+/// `else if` of a chain is a level of the tree (SPEC §3).
+pub const MAX_HEIGHT: usize = 256;
+
+/// The error past [`MAX_NESTING`].
+fn too_deep(span: Span) -> CompileError {
+    CompileError::new(
+        span,
+        format!(
+            "nested too deeply: more than {MAX_NESTING} levels of `(`, `[`, `{{`, types or patterns; split it into named parts"
+        ),
+    )
+}
+
+/// The error past [`MAX_HEIGHT`].
+fn too_tall(span: Span) -> CompileError {
+    CompileError::new(
+        span,
+        format!(
+            "expression nested too deeply: more than {MAX_HEIGHT} levels, counting each operator, call, list element and `else if` of a chain as one; split it into named parts"
+        ),
+    )
+}
+
+/// How many expressions deep `e` is, 1 for one with none inside; blocks and
+/// arms add no level. A chain checks its height with it ([`Parser::link`]).
+fn height(e: &Expr) -> usize {
+    fn all<'a>(es: impl IntoIterator<Item = &'a Expr>) -> usize {
+        es.into_iter().map(height).max().unwrap_or(0)
+    }
+    let block = block_height;
+    1 + match &e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Unit
+        | ExprKind::Var(_)
+        | ExprKind::Hole(_)
+        | ExprKind::Break
+        | ExprKind::Continue
+        | ExprKind::Str(_) => 0,
+        ExprKind::Ctor(_, args)
+        | ExprKind::Call(_, args)
+        | ExprKind::Spawn(_, args)
+        | ExprKind::Template(args)
+        | ExprKind::TemplateLit(_, args) => all(args),
+        ExprKind::StructLit(_, fields) => all(fields.iter().map(|(_, v, _)| v)),
+        ExprKind::Field(e, _)
+        | ExprKind::Unary(_, e)
+        | ExprKind::Try(e)
+        | ExprKind::Measure(e)
+        | ExprKind::Assign(_, e)
+        | ExprKind::Labelled(_, e)
+        | ExprKind::Lambda { body: e, .. } => height(e),
+        ExprKind::Apply(e, args) | ExprKind::Method(e, _, args) => height(e).max(all(args)),
+        ExprKind::Binary(_, a, b) => height(a).max(height(b)),
+        ExprKind::Block(b) => block(b),
+        ExprKind::If(c, then, els) => height(c).max(block(then)).max(all(els.as_deref())),
+        ExprKind::Match(s, arms) => arms
+            .iter()
+            .map(|a| height(&a.body).max(all(&a.guard)))
+            .fold(height(s), usize::max),
+        ExprKind::While(c, contracts, body) => height(c)
+            .max(all(contracts.iter().map(|k| &k.expr)))
+            .max(block(body)),
+        ExprKind::For(_, iter, body) => height(iter).max(block(body)),
+        ExprKind::Return(v) => all(v.as_deref()),
+        ExprKind::Select {
+            arms,
+            default,
+            cancelled,
+        } => arms
+            .iter()
+            .map(|a| height(&a.chan).max(height(&a.body)))
+            .fold(all(default.as_deref()), usize::max)
+            .max(all(cancelled.as_deref())),
+        ExprKind::School(body, deadline) => height(body).max(all(deadline.as_deref())),
+    }
+}
+
+/// The [`height`] of the tallest expression in `b`.
+fn block_height(b: &Block) -> usize {
+    let stmts = b.stmts.iter().map(|s| match s {
+        Stmt::Let { value, .. } => value,
+        Stmt::Expr(e) => e,
+    });
+    stmts
+        .chain(b.tail.as_deref())
+        .map(height)
+        .max()
+        .unwrap_or(0)
+}
+
 /// `body` with the parameters written as patterns matched, first first:
 /// `fn f((a, b): (Int, Int)) = a + b` is `fn f(p: (Int, Int)) = match p { (a, b) => a + b }`.
-fn match_params(body: Expr, patterns: Vec<(String, Pattern)>) -> Expr {
-    patterns.into_iter().rev().fold(body, |body, (name, pat)| {
+/// Each is a level of the tree, as a link of a chain is.
+fn match_params(body: Expr, patterns: Vec<(String, Pattern)>) -> PResult<Expr> {
+    if !patterns.is_empty() {
+        let tall = height(&body);
+        if tall + patterns.len() > MAX_HEIGHT {
+            let past = MAX_HEIGHT.saturating_sub(tall);
+            return Err(too_tall(patterns[past].1.span));
+        }
+    }
+    Ok(patterns.into_iter().rev().fold(body, |body, (name, pat)| {
         // At the parameter, which an error about the match is about.
         let span = pat.span;
         let arm = Arm {
@@ -45,7 +153,7 @@ fn match_params(body: Expr, patterns: Vec<(String, Pattern)>) -> Expr {
             kind: ExprKind::Match(Box::new(scrutinee), vec![arm]),
             span,
         }
-    })
+    }))
 }
 
 pub fn parse(tokens: Vec<Token>, src: &str) -> PResult<Program> {
@@ -61,6 +169,7 @@ pub fn parse_written(tokens: Vec<Token>, src: &str, name: &str, path: &str) -> P
         tokens,
         pos: 0,
         no_struct: false,
+        depth: 0,
         packages: HashMap::from([(name.to_string(), path.to_string())]),
         // Code the compiler writes is its own version's.
         lang: crate::lang_version::CURRENT,
@@ -98,6 +207,7 @@ pub fn parse_versioned(
         tokens,
         pos: 0,
         no_struct: false,
+        depth: 0,
         packages: HashMap::new(),
         lang,
     };
@@ -189,6 +299,8 @@ struct Parser<'s> {
     /// Set while parsing `if`/`while` conditions and `match` scrutinees, where
     /// `Name {` must start the body, not a struct literal (same rule as Rust).
     no_struct: bool,
+    /// How many productions that nest are open: at most [`MAX_NESTING`].
+    depth: usize,
     /// Imported packages: the name the file uses -> the import path. Names
     /// from a package are written `name.item` and kept as `path.item`.
     packages: HashMap<String, String>,
@@ -278,6 +390,35 @@ impl Parser<'_> {
             tok => describe(tok),
         };
         CompileError::new(self.span(), format!("expected {what}, found {found}"))
+    }
+
+    /// Parses with `f` one level deeper, or refuses past [`MAX_NESTING`].
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
+        if self.depth == MAX_NESTING {
+            return Err(too_deep(self.span()));
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+
+    /// One more link at `at` of a chain whose value so far is `last`, with
+    /// `parts` beside it: the chain's height, which `tall` keeps (measured
+    /// at the first link), grows by one, past [`MAX_HEIGHT`] an error.
+    fn link<'a>(
+        tall: &mut Option<usize>,
+        last: &Expr,
+        parts: impl IntoIterator<Item = &'a Expr>,
+        at: Span,
+    ) -> PResult<()> {
+        let below = tall.unwrap_or_else(|| height(last));
+        let h = parts.into_iter().map(height).fold(below, usize::max) + 1;
+        if h > MAX_HEIGHT {
+            return Err(too_tall(at));
+        }
+        *tall = Some(h);
+        Ok(())
     }
 
     fn lower(&mut self, what: &str) -> PResult<(String, Span)> {
@@ -405,6 +546,10 @@ impl Parser<'_> {
     }
 
     fn ty(&mut self) -> PResult<TypeExpr> {
+        self.nested(Self::type_expr)
+    }
+
+    fn type_expr(&mut self) -> PResult<TypeExpr> {
         let span = self.span();
         if self.eat(&Tok::LParen) {
             if self.eat(&Tok::RParen) {
@@ -1434,7 +1579,7 @@ impl Parser<'_> {
                 kind: ExprKind::Block(block),
             }
         };
-        let body = match_params(body, patterns);
+        let body = match_params(body, patterns)?;
         Ok(FnDecl {
             package: String::new(),
             prelude: false,
@@ -1485,7 +1630,7 @@ impl Parser<'_> {
                 if !matches!(self.peek(), Tok::Semi | Tok::RBrace) {
                     return Err(self.unexpected("a new line or ';'"));
                 }
-                let rest = self.block_rest(let_span)?;
+                let rest = self.nested(|p| p.block_rest(let_span))?;
                 let body = Expr {
                     kind: ExprKind::Block(rest),
                     span: let_span,
@@ -1563,7 +1708,7 @@ impl Parser<'_> {
         let start = self.tokens[self.pos].start;
         // Not `expr`: in `requires x = x`, the `=` starts the body.
         let saved = std::mem::replace(&mut self.no_struct, true);
-        let expr = self.pipe();
+        let expr = self.nested(Self::pipe);
         self.no_struct = saved;
         let expr = expr?;
         let end = self.tokens[self.pos - 1].end;
@@ -1579,6 +1724,10 @@ impl Parser<'_> {
     // ---------------------------------------------------------- expressions
 
     fn expr(&mut self) -> PResult<Expr> {
+        self.nested(Self::expr_here)
+    }
+
+    fn expr_here(&mut self) -> PResult<Expr> {
         // Assignment: `name = expr`
         if let (Tok::Lower(name), Tok::Assign) = (self.peek().clone(), self.peek_at(1)) {
             let span = self.bump().span;
@@ -1597,9 +1746,11 @@ impl Parser<'_> {
     /// The lowest precedence: `a + b |> f` is `f(a + b)`.
     fn pipe(&mut self) -> PResult<Expr> {
         let mut lhs = self.range()?;
+        let mut tall = None;
         while self.peek() == &Tok::Pipe {
-            self.bump();
+            let at = self.bump().span;
             let rhs = self.binary(0)?;
+            Self::link(&mut tall, &lhs, [&rhs], at)?;
             let span = rhs.span;
             let first = |args: Vec<Expr>, lhs: Expr| -> Vec<Expr> {
                 std::iter::once(lhs).chain(args).collect()
@@ -1658,12 +1809,14 @@ impl Parser<'_> {
     /// Precedence climbing. Higher level binds tighter.
     fn binary(&mut self, min_level: u8) -> PResult<Expr> {
         let mut lhs = self.unary()?;
+        let mut tall = None;
         while let Some((op, level)) = binop(self.peek()) {
             if level < min_level {
                 break;
             }
             let span = self.bump().span;
             let rhs = self.binary(level + 1)?;
+            Self::link(&mut tall, &lhs, [&rhs], span)?;
             lhs = Expr {
                 kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
                 span,
@@ -1694,7 +1847,7 @@ impl Parser<'_> {
             _ => return self.postfix(),
         };
         self.bump();
-        let operand = self.unary()?;
+        let operand = self.nested(Self::unary)?;
         Ok(Expr {
             kind: ExprKind::Unary(op, Box::new(operand)),
             span,
@@ -1703,9 +1856,11 @@ impl Parser<'_> {
 
     fn postfix(&mut self) -> PResult<Expr> {
         let mut e = self.primary()?;
+        let mut tall = None;
         while matches!(self.peek(), Tok::Dot | Tok::LParen | Tok::Question) {
             if self.peek() == &Tok::Question {
                 let span = self.bump().span;
+                Self::link(&mut tall, &e, [], span)?;
                 e = Expr {
                     kind: ExprKind::Try(Box::new(e)),
                     span,
@@ -1715,6 +1870,7 @@ impl Parser<'_> {
             if self.peek() == &Tok::LParen {
                 let span = self.span();
                 let args = self.args()?;
+                Self::link(&mut tall, &e, &args, span)?;
                 e = Expr {
                     kind: ExprKind::Apply(Box::new(e), args),
                     span,
@@ -1729,6 +1885,7 @@ impl Parser<'_> {
                 if text.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
                     self.bump();
                     for index in text.split('.') {
+                        Self::link(&mut tall, &e, [], span)?;
                         e = Expr {
                             kind: ExprKind::Field(Box::new(e), index.to_string()),
                             span,
@@ -1740,11 +1897,13 @@ impl Parser<'_> {
             let (field, _) = self.lower("a field or method name")?;
             e = if self.peek() == &Tok::LParen {
                 let args = self.args()?;
+                Self::link(&mut tall, &e, &args, span)?;
                 Expr {
                     kind: ExprKind::Method(Box::new(e), field, args),
                     span,
                 }
             } else {
+                Self::link(&mut tall, &e, [], span)?;
                 Expr {
                     kind: ExprKind::Field(Box::new(e), field),
                     span,
@@ -1881,7 +2040,7 @@ impl Parser<'_> {
                     params,
                     ret,
                     effects,
-                    body: Box::new(match_params(body, patterns)),
+                    body: Box::new(match_params(body, patterns)?),
                 }
             }
             Tok::StrStart(text) => {
@@ -2005,8 +2164,17 @@ impl Parser<'_> {
                 self.bump();
                 let saved = std::mem::replace(&mut self.no_struct, false);
                 let mut items = Vec::new();
+                // The list is `Cons(a, rest)`: each element is a level, below
+                // which the tallest of them stands at most.
+                let mut tallest = 0;
                 while self.peek() != &Tok::RBracket {
-                    items.push(self.expr()?);
+                    let at = self.span();
+                    let item = self.expr()?;
+                    tallest = tallest.max(height(&item));
+                    if tallest + items.len() + 1 > MAX_HEIGHT {
+                        return Err(too_tall(at));
+                    }
+                    items.push(item);
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
@@ -2128,33 +2296,58 @@ impl Parser<'_> {
         Ok(ExprKind::StructLit(name, fields))
     }
 
+    /// `if a { .. } else if b { .. } else { .. }`, read in a loop: a chain of
+    /// `else if` takes no more of the parser's stack than one `if` does.
     fn if_expr(&mut self) -> PResult<Expr> {
-        let span = self.expect(Tok::If, "'if'")?;
-        let cond = self.expr_no_struct()?;
-        let then = self.block()?;
-        let els = if self.peek() == &Tok::Else {
-            self.bump();
-            if self.peek() == &Tok::If {
-                Some(Box::new(self.if_expr()?))
-            } else {
+        let mut links = Vec::new();
+        let els = loop {
+            let span = self.expect(Tok::If, "'if'")?;
+            let cond = self.expr_no_struct()?;
+            let then = self.block()?;
+            links.push((span, cond, then));
+            if self.peek() == &Tok::Else {
+                self.bump();
+                if self.peek() == &Tok::If {
+                    continue;
+                }
                 let b = self.block()?;
-                Some(Box::new(Expr {
+                break Some(Box::new(Expr {
                     span: b.span,
                     kind: ExprKind::Block(b),
-                }))
+                }));
+            } else if self.peek() == &Tok::Semi && self.peek_at(1) == &Tok::Else {
+                return Err(CompileError::new(
+                    self.tokens[self.pos + 1].span,
+                    "`else` must be on the same line as the closing `}` of the `if` block",
+                ));
+            } else {
+                break None;
             }
-        } else if self.peek() == &Tok::Semi && self.peek_at(1) == &Tok::Else {
-            return Err(CompileError::new(
-                self.tokens[self.pos + 1].span,
-                "`else` must be on the same line as the closing `}` of the `if` block",
-            ));
-        } else {
-            None
         };
-        Ok(Expr {
-            kind: ExprKind::If(Box::new(cond), then, els),
-            span,
-        })
+        // Each `else if` is an `if` in the one before: a level of the tree,
+        // below which the tallest of their parts stands at most.
+        if links.len() > 1 {
+            let mut tallest = 0;
+            for (n, (span, cond, then)) in links.iter().enumerate() {
+                tallest = tallest.max(height(cond)).max(block_height(then));
+                if tallest + n + 1 > MAX_HEIGHT {
+                    return Err(too_tall(*span));
+                }
+            }
+            if let Some(e) = &els
+                && tallest.max(height(e)) + links.len() > MAX_HEIGHT
+            {
+                return Err(too_tall(e.span));
+            }
+        }
+        let mut els = els;
+        for (span, cond, then) in links.into_iter().rev() {
+            els = Some(Box::new(Expr {
+                kind: ExprKind::If(Box::new(cond), then, els),
+                span,
+            }));
+        }
+        Ok(*els.expect("an `if` has a link"))
     }
 
     /// The arguments of `school(deadline_ms: ms) { ... }`, at the `(`: the
@@ -2291,6 +2484,10 @@ impl Parser<'_> {
     }
 
     fn pattern(&mut self) -> PResult<Pattern> {
+        self.nested(Self::pattern_here)
+    }
+
+    fn pattern_here(&mut self) -> PResult<Pattern> {
         let span = self.span();
         let kind = match self.peek().clone() {
             Tok::Underscore => {

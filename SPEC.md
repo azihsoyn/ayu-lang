@@ -2021,7 +2021,9 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 
 Generating WIT bindings is a natural fit for AI-friendly interop, but components do not
 support threads yet. This is revisited once shared-everything-threads lands in the
-component model.
+component model. Plugins written in Ayu (§10.7) do not wait for it: they are core
+modules with an interface of Ayu's own, and components are the later step for plugins in
+other languages.
 
 ### 10.6 Full-stack apps *(planned)*
 
@@ -2234,6 +2236,368 @@ What it gives beyond types that agree:
   - Later: running both sides in the site's playground, the server as a function call in
     the page.
 
+### 10.7 Plugins at run time *(planned)*
+
+Part of an application can be built and shipped as a separate Wasm module, a **plugin**,
+and loaded by the running program. The interface is an ordinary trait, and the boundary
+checks what the type checker cannot see across it: that the module implements that trait
+at a version the program accepts, that it touches only what it was granted, that it stays
+within its budget, and, for a plugin the program does not trust, that it keeps the
+trait's contracts. Nothing here is implemented; this section fixes the design of a first
+version and the steps after it.
+
+```
+// package github.com/example/search-api: the interface, shared by both sides
+pub struct Doc { id: Int, title: String, score: Float }
+
+pub trait SearchEngine {
+  fn search(self, q: String, limit: Int) -> List[Doc] with Db
+    requires limit > 0
+    ensures result.len() <= limit
+}
+```
+
+```
+// the plugin, its own package and its own build: ayu build --plugin -o fts.wasm
+import "github.com/example/search-api" as api
+
+struct Fts { table: String }
+
+impl api.SearchEngine for Fts {
+  fn search(self, q: String, limit: Int) -> List[api.Doc] with Db = ...
+}
+
+@plugin(api.SearchEngine)
+pub fn start() -> Fts = Fts { table: "docs" }
+```
+
+```
+// the program that loads it
+import "std/plugin"
+import "github.com/example/search-api" as api
+
+fn find(fts: Plugin[api.SearchEngine], q: String) -> List[api.Doc] with Db, Plugin =
+  match fts.search(q, 10) {              // Result[List[api.Doc], plugin.CallError]
+    Ok(docs) => docs,
+    Err(_) => [],                        // a failed call is a value: fall back
+  }
+
+pub fn main() with Fs, Db, Plugin, Stdio {
+  let q = "wasm"
+  let limits = plugin.limits().memory_mb(64).timeout_ms(200)
+  match plugin.load[api.SearchEngine]("plugins/fts.wasm", [plugin.Db], limits) {
+    Ok(fts) => print("${find(fts, q).len()} found"),
+    Err(e) => print("search plugin not loaded: ${e}"),
+  }
+}
+```
+
+**Decisions**, each with the reason for it:
+
+1. **The interface is a trait; a plugin says so with one attribute.**
+   - An interface is a `pub` trait whose methods all take `self`. It lives in a package
+     that both sides import, usually a module of its own, so that its version is a tag
+     (§13.2). No new declaration: a trait already says what must be implemented, and
+     `ayu compat` (§16, "Compatibility of versions, proved") compares a package's
+     versions.
+   - A plugin package marks one function `@plugin(Trait)`: it takes no parameters and
+     returns a value of a type that implements the trait. That value is the plugin's
+     `self`, made once per instance, and it may declare capabilities like any function.
+     `ayu build --plugin` builds the package into a plugin module, and is an error
+     without exactly one `@plugin` function. The attribute rather than a flag
+     (`--plugin <trait>`), because the source then says what it is, and `ayu caps` and
+     `lint` see it.
+   - The first version takes traits without type parameters. A generic trait given its
+     arguments (`Plugin[Store[Doc]]`) comes later.
+   - **What crosses.** The two sides have separate linear memories, so every value is
+     copied: encoded by the sender in a binary form the compiler generates for the
+     interface's types (as `derives Json` generates JSON), and decoded and validated by
+     the receiver. A type crosses if it is `Int`, `Float`, `Bool`, `Char`, `String`,
+     `Bytes`, `()`, or a tuple, `List`, `Array`, `Map`, `Option`, `Result`, `Secret`,
+     `PII`, struct or enum of types that cross, and is declared in the interface's
+     package, the prelude or `std`. Nothing else does: no function types (a closure is
+     code and an environment in the sender's memory), no `Chan`, `Task`, `Mutex`,
+     `Atomic` or `Ptr` (they are addresses in one memory, and the other side has no
+     threads in that memory), and no `Plugin`. The compiler rejects an interface whose
+     signature names one, at the trait, before anything is built.
+   - **Linear values cross by moving.** Passing a linear value is already a use (§4), so
+     the sender cannot touch it after the call, and the receiver gets the only copy:
+     an argument moves to the plugin, a result to the caller. This holds for linear
+     types made of data. A linear type that stands for something the host holds (a
+     connection, a transaction of `std/db`) does not cross in the first version: its
+     handle means something only in the instance whose imports made it. *(later)* The
+     host moves such a handle from one instance's table to the other's, as the
+     component model's owned resources do.
+
+2. **Loading is a function that gives a typed error, and checks before it runs anything.**
+   - `plugin.load[I](path, grant, limits) -> Result[Plugin[I], plugin.Error]`.
+     `plugin.load_bytes[I](bytes, grant, limits)` does the same with the module in hand.
+     These are the only places a trait stands where a type goes; Ayu has no trait
+     objects (§4), and `Plugin[I]` is not one: its methods are the trait's, each giving
+     `Result[R, plugin.CallError]` instead of `R`, because a call across the boundary
+     can fail in ways the trait's own signature does not say. It does not implement `I`;
+     an adapter that does, deciding what a failed call means, is ordinary code.
+   - Before instantiating, `load` checks, in order: that the bytes are a Wasm module
+     (`Invalid`); its `ayu:plugin` custom section, which names the interface's module
+     path, trait, version and digest (`NotAPlugin`, `WrongInterface`); that the version
+     is one the program accepts (decision 7, `Incompatible`); the module's SHA-256
+     against a digest the program pinned, if it pinned one (`Digest`); and every import
+     against the grant (decision 3, `NotGranted`, naming the import and the capability
+     it needs). Then it instantiates and calls the `@plugin` function; a failure there
+     is `Start(CallError)`.
+   - The custom section is metadata from a module that may not be trusted, so it decides
+     only how early and how clearly a wrong module is refused. Safety does not rest on
+     it: imports are enforced by linking (decision 3), and every value that comes back
+     is validated as it is decoded, so a module that lies about its interface fails a
+     call with `Malformed`, not with memory corruption.
+   - `plugin.CallError`: `Trapped(String)` (a Wasm trap, with wasmtime's message),
+     `Failed(String)` (a failure of Ayu code in the plugin: a `panic`, a broken
+     `requires` of its own, with the site's text), `Contract(String)` (the result broke
+     the trait's `ensures`, decision 6), `Capability(String)` (a host call outside what
+     this method may do), `OutOfFuel`, `Timeout`, `OutOfMemory`, `TooManyCalls`,
+     `Malformed(String)` (a result that does not decode as the type), and `Cancelled`.
+   - **A plugin's failure is the caller's value, never the caller's crash.** The plugin
+     runs in a store of its own (decision 4), and a trap in it unwinds to the host's
+     call into wasmtime, where it becomes `Err`. The program's own threads, memory and
+     tasks are untouched. An instance that trapped or was interrupted is dropped and
+     replaced by a new one for the next call: its memory may be half updated, and
+     wasmtime's fuel count is not exact after a trap.
+
+3. **Capabilities: denied unless granted, and enforced by linking.**
+   - Loading and calling plugins is a capability of its own, `Plugin`, whose imports are
+     `ayu:plugin` (to be added to §6.1's table), so that the import section stays an
+     exact list of what a program can do, `ayu caps` shows the functions that load or
+     call plugins, and a dependency's budget (§13.2) can leave it out.
+   - `grant` is a list of `plugin.Cap` values (`plugin.Db`, `plugin.Net`, ...), empty by
+     default. Each must be a capability that some method of the trait declares; the
+     trait is the most a plugin can be given, and the grant may give less.
+   - **The host holds what it grants.** `load` needs, after `with`, every capability
+     the trait declares, as well as `Plugin` (and `Fs` to read a path). A call
+     `p.search(q, 10)` needs `Plugin` and what `search` declares, checked like any call.
+     So the authority a plugin can exercise is always authority its caller visibly has,
+     and `restrict Net { p.search(q, 10) }` works as it does for in-process code
+     (§6.1): it is a type error when `search` declares `Net`. `restrict` is the
+     compile-time form, for code compiled into the program; a grant is the run-time
+     form, for code that was not.
+   - **Enforcement is in what the instance is linked with.** The loader links the
+     plugin's instance with the host functions of the granted capabilities and nothing
+     else, plus `ayu:trace`, which only observes (§12.7). An import of anything else
+     cannot be satisfied, so the module cannot be instantiated; checking the imports
+     first only gives a better error. Nothing the module says about itself is trusted.
+   - **Each call is held to its own method's capabilities.** During a call to `search`,
+     a host function of a granted capability that `search` does not declare fails the
+     call with `Capability`. This keeps the program's types true at run time: a method
+     the trait calls pure does no I/O, even in a plugin granted `Db` for another method.
+   - Not in the first version: `Spawn` (decision 5), `Ffi`, `Env` and `Stdio` (a plugin
+     reports through its results, and logs through `Log` when granted). Custom
+     capabilities (§6.1) have no imports, so nothing at run time can hold a plugin to
+     them; for a plugin that is not trusted they are a matter of trust (decision 6).
+   - *(later)* Narrowed grants, the run-time half of "Narrower capabilities" (§16): `Fs`
+     under a directory, `Net` to some hosts, a database role, enforced in the host
+     functions the instance is linked with.
+   - This is the run-time counterpart of capability budgets (§13.2): a budget limits a
+     dependency built from source, at build time, from its types; a grant limits a
+     module that arrives built, at load time, by its imports.
+
+4. **Isolation and budgets: an instance and a store per plugin instance; wasmtime
+   enforces the machine's limits, the host the rest.**
+   - Plugins get a wasmtime `Engine` of their own, configured with fuel
+     (`Config::consume_fuel`) and epoch interruption (`Config::epoch_interruption`).
+     Fuel instruments all code an engine compiles, so the program's own code, in its
+     own engine, pays nothing for it. Values cross through the host's Rust code, which
+     reads one memory and writes the other, so the two engines never need to share
+     anything.
+   - Each instance has its own `Store`, its own memory and its own limits, and a store
+     is used by one thread at a time (calls take it by `&mut`).
+   - **What wasmtime enforces**, given the store's settings:
+     - memory, with `StoreLimits` (`StoreLimitsBuilder::memory_size`, applied when the
+       memory is created and whenever it grows) and `trap_on_grow_failure(true)`, so
+       running out is a trap the host reports as `OutOfMemory` rather than a failed
+       `memory.grow` the guest might mishandle;
+     - computation, with fuel (`Store::set_fuel` before each call): deterministic, so
+       the same call on the same input always finishes or always runs out, which is
+       what a test and a replay need;
+     - wall-clock time and cancellation, with epoch interruption: a ticker advances the
+       plugin engine's epoch (every 10 ms, to be measured), and the store's
+       `epoch_deadline_callback` checks the call's deadline and its task's
+       cancellation at each tick, interrupting the call or letting it go on
+       (`UpdateDeadline::Interrupt` or `Continue`). A callback, not a lowered deadline,
+       because lowering the deadline does not affect Wasm frames already running;
+     - stack depth, with `Config::max_wasm_stack` on the plugin engine.
+   - **What the host enforces**, in its own host functions: the number of host calls per
+     call (`TooManyCalls`), the per-method capability check (decision 3), the size of
+     what is copied each way, and the number of instances.
+   - Defaults are conservative and every limit is set with `plugin.limits()`:
+     `memory_mb`, `fuel`, `timeout_ms`, `host_calls`, `max_copy_kb` and `instances`.
+   - **Long-lived instances, pooled; a fresh instance per call is an option.** By default
+     an instance lives across calls, so the cost of instantiating and of `@plugin`'s
+     setup is paid once. `plugin.limits().fresh()` makes a new instance for each call,
+     so no call can see what an earlier one left behind, at the price of instantiating
+     each time (made cheaper by instantiating from a prepared `InstancePre`, and by
+     wasmtime's pooling allocator; both measured in phase 1). A long-lived instance is
+     also replaced when its memory passes a high-water mark.
+   - **Cancellation.** A call made in a cancelled task gives `Cancelled` without
+     entering the plugin. One that is running when its task is cancelled, or passes the
+     task's deadline (§8.2) or its own `timeout_ms` (whichever is earlier), is
+     interrupted at the next epoch tick and gives `Cancelled` or `Timeout`; the instance
+     is dropped. Host functions the plugin calls (`Db`) already give their own
+     `cancelled` errors (§6.1), so a plugin waiting on the database is stopped there
+     first.
+   - Compiled code is cached by the module's digest, compiled by the host itself.
+     wasmtime's `Module::deserialize` is `unsafe` and trusts its input, so compiled
+     artifacts from anyone else are never accepted.
+
+5. **Threads: a plugin has none of its own; the program's tasks call it, one call per
+   instance at a time.**
+   - A plugin module may not import `wasi.thread-spawn` or a shared memory; `load`
+     refuses one with `NotGranted` for `Spawn`. Each call runs on the caller's thread,
+     synchronously, from start to end.
+   - Concurrency comes from the program: tasks that call the same `Plugin[I]` at once
+     are served by its pool of instances (`instances`, 1 by default), each running one
+     call at a time. A call that finds no free instance waits for one, and that wait
+     gives `Cancelled` in a cancelled task, like every other wait (§8.2).
+   - Why: a single-threaded instance is the simplest model that is safe. Its memory is
+     an ordinary one, which `StoreLimits` limits (a shared memory grows outside the
+     store's limiter in wasmtime, bounded only by the maximum its type declares); a trap
+     ends one call, not a group of threads that would all have to be stopped; and the
+     plugin's code needs no locks, so it can be any Ayu package without `Spawn`. A pool
+     gives parallelism where it is needed, and its size is a limit the host sets.
+   - *(later)* Plugins with threads, once there is a need that a pool does not meet:
+     they would bring shared memories, their own limits, and stopping all of a plugin's
+     threads on a trap (§8.4).
+
+6. **Contracts: proved where the source is known, checked at the boundary where it is
+   not, and trusted only where nothing else is possible, and said which.**
+   - Trait methods take `requires` and `ensures`, as functions do (new: today a trait's
+     methods have none). An `impl` must keep them: it may ask less and promise more, and
+     the verifier proves that of an `impl` it has the source of.
+   - `requires` is the caller's obligation, and the caller is the program, built from
+     source: it is proved, or checked before the call, as for any function (§7.1).
+   - `ensures` is the plugin's promise. How much the program can rely on it depends on
+     how the plugin was loaded:
+
+     | Level | When | What holds |
+     | --- | --- | --- |
+     | Static proof | The plugin is built from source in the program's build, and `load` pins its digest | The verifier proved the `impl` keeps the trait's contracts; the boundary does not check `ensures` again |
+     | Run-time enforcement | Any other plugin, by default | After each call, the result is decoded and the trait's `ensures` checked in the program's own code, before the caller sees it; a broken one is `Contract`. Capabilities and limits (decisions 3, 4) are enforced the same way |
+     | Trust | What neither can reach | Custom capabilities; what a granted capability was used for (which rows a plugin with `Db` wrote); anything the contracts do not state |
+
+   - An interface's contracts may name the arguments and `result` but not `self`, which
+     lives in the plugin's memory. Contracts are pure (§7.1), so the program checks
+     them in its own code, without the plugin's help. `ayu status` (§16) lists each
+     plugin interface's contracts at the level they hold.
+   - **Static proofs only for plugins whose source the build has.** A module that
+     arrives built is just bytes: a proof about some source says nothing about it
+     unless its digest is that source's build. Proof-carrying modules are not planned.
+
+7. **Versions: the interface's version is its module's tag, and `ayu compat` decides,
+   at the program's build time, which versions it accepts.**
+   - The `ayu:plugin` section names the interface module's path, the trait, the version
+     the plugin was built against, and a digest of the trait as it was: its methods'
+     signatures, the types they name, their capabilities and their contracts, in a
+     canonical form.
+   - A plugin implements the trait; the program calls it. So a version of the interface
+     is acceptable when `ayu compat` judges it compatible in that direction: every
+     method the program calls exists, with the same types; the program's `requires`
+     imply the plugin's version's (the program never asks more of a plugin than it was
+     built to accept); the plugin's version's `ensures` imply the program's; and the
+     plugin's version declares no capability the program's does not.
+   - That judgement runs when the program is built, not when a plugin is loaded: the
+     build runs `ayu compat` against each released version of the interface module
+     with the same major version and writes the digests it accepts into the program.
+     `load` then looks the plugin's digest up. No solver runs at load time, and a
+     result of "unknown" is not accepted unless the program's `ayu.toml` lists that
+     version.
+   - *(later)* Adapters between interface versions are ordinary Ayu: an
+     `impl v2.SearchEngine for FromV1` that holds a `Plugin[v1.SearchEngine]`. Versions
+     need no syntax of their own (§16, "Compatibility of versions, proved").
+
+8. **Record and replay, and tracing: a plugin call is a capability call.**
+   - A call goes through `ayu:plugin`, so `ayu run --record` (§12.8) records its result,
+     or its `CallError`, as it records any capability call, and a replay gives the
+     recorded result without loading the plugin. A timeout or an interruption replays
+     as what was recorded, without depending on time. The recording keeps the plugin's
+     digest, and `load`'s result.
+   - The plugin's own host calls are recorded too, nested under the call, so `ayu why`
+     can show the plugin call as the source of a value and *(later)* a replay can run
+     inside the plugin as well.
+   - Each call is a span (§12.7), `plugin SearchEngine.search`, with the plugin's digest
+     and interface version, the fuel used, the bytes copied each way, and the outcome.
+     A plugin built with trace points records its own spans as children of that span
+     through its `ayu:trace` import, so a trace follows work into a plugin.
+
+9. **Relation to other plans.**
+   - Components and WIT (§10.5) are for plugins in other languages, later, once
+     components have threads. This design does not wait for them and does not exclude
+     them: the boundary types above map onto WIT's records, variants, lists and owned
+     resources, so an Ayu interface can be written out as WIT then.
+   - Toolchain plugins (§12.4) are plugins of this kind, with interfaces the toolchain
+     defines; they share the loader, its grants and its limits.
+   - Swapping a plugin for another version while the program runs stays a separate
+     research item, with "Changing code while it runs" (§16). Loading a new version and
+     sending new calls to it is already possible with `load`; keeping an instance's
+     state across the change is not part of this.
+
+10. **Not in the first version:** finding plugins by the capability or the interface
+    they offer; composing plugins into pipelines; downloading plugins (a plugin is a
+    file the program is given); compiler plugins beyond §12.4; swapping a plugin while
+    calls to it are running; signed modules (a pinned digest instead).
+
+**Phases.** Each lands behind an experimental flag (§16, "Experimental features").
+
+| Phase | What | For |
+| --- | --- | --- |
+| 1 | A trusted local plugin: the attribute, `ayu build --plugin`, the boundary encoding, `load`, `Plugin[I]` calls, traps as `CallError`, long-lived instances linked with every capability the trait declares | Proving the shape and measuring it |
+| 2 | Grants (decision 3) and limits (decision 4): linking by grant, the per-method check, memory, fuel, timeout, host calls, cancellation, pools, `fresh` | Running code the program does not trust; nothing untrusted is loaded before this |
+| 3 | Versions (decision 7) and contracts at the boundary (decision 6): the `ayu:plugin` digest table from `ayu compat`, contracts on trait methods, `ensures` checked after each call, static proofs for pinned plugins built from source | Plugins released apart from the program |
+
+- **Phase 1, accepted when:** a program loads a plugin built from another package and
+  calls each method of a trait with every kind of type that crosses, and gets the same
+  results as calling the `impl` directly; an interface that names a closure, a `Chan`
+  or a non-data linear type is a compile error at the trait; a linear argument cannot be
+  used after the call; a plugin that traps, fails or overflows its stack gives
+  `Trapped` or `Failed` while the program's other tasks go on, and the next call gets a
+  fresh instance; a module that is not a plugin, or implements another trait, is refused
+  with `NotAPlugin` or `WrongInterface`; record and replay of a program that calls a
+  plugin replays without the plugin file.
+- **Phase 2, accepted when:** a plugin that imports a capability it was not granted is
+  refused at load; one granted `Db` that uses it in a method declared pure gives
+  `Capability`; a loop without end gives `OutOfFuel` with fuel set, and `Timeout` with
+  only a timeout; growing past `memory_mb` gives `OutOfMemory`; a plugin that calls the
+  host too often gives `TooManyCalls`; a call in a task cancelled while the plugin
+  spins, or past its school's deadline, returns within two epoch ticks; a plugin that
+  imports `wasi.thread-spawn` or a shared memory is refused; eight tasks calling a pool
+  of four instances all get correct results; `load` without the trait's capabilities
+  after `with` is a compile error.
+- **Phase 3, accepted when:** a plugin built against an earlier compatible version
+  (`ayu compat`: a weaker `requires`, a stronger `ensures`) loads, and one built against
+  a breaking version (a stronger `requires`, a new capability) is refused with
+  `Incompatible`, naming the difference; a result that breaks `ensures` gives
+  `Contract`; a pinned plugin built from source passes `ayu check --verify` and its
+  calls do not check `ensures`; a module whose `ayu:plugin` section lies about its
+  interface fails its calls with `Malformed` or `Contract`, never worse.
+- **Measured in each phase**, in `bench/`, against calling the same `impl` in the
+  program: the time to load (reading, compiling, and with the compiled code cached),
+  the time to instantiate (with and without `InstancePre` and the pooling allocator),
+  the overhead of an empty call, the cost of copying per KB of arguments and results,
+  and the memory one instance holds after `start`. Phase 2 adds the cost of fuel on a
+  compute-bound plugin and of the epoch callback; phase 3, that of checking `ensures`.
+  The numbers decide the defaults (pool size, `fresh`, the epoch tick), and are reported
+  as measured, never as promises.
+
+#### Not decided
+
+- The name `Plugin` for the capability and the type, and whether the `ayu.toml` of a
+  program lists the plugins it may load (path, digest, grant) instead of, or as well as,
+  the arguments of `load`.
+- Whether the grant may be written as a literal only (so `ayu caps` can show it per
+  load) or any value of type `List[plugin.Cap]`.
+- Whether `fresh` should be the default for plugins that are not trusted.
+- The binary encoding: one of Ayu's own, or the component model's canonical ABI, which
+  would make the step to components (§10.5) smaller.
+- Whether a plugin may hold state across calls in a long-lived instance beyond its
+  `self`, which is immutable, or whether long-lived means only "set up once".
+
 ## 11. Prompts *(draft, see note)*
 
 Reserved for native, injection-safe LLM prompting. The design is under discussion.
@@ -2438,6 +2802,8 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   third-party lint plugin is therefore safe by construction.
 - This plays the same role as Go's `go/analysis` analyzers, Clippy lints or ESLint plugins,
   but plugins are sandboxed and their capabilities are visible.
+- They are loaded as a program's plugins are (§10.7), with the same grants and limits;
+  the toolchain defines their interfaces.
 
 ### 12.5 Project manifest
 
@@ -4344,6 +4710,11 @@ covers part of one, it is named.
   boundary); a recording replays the calls to other services. After cancellation.
 - **Durable execution**: a function `with Durable` is a workflow that resumes after a
   crash by replaying its recorded capability calls. After the production runtime.
+- **Plugins at run time** (§10.7): part of an application shipped as a separate Wasm
+  module, loaded with a trait as its interface, capabilities granted by linking, limits
+  on memory, fuel and time, and contracts checked at the boundary. In three phases: a
+  trusted local plugin, then grants and limits (before anything untrusted is loaded),
+  then versions and contracts.
 - **CLI programs**: `derives Args` for command-line arguments, and `std/cli` (standard
   input, exit codes, colored output).
 

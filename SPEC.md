@@ -302,14 +302,19 @@ let n = BigInt.from(2).pow(100)                       // 12676506002282294014967
     was meant) and none to one yet; `"${d}"` and `Decimal.parse` go through text.
 - Both implement `Hole[LogValue]`, so a log writes them as JSON strings with every digit
   (`"amount":"12.30"`).
-- **JSON** *(next, in `std/json`)*: a `BigInt` or a `Decimal` is written as a JSON string
-  (`"12.30"`), so a reader with only binary floats loses no digit, and read from a string
-  or from a JSON number without a fraction (an `Int`); a number with a fraction is refused,
-  because the parser has made a `Float` of it and its digits are gone. With that, a
-  `Decimal` field of a struct that `derives FromJson` reads a `numeric` column of
-  `std/db`, whose rows give it as text. Until then, read the column as a `String` and
-  `Decimal.parse` it; a `Decimal` goes into a statement as `${d.to_string()}`, a text
-  parameter the server reads as the column's `numeric`.
+- **JSON** (`std/json`, §13.6): a `BigInt` or a `Decimal` is written as a JSON string
+  (`"12.30"`), so a reader with only binary floats loses no digit (an id past 2^53 in
+  JavaScript, an amount in any language), and read from a string or from a JSON number
+  without a fraction (an `Int`); a number with a fraction or an exponent is refused,
+  because the parser has made a `Float` of it and its digits are gone. The string is
+  what `BigInt.parse` and `Decimal.parse` read, and nothing else: no spaces, `0x`,
+  `1_000`, `1,5`, `NaN` or digits of another script.
+- **A database** (`std/db`, §13.6): a `Decimal` or a `BigInt` in a statement
+  (`${price}`) is a parameter sent with every digit, which the server reads as the
+  column's `numeric`, and a `Decimal` field of a struct that `derives FromJson` reads a
+  `numeric` column, whose rows give it as text. A `double precision` column is not read
+  as a `Decimal` (its digits are a Float's), nor a `numeric` that is `NaN` or
+  `Infinity`, nor one with a fraction as a `BigInt`: each is the error `db.Row`.
 - `ayu check --verify` treats both as opaque: their operations are pure functions whose
   contracts are known (`BigInt.from(n)` and `Decimal.from(n)` say when they are zero), not
   what they compute, so a goal about the arithmetic itself is reported as might fail
@@ -4550,6 +4555,7 @@ understand one text differently, since what is accepted cannot be taken back lat
 | arrays and objects nested deeper than 200 | an error, not followed |
 | a number without a fraction or an exponent, that fits an `Int` | `Int`, exactly: every `Int` that is written is read back |
 | a whole number that no `Int` holds | an error, unless a `Float` is that number without rounding (`100000000000000000000`, as JavaScript writes 1e20). An id of twenty digits is not read as its neighbour: it is sent as text |
+| a number or a string, read as a `BigInt` or a `Decimal` | a string of its digits (`"12.30"`), or a whole number that fits an `Int`; a number with a fraction or an exponent is an error, since it is a `Float` by then. They are written as strings (§4) |
 | any other number | the `Float` nearest to it, however many digits it has. One too large for a `Float` is an error |
 | `1.0` or `1e2`, read as an `Int` | an error. An `Int` is read as a `Float` (`20` is `20.0`) |
 | `null`, read as anything but an `Option` | an error. So a NaN, which is written as `null`, is not read back as a `Float` |
@@ -5516,7 +5522,8 @@ shows what makes the language different. The features are then deepened afterwar
    - done: `Array[T]`, updated in place when uniquely owned
    - done: `Bytes`
    - done: `BigInt` and `Decimal`, and the operator traits `Add`, `Sub`, `Mul`, `Neg`
-   - remaining: the rest of `String`; `BigInt` and `Decimal` in `std/json` and as `std/db` parameters
+   - done: `BigInt` and `Decimal` in `std/json` and as `std/db` parameters
+   - remaining: the rest of `String`
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,
    `Env`, `Clock` and `Random` offer, recorded for replay (done). Capability

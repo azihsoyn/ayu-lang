@@ -91,6 +91,17 @@ impl Hole[Part] for Bytes {
   fn hole(self) -> Part = param(Bytes(self))
 }
 
+// An exact number is sent with every digit, for a `numeric` column (or a
+// `bigint`, if it fits), and never by way of a Float. A `numeric` column
+// is read as a `Decimal` field, or a `BigInt` one if it has no fraction.
+impl Hole[Part] for Decimal {
+  fn hole(self) -> Part = param(Text(self.to_string()))
+}
+
+impl Hole[Part] for BigInt {
+  fn hole(self) -> Part = param(Text(self.to_string()))
+}
+
 // `None` is null.
 impl[T: Hole[Part]] Hole[Part] for Option[T] {
   fn hole(self) -> Part = match self {

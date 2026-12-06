@@ -1,0 +1,75 @@
+// Objects that one thread allocates and another frees, in every direction
+// between tasks and the thread that runs the exported function.
+
+fn build(n: Int, tag: Int) -> List[String] {
+  var acc = Nil
+  var i = 0
+  while i < n {
+    acc = Cons("${tag}-${i}", acc)
+    i = i + 1
+  }
+  acc
+}
+
+fn total(xs: List[String]) -> Int = xs.fold(0, fn(n: Int, s: String) -> Int { n + s.len() })
+
+// A task that only allocates: what it sends is freed by whoever receives it.
+fn produce(out: Chan[List[String]], rounds: Int, size: Int) -> Result[(), String] with Spawn {
+  var r = 0
+  while r < rounds {
+    out.send(build(size, r % 10))?
+    r = r + 1
+  }
+  out.close()
+  Ok(())
+}
+
+// A task that only frees.
+fn consume(input: Chan[List[String]]) -> Int with Spawn {
+  var sum = 0
+  for xs in input {
+    sum = sum + total(xs)
+  }
+  sum
+}
+
+// Task to task: far more than a batch goes one way.
+pub fn one_way(rounds: Int) -> Int with Spawn {
+  let ch = chan(8)
+  spawn produce(ch, rounds, 40)
+  let a = spawn consume(ch)
+  let b = spawn consume(ch)
+  a.join().unwrap_or(0) + b.join().unwrap_or(0)
+}
+
+// Task to the thread that is not one, and back.
+pub fn with_main(rounds: Int) -> Int with Spawn {
+  let down = chan(8)
+  let up = chan(8)
+  spawn produce(down, rounds, 40)
+  let t = spawn consume(up)
+  var sum = 0
+  for xs in down {
+    sum = sum + total(xs)
+    let _ = up.send(build(7, sum % 10))
+  }
+  up.close()
+  sum + t.join().unwrap_or(0)
+}
+
+fn short(i: Int) -> Int = total(build(20, i % 10))
+
+// Many tasks, one after another and a few at a time: each takes the cache
+// that an ended one left.
+pub fn many(tasks: Int) -> Int with Spawn {
+  var sum = 0
+  var i = 0
+  while i < tasks {
+    let a = spawn short(i)
+    let b = spawn short(i + 1)
+    let c = spawn short(i + 2)
+    sum = sum + a.join().unwrap_or(0) + b.join().unwrap_or(0) + c.join().unwrap_or(0)
+    i = i + 3
+  }
+  sum
+}

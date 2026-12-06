@@ -11054,3 +11054,39 @@ pub fn main() with Stdio {
 "#;
     assert_eq!(lines(src), ["a boom [<text>:3 fail, <text>:6 run]"]);
 }
+
+#[test]
+fn tasks_keep_freed_objects_and_pass_them_on_in_batches() {
+    // A task allocates from and frees to its own cache, and only full
+    // batches go through the shared lists. Whatever the direction (task to
+    // task, task to the calling thread and back, tasks that end and leave
+    // their caches), what one thread frees another must be able to take, or
+    // memory would grow with the work done.
+    let wasm = wasm(&std::fs::read_to_string("tests/data/thread_cache.ayu").unwrap());
+    // "t-i": three letters for i < 10, four for 10 <= i < 100.
+    let list = |n: i64| 3 * n.min(10) + 4 * (n - 10).max(0);
+    for (func, small, large, expected) in [
+        (
+            "one_way",
+            200,
+            20_000,
+            &(|n: i64| n * list(40)) as &dyn Fn(i64) -> i64,
+        ),
+        ("with_main", 200, 20_000, &|n: i64| n * (list(40) + list(7))),
+        ("many", 30, 3_000, &|n: i64| n * list(20)),
+    ] {
+        let pages = |n: i64| {
+            let (result, host) = run(&wasm, func, &[n], false).unwrap();
+            assert_eq!(result, Some(expected(n)), "{func}({n})");
+            host.memory_pages
+        };
+        let few = pages(small);
+        for _ in 0..3 {
+            let many = pages(large);
+            assert!(
+                many <= few + 2,
+                "{func}: {few} pages for {small}, {many} for {large}"
+            );
+        }
+    }
+}

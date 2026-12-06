@@ -1819,9 +1819,21 @@ Ordinary builds do not include the shim and pay nothing for it.
     list does not grow the stack. Closures carry the table slot of a function that drops
     their captured values.
   - With threads, counts change atomically: a drop subtracts atomically, and only the
-    thread that takes a count from 1 to 0 frees. The free lists are shared and guarded by
-    a spin lock that is held only inside the allocator, which never blocks, so the
-    deterministic scheduler never switches threads while it is held. Ownership moves with
+    thread that takes a count from 1 to 0 frees. A task has a cache of freed objects of its own, a
+    list for each size, which it allocates from and frees to without a lock or an atomic
+    instruction. Only whole batches of 32 go between a cache and the shared lists: a list
+    that reaches 32 becomes the cache's spare batch, and the spare it replaces goes to the
+    shared list; an empty list takes the spare, or a batch from the shared list. So what
+    one task frees another can allocate, and the lock that guards the shared lists is
+    taken at most once in 32 times, not every time (objects over 1024 bytes have one
+    shared list, and take it every time). A thread that finds it held sleeps
+    (`memory.atomic.wait32`) until it is freed, since a host may have stopped the thread
+    that holds it; it is held only inside the allocator, which never blocks, so the
+    deterministic scheduler never switches threads while it is held. A task that ends
+    leaves its cache, with what is in it, to a task that starts later (one stopped by a
+    trap of the machine does not, as it does not free what it held either). The thread that is
+    not a task (it runs `main`) has no cache and uses the shared lists, an object at a
+    time. Ownership moves with
     `spawn` arguments and `send`; `recv` returns an owned value; `join` adds a reference,
     because the task keeps its result.
   - A task starts with three references: the `spawn` expression's value, the school's

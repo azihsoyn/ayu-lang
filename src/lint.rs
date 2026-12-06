@@ -10,6 +10,7 @@
 //! | L0006 | n-plus-one        | a `Net` call for each element of a collection |                     |
 //! | L0007 | quadratic-loop    | linear work repeated in a loop                |                     |
 //! | L0008 | http-no-body      | a body for a status that HTTP gives none      |                     |
+//! | L0009 | unsafe-sql        | SQL made from text, around the template       |                     |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -79,7 +80,11 @@ pub const HTTP_NO_BODY: Rule = Rule {
     code: "L0008",
     name: "http_no_body",
 };
-pub const RULES: [Rule; 8] = [
+pub const UNSAFE_SQL: Rule = Rule {
+    code: "L0009",
+    name: "unsafe_sql",
+};
+pub const RULES: [Rule; 9] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -88,6 +93,7 @@ pub const RULES: [Rule; 8] = [
     N_PLUS_ONE,
     QUADRATIC_LOOP,
     HTTP_NO_BODY,
+    UNSAFE_SQL,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -169,6 +175,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         }
         cx.performance(f, &f.body, Loop::None, &mut out);
         cx.http(f, &mut out);
+        cx.unsafe_sql(f, &mut out);
         if f.closure {
             continue;
         }
@@ -588,7 +595,22 @@ impl Cx<'_> {
         }
     }
 
-    /// Private functions that no other function calls.
+    /// `unsafe-sql`: each call of `db.unsafe_sql`, which makes SQL from text.
+    /// It is the one way around the template, so every use of it is listed,
+    /// and stays only with an `@allow` that says where the text comes from.
+    fn unsafe_sql(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        each(&f.body, &mut |e| {
+            let TExprKind::Call(Callee::Func(gi), _) = &e.kind else {
+                return;
+            };
+            if base(&self.prog.funcs[*gi].name) != "std/db.unsafe_sql" {
+                return;
+            }
+            let message = "`db.unsafe_sql` makes SQL from text, so nothing keeps a value in that text from being read as SQL: write the statement as a template (`t\"... ${value}\"`, with `db.ident(name)` for a name and a `db.Sql` in a hole for a part). If the text is made elsewhere (a migration's file), keep it with `@allow(unsafe_sql)` and say where it comes from".to_string();
+            out.extend(self.finding(f, UNSAFE_SQL, e.span, message, None));
+        });
+    }
+
     /// `http-no-body`: what `std/http` is asked to send against HTTP. A
     /// response made with a body for a status that has none (the body is not
     /// sent), and one marked `as_is()` (it is, whatever HTTP says). A
@@ -616,6 +638,7 @@ impl Cx<'_> {
         });
     }
 
+    /// Private functions that no other function calls.
     fn unused_functions(&self, out: &mut Vec<Finding>) {
         let mut called = BTreeSet::new();
         for (fi, f) in self.prog.funcs.iter().enumerate() {

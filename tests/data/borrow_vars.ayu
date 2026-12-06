@@ -191,8 +191,8 @@ pub fn churn(rounds: Int) -> Int {
   total + chars(xs)
 }
 
-fn worker(input: Chan[List[String]], out: Chan[Int]) with Spawn {
-  let xs = input.recv()
+fn worker(input: Chan[List[String]], out: Chan[Int]) -> Result[(), String] with Spawn {
+  let xs = input.recv()?
   out.send(chars(xs) + skip(xs, 2))
 }
 
@@ -201,7 +201,7 @@ test "borrowed variables across threads" with Spawn {
   let out = chan(1)
   spawn worker(input, out)
   let xs = build(10)
-  input.send(xs)
-  assert_eq(out.recv(), 21 + 17)
+  assert(input.send(xs).is_ok())
+  assert_eq(out.recv(), Ok(21 + 17))
   assert_eq(chars(xs), 21)
 }

@@ -27,11 +27,11 @@ fn worker(id: Int, rounds: Int, out: Chan[List[String]], done: Chan[Int]) with S
   var sum = 0
   while r < rounds {
     let xs = build(10, "w${id}")
-    out.send(xs)
+    let _ = out.send(xs)
     sum = sum + total_len(xs)
     r = r + 1
   }
-  done.send(sum)
+  let _ = done.send(sum)
 }
 
 pub fn stress(rounds: Int) -> Int with Spawn {
@@ -43,10 +43,10 @@ pub fn stress(rounds: Int) -> Int with Spawn {
   var got = 0
   var i = 0
   while i < 3 * rounds {
-    got = got + total_len(out.recv())
+    got = got + total_len(out.recv().unwrap_or(Nil))
     i = i + 1
   }
-  got + done.recv() + done.recv() + done.recv()
+  got + done.recv().unwrap_or(0) + done.recv().unwrap_or(0) + done.recv().unwrap_or(0)
 }
 
 test "shared lists stay intact on every schedule" with Spawn {

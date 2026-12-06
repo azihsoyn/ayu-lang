@@ -20,6 +20,9 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
+/// The address `cancel` wakes: every waiting thread.
+pub const WAKE_ALL: u32 = u32::MAX;
+
 #[derive(Debug, Clone)]
 enum State {
     Runnable,
@@ -107,11 +110,13 @@ impl Sched {
         self.wait_for(g, me)
     }
 
-    /// Makes every thread waiting at `addr` runnable again.
+    /// Makes every thread waiting at `addr` runnable again; at
+    /// [`WAKE_ALL`], every waiting thread (each checks again what it waits
+    /// for, so a cancelled one sees that it is).
     pub fn wake(&self, addr: u32) {
         let mut g = self.lock();
         for state in g.threads.values_mut() {
-            if matches!(state, State::Blocked { addr: a, .. } if *a == addr) {
+            if matches!(state, State::Blocked { addr: a, .. } if *a == addr || addr == WAKE_ALL) {
                 *state = State::Runnable;
             }
         }

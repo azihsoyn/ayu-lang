@@ -12,8 +12,8 @@ fn area(r: Float) -> Float = 3.141592653589793 * r * r
 
 fn half(x: Float) -> Float with Spawn {
   let ch = chan(1)
-  ch.send(x / 2.0)
-  ch.recv()
+  let _ = ch.send(x / 2.0)
+  ch.recv().unwrap_or(0.0)
 }
 
 pub fn main() with Stdio, Spawn {
@@ -26,7 +26,7 @@ pub fn main() with Stdio, Spawn {
   print(10.to_float() / 4.0)
   print(2.5.round().to_string() + " " + 2.4.floor().to_string() + " " + 2.1.ceil().to_string())
   let t = spawn area(1.0)
-  print((t.join() > 3.14 && 1.0 < 2.0).to_string())
+  print((t.join().unwrap_or(0.0) > 3.14 && 1.0 < 2.0).to_string())
   print(half(5.0))
   print((0.0 / 0.0 == 0.0 / 0.0).to_string())
 }

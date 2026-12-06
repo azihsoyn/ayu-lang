@@ -1361,21 +1361,26 @@ fn define_io(linker: &mut Linker<Host>) -> Result<()> {
         )
         .map_err(e)?;
     linker
-        .func_wrap("ayu:clock", "sleep", |caller: Caller<'_, Host>, ms: i64| {
-            // A replay does not wait: what the program saw next is recorded.
-            if replaying(&caller) {
-                return;
-            }
-            let stop = stopper(&caller);
-            let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);
-            while !stop() {
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    break;
+        .func_wrap(
+            "ayu:clock",
+            "sleep",
+            |mut caller: Caller<'_, Host>, ms: i64| {
+                // A replay does not wait: what the program saw next is recorded.
+                if replaying(&caller) {
+                    return;
                 }
-                std::thread::sleep(left.min(Duration::from_millis(10)));
-            }
-        })
+                let stop = stopper(&caller);
+                let cancelled = cancel_watch(&mut caller);
+                let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);
+                while !stop() && !cancelled() {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(left.min(Duration::from_millis(10)));
+                }
+            },
+        )
         .map_err(e)?;
     linker
         .func_wrap(
@@ -1629,6 +1634,49 @@ fn outcome(r: Result<i64, String>) -> Outcome {
 }
 
 /// Whether this run replays a recording: then nothing real happens.
+/// Whether the calling thread's task, or one above it, is cancelled (SPEC
+/// §8.2), read from the guest's memory as `ayu.cancelled` does: a long
+/// host call checks it between slices. Always false in the main thread and
+/// in modules without threads.
+fn cancel_watch(caller: &mut Caller<'_, Host>) -> impl Fn() -> bool + use<> {
+    use crate::codegen::{TASK_CANCEL, TASK_PARENT};
+    use std::sync::atomic::AtomicI32;
+    let task = match caller.get_export("ayu_task") {
+        Some(wasmtime::Extern::Global(g)) => g.get(&mut *caller).i32().unwrap_or(0),
+        _ => 0,
+    };
+    let memory = match caller.get_export("memory") {
+        Some(wasmtime::Extern::SharedMemory(m)) if task != 0 => Some(m),
+        _ => None,
+    };
+    move || {
+        let Some(memory) = &memory else {
+            return false;
+        };
+        let data = memory.data();
+        let cell = |addr: i64| -> Option<i32> {
+            let at = usize::try_from(addr).ok()?;
+            let cells = data.get(at..at + 4)?;
+            // SAFETY: the fields are naturally aligned i32s, which the guest
+            // writes atomically (or before the task starts).
+            Some(unsafe { &*(cells[0].get() as *const AtomicI32) }.load(Ordering::SeqCst))
+        };
+        let mut t = task;
+        // A chain of tasks is far shorter; the bound only guards against a
+        // corrupt memory.
+        for _ in 0..1 << 16 {
+            if t == 0 {
+                return false;
+            }
+            if cell(i64::from(t) + i64::from(TASK_CANCEL)).unwrap_or(0) != 0 {
+                return true;
+            }
+            t = cell(i64::from(t) + i64::from(TASK_PARENT)).unwrap_or(0);
+        }
+        false
+    }
+}
+
 fn replaying(caller: &Caller<'_, Host>) -> bool {
     caller.data().replay.as_ref().is_some_and(|r| r.is_replay())
 }

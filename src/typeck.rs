@@ -865,13 +865,16 @@ pub enum TExprKind {
     },
     /// `chan.send(value)`: waits for room, then enqueues. On an unbuffered
     /// channel it also waits until a receiver has taken the value. Locals:
-    /// the channel, the value, and a counter.
+    /// the channel, the value, and a counter. Its value is a
+    /// `Result[(), String]`: `Err` when the task is cancelled instead of
+    /// waiting (SPEC §8.2).
     Send {
         chan: Box<TExpr>,
         value: Box<TExpr>,
         tmps: [u32; 3],
         /// Fails when the channel is closed.
         site: u32,
+        cancel: Cancellable,
     },
     /// `select { ... }`: receives from the first channel that has a value.
     /// Locals (i32s typed `Bool`): the chosen arm, and the send count seen
@@ -882,12 +885,14 @@ pub enum TExprKind {
         tmps: [u32; 2],
     },
     /// `chan.recv()`: waits for a value and dequeues it. Locals: the channel,
-    /// the value, and a counter.
+    /// the value, and a counter. Its value is a `Result[T, String]`: `Err`
+    /// when the task is cancelled instead of waiting.
     Recv {
         chan: Box<TExpr>,
         tmps: [u32; 3],
         /// Fails when the channel is closed and empty.
         site: u32,
+        cancel: Cancellable,
     },
     /// `school { body }`: tasks spawned directly in `body` are linked into the
     /// list in local `list`; the school waits for them at its end.
@@ -895,18 +900,32 @@ pub enum TExprKind {
         body: Box<TExpr>,
         list: u32,
     },
-    /// Waits until a task has ended, without failing: whether it failed.
-    /// The failure is then handled, and its school does not throw it again.
+    /// Waits until a task has ended, without failing: an `Int`, 0 if it
+    /// finished, 1 if it failed, 2 if the waiting task was cancelled first.
+    /// A failure is then handled, and its school does not throw it again.
     /// Reads the task without a reference. Part of `task.try_join()`.
-    TaskFailed(Box<TExpr>),
+    TaskSettle(Box<TExpr>),
     /// What a failed task's failure says (see `codegen::failure_text`).
     /// Reads the task without a reference.
     TaskFailure(Box<TExpr>),
     /// `task.join()`: waits until the task has finished and yields its result.
+    /// With `cancel`, the result is a `Result[T, String]`, `Err` when the
+    /// joining task is cancelled instead of waiting; without, the plain value
+    /// (for `try_join`, which has waited already).
     Join {
         task: Box<TExpr>,
         tmp: u32,
+        cancel: Option<Cancellable>,
     },
+    /// `task.cancel()`: marks the task, and the tasks it spawned, as
+    /// cancelled. The task is kept in local `tmp`.
+    Cancel {
+        task: Box<TExpr>,
+        tmp: u32,
+    },
+    /// `cancelled()`: whether the running task, or one that spawned it, was
+    /// cancelled.
+    Cancelled,
     /// Fails with `site` unless `cond` holds. `values` are reported with the
     /// failure (the two sides of `assert_eq`).
     Assert {
@@ -914,6 +933,19 @@ pub enum TExprKind {
         cond: Box<TExpr>,
         values: Vec<TExpr>,
     },
+}
+
+/// What a call that waits needs to give `Err("cancelled")` instead of its
+/// value, wrapped in `Ok` (SPEC §8.2).
+#[derive(Debug)]
+pub struct Cancellable {
+    /// `Err("cancelled")`, of the call's `Result` type.
+    pub err: Box<TExpr>,
+    /// A local of the call's plain type that holds the value (unused by
+    /// `send` and `recv`, which have one), and one of the `Result` type for
+    /// the `Ok` built around it.
+    pub value: u32,
+    pub result: u32,
 }
 
 #[derive(Debug)]
@@ -1525,7 +1557,8 @@ fn add_sig<'a>(
         && (Builtin::ALL.iter().any(|b| b.source_name() == f.name)
             || f.name == "assert"
             || f.name == "assert_eq"
-            || f.name == "chan")
+            || f.name == "chan"
+            || f.name == "cancelled")
     {
         return Err(CompileError::new(
             f.span,
@@ -2231,13 +2264,14 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Move(_)
         | TExprKind::Break
         | TExprKind::Continue
+        | TExprKind::Cancelled
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
         | TExprKind::Load { obj: x, .. }
         | TExprKind::ToStr(x)
         | TExprKind::StrLen(x)
-        | TExprKind::TaskFailed(x)
+        | TExprKind::TaskSettle(x)
         | TExprKind::TaskFailure(x) => f(x),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             f(l);
@@ -2280,14 +2314,30 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
             values.iter_mut().for_each(f);
         }
         TExprKind::Spawn { args, .. } => args.iter_mut().for_each(f),
-        TExprKind::Join { task, .. } => f(task),
+        TExprKind::Join { task, cancel, .. } => {
+            f(task);
+            if let Some(c) = cancel {
+                f(&mut c.err);
+            }
+        }
+        TExprKind::Cancel { task, .. } => f(task),
         TExprKind::School { body, .. } => f(body),
         TExprKind::ChanNew { capacity, .. } => f(capacity),
-        TExprKind::Send { chan, value, .. } => {
+        TExprKind::Send {
+            chan,
+            value,
+            cancel,
+            ..
+        } => {
             f(chan);
             f(value);
+            f(&mut cancel.err);
         }
-        TExprKind::Recv { chan, .. } | TExprKind::Close { chan, .. } => f(chan),
+        TExprKind::Recv { chan, cancel, .. } => {
+            f(chan);
+            f(&mut cancel.err);
+        }
+        TExprKind::Close { chan, .. } => f(chan),
         TExprKind::ForChan { chan, body, .. } => {
             f(chan);
             f(body);
@@ -2322,13 +2372,14 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
         | TExprKind::Move(_)
         | TExprKind::Break
         | TExprKind::Continue
+        | TExprKind::Cancelled
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
         | TExprKind::Load { obj: x, .. }
         | TExprKind::ToStr(x)
         | TExprKind::StrLen(x)
-        | TExprKind::TaskFailed(x)
+        | TExprKind::TaskSettle(x)
         | TExprKind::TaskFailure(x) => f(x),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             f(l);
@@ -2371,14 +2422,30 @@ pub fn for_each_child_ref(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
             values.iter().for_each(f);
         }
         TExprKind::Spawn { args, .. } => args.iter().for_each(f),
-        TExprKind::Join { task, .. } => f(task),
+        TExprKind::Join { task, cancel, .. } => {
+            f(task);
+            if let Some(c) = cancel {
+                f(&c.err);
+            }
+        }
+        TExprKind::Cancel { task, .. } => f(task),
         TExprKind::School { body, .. } => f(body),
         TExprKind::ChanNew { capacity, .. } => f(capacity),
-        TExprKind::Send { chan, value, .. } => {
+        TExprKind::Send {
+            chan,
+            value,
+            cancel,
+            ..
+        } => {
             f(chan);
             f(value);
+            f(&cancel.err);
         }
-        TExprKind::Recv { chan, .. } | TExprKind::Close { chan, .. } => f(chan),
+        TExprKind::Recv { chan, cancel, .. } => {
+            f(chan);
+            f(&cancel.err);
+        }
+        TExprKind::Close { chan, .. } => f(chan),
         TExprKind::ForChan { chan, body, .. } => {
             f(chan);
             f(body);
@@ -3794,7 +3861,34 @@ impl<'g, 'a> FnChecker<'g, 'a> {
 
     /// For a fallible builtin, `{ let v = call; if failed() { Err(error()) } else { Ok(v) } }`;
     /// other calls are returned as they are.
+    /// `sleep_ms(ms)`: `{ sleep(ms); if cancelled() { Err("cancelled") } else
+    /// { Ok(()) } }`. The host's sleep ends early when the task is cancelled.
+    fn sleep_result(&mut self, call: TExpr, span: Span) -> TExpr {
+        let e = |kind, ty| TExpr { kind, ty, span };
+        let (cancel, ty) = self.cancellable(Types::UNIT, span);
+        let ok = e(
+            TExprKind::Alloc {
+                tmp: cancel.result,
+                tag: Some(0),
+                fields: vec![e(TExprKind::Unit, Types::UNIT)],
+            },
+            ty,
+        );
+        let pick = e(
+            TExprKind::If(
+                Box::new(e(TExprKind::Cancelled, Types::BOOL)),
+                cancel.err,
+                Some(Box::new(ok)),
+            ),
+            ty,
+        );
+        e(TExprKind::Block(vec![call], Some(Box::new(pick))), ty)
+    }
+
     fn net_result(&mut self, b: Builtin, call: TExpr, span: Span) -> TExpr {
+        if b == Builtin::ClockSleep {
+            return self.sleep_result(call, span);
+        }
         if !b.fallible() {
             return call;
         }
@@ -4701,6 +4795,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let task = self.types.intern(TyKind::Adt(TASK, vec![call.ty]));
                 let tmp = self.new_local(task, None, span);
                 (TExprKind::Spawn { callee, args, tmp }, task)
+            }
+            ExprKind::Call(name, args) if name == "cancelled" => {
+                self.args(name, &[], args, span)?;
+                if self.in_contract {
+                    return self.err(span, "`cancelled()` is not allowed in contracts");
+                }
+                self.require(Effects::one(Effect::Spawn), "cancelled", span)?;
+                (TExprKind::Cancelled, Types::BOOL)
             }
             ExprKind::Call(name, args) if name == "chan" => {
                 if self.in_contract {

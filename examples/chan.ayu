@@ -1,21 +1,23 @@
 // Channels: `chan(capacity)` makes a `Chan[T]`. `send` waits while the buffer
 // is full, and `recv` waits while it is empty. `chan(0)` is unbuffered: `send`
-// returns once a receiver has taken the value, as in Go.
+// returns once a receiver has taken the value, as in Go. Both give a
+// `Result`: `Err("cancelled")` when the task is cancelled instead of waiting.
 
-fn produce(out: Chan[Int], n: Int) with Spawn {
+fn produce(out: Chan[Int], n: Int) -> Result[(), String] with Spawn {
   var i = 1
   while i <= n {
-    out.send(i * i)
+    out.send(i * i)?
     i = i + 1
   }
+  Ok(())
 }
 
 // Sums `n` values from `input`, then reports the sum on `done`.
-fn consume(input: Chan[Int], n: Int, done: Chan[Int]) with Spawn {
+fn consume(input: Chan[Int], n: Int, done: Chan[Int]) -> Result[(), String] with Spawn {
   var total = 0
   var i = 0
   while i < n {
-    total = total + input.recv()
+    total = total + input.recv()?
     i = i + 1
   }
   done.send(total)
@@ -23,12 +25,19 @@ fn consume(input: Chan[Int], n: Int, done: Chan[Int]) with Spawn {
 
 // A pipeline: one stage squares numbers, two workers share the sums.
 pub fn main() with Stdio, Spawn {
+  match run() {
+    Ok(_) => {}
+    Err(e) => print(e)
+  }
+}
+
+fn run() -> Result[(), String] with Stdio, Spawn {
   let squares = chan(4)
   let done = chan(0)
   spawn produce(squares, 100)
   spawn consume(squares, 50, done)
   spawn consume(squares, 50, done)
-  print(done.recv() + done.recv()) // 1^2 + ... + 100^2 = 338350
+  print(done.recv()? + done.recv()?) // 1^2 + ... + 100^2 = 338350
 
   // Ping-pong over unbuffered channels.
   let ping = chan(0)
@@ -36,8 +45,8 @@ pub fn main() with Stdio, Spawn {
   spawn echo(ping, pong, 3)
   var i = 0
   while i < 3 {
-    ping.send(i)
-    print(pong.recv())
+    ping.send(i)?
+    print(pong.recv()?)
     i = i + 1
   }
 
@@ -46,27 +55,29 @@ pub fn main() with Stdio, Spawn {
   let quit = chan(0)
   let result = chan(0)
   spawn worker(jobs, quit, result)
-  jobs.send(5)
-  jobs.send(7)
-  quit.send(())
-  print(result.recv()) // 12
+  jobs.send(5)?
+  jobs.send(7)?
+  quit.send(())?
+  print(result.recv()?) // 12
 
   // `close` ends a stream: `for` receives until the channel is closed and empty.
   let evens = chan(4)
   spawn count_evens(evens, 6)
   for v in evens { print(v) } // 0 2 4
+  Ok(())
 }
 
-fn count_evens(out: Chan[Int], n: Int) with Spawn {
+fn count_evens(out: Chan[Int], n: Int) -> Result[(), String] with Spawn {
   var i = 0
   while i < n {
-    if i % 2 == 0 { out.send(i) }
+    if i % 2 == 0 { out.send(i)? }
     i = i + 1
   }
   out.close()
+  Ok(())
 }
 
-fn worker(jobs: Chan[Int], quit: Chan[()], result: Chan[Int]) with Spawn {
+fn worker(jobs: Chan[Int], quit: Chan[()], result: Chan[Int]) -> Result[(), String] with Spawn {
   var sum = 0
   var running = true
   while running {
@@ -78,28 +89,29 @@ fn worker(jobs: Chan[Int], quit: Chan[()], result: Chan[Int]) with Spawn {
   result.send(sum)
 }
 
-fn echo(input: Chan[Int], output: Chan[Int], n: Int) with Spawn {
+fn echo(input: Chan[Int], output: Chan[Int], n: Int) -> Result[(), String] with Spawn {
   var i = 0
   while i < n {
-    output.send(input.recv() * 10)
+    output.send(input.recv()? * 10)?
     i = i + 1
   }
+  Ok(())
 }
 
 test "select takes a ready channel or runs else" with Spawn {
   let a: Chan[Int] = chan(1)
   let b: Chan[Int] = chan(1)
-  b.send(2)
+  assert(b.send(2).is_ok())
   assert_eq(select { v = a.recv() => v, v = b.recv() => v * 10 }, 20)
   assert_eq(select { v = a.recv() => v, else => -1 }, -1)
 }
 
 test "a buffered channel keeps order" with Spawn {
   let c = chan(3)
-  c.send(1)
-  c.send(2)
-  c.send(3)
-  assert_eq(c.recv(), 1)
-  assert_eq(c.recv(), 2)
-  assert_eq(c.recv(), 3)
+  assert(c.send(1).is_ok())
+  assert(c.send(2).is_ok())
+  assert(c.send(3).is_ok())
+  assert_eq(c.recv(), Ok(1))
+  assert_eq(c.recv(), Ok(2))
+  assert_eq(c.recv(), Ok(3))
 }

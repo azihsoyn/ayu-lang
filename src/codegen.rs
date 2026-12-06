@@ -23,9 +23,19 @@
 //! globals cannot hold shared state: the heap's bump offset lives at address 0
 //! and is advanced with an atomic add. A task is a heap object:
 //! `[0] state (0 running, 1 done, 2 failed, 3 failed and handled by `try_join`) | [4] failed site | [8] which function |
-//! [12] next task in its school | [16] result | [24] [32] failed values | [40..] arguments`.
+//! [12] next task in its school | [16] result | [24] [32] failed values |
+//! [40] cancelled | [44] parent task | [48] address it waits at | [56..] arguments`.
 //! `wasi_thread_start` calls the function, stores the result, sets the state
 //! and wakes any `join` waiting on it.
+//!
+//! Cancellation (SPEC §8.2): each thread keeps its task in a global (0 in the
+//! main thread). A task is cancelled if its flag or that of a task above it
+//! (through `parent`) is set; a task holds a reference to its parent, so the
+//! chain stays alive. Before a wait that cancellation interrupts, a task
+//! stores the address it waits at; `cancel` sets the flag and wakes that
+//! address. Tasks below it see the flag the next time their waits time out
+//! (every 10 ms), or at once under the deterministic scheduler, where
+//! `cancel` wakes every waiting thread.
 //!
 //! Schools (SPEC §8.2): every function in a threaded module is a school, and so
 //! is every `school { }` block. A school links the tasks spawned in it through
@@ -143,22 +153,40 @@ const TASK_NEXT: u32 = 12;
 const TASK_RESULT: u32 = 16;
 const TASK_LEFT: u32 = 24;
 const TASK_RIGHT: u32 = 32;
-const TASK_ARGS: u32 = 40;
+/// An i32, 1 once `cancel` was called on the task.
+pub const TASK_CANCEL: u32 = 40;
+/// The task whose thread spawned this one (0 for the main thread).
+pub const TASK_PARENT: u32 = 44;
+/// The address the task waits at, for `cancel` to wake it.
+const TASK_WAITING: u32 = 48;
+const TASK_ARGS: u32 = 56;
 /// The `ayu.fail` exception tag, in modules with threads.
 const FAIL_TAG: u32 = 0;
 /// Helper functions that follow `ayu.alloc` in modules with threads.
-const HELPERS: [&str; 5] = [
+const HELPERS: [&str; 8] = [
     "ayu.task_wait",
     "ayu.school_end",
     "ayu.school_prune",
     "ayu.adopt",
     "ayu.task_settle",
+    "ayu.cancelled",
+    "ayu.cancel",
+    "ayu.task_join",
 ];
 const TASK_WAIT: u32 = 0;
 const SCHOOL_END: u32 = 1;
 const SCHOOL_PRUNE: u32 = 2;
 const ADOPT: u32 = 3;
 const TASK_SETTLE: u32 = 4;
+const CANCELLED: u32 = 5;
+const CANCEL: u32 = 6;
+const TASK_JOIN: u32 = 7;
+/// The global that holds the running thread's task, in modules with
+/// threads: after the trace switch, if there is one. Exported as `ayu_task`
+/// for the host, whose `sleep` ends early in a cancelled task.
+fn task_global(trace: bool) -> u32 {
+    TRACE_ON + u32::from(trace)
+}
 /// Locals that codegen adds to every function in a threaded module, after the
 /// type checker's: the function's school, then scratch values.
 const SCRATCH_I32: u32 = 2;
@@ -676,15 +704,23 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             add_type(&mut types, &[Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL, Types::BOOL], Types::BOOL),
             add_type(&mut types, &[Types::BOOL], Types::BOOL),
+            add_type(&mut types, &[], Types::BOOL),
+            add_type(&mut types, &[Types::BOOL], Types::UNIT),
+            add_type(&mut types, &[Types::BOOL], Types::BOOL),
         ];
         // Schools hold a reference to each task in their list.
         let task_drop = rc.as_ref().and_then(|r| r.task_drop_index());
+        let me = task_global(trace.is_some());
+        let cancelled = alloc_index + 1 + CANCELLED;
         let bodies = [
             task_wait_function(sched),
             school_end_function(alloc_index + 1 + TASK_WAIT, task_drop),
             school_prune_function(alloc_index + 1 + TASK_WAIT, task_drop),
             adopt_function(),
-            task_settle_function(sched),
+            task_settle_function(sched, me, cancelled),
+            cancelled_function(me),
+            cancel_function(sched),
+            task_join_function(sched, me, cancelled),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -915,6 +951,17 @@ pub fn generate(program: &TProgram, options: Options) -> Vec<u8> {
             &ConstExpr::i32_const(0),
         );
         exports.export("ayu_trace", ExportKind::Global, TRACE_ON);
+    }
+    if threaded {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+        exports.export("ayu_task", ExportKind::Global, task_global(trace.is_some()));
     }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
@@ -1351,10 +1398,31 @@ fn task_wait_function(sched: Option<SchedImports>) -> Function {
     f
 }
 
-/// `ayu.task_settle(task) -> failed`: waits until the task has ended, without
-/// throwing its failure. A failure is marked as handled (state 3), so its
-/// school does not throw it again.
-fn task_settle_function(sched: Option<SchedImports>) -> Function {
+/// With nothing on the stack, leaves 1 if the running task is cancelled and
+/// about to wait at the address `addr` pushes, 0 otherwise. The address is
+/// stored first, so a `cancel` that comes after the check wakes it.
+fn emit_cancel_check(
+    s: &mut InstructionSink<'_>,
+    me: u32,
+    cancelled: u32,
+    addr: &dyn Fn(&mut InstructionSink<'_>),
+) {
+    s.global_get(me);
+    s.if_(BlockType::Result(ValType::I32));
+    s.global_get(me);
+    addr(s);
+    s.i32_atomic_store(mem(TASK_WAITING, 2));
+    s.call(cancelled);
+    s.else_();
+    s.i32_const(0); // the main thread is never cancelled
+    s.end();
+}
+
+/// `ayu.task_settle(task) -> 0 | 1 | 2`: waits until the task has ended,
+/// without throwing its failure: 0 if it finished, 1 if it failed, 2 if the
+/// running task was cancelled first. A failure is marked as handled (state
+/// 3), so its school does not throw it again.
+fn task_settle_function(sched: Option<SchedImports>, me: u32, cancelled: u32) -> Function {
     let ([task], l) = Locals::params();
     let mut f = l.function();
     let mut s = f.instructions();
@@ -1362,6 +1430,12 @@ fn task_settle_function(sched: Option<SchedImports>) -> Function {
     s.local_get(task)
         .i32_atomic_load(mem(TASK_STATE, 2))
         .br_if(1);
+    emit_cancel_check(&mut s, me, cancelled, &|s| {
+        s.local_get(task).i32_const(TASK_STATE as i32).i32_add();
+    });
+    s.if_(BlockType::Empty);
+    s.i32_const(2).return_();
+    s.end();
     s.local_get(task).i32_const(0).i64_const(JOIN_WAIT_NS);
     emit_wait(&mut s, sched, TASK_STATE, false, WaitFor::Task);
     s.drop().br(0);
@@ -1378,6 +1452,99 @@ fn task_settle_function(sched: Option<SchedImports>) -> Function {
     s.else_();
     s.i32_const(0);
     s.end();
+    s.end();
+    f
+}
+
+/// `ayu.task_join(task) -> cancelled`: waits until the task has ended, and
+/// throws its failure again, like `ayu.task_wait`; returns 1 instead of
+/// waiting if the running task is cancelled.
+fn task_join_function(sched: Option<SchedImports>, me: u32, cancelled: u32) -> Function {
+    let ([task], l) = Locals::params();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(task)
+        .i32_atomic_load(mem(TASK_STATE, 2))
+        .br_if(1);
+    emit_cancel_check(&mut s, me, cancelled, &|s| {
+        s.local_get(task).i32_const(TASK_STATE as i32).i32_add();
+    });
+    s.if_(BlockType::Empty);
+    s.i32_const(1).return_();
+    s.end();
+    s.local_get(task).i32_const(0).i64_const(JOIN_WAIT_NS);
+    emit_wait(&mut s, sched, TASK_STATE, false, WaitFor::Task);
+    s.drop().br(0);
+    s.end().end();
+    s.local_get(task)
+        .i32_atomic_load(mem(TASK_STATE, 2))
+        .i32_const(2)
+        .i32_ge_u();
+    s.if_(BlockType::Empty);
+    rethrow(&mut s, task);
+    s.end();
+    s.i32_const(0);
+    s.end();
+    f
+}
+
+/// `ayu.cancelled() -> bool`: whether the running task, or a task above it,
+/// is cancelled.
+fn cancelled_function(me: u32) -> Function {
+    let ([], mut l) = Locals::params();
+    let task = l.i32();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.global_get(me).local_set(task);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(task).i32_eqz().br_if(1);
+    s.local_get(task).i32_atomic_load(mem(TASK_CANCEL, 2));
+    s.if_(BlockType::Empty);
+    s.i32_const(1).return_();
+    s.end();
+    s.local_get(task)
+        .i32_load(mem(TASK_PARENT, 2))
+        .local_set(task)
+        .br(0);
+    s.end().end();
+    s.i32_const(0);
+    s.end();
+    f
+}
+
+/// `ayu.cancel(task)`: marks a task that has not ended as cancelled and
+/// wakes it where it waits. Under the deterministic scheduler it wakes
+/// every waiting thread instead, so the tasks below it see the flag too
+/// (each wait checks again what it waits for).
+fn cancel_function(sched: Option<SchedImports>) -> Function {
+    let ([task], mut l) = Locals::params();
+    let addr = l.i32();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(task)
+        .i32_atomic_load(mem(TASK_STATE, 2))
+        .if_(BlockType::Empty)
+        .return_()
+        .end();
+    s.local_get(task)
+        .i32_const(1)
+        .i32_atomic_store(mem(TASK_CANCEL, 2));
+    if sched.is_some() {
+        // Address -1: every waiting thread.
+        s.i32_const(-1).i32_const(-1);
+        emit_notify(&mut s, sched, 0);
+        s.drop();
+    } else {
+        s.local_get(task)
+            .i32_atomic_load(mem(TASK_WAITING, 2))
+            .local_tee(addr);
+        s.if_(BlockType::Empty);
+        s.local_get(addr).i32_const(-1);
+        emit_notify(&mut s, sched, 0);
+        s.drop();
+        s.end();
+    }
     s.end();
     f
 }
@@ -2093,6 +2260,10 @@ impl Ctx<'_> {
     /// Receives from channel `ch` (counter in local `n`): waits for a value of
     /// type `ty`, which `store` takes from the stack. If the channel is closed
     /// and empty, runs `closed` while nested in an `if`, a loop and a block.
+    ///
+    /// If the task is cancelled instead of waiting, runs `cancelled`, nested
+    /// the same way.
+    #[allow(clippy::too_many_arguments)]
     fn receive(
         &self,
         s: &mut InstructionSink<'_>,
@@ -2101,6 +2272,7 @@ impl Ctx<'_> {
         ty: Ty,
         store: &dyn Fn(&mut InstructionSink<'_>),
         closed: &dyn Fn(&mut InstructionSink<'_>),
+        cancelled: &dyn Fn(&mut InstructionSink<'_>),
     ) {
         s.block(BlockType::Empty).loop_(BlockType::Empty);
         self.lock(s, ch);
@@ -2128,6 +2300,14 @@ impl Ctx<'_> {
             .i64_atomic_load(mem(CHAN_STATE, 3))
             .local_set(n);
         self.unlock(s, ch);
+        // Checked after the unlock, which may switch threads under the
+        // deterministic scheduler: nothing runs between it and the wait.
+        self.cancel_check(s, &|s| {
+            s.local_get(ch).i32_const(CHAN_STATE as i32).i32_add();
+        });
+        s.if_(BlockType::Empty);
+        cancelled(s);
+        s.end();
         self.wait_counter(s, ch, CHAN_TAIL, n);
         s.br(0);
         s.end().end();
@@ -2197,6 +2377,7 @@ impl Ctx<'_> {
         let mut f = Function::new([]);
         let mut s = f.instructions();
         let task = 1;
+        s.local_get(task).global_set(self.me());
         // A failure in the task is caught here and recorded for `join`.
         s.block(BlockType::Empty);
         s.try_table(
@@ -2290,6 +2471,41 @@ impl Ctx<'_> {
 
     fn helper(&self, h: u32) -> u32 {
         self.alloc_index + 1 + h
+    }
+
+    /// The global that holds the running thread's task.
+    fn me(&self) -> u32 {
+        task_global(self.trace.is_some())
+    }
+
+    /// See [`emit_cancel_check`].
+    fn cancel_check(&self, s: &mut InstructionSink<'_>, addr: &dyn Fn(&mut InstructionSink<'_>)) {
+        emit_cancel_check(s, self.me(), self.helper(CANCELLED), addr);
+    }
+
+    /// Leaves `Ok(value)` of the `Result` type `ty`, with the value in local
+    /// `value` (of the type checker's numbering), if it has one.
+    fn wrap_ok(
+        &self,
+        s: &mut InstructionSink<'_>,
+        ty: Ty,
+        value: Option<u32>,
+        cancel: &Cancellable,
+    ) {
+        let obj = self.local(cancel.result);
+        self.alloc(s, ENUM_HEADER + SLOT, obj);
+        s.local_tee(obj).i32_const(0).i32_store(mem(0, 2));
+        if let Some(v) = value {
+            let TyKind::Adt(_, xs) = self.types.kind(ty) else {
+                unreachable!("a Result")
+            };
+            let plain = xs[0];
+            if self.vt(plain).is_some() {
+                s.local_get(obj).local_get(self.local(v));
+                self.store(s, plain, ENUM_HEADER);
+            }
+        }
+        s.local_get(obj);
     }
 
     fn is_task(&self, ty: Ty) -> bool {
@@ -3249,10 +3465,10 @@ impl Ctx<'_> {
                 s.call(self.str_base + str_op_index(*op));
             }
             TExprKind::ArrayOp(op, args, tmps) => self.array_op(s, *op, args, tmps, e.ty),
-            TExprKind::TaskFailed(x) => {
+            TExprKind::TaskSettle(x) => {
                 let release = self.borrow(s, x);
                 emit_yield(s, self.sched);
-                s.call(self.helper(TASK_SETTLE));
+                s.call(self.helper(TASK_SETTLE)).i64_extend_i32_u();
                 if release {
                     s.local_get(self.rc_scratch);
                     self.drop_value(s, x.ty);
@@ -3544,6 +3760,15 @@ impl Ctx<'_> {
                         .i32_const(3)
                         .i32_store(mem(HDR_RC, 2));
                 }
+                // The task that spawns it (0 in the main thread), which a
+                // cancellation reaches it through. The new task holds a
+                // reference to it, which its own drop gives back.
+                s.local_get(tmp)
+                    .global_get(self.me())
+                    .i32_store(mem(TASK_PARENT, 2));
+                if let Some(rc) = self.rc.filter(|r| r.task_drop_index().is_some()) {
+                    s.global_get(self.me()).call(rc.dup_index()).drop();
+                }
                 s.local_get(tmp)
                     .i32_const(case as i32)
                     .i32_store(mem(TASK_CASE, 2));
@@ -3626,9 +3851,16 @@ impl Ctx<'_> {
                 value,
                 tmps,
                 site,
+                cancel,
             } => {
                 let [ch, val, n] = tmps.map(|t| self.local(t));
                 let has_value = self.vt(value.ty).is_some();
+                let drop_val = |s: &mut InstructionSink<'_>| {
+                    if self.managed(value.ty) {
+                        s.local_get(val);
+                        self.drop_value(s, value.ty);
+                    }
+                };
                 self.expr(s, chan);
                 s.local_set(ch);
                 self.expr(s, value);
@@ -3636,6 +3868,9 @@ impl Ctx<'_> {
                     s.local_set(val);
                 }
                 emit_yield(s, self.sched);
+                // The result; inside it, the block a cancelled send leaves.
+                s.block(BlockType::Result(ValType::I32));
+                s.block(BlockType::Empty);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 self.lock(s, ch);
                 s.local_get(ch).i32_load8_u(mem(CHAN_CLOSED, 0));
@@ -3664,11 +3899,19 @@ impl Ctx<'_> {
                 self.wake_selects(s);
                 s.br(2);
                 s.end();
-                // Full: sleep until something is received or the channel is closed.
+                // Full: sleep until something is received or the channel is
+                // closed, unless the task is cancelled.
                 s.local_get(ch)
                     .i64_atomic_load(mem(CHAN_STATE, 3))
                     .local_set(n);
                 self.unlock(s, ch);
+                self.cancel_check(s, &|s| {
+                    s.local_get(ch).i32_const(CHAN_STATE as i32).i32_add();
+                });
+                s.if_(BlockType::Empty);
+                drop_val(s);
+                s.br(3); // to the cancelled path
+                s.end();
                 self.wait_counter(s, ch, CHAN_HEAD, n);
                 s.br(0);
                 s.end().end();
@@ -3681,6 +3924,32 @@ impl Ctx<'_> {
                     .local_get(n)
                     .i64_ge_u()
                     .br_if(1);
+                self.cancel_check(s, &|s| {
+                    s.local_get(ch).i32_const(CHAN_HEAD as i32).i32_add();
+                });
+                s.if_(BlockType::Empty);
+                // Cancelled: take the value back if nobody has taken it, so
+                // that `Err` means it was not sent.
+                self.lock(s, ch);
+                s.local_get(ch)
+                    .i64_atomic_load(mem(CHAN_HEAD, 3))
+                    .local_get(n)
+                    .i64_lt_u();
+                s.if_(BlockType::Empty);
+                s.local_get(ch)
+                    .local_get(n)
+                    .i64_const(1)
+                    .i64_sub()
+                    .i64_atomic_store(mem(CHAN_TAIL, 3));
+                self.bump_changes(s, ch);
+                self.unlock(s, ch);
+                self.notify(s, ch, CHAN_TAIL);
+                drop_val(s);
+                s.br(5); // to the cancelled path
+                s.end();
+                self.unlock(s, ch);
+                s.br(2); // received meanwhile: sent
+                s.end();
                 s.local_get(ch)
                     .local_get(ch)
                     .i64_atomic_load(mem(CHAN_HEAD, 3))
@@ -3689,30 +3958,52 @@ impl Ctx<'_> {
                 s.drop().br(0);
                 s.end().end();
                 s.end();
+                self.wrap_ok(s, e.ty, None, cancel);
+                s.br(1);
+                s.end();
+                self.expr(s, &cancel.err);
+                s.end();
                 s.local_get(ch);
                 self.drop_value(s, chan.ty);
             }
-            TExprKind::Recv { chan, tmps, site } => {
+            TExprKind::Recv {
+                chan,
+                tmps,
+                site,
+                cancel,
+            } => {
                 let [ch, val, n] = tmps.map(|t| self.local(t));
-                let has_value = self.vt(e.ty).is_some();
+                let TyKind::Adt(_, xs) = self.types.kind(e.ty) else {
+                    unreachable!("recv gives a Result")
+                };
+                let ty = xs[0];
+                let has_value = self.vt(ty).is_some();
                 self.expr(s, chan);
                 s.local_set(ch);
                 emit_yield(s, self.sched);
+                // The result; inside it, the block a cancelled receive leaves.
+                s.block(BlockType::Result(ValType::I32));
+                s.block(BlockType::Empty);
                 self.receive(
                     s,
                     ch,
                     n,
-                    e.ty,
+                    ty,
                     &|s| {
                         if has_value {
                             s.local_set(val);
                         }
                     },
                     &|s| self.fail(s, *site),
+                    &|s| {
+                        s.br(3);
+                    },
                 );
-                if has_value {
-                    s.local_get(val);
-                }
+                self.wrap_ok(s, e.ty, Some(tmps[1]), cancel);
+                s.br(1);
+                s.end();
+                self.expr(s, &cancel.err);
+                s.end();
                 s.local_get(ch);
                 self.drop_value(s, chan.ty);
             }
@@ -3838,6 +4129,10 @@ impl Ctx<'_> {
                     &|s| {
                         s.br(4);
                     },
+                    // A cancelled task stops waiting, and the loop ends.
+                    &|s| {
+                        s.br(4);
+                    },
                 );
                 self.enter_loop();
                 self.stmt(s, body);
@@ -3867,19 +4162,63 @@ impl Ctx<'_> {
                 s.local_get(ch);
                 self.drop_value(s, chan.ty);
             }
-            TExprKind::Join { task, tmp } => {
+            TExprKind::Join { task, tmp, cancel } => {
                 let tmp = self.local(*tmp);
                 self.expr(s, task);
                 emit_yield(s, self.sched);
-                s.local_tee(tmp).call(self.helper(TASK_WAIT));
-                s.local_get(tmp);
-                self.load(s, e.ty, TASK_RESULT);
-                // The task keeps its result, so `join` may be called again.
-                self.dup(s, e.ty);
+                if let Some(cancel) = cancel {
+                    let TyKind::Adt(_, xs) = self.types.kind(e.ty) else {
+                        unreachable!("join gives a Result")
+                    };
+                    let ty = xs[0];
+                    s.local_tee(tmp).call(self.helper(TASK_JOIN));
+                    s.if_(BlockType::Result(ValType::I32));
+                    s.local_get(tmp);
+                    self.drop_value(s, task.ty);
+                    self.expr(s, &cancel.err);
+                    s.else_();
+                    s.local_get(tmp);
+                    self.load(s, ty, TASK_RESULT);
+                    // The task keeps its result, so `join` may be called again.
+                    self.dup(s, ty);
+                    s.local_get(tmp);
+                    self.drop_value(s, task.ty);
+                    if self.is_task(ty) {
+                        self.adopt(s);
+                    }
+                    if self.vt(ty).is_some() {
+                        s.local_set(self.local(cancel.value));
+                    }
+                    self.wrap_ok(s, e.ty, Some(cancel.value), cancel);
+                    s.end();
+                } else {
+                    s.local_tee(tmp).call(self.helper(TASK_WAIT));
+                    s.local_get(tmp);
+                    self.load(s, e.ty, TASK_RESULT);
+                    // The task keeps its result, so `join` may be called again.
+                    self.dup(s, e.ty);
+                    s.local_get(tmp);
+                    self.drop_value(s, task.ty);
+                    if self.is_task(e.ty) {
+                        self.adopt(s);
+                    }
+                }
+            }
+            TExprKind::Cancel { task, tmp } => {
+                let tmp = self.local(*tmp);
+                self.expr(s, task);
+                s.local_tee(tmp).call(self.helper(CANCEL));
                 s.local_get(tmp);
                 self.drop_value(s, task.ty);
-                if self.is_task(e.ty) {
-                    self.adopt(s);
+            }
+            TExprKind::Cancelled => {
+                if self.threaded {
+                    // A loop that only checks `cancelled()` must let the
+                    // deterministic scheduler run the task that cancels it.
+                    emit_yield(s, self.sched);
+                    s.call(self.helper(CANCELLED));
+                } else {
+                    s.i32_const(0);
                 }
             }
             TExprKind::School { body, list } => {
@@ -4089,13 +4428,14 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Move(_)
         | TExprKind::Break
         | TExprKind::Continue
+        | TExprKind::Cancelled
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
         | TExprKind::Load { obj: x, .. }
         | TExprKind::ToStr(x)
         | TExprKind::StrLen(x)
-        | TExprKind::TaskFailed(x)
+        | TExprKind::TaskSettle(x)
         | TExprKind::TaskFailure(x) => uses_builtin(x, b),
         TExprKind::Binary(_, l, r) | TExprKind::While(l, r) => {
             uses_builtin(l, b) || uses_builtin(r, b)
@@ -4122,7 +4462,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::Return(v) => v.as_ref().is_some_and(|x| uses_builtin(x, b)),
         TExprKind::Assert { cond, values, .. } => uses_builtin(cond, b) || any(values),
         TExprKind::Spawn { args, .. } => any(args),
-        TExprKind::Join { task, .. } => uses_builtin(task, b),
+        TExprKind::Join { task, .. } | TExprKind::Cancel { task, .. } => uses_builtin(task, b),
         TExprKind::Close { chan, .. } => uses_builtin(chan, b),
         TExprKind::ForChan { chan, body, .. } => uses_builtin(chan, b) || uses_builtin(body, b),
         TExprKind::Select { arms, default, .. } => {
@@ -5422,6 +5762,7 @@ impl RcPlan {
     fn task_drop_function(&self, program: &TProgram, spawn_targets: &[usize]) -> Function {
         let ([task], mut l) = Locals::params();
         let count = l.i32();
+        let parent = l.i32();
         let mut f = l.function();
         let mut s = f.instructions();
         self.release(&mut s, task, count);
@@ -5445,7 +5786,13 @@ impl RcPlan {
             }
         }
         s.end();
+        // The reference to the task that spawned it.
+        s.local_get(task)
+            .i32_load(mem(TASK_PARENT, 2))
+            .local_set(parent);
         s.local_get(task).call(self.free_index());
+        s.local_get(parent)
+            .call(self.task_drop_index().expect("tasks"));
         s.end();
         f
     }

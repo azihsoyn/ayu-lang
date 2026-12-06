@@ -306,7 +306,7 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>], types: &Types) {
         }
         TExprKind::Load { obj, .. }
         | TExprKind::StrLen(obj)
-        | TExprKind::TaskFailed(obj)
+        | TExprKind::TaskSettle(obj)
         | TExprKind::TaskFailure(obj)
             if var(obj).is_some() => {}
         // Comparing two strings reads them without a reference.
@@ -671,7 +671,7 @@ impl Pass<'_> {
             // variable without a reference.
             TExprKind::Load { obj: x, .. }
             | TExprKind::StrLen(x)
-            | TExprKind::TaskFailed(x)
+            | TExprKind::TaskSettle(x)
             | TExprKind::TaskFailure(x) => {
                 if let TExprKind::Local(i) = x.kind {
                     with(after, i)

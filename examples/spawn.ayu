@@ -1,6 +1,7 @@
 // Threads: `spawn f(x)` runs the call on a new thread and returns a Task.
-// `task.join()` waits for its result. Values on the heap are immutable, so
-// tasks cannot race on shared data.
+// `task.join()` waits for its result, as a `Result`: `Err("cancelled")` if
+// the joining task is cancelled while it waits. Values on the heap are
+// immutable, so tasks cannot race on shared data.
 
 fn fib(n: Int) -> Int =
   if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
@@ -13,30 +14,38 @@ fn sum_fibs(r: Range) -> Int =
     Span(lo, hi) => if lo > hi { 0 } else { fib(lo) + sum_fibs(Span(lo + 1, hi)) }
   }
 
-fn parallel_sum(lo: Int, hi: Int) -> Int with Spawn {
+fn parallel_sum(lo: Int, hi: Int) -> Result[Int, String] with Spawn {
   let mid = (lo + hi) / 2
   let left = spawn sum_fibs(Span(lo, mid))
   let right = spawn sum_fibs(Span(mid + 1, hi))
-  left.join() + right.join()
+  Ok(left.join()? + right.join()?)
 }
 
 // A function waits for the tasks it spawned before it returns, so nothing it
 // started is left running. `school { }` does the same for part of a function.
-fn both(n: Int) -> Int with Spawn {
-  let sum = school {
+fn both(n: Int) -> Result[Int, String] with Spawn {
+  let (x, y) = school {
     let a = spawn fib(n)
     let b = spawn fib(n + 1)
-    a.join() + b.join()
+    (a.join(), b.join())
   }
-  sum
+  Ok(x? + y?)
 }
 
 pub fn main() with Stdio, Spawn {
+  match run() {
+    Ok(_) => {}
+    Err(e) => print(e)
+  }
+}
+
+fn run() -> Result[(), String] with Stdio, Spawn {
   let a = spawn fib(25)
   let b = spawn fib(24)
-  print(a.join())
-  print(b.join())
-  print(a.join() + b.join() - fib(26)) // 0: joining twice gives the same result
-  print(parallel_sum(1, 20))
-  print(both(20)) // fib(20) + fib(21) = fib(22)
+  print(a.join()?)
+  print(b.join()?)
+  print(a.join()? + b.join()? - fib(26)) // 0: joining twice gives the same result
+  print(parallel_sum(1, 20)?)
+  print(both(20)?) // fib(20) + fib(21) = fib(22)
+  Ok(())
 }

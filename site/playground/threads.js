@@ -33,6 +33,9 @@ const WAITS = [
 ];
 const WAIT_IN_SELECT = "waits in a select for any of its channels";
 
+/** The address `task.cancel()` wakes: every waiting thread (`WAKE_ALL` in src/sched.rs). */
+const WAKE_ALL = 0xffffffff;
+
 /** Thrown into a parked thread when the run is over. */
 class Stopped extends Error {}
 
@@ -120,10 +123,14 @@ class Sched {
     return this.turn(me);
   }
 
-  /** Makes every thread waiting at `addr` runnable again. */
+  /**
+   * Makes every thread waiting at `addr` runnable again; at `WAKE_ALL`
+   * (from `task.cancel()`), every waiting thread, which checks again what it
+   * waits for.
+   */
   wake(addr) {
     for (const thread of this.threads.values()) {
-      if (thread.state === "blocked" && thread.addr === addr) {
+      if (thread.state === "blocked" && (thread.addr === addr || addr === WAKE_ALL)) {
         thread.state = "runnable";
       }
     }

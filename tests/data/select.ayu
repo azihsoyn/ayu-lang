@@ -1,14 +1,14 @@
 fn produce(ch: Chan[Int], from: Int, n: Int) with Spawn {
   var i = 0
   while i < n {
-    ch.send(from + i)
+    let _ = ch.send(from + i)
     i = i + 1
   }
 }
 
 fn words(ch: Chan[String]) with Spawn {
-  ch.send("a")
-  ch.send("bb")
+  let _ = ch.send("a")
+  let _ = ch.send("bb")
 }
 
 // Receives five values from whichever channel has one.
@@ -45,7 +45,7 @@ fn worker(jobs: Chan[Int], quit: Chan[()], out: Chan[Int]) with Spawn {
       quit.recv() => running = false
     }
   }
-  out.send(sum)
+  let _ = out.send(sum)
 }
 
 fn stop_worker() -> Int with Spawn {
@@ -53,18 +53,18 @@ fn stop_worker() -> Int with Spawn {
   let quit = chan(0)
   let out = chan(0)
   spawn worker(jobs, quit, out)
-  jobs.send(1)
-  jobs.send(2)
-  jobs.send(3)
-  quit.send(())
-  out.recv()
+  let _ = jobs.send(1)
+  let _ = jobs.send(2)
+  let _ = jobs.send(3)
+  let _ = quit.send(())
+  out.recv().unwrap_or(0)
 }
 
 pub fn main() with Stdio, Spawn {
   print(merge())
   let ch: Chan[Int] = chan(1)
   print(poll(ch))
-  ch.send(7)
+  let _ = ch.send(7)
   print(poll(ch))
   print(stop_worker())
 }
@@ -77,7 +77,7 @@ test "select" with Spawn {
 fn send_strings(ch: Chan[String], n: Int) with Spawn {
   var i = 0
   while i < n {
-    ch.send("value ${i}")
+    let _ = ch.send("value ${i}")
     i = i + 1
   }
 }

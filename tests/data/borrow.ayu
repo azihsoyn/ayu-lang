@@ -119,8 +119,8 @@ pub fn churn(rounds: Int) -> Int {
   n
 }
 
-fn worker(input: Chan[List[Int]], out: Chan[Int]) with Spawn {
-  let xs = input.recv()
+fn worker(input: Chan[List[Int]], out: Chan[Int]) -> Result[(), String] with Spawn {
+  let xs = input.recv()?
   out.send(length(xs) + sum(xs, 0) + second(xs))
 }
 
@@ -129,7 +129,7 @@ test "borrowing across threads" with Spawn {
   let out = chan(1)
   spawn worker(input, out)
   let xs = build(10)
-  input.send(xs)
-  assert_eq(out.recv(), 67)
+  assert(input.send(xs).is_ok())
+  assert_eq(out.recv(), Ok(67))
   assert_eq(length(xs), 10)
 }

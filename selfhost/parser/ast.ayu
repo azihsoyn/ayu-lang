@@ -236,6 +236,8 @@ pub struct Param {
   name: String
   ty: TypeExpr
   span: Span
+  // Written after `*`: every call passes it with its name as a label.
+  labelled: Bool
 }
 
 pub struct Contract {
@@ -337,6 +339,8 @@ pub enum ExprKind {
   // `measure { ... }`, in a `bench` block: the part `ayu bench` times.
   EMeasure(Expr)
   ESpawn(String, List[Expr])
+  // `scale: 2` among the arguments of a call.
+  ELabelled(String, Expr)
 }
 
 pub struct FieldInit {

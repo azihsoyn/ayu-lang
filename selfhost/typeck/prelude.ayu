@@ -270,6 +270,7 @@ fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.EUnary(_, x) => [x],
   parser.EAssign(_, x) => [x],
   parser.ETry(x) => [x],
+  parser.ELabelled(_, x) => [x],
   parser.ESchool(x, deadline) => Cons(x, opt_list(deadline)),
   parser.EMeasure(x) => [x],
   parser.ELambda(_, _, body) => [body],
@@ -396,7 +397,7 @@ fn rename_fn(f: parser.FnDecl, to: Map[String, String]) -> parser.FnDecl {
     public: f.public,
     package: f.package,
     params: f.params.map(fn(p: parser.Param) -> parser.Param {
-      parser.Param { name: p.name, ty: rename_ty(p.ty, to), span: p.span }
+      parser.Param { name: p.name, ty: rename_ty(p.ty, to), span: p.span, labelled: p.labelled }
     }),
     ret: f.ret.map(fn(t: parser.TypeExpr) -> parser.TypeExpr { rename_ty(t, to) }),
     effects: f.effects,
@@ -488,6 +489,7 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
     parser.EReturn(v) => parser.EReturn(v.map(x)),
     parser.EAssign(n, v) => parser.EAssign(n, x(v)),
     parser.ETry(a) => parser.ETry(x(a)),
+    parser.ELabelled(l, a) => parser.ELabelled(l, x(a)),
     parser.ESelect(arms, default, cancelled) => parser.ESelect(
       arms.map(fn(a: parser.SelectArm) -> parser.SelectArm {
         parser.SelectArm { bind: a.bind, closed: a.closed, chan: x(a.chan), body: x(a.body), span: a.span }

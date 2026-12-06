@@ -262,6 +262,7 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | ExprKind::Unary(_, x)
         | ExprKind::Assign(_, x)
         | ExprKind::Try(x)
+        | ExprKind::Labelled(_, x)
         | ExprKind::School(x, None)
         | ExprKind::Measure(x) => walk(x, f),
         ExprKind::Lambda { body, .. } => walk(body, f),

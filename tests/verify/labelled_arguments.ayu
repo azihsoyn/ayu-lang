@@ -1,0 +1,25 @@
+// Labels only say which parameter an argument is for: once checked, the
+// arguments are in the order of the parameters, so contracts speak of the
+// parameters by name as they always do.
+
+fn clamp(x: Int, *, low: Int, high: Int) -> Int
+  requires low <= high
+  ensures result >= low && result <= high
+  = if x < low { low } else if x > high { high } else { x }
+
+fn percent(x: Int) -> Int = clamp(x, low: 0, high: 100)
+
+fn backwards(x: Int) -> Int = clamp(x, low: 100, high: 0)
+
+fn pinned(x: Int, at: Int) -> Int
+  ensures result == at
+  = clamp(x, low: at, high: at)
+
+fn bounded(a: Int, *, by: Int) -> Int
+  requires by > 0
+  ensures result < by
+  = if a < 0 { 0 } else { a % by }
+
+fn digit(a: Int) -> Int
+  ensures result < 10
+  = bounded(a, by: 10)

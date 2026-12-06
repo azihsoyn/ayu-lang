@@ -106,6 +106,25 @@ fn a_bench_reports_one_run_of_what_it_measures() {
     assert!(add.ns < 1000.0, "{add:?}");
 }
 
+/// A bench block is checked as a function body: labelled calls (SPEC §6)
+/// work in it and in its `measure`, with the same errors.
+#[test]
+fn labelled_calls_work_in_a_bench() {
+    let src = "fn clamp(x: Int, *, low: Int, high: Int) -> Int = if x < low { low } else if x > high { high } else { x }
+bench \"clamp\" {
+  let n = clamp(140, low: 0, high: 100)
+  measure {
+    let _ = clamp(n, low: 0, high: 50)
+  }
+}
+";
+    let results = measured(src, None);
+    assert_eq!(results.len(), 1);
+    assert!(results[0].now.is_ok(), "{results:?}");
+    let e = error(&src.replace("clamp(n, low: 0, high: 50)", "clamp(n, 0, 50)"));
+    assert!(e.starts_with("`low:` is required"), "{e}");
+}
+
 #[test]
 fn benches_are_only_in_the_module_ayu_bench_builds() {
     let bench = ayu::compile_benches(PROGRAM).unwrap();

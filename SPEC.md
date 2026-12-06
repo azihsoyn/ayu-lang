@@ -241,8 +241,8 @@ the Wasm module runs (`ayu run`, the playground, an `--exe`) with no import from
 ```ayu fragment
 let price = match Decimal.parse("19.99") { Some(d) => d, None => Decimal.from(0) }
 let net = price * Decimal.from(3)                     // 59.97
-let total = (net + net * rate).round(2, RoundHalfEven) // rounded once, as said
-let share = total.div(Decimal.from(3), 2, RoundDown)  // no `/`: a scale and a mode
+let total = (net + net * rate).round(scale: 2, round: RoundHalfEven) // rounded once, as said
+let share = total.div(Decimal.from(3), scale: 2, round: RoundDown) // no `/`: both said
 let n = BigInt.from(2).pow(100)                       // 1267650600228229401496703205376
 ```
 
@@ -270,19 +270,20 @@ let n = BigInt.from(2).pow(100)                       // 12676506002282294014967
     exponent from -100000 to 100000). The scale is the number of digits after the point
     less the exponent, and at least 0: `12.30` has scale 2, `1.5e3` is `1500`. `.5`, `5.`,
     spaces, `NaN` and `Infinity` are `None`. `Decimal.from(n)` has scale 0, and
-    `Decimal.new(coefficient, scale)` gives both (`requires scale >= 0`).
+    `Decimal.new(coefficient, scale: n)` gives both (`requires scale >= 0`).
   - Reading one: `d.scale()`, `d.coefficient()`, `is_zero()`, `sign()`, `abs()`.
   - Text keeps the scale: `12.30` shows as `12.30`, never in exponent form, and zero has
     no sign (`-0.00` parses and shows as `0.00`).
   - **Nothing rounds unless asked.** `+` and `-` are exact at the larger scale of the
     two, `*` at the sum of the scales (`1.10 * 2.5` is `2.750`). The operations that drop
-    digits take the scale wanted and a `Rounding`:
-    - `d.round(scale, mode)`: to `scale` digits after the point (a larger scale adds
+    digits take the scale wanted and a `Rounding`, each by its label (§6), so a call says
+    which number is the scale: `scale:` wherever a scale is passed, `round:` for the mode.
+    - `d.round(scale: n, round: mode)`: to `n` digits after the point (a larger scale adds
       zeros).
-    - `d.rescale(scale) -> Option[Decimal]`: the same, but `None` where a digit that is
+    - `d.rescale(scale: n) -> Option[Decimal]`: the same, but `None` where a digit that is
       not 0 would be dropped (`1.50` to scale 1 is `1.5`, to scale 0 `None`).
-    - `a.div(b, scale, mode)`: the quotient at `scale`, rounded once from the exact
-      value (`requires !other.is_zero() && scale >= 0`). There is no `/` on decimals, as
+    - `a.div(b, scale: n, round: mode)`: the quotient at scale `n`, rounded once from the
+      exact value (`requires !other.is_zero() && scale >= 0`). There is no `/` on decimals, as
       a quotient of two is not one in general (`1 / 3`).
     - `d.normalized()` drops the zeros at the end of the fraction (`1.500` is `1.5`); it
       never changes the value.
@@ -956,7 +957,9 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
   - Closures capture by value. Capturing a `var` is a compile error, because changes would
     not be shared; copy it into a `let` or pass it as an argument. (This is unlike Go,
     whose closures share the variable.)
-  - A named function can be used as a value: `xs.map(double)`.
+  - A named function can be used as a value: `xs.map(double)`. A function type has no
+    labels, and neither has a closure: a function value is called by position, even one
+    made from a function declared with labelled parameters (§6).
   - **Implemented so far:** all of the above, including closures returned from functions,
     nested closures, and closures passed to spawned tasks. Parameter types come from
     annotations or from the function type a closure is passed as (`xs.map(fn(x) { ... })`),
@@ -1084,6 +1087,71 @@ fn name[T: Bound](a: A, b: B) -> R {
 
 fn short(x: Int) -> Int = x * 2   // expression-bodied form
 ```
+
+**Labelled parameters (implemented).** The declaration decides which parameters a call
+names. Those after a `*` are *labelled*: every call writes each with its label, `name:
+value`. The others are positional and are written without one. So each parameter has
+exactly one way to be passed, and a call such as `div(b, 2, RoundHalfEven)` cannot mix
+up the scale and the mode. An argument `name: value` is told from an expression by its
+second token, as an assignment `name = value` is.
+
+```ayu run
+fn clamp(x: Int, *, low: Int, high: Int) -> Int
+  requires low <= high
+  = if x < low { low } else if x > high { high } else { x }
+
+pub fn main() with Stdio {
+  print(clamp(140, low: 0, high: 100))
+  // The prelude's Decimal takes its scale and rounding by label.
+  let third = Decimal.from(1).div(Decimal.from(3), scale: 4, round: RoundHalfEven)
+  print("${third}")
+}
+```
+
+```output
+100
+0.3333
+```
+
+```ayu error is required
+pub fn main() -> Decimal = Decimal.from(1).div(Decimal.from(3), 4, RoundHalfEven)
+```
+
+- **Order.** Positional arguments come first, in order, then the labelled ones, in the
+  order the declaration lists them. The order is required, not free: a call then reads
+  like its signature, `fmt` has nothing to reorder, the arguments are evaluated in the
+  order written, which is the order of the parameters, and the compiler only checks the
+  labels and drops them. Contracts (`requires low <= high`) speak of the parameters by
+  name as before, and the verifier sees an ordinary call.
+- **No defaults, no overloading.** Every parameter is passed at every call; there are no
+  optional arguments, and two functions cannot share a name by differing in labels.
+- **Where.** Functions, methods in an `impl` (`fn round(self, *, scale: Int, round:
+  Rounding)`, called `d.round(scale: 2, round: RoundHalfEven)`), associated functions
+  (`Decimal.new(c, scale: 2)`), `spawn f(x, times: 3)` and `x |> f(low: 0, high: 9)`,
+  whose piped value is the first positional argument. A trait's method and its impls
+  have the same labels; an impl that differs is an error. A labelled parameter is a
+  name, not a pattern. Constructors take their fields by position (`Some(x)`) or by name
+  in a struct literal, as before, and take no labels.
+- **Function values are called by position.** Labels belong to the declaration, not to
+  the type: `fn(Int, Int, Int) -> Int` has none, so `let f = clamp` and then `f(n, 0,
+  100)`, and a function passed to `map` is called as any function value is. A label in a
+  call of a function value, a closure, a builtin or a constructor is an error.
+- **`school(deadline_ms: ms) { ... }`** (§8.2) is the same: `deadline_ms` is a labelled
+  parameter of `school`, and its errors are those of any call.
+- **Errors** say what to write, with the call as the declaration shapes it:
+  - `` `scale:` is required: `div` takes it by its label, as in `div(other, scale: ...,
+    round: ...)` `` for an argument without its label, or one left out;
+  - `` `other` is passed by position: write the argument without `other:` ``;
+  - `` `round:` comes before `scale:`: labelled arguments are written in the order `div`
+    declares them `` and `` `x` is missing before `low:`: the arguments passed by position
+    come first ``;
+  - `` 'div' has no parameter `rounding`; did you mean `round:`? `` (or the labels it
+    has), and `` `scale:` is given twice ``.
+- **Tools.** `ayu fmt` keeps the labels and the `*`, spaced as other arguments and
+  parameters (`(x: Int, *, low: Int)`); signatures, in holes (§7.3), `ayu mcp` and the
+  language server (§12.6), show the `*`. For `ayu compat` (§7.1) a label added, removed or renamed, or a
+  parameter that becomes labelled or positional, is breaking; renaming a positional
+  parameter is not.
 
 ### 6.1 Effects are capabilities
 
@@ -1481,7 +1549,7 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 
   | Item | Breaking | Compatible |
   | --- | --- | --- |
-  | `pub fn` | removed or no longer `pub`; other parameter or result types, type parameters or bounds | renamed parameters or type parameters |
+  | `pub fn` | removed or no longer `pub`; other parameter or result types, type parameters or bounds; a labelled parameter (§6) added, removed or renamed, or a parameter becoming labelled or positional: calls write the labels | renamed positional parameters (no call writes their names) or type parameters |
   | its capabilities | one added after `with`: every caller must declare it, and its capability budget (§13.2) allow it | one removed |
   | its `requires` | the new ones refuse a call the old ones accept (`old ⇒ new` refuted, with the arguments) | `old ⇒ new` proved |
   | its `ensures` | under both versions' `requires`, a result the new ones allow breaks the old ones (`new ⇒ old` refuted, with the arguments and result) | `new ⇒ old` proved |
@@ -1855,7 +1923,8 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   Each lets the tasks end themselves, and what waits for them waits as before.
 - **A school's deadline**, `school(deadline_ms: ms) { ... }`, is `ms` milliseconds
   from the block's start (an `Int` expression, evaluated there; 0 or less has passed
-  already). When it passes, the tasks spawned in the block, and those they spawn, are
+  already). `deadline_ms` is a labelled parameter (§6): `school(5000)` is an error
+  that says `deadline_ms:` is required. When it passes, the tasks spawned in the block, and those they spawn, are
   cancelled, as if `cancel()` were called on each: their waits give `Err("cancelled")`
   and `cancelled()` is true. It needs `Clock`, since what runs then depends on the time.
 
@@ -5496,7 +5565,9 @@ ayu = "0.1"
   numbers itself. No change is gated yet, so every supported version compiles the same.
 - **Before 1.0**, a breaking change may still land for every version at once, without a
   gate, when the maintainers decide. Integer overflow turning from wrapping into a trap
-  is such a change: every version traps, and no version keeps wrapping. The field exists
+  is such a change: every version traps, and no version keeps wrapping. So is the
+  prelude.s `Decimal` taking its scale and rounding mode by label (`a.div(b, scale: 2,
+  round: RoundHalfEven)`, §6): every version writes the labels. The field exists
   so that, from now on, a change *can* be gated, and so that tools know what each
   package was written for.
 - **Not yet:** `ayu fix --to <version>`, which would rewrite a package for a newer

@@ -1,0 +1,48 @@
+// Labelled arguments
+//
+// In `clamp(n, 0, 100)` a reader has to know which number is the low end.
+// A function can say that its callers name some arguments: the parameters
+// after a `*` are labelled, and a call writes each one with its label,
+// `clamp(n, low: 0, high: 100)`.
+//
+// The declaration decides, so each parameter has exactly one way to be
+// passed: a positional one never takes a label, a labelled one always does.
+// Positional arguments come first, then the labelled ones in the order the
+// declaration lists them, so a call reads like the signature. There are no
+// default values: every argument is written.
+//
+// Methods take labels the same way; the prelude's `Decimal` takes its scale
+// and its rounding by label. A function used as a value is called by
+// position, as its type, `fn(Int, Int, Int) -> Int`, has no labels.
+//
+// Try it: write `clamp(n, 0, 100)`, or swap `low:` and `high:`, and read
+// what the compiler says.
+
+fn clamp(x: Int, *, low: Int, high: Int) -> Int
+  requires low <= high
+  = if x < low { low } else if x > high { high } else { x }
+
+struct Account { cents: Int }
+
+impl Account {
+  // How much each of `ways` people pays; with `round_up`, the first ones
+  // pay the cent that is left over.
+  fn share(self, *, ways: Int, round_up: Bool) -> Int
+    requires ways > 0
+    = if round_up { (self.cents + ways - 1) / ways } else { self.cents / ways }
+}
+
+pub fn main() with Stdio {
+  print(clamp(140, low: 0, high: 100))
+  print(-5 |> clamp(low: 0, high: 100))
+
+  let bill = Account { cents: 1000 }
+  print(bill.share(ways: 3, round_up: true))
+
+  let tax = Decimal.from(10).div(Decimal.from(3), scale: 2, round: RoundHalfEven)
+  print("tax ${tax}")
+
+  // A function value: called by position.
+  let limit = clamp
+  print(limit(55, 0, 50))
+}

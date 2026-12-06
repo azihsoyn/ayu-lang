@@ -752,6 +752,10 @@ fn insert_sorted(xs: List[String], x: String) -> List[String] = match xs {
 
 fn named_types_only() -> String = "methods can be defined for named types only, not for a type parameter or a function type"
 
+// A function's labelled parameters, as an error shows them: "`scale:`".
+fn labels_of(d: parser.FnDecl) -> List[String] =
+  d.params.filter(fn(p: parser.Param) -> Bool { p.labelled }).map(fn(p: parser.Param) -> String { "`${p.name}:`" })
+
 // Which types implement which traits, and the methods of each type; checks
 // each impl against its trait.
 fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
@@ -936,6 +940,13 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       }
       let text = "fn ${owner.method}(${shown.join(", ")})${ret}${with_e}"
       return err(decl.span, "method '${owner.method}' does not match its declaration in trait '${x.shown}': expected `${text}`")
+    }
+    // A call through the trait and a call of the impl's own method are
+    // written alike: the labels are the trait's.
+    let want_labels = labels_of(want.decl)
+    if want_labels != labels_of(decl) {
+      let shown = if want_labels == Nil { "none" } else { want_labels.join(", ") }
+      return err(decl.span, "method '${owner.method}' does not match its declaration in trait '${x.shown}': its labelled parameters are the trait's (${shown})")
     }
   }
   // What a block leaves out: a default, or an error.

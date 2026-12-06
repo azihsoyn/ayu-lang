@@ -98,6 +98,40 @@ pub fn pos(x: Int) -> Int
 }
 
 #[test]
+fn labels_are_part_of_the_signature() {
+    let old = "
+pub fn clamp(x: Int, *, low: Int, high: Int) -> Int = x
+pub fn added(x: Int, *, low: Int) -> Int = x
+pub fn removed(x: Int, *, low: Int, high: Int) -> Int = x
+pub fn now_labelled(x: Int, low: Int) -> Int = x
+pub fn renamed_positional(x: Int, *, low: Int) -> Int = x
+";
+    let new = "
+pub fn clamp(x: Int, *, min: Int, high: Int) -> Int = x
+pub fn added(x: Int, *, low: Int, high: Int) -> Int = x
+pub fn removed(x: Int, *, low: Int) -> Int = x
+pub fn now_labelled(x: Int, *, low: Int) -> Int = x
+pub fn renamed_positional(value: Int, *, low: Int) -> Int = value
+";
+    let es = changes(old, new);
+    assert_eq!(
+        one(&es, "fn clamp").describe(),
+        "breaking: fn clamp: labels changed: low: high: -> min: high:; every call that writes them must change"
+    );
+    assert_eq!(
+        one(&es, "fn added").reason,
+        "labels changed: low: -> low: high:; every call that writes them must change"
+    );
+    assert_eq!(one(&es, "fn removed").verdict, Verdict::Breaking);
+    assert_eq!(
+        one(&es, "fn now_labelled").reason,
+        "labels changed: (none) -> low:; every call that writes them must change"
+    );
+    // No call writes the name of a positional parameter.
+    assert!(of(&es, "fn renamed_positional").is_empty(), "{es:?}");
+}
+
+#[test]
 fn capabilities_signatures_and_removals() {
     let old = "
 pub fn fetch(url: String) -> Int = url.len()

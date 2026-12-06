@@ -348,6 +348,9 @@ pub struct Param {
     pub name: String,
     pub ty: TypeExpr,
     pub span: Span,
+    /// Written after `*` in the declaration: every call passes it with its
+    /// name as a label, `f(x, scale: 2)`. The others are passed by position.
+    pub labelled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -492,6 +495,10 @@ pub enum ExprKind {
     Measure(Box<Expr>),
     /// `spawn f(args)`: runs the call on a new thread and yields a `Task`.
     Spawn(String, Vec<Expr>),
+    /// `scale: 2` among the arguments of a call: the argument of a labelled
+    /// parameter. The type checker checks the labels against the
+    /// declaration ([`check_labels`]) and drops them.
+    Labelled(String, Box<Expr>),
 }
 
 #[derive(Debug, Clone)]
@@ -574,6 +581,7 @@ impl Expr {
             | ExprKind::School(x, None)
             | ExprKind::Measure(x)
             | ExprKind::Return(Some(x))
+            | ExprKind::Labelled(_, x)
             | ExprKind::Lambda { body: x, .. } => x.walk_mut(f),
             ExprKind::Apply(x, args) | ExprKind::Method(x, _, args) => {
                 x.walk_mut(f);
@@ -625,5 +633,172 @@ impl Expr {
                 }
             }
         }
+    }
+}
+
+/// The label of an argument written `name: value`.
+pub fn label_of(arg: &Expr) -> Option<&str> {
+    match &arg.kind {
+        ExprKind::Labelled(name, _) => Some(name),
+        _ => None,
+    }
+}
+
+/// The arguments without their labels, in the order written. Once
+/// [`check_labels`] has accepted them, that is the order of the parameters.
+pub fn unlabelled(args: &[Expr]) -> Vec<Expr> {
+    args.iter()
+        .map(|a| match &a.kind {
+            ExprKind::Labelled(_, x) => (**x).clone(),
+            _ => a.clone(),
+        })
+        .collect()
+}
+
+/// A call of `callee` as its declaration says to write it, for a message:
+/// `div(other, scale: ..., round: ...)`.
+fn call_shape(callee: &str, params: &[(&str, bool)]) -> String {
+    let shown: Vec<String> = params
+        .iter()
+        .map(|(n, labelled)| {
+            if *labelled {
+                format!("{n}: ...")
+            } else {
+                n.to_string()
+            }
+        })
+        .collect();
+    format!("{callee}({})", shown.join(", "))
+}
+
+/// How many single-byte edits make `a` into `b` (names are ASCII).
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b = b.as_bytes();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.bytes().enumerate() {
+        let mut diag = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (diag + usize::from(ca != *cb))
+                .min(row[j] + 1)
+                .min(row[j + 1] + 1);
+            diag = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
+}
+
+/// Checks the arguments of a call of `callee` against its parameters, each
+/// a name and whether it is labelled (SPEC §6, "Labelled parameters"): the
+/// positional ones come first and are written without a label, then each
+/// labelled one with its label, in the order of the declaration. So each
+/// call has one way to be written, and the arguments without their labels
+/// are in the order of the parameters. `span` is the call's, for an error
+/// about the call as a whole.
+pub fn check_labels(
+    callee: &str,
+    params: &[(&str, bool)],
+    args: &[Expr],
+    span: Span,
+) -> Result<(), crate::error::CompileError> {
+    use crate::error::CompileError;
+    let shape = || call_shape(callee, params);
+    let count = || {
+        CompileError::new(
+            span,
+            format!(
+                "'{callee}' takes {} argument(s), but {} were given",
+                params.len(),
+                args.len()
+            ),
+        )
+    };
+    let required = |at: Span, name: &str| {
+        CompileError::new(
+            at,
+            format!(
+                "`{name}:` is required: `{callee}` takes it by its label, as in `{}`",
+                shape()
+            ),
+        )
+    };
+    // The parameter the next argument is for.
+    let mut next = 0;
+    for (k, arg) in args.iter().enumerate() {
+        let Some(label) = label_of(arg) else {
+            match params.get(next) {
+                None => return Err(count()),
+                Some((name, true)) => return Err(required(arg.span, name)),
+                Some((_, false)) => {
+                    next += 1;
+                    continue;
+                }
+            }
+        };
+        let Some(at) = params.iter().position(|(n, _)| *n == label) else {
+            let labels: Vec<&str> = params.iter().filter(|(_, l)| *l).map(|(n, _)| *n).collect();
+            let close = labels
+                .iter()
+                .map(|n| (edit_distance(n, label), *n))
+                .filter(|(d, n)| *d <= (n.len().max(label.len()) / 3).max(1))
+                .min_by_key(|(d, _)| *d);
+            let hint = match (close, labels.as_slice()) {
+                (Some((_, n)), _) => format!("; did you mean `{n}:`?"),
+                (None, []) => format!("; it takes its arguments by position: `{}`", shape()),
+                (None, _) => {
+                    let shown: Vec<String> = labels.iter().map(|n| format!("`{n}:`")).collect();
+                    format!("; its labels are {}", shown.join(", "))
+                }
+            };
+            return Err(CompileError::new(
+                arg.span,
+                format!("'{callee}' has no parameter `{label}`{hint}"),
+            ));
+        };
+        if !params[at].1 {
+            return Err(CompileError::new(
+                arg.span,
+                format!(
+                    "`{label}` is passed by position: write the argument without `{label}:`, as in `{}`",
+                    shape()
+                ),
+            ));
+        }
+        if at < next {
+            return Err(CompileError::new(
+                arg.span,
+                format!("`{label}:` is given twice"),
+            ));
+        }
+        if at > next {
+            let (want, labelled) = params[next];
+            if !labelled {
+                return Err(CompileError::new(
+                    arg.span,
+                    format!(
+                        "`{want}` is missing before `{label}:`: the arguments passed by position come first, as in `{}`",
+                        shape()
+                    ),
+                ));
+            }
+            // `want` is given later: the order is wrong. If not, it is missing.
+            if args[k + 1..].iter().any(|a| label_of(a) == Some(want)) {
+                return Err(CompileError::new(
+                    arg.span,
+                    format!(
+                        "`{want}:` comes before `{label}:`: labelled arguments are written in the order `{callee}` declares them, as in `{}`",
+                        shape()
+                    ),
+                ));
+            }
+            return Err(required(arg.span, want));
+        }
+        next += 1;
+    }
+    match params.get(next) {
+        Some((name, true)) => Err(required(span, name)),
+        Some((_, false)) => Err(count()),
+        None => Ok(()),
     }
 }

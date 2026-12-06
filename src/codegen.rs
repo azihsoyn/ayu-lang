@@ -366,6 +366,12 @@ impl BenchGen {
 /// The module of the record and replay hooks.
 pub const REPLAY_MODULE: &str = "ayu:replay";
 
+/// The kinds of cancellation check that `ayu:replay.cancelled` is told
+/// (see `crate::replay::Replay::cancelled`): one whose count is the
+/// program's own, and the checks inside a wait whose turns no event records.
+pub const CANCEL_CHECK: i32 = 0;
+pub const CANCEL_WAIT: i32 = 1;
+
 /// The `ayu:replay` imports: `chan`, `lock` and `locked`, each taking a
 /// channel's address, when it is made, before taking its lock and once it
 /// holds it; and `cancelled(live, kind) -> bool`, through which every check
@@ -1717,7 +1723,7 @@ fn task_wait_function(sched: Option<SchedImports>) -> Function {
 ///
 /// In a recording build, the answer passes through `decide`, the
 /// `ayu:replay.cancelled` hook, with the kind of the check
-/// (`crate::replay::CHECK` or `WAIT`).
+/// (`CANCEL_CHECK` or `CANCEL_WAIT`).
 fn emit_cancel_check(
     s: &mut InstructionSink<'_>,
     me: u32,
@@ -1740,12 +1746,12 @@ fn emit_cancel_check(
 }
 
 /// In a recording build, leaves whether the replay says that the wait about
-/// to start (one of kind `crate::replay::WAIT`) is cancelled: always 0 in
+/// to start (one of kind `CANCEL_WAIT`) is cancelled: always 0 in
 /// the recorded run, whose checks inside the wait decide.
 fn emit_wait_decided(s: &mut InstructionSink<'_>, me: u32, hook: u32) {
     s.global_get(me);
     s.if_(BlockType::Result(ValType::I32));
-    s.i32_const(-1).i32_const(crate::replay::WAIT).call(hook);
+    s.i32_const(-1).i32_const(CANCEL_WAIT).call(hook);
     s.else_();
     s.i32_const(0);
     s.end();
@@ -1774,7 +1780,7 @@ fn task_settle_function(
     s.local_get(task)
         .i32_atomic_load(mem(TASK_STATE, 2))
         .br_if(1);
-    let wait = decide.map(|h| (h, crate::replay::WAIT));
+    let wait = decide.map(|h| (h, CANCEL_WAIT));
     emit_cancel_check(&mut s, me, cancelled, wait, &|s| {
         s.local_get(task).i32_const(TASK_STATE as i32).i32_add();
     });
@@ -1823,7 +1829,7 @@ fn task_join_function(
     s.local_get(task)
         .i32_atomic_load(mem(TASK_STATE, 2))
         .br_if(1);
-    let wait = decide.map(|h| (h, crate::replay::WAIT));
+    let wait = decide.map(|h| (h, CANCEL_WAIT));
     emit_cancel_check(&mut s, me, cancelled, wait, &|s| {
         s.local_get(task).i32_const(TASK_STATE as i32).i32_add();
     });
@@ -2996,7 +3002,7 @@ impl Ctx<'_> {
         self.unlock(s, ch);
         // Checked after the unlock, which may switch threads under the
         // deterministic scheduler: nothing runs between it and the wait.
-        self.cancel_check(s, crate::replay::CHECK, &|s| {
+        self.cancel_check(s, CANCEL_CHECK, &|s| {
             s.local_get(ch).i32_const(CHAN_STATE as i32).i32_add();
         });
         s.if_(BlockType::Empty);
@@ -3434,7 +3440,7 @@ impl Ctx<'_> {
     }
 
     /// See [`emit_cancel_check`]; `kind` is the check's for a recording
-    /// (`crate::replay::CHECK` or `WAIT`).
+    /// (`CANCEL_CHECK` or `CANCEL_WAIT`).
     fn cancel_check(
         &self,
         s: &mut InstructionSink<'_>,
@@ -5054,7 +5060,7 @@ impl Ctx<'_> {
                     .i64_atomic_load(mem(CHAN_STATE, 3))
                     .local_set(n);
                 self.unlock(s, ch);
-                self.cancel_check(s, crate::replay::CHECK, &|s| {
+                self.cancel_check(s, CANCEL_CHECK, &|s| {
                     s.local_get(ch).i32_const(CHAN_STATE as i32).i32_add();
                 });
                 s.if_(BlockType::Empty);
@@ -5092,7 +5098,7 @@ impl Ctx<'_> {
                     s.br(depth); // received meanwhile: sent
                 };
                 // In a replay, the recording decides whether the wait is
-                // cancelled, as it starts (`crate::replay::WAIT`).
+                // cancelled, as it starts (`CANCEL_WAIT`).
                 if let Some(r) = self.replay {
                     emit_wait_decided(s, self.me(), r.cancelled);
                     s.if_(BlockType::Empty);
@@ -5105,7 +5111,7 @@ impl Ctx<'_> {
                     .local_get(n)
                     .i64_ge_u()
                     .br_if(1);
-                self.cancel_check(s, crate::replay::WAIT, &|s| {
+                self.cancel_check(s, CANCEL_WAIT, &|s| {
                     s.local_get(ch).i32_const(CHAN_HEAD as i32).i32_add();
                 });
                 s.if_(BlockType::Empty);
@@ -5236,7 +5242,7 @@ impl Ctx<'_> {
                 // With no arm ready: a `cancelled()` arm in a cancelled task
                 // (`cancel` wakes the select, as it waits at the send count).
                 if cancelled.is_some() {
-                    self.cancel_check(s, crate::replay::CHECK, &|s| {
+                    self.cancel_check(s, CANCEL_CHECK, &|s| {
                         s.i32_const(SEND_COUNT as i32);
                     });
                     s.if_(BlockType::Empty);
@@ -5402,7 +5408,7 @@ impl Ctx<'_> {
                     }
                     s.call(self.helper(CANCELLED));
                     if let Some(r) = self.replay {
-                        s.i32_const(crate::replay::CHECK).call(r.cancelled);
+                        s.i32_const(CANCEL_CHECK).call(r.cancelled);
                     }
                 } else {
                     s.i32_const(0);

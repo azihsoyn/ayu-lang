@@ -58,8 +58,8 @@ const MAGIC_V1: &str = "ayu-recording 1";
 /// check, each after taking the channel's lock), and the checks inside a
 /// wait whose turns no event records (`join`, `try_join`, an unbuffered
 /// `send` waiting for its value to be taken), decided once per wait.
-pub const CHECK: i32 = 0;
-pub const WAIT: i32 = 1;
+pub use crate::codegen::CANCEL_CHECK as CHECK;
+pub use crate::codegen::CANCEL_WAIT as WAIT;
 
 /// The error a recorded answer is replaced with when the variable it read
 /// is named in `AYU_RECORD_REDACT` (see [`redacted_names`]).

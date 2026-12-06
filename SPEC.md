@@ -4128,7 +4128,14 @@ let v: json.Value = yaml.parse(text)?         // or the value, as it is
     aliases stand for is counted in bytes of the YAML they name, and more than
     4,000,000 is an error where it is passed, before anything that large is made.
     (Go's yaml.v3 refuses by the ratio of aliased to written nodes; PyYAML and
-    Psych's safe loaders do not expand, as their values are shared.)
+    Psych's safe loaders do not expand, as their values are shared.) Many aliases to
+    one large value are stopped by the same count.
+  - **The limit on nesting (200 levels) is on the value**, not on what is written:
+    aliases that each add a level to the one before are refused at the level that
+    passes it, so what reads the value does not overflow its stack.
+  - `examples/yaml.ayu` tests what anchors have done to other readers: a value that
+    holds itself, the two ways to a value too large, nesting made of aliases, what a
+    merge key may replace, and one value read as two types.
   - Not read: an anchor before a key (`&a key: value` names the key, not the
     mapping; the error says where to write it) and an alias as a key.
 - **What it does not read is an error, never read as something else**: tags (`!!str`),

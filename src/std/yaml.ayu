@@ -130,7 +130,7 @@ pub fn document(source: String) -> Result[Document, json.Error] {
   var plain: List[Plain] = Nil
   if i < b.len() && !marker(b, i, 45) && !marker(b, i, 46) {
     let here = Here { path: "", steps: Nil, depth: 0 }
-    let p = node(b, i, -1, here, Notes { plain: Nil, count: 0, anchors: Nil, spent: 0 }, false)?
+    let p = node(b, i, -1, here, Notes { plain: Nil, count: 0, anchors: Nil, spent: 0, deepest: 0 }, false)?
     value = p.value
     plain = p.plain.plain
     i = content(b, p.next)?
@@ -316,7 +316,16 @@ struct Notes {
   anchors: List[Anchor]
   // How much YAML the aliases so far stand for, in bytes.
   spent: Int
+  // How deep the deepest value so far is, with what the aliases stand for.
+  deepest: Int
 }
+
+// `notes`, with a value `depth` deep.
+fn deep(notes: Notes, depth: Int) -> Notes =
+  if depth <= notes.deepest { notes } else { Notes { plain: notes.plain, count: notes.count, anchors: notes.anchors, spent: notes.spent, deepest: depth } }
+
+// `notes`, as if no value so far were deeper than `depth`.
+fn from_depth(notes: Notes, depth: Int) -> Notes = Notes { plain: notes.plain, count: notes.count, anchors: notes.anchors, spent: notes.spent, deepest: depth }
 
 // A value with a name, `&name`, which `*name` is again.
 struct Anchor {
@@ -328,6 +337,8 @@ struct Anchor {
   count: Int
   // How much YAML it is, in bytes, with what its own aliases stand for.
   size: Int
+  // How many levels of values are in it, with those of its own aliases.
+  height: Int
 }
 
 // How much YAML a document's aliases may stand for: an alias is read as
@@ -397,11 +408,12 @@ fn name_end(b: Bytes, p: Int) -> Int {
   i
 }
 
-// `r`, which starts at `p`, with the name `name`.
+// `r`, which starts at `p`, with the name `name`. It was read from
+// `from_depth(was, here.depth)`, so that how deep it goes is its own.
 fn anchored(name: String, here: Here, was: Notes, r: Parsed, p: Int) -> Parsed {
   let count = r.plain.count - was.count
-  let a = Anchor { name: name, value: r.value, depth: here.steps.len(), plain: first(r.plain.plain, count), count: count, size: r.next - p + r.plain.spent - was.spent }
-  Parsed { value: r.value, next: r.next, plain: Notes { plain: r.plain.plain, count: r.plain.count, anchors: Cons(a, r.plain.anchors), spent: r.plain.spent } }
+  let a = Anchor { name: name, value: r.value, depth: here.steps.len(), plain: first(r.plain.plain, count), count: count, size: r.next - p + r.plain.spent - was.spent, height: r.plain.deepest - here.depth }
+  Parsed { value: r.value, next: r.next, plain: deep(Notes { plain: r.plain.plain, count: r.plain.count, anchors: Cons(a, r.plain.anchors), spent: r.plain.spent, deepest: r.plain.deepest }, was.deepest) }
 }
 
 // The value of the anchor that the alias at `p` names, which ends at `end`.
@@ -418,7 +430,12 @@ fn aliased(b: Bytes, p: Int, end: Int, here: Here, notes: Notes) -> Result[Parse
   if spent > alias_budget() {
     return syntax(b, p, "the aliases stand for more than ${alias_budget()} bytes of YAML")
   }
-  Ok(Parsed { value: a.value, next: end, plain: Notes { plain: before(moved(a.plain, a.depth, here), notes.plain), count: notes.count + a.count, anchors: notes.anchors, spent: spent } })
+  // The value is as deep here as where it was written, and no deeper
+  // than a value may be.
+  if here.depth + a.height > max_depth() {
+    return syntax(b, p, "nested deeper than ${max_depth()} levels")
+  }
+  Ok(Parsed { value: a.value, next: end, plain: deep(Notes { plain: before(moved(a.plain, a.depth, here), notes.plain), count: notes.count + a.count, anchors: notes.anchors, spent: spent, deepest: notes.deepest }, here.depth + a.height) })
 }
 
 // The name of the anchor at `p`, which ends at `end`.
@@ -518,41 +535,43 @@ fn merged_into(fields: List[(String, json.Value)], merged: List[Merged], next: I
       count = count + m.plain.len()
     }
   }
-  Parsed { value: json.Object(all.reverse()), next: next, plain: Notes { plain: plain, count: count, anchors: notes.anchors, spent: notes.spent } }
+  Parsed { value: json.Object(all.reverse()), next: next, plain: Notes { plain: plain, count: count, anchors: notes.anchors, spent: notes.spent, deepest: notes.deepest } }
 }
 
 // `notes` without the last `n` values noted, and those.
 fn unnoted(notes: Notes, n: Int) -> (Notes, List[Plain]) =
-  (Notes { plain: after(notes.plain, n), count: notes.count - n, anchors: notes.anchors, spent: notes.spent }, first(notes.plain, n))
+  (Notes { plain: after(notes.plain, n), count: notes.count - n, anchors: notes.anchors, spent: notes.spent, deepest: notes.deepest }, first(notes.plain, n))
 
 // The node at `p`, in what is indented by `n` (-1 at the top): a mapping, a
 // sequence or one value. `inline` is after a key on its line, where a
 // mapping or a sequence in blocks cannot start.
-fn node(b: Bytes, p: Int, n: Int, here: Here, plain: Notes, inline: Bool) -> Result[Parsed, json.Error] {
+fn node(b: Bytes, p: Int, n: Int, here: Here, so_far: Notes, inline: Bool) -> Result[Parsed, json.Error] {
   if here.depth > max_depth() {
     return syntax(b, p, "nested deeper than ${max_depth()} levels")
   }
+  let plain = deep(so_far, here.depth)
   let c = byte(b, p)
   if c == 38 {
     let end = name_end(b, p + 1)
     let name = anchor_name(b, p, end)?
     let q = gap(b, end)
-    var r = Parsed { value: json.Null, next: q, plain: plain }
+    let own = from_depth(plain, here.depth)
+    var r = Parsed { value: json.Null, next: q, plain: own }
     if is_break(byte(b, q)) || byte(b, q) == 35 {
       // The value is on the lines below, as a key's is.
       let m = content(b, q)?
       if m < b.len() && !marker(b, m, 45) && !marker(b, m, 46) {
         if col(b, m) > n {
-          r = node(b, m, n, here, plain, false)?
+          r = node(b, m, n, here, own, false)?
         } else if inline && col(b, m) == n && is_dash(b, m) {
-          r = sequence(b, m, n, here, plain)?
+          r = sequence(b, m, n, here, own)?
         }
       }
     } else {
       if starts_key(b, q) {
         return syntax(b, p, "an anchor ('&') before a key is the key's: write it after the key that holds the mapping, or on a line of its own")
       }
-      r = node(b, q, n, here, plain, inline)?
+      r = node(b, q, n, here, own, inline)?
     }
     return Ok(anchored(name, here, plain, r, p))
   }
@@ -643,7 +662,7 @@ fn resolved(s: Text, here: Here, plain: Notes) -> Parsed {
     value: v,
     next: s.next,
     plain: match other {
-      Some(o) => Notes { plain: Cons(Plain { path: here.path, steps: here.steps, other: o }, plain.plain), count: plain.count + 1, anchors: plain.anchors, spent: plain.spent }
+      Some(o) => Notes { plain: Cons(Plain { path: here.path, steps: here.steps, other: o }, plain.plain), count: plain.count + 1, anchors: plain.anchors, spent: plain.spent, deepest: plain.deepest }
       None => plain
     },
   }
@@ -1348,14 +1367,16 @@ fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error
 }
 
 // One value between brackets.
-fn flow_item(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error] {
+fn flow_item(b: Bytes, p: Int, here: Here, so_far: Notes) -> Result[Parsed, json.Error] {
+  let plain = deep(so_far, here.depth)
   let c = byte(b, p)
   if c == 38 {
     let end = name_end(b, p + 1)
     let name = anchor_name(b, p, end)?
     let q = between(b, end)?
     // (With no value after it, the name is of nothing: null.)
-    let r = if byte(b, q) == 44 || byte(b, q) == 93 || byte(b, q) == 125 { Parsed { value: json.Null, next: end, plain: plain } } else { flow_item(b, q, here, plain)? }
+    let own = from_depth(plain, here.depth)
+    let r = if byte(b, q) == 44 || byte(b, q) == 93 || byte(b, q) == 125 { Parsed { value: json.Null, next: end, plain: own } } else { flow_item(b, q, here, own)? }
     return Ok(anchored(name, here, plain, r, p))
   }
   if c == 42 {

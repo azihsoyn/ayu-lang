@@ -150,6 +150,63 @@ test "aliases cannot make a value larger than the text allows" {
   assert_eq(as_json(laughs), "6:50: the aliases stand for more than 4000000 bytes of YAML")
 }
 
+struct Twice derives Eq, Show, FromJson {
+  text: String
+  number: Float
+  country: String
+  enabled: Bool
+}
+
+// What has gone wrong in other readers of YAML, and does not here.
+test "what anchors did to other readers" {
+  // A value that holds itself (PyYAML and Ruby's Psych build one, and what
+  // walks it does not end): an alias names only what is written before it.
+  assert_eq(as_json("a: &a [*a]"), "1:8: the alias names no anchor ('&') written before it")
+  assert_eq(as_json("a: &a\n  b: *a"), "2:6: the alias names no anchor ('&') written before it")
+  // Many aliases to one large value (the laughs without the nesting): the
+  // same count stops it. 300 aliases to 22 kB.
+  var big: List[String] = Nil
+  for _i in 0..2000 {
+    big = Cons("xxxxxxxxxx", big)
+  }
+  var lines = ["big: &big [${big.join(", ")}]"]
+  for i in 0..300 {
+    lines = Cons("k${i}: *big", lines)
+  }
+  assert_eq(as_json(lines.reverse().join("\n")), "168:7: the aliases stand for more than 4000000 bytes of YAML")
+  // ...and settings that only use aliases a lot are read (a reader that
+  // counts aliases, as SnakeYAML's 50, refuses these).
+  var small = ["s: &s {a: 1}"]
+  for i in 0..2000 {
+    small = Cons("k${i}: *s", small)
+  }
+  assert(as_json(small.reverse().join("\n")).starts_with("{\"s\":{\"a\":1},\"k0\":{\"a\":1},"))
+  // Nesting made of aliases, one level a line, which the limit on what is
+  // written does not see, and which overflows the stack of what reads the
+  // value: the limit is on the value.
+  var deep = ["a0: &a0 [x]"]
+  for i in 1..400 {
+    deep = Cons("a${i}: &a${i} [*a${i - 1}]", deep)
+  }
+  assert_eq(as_json(deep.reverse().join("\n")), "200:14: nested deeper than 200 levels")
+  // What a merge key gives never replaces what the mapping writes, before
+  // the key or after it (readers have differed), and a mapping that was
+  // merged into is merged whole.
+  assert_eq(as_json("x: &x {a: 1, b: 1}\nm:\n  a: 2\n  <<: *x\nn:\n  <<: *x\n  a: 3"), "{\"x\":{\"a\":1,\"b\":1},\"m\":{\"a\":2,\"b\":1},\"n\":{\"a\":3,\"b\":1}}")
+  assert_eq(as_json("x: &x {a: 1}\ny: &y\n  <<: *x\n  b: 2\nz:\n  <<: *y\n  c: 3"), "{\"x\":{\"a\":1},\"y\":{\"b\":2,\"a\":1},\"z\":{\"c\":3,\"b\":2,\"a\":1}}")
+  // A key written twice is still an error beside a merge key.
+  assert_eq(as_json("x: &x {a: 1}\nm:\n  a: 2\n  <<: *x\n  a: 3"), "5:3: the key is written twice in its mapping")
+  // An alias is the whole value: nothing follows it.
+  assert_eq(as_json("x: &x 1\nb: *x y"), "2:7: expected the end of the line")
+  // One value read in two places is read as each place's type (where an
+  // alias is the same object, as in Python and Ruby, it is one thing in
+  // both): `1.10` is text and a number, `NO` text and false.
+  let twice: Result[Twice, json.Error] = yaml.read("v: &v 1.10\nc: &c NO\ntext: *v\nnumber: *v\ncountry: *c\nenabled: *c")
+  assert_eq(twice, Ok(Twice { text: "1.10", number: 1.1, country: "NO", enabled: false }))
+  // An anchor inside an anchored value is its own name.
+  assert_eq(as_json("a: &a [1, &in 2]\nb: *in\nc: *a"), "{\"a\":[1,2],\"b\":2,\"c\":[1,2]}")
+}
+
 test "what is not read is an error, and never something else" {
   assert_eq(as_json("a: !!python/object:os.system x"), "1:4: a tag ('!') is not read")
   assert_eq(as_json("a: 1\n---\nb: 2"), "2:1: a second document is not read")

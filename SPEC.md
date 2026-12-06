@@ -3009,11 +3009,13 @@ covers part of one, it is named.
 **Language**
 
 - **Cancellation** (§8.2). Cooperative and scoped: a task stops only at a point where it
-  waits (`recv`, `accept`, `read`, `sleep_ms`, `join`). An operation that returns `Result`
-  gives `Err(Cancelled)`; one that does not (`recv`, `sleep_ms`, `join`) stops the task as a
-  failure, which reaches `join` and the school (the proposal; to be confirmed). The
-  shutdown deadline and a school's deadline cancel this way. A linear value alive in a
-  cancelled task needs a way to end (a consuming function the type names).
+  waits (`recv`, `accept`, `read`, `sleep_ms`, `join`), and each of those returns a
+  `Result` whose error says it was cancelled (`Err(Cancelled)`), so a cancelled task ends
+  through its own `?` and its own clean-up, and nothing stops it behind its back. This
+  changes `recv`, `sleep_ms` and `join`, which return no `Result` today (decided over
+  stopping the task where it waits). The shutdown deadline and a school's deadline cancel
+  this way. A linear value alive in a cancelled task needs a way to end (a consuming
+  function the type names).
 - **Deadlines on schools**, passed down to the tasks in them and recorded on their OTel
   spans: Go's `context`, as part of the language.
 - **Linear types, the rest** (§4): an error path that hands the resource back

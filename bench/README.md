@@ -29,18 +29,18 @@ Rust.
 
 ## Results
 
-On an arm64 laptop (`--runs 9`):
+On an arm64 laptop (`--runs 15`):
 
 ```
 benchmark     compile   wasmtime    ayu run       rust    ratio
-fib            4.1 ms     3.7 ms   125.1 ms    56.3 ms     2.2x
-collatz        2.1 ms     0.6 ms   166.4 ms    96.0 ms     1.7x
-lists          2.1 ms     1.3 ms    78.9 ms     1.1 ms    69.6x
-sieve          1.8 ms     0.8 ms    12.4 ms     4.3 ms     2.9x
-trees          1.8 ms     0.8 ms   106.7 ms   240.5 ms     0.4x
-maps           6.8 ms     1.8 ms    38.0 ms     7.8 ms     4.9x
-strings        1.9 ms     1.3 ms    13.8 ms     9.1 ms     1.5x
-words          2.4 ms     2.0 ms    26.5 ms     8.3 ms     3.2x
+fib            2.2 ms     1.0 ms   125.0 ms    56.0 ms     2.2x
+collatz        2.0 ms     0.8 ms   165.3 ms    96.2 ms     1.7x
+lists          2.0 ms     1.4 ms    76.7 ms     1.1 ms    67.8x
+sieve          2.0 ms     0.8 ms    12.2 ms     4.3 ms     2.8x
+trees          1.8 ms     0.8 ms    85.1 ms   238.1 ms     0.4x
+maps           5.0 ms     1.6 ms    33.3 ms     7.6 ms     4.4x
+strings        2.0 ms     1.3 ms    12.7 ms     8.9 ms     1.4x
+words          2.3 ms     2.1 ms    18.4 ms     8.3 ms     2.2x
 ```
 
 | program | what it does | what the number says |
@@ -50,11 +50,11 @@ words          2.4 ms     2.0 ms    26.5 ms     8.3 ms     3.2x
 | `lists` | `map`, `filter`, `fold`, `reverse` on linked lists | the Rust version is two `Vec`s and iterators; a list is a cell per element, and `map` and `filter` build a new one |
 | `sieve` | an `Array` updated in place two million times | `at` and `set` check the index inline, and an array that is not shared is changed without a call |
 | `trees` | builds and walks complete binary trees | faster than Rust: freed cells go on a free list for their size and are reused, against a general-purpose `malloc`, and a leaf is a static object |
-| `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place |
+| `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place, and a lookup counts no reference |
 | `strings` | interpolation, concatenation, `split`, `len` | |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
 
-Trace points cost even when they are off (`fib` takes 182 ms with them), so `ayu run`
+Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.
 
 ## Comparing two versions of the compiler

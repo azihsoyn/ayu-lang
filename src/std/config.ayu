@@ -14,7 +14,7 @@
 //     let read: Result[Settings, json.Error] = config.read()
 //     match read {
 //       Ok(settings) => print("on port ${settings.port}")
-//       Err(why) => print("cannot start: ${why}")
+//       Err(why) => print("cannot start: ${why}")      // PORT: expected an Int
 //     }
 //   }
 //
@@ -53,8 +53,9 @@ pub fn from_prefixed[T: json.Json](prefix: String, vars: List[(String, String)])
   }
 }
 
-// An error of a field as one of its variable: `PORT: expected an Int, found
-// "http"`, `DATABASE_URL: is not set`.
+// An error of a field as one of its variable: `PORT: expected an Int`,
+// `DATABASE_URL: is not set`. What the variable holds is left out: an error
+// is printed and kept, and a variable may hold a secret.
 fn of_variable(prefix: String, why: json.Error) -> json.Error {
   let b = why.path.to_bytes()
   // The field's name is the path up to its first `.` or `[`.
@@ -68,8 +69,15 @@ fn of_variable(prefix: String, why: json.Error) -> json.Error {
   let name = prefix + cased(why.path.slice(0, end), true)
   json.Error {
     path: name + why.path.slice(end, why.path.len()),
-    message: if why.message == "the field is missing" { "is not set" } else { why.message },
+    message: if why.message == "the field is missing" { "is not set" } else { without_value(why.message) },
   }
+}
+
+// A message of `std/json` without what it found: `expected an Int, found
+// "http"` as `expected an Int`.
+fn without_value(message: String) -> String = match message.find(", found ") {
+  Some(i) => message.slice(0, i)
+  None => message
 }
 
 // ASCII letters in upper case, or in lower case.

@@ -2566,7 +2566,7 @@ pub fn main() with Env, Stdio {
   let read: Result[Settings, json.Error] = config.read()
   match read {
     Ok(settings) => print("on port ${settings.port}")
-    Err(why) => print("cannot start: ${why}")        // PORT: expected an Int, found "http"
+    Err(why) => print("cannot start: ${why}")        // PORT: expected an Int
   }
 }
 ```
@@ -2581,8 +2581,10 @@ pub fn main() with Env, Stdio {
   the variables whose names start so, without the prefix: `port` is `APP_PORT`. A
   type with `@json(strict)` then refuses a misspelled variable, which it cannot among
   all of the environment's.
-- **An error names the variable**: `PORT: expected an Int, found "http"`,
-  `DATABASE_URL: is not set`. It is the first that does not fit, not all of them.
+- **An error names the variable, and not what it holds**: `PORT: expected an Int`,
+  `DATABASE_URL: is not set`. An error is printed and kept in logs, and a variable
+  may hold a secret, whether or not its field says so. It is the first variable that
+  does not fit, not all of them.
 - **Not yet**: a struct inside a struct (`db: Database` from `DB_URL`), a list from
   one variable (`HOSTS=a,b`), and settings from a file.
 

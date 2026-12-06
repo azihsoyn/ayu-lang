@@ -1969,7 +1969,7 @@ common case with no setup, and `lint` and `test` can be extended with sandboxed 
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
 | `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
 | `ayu lsp` *(later)* | Language server over stdio (§12.6) |
-| `ayu deps` / `why` / `impact` | Dependency graph and impact of changes (§13.4) |
+| `ayu deps` / `impact` | Dependency graph and impact of changes (§13.4) |
 | `ayu mod verify` / `vendor` | Dependency integrity and vendoring (§13.2) |
 
 Every command that reports problems accepts `--json`. Diagnostics from `check`, `lint` and
@@ -2664,7 +2664,7 @@ The query graph is exposed as a tool, so humans and AI agents can ask what a cha
 | Command | Answers |
 | --- | --- |
 | `ayu deps [pkg]` | The package graph, or the item-level graph of one package |
-| `ayu why <a> <b>` | One shortest dependency path from item or package `a` to `b` (when `a` is not a recording: with one, `ayu why` explains a value of a recorded run, §12.8) |
+| `ayu deps --path <a> <b>` | One shortest dependency path from item or package `a` to `b` (`ayu why` is the debugger, §12.8) |
 | `ayu impact [<rev>]` | What the working-tree changes (or changes since `<rev>`) affect |
 | `ayu test --affected [<rev>]` | Runs only the tests that the changes can affect |
 
@@ -3538,7 +3538,7 @@ shows what makes the language different. The features are then deepened afterwar
    - done: directories as packages, `import` of the project's packages, `pub` types
    - done: `import "github.com/..."`, `ayu get`, `ayu.toml` / `ayu.lock` and MVS
    - the query-based compiler with a content-addressed cache
-   - `ayu deps` / `ayu why` / `ayu impact` (§13)
+   - `ayu deps` (with `--path`) / `ayu impact` (§13)
    - done: capability budgets for dependencies (§13.2)
 8. **Interop stage 1.** `extern` / `@export` and the ABI-safe types (`extern fn` over
    scalars, with its contract checked at the boundary, is done).

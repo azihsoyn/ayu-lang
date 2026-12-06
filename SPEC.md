@@ -2724,6 +2724,8 @@ pub fn main() with Net, Spawn, Stdio {
   | `.body_timeout_ms(ms)` | how long its body may take, from the head's end. 30 seconds if not said |
   | `.write_timeout_ms(ms)` | how long the response may take to be taken. 30 seconds if not said |
   | `.max_connections(n)` | how many connections it has at one time. 1000 if not said |
+  | `.idle_timeout_ms(ms)` | how long a connection may wait for its next request. 75 seconds if not said |
+  | `.keep_alive(false)` | that each connection is closed after its response |
   | `.run(handle)` | serve, as `http.serve` does. `http.serve(port, handle)` is `http.server().on("127.0.0.1", port).run(handle)` |
   | `.run_with(handle, on_failure)` | serve, and say what a handler's failure is answered with (below) |
 
@@ -2740,11 +2742,27 @@ pub fn main() with Net, Spawn, Stdio {
 
     | | Go | Node.js | nginx | Cowboy (Erlang) | Ayu |
     | --- | --- | --- | --- | --- | --- |
-    | The limits | head, read, write, idle | headers, request, keep-alive | header, body, send, keep-alive | request, idle | head, body, write |
-    | If not said | none | 60 s, 300 s, 5 s | 60 s each, 75 s | 5 s, 60 s | 10 s, 30 s, 30 s |
+    | The limits | head, read, write, idle | headers, request, keep-alive | header, body, send, keep-alive | request, idle | head, body, write, idle |
+    | If not said | none | 60 s, 300 s, 5 s | 60 s each, 75 s | 5 s, 60 s | 10 s, 30 s, 30 s, 75 s |
 
     The names are split as Go's are; that they are on from the start is Node's, nginx's
     and Cowboy's choice, since Go's servers without limits are a known trap.
+  - **A connection carries its requests one after another** (keep-alive), so that one
+    who asks often does not connect each time. It is closed after a response:
+
+    | When | |
+    | --- | --- |
+    | the request said `Connection: close`, or is HTTP/1.0 | the response says `Connection: close` |
+    | the request was refused (400, 408, 411, 413, 431) | what follows it cannot be told from its body |
+    | the request was a `HEAD`, or the response was sent `as_is()` with a body its status has not | its head says a length its body may not have |
+    | the next request does not begin within the idle time | nothing is sent: the one who asks sees the close |
+    | the server is stopping (SIGTERM, `stop_after`) | a waiting connection sees it within a second |
+
+    - Requests sent before their responses came (pipelined) are answered in order.
+    - The idle time is longer than the 60 seconds a load balancer commonly keeps a
+      connection for (nginx's 75), so that it is the balancer that closes first: a
+      server that closes first loses the request that was on its way.
+    - A connection has its place among the server's connections until it is closed.
   - A new setting is a new method, so a program that does not use it does not change:
     there is one way to write a server, not a function for each combination.
   - The handler is given to `run`, not to `server`: a struct cannot yet hold a function
@@ -2808,8 +2826,8 @@ pub fn main() with Net, Spawn, Stdio {
   | a connection more than the server may have at one time | 503 |
   | a `Transfer-Encoding` (a body in chunks) | 411 |
 
-- **What is sent.** `Content-Length` and `Connection: close` are the server's: each
-  connection carries one request. A header whose name is not a word or whose value has a
+- **What is sent.** `Content-Length` and `Connection` are the server's (`Connection:
+  close` on the last response of a connection). A header whose name is not a word or whose value has a
   line break is left out, so that what a program puts in a value cannot become a second
   header. `http.render(res)` is the bytes sent, and `http.parse(text)` reads a request written
   as text.
@@ -2959,8 +2977,8 @@ pub fn main() with Net, Spawn, Stdio {
 - **Not yet**:
   - The list does not say which endpoints a server gives a handler, nor the statuses a
     handler answers with when it gives an `Err`.
-  - Also: more than one request to a connection, time limits on a slow sender, and a
-    limit on the connections open at once.
+  - Also: a body sent in chunks (`Transfer-Encoding`), a `HEAD` answered without its
+    body, and a limit on the requests of one connection.
 
 ## 14. Roadmap
 

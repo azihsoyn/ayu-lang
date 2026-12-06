@@ -5243,6 +5243,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         )
     }
 
+    /// Whether `+`, `-` and `*` (and unary `-`) on a value of this type go
+    /// through the traits `Add`, `Sub`, `Mul` and `Neg`: a struct or enum
+    /// (`BigInt`, `Decimal`), or a type parameter bounded by them.
+    fn by_operator_trait(&mut self, ty: Ty) -> bool {
+        let t = self.shallow(ty);
+        matches!(self.types.kind(t), TyKind::Adt(..) | TyKind::Param(_))
+    }
+
     /// The function `name` refers to in the function being checked.
     fn find_fn(&self, name: &str) -> Option<usize> {
         find(&self.g.fn_names, &self.decl.package, name).copied()
@@ -5817,6 +5825,23 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
             ExprKind::Unary(op, operand) => {
                 let operand = self.expr(operand)?;
+                if *op == UnOp::Neg && self.by_operator_trait(operand.ty) {
+                    // `-a` is `a.neg()`, by `Neg`.
+                    let t = self.known(operand.ty, span)?;
+                    let Some(fi) = self.find_method(t, "neg") else {
+                        let n = self.name(t);
+                        let fix = if matches!(self.types.kind(t), TyKind::Param(_)) {
+                            format!("bound the type parameter: `[{n}: Neg]`")
+                        } else {
+                            format!("add `impl Neg for {n} {{ fn neg(self) -> {n} = ... }}`")
+                        };
+                        return self.err(
+                            span,
+                            format!("unary `-` needs type {n} to implement trait 'Neg'; {fix}"),
+                        );
+                    };
+                    return self.call_checked(fi, vec![operand], span);
+                }
                 let ty = match op {
                     UnOp::Neg if self.shallow(operand.ty) == Types::FLOAT => Types::FLOAT,
                     UnOp::Neg => Types::INT,
@@ -5832,6 +5857,34 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     BinOp::Add if self.shallow(lhs.ty) == Types::STRING => {
                         self.expect(Types::STRING, &rhs, span)?;
                         Types::STRING
+                    }
+                    BinOp::Add | BinOp::Sub | BinOp::Mul if self.by_operator_trait(lhs.ty) => {
+                        // `a + b` is `a.add(b)`, by `Add` (`Sub`, `Mul` likewise).
+                        let (trait_, method) = match op {
+                            BinOp::Add => ("Add", "add"),
+                            BinOp::Sub => ("Sub", "sub"),
+                            _ => ("Mul", "mul"),
+                        };
+                        let t = self.known(lhs.ty, span)?;
+                        let Some(fi) = self.find_method(t, method) else {
+                            let n = self.name(t);
+                            let fix = if matches!(self.types.kind(t), TyKind::Param(_)) {
+                                format!("bound the type parameter: `[{n}: {trait_}]`")
+                            } else {
+                                format!(
+                                    "add `impl {trait_} for {n} {{ fn {method}(self, other: {n}) -> {n} = ... }}`"
+                                )
+                            };
+                            return self.err(
+                                span,
+                                format!(
+                                    "`{}` needs type {n} to implement trait '{trait_}'; {fix}",
+                                    op.symbol()
+                                ),
+                            );
+                        };
+                        self.expect(lhs.ty, &rhs, span)?;
+                        return self.call_checked(fi, vec![lhs, rhs], span);
                     }
                     BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem
                         if self.numeric(&lhs, &rhs) == Types::CHAR =>

@@ -1,0 +1,51 @@
+// Exact numbers: BigInt and Decimal
+//
+// An `Int` has 64 bits and a `Float` rounds: `0.1 + 0.2` is not `0.3` in
+// binary. For money, two types from the prelude are exact.
+//
+// A `BigInt` is an integer of any size. A `Decimal` is a BigInt and a
+// scale, the digits after the point: `12.30` is 1230 with scale 2, and it
+// shows as `12.30`. `Decimal.parse` reads text, as from a form or a
+// database's `numeric`; there is no literal and no conversion from a Float.
+//
+// `+`, `-` and `*` are exact. A sum has the larger scale and a product the
+// sum of the two, so nothing is ever rounded behind your back. Rounding is
+// asked for, with a scale and a `Rounding`: `RoundHalfEven` is banker's
+// rounding, and `RoundHalfUp`, `RoundDown`, `RoundFloor` and the others are
+// Java's set. Division has no operator: `a.div(b, scale, mode)` says both.
+//
+// `==` compares values (`1.0 == 1.00`), so a total can be checked against
+// its parts whatever their scales.
+
+fn money(text: String) -> Decimal = match Decimal.parse(text) {
+  Some(d) => d
+  None => Decimal.from(0)
+}
+
+pub fn main() with Stdio {
+  let price = money("19.99")
+  let rate = money("0.0825")
+  let net = price * Decimal.from(3)
+  let tax = net * rate
+  print("net ${net}, tax ${tax} exactly")
+
+  let total = (net + tax).round(2, RoundHalfEven)
+  print("total ${total}")
+
+  // Split three ways: two rounded down, the last takes what is left.
+  let share = total.div(Decimal.from(3), 2, RoundDown)
+  let last = total - share * Decimal.from(2)
+  print("${share} + ${share} + ${last} == ${total}: ${share + share + last == total}")
+
+  // Ties: 2.5 and -2.5 under three of the modes.
+  for text in ["2.5", "-2.5"] {
+    let d = money(text)
+    print("${d}: half even ${d.round(0, RoundHalfEven)}, half up ${d.round(0, RoundHalfUp)}, floor ${d.round(0, RoundFloor)}")
+  }
+
+  // `rescale` changes the scale only if no digit is lost.
+  print("${money("1.50").rescale(1)} ${money("1.55").rescale(1)}")
+
+  let big = BigInt.from(2).pow(100)
+  print("2^100 = ${big}, and 2^100 mod 7 = ${big.rem(BigInt.from(7))}")
+}

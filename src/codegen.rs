@@ -616,7 +616,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .sites
         .iter()
         .enumerate()
-        .filter(|(_, site)| matches!(site.kind, SiteKind::Divide | SiteKind::Overflow))
+        .filter(|(_, site)| {
+            matches!(
+                site.kind,
+                SiteKind::Divide | SiteKind::Overflow | SiteKind::Shift
+            )
+        })
         .map(|(i, site)| {
             (
                 (site.kind, site.span.file, site.span.line, site.span.col),
@@ -639,7 +644,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     };
     let mut idle = HashSet::new();
     for (i, site) in program.sites.iter().enumerate() {
-        if matches!(site.kind, SiteKind::Divide | SiteKind::Overflow) {
+        if matches!(
+            site.kind,
+            SiteKind::Divide | SiteKind::Overflow | SiteKind::Shift
+        ) {
             idle.insert(i as u32 + 1);
         }
     }
@@ -1369,6 +1377,7 @@ pub fn failure_text(kind: &str, func: &str, line: usize, col: usize, text: &str)
         ),
         "divide" => format!("division by zero at {at} in {}", quoted(func)),
         "overflow" => format!("integer overflow in `{text}` at {at} in {}", quoted(func)),
+        "shift" => format!("shift out of range in `{text}` at {at} in {}", quoted(func)),
         "invariant" => format!(
             "loop invariant failed at {at} in {}: {text} does not hold",
             quoted(func)
@@ -1410,6 +1419,7 @@ fn site_kind_name(kind: SiteKind) -> &'static str {
         SiteKind::Decreases => "decreases",
         SiteKind::Divide => "divide",
         SiteKind::Overflow => "overflow",
+        SiteKind::Shift => "shift",
     }
 }
 
@@ -4470,6 +4480,20 @@ impl Ctx<'_> {
                 for a in args {
                     self.expr(s, a);
                 }
+                // Wasm takes a shift's amount modulo 64; Ayu fails outside
+                // 0 to 63, with the amount, instead (a literal in range has
+                // no site).
+                if op.is_shift()
+                    && let Some(site) = self.arith_site(SiteKind::Shift, e)
+                {
+                    let n = self.rc_scratch + 3;
+                    s.local_tee(n).i64_const(63).i64_gt_u();
+                    s.if_(BlockType::Empty);
+                    s.local_get(n).global_set(FAIL_VALUES[0]);
+                    self.fail(s, site);
+                    s.end();
+                    s.local_get(n);
+                }
                 match op {
                     NumOp::IntToFloat => s.f64_convert_i64_s(),
                     NumOp::FloatToInt => s.i64_trunc_sat_f64_s(),
@@ -4486,6 +4510,16 @@ impl Ctx<'_> {
                     NumOp::WrappingSub => s.i64_sub(),
                     NumOp::WrappingMul => s.i64_mul(),
                     NumOp::WrappingNeg => s.i64_const(-1).i64_mul(),
+                    NumOp::BitAnd => s.i64_and(),
+                    NumOp::BitOr => s.i64_or(),
+                    NumOp::BitXor => s.i64_xor(),
+                    NumOp::BitNot => s.i64_const(-1).i64_xor(),
+                    NumOp::ShiftLeft => s.i64_shl(),
+                    NumOp::ShiftRight => s.i64_shr_s(),
+                    NumOp::ShiftRightUnsigned => s.i64_shr_u(),
+                    NumOp::CountOnes => s.i64_popcnt(),
+                    NumOp::LeadingZeros => s.i64_clz(),
+                    NumOp::TrailingZeros => s.i64_ctz(),
                 };
             }
             TExprKind::Binary(op, l, r) if l.ty == Types::FLOAT => {
@@ -6772,8 +6806,8 @@ pub(crate) fn managed(types: &Types, ty: Ty) -> bool {
 /// references), variables, pattern bindings, `match` scrutinees and the
 /// `ensures` result. Compiler temporaries only pass values along.
 /// The reuse locals of the `match` expressions in `e`.
-/// Calls `f` with the arithmetic site (division by zero, overflow) of each
-/// operator in `e` that has one.
+/// Calls `f` with the arithmetic site (division by zero, overflow, a shift
+/// out of range) of each operator in `e` that has one.
 fn arith_sites(
     e: &TExpr,
     arith: &HashMap<(SiteKind, u32, usize, usize), u32>,
@@ -6790,6 +6824,7 @@ fn arith_sites(
             &[SiteKind::Overflow]
         }
         TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::INT => &[SiteKind::Overflow],
+        TExprKind::Num(op, _) if op.is_shift() => &[SiteKind::Shift],
         _ => &[],
     };
     for kind in kinds {
@@ -6800,8 +6835,8 @@ fn arith_sites(
     for_each_child_ref(e, &mut |c| arith_sites(c, arith, ranges, f));
 }
 
-/// The site of the `kind` check (division by zero, overflow) of the
-/// arithmetic `e`, unless it has none: none was made for it, or the range
+/// The site of the `kind` check (division by zero, overflow, a shift out of
+/// range) of the arithmetic `e`, unless it has none: none was made for it, or the range
 /// analysis proved the check cannot fail.
 fn arith_site(
     arith: &HashMap<(SiteKind, u32, usize, usize), u32>,
@@ -6811,6 +6846,7 @@ fn arith_site(
 ) -> Option<u32> {
     let proved = match kind {
         SiteKind::Divide => ranges.nonzero_divisor(e),
+        SiteKind::Shift => ranges.shift_in_range(e),
         _ => ranges.no_overflow(e),
     };
     if proved {

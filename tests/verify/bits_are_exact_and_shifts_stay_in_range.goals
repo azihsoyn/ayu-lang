@@ -1,0 +1,15 @@
+8:3: proved: ensures 0 <= result && result <= 255 (low_byte)
+12:3: proved: ensures result + x == -1 (flip)
+16:3: proved: ensures result == x (xor_twice)
+21:3: proved: ensures result == x / 2 (halve)
+25:3: proved: ensures result == 0 || result == -1 (sign)
+29:3: proved: ensures 0 <= result && result <= 15 (top_bits)
+34:3: proved: ensures result > 0 (bit)
+35:4: proved: `shift_left` shifts by 0 to 63 (bit)
+39:3: proved: ensures result != 0 (any_bit)
+40:4: might trap: `shift_left` shifts by an amount outside 0 to 63 (any_bit), e.g. when ...
+43:3: proved: ensures 0 <= result && result <= 64 (ones)
+48:3: proved: ensures 1 <= result && result <= 63 (top_zeros)
+53:3: proved: ensures 0 <= result && result < 64 (lowest_one)
+57:3: proved: ensures (result.bit_and(1) == 1) == a (flags)
+proved: 4 operation(s) do not overflow

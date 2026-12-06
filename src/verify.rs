@@ -12,7 +12,8 @@
 //! fail where the result does not fit in 64 bits, so in a function with
 //! anything to prove each of them gets a goal that it stays within 64 bits,
 //! and past it the two agree. (`wrapping_add` and the like are the result
-//! modulo 2^64.) Paths that trap (division by zero, overflow) do not return,
+//! modulo 2^64, and `bit_and`, the shifts and the like are exact on the 64
+//! bits, through SMT bit-vectors.) Paths that trap (division by zero, overflow) do not return,
 //! so nothing needs to hold on them.
 //!
 //! The solver is the `z3` command (or `$AYU_SMT`), fed SMT-LIB 2. A goal is
@@ -81,6 +82,13 @@ impl Goal {
             .and_then(|x| x.strip_prefix('`'))
     }
 
+    /// The method of a shift's goal (`` `shift_left` shifts by 0 to 63 ``).
+    fn shift_method(&self) -> Option<&str> {
+        self.what
+            .strip_suffix("` shifts by 0 to 63")
+            .and_then(|x| x.strip_prefix('`'))
+    }
+
     /// The goal and what became of it, as `ayu check --verify` prints it
     /// after the position: `might fail: ensures result >= 0 (abs), e.g. when
     /// x = -1`.
@@ -98,7 +106,12 @@ impl Goal {
                 };
                 match self.overflow_op() {
                     Some(op) => format!("might trap: `{op}` overflows ({func}){with}"),
-                    None => format!("might fail: {what} ({func}){with}"),
+                    None => match self.shift_method() {
+                        Some(m) => format!(
+                            "might trap: `{m}` shifts by an amount outside 0 to 63 ({func}){with}"
+                        ),
+                        None => format!("might fail: {what} ({func}){with}"),
+                    },
                 }
             }
             Outcome::Unchecked(why) => format!("not checked: {what} ({func}): {why}"),
@@ -106,14 +119,17 @@ impl Goal {
     }
 
     /// The goal's parts, for JSON: its kind (`ensures`, `requires`,
-    /// `assert`, `assert_eq`, `invariant`, `decreases` or `overflow`), the
-    /// callee whose `requires` it is, the clause (or the operator, for
-    /// `overflow`), and for loop clauses which part of the proof it is
+    /// `assert`, `assert_eq`, `invariant`, `decreases`, `overflow` or
+    /// `shift`), the callee whose `requires` it is, the clause (or the
+    /// operator, for `overflow`, and the method, for `shift`), and for loop clauses which part of the proof it is
     /// (`on entry`, `kept by each pass`, `at least 0`, `goes down`).
     pub fn parts(&self) -> (&str, Option<&str>, &str, Option<&str>) {
         let w = self.what.as_str();
         if let Some(op) = self.overflow_op() {
             return ("overflow", None, op, None);
+        }
+        if let Some(m) = self.shift_method() {
+            return ("shift", None, m, None);
         }
         if let Some(rest) = w.strip_prefix('\'')
             && let Some((callee, clause)) = rest.split_once("' requires ")
@@ -409,7 +425,7 @@ pub fn relate(old: &TProgram, fo: usize, new: &TProgram, fnew: usize) -> Result<
         }
     };
     let mut script = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
-    script += "(declare-sort Unit 0)\n(declare-const unit Unit)\n(declare-fun blen (String) Int)\n";
+    script += &smt_preamble();
     let opaque: BTreeSet<String> = a
         .opaque
         .borrow()
@@ -554,8 +570,7 @@ pub fn contracts(
         }
     };
     let mut preamble = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
-    preamble +=
-        "(declare-sort Unit 0)\n(declare-const unit Unit)\n(declare-fun blen (String) Int)\n";
+    preamble += &smt_preamble();
     let opaque: BTreeSet<String> = a
         .opaque
         .borrow()
@@ -749,6 +764,9 @@ struct Cx<'p> {
     /// (past a loop, say), so a model of the script may be one the program
     /// cannot reach.
     approx: bool,
+    /// The bit-vector declared for each `Int` term a bit operation took,
+    /// so that the same value is the same bits.
+    bits: HashMap<String, String>,
 }
 
 const INT: &str = "Int";
@@ -784,6 +802,84 @@ fn smt_string(s: &str) -> String {
 }
 const MIN: &str = "(- 9223372036854775808)";
 const MAX: &str = "9223372036854775807";
+
+/// The declarations every script starts with: the sort of `()`, the byte
+/// length of a string, and the bit operations on `Int` (`bit_and`, the
+/// shifts, `count_ones`, ...), which are exact: an `Int` is the value of
+/// its 64 bits (`bits.int`, two's complement).
+fn smt_preamble() -> String {
+    let mut out = String::from(
+        "(declare-sort Unit 0)\n(declare-const unit Unit)\n(declare-fun blen (String) Int)\n",
+    );
+    // Signed: the unsigned value, less 2^64 when the sign bit is set (with no
+    // `ite`, which the solver handles worse).
+    out += "(define-fun bits.int ((b (_ BitVec 64))) Int (- (bv2int b) (* 18446744073709551616 (bv2int ((_ extract 63 63) b)))))\n";
+    // A shift's amount, by cases. Outside 0 to 63 the shift fails, so what
+    // it would give there does not matter: 0.
+    let mut amount = "(_ bv0 64)".to_string();
+    for k in (0..64).rev() {
+        amount = format!("(ite (= n {k}) (_ bv{k} 64) {amount})");
+    }
+    out += &format!("(define-fun bits.amount ((n Int)) (_ BitVec 64) {amount})\n");
+    // The counts are worked out on bit-vectors and made an `Int` once, which
+    // the solver decides by blasting the bits.
+    let bit = |i: usize| format!("((_ extract {i} {i}) b)");
+    let ones: Vec<String> = (0..64)
+        .map(|i| format!("((_ zero_extend 6) {})", bit(i)))
+        .collect();
+    out += &format!(
+        "(define-fun bits.ones ((b (_ BitVec 64))) Int (bv2int (bvadd {})))\n",
+        ones.join(" ")
+    );
+    // How many bits come before the first 1, looking from bit 63 down
+    // (`clz`) or from bit 0 up (`ctz`): 64 when there is none.
+    let first_one = |order: Vec<usize>| {
+        let mut t = "(_ bv64 7)".to_string();
+        for (k, i) in order.iter().enumerate().rev() {
+            t = format!("(ite (= {} #b1) (_ bv{k} 7) {t})", bit(*i));
+        }
+        format!("(bv2int {t})")
+    };
+    out += &format!(
+        "(define-fun bits.clz ((b (_ BitVec 64))) Int {})\n",
+        first_one((0..64).rev().collect())
+    );
+    out += &format!(
+        "(define-fun bits.ctz ((b (_ BitVec 64))) Int {})\n",
+        first_one((0..64).collect())
+    );
+    out
+}
+
+/// `X` of a term `(bits.int X)`: the bits of an `Int` that a bit operation
+/// gave.
+fn unwrap_bits(t: &str) -> Option<&str> {
+    let inner = t.strip_prefix("(bits.int ")?.strip_suffix(')')?;
+    // The parenthesis at the end must be the one that closes `(bits.int`.
+    // (Those in a string literal do not count; `""` inside one is a quote.)
+    let (mut depth, mut quoted) = (0i32, false);
+    for c in inner.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return None;
+        }
+    }
+    (depth == 0).then_some(inner)
+}
+
+/// An argument that is a number written in the code (a shift's amount, a
+/// mask).
+fn const_int(e: Option<&TExpr>) -> Option<i64> {
+    match e?.kind {
+        TExprKind::Int(n) => Some(n),
+        _ => None,
+    }
+}
 
 /// `Int` holds `t`: no overflow.
 fn in_range(t: &str) -> String {
@@ -837,6 +933,7 @@ impl<'p> Cx<'p> {
             prefix: "",
             ufs_per_version: false,
             approx: false,
+            bits: HashMap::new(),
         }
     }
 
@@ -1436,6 +1533,7 @@ impl<'p> Cx<'p> {
                 })
             }
             K::Binary(op, l, r) => self.binary(*op, l, r, e.span, pc),
+            K::Num(op, args) if op.is_bits() => self.bits(*op, args, e.span, pc),
             K::Num(
                 op @ (NumOp::WrappingAdd
                 | NumOp::WrappingSub
@@ -2020,6 +2118,136 @@ impl<'p> Cx<'p> {
         }
     }
 
+    /// A bit operation on `Int`s, exactly, on their 64 bits. A shift's
+    /// amount outside 0 to 63 fails, like an overflow: a goal where it is not
+    /// a literal (the type checker refuses one out of range), and past it,
+    /// the amount is in range.
+    fn bits(
+        &mut self,
+        op: NumOp,
+        args: &[TExpr],
+        span: Span,
+        pc: &str,
+    ) -> Result<Val, Unsupported> {
+        let mut pc = pc.to_string();
+        let mut returns = Vec::new();
+        let mut terms = Vec::new();
+        for a in args {
+            let v = self.expr(a, &pc)?;
+            terms.push(self.need(v.term, a)?);
+            pc = after(&pc, &v.returns);
+            returns.extend(v.returns);
+        }
+        // Each operand's 64 bits. One that is itself a bit operation's result
+        // is the bits it was; a number is a bit-vector literal; another `Int`
+        // gets a fresh bit-vector whose value it is (below, where it is used).
+        // The solver handles `bv2int` (a sum of the bits) much better than
+        // `int2bv` (a remainder).
+        let mut fresh = Vec::new();
+        let operands: Vec<String> = terms
+            .iter()
+            .map(|t| match (unwrap_bits(t), t.parse::<i64>()) {
+                (Some(bits), _) => bits.to_string(),
+                (None, Ok(n)) => format!("(_ bv{} 64)", n as u64),
+                (None, Err(_)) => match self.bits.get(t) {
+                    Some(b) => b.clone(),
+                    None => {
+                        // Named after the term, so that the two versions
+                        // `ayu diff` compares share the bits of a parameter.
+                        let b = if t.contains(['|', '\\']) {
+                            format!("{}b{}", self.prefix, self.fresh + 1 + fresh.len())
+                        } else {
+                            format!("|bits {t}|")
+                        };
+                        fresh.push((b.clone(), t.clone()));
+                        b
+                    }
+                },
+            })
+            .collect();
+        let b = |i: usize| operands[i].clone();
+        let bv = |f: &str| format!("(bits.int ({f} {} {}))", b(0), b(1));
+        // A shift's amount, 0 to 63, as bits: by cases, which the solver
+        // handles better than converting an `Int`.
+        let shift = |f: &str| match unwrap_bits(&terms[1]) {
+            Some(n) => format!("(bits.int ({f} {} {n}))", b(0)),
+            None => format!("(bits.int ({f} {} (bits.amount {})))", b(0), terms[1]),
+        };
+        let x = &terms[0];
+        // Where the receiver is an `Int` (not bits) and the other operand a
+        // number written in the code, the same result in `Int` arithmetic,
+        // which the solver reasons about better.
+        let literal = match unwrap_bits(x) {
+            None => const_int(args.get(1)),
+            Some(_) => None,
+        };
+        let term = match (op, literal) {
+            // `x.bit_and(2^k - 1)`: the low `k` bits.
+            (NumOp::BitAnd, Some(m)) if m >= 0 && (m as u64 + 1).is_power_of_two() => {
+                format!("(mod {x} {})", m as u128 + 1)
+            }
+            (NumOp::BitAnd, _) => bv("bvand"),
+            (NumOp::BitOr, _) => bv("bvor"),
+            (NumOp::BitXor, _) => bv("bvxor"),
+            // Two's complement: `-x - 1`, which always fits.
+            (NumOp::BitNot, _) if unwrap_bits(x).is_none() => format!("(- (- {x}) 1)"),
+            (NumOp::BitNot, _) => format!("(bits.int (bvnot {}))", b(0)),
+            (NumOp::ShiftLeft, Some(k)) => format!(
+                "(- (mod (+ (* {x} {}) 9223372036854775808) 18446744073709551616) 9223372036854775808)",
+                1u128 << k
+            ),
+            (NumOp::ShiftLeft, _) => shift("bvshl"),
+            // Rounding toward negative infinity, as SMT's `div` does.
+            (NumOp::ShiftRight, Some(k)) => format!("(div {x} {})", 1u128 << k),
+            (NumOp::ShiftRight, _) => shift("bvashr"),
+            (NumOp::ShiftRightUnsigned, Some(0)) => x.clone(),
+            (NumOp::ShiftRightUnsigned, Some(k)) => {
+                format!("(div (mod {x} 18446744073709551616) {})", 1u128 << k)
+            }
+            (NumOp::ShiftRightUnsigned, _) => shift("bvlshr"),
+            (NumOp::CountOnes, _) => format!("(bits.ones {})", b(0)),
+            (NumOp::LeadingZeros, _) => format!("(bits.clz {})", b(0)),
+            _ => format!("(bits.ctz {})", b(0)),
+        };
+        self.fresh += fresh.len();
+        for (b, t) in fresh {
+            // An `Int` beyond 64 bits (in a contract, where `+` is
+            // mathematical) has no bits here: its overflow goal fails.
+            if term.contains(&b) {
+                self.decls
+                    .push(format!("(declare-const {b} (_ BitVec 64))"));
+                self.facts
+                    .push(format!("(=> {} (= {t} (bits.int {b})))", in_range(&t)));
+                self.bits.insert(t, b);
+            }
+        }
+        if op.is_shift() && !matches!(args[1].kind, TExprKind::Int(_)) {
+            let n = &terms[1];
+            let in_range = format!("(and (<= 0 {n}) (<= {n} 63))");
+            if self.overflow {
+                let site = self.prog.sites.iter().position(|s| {
+                    s.kind == SiteKind::Shift
+                        && (s.span.file, s.span.line, s.span.col)
+                            == (span.file, span.line, span.col)
+                });
+                self.goal(
+                    site.map(|i| i as u32 + 1),
+                    format!("`{}` shifts by 0 to 63", op.method()),
+                    span,
+                    &pc,
+                    in_range.clone(),
+                );
+            }
+            if !self.in_contract {
+                self.assumptions.push(format!("(=> {pc} {in_range})"));
+            }
+        }
+        Ok(Val {
+            term: Some(term),
+            returns,
+        })
+    }
+
     fn binary(
         &mut self,
         op: BinOp,
@@ -2276,8 +2504,7 @@ impl<'p> Cx<'p> {
     fn run_solver(&self, solver: &str, g: &Pending, extra: &[String]) -> Result<Outcome, String> {
         let mut script = String::from("(set-logic ALL)\n(set-option :timeout 5000)\n");
         let (datatypes, shapes) = self.datatypes();
-        script +=
-            "(declare-sort Unit 0)\n(declare-const unit Unit)\n(declare-fun blen (String) Int)\n";
+        script += &smt_preamble();
         for sort in self.opaque.borrow().iter() {
             script += &format!("(declare-sort {sort} 0)\n");
         }

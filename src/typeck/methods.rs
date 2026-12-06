@@ -174,6 +174,68 @@ const METHODS: &[Method] = &[
         "wrapping_neg()",
         Op::Num(NumOp::WrappingNeg, &[], Types::INT),
     ),
+    // Bits of the two's complement (hashes, encodings, flags): methods, not
+    // operators (SPEC §4). A shift by an amount outside 0 to 63 fails.
+    m(
+        R::Int,
+        "bit_and",
+        "bit_and(b)",
+        Op::Num(NumOp::BitAnd, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "bit_or",
+        "bit_or(b)",
+        Op::Num(NumOp::BitOr, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "bit_xor",
+        "bit_xor(b)",
+        Op::Num(NumOp::BitXor, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "bit_not",
+        "bit_not()",
+        Op::Num(NumOp::BitNot, &[], Types::INT),
+    ),
+    m(
+        R::Int,
+        "shift_left",
+        "shift_left(n)",
+        Op::Num(NumOp::ShiftLeft, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "shift_right",
+        "shift_right(n)",
+        Op::Num(NumOp::ShiftRight, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "shift_right_unsigned",
+        "shift_right_unsigned(n)",
+        Op::Num(NumOp::ShiftRightUnsigned, INT, Types::INT),
+    ),
+    m(
+        R::Int,
+        "count_ones",
+        "count_ones()",
+        Op::Num(NumOp::CountOnes, &[], Types::INT),
+    ),
+    m(
+        R::Int,
+        "leading_zeros",
+        "leading_zeros()",
+        Op::Num(NumOp::LeadingZeros, &[], Types::INT),
+    ),
+    m(
+        R::Int,
+        "trailing_zeros",
+        "trailing_zeros()",
+        Op::Num(NumOp::TrailingZeros, &[], Types::INT),
+    ),
     private(
         R::Int,
         "to_char_unchecked",
@@ -486,6 +548,23 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             Op::Num(op, params, ret) => {
                 let mut all = vec![obj];
                 all.extend(self.args(method, params, args, span)?);
+                if op.is_shift() {
+                    // A shift by a number written in the code is checked
+                    // here; any other amount at run time.
+                    match all[1].kind {
+                        TExprKind::Int(n) if (0..64).contains(&n) => {}
+                        TExprKind::Int(n) => {
+                            return self.err(
+                                all[1].span,
+                                format!("shift by {n} is out of range in `{method}`: the amount must be 0 to 63"),
+                            );
+                        }
+                        _ => {
+                            self.sites
+                                .id(SiteKind::Shift, &self.decl.name, method, span);
+                        }
+                    }
+                }
                 e(TExprKind::Num(op, all), ret)
             }
             Op::StrLen => {

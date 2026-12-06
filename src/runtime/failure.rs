@@ -139,8 +139,8 @@ pub fn sites(wasm: &[u8]) -> Vec<SiteRecord> {
 }
 
 /// Explains a failure of site `id` (1-based), if the module recorded one.
-/// `values` are the two sides of a failed `assert_eq`.
-/// `values` are the two values `assert_eq` compared; `read` reads a string.
+/// `values` are the two values `assert_eq` compared (the first is a shift's
+/// amount); `read` reads a string.
 fn failed_site(
     wasm: &[u8],
     id: i32,
@@ -171,6 +171,13 @@ fn failed_site(
                 show(values[1])
             )
         }
+        // The amount the shift was given is in the left value.
+        "shift" => format!(
+            "shift by {} out of range in `{}` at {at} in {}",
+            values[0],
+            s.text,
+            crate::codegen::quoted(&s.func)
+        ),
         kind => crate::codegen::failure_text(kind, &s.func, s.line, s.col, &s.text),
     })
 }

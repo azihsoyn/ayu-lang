@@ -1,0 +1,65 @@
+// Base64 (RFC 4648) and the 64-bit FNV-1a hash, written with the bit methods
+// of `Int`: `bit_and`, `bit_or`, `bit_xor` and the shifts (SPEC §4).
+
+// The digit for six bits.
+fn digit(n: Int) -> String =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".slice(n, n + 1)
+
+fn base64(data: Bytes) -> String {
+  // The digits, last first, joined once at the end.
+  var out: List[String] = Nil
+  var i = 0
+  while i < data.len() {
+    let left = data.len() - i
+    let b0 = data.at(i)
+    let b1 = if left > 1 { data.at(i + 1) } else { 0 }
+    let b2 = if left > 2 { data.at(i + 2) } else { 0 }
+    // Three bytes are 24 bits: four digits of six.
+    let n = b0.shift_left(16).bit_or(b1.shift_left(8)).bit_or(b2)
+    let third = if left > 1 { digit(n.shift_right(6).bit_and(63)) } else { "=" }
+    let fourth = if left > 2 { digit(n.bit_and(63)) } else { "=" }
+    out = Cons(fourth, Cons(third, Cons(digit(n.shift_right(12).bit_and(63)), Cons(digit(n.shift_right(18)), out))))
+    i = i + 3
+  }
+  out.reverse().join("")
+}
+
+// The hash wraps around on purpose: `wrapping_mul`, where `*` would fail.
+fn fnv1a(data: Bytes) -> Int {
+  var h = -3750763034362895579 // 0xcbf29ce484222325
+  for b in data {
+    h = h.bit_xor(b).wrapping_mul(1099511628211)
+  }
+  h
+}
+
+// The hash as 16 hex digits, four bits at a time.
+fn hex(n: Int) -> String {
+  var out: List[String] = Nil
+  var shift = 0
+  while shift < 64 {
+    let d = n.shift_right_unsigned(shift).bit_and(15)
+    out = Cons("0123456789abcdef".slice(d, d + 1), out)
+    shift = shift + 4
+  }
+  out.join("")
+}
+
+pub fn main() with Stdio {
+  print(base64("Ayu".to_bytes()))
+  print(hex(fnv1a("Ayu".to_bytes())))
+}
+
+test "base64 pads to four digits" {
+  assert_eq(base64("".to_bytes()), "")
+  assert_eq(base64("f".to_bytes()), "Zg==")
+  assert_eq(base64("fo".to_bytes()), "Zm8=")
+  assert_eq(base64("foo".to_bytes()), "Zm9v")
+  assert_eq(base64("foobar".to_bytes()), "Zm9vYmFy")
+}
+
+test "fnv1a matches the reference values" {
+  assert_eq(hex(fnv1a("".to_bytes())), "cbf29ce484222325")
+  assert_eq(hex(fnv1a("a".to_bytes())), "af63dc4c8601ec8c")
+  assert_eq(hex(fnv1a("foobar".to_bytes())), "85944171f73967e8")
+}

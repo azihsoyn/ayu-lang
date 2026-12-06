@@ -61,7 +61,7 @@ language. Every missing piece is a reason to go back to Go.
 | TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | todo (§16) |
 | Cryptography: hashes, HMAC, constant-time comparison, authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |
 | base64, hex, UUID | todo |
-| Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | todo |
+| Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
 | Database migrations | todo |
 | `List.contains`, writing to stderr, and the other gaps found in #242 | in progress |
 

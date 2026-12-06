@@ -1,10 +1,12 @@
-//! Which `Int` operations cannot overflow, or divide by zero: a range
-//! analysis that lets codegen leave their checks out (SPEC §4).
+//! Which `Int` operations cannot overflow, divide by zero or shift out of
+//! range: a range analysis that lets codegen leave their checks out (SPEC §4).
 //!
 //! Each `Int` local holds a value in an interval `[lo, hi]`, followed through
 //! the body in the order it runs. Literals are exact; `len()` is never
-//! negative and fits in 32 bits; `x % c` is smaller than `|c|`; and a
-//! condition narrows the locals it compares in each branch: in the `else` of
+//! negative and fits in 32 bits; `x % c` is smaller than `|c|`; the bit
+//! methods are bounded (`x.bit_and(255)` is in `[0, 255]`), and a shift whose
+//! amount is in 0 to 63 needs no check; and a condition narrows the locals it
+//! compares in each branch: in the `else` of
 //! `if n < 2 { ... }`, `n` is at least 2, so `n - 1` cannot overflow. A
 //! `match` arm on an `Int` pattern, a `match` guard, an `assert` and a
 //! `requires` narrow the same way, and a branch that returns, breaks or fails
@@ -88,6 +90,11 @@ impl Ranges {
     /// Whether `e`, an `Int` `+`, `-`, `*`, unary `-`, `/` or `%`, cannot
     /// overflow (`MIN / -1` and `MIN % -1` for the last two).
     pub fn no_overflow(&self, e: &TExpr) -> bool {
+        self.proved.get(&addr(e)).is_some_and(|p| p.overflow)
+    }
+
+    /// Whether the amount of `e`, a shift, is in 0 to 63.
+    pub fn shift_in_range(&self, e: &TExpr) -> bool {
         self.proved.get(&addr(e)).is_some_and(|p| p.overflow)
     }
 
@@ -542,6 +549,15 @@ impl Analysis<'_> {
                 match &e.kind {
                     TExprKind::ArrayOp(ArrayOp::Len, ..) => LENGTH,
                     TExprKind::Num(NumOp::CharToInt, _) => LENGTH,
+                    TExprKind::Num(op, _) if op.is_shift() => {
+                        // A shift by an amount that cannot be outside 0 to
+                        // 63 needs no check; past one that has, it is not.
+                        self.found(e, ivs[1].lo >= 0 && ivs[1].hi <= 63, true);
+                        match ivs[1].meet(SHIFT) {
+                            Some(n) => shifted(*op, ivs[0], n),
+                            None => TOP,
+                        }
+                    }
                     TExprKind::Num(op, _) => wrapping(*op, &ivs),
                     _ => TOP,
                 }
@@ -827,9 +843,84 @@ const LENGTH: Iv = Iv {
     hi: u32::MAX as i64,
 };
 
+/// The amounts a shift takes without failing.
+const SHIFT: Iv = Iv { lo: 0, hi: 63 };
+
+/// The value of `a` shifted by an amount in `n` (within 0 to 63). A shift
+/// left is a product by a power of two where it does not drop bits; a shift
+/// right rounds down, so it grows with `a` and moves toward 0 or -1 with the
+/// amount: its bounds are at the corners.
+fn shifted(op: NumOp, a: Iv, n: Iv) -> Iv {
+    let corners = |f: &dyn Fn(i64, i64) -> i128| {
+        let vs = [f(a.lo, n.lo), f(a.lo, n.hi), f(a.hi, n.lo), f(a.hi, n.hi)];
+        let (lo, hi) = (*vs.iter().min().unwrap(), *vs.iter().max().unwrap());
+        if Iv::fits(lo, hi) {
+            Iv::clamp(lo, hi).unwrap_or(TOP)
+        } else {
+            TOP
+        }
+    };
+    match op {
+        NumOp::ShiftLeft => corners(&|x, k| (x as i128) << k),
+        NumOp::ShiftRight => corners(&|x, k| (x >> k) as i128),
+        NumOp::ShiftRightUnsigned if a.lo >= 0 => corners(&|x, k| (x >> k) as i128),
+        // A negative `a` is a large unsigned number: at most what is left
+        // of 64 bits.
+        NumOp::ShiftRightUnsigned if n.lo >= 1 => Iv {
+            lo: 0,
+            hi: (u64::MAX >> n.lo) as i64,
+        },
+        _ => TOP,
+    }
+}
+
+/// The bits up to the highest one of `n` (not negative), all set.
+fn ones_to(n: i64) -> i64 {
+    if n == 0 {
+        0
+    } else {
+        (u64::MAX >> n.leading_zeros()) as i64
+    }
+}
+
 /// The value of a numeric operation: the `wrapping_` ones are exact where
-/// they do not wrap.
+/// they do not wrap, and the bit ones are bounded: `x.bit_and(255)` is in
+/// `[0, 255]` whatever `x` is.
 fn wrapping(op: NumOp, xs: &[Iv]) -> Iv {
+    match (op, xs) {
+        // A mask that is not negative keeps no bit it does not have.
+        (NumOp::BitAnd, [a, b]) if a.lo >= 0 || b.lo >= 0 => {
+            let hi = match (a.lo >= 0, b.lo >= 0) {
+                (true, true) => a.hi.min(b.hi),
+                (true, false) => a.hi,
+                _ => b.hi,
+            };
+            return Iv { lo: 0, hi };
+        }
+        (NumOp::BitOr, [a, b]) if a.lo >= 0 && b.lo >= 0 => {
+            return Iv {
+                lo: a.lo.max(b.lo),
+                hi: ones_to(a.hi.max(b.hi)),
+            };
+        }
+        (NumOp::BitXor, [a, b]) if a.lo >= 0 && b.lo >= 0 => {
+            return Iv {
+                lo: 0,
+                hi: ones_to(a.hi.max(b.hi)),
+            };
+        }
+        // `-x - 1`, which always fits.
+        (NumOp::BitNot, [a]) => {
+            return Iv {
+                lo: !a.hi,
+                hi: !a.lo,
+            };
+        }
+        (NumOp::CountOnes | NumOp::LeadingZeros | NumOp::TrailingZeros, _) => {
+            return Iv { lo: 0, hi: 64 };
+        }
+        _ => {}
+    }
     let range = match (op, xs) {
         (NumOp::WrappingAdd, [a, b]) => (a.lo as i128 + b.lo as i128, a.hi as i128 + b.hi as i128),
         (NumOp::WrappingSub, [a, b]) => (a.lo as i128 - b.hi as i128, a.hi as i128 - b.lo as i128),

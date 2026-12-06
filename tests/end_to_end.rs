@@ -3028,6 +3028,67 @@ fn list_methods_and_split() {
 }
 
 #[test]
+fn split_copies_each_part_once() {
+    let src = r#"
+fn show(s: String, sep: String) -> String = "[" + s.split(sep).join("|") + "]"
+
+pub fn main() with Stdio {
+  print(show("a,b,,c", ","))
+  print(show(",a,", ","))
+  print(show(",", ","))
+  print(show("", ","))
+  print(show("abc", ","))
+  print(show("abc", "abc"))
+  print(show("abc", "abcd"))
+  print(show("a--b---c--", "--"))
+  print(show("aaa", "aa"))
+  print(show("鮎 と 川", " "))
+  print(show("鮎と川と海", "と"))
+  print(show("no separator", ""))
+}
+
+// `"x,"` doubled `k` times: 2^k parts and an empty one.
+pub fn parts(k: Int) -> Int {
+  var text = "x,"
+  var i = 0
+  while i < k {
+    text = text + text
+    i = i + 1
+  }
+  let all = text.split(",")
+  all.len() * 10 + all.fold(0, fn(n: Int, p: String) -> Int { if p.len() > n { p.len() } else { n } })
+}
+"#;
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "[a|b||c]",
+            "[|a|]",
+            "[|]",
+            "[]",
+            "[abc]",
+            "[|]",
+            "[abc]",
+            "[a|b|-c|]",
+            "[|a]",
+            "[鮎|と|川]",
+            "[鮎|川|海]",
+            "[no separator]",
+        ]
+    );
+    // Half a million parts of a megabyte of text. Slicing off the rest of
+    // the text after each part would copy 250 GB.
+    let wasm = wasm(src);
+    let start = std::time::Instant::now();
+    assert_eq!(
+        run(&wasm, "parts", &[19], false).unwrap().0,
+        Some(((1 << 19) + 1) * 10 + 1)
+    );
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+}
+
+#[test]
 fn the_prelude_is_compiled_only_when_used() {
     let names = |src: &str| -> Vec<String> {
         ayu::check(src)

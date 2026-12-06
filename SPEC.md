@@ -1603,7 +1603,9 @@ pub fn list_todos() -> http.Endpoint[(), List[Todo]] = http.get("/todos")
 pub fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
 ```
 
-`Endpoint[Req, Res]` holds a method and a path; its type parameters are what is sent and
+`Endpoint[Req, Res]` is opaque (§13.1): only `http.get` and the like make one, so a
+status its methods refuse, or a path `ayu endpoints` cannot read, cannot be written by
+hand. It holds a method and a path; its type parameters are what is sent and
 what comes back. `Req` says where what is sent is read from (`http.Path[T]`,
 `http.Query[T]`, `http.Body[T]`, or a tuple of them; §13.6), and `Res` must implement
 `Json`. There are no top-level values, so an endpoint is a function without parameters.
@@ -1706,7 +1708,7 @@ called. What it can decide is kept small:
 - A command is made only by `http.call`, from an `Endpoint`. For that, code outside
   `std/html` and `std/http` must not be able to build a `Cmd` or an `Endpoint` by hand.
   Today a public type's constructors and fields are public with it (§13.1), so this needs
-  a type whose insides are private (`opaque`, §13.1, which `std/http` is to use). Until then, `ayu.js` refuses a call that
+  a type whose insides are private (`opaque`, §13.1): `Endpoint` is one, and `Cmd` is to be. Until then, `ayu.js` refuses a call that
   is not in the list of endpoints made when the page was built.
 - An endpoint's path is on the page's own server: it starts with `/`, does not start
   with `//` (which names another host) and has no `\`. This is checked where the endpoint
@@ -2814,6 +2816,8 @@ pub fn main() with Net, Spawn, Stdio {
       connection for (nginx's 75), so that it is the balancer that closes first: a
       server that closes first loses the request that was on its way.
     - A connection has its place among the server's connections until it is closed.
+  - `Server` is opaque (§13.1): a program sets one up through its methods, whose
+    contracts say what a setting may be, and cannot build one by hand.
   - A new setting is a new method, so a program that does not use it does not change:
     there is one way to write a server, not a function for each combination.
   - The handler is given to `run`, not to `server`: a struct cannot yet hold a function

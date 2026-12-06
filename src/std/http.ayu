@@ -232,7 +232,7 @@ impl Route {
 // what was read:
 //
 //   fn one(http.Path(at): http.Path[TodoAt]) -> Result[Todo, http.Error] = find(at.id)
-pub struct Endpoint[Req, Res] {
+pub opaque struct Endpoint[Req, Res] {
   method: String
   // As a pattern of `route`: `/todos/:id`.
   path: String
@@ -354,7 +354,7 @@ pub fn error(status: Int, message: String) -> Error = Error { status: status, me
 //       .response()
 //
 // The capabilities of `app` are those of the handlers, and no more.
-pub struct Router {
+pub opaque struct Router {
   req: Request
   answer: Option[Response]
   // The methods of the endpoints whose path matched under another method.
@@ -729,7 +729,7 @@ pub fn serve[e](port: Int, handle: fn(Request) -> Response with e) -> Result[(),
 //   http.server().on("0.0.0.0", 8080).run(app)
 //
 // What is not said is the careful choice: only this machine reaches it.
-pub struct Server {
+pub opaque struct Server {
   host: String
   port: Int
   // How many connections it takes before it stops; 0 is no such number.

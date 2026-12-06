@@ -1291,12 +1291,15 @@ pub fn handle_signals(before_exit: impl Fn() + Send + 'static) {
                 stopping = true;
                 let grace = grace_period();
                 let drain = drain_delay(grace);
+                // Each line is written before the listeners close: closing
+                // them ends the server's `accept` loop, and the process may
+                // exit before a line written after that.
                 if drain.is_zero() {
-                    close_listeners();
                     eprintln!(
-                        "\n{name}: stopping: the listeners are closed, and the requests in flight finish, or are cancelled after {} ms (AYU_GRACE_MS; another signal stops at once)",
+                        "\n{name}: stopping: closing the listeners; the requests in flight finish, or are cancelled after {} ms (AYU_GRACE_MS; another signal stops at once)",
                         grace.as_millis()
                     );
+                    close_listeners();
                 } else {
                     eprintln!(
                         "\n{name}: stopping: not ready; the listeners close after {} ms (AYU_DRAIN_MS), and the requests in flight finish, or are cancelled {} ms after the signal (AYU_GRACE_MS; another signal stops at once)",
@@ -1307,8 +1310,8 @@ pub fn handle_signals(before_exit: impl Fn() + Send + 'static) {
                 std::thread::spawn(move || {
                     if !drain.is_zero() {
                         std::thread::sleep(drain);
+                        eprintln!("{name}: the drain is over: closing the listeners");
                         close_listeners();
-                        eprintln!("{name}: the drain is over: the listeners are closed");
                     }
                     std::thread::sleep(grace - drain);
                     eprintln!(
@@ -1542,11 +1545,18 @@ fn wait_readable(_l: &TcpListener, slice: std::time::Duration) {
 fn listen_at(host: &str, port: i64) -> Outcome {
     outcome((|| {
         let port = u16::try_from(port).map_err(|_| format!("bad port {port}"))?;
-        let l = TcpListener::bind((host, port))
+        let addrs: Vec<std::net::SocketAddr> =
+            std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
+                .map_err(|err| format!("listen on {host}:{port}: {err}"))?
+                .collect();
+        // The table is held from before the bind: once the port accepts
+        // connections, a signal's `listener_open` sees the listener, and
+        // the shutdown is graceful.
+        let mut table = SOCKETS.lock().unwrap();
+        let l = TcpListener::bind(&addrs[..])
             .map_err(|err| format!("listen on {host}:{port}: {err}"))?;
         l.set_nonblocking(true)
             .map_err(|err| format!("listen on {host}:{port}: {err}"))?;
-        let mut table = SOCKETS.lock().unwrap();
         table.next += 1;
         let h = table.next;
         table.listeners.insert(h, l);

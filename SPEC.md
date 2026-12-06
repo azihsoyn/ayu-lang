@@ -2090,6 +2090,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
   | L0006 | `n-plus-one` | a call that uses `Net`, made for each element of a collection | |
   | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or `s = s + ...` on a `String` | |
   | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
+  | L0009 | `unsafe-sql` | SQL made from text (`std/db`, §13.6): each call of `db.unsafe_sql`, which stays only with an `@allow(unsafe_sql)` that says where the text comes from | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
@@ -3052,7 +3053,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   - `q.text()` is the statement as the database is sent it (`... where id = $1`). It
     holds no value, so it may be printed and kept.
   - `db.unsafe_sql(text)` is the one way around the template, for SQL that is made
-    elsewhere, such as a migration's file. *(later)* `ayu lint` flags its calls.
+    elsewhere, such as a migration's file. `ayu lint` reports each call of it (`unsafe-sql`, §12.3).
 - **What is wanted back chooses the function**, not the kind of statement:
   `insert ... returning id` is read with `one`.
 

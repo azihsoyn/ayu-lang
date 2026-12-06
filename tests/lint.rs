@@ -260,6 +260,30 @@ pub fn main() with Stdio = print(small([1]))
 }
 
 #[test]
+fn sql_made_from_text() {
+    let dir = project(
+        "unsafe-sql",
+        "import \"std/db\"\n\n\
+         fn found(name: String) -> db.Sql = db.unsafe_sql(\"select id from customers where name = '\" + name + \"'\")\n\n\
+         // The text is a migration's file, which is the program's own.\n\
+         @allow(unsafe_sql)\n\
+         fn migration(text: String) -> db.Sql = db.unsafe_sql(text)\n\n\
+         fn fine(name: String) -> db.Sql = t\"select id from customers where name = ${name}\"\n\n\
+         pub fn main() with Stdio {\n  print(\"${found(\"a\").text()} ${migration(\"b\").text()} ${fine(\"c\").text()}\")\n}\n",
+        None,
+    );
+    assert_eq!(found(&dir), [(3, 36, "unsafe_sql")]);
+    let findings = lint::lint(&dir).unwrap();
+    assert!(
+        findings[0]
+            .message
+            .contains("`db.unsafe_sql` makes SQL from text"),
+        "{}",
+        findings[0].message
+    );
+}
+
+#[test]
 fn a_body_for_a_status_that_has_none() {
     let dir = project(
         "http-no-body",

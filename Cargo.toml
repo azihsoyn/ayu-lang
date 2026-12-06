@@ -2,6 +2,8 @@
 name = "ayu-lang"
 version = "0.1.0"
 edition = "2024"
+# `cargo run` is `ayu`; `ayu-runner` is built on its own (see the features).
+default-run = "ayu"
 
 # site/gen writes the documentation site's sources, site/playground is the compiler
 # as a WebAssembly module, for the site, and bench/ measures the compiled code
@@ -14,9 +16,23 @@ default-members = ["."]
 
 [features]
 default = ["runner"]
-# Running programs: `ayu run`, `test` and `replay`, with Wasmtime. Without it
-# the library only compiles, and builds for wasm32 (the site's playground).
-runner = ["dep:wasmtime", "dep:signal-hook", "dep:postgres", "dep:libc"]
+# Running programs: `ayu run`, `test` and `replay`, with Wasmtime and Cranelift.
+# Without it the library only compiles, and builds for wasm32 (the site's
+# playground).
+runner = [
+    "run",
+    "wasmtime/cranelift",
+    "wasmtime/parallel-compilation",
+    "wasmtime/profiling",
+    "dep:cranelift-codegen",
+]
+# Running code compiled ahead of time, without a compiler: the host (`runtime`,
+# `db`, `admin`, ...) and Wasmtime's runtime, but not Cranelift. `ayu-runner`
+# is built with this alone (SPEC §12.9):
+#   cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
+run = ["dep:wasmtime", "dep:signal-hook", "dep:postgres", "dep:libc"]
+# The `ayu-runner` binary.
+ayu-runner = ["run"]
 
 [dependencies]
 anyhow = "1.0.105"
@@ -29,19 +45,24 @@ sha2 = "0.10.9"
 signal-hook = { version = "0.3.18", optional = true }
 wasm-encoder = "0.263.0"
 wasmparser = "0.263.0"
-# The runner. Only what it needs: compiling with Cranelift and running. Threads
-# and profiling are for wasi-threads and perf maps. Wasm exceptions, which carry
-# failures out of spawned tasks, need the GC feature in Wasmtime.
+# The runner. Only what it needs to run code: threads are for wasi-threads, and
+# Wasm exceptions, which carry failures out of spawned tasks, need the GC
+# feature in Wasmtime. The `runner` feature adds Cranelift (compiling) and
+# profiling (perf maps).
 wasmtime = { version = "51.0.0", optional = true, default-features = false, features = [
     "anyhow",
-    "cranelift",
-    "parallel-compilation",
-    "profiling",
     "runtime",
     "std",
     "threads",
     "gc",
     "gc-drc",
+] }
+# Not used directly: it gives Wasmtime's Cranelift both the x86-64 and the
+# arm64 backend, so that `ayu build --exe` compiles for a runner of the other
+# architecture. Its version is the one Wasmtime 51 uses.
+cranelift-codegen = { version = "=0.138.0", optional = true, default-features = false, features = [
+    "x86",
+    "arm64",
 ] }
 
 [target.'cfg(unix)'.dependencies]
@@ -56,3 +77,21 @@ path = "src/lib.rs"
 name = "ayu"
 path = "src/main.rs"
 required-features = ["runner"]
+
+# Runs executables made by `ayu build --exe`, and nothing else (SPEC §12.9).
+[[bin]]
+name = "ayu-runner"
+path = "src/runner.rs"
+required-features = ["ayu-runner"]
+
+# For `ayu-runner`: smaller, for a longer build (on an arm64 Mac, 2.2 MB where
+# the release profile makes 4.5 MB, or 3.3 MB stripped; `panic = "abort"` saves
+# 0.4 MB of it). The program's code is compiled ahead of time, so this changes
+# only the host's own code. A panic in the host is a bug either way; here it
+# stops the process at once.
+[profile.runner]
+inherits = "release"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

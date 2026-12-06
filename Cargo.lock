@@ -52,6 +52,7 @@ name = "ayu-lang"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "cranelift-codegen",
  "libc",
  "postgres",
  "sha2 0.10.9",

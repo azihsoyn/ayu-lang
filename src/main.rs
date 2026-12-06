@@ -9,9 +9,10 @@ usage:
                                                 (--verify: leave out the contract checks
                                                  that `ayu check --verify` proves)
   ayu build <program> --target web [-o <dir>]  (a page: <dir>/index.html, ayu.js, the module)
-  ayu build <program> --exe [-o <file>] [--runner <ayu binary>]
-                                                (one executable that runs `main`; the runner,
-                                                 by default this `ayu`, decides the platform)
+  ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>]
+                                                (one executable that runs `main`, compiled ahead
+                                                 of time for the runner's platform; the runner
+                                                 is the ayu-runner next to this ayu, else this ayu)
   ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map] [--verify]
                                                 (function defaults to `main`)
           [--record[=file.ayurec]]              (record the run, to replay it exactly)
@@ -81,69 +82,102 @@ usage:
 
 <program> is a .ayu file, or a directory: its .ayu files form one package.";
 
-/// The module this executable carries, if `ayu build --exe` made it. Only
-/// the end of the file is read unless the magic number is there.
-fn embedded_module() -> Option<Vec<u8>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(std::env::current_exe().ok()?).ok()?;
-    let size = file.seek(SeekFrom::End(0)).ok()?;
-    if size < 16 {
-        return None;
-    }
-    let mut trailer = [0u8; 16];
-    file.seek(SeekFrom::End(-16)).ok()?;
-    file.read_exact(&mut trailer).ok()?;
-    if &trailer[8..] != ayu::exe::MAGIC {
-        return None;
-    }
-    let len = u64::from_le_bytes(trailer[..8].try_into().ok()?);
-    let start = (size - 16).checked_sub(len)?;
-    let mut wasm = vec![0u8; usize::try_from(len).ok()?];
-    file.seek(SeekFrom::Start(start)).ok()?;
-    file.read_exact(&mut wasm).ok()?;
-    Some(wasm)
-}
-
-/// Runs the module of an executable made by `ayu build --exe`: its `main`,
-/// with every argument as the program's (`args()`). Spans go to OTLP when
-/// `OTEL_EXPORTER_OTLP_ENDPOINT` is set, as with `ayu run`. A failure is
-/// printed and the exit status is 1.
-fn run_embedded(wasm: &[u8]) -> Result<()> {
-    ayu::runtime::handle_signals(|| {});
-    ayu::admin::start(true)?;
-    let otlp = ayu::trace::otlp_endpoint();
-    let options = ayu::runtime::RunOptions {
-        echo: true,
-        trace: otlp.is_some(),
-        perf_map: false,
-        seed: None,
-        path: None,
-        replay: None,
-        args: std::sync::Arc::new(std::env::args().skip(1).collect()),
-        why: None,
+/// `ayu build --exe`: the runner with the program appended (`src/exe.rs`).
+///
+/// The program is compiled ahead of time for the runner's target, which the
+/// runner's binary names (`exe::RunnerInfo`), so the executable starts
+/// without compiling. A runner from before that format gets the module in
+/// the first format, and so does a runner with a compiler when its Wasmtime
+/// or its target is not one this `ayu` compiles for.
+fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path) -> Result<()> {
+    use ayu::exe::{self, Kind, Precompiled, RunnerInfo};
+    let runner = match runner {
+        Some(r) => r,
+        None => default_runner()?,
     };
-    let (host, failure) = match ayu::runtime::run_with(wasm, "main", &[], options) {
-        Ok((_, host)) => (host, None),
-        Err(e) => {
-            let f = e.downcast::<ayu::runtime::Failure>()?;
-            (f.host, Some(f.message))
+    let bytes = std::fs::read(&runner)
+        .with_context(|| format!("reading the runner {}", runner.display()))?;
+    let base = exe::base(&bytes);
+    let this = RunnerInfo::this();
+    let (packed, how) = match RunnerInfo::find(base) {
+        None => {
+            eprintln!(
+                "note: the runner {} is an ayu from before precompiled executables; \
+                 the executable compiles the module when it starts",
+                runner.display()
+            );
+            (
+                exe::pack_v1(base, wasm),
+                "compiled when it starts".to_string(),
+            )
+        }
+        Some(info) => {
+            let compiled = if info.wasmtime != this.wasmtime {
+                Err(anyhow::anyhow!(
+                    "the runner {} runs the code of Wasmtime {}, and this ayu compiles with \
+                     Wasmtime {}; use a runner built from the same Ayu as this ayu",
+                    runner.display(),
+                    info.wasmtime,
+                    this.wasmtime
+                ))
+            } else {
+                ayu::runtime::precompile(wasm, &info.target)
+                    .with_context(|| format!("compiling for the runner {}", runner.display()))
+            };
+            match compiled {
+                Ok((code, threaded)) => {
+                    let sites = exe::custom_sections(wasm);
+                    let payload = Precompiled {
+                        threaded,
+                        sites: &sites,
+                        code: &code,
+                    }
+                    .encode();
+                    (
+                        exe::pack(base, Kind::Precompiled, &payload),
+                        format!("compiled for {}", info.target),
+                    )
+                }
+                Err(e) if info.jit => {
+                    eprintln!("note: {e:#}; the executable compiles the module when it starts");
+                    (
+                        exe::pack(base, Kind::Wasm, wasm),
+                        "compiled when it starts".to_string(),
+                    )
+                }
+                Err(e) => return Err(e),
+            }
         }
     };
-    if let (Some(rec), Some(url)) = (&host.trace, &otlp) {
-        let name = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
-            .unwrap_or_else(|| "ayu".into());
-        let service = std::env::var("OTEL_SERVICE_NAME").unwrap_or_else(|_| name.clone());
-        let sites = ayu::runtime::sites(wasm);
-        let spans = ayu::trace::all_spans(rec, &sites, rec.now(), failure.as_deref());
-        let body = ayu::trace::otlp_json(&spans, &service, &name, rec.start_unix_nanos, rec.seed);
-        ayu::trace::export_otlp(url, &body)?;
+    std::fs::write(output, &packed).with_context(|| format!("writing {}", output.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(output, std::fs::Permissions::from_mode(0o755))
+            .with_context(|| format!("making {} executable", output.display()))?;
     }
-    if let Some(msg) = failure {
-        bail!("{msg}");
-    }
+    eprintln!(
+        "exe: {} runs `main` (its arguments are what `args()` returns); {:.1} MB, {how}",
+        output.display(),
+        packed.len() as f64 / 1e6
+    );
     Ok(())
+}
+
+/// The runner `ayu build --exe` uses without `--runner`: `ayu-runner` next to
+/// this `ayu`, or else this `ayu` itself, compiler and all.
+fn default_runner() -> Result<PathBuf> {
+    let this = std::env::current_exe().context("finding this ayu executable")?;
+    let beside = this.with_file_name(format!("ayu-runner{}", std::env::consts::EXE_SUFFIX));
+    if beside.is_file() {
+        return Ok(beside);
+    }
+    eprintln!(
+        "note: there is no ayu-runner next to {}, so the executable carries this whole ayu; \
+         an ayu-runner makes it a few MB (SPEC §12.9)",
+        this.display()
+    );
+    Ok(this)
 }
 
 fn main() -> ExitCode {
@@ -159,11 +193,15 @@ fn main() -> ExitCode {
 }
 
 fn real_main() -> Result<()> {
-    // An executable made by `ayu build --exe` runs the module it carries.
-    if let Some(wasm) = embedded_module() {
-        return run_embedded(&wasm);
+    // An executable made by `ayu build --exe` runs the program it carries.
+    if let Some(result) = ayu::exe::run_embedded() {
+        return result;
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args == ["--runner-info"] {
+        print!("{}", ayu::exe::RUNNER_INFO);
+        return Ok(());
+    }
     // Compiled machine code is kept between runs (see `runtime/cache.rs`).
     if std::env::var_os("AYU_NO_CACHE").is_none() {
         let home = ayu::module::Fetcher::from_env().home;
@@ -257,25 +295,7 @@ fn real_main() -> Result<()> {
                 return Ok(());
             }
             if exe {
-                let runner = match runner {
-                    Some(r) => r,
-                    None => std::env::current_exe().context("finding this ayu executable")?,
-                };
-                let base = std::fs::read(&runner)
-                    .with_context(|| format!("reading the runner {}", runner.display()))?;
-                std::fs::write(&output, ayu::exe::pack(&base, &wasm))
-                    .with_context(|| format!("writing {}", output.display()))?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o755))
-                        .with_context(|| format!("making {} executable", output.display()))?;
-                }
-                eprintln!(
-                    "exe: {} runs `main` (its arguments are what `args()` returns)",
-                    output.display()
-                );
-                return Ok(());
+                return build_exe(&wasm, runner, &output);
             }
             std::fs::write(&output, wasm)
                 .with_context(|| format!("writing {}", output.display()))?;

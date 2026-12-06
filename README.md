@@ -62,6 +62,8 @@ cargo run -- run examples/traits.ayu        # traits: `impl Ord` makes `<` and s
 cargo run -- run examples/words.ayu        # `Map`: counts words, groups them by count
 cargo run -- run examples/wc.ayu -- README.md   # files and arguments (`Fs`, `Env`); counts like `wc`
 cargo run -- build examples/wc.ayu --exe -o wc && ./wc README.md   # one executable, e.g. for a container image
+cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner   # the runner without the compiler, then:
+cargo run -- build examples/wc.ayu --exe --runner target/runner/ayu-runner -o wc   # ~2.5 MB, compiled ahead of time for the runner's target
 cargo run -- run examples/packages/main.ayu # packages: `import "geometry"` loads the directory geometry/
 cargo run -- get github.com/owner/repo      # add a dependency (a git repo with v1.2.3 tags) to ayu.toml / ayu.lock
 cargo run -- test examples/fib.ayu          # run the file's `test` blocks
@@ -307,6 +309,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Select | `select { v = jobs.recv() => handle(v), quit.closed() => stop(), cancelled() => give_up(), else => idle() }` receives from the first channel that has a value (`closed()`: is closed and empty). Arms are tried in order; `cancelled()` is ready, when none is, in a cancelled task; without `else` it waits. Needs `Spawn` |
 | Network | `listen(port)` gives a `Listener` on localhost, `listen_on(host, port)` one on any address (`"0.0.0.0"`); a listener has `accept()`, `port()`, `is_open()` and `close()`. SIGTERM or ^C closes every listener, so a server stops accepting and finishes the requests in flight (`http.serve` returns `Ok`), cancelling those still running after `AYU_GRACE_MS` (25 s); a program with no listener stops at once. A `Conn` has `read()` (UTF-8 text up to 4 KiB, never ending inside a character; `""` at the end), `write(text)`, `read_bytes()` and `write_bytes(bytes)` (`Bytes` as they come), `set_deadline(ms)` (reads and writes after it fail; `0` clears it), and `close()`. All but `close` and `set_deadline` return `Result[_, String]` (`let conn = server.accept()?`). They need `Net`, block only the calling task, and are imported from `ayu:net` |
 | Probes | With `AYU_ADMIN_PORT` set, `ayu run` and an `--exe` serve `GET /livez` and `GET /readyz` on that port from the host (`200 ok`, or `503` with the reason), so a probe never waits behind the program's requests. Readiness is off before a listener is open and once a shutdown begins; otherwise it is the program's readiness check, `@health(ready) fn ready() -> Result[(), String] with Fs { ... }`, called with a time limit (`AYU_READY_TIMEOUT_MS`, 800 ms). On SIGTERM readiness turns off at once, the listeners close after `AYU_DRAIN_MS` (5 s with an admin port, else 0), and the requests still running are cancelled at `AYU_GRACE_MS` (25 s): within Kubernetes's 30 s |
+| Executables | `ayu build app.ayu --exe` appends the program to a runner: `ayu-runner` (about 2.2 MB: the host and Wasmtime's runtime, without the compiler or Cranelift), with the program compiled ahead of time for the runner's target, so it starts without compiling (hello world 2.3 MB and 14 ms to its first line, where it was 18.5 MB and 21 ms with `ayu` as the runner). `--runner` names a runner built for another platform, x86-64 or arm64; `ayu` reads its target from the file. A damaged payload, or code for another Wasmtime, architecture or engine settings, is refused (SPEC §12.9) |
 | Interop | `extern "math" fn twice(n: Int) -> Int` declares a function the host provides (a Wasm import `math.twice`). It takes and returns `Int`, `Float` and `Bool`, needs `Ffi`, and its `requires` and `ensures` are checked at run time on each call, since the verifier cannot read the host's code; callers still rely on its `ensures` |
 | Comments | `// ...` |
 
@@ -332,6 +335,7 @@ source ─▶ lexer ─▶ parser ─▶ typeck ─▶ codegen ─▶ .wasm
 - `src/holes.rs` — typed hole reports for `ayu check`; `src/json.rs` — JSON output helpers
 - `src/prelude.ayu` — the part of the standard library written in Ayu (`List`, `Map`, methods of built-in types, the standard traits)
 - `src/runtime/` — runs modules with [Wasmtime](https://wasmtime.dev) for `run` and `test` (the same engine greent builds on, and one that supports wasi-threads)
+- `src/exe.rs` — executables (`ayu build --exe`): the payload format, what a runner says about itself, and running the program an executable carries; `src/runner.rs` — `ayu-runner`, that and nothing else
 - `src/trace.rs` — spans from trace points, the profile, and Chrome trace / OTLP output
 
 ## Performance

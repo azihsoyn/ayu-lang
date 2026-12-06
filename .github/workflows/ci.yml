@@ -55,6 +55,16 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y z3
       - name: Test
         run: cargo test --locked
+      - name: The runner without a compiler (ayu-runner)
+        # What `ayu build --exe` compiles ahead of time for: the host and
+        # Wasmtime's runtime, without the compiler or Cranelift. Its own target
+        # directory keeps these features from rebuilding the default ones.
+        # The executables' tests then run on it, and check that it refuses a
+        # Wasm module it cannot compile.
+        run: |
+          cargo clippy --locked --lib --bins --no-default-features --features ayu-runner --target-dir target/runner
+          cargo build --locked --no-default-features --features ayu-runner --bin ayu-runner --target-dir target/runner
+          AYU_RUNNER_BIN="$PWD/target/runner/debug/ayu-runner" cargo test --locked --test exe
       - name: Test the prelude's trusted contracts as run-time checks
         run: AYU_CHECK_PRELUDE=1 cargo test --locked --test end_to_end prelude_contracts_hold
       - name: Run examples

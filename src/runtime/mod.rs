@@ -42,10 +42,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicI32};
 use std::sync::{Arc, Mutex};
-use wasmtime::{
-    Config, Engine, Linker, MemoryType, Module, ProfilingStrategy, SharedMemory, Store, Val,
-    ValType,
-};
+use wasmtime::{Config, Engine, Linker, MemoryType, Module, SharedMemory, Store, Val, ValType};
 
 /// A host function error with a formatted message.
 macro_rules! err {
@@ -54,6 +51,7 @@ macro_rules! err {
     };
 }
 
+#[cfg(feature = "runner")]
 mod cache;
 mod cancel;
 mod db;
@@ -70,14 +68,17 @@ mod sched;
 mod shutdown;
 mod stdio;
 mod sys;
+#[cfg(feature = "runner")]
 mod testing;
 mod threads;
 
+#[cfg(feature = "runner")]
 pub use cache::{enable_compile_cache, finish_compile_cache};
 pub use failure::{Failure, SiteRecord, sites};
 pub use net::{host_responsive, listener_open};
 pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
 pub use shutdown::{begin_shutdown, handle_signals, shutting_down};
+#[cfg(feature = "runner")]
 pub use testing::{
     SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests, run_tests_with, test_names,
 };
@@ -193,6 +194,7 @@ pub struct RunOptions {
 
 /// Instantiates `wasm` and calls the exported function `name` with `args`.
 /// Returns the function's result (if any) and the host state.
+#[cfg(feature = "runner")]
 pub fn run(wasm: &[u8], name: &str, args: &[i64], echo: bool) -> Result<(Option<i64>, Host)> {
     run_with(
         wasm,
@@ -206,6 +208,7 @@ pub fn run(wasm: &[u8], name: &str, args: &[i64], echo: bool) -> Result<(Option<
 }
 
 /// Like [`run`], with options.
+#[cfg(feature = "runner")]
 pub fn run_with(
     wasm: &[u8],
     name: &str,
@@ -226,6 +229,8 @@ struct Core {
     engine: Engine,
     module: Module,
     linker: Linker<Host>,
+    /// The module, for what [`explain`] reads from it: its sites. Code compiled
+    /// ahead of time comes with a module of those custom sections alone.
     wasm: Vec<u8>,
     /// The module's shared memory import, if it uses threads (wasi-threads).
     shared_memory: Option<MemoryType>,
@@ -295,7 +300,7 @@ fn shared_memory_import(module: &Module) -> Option<MemoryType> {
 
 /// True if the module imports a shared memory (wasi-threads), with or without
 /// `wasi.thread-spawn`.
-fn uses_threads(wasm: &[u8]) -> bool {
+pub fn uses_threads(wasm: &[u8]) -> bool {
     wasmparser::Parser::new(0).parse_all(wasm).any(|p| match p {
         Ok(wasmparser::Payload::ImportSection(r)) => r.into_imports().flatten().any(|i| {
             matches!(i.ty, wasmparser::TypeRef::Memory(m) if m.shared)
@@ -317,12 +322,53 @@ pub struct HostFn {
 /// What a [`HostFn`] does: from the arguments to the result.
 pub type HostCall = Box<dyn Fn(&[Val]) -> Option<Val> + Send + Sync>;
 
+/// The engine's settings for a module, with threads or without.
+///
+/// Compiling ahead of time ([`precompile`]) and running that code
+/// ([`Runner::precompiled`]) both build their engine here: Wasmtime loads
+/// compiled code only into an engine whose settings match those it was
+/// compiled with, and checks that they do.
+pub fn engine_config(threaded: bool) -> Config {
+    let mut config = Config::new();
+    config.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
+    if threaded {
+        // Shared memory is a tier 2 feature in Wasmtime, so it is opt-in.
+        config.wasm_threads(true).shared_memory(true);
+        // Lets the runner stop every thread when one fails or main returns.
+        config.epoch_interruption(true);
+    }
+    config
+}
+
+/// Compiles `wasm` ahead of time for `target` (a target triple, such as
+/// `x86_64-unknown-linux-gnu`), for an executable (`ayu build --exe`).
+/// Returns the code and whether the module uses threads, which decides the
+/// engine's settings ([`engine_config`]).
+///
+/// The code uses only the features every CPU of the target has, not those of
+/// the machine that compiles, so the executable runs on any of them.
+#[cfg(feature = "runner")]
+pub fn precompile(wasm: &[u8], target: &str) -> Result<(Vec<u8>, bool)> {
+    let threaded = uses_threads(wasm);
+    let mut config = engine_config(threaded);
+    config
+        .target(target)
+        .map_err(|e| anyhow!("target {target}: {e}"))?;
+    let engine = Engine::new(&config).map_err(|e| anyhow!("compiling for {target}: {e}"))?;
+    let code = engine
+        .precompile_module(wasm)
+        .map_err(|e| anyhow!("invalid module: {e}"))?;
+    Ok((code, threaded))
+}
+
 impl Runner {
+    #[cfg(feature = "runner")]
     pub fn new(wasm: &[u8]) -> Result<Runner> {
         Self::with_perf_map(wasm, false)
     }
 
     /// A runner that provides `externs` to the program's `extern` functions.
+    #[cfg(feature = "runner")]
     pub fn with_externs(wasm: &[u8], externs: Vec<HostFn>) -> Result<Runner> {
         Self::build(wasm, false, externs)
     }
@@ -330,22 +376,17 @@ impl Runner {
     /// With `perf_map`, Wasmtime writes `/tmp/perf-<pid>.map`, which names the
     /// compiled code after the module's functions. `perf` (Linux), samply and
     /// eBPF-based profilers read it, so samples show Ayu function names.
+    #[cfg(feature = "runner")]
     pub fn with_perf_map(wasm: &[u8], perf_map: bool) -> Result<Runner> {
         Self::build(wasm, perf_map, Vec::new())
     }
 
+    #[cfg(feature = "runner")]
     fn build(wasm: &[u8], perf_map: bool, externs: Vec<HostFn>) -> Result<Runner> {
         let threaded = uses_threads(wasm);
-        let mut config = Config::new();
-        config.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
+        let mut config = engine_config(threaded);
         if perf_map {
-            config.profiler(ProfilingStrategy::PerfMap);
-        }
-        if threaded {
-            // Shared memory is a tier 2 feature in Wasmtime, so it is opt-in.
-            config.wasm_threads(true).shared_memory(true);
-            // Lets the runner stop every thread when one fails or main returns.
-            config.epoch_interruption(true);
+            config.profiler(wasmtime::ProfilingStrategy::PerfMap);
         }
         let engine = Engine::new(&config).map_err(|e| anyhow!("{e}"))?;
         // A perf map is written while compiling, so that run compiles afresh.
@@ -354,6 +395,34 @@ impl Runner {
         } else {
             crate::phase("wasm compile", || cache::load_module(&engine, wasm))?
         };
+        Self::link(engine, module, wasm.to_vec(), threaded, externs)
+    }
+
+    /// A runner for code that [`precompile`] wrote, for this target, with the
+    /// engine settings of `threaded`. `sites` is a module with the custom
+    /// sections of the one compiled (see `Core::wasm`).
+    ///
+    /// # Safety
+    ///
+    /// Wasmtime runs the code as it is: `code` must be what [`precompile`]
+    /// wrote, not bytes from elsewhere. Wasmtime checks that it was compiled by
+    /// this version of Wasmtime, for this platform and these settings, and
+    /// refuses it otherwise; it cannot check that the code is what it claims.
+    pub unsafe fn precompiled(code: &[u8], threaded: bool, sites: Vec<u8>) -> Result<Runner> {
+        let engine = Engine::new(&engine_config(threaded)).map_err(|e| anyhow!("{e}"))?;
+        // Safety: the caller's.
+        let module = unsafe { Module::deserialize(&engine, code) }.map_err(|e| anyhow!("{e:#}"))?;
+        Self::link(engine, module, sites, threaded, Vec::new())
+    }
+
+    /// Links the host's imports for `module`.
+    fn link(
+        engine: Engine,
+        module: Module,
+        wasm: Vec<u8>,
+        threaded: bool,
+        externs: Vec<HostFn>,
+    ) -> Result<Runner> {
         let mut linker = Linker::<Host>::new(&engine);
         // The imports every module may use.
         stdio::link(&mut linker)?;
@@ -391,7 +460,7 @@ impl Runner {
                 engine,
                 module,
                 linker,
-                wasm: wasm.to_vec(),
+                wasm,
                 shared_memory,
                 sched,
             }),

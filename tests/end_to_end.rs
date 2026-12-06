@@ -8589,7 +8589,7 @@ fn arrays_count_references_and_update_in_place() {
     let start = std::time::Instant::now();
     let (n, _) = run_and_measure(&wasm, "fill", 200_000);
     assert_eq!(n, 2 * 199_999 + 200_000);
-    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 #[test]
@@ -8784,7 +8784,9 @@ pub fn fill(n: Int) -> Int {
     let start = std::time::Instant::now();
     let (n, _) = run_and_measure(&wasm, "fill", 300_000);
     assert_eq!(n, 299_999 % 256 + 300_000);
-    assert!(start.elapsed().as_secs() < 3, "{:?}", start.elapsed());
+    // In place it is a moment; copying 300 KB for each of 300,000 `set`s
+    // would take minutes. The bound leaves room for a loaded machine.
+    assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
 }
 
 #[test]

@@ -72,7 +72,7 @@ pub fn main() with Net, Spawn, Stdio {
 
 fn get(target: String) -> http.Response = app(http.request("GET", target))
 
-fn post(target: String, body: String) -> http.Response = app(http.request("POST", target).with_body(body))
+fn post(target: String, body: String) -> http.Response = app(http.request("POST", target).with_json_text(body))
 
 test "what comes back is the endpoint's type, as JSON" {
   let res = get("/todos")
@@ -96,7 +96,7 @@ test "what is sent is read from where the endpoint says" {
   // (A name the type does not have is not its concern.)
   assert_eq(get("/todos/2?from=mail").status, 200)
   // The path's `:id` and the body, each as its type.
-  let renamed = app(http.request("PUT", "/todos/2").with_body("{\"text\": \"wade downstream\"}"))
+  let renamed = app(http.request("PUT", "/todos/2").with_json_text("{\"text\": \"wade downstream\"}"))
   assert_eq(renamed.text(), Some("{\"id\":2,\"text\":\"wade downstream\",\"done\":false}"))
   // An endpoint says the status of what it gives: with 204, nothing.
   let removed = app(http.request("DELETE", "/todos/2"))
@@ -127,6 +127,24 @@ test "a query's values are read as what the fields take" {
   assert_eq(search("/?q=&limit=1&tags=x&ids=one"), Err("ids[0]: expected an Int, found \"one\""))
   assert_eq(search("/?q=&limit=1&limit=2&tags=x&ids=1"), Err("limit: expected an Int, found an array"))
   assert_eq(search("/?limit=1&tags=x&ids=1"), Err("q: the field is missing"))
+}
+
+// What a page of another site can make a browser send without asking the
+// server first, and with the user's cookies: a body as text, as a form, or
+// with no type at all. None of them is read as JSON.
+test "a body is JSON only if it says so" {
+  let body = "{\"text\": \"tie a fly\"}"
+  let sent = fn(content_type: String) -> Int { app(http.request("POST", "/todos").with_body(body).with_header("Content-Type", content_type)).status }
+  assert_eq(sent("text/plain"), 415)
+  assert_eq(sent("application/x-www-form-urlencoded"), 415)
+  assert_eq(sent("multipart/form-data; boundary=x"), 415)
+  assert_eq(app(http.request("POST", "/todos").with_body(body)).status, 415)
+  assert_eq(sent("application/json"), 201)
+  assert_eq(sent("Application/JSON; charset=utf-8"), 201)
+  assert_eq(sent("application/merge-patch+json"), 201)
+  // A type that only starts like it is not it.
+  assert_eq(sent("application/jsonp"), 415)
+  assert_eq(sent("text/plain; x=application/json"), 415)
 }
 
 test "what does not fit is refused, and the answer says why" {

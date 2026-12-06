@@ -117,6 +117,14 @@ impl Request {
   // The body as text, if it is UTF-8.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
 
+  // The request with `x` as its body, as JSON and said to be: what a test
+  // sends an endpoint that takes a `Body`.
+  pub fn with_json[T: json.ToJson](self, x: T) -> Request = self.with_bytes(json.write_bytes(x)).with_header("Content-Type", "application/json")
+
+  // The request with JSON that is written out as its body: what a test
+  // sends to see a body that does not fit refused.
+  pub fn with_json_text(self, body: String) -> Request = self.with_body(body).with_header("Content-Type", "application/json")
+
   // The request with one more header, for a test.
   pub fn with_header(self, name: String, value: String) -> Request =
     Request { method: self.method, path: self.path, query: self.query, headers: self.headers.append((name, value)), body: self.body }
@@ -318,6 +326,13 @@ impl[T: json.FromJson] Sent for Query[T] {
 
 impl[T: json.FromJson] Sent for Body[T] {
   fn read(req: Request, _at: Route) -> Result[Body[T], Error] {
+    // A body is JSON only if it says so. A page of another site can make a
+    // browser send a body as text, a form or nothing at all without asking
+    // the server first (a "simple request"), and with the user's cookies:
+    // it cannot send one that says it is JSON.
+    if req.body.len() > 0 && !is_json(req.header("Content-Type").unwrap_or("")) {
+      return Err(error(415, "the body is read as JSON: send it with Content-Type: application/json"))
+    }
     let read: Result[T, json.Error] = if req.body.len() == 0 { json.read("null") } else { json.read_bytes(req.body) }
     match read {
       Ok(x) => Ok(Body(x))
@@ -332,6 +347,16 @@ impl[A: Sent, B: Sent] Sent for (A, B) {
 
 impl[A: Sent, B: Sent, C: Sent] Sent for (A, B, C) {
   fn read(req: Request, at: Route) -> Result[(A, B, C), Error] = Ok((A.read(req, at)?, B.read(req, at)?, C.read(req, at)?))
+}
+
+// Whether a `Content-Type` is JSON: `application/json`, or a type that
+// ends `+json`, with or without parameters after it.
+fn is_json(content_type: String) -> Bool {
+  let kind = lower(match content_type.find(";") {
+    Some(i) => content_type.slice(0, i)
+    None => content_type
+  }).trim()
+  kind == "application/json" || (kind.starts_with("application/") && kind.ends_with("+json"))
 }
 
 // Why a handler did not answer: the status, and words for the one who asked.
@@ -576,6 +601,14 @@ pub fn parse(source: String) -> Result[Request, Response] {
     None => (source, "")
   }
   let lines = head.split("\r\n")
+  // A line break that is not CR LF, and any other control character: what
+  // reads the head otherwise (a proxy before this server) may end a line
+  // there, and see a header that this server does not.
+  for line in lines {
+    if has_control(line) {
+      return Err(text(400, "bad request: a control character in the head\n"))
+    }
+  }
   let first = match lines.get(0) {
     Some(line) => line.split(" ")
     None => Nil
@@ -624,6 +657,27 @@ fn is_token(s: String) -> Bool {
   b.len() > 0
 }
 
+// Whether `s` holds a control character other than a tab: a line break
+// alone, a NUL.
+fn has_control(s: String) -> Bool {
+  let b = s.to_bytes()
+  var i = 0
+  while i < b.len() {
+    let c = byte(b, i)
+    if (c < 32 && c != 9) || c == 127 {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+// The values of the headers of that name, whatever its letters' case.
+fn all_of(req: Request, name: String) -> List[String] {
+  let wanted = lower(name)
+  req.headers.filter(fn(h: (String, String)) -> Bool { lower(h.0) == wanted }).map(fn(h: (String, String)) -> String { h.1 })
+}
+
 // The number a `Content-Length` writes: digits only, or -1.
 fn length_of(s: String) -> Int {
   let b = s.to_bytes()
@@ -655,12 +709,20 @@ pub fn render(res: Response) -> Bytes = rendered(res, true, false)
 // HEAD: the head as a GET's would be, `Content-Length` and all, and no body.
 fn rendered(res: Response, closing: Bool, head_only: Bool) -> Bytes {
   var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"]
+  var sniffing_said = false
   for h in res.headers {
     let (name, value) = h
     let sent = lower(name)
-    if is_token(name) && !has_break(value) && sent != "content-length" && sent != "connection" {
+    if is_token(name) && !has_control(value) && sent != "content-length" && sent != "connection" {
       lines = lines.append("${name}: ${value}")
+      sniffing_said = sniffing_said || sent == "x-content-type-options"
     }
+  }
+  // The body is what its `Content-Type` says, and a browser is told not to
+  // guess otherwise (text that a user wrote, read as a page). A response
+  // that says something else of it keeps what it says.
+  if !sniffing_said && (!has_no_body(res.status) || res.as_is) {
+    lines = lines.append("X-Content-Type-Options: nosniff")
   }
   if has_no_body(res.status) && !res.as_is {
     if closing {
@@ -678,8 +740,6 @@ fn rendered(res: Response, closing: Bool, head_only: Bool) -> Bytes {
 
 // The statuses that HTTP gives no body: 1xx, 204, 205 and 304.
 fn has_no_body(status: Int) -> Bool = status < 200 || status == 204 || status == 205 || status == 304
-
-fn has_break(s: String) -> Bool = s.contains("\r") || s.contains("\n")
 
 fn reason(status: Int) -> String = match status {
   200 => "OK"
@@ -1046,12 +1106,22 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   if !req.header("Transfer-Encoding").is_none() {
     return Refused(text(411, "a request's body needs a Content-Length\n"))
   }
-  let length = match req.header("Content-Length") {
-    None => 0
-    Some(written) => length_of(written)
+  // Two lengths: which one is meant differs between readers, and the body
+  // of one is the next request of the other.
+  let lengths = all_of(req, "Content-Length")
+  let length = match lengths {
+    Nil => 0
+    Cons(written, Nil) => length_of(written)
+    _ => return Refused(text(400, "bad request: more than one Content-Length\n"))
   }
   if length < 0 {
     return Refused(text(400, "bad request: the Content-Length is not a number\n"))
+  }
+  // HTTP/1.1 names the host it asks, once (RFC 9112, 3.2): what routes by
+  // the first of two and what routes by the last would disagree.
+  let hosts = all_of(req, "Host").len()
+  if hosts > 1 || (hosts == 0 && head.slice(0, head.find("\r\n").unwrap_or(head.len())).ends_with(" HTTP/1.1")) {
+    return Refused(text(400, if hosts == 0 { "bad request: no Host\n" } else { "bad request: more than one Host\n" }))
   }
   if length > max_body() {
     return Refused(text(413, "the request's body is too large\n"))

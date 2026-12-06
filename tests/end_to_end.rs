@@ -3290,14 +3290,18 @@ fn http_example_serves_requests() {
             "200 OK",
             "144\n",
         ),
-        ("GET / HTTP/1.1\r\n\r\n", "200 OK", "hello from Ayu\n"),
         (
-            "GET /nope HTTP/1.1\r\n\r\n",
+            "GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+            "200 OK",
+            "hello from Ayu\n",
+        ),
+        (
+            "GET /nope HTTP/1.1\r\nHost: x\r\n\r\n",
             "404 Not Found",
             "not found: /nope\n",
         ),
         (
-            "DELETE / HTTP/1.1\r\n\r\n",
+            "DELETE / HTTP/1.1\r\nHost: x\r\n\r\n",
             "405 Method Not Allowed",
             "method DELETE not allowed\n",
         ),
@@ -3359,19 +3363,20 @@ fn http_package_serves_requests() {
             "144\n".into(),
         ),
         (
-            "GET /greet?name=a%20b HTTP/1.1\r\n\r\n".into(),
+            "GET /greet?name=a%20b HTTP/1.1\r\nHost: x\r\n\r\n".into(),
             "200 OK",
             "hello, a b\n".into(),
         ),
         (
-            "POST /sum HTTP/1.1\r\ncontent-length: 22\r\n\r\n{\"numbers\": [1, 2, 3]}".into(),
+            "POST /sum HTTP/1.1\r\nHost: x\r\ncontent-length: 22\r\n\r\n{\"numbers\": [1, 2, 3]}"
+                .into(),
             "200 OK",
             "{\"count\":3,\"total\":6}".into(),
         ),
         // A body that comes in many pieces, and is not JSON.
         (
             format!(
-                "POST /sum HTTP/1.1\r\nContent-Length: {}\r\n\r\n{big}",
+                "POST /sum HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{big}",
                 big.len()
             ),
             "422 Unprocessable Content",
@@ -3379,17 +3384,17 @@ fn http_package_serves_requests() {
         ),
         // A handler that fails (a contract) is a 500, and the rest are served.
         (
-            "GET /percent/1/0 HTTP/1.1\r\n\r\n".into(),
+            "GET /percent/1/0 HTTP/1.1\r\nHost: x\r\n\r\n".into(),
             "500 Internal Server Error",
             "internal server error\n".into(),
         ),
         (
-            "DELETE /sum HTTP/1.1\r\n\r\n".into(),
+            "DELETE /sum HTTP/1.1\r\nHost: x\r\n\r\n".into(),
             "405 Method Not Allowed",
             "method not allowed\n".into(),
         ),
         (
-            "GET /nope HTTP/1.1\r\n\r\n".into(),
+            "GET /nope HTTP/1.1\r\nHost: x\r\n\r\n".into(),
             "404 Not Found",
             "not found\n".into(),
         ),
@@ -3399,19 +3404,76 @@ fn http_package_serves_requests() {
             "bad request: the first line is not `METHOD /path HTTP/1.1`\n".into(),
         ),
         (
-            "POST /sum HTTP/1.1\r\nContent-Length: 99999999999999999999\r\n\r\n".into(),
+            "POST /sum HTTP/1.1\r\nHost: x\r\nContent-Length: 99999999999999999999\r\n\r\n".into(),
             "413 Content Too Large",
             "the request's body is too large\n".into(),
         ),
         (
-            "POST /sum HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n".into(),
+            "POST /sum HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n".into(),
             "411 Length Required",
             "a request's body needs a Content-Length\n".into(),
         ),
         (
-            format!("GET / HTTP/1.1\r\nX: {}\r\n\r\n", "h".repeat(20_000)),
+            format!(
+                "GET / HTTP/1.1\r\nHost: x\r\nX: {}\r\n\r\n",
+                "h".repeat(20_000)
+            ),
             "431 Request Header Fields Too Large",
             "the request's head is too large\n".into(),
+        ),
+        // What makes a proxy and the server behind it read one stream of
+        // bytes as different requests (request smuggling): each is refused,
+        // and the connection is closed. Two lengths.
+        (
+            "POST /sum HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\nContent-Length: 22\r\n\r\n{\"numbers\": [1, 2, 3]}".into(),
+            "400 Bad Request",
+            "bad request: more than one Content-Length\n".into(),
+        ),
+        // A length and a transfer encoding.
+        (
+            "POST /sum HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n".into(),
+            "411 Length Required",
+            "a request's body needs a Content-Length\n".into(),
+        ),
+        // A header that one reader sees and another does not: after a line
+        // break that is not CR LF, after a space before its colon, on a
+        // line that goes on from the one before.
+        (
+            "GET / HTTP/1.1\r\nHost: x\r\nX: a\nTransfer-Encoding: chunked\r\n\r\n".into(),
+            "400 Bad Request",
+            "bad request: a control character in the head\n".into(),
+        ),
+        (
+            "POST /sum HTTP/1.1\r\nHost: x\r\nContent-Length : 22\r\n\r\n".into(),
+            "400 Bad Request",
+            "bad request: a header's name is not a word\n".into(),
+        ),
+        (
+            "GET / HTTP/1.1\r\nHost: x\r\nX: a\r\n Content-Length: 5\r\n\r\n".into(),
+            "400 Bad Request",
+            "bad request: a header's name is not a word\n".into(),
+        ),
+        (
+            "GET /a\0b HTTP/1.1\r\nHost: x\r\n\r\n".into(),
+            "400 Bad Request",
+            "bad request: a control character in the head\n".into(),
+        ),
+        // No host, and two: what routes by the first and what routes by
+        // the last would disagree. (HTTP/1.0 has none to give.)
+        (
+            "GET /square/12 HTTP/1.1\r\n\r\n".into(),
+            "400 Bad Request",
+            "bad request: no Host\n".into(),
+        ),
+        (
+            "GET /square/12 HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n".into(),
+            "400 Bad Request",
+            "bad request: more than one Host\n".into(),
+        ),
+        (
+            "GET /square/12 HTTP/1.0\r\n\r\n".into(),
+            "200 OK",
+            "144\n".into(),
         ),
     ];
     // One more, whose body is not text: every byte there is, many times over.
@@ -3420,7 +3482,7 @@ fn http_package_serves_requests() {
     let binary = std::thread::spawn(move || {
         let body: Vec<u8> = (0..10_000u32).map(|i| (i % 256) as u8).collect();
         let mut req = format!(
-            "POST /echo HTTP/1.1\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
+            "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Type: image/png\r\nContent-Length: {}\r\n\r\n",
             body.len()
         )
         .into_bytes();
@@ -3438,7 +3500,7 @@ fn http_package_serves_requests() {
         c.write_all(b).unwrap();
         let mut reply = Vec::new();
         c.read_to_end(&mut reply).unwrap();
-        let head = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n";
+        let head = b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 10000\r\nConnection: close\r\n\r\n";
         assert!(
             reply.starts_with(head),
             "{}",
@@ -8558,13 +8620,19 @@ fn a_server_gives_up_on_a_slow_request() {
             && slow_head.ends_with("the request's head took too long\n"),
         "{slow_head}"
     );
-    let slow_body = talk("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\nabc", None);
+    let slow_body = talk(
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
+        None,
+    );
     assert!(
         slow_body.starts_with("HTTP/1.1 408 ")
             && slow_body.ends_with("the request's body took too long\n"),
         "{slow_body}"
     );
-    let in_pieces = talk("POST / HTTP/1.1\r\nContent-Le", Some("ngth: 3\r\n\r\nabc"));
+    let in_pieces = talk(
+        "POST / HTTP/1.1\r\nHost: x\r\nContent-Le",
+        Some("ngth: 3\r\n\r\nabc"),
+    );
     assert!(
         in_pieces.starts_with("HTTP/1.1 200 OK\r\n") && in_pieces.ends_with("got 3\n"),
         "{in_pieces}"
@@ -8707,8 +8775,11 @@ fn a_connection_carries_more_than_one_request() {
     // Two requests, the second after the first's response; then nothing, and
     // the server closes the connection once it was idle for its time.
     let (two, took) = talk(&[
-        (0, "GET /a HTTP/1.1\r\n\r\n"),
-        (150, "POST /b HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc"),
+        (0, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"),
+        (
+            150,
+            "POST /b HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
+        ),
     ]);
     assert_eq!(bodies(&two), ["GET /a 0", "POST /b 3"], "{two}");
     assert!(!two.contains("Connection: close"), "{two}");
@@ -8716,7 +8787,7 @@ fn a_connection_carries_more_than_one_request() {
     // Three sent at once: answered in order, and closed when the last asks.
     let (piped, took) = talk(&[(
         0,
-        "POST /a HTTP/1.1\r\nContent-Length: 2\r\n\r\nhiGET /b HTTP/1.1\r\n\r\nGET /c HTTP/1.1\r\nConnection: close\r\n\r\n",
+        "POST /a HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nhiGET /b HTTP/1.1\r\nHost: x\r\n\r\nGET /c HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
     )]);
     assert_eq!(
         bodies(&piped),
@@ -8728,7 +8799,7 @@ fn a_connection_carries_more_than_one_request() {
     // A HEAD is answered with the head alone, and the connection goes on.
     let (head, _) = talk(&[(
         0,
-        "HEAD /a HTTP/1.1\r\n\r\nGET /b HTTP/1.1\r\nConnection: close\r\n\r\n",
+        "HEAD /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
     )]);
     assert!(
         head.contains("Content-Length: 10\r\n\r\nHTTP/1.1 200 OK\r\n")
@@ -8737,8 +8808,8 @@ fn a_connection_carries_more_than_one_request() {
     );
     // What is refused ends the connection: the request after it is not read.
     let (refused, _) = talk(&[
-        (0, "GET /a HTTP/1.1\r\n\r\n"),
-        (100, "nonsense\r\n\r\nGET /b HTTP/1.1\r\n\r\n"),
+        (0, "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"),
+        (100, "nonsense\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n"),
     ]);
     assert!(
         refused.contains("GET /a 0") && !refused.contains("GET /b 0"),

@@ -2645,8 +2645,14 @@ pub fn main() with Net, Spawn, Stdio {
     http.put("/todos/:id")
   ```
 
-  - **`Req` says where what is sent is read from**, and the handler is given it:
-    `fn one(at: http.Path[TodoAt])` reads `at.value.id`, an `Int`.
+  - **`Req` says where what is sent is read from**, and the handler is given it. Its
+    parameter is a pattern that takes what was read out (§5):
+
+    ```
+    fn one(http.Path(at): http.Path[TodoAt]) -> Result[Todo, http.Error] = find(at.id)
+
+    fn rename((http.Path(at), http.Body(new)): (http.Path[TodoAt], http.Body[NewTodo])) -> ...
+    ```
 
     | `Req` | Is read from |
     | --- | --- |
@@ -2656,7 +2662,8 @@ pub fn main() with Net, Spawn, Stdio {
     | `http.Body[T]` | the body, as JSON. No body at all is read as `null`, which an `Option` reads |
     | a tuple of two or three of them | each of them |
 
-    - Each has one field, `value`. `T` has `Json`: it is what says how a struct is
+    - Each is an enum with one constructor of its name, `http.Path(x)`, so that a
+      parameter and a `let` can take the `T` out. `T` has `Json`: it is what says how a struct is
       read by its fields' names, in a path and a query as in JSON.
     - They are the impls of a trait, `http.Sent` (`fn read(req: Request, at: Route) ->
       Result[Self, http.Error]`). A type of the program may implement it too: one read

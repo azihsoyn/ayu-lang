@@ -2,7 +2,7 @@
 //
 //   ayu run examples/config.ayu
 //   PORT=9000 GREETING=hi ayu run examples/config.ayu
-//   PORT=http ayu run examples/config.ayu          (it says which variable, and why)
+//   PORT=http ayu run examples/config.ayu          (it says which variable, and why; not what it holds)
 import "std/config"
 import "std/json"
 
@@ -36,7 +36,7 @@ test "a variable is read as what its field takes" {
 }
 
 test "an error names the variable" {
-  assert_eq(describe(config.from([("PORT", "http")])), "cannot start: PORT: expected an Int, found \"http\"")
+  assert_eq(describe(config.from([("PORT", "http")])), "cannot start: PORT: expected an Int")
   let unset: Result[Database, json.Error] = config.from([("URL", "db://x")])
   assert_eq(unset.map_err(fn(e: json.Error) -> String { "${e}" }), Err("POOL: is not set"))
 }
@@ -45,5 +45,5 @@ test "a prefix chooses the variables" {
   let read: Result[Database, json.Error] = config.from_prefixed("DB_", [("DB_URL", "db://x"), ("DB_POOL", "4"), ("POOL", "many")])
   assert_eq(read, Ok(Database { url: "db://x", pool: 4 }))
   let bad: Result[Database, json.Error] = config.from_prefixed("DB_", [("DB_URL", "db://x"), ("DB_POOL", "many")])
-  assert_eq(bad.map_err(fn(e: json.Error) -> String { "${e}" }), Err("DB_POOL: expected an Int, found \"many\""))
+  assert_eq(bad.map_err(fn(e: json.Error) -> String { "${e}" }), Err("DB_POOL: expected an Int"))
 }

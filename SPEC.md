@@ -4409,8 +4409,11 @@ the file to put in a container image, with nothing else to install.
   runs with the same capabilities and the same host as under `ayu run`.
 - **The runner** is `ayu-runner`: the host (the capabilities, the scheduler, tracing, the
   admin server, the Postgres client) and Wasmtime's runtime, without the compiler, the
-  verifier, the tools or Cranelift. It is a binary of its own, built with the `run`
-  feature alone (the `runner` feature, `ayu`'s default, adds Cranelift):
+  verifier or the tools. It is a binary of its own, built with the `run` feature alone (the
+  `runner` feature, `ayu`'s default, adds Cranelift's backends for other targets). Its
+  Wasmtime is greent's (§8.4), which comes with Cranelift and greent's own dependencies
+  for now, so the runner carries them though it compiles nothing; and an executable runs
+  its tasks on OS threads, since greent cannot load code compiled ahead of time yet:
 
   ```sh
   cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
@@ -4435,18 +4438,23 @@ the file to put in a container image, with nothing else to install.
   version, for this architecture and operating system, with these settings and CPU
   features no greater than the machine's, and the runner refuses it otherwise
   (`error: the program's precompiled code does not fit this runner (0.1.0 on
-  aarch64-apple-darwin, Wasmtime 51.0.0): Module was compiled for architecture 'x86_64'`).
+  aarch64-apple-darwin, Wasmtime 52.0.0-dev+684b9220): Module was compiled for architecture
+  'x86_64'`).
   The hash finds damage, not tampering: whoever can change the file can change the runner
   too.
 - **The platform** is the runner's, and the code is compiled for it, so a runner for
   another platform serves as it is: `--runner <file>` names it, and `ayu build --exe`
   reads its target triple and Wasmtime version from the file, without running it. Each
   runner carries a line saying them (`ayu-runner --runner-info` prints it:
-  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=51.0.0;jit=0;`).
+  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=52.0.0-dev+684b9220;jit=0;`:
+  greent's Wasmtime is a version in development, so the first 8 digits of greent's commit
+  are part of it).
   `ayu` has Cranelift's x86-64 and arm64 backends, so on an arm64 Mac an `ayu-runner`
   built for `aarch64-unknown-linux-gnu` (in a container, say) or `x86_64-apple-darwin`
   makes executables for that platform. An `ayu-runner` of another Wasmtime version is
-  refused when building: only its own version loads compiled code.
+  refused when building: only its own version loads compiled code (so a runner from
+  before Ayu took Wasmtime from greent, `wasmtime=51.0.0`, gets a module compiled at start
+  only if it has a compiler).
 - **Earlier runners and modules.** A runner with a compiler (a whole `ayu`) also runs a
   payload that is the Wasm module itself, compiled at start; it gets one when `ayu` cannot
   compile for it (another Wasmtime version, or an architecture without a backend here).
@@ -4478,19 +4486,23 @@ the file to put in a container image, with nothing else to install.
   status is 1. With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the run is traced and its spans are
   exported at the end, named by `OTEL_SERVICE_NAME` or the executable's name. Trace points
   are kept, as `ayu build` keeps them; `--no-trace` leaves them out.
-- **Size and startup**, on an arm64 Mac (`ayu-runner` 2.2 MB in the `runner` profile;
-  `ayu` 22.6 MB in a release build). The startup is to the first line printed, and the
-  first format compiled the module at start:
+- **Size and startup**, on an arm64 Mac (`ayu-runner` 6.8 MB in the `runner` profile;
+  `ayu` 33.9 MB in a release build). The startup is to the first line printed, and the
+  first format compiled the module at start. The runner was 2.2 MB with Wasmtime 51 alone
+  (the last column); greent's Wasmtime brings Cranelift, its cache and tokio with it, which
+  cost size but not startup (hello world took 15 ms with either runner, measured side by
+  side):
 
-  | program | first format (`ayu` as runner) | `ayu-runner`, precompiled |
-  | --- | --- | --- |
-  | hello world | 18.5 MB, 21 ms | 2.3 MB, 14 ms |
-  | `examples/api` (a server) | 18.7 MB, 29 ms | 3.0 MB, 11 ms |
-  | `examples/db.ayu` (Postgres) | 18.8 MB, 38 ms | 2.9 MB, 11 ms |
+  | program | first format (`ayu` as runner) | `ayu-runner`, precompiled | the same with Wasmtime 51 |
+  | --- | --- | --- | --- |
+  | hello world | 18.5 MB, 21 ms | 6.8 MB, 15 ms | 2.3 MB, 14 ms |
+  | `examples/api` (a server) | 18.7 MB, 29 ms | 7.7 MB | 3.0 MB, 11 ms |
+  | `examples/db.ayu` (Postgres) | 18.8 MB, 38 ms | 7.5 MB | 2.9 MB, 11 ms |
 
-  Of the runner, Wasmtime's runtime is about 0.6 MB, the Postgres client about 0.2 MB and
-  the host about 0.2 MB; the rest is the standard library and data. The code of a program
-  is a few times the size of its module (0.8 MB for the server's 0.23 MB).
+  Of the runner with Wasmtime 51 alone, Wasmtime's runtime was about 0.6 MB, the Postgres
+  client about 0.2 MB and the host about 0.2 MB; the rest is the standard library and data.
+  The code of a program is a few times the size of its module (0.8 MB for the server's
+  0.23 MB).
 - **On macOS**, the appended bytes make `codesign --verify` fail, though the executable
   runs; Linux has no such check.
 - *(later)* `--target` to fetch a released runner for another platform; a runner without

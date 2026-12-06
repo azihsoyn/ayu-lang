@@ -79,6 +79,8 @@ pub fn has_ready_check() -> bool {
 /// task's thread does. Its `Result` is read and dropped here. `None` when
 /// the program has none, or its run has ended.
 pub fn call_ready_check() -> Option<Result<(), String>> {
+    // (Without the runner feature only the first arm is there.)
+    #[allow(clippy::infallible_destructuring_match)]
     let threads = match READY.lock().unwrap().clone()? {
         Registered::Threads(t) => t,
         #[cfg(feature = "runner")]

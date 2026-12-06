@@ -16,6 +16,8 @@ use crate::types::{Ty, TyKind, Types};
 use std::collections::HashMap;
 
 mod methods;
+mod provenance;
+pub use provenance::is_helper as provenance_helper;
 
 /// Guards against unbounded instantiation (e.g. polymorphic recursion): the
 /// most instances of generic and prelude functions a program may have.
@@ -601,6 +603,11 @@ pub struct TProgram {
     pub holes: Vec<HoleInfo>,
     /// Signatures of all user functions, for hole reports.
     pub signatures: Vec<SigInfo>,
+    /// The type of an error's provenance, `List[ErrorStep]`, which every
+    /// `Err` cell holds in a hidden second field (SPEC §5; see
+    /// `typeck/provenance.rs`). `None` when the program replaces the
+    /// prelude's types, and its `Err`s have no such field.
+    pub provenance: Option<Ty>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1158,6 +1165,9 @@ struct Globals<'a> {
     impls_of: HashMap<(usize, Head), Vec<usize>>,
     /// What other packages may not see of a type, by its index.
     insides: HashMap<usize, Insides>,
+    /// The source files' names, by [`Span::file`], for the places an
+    /// error's provenance names (empty for a program given as text).
+    files: Vec<String>,
 }
 
 /// What packages other than a type's own may not do with it: build it, read
@@ -1957,6 +1967,7 @@ fn declare<'a>(program: &'a Program, types: &mut Types) -> Result<Globals<'a>, C
         methods: HashMap::new(),
         impls: Vec::new(),
         impls_of: HashMap::new(),
+        files: Vec::new(),
     };
     g.type_names.insert("Task".to_string(), TASK);
     g.adts.push(AdtDef {
@@ -2381,11 +2392,12 @@ pub fn declarations(program: &Program) -> Result<String, CompileError> {
     Ok(out.join("\n") + "\n")
 }
 
-pub fn check(program: &Program) -> Result<TProgram, CompileError> {
+pub fn check(program: &Program, files: &[String]) -> Result<TProgram, CompileError> {
     let mut types = Types::new();
     let mut sites = Sites::default();
     let mut holes = Vec::new();
-    let g = declare(program, &mut types)?;
+    let mut g = declare(program, &mut types)?;
+    g.files = files.to_vec();
     check_health(&g, &mut types)?;
 
     // Check generic functions once with abstract type parameters, so errors are
@@ -2504,6 +2516,8 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         }
     }
 
+    provenance::prune_companions(&mut funcs);
+    let provenance = provenance::prov(&g, &mut types).map(|p| p.steps);
     let signatures = g
         .sigs
         .iter()
@@ -2522,6 +2536,7 @@ pub fn check(program: &Program) -> Result<TProgram, CompileError> {
         sites: sites.list,
         holes,
         signatures,
+        provenance,
     })
 }
 
@@ -2900,6 +2915,9 @@ struct Frame {
     loops: Vec<usize>,
     /// Set for closures.
     closure: Option<ClosureCx>,
+    /// The companion of each variable an `Err(e)` pattern binds: the local
+    /// that holds the error's provenance (see [`provenance`]).
+    companions: HashMap<u32, u32>,
 }
 
 #[derive(Default)]
@@ -2984,6 +3002,9 @@ struct TemplateTraits {
     /// `from_template_named`, which also takes each hole's name, if the
     /// trait has it (the prelude's does; a program's own may not).
     named: Option<usize>,
+    /// `from_template_errors`, which also takes each hole's provenance
+    /// when a hole is an error (SPEC §5), if the trait has it.
+    errors: Option<usize>,
     hole: usize,
     hole_fn: usize,
 }
@@ -4426,16 +4447,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let ty = self
             .types
             .intern(TyKind::Adt(RESULT, vec![ok_ty, Types::STRING]));
-        let mut make = |tag: i32, field: TExpr| TExpr {
-            kind: TExprKind::Alloc {
-                tmp: self.new_local(ty, None, span),
-                tag: Some(tag),
-                fields: vec![field],
-            },
-            ty,
-            span,
+        let make = |this: &mut Self, tag: i32, field: TExpr| {
+            if tag == 1 {
+                return this.make_err(ty, field, None, span);
+            }
+            TExpr {
+                kind: TExprKind::Alloc {
+                    tmp: this.new_local(ty, None, span),
+                    tag: Some(tag),
+                    fields: vec![field],
+                },
+                ty,
+                span,
+            }
         };
-        let ok = make(0, value);
+        let ok = make(self, 0, value);
         let failed = e(
             TExprKind::Call(Callee::Builtin(Builtin::NetFailed), Vec::new()),
             Types::BOOL,
@@ -4444,7 +4470,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             TExprKind::Call(Callee::Builtin(Builtin::NetError), Vec::new()),
             Types::STRING,
         );
-        let err = make(1, error);
+        let err = make(self, 1, error);
         let pick = e(
             TExprKind::If(Box::new(failed), Box::new(err), Some(Box::new(ok))),
             ty,
@@ -4895,11 +4921,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let (template, from_template) = of("Template", "from_template", 2)?;
         let named = of("Template", "from_template_named", 3).map(|(_, fi)| fi);
+        let errors = of("Template", "from_template_errors", 4).map(|(_, fi)| fi);
         let (hole, hole_fn) = of("Hole", "hole", 1)?;
         Some(TemplateTraits {
             template,
             from_template,
             named,
+            errors,
             hole,
             hole_fn,
         })
@@ -4912,6 +4940,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         fi == tt.from_template
             || tt.named == Some(fi)
+            || tt.errors == Some(fi)
             || self
                 .g
                 .impls
@@ -4967,8 +4996,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let (ty, part) = (targs[0], targs[1]);
         let mut parts = Vec::with_capacity(holes.len());
         let mut hole_tys = Vec::with_capacity(holes.len());
+        // Each hole's provenance, when it is an error (SPEC §5).
+        let mut errors = Vec::with_capacity(holes.len());
         for h in holes {
-            let x = self.expr(h)?;
+            let mut x = self.expr(h)?;
+            errors.push(if tt.named.is_some() && tt.errors.is_some() {
+                self.hole_provenance(h, &mut x)
+            } else {
+                None
+            });
             hole_tys.push((x.ty, h.span));
             // Not `push_call`: what a hole becomes is decided by `R`, not by
             // the impls its type happens to have.
@@ -5001,7 +5037,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     })
                     .collect();
                 args.push(self.list_of(tt.from_template, names, Types::STRING, span));
-                named
+                match tt.errors {
+                    Some(with_errors) if errors.iter().any(Option::is_some) => {
+                        let steps = self.prov().expect("a provenance was found").steps;
+                        let mut items = Vec::with_capacity(errors.len());
+                        for e in errors {
+                            items.push(match e {
+                                Some(e) => e,
+                                None => self.no_provenance(span).expect("a provenance"),
+                            });
+                        }
+                        args.push(self.list_of(tt.from_template, items, steps, span));
+                        with_errors
+                    }
+                    _ => named,
+                }
             }
             None => tt.from_template,
         };
@@ -5564,6 +5614,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         index
     }
 
+    /// Whether a variable `name` is in scope here or in an enclosing
+    /// function, without capturing it.
+    fn var_visible(&self, name: &str) -> bool {
+        let has = |f: &Frame| f.scopes.iter().any(|s| s.contains_key(name));
+        has(&self.cur) || self.outer.iter().any(has)
+    }
+
     fn lookup(&mut self, name: &str, span: Span) -> Result<LocalVar, CompileError> {
         self.find_var(name, span)?
             .ok_or_else(|| CompileError::new(span, format!("unknown variable '{name}'")))
@@ -6006,6 +6063,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 self.assert(name, args, span)?
             }
             ExprKind::Call(name, args) => {
+                // A program's own `error_trace` comes first.
+                let own = matches!(name.as_str(), "error_trace" | "error_notes")
+                    && (self.find_fn(name).is_some() || self.var_visible(name));
+                if !own && let Some(r) = self.provenance_call(name, args, span) {
+                    return r;
+                }
                 if let Some(v) = self.find_var(name, span)? {
                     let callee = TExpr {
                         kind: TExprKind::Local(v.index),
@@ -6093,7 +6156,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .iter()
                     .map(|f| self.types.subst(*f, &targs))
                     .collect();
-                let fields = self.args(name, &params, args, span)?;
+                let mut fields = self.args(name, &params, args, span)?;
+                if adt == RESULT && vi == 1 {
+                    let value = fields.pop().expect("Err has a field");
+                    let made = self.make_err(ty, value, Some(&args[0]), span);
+                    return Ok(made);
+                }
                 let tmp = self.new_local(ty, None, span);
                 (
                     TExprKind::Alloc {
@@ -6900,6 +6968,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     let fty = self.types.subst(fty, &targs);
                     fields.push((self.pattern(sub, fty)?, fty));
                 }
+                if adt == RESULT && vi == 1 {
+                    self.companion_field(&mut fields, span);
+                }
                 TPat::Ctor {
                     tag: vi as i32,
                     fields,
@@ -7060,6 +7131,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     };
                     return format!("({})", parts.join(", "));
                 }
+                // Not the hidden field of an `Err` (its provenance).
+                let fields = fields
+                    .as_ref()
+                    .map(|fs| &fs[..variant.fields.len().min(fs.len())]);
                 match fields {
                     _ if variant.fields.is_empty() => variant.name.clone(),
                     Some(fs) if fs.iter().any(|f| !matches!(f, Witness::Any)) => {

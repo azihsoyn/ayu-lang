@@ -1,0 +1,89 @@
+// Error provenance (SPEC §5): where an `Err` was made, the `?`s it passed
+// and the notes `.context` added.
+
+fn digit(s: String) -> Result[Int, String] = match s.to_int() {
+  Some(n) => Ok(n)
+  None => Err("not a number: ${s}")
+}
+
+fn sum(a: String, b: String) -> Result[Int, String] {
+  let x = digit(a)?
+  let y = digit(b).context(t"second operand ${b}")?
+  Ok(x + y)
+}
+
+fn total(a: String, b: String) -> Result[Int, String] {
+  let s = sum(a, b).context(t"adding ${PII.new(a)}")?
+  Ok(s * 2)
+}
+
+// Built again from the variable `Err(e)` bound: the same provenance.
+fn rewrapped(a: String) -> Result[Int, String] = match digit(a) {
+  Ok(n) => Ok(n)
+  Err(e) => Err(e)
+}
+
+// A plain argument has none: `forget` starts a new one.
+fn forget(e: String) -> Result[Int, String] = Err(e)
+
+fn passed_on(a: String) -> Result[Int, String] = match digit(a) {
+  Ok(n) => Ok(n)
+  Err(e) => forget(e)
+}
+
+fn mapped(a: String) -> Result[Int, Int] = digit(a).map_err(fn(e: String) -> Int { e.len() })
+
+// The note is made only for an `Err`: here it would divide by zero.
+fn lazy(n: Int) -> Result[Int, String] = digit("${n}").context(t"never ${10 / (n - n)}")
+
+fn bound(r: Result[Int, String]) -> String = match r {
+  Ok(_) => "ok"
+  Err(e) => "${e} ${error_trace(e)} ${error_notes(e).len()}"
+}
+
+fn worker(a: String) -> Result[Int, String] {
+  let n = digit(a)?
+  Ok(n)
+}
+
+fn joined(a: String) -> Result[Int, String] with Spawn {
+  let t = spawn worker(a)
+  let r = t.join()?
+  r
+}
+
+// Errors with notes, made and dropped: memory stays the same.
+pub fn churn(n: Int) -> Int {
+  var failed = 0
+  var i = 0
+  while i < n {
+    let r = total("${i}", if i % 2 == 0 { "x" } else { "1" })
+    match r {
+      Ok(_) => {}
+      Err(e) => {
+        if error_trace(e).len() == 3 && error_notes(e).len() == 2 {
+          failed = failed + 1
+        }
+      }
+    }
+    i = i + 1
+  }
+  failed
+}
+
+pub fn main() with Stdio, Spawn {
+  print("${total("1", "2").trace()}")
+  print("${total("x", "2").trace()}")
+  let r = total("1", "y")
+  print("${r.trace()}")
+  for m in r.notes() {
+    print("${m.text} | ${m.template} | ${m.attrs}")
+  }
+  print(bound(total("x", "2")))
+  print("${rewrapped("x").trace()}")
+  print("${passed_on("x").trace()}")
+  print("${mapped("x").trace()} ${mapped("x").notes().len()}")
+  print("${lazy(3).unwrap_or(0)}")
+  print("${joined("x").trace()}")
+  print("${r.unwrap_or(-1)} ${r.ok()} ${r.err()} ${r == total("1", "y")}")
+}

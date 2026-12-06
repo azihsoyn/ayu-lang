@@ -100,6 +100,8 @@ enum Op {
     Cancel,
     /// `ch.send(x)`, `ch.recv()` and `ch.close()`.
     Chan,
+    /// `r.context(note)`: adds a note to an `Err`'s provenance (SPEC §5).
+    Context,
 }
 
 /// A method the compiler implements.
@@ -259,6 +261,7 @@ const METHODS: &[Method] = &[
     m(R::Chan, "send", "send(value)", Op::Chan),
     m(R::Chan, "recv", "recv()", Op::Chan),
     m(R::Chan, "close", "close()", Op::Chan),
+    m(R::Result, "context", "context(note)", Op::Context),
 ];
 
 impl<'g, 'a> FnChecker<'g, 'a> {
@@ -502,14 +505,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     _ => unreachable!("a task"),
                 };
                 let (cancel, ty) = self.cancellable(ret, span);
-                e(
-                    TExprKind::Join {
+                let joined = TExpr {
+                    kind: TExprKind::Join {
                         task: Box::new(obj),
                         tmp,
                         cancel: Some(cancel),
                     },
                     ty,
-                )
+                    span,
+                };
+                self.mark_join(joined, ret, span)
             }
             Op::Cancel => {
                 self.args(method, &[], args, span)?;
@@ -543,6 +548,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 let x = |kind, ty| TExpr { kind, ty, span };
                 let task = || x(TExprKind::Local(t), oty);
                 let alloc = |this: &mut Self, tag: i32, field: TExpr| {
+                    if tag == 1 {
+                        return this.make_err(ty, field, None, span);
+                    }
                     let tmp = this.new_local(ty, None, span);
                     TExpr {
                         kind: TExprKind::Alloc {
@@ -603,12 +611,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     ),
                     ty,
                 );
-                e(
-                    TExprKind::Block(vec![set, settle], Some(Box::new(choose))),
+                let joined = TExpr {
+                    kind: TExprKind::Block(vec![set, settle], Some(Box::new(choose))),
                     ty,
-                )
+                    span,
+                };
+                self.mark_join(joined, ret, span)
             }
             Op::Chan => self.chan_method(obj, oty, method, args, span),
+            Op::Context => self.context(obj, args, span),
         }
     }
 
@@ -686,19 +697,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let ty = self
             .types
             .intern(TyKind::Adt(RESULT, vec![plain, Types::STRING]));
-        let err = TExpr {
-            kind: TExprKind::Alloc {
-                tmp: self.new_local(ty, None, span),
-                tag: Some(1),
-                fields: vec![TExpr {
-                    kind: TExprKind::Str("cancelled".into()),
-                    ty: Types::STRING,
-                    span,
-                }],
-            },
-            ty,
+        let cancelled = TExpr {
+            kind: TExprKind::Str("cancelled".into()),
+            ty: Types::STRING,
             span,
         };
+        let err = self.make_err(ty, cancelled, None, span);
         let cancel = Cancellable {
             err: Box::new(err),
             value: self.new_local(plain, None, span),

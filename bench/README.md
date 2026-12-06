@@ -41,6 +41,7 @@ trees          1.8 ms     0.8 ms    85.1 ms   238.1 ms     0.4x
 maps           5.0 ms     1.6 ms    33.3 ms     7.6 ms     4.4x
 strings        2.0 ms     1.3 ms    12.7 ms     8.9 ms     1.4x
 words          2.3 ms     2.1 ms    18.4 ms     8.3 ms     2.2x
+results        2.1 ms     1.2 ms    15.1 ms     1.2 ms    12.4x
 ```
 
 | program | what it does | what the number says |
@@ -53,6 +54,7 @@ words          2.3 ms     2.1 ms    18.4 ms     8.3 ms     2.2x
 | `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place, and a lookup counts no reference |
 | `strings` | interpolation, concatenation, `split`, `len` | |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
+| `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | each `Ok` is a cell on the heap where Rust returns it in registers; the `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
 
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.

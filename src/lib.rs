@@ -75,9 +75,11 @@ pub fn check_mode(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileErro
     let mut program = parser::parse(tokens, src)?;
     if program.imports.is_empty() {
         derived::resolve(&mut program.items)?;
-        return check_program(program, mode);
+        return check_program(program, mode, &[]);
     }
-    check_program(package::load_text(src)?, mode)
+    let mut files = Vec::new();
+    let program = package::load_text_into(src, &mut files)?;
+    check_program(program, mode, &files)
 }
 
 /// Loads the program at `path` (a file, or a directory: the main package)
@@ -89,7 +91,7 @@ pub fn check_path(
     files: &mut Vec<std::path::PathBuf>,
 ) -> Result<typeck::TProgram, CompileError> {
     let program = phase("load and parse", || package::load(path, files))?;
-    check_program(program, mode)
+    check_program(program, mode, files)
 }
 
 /// [`check_path`], letting `before` change the typed program before the
@@ -102,7 +104,7 @@ pub fn check_path_with(
     before: impl FnOnce(&mut typeck::TProgram),
 ) -> Result<typeck::TProgram, CompileError> {
     let program = phase("load and parse", || package::load(path, files))?;
-    check_program_with(program, mode, before)
+    check_program_with(program, mode, files, before)
 }
 
 /// Runs one phase of the compiler; with `AYU_TIMINGS` set, prints how long
@@ -122,14 +124,20 @@ pub fn phase<T>(name: &str, f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Type-checks a loaded program.
-fn check_program(program: ast::Program, mode: Mode) -> Result<typeck::TProgram, CompileError> {
-    check_program_with(program, mode, |_| {})
+/// Type-checks a loaded program. `files` are its source files, indexed by
+/// [`error::Span::file`] (empty for a program given as text).
+fn check_program(
+    program: ast::Program,
+    mode: Mode,
+    files: &[std::path::PathBuf],
+) -> Result<typeck::TProgram, CompileError> {
+    check_program_with(program, mode, files, |_| {})
 }
 
 fn check_program_with(
     mut program: ast::Program,
     mode: Mode,
+    files: &[std::path::PathBuf],
     before: impl FnOnce(&mut typeck::TProgram),
 ) -> Result<typeck::TProgram, CompileError> {
     prepare(&mut program)?;
@@ -138,7 +146,17 @@ fn check_program_with(
             .items
             .retain(|item| !matches!(item, ast::Item::Fn(f) if f.test.is_some()));
     }
-    let mut typed = phase("type check", || typeck::check(&program))?;
+    // The file names an error's provenance shows (SPEC §5): `config.ayu:12`.
+    let names: Vec<String> = files
+        .iter()
+        .map(|f| {
+            f.file_name().map_or_else(
+                || f.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    let mut typed = phase("type check", || typeck::check(&program, &names))?;
     phase("linear types", || linear::check(&program, &typed))?;
     before(&mut typed);
     phase("perceus", || perceus::optimize(&mut typed));

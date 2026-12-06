@@ -3578,6 +3578,194 @@ fn result_and_question_mark() {
     assert_eq!(pages_small, pages_large);
 }
 
+// ----------------------------------------------------------- provenance
+
+#[test]
+fn errors_carry_their_provenance() {
+    let src = std::fs::read_to_string("tests/data/provenance.ayu").unwrap();
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    let at = |line: u32, f: &str| format!("<text>:{line} {f}");
+    assert_eq!(
+        out,
+        [
+            "[]".to_string(),
+            // Made in `digit`, then each `?` that passed it on.
+            format!(
+                "[{}, {}, {}]",
+                at(6, "digit"),
+                at(10, "sum"),
+                at(16, "total")
+            ),
+            format!(
+                "[{}, {}, {}]",
+                at(6, "digit"),
+                at(11, "sum"),
+                at(16, "total")
+            ),
+            // Notes, oldest first: holes are attributes, a PII is `***`.
+            "second operand y | second operand {b} | \"b\":\"y\"".to_string(),
+            "adding *** | adding {arg0} | \"arg0\":\"***\"".to_string(),
+            format!(
+                "not a number: x [{}, {}, {}] 1",
+                at(6, "digit"),
+                at(10, "sum"),
+                at(16, "total")
+            ),
+            // `Err(e)` again keeps it; `e` passed as an argument loses it.
+            format!("[{}]", at(6, "digit")),
+            format!("[{}]", at(27, "forget")),
+            // `map_err` changes the error, not where it went.
+            format!("[{}] 0", at(6, "digit")),
+            // The note of an `Ok` is never made.
+            "3".to_string(),
+            // A task's error comes through `join`, which adds itself.
+            format!(
+                "[{}, {}, {}]",
+                at(6, "digit"),
+                at(45, "worker"),
+                at(51, "joined (join)")
+            ),
+            // The value is the error alone: `==`, `ok()` and `err()`.
+            "-1 None Some(not a number: y) true".to_string(),
+        ]
+    );
+    // Errors with notes, made and dropped, leave memory as it was. (The
+    // program spawns, so its memory is shared: run it as `ayu run` does.)
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(200);
+    let (large, pages_large) = pages(20_000);
+    assert_eq!((small, large), (Some(100), Some(10_000)));
+    assert_eq!(pages_small, pages_large, "memory grew with the errors made");
+}
+
+#[test]
+fn provenance_is_read_where_an_err_pattern_binds() {
+    // Only a variable an `Err(e)` pattern of the same function binds has it.
+    let msg = "'error_trace' takes a variable that an `Err(e)` pattern of this function binds, such as `e` in `Err(e) => error_trace(e)`: only there does an error keep its provenance (a value passed in, copied or captured has none)";
+    assert_eq!(
+        compile_err("fn f(e: String) -> List[String] = error_trace(e)"),
+        format!("1:35: {msg}")
+    );
+    // The prelude's own helpers are its own.
+    assert!(
+        compile_err("fn f(e: String) -> Result[Int, String] = error_with(e, Nil)")
+            .contains("unknown function 'error_with'")
+    );
+    // A note is a log message: a Secret in it is an error, with the way out.
+    let err = compile_err(
+        "fn f(r: Result[Int, String], key: Secret[String]) -> Result[Int, String] = r.context(t\"with ${key}\")",
+    );
+    assert!(err.contains("take the value out with `.expose()`"), "{err}");
+    assert!(
+        compile_err("fn f(r: Result[Int, String]) -> Result[Int, String] = r.context(\"plain\")")
+            .contains("expected LogMessage, found String")
+    );
+    // The hidden field is not part of a pattern's value.
+    assert_eq!(
+        compile_err(
+            "fn f(r: Result[Int, String]) -> Int = match r {\n  Ok(_) => 1\n  Err(\"x\") => 2\n}"
+        ),
+        "1:39: non-exhaustive match: not covered: Err(..)"
+    );
+}
+
+#[test]
+fn the_ok_path_of_question_mark_does_not_allocate() {
+    // `?` takes `Ok` apart as before: its arm builds and calls nothing, and
+    // only the `Err` arm reads the provenance.
+    let src = "fn g(n: Int) -> Result[Int, String] = if n > 0 { Ok(n) } else { Err(\"no\") }
+fn f(n: Int) -> Result[Int, String] {
+  let a = g(n)?
+  let b = g(a)?
+  Ok(a + b)
+}
+pub fn main() -> Int = f(2).unwrap_or(0)";
+    assert_eq!(call(src, "main", &[]), Some(4));
+    let typed = ayu::check(src).unwrap();
+    let f = typed.funcs.iter().find(|f| f.name == "f").unwrap();
+    use ayu::typeck::{TExpr, TExprKind, TPat};
+    fn builds(e: &TExpr) -> bool {
+        let mut found = matches!(
+            e.kind,
+            TExprKind::Alloc { .. } | TExprKind::Call(..) | TExprKind::CallClosure { .. }
+        );
+        ayu::typeck::for_each_child_ref(e, &mut |c| found |= builds(c));
+        found
+    }
+    let mut arms = 0;
+    fn walk(e: &TExpr, arms: &mut usize, builds: &dyn Fn(&TExpr) -> bool) {
+        if let TExprKind::Match { arms: xs, .. } = &e.kind {
+            for a in xs {
+                match &a.pat {
+                    TPat::Ctor { tag: 0, fields } => {
+                        assert_eq!(fields.len(), 1);
+                        assert!(!builds(&a.body), "the Ok arm builds nothing");
+                        *arms += 1;
+                    }
+                    // The error and its provenance, bound for the new `Err`.
+                    TPat::Ctor { tag: 1, fields } => {
+                        assert!(matches!(
+                            fields.as_slice(),
+                            [(TPat::Bind(_), _), (TPat::Bind(_), _)]
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        ayu::typeck::for_each_child_ref(e, &mut |c| walk(c, arms, builds));
+    }
+    walk(&f.body, &mut arms, &builds);
+    assert_eq!(arms, 2);
+}
+
+#[test]
+fn logs_write_an_errors_provenance() {
+    let src = r#"fn read(path: String) -> Result[String, String] =
+  if path == "" { Err("no path") } else { Ok("port=80") }
+
+fn load(path: String) -> Result[Int, String] {
+  let text = read(path).context(t"reading config ${path}")?
+  Ok(text.len())
+}
+
+pub fn main() with Log {
+  match load("") {
+    Ok(_) => {}
+    Err(e) => log_error(t"start failed: ${e}")
+  }
+  let r = load("")
+  log_warn(t"again: ${r}")
+  log_info(t"fine: ${load("x")}")
+}
+"#;
+    let src = src
+        .replacen("fn read(", "fn fetch(", 1)
+        .replacen("read(path)", "fetch(path)", 1);
+    let (out, _) = run_logs("provenance", &src, &[], &[]);
+    let lines: Vec<String> = out.lines().map(timeless).collect();
+    let trace = r#""err.trace":["main.ayu:2 fetch","main.ayu:5 load"]"#;
+    let notes = r#""err.notes":[{"msg":"reading config ","template":"reading config {path}","attrs":{"path":""}}]"#;
+    assert_eq!(
+        lines,
+        [
+            format!(
+                r#"{{"level":"error","msg":"start failed: no path","template":"start failed: {{e}}","e":"no path",{trace},{notes}}}"#
+            ),
+            format!(
+                r#"{{"level":"warn","msg":"again: Err(no path)","template":"again: {{r}}","r":{{"err":"no path"}},{trace},{notes}}}"#
+            ),
+            // An `Ok` has none.
+            r#"{"level":"info","msg":"fine: Ok(7)","template":"fine: {arg0}","arg0":{"ok":7}}"#
+                .to_string(),
+        ]
+    );
+}
+
 #[test]
 fn an_ignored_result_is_an_error() {
     let g = "fn g() -> Result[Int, String] = Ok(1)\n";
@@ -4461,7 +4649,9 @@ fn cells_are_reused_in_place() {
     );
     // The matches that build a cell like the one they take apart can reuse it.
     let typed = ayu::check(&src).unwrap();
-    for name in ["inc", "show", "pairs", "clamp", "until_zero", "swap"] {
+    // (`swap` builds `Err(x)` from a plain value, which starts a provenance
+    // with a call: SPEC §5.)
+    for name in ["inc", "show", "pairs", "clamp", "until_zero"] {
         let f = typed.funcs.iter().find(|f| f.name == name).unwrap();
         let mut found = false;
         fn walk(e: &ayu::typeck::TExpr, found: &mut bool) {

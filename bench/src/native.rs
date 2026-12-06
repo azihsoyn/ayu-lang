@@ -157,3 +157,32 @@ pub fn words() -> i64 {
     let most = counts.values().copied().max().unwrap_or(0);
     (text.len() + counts.len() * 1000 + report.len()) as i64 + most
 }
+
+pub fn results() -> i64 {
+    fn digit(d: i64) -> Result<i64, &'static str> {
+        if (0..=9).contains(&d) {
+            Ok(d)
+        } else {
+            Err("not a digit")
+        }
+    }
+    fn pair(a: i64, b: i64) -> Result<i64, &'static str> {
+        let x = digit(a)?;
+        let y = digit(b)?;
+        Ok(x * 10 + y)
+    }
+    fn quad(i: i64) -> Result<i64, &'static str> {
+        let hi = pair(i % 10, i / 10 % 10)?;
+        let last = if i % 1000 == 999 { 10 } else { i / 1000 % 10 };
+        let lo = pair(i / 100 % 10, last)?;
+        Ok(hi * 100 + lo)
+    }
+    let (mut total, mut errors) = (0, 0);
+    for i in 0..black_box(1_000_000) {
+        match quad(i) {
+            Ok(n) => total += n,
+            Err(_) => errors += 1,
+        }
+    }
+    total * 10 + errors
+}

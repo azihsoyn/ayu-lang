@@ -49,7 +49,9 @@ toolchain command is `ayu`.
   Ayu apart is in the types and the toolchain, not in novel notation: capabilities,
   contracts and holes, verified concurrency, and explainable builds.
 - **One obvious way.** No implicit conversions, no user-defined macros, and only a small,
-  fixed set of operators that can be overloaded through traits.
+  fixed set of operators that can be overloaded through traits. An error's provenance
+  (§5) is not a conversion: it travels beside the error, never in its type, so `E` is the
+  same type with or without it and `?` still needs the same `E`.
 - **Signatures are documentation.** Top-level items need full type annotations. Inference
   is local only, inside function bodies.
 - **Small, regular grammar.** It can be parsed by recursive descent with a single token of
@@ -354,6 +356,10 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     Its default is `R.from_template(pieces, parts)`, so a template that does not need
     them implements only `from_template`; logs name their attributes with them (§12.7,
     structured logs). It too is called only by a literal.
+  - **Holes that are errors.** When a hole is a variable an `Err(e)` pattern bound, or a
+    `Result`, the literal is `R.from_template_errors(pieces, parts, names, errors)`:
+    `errors` holds each hole's provenance (§5), `Nil` for the others. Its default is
+    `from_template_named`, so only logs see them.
   - The typed program keeps each literal as written beside the call it becomes: its
     pieces, its holes' types and the type it makes (`TemplateInfo` on each function), so
     that `ayu check --db` can prepare each template's static text against a database
@@ -705,7 +711,66 @@ loop { ... break value ... }      // `loop` evaluates to the value given to `bre
   - Their methods are prelude functions (`option_<name>`, `result_<name>`): on an
     `Option`, `is_some()`, `is_none()`, `unwrap_or(default)`, `map(f)` and `ok_or(e)`; on
     a `Result`, `is_ok()`, `is_err()`, `ok()` and `err()` (each side as an `Option`),
-    `unwrap_or(default)`, `map(f)` and `map_err(f)`.
+    `unwrap_or(default)`, `map(f)`, `map_err(f)`, `trace()` and `notes()` (below), and
+    `context(note)`, which the compiler implements.
+- **Error provenance (implemented).** An `Err` carries where it came from, as Zig's error
+  return traces do, without a change to its type: `Result[T, E]` keeps its `E` (`String`,
+  `db.Error`, ...), `?` needs the same `E` as before, and no program has to change.
+
+  ```
+  fn load(path: String) -> Result[Config, String] {
+    let text = read_file(path).context(t"reading config ${path}")?
+    parse(text)
+  }
+
+  match load("app.toml") {
+    Ok(c) => run(c)
+    Err(e) => log_error(t"start failed: ${e}")   // adds err.trace and err.notes
+  }
+  ```
+
+  - **The trace.** Where the `Err` was made comes first: `Err(x)` built from a value that
+    has no provenance, or a builtin that failed (a network call, `sleep_ms` or `recv`
+    when cancelled, a failed task under `try_join`). Then each `?` that passed it on adds
+    its place, and so does a `join` that took it out of a task, as `... (join)`. A place
+    is `file:line function`, such as `config.ayu:12 load`; a program given as text (the
+    playground, a test that compiles a string) is `<text>`. Places in the prelude are not
+    recorded: the trace shows the program and its packages.
+  - **Notes.** `r.context(t"reading config ${path}")` gives `r` back, with the note added
+    when it is an `Err`. The note is a `LogMessage` (§12.7): a template literal whose holes
+    are its attributes, so a `Secret` in it is a type error (with the `.expose()` hint)
+    and a `PII` is `***`, and a String is not one. It is made only for an `Err`: on `Ok`
+    the literal is not evaluated, and costs nothing.
+  - **Where it lives.** In a hidden second field of the `Err` cell (`[8] the error | [16]
+    the provenance`): an immutable, reference-counted list of steps, newest first, which
+    errors made from one another share. Inside a function, a variable that an `Err(e)`
+    pattern binds directly (`Err(e)`, not `Err(Some(e))`) has a hidden companion that
+    holds the provenance; the type checker leaves out a companion that nothing reads, so
+    a `match` that only looks at `e` takes nothing more out of the cell.
+  - **What keeps it.** The `Result` value, wherever it goes (returned, stored, sent on a
+    channel, a task's result); `?`; `Err(e)` built again from the bound variable `e`,
+    which adds no place; `r.map_err(f)` (the error changes, not where it went), `r.map(f)`
+    and `r.context(...)`; `join` and `try_join`.
+  - **What loses it.** Only the error goes on when `e` is passed as an argument
+    (`forget(e)` starts a new trace where it makes its `Err`), copied into another
+    variable, captured by a closure or put in another value (`Some(e)`, a struct), and
+    `Err(f(e))` is a new error (`map_err` keeps the old one's provenance). `r.ok()`,
+    `r.err()` and `r.unwrap_or(d)` give plain values, which have none.
+  - **Not part of the value.** `==`, `match`, `Show` and `ayu check --verify` see the
+    error alone: two errors that differ only in where they went are equal.
+  - **Reading it.** On a `Result`, `r.trace()` (a `List[String]` of places, oldest first)
+    and `r.notes()` (a `List[LogMessage]`, oldest first); both are empty for `Ok`. For a
+    variable an `Err(e)` pattern of the same function bound, `error_trace(e)` and
+    `error_notes(e)`; any other argument is a compile error that says so, since a plain
+    value has nothing to read. These four are the whole surface: a value never carries
+    provenance, so no method of `E` changes, and code that holds the `Result` or matched
+    it can read what it carries. A log line writes both (§12.7).
+  - **Cost.** Only an error's path pays: making an `Err` and each `?` that passes one on
+    is a call of the prelude (`error_made`, `error_passed`) that adds a step, a cell and
+    a list cell. The `Ok` path of `?` is the code it was, and allocates nothing more
+    (`bench/programs/results.ayu`).
+  - *(later)* Which task a `join` waited for and where it was spawned; a trap of a task
+    written as an `error` log line with the backtrace and the task's spawn path.
 - `panic("msg")` aborts the whole program. There is no exception handling.
 
 ## 6. Functions and effects
@@ -2475,12 +2540,26 @@ fn sign_in(user: User, ip: String) with Log {
   `attr.<name>`.
 - **What a hole can be.** A hole's type must implement `Hole[LogValue]`: `String`, `Int`,
   `Float` (NaN and the infinities as text), `Bool`, `Char`, `Option[T]` (`None` is
-  `null`) and `List[T]` when `T` does, and `PII[T]`, which is `"***"` in the message and in
+  `null`), `List[T]` when `T` does, `Result[T, E]` when both do (`Ok(42)` and `{"ok":42}`,
+  `Err(no path)` and `{"err":"no path"}`), and `PII[T]`, which is `"***"` in the message and in
   the attributes. `Secret[T]` does not, so logging a secret is a type error, even inside an
   `Option` or a `List`: `type Secret[String] does not implement trait 'Hole[LogValue]', ...:
   a Secret is never shown, printed or written as JSON; take the value out with
   `.expose()` where it is needed`. A type of the program's own is logged through one
   that is: `impl Hole[LogValue] for UserId { fn hole(self) -> LogValue = self.id.hole() }`.
+- **Errors.** A hole that is a variable an `Err(e)` pattern bound, or a `Result` that is
+  an `Err`, is logged as its value is, and its provenance (§5) adds two fields after the
+  attributes: `err.trace`, the places it went, oldest first, and `err.notes`, each note
+  as an object with its `msg`, its `template` and its `attrs`. They come from the first
+  such hole; a hole named `err.trace` or `err.notes` is written `attr.<name>`.
+
+  ```
+  {"time":"...","level":"error","msg":"start failed: no path","template":"start failed: {e}","e":"no path","err.trace":["main.ayu:2 fetch","main.ayu:5 load"],"err.notes":[{"msg":"reading config ","template":"reading config {path}","attrs":{"path":""}}]}
+  ```
+
+  The error's type must implement `Hole[LogValue]`, as any hole's: `String` does, and an
+  enum of the program's own (or `db.Error`) through its text, `impl Hole[LogValue] for
+  LoadError { fn hole(self) -> LogValue = self.to_string().hole() }`.
 - **Levels.** `AYU_LOG_LEVEL` (`debug`, `info`, `warn` or `error`, in any case) is the
   least level written; `info` by default, and for a value it does not know.
 - **For people.** `AYU_LOG_FORMAT=text` writes `2026-12-06T09:30:00.123Z INFO  user 42

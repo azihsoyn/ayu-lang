@@ -503,7 +503,7 @@ fn check_places(attrs: List[Attribute], place: Place) -> Result[(), ParseError] 
   for a in attrs {
     let ok = match place {
       PFunction => a.name == "allow",
-      PType(_, json) => a.name == linear_attr() || a.name == "json" && json,
+      PType(_, json) => a.name == linear_attr() || a.name == opaque_attr() || a.name == "json" && json,
       PElsewhere => false,
     }
     if !ok {
@@ -542,7 +542,7 @@ fn derives_json(derived: List[Name]) -> Bool {
 
 fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
   let (attrs, i) = attributes(c, at_attrs)?
-  let typed = kw(c, i, "struct") || kw(c, i, "enum") || kw(c, i, "pub") && (kw(c, i + 1, "struct") || kw(c, i + 1, "enum")) || linear_at(c, i) >= 0
+  let typed = kw(c, i, "struct") || kw(c, i, "enum") || kw(c, i, "pub") && (kw(c, i + 1, "struct") || kw(c, i + 1, "enum")) || type_at(c, i) >= 0
   let function = if kw(c, i, "pub") {
     !word(c, i + 1, "trait") && !word(c, i + 1, "capability")
   } else {
@@ -558,35 +558,59 @@ fn item(c: Cx, at_attrs: Int) -> Result[(Item, Int), ParseError] {
   }, k))
 }
 
-// Where `linear` is, if a linear type is declared at `i`: `linear struct`
-// (`i`) or `pub linear enum` (`i + 1`); else -1.
-fn linear_at(c: Cx, i: Int) -> Int {
-  let typed = fn(j: Int) -> Bool { kw(c, j, "struct") || kw(c, j, "enum") }
-  if word(c, i, "linear") && typed(i + 1) {
-    i
-  } else if kw(c, i, "pub") && word(c, i + 1, "linear") && typed(i + 2) {
-    i + 1
+// If a type is declared at `i` with modifiers (`pub opaque linear struct`,
+// in that order): where its `struct` or `enum` is; else -1.
+fn type_at(c: Cx, i: Int) -> Int {
+  var j = if kw(c, i, "pub") { i + 1 } else { i }
+  let first = j
+  if word(c, j, "opaque") {
+    j = j + 1
+  }
+  if word(c, j, "linear") {
+    j = j + 1
+  }
+  if j > first && (kw(c, j, "struct") || kw(c, j, "enum")) {
+    j
   } else {
     -1
   }
+}
+
+// The attributes the modifiers between `from` and `to` are kept as.
+fn modifier_attrs(c: Cx, from: Int, to: Int) -> List[Attribute] {
+  var out: Array[Attribute] = Array.new()
+  var j = from
+  while j < to {
+    let name = if word(c, j, "opaque") { opaque_attr() } else { linear_attr() }
+    out = out.push(Attribute { name: name, args: Nil, span: span(c, j) })
+    j = j + 1
+  }
+  out.to_list()
 }
 
 // `linear struct` and `linear enum` are kept as this attribute, which no
 // program can write.
 fn linear_attr() -> String = " linear"
 
+// `opaque struct` and `opaque enum`, kept the same way.
+fn opaque_attr() -> String = " opaque"
+
+// `private name: T`, a field hidden outside its package, kept the same way.
+fn private_attr() -> String = " private"
+
 // A declaration after its attributes; a type checks and keeps them.
 fn declaration(c: Cx, i: Int, attrs: List[Attribute]) -> Result[(Item, Int), ParseError] {
   // After `pub`, the item it makes public.
   let at_pub = kw(c, i, "pub")
-  let linear = linear_at(c, i)
-  if linear >= 0 {
-    let with_linear = concat(attrs, [Attribute { name: linear_attr(), args: Nil, span: span(c, linear) }])
-    return if kw(c, linear + 1, "struct") {
-      let (d, j) = struct_decl(c, linear + 1, at_pub, with_linear)?
+  let typed = type_at(c, i)
+  if typed >= 0 {
+    let from = if at_pub { i + 1 } else { i }
+    let with_mods = concat(attrs, modifier_attrs(c, from, typed))
+    return if kw(c, typed, "struct") {
+      let (d, j) = struct_decl(c, typed, at_pub, with_mods)?
       Ok((StructItem(d), j))
     } else {
-      let (d, j) = enum_decl(c, linear + 1, at_pub, with_linear)?
+      let (d, j) = enum_decl(c, typed, at_pub, with_mods)?
       Ok((EnumItem(d), j))
     }
   }
@@ -1018,8 +1042,15 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
   var j = skip_separators(c, expect(c, k2, "{", "'{'")?)
   var fields: Array[Field] = Array.new()
   while !punct(c, j, "}") {
-    let (field_attrs, at_name) = attributes(c, j)?
-    check_places(field_attrs, place)?
+    let (written, at_attrs_end) = attributes(c, j)?
+    check_places(written, place)?
+    let private = word(c, at_attrs_end, "private") && is_lower(c, at_attrs_end + 1)
+    let field_attrs = if private {
+      concat(written, [Attribute { name: private_attr(), args: Nil, span: span(c, at_attrs_end) }])
+    } else {
+      written
+    }
+    let at_name = if private { at_attrs_end + 1 } else { at_attrs_end }
     let fs = span(c, at_name)
     let (fname, k3) = lower(c, at_name, "a field name")?
     let (t, k4) = ty(c, expect(c, k3, ":", "':'")?)?

@@ -1,0 +1,545 @@
+//! Runs compiled modules with Wasmtime and provides the host builtins.
+//!
+//! This file has the public API, [`Runner`] (the engine and the linker, and
+//! one call of an exported function) and the host state of a thread
+//! ([`Host`]). Each kind of import is in a module of its own, which links it
+//! with a `link` function, so a new capability touches one file:
+//!
+//! | module | what |
+//! | --- | --- |
+//! | [`stdio`] | `print` |
+//! | [`sys`] | `Clock`, `Random`, `Env` |
+//! | [`fs`] | `Fs` |
+//! | [`net`] | `Net`: the socket table, `accept` and its deadlines |
+//! | [`db`], [`log`] | `Db` and `Log`, the host side of [`crate::db`] and [`crate::log`] |
+//! | [`dom`] | `ayu:dom`, which draws nothing outside a browser |
+//! | [`threads`] | wasi-threads: spawning, stopping and failing tasks |
+//! | [`sched`] | the deterministic scheduler's hooks (test builds) |
+//! | [`record`] | record and replay of capability calls, and the replay hooks |
+//! | [`hooks`] | trace points and `ayu why`'s log |
+//!
+//! And what the imports share, or what is not an import:
+//!
+//! | module | what |
+//! | --- | --- |
+//! | [`memory`] | reading and writing the guest's memory |
+//! | [`cancel`] | whether a host call's task is cancelled, and wait slices |
+//! | [`shutdown`] | signals, and the steps of a graceful shutdown, in order |
+//! | [`ready`] | the readiness check `/readyz` calls |
+//! | [`cache`] | the compile cache |
+//! | [`failure`] | why a run failed, and the sites the compiler embeds |
+//! | [`testing`] | `ayu test`'s runs |
+//!
+//! Host code for plugins loaded at run time (SPEC §10.7), which run in an
+//! engine of their own with fuel and epochs, would be a module here too,
+//! linked from [`Runner::build`] like the others.
+
+use crate::replay::Replay;
+use crate::sched::Sched;
+use crate::trace::Recording;
+use anyhow::{Context, Result, anyhow, bail};
+use std::collections::HashMap;
+use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, AtomicI32};
+use std::sync::{Arc, Mutex};
+use wasmtime::{
+    Config, Engine, Linker, MemoryType, Module, ProfilingStrategy, SharedMemory, Store, Val,
+    ValType,
+};
+
+/// A host function error with a formatted message.
+macro_rules! err {
+    ($($t:tt)*) => {
+        wasmtime::Error::msg(format!($($t)*))
+    };
+}
+
+mod cache;
+mod cancel;
+mod db;
+mod dom;
+mod failure;
+mod fs;
+mod hooks;
+mod log;
+mod memory;
+mod net;
+mod ready;
+mod record;
+mod sched;
+mod shutdown;
+mod stdio;
+mod sys;
+mod testing;
+mod threads;
+
+pub use cache::{enable_compile_cache, finish_compile_cache};
+pub use failure::{Failure, SiteRecord, sites};
+pub use net::{host_responsive, listener_open};
+pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
+pub use shutdown::{begin_shutdown, handle_signals, shutting_down};
+pub use testing::{
+    SYSTEMATIC_LIMIT, TestOptions, TestResult, run_tests, run_tests_with, test_names,
+};
+
+use failure::explain;
+use threads::Threads;
+
+/// How many frames a trap's call path may record. Capturing happens only on a
+/// trap, so a large limit costs nothing on normal runs.
+const MAX_FRAMES: usize = 100_000;
+
+/// One value a program printed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Value {
+    Int(i64),
+    Str(String),
+}
+
+impl std::fmt::Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Int(n) => write!(f, "{n}"),
+            Value::Str(s) => f.write_str(s),
+        }
+    }
+}
+
+impl PartialEq<i64> for Value {
+    fn eq(&self, other: &i64) -> bool {
+        *self == Value::Int(*other)
+    }
+}
+
+impl PartialEq<&str> for Value {
+    fn eq(&self, other: &&str) -> bool {
+        matches!(self, Value::Str(s) if s == other)
+    }
+}
+
+impl Value {
+    /// Numbers as JSON numbers, text as JSON strings.
+    pub fn to_json(&self) -> String {
+        match self {
+            Value::Int(n) => n.to_string(),
+            Value::Str(s) => crate::json::quote(s),
+        }
+    }
+}
+
+/// Host state: everything the program printed, in order, and the trace.
+#[derive(Debug, Default)]
+pub struct Host {
+    pub output: Vec<Value>,
+    /// The size of linear memory when the call ended, in 64 KiB pages.
+    pub memory_pages: u64,
+    pub echo: bool,
+    /// Trace events, when tracing was requested.
+    pub trace: Option<Recording>,
+    /// Shared with the other threads of a run, in modules with threads.
+    threads: Option<Arc<Threads>>,
+    /// This thread: 0 for the one that made the call.
+    tid: u32,
+    /// The error of this thread's last `ayu:net` call, if it failed.
+    net_error: Option<String>,
+    /// The recording this run writes or replays.
+    replay: Option<Arc<Replay>>,
+    /// This thread's name in recordings: its place in the spawn tree, `0`
+    /// for the thread that made the call (empty means `0`).
+    name: String,
+    /// Threads this thread has spawned, and channels it has made.
+    spawned: u32,
+    chans_made: u32,
+    /// The program's arguments, for `Env`.
+    args: Arc<Vec<String>>,
+    /// The string the last `Env` or `Fs` call left for `take` (see
+    /// `Builtin::takes`).
+    pending: Vec<u8>,
+    /// The log of an `ayu why` build, and this thread's calls in it.
+    pub why: Option<Arc<crate::why::Log>>,
+    why_thread: crate::why::Thread,
+}
+
+impl Host {
+    fn thread(&self) -> &str {
+        if self.name.is_empty() {
+            "0"
+        } else {
+            &self.name
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct RunOptions {
+    /// Print what the program prints as it runs.
+    pub echo: bool,
+    /// Turn on the module's trace points and record them (SPEC §12.7).
+    pub trace: bool,
+    /// Write a perf map for external profilers (see [`Runner::with_perf_map`]).
+    pub perf_map: bool,
+    /// The schedule seed for test builds, whose threads run under the
+    /// deterministic scheduler (see [`crate::sched`]). Defaults to 1.
+    pub seed: Option<u64>,
+    /// Follow this path instead of a seed (`ayu test --systematic`).
+    pub path: Option<Arc<crate::sched::Path>>,
+    /// Record the run, or replay a recording (see [`crate::replay`]).
+    pub replay: Option<Arc<Replay>>,
+    /// The program's arguments, which `args()` returns.
+    pub args: Arc<Vec<String>>,
+    /// The log the `ayu:why` hooks of a module built for `ayu why` write.
+    pub why: Option<Arc<crate::why::Log>>,
+}
+
+/// Instantiates `wasm` and calls the exported function `name` with `args`.
+/// Returns the function's result (if any) and the host state.
+pub fn run(wasm: &[u8], name: &str, args: &[i64], echo: bool) -> Result<(Option<i64>, Host)> {
+    run_with(
+        wasm,
+        name,
+        args,
+        RunOptions {
+            echo,
+            ..RunOptions::default()
+        },
+    )
+}
+
+/// Like [`run`], with options.
+pub fn run_with(
+    wasm: &[u8],
+    name: &str,
+    args: &[i64],
+    options: RunOptions,
+) -> Result<(Option<i64>, Host)> {
+    Runner::with_perf_map(wasm, options.perf_map)?.call(name, args, options)
+}
+
+/// A compiled module. Compiling is the expensive part, so one runner serves
+/// many calls, each in a fresh instance.
+pub struct Runner {
+    core: Arc<Core>,
+}
+
+/// What every thread of a run shares: the compiled module and its host functions.
+struct Core {
+    engine: Engine,
+    module: Module,
+    linker: Linker<Host>,
+    wasm: Vec<u8>,
+    /// The module's shared memory import, if it uses threads (wasi-threads).
+    shared_memory: Option<MemoryType>,
+    /// The module imports `ayu:sched`: a test build whose threads run under
+    /// the deterministic scheduler.
+    sched: bool,
+}
+
+/// The imports of the program's `extern` functions: those of a module that
+/// is not the runner's own. Each is one of `externs`; any other fails when
+/// called, saying that this host does not provide it.
+fn define_externs(linker: &mut Linker<Host>, module: &Module, externs: Vec<HostFn>) -> Result<()> {
+    let ours = |m: &str| {
+        m.starts_with("ayu:")
+            || m == "wasi"
+            || m == "env"
+            || m == crate::codegen::SCHED_MODULE
+            || m == crate::codegen::REPLAY_MODULE
+            || m == crate::codegen::TRACE_MODULE
+            || m == crate::why::MODULE
+    };
+    let mut externs: HashMap<(String, String), HostFn> = externs
+        .into_iter()
+        .map(|f| ((f.module.clone(), f.name.clone()), f))
+        .collect();
+    for import in module.imports() {
+        let (m, name) = (import.module(), import.name());
+        let wasmtime::ExternType::Func(ty) = import.ty() else {
+            continue;
+        };
+        if ours(m) {
+            continue;
+        }
+        let f = externs.remove(&(m.to_string(), name.to_string()));
+        let shown = format!("extern \"{m}\" fn {name}");
+        linker
+            .func_new(m, name, ty, move |_, args, results| match &f {
+                Some(f) => {
+                    let out = (f.call)(args);
+                    match (out, results.first_mut()) {
+                        (Some(v), Some(r)) => *r = v,
+                        (None, None) => {}
+                        _ => {
+                            return Err(wasmtime::Error::msg(format!(
+                                "{shown}: the host gave a result of the wrong kind"
+                            )));
+                        }
+                    }
+                    Ok(())
+                }
+                None => Err(wasmtime::Error::msg(format!(
+                    "{shown}: this host does not provide it"
+                ))),
+            })
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    Ok(())
+}
+
+/// The type of the module's `env.memory` import, if it imports a shared memory.
+fn shared_memory_import(module: &Module) -> Option<MemoryType> {
+    module.imports().find_map(|i| match i.ty() {
+        wasmtime::ExternType::Memory(m) if m.is_shared() => Some(m),
+        _ => None,
+    })
+}
+
+/// True if the module imports a shared memory (wasi-threads), with or without
+/// `wasi.thread-spawn`.
+fn uses_threads(wasm: &[u8]) -> bool {
+    wasmparser::Parser::new(0).parse_all(wasm).any(|p| match p {
+        Ok(wasmparser::Payload::ImportSection(r)) => r.into_imports().flatten().any(|i| {
+            matches!(i.ty, wasmparser::TypeRef::Memory(m) if m.shared)
+                || (i.module == "wasi" && i.name == "thread-spawn")
+        }),
+        _ => false,
+    })
+}
+
+/// A host function for an `extern` function (§10.1): what a host that
+/// embeds the runner provides. It gets the arguments and gives the result,
+/// if the function has one.
+pub struct HostFn {
+    pub module: String,
+    pub name: String,
+    pub call: HostCall,
+}
+
+/// What a [`HostFn`] does: from the arguments to the result.
+pub type HostCall = Box<dyn Fn(&[Val]) -> Option<Val> + Send + Sync>;
+
+impl Runner {
+    pub fn new(wasm: &[u8]) -> Result<Runner> {
+        Self::with_perf_map(wasm, false)
+    }
+
+    /// A runner that provides `externs` to the program's `extern` functions.
+    pub fn with_externs(wasm: &[u8], externs: Vec<HostFn>) -> Result<Runner> {
+        Self::build(wasm, false, externs)
+    }
+
+    /// With `perf_map`, Wasmtime writes `/tmp/perf-<pid>.map`, which names the
+    /// compiled code after the module's functions. `perf` (Linux), samply and
+    /// eBPF-based profilers read it, so samples show Ayu function names.
+    pub fn with_perf_map(wasm: &[u8], perf_map: bool) -> Result<Runner> {
+        Self::build(wasm, perf_map, Vec::new())
+    }
+
+    fn build(wasm: &[u8], perf_map: bool, externs: Vec<HostFn>) -> Result<Runner> {
+        let threaded = uses_threads(wasm);
+        let mut config = Config::new();
+        config.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
+        if perf_map {
+            config.profiler(ProfilingStrategy::PerfMap);
+        }
+        if threaded {
+            // Shared memory is a tier 2 feature in Wasmtime, so it is opt-in.
+            config.wasm_threads(true).shared_memory(true);
+            // Lets the runner stop every thread when one fails or main returns.
+            config.epoch_interruption(true);
+        }
+        let engine = Engine::new(&config).map_err(|e| anyhow!("{e}"))?;
+        // A perf map is written while compiling, so that run compiles afresh.
+        let module = if perf_map {
+            Module::new(&engine, wasm).map_err(|e| anyhow!("invalid module: {e}"))?
+        } else {
+            crate::phase("wasm compile", || cache::load_module(&engine, wasm))?
+        };
+        let mut linker = Linker::<Host>::new(&engine);
+        // The imports every module may use.
+        stdio::link(&mut linker)?;
+        net::link(&mut linker)?;
+        dom::link(&mut linker)?;
+        sys::link(&mut linker)?;
+        fs::link(&mut linker)?;
+        db::link(&mut linker)?;
+        log::link(&mut linker)?;
+        hooks::link_trace(&mut linker)?;
+        // Those of some builds only.
+        if threaded {
+            threads::link(&mut linker)?;
+        }
+        let shared_memory = shared_memory_import(&module);
+        let sched = module
+            .imports()
+            .any(|i| i.module() == crate::codegen::SCHED_MODULE);
+        if sched {
+            sched::link(&mut linker)?;
+        }
+        if module
+            .imports()
+            .any(|i| i.module() == crate::codegen::REPLAY_MODULE)
+        {
+            record::link(&mut linker)?;
+        }
+        if module.imports().any(|i| i.module() == crate::why::MODULE) {
+            hooks::link_why(&mut linker)?;
+        }
+        // The program's own `extern` functions.
+        define_externs(&mut linker, &module, externs)?;
+        Ok(Runner {
+            core: Arc::new(Core {
+                engine,
+                module,
+                linker,
+                wasm: wasm.to_vec(),
+                shared_memory,
+                sched,
+            }),
+        })
+    }
+
+    /// Calls the exported function `name` in a fresh instance. In a module with
+    /// threads, the call ends when `name` returns: tasks still running are
+    /// stopped, as when a Go program's `main` returns. A failure in any task
+    /// fails the whole call.
+    pub fn call(
+        &self,
+        name: &str,
+        args: &[i64],
+        options: RunOptions,
+    ) -> Result<(Option<i64>, Host)> {
+        let core = &self.core;
+        let mut store = Store::new(
+            &core.engine,
+            Host {
+                echo: options.echo,
+                trace: options.trace.then(Recording::start),
+                replay: options.replay.clone(),
+                args: options.args.clone(),
+                why: options.why.clone(),
+                ..Host::default()
+            },
+        );
+        let threads = match &core.shared_memory {
+            None => None,
+            Some(ty) => {
+                let memory =
+                    SharedMemory::new(&core.engine, ty.clone()).map_err(|e| anyhow!("{e}"))?;
+                let mut linker = core.linker.clone();
+                linker
+                    .define(&store, "env", "memory", memory.clone())
+                    .map_err(|e| anyhow!("{e}"))?;
+                shutdown::keep_memory(&memory);
+                store.set_epoch_deadline(1);
+                store.epoch_deadline_trap();
+                Some(Arc::new(Threads {
+                    core: core.clone(),
+                    linker,
+                    echo: options.echo,
+                    output: Mutex::new(Vec::new()),
+                    failure: Mutex::new(None),
+                    memory: memory.clone(),
+                    traps: Mutex::new(Vec::new()),
+                    stopping: AtomicBool::new(false),
+                    handles: Mutex::new(Vec::new()),
+                    next_tid: AtomicI32::new(1),
+                    recordings: Mutex::new(Vec::new()),
+                    sched: core.sched.then(|| match &options.path {
+                        Some(p) => Arc::new(Sched::along(p.clone())),
+                        None => Arc::new(Sched::new(options.seed.unwrap_or(1))),
+                    }),
+                    replay: options.replay.clone(),
+                    args: options.args.clone(),
+                    why: options.why.clone(),
+                }))
+            }
+        };
+        store.data_mut().threads = threads.clone();
+        // The admin server's `/readyz` calls the program's readiness check
+        // while `main` runs (SPEC §12.9); a recorded run has none.
+        let ready = ready::register(&core.module, options.replay.is_some(), threads.as_ref());
+        let linker = threads.as_ref().map_or(&core.linker, |t| &t.linker);
+        let instance = linker
+            .instantiate(&mut store, &core.module)
+            .map_err(|e| anyhow!("{e}"))?;
+        if options.trace
+            && let Some(g) = instance.get_global(&mut store, "ayu_trace")
+        {
+            g.set(&mut store, Val::I32(1)).map_err(|e| anyhow!("{e}"))?;
+        }
+        let func = instance.get_func(&mut store, name).with_context(|| {
+            format!("no exported function named '{name}' (did you mark it `pub`?)")
+        })?;
+
+        let ty = func.ty(&store);
+        if ty.params().len() != args.len() {
+            bail!(
+                "'{name}' takes {} argument(s), but {} were given",
+                ty.params().len(),
+                args.len()
+            );
+        }
+        // Every parameter is either int (i64) or bool (i32).
+        let inputs: Vec<Val> = ty
+            .params()
+            .zip(args)
+            .map(|(t, a)| match t {
+                ValType::I32 => Val::I32(*a as i32),
+                _ => Val::I64(*a),
+            })
+            .collect();
+        let mut outputs: Vec<Val> = ty.results().map(|_| Val::I64(0)).collect();
+        let result = func.call(&mut store, &inputs, &mut outputs);
+        // The main task has ended: a transaction it left open rolls back.
+        crate::db::end_thread();
+        if ready {
+            ready::unregister();
+        }
+
+        let mut failure = None;
+        if let Some(t) = &threads {
+            // A deadlock ended the call with an error in a scheduling point.
+            failure = t.sched.as_ref().and_then(|s| s.deadlock());
+            t.finish();
+            if failure.is_none() {
+                failure = t.failure.lock().unwrap().take();
+            } else {
+                t.failure.lock().unwrap().take();
+            }
+            store.data_mut().output = std::mem::take(&mut *t.output.lock().unwrap());
+            if let Some(rec) = &mut store.data_mut().trace {
+                rec.threads = std::mem::take(&mut *t.recordings.lock().unwrap());
+            }
+        }
+        if let Err(e) = &result
+            && failure.is_none()
+        {
+            // A trap in a task, thrown again in this thread.
+            let trapped = instance
+                .get_global(&mut store, "ayu_fail")
+                .and_then(|g| g.get(&mut store).i32())
+                == Some(crate::codegen::TRAP_SITE);
+            failure = match threads.as_ref().and_then(|t| t.trap()) {
+                Some(msg) if trapped => Some(format!("a spawned task failed: {msg}")),
+                _ => Some(explain(&core.wasm, &instance, &mut store, e)),
+            };
+        }
+        let pages = match instance.get_export(&mut store, "memory") {
+            Some(wasmtime::Extern::Memory(m)) => m.size(&store),
+            Some(wasmtime::Extern::SharedMemory(m)) => m.size(),
+            _ => 0,
+        };
+        let mut host = store.into_data();
+        host.memory_pages = pages;
+        host.threads = None;
+        if let Some(message) = failure {
+            return Err(Failure { message, host }.into());
+        }
+        let result = outputs.first().map(|v| match v {
+            Val::I32(x) => *x as i64,
+            Val::I64(x) => *x,
+            other => panic!("unexpected result value {other:?}"),
+        });
+        Ok((result, host))
+    }
+}

@@ -1,0 +1,196 @@
+//! The `Clock`, `Random` and `Env` imports. Every result the program reads
+//! is recorded, and a replay answers from the recording: it reads no clock.
+
+use super::Host;
+use super::cancel::{Cancel, deadline_clock};
+use super::memory::{link_take, string_arg};
+use super::record::{host_call, leaving_call, left, nothing, replaying, stopper, value};
+use super::sched::sched_of;
+use crate::replay::{Arg, Asked};
+use anyhow::{Result, anyhow};
+use std::sync::atomic::Ordering;
+use wasmtime::{Caller, Linker};
+
+/// Links the `ayu:clock`, `ayu:random` and `ayu:env` imports.
+pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let e = |e: wasmtime::Error| anyhow!("{e}");
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "now",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let o = host_call(&mut caller, "clock.now", nothing, || {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default();
+                    value(now.as_millis() as i64)
+                })?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "monotonic",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                // The clock's zero: the first read of it, by any thread of any run.
+                static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+                let o = host_call(&mut caller, "clock.monotonic", nothing, || {
+                    value(START.elapsed().as_nanos() as i64)
+                })?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "sleep",
+            |mut caller: Caller<'_, Host>, ms: i64| {
+                // A replay does not wait: what the program saw next is recorded.
+                if replaying(&caller) {
+                    return;
+                }
+                let stop = stopper(&caller);
+                let cancel = Cancel::of(&mut caller);
+                // The deterministic scheduler's time is virtual: the thread
+                // waits for the clock to reach its time, while others run.
+                if let Some((sched, me)) = sched_of(&caller) {
+                    let until = sched.now() + (ms.max(0) as u64).saturating_mul(1_000_000);
+                    while !cancel.is_set() && sched.now() < until {
+                        if sched.sleep(me, until).is_err() {
+                            break;
+                        }
+                    }
+                    return;
+                }
+                let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);
+                while !stop() && !cancel.is_set() {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(left.min(Duration::from_millis(10)));
+                }
+            },
+        )
+        .map_err(e)?;
+    // A school's deadline, and whether one passed (SPEC §8.2). Not recorded:
+    // they are not the program's own reads of the clock.
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "deadline",
+            |caller: Caller<'_, Host>, ms: i64| -> i64 {
+                let sched = sched_of(&caller).map(|(s, _)| s);
+                let at = deadline_clock(sched.as_deref())
+                    .saturating_add(ms.max(0).saturating_mul(1_000_000))
+                    .max(1); // 0 is no deadline
+                if let Some(s) = sched {
+                    s.add_deadline(at as u64);
+                }
+                at
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:clock",
+            "passed",
+            |caller: Caller<'_, Host>, at: i64| -> i32 {
+                let sched = sched_of(&caller).map(|(s, _)| s);
+                i32::from(deadline_clock(sched.as_deref()) >= at)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:random",
+            "bits",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let o = host_call(&mut caller, "random.bits", nothing, || value(random_bits()))?;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "arg_count",
+            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                let n = caller.data().args.len() as i64;
+                Ok(host_call(&mut caller, "env.arg_count", nothing, || value(n))?.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "arg",
+            |mut caller: Caller<'_, Host>, i: i64| -> wasmtime::Result<i64> {
+                let arg = usize::try_from(i)
+                    .ok()
+                    .and_then(|i| caller.data().args.get(i).cloned())
+                    .unwrap_or_default();
+                leaving_call(
+                    &mut caller,
+                    "env.arg",
+                    || Asked::new(&[Arg::Int(i)]),
+                    || left(Ok(arg.into_bytes())),
+                )
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "list",
+            |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+                leaving_call(&mut caller, "env.list", nothing, || {
+                    // Only what is UTF-8 text, as `String`s are; sorted, so
+                    // the order is the same on every host.
+                    let mut vars: Vec<(String, String)> = std::env::vars_os()
+                        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+                        .collect();
+                    vars.sort();
+                    let text: Vec<String> = vars.into_iter().flat_map(|(k, v)| [k, v]).collect();
+                    left(Ok(text.join("\0").into_bytes()))
+                })
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:env",
+            "lookup",
+            |mut caller: Caller<'_, Host>, name: i32| -> wasmtime::Result<i64> {
+                let name = string_arg(&mut caller, name);
+                leaving_call(
+                    &mut caller,
+                    "env.lookup",
+                    || Asked::new(&[Arg::Text(&name)]),
+                    || match std::env::var(&name) {
+                        Ok(v) => left(Ok(v.into_bytes())),
+                        Err(_) => value(-1),
+                    },
+                )
+            },
+        )
+        .map_err(e)?;
+    link_take(linker, "ayu:env")
+}
+
+/// 64 random bits: SipHash with the process's random keys over a counter.
+fn random_bits() -> i64 {
+    use std::hash::{BuildHasher, Hasher};
+    // Process-wide: the keys are drawn once, and every call, from any
+    // thread, takes the next count.
+    static KEYS: std::sync::LazyLock<std::collections::hash_map::RandomState> =
+        std::sync::LazyLock::new(std::collections::hash_map::RandomState::new);
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut h = KEYS.build_hasher();
+    h.write_u64(COUNT.fetch_add(1, Ordering::Relaxed));
+    h.finish() as i64
+}

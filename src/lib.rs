@@ -30,6 +30,7 @@ pub mod fill;
 pub mod fmt;
 pub mod holes;
 pub mod json;
+pub mod lang_version;
 pub mod lexer;
 pub mod linear;
 pub mod lint;
@@ -78,11 +79,11 @@ pub fn check_mode(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileErro
     let mut program = parser::parse(tokens, src)?;
     if program.imports.is_empty() {
         derived::resolve(&mut program.items)?;
-        return check_program(program, mode, &[]);
+        return check_program(program, mode, &[], Default::default());
     }
     let mut files = Vec::new();
     let program = package::load_text_into(src, &mut files)?;
-    check_program(program, mode, &files)
+    check_program(program, mode, &files, Default::default())
 }
 
 /// Loads the program at `path` (a file, or a directory: the main package)
@@ -93,8 +94,8 @@ pub fn check_path(
     mode: Mode,
     files: &mut Vec<std::path::PathBuf>,
 ) -> Result<typeck::TProgram, CompileError> {
-    let program = phase("load and parse", || package::load(path, files))?;
-    check_program(program, mode, files)
+    let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
+    check_program(program, mode, files, versions)
 }
 
 /// [`check_path`], letting `before` change the typed program before the
@@ -106,8 +107,8 @@ pub fn check_path_with(
     files: &mut Vec<std::path::PathBuf>,
     before: impl FnOnce(&mut typeck::TProgram),
 ) -> Result<typeck::TProgram, CompileError> {
-    let program = phase("load and parse", || package::load(path, files))?;
-    check_program_with(program, mode, files, before)
+    let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
+    check_program_with(program, mode, files, versions, before)
 }
 
 /// Runs one phase of the compiler; with `AYU_TIMINGS` set, prints how long
@@ -133,14 +134,16 @@ fn check_program(
     program: ast::Program,
     mode: Mode,
     files: &[std::path::PathBuf],
+    versions: lang_version::Versions,
 ) -> Result<typeck::TProgram, CompileError> {
-    check_program_with(program, mode, files, |_| {})
+    check_program_with(program, mode, files, versions, |_| {})
 }
 
 fn check_program_with(
     mut program: ast::Program,
     mode: Mode,
     files: &[std::path::PathBuf],
+    versions: lang_version::Versions,
     before: impl FnOnce(&mut typeck::TProgram),
 ) -> Result<typeck::TProgram, CompileError> {
     prepare(&mut program)?;
@@ -159,7 +162,9 @@ fn check_program_with(
             )
         })
         .collect();
-    let mut typed = phase("type check", || typeck::check(&program, &names))?;
+    let mut typed = phase("type check", || {
+        typeck::check_versioned(&program, &names, versions)
+    })?;
     phase("linear types", || linear::check(&program, &typed))?;
     before(&mut typed);
     phase("perceus", || perceus::optimize(&mut typed));

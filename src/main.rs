@@ -75,6 +75,9 @@ usage:
                                                  as tools for AI agents)
   ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                  fetch them, and write ayu.lock)
+  ayu version [--changes]                       (the compiler's version and the language
+                                                 versions it compiles; --changes lists the
+                                                 changes gated by language version)
 
 <program> is a .ayu file, or a directory: its .ayu files form one package.";
 
@@ -533,6 +536,22 @@ fn real_main() -> Result<()> {
             if failed > 0 {
                 ayu::runtime::finish_compile_cache();
                 std::process::exit(1);
+            }
+            Ok(())
+        }
+        Some("version") => {
+            use ayu::lang_version::{CHANGES, CURRENT, OLDEST, describe_changes};
+            match &args[1..] {
+                [] => {
+                    println!("ayu {}", env!("CARGO_PKG_VERSION"));
+                    if OLDEST == CURRENT {
+                        println!("language version {CURRENT}");
+                    } else {
+                        println!("language versions {OLDEST} to {CURRENT}");
+                    }
+                }
+                [f] if f == "--changes" => print!("{}", describe_changes(CHANGES)),
+                _ => bail!("{USAGE}"),
             }
             Ok(())
         }

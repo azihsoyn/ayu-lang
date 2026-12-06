@@ -50,8 +50,8 @@ pub struct Version {
 impl Version {
     /// The program at `path` (a file, or a directory: the main package).
     pub fn load(path: &Path, files: &mut Vec<PathBuf>) -> Result<Version, CompileError> {
-        let ast = crate::package::load(path, files)?;
-        let typed = crate::check_program(ast.clone(), crate::Mode::Build, files)?;
+        let (ast, versions) = crate::package::load_versioned(path, files)?;
+        let typed = crate::check_program(ast.clone(), crate::Mode::Build, files, versions)?;
         Ok(Version { ast, typed })
     }
 
@@ -59,7 +59,8 @@ impl Version {
     pub fn of_text(src: &str) -> Result<Version, CompileError> {
         let mut files = Vec::new();
         let ast = crate::package::load_text_into(src, &mut files)?;
-        let typed = crate::check_program(ast.clone(), crate::Mode::Build, &files)?;
+        let typed =
+            crate::check_program(ast.clone(), crate::Mode::Build, &files, Default::default())?;
         Ok(Version { ast, typed })
     }
 }

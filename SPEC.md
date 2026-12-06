@@ -3031,6 +3031,7 @@ test "reverse is an involution" for xs: List[Int] {   // property-based test
 [package]
 name = "example"
 version = "0.1.0"
+ayu = "0.1"       # the language version the package is written for (§13.7)
 
 [lint]
 unused_variable = "deny"
@@ -3040,6 +3041,10 @@ long_function = { level = "warn", max_lines = 80 }
 team_rules = { path = "tools/team_rules.wasm" }
 http_mock  = { path = "tools/http_mock.wasm", grant = ["Net"] }
 ```
+
+`ayu` in `[package]` is the language version (§13.7). `ayu get` writes it into an
+`ayu.toml` it creates; a manifest without it is compiled as the oldest version the
+compiler supports, with a warning.
 
 ### 12.6 Language server *(later)*
 
@@ -4875,6 +4880,65 @@ pub fn main() with Net, Spawn, Stdio {
     handler answers with when it gives an `Err`.
   - Also: a body sent in chunks (`Transfer-Encoding`), a `HEAD` answered by the
     handler of its `GET`, and a limit on the requests of one connection.
+
+### 13.7 Language versions
+
+A package says which version of the language it is written for, so that the language
+can change in ways that would break old code without breaking it, as Go modules have
+their `go` line and Rust crates their edition:
+
+```toml
+# ayu.toml
+[package]
+ayu = "0.1"
+```
+
+- **The format** is `MAJOR.MINOR`, without a `v` and without a patch number. The first
+  version is `0.1`. `ayu version` prints the versions the compiler compiles.
+- **Each package is compiled with its own version.** The project's packages take the one
+  in its `ayu.toml`; the packages of a dependency (§13.2) take the one in that module's
+  own `ayu.toml`, whatever the project's says. A program updates the compiler without
+  updating its dependencies, and a dependency moves to a new version without its users
+  moving.
+- **Where the version is missing:**
+  - A file or a directory without an `ayu.toml` above it is written for the compiler at
+    hand: the newest version it compiles.
+  - An `ayu.toml` without `ayu` is compiled as the *oldest* version the compiler still
+    compiles, since when it was written cannot be known, and the build warns: `add
+    ayu = "0.1" under [package]`. `ayu get` writes the field into a manifest it creates,
+    and every `ayu.toml` in this repository has it.
+  - A dependency whose manifest does not say (or that has none) is compiled as the
+    oldest version too, without a warning: it is not the project's to fix.
+  - Standard packages, the prelude and code the compiler writes (derived impls) are
+    compiled with the compiler's own, newest version.
+- **A version the compiler does not compile is an error**, before anything is compiled:
+  `this package needs ayu 0.2; this compiler supports up to 0.1: update the compiler`, or,
+  for one older than it still supports, `... is written for ayu 0.0, which this compiler
+  no longer supports`. For a dependency the message names the module and its version.
+- **What a version may change:** syntax, and the meaning of code: what a program may
+  write, what it is checked against and what an expression does. Each such change is
+  *gated*: the compiler checks it against the version of the package the code is in, at
+  the point where that package is compiled (parsed, type-checked or compiled to Wasm).
+  So one program may hold packages that see the language differently.
+- **What a version may not change:** anything two packages share. The ABI, the
+  representation of values, and what a value of a type means are the same in every
+  version: an `Int`, a `String`, a struct or a `Result` handed from a package written for
+  one version to a package written for another is the same value to both. A change that
+  cannot be gated per package without changing that is not made by a version.
+- **The registry.** Every gated change is listed in the compiler (`src/lang_version.rs`)
+  with an id, the version that introduced it and what it changes. `ayu version
+  --changes` prints the list; a stage of the compiler asks whether the package it is
+  compiling has a change (`versions.of(package).has(&CHANGE)`), never compares version
+  numbers itself. No change is gated yet, so every supported version compiles the same.
+- **Before 1.0**, a breaking change may still land for every version at once, without a
+  gate, when the maintainers decide. Integer overflow turning from wrapping into a trap
+  is such a change: every version traps, and no version keeps wrapping. The field exists
+  so that, from now on, a change *can* be gated, and so that tools know what each
+  package was written for.
+- **Not yet:** `ayu fix --to <version>`, which would rewrite a package for a newer
+  version, change by change from the registry, and set its `ayu` field. The self-hosted
+  stages (`selfhost/`) find the project root by its `ayu.toml` but do not read the
+  manifest, so they do not read the version either.
 
 ## 14. Roadmap
 

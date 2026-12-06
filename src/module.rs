@@ -565,7 +565,10 @@ pub fn get(
     args: &[String],
 ) -> Result<(Vec<Locked>, Vec<Dependency>), String> {
     let toml_path = root.join("ayu.toml");
-    let mut toml = std::fs::read_to_string(&toml_path).unwrap_or_default();
+    // A new manifest says which version of the language the project is
+    // written for (SPEC §13.7).
+    let mut toml = std::fs::read_to_string(&toml_path)
+        .unwrap_or_else(|_| format!("[package]\nayu = \"{}\"\n", crate::lang_version::CURRENT));
     for arg in args {
         let (path, version) = match arg.split_once('@') {
             Some((p, v)) => (

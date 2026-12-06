@@ -8913,6 +8913,8 @@ fn check_db_compares_statements_with_the_database() {
              \x20 let of_plan: db.Sql = if id > 0 {{ t\"plan = ${{plan}}\" }} else {{ t\"\" }}\n\
              \x20 let f: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"id = any(${{ids}})\", db.any_of([t\"active\", t\"note is null\"])])}}\")?\n\
              \x20 let g: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"ref = ${{id}}\"])}}\")?\n\
+             \x20 let h = match db.values(ids, fn(n: Int) -> db.Sql {{ t\"(${{n}}, ${{plan}})\" }}) {{\n    Some(rows) => pool.run(t\"insert into ayu_check_db (email, plan) values ${{rows}}\")?\n    None => 0\n  }}\n\
+             \x20 let i = match db.set([of_plan, t\"nope = ${{id}}\"]) {{\n    Some(to) => pool.run(t\"update ayu_check_db set ${{to}} where id = ${{id}}\")?\n    None => 0\n  }}\n\
              \x20 Ok(())\n}}\n\npub fn main() {{}}\n"
         ),
     )
@@ -8920,7 +8922,7 @@ fn check_db_compares_statements_with_the_database() {
     let (ok, out, err) = ayu_cli(&["check", file.to_str().unwrap(), "--db", &url]);
     assert!(!ok, "{out}{err}");
     assert!(
-        out.contains("5 statement(s) checked against the database, 2 not checked"),
+        out.contains("7 statement(s) checked against the database, 2 not checked"),
         "{out}"
     );
     assert!(
@@ -8928,7 +8930,9 @@ fn check_db_compares_statements_with_the_database() {
             "column \"actve\" does not exist (Perhaps you meant to reference the column \"ayu_check_db.active\".), in `select id, email, plan, note from ayu_check_db where true and plan = $1 and actve`, and in 1 more of the statements this can be"
         ) && err.contains(
             "parameter $2 is `uuid` in the database, and its hole gives an Int, in `select id from ayu_check_db where ((plan = $1) and (ref = $2))`"
-        ) && err.contains("2 problem(s)"),
+        ) && err.contains(
+            "column \"nope\" of relation \"ayu_check_db\" does not exist, in `update ayu_check_db set plan = $1, nope = $2 where id = $3`"
+        ) && err.contains("3 problem(s)"),
         "{err}"
     );
     // Without a database to reach, it says so, and not the URL.

@@ -188,6 +188,53 @@ fn conditions_of(conditions: List[Sql], between: Sql, none: Sql) -> Sql {
   }
 }
 
+// The rows of an `insert`, each made by `row`: `(a, b), (c, d)`. With no
+// rows there is no SQL to write, so it is `None`, and what happens then is
+// what the program says:
+//
+//   match db.values(customers, fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" }) {
+//     Some(rows) => pool.run(t"insert into customers (email, plan) values ${rows}")
+//     None => Ok(0)
+//   }
+//
+// `ayu check --db` checks the statement with one row: more rows are more of
+// the same.
+pub fn values[R](rows: List[R], row: fn(R) -> Sql) -> Option[Sql] {
+  var made: List[Sql] = Nil
+  for r in rows {
+    made = Cons(row(r), made)
+  }
+  match made {
+    Nil => None
+    _ => Some(join(made.reverse(), t", "))
+  }
+}
+
+// What an `update` sets, of the assignments that are there: `a = $1, b = $2`.
+// One that is no SQL (`t""`) is not there, which is how a field that was not
+// given is left as it is. With none there it is `None`, as for `values`.
+//
+//   let name: db.Sql = match change.name {
+//     Some(n) => t"name = ${n}"
+//     None => t""
+//   }
+//   match db.set([name, plan]) {
+//     Some(changes) => pool.run(t"update customers set ${changes} where id = ${id}")
+//     None => Ok(0)
+//   }
+pub fn set(assignments: List[Sql]) -> Option[Sql] {
+  var there: List[Sql] = Nil
+  for a in assignments {
+    if a.text() != "" {
+      there = Cons(a, there)
+    }
+  }
+  match there {
+    Nil => None
+    _ => Some(join(there.reverse(), t", "))
+  }
+}
+
 // SQL from text, as it is: nothing in it is a parameter. It is the one way
 // around the template, for SQL that is made elsewhere (a migration's file);
 // text that a request gave must not come here.

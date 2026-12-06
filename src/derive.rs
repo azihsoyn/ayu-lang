@@ -395,15 +395,31 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                         omitted.join(", ")
                     )
                 };
+                // What the type is made of, for what reads it from something
+                // that is not JSON: each field's name, and the shape of its type
+                // (which the function that reads the field names).
+                let shapes: Vec<String> = fields
+                    .iter()
+                    .zip(&keys)
+                    .map(|(f, k)| format!("(\"{k}\", json.field_shape(fn(x: {ty}) {{ x.{f} }}))"))
+                    .collect();
+                let shape = format!(
+                    "\n  fn shape(of: Option[{ty}]) -> json.Shape = json.Fields(fn() -> List[(String, json.Shape)] {{ {} }})",
+                    if shapes.is_empty() {
+                        "Nil".to_string()
+                    } else {
+                        format!("[{}]", shapes.join(", "))
+                    }
+                );
                 if !strict {
                     return format!(
-                        "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] = {from}"
+                        "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] = {from}{shape}"
                     );
                 }
                 // A strict type first refuses the keys that are not its fields.
                 let known: Vec<String> = keys.iter().map(|k| format!("\"{k}\"")).collect();
                 format!(
-                    "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}], \"{}\")?\n    {from}\n  }}",
+                    "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}], \"{}\")?\n    {from}\n  }}{shape}",
                     known.join(", "),
                     s.name
                 )

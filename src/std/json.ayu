@@ -1117,6 +1117,39 @@ pub trait ToJson {
 // both; `derives ToJson` and `derives FromJson` are each.
 pub trait FromJson {
   fn from_json(v: Value) -> Result[Self, Error]
+
+  // What the JSON of the type is made of, for what reads it from something
+  // that is not JSON (`std/config`). `derives` writes it for a struct; a type
+  // that does not say is `Plain`. (`of` only names the type: `json.shape_of`
+  // is how it is asked.)
+  fn shape(of: Option[Self]) -> Shape = Plain
+}
+
+// What the JSON of a type is made of, as far as its type says.
+pub enum Shape {
+  // One value, or what the type does not say.
+  Plain
+  // An array of these.
+  Items(Shape)
+  // This, or null.
+  Maybe(Shape)
+  // An object with these fields, by their names in the JSON. (It is a
+  // function so that a type that holds itself can say so.)
+  Fields(fn() -> List[(String, Shape)])
+}
+
+// The shape of `T`: `json.shape_of(fn(x: Settings) -> () {})`. The function
+// is not called; its parameter says which type is meant.
+pub fn shape_of[T: FromJson](witness: fn(T) -> ()) -> Shape {
+  let none: Option[T] = None
+  T.shape(none)
+}
+
+// The shape of what `get` gives, which is not called: a derived impl names
+// the type of a field so, `json.field_shape(fn(x: Todo) { x.id })`.
+pub fn field_shape[S, T: FromJson](get: fn(S) -> T) -> Shape {
+  let none: Option[T] = None
+  T.shape(none)
 }
 
 // Reads text as a `T`: `let todos: List[Todo] = json.read(text)?`.
@@ -1170,6 +1203,11 @@ impl[T: FromJson] FromJson for Secret[T] {
     Ok(x) => Ok(Secret.new(x))
     Err(e) => Err(unquoted(e))
   }
+
+  fn shape(of: Option[Secret[T]]) -> Shape {
+    let inner: Option[T] = None
+    T.shape(inner)
+  }
 }
 
 impl[T: ToJson] ToJson for PII[T] {
@@ -1180,6 +1218,11 @@ impl[T: FromJson] FromJson for PII[T] {
   fn from_json(v: Value) -> Result[PII[T], Error] = match T.from_json(v) {
     Ok(x) => Ok(PII.new(x))
     Err(e) => Err(unquoted(e))
+  }
+
+  fn shape(of: Option[PII[T]]) -> Shape {
+    let inner: Option[T] = None
+    T.shape(inner)
   }
 }
 
@@ -1398,6 +1441,11 @@ impl[T: FromJson] FromJson for List[T] {
     Array(items) => read_items(items)
     other => expected("an array", other)
   }
+
+  fn shape(of: Option[List[T]]) -> Shape {
+    let item: Option[T] = None
+    Items(T.shape(item))
+  }
 }
 
 fn read_items[T: FromJson](items: List[Value]) -> Result[List[T], Error] {
@@ -1432,6 +1480,11 @@ impl[T: FromJson] FromJson for Option[T] {
       Ok(x) => Ok(Some(x))
       Err(e) => Err(e)
     }
+  }
+
+  fn shape(of: Option[Option[T]]) -> Shape {
+    let inner: Option[T] = None
+    Maybe(T.shape(inner))
   }
 }
 
@@ -1480,17 +1533,34 @@ pub fn from_texts[T: FromJson](names: List[(String, List[String])]) -> Result[T,
 // field that takes a list, and as the text it is by one that takes text. An
 // empty text is then a list of none. (The environment has one text for each
 // name, so `std/config` reads it so.)
-pub fn from_texts_split[T: FromJson](names: List[(String, List[String])], separator: String) -> Result[T, Error] {
-  var given = names.map(fn(n: (String, List[String])) -> Given { Given { name: n.0, texts: n.1, separator: separator, form: 0, why: None } })
+pub fn from_texts_split[T: FromJson](names: List[(String, List[String])], separator: String) -> Result[T, Error] =
+  from_texts_placed(names.map(fn(n: (String, List[String])) -> (List[String], List[String]) { ([n.0], n.1) }), Nil, separator)
+
+// As `from_texts_split`, where a name is a place in the object: `["db",
+// "url"]` is the field `url` of the object in the field `db`. `objects` are
+// the places that are objects whether or not a name is in them, so that what
+// is missing there is said by its own name (`db.url`). An error's path is a
+// place's, as in JSON.
+pub fn from_texts_placed[T: FromJson](
+  names: List[(List[String], List[String])],
+  objects: List[List[String]],
+  separator: String,
+) -> Result[T, Error] {
+  var given = names.map(fn(n: (List[String], List[String])) -> Given {
+    Given { place: n.0, name: path_of(n.0), texts: n.1, separator: separator, form: 0, why: None }
+  })
+  let empty = objects.map(fn(place: List[String]) -> (List[String], Value) { (place, Object(Nil)) })
   // (Each turn moves one name to its next form, and a name has four at most.)
   while true {
-    let fields = given.map(fn(g: Given) -> (String, Value) { (g.name, form_of(g)) })
-    let read: Result[T, Error] = T.from_json(Object(fields))
+    let placed = given.fold(empty.reverse(), fn(all: List[(List[String], Value)], g: Given) -> List[(List[String], Value)] {
+      Cons((g.place, form_of(g)), all)
+    }).reverse()
+    let read: Result[T, Error] = T.from_json(built(placed))
     let why = match read {
       Ok(x) => return Ok(x)
       Err(e) => e
     }
-    match given.find(fn(g: Given) -> Bool { is_inside(why.path, g.name) }) {
+    match given.find(fn(g: Given) -> Bool { why.path == g.name || why.path.starts_with(g.name + ".") || why.path.starts_with(g.name + "[") }) {
       None => return without_names(why)
       Some(g) => {
         // (`ids[0]: expected an Int` says more than `ids: expected an array`.)
@@ -1504,7 +1574,7 @@ pub fn from_texts_split[T: FromJson](names: List[(String, List[String])], separa
         let name = g.name
         given = given.map(fn(b: Given) -> Given {
           if b.name == name {
-            Given { name: b.name, texts: b.texts, separator: b.separator, form: b.form + 1, why: Some(furthest) }
+            Given { place: b.place, name: b.name, texts: b.texts, separator: b.separator, form: b.form + 1, why: Some(furthest) }
           } else {
             b
           }
@@ -1515,8 +1585,49 @@ pub fn from_texts_split[T: FromJson](names: List[(String, List[String])], separa
   error("the names could not be read")
 }
 
+// The object that has each value at its place. The fields are in the order
+// their names first come in.
+fn built(placed: List[(List[String], Value)]) -> Value {
+  var heads: List[String] = Nil
+  for p in placed {
+    match p.0 {
+      Cons(head, _) => if heads.find(fn(h: String) -> Bool { h == head }).is_none() { heads = Cons(head, heads) }
+      Nil => {}
+    }
+  }
+  Object(heads.reverse().map(fn(head: String) -> (String, Value) {
+    var here: Option[Value] = None
+    var inside: List[(List[String], Value)] = Nil
+    for p in placed {
+      match p.0 {
+        Cons(h, rest) => if h == head {
+          if rest == Nil { here = Some(p.1) } else { inside = Cons((rest, p.1), inside) }
+        }
+        Nil => {}
+      }
+    }
+    // What is placed in a field makes it an object, whatever is at the field.
+    match here {
+      Some(v) => if inside == Nil { (head, v) } else { (head, built(inside.reverse())) }
+      None => (head, built(inside.reverse()))
+    }
+  }))
+}
+
+// A place as the path of an `Error` writes it: `db.url`.
+fn path_of(place: List[String]) -> String {
+  var path = ""
+  for name in place {
+    let part = key(name)
+    path = if path == "" || part.starts_with("[") { path + part } else { path + "." + part }
+  }
+  path
+}
+
 // One name and its texts.
 struct Given {
+  // Where it is in the object, and that as the path of an error.
+  place: List[String]
   name: String
   texts: List[String]
   // What is between the items of a list written as one text, or "".

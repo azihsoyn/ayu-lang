@@ -22,7 +22,9 @@
 // `DATABASE_URL`. A variable does not say whether `8080` is a number or
 // text, and the field does (`json.from_texts`). A variable that is not set
 // is a field that is missing: an `Option` reads it as `None`. A field that
-// takes a list reads the items between commas: `HOSTS=a, b` is two.
+// takes a list reads the items between commas: `HOSTS=a, b` is two. A field
+// that takes a struct reads the variables that start with its name: `db:
+// Database` reads `DB_URL` as the `url` of the database.
 //
 // Reading the variables needs `Env`. Making the settings from them is pure:
 // a test gives `config.from` the variables it wants.
@@ -44,32 +46,112 @@ pub fn from[T: json.FromJson](vars: List[(String, String)]) -> Result[T, json.Er
 
 // As `from`, of the variables whose names start with `prefix`.
 pub fn from_prefixed[T: json.FromJson](prefix: String, vars: List[(String, String)]) -> Result[T, json.Error] {
-  let names = vars.filter(fn(v: (String, String)) -> Bool { v.0.starts_with(prefix) }).map(fn(v: (String, String)) -> (String, List[String]) {
-    (cased(v.0.slice(prefix.len(), v.0.len()), false), [v.1])
-  })
-  let read: Result[T, json.Error] = json.from_texts_split(names, ",")
+  // What the type is made of says which variable is which field: `DB_URL`
+  // is the field `db_url`, or the field `url` of the struct in `db`.
+  let fields = fields_of(json.shape_of(fn(x: T) -> () {}))
+  var names: List[(List[String], List[String])] = Nil
+  for v in vars {
+    if v.0.starts_with(prefix) {
+      let name = cased(v.0.slice(prefix.len(), v.0.len()), false)
+      match places(name, fields) {
+        Nil => names = Cons(([name], [v.1]), names)
+        Cons(place, Nil) => names = Cons((place, [v.1]), names)
+        Cons(one, Cons(other, _)) => return Err(json.Error {
+          path: v.0,
+          message: "may be the field `${one.join(".")}` or `${other.join(".")}`: name one of them otherwise",
+        })
+      }
+    }
+  }
+  let read: Result[T, json.Error] = json.from_texts_placed(names.reverse(), structs(fields, Nil, 0), ",")
   match read {
     Ok(x) => Ok(x)
     Err(why) => Err(of_variable(prefix, why))
   }
 }
 
+// The fields of a struct's shape, through `Option`; none for another shape.
+fn fields_of(shape: json.Shape) -> List[(String, json.Shape)] = match shape {
+  json.Fields(fields) => fields()
+  json.Maybe(inner) => fields_of(inner)
+  _ => Nil
+}
+
+// Whether a shape is a struct's, through `Option`.
+fn is_struct(shape: json.Shape) -> Bool = match shape {
+  json.Fields(_) => true
+  json.Maybe(inner) => is_struct(inner)
+  _ => false
+}
+
+// Where the variable `name` (in lower case) may be among `fields`: the field
+// of that name, and the places in each struct whose field's name it starts
+// with. More than one is a variable that two fields could mean.
+fn places(name: String, fields: List[(String, json.Shape)]) -> List[List[String]] {
+  var found: List[List[String]] = Nil
+  // A variable that starts as a struct's field does and is no field in it
+  // is placed there all the same, so that a strict struct refuses it.
+  var loose: List[List[String]] = Nil
+  for field in fields {
+    let (key, shape) = field
+    let lower = cased(key, false)
+    if lower == name {
+      found = Cons([key], found)
+    } else if is_struct(shape) && name.starts_with(lower + "_") {
+      let rest = name.slice(lower.len() + 1, name.len())
+      let inside = places(rest, fields_of(shape))
+      if inside == Nil {
+        loose = Cons([key, rest], loose)
+      }
+      for place in inside {
+        found = Cons(Cons(key, place), found)
+      }
+    }
+  }
+  if found == Nil { loose.reverse() } else { found.reverse() }
+}
+
+// The places of the structs that must be there: a struct in a field that is
+// not an `Option`, and those in it. With them, what is not set is said by its
+// own variable (`DB_URL`, not `DB`).
+fn structs(fields: List[(String, json.Shape)], at: List[String], depth: Int) -> List[List[String]] {
+  var all: List[List[String]] = Nil
+  for field in fields {
+    let (key, shape) = field
+    match shape {
+      json.Fields(inside) => {
+        // (`at` is kept from the innermost name outwards.)
+        let place = Cons(key, at)
+        all = Cons(place.reverse(), all)
+        if depth < 8 {
+          for deeper in structs(inside(), place, depth + 1) {
+            all = Cons(deeper, all)
+          }
+        }
+      }
+      _ => {}
+    }
+  }
+  all.reverse()
+}
+
 // An error of a field as one of its variable: `PORT: expected an Int`,
-// `DATABASE_URL: is not set`. What the variable holds is left out: an error
-// is printed and kept, and a variable may hold a secret.
+// `DB_URL: is not set`. What the variable holds is left out: an error is
+// printed and kept, and a variable may hold a secret.
 fn of_variable(prefix: String, why: json.Error) -> json.Error {
   let b = why.path.to_bytes()
-  // The field's name is the path up to its first `.` or `[`.
+  // The variable is the path up to its first `[`, its `.` as `_`.
   var end = 0
-  while end < b.len() && b.get(end) != Some(46) && b.get(end) != Some(91) {
+  var name = Bytes.new()
+  while end < b.len() && b.get(end) != Some(91) {
+    name = name.push(if b.get(end) == Some(46) { 95 } else { b.get(end).unwrap_or(95) })
     end = end + 1
   }
   if end == 0 {
     return why
   }
-  let name = prefix + cased(why.path.slice(0, end), true)
   json.Error {
-    path: name + why.path.slice(end, why.path.len()),
+    path: prefix + cased(name.decode_utf8().unwrap_or(""), true) + why.path.slice(end, why.path.len()),
     message: if why.message == "the field is missing" { "is not set" } else { without_value(why.message) },
   }
 }

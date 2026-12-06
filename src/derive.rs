@@ -683,15 +683,9 @@ fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Parses the impl of each derived trait; `method` writes the trait's method.
-fn expand(
-    type_name: &str,
-    generics: &[String],
-    derives: &[(String, Span)],
-    packages: &Packages,
-    method: impl Fn(&str, &str) -> String,
-) -> Result<Vec<Item>, CompileError> {
-    let mut items = Vec::new();
+/// Checks a `derives` clause: each trait can be derived, none twice, and
+/// `std/json` is imported for its traits.
+pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(), CompileError> {
     for (i, (name, span)) in derives.iter().enumerate() {
         if !DERIVABLE.contains(&name.as_str()) {
             return Err(CompileError::new(
@@ -720,6 +714,22 @@ fn expand(
                 ),
             ));
         }
+    }
+    Ok(())
+}
+
+/// Parses the impl of each derived trait; `method` writes the trait's method.
+fn expand(
+    type_name: &str,
+    generics: &[String],
+    derives: &[(String, Span)],
+    packages: &Packages,
+    method: impl Fn(&str, &str) -> String,
+) -> Result<Vec<Item>, CompileError> {
+    check_clause(derives, packages)?;
+    let mut items = Vec::new();
+    for (name, span) in derives {
+        let json = JSON_DERIVES.contains(&name.as_str());
         let ty = if generics.is_empty() {
             type_name.to_string()
         } else {

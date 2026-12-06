@@ -395,6 +395,61 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
 - *(later)* Trait objects; supertraits; associated types; `Hash`.
 
+**Derived structs** *(implemented)*. A struct can be declared as some of the fields of
+another: the row a table gives, the one an `insert` takes, the few a list shows, a change
+that may leave any of them out.
+
+```
+struct User derives Json {
+  id: Int
+  email: PII[String]
+  plan: String
+  created_at: String
+}
+
+struct NewUser = User omit(id, created_at) derives Json   // email, plan
+struct UserCard = User pick(id, plan) derives Json        // id, plan
+struct UserPatch = User omit(id) partial derives FromJson // each field an Option
+
+let card = UserCard.from(user)                            // narrows a User
+```
+
+- It is `struct Name[T] = Source[Args] rule derives ...`, where the rule is `omit(f, ...)`
+  (every field but these), `pick(f, ...)` (only these) or `partial`, and `partial` may
+  follow either of the others (`omit(id) partial`). `omit`, `pick` and `partial` mean this
+  only there: elsewhere they are names.
+- It is a struct like any other, with a name of its own: Ayu stays nominal (a `NewUser` is
+  not a `User`, and no function takes "any struct with an `email`"). The compiler writes
+  its fields for it, in the source's order, with the source's types and its type
+  arguments put in (`struct Page[T] = Paged[T] pick(items, total)`). `partial` makes each
+  field an `Option`; one that is an `Option` already stays as it is, not
+  `Option[Option[T]]`.
+- What a field says of itself is copied with it: its `@json(...)`, `private`, and a type
+  such as `PII[String]` or `Secret[String]`. A `@json` on a field of a struct that does not
+  derive `Json` means nothing there, and is not an error. What the source says of itself
+  is not copied: its `derives`, its `@json(...)` and its modifiers (`opaque`, `linear`).
+  A derived struct says its own, as a struct does, and nothing is implied (§2).
+- `Name.from(source)` makes one from a value of the source, taking the fields it keeps
+  (and, for `partial`, putting each in `Some`). The source's methods are not copied, and
+  there is no way back but a struct literal: a `User` from a `NewUser` needs the fields
+  the `NewUser` does not have.
+- A derived struct may be the source of another, declared before or after it.
+- It may be `pub`. A struct of another package can be a source only if it is `pub` and
+  not `opaque`, and only for the fields that package lets others see: keeping a `private`
+  field, by `pick` or by an `omit` that leaves it in, is an error. Within a package a
+  derived struct keeps `private` on the fields it copies.
+- Errors: a source that is not a struct (an enum, a built-in type, an unknown name), a
+  field the source does not have, one named twice, a rule that keeps no field, the wrong
+  number of type arguments, and a struct derived from itself, through others or not.
+- `std/db` reads rows into a derived struct as into any other (`pool.rows` with a `pick`
+  struct that `derives FromJson`), and `ayu check --db` compares its fields with the
+  statement's columns.
+- How: the parser keeps the source and the rule (and checks the `derives` clause). Once
+  every package is loaded, the fields are copied, as another package names their types,
+  and then `from` and the `derives` impls are written from them, as for a struct written
+  out; the type checker sees an ordinary struct.
+- *(not yet)* Spreading a value into a struct literal (`User { id: 1, ..new_user }`).
+
 **Attributes** *(implemented)*. An attribute says something about the declaration that
 follows it, for the compiler or for a derive to read:
 
@@ -2761,7 +2816,8 @@ Implemented (`src/package.rs`):
     own functions make them. So holding an `Admin` proves the check that made it ran,
     and a handle scoped to one tenant can only come from the code that checks it.
   - `private name: T` before a field: other packages cannot read that field, nor build
-    the struct (they could not give the field), but read the others.
+    the struct (they could not give the field), but read the others. Nor can they derive
+    a struct that keeps it, or any struct from an opaque one (§4, derived structs).
   - `opaque` comes after `pub` and before `linear` (`pub opaque linear struct Tx`).
     Within a package everything is visible. On an opaque struct `private` is an error, as
     every field is hidden already.
@@ -4293,7 +4349,8 @@ features").
   do it.
 - `complexity` contracts and `change` blocks in the source: see above.
 - A general `attempt` with rollback: values are immutable, so pure state already rolls
-  back. Incremental computation as a language feature, row polymorphism, and proving
+  back. Incremental computation as a language feature, row polymorphism (derived
+  structs, §4, give the narrower types it would be used for, by name), and proving
   progress or liveness (finite exploration cannot show properties of infinite runs):
   not now.
 - Images and manifests from the compiler (`ayu build --image`, Kubernetes manifests

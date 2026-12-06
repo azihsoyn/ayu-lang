@@ -6,8 +6,8 @@
 // - `prepare`: the program as the type checker sees it, with the prelude's
 //   items added and its tests checked for duplicate names (`prelude.ayu`);
 // - `declare`: the declarations of the program and the packages it imports
-//   (`package.ayu`): types, constructors, signatures, traits and impls
-//   (`declare.ayu`).
+//   (`package.ayu`), with its derived structs resolved (`derived.ayu`):
+//   types, constructors, signatures, traits and impls (`declare.ayu`).
 //
 // `ayu run selfhost/typeck -- prepare|declare file.ayu...`, from the
 // repository root (it reads `src/prelude.ayu`), prints for each file what
@@ -71,7 +71,10 @@ fn declarations_at(path: String, prelude: parser.Program) -> String with Fs =
 // The declarations of a program given as text, which imports nothing.
 fn declarations(src: String, prelude: parser.Program) -> String =
   match parser.parse(src) {
-    Ok(p) => declared(p, prelude),
+    Ok(p) => match resolve_derived(p.items) {
+      Ok(items) => declared(parser.Program { imports: p.imports, items: items }, prelude),
+      Err(e) => "error ${e.span.line}:${e.span.col}: ${e.message}",
+    },
     Err(e) => "error ${e.line}:${e.col}: ${e.message}",
   }
 
@@ -161,5 +164,16 @@ test "declarations of a generic trait" with Fs {
   assert_eq(
     declarations("trait Hole[P] { fn hole(self) -> P }\nfn f[H: Hole](x: H) = 1", the_prelude()),
     "error 2:9: trait 'Hole' takes 1 type argument(s), but 0 were given",
+  )
+}
+
+test "declarations of derived structs" with Fs {
+  let d = declarations("struct U { id: Int, note: Option[String] }\nstruct N = U omit(id) partial derives Eq", the_prelude())
+  assert(d.contains("\nadt 9 N[] struct note: Option[String]\n"))
+  assert(d.contains("\nfn 0 N.from[](U) -> N with [] bounds \n"))
+  assert(d.contains("\nimpl Eq N 2:39"))
+  assert_eq(
+    declarations("struct A = B pick(x)\nstruct B = A pick(x)", the_prelude()),
+    "error 1:1: 'A' is derived from itself: A = B = A",
   )
 }

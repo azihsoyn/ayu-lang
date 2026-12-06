@@ -140,7 +140,7 @@ pub fn load(path: String) -> Result[parser.Program, LoadError] with Fs {
   }
   let l = Loader { root: project_root(dir), done: Map.new(), stack: Nil, items: Array.new() }
   let loaded = package(l, "", read_all(files, no_span())?)?
-  Ok(parser.Program { imports: Nil, items: loaded.items.to_list() })
+  Ok(parser.Program { imports: Nil, items: resolve_derived(loaded.items.to_list())? })
 }
 
 // Loads the package `path` (empty for the main package) from `sources`,
@@ -246,6 +246,7 @@ fn qualify(it: parser.Item, path: String) -> parser.Item {
       derives: s.derives,
       fields: s.fields,
       attrs: s.attrs,
+      derivation: s.derivation,
       span: s.span,
     }),
     parser.EnumItem(e) => parser.EnumItem(parser.EnumDecl {

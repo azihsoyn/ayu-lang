@@ -342,7 +342,11 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
     }
     let (it, j) = item(c, i)?
     let derived = match it {
-      StructItem(d) => derive_struct(d, c.packages)?,
+      // A derived struct's fields are not known yet (`selfhost/typeck/derived.ayu`).
+      StructItem(d) => match d.derivation {
+        None => derive_struct(d, c.packages)?,
+        Some(_) => Nil,
+      },
       EnumItem(d) => derive_enum(d, c.packages)?,
       _ => Nil,
     }
@@ -1069,6 +1073,9 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
   let s = span(c, i)
   let (name, k0) = upper(c, i + 1, "a struct name")?
   let (generics, k1) = type_params(c, k0)?
+  if punct(c, k1, "=") {
+    return derived_struct(c, k1 + 1, name, public, generics, attrs, s)
+  }
   let (derived, k2) = derives(c, k1)?
   let place = PType(name, derives_json(derived))
   check_places(attrs, place)?
@@ -1098,9 +1105,93 @@ fn struct_decl(c: Cx, i: Int, public: Bool, attrs: List[Attribute]) -> Result[(S
     derives: derived,
     fields: fields.to_list(),
     attrs: attrs,
+    derivation: None,
     span: s,
   }
   Ok((d, j + 1))
+}
+
+// `struct NewUser = User omit(id) derives Json`, after the `=`: a struct
+// whose fields `selfhost/typeck/derived.ayu` copies from another once every
+// package is loaded. Its `derives` clause is checked here, and expanded then.
+fn derived_struct(c: Cx, i: Int, name: String, public: Bool, generics: List[String], attrs: List[Attribute], s: Span) -> Result[(StructDecl, Int), ParseError] {
+  let (prefix, j0) = match package_prefix(c, i) {
+    Some((path, k)) => ("${path}.", k),
+    None => ("", i),
+  }
+  let source_span = span(c, j0)
+  let (source, j1) = upper(c, j0, "the struct to derive from")?
+  var j = j1
+  var args: Array[TypeExpr] = Array.new()
+  if punct(c, j, "[") {
+    j = j + 1
+    while true {
+      let (t, k) = ty(c, j)?
+      args = args.push(t)
+      j = k
+      if punct(c, j, ",") {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+    j = expect(c, j, "]", "']'")?
+  }
+  var selection = SelectAll
+  if word(c, j, "omit") || word(c, j, "pick") {
+    let omit = word(c, j, "omit")
+    j = expect(c, j + 1, "(", "'('")?
+    var names: Array[Name] = Array.new()
+    var seen: Map[String, Bool] = Map.new()
+    while true {
+      let at = span(c, j)
+      let (field, k) = lower(c, j, "a field name")?
+      if seen.contains(field) {
+        return fail(at, "'${field}' is named twice")
+      }
+      seen = seen.insert(field, true)
+      names = names.push(Name { text: field, span: at })
+      j = k
+      if punct(c, j, ",") {
+        j = j + 1
+      } else {
+        break
+      }
+    }
+    j = expect(c, j, ")", "')'")?
+    selection = if omit { SelectOmit(names.to_list()) } else { SelectPick(names.to_list()) }
+  } else if !word(c, j, "partial") {
+    return unexpected(c, j, "`omit(...)`, `pick(...)` or `partial`")
+  }
+  let partial = word(c, j, "partial")
+  if partial {
+    j = j + 1
+  }
+  let (derived, k) = derives(c, j)?
+  if !semi(c, k) && !at_eof(c, k) {
+    let what = if derived.len() > 0 {
+      "a new line"
+    } else if partial {
+      "`derives` or a new line"
+    } else {
+      "`partial`, `derives` or a new line"
+    }
+    return unexpected(c, k, what)
+  }
+  check_places(attrs, PType(name, derives_json(derived)))?
+  check_clause(derived, c.packages)?
+  let d = StructDecl {
+    name: name,
+    public: public,
+    package: "",
+    generics: generics,
+    derives: derived,
+    fields: Nil,
+    attrs: attrs,
+    derivation: Some(Derivation { source: TNamed(prefix + source, args.to_list(), source_span), selection: selection, partial: partial }),
+    span: s,
+  }
+  Ok((d, k))
 }
 
 // `enum Name[T] derives Eq { A, B(Type, name: Type), ... }`, at `enum`.
@@ -1271,7 +1362,7 @@ fn impl_decl(c: Cx, i: Int) -> Result[(List[Item], Int), ParseError] {
   Ok((items.to_list(), j + 1))
 }
 
-fn type_span(t: TypeExpr) -> Span = match t {
+pub fn type_span(t: TypeExpr) -> Span = match t {
   TNamed(_, _, s) => s,
   TUnit(s) => s,
   TFn(_, _, _, s) => s,

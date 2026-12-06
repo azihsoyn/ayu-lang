@@ -18,6 +18,9 @@ It is a declarative extension: a TextMate grammar and a language configuration, 
 - Keywords: control flow (`if`, `match`, `for`, ...), concurrency (`spawn`, `school`,
   `select`), contracts (`requires`, `ensures`, `invariant`, `decreases`, `where`), declarations
   (`fn`, `let`, `struct`, `trait`, `impl`, ...).
+- The rule of a derived struct (`struct NewUser = User omit(id) partial`): `omit`, `pick`
+  and `partial` are keywords only after the struct they derive from, so a variable of
+  one of those names stays a name.
 - The capability list after `with` (`fn main() with Stdio, Spawn`), in its own scope
   (`entity.other.inherited-class.capability.ayu`), so a theme can make capabilities stand out.
 - Typed holes (`?name`), in `variable.other.hole.ayu`.

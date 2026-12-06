@@ -1,0 +1,402 @@
+// `struct NewUser = User omit(id) derives Json`: structs whose fields are
+// copied from another struct, as `src/derived.rs` resolves them.
+//
+// The parser cannot copy the fields, as the source may be in another file or
+// package. Once every package is loaded, `resolve_derived` turns each derived
+// struct into an ordinary one: it copies the fields the rule keeps, in the
+// source's order, with the source's type arguments put in and, for
+// `partial`, each type made an `Option`. Then it writes what the struct asks
+// for: `NewUser.from(source)`, which narrows a `User`, and the impls of its
+// own `derives` clause.
+
+import "parser"
+
+struct Resolver {
+  items: Array[parser.Item]
+  // Each struct and enum, by its name: the item's index.
+  types: Map[String, Int]
+  // The names of the program's own capabilities.
+  capabilities: Map[String, Bool]
+  // What each derived struct's item is followed by: its `from` and its
+  // derived impls.
+  written: Map[Int, List[parser.Item]]
+}
+
+// Resolves every derived struct of a loaded program, whose items packages
+// have qualified already.
+pub fn resolve_derived(items: List[parser.Item]) -> Result[List[parser.Item], LoadError] {
+  if items.filter(fn(it: parser.Item) -> Bool { derivation_of(it) != None }).len() == 0 {
+    return Ok(items)
+  }
+  var types: Map[String, Int] = Map.new()
+  var capabilities: Map[String, Bool] = Map.new()
+  var k = 0
+  for it in items {
+    let named = match it {
+      parser.StructItem(s) => s.name,
+      parser.EnumItem(e) => e.name,
+      _ => "",
+    }
+    if named != "" && !types.contains(named) {
+      types = types.insert(named, k)
+    }
+    match it {
+      parser.CapabilityItem(c) => capabilities = capabilities.insert(c.name, true),
+      _ => {},
+    }
+    k = k + 1
+  }
+  var r = Resolver { items: items.to_array(), types: types, capabilities: capabilities, written: Map.new() }
+  var i = 0
+  while i < r.items.len() {
+    r = resolve_one(r, i, Nil)?
+    i = i + 1
+  }
+  var out: Array[parser.Item] = Array.new()
+  var j = 0
+  for it in r.items {
+    out = out.push(it)
+    for w in r.written.get_or(j, Nil) {
+      out = out.push(w)
+    }
+    j = j + 1
+  }
+  Ok(out.to_list())
+}
+
+// What a derived struct is derived from (`Some(0)` for one); `None` for
+// any other item.
+fn derivation_of(it: parser.Item) -> Option[Int] = match it {
+  parser.StructItem(s) => match s.derivation {
+    Some(_) => Some(0),
+    None => None,
+  },
+  _ => None,
+}
+
+fn is_derived(r: Resolver, k: Int) -> Bool = derivation_of(r.items.at(k)) != None
+
+fn struct_at(r: Resolver, k: Int) -> parser.StructDecl = match r.items.at(k) {
+  parser.StructItem(s) => s,
+  _ => parser.StructDecl { name: "", public: false, package: "", generics: Nil, derives: Nil, fields: Nil, attrs: Nil, derivation: None, span: no_span() },
+}
+
+// The name a package's item has in its own source: `Item` for `path.Item`.
+fn own_name(name: String, package: String) -> String =
+  if package == "" {
+    name
+  } else {
+    name.slice(package.to_bytes().len() + 1, name.to_bytes().len())
+  }
+
+fn has_attr(attrs: List[parser.Attribute], name: String) -> Bool =
+  attrs.filter(fn(a: parser.Attribute) -> Bool { a.name == name }).len() > 0
+
+fn named_in(names: List[parser.Name], n: String) -> Bool =
+  names.filter(fn(x: parser.Name) -> Bool { x.text == n }).len() > 0
+
+fn derive_fail[T](s: parser.Span, message: String) -> Result[T, LoadError] = Err(LoadError { span: s, message: message })
+
+// Resolves item `k`, if it is a derived struct, after the struct it is
+// derived from. `chain` holds the derived structs being resolved, to find a
+// cycle.
+fn resolve_one(r: Resolver, k: Int, chain: List[Int]) -> Result[Resolver, LoadError] {
+  let s = struct_at(r, k)
+  let d = match s.derivation {
+    Some(d) => d,
+    None => return Ok(r),
+  }
+  let (source, args, source_span) = match d.source {
+    parser.TNamed(n, a, sp) => (n, a, sp),
+    _ => return Ok(r),
+  }
+  let from = match find(r.types, s.package, source) {
+    Some(f) => f,
+    None => {
+      let parts = source.split(".")
+      let why = if parts.len() > 1 {
+        let item = parts.get(parts.len() - 1).unwrap_or("")
+        let path = source.slice(0, source.to_bytes().len() - item.to_bytes().len() - 1)
+        if r.types.contains("${path}:${item}") {
+          " ('${item}' is not `pub` in the package ${parser.quote(path)})"
+        } else {
+          ""
+        }
+      } else {
+        ""
+      }
+      return derive_fail(source_span, "'${source}' is not a struct of this program or of a package it imports, so '${own_name(s.name, s.package)}' cannot be derived from it${why}")
+    },
+  }
+  match r.items.at(from) {
+    parser.StructItem(_) => {},
+    _ => return derive_fail(source_span, "'${source}' is an enum: a struct is derived only from a struct"),
+  }
+  var now = r
+  if is_derived(now, from) {
+    let longer = chain.append(k)
+    var at = -1
+    var n = 0
+    for c in longer {
+      if c == from && at < 0 {
+        at = n
+      }
+      n = n + 1
+    }
+    if at >= 0 {
+      var names: Array[String] = Array.new()
+      var m = 0
+      for c in longer {
+        if m >= at {
+          names = names.push(struct_at(now, c).name)
+        }
+        m = m + 1
+      }
+      let first = struct_at(now, from)
+      return derive_fail(first.span, "'${first.name}' is derived from itself: ${names.push(first.name).to_list().join(" = ")}")
+    }
+    now = resolve_one(now, from, longer)?
+  }
+  let src = struct_at(now, from)
+  let own = own_name(s.name, s.package)
+  if src.generics.len() != args.len() {
+    return derive_fail(source_span, "type '${source}' takes ${src.generics.len()} type argument(s), but ${args.len()} were given")
+  }
+  let foreign = src.package != s.package
+  if foreign && has_attr(src.attrs, " opaque") {
+    return derive_fail(source_span, "'${source}' is opaque: its fields are hidden outside its package ${parser.quote(src.package)}, so no struct can be derived from it there")
+  }
+  let named = match d.selection {
+    parser.SelectAll => Nil,
+    parser.SelectOmit(names) => names,
+    parser.SelectPick(names) => names,
+  }
+  let have = src.fields.fold(Map.new(), fn(m: Map[String, Bool], f: parser.Field) -> Map[String, Bool] { m.insert(f.name, true) })
+  for x in named {
+    if !have.contains(x.text) {
+      return derive_fail(x.span, "'${source}' has no field '${x.text}'")
+    }
+  }
+  let kept = src.fields.filter(fn(f: parser.Field) -> Bool {
+    match d.selection {
+      parser.SelectAll => true,
+      parser.SelectOmit(names) => !named_in(names, f.name),
+      parser.SelectPick(names) => named_in(names, f.name),
+    }
+  })
+  if kept.len() == 0 {
+    return derive_fail(s.span, "'${own}' would have no fields: a derived struct keeps at least one field of '${source}'")
+  }
+  if foreign {
+    match kept.find(fn(f: parser.Field) -> Bool { has_attr(f.attrs, " private") }) {
+      Some(f) => {
+        let hidden = "a private field of '${source}', hidden outside its package ${parser.quote(src.package)}"
+        return match d.selection {
+          parser.SelectPick(names) => {
+            let at = match names.find(fn(x: parser.Name) -> Bool { x.text == f.name }) {
+              Some(x) => x.span,
+              None => s.span,
+            }
+            derive_fail(at, "'${f.name}' is ${hidden}")
+          },
+          _ => derive_fail(s.span, "'${own}' would keep '${f.name}', ${hidden}; leave it out with `omit(${f.name})`"),
+        }
+      },
+      None => {},
+    }
+  }
+  // Which fields `partial` made an `Option`.
+  var wrapped: Array[Bool] = Array.new()
+  var fields: Array[parser.Field] = Array.new()
+  for f in kept {
+    let written = if foreign {
+      qualified(now, f.ty, src.package, src.generics)
+    } else {
+      f.ty
+    }
+    let t = substitute(written, src.generics, args)
+    let wrap = d.partial && !is_option(t)
+    wrapped = wrapped.push(wrap)
+    let ty = if wrap {
+      parser.TNamed("Option", [t], parser.type_span(t))
+    } else {
+      t
+    }
+    fields = fields.push(parser.Field { name: f.name, ty: ty, attrs: f.attrs, span: f.span })
+  }
+  let done = parser.StructDecl {
+    name: s.name,
+    public: s.public,
+    package: s.package,
+    generics: s.generics,
+    derives: s.derives,
+    fields: fields.to_list(),
+    attrs: s.attrs,
+    derivation: None,
+    span: s.span,
+  }
+  let local = parser.StructDecl {
+    name: own,
+    public: done.public,
+    package: done.package,
+    generics: done.generics,
+    derives: done.derives,
+    fields: done.fields,
+    attrs: done.attrs,
+    derivation: None,
+    span: done.span,
+  }
+  let narrow = match narrowing(local, d.source, wrapped.to_list()) {
+    Ok(items) => items,
+    Err(e) => return derive_fail(parser.Span { line: e.line, col: e.col }, e.message),
+  }
+  let impls = match parser.derive_struct(local, Map.new().insert("json", "std/json")) {
+    Ok(items) => items,
+    Err(e) => return derive_fail(parser.Span { line: e.line, col: e.col }, e.message),
+  }
+  var all = concat_items(narrow, impls)
+  if s.package != "" {
+    all = all.map(fn(it: parser.Item) -> parser.Item { qualify(it, s.package) })
+  }
+  Ok(Resolver {
+    items: now.items.set(k, parser.StructItem(done)),
+    types: now.types,
+    capabilities: now.capabilities,
+    written: now.written.insert(k, all),
+  })
+}
+
+fn concat_items(xs: List[parser.Item], ys: List[parser.Item]) -> List[parser.Item] =
+  ys.fold(xs.to_array(), fn(acc: Array[parser.Item], y: parser.Item) -> Array[parser.Item] { acc.push(y) }).to_list()
+
+// Whether a type is written `Option[...]`.
+fn is_option(t: parser.TypeExpr) -> Bool = match t {
+  parser.TNamed(n, _, _) => n == "Option",
+  _ => false,
+}
+
+// A name written in package `pkg`, as another package names the same item:
+// `Token` is `pkg.Token` (or `pkg:Token`, for one that is not `pub`).
+fn qualified_name(n: String, pkg: String, known: fn(String) -> Bool) -> String {
+  if n.contains(".") {
+    return n
+  }
+  if known("${pkg}.${n}") {
+    "${pkg}.${n}"
+  } else if known("${pkg}:${n}") {
+    "${pkg}:${n}"
+  } else {
+    n
+  }
+}
+
+// A field's type, written in the package `pkg`, as another package names
+// the same type. The source's type parameters `params` stay as they are.
+fn qualified(r: Resolver, t: parser.TypeExpr, pkg: String, params: List[String]) -> parser.TypeExpr = match t {
+  parser.TNamed(n, args, sp) => {
+    let name = if args.len() == 0 && params.filter(fn(p: String) -> Bool { p == n }).len() > 0 {
+      n
+    } else {
+      qualified_name(n, pkg, fn(q: String) -> Bool { r.types.contains(q) })
+    }
+    parser.TNamed(name, args.map(fn(a: parser.TypeExpr) -> parser.TypeExpr { qualified(r, a, pkg, params) }), sp)
+  },
+  parser.TUnit(sp) => parser.TUnit(sp),
+  parser.TFn(ps, ret, effects, sp) => parser.TFn(
+    ps.map(fn(p: parser.TypeExpr) -> parser.TypeExpr { qualified(r, p, pkg, params) }),
+    match ret {
+      Some(x) => Some(qualified(r, x, pkg, params)),
+      None => None,
+    },
+    effects.map(fn(e: parser.Name) -> parser.Name {
+      parser.Name { text: qualified_name(e.text, pkg, fn(q: String) -> Bool { r.capabilities.contains(q) }), span: e.span }
+    }),
+    sp,
+  ),
+}
+
+// `t` with each of the type parameters `params` replaced by its argument.
+fn substitute(t: parser.TypeExpr, params: List[String], args: List[parser.TypeExpr]) -> parser.TypeExpr = match t {
+  parser.TNamed(n, a, sp) => {
+    var at = -1
+    var k = 0
+    for p in params {
+      if p == n && at < 0 {
+        at = k
+      }
+      k = k + 1
+    }
+    if a.len() == 0 && at >= 0 {
+      match args.get(at) {
+        Some(x) => x,
+        None => t,
+      }
+    } else {
+      parser.TNamed(n, a.map(fn(x: parser.TypeExpr) -> parser.TypeExpr { substitute(x, params, args) }), sp)
+    }
+  },
+  parser.TUnit(sp) => parser.TUnit(sp),
+  parser.TFn(ps, ret, effects, sp) => parser.TFn(
+    ps.map(fn(p: parser.TypeExpr) -> parser.TypeExpr { substitute(p, params, args) }),
+    match ret {
+      Some(x) => Some(substitute(x, params, args)),
+      None => None,
+    },
+    effects,
+    sp,
+  ),
+}
+
+// `impl NewUser { fn from(source: User) -> NewUser = NewUser { ... } }`:
+// copies the fields `s` keeps from a value of the struct it is derived from,
+// `source`, in `Some` where `wrapped` says `partial` made the field an
+// `Option`. Every span is the struct's.
+fn narrowing(s: parser.StructDecl, source: parser.TypeExpr, wrapped: List[Bool]) -> Result[List[parser.Item], parser.ParseError] {
+  let (params, t) = if s.generics.len() == 0 {
+    ("", s.name)
+  } else {
+    let g = s.generics.join(", ")
+    ("[${g}]", "${s.name}[${g}]")
+  }
+  let values = s.fields.zip(wrapped).map(fn(p: (parser.Field, Bool)) -> String {
+    let (f, wrap) = p
+    if wrap {
+      "${f.name}: Some(source.${f.name})"
+    } else {
+      "${f.name}: source.${f.name}"
+    }
+  })
+  let src = "impl${params} ${t} {\n  fn from(source: Self) -> Self = ${s.name} { ${values.join(", ")} }\n}\n"
+  let items = parser.parse_at(src, s.span)?
+  Ok(items.map(fn(it: parser.Item) -> parser.Item {
+    match it {
+      parser.FnItem(f) => parser.FnItem(with_source(f, source)),
+      other => other,
+    }
+  }))
+}
+
+// `f` with its first parameter of the type `source`.
+fn with_source(f: parser.FnDecl, source: parser.TypeExpr) -> parser.FnDecl {
+  let params = match f.params {
+    Cons(p, rest) => Cons(parser.Param { name: p.name, ty: source, span: p.span }, rest),
+    Nil => Nil,
+  }
+  parser.FnDecl {
+    name: f.name,
+    generics: f.generics,
+    bounds: f.bounds,
+    owner: f.owner,
+    effect_params: f.effect_params,
+    public: f.public,
+    package: f.package,
+    params: params,
+    ret: f.ret,
+    effects: f.effects,
+    contracts: f.contracts,
+    test: f.test,
+    attrs: f.attrs,
+    body: f.body,
+    span: f.span,
+  }
+}

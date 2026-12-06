@@ -277,8 +277,16 @@ fn dump_item(item: &Item) -> String {
                     list(&f.attrs, dump_attr)
                 )
             });
+            let derivation = opt(d.derivation.as_ref(), |x| {
+                let rule = match &x.selection {
+                    Selection::All => "all".to_string(),
+                    Selection::Omit(names) => format!("(omit {})", list(names, name)),
+                    Selection::Pick(names) => format!("(pick {})", list(names, name)),
+                };
+                format!("(from {} {rule} {})", dump_ty(&x.source), x.partial)
+            });
             format!(
-                "(struct{} {} {} {} {} {fields} {})",
+                "(struct{} {} {} {} {} {fields} {} {derivation})",
                 at(d.span),
                 d.name,
                 d.public,
@@ -762,6 +770,29 @@ fn parser_agrees_on_edge_cases() {
         "enum E { A(Int }",
         "enum E { A(x Int) }",
         "struct P derives Show { q: String }\nenum Q derives Show { A(Int, String) }",
+        // derived structs
+        "import \"lib\"\nstruct A = B omit(x, y) derives Eq, Show\npub struct C[T] = lib.D[T, List[Int]] pick(a) partial\nstruct E = F partial;\nstruct G = H pick(z) partial derives Ord",
+        "import \"std/json\"\n@json(strict)\npub opaque linear struct A = B omit(id) derives Json",
+        "fn f(omit: Int, pick: Int, partial: Int) = omit + pick + partial",
+        "struct A = B",
+        "struct A = B\nfn f() = 1",
+        "struct A = B omit()",
+        "struct A = B omit x",
+        "struct A = B omit(x, y, x)",
+        "struct A = B pick(x) omit(y)",
+        "struct A = B partial partial",
+        "struct A = B partial omit(x)",
+        "struct A = B pick(x) derives Eq x",
+        "struct A = B pick(x) { y: Int }",
+        "struct A = b pick(x)",
+        "struct A = B[Int pick(x)",
+        "struct A = B[] pick(x)",
+        "struct A[T] = pick(x)",
+        "struct A = B pick(x) derives Hash",
+        "struct A = B pick(x) derives Eq, Eq",
+        "struct A = B pick(x) derives Json",
+        "@json(strict) struct A = B pick(x)",
+        "@allow(x) struct A = B pick(x)",
         // traits and impls
         "pub trait Show {\n  fn to_string(self) -> String\n  fn show(self) -> String = self.to_string()\n  fn make(x: Int) -> Self; fn both(self, other: Self) -> Bool { true }\n}\ntrait Empty {}",
         "trait Show { fn f[T](self) -> T }",
@@ -1062,6 +1093,28 @@ fn declarations_agree_on_edge_cases() {
         "impl Int { fn to_string(self) -> String = \"\" }",
         "struct P[T] {}\nimpl[T: Show] Show for P[T] { fn to_string(self) -> String = \"\" }\nimpl[T] P[T] { fn new() -> P[T] = P {} }",
         "struct P derives Eq, Ord, Show { x: Int }\nenum E[T] derives Eq, Show { A, B(T) }",
+        // derived structs
+        "struct U derives Show { id: Int, private name: String, note: Option[String] }\nstruct N = U omit(id) derives Eq, Show\nstruct P = U partial\nstruct Q = N pick(note, name) partial derives Show",
+        "struct Pg[T] { items: List[T], total: Int, c: fn(T) -> T with Stdio }\nstruct P2[T] = Pg[T] pick(items, total) derives Eq\nstruct P3 = Pg[Option[Int]] omit(total) partial\nstruct P4[A, B] = Pg[(A, B)] partial",
+        "struct A = B pick(x) derives Show\nstruct B = C omit(y)\nstruct C { x: Int, y: Int }",
+        "import \"std/json\"\n@json(names: \"camelCase\")\nstruct U derives Json { user_id: Int, @json(name: \"e\") e_mail: String }\nstruct N = U omit(user_id) derives Json\n@json(strict) struct M = U pick(e_mail) derives FromJson",
+        "struct A = B pick(x)",
+        "enum E { X }\nstruct A = E pick(x)",
+        "struct A = Int pick(x)",
+        "struct A = List[Int] partial",
+        "struct U { a: Int }\nstruct A = U pick(b)",
+        "struct U { a: Int }\nstruct A = U omit(a, b)",
+        "struct U { a: Int }\nstruct A = U omit(a)",
+        "struct E {}\nstruct A = E partial",
+        "struct U[T] { a: T }\nstruct A = U pick(a)",
+        "struct U { a: Int }\nstruct A = U[Int] pick(a)",
+        "struct A = A pick(x)",
+        "struct A = B pick(x)\nstruct B = A pick(x)",
+        "struct A = B pick(x)\nstruct B = C pick(x)\nstruct C = B pick(x)",
+        "struct U { a: Int }\nstruct A = U pick(a)\nstruct A { b: Int }",
+        "struct U { a: Nope }\nstruct A = U pick(a)",
+        "struct U { a: Int }\nstruct A = U pick(a)\nimpl A { fn from(x: Int) -> A = A { a: x } }",
+        "struct U { s: Secret[String] }\nstruct A = U partial derives Show",
         "struct P {}\nimpl Eq for P { fn eq(self, other: P) -> Bool = true }\nimpl Ord for P { fn compare(self, other: P) -> Int = 0 }",
         // capabilities of the program's own
         "pub capability AllTenants\ncapability Audit\nfn f(g: fn() with Audit) with AllTenants, Audit, Stdio = g()",
@@ -1119,6 +1172,12 @@ fn declarations_agree_with_packages() {
         "pub enum Kind { Round, Square(Point) }\nfn helper(s: Secret) -> Int = s.s\nimpl Point { fn sum(self) -> Int = self.x + self.y }\n",
     );
     write("util/util.ayu", "pub fn twice(x: Int) -> Int = x * 2\n");
+    // derived structs: private fields, an opaque struct, a private type in a
+    // public field, and derived structs of the package's own
+    write(
+        "acct/acct.ayu",
+        "pub enum Plan { Free, Pro }\nstruct Token { t: Int }\npub struct Account derives Show { id: Int, plan: Plan, private hash: String, token: Token, f: fn() with Audit }\npub capability Audit\npub opaque struct Admin { id: Int }\nstruct Hidden { x: Int }\npub struct View = Account omit(hash) derives Show\npub struct Mine[T] = Account pick(id, hash) partial\n",
+    );
     write("deep/inner/inner.ayu", "pub fn here() -> Int = 1\n");
     write("cyc_a/a.ayu", "import \"cyc_b\"\npub fn fa() -> Int = 1\n");
     write("cyc_b/b.ayu", "import \"cyc_a\"\npub fn fb() -> Int = 1\n");
@@ -1148,6 +1207,16 @@ fn declarations_agree_with_packages() {
         "import \"std/json\"\nstruct Todo derives Json { title: String, done: Bool }",
         "import \"std/html\"\nfn view(n: Int) -> html.Html[Int] = html.text(\"${n}\")\nfn update(n: Int, by: Int) -> Int = n + by\npub fn main() -> html.App[Int, Int] with Dom = html.app(0, update, view)",
         "import \"util\"\nimport \"util\"\nfn twice() = 1",
+        "import \"acct\"\nenum Plan { Mine }\nstruct Token { u: Int }\nstruct Card = acct.Account pick(id, plan, token, f) derives Show\nstruct Small = acct.View pick(plan) partial\nstruct Two = acct.Mine[Int] pick(id)",
+        "import \"acct\"\nstruct C = acct.Account pick(id, hash)",
+        "import \"acct\"\nstruct C = acct.Account omit(id)",
+        "import \"acct\"\nstruct C = acct.Account partial",
+        "import \"acct\"\nstruct C = acct.Account omit(hash, nope)",
+        "import \"acct\"\nstruct C = acct.Admin pick(id)",
+        "import \"acct\"\nstruct C = acct.Hidden pick(x)",
+        "import \"acct\"\nstruct C = acct.Plan pick(x)",
+        "import \"acct\"\nstruct C = acct.Nope pick(x)",
+        "import \"acct\"\nstruct C = Account pick(id)",
     ];
     let mut files: Vec<PathBuf> = cases
         .iter()

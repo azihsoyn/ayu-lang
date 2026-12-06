@@ -105,6 +105,8 @@ pub fn parse_in(tokens: Vec<Token>, src: &str, module: &str) -> PResult<Program>
         } else {
             let item = p.item()?;
             let derived = match &item {
+                // A derived struct's fields are not known yet (`crate::derived`).
+                Item::Struct(s) if s.derivation.is_some() => Vec::new(),
                 Item::Struct(s) => crate::derive::for_struct(s, &p.packages)?,
                 Item::Enum(e) => crate::derive::for_enum(e, &p.packages)?,
                 _ => Vec::new(),
@@ -982,6 +984,9 @@ impl Parser<'_> {
         let span = self.expect(Tok::Struct, "'struct'")?;
         let (name, _) = self.upper("a struct name")?;
         let generics = self.generics()?;
+        if self.peek() == &Tok::Assign {
+            return self.derived_struct(name, generics, attrs, span);
+        }
         let derives = self.derives()?;
         let json = derives
             .iter()
@@ -1026,6 +1031,98 @@ impl Parser<'_> {
             derives,
             fields,
             attrs,
+            derivation: None,
+            span,
+        })
+    }
+
+    /// `struct NewUser = User omit(id) derives Json`, after the name and its
+    /// type parameters: a struct whose fields `crate::derived` copies from
+    /// another once every package is loaded. Its `derives` clause is
+    /// checked here, and expanded then.
+    fn derived_struct(
+        &mut self,
+        name: String,
+        generics: Vec<String>,
+        attrs: Vec<Attribute>,
+        span: Span,
+    ) -> PResult<StructDecl> {
+        self.bump();
+        let package = self.package_prefix();
+        let (mut source, source_span) = self.upper("the struct to derive from")?;
+        if let Some(path) = package {
+            source = format!("{path}.{source}");
+        }
+        let mut args = Vec::new();
+        if self.eat(&Tok::LBracket) {
+            loop {
+                args.push(self.ty()?);
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RBracket, "']'")?;
+        }
+        let word = |p: &Self, w: &str| matches!(p.peek(), Tok::Lower(x) if x == w);
+        let selection = if word(self, "omit") || word(self, "pick") {
+            let omit = word(self, "omit");
+            self.bump();
+            self.expect(Tok::LParen, "'('")?;
+            let mut names: Vec<(String, Span)> = Vec::new();
+            loop {
+                let (field, at) = self.lower("a field name")?;
+                if names.iter().any(|(n, _)| *n == field) {
+                    return Err(CompileError::new(at, format!("'{field}' is named twice")));
+                }
+                names.push((field, at));
+                if !self.eat(&Tok::Comma) {
+                    break;
+                }
+            }
+            self.expect(Tok::RParen, "')'")?;
+            if omit {
+                Selection::Omit(names)
+            } else {
+                Selection::Pick(names)
+            }
+        } else if word(self, "partial") {
+            Selection::All
+        } else {
+            return Err(self.unexpected("`omit(...)`, `pick(...)` or `partial`"));
+        };
+        let partial = word(self, "partial");
+        if partial {
+            self.bump();
+        }
+        let derives = self.derives()?;
+        if !matches!(self.peek(), Tok::Semi | Tok::Eof) {
+            let what = if !derives.is_empty() {
+                "a new line"
+            } else if partial {
+                "`derives` or a new line"
+            } else {
+                "`partial`, `derives` or a new line"
+            };
+            return Err(self.unexpected(what));
+        }
+        let json = derives
+            .iter()
+            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
+        check_places(&attrs, Place::Type(&name, json))?;
+        crate::derive::check_clause(&derives, &self.packages)?;
+        Ok(StructDecl {
+            name,
+            public: false,
+            package: String::new(),
+            generics,
+            derives,
+            fields: Vec::new(),
+            attrs,
+            derivation: Some(Derivation {
+                source: TypeExpr::Named(source, args, source_span),
+                selection,
+                partial,
+            }),
             span,
         })
     }

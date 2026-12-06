@@ -165,3 +165,11 @@ fn a_school_deadline_is_written_like_a_call() {
         "fn f() with Clock {\n  school(deadline_ms: 5) { () }\n}\n"
     );
 }
+
+#[test]
+fn formats_derived_structs() {
+    let src = "struct NewUser=User   omit( id ,created_at )derives Json\n@json(strict)\npub struct  Page[T] = Paged[ T ] pick(items,total)  partial derives Eq , Show;\nstruct Patch = lib.User partial\n";
+    let want = "struct NewUser = User omit(id, created_at) derives Json\n@json(strict)\npub struct Page[T] = Paged[T] pick(items, total) partial derives Eq, Show\nstruct Patch = lib.User partial\n";
+    assert_eq!(format(src).unwrap(), want);
+    assert_eq!(format(want).unwrap(), want);
+}

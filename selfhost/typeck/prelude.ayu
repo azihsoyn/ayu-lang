@@ -327,6 +327,7 @@ fn rename_item(item: parser.Item, to: Map[String, String]) -> parser.Item = matc
       parser.Field { name: f.name, ty: rename_ty(f.ty, to), attrs: f.attrs, span: f.span }
     }),
     attrs: d.attrs,
+    derivation: d.derivation,
     span: d.span,
   }),
   parser.EnumItem(d) => parser.EnumItem(parser.EnumDecl {

@@ -9,8 +9,9 @@
 
 import "lexer"
 
-// The impls a struct's `derives` clause asks for.
-fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
+// The impls a struct's `derives` clause asks for. (`selfhost/typeck`
+// calls it for a derived struct, once its fields are known.)
+pub fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[List[Item], ParseError] {
   let fields = d.fields.map(fn(f: Field) -> String { f.name })
   // The fields' names in the JSON, as the text of string literals.
   let keys = json_names(d.fields.map(fn(f: Field) -> (String, List[Attribute]) { (f.name, f.attrs) }), "a field", "fields", json_rule(d.attrs)?)?.map(literal)
@@ -643,15 +644,9 @@ fn json_half(both: String, of: String) -> String {
   if of == "ToJson" { both.slice(0, at) } else { both.slice(at, both.len()).trim() }
 }
 
-// Parses the impl of each derived trait; `write` writes the trait's method.
-fn derive_expand(
-  type_name: String,
-  generics: List[String],
-  derived: List[Name],
-  packages: Map[String, String],
-  write: fn(String, String) -> String,
-) -> Result[List[Item], ParseError] {
-  var items: Array[Item] = Array.new()
+// Checks a `derives` clause: each trait can be derived, none twice, and
+// `std/json` is imported for its traits.
+fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[(), ParseError] {
   var seen: Array[String] = Array.new()
   for d in derived {
     let name = d.text
@@ -667,6 +662,23 @@ fn derive_expand(
     if json && packages.values().filter(fn(path: String) -> Bool { path == "std/json" }).len() == 0 {
       return fail(d.span, "`${name}` is the trait of the standard package: to derive it, add `import \"std/json\"`")
     }
+  }
+  Ok(())
+}
+
+// Parses the impl of each derived trait; `write` writes the trait's method.
+fn derive_expand(
+  type_name: String,
+  generics: List[String],
+  derived: List[Name],
+  packages: Map[String, String],
+  write: fn(String, String) -> String,
+) -> Result[List[Item], ParseError] {
+  check_clause(derived, packages)?
+  var items: Array[Item] = Array.new()
+  for d in derived {
+    let name = d.text
+    let json = of_json(name)
     let t = if generics == Nil { type_name } else { "${type_name}[${generics.join(", ")}]" }
     // The traits to implement, and the method of each.
     let impls: List[(String, String)] = if json {
@@ -705,3 +717,19 @@ fn derive_expand(
 }
 
 fn internal(message: String, src: String) -> String = "internal error deriving: ${message} in\n${src}"
+
+// Parses `src`, items the compiler writes for a derived struct, with every
+// span at `at` (see `selfhost/typeck/derived.ayu`).
+pub fn parse_at(src: String, at: Span) -> Result[List[Item], ParseError] {
+  let ts = match lexer.lex(src) {
+    Ok(ts) => ts,
+    Err(e) => return fail(at, internal(e.message, src)),
+  }
+  let moved = ts.map(fn(t: lexer.Token) -> lexer.Token {
+    lexer.Token { tok: t.tok, line: at.line, col: at.col, start: t.start, end: t.end }
+  })
+  match parse_tokens(moved, src) {
+    Ok(p) => Ok(p.items),
+    Err(e) => fail(at, internal(e.message, src)),
+  }
+}

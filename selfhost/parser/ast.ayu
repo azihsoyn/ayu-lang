@@ -60,7 +60,32 @@ pub struct StructDecl {
   derives: List[Name]
   fields: List[Field]
   attrs: List[Attribute]
+  // For `struct NewUser = User omit(id)`: where its fields come from. The
+  // parser leaves `fields` empty; `selfhost/typeck/derived.ayu` fills them in
+  // once every package is loaded, and then sets this to `None`.
+  derivation: Option[Derivation]
   span: Span
+}
+
+// `= User omit(id, created_at) partial`: a struct whose fields are copied
+// from another struct.
+pub struct Derivation {
+  // The struct the fields come from, with its type arguments: `Paged[T]`.
+  source: TypeExpr
+  // Which of its fields are kept.
+  selection: Selection
+  // `partial`: each field kept becomes an `Option`.
+  partial: Bool
+}
+
+// Which fields of the source a derived struct keeps.
+pub enum Selection {
+  // Every field: `struct Patch = User partial`.
+  SelectAll
+  // `omit(id, created_at)`: every field but these.
+  SelectOmit(List[Name])
+  // `pick(id, plan)`: only these.
+  SelectPick(List[Name])
 }
 
 pub struct Field {

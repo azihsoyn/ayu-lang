@@ -671,3 +671,21 @@ fn redacted_variables_are_left_out_of_a_recording() {
         "{report}"
     );
 }
+
+/// `eprint` writes to standard error, and a replay writes it there again.
+#[test]
+fn standard_error_is_recorded_and_replayed() {
+    let dir = Dir::new("stderr");
+    let program = dir.write(
+        "p.ayu",
+        "pub fn main() with Stdio {\n  print(\"out\")\n  eprint(\"usage: p <file>\")\n  eprint(2)\n}\n",
+    );
+    let (ok, out, err) = dir.ayu(&["run", &program, "--record=run.ayurec"], &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "out\n");
+    assert!(err.contains("usage: p <file>\n2\n"), "{err}");
+    let (ok, out, err) = dir.ayu(&["replay", "run.ayurec"], &[]);
+    assert!(ok, "{err}");
+    assert!(out.contains("out\n") && !out.contains("usage"), "{out}");
+    assert!(err.contains("usage: p <file>\n2\n"), "{err}");
+}

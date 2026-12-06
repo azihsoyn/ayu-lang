@@ -1,0 +1,60 @@
+// Routes
+//
+// Endpoints (the lesson on a server) answer JSON. For anything else, such
+// as a page of text, a handler routes the request itself:
+// `req.route([...])` takes a list of patterns, each a method and a path,
+// and gives the first that the request matches.
+//
+// A part of a pattern that starts with `:` stands for any one part of the
+// path, and `at.param("name")` gives what it stood for. `at.pattern` is
+// the pattern that matched, so a `match` on it picks the handler; `""` if
+// none did. Then `at.unmatched()` is the answer: 404, or 405 with the
+// methods there are if only the method was wrong.
+//
+// A middleware is a function from a handler to a handler. Its capability
+// variable `e` says it adds none of its own: the handler it returns may do
+// what `next` may do, and nothing more.
+//
+// Add a pattern `"GET /hello/:name/:times"` and say hello that many times.
+
+import "std/http"
+
+fn routes(req: http.Request) -> http.Response {
+  let at = req.route(["GET /", "GET /hello/:name", "POST /echo"])
+  match at.pattern {
+    "GET /" => http.text(200, "Ayu!")
+    "GET /hello/:name" => http.text(200, "Hello, ${at.param("name")}!")
+    "POST /echo" => http.text(200, req.text().unwrap_or(""))
+    _ => at.unmatched()
+  }
+}
+
+// Adds a header to every response.
+fn powered_by[e](next: fn(http.Request) -> http.Response with e) -> fn(http.Request) -> http.Response with e =
+  fn(req: http.Request) -> http.Response with e { next(req).header("X-Powered-By", "Ayu") }
+
+fn app(req: http.Request) -> http.Response = powered_by(routes)(req)
+
+fn show(req: http.Request) with Stdio {
+  let res = app(req)
+  print("${req.method} ${req.path} -> ${res.status} ${res.text().unwrap_or("").trim()}")
+}
+
+pub fn main() with Stdio {
+  show(http.request("GET", "/"))
+  show(http.request("GET", "/hello/ayu"))
+  show(http.request("POST", "/echo").with_body("upstream"))
+  show(http.request("GET", "/nowhere"))
+  show(http.request("DELETE", "/hello/ayu"))
+}
+
+test "a path parameter" {
+  assert_eq(app(http.request("GET", "/hello/fish")).text(), Some("Hello, fish!"))
+}
+
+test "what matches no pattern" {
+  assert_eq(app(http.request("GET", "/hello")).status, 404)
+  let wrong = app(http.request("PUT", "/"))
+  assert_eq(wrong.status, 405)
+  assert(wrong.headers.contains(("Allow", "GET")))
+}

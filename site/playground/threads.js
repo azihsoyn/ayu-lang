@@ -199,14 +199,14 @@ export function hasThreads(module) {
  * thrown as an `AyuFailure`.
  */
 export async function runScheduled(wasm, options = {}) {
-  const { entry = "main", seed = 1, print = console.log } = options;
+  const { entry = "main", seed = 1, print = console.log, eprint = console.error } = options;
   if (!canRunThreads) {
     throw new Error("this browser cannot run a program with threads");
   }
   const module = wasm instanceof WebAssembly.Module ? wasm : new WebAssembly.Module(wasm);
   const memory = new WebAssembly.Memory({ initial: 1, maximum: MAX_PAGES, shared: true });
   const sched = new Sched(seed);
-  const host = hostImports(print);
+  const host = hostImports(print, null, eprint);
   host.memory = memory;
   /** The failure that ended the run, if a task trapped. */
   let fatal = null;

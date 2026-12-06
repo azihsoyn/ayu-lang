@@ -36,9 +36,9 @@ const NO_THREADS =
 async function call(wasm, entry, print, seed) {
   try {
     if (seed === undefined) {
-      await run(wasm, { entry, print });
+      await run(wasm, { entry, print, eprint: print });
     } else {
-      await runScheduled(wasm, { entry, seed, print });
+      await runScheduled(wasm, { entry, seed, print, eprint: print });
     }
     return { status: "ok" };
   } catch (e) {
@@ -57,7 +57,7 @@ export function stopped(e) {
 /**
  * Compiles `source` with `compile` (see compiler.js) and runs `main`
  * (`mode` "run") or every `test` block (`mode` "test"). `print` gets each
- * line of output.
+ * line of output, standard error's (`eprint`) included.
  */
 export async function play(compile, source, mode, print) {
   const tests = mode === "test";
@@ -75,7 +75,7 @@ export async function play(compile, source, mode, print) {
   if (!tests) {
     if (WebAssembly.Module.exports(module).some((e) => e.name === "ayu_dispatch")) {
       try {
-        return { status: "ok", app: await start(wasm, null, { print }) };
+        return { status: "ok", app: await start(wasm, null, { print, eprint: print }) };
       } catch (e) {
         return stopped(e);
       }

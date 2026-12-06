@@ -163,7 +163,10 @@ fn declarations_put_the_star_before_labelled_parameters() {
         compile_err("fn f(*, (a, b): (Int, Int)) = a")
             .contains("a labelled parameter is a name, its label")
     );
-    assert!(compile_err("pub fn main() = fn(*, a: Int) { a }").contains("expected"));
+    assert!(
+        compile_err("pub fn main() = fn(*, a: Int) { a }")
+            .contains("a lambda has no labelled parameters")
+    );
 }
 
 #[test]

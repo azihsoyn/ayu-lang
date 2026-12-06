@@ -1989,6 +1989,9 @@ fn lambda(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   var patterns: Array[(String, Pattern)] = Array.new()
   while !punct(c, j, ")") {
     let ps = span(c, j)
+    if punct(c, j, "*") {
+      return fail(ps, "a lambda has no labelled parameters: `*` is for declared functions, and a closure is called by position")
+    }
     let (name, k) = if at_param_pattern(c, j) {
       let (pat, k1) = pattern(c, j)?
       let n = param_name(params.len())
@@ -2018,8 +2021,15 @@ fn lambda(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
     ret = Some(r)
     j = k
   }
+  // `with A, B`, as a function declaration writes it.
+  var effects: Array[Name] = Array.new()
+  if kw(c, j, "with") {
+    let (caps, k) = with_list(c, j)?
+    effects = caps
+    j = k
+  }
   let (b, k) = block(c, j)?
-  Ok((ELambda(params.to_list(), ret, match_params(Expr { kind: EBlock(b), span: b.span }, patterns.to_list())), k))
+  Ok((ELambda(params.to_list(), ret, effects.to_list(), match_params(Expr { kind: EBlock(b), span: b.span }, patterns.to_list())), k))
 }
 
 // Adds a literal part to an interpolated string, unless it is empty.

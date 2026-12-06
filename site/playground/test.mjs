@@ -40,6 +40,11 @@ for (const { name, source } of examples) {
 const fib = await play(examples.find((e) => e.name === "fib").source);
 assert.deepEqual(fib.lines.slice(0, 5), ["0", "1", "1", "2", "3"]);
 
+// Standard error's lines are shown with the others, in order.
+const stderr = await play('pub fn main() with Stdio {\n  print(1)\n  eprint("usage: ...")\n  eprint(2)\n}\n');
+assert.deepEqual(stderr.lines, ["1", "usage: ...", "2"]);
+console.log("ok  eprint");
+
 const mismatch = await play('pub fn main() with Stdio {\n  print(1 + "a")\n}\n');
 assert.equal(mismatch.status, "error");
 assert.match(mismatch.message, /^2:11: type mismatch/);

@@ -174,9 +174,9 @@ fn dump_expr(e: Expr) -> String {
     },
     EField(obj, f) => "(field${a} ${dump_expr(obj)} ${f})",
     ECall(f, args) => "(call${a} ${f} ${dump_exprs(args)})",
-    ELambda(params, ret, body) => {
+    ELambda(params, ret, effects, body) => {
       let shown = list(params, fn(p: LambdaParam) -> String { "(${p.name}${at(p.span)} ${opt(p.ty, dump_ty)})" })
-      "(lambda${a} ${shown} ${opt(ret, dump_ty)} ${dump_expr(body)})"
+      "(lambda${a} ${shown} ${opt(ret, dump_ty)} ${list(effects, name)} ${dump_expr(body)})"
     },
     EApply(f, args) => "(apply${a} ${dump_expr(f)} ${dump_exprs(args)})",
     EUnary(op, x) => "(${op}${a} ${dump_expr(x)})",

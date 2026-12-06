@@ -408,6 +408,23 @@ fn list_find[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Option[T] with e {
   None
 }
 
+// Whether some element equals `x`.
+fn list_contains[T: Eq](xs: List[T], x: T) -> Bool {
+  var rest = xs
+  while true {
+    match rest {
+      Cons(y, tail) => {
+        if y == x {
+          return true
+        }
+        rest = tail
+      }
+      Nil => return false,
+    }
+  }
+  false
+}
+
 // Option and Result: `o.unwrap_or(d)` calls `option_unwrap_or(o, d)`.
 
 fn option_is_some[T](o: Option[T]) -> Bool = match o {

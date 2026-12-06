@@ -103,13 +103,15 @@ const MAX_FRAMES: usize = 100_000;
 pub enum Value {
     Int(i64),
     Str(String),
+    /// A line on standard error (`eprint`), kept in order with the others.
+    Stderr(String),
 }
 
 impl std::fmt::Display for Value {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Value::Int(n) => write!(f, "{n}"),
-            Value::Str(s) => f.write_str(s),
+            Value::Str(s) | Value::Stderr(s) => f.write_str(s),
         }
     }
 }
@@ -131,7 +133,7 @@ impl Value {
     pub fn to_json(&self) -> String {
         match self {
             Value::Int(n) => n.to_string(),
-            Value::Str(s) => crate::json::quote(s),
+            Value::Str(s) | Value::Stderr(s) => crate::json::quote(s),
         }
     }
 }

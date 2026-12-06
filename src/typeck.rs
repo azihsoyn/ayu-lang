@@ -664,6 +664,9 @@ pub enum ArrayOp {
 pub enum StrOp {
     /// `(s, p) -> Int`: the byte offset of the first `p` in `s`, or -1.
     Find,
+    /// `(s, p, from) -> Int`: the byte offset of the first `p` in `s` at or
+    /// after byte `from`, or -1 (prelude only).
+    FindFrom,
     /// `(s, from, to) -> String`: bytes `from..to`, clamped to the string.
     Slice,
     StartsWith,

@@ -3649,52 +3649,73 @@ fn result_and_question_mark() {
 
 #[test]
 fn errors_carry_their_provenance() {
+    // Only a log line shows it: `err.trace` and `err.notes`.
     let src = std::fs::read_to_string("tests/data/provenance.ayu").unwrap();
-    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
-    let at = |line: u32, f: &str| format!("<text>:{line} {f}");
+    let (out, _) = run_logs("provenance-data", &src, &[], &[]);
+    let lines: Vec<String> = out.lines().map(timeless).collect();
+    // What a line has after its message's attributes.
+    let tail = |line: &str| -> String {
+        match line.find(",\"err.trace\":") {
+            Some(i) => line[i + 1..line.len() - 1].to_string(),
+            None => String::new(),
+        }
+    };
+    let at = |places: &[(u32, &str)]| -> String {
+        let places: Vec<String> = places
+            .iter()
+            .map(|(line, f)| format!("\"main.ayu:{line} {f}\""))
+            .collect();
+        format!("\"err.trace\":[{}]", places.join(","))
+    };
+    let adding = r#"{"msg":"adding ***","template":"adding {arg0}","attrs":{"arg0":"***"}}"#;
+    let operand = r#"{"msg":"second operand y","template":"second operand {b}","attrs":{"b":"y"}}"#;
+    let tails: Vec<String> = lines.iter().map(|l| tail(l)).collect();
+    let made = at(&[(6, "digit")]);
     assert_eq!(
-        out,
+        tails,
         [
-            "[]".to_string(),
-            // Made in `digit`, then each `?` that passed it on.
+            // An `Ok` has none.
+            String::new(),
+            // Made in `digit`, then each `?` that passed it on, and the
+            // notes, oldest first: holes are attributes, a PII is `***`.
             format!(
-                "[{}, {}, {}]",
-                at(6, "digit"),
-                at(10, "sum"),
-                at(16, "total")
+                "{},\"err.notes\":[{adding}]",
+                at(&[(6, "digit"), (10, "sum"), (16, "total")])
             ),
             format!(
-                "[{}, {}, {}]",
-                at(6, "digit"),
-                at(11, "sum"),
-                at(16, "total")
+                "{},\"err.notes\":[{operand},{adding}]",
+                at(&[(6, "digit"), (11, "sum"), (16, "total")])
             ),
-            // Notes, oldest first: holes are attributes, a PII is `***`.
-            "second operand y | second operand {b} | \"b\":\"y\"".to_string(),
-            "adding *** | adding {arg0} | \"arg0\":\"***\"".to_string(),
+            // The variable an `Err(e)` pattern bound.
             format!(
-                "not a number: x [{}, {}, {}] 1",
-                at(6, "digit"),
-                at(10, "sum"),
-                at(16, "total")
+                "{},\"err.notes\":[{adding}]",
+                at(&[(6, "digit"), (10, "sum"), (16, "total")])
             ),
-            // `Err(e)` again keeps it; `e` passed as an argument loses it.
-            format!("[{}]", at(6, "digit")),
-            format!("[{}]", at(27, "forget")),
+            // `Err(e)` again keeps it, also after `let e2 = e` or from a
+            // `match` whose other arms leave.
+            format!("{made},\"err.notes\":[]"),
+            format!("{made},\"err.notes\":[]"),
+            format!("{made},\"err.notes\":[]"),
+            // `e` passed as an argument, or put in another value, loses it.
+            format!("{},\"err.notes\":[]", at(&[(45, "forget")])),
+            format!("{},\"err.notes\":[]", at(&[(57, "wrapped")])),
             // `map_err` changes the error, not where it went.
-            format!("[{}] 0", at(6, "digit")),
+            format!("{made},\"err.notes\":[]"),
             // The note of an `Ok` is never made.
-            "3".to_string(),
+            String::new(),
             // A task's error comes through `join`, which adds itself.
             format!(
-                "[{}, {}, {}]",
-                at(6, "digit"),
-                at(45, "worker"),
-                at(51, "joined (join)")
+                "{},\"err.notes\":[]",
+                at(&[(6, "digit"), (67, "worker"), (73, "joined (join)")])
             ),
-            // The value is the error alone: `==`, `ok()` and `err()`.
-            "-1 None Some(not a number: y) true".to_string(),
+            String::new(),
         ]
+    );
+    // The value is the error alone: `==`, `ok()` and `err()`.
+    assert!(
+        lines[12].contains(r#""msg":"value -1 None not a number: y true""#),
+        "{}",
+        lines[12]
     );
     // Errors with notes, made and dropped, leave memory as it was. (The
     // program spawns, so its memory is shared: run it as `ayu run` does.)
@@ -3710,12 +3731,53 @@ fn errors_carry_their_provenance() {
 }
 
 #[test]
-fn provenance_is_read_where_an_err_pattern_binds() {
-    // Only a variable an `Err(e)` pattern of the same function binds has it.
-    let msg = "'error_trace' takes a variable that an `Err(e)` pattern of this function binds, such as `e` in `Err(e) => error_trace(e)`: only there does an error keep its provenance (a value passed in, copied or captured has none)";
+fn provenance_is_visible_only_in_logs() {
+    // No expression reads it, so pure code cannot tell equal errors apart.
+    let only = |what: &str| {
+        format!(
+            "'{what}' does not exist: an error's provenance is visible only in logs, so equal errors stay equal in pure code; log the error, `log_error(t\"failed: ${{e}}\")` (with `Log`), to see where it went"
+        )
+    };
+    let m = "fn f(r: Result[Int, String]) -> List[String] = match r {\n  Ok(_) => Nil\n  Err(e) => error_trace(e)\n}";
+    assert_eq!(compile_err(m), format!("3:13: {}", only("error_trace")));
     assert_eq!(
-        compile_err("fn f(e: String) -> List[String] = error_trace(e)"),
-        format!("1:35: {msg}")
+        compile_err("fn f(e: String) -> Int = error_notes(e).len()"),
+        format!("1:26: {}", only("error_notes"))
+    );
+    assert_eq!(
+        compile_err("fn f(r: Result[Int, String]) -> List[String] = r.trace()"),
+        format!("1:49: {}", only("r.trace()"))
+    );
+    assert_eq!(
+        compile_err("fn f(r: Result[Int, String]) -> Int = r.notes().len()"),
+        format!("1:40: {}", only("r.notes()"))
+    );
+    // A program's own function of that name is its own.
+    assert_eq!(
+        call(
+            "fn error_trace(n: Int) -> Int = n + 1\npub fn main() -> Int = error_trace(1)",
+            "main",
+            &[]
+        ),
+        Some(2)
+    );
+    // `.context` is `.note` now.
+    assert_eq!(
+        compile_err("fn f(r: Result[Int, String]) -> Result[Int, String] = r.context(t\"x\")"),
+        "1:56: type Result has no method 'context'; a note on an error is `r.note(t\"...\")`"
+    );
+    // Only the prelude's impls of `Template` are given a provenance.
+    let own = "struct Seen { n: Int }
+impl Template[String] for Seen {
+  fn from_template(pieces: List[String], parts: List[String]) -> Seen = Seen { n: 0 }
+  fn from_template_errors(pieces: List[String], parts: List[String], names: List[String], errors: List[List[ErrorStep]]) -> Seen =
+    Seen { n: errors.len() }
+}
+pub fn main() -> Int = 0";
+    assert!(
+        compile_err(own).contains("'from_template_errors' is the prelude's"),
+        "{}",
+        compile_err(own)
     );
     // The prelude's own helpers are its own.
     assert!(
@@ -3724,11 +3786,11 @@ fn provenance_is_read_where_an_err_pattern_binds() {
     );
     // A note is a log message: a Secret in it is an error, with the way out.
     let err = compile_err(
-        "fn f(r: Result[Int, String], key: Secret[String]) -> Result[Int, String] = r.context(t\"with ${key}\")",
+        "fn f(r: Result[Int, String], key: Secret[String]) -> Result[Int, String] = r.note(t\"with ${key}\")",
     );
     assert!(err.contains("take the value out with `.expose()`"), "{err}");
     assert!(
-        compile_err("fn f(r: Result[Int, String]) -> Result[Int, String] = r.context(\"plain\")")
+        compile_err("fn f(r: Result[Int, String]) -> Result[Int, String] = r.note(\"plain\")")
             .contains("expected LogMessage, found String")
     );
     // The hidden field is not part of a pattern's value.
@@ -3738,6 +3800,38 @@ fn provenance_is_read_where_an_err_pattern_binds() {
         ),
         "1:39: non-exhaustive match: not covered: Err(..)"
     );
+}
+
+#[test]
+fn an_unread_alias_copies_no_provenance() {
+    // `let e2 = e` sets a companion only where something reads it.
+    let src = "fn g() -> Result[Int, String] = Err(\"no\")
+fn f() -> Int = match g() {
+  Ok(n) => n
+  Err(e) => {
+    let e2 = e
+    e2.len()
+  }
+}
+pub fn main() -> Int = f()";
+    assert_eq!(call(src, "main", &[]), Some(2));
+    let typed = ayu::check(src).unwrap();
+    let f = typed.funcs.iter().find(|f| f.name == "f").unwrap();
+    use ayu::typeck::{TExpr, TExprKind, TPat};
+    fn walk(e: &TExpr) {
+        if let TExprKind::Match { arms, .. } = &e.kind {
+            for a in arms {
+                if let TPat::Ctor { fields, .. } = &a.pat {
+                    assert!(
+                        fields.len() < 2 || matches!(fields[1].0, TPat::Wild),
+                        "the provenance is taken out: {fields:?}"
+                    );
+                }
+            }
+        }
+        ayu::typeck::for_each_child_ref(e, &mut walk);
+    }
+    walk(&f.body);
 }
 
 #[test]
@@ -3802,7 +3896,7 @@ fn logs_write_an_errors_provenance() {
   if path == "" { Err("no path") } else { Ok("port=80") }
 
 fn load(path: String) -> Result[Int, String] {
-  let text = read(path).context(t"reading config ${path}")?
+  let text = read(path).note(t"reading config ${path}")?
   Ok(text.len())
 }
 
@@ -11259,11 +11353,17 @@ fn run() -> Result[Int, String] {
 pub fn main() with Stdio {
   match (Job { name: "a", result: run() }) {
     Job { name, result: Ok(n) } => print("${name} ${n}"),
-    Job { name, result: Err(e) } => print("${name} ${e} ${error_trace(e)}"),
+    Job { name, result: Err(e) } => log_error(t"${name} ${e}"),
   }
 }
 "#;
-    assert_eq!(lines(src), ["a boom [<text>:3 fail, <text>:6 run]"]);
+    let src = src.replace("with Stdio", "with Stdio, Log");
+    let (out, _) = run_logs("struct-pattern", &src, &[], &[]);
+    let line = timeless(out.trim());
+    assert!(
+        line.ends_with(r#""err.trace":["main.ayu:3 fail","main.ayu:6 run"],"err.notes":[]}"#),
+        "{line}"
+    );
 }
 
 #[test]

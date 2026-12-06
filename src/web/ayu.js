@@ -6,7 +6,8 @@
 //
 // It supplies the host imports the module may have: `ayu:stdio` (printing),
 // `ayu:dom` (drawing a page, for `std/html`), `ayu:random`, the reading
-// half of `ayu:clock`, and `ayu:trace` (tracing, left off). A failure of the program (a broken contract, an assertion, a hole) is
+// half of `ayu:clock`, `ayu:log` (a log line is printed, as JSON, from
+// `info` up), and `ayu:trace` (tracing, left off). A failure of the program (a broken contract, an assertion, a hole) is
 // thrown as an `AyuFailure` with the same message the command-line runner
 // prints.
 //
@@ -173,6 +174,22 @@ export function hostImports(print = console.log, view = null) {
         const words = new BigInt64Array(1);
         crypto.getRandomValues(words);
         return words[0];
+      },
+    },
+    // A log line, as the command line writes it (SPEC §12.7), printed.
+    "ayu:log": {
+      write: (level, template, msg, attrs) => {
+        const n = Number(level);
+        if (n < 1) {
+          return;
+        }
+        const names = ["debug", "info", "warn", "error"];
+        const rest = str(attrs);
+        print(
+          `{"time":"${new Date().toISOString()}","level":"${names[Math.min(n, 3)]}",` +
+            `"msg":${JSON.stringify(str(msg))},"template":${JSON.stringify(str(template))}` +
+            `${rest ? "," + rest : ""}}`,
+        );
       },
     },
     "ayu:trace": {

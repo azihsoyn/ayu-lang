@@ -48,7 +48,8 @@ this page is a link to your program.
 
 A page has fewer capabilities than a terminal:
 
-- `Stdio` (printing), `Random` and reading the `Clock` work.
+- `Stdio` (printing), `Log` (each line printed as JSON, from `info` up), `Random` and
+  reading the `Clock` work.
 - `Spawn` (threads and channels) works under the deterministic scheduler of `ayu test`:
   threads run one at a time, and a schedule seed decides who runs at each point where they
   meet. **Run** uses seed 1, so a program runs the same way every time, and a deadlock is
@@ -67,7 +68,7 @@ A page has fewer capabilities than a terminal:
 
 /// The capabilities a page supplies (`src/web.rs`), and `Spawn`, which the
 /// playground adds (`site/playground/threads.js`).
-const PAGE_CAPABILITIES: &[&str] = &["Stdio", "Random", "Clock", "Dom", "Spawn"];
+const PAGE_CAPABILITIES: &[&str] = &["Stdio", "Log", "Random", "Clock", "Dom", "Spawn"];
 
 struct Site {
     /// The repository.

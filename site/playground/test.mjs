@@ -77,6 +77,19 @@ assert.equal(deep.status, "trap");
 
 console.log("ok  errors, failures and traps are reported");
 
+// A log line is printed as JSON, with an error's provenance; `debug` is not.
+const logs = await play(
+  'fn f() -> Result[Int, String] = Err("no")\n\n' +
+    'pub fn main() with Log {\n  log_debug(t"hidden")\n  log_error(t"failed: ${f()}")\n}\n',
+);
+assert.equal(logs.status, "ok", logs.message);
+assert.equal(logs.lines.length, 1, logs.lines.join("\n"));
+assert.match(
+  logs.lines[0],
+  /^\{"time":"[^"]+Z","level":"error","msg":"failed: Err\(no\)","template":"failed: \{arg0\}","arg0":\{"err":"no"\},"err\.trace":\["<text>:1 f"\],"err\.notes":\[\]\}$/,
+);
+console.log("ok  log lines are printed");
+
 // The tour: every lesson with a Run button runs, and its tests pass.
 const tour = fileURLToPath(new URL("../src/tour/", import.meta.url));
 const lessons = readdirSync(tour).filter((name) => name.endsWith(".md")).sort();

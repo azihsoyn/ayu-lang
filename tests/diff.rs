@@ -240,3 +240,38 @@ pub fn main() -> Int = trimmed(\" a\") + label(1).len() + sum_to(3)
         "{cs:?}"
     );
 }
+
+#[test]
+fn provenance_is_not_behavior() {
+    if !has_z3() {
+        return;
+    }
+    // A note, a `?` more or a line moved changes only what a log line
+    // shows of an error (SPEC §5), not any value: the versions are the same.
+    let old = "
+fn digit(s: String) -> Result[Int, String] = match s.to_int() {
+  Some(n) => Ok(n)
+  None => Err(\"not a number\")
+}
+fn twice(s: String) -> Result[Int, String] {
+  let n = digit(s)?
+  Ok(n + n)
+}
+pub fn main() -> Int = twice(\"2\").unwrap_or(0)
+";
+    let new = "
+
+fn digit(s: String) -> Result[Int, String] = match s.to_int() {
+  Some(n) => Ok(n)
+  None => Err(\"not a number\")
+}
+fn twice(s: String) -> Result[Int, String] {
+  let n = digit(s).note(t\"reading ${s}\")?
+  Ok(n + n)
+}
+pub fn main() -> Int = twice(\"2\").unwrap_or(0)
+";
+    let cs = changes(old, new);
+    assert_eq!(of(&cs, "digit"), Change::Same);
+    assert_eq!(of(&cs, "twice"), Change::Same, "{cs:?}");
+}

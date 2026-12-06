@@ -5,18 +5,18 @@
 // a `Result[Int, String]` is still one, and `?` works as before. Only an
 // error's path pays for it.
 //
-// `.context(t"...")` adds a note to an `Err`: a template literal, like a
-// log message, whose holes are its attributes. On `Ok` it does nothing, and
-// the note is never made.
+// `.note(t"...")` adds a note to an `Err`: a template literal, like a log
+// message, whose holes are its attributes. On `Ok` it does nothing, and the
+// note is never made.
 //
-// `r.trace()` and `r.notes()` read them from a `Result`. In a `match`,
-// `error_trace(e)` and `error_notes(e)` read them for the `e` that `Err(e)`
-// bound. A log line with `${e}` in it writes both, as `err.trace` and
-// `err.notes`.
+// The provenance is shown only in logs. A log line with the error in a
+// hole, `${e}` or `${r}`, writes it as `err.trace` and `err.notes`. No
+// expression reads it, so two equal errors stay equal wherever they come
+// from, and adding a note or moving a line changes no result.
 //
-// The provenance goes with the `Err`: `?`, `Err(e)` built again and
-// `map_err` keep it. Passing `e` to another function passes the error
-// alone.
+// The provenance goes with the `Err`: `?`, `Err(e)` built again (also
+// after `let e2 = e`) and `map_err` keep it. Passing `e` to another
+// function, or putting it in another value, passes the error alone.
 
 fn parse(text: String) -> Result[Int, String] =
   match text.trim().to_int() {
@@ -25,7 +25,7 @@ fn parse(text: String) -> Result[Int, String] =
   }
 
 fn setting(name: String, text: String) -> Result[Int, String] {
-  let n = parse(text).context(t"reading ${name}")?
+  let n = parse(text).note(t"reading ${name}")?
   Ok(n)
 }
 
@@ -34,20 +34,17 @@ fn http_port(text: String) -> Result[Int, String] {
   Ok(p)
 }
 
-pub fn main() with Stdio {
+pub fn main() with Stdio, Log {
   match http_port("80x") {
     Ok(p) => print("port ${p}")
-    Err(e) => {
-      print("failed: ${e}")
-      for at in error_trace(e) {
-        print("  at ${at}")
-      }
-      for note in error_notes(e) {
-        print("  while ${note.text}")
-      }
-    }
+    Err(e) => log_error(t"no port: ${e}")
   }
 
   let r = http_port(" 8080 ")
-  print("${r.unwrap_or(0)} ${r.trace()}")
+  print("port ${r.unwrap_or(0)}")
+}
+
+test "the error is the value" {
+  assert_eq(http_port("80x"), Err("'80x' is not a number"))
+  assert_eq(http_port(" 8080 "), Ok(8080))
 }

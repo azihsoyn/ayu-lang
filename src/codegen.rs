@@ -283,6 +283,10 @@ const FAIL_VALUES: [u32; 2] = [2, 3];
 /// Global 4, exported as `ayu_trace`: trace points call the host only while it
 /// is non-zero. The host sets it.
 const TRACE_ON: u32 = 4;
+/// The global a module exports when its code reads the debug switch
+/// (`TExprKind::DebugOutput`): 0, release, until the host sets it to 1 for a
+/// debug run (SPEC §12.12). It is the last global.
+pub const DEBUG_EXPORT: &str = "ayu_debug";
 /// The import module of the trace points. It is not a capability: trace points
 /// only observe (SPEC §12.7).
 pub const TRACE_MODULE: &str = "ayu:trace";
@@ -625,6 +629,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     if bench.is_some() {
         import_count += 2;
     }
+    // The debug switch, after every other global, if code reads it.
+    let debug = live_funcs().any(|f| reads_debug(&f.body)).then(|| {
+        task_global(options.trace)
+            + if threaded { 2 } else { 0 }
+            + if bench.is_some() { 3 } else { 0 }
+    });
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -755,6 +765,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         sched,
         replay,
         bench,
+        debug,
         types: &program.types,
         import_count,
         alloc_index,
@@ -1308,6 +1319,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 &ConstExpr::i64_const(0),
             );
         }
+    }
+    if let Some(g) = debug {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+        exports.export(DEBUG_EXPORT, ExportKind::Global, g);
     }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
@@ -2887,6 +2909,8 @@ struct Ctx<'a> {
     replay: Option<ReplayImports>,
     /// What `measure` uses, in a module with a `bench` block.
     bench: Option<BenchGen>,
+    /// The global `ayu_debug`, in a module that reads it.
+    debug: Option<u32>,
     /// Inside a `match` arm that may reuse its scrutinee: the reuse local and
     /// the number of fields of a constructor that fits in its memory.
     reuse: Option<(u32, usize)>,
@@ -5714,6 +5738,9 @@ impl Ctx<'_> {
                 s.local_get(tmp);
                 self.drop_value(s, task.ty);
             }
+            TExprKind::DebugOutput => {
+                s.global_get(self.debug.expect("the module has the debug switch"));
+            }
             TExprKind::Cancelled(idle) => {
                 if self.threaded {
                     // A loop that only checks `cancelled()` must let the
@@ -6214,6 +6241,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Break
         | TExprKind::Continue
         | TExprKind::Cancelled(_)
+        | TExprKind::DebugOutput
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -6271,6 +6299,13 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         TExprKind::MakeClosure { captures, .. } => any(captures),
         TExprKind::CallClosure { callee, args, .. } => uses_builtin(callee, b) || any(args),
     }
+}
+
+/// Whether `e` reads the debug switch.
+fn reads_debug(e: &TExpr) -> bool {
+    let mut found = matches!(e.kind, TExprKind::DebugOutput);
+    crate::typeck::for_each_child_ref(e, &mut |c| found = found || reads_debug(c));
+    found
 }
 
 /// Calls `f` with the type of every closure called in `e`.

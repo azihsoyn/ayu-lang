@@ -197,3 +197,8 @@ spec = "12.2"
 id = "test-work-limit"
 status = "implemented"
 spec = "12.2"
+
+[[feature]]
+id = "debug-mode"
+status = "implemented"
+spec = "12.12"

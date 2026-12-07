@@ -14,7 +14,7 @@
 // A thread that is not picked is parked in the middle of its call. That
 // needs WebAssembly's JavaScript Promise Integration: see `canRunThreads`.
 
-import { hostImports, explain, AyuFailure } from "./ayu.js";
+import { hostImports, explain, setDebug, AyuFailure } from "./ayu.js";
 
 /** Whether this browser can park a WebAssembly call (JSPI). */
 export const canRunThreads =
@@ -199,7 +199,13 @@ export function hasThreads(module) {
  * thrown as an `AyuFailure`.
  */
 export async function runScheduled(wasm, options = {}) {
-  const { entry = "main", seed = 1, print = console.log, eprint = console.error } = options;
+  const {
+    entry = "main",
+    seed = 1,
+    print = console.log,
+    eprint = console.error,
+    debug = false,
+  } = options;
   if (!canRunThreads) {
     throw new Error("this browser cannot run a program with threads");
   }
@@ -213,8 +219,8 @@ export async function runScheduled(wasm, options = {}) {
   let nextTid = 1;
   const tasks = [];
 
-  const instantiate = (tid) =>
-    new WebAssembly.Instance(module, {
+  const instantiate = (tid) => {
+    const instance = new WebAssembly.Instance(module, {
       ...host.imports,
       env: { memory },
       wasi: {
@@ -250,6 +256,9 @@ export async function runScheduled(wasm, options = {}) {
         idle: new WebAssembly.Suspending(() => sched.yieldNow(tid)),
       },
     });
+    setDebug(instance, debug);
+    return instance;
+  };
 
   const runThread = async (tid, arg) => {
     let failure = null;

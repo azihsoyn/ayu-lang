@@ -101,6 +101,8 @@ pub struct TestOptions {
     /// The most instructions one thread of a test may run before it is
     /// stopped as one that may loop forever (`ayu test --max-work`).
     pub max_work: u64,
+    /// A debug run, as `ayu test` is unless `--release` (SPEC §12.12).
+    pub debug: bool,
 }
 
 impl Default for TestOptions {
@@ -111,6 +113,7 @@ impl Default for TestOptions {
             preemptions: None,
             schedule: None,
             max_work: super::scale::MAX_WORK,
+            debug: true,
         }
     }
 }
@@ -145,6 +148,7 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                     // `assert_scales` measures on the first schedule only.
                     skip_scales: seed != options.seed,
                     max_work: Some(options.max_work),
+                    debug: options.debug,
                     ..RunOptions::default()
                 };
                 let result = match &runner {
@@ -203,6 +207,7 @@ fn run_systematic(
             virtual_time: true,
             skip_scales: !first,
             max_work: Some(options.max_work),
+            debug: options.debug,
             ..RunOptions::default()
         };
         let (failure, output) = match runner.call(export, &[], run) {

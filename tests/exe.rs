@@ -1,5 +1,6 @@
 //! Executables (`ayu build --exe`, SPEC §12.9) on a runner: precompiled code,
-//! a damaged or mismatched payload, and the first format.
+//! a damaged or mismatched payload, the first format, and the mode an
+//! executable runs in.
 //!
 //! The runner is `ayu` itself, unless `AYU_RUNNER_BIN` names another, such as
 //! an `ayu-runner` built without Cranelift (CI builds one and runs these
@@ -39,6 +40,11 @@ fn scratch(name: &str) -> PathBuf {
 
 /// `ayu build <program> --exe --runner <runner> -o <exe>`: its stderr.
 fn build(dir: &Path, src: &str) -> (PathBuf, String) {
+    build_with(dir, src, &[])
+}
+
+/// [`build`], with more flags.
+fn build_with(dir: &Path, src: &str, flags: &[&str]) -> (PathBuf, String) {
     let program = dir.join("main.ayu");
     std::fs::write(&program, src).unwrap();
     let exe = dir.join("main");
@@ -46,6 +52,7 @@ fn build(dir: &Path, src: &str) -> (PathBuf, String) {
         .arg("build")
         .arg(&program)
         .arg("--exe")
+        .args(flags)
         .arg("--runner")
         .arg(runner())
         .arg("-o")
@@ -64,6 +71,7 @@ fn run(exe: &Path, args: &[&str]) -> Output {
         .current_dir(std::env::temp_dir())
         .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
         .env_remove("AYU_ADMIN_PORT")
+        .env_remove("AYU_MODE")
         .output()
         .unwrap()
 }
@@ -140,7 +148,10 @@ fn a_damaged_or_mismatched_payload_is_refused() {
         ..p.clone()
     };
     let path = dir.join("settings");
-    write_exe(&path, &exe::pack(base, Kind::Precompiled, &other.encode()));
+    write_exe(
+        &path,
+        &exe::pack(base, Kind::Precompiled, &other.encode(), false),
+    );
     let out = run(&path, &[]);
     assert_eq!(out.status.code(), Some(1));
     assert!(
@@ -165,7 +176,7 @@ fn a_damaged_or_mismatched_payload_is_refused() {
     let path = dir.join("foreign");
     write_exe(
         &path,
-        &exe::pack(base, Kind::Precompiled, &foreign.encode()),
+        &exe::pack(base, Kind::Precompiled, &foreign.encode(), false),
     );
     let out = run(&path, &[]);
     assert_eq!(out.status.code(), Some(1));
@@ -188,7 +199,7 @@ fn a_wasm_payload_runs_on_a_runner_with_a_compiler_only() {
     // and a module in the current one.
     for (name, packed) in [
         ("v1", exe::pack_v1(base, &wasm)),
-        ("v2", exe::pack(base, Kind::Wasm, &wasm)),
+        ("v2", exe::pack(base, Kind::Wasm, &wasm, false)),
     ] {
         let path = dir.join(name);
         write_exe(&path, &packed);
@@ -202,4 +213,44 @@ fn a_wasm_payload_runs_on_a_runner_with_a_compiler_only() {
         }
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_executable_runs_in_release_mode_unless_built_or_run_otherwise() {
+    let dir = scratch("mode");
+    let src = r#"
+struct E derives Eq { message: String, found: String }
+impl Show for E { fn to_string(self) -> String = self.message }
+impl Detailed for E { fn detailed(self) -> String = "${self.message}: ${self.found}" }
+pub fn main() {
+  assert_eq(Err(E { message: "expected an Int", found: "Ayu" }), Ok(1))
+}
+"#;
+    let shown = |out: Output| {
+        assert_eq!(out.status.code(), Some(1));
+        let err = stderr(&out);
+        err.split_once("left = ")
+            .map(|(_, s)| s.trim().to_string())
+            .unwrap_or(err)
+    };
+    let release = "Err(expected an Int), right = Ok(1)";
+    let debug = "Err(expected an Int: Ayu), right = Ok(1)";
+    let (exe, _) = build(&dir, src);
+    assert_eq!(shown(run(&exe, &[])), release);
+    let with = |exe: &Path, mode: &str| {
+        Command::new(exe)
+            .current_dir(std::env::temp_dir())
+            .env("AYU_MODE", mode)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(shown(with(&exe, "debug")), debug);
+    // Built with `--debug`, it runs in debug mode, and `AYU_MODE` still decides.
+    // (Into another directory: macOS stops an executable rewritten in place.)
+    let other = scratch("mode-debug");
+    let (exe, _) = build_with(&other, src, &["--debug"]);
+    assert_eq!(shown(run(&exe, &[])), debug);
+    assert_eq!(shown(with(&exe, "release")), release);
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other);
 }

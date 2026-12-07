@@ -87,6 +87,11 @@ pub struct Header {
     pub wasm: Vec<u8>,
     pub entry: String,
     pub args: Vec<i64>,
+    /// The run was a debug run (SPEC §12.12), so its log lines may hold a
+    /// value's detailed text: a replay runs in the same mode, or a line
+    /// would be asked with other text and the replay would diverge. A
+    /// recording of a release run has no `mode` line.
+    pub debug: bool,
 }
 
 /// One capability call's outcome.
@@ -311,6 +316,9 @@ impl Out {
             args.join(" "),
             hex(&header.wasm)
         )?;
+        if header.debug {
+            writeln!(file, "mode debug")?;
+        }
         file.flush()?;
         Ok(Out {
             file,
@@ -505,6 +513,7 @@ impl Replay {
             wasm: Vec::new(),
             entry: String::new(),
             args: Vec::new(),
+            debug: false,
         };
         let mut script = Script::default();
         let mut complete = false;
@@ -533,6 +542,7 @@ impl Replay {
                     }
                 }
                 "module" => header.wasm = unhex(field()?).ok_or_else(|| bad(n, "bad module"))?,
+                "mode" => header.debug = field()? == "debug",
                 "L" => {
                     let chan = field()?.to_string();
                     let thread = field()?.to_string();
@@ -1194,6 +1204,7 @@ mod tests {
             wasm: b"\0asm".to_vec(),
             entry: "main".into(),
             args: vec![3, -4],
+            debug: true,
         };
         let r = Replay::record(&path, &header).unwrap();
         let never = || false;
@@ -1261,6 +1272,7 @@ mod tests {
             wasm: b"\0asm".to_vec(),
             entry: "main".into(),
             args: vec![],
+            debug: false,
         };
         let never = || false;
         let r = Replay::record(&path, &header).unwrap();

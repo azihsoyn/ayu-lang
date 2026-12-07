@@ -13,6 +13,11 @@
 // thrown as an `AyuFailure` with the same message the command-line runner
 // prints.
 //
+// A page runs in release mode (SPEC §12.12): a failed `assert_eq` and a log
+// line show a value's `Show` text. `run(source, { debug: true })` runs in
+// debug mode, as `ayu run` does, where they show a `Detailed` value's
+// detailed text; what the program computes is the same.
+//
 // A web app (a `main` that returns a `std/html` App) is started with `start`:
 //
 //   const app = await start("app.wasm", document.getElementById("app"));
@@ -49,8 +54,14 @@ const decoder = new TextDecoder();
  * BigInts. Returns the function's result, if it has one (an Int is a BigInt).
  */
 export async function run(source, options = {}) {
-  const { entry = "main", args = [], print = console.log, eprint = console.error } = options;
-  const { module, instance } = await load(source, print, null, eprint);
+  const {
+    entry = "main",
+    args = [],
+    print = console.log,
+    eprint = console.error,
+    debug = false,
+  } = options;
+  const { module, instance } = await load(source, print, null, eprint, debug);
   const fn = instance.exports[entry];
   if (typeof fn !== "function") {
     throw new Error(`no exported function named '${entry}' (did you mark it \`pub\`?)`);
@@ -121,12 +132,34 @@ export async function start(source, mount, options = {}) {
   return app;
 }
 
-/** Instantiates the module at `source` with the Ayu host imports. */
-export async function load(source, print = console.log, view = null, eprint = console.error) {
+/**
+ * Instantiates the module at `source` with the Ayu host imports, in debug
+ * mode if `debug`.
+ */
+export async function load(
+  source,
+  print = console.log,
+  view = null,
+  eprint = console.error,
+  debug = false,
+) {
   const host = hostImports(print, view, eprint);
   const { module, instance } = await instantiate(source, host.imports);
   host.memory = instance.exports.memory;
+  setDebug(instance, debug);
   return { module, instance };
+}
+
+/**
+ * Puts an instance in debug mode, if `debug` and its code reads the switch
+ * (the global `ayu_debug`, which a module has only if it writes a
+ * `Detailed` value somewhere).
+ */
+export function setDebug(instance, debug) {
+  const flag = instance.exports.ayu_debug;
+  if (debug && flag) {
+    flag.value = 1;
+  }
 }
 
 /**

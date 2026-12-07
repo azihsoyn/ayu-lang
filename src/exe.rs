@@ -7,8 +7,13 @@
 //!
 //! ```text
 //! [runner] [payload] [SHA-256 of the payload: 32] [payload length: u64 LE]
-//!          [kind: u8] [0: 7 bytes] [MAGIC]
+//!          [kind: u8] [flags: u8] [0: 6 bytes] [MAGIC]
 //! ```
+//!
+//! Bit 0 of the flags is the mode the program runs in unless `AYU_MODE`
+//! says otherwise: 1 for debug, 0 for release (SPEC §12.12). A runner from
+//! before the flags reads the byte as one of the zeros, and runs it in
+//! release mode.
 //!
 //! The payload is of one of two kinds ([`Kind`]):
 //!
@@ -54,9 +59,9 @@ impl Kind {
     }
 }
 
-/// The runner with `payload` appended. A runner that already carries a
-/// program is used without it.
-pub fn pack(runner: &[u8], kind: Kind, payload: &[u8]) -> Vec<u8> {
+/// The runner with `payload` appended, to run in debug mode by default if
+/// `debug`. A runner that already carries a program is used without it.
+pub fn pack(runner: &[u8], kind: Kind, payload: &[u8], debug: bool) -> Vec<u8> {
     use sha2::{Digest, Sha256};
     let base = base(runner);
     let mut out = Vec::with_capacity(base.len() + payload.len() + TRAILER);
@@ -65,7 +70,8 @@ pub fn pack(runner: &[u8], kind: Kind, payload: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&Sha256::digest(payload));
     out.extend_from_slice(&(payload.len() as u64).to_le_bytes());
     out.push(kind as u8);
-    out.extend_from_slice(&[0; 7]);
+    out.push(u8::from(debug));
+    out.extend_from_slice(&[0; 6]);
     out.extend_from_slice(MAGIC);
     out
 }
@@ -100,6 +106,8 @@ pub struct Found {
     pub len: usize,
     /// The SHA-256 the trailer records (none in the first format).
     pub hash: Option<[u8; 32]>,
+    /// It runs in debug mode unless `AYU_MODE` says otherwise.
+    pub debug: bool,
 }
 
 /// Reads the trailer at the end of `tail`, the last bytes of a file of `size`
@@ -129,6 +137,7 @@ pub fn trailer(tail: &[u8], size: u64) -> Result<Option<Found>, String> {
             start,
             len,
             hash: None,
+            debug: false,
         }));
     }
     if magic != MAGIC {
@@ -152,6 +161,7 @@ pub fn trailer(tail: &[u8], size: u64) -> Result<Option<Found>, String> {
         start,
         len,
         hash: Some(t[..32].try_into().unwrap()),
+        debug: t[41] & 1 == 1,
     }))
 }
 
@@ -382,7 +392,7 @@ pub fn run_embedded() -> Option<anyhow::Result<()>> {
         Ok(None) => return None,
         Err(e) => return Some(Err(anyhow::anyhow!("{e}"))),
     };
-    Some(run_payload(found.kind, &payload))
+    Some(run_payload(found.kind, &payload, found.debug))
 }
 
 /// The payload at the end of this executable's file, checked. Only the end of
@@ -414,7 +424,7 @@ fn read_embedded() -> Result<Option<(Found, Vec<u8>)>, String> {
 
 /// Runs a payload: see [`run_embedded`].
 #[cfg(feature = "run")]
-fn run_payload(kind: Kind, payload: &[u8]) -> anyhow::Result<()> {
+fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
     use anyhow::{anyhow, bail};
     crate::runtime::handle_signals(|| {});
     crate::admin::start(true)?;
@@ -431,6 +441,7 @@ fn run_payload(kind: Kind, payload: &[u8]) -> anyhow::Result<()> {
         virtual_time: false,
         skip_scales: false,
         max_work: None,
+        debug: crate::runtime::debug_from_env(debug),
     };
     let (runner, sites) = match kind {
         Kind::Precompiled => {
@@ -492,11 +503,13 @@ mod tests {
 
     #[test]
     fn packs_and_unpacks() {
-        let exe = pack(b"runner", Kind::Wasm, b"\0asm module");
+        let exe = pack(b"runner", Kind::Wasm, b"\0asm module", false);
         assert_eq!(unpack(&exe), Ok(Some((Kind::Wasm, &b"\0asm module"[..]))));
         assert_eq!(unpack(b"runner"), Ok(None));
+        assert!(!locate(&exe).unwrap().unwrap().debug);
         // Packing again replaces the payload.
-        let again = pack(&exe, Kind::Precompiled, b"other");
+        let again = pack(&exe, Kind::Precompiled, b"other", true);
+        assert!(locate(&again).unwrap().unwrap().debug);
         assert_eq!(unpack(&again), Ok(Some((Kind::Precompiled, &b"other"[..]))));
         assert!(again.starts_with(b"runner"));
         assert_eq!(again.len(), 6 + 5 + TRAILER);
@@ -522,7 +535,7 @@ mod tests {
         assert!(exe.ends_with(MAGIC_V1));
         assert_eq!(unpack(&exe), Ok(Some((Kind::Wasm, &b"\0asm module"[..]))));
         // The new format replaces it.
-        let again = pack(&exe, Kind::Wasm, b"m");
+        let again = pack(&exe, Kind::Wasm, b"m", false);
         assert_eq!(again.len(), 6 + 1 + TRAILER);
     }
 

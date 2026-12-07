@@ -1,7 +1,15 @@
 // A map of services, as a Mermaid flowchart, from the `ayu.toml` of each of
 // them.
 //
-//   ayu run x/map/main.ayu -- web todos billing > map.mmd
+//   ayu run x/map/main.ayu -- services/web services/todos services/billing > map.mmd
+//
+// Each argument is the directory of one service's project, the one that
+// holds its `ayu.toml`:
+//
+//   services/
+//     web/      ayu.toml  main.ayu
+//     todos/    ayu.toml  main.ayu
+//     billing/  ayu.toml  main.ayu
 //
 // A service is a project's directory. Its name is its package's, and where
 // it listens and connects is its `[net]` (SPEC §12.5), the list the host
@@ -58,7 +66,7 @@ struct Service {
 pub fn main() with Env, Fs, Stdio {
   let given = args()
   if given == Nil {
-    print("usage: ayu run x/map/main.ayu -- <directory>[@<host>] ...")
+    print("usage: ayu run x/map/main.ayu -- <a service's directory, with its ayu.toml>[@<host>] ...")
     return
   }
   var services: List[Service] = Nil

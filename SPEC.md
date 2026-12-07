@@ -6043,7 +6043,16 @@ not a URL: the URL has a user before its host (`user@host`): what proves who cal
   - no scheme, no `//`, no host; a host with a character that is not a letter, a
     digit, `-` or `.` (so no `_`), unless it is an IPv6 address in `[...]` as RFC 4291
     writes one (eight groups, `::` once, the last two may be an IPv4 address; no zone,
-    `%25eth0`); a port that is not 1 to 65535.
+    `%25eth0`); a port that is not 1 to 65535;
+  - a host with an empty label: a leading or trailing `.` (`bank.example.`,
+    `bank.example.:80`, `.bank.example`), `a..b`, `.` and `..`;
+  - an IPv4 address in another form than four decimal parts. A host (not in `[...]`)
+    whose last label is all digits, or starts with `0x` or `0X`, must be exactly four
+    parts of one to three digits, each 0 to 255, with no leading zero unless the part
+    is `0`: `2130706433`, `0x7f.1`, `0177.0.0.1`, `127.1`, `127.0.0.01`, `1.2.3.4.5`,
+    `256.0.0.1`, `example.123` and `a.0x1` are refused, as resolvers read them as
+    different addresses or as none. `1password.example`, `a.1b`, `a.0a`,
+    `10.example` and `0.0.0.0` are read.
 
   The scheme and the host are given in lower case. Nothing is repaired, and a path's
   `.` and `..` are kept as they are written: `parse` says what a URL is, not what a
@@ -6064,6 +6073,14 @@ not a URL: the URL has a user before its host (`user@host`): what proves who cal
   first value of that name, its `%XX` and `+` read) and `with_query(name, value)`
   (the URL with `name=value` after what its query has). A `Url` is opaque: one is
   made by `from` or `parse` only, so holding one says it was read.
+- **`host()` is the text as written**, in lower case, not an address. Comparing it
+  is for allowing a known name (`u.host() == "api.example.com"`), not for refusing
+  addresses: one address has many spellings (`[::1]`, `[0:0:0:0:0:0:0:1]`,
+  `[::ffff:127.0.0.1]`), and a name resolves to whatever its owner says. Refusing
+  addresses is the job of `[net]` (§12.5) and of the client's `public_only()`
+  (below), which compare the addresses a call resolves to: `[net]` matches an IP
+  literal as an address, not as text (`src/peers.rs`, `Target::of` and
+  `Peer::matches`).
 - `url.encode(text)` is what `from` writes for a value, and `url.decode(text, plus)`
   reads `%XX` back, and `+` as a space if `plus` (a query written by a form); it is
   `None` for a `%` that is not `%XX`, or bytes that are not UTF-8. A space is written
@@ -7095,11 +7112,17 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
     character that RFC 3986 does not allow where it is (a space, a control character, a
     line break, a character that is not ASCII, `|`, a `%` not followed by two hex
     digits). It is not percent-encoded for the program: what it meant is not the
-    client's to guess. A host is a name (letters, digits, `-` and `.`), an IPv4
-    address or an IPv6 one in brackets, without a zone; a name that is not ASCII is
-    written in its `xn--` form. The client reads a URL as `std/url`'s `url.parse`
-    does (above), held to one corpus with it, and then refuses another scheme and a
-    fragment.
+    client's to guess. A host is a name (letters, digits, `-` and `.`, without an
+    empty label: `example.com.`, `.example.com` and `a..b` are refused), an IPv4
+    address as four decimal parts of 0 to 255 without a leading zero (a host whose
+    last label is all digits or starts with `0x` is one, or is refused: `2130706433`,
+    `0x7f.1`, `0177.0.0.1`, `127.1`), or an IPv6 one in brackets, without a zone; a
+    name that is not ASCII is written in its `xn--` form. The client reads a URL as
+    `std/url`'s `url.parse` does (above), held to one corpus with it, and then refuses
+    another scheme and a fragment. The host it reads is text: a program that refuses
+    addresses does it with `[net]` and `public_only()`, which compare the addresses
+    a call resolves to, not with the host's spelling (`url.parse`, "`host()` is the
+    text as written").
   - A method or a header's name that is not a token (RFC 9110), and a header's value with
     a line break or another control character, or a space at either end: CR LF in a value
     would end the header there and start another, or another request (request

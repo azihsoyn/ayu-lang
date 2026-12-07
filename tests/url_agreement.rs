@@ -3,14 +3,26 @@
 //! a URL with one (its host is allowed, its address is public) and calls
 //! with the other must reach what it checked, so over the corpus in
 //! `tests/data/urls.txt` both refuse a URL, or both read it into the same
-//! scheme, host, port, path, query and fragment. The client then calls only
+//! scheme, host, port, path, query and fragment; a line marked `!` both
+//! refuse, and one marked `+` both read. The client then calls only
 //! `http` and `https` URLs without a fragment: its own rules, after the
 //! reading.
 
 use ayu::runtime::{RunOptions, Value, read_url, run_with};
 
-/// The corpus: each URL, with the line it is on.
-fn corpus() -> Vec<(usize, String)> {
+/// What a line of the corpus says both readers must make of its URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    /// `!`: both refuse it.
+    Refused,
+    /// `+`: both read it.
+    Read,
+    /// No mark: they agree, whatever they make of it.
+    Agree,
+}
+
+/// The corpus: each URL, with the line it is on and what is expected of it.
+fn corpus() -> Vec<(usize, String, Expect)> {
     let text = include_str!("data/urls.txt");
     let mut urls = Vec::new();
     for (i, line) in text.lines().enumerate() {
@@ -22,7 +34,14 @@ fn corpus() -> Vec<(usize, String)> {
             "urls.txt:{}: write a space or a tab as \\s or \\t",
             i + 1
         );
-        urls.push((i + 1, unescape(line, i + 1)));
+        let (expect, url) = if let Some(url) = line.strip_prefix('!') {
+            (Expect::Refused, url)
+        } else if let Some(url) = line.strip_prefix('+') {
+            (Expect::Read, url)
+        } else {
+            (Expect::Agree, line)
+        };
+        urls.push((i + 1, unescape(url, i + 1), expect));
     }
     urls
 }
@@ -247,16 +266,17 @@ fn std_url_and_the_client_read_urls_the_same_way() {
     let corpus = corpus();
     assert!(corpus.len() >= 300, "the corpus has {} URLs", corpus.len());
     let mut seen = std::collections::HashMap::new();
-    for (line, url) in &corpus {
+    for (line, url, _) in &corpus {
         if let Some(first) = seen.insert(url, line) {
             panic!("urls.txt:{line}: the URL of line {first} again");
         }
     }
-    let urls: Vec<String> = corpus.iter().map(|(_, u)| u.clone()).collect();
+    let urls: Vec<String> = corpus.iter().map(|(_, u, _)| u.clone()).collect();
     let std = std_readings(&urls);
     let mut differ = Vec::new();
+    let mut unexpected = Vec::new();
     let mut calls = Vec::new();
-    for ((line, url), s) in corpus.iter().zip(&std) {
+    for ((line, url, expect), s) in corpus.iter().zip(&std) {
         let (c, called) = client_reading(url);
         let same = match (s, &c) {
             (Reading::Refused(_), Reading::Refused(_)) => true,
@@ -266,6 +286,19 @@ fn std_url_and_the_client_read_urls_the_same_way() {
         if !same {
             differ.push(format!(
                 "urls.txt:{line}  {}\n    std/url: {s}\n    client:  {c}",
+                escaped(url)
+            ));
+        }
+        // A marked line holds each reader to its answer, not only to the
+        // other's.
+        for (who, r) in [("std/url", s), ("client", &c)] {
+            let wrong = match (expect, r) {
+                (Expect::Refused, Reading::Read(_)) => "refuse",
+                (Expect::Read, Reading::Refused(_)) => "read",
+                _ => continue,
+            };
+            unexpected.push(format!(
+                "urls.txt:{line}  {}\n    {who} should {wrong} it: {r}",
                 escaped(url)
             ));
         }
@@ -284,6 +317,12 @@ fn std_url_and_the_client_read_urls_the_same_way() {
         differ.len(),
         corpus.len(),
         differ.join("\n")
+    );
+    assert!(
+        unexpected.is_empty(),
+        "{} answers are not what urls.txt marks (`!` refused, `+` read):\n{}",
+        unexpected.len(),
+        unexpected.join("\n")
     );
     assert!(
         calls.is_empty(),

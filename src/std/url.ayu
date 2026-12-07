@@ -339,6 +339,24 @@ fn host_and_port(authority: String) -> Result[(String, Option[Int]), Error] {
         return bad("the URL's host has a character that is not a letter, a digit, `-` or `.`")
       }
     }
+    // A name's labels are not empty: no `.` first or last, and no two
+    // together. (A resolver takes `example.com.` as `example.com`, so a
+    // program that compares names would see two of one.)
+    let labels = host.split(".")
+    var last = ""
+    for label in labels {
+      if label == "" {
+        return bad("the URL's host has an empty label: a `.` at its start or its end, or two together")
+      }
+      last = label
+    }
+    // What ends in a number is an address, and an address is written one
+    // way: four numbers from 0 to 255 between `.`, without leading zeros.
+    // Readers take `2130706433`, `0x7f.1` and `0177.0.0.1` as 127.0.0.1, or
+    // as names, and do not agree.
+    if number_like(last) && !ipv4(host) {
+      return bad("the URL's host ends in a number and is not an IPv4 address written as four numbers from 0 to 255")
+    }
   }
   if port_text == "" {
     return Ok((lower(host), None))
@@ -411,6 +429,20 @@ fn groups(text: String, v4: Bool) -> Int {
     at = at + 1
   }
   n
+}
+
+// Whether a host's last label is one a reader may take as a number: all
+// digits, or beginning `0x`.
+fn number_like(label: String) -> Bool {
+  if label.starts_with("0x") || label.starts_with("0X") {
+    return true
+  }
+  for c in label.to_bytes() {
+    if !digit(c) {
+      return false
+    }
+  }
+  true
 }
 
 // Whether `text` is four numbers from 0 to 255 between `.`, each without a

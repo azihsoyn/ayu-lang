@@ -363,6 +363,9 @@ fn read(s: &str) -> Result<Parts, Fail> {
             "the URL's host has a character a host name cannot have",
         ));
     }
+    if !ipv6 {
+        check_host_name(host)?;
+    }
     let port = match port_text {
         None => None,
         Some(p) => {
@@ -392,6 +395,43 @@ fn read(s: &str) -> Result<Parts, Fail> {
         target,
         fragment: fragment.map(str::to_string),
     })
+}
+
+/// The two rules a host name keeps beyond its characters, as std/url's
+/// does (SPEC §13.6): no empty label (`a.`, `.a`, `a..b`), and a host whose
+/// last label is all digits or starts with `0x` is an IPv4 address written
+/// as a strict dotted quad, or refused. `127.1`, `2130706433`, `0x7f.1` and
+/// `0177.0.0.1` are each read as 127.0.0.1 by some resolvers and not by
+/// others, so a check of the text could pass what the call reaches.
+fn check_host_name(host: &str) -> Result<(), Fail> {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.iter().any(|l| l.is_empty()) {
+        return Err(invalid(
+            "the URL's host has an empty label (a leading, trailing or doubled `.`)",
+        ));
+    }
+    let last = labels[labels.len() - 1];
+    let numeric = last.bytes().all(|b| b.is_ascii_digit())
+        || last.starts_with("0x")
+        || last.starts_with("0X");
+    if numeric && !is_dotted_quad(&labels) {
+        return Err(invalid(
+            "the URL's host is a number but not an IPv4 address written as four decimal parts (a.b.c.d)",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `parts` are four numbers from 0 to 255, each of one to three
+/// decimal digits and no leading zero (but `0` itself).
+fn is_dotted_quad(parts: &[&str]) -> bool {
+    parts.len() == 4
+        && parts.iter().all(|p| {
+            (1..=3).contains(&p.len())
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && (p.len() == 1 || !p.starts_with('0'))
+                && p.parse::<u16>().is_ok_and(|n| n <= 255)
+        })
 }
 
 impl Url {
@@ -1694,6 +1734,57 @@ mod tests {
         assert_eq!(Url::parse("http://h:443/").unwrap().authority(), "h:443");
         // Never the URL itself in a message.
         assert!(!refused("http://h/?token=secret value").contains("secret"));
+        // An IPv4 address only as a strict dotted quad: a host whose last
+        // label is all digits or starts with `0x` is one, or is refused.
+        for h in [
+            "2130706433",
+            "0x7f.1",
+            "0X7F.1",
+            "0x7f000001",
+            "0x7f.0.0.1",
+            "017700000001",
+            "0177.0.0.1",
+            "127.1",
+            "127.0.0.01",
+            "1.2.3.4.5",
+            "256.0.0.1",
+            "01.2.3.4",
+            "1.2.3.0x4",
+            "example.123",
+            "a.0x1",
+            "example.0xyz",
+            "a.0x",
+        ] {
+            assert!(refused(&format!("http://{h}/")).contains("IPv4"), "{h}");
+        }
+        // No empty label, and no empty host.
+        for h in [
+            "example.com.",
+            "example.com.:80",
+            ".example.com",
+            "a..b",
+            ".",
+            "..",
+        ] {
+            assert!(
+                refused(&format!("http://{h}/")).contains("empty label"),
+                "{h}"
+            );
+        }
+        assert!(refused("http://:80/").contains("no host"));
+        for h in [
+            "1password.com",
+            "3com.com",
+            "a.1b",
+            "a.0a",
+            "10.example",
+            "example.x123",
+            "0.0.0.0",
+            "255.255.255.255",
+            "10.0.0.7",
+        ] {
+            assert_eq!(Url::parse(&format!("http://{h}/")).unwrap().host, h);
+        }
     }
 
     #[test]

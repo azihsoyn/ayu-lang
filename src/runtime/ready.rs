@@ -105,7 +105,7 @@ pub fn call_ready_check() -> Option<Result<(), String>> {
             .linker
             .instantiate(&mut store, &threads.core.module)
             .map_err(|e| format!("the readiness check could not start: {e}"))?;
-        super::set_debug(&instance, &mut store, threads.debug);
+        super::set_switches(&instance, &mut store, threads.switches);
         let check = instance
             .get_typed_func::<(), i32>(&mut store, crate::codegen::READY_EXPORT)
             .map_err(|e| format!("the readiness check could not start: {e}"))?;

@@ -337,6 +337,14 @@ pub struct RunOptions {
     /// text. Only the module's global `ayu_debug` says so; what the program
     /// computes is the same either way.
     pub debug: bool,
+    /// The run's hash seed (SPEC §4, "The hash seed"), written into every
+    /// instance's `ayu_hash_seed` before any of its code runs: the same in
+    /// all of them, since maps live in the shared memory and cross tasks.
+    /// `None` leaves the module's own ([`crate::codegen::DEFAULT_HASH_SEED`]).
+    /// `ayu run` and executables draw it once ([`run_hash_seed`]), `ayu
+    /// test` derives it from the schedule seed ([`test_hash_seed`]), and a
+    /// replay takes the recording's.
+    pub hash_seed: Option<u64>,
     /// Run a module with threads on greent, which schedules its tasks as
     /// green threads (SPEC §8.4), unless something in the options needs a
     /// thread of the operating system for each task (see `greent::fits`).
@@ -373,13 +381,120 @@ pub fn debug_from_env(default: bool) -> bool {
     }
 }
 
-/// Sets the debug switch of an instance (SPEC §12.12) for a debug run, if
-/// its code reads it: a module whose code writes no `Detailed` value has
-/// no switch, and every instance of one starts in release mode.
-pub(crate) fn set_debug(instance: &wasmtime::Instance, store: &mut Store<Host>, debug: bool) {
-    if debug && let Some(g) = instance.get_global(&mut *store, crate::codegen::DEBUG_EXPORT) {
-        let _ = g.set(&mut *store, Val::I32(1));
+/// What the host writes into each instance's globals before any of its
+/// code runs: the same for every instance of a run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Switches {
+    /// A debug run (see [`RunOptions::debug`]).
+    pub debug: bool,
+    /// The run's hash seed (see [`RunOptions::hash_seed`]).
+    pub hash_seed: Option<u64>,
+}
+
+impl Switches {
+    pub fn of(options: &RunOptions) -> Switches {
+        Switches {
+            debug: options.debug,
+            hash_seed: options.hash_seed,
+        }
     }
+
+    /// The globals to set, by name: the debug switch (SPEC §12.12) for a
+    /// debug run, and the hash seed (SPEC §4, "The hash seed"). A module
+    /// has each only if its code reads it; one that has neither is set
+    /// nothing.
+    pub fn globals(self) -> impl Iterator<Item = (&'static str, Val)> {
+        let debug = self
+            .debug
+            .then_some((crate::codegen::DEBUG_EXPORT, Val::I32(1)));
+        let seed = self
+            .hash_seed
+            .map(|s| (crate::codegen::HASH_SEED_EXPORT, Val::I64(s as i64)));
+        debug.into_iter().chain(seed)
+    }
+}
+
+/// Sets an instance's switches ([`Switches`]), those its module has.
+pub(crate) fn set_switches(
+    instance: &wasmtime::Instance,
+    store: &mut Store<Host>,
+    switches: Switches,
+) {
+    for (name, value) in switches.globals() {
+        if let Some(g) = instance.get_global(&mut *store, name) {
+            let _ = g.set(&mut *store, value);
+        }
+    }
+}
+
+/// The environment variable that fixes the hash seed of `ayu run`, `ayu
+/// bench` and executables (SPEC §4, "The hash seed"), to measure a run
+/// that does not change from one to the next. Its `AYU_DEBUG_` prefix says
+/// it is not for production: a client that knows the seed can choose keys
+/// that collide.
+pub const HASH_SEED_VAR: &str = "AYU_DEBUG_HASH_SEED";
+
+/// What a run says on stderr as it starts when [`HASH_SEED_VAR`] is set.
+pub const HASH_SEED_WARNING: &str = "warning: AYU_DEBUG_HASH_SEED is set: maps are open to keys chosen to collide; not for production";
+
+/// The hash seed of this process's run: [`HASH_SEED_VAR`] if it is set
+/// (with [`HASH_SEED_WARNING`] on stderr), else 64 random bits from the
+/// operating system. Drawn once: every call in the process gets the same,
+/// so every instance of the run, on either runtime, gets the same. A value
+/// of the variable that is not a 64-bit integer is an error.
+pub fn run_hash_seed() -> Result<u64> {
+    static SEED: std::sync::OnceLock<Result<u64, String>> = std::sync::OnceLock::new();
+    SEED.get_or_init(|| match std::env::var(HASH_SEED_VAR) {
+        Ok(v) => {
+            let seed = parse_hash_seed(&v)?;
+            eprintln!("{HASH_SEED_WARNING}");
+            Ok(seed)
+        }
+        Err(std::env::VarError::NotPresent) => Ok(os_random_u64()),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!(
+            "{HASH_SEED_VAR} is a 64-bit integer, and it is not even text"
+        )),
+    })
+    .clone()
+    .map_err(|e| anyhow!("{e}"))
+}
+
+/// A value of [`HASH_SEED_VAR`]: a decimal integer of 64 bits, signed or not.
+pub fn parse_hash_seed(v: &str) -> Result<u64, String> {
+    let t = v.trim();
+    t.parse::<u64>()
+        .or_else(|_| t.parse::<i64>().map(|n| n as u64))
+        .map_err(|_| format!("{HASH_SEED_VAR} is a 64-bit integer, not `{v}`"))
+}
+
+/// The hash seed of an `ayu test` run with schedule seed `seed` (SPEC
+/// §8.5): fixed by it, so a test's run, its work counts included, is the
+/// same every time, and `--seed` reproduces a failure with the seed it had.
+pub fn test_hash_seed(seed: u64) -> u64 {
+    // SplitMix64's finalizer over another stream than the scheduler's, so
+    // the two numbers are not the same.
+    let mut z = seed ^ 0x6a09_e667_f3bc_c909;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// 64 random bits from the operating system: `/dev/urandom` where there is
+/// one, else the keys of std's `RandomState`, which it draws from the
+/// operating system.
+fn os_random_u64() -> u64 {
+    use std::io::Read;
+    let mut bytes = [0u8; 8];
+    if std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .is_ok()
+    {
+        return u64::from_le_bytes(bytes);
+    }
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(std::process::id().into());
+    h.finish()
 }
 
 /// What `now_ms` gives when a run's time is virtual and nothing has slept:
@@ -803,7 +918,7 @@ impl Runner {
                     args: options.args.clone(),
                     why: options.why.clone(),
                     max_work: options.max_work,
-                    debug: options.debug,
+                    switches: Switches::of(&options),
                 }))
             }
         };
@@ -820,7 +935,7 @@ impl Runner {
         {
             g.set(&mut store, Val::I32(1)).map_err(|e| anyhow!("{e}"))?;
         }
-        set_debug(&instance, &mut store, options.debug);
+        set_switches(&instance, &mut store, Switches::of(&options));
         let func = instance.get_func(&mut store, name).with_context(|| {
             format!("no exported function named '{name}' (did you mark it `pub`?)")
         })?;

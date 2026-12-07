@@ -356,7 +356,8 @@ impl Analysis<'_> {
             | TExprKind::Unit
             | TExprKind::Str(_)
             | TExprKind::Cancelled(_)
-            | TExprKind::DebugOutput => TOP,
+            | TExprKind::DebugOutput
+            | TExprKind::HashSeed => TOP,
             TExprKind::SetLocal(l, v) => {
                 let iv = self.expr(v, st);
                 if st.live {
@@ -1089,6 +1090,7 @@ fn untracked(f: &TFunc) -> HashSet<u32> {
             | TExprKind::TaskFailure(_)
             | TExprKind::Cancelled(_)
             | TExprKind::DebugOutput
+            | TExprKind::HashSeed
             | TExprKind::Assert { .. } => {}
             TExprKind::List {
                 tmp, list, stack, ..

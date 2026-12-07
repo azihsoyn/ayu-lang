@@ -655,6 +655,7 @@ fn replay(r: Replay, header: &Header) -> (Ending, std::sync::Arc<Replay>) {
     let options = crate::runtime::RunOptions {
         replay: Some(r.clone()),
         debug: header.debug,
+        hash_seed: header.hash_seed,
         ..crate::runtime::RunOptions::default()
     };
     let printed = |host: &crate::runtime::Host| host.output.iter().map(|v| v.to_string()).collect();

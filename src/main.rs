@@ -590,6 +590,11 @@ fn real_main() -> Result<()> {
                 }
                 None => None,
             };
+            // One hash seed for every sample (SPEC §4, "The hash seed").
+            let options = ayu::runtime::BenchOptions {
+                hash_seed: Some(ayu::runtime::run_hash_seed()?),
+                ..options
+            };
             let results = ayu::runtime::run_benches(&wasm, before.as_deref(), filter, options)?;
             if json {
                 for r in &results {
@@ -1025,6 +1030,9 @@ fn real_main() -> Result<()> {
             // A run is a debug run unless asked otherwise; a replay runs in
             // the mode of the run it repeats (SPEC §12.12).
             let mut debug = debug.unwrap_or_else(|| ayu::runtime::debug_from_env(true));
+            // The run's hash seed (SPEC §4, "The hash seed"): drawn once, or
+            // AYU_DEBUG_HASH_SEED's; a replay's is the recording's.
+            let hash_seed;
             // What to run: a program, or the module a recording holds.
             let (wasm, name, int_args, replay, record_file) = if replaying {
                 if !rest.is_empty() {
@@ -1037,8 +1045,10 @@ fn real_main() -> Result<()> {
                 }
                 let r = std::sync::Arc::new(replay);
                 debug = header.debug;
+                hash_seed = header.hash_seed;
                 (header.wasm, header.entry, header.args, Some(r), None)
             } else {
+                hash_seed = Some(ayu::runtime::run_hash_seed()?);
                 let (name, int_args) = match rest.split_first() {
                     Some((name, rest)) => (name.clone(), rest),
                     None => ("main".to_string(), rest),
@@ -1075,6 +1085,7 @@ fn real_main() -> Result<()> {
                             entry: name.clone(),
                             args: int_args.clone(),
                             debug,
+                            hash_seed,
                         };
                         let r = ayu::replay::Replay::record(&file, &header)
                             .with_context(|| format!("writing {}", file.display()))?;
@@ -1111,6 +1122,7 @@ fn real_main() -> Result<()> {
                 skip_scales: false,
                 max_work: None,
                 debug,
+                hash_seed,
                 // A module with threads runs on greent (SPEC §8.4), unless
                 // AYU_RUNTIME=threads, or the run records or traces.
                 greent: ayu::runtime::greent_selected()?,
@@ -1407,6 +1419,7 @@ fn why(args: &[String]) -> Result<()> {
         replay: Some(std::sync::Arc::new(replay)),
         why: Some(log.clone()),
         debug: header.debug,
+        hash_seed: header.hash_seed,
         ..ayu::runtime::RunOptions::default()
     };
     // The run is the recorded one, so it ends as that did; a replay that

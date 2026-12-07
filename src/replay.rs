@@ -92,6 +92,11 @@ pub struct Header {
     /// would be asked with other text and the replay would diverge. A
     /// recording of a release run has no `mode` line.
     pub debug: bool,
+    /// The run's hash seed (SPEC §4, "The hash seed"), which a replay sets
+    /// again: a map would place its keys elsewhere with another, and a
+    /// replay must be the run it repeats. A recording from before the seed
+    /// was recorded has none, and replays with the module's own.
+    pub hash_seed: Option<u64>,
 }
 
 /// One capability call's outcome.
@@ -319,6 +324,9 @@ impl Out {
         if header.debug {
             writeln!(file, "mode debug")?;
         }
+        if let Some(seed) = header.hash_seed {
+            writeln!(file, "hash-seed {seed}")?;
+        }
         file.flush()?;
         Ok(Out {
             file,
@@ -514,6 +522,7 @@ impl Replay {
             entry: String::new(),
             args: Vec::new(),
             debug: false,
+            hash_seed: None,
         };
         let mut script = Script::default();
         let mut complete = false;
@@ -543,6 +552,10 @@ impl Replay {
                 }
                 "module" => header.wasm = unhex(field()?).ok_or_else(|| bad(n, "bad module"))?,
                 "mode" => header.debug = field()? == "debug",
+                "hash-seed" => {
+                    let seed = field()?.parse().map_err(|_| bad(n, "bad hash seed"))?;
+                    header.hash_seed = Some(seed);
+                }
                 "L" => {
                     let chan = field()?.to_string();
                     let thread = field()?.to_string();
@@ -1205,6 +1218,7 @@ mod tests {
             entry: "main".into(),
             args: vec![3, -4],
             debug: true,
+            hash_seed: Some(u64::MAX - 6),
         };
         let r = Replay::record(&path, &header).unwrap();
         let never = || false;
@@ -1273,6 +1287,7 @@ mod tests {
             entry: "main".into(),
             args: vec![],
             debug: false,
+            hash_seed: None,
         };
         let never = || false;
         let r = Replay::record(&path, &header).unwrap();

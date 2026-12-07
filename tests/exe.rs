@@ -462,7 +462,8 @@ fn run_env(exe: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
         .env_remove("AYU_ADMIN_PORT")
         .env_remove("AYU_MODE")
         .env_remove("AYU_RUNTIME")
-        .env_remove("AYU_WORKERS");
+        .env_remove("AYU_WORKERS")
+        .env_remove("AYU_DEBUG_HASH_SEED");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -534,6 +535,86 @@ fn a_threaded_executable_runs_on_greent() {
     let bytes = std::fs::read(&exe).unwrap();
     let (_, payload) = exe::unpack(&bytes).unwrap().unwrap();
     assert_eq!(Precompiled::decode(payload).unwrap().greent, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An executable draws one hash seed (SPEC §4, "The hash seed") as it
+/// starts, and sets it in every instance, the main task's and each task's,
+/// on greent and on OS threads; `AYU_DEBUG_HASH_SEED` fixes it, with a
+/// warning. Programs cannot read the seed, so the module here is compiled
+/// with its `seed` taken as the prelude's, and packed as `ayu build --exe`
+/// packs one.
+#[test]
+fn an_executable_sets_one_hash_seed_in_every_task() {
+    let dir = scratch("hash-seed");
+    let src = r#"
+fn seed() -> Int = hash_seed()
+fn task(i: Int) -> Int = seed() + i - i
+pub fn main() with Stdio, Spawn {
+  print(seed())
+  var i = 0
+  while i < 10 {
+    let t = spawn task(i)
+    print(t.join().unwrap_or(0))
+    i = i + 1
+  }
+}
+"#;
+    let typed = ayu::check_with_prelude_fns(src, ayu::Mode::Build, &["seed"]).unwrap();
+    let wasm = ayu::generate_with(
+        &typed,
+        ayu::codegen::Options {
+            trace: true,
+            ..ayu::codegen::Options::default()
+        },
+    );
+    let runner_bytes = std::fs::read(runner()).unwrap();
+    let base = exe::base(&runner_bytes);
+    let info = exe::RunnerInfo::find(base).unwrap();
+    let greent = ayu::runtime::precompile_greent(&wasm, &info.target).unwrap();
+    let (code, threaded) = ayu::runtime::precompile(&wasm, &info.target).unwrap();
+    let sites = exe::custom_sections(&wasm);
+    let payload = Precompiled {
+        threaded,
+        sites: &sites,
+        greent: Some(&greent),
+        code: &code,
+        net: false,
+    }
+    .encode();
+    let path = dir.join("seed");
+    write_exe(&path, &exe::pack(base, Kind::Precompiled, &payload, false));
+
+    // Each run's lines: all the same seed.
+    let seed_of = |env: &[(&str, &str)]| -> (String, String) {
+        let out = run_env(&path, &[], env);
+        assert!(out.status.success(), "{env:?}: {out:?}");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 11, "{text}");
+        assert!(lines.iter().all(|l| *l == lines[0]), "{env:?}: {text}");
+        (lines[0].to_string(), stderr(&out))
+    };
+    for runtime in ["greent", "threads"] {
+        let env = [("AYU_RUNTIME", runtime)];
+        let (a, err) = seed_of(&env);
+        let (b, _) = seed_of(&env);
+        assert_ne!(a, b, "{runtime}: two runs, two seeds");
+        assert!(!err.contains("AYU_DEBUG_HASH_SEED"), "{err}");
+        let (c, err) = seed_of(&[("AYU_RUNTIME", runtime), ("AYU_DEBUG_HASH_SEED", "4242")]);
+        assert_eq!(c, "4242", "{runtime}");
+        assert!(
+            err.contains(ayu::runtime::HASH_SEED_WARNING),
+            "{runtime}: {err}"
+        );
+    }
+    let out = run_env(&path, &[], &[("AYU_DEBUG_HASH_SEED", "x")]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).is_empty(), "{out:?}");
+    assert!(
+        stderr(&out).contains("AYU_DEBUG_HASH_SEED is a 64-bit integer, not `x`"),
+        "{out:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

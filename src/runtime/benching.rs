@@ -30,6 +30,9 @@ pub struct BenchOptions {
     pub time: Duration,
     /// How many samples of each bench: the result is their median.
     pub samples: usize,
+    /// The run's hash seed (SPEC §4, "The hash seed"), the same in every
+    /// sample of both modules; `None` leaves the module's own.
+    pub hash_seed: Option<u64>,
 }
 
 impl Default for BenchOptions {
@@ -37,6 +40,7 @@ impl Default for BenchOptions {
         BenchOptions {
             time: Duration::from_secs(1),
             samples: 5,
+            hash_seed: None,
         }
     }
 }
@@ -65,20 +69,29 @@ pub struct BenchResult {
 }
 
 /// One call of the bench, its body run `rounds` times.
-fn once(runner: &Runner, name: &str, rounds: i64) -> Result<Measured, String> {
+fn once(runner: &Runner, name: &str, rounds: i64, seed: Option<u64>) -> Result<Measured, String> {
     let export = format!("{}{name}", crate::codegen::BENCH_PREFIX);
+    let options = RunOptions {
+        hash_seed: seed,
+        ..RunOptions::default()
+    };
     let (_, host) = runner
-        .call_rounds(&export, &[], RunOptions::default(), rounds)
+        .call_rounds(&export, &[], options, rounds)
         .map_err(|e| format!("{e}"))?;
     Ok(host.bench)
 }
 
 /// Finds how many rounds take `goal`, as Go's `testing` does: from one
 /// round, each run's time says how many the next one tries.
-fn calibrate(runner: &Runner, name: &str, goal: Duration) -> Result<i64, String> {
+fn calibrate(
+    runner: &Runner,
+    name: &str,
+    goal: Duration,
+    seed: Option<u64>,
+) -> Result<i64, String> {
     let mut rounds = 1i64;
     loop {
-        let m = once(runner, name, rounds)?;
+        let m = once(runner, name, rounds, seed)?;
         if m.time >= goal || rounds >= 1_000_000_000 {
             return Ok(rounds);
         }
@@ -123,14 +136,15 @@ pub fn run_benches(
         }
         let old = old.as_ref().filter(|_| old_names.contains(&name));
         let measure = || -> Result<(Sample, Option<Sample>), String> {
-            let rounds = calibrate(&now, &name, goal)?;
-            let old_rounds = old.map(|o| calibrate(o, &name, goal)).transpose()?;
+            let seed = options.hash_seed;
+            let rounds = calibrate(&now, &name, goal, seed)?;
+            let old_rounds = old.map(|o| calibrate(o, &name, goal, seed)).transpose()?;
             let (mut a, mut b) = (Vec::new(), Vec::new());
             for _ in 0..samples {
                 if let (Some(o), Some(r)) = (old, old_rounds) {
-                    b.push(once(o, &name, r)?);
+                    b.push(once(o, &name, r, seed)?);
                 }
-                a.push(once(&now, &name, rounds)?);
+                a.push(once(&now, &name, rounds, seed)?);
             }
             Ok((summarize(rounds, a), old_rounds.map(|r| summarize(r, b))))
         };

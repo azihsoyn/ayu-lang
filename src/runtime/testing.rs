@@ -149,6 +149,8 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                     skip_scales: seed != options.seed,
                     max_work: Some(options.max_work),
                     debug: options.debug,
+                    // Fixed by the schedule seed, so the run reproduces.
+                    hash_seed: Some(super::test_hash_seed(seed)),
                     ..RunOptions::default()
                 };
                 let result = match &runner {
@@ -208,6 +210,8 @@ fn run_systematic(
             skip_scales: !first,
             max_work: Some(options.max_work),
             debug: options.debug,
+            // A schedule has no seed: `--seed`'s (1 by default).
+            hash_seed: Some(super::test_hash_seed(options.seed)),
             ..RunOptions::default()
         };
         let (failure, output) = match runner.call(export, &[], run) {

@@ -92,7 +92,7 @@ test "what is sent is read from where the endpoint says" {
   assert_eq(get("/todos?done=false").text(), Some("[{\"id\":2,\"text\":\"wade upstream\",\"done\":false}]"))
   let wrong = get("/todos?done=later")
   assert_eq(wrong.status, 422)
-  assert_eq(wrong.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"in the query, done: expected a Bool, found \\\"later\\\"\"}"))
+  assert_eq(wrong.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"in the query, done: expected a Bool, found a String\"}"))
   // (A name the type does not have is not its concern.)
   assert_eq(get("/todos/2?from=mail").status, 200)
   // The path's `:id` and the body, each as its type.
@@ -104,7 +104,7 @@ test "what is sent is read from where the endpoint says" {
   assert_eq(app(http.request("DELETE", "/todos/9")).status, 404)
   let nowhere = get("/todos/two")
   assert_eq(nowhere.status, 422)
-  assert_eq(nowhere.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"in the path, id: expected an Int, found \\\"two\\\"\"}"))
+  assert_eq(nowhere.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"in the path, id: expected an Int, found a String\"}"))
 }
 
 // A query does not say whether `10` is a number or text: the type does.
@@ -123,8 +123,8 @@ fn search(target: String) -> Result[Search, String] {
 test "a query's values are read as what the fields take" {
   assert_eq(search("/?q=10&limit=10&tags=1&ids=1"), Ok(Search { q: "10", limit: 10, tags: ["1"], ids: [1] }))
   assert_eq(search("/?q=a+b%21&limit=2&tags=x&tags=true&ids=3&ids=4"), Ok(Search { q: "a b!", limit: 2, tags: ["x", "true"], ids: [3, 4] }))
-  assert_eq(search("/?q=&limit=ten&tags=x&ids=1"), Err("limit: expected an Int, found \"ten\""))
-  assert_eq(search("/?q=&limit=1&tags=x&ids=one"), Err("ids[0]: expected an Int, found \"one\""))
+  assert_eq(search("/?q=&limit=ten&tags=x&ids=1"), Err("limit: expected an Int, found a String"))
+  assert_eq(search("/?q=&limit=1&tags=x&ids=one"), Err("ids[0]: expected an Int, found a String"))
   assert_eq(search("/?q=&limit=1&limit=2&tags=x&ids=1"), Err("limit: expected an Int, found an array"))
   assert_eq(search("/?limit=1&tags=x&ids=1"), Err("q: the field is missing"))
 }

@@ -24,8 +24,10 @@
 //       Ok(Todo { id: v.field("id")?, text: v.field("text")?, done: v.field("done")? })
 //   }
 //
-// An error says where the value did not fit: `[2].done: expected a Bool,
-// found "yes"`. Text that is not JSON is reported with its line and column.
+// An error says where the value did not fit, and what kind of value was
+// there: `[2].done: expected a Bool, found a String`. The value itself is
+// not in the message (it may be a person's, and an error is logged): it is
+// kept apart, and `e.detailed()` says it where the program asks. Text that is not JSON is reported with its line and column.
 //
 // JSON whose shape is not known is read as a `json.Value` (`json.parse`).
 //
@@ -48,6 +50,20 @@ pub enum Value derives Eq {
 pub struct Error derives Eq {
   path: String
   message: String
+  // The value that did not fit, as JSON, where it is one value and not a
+  // field of a `Secret` or a `PII`. It is not in what the error shows.
+  found: Option[String]
+}
+
+impl Error {
+  // The error with the value that was found: `age: expected an Int, found
+  // a String: "12"`. For a developer to read: it is the data that was sent,
+  // so it does not go where the data may not (a log that is kept, an
+  // answer to another client).
+  pub fn detailed(self) -> String = match self.found {
+    Some(value) => "${self}: ${value}"
+    None => "${self}"
+  }
 }
 
 impl Show for Error {
@@ -215,7 +231,7 @@ fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error] {
     }
     i = i + 1
   }
-  Err(Error { path: "", message: "${line}:${col}: ${what}" })
+  Err(Error { path: "", message: "${line}:${col}: ${what}", found: None })
 }
 
 // The byte at `i`, or -1 after the end.
@@ -1237,7 +1253,13 @@ pub fn read_bytes[T: FromJson](b: Bytes) -> Result[T, Error] {
 // An error of a `from_json` written by hand, for a value that is JSON of the
 // right shape and still not a `T`: `return json.error("the end is before the
 // start")`. Where the value is, `field` and the readers of lists and maps add.
-pub fn error[T](message: String) -> Result[T, Error] = Err(Error { path: "", message: message })
+pub fn error[T](message: String) -> Result[T, Error] = Err(Error { path: "", message: message, found: None })
+
+// The error of a name that is none of those a type has (an enum's case):
+// `expected "Red", "Green" or "Blue", found another String`. The name is
+// kept apart, as a value that does not fit is.
+pub fn other_name[T](names: String, name: String) -> Result[T, Error] =
+  Err(Error { path: "", message: "expected ${names}, found another String", found: Some(text(String(if name.len() > 40 { name.slice(0, 40) + "..." } else { name }))) })
 
 // What was read from the field `name` of a value, with the name added to
 // where an error is: for a field that is read in steps, as
@@ -1296,22 +1318,36 @@ impl[T: FromJson] FromJson for PII[T] {
   }
 }
 
-// An error without what was found: `expected an Int, found "x"` as
-// `expected an Int`.
-fn unquoted(e: Error) -> Error = match e.message.find(", found ") {
-  Some(i) => Error { path: e.path, message: e.message.slice(0, i) }
-  None => e
+// An error without what was found, which is not kept either: a secret is
+// not in an error at all.
+fn unquoted(e: Error) -> Error = Error {
+  path: e.path,
+  message: match e.message.find(", found ") {
+    Some(i) => e.message.slice(0, i)
+    None => e.message
+  },
+  found: None,
 }
 
-// What was found is named, not written out: it may be as long as the text.
+// The message names the kind of what was found. The value is kept apart,
+// where it is one value (and its start, where it is long).
 fn expected[T](what: String, found: Value) -> Result[T, Error] {
-  let shown = match found {
+  let kind = match found {
+    Null => "null"
+    Bool(_) => "a Bool"
+    Int(_) => "an Int"
+    Float(_) => "a Float"
+    String(_) => "a String"
     Array(_) => "an array"
     Object(_) => "an object"
-    String(s) => text(String(if s.len() > 40 { s.slice(0, 40) + "..." } else { s }))
-    other => text(other)
   }
-  Err(Error { path: "", message: "expected ${what}, found ${shown}" })
+  let value = match found {
+    Array(_) => None
+    Object(_) => None
+    String(s) => Some(text(String(if s.len() > 40 { s.slice(0, 40) + "..." } else { s })))
+    other => Some(text(other))
+  }
+  Err(Error { path: "", message: "expected ${what}, found ${kind}", found: value })
 }
 
 // A field's name as a part of a path: as it is, or in brackets and quotes if
@@ -1338,7 +1374,7 @@ fn within[T](part: String, e: Error) -> Result[T, Error] {
   } else {
     part + "." + e.path
   }
-  Err(Error { path: path, message: e.message })
+  Err(Error { path: path, message: e.message, found: e.found })
 }
 
 fn find(fields: List[(String, Value)], name: String) -> Option[Value] {
@@ -1370,7 +1406,7 @@ impl Value {
         Ok(x) => Ok(x)
         Err(e) => within(key(name), e)
       }
-      None => Err(Error { path: key(name), message: "the field is missing" })
+      None => Err(Error { path: key(name), message: "the field is missing", found: None })
     }
     other => expected("an object", other)
   }
@@ -1395,7 +1431,7 @@ impl Value {
         Ok(x) => Ok(x)
         Err(e) => within("[${i}]", e)
       }
-      None => Err(Error { path: "[${i}]", message: "the item is missing" })
+      None => Err(Error { path: "[${i}]", message: "the item is missing", found: None })
     }
     other => expected("an array", other)
   }
@@ -1406,7 +1442,7 @@ impl Value {
     Array(items) => if items.len() == n {
       Ok(Array(items))
     } else {
-      Err(Error { path: "", message: "expected an array of ${n} items, found one of ${items.len()}" })
+      Err(Error { path: "", message: "expected an array of ${n} items, found one of ${items.len()}", found: None })
     }
     other => expected("an array of ${n} items", other)
   }
@@ -1428,7 +1464,7 @@ impl Value {
         }
       }
       match found {
-        Some(k) => Err(Error { path: key(k), message: "not a field of ${of}" })
+        Some(k) => Err(Error { path: key(k), message: "not a field of ${of}", found: None })
         None => Ok(Object(fields))
       }
     }

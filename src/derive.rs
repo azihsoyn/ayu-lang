@@ -639,13 +639,16 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
         );
     }
     let (name, unknown) = if plain {
-        ("json.from(v)?", "json.error")
+        ("json.from(v)?", "json.other_name")
     } else {
-        ("v.field(\"type\")?", "json.inside(\"type\", json.error")
+        (
+            "v.field(\"type\")?",
+            "json.inside(\"type\", json.other_name",
+        )
     };
     let close = if plain { "" } else { ")" };
     format!(
-        "fn to_json(self) -> json.Value = match self {{\n{write}  }}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let name: String = {name}\n{read}    {unknown}(\"expected {}, found ${{json.write(name)}}\"){close}\n  }}",
+        "fn to_json(self) -> json.Value = match self {{\n{write}  }}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let name: String = {name}\n{read}    {unknown}(\"{}\", name){close}\n  }}",
         one_of(names)
     )
 }

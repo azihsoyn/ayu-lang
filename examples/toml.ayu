@@ -237,7 +237,7 @@ test "what TOML did to other readers" {
 
 test "an error says where" {
   let read: Result[Package, json.Error] = toml.read("name = \"reel\"\nversion = 1.10")
-  assert_eq(read.map_err(fn(e: json.Error) -> String { "${e}" }), Err("version: expected a String, found 1.1"))
+  assert_eq(read.map_err(fn(e: json.Error) -> String { "${e}" }), Err("version: expected a String, found a Float"))
   assert_eq(as_json("a = 1\na = 2"), "2:1: `a` is set twice")
   assert_eq(as_json("[a]\nb = 1\n[a]"), "3:1: the table `a` is written twice")
   assert_eq(as_json("a = { b = 1 }\na.c = 2"), "2:1: `a` is written inline, and nothing is added to it afterwards")

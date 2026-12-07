@@ -283,7 +283,7 @@ fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, json.Error] {
     }
     i = i + 1
   }
-  Err(json.Error { path: "", message: "${line}:${column}: ${what}" })
+  Err(json.Error { path: "", message: "${line}:${column}: ${what}", found: None })
 }
 
 // The byte at `i`, or -1 after the end.

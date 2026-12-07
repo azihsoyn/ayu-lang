@@ -1,0 +1,407 @@
+// std/url: a URL made from parts, and read into them (RFC 3986; SPEC §13.6).
+//
+//   import "std/url"
+//
+//   let u = url.from(t"${base}/users/${id}/posts?tag=${tag}&limit=${n}")?
+//   u.text()                        // "https://api.example.com/v1/users/7/posts?tag=a%26b&limit=10"
+//   let given = url.parse(text)?    // or why the text is not a URL
+//   given.host()                    // "api.example.com"
+//
+// It is pure.
+//
+// **A value is written for where it stands.** In `url.from`, what is in a
+// `${...}` is one segment of the path, or one value of the query: its `/`,
+// `?`, `&`, `=`, `#`, `%` and spaces are written as `%XX`, so a value cannot
+// add a segment, a parameter or a fragment, or end the path. A URL made by
+// joining text has whatever the text has. The first `${...}` may be a `Url`,
+// the base the rest is added to; where the URL goes (its scheme, its host,
+// its port) is never text from a `${...}`.
+//
+// **A URL is read one way.** `parse` reads what the RFC writes and nothing
+// else: a URL with a user and a password before the host (`https://a@b/`),
+// a `\`, a space, a control character or a letter outside ASCII is an
+// error, as is a `%` that is not `%XX`. Two readers that take such a URL
+// differently are how a check made on one host lets a call go to another.
+//
+// An error says what is wrong, and not what is written there: a URL may
+// hold a token.
+
+// Why text is not a URL, or a template does not make one.
+pub struct Error derives Eq {
+  message: String
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = self.message
+}
+
+fn bad[T](message: String) -> Result[T, Error] = Err(Error { message: message })
+
+// A URL: `scheme://host[:port][/path][?query][#fragment]`.
+pub opaque struct Url derives Eq {
+  scheme: String
+  host: String
+  port: Option[Int]
+  path: String
+  // Without its `?`; "" for none.
+  query: String
+  // Without its `#`; "" for none.
+  fragment: String
+}
+
+impl Url {
+  // The URL as text.
+  pub fn text(self) -> String = self.origin() + self.path + (if self.query == "" { "" } else { "?" + self.query }) + (if self.fragment == "" { "" } else { "#" + self.fragment })
+
+  // `https`: in lower case.
+  pub fn scheme(self) -> String = self.scheme
+
+  // `api.example.com`, `10.0.0.7` or `[::1]`: a name in lower case.
+  pub fn host(self) -> String = self.host
+
+  // The port, if the URL writes one.
+  pub fn port(self) -> Option[Int] = self.port
+
+  // `/users/7`, as it is written (its `%XX` not read); "" for none.
+  pub fn path(self) -> String = self.path
+
+  // `tag=a%26b&limit=10`, as it is written; "" for none.
+  pub fn query(self) -> String = self.query
+
+  // `https://api.example.com:8443`: where the URL goes, without what it asks
+  // for there.
+  pub fn origin(self) -> String = self.scheme + "://" + self.host + match self.port {
+    Some(p) => ":${p}"
+    None => ""
+  }
+
+  // Whether `other` goes to the same scheme, host and port.
+  pub fn same_origin(self, other: Url) -> Bool = self.origin() == other.origin()
+
+  // The first value of `name` in the query, its `%XX` and `+` read; `None`
+  // if the name is not there.
+  pub fn query_value(self, name: String) -> Option[String] {
+    for pair in self.query.split("&") {
+      let (key, value) = match pair.find("=") {
+        Some(i) => (pair.slice(0, i), pair.slice(i + 1, pair.len()))
+        None => (pair, "")
+      }
+      if pair != "" && decode(key, true) == Some(name) {
+        return decode(value, true)
+      }
+    }
+    None
+  }
+
+  // The URL with `name=value` after what its query has.
+  pub fn with_query(self, name: String, value: String) -> Url {
+    let pair = encode(name) + "=" + encode(value)
+    Url { scheme: self.scheme, host: self.host, port: self.port, path: self.path, query: if self.query == "" { pair } else { self.query + "&" + pair }, fragment: self.fragment }
+  }
+}
+
+// ------------------------------------------------------------- templates
+
+// A URL as a template writes it, before it is checked: `url.from` takes one.
+pub opaque struct Draft {
+  pieces: List[String]
+  parts: List[Part]
+}
+
+// What a `${...}` of a URL holds.
+pub opaque struct Part {
+  kind: Kind
+}
+
+enum Kind {
+  // A value: a segment of the path, or a value of the query.
+  Value(String)
+  // A URL the rest is added to.
+  Base(Url)
+}
+
+impl Template[Part] for Draft {
+  fn from_template(pieces: List[String], parts: List[Part]) -> Draft = Draft { pieces: pieces, parts: parts }
+}
+
+impl Hole[Part] for String {
+  fn hole(self) -> Part = Part { kind: Value(self) }
+}
+
+impl Hole[Part] for Int {
+  fn hole(self) -> Part = Part { kind: Value("${self}") }
+}
+
+impl Hole[Part] for Bool {
+  fn hole(self) -> Part = Part { kind: Value("${self}") }
+}
+
+impl Hole[Part] for Url {
+  fn hole(self) -> Part = Part { kind: Base(self) }
+}
+
+// The URL a template writes: `url.from(t"${base}/users/${id}?tag=${tag}")`.
+// Each value is written as `%XX` wherever it is not a letter, a digit or one
+// of `-._~`. It is an error if a value stands where the scheme, the host or
+// the port is; if a value in the path is empty, `.` or `..` (a segment that
+// is not there, or that goes up); if a base is not the first thing, or has a
+// query or a fragment; or if what is written is not a URL (`parse`).
+pub fn from(draft: Draft) -> Result[Url, Error] {
+  var text: List[String] = Nil
+  // Whether the path has begun: before it, a value would be where the URL
+  // goes.
+  var past_host = false
+  var in_path = true
+  var parts = draft.parts
+  var first = true
+  for piece in draft.pieces {
+    if piece.find("?").is_some() || piece.find("#").is_some() {
+      in_path = false
+      past_host = true
+    } else if after_authority(piece, first) {
+      past_host = true
+    }
+    text = Cons(piece, text)
+    match parts {
+      Cons(part, rest) => {
+        parts = rest
+        match part.kind {
+          Base(base) => {
+            if !first || piece != "" {
+              return bad("a URL in a template is the base the rest is added to: it is the first thing written")
+            }
+            if base.query != "" || base.fragment != "" {
+              return bad("the base has a query or a fragment, and a path cannot be added after one")
+            }
+            text = Cons(without_last_slash(base.text()), text)
+            past_host = true
+          }
+          Value(v) => {
+            if !past_host {
+              return bad("a value stands where the URL goes (its scheme, host or port): write that as text, or give a `Url` as the base")
+            }
+            if in_path && (v == "" || v == "." || v == "..") {
+              return bad("a value in the path is empty, `.` or `..`: it would be a segment that is not there, or one that goes up")
+            }
+            text = Cons(encode(v), text)
+          }
+        }
+      }
+      Nil => {}
+    }
+    first = false
+  }
+  parse(text.reverse().join(""))
+}
+
+// Whether the path begins in `piece`: a `/` after the `//` of the
+// authority, or any `/` in a piece after the first (the first has the
+// scheme, and a base brings its own).
+fn after_authority(piece: String, first: Bool) -> Bool = if first {
+  match piece.find("://") {
+    Some(i) => piece.slice(i + 3, piece.len()).find("/").is_some()
+    None => false
+  }
+} else {
+  piece.find("/").is_some()
+}
+
+fn without_last_slash(text: String) -> String = if text.ends_with("/") { text.slice(0, text.len() - 1) } else { text }
+
+// --------------------------------------------------------------- %XX
+
+// `text` with every byte that is not a letter, a digit or one of `-._~`
+// written as `%XX`: one segment of a path, or one name or value of a query.
+pub fn encode(text: String) -> String {
+  let digits = "0123456789ABCDEF".to_bytes()
+  var out = Bytes.new()
+  for c in text.to_bytes() {
+    if unreserved(c) {
+      out = out.push(c)
+    } else {
+      out = out.push(37).push(digits.at(c / 16)).push(digits.at(c % 16))
+    }
+  }
+  out.decode_utf8().unwrap_or("")
+}
+
+// `text` with its `%XX` read as bytes, and with `plus` its `+` as a space
+// (a query written by a form). `None` if a `%` is not `%XX`, or the bytes
+// are not UTF-8.
+pub fn decode(text: String, plus: Bool) -> Option[String] {
+  let b = text.to_bytes()
+  let n = b.len()
+  var out = Bytes.new()
+  var i = 0
+  while i < n {
+    let c = b.at(i)
+    if c == 37 {
+      if i + 2 >= n || hex(b.at(i + 1)) < 0 || hex(b.at(i + 2)) < 0 {
+        return None
+      }
+      out = out.push(hex(b.at(i + 1)) * 16 + hex(b.at(i + 2)))
+      i = i + 3
+    } else {
+      out = out.push(if plus && c == 43 { 32 } else { c })
+      i = i + 1
+    }
+  }
+  out.decode_utf8()
+}
+
+fn unreserved(c: Int) -> Bool = letter(c) || digit(c) || c == 45 || c == 46 || c == 95 || c == 126
+
+fn letter(c: Int) -> Bool = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+
+fn digit(c: Int) -> Bool = c >= 48 && c <= 57
+
+fn hex(c: Int) -> Int = if digit(c) { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { -1 }
+
+// --------------------------------------------------------------- parsing
+
+// The URL `text` is: `scheme://host[:port][/path][?query][#fragment]`, as
+// RFC 3986 writes it, and nothing a reader would have to guess at.
+pub fn parse(text: String) -> Result[Url, Error] {
+  let b = text.to_bytes()
+  for c in b {
+    if c <= 32 || c >= 127 {
+      return bad("the URL has a space, a control character or a letter outside ASCII: those are written as %XX (a host name outside ASCII, in its xn-- form)")
+    }
+    if c == 92 {
+      return bad("the URL has a `\\`: readers do not agree on what it is")
+    }
+  }
+  let (scheme, rest) = match text.find("://") {
+    Some(i) => (text.slice(0, i), text.slice(i + 3, text.len()))
+    None => return bad("the URL has no `scheme://`")
+  }
+  if !is_scheme(scheme) {
+    return bad("the URL's scheme is not a name (a letter, then letters, digits, `+`, `-` or `.`)")
+  }
+  let (before_fragment, fragment) = cut(rest, "#")
+  let (before_query, query) = cut(before_fragment, "?")
+  let (authority, path) = match before_query.find("/") {
+    Some(i) => (before_query.slice(0, i), before_query.slice(i, before_query.len()))
+    None => (before_query, "")
+  }
+  if authority.find("@").is_some() {
+    return bad("the URL has a user before its host (`user@host`): what proves who calls is given as a header, and a host after an `@` is how a URL is made to look like another's")
+  }
+  let (host, port) = host_and_port(authority)?
+  written(path, "path", false)?
+  written(query, "query", true)?
+  written(fragment, "fragment", true)?
+  Ok(Url { scheme: lower(scheme), host: host, port: port, path: path, query: query, fragment: fragment })
+}
+
+fn cut(text: String, at: String) -> (String, String) = match text.find(at) {
+  Some(i) => (text.slice(0, i), text.slice(i + 1, text.len()))
+  None => (text, "")
+}
+
+fn is_scheme(s: String) -> Bool {
+  let b = s.to_bytes()
+  if b.len() == 0 || !letter(b.at(0)) {
+    return false
+  }
+  for c in b {
+    if !(letter(c) || digit(c) || c == 43 || c == 45 || c == 46) {
+      return false
+    }
+  }
+  true
+}
+
+// The host, in lower case, and the port of an authority.
+fn host_and_port(authority: String) -> Result[(String, Option[Int]), Error] {
+  let (host, port_text) = if authority.starts_with("[") {
+    match authority.find("]") {
+      Some(i) => (authority.slice(0, i + 1), authority.slice(i + 1, authority.len()))
+      None => return bad("the URL's host begins with `[` and has no `]`")
+    }
+  } else {
+    match authority.find(":") {
+      Some(i) => (authority.slice(0, i), authority.slice(i, authority.len()))
+      None => (authority, "")
+    }
+  }
+  if host == "" {
+    return bad("the URL has no host")
+  }
+  let hb = host.to_bytes()
+  if host.starts_with("[") {
+    // An IPv6 address: hex digits, `:` and `.` between the brackets.
+    var i = 1
+    while i < hb.len() - 1 {
+      let c = hb.at(i)
+      if !(hex(c) >= 0 || c == 58 || c == 46) {
+        return bad("the URL's host in `[...]` is not an IPv6 address")
+      }
+      i = i + 1
+    }
+    if hb.len() < 4 {
+      return bad("the URL's host in `[...]` is not an IPv6 address")
+    }
+  } else {
+    for c in hb {
+      if !(letter(c) || digit(c) || c == 45 || c == 46) {
+        return bad("the URL's host has a character that is not a letter, a digit, `-` or `.`")
+      }
+    }
+  }
+  if port_text == "" {
+    return Ok((lower(host), None))
+  }
+  if !port_text.starts_with(":") {
+    return bad("the URL has something after its host's `]` that is not a port")
+  }
+  let pb = port_text.to_bytes()
+  if pb.len() < 2 || pb.len() > 6 {
+    return bad("the URL's port is not a number from 1 to 65535")
+  }
+  var port = 0
+  var i = 1
+  while i < pb.len() {
+    if !digit(pb.at(i)) {
+      return bad("the URL's port is not a number from 1 to 65535")
+    }
+    port = port * 10 + pb.at(i) - 48
+    i = i + 1
+  }
+  if port < 1 || port > 65535 {
+    return bad("the URL's port is not a number from 1 to 65535")
+  }
+  Ok((lower(host), Some(port)))
+}
+
+// Whether a path, a query or a fragment is written as the RFC writes one:
+// its characters, and each `%` a `%XX`.
+fn written(part: String, what: String, question: Bool) -> Result[(), Error] {
+  let b = part.to_bytes()
+  let n = b.len()
+  var i = 0
+  while i < n {
+    let c = b.at(i)
+    if c == 37 {
+      if i + 2 >= n || hex(b.at(i + 1)) < 0 || hex(b.at(i + 2)) < 0 {
+        return bad("the URL's ${what} has a `%` that is not `%XX`")
+      }
+      i = i + 2
+    } else if !(unreserved(c) || sub_delim(c) || c == 58 || c == 64 || c == 47 || (question && c == 63)) {
+      return bad("the URL's ${what} has a character that is written as %XX there")
+    }
+    i = i + 1
+  }
+  Ok(())
+}
+
+// `!$&'()*+,;=`
+fn sub_delim(c: Int) -> Bool = c == 33 || c == 36 || (c >= 38 && c <= 44) || c == 59 || c == 61
+
+fn lower(text: String) -> String {
+  var out = Bytes.new()
+  for c in text.to_bytes() {
+    out = out.push(if c >= 65 && c <= 90 { c + 32 } else { c })
+  }
+  out.decode_utf8().unwrap_or("")
+}

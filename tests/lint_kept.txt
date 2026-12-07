@@ -37,6 +37,7 @@ src/std/json.ayu: L0003 unused-function: function 'std/json:is_inside' is never 
 src/std/json.ayu: L0003 unused-function: function 'std/json:path_of' is never called
 src/std/json.ayu: L0003 unused-function: function 'std/json:unquoted' is never called
 src/std/json.ayu: L0007 quadratic-loop: `find` walks 'heads', which this loop makes longer, so the loop takes quadratic time; keep what is looked for in a Map beside it (`seen.get(key)`)
+src/std/toml.ayu: L0003 unused-function: function 'std/toml:table_text' is never called
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array

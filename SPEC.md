@@ -4972,7 +4972,38 @@ fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
 - Text that is not TOML is reported with its line and column, and never with what is
   written there (a key that is set twice is named; its value is not): settings may
   hold a secret.
-- **Not yet**: writing TOML.
+- **`toml.write(x)` writes a struct as TOML** that reads back as it, and gives a
+  `Result[String, json.Error]`: TOML cannot say every value.
+
+  ```toml
+  name = "reel"
+  keywords = ["fishing", "line"]
+
+  [[authors]]
+  name = "Ayu"
+
+  [build]
+  jobs = 4
+  ```
+
+  - A field that is a value is `key = value`; one that is a struct is under its
+    header (`[build]`), and a list of structs is an array of tables
+    (`[[authors]]`). **The values of a table are written before the tables in it**,
+    whatever the order of the fields, since a key after a header is the header's.
+    A list that is not all structs is on one line, with a struct in it written
+    inline (`[1, { a = 1 }]`).
+  - **TOML has no null**: a field that is `None` is left out, which reads back as
+    `None`; a `None` in a list is an error that says where (`a.b[1]`). It is a
+    table at the top: a value that is not a struct is an error.
+  - A text is always in quotes, on one line, with `"`, `\` and what is not seen
+    written with a `\` (`\n`, `\u007f`), so none is read as a number, a Bool or
+    a date. A key is as it is if it is letters, digits, `_` and `-`, and in quotes
+    otherwise: `"a.b"` is one key.
+  - A NaN and the infinities are `nan`, `inf` and `-inf`, which this reader gives
+    as `null` (JSON has none of them), so they do not read back as a `Float`.
+  - Not written: comments, dates as dates (a date is the text it was read as, and
+    is written in quotes), and what was read is not written back as it was.
+  - `examples/toml.ayu` tests what writing TOML has done to other readers.
 
 **`std/yaml`** reads YAML, as the value `std/json` reads JSON as. It is pure.
 

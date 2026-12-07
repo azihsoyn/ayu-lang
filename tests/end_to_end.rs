@@ -11271,6 +11271,16 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   print("${{both.ok()}}")
   let other = db.pool(Secret.new("{url}")).max_connections(1).open()?
   let closed: Int = other.one(t"select count(pg_terminate_backend(pid)) from pg_stat_activity where application_name = '{name}'")?
+  // The server ends them a moment after it says so, and one that has not
+  // ended yet may still take a statement and lose it (which is not run
+  // again): the pool finds a connection closed once it is.
+  var left = closed
+  var tries = 0
+  while left > 0 && tries < 500 {{
+    let _nap: Int = other.one(t"select 1 from pg_sleep(0.01)")?
+    left = other.one(t"select count(*) from pg_stat_activity where application_name = '{name}'")?
+    tries = tries + 1
+  }}
   other.close()?
   print("${{closed}}")
   let first: Result[Int, db.Error] = pool.one(t"select 4")

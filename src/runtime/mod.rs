@@ -537,7 +537,12 @@ pub fn engine_config(threaded: bool) -> Config {
 /// about 9% on code that copies bytes (a bounds check before every
 /// `memory.copy` and `memory.fill`). Plugins (SPEC §10.7), which run Wasm
 /// someone else built, must get an engine of their own that keeps it.
+///
+/// Without a compiler (`ayu-runner`) there is no Cranelift to set: such an
+/// engine only loads code compiled with these settings by `ayu build --exe`.
+#[cfg_attr(not(feature = "runner"), allow(unused_variables))]
 pub(crate) fn own_code(config: &mut Config) {
+    #[cfg(feature = "runner")]
     // SAFETY: the flag is a boolean Cranelift setting that Wasmtime checks
     // when compiling, and changing it changes no Wasm semantics.
     unsafe {

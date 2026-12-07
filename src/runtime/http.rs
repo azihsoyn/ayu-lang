@@ -564,6 +564,9 @@ pub struct Call {
     /// PEM: the authorities trusted instead of the public ones, the client's
     /// certificate and its key; each empty if not given.
     trust: String,
+    /// Whether `client_cert` was given (an empty certificate is then an
+    /// error, not none).
+    client: bool,
     cert: String,
     key: String,
     headers: Vec<Header>,
@@ -595,6 +598,7 @@ impl Call {
         let redirects = number(next(&mut at)?)?;
         let public_only = next(&mut at)? == "1";
         let trust = next(&mut at)?;
+        let client = next(&mut at)? == "1";
         let cert = next(&mut at)?;
         let key = next(&mut at)?;
         let count = number(next(&mut at)?)?;
@@ -663,6 +667,7 @@ impl Call {
             redirects: redirects as u32,
             public_only,
             trust,
+            client,
             cert,
             key,
             headers,
@@ -692,7 +697,7 @@ impl Call {
         if !self.trust.is_empty() {
             settings.push_str(&format!(" trust={}", crate::tls::short_hash(&self.trust)));
         }
-        if !self.cert.is_empty() {
+        if self.client {
             settings.push_str(&format!(
                 " client_cert={}",
                 crate::tls::short_hash(&self.cert)
@@ -806,8 +811,9 @@ impl Call {
         let tls = if url.tls {
             let settings = crate::tls::Settings {
                 trust: &self.trust,
-                cert: &self.cert,
-                key: &self.key,
+                client: self
+                    .client
+                    .then_some((self.cert.as_str(), self.key.as_str())),
             };
             let config =
                 crate::tls::config(settings, crate::tls::Alpn::Http1).map_err(Fail::Invalid)?;
@@ -1641,9 +1647,10 @@ mod tests {
             put("100");
             put("0");
             put("0");
-            for t in tls {
-                put(t);
-            }
+            put(tls[0]);
+            put(if tls[1].is_empty() { "0" } else { "1" });
+            put(tls[1]);
+            put(tls[2]);
             put(&headers.len().to_string());
             for (k, n, v) in headers {
                 put(k);

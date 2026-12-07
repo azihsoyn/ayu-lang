@@ -1439,8 +1439,14 @@ Rules:
       it, and a database on a trusted network without TLS says `sslmode=disable`, which
       its error names. The authorities trusted are the runner's public ones, or those of
       the option `trust` (PEM; `db.pool(url).trust(pem)`, for a cloud's own authority or a
-      test's); `sslrootcert`, `sslcert` and the other settings that name a file are not
-      read (`Db` reads no files), and an unknown setting makes the URL not valid. A
+      test's); `trust` for a connection in the clear (on this machine without `sslmode`,
+      or `sslmode=disable`) is an error of kind `options`, `trust is given, and the
+      connection is not inside TLS: write sslmode=verify-full`, not a setting that does
+      nothing. A host counts as this machine only when every host is `localhost`, a
+      loopback address or a Unix socket and every `hostaddr` (where tokio-postgres
+      connects when it is given) is a loopback address. `sslrootcert`, `sslcert` and the
+      other settings that name a file are not read (`Db` reads no files), and an unknown
+      setting makes the URL not valid. A
       cancel request (above) goes inside TLS as the pool's connections do. ALPN says
       `postgresql`. A TLS error is of kind `connect` and names the host at most: `the
       certificate of db.example.com is not trusted: no authority the client trusts issued
@@ -6517,8 +6523,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   | `.secret_header(name, value)` | a header every request has, its value a `Secret[String]` (below) |
   | `.bearer(token)` | `.secret_header("Authorization", ...)` with `Bearer <token>` |
   | `.basic_auth(user, password)` | the same with `Basic` and `user:password` in base64 (RFC 7617; `std/base64`); the password is a `Secret[String]`, and a user's name holds no colon |
-  | `.trust(pem)` | for `https://`: to trust the certificate authorities in `pem` (PEM certificates) instead of the public ones the runner carries, for a private service or a test's server; given again, those too (below, "TLS") |
-  | `.client_cert(cert, key)` | for `https://`: the client's certificate (PEM, its chain) and its private key (PEM, a `Secret[String]`), shown to a server that asks for one (mutual TLS) |
+  | `.trust(pem)` | for `https://` only (an `http://` call has no TLS, and it changes nothing of it): to trust the certificate authorities in `pem` (PEM certificates) instead of the public ones the runner carries, for a private service or a test's server; given again, those too (below, "TLS") |
+  | `.client_cert(cert, key)` | for `https://` only: the client's certificate (PEM, its chain) and its private key (PEM, a `Secret[String]`), shown to a server that asks for one (mutual TLS); an empty or unreadable one makes each `https://` call `Invalid` |
   | `.get(url)` | `.send(http.request("GET", url))` |
   | `.send(req)` | sends the request; the response, whatever its status |
 
@@ -6703,7 +6709,9 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
     X25519MLKEM768 (post-quantum, with X25519), then X25519 and the NIST curves. ALPN
     says `http/1.1`.
   - **Client certificates** (mutual TLS): `.client_cert(cert, key)`, the key a
-    `Secret[String]` (§4): it is never in a recording, an error or a span.
+    `Secret[String]` (§4): it is never in a recording, an error or a span. An empty
+    certificate is `Invalid`, as `std/config` refuses a secret set to nothing, not "no
+    client certificate". `.trust` and `.client_cert` apply to `https://` calls only.
   - **Errors.** A certificate refused, or a handshake that fails, is `Tls(why)`, before
     anything of the request is sent. It names the host, never what the certificate
     holds (its subject, its names): `the certificate of api.example.com is not trusted:

@@ -201,6 +201,14 @@ pub fn open(url: &str, options: &str) -> DbResult<i64> {
         .parse()
         .map_err(|_| DbError::new("connect", "the database URL is not valid"))?;
     let tls = match mode.unwrap_or_else(|| default_ssl(&config)) {
+        // Authorities to trust for a connection in the clear: a mistake
+        // that would otherwise pass unseen.
+        Ssl::Off if !trust.is_empty() => {
+            return Err(DbError::new(
+                "options",
+                "trust is given, and the connection is not inside TLS: write sslmode=verify-full",
+            ));
+        }
         Ssl::Off => {
             config.ssl_mode(postgres::config::SslMode::Disable);
             None
@@ -296,8 +304,9 @@ fn sslmode(url: &str) -> DbResult<(Option<Ssl>, String)> {
 }
 
 /// Without `sslmode`: in the clear to a database on this machine
-/// (`localhost`, a loopback address, a Unix socket), where there is no
-/// path to protect, and inside TLS to any other.
+/// (every host `localhost`, a loopback address or a Unix socket, and every
+/// `hostaddr` a loopback address), where there is no path to protect, and
+/// inside TLS to any other.
 fn default_ssl(config: &postgres::Config) -> Ssl {
     use postgres::config::Host;
     let hosts = config.get_hosts();
@@ -311,7 +320,10 @@ fn default_ssl(config: &postgres::Config) -> Ssl {
             }
             #[cfg(unix)]
             Host::Unix(_) => true,
-        });
+        })
+        // tokio-postgres connects to `hostaddr` when it is given, whatever
+        // the host's name says.
+        && config.get_hostaddrs().iter().all(|ip| ip.is_loopback());
     if here { Ssl::Off } else { Ssl::Verify }
 }
 
@@ -323,17 +335,21 @@ fn connect(config: &postgres::Config, tls: &Option<MakeTls>) -> DbResult<Client>
         None => config.connect(NoTls),
     };
     r.map_err(|e| {
-        if !e.to_string().starts_with("error performing TLS handshake") {
-            return DbError::from_pg(e, true);
+        let source = std::error::Error::source(&e);
+        // A handshake of ours that failed: its own words (`tls.rs`).
+        if let Some(ours) = source.and_then(|s| s.downcast_ref::<crate::tls::postgres::Error>()) {
+            return DbError::new("connect", &ours.to_string());
         }
-        let why = std::error::Error::source(&e).map_or(String::new(), |s| s.to_string());
-        if why == "server does not support TLS" {
+        // The server answered `N` to the request for TLS: tokio-postgres
+        // gives that as text only (`tests/tls.rs` holds the message, so a
+        // change of its words fails a test).
+        if source.is_some_and(|s| s.to_string() == "server does not support TLS") {
             return DbError::new(
                 "connect",
                 "the database server has no TLS, which the URL's sslmode asks for, or which Ayu uses for a database on another machine: if the path to it is trusted, write sslmode=disable",
             );
         }
-        DbError::new("connect", &why)
+        DbError::from_pg(e, true)
     })
 }
 
@@ -1216,6 +1232,21 @@ mod tests {
         assert_eq!(default("postgres://u@10.0.0.5/a"), Ssl::Verify);
         assert_eq!(default("postgres://u@db/a"), Ssl::Verify);
         assert_eq!(default("host=localhost,db.example.com user=u"), Ssl::Verify);
+        // `hostaddr` is where the connection goes: the host's name alone does
+        // not make it this machine.
+        assert_eq!(
+            default("host=localhost hostaddr=10.0.0.5 user=u"),
+            Ssl::Verify
+        );
+        assert_eq!(
+            default("postgres://u@localhost/a?hostaddr=10.0.0.5"),
+            Ssl::Verify
+        );
+        assert_eq!(
+            default("host=localhost hostaddr=127.0.0.1 user=u"),
+            Ssl::Off
+        );
+        assert_eq!(default("postgres://u@localhost/a?hostaddr=::1"), Ssl::Off);
     }
 
     #[test]

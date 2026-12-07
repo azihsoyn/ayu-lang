@@ -255,6 +255,13 @@ fn a_client_certificate_is_shown_to_a_server_that_asks() {
             literal(&me.cert),
             server.url("localhost", "/broken")
         ),
+        // An empty certificate is a mistake (a secret set to nothing), not
+        // "no client certificate".
+        format!(
+            "{trusting}.client_cert(\"\", Secret.new({})).get(\"{}\")",
+            literal(&me.key),
+            server.url("localhost", "/empty")
+        ),
     ]));
     assert_eq!(out[0], "200 GET /mine HTTP/1.1 | ");
     // In TLS 1.3 the server refuses after the client's side of the
@@ -270,6 +277,10 @@ fn a_client_certificate_is_shown_to_a_server_that_asks() {
     assert_eq!(
         out[3],
         "invalid: the key given to client_cert is not a private key in PEM (PKCS #8, PKCS #1 or SEC 1)"
+    );
+    assert_eq!(
+        out[4],
+        "invalid: what was given to client_cert has no certificate (-----BEGIN CERTIFICATE-----)"
     );
     assert_eq!(server.requests().len(), 1);
 }
@@ -509,9 +520,27 @@ fn postgres_without_tls_only_when_said_or_on_this_machine() {
             format!("host=localhost port={port} user=ayu sslmode=disable"),
             String::new(),
         ),
+        // Authorities to trust, for a connection in the clear: an error,
+        // not a setting that does nothing.
+        (
+            format!("postgres://ayu@localhost:{port}/ayu"),
+            Ca::new("Ayu test authority").pem(),
+        ),
+        (
+            format!("host=localhost port={port} user=ayu sslmode=disable"),
+            Ca::new("Ayu test authority").pem(),
+        ),
     ]));
-    assert!(out[0].contains("the database server has no TLS"), "{out:?}");
-    assert_eq!(out[1..], ["open", "open", "open"]);
+    // Our words, whole: tokio-postgres's "server does not support TLS" is
+    // matched as text, so a change of its words must fail here.
+    assert_eq!(
+        out[0],
+        "the database could not be reached: the database server has no TLS, which the URL's sslmode asks for, or which Ayu uses for a database on another machine: if the path to it is trusted, write sslmode=disable"
+    );
+    assert_eq!(out[1..4], ["open", "open", "open"]);
+    let in_the_clear =
+        "trust is given, and the connection is not inside TLS: write sslmode=verify-full";
+    assert_eq!(out[4..], [in_the_clear, in_the_clear]);
     assert_eq!(
         none.requests(),
         ["ssl", "plain startup", "plain startup", "plain startup"]

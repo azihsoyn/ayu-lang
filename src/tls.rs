@@ -16,16 +16,15 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// What a connection's TLS trusts and shows: PEM text, as the program gave
-/// it. Empty `trust` is the public roots; empty `cert` is no client
-/// certificate.
+/// it. Empty `trust` is the public roots; `client` is the client's own
+/// certificate and key when it was given them (an empty one is an error).
 #[derive(Clone, Copy, Default)]
 pub struct Settings<'a> {
     /// The certificates of the authorities trusted instead of the public
     /// ones.
     pub trust: &'a str,
     /// The client's own certificate chain, for mutual TLS, and its key.
-    pub cert: &'a str,
-    pub key: &'a str,
+    pub client: Option<(&'a str, &'a str)>,
 }
 
 /// The ALPN protocol a connection asks for.
@@ -64,7 +63,11 @@ pub fn short_hash(pem: &str) -> String {
 /// does not read as one): the error names no certificate's contents.
 pub fn config(settings: Settings, alpn: Alpn) -> Result<Arc<ClientConfig>, String> {
     let mut h = Sha256::new();
-    for part in [settings.trust, settings.cert, settings.key] {
+    let (given, cert, key) = match settings.client {
+        Some((c, k)) => ("1", c, k),
+        None => ("0", "", ""),
+    };
+    for part in [settings.trust, given, cert, key] {
         h.update((part.len() as u64).to_le_bytes());
         h.update(part.as_bytes());
     }
@@ -101,18 +104,18 @@ fn make(settings: Settings, alpn: Alpn) -> Result<ClientConfig, String> {
         .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
         .map_err(|e| format!("TLS cannot be set up: {e}"))?
         .with_root_certificates(roots);
-    let mut config = if settings.cert.is_empty() {
-        builder.with_no_client_auth()
-    } else {
-        let chain = certificates(settings.cert, "client_cert")?;
+    let mut config = if let Some((cert, key)) = settings.client {
+        let chain = certificates(cert, "client_cert")?;
         // The key's text is never in an error.
-        let key = PrivateKeyDer::from_pem_slice(settings.key.as_bytes()).map_err(|_| {
+        let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).map_err(|_| {
             "the key given to client_cert is not a private key in PEM (PKCS #8, PKCS #1 or SEC 1)"
                 .to_string()
         })?;
         builder
             .with_client_auth_cert(chain, key)
             .map_err(|_| "the key given to client_cert does not fit its certificate".to_string())?
+    } else {
+        builder.with_no_client_auth()
     };
     config.alpn_protocols = vec![match alpn {
         Alpn::Http1 => b"http/1.1".to_vec(),

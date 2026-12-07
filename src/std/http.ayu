@@ -1236,16 +1236,18 @@ pub opaque struct Client {
   tls: TlsSettings
 }
 
-// What an `https://` call trusts and shows, as PEM: "" is the public
-// authorities the runner carries, and no certificate of the client's.
+// What an `https://` call trusts and shows, as PEM: `trust` "" is the
+// public authorities the runner carries; `client` says `client_cert` was
+// called, so that an empty certificate is an error, not none.
 struct TlsSettings {
   trust: String
+  client: Bool
   cert: String
   key: Secret[String]
 }
 
 // A client with the careful settings.
-pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: Nil, tls: TlsSettings { trust: "", cert: "", key: Secret.new("") } }
+pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: Nil, tls: TlsSettings { trust: "", client: false, cert: "", key: Secret.new("") } }
 
 // GET `url`, with the careful settings: `http.client().get(url)`.
 pub fn fetch(url: String) -> Result[Response, ClientError] with Net = client().get(url)
@@ -1296,19 +1298,22 @@ impl Client {
     requires user.find(":").is_none()
     = self.secret_header("Authorization", Secret.new("Basic " + base64.encode("${user}:${password.expose()}".to_bytes())))
 
-  // For `https://`: trusts the certificate authorities in `pem` (one or
-  // more PEM certificates, `-----BEGIN CERTIFICATE-----`) instead of the
+  // For `https://` only: trusts the certificate authorities in `pem` (one
+  // or more PEM certificates, `-----BEGIN CERTIFICATE-----`) instead of the
   // public ones the runner carries, for a private service or a test's
   // server. Given again, it trusts those too. A `pem` that does not read as
-  // certificates makes each call `Invalid`. Nothing turns verifying off.
+  // certificates makes each `https://` call `Invalid`; an `http://` call
+  // has no TLS, and this changes nothing of it. Nothing turns verifying off.
   pub fn trust(self, pem: String) -> Client =
-    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust + pem + "\n", cert: self.tls.cert, key: self.tls.key } }
+    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust + pem + "\n", client: self.tls.client, cert: self.tls.cert, key: self.tls.key } }
 
-  // For `https://`: the client's own certificate (PEM, the chain from its
-  // own up), shown to a server that asks for one (mutual TLS), and its
-  // private key (PEM), a secret: never in a recording or an error.
+  // For `https://` only: the client's own certificate (PEM, the chain from
+  // its own up), shown to a server that asks for one (mutual TLS), and its
+  // private key (PEM), a secret: never in a recording or an error. An
+  // empty or unreadable certificate or key makes each `https://` call
+  // `Invalid`; an `http://` call shows no certificate.
   pub fn client_cert(self, cert: String, key: Secret[String]) -> Client =
-    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust, cert: cert, key: key } }
+    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust, client: true, cert: cert, key: key } }
 
   // GET `url`: `self.send(http.request("GET", url))`.
   pub fn get(self, url: String) -> Result[Response, ClientError] with Net = self.send(request("GET", url))
@@ -1379,7 +1384,7 @@ fn exchange(c: Client, req: Request) -> Result[Response, ClientError] with Net {
   for s in c.secrets {
     parts = Cons(netstring("s") + netstring(s.0) + netstring(s.1.expose()), parts)
   }
-  let settings = netstring(req.method) + netstring(url) + netstring("${c.timeout_ms}") + netstring("${c.max_body}") + netstring("${c.redirects}") + netstring(if c.public_only { "1" } else { "0" }) + netstring(c.tls.trust) + netstring(c.tls.cert) + netstring(c.tls.key.expose()) + netstring("${req.headers.len() + c.secrets.len()}")
+  let settings = netstring(req.method) + netstring(url) + netstring("${c.timeout_ms}") + netstring("${c.max_body}") + netstring("${c.redirects}") + netstring(if c.public_only { "1" } else { "0" }) + netstring(c.tls.trust) + netstring(if c.tls.client { "1" } else { "0" }) + netstring(c.tls.cert) + netstring(c.tls.key.expose()) + netstring("${req.headers.len() + c.secrets.len()}")
   let encoded = (settings + parts.reverse().join("")).to_bytes().concat(req.body)
   let got = http_send(encoded)
   if got < 0 {

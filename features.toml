@@ -228,3 +228,14 @@ id = "tls-server"
 status = "later"
 spec = "16"
 readme = "no tls for servers"
+
+[[feature]]
+id = "net-peers"
+status = "implemented"
+spec = "12.5"
+
+[[feature]]
+id = "net-peers-per-module"
+status = "later"
+spec = "16"
+readme = "not enforced per module"

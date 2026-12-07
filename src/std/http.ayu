@@ -1334,7 +1334,8 @@ pub enum ClientError derives Eq {
   Unsupported(String)
   // The host's name could not be resolved.
   Dns(String)
-  // No connection could be made: nothing was sent.
+  // No connection could be made, or `[net]` in ayu.toml does not list the
+  // host and port: nothing was sent.
   Connect(String)
   // No TLS connection could be made: the server's certificate was refused
   // (not trusted, expired, for another name), or the handshake failed.
@@ -1349,7 +1350,8 @@ pub enum ClientError derives Eq {
   // The response is not HTTP/1.1 as RFC 9112 writes it.
   Protocol(String)
   // A redirect that was not followed: one more than the client follows, or
-  // one that does not say where to.
+  // one that does not say where to, or one to a host and port `[net]` in
+  // ayu.toml does not list.
   Redirect(String)
   // The connection failed after the request began to be sent: the server
   // may have acted on it.

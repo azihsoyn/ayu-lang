@@ -26,6 +26,7 @@ use super::Data;
 use super::cancel::Interrupt;
 use super::memory::{link_take, read_object};
 use super::record::{blocking_call, left};
+use crate::peers::Peers;
 use crate::replay::{Arg, Asked, Outcome};
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
@@ -107,7 +108,11 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     .as_ref()
                     .and_then(|r| r.current_ids(0))
                     .map(|(trace, span)| format!("00-{trace}-{span}-01"));
-                let input = (decoded, interrupt, parent, testing);
+                // Where the program may connect (SPEC §16): checked in the
+                // call, so that a refusal is recorded as its answer, and a
+                // replay gives it back without checking again.
+                let peers = caller.data_mut().host().peers();
+                let input = (decoded, interrupt, parent, testing, peers);
                 let o = blocking_call(
                     &mut caller,
                     "http.send",
@@ -116,13 +121,13 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                         Ok(call) => call.asked(),
                         Err(e) => Asked::new(&[Arg::Text(&e.text())]),
                     },
-                    |(call, interrupt, parent, testing)| {
+                    |(call, interrupt, parent, testing, peers)| {
                         let answer = match call {
                             Err(e) => Err(e.clone()),
                             Ok(_) if *testing => Err(Fail::Unsupported(
                                 "ayu test makes no HTTP calls: its time and its schedule are the test's own (SPEC §8.5); test the code around the call, or record a run and replay it".to_string(),
                             )),
-                            Ok(call) => call.send(interrupt, parent.as_deref()),
+                            Ok(call) => call.send(interrupt, parent.as_deref(), peers.as_deref()),
                         };
                         match answer {
                             Ok(a) => left(Ok(a.encode())),
@@ -713,8 +718,21 @@ impl Call {
         .wrote(&self.body)
     }
 
-    /// Sends the request, following redirects as the client says.
-    fn send(&self, interrupt: &Interrupt, traceparent: Option<&str>) -> Result<Answer, Fail> {
+    /// Sends the request, following redirects as the client says. With
+    /// `[net]` (`peers`), a URL whose host and port it does not list is
+    /// refused before anything is resolved or sent, and so is a redirect to
+    /// one.
+    fn send(
+        &self,
+        interrupt: &Interrupt,
+        traceparent: Option<&str>,
+        peers: Option<&Peers>,
+    ) -> Result<Answer, Fail> {
+        if let Some(peers) = peers {
+            peers
+                .check_connect(&self.url.host, self.url.port)
+                .map_err(Fail::Connect)?;
+        }
         // (A timeout too large to add is a year: the host does not trust the
         // guest's contract to have kept it small.)
         let now = Instant::now();
@@ -772,6 +790,11 @@ impl Call {
                     )));
                 }
             };
+            if let Some(peers) = peers {
+                peers.check_redirect(&next.host, next.port).map_err(|e| {
+                    Fail::Redirect(format!("a {} from {} {e}", answer.status, url.host))
+                })?;
+            }
             // What was asked inside TLS is not sent on in the clear.
             if url.tls && !next.tls {
                 return Err(Fail::Redirect(format!(

@@ -29,12 +29,16 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             move |mut caller: Caller<'_, T>, url: i32, options: i32| -> wasmtime::Result<i64> {
                 let url = string_arg(&mut caller, url);
                 let options = string_arg(&mut caller, options);
+                // Checked in the call, so that a refusal is recorded (SPEC §16).
+                let peers = caller.data_mut().host().peers();
                 blocking_leaving_call(
                     &mut caller,
                     "db.open",
-                    (url, options),
-                    |(url, options)| Asked::new(&[Arg::Url(url), Arg::Text(options)]),
-                    |(url, options)| db_left(crate::db::open(url, options)),
+                    (url, options, peers),
+                    |(url, options, _)| Asked::new(&[Arg::Url(url), Arg::Text(options)]),
+                    |(url, options, peers)| {
+                        db_left(crate::db::open(url, options, peers.as_deref()))
+                    },
                 )
             },
         )

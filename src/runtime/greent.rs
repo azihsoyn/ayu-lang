@@ -119,6 +119,8 @@ pub(super) struct Run {
     handle: OnceLock<RunHandle>,
     /// The run's shared memory, from the same moment.
     memory: OnceLock<SharedMemory>,
+    /// The program's `[net]`, which its module carries (see [`crate::peers`]).
+    pub(super) peers: Option<Arc<crate::peers::Peers>>,
 }
 
 impl Run {
@@ -396,9 +398,14 @@ fn run_program(
             _ => Val::I64(*a),
         })
         .collect();
+    // A program with limits it cannot read does not run without them.
+    let peers = crate::peers::in_module(&wasm)
+        .map_err(|e| anyhow!("{e}"))?
+        .map(Arc::new);
     let run = Arc::new(Run {
         echo: options.echo,
         wasm,
+        peers,
         ..Run::default()
     });
     let ready = super::ready::take_permission()

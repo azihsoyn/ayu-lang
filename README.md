@@ -291,6 +291,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Pipes | `x \|> f(a)` is `f(x, a)`, and `x \|> f` is `f(x)`, with the lowest precedence. A line that starts with `\|>` or `.method(...)` continues the line before (SPEC §3, line continuation) |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
 | Own capabilities | `pub capability AllTenants`, then `fn report() -> Report with Db, AllTenants`: a capability of the program's own propagates like `Net`, so every function that may cross tenants says so and `ayu caps` lists them; another package's is `tenancy.AllTenants` |
+| Where the network goes | `[net]` in `ayu.toml`: `listen = [":8080"]`, `connect = ["db.internal:5432", "*.internal:443"]`. The host refuses any other listen, HTTP call, redirect or database connection before anything is resolved or sent, with an error that names the host and port and the key to add it under. The limits travel in the module, so an executable holds them with no `ayu.toml` beside it, and a replay gives a refused call back as it was. A dependency's own `connect` and `listen` must be within the program's. `ayu caps` shows `Net (listen, connect)` for each function, and the lists |
 | Hidden insides | `pub opaque struct Admin { id: Int }`: other packages cannot build one, read its fields or match its constructors, so holding an `Admin` proves the check that made it ran; `private hash: Int` hides one field of a struct |
 | Databases | The `Db` capability: a Postgres driver in the host, beneath `std/db` (in progress), or a package's own driver given to `db.pool_with`: a pool, statements with parameters the server types itself, rows back as JSON keyed by column name, transactions, and errors as JSON with Postgres's code and constraint but not the row's values |
 | Structured logs | `log_info(t"user ${user.id} signed in from ${ip}")` (and `log_debug`, `log_warn`, `log_error`) needs the `Log` capability and writes one JSON object per line: `time`, `level`, `msg`, the `template` (`user {user.id} signed in from {ip}`, the same at every call), each hole as an attribute named after its expression (`"user.id":42`), `service` from `OTEL_SERVICE_NAME`, and `trace_id` / `span_id` under tracing. A `Secret` in a hole is a type error and a `PII` is `***`. `AYU_LOG_LEVEL` filters (info by default), `AYU_LOG_FORMAT=text` is for people, and a replay prints the recorded lines |
@@ -340,6 +341,8 @@ Current limitations:
   no type aliases (`type`, `newtype`), no hexadecimal or binary literals.
 - No `restrict`, no language server, no `ayu deps` / `ayu impact`, and no extensions for
   `lint` and `test`.
+- `[net]` holds the whole program: a dependency's `connect` and `listen` are checked against
+  it when the program is built, not enforced per module at run time.
 - No TLS for servers yet: a server is put behind a proxy that adds TLS. The HTTP client
   calls `https://`, and `std/db` connects to Postgres inside TLS (SPEC §13.6, §6.1).
 - A generic `pub` function is not exported from the module (it has no single Wasm

@@ -911,3 +911,138 @@ fn an_empty_bearer_token_is_not_sent() {
     );
     assert!(server.requests().is_empty());
 }
+
+// ------------------------------------------------- where the network goes
+
+/// With `[net]` in `ayu.toml` (SPEC §16, "Where the network goes"), `ayu
+/// run` sends a request only to a host and port `connect` lists, as the URL
+/// writes it: `localhost` is not `127.0.0.1`. A refused call reaches
+/// nothing, and is recorded as the error it gave: the replay gives it back
+/// without the server, and without checking again.
+#[test]
+fn net_peers_allow_or_refuse_a_call_before_it_is_sent() {
+    let dir = Dir::new("peers");
+    let server = Server::new(|req| reply("200 OK", &[], &format!("fine {}", path_of(req))));
+    let port = server.port;
+    std::fs::write(
+        dir.path("ayu.toml"),
+        format!(
+            "[package]\nname = \"peers\"\nayu = \"0.1\"\n\n[net]\nconnect = [\n  \"127.0.0.1:{port}\", # the server\n]\n"
+        ),
+    )
+    .unwrap();
+    let src = program(&[
+        format!("http.fetch(\"{}\")", server.url("/ok")),
+        format!("http.fetch(\"http://localhost:{port}/no?token=t\")"),
+    ]);
+    let file = dir.path("main.ayu");
+    std::fs::write(&file, &src).unwrap();
+    let rec = dir.path("main.ayurec");
+    let (ok, out, err) = dir.ayu(&["run", &format!("--record={rec}"), &file]);
+    assert!(ok, "{out}\n{err}");
+    assert_eq!(
+        out,
+        format!(
+            "200 fine /ok\n\
+             error: [net] in ayu.toml does not list localhost:{port} to connect to: add \"localhost:{port}\" to its connect list to allow it\n"
+        )
+    );
+    // Only the listed call reached the server.
+    assert_eq!(server.requests().len(), 1);
+    drop(server);
+    let (ok, replayed, err) = dir.ayu(&["replay", &rec]);
+    assert!(ok, "{replayed}\n{err}");
+    assert_eq!(replayed, out);
+    assert!(err.contains("the run matched the recording"), "{err}");
+}
+
+/// A redirect is held to `connect` too: one to a peer it does not list is
+/// `Redirect`, and is not followed.
+#[test]
+fn net_peers_hold_redirects() {
+    let dir = Dir::new("peers-redirect");
+    let server = Server::new(move |req| match path_of(req) {
+        "/here" => reply("302 Found", &["Location: /there"], ""),
+        "/there" => reply("200 OK", &[], "arrived"),
+        _ => reply("404 Not Found", &[], ""),
+    });
+    let port = server.port;
+    let away = Server::new(move |_| {
+        reply(
+            "302 Found",
+            &[&format!("Location: http://localhost:{port}/there")],
+            "",
+        )
+    });
+    std::fs::write(
+        dir.path("ayu.toml"),
+        format!(
+            "[net]\nconnect = [\"127.0.0.1:{port}\", \"127.0.0.1:{}\"]\n",
+            away.port
+        ),
+    )
+    .unwrap();
+    let src = program(&[
+        format!(
+            "http.client().max_redirects(3).get(\"{}\")",
+            server.url("/here")
+        ),
+        format!(
+            "http.client().max_redirects(3).get(\"{}\")",
+            away.url("/away")
+        ),
+    ]);
+    let file = dir.path("main.ayu");
+    std::fs::write(&file, &src).unwrap();
+    let (ok, out, err) = dir.ayu(&["run", &file]);
+    assert!(ok, "{out}\n{err}");
+    assert_eq!(
+        out,
+        format!(
+            "200 arrived\n\
+             error: a 302 from 127.0.0.1 is to localhost:{port}, which [net] in ayu.toml does not list: add \"localhost:{port}\" to its connect list to follow it\n"
+        )
+    );
+    // The redirect that is not followed asks `server` nothing.
+    assert_eq!(server.requests().len(), 2, "{:?}", server.requests());
+}
+
+/// The limits travel in the module, so a task on greent or on an OS thread
+/// is held to them as `main` is.
+#[test]
+fn net_peers_hold_every_task_on_both_runtimes() {
+    let server = Server::new(|_| reply("200 OK", &[], "fine"));
+    let peers = ayu::peers::read(&format!(
+        "[net]\nconnect = [\"127.0.0.1:{}\"]\n",
+        server.port
+    ))
+    .unwrap()
+    .unwrap();
+    let src = format!(
+        "import \"std/http\"\n\
+         fn call(url: String) -> String with Net = match http.fetch(url) {{\n  \
+           Ok(res) => \"${{res.status}}\"\n  Err(e) => \"error: ${{e}}\"\n}}\n\
+         pub fn main() with Net, Spawn, Stdio {{\n  \
+           let a = spawn call(\"{}\")\n  \
+           let b = spawn call(\"http://127.0.0.1:1/\")\n  \
+           print(a.join().unwrap_or(\"?\"))\n  print(b.join().unwrap_or(\"?\"))\n}}\n",
+        server.url("/")
+    );
+    let wasm = ayu::peers::embed(ayu::compile(&src).unwrap(), &peers);
+    for greent in [true, false] {
+        let options = RunOptions {
+            greent,
+            ..RunOptions::default()
+        };
+        let (_, host) = run_with(&wasm, "main", &[], options).unwrap();
+        let out: Vec<String> = host.output.iter().map(|v| v.to_string()).collect();
+        assert_eq!(
+            out,
+            [
+                "200",
+                "error: [net] in ayu.toml does not list 127.0.0.1:1 to connect to: add \"127.0.0.1:1\" to its connect list to allow it"
+            ],
+            "greent: {greent}"
+        );
+    }
+}

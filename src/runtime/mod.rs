@@ -197,9 +197,25 @@ pub struct Host {
     task: TaskKey,
     /// Shared with the other threads of a run on greent.
     greent: Option<Arc<greent::Run>>,
+    /// The program's `[net]` (SPEC §16, "Where the network goes"), for the
+    /// thread that made the call when the run has no threads; the others
+    /// find it in what their run shares ([`Host::peers`]).
+    peers: Option<Arc<crate::peers::Peers>>,
 }
 
 impl Host {
+    /// The peers the program may listen on and connect to: `None` when it
+    /// has no `[net]`, and may go anywhere.
+    fn peers(&self) -> Option<Arc<crate::peers::Peers>> {
+        if let Some(p) = &self.peers {
+            return Some(p.clone());
+        }
+        if let Some(t) = &self.threads {
+            return t.core.peers.clone();
+        }
+        self.greent.as_ref().and_then(|g| g.peers.clone())
+    }
+
     fn thread(&self) -> &str {
         if self.name.is_empty() {
             "0"
@@ -418,6 +434,8 @@ struct Core {
     /// The module imports `ayu:sched`: a test build whose threads run under
     /// the deterministic scheduler.
     sched: bool,
+    /// The program's `[net]`, which its module carries (see [`crate::peers`]).
+    peers: Option<Arc<crate::peers::Peers>>,
 }
 
 /// The imports of the program's `extern` functions: those of a module that
@@ -694,6 +712,10 @@ impl Runner {
         }
         // The program's own `extern` functions.
         define_externs(&mut linker, &module, externs)?;
+        // A program with limits it cannot read does not run without them.
+        let peers = crate::peers::in_module(&wasm)
+            .map_err(|e| anyhow!("{e}"))?
+            .map(Arc::new);
         Ok(Runner {
             core: Arc::new(Core {
                 engine,
@@ -702,6 +724,7 @@ impl Runner {
                 wasm,
                 shared_memory,
                 sched,
+                peers,
             }),
         })
     }
@@ -742,6 +765,7 @@ impl Runner {
                     ..Measured::default()
                 },
                 virtual_clock: options.virtual_time.then(Default::default),
+                peers: core.peers.clone(),
                 ..Host::default()
             },
         );

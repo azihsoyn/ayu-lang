@@ -19,6 +19,7 @@
 //!   front of module paths when cloning (for mirrors and tests).
 
 use crate::effects::{Effect, Effects};
+use crate::peers::{Direction, Peer, parse_list};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -291,7 +292,7 @@ pub fn hash_tree(dir: &Path) -> std::io::Result<String> {
 // Only the parts of TOML these files use: `[section]` and `[[section]]`
 // headers, `key = "string"` with bare or quoted keys, and `#` comments.
 
-fn strip_comment(line: &str) -> &str {
+pub(crate) fn strip_comment(line: &str) -> &str {
     let mut in_str = false;
     for (i, c) in line.char_indices() {
         match c {
@@ -322,26 +323,64 @@ pub struct Dependency {
     pub path: String,
     pub version: Version,
     pub caps: Effects,
+    /// The peers its entry gives it (`connect = [...]`, `listen = [...]`),
+    /// if it gives any (SPEC §16, "Where the network goes").
+    pub connect: Option<Vec<Peer>>,
+    pub listen: Option<Vec<Peer>>,
 }
 
 impl Dependency {
+    /// A module required at `version`, granted `caps`, with no peers of its own.
+    pub fn new(path: &str, version: Version, caps: Effects) -> Dependency {
+        Dependency {
+            path: path.to_string(),
+            version,
+            caps,
+            connect: None,
+            listen: None,
+        }
+    }
+
     /// The line for `ayu.toml`: `"path" = "v1.2.3"` when the module may use
-    /// no capabilities, else `"path" = { version = "v1.2.3", caps = ["Net"] }`.
+    /// no capabilities, else `"path" = { version = "v1.2.3", caps = ["Net"] }`,
+    /// with its `connect` and `listen` if it has them.
     pub fn entry(&self) -> String {
-        if self.caps.is_empty() {
+        if self.caps.is_empty() && self.connect.is_none() && self.listen.is_none() {
             return format!("\"{}\" = \"{}\"", self.path, self.version);
         }
-        let caps: Vec<String> = self
-            .caps
-            .iter()
-            .map(|e| format!("\"{}\"", e.name()))
-            .collect();
-        format!(
-            "\"{}\" = {{ version = \"{}\", caps = [{}] }}",
-            self.path,
-            self.version,
-            caps.join(", ")
-        )
+        let quoted = |items: Vec<String>| -> String {
+            let items: Vec<String> = items.iter().map(|i| format!("\"{i}\"")).collect();
+            items.join(", ")
+        };
+        let mut fields = vec![
+            format!("version = \"{}\"", self.version),
+            format!(
+                "caps = [{}]",
+                quoted(self.caps.iter().map(|e| e.name().to_string()).collect())
+            ),
+        ];
+        for (key, list) in [("connect", &self.connect), ("listen", &self.listen)] {
+            if let Some(list) = list {
+                fields.push(format!(
+                    "{key} = [{}]",
+                    quoted(list.iter().map(Peer::to_string).collect())
+                ));
+            }
+        }
+        format!("\"{}\" = {{ {} }}", self.path, fields.join(", "))
+    }
+
+    /// The peers it may have for `dir`: its entry's list, or for `listen`,
+    /// none when it is granted `Net` (SPEC §13.2). `None` is no list of its
+    /// own: the program's holds it.
+    pub fn peers(&self, dir: Direction) -> Option<Vec<Peer>> {
+        match dir {
+            Direction::Connect => self.connect.clone(),
+            Direction::Listen => self
+                .listen
+                .clone()
+                .or_else(|| self.caps.contains(Effect::Net).then(Vec::new)),
+        }
     }
 }
 
@@ -356,16 +395,32 @@ fn raw_key_value(line: &str) -> Option<(String, &str)> {
     Some((k.to_string(), v.trim()))
 }
 
-/// A dependency's value: `"v1.2.3"`, or `{ version = "v1.2.3", caps = [...] }`.
-fn dependency_value(v: &str) -> Result<(String, Effects), String> {
+/// A dependency's value as written: its version (not read yet), its grant
+/// and its peers.
+struct Entry {
+    version: String,
+    caps: Effects,
+    connect: Option<Vec<Peer>>,
+    listen: Option<Vec<Peer>>,
+}
+
+/// A dependency's value: `"v1.2.3"`, or `{ version = "v1.2.3", caps = [...] }`
+/// with `connect = [...]` and `listen = [...]` if it has peers.
+fn dependency_value(v: &str) -> Result<Entry, String> {
     if let Some(s) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
-        return Ok((s.to_string(), Effects::NONE));
+        return Ok(Entry {
+            version: s.to_string(),
+            caps: Effects::NONE,
+            connect: None,
+            listen: None,
+        });
     }
     let inner = v
         .strip_prefix('{')
         .and_then(|v| v.strip_suffix('}'))
         .ok_or("expected \"v1.2.3\" or { version = \"v1.2.3\", caps = [...] }")?;
     let (mut version, mut caps) = (None, Effects::NONE);
+    let (mut connect, mut listen) = (None, None);
     // Split at the commas outside the caps list.
     let mut fields = Vec::new();
     let (mut depth, mut start) = (0, 0);
@@ -406,14 +461,28 @@ fn dependency_value(v: &str) -> Result<(String, Effects), String> {
                     caps.insert(e);
                 }
             }
+            "connect" => connect = Some(parse_list(v, Direction::Connect, "connect")?),
+            "listen" => listen = Some(parse_list(v, Direction::Listen, "listen")?),
             _ => {
                 return Err(format!(
-                    "unknown key {k:?} (a dependency has version and caps)"
+                    "unknown key {k:?} (a dependency has version, caps, connect and listen)"
                 ));
             }
         }
     }
-    Ok((version.ok_or("a dependency needs a version")?, caps))
+    for (key, list) in [("connect", &connect), ("listen", &listen)] {
+        if list.is_some() && !caps.contains(Effect::Net) {
+            return Err(format!(
+                "{key} gives peers to a module that is not granted Net: add \"Net\" to its caps, or leave {key} out"
+            ));
+        }
+    }
+    Ok(Entry {
+        version: version.ok_or("a dependency needs a version")?,
+        caps,
+        connect,
+        listen,
+    })
 }
 
 /// The `[dependencies]` of an `ayu.toml`.
@@ -447,13 +516,16 @@ pub fn dependencies(toml: &str) -> Result<Vec<Dependency>, String> {
                 n + 1
             ));
         }
-        let (v, caps) = dependency_value(value).map_err(|e| format!("line {}: {e}", n + 1))?;
+        let entry = dependency_value(value).map_err(|e| format!("line {}: {e}", n + 1))?;
+        let v = entry.version;
         let version = Version::parse(&v)
             .ok_or_else(|| format!("line {}: {v:?} is not a version like \"v1.2.3\"", n + 1))?;
         out.push(Dependency {
             path,
             version,
-            caps,
+            caps: entry.caps,
+            connect: entry.connect,
+            listen: entry.listen,
         });
     }
     Ok(out)
@@ -590,17 +662,17 @@ pub fn get(
                 .ok_or(format!("{module} has no version tags (like v0.1.0)"))?,
         };
         let current = dependencies(&toml).map_err(|e| format!("ayu.toml: {e}"))?;
-        let caps = match current.iter().find(|d| d.path == module) {
-            Some(d) => d.caps,
+        // An update keeps the grant, and the peers.
+        let dep = match current.iter().find(|d| d.path == module) {
+            Some(d) => Dependency {
+                version,
+                ..d.clone()
+            },
             None => {
                 fetcher.fetch(module, version)?;
-                crate::budget::module_caps(&fetcher.dir(module, version), module)
+                let caps = crate::budget::module_caps(&fetcher.dir(module, version), module);
+                Dependency::new(module, version, caps)
             }
-        };
-        let dep = Dependency {
-            path: module.to_string(),
-            version,
-            caps,
         };
         toml = set_dependency(&toml, &dep);
     }
@@ -643,12 +715,13 @@ mod tests {
     #[test]
     fn toml_dependencies_are_edited_in_place() {
         let toml = "[package]\nname = \"x\" # the name\n\n[lint]\nlong_function = \"warn\"\n";
-        let dep = |path: &str, v: Version, caps: &[Effect]| Dependency {
-            path: path.into(),
-            version: v,
-            caps: caps
-                .iter()
-                .fold(Effects::NONE, |a, e| a.union(Effects::one(*e))),
+        let dep = |path: &str, v: Version, caps: &[Effect]| {
+            Dependency::new(
+                path,
+                v,
+                caps.iter()
+                    .fold(Effects::NONE, |a, e| a.union(Effects::one(*e))),
+            )
         };
         let t = set_dependency(toml, &dep("github.com/a/b", Version(1, 0, 0), &[]));
         assert!(t.starts_with(toml), "{t}");
@@ -682,6 +755,32 @@ mod tests {
         );
         assert!(dependencies("[dependencies]\nfoo = \"v1.0.0\"").is_err());
         assert!(dependencies("[dependencies]\n\"github.com/a/b\" = \"1.0\"").is_err());
+    }
+
+    #[test]
+    fn dependencies_keep_their_peers() {
+        let line = "\"github.com/a/pay\" = { version = \"v1.0.0\", caps = [\"Net\"], connect = [\"api.stripe.com:443\", \"[::1]:8080\"] }";
+        let toml = format!("[dependencies]\n{line}\n");
+        let deps = dependencies(&toml).unwrap();
+        assert_eq!(deps[0].entry(), line);
+        assert_eq!(
+            deps[0].peers(Direction::Connect).unwrap().len(),
+            2,
+            "{deps:?}"
+        );
+        // Granted Net, it listens nowhere unless its entry says.
+        assert_eq!(deps[0].peers(Direction::Listen), Some(Vec::new()));
+        // An update keeps them (`get` writes the entry again).
+        let updated = Dependency {
+            version: Version(1, 1, 0),
+            ..deps[0].clone()
+        };
+        assert_eq!(
+            dependencies(&set_dependency(&toml, &updated)).unwrap(),
+            [updated]
+        );
+        let err = dependencies("[dependencies]\n\"github.com/a/b\" = { version = \"v1.0.0\", caps = [\"Net\"], connect = [\"api\"] }").unwrap_err();
+        assert!(err.contains("connect: \"api\" has no port"), "{err}");
     }
 
     #[test]

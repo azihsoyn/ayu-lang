@@ -190,6 +190,7 @@ fn a_damaged_or_mismatched_payload_is_refused() {
         sites: &sites,
         greent: None,
         code: &code,
+        net: false,
     };
     let path = dir.join("foreign");
     write_exe(
@@ -337,6 +338,79 @@ fn an_executable_calls_out() {
         "{requests:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An executable holds the program to the `[net]` of the `ayu.toml` it was
+/// built with (SPEC §16, "Where the network goes"), which its payload
+/// carries: run where there is no `ayu.toml`, it refuses what the lists do
+/// not have, in `main` and in a task. A runner from before `[net]`, which
+/// would run it without them, is refused when building.
+#[test]
+fn an_executable_holds_its_net_limits_without_ayu_toml() {
+    let dir = scratch("peers");
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"p\"\nayu = \"0.1\"\n\n[net]\nlisten = [\"127.0.0.1:0\"]\nconnect = [\"api.internal:443\"]\n",
+    )
+    .unwrap();
+    let src = "import \"std/http\"\n\
+         fn get() -> String with Net = match http.fetch(\"http://127.0.0.1:1/\") {\n  Ok(_) => \"called\"\n  Err(e) => \"${e}\"\n}\n\
+         pub fn main() with Net, Stdio, Spawn {\n  let t = spawn get()\n  print(t.join().unwrap_or(\"?\"))\n  \
+           match listen_on(\"0.0.0.0\", 0) {\n    Ok(_) => print(\"listening\")\n    Err(e) => print(e)\n  }\n}\n";
+    let (exe, _) = build(&dir, src);
+    let bytes = std::fs::read(&exe).unwrap();
+    if let Some((Kind::Precompiled, payload)) = exe::unpack(&bytes).unwrap() {
+        assert!(Precompiled::decode(payload).unwrap().net);
+    }
+    // Elsewhere, with no ayu.toml beside it.
+    let away = scratch("peers-away");
+    let moved = away.join("main");
+    std::fs::copy(&exe, &moved).unwrap();
+    let out = run(&moved, &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[net] in ayu.toml does not list 127.0.0.1:1 to connect to: add \"127.0.0.1:1\" to its connect list to allow it\n\
+         [net] in ayu.toml does not list 0.0.0.0:0 to listen on: add \"0.0.0.0:0\" (or \":0\", every address) to its listen list to allow it\n",
+        "{}",
+        stderr(&out)
+    );
+    // A runner that does not say it holds programs to [net].
+    let mut old = std::fs::read(runner()).unwrap();
+    let said: Vec<usize> = old
+        .windows(7)
+        .enumerate()
+        .filter(|(_, w)| *w == b";net=1;")
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!said.is_empty(), "the runner says net=1");
+    for at in said {
+        old[at + 5] = b'0';
+    }
+    assert!(!exe::RunnerInfo::find(&old).unwrap().net);
+    let old_runner = away.join("old-runner");
+    write_exe(&old_runner, &old);
+    drop(old);
+    let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .arg("build")
+        .arg(dir.join("main.ayu"))
+        .args(["--exe", "--runner"])
+        .arg(&old_runner)
+        .arg("-o")
+        .arg(away.join("refused"))
+        .env("AYU_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains(
+            "is from before [net] in ayu.toml: it would run the program without the limits"
+        ),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!away.join("refused").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&away);
 }
 
 /// What [`THREADED`] prints without arguments.

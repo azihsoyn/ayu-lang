@@ -18,6 +18,8 @@ pub(super) const FUEL: u64 = i64::MAX as u64;
 /// How many instructions one thread of a test may run unless `ayu test
 /// --max-work` says (SPEC §12.2): a test that runs longer probably loops
 /// forever. The largest test in the repository runs about a tenth of it.
+/// Only the test runner uses it, which a runner without a compiler leaves out.
+#[cfg(feature = "runner")]
 pub const MAX_WORK: u64 = 50_000_000_000;
 
 /// How much more than the growth class's own ratio the work may grow.

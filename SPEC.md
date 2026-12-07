@@ -2246,14 +2246,20 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   per thread, to address 0, and allocation takes it with an atomic add. A task is a heap
   object: `[0] state | [4] failed site | [8] function | [12] next task in the school |
   [16] result | [24] [32] failed values | [40] cancelled | [44] the task that spawned it |
-  [48] the address it waits at | [56] deadline | [64..] arguments`. Each thread keeps its
+  [48] the address it waits at | [52] [64] when its school next looks for finished tasks |
+  [56] deadline | [72..] arguments`. Each thread keeps its
   task in a global, `ayu_task` (0 in the main thread), and the deadline of the tasks it
   spawns in another. `wasi_thread_start` calls the
   function, stores the result, sets the state and wakes `join` with
   `memory.atomic.notify`. `join` waits with `memory.atomic.wait32`.
 - **Schools** link their tasks through the `next` field and wait for them at the end
-  (`ayu.school_end`). Each `spawn` first unlinks the tasks that have finished
-  (`ayu.school_prune`). A task handed over by a return is marked `next = -1`, and the
+  (`ayu.school_end`). A `spawn` first unlinks the tasks that have finished
+  (`ayu.school_prune`), and throws the failure of one that failed and that only the
+  school holds. It walks the list only when a task has failed since it last did (a count
+  of failed tasks changed), when that walk left a failed task that code still held, or
+  after as many spawns as the walk kept tasks: a failure is thrown at the same `spawn`
+  as if every one walked, and a school with many live tasks does not pay for all of
+  them at each new one. A task handed over by a return is marked `next = -1`, and the
   caller links it into its own school (`ayu.adopt`). A function ends a school only if
   one of its tasks could be in it: its body has a `spawn`, a `school` block, or an
   expression of type `Task` (a call or a `join` that hands one over). Any other function,

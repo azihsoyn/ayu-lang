@@ -12286,6 +12286,37 @@ fn a_thread_that_sleeps_on_a_channel_is_woken() {
 }
 
 #[test]
+fn a_school_throws_a_failure_at_the_same_spawn_as_when_it_walked_its_list_each_time() {
+    // A school walks its list of tasks only when it has to. Each function
+    // gives the steps it reached (1, 2, 4) plus 1000 for having failed, with
+    // 0, a few and more than sixteen live tasks in the list.
+    let wasm = wasm(&std::fs::read_to_string("tests/data/school_walks.ayu").unwrap());
+    for n in [0, 5, 40] {
+        for (func, steps) in [
+            // Thrown at the spawn after the failure.
+            ("among_live", 1001),
+            // Held by code: left for the end of the school.
+            ("held_then_dropped", 1007),
+            ("handed_a_failed_task", 1007),
+        ] {
+            let (result, _) = run(&wasm, func, &[n], false).unwrap();
+            assert_eq!(result, Some(steps), "{func}({n})");
+        }
+    }
+    // Tasks that have ended are still freed as the school goes on.
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        assert_eq!(result, Some(n));
+        host.memory_pages
+    };
+    let (few, many) = (pages(200), pages(3000));
+    assert!(
+        many <= few + 2,
+        "{few} pages for 200 tasks, {many} for 3000"
+    );
+}
+
+#[test]
 fn each_package_is_compiled_with_its_own_language_version() {
     use std::path::Path;
     use std::process::Command;

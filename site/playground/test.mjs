@@ -94,6 +94,24 @@ const deep = await play(
 );
 assert.equal(deep.status, "trap");
 
+// Source nested past the parser's limit is an error, and the compiler goes on
+// working; nested as deep as the limit allows, it compiles and runs.
+const nested = (n) => `pub fn main() with Stdio {\n  print(${"(".repeat(n)}1${")".repeat(n)})\n}\n`;
+const tooDeep = await play(nested(300));
+assert.equal(tooDeep.status, "error");
+assert.match(tooDeep.message, /^2:\d+: nested too deeply: more than 128 levels/);
+const atLimit = await play(nested(126));
+assert.equal(atLimit.status, "ok", atLimit.message);
+assert.deepEqual(atLimit.lines, ["1"]);
+const lambdas = await play(
+  `fn f(x: Int) -> Int {\n  let _ = ${"fn(a: Int) { ".repeat(126)}x${" + 1".repeat(250)}${" }".repeat(126)}\n  x\n}\n\n` +
+    "pub fn main() with Stdio {\n  print(f(1))\n}\n",
+);
+assert.equal(lambdas.status, "ok", lambdas.message);
+const long = await play(`pub fn main() with Stdio {\n  print(1${" + 1".repeat(300)})\n}\n`);
+assert.equal(long.status, "error");
+assert.match(long.message, /expression nested too deeply: more than 256 levels/);
+
 console.log("ok  errors, failures and traps are reported");
 
 // A log line is printed as JSON, with an error's provenance; `debug` is not.

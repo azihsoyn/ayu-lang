@@ -23,6 +23,8 @@ struct Cx {
   src: String
   // Imported packages: the name the file uses -> the import path.
   packages: Map[String, String]
+  // How many productions that nest are open: at most `max_nesting()`.
+  depth: Int
 }
 
 // The most elements a tuple may have.
@@ -30,6 +32,95 @@ fn max_tuple() -> Int = 6
 
 // The most capability variables a function may have.
 fn max_effect_vars() -> Int = 7
+
+// How deeply the source may nest (SPEC §3): brackets, blocks, types,
+// patterns and prefix operators, each level one. The parser and every stage
+// after it walk the tree by recursion, so this keeps them within their stack.
+fn max_nesting() -> Int = 128
+
+// How deep one expression's tree may grow where the source does not nest:
+// each binary operator, call or field after a value, `|>`, list element and
+// `else if` of a chain is a level of the tree (SPEC §3).
+fn max_height() -> Int = 256
+
+fn too_deep() -> String =
+  "nested too deeply: more than ${max_nesting()} levels of `(`, `[`, `{`, types or patterns; split it into named parts"
+
+fn too_tall() -> String =
+  "expression nested too deeply: more than ${max_height()} levels, counting each operator, call, list element and `else if` of a chain as one; split it into named parts"
+
+// `c` one level deeper, for a production at `i`; past `max_nesting()` an error.
+fn deeper(c: Cx, i: Int) -> Result[Cx, ParseError] =
+  if c.depth == max_nesting() {
+    fail(span(c, i), too_deep())
+  } else {
+    Ok(Cx { ts: c.ts, src: c.src, packages: c.packages, depth: c.depth + 1 })
+  }
+
+// How many expressions deep `e` is, 1 for one with none inside; blocks and
+// arms add no level. A chain checks its height with it (`link`).
+fn height(e: Expr) -> Int = 1 + match e.kind {
+  ECtor(_, args) => heights(args),
+  EStruct(_, fields) => fields.fold(0, fn(h: Int, f: FieldInit) -> Int { h.max(height(f.value)) }),
+  EField(x, _) => height(x),
+  ECall(_, args) => heights(args),
+  ELambda(_, _, _, body) => height(body),
+  EApply(f, args) => height(f).max(heights(args)),
+  EUnary(_, x) => height(x),
+  EBinary(_, a, b) => height(a).max(height(b)),
+  EBlock(b) => block_height(b),
+  EIf(cond, then, els) => height(cond).max(block_height(then)).max(maybe_height(els)),
+  EMatch(x, arms) => arms.fold(height(x), fn(h: Int, a: Arm) -> Int { h.max(height(a.body).max(maybe_height(a.guard))) }),
+  EWhile(cond, contracts, body) => height(cond).max(contracts.fold(0, fn(h: Int, k: Contract) -> Int { h.max(height(k.expr)) })).max(block_height(body)),
+  EFor(_, iter, body) => height(iter).max(block_height(body)),
+  EReturn(v) => maybe_height(v),
+  EAssign(_, x) => height(x),
+  ETry(x) => height(x),
+  ESelect(arms, default, cancelled) => arms.fold(maybe_height(default), fn(h: Int, a: SelectArm) -> Int { h.max(height(a.chan).max(height(a.body))) }).max(maybe_height(cancelled)),
+  ETemplate(parts) => heights(parts),
+  ETemplateLit(_, holes) => heights(holes),
+  EMethod(x, _, args) => height(x).max(heights(args)),
+  ESchool(body, deadline) => height(body).max(maybe_height(deadline)),
+  EMeasure(x) => height(x),
+  ESpawn(_, args) => heights(args),
+  ELabelled(_, x) => height(x),
+  _ => 0,
+}
+
+// The `height` of the tallest of `es`, 0 if there is none.
+fn heights(es: List[Expr]) -> Int = es.fold(0, fn(h: Int, e: Expr) -> Int { h.max(height(e)) })
+
+fn maybe_height(e: Option[Expr]) -> Int = match e {
+  Some(x) => height(x),
+  None => 0,
+}
+
+// The `height` of the tallest expression in `b`.
+fn block_height(b: Block) -> Int {
+  let stmts = b.stmts.fold(0, fn(h: Int, st: Stmt) -> Int {
+    h.max(match st {
+      SLet(l) => height(l.value),
+      SExpr(e) => height(e),
+    })
+  })
+  stmts.max(maybe_height(b.tail))
+}
+
+// One more link at `at` of a chain whose value so far is `last`, with
+// `parts` beside it: the chain's height, `tall` (-1 before the first link,
+// which measures it), grows by one, past `max_height()` an error.
+fn link(tall: Int, last: Expr, parts: List[Expr], at: Span) -> Result[Int, ParseError] {
+  let below = if tall < 0 {
+    height(last)
+  } else {
+    tall
+  }
+  let h = below.max(heights(parts)) + 1
+  if h > max_height() {
+    return fail(at, too_tall())
+  }
+  Ok(h)
+}
 
 // ------------------------------------------------------------ tokens
 
@@ -323,12 +414,12 @@ pub fn parse(src: String) -> Result[Program, ParseError] {
 
 // The tokens of `src`, which `derive.ayu` gives other spans.
 fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseError] {
-  var c = Cx { ts: ts, src: src, packages: Map.new() }
+  var c = Cx { ts: ts, src: src, packages: Map.new(), depth: 0 }
   var i = skip_semis(c, 0)
   var imports: Array[Import] = Array.new()
   while word(c, i, "import") {
     let (imp, j) = import_decl(c, i)?
-    c = Cx { ts: c.ts, src: c.src, packages: c.packages.insert(imp.alias, imp.path) }
+    c = Cx { ts: c.ts, src: c.src, packages: c.packages.insert(imp.alias, imp.path), depth: 0 }
     imports = imports.push(imp)
     i = skip_semis(c, j)
   }
@@ -360,7 +451,7 @@ fn parse_tokens(ts: Array[lexer.Token], src: String) -> Result[Program, ParseErr
 // `name.` stands for the package at `path` whatever the file's own imports
 // call it.
 fn parse_written(ts: Array[lexer.Token], src: String, name: String, path: String) -> Result[Program, ParseError] {
-  let c = Cx { ts: ts, src: src, packages: Map.new().insert(name, path) }
+  let c = Cx { ts: ts, src: src, packages: Map.new().insert(name, path), depth: 0 }
   var i = skip_semis(c, 0)
   var items: Array[Item] = Array.new()
   while !at_eof(c, i) {
@@ -986,7 +1077,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
     let (b, k) = block(c, j)?
     (Expr { kind: EBlock(b), span: b.span }, k)
   }
-  let body = match_params(body, patterns.to_list())
+  let body = match_params(body, patterns.to_list())?
   let f = FnDecl {
     name: name,
     generics: generics,
@@ -1010,7 +1101,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
 // The condition of a contract clause, which starts at `i`, after its keyword.
 fn contract(c: Cx, i: Int, kind: String, s: Span, visible: Option[Int]) -> Result[(Contract, Int), ParseError] {
   // Not `expr`: in `requires x = x`, the `=` starts the body.
-  let (e, j) = pipe(c, i, true)?
+  let (e, j) = pipe(deeper(c, i)?, i, true)?
   let text = c.src.slice(c.ts.at(i).start, c.ts.at(j - 1).end)
   Ok((Contract { kind: kind, expr: e, text: text, span: s, visible: visible }, j))
 }
@@ -1434,7 +1525,8 @@ pub fn type_span(t: TypeExpr) -> Span = match t {
 
 // ----------------------------------------------------------------- types
 
-fn ty(c: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
+fn ty(c0: Cx, i: Int) -> Result[(TypeExpr, Int), ParseError] {
+  let c = deeper(c0, i)?
   let s = span(c, i)
   if punct(c, i, "(") {
     if punct(c, i + 1, ")") {
@@ -1579,7 +1671,7 @@ fn block_rest(c: Cx, i: Int, s: Span) -> Result[(Block, Int), ParseError] {
       if !(semi(c, k3) || punct(c, k3, "}")) {
         return unexpected(c, k3, "a new line or ';'")
       }
-      let (rest, k4) = block_rest(c, k3, ls)?
+      let (rest, k4) = block_rest(deeper(c, k3)?, k3, ls)?
       let arm = Arm { pat: pat, guard: None, body: Expr { kind: EBlock(rest), span: ls }, span: ls }
       let tail = Expr { kind: EMatch(value, [arm]), span: ls }
       return Ok((Block { stmts: stmts.to_list(), tail: Some(tail), span: s }, k4))
@@ -1628,7 +1720,8 @@ fn stmt(c: Cx, i: Int) -> Result[(Stmt, Int), ParseError] {
 
 // ----------------------------------------------------------- expressions
 
-fn expr(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
+fn expr(c0: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
+  let c = deeper(c0, i)?
   // Assignment: `name = expr`
   let assigned = match tok(c, i) {
     lexer.Lower(name) => if punct(c, i + 1, "=") {
@@ -1652,8 +1745,10 @@ fn pipe(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
   let (first, j0) = range(c, i, ns)?
   var lhs = first
   var j = j0
+  var tall = -1
   while punct(c, j, "|>") {
     let (rhs, k) = binary(c, j + 1, 0, ns)?
+    tall = link(tall, lhs, [rhs], span(c, j))?
     j = k
     let s = rhs.span
     let kind = match rhs.kind {
@@ -1712,12 +1807,14 @@ fn binary(c: Cx, i: Int, min_level: Int, ns: Bool) -> Result[(Expr, Int), ParseE
   let (first, j0) = unary(c, i, ns)?
   var lhs = first
   var j = j0
+  var tall = -1
   while level(tok(c, j)) >= 0 && level(tok(c, j)) >= min_level {
     let op = match tok(c, j) {
       lexer.Punct(p) => p,
       _ => "",
     }
     let (rhs, k) = binary(c, j + 1, level(tok(c, j)) + 1, ns)?
+    tall = link(tall, lhs, [rhs], span(c, j))?
     lhs = Expr { kind: EBinary(op, lhs, rhs), span: span(c, j) }
     j = k
   }
@@ -1732,7 +1829,7 @@ fn unary(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
     } else {
       "!"
     }
-    let (operand, j) = unary(c, i + 1, ns)?
+    let (operand, j) = unary(deeper(c, i + 1)?, i + 1, ns)?
     return Ok((Expr { kind: EUnary(op, operand), span: s }, j))
   }
   if kw(c, i, "spawn") {
@@ -1763,13 +1860,16 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
   let (first, j0) = primary(c, i, ns)?
   var e = first
   var j = j0
+  var tall = -1
   while punct(c, j, ".") || punct(c, j, "(") || punct(c, j, "?") {
     let s = span(c, j)
     if punct(c, j, "?") {
+      tall = link(tall, e, Nil, s)?
       e = Expr { kind: ETry(e), span: s }
       j = j + 1
     } else if punct(c, j, "(") {
       let (args, k) = call_args(c, j)?
+      tall = link(tall, e, args, s)?
       e = Expr { kind: EApply(e, args), span: s }
       j = k
     } else {
@@ -1784,6 +1884,7 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
       if number && index_text(text) {
         j = j + 1
         for index in text.split(".") {
+          tall = link(tall, e, Nil, s)?
           e = Expr { kind: EField(e, index), span: s }
         }
       } else {
@@ -1791,9 +1892,11 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
         j = k
         if punct(c, j, "(") {
           let (args, k2) = call_args(c, j)?
+          tall = link(tall, e, args, s)?
           e = Expr { kind: EMethod(e, field, args), span: s }
           j = k2
         } else {
+          tall = link(tall, e, Nil, s)?
           e = Expr { kind: EField(e, field), span: s }
         }
       }
@@ -1974,14 +2077,24 @@ fn param_name(n: Int) -> String = " param ${n}"
 
 // `body` with the parameters written as patterns matched, first first:
 // `fn f((a, b): (Int, Int)) = a + b` is `fn f(p: (Int, Int)) = match p { (a, b) => a + b }`.
-fn match_params(body: Expr, patterns: List[(String, Pattern)]) -> Expr =
-  patterns.reverse().fold(body, fn(acc: Expr, np: (String, Pattern)) -> Expr {
+// Each is a level of the tree, as a link of a chain is.
+fn match_params(body: Expr, patterns: List[(String, Pattern)]) -> Result[Expr, ParseError] {
+  if patterns.len() > 0 {
+    let tall = height(body)
+    if tall + patterns.len() > max_height() {
+      let past = (max_height() - tall).max(0)
+      let (_, pat) = patterns.to_array().at(past)
+      return fail(pat.span, too_tall())
+    }
+  }
+  Ok(patterns.reverse().fold(body, fn(acc: Expr, np: (String, Pattern)) -> Expr {
     let (name, pat) = np
     // At the parameter, which an error about the match is about.
     let s = pat.span
     let arm = Arm { pat: pat, guard: None, body: acc, span: s }
     Expr { kind: EMatch(Expr { kind: EVar(name), span: s }, [arm]), span: s }
-  })
+  }))
+}
 
 fn lambda(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
   var j = expect(c, i + 1, "(", "'('")?
@@ -2029,7 +2142,7 @@ fn lambda(c: Cx, i: Int) -> Result[(ExprKind, Int), ParseError] {
     j = k
   }
   let (b, k) = block(c, j)?
-  Ok((ELambda(params.to_list(), ret, effects.to_list(), match_params(Expr { kind: EBlock(b), span: b.span }, patterns.to_list())), k))
+  Ok((ELambda(params.to_list(), ret, effects.to_list(), match_params(Expr { kind: EBlock(b), span: b.span }, patterns.to_list())?), k))
 }
 
 // Adds a literal part to an interpolated string, unless it is empty.
@@ -2124,8 +2237,15 @@ fn list_lit(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   let s = span(c, i)
   var j = i + 1
   var items: Array[Expr] = Array.new()
+  // The list is `Cons(a, rest)`: each element is a level, below which the
+  // tallest of them stands at most.
+  var tallest = 0
   while !punct(c, j, "]") {
     let (e, k) = expr(c, j, false)?
+    tallest = tallest.max(height(e))
+    if tallest + items.len() + 1 > max_height() {
+      return fail(span(c, j), too_tall())
+    }
     items = items.push(e)
     j = k
     if punct(c, j, ",") {
@@ -2168,23 +2288,57 @@ fn struct_lit(c: Cx, i: Int, name: String) -> Result[(ExprKind, Int), ParseError
   Ok((EStruct(name, fields.to_list()), j + 1))
 }
 
+// `if a { .. } else if b { .. } else { .. }`, read in a loop: a chain of
+// `else if` takes no more of the parser's stack than one `if` does.
 fn if_expr(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
-  let s = span(c, i)
-  let (cond, j) = expr(c, i + 1, true)?
-  let (then, k) = block(c, j)?
-  if kw(c, k, "else") {
-    let (els, end) = if kw(c, k + 1, "if") {
-      if_expr(c, k + 1)?
-    } else {
+  var links: Array[(Span, Expr, Block)] = Array.new()
+  var els: Option[Expr] = None
+  var j = i
+  while true {
+    let (cond, k0) = expr(c, j + 1, true)?
+    let (then, k) = block(c, k0)?
+    links = links.push((span(c, j), cond, then))
+    j = k
+    if kw(c, k, "else") {
+      if kw(c, k + 1, "if") {
+        j = k + 1
+        continue
+      }
       let (b, m) = block(c, k + 1)?
-      (Expr { kind: EBlock(b), span: b.span }, m)
+      els = Some(Expr { kind: EBlock(b), span: b.span })
+      j = m
+    } else if semi(c, k) && kw(c, k + 1, "else") {
+      return fail(span(c, k + 1), "`else` must be on the same line as the closing `}` of the `if` block")
     }
-    Ok((Expr { kind: EIf(cond, then, Some(els)), span: s }, end))
-  } else if semi(c, k) && kw(c, k + 1, "else") {
-    fail(span(c, k + 1), "`else` must be on the same line as the closing `}` of the `if` block")
-  } else {
-    Ok((Expr { kind: EIf(cond, then, None), span: s }, k))
+    break
   }
+  // Each `else if` is an `if` in the one before: a level of the tree,
+  // below which the tallest of their parts stands at most.
+  if links.len() > 1 {
+    var tallest = 0
+    var n = 0
+    while n < links.len() {
+      let (s, cond, then) = links.at(n)
+      tallest = tallest.max(height(cond)).max(block_height(then))
+      if tallest + n + 1 > max_height() {
+        return fail(s, too_tall())
+      }
+      n = n + 1
+    }
+    match els {
+      Some(e) => if tallest.max(height(e)) + links.len() > max_height() {
+        return fail(e.span, too_tall())
+      },
+      None => (),
+    }
+  }
+  var n = links.len() - 1
+  while n >= 0 {
+    let (s, cond, then) = links.at(n)
+    els = Some(Expr { kind: EIf(cond, then, els), span: s })
+    n = n - 1
+  }
+  Ok((els.unwrap_or(Expr { kind: EUnit, span: span(c, i) }), j))
 }
 
 // `while cond invariant ... decreases ... { body }`, at `while`.
@@ -2498,7 +2652,8 @@ fn match_arms(c: Cx, i: Int) -> Result[(List[Arm], Int), ParseError] {
 
 // -------------------------------------------------------------- patterns
 
-fn pattern(c: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
+fn pattern(c0: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
+  let c = deeper(c0, i)?
   let s = span(c, i)
   let done = fn(kind: PatternKind, j: Int) -> Result[(Pattern, Int), ParseError] { Ok((Pattern { kind: kind, span: s }, j)) }
   match tok(c, i) {

@@ -190,8 +190,24 @@ fn default_runner() -> Result<PathBuf> {
     Ok(this)
 }
 
+/// The stack the compiler runs on. Its stages walk the program's tree by
+/// recursion, as deep as the parser lets it nest (`parser::MAX_NESTING` and
+/// `MAX_HEIGHT`); a debug build's frames are many times a release build's,
+/// and the main thread's 8 MB holds too few of them. Only what is used is
+/// ever mapped in.
+const STACK: usize = 256 << 20;
+
 fn main() -> ExitCode {
-    let result = real_main();
+    let compiler = std::thread::Builder::new()
+        .name("main".into())
+        .stack_size(STACK)
+        .spawn(real_main)
+        .expect("starting the compiler's thread");
+    let result = match compiler.join() {
+        Ok(result) => result,
+        // The panic was reported on its thread; end as it would have here.
+        Err(panic) => std::panic::resume_unwind(panic),
+    };
     ayu::runtime::finish_compile_cache();
     match result {
         Ok(()) => ExitCode::SUCCESS,

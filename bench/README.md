@@ -22,9 +22,9 @@ cargo test -p ayu-bench                         # the programs agree with their 
 | `wasmtime` | [Wasmtime](https://wasmtime.dev) compiling that module to machine code (Cranelift) |
 | `ayu run` | the median time of the program's `main` in Wasmtime |
 | `rust` | the median time of the same algorithm, compiled into the runner |
-| `ratio` | `ayu run` over `rust` |
+| `ayu next to rust` | how many times longer (`slower`, red on a terminal) or shorter (`faster`, green) `ayu run` is than `rust` |
 
-So the ratio compares code that Cranelift compiled from Ayu's Wasm, with Ayu's own
+So the last column compares code that Cranelift compiled from Ayu's Wasm, with Ayu's own
 reference counting and allocator inside the module, against code that LLVM compiled from
 Rust.
 
@@ -33,27 +33,24 @@ Rust.
 On an arm64 laptop (`--runs 15`):
 
 ```
-benchmark     compile   wasmtime    ayu run       rust    ratio
-fib            4.5 ms     4.2 ms   145.3 ms    56.4 ms     2.6x
-collatz        2.5 ms     0.6 ms   166.6 ms    96.3 ms     1.7x
-lists          2.9 ms     1.5 ms    77.3 ms     1.2 ms    66.6x
-sieve          2.3 ms     1.0 ms    12.6 ms     4.4 ms     2.9x
-trees          2.5 ms     0.8 ms   106.2 ms   238.4 ms     0.4x
-maps           6.1 ms     1.6 ms    23.4 ms     7.8 ms     3.0x
-strings        2.4 ms     1.3 ms    12.6 ms     3.3 ms     3.8x
-words          2.9 ms     2.3 ms    14.6 ms     5.0 ms     2.9x
-results        2.4 ms     1.3 ms     9.3 ms     1.2 ms     7.6x
-sha256         6.1 ms     5.7 ms    29.0 ms    11.0 ms     2.6x
+benchmark     compile   wasmtime    ayu run       rust  ayu next to rust
+fib            8.0 ms     5.3 ms   128.1 ms    55.1 ms  2.3x slower
+collatz        3.7 ms     0.7 ms   161.0 ms    92.3 ms  1.7x slower
+lists          3.6 ms     1.4 ms    74.3 ms     1.1 ms  65.5x slower
+sieve          3.8 ms     0.9 ms    12.8 ms     4.2 ms  3.0x slower
+trees          3.5 ms     0.8 ms   102.1 ms   234.5 ms  2.3x faster
+maps           3.9 ms     1.5 ms    21.6 ms     7.5 ms  2.9x slower
+strings        3.5 ms     1.5 ms    13.5 ms     3.2 ms  4.2x slower
+words          4.0 ms     2.4 ms    14.4 ms     4.9 ms  3.0x slower
+results        3.7 ms     1.1 ms     9.1 ms     1.2 ms  7.6x slower
+sha256         4.3 ms     1.7 ms    21.9 ms     9.5 ms  2.3x slower
 ```
 
-These are with Wasmtime 51, except `sha256`, which was added later and measured with
-greent's Wasmtime (at greent's `a24e62c`), as `results` was again when a `Result` came
-to be returned without its cell (16.3 ms before), and `maps` and `words` when an
-insert came to leave a node whose side did not grow as it is (32.4 and 19.4 ms
-before). With greent's Wasmtime (53.0.0-dev
-at greent's `c4d34d2`, SPEC §8.4), measured against it in turn, the programs are within
-4%, except `strings`,
-about 9% slower (12.6 to 13.7 ms).
+These are with the Wasmtime that greent is built on (53.0.0-dev at greent's `a24e62c`,
+SPEC §8.4), which is the one `ayu` uses. A sequential program does not run on greent:
+its `main` is called in one instance, on one thread. Measured against Wasmtime 51 in
+turn (at greent's `c4d34d2`), the programs were within 4%, except `strings`, about 9%
+slower.
 
 | program | what it does | what the number says |
 | --- | --- | --- |
@@ -66,7 +63,7 @@ about 9% slower (12.6 to 13.7 ms).
 | `strings` | interpolation, concatenation, `split`, `len` | each `+` makes a new string, where the Rust version writes into one buffer |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
 | `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | a `Result` is returned as its tag and fields, with no cell (SPEC §9), as Rust returns it in registers; what is left is the calls, which Rust's compiler expands in place. The `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
-| `sha256` | `std/hash`'s SHA-256, written in Ayu, of a megabyte four times (the buffer is built first, a byte at a time) | bit operations on 32-bit words kept in the 64-bit `Int`, against the same rounds on `u32` in Rust with no instructions of the processor's own for SHA: each sum is masked back to 32 bits and checked for overflow, a rotation is two shifts of the word doubled into both halves, and each word of the input is four reads of `Bytes` |
+| `sha256` | `std/hash`'s SHA-256, written in Ayu, of a megabyte four times (the buffer is built first, a byte at a time) | bit operations on 32-bit words kept in the 64-bit `Int`, against the same rounds on `u32` in Rust with no instructions of the processor's own for SHA: each sum wraps and is masked back to 32 bits, a rotation is two shifts of the word doubled into both halves, and each word of the input is four reads of `Bytes` |
 
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.

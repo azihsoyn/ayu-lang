@@ -227,7 +227,7 @@ const PRUNE_EVERY: i32 = 16;
 /// The `ayu.fail` exception tag, in modules with threads.
 const FAIL_TAG: u32 = 0;
 /// Helper functions that follow `ayu.alloc` in modules with threads.
-const HELPERS: [&str; 8] = [
+const HELPERS: [&str; 9] = [
     "ayu.task_wait",
     "ayu.school_end",
     "ayu.school_prune",
@@ -236,6 +236,7 @@ const HELPERS: [&str; 8] = [
     "ayu.cancelled",
     "ayu.cancel",
     "ayu.task_join",
+    "ayu.fail",
 ];
 const TASK_WAIT: u32 = 0;
 const SCHOOL_END: u32 = 1;
@@ -245,6 +246,7 @@ const TASK_SETTLE: u32 = 4;
 const CANCELLED: u32 = 5;
 const CANCEL: u32 = 6;
 const TASK_JOIN: u32 = 7;
+const FAIL: u32 = 8;
 /// The global that holds the running thread's task, in modules with
 /// threads: after the trace switch, if there is one. Exported as `ayu_task`
 /// for the host, whose `sleep` ends early in a cancelled task.
@@ -1029,6 +1031,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             add_type(&mut types, &[], Types::BOOL),
             add_type(&mut types, &[Types::BOOL], Types::UNIT),
             add_type(&mut types, &[Types::BOOL], Types::BOOL),
+            add_type(&mut types, &[Types::BOOL], Types::UNIT),
         ];
         // Schools hold a reference to each task in their list.
         let task_drop = rc.as_ref().and_then(|r| r.task_drop_index());
@@ -1044,15 +1047,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             me,
             deadlines: used_builtins.contains(&Builtin::ClockDeadline),
         };
+        let fail = alloc_index + 1 + FAIL;
         let bodies = [
-            task_wait_function(sched, waits),
+            task_wait_function(sched, waits, fail),
             school_end_function(alloc_index + 1 + TASK_WAIT, task_drop),
             school_prune_function(alloc_index + 1 + TASK_WAIT, task_drop),
             adopt_function(),
             task_settle_function(sched, waits, me, cancelled, decide),
             cancelled_function(me, passed),
             cancel_function(sched, waits),
-            task_join_function(sched, waits, me, cancelled, decide),
+            task_join_function(sched, waits, me, cancelled, decide, fail),
+            fail_function(),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -1868,22 +1873,37 @@ fn emit_yield(s: &mut InstructionSink<'_>, sched: Option<SchedImports>) {
     }
 }
 
-/// Sets the failure globals from the failed task in local `task` and throws.
-fn rethrow(s: &mut InstructionSink<'_>, task: u32) {
-    s.local_get(task)
-        .i32_load(mem(TASK_SITE, 2))
-        .global_set(FAIL_SITE);
+/// `ayu.fail(site)`: records `site` as the failure and throws.
+///
+/// The one `throw` of a module's code. A function with a `throw` of its
+/// own, even one that never runs, was measured several times slower under
+/// Wasmtime (`fib(35)` with its overflow check: 157 ms, and 31 ms with the
+/// check calling this).
+fn fail_function() -> Function {
+    let ([site], l) = Locals::params();
+    let mut f = l.function();
+    let mut s = f.instructions();
+    s.local_get(site).global_set(FAIL_SITE);
+    s.throw(FAIL_TAG);
+    s.end();
+    f
+}
+
+/// Sets the failure globals from the failed task in local `task` and throws
+/// (`fail` is `ayu.fail`).
+fn rethrow(s: &mut InstructionSink<'_>, task: u32, fail: u32) {
     s.local_get(task)
         .i64_load(mem(TASK_LEFT, 3))
         .global_set(FAIL_VALUES[0]);
     s.local_get(task)
         .i64_load(mem(TASK_RIGHT, 3))
         .global_set(FAIL_VALUES[1]);
-    s.throw(FAIL_TAG);
+    s.local_get(task).i32_load(mem(TASK_SITE, 2)).call(fail);
+    s.unreachable();
 }
 
 /// `ayu.task_wait(task)`: waits until the task has ended; a failure is thrown again.
-fn task_wait_function(sched: Option<SchedImports>, waits: Waits) -> Function {
+fn task_wait_function(sched: Option<SchedImports>, waits: Waits, fail: u32) -> Function {
     let ([task], l) = Locals::params();
     let mut f = l.function();
     let mut s = f.instructions();
@@ -1902,7 +1922,7 @@ fn task_wait_function(sched: Option<SchedImports>, waits: Waits) -> Function {
         .i32_const(2)
         .i32_ge_u();
     s.if_(BlockType::Empty);
-    rethrow(&mut s, 0);
+    rethrow(&mut s, 0, fail);
     s.end();
     s.end();
     f
@@ -2009,6 +2029,7 @@ fn task_join_function(
     me: u32,
     cancelled: u32,
     decide: Option<u32>,
+    fail: u32,
 ) -> Function {
     let ([task], l) = Locals::params();
     let mut f = l.function();
@@ -2040,7 +2061,7 @@ fn task_join_function(
         .i32_const(2)
         .i32_ge_u();
     s.if_(BlockType::Empty);
-    rethrow(&mut s, task);
+    rethrow(&mut s, task, fail);
     s.end();
     s.i32_const(0);
     s.end();
@@ -3720,12 +3741,12 @@ impl Ctx<'_> {
     /// Records `site` as the failure and traps.
     fn fail(&self, s: &mut InstructionSink<'_>, site: u32) {
         s.i32_const(site as i32);
-        s.global_set(FAIL_SITE);
         if self.threaded {
-            s.throw(FAIL_TAG);
+            s.call(self.helper(FAIL));
         } else {
-            s.unreachable();
+            s.global_set(FAIL_SITE);
         }
+        s.unreachable();
     }
 
     fn helper(&self, h: u32) -> u32 {

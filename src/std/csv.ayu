@@ -6,13 +6,14 @@
 //   let people: List[Person] = csv.read(text)?     // by the names of the first row
 //   let rows = csv.parse(text)?                    // or every row, as texts
 //   csv.write(people)?                             // a header and a row for each
+//   csv.fold_file(path, 0, fn(n: Int, p: Person) -> Step[Int] { Continue(n + 1) })?
 //
-// It is pure.
+// It is pure, but for the folds over a file, which are `with Fs`.
 //
 // **A file is read a piece at a time.** A `Reader` is given bytes as they
 // come (`feed`), in pieces that end anywhere, and gives the rows that are
-// whole; what it keeps is the row it is in, not the file. `parse` and `read`
-// are that reader given the whole text.
+// whole; what it keeps is the row it is in, not the file. `fold_file` gives
+// it a file's chunks, and `parse` and `read` the whole text.
 //
 // **A row is read one way.** A quote that is not closed, text after a
 // closing quote, a quote in a field that is not in quotes, a row with more
@@ -30,7 +31,8 @@ import "std/json"
 
 // Why text is not CSV, or a row is not what a type reads.
 pub struct Error derives Eq {
-  // The line the row begins on, from 1.
+  // The line the row begins on, from 1; 0 for the file itself (it is not
+  // there, it changed while it was read).
   line: Int
   // The field of the row, from 1; 0 for the row itself.
   field: Int
@@ -38,7 +40,7 @@ pub struct Error derives Eq {
 }
 
 impl Show for Error {
-  fn to_string(self) -> String = if self.field == 0 { "line ${self.line}: ${self.message}" } else { "line ${self.line}, field ${self.field}: ${self.message}" }
+  fn to_string(self) -> String = if self.line == 0 { self.message } else if self.field == 0 { "line ${self.line}: ${self.message}" } else { "line ${self.line}, field ${self.field}: ${self.message}" }
 }
 
 // --------------------------------------------------------------- reading
@@ -96,18 +98,24 @@ impl Reader {
 
   // The reader after `chunk`, and the rows that ended in it. A piece may
   // end anywhere: in a field, between a quote and its pair, in a character.
-  pub fn feed(self, chunk: Bytes) -> Result[(Reader, List[List[String]]), Error] = advance(self, chunk, false)
+  pub fn feed(self, chunk: Bytes) -> Result[(Reader, List[List[String]]), Error] {
+    let (next, rows) = advance(self, chunk, false)?
+    Ok((next, unlined(rows)))
+  }
 
   // The last row, if the text did not end with a line end. A quote that is
   // still open is an error.
   pub fn finish(self) -> Result[List[List[String]], Error] {
     let (_, rows) = advance(self, Bytes.new(), true)?
-    Ok(rows)
+    Ok(unlined(rows))
   }
 }
 
-// `r` after `chunk`, with the rows that ended; `last` says nothing follows.
-fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[List[String]]), Error] {
+fn unlined(rows: List[(Int, List[String])]) -> List[List[String]] = rows.map(fn(row: (Int, List[String])) -> List[String] { row.1 })
+
+// `r` after `chunk`, with the rows that ended, each with the line it
+// began on; `last` says nothing follows.
+fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[(Int, List[String])]), Error] {
   var data = chunk
   var started = r.started
   var held = r.held
@@ -134,7 +142,7 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[List[Str
   var count = r.count
   var field = r.field
   var mode = r.mode
-  var rows: List[List[String]] = Nil
+  var rows: List[(Int, List[String])] = Nil
   let n = data.len()
   var i = 0
   // One more turn after the last byte, if nothing follows: the end of the
@@ -208,7 +216,7 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[List[Str
         } else if count != width {
           return Err(Error { line: line, field: 0, message: "the row's fields are ${count}, and the first row's are ${width}" })
         }
-        rows = Cons(fields.reverse(), rows)
+        rows = Cons((line, fields.reverse()), rows)
         fields = Nil
         count = 0
         if !end {
@@ -231,7 +239,7 @@ impl Reader {
   // The rows of `data`, which is all there is.
   pub fn finish_with(self, data: Bytes) -> Result[List[List[String]], Error] {
     let (_, rows) = advance(self, data, true)?
-    Ok(rows)
+    Ok(unlined(rows))
   }
 }
 
@@ -240,16 +248,16 @@ impl Reader {
 // number if the type takes one, and an empty field is `None` where the type
 // takes an `Option` (and the empty text where it takes text).
 pub fn read[T: json.FromJson](text: String) -> Result[List[T], Error] {
-  match parse(text)? {
+  let (_, rows) = advance(reader(), text.to_bytes(), true)?
+  match rows {
     Nil => Err(Error { line: 1, field: 0, message: "there is no first row to name the fields" })
-    Cons(names, rows) => {
+    Cons(first, rest) => {
+      let names = first.1
       header(names)?
       let may_be_none = optional(json.shape_of(fn(x: T) -> () {}))
       var out: List[T] = Nil
-      var line = 2
-      for row in rows {
-        out = Cons(row_with(names, row, may_be_none, line)?, out)
-        line = line + 1
+      for row in rest {
+        out = Cons(row_with(names, row.1, may_be_none, row.0)?, out)
       }
       Ok(out.reverse())
     }
@@ -272,8 +280,7 @@ pub fn header(names: List[String]) -> Result[(), Error] {
 }
 
 // A row as a `T`, by the names of the first row. `line` is where the row is,
-// for an error. (A row among those of `read` is counted from the first row,
-// one line each.)
+// for an error.
 pub fn row_as[T: json.FromJson](names: List[String], row: List[String], *, line: Int) -> Result[T, Error] =
   row_with(names, row, optional(json.shape_of(fn(x: T) -> () {})), line)
 
@@ -291,12 +298,29 @@ fn optional(shape: json.Shape) -> List[String] = match shape {
 fn row_with[T: json.FromJson](names: List[String], row: List[String], may_be_none: List[String], line: Int) -> Result[T, Error] {
   // An empty field of an `Option` is not given: it is then `None`.
   let given = names.zip(row).filter(fn(pair: (String, String)) -> Bool { pair.1 != "" || !may_be_none.contains(pair.0) })
+  // Most rows are read at once: each text as the number or the Bool it
+  // writes, or as the text it is. That is the first thing `json.from_texts`
+  // tries; the row it does not read (digits in a field of text, say) is
+  // given to it, for the other forms and for the error.
+  let at_once: Result[T, json.Error] = T.from_json(json.Object(given.map(fn(pair: (String, String)) -> (String, json.Value) { (pair.0, scalar(pair.1)) })))
+  match at_once {
+    Ok(x) => return Ok(x)
+    Err(_) => {}
+  }
   let read: Result[T, json.Error] = json.from_texts(given.map(fn(pair: (String, String)) -> (String, List[String]) { (pair.0, [pair.1]) }))
   match read {
     Ok(x) => Ok(x)
     // (What was found is the row's, and is not said.)
     Err(why) => Err(Error { line: line, field: place(names, why.path), message: if why.path == "" { why.message } else { "${why.path}: ${why.message}" } })
   }
+}
+
+// A text as the number or the Bool it writes, or as the text it is.
+fn scalar(text: String) -> json.Value = match json.parse(text) {
+  Ok(json.Int(n)) => json.Int(n)
+  Ok(json.Float(x)) => json.Float(x)
+  Ok(json.Bool(b)) => json.Bool(b)
+  _ => json.String(text)
 }
 
 // Which field of the row a path names, from 1; 0 if none.
@@ -310,6 +334,105 @@ fn place(names: List[String], path: String) -> Int {
   }
   0
 }
+
+// ----------------------------------------------------------------- files
+
+// What a fold over a file's rows keeps: the reader, the caller's state,
+// why it ended if it did, and whether the caller said to stop.
+struct Folding[S] {
+  reader: Reader
+  state: S
+  failed: Option[Error]
+  stopped: Bool
+}
+
+fn step_rows[S, e](at: Folding[S], rows: List[(Int, List[String])], f: fn(S, Int, List[String]) -> Result[Step[S], Error] with e) -> Folding[S] with e {
+  var state = at.state
+  for row in rows {
+    match f(state, row.0, row.1) {
+      Ok(Continue(s)) => state = s
+      Ok(Stop(s)) => return Folding { reader: at.reader, state: s, failed: None, stopped: true }
+      Err(why) => return Folding { reader: at.reader, state: state, failed: Some(why), stopped: true }
+    }
+  }
+  Folding { reader: at.reader, state: state, failed: None, stopped: false }
+}
+
+// Folds `f` over the rows of the file at `path`, each with its line, a
+// chunk of the file at a time.
+fn fold_lined[S, e](reader: Reader, path: String, init: S, f: fn(S, Int, List[String]) -> Result[Step[S], Error] with e) -> Result[S, Error] with Fs, e {
+  let folded = fold_chunks(path, Folding { reader: reader, state: init, failed: None, stopped: false }, fn(at: Folding[S], chunk: Bytes) -> Step[Folding[S]] with e {
+    match advance(at.reader, chunk, false) {
+      Err(why) => Stop(Folding { reader: at.reader, state: at.state, failed: Some(why), stopped: true })
+      Ok(pair) => {
+        let next = step_rows(Folding { reader: pair.0, state: at.state, failed: None, stopped: false }, pair.1, f)
+        if next.stopped { Stop(next) } else { Continue(next) }
+      }
+    }
+  })
+  let at = match folded {
+    Ok(at) => at
+    // (The file's own error: it is not there, it changed under the fold.)
+    Err(why) => return Err(Error { line: 0, field: 0, message: why })
+  }
+  match at.failed {
+    Some(why) => return Err(why)
+    None => {}
+  }
+  if at.stopped {
+    return Ok(at.state)
+  }
+  let (_, rows) = advance(at.reader, Bytes.new(), true)?
+  let end = step_rows(at, rows, f)
+  match end.failed {
+    Some(why) => Err(why)
+    None => Ok(end.state)
+  }
+}
+
+impl Reader {
+  // Folds `f` over the rows of the file at `path`, the first row too, as
+  // their texts: `f` is given the state so far and a row, and says
+  // `Continue(state)` or `Stop(state)`. The file is read a chunk at a time
+  // (`fold_chunks`, SPEC §6.1), so what is held is a chunk and the row being
+  // read, whatever the file's size.
+  pub fn fold_file_rows[S, e](self, path: String, init: S, f: fn(S, List[String]) -> Step[S] with e) -> Result[S, Error] with Fs, e =
+    fold_lined(self, path, init, fn(state: S, line: Int, row: List[String]) -> Result[Step[S], Error] with e { Ok(f(state, row)) })
+
+  // As `fold_file_rows`, over the rows after the first, each read as a `T`
+  // by the names the first row gives (as `csv.read`). A row that is not a
+  // `T` ends the fold with its error; what `f` did for the rows before it
+  // is done.
+  pub fn fold_file[T: json.FromJson, S, e](self, path: String, init: S, f: fn(S, T) -> Step[S] with e) -> Result[S, Error] with Fs, e {
+    let may_be_none = optional(json.shape_of(fn(x: T) -> () {}))
+    let none: Option[List[String]] = None
+    let (names, state) = fold_lined(self, path, (none, init), fn(at: (Option[List[String]], S), line: Int, row: List[String]) -> Result[Step[(Option[List[String]], S)], Error] with e {
+      match at.0 {
+        None => {
+          header(row)?
+          Ok(Continue((Some(row), at.1)))
+        }
+        Some(names) => {
+          let value: T = row_with(names, row, may_be_none, line)?
+          Ok(match f(at.1, value) {
+            Continue(s) => Continue((at.0, s))
+            Stop(s) => Stop((at.0, s))
+          })
+        }
+      }
+    })?
+    match names {
+      Some(_) => Ok(state)
+      None => Err(Error { line: 1, field: 0, message: "there is no first row to name the fields" })
+    }
+  }
+}
+
+// `csv.reader().fold_file(path, init, f)`.
+pub fn fold_file[T: json.FromJson, S, e](path: String, init: S, f: fn(S, T) -> Step[S] with e) -> Result[S, Error] with Fs, e = reader().fold_file(path, init, f)
+
+// `csv.reader().fold_file_rows(path, init, f)`.
+pub fn fold_file_rows[S, e](path: String, init: S, f: fn(S, List[String]) -> Step[S] with e) -> Result[S, Error] with Fs, e = reader().fold_file_rows(path, init, f)
 
 // --------------------------------------------------------------- writing
 

@@ -1425,7 +1425,27 @@ Rules:
       `detail` may hold the row's values (`Key (email)=(...) already exists`), so
       `std/db` leaves it out of what it shows.
     - Calls are recorded and replayed like the others, so a recorded run replays without a
-      database. *(later)* TLS (`sslmode`), and only `std/db` calling these.
+      database: TLS is below the recorded calls, and a replay connects to nothing.
+    - **TLS** (`sslmode` in the URL), with rustls in the host, as the HTTP client's
+      (§13.6, "TLS"). `disable` connects in the clear. `require`, `verify-ca` and
+      `verify-full` connect inside TLS and verify the server's certificate and its host
+      name, all three alike: libpq's `require` checks no certificate and its `verify-ca`
+      no name, and Ayu does not offer a connection that anyone on the path could take
+      over. `prefer` and `allow`, which go on in the clear whenever the server (or anyone
+      on the path) says it has no TLS, are refused with an error that says what to
+      write; so is any other value. Without `sslmode`, a database on this machine
+      (`localhost`, a loopback address, a Unix socket) is connected to in the clear, and
+      any other inside TLS, verified: managed databases (RDS, Cloud SQL, Neon) require
+      it, and a database on a trusted network without TLS says `sslmode=disable`, which
+      its error names. The authorities trusted are the runner's public ones, or those of
+      the option `trust` (PEM; `db.pool(url).trust(pem)`, for a cloud's own authority or a
+      test's); `sslrootcert`, `sslcert` and the other settings that name a file are not
+      read (`Db` reads no files), and an unknown setting makes the URL not valid. A
+      cancel request (above) goes inside TLS as the pool's connections do. ALPN says
+      `postgresql`. A TLS error is of kind `connect` and names the host at most: `the
+      certificate of db.example.com is not trusted: no authority the client trusts issued
+      it`. *(later)* Client certificates (`sslcert`, `sslkey`, as a `Secret`), channel
+      binding (SCRAM-SHA-256-PLUS), and only `std/db` calling these.
   - These are prelude functions over builtins that leave a string of any length with the
     host and return its length, so that the guest allocates exactly as much
     (`fs_take(n)`). Every result is recorded by `ayu run --record` (§12.8).
@@ -4489,7 +4509,7 @@ the file to put in a container image, with nothing else to install.
   program instead of reading a command line. The runner is not changed, so the program
   runs with the same capabilities and the same host as under `ayu run`.
 - **The runner** is `ayu-runner`: the host (the capabilities, the scheduler, tracing, the
-  admin server, the Postgres client) and Wasmtime's runtime, without the compiler, the
+  admin server, the Postgres client, TLS) and Wasmtime's runtime, without the compiler, the
   verifier or the tools. It is a binary of its own, built with the `run` feature alone (the
   `runner` feature, `ayu`'s default, adds the compiler: Cranelift, with its backends for
   other targets). Its Wasmtime is greent's (§8.4), without greent's compiler, cache or
@@ -4590,18 +4610,20 @@ the file to put in a container image, with nothing else to install.
   status is 1. With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the run is traced and its spans are
   exported at the end, named by `OTEL_SERVICE_NAME` or the executable's name. Trace points
   are kept, as `ayu build` keeps them; `--no-trace` leaves them out.
-- **Size and startup**, on an arm64 Mac (`ayu-runner` 3.5 MB in the `runner` profile;
-  `ayu` 23.3 MB in a release build). The startup is to the first line printed, and the
-  first format compiled the module at start. The third column is the runner before
+- **Size and startup**, on an arm64 Mac (`ayu-runner` 5.9 MB in the `runner` profile, of
+  which TLS is 2.3 MB (§13.6, "TLS"); `ayu` 23.3 MB in a release build). The startup is
+  to the first line printed, and the first format compiled the module at start; TLS
+  changes no startup, as nothing of it runs before a first connection. The second
+  column was 3.6, 5.2 and 4.4 MB before TLS. The third column is the runner before
   executables ran on greent, without greent's scheduler (2.8 MB), and the last the runner
   with Wasmtime 51, before Ayu took Wasmtime from greent (2.2 MB); greent's Wasmtime has
   its garbage collector and asynchronous calls in, for exceptions and green threads:
 
   | program | first format (`ayu` as runner) | `ayu-runner`, precompiled | the same, tasks on OS threads only | the same with Wasmtime 51 |
   | --- | --- | --- | --- | --- |
-  | hello world | 18.5 MB, 21 ms | 3.6 MB, 9 ms | 2.9 MB, 9 ms | 2.3 MB, 14 ms |
-  | `examples/api` (a server) | 18.7 MB, 29 ms | 5.2 MB | 3.7 MB | 3.0 MB, 11 ms |
-  | `examples/db.ayu` (Postgres) | 18.8 MB, 38 ms | 4.4 MB | 3.7 MB | 2.9 MB, 11 ms |
+  | hello world | 18.5 MB, 21 ms | 6.0 MB, 9 ms | 2.9 MB, 9 ms | 2.3 MB, 14 ms |
+  | `examples/api` (a server) | 18.7 MB, 29 ms | 7.6 MB | 3.7 MB | 3.0 MB, 11 ms |
+  | `examples/db.ayu` (Postgres) | 18.8 MB, 38 ms | 6.8 MB | 3.7 MB | 2.9 MB, 11 ms |
 
   Of the runner with Wasmtime 51 alone, Wasmtime's runtime was about 0.6 MB, the Postgres
   client about 0.2 MB and the host about 0.2 MB; the rest is the standard library and data.
@@ -4612,7 +4634,8 @@ the file to put in a container image, with nothing else to install.
 - **On macOS**, the appended bytes make `codesign --verify` fail, though the executable
   runs; Linux has no such check.
 - *(later)* `--target` to fetch a released runner for another platform; a runner without
-  the Postgres client for programs that do not use `Db`.
+  the Postgres client, or without TLS, for programs that use neither `Db` nor `Net` (one
+  that uses `Net` may call `https://`, which only its running decides).
 
 **Probes and the shutdown, for Kubernetes** *(implemented under `ayu run` and in
 executables, on Unix)*. With `AYU_ADMIN_PORT` set, the run serves two paths on that port,
@@ -5976,7 +5999,10 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   `db.pool(url).open()`, with `.max_connections(10)`, `.connect_timeout_ms(5000)`,
   `.statement_timeout_ms(30000)` and `.max_rows(10000)` to change them. More rows
   than that is `TooManyRows`, not a program out of memory. The URL is a
-  `Secret[String]`, as `std/config` reads one.
+  `Secret[String]`, as `std/config` reads one. A database on another machine is
+  connected to inside TLS, verified, unless the URL says `sslmode=disable`;
+  `.trust(pem)` names the authorities that issued its certificate when they are not
+  public ones (§6.1, `sslmode`).
 - **A pool does not wait without end, or fail a statement for a connection that was
   closed.** When every connection is in use, a call waits for one for as long as the
   connect timeout and is then `Connect("no connection of the pool came free in 5000 ms:
@@ -6108,7 +6134,8 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
 - **Not yet**: `begin` and `commit` apart from one function (a
   `db.Tx` is passed to other functions as it is; a transaction that outlives the
   function that began it would be a linear value (§4), which a statement cannot yet
-  borrow, so each would have to give it back); rows read one at a time; TLS; other databases.
+  borrow, so each would have to give it back); rows read one at a time; client
+  certificates for TLS; other databases.
 
 **`std/http`** is an HTTP/1.1 server, and a client (below). A server is one function
 from a request to a response.
@@ -6439,8 +6466,8 @@ pub fn main() with Net, Spawn, Stdio {
   - Also: a body sent in chunks (`Transfer-Encoding`), a `HEAD` answered by the
     handler of its `GET`, and a limit on the requests of one connection.
 
-**The client.** `std/http` also calls other servers, over plain HTTP/1.1, with `Net`
-alone. TLS is *(later)* (§16).
+**The client.** `std/http` also calls other servers, over HTTP/1.1, inside TLS for an
+`https://` URL ("TLS", below), with `Net` alone.
 
 ```ayu
 import "std/http"
@@ -6490,6 +6517,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   | `.secret_header(name, value)` | a header every request has, its value a `Secret[String]` (below) |
   | `.bearer(token)` | `.secret_header("Authorization", ...)` with `Bearer <token>` |
   | `.basic_auth(user, password)` | the same with `Basic` and `user:password` in base64 (RFC 7617; `std/base64`); the password is a `Secret[String]`, and a user's name holds no colon |
+  | `.trust(pem)` | for `https://`: to trust the certificate authorities in `pem` (PEM certificates) instead of the public ones the runner carries, for a private service or a test's server; given again, those too (below, "TLS") |
+  | `.client_cert(cert, key)` | for `https://`: the client's certificate (PEM, its chain) and its private key (PEM, a `Secret[String]`), shown to a server that asks for one (mutual TLS) |
   | `.get(url)` | `.send(http.request("GET", url))` |
   | `.send(req)` | sends the request; the response, whatever its status |
 
@@ -6509,20 +6538,21 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   | Variant | When |
   | --- | --- |
   | `Invalid(why)` | the request is not one the client sends (below): nothing was sent |
-  | `Unsupported(why)` | an `https://` URL, until TLS; any call under `ayu test` (below) |
+  | `Unsupported(why)` | any call under `ayu test` (below) |
   | `Dns(why)` | the host's name could not be resolved |
   | `Connect(why)` | no connection could be made (refused, unreachable, or not a public address under `public_only`): nothing was sent |
+  | `Tls(why)` | for `https://`, the server's certificate was refused (not trusted, expired, not valid yet, for another name) or the handshake failed (below, "TLS"): nothing was sent |
   | `Timeout` | the client's timeout passed |
   | `Cancelled` | the task was cancelled, or its deadline or the shutdown's grace period passed (§8.2) |
   | `TooLarge(why)` | the response's head is over 64 KiB, or its body over `max_body` |
   | `Protocol(why)` | the response is not HTTP/1.1 as RFC 9112 writes it (below) |
-  | `Redirect(why)` | one redirect more than `max_redirects`, a redirect with more than one `Location`, or one that is not to an `http://` URL |
+  | `Redirect(why)` | one redirect more than `max_redirects`, a redirect with more than one `Location`, one that is not to an `http://` or `https://` URL, or one from `https` to `http` |
   | `Io(why)` | the connection failed after the request began to be sent: the server may have acted on it, which a retry must consider |
 
 - **What is refused, before anything is sent** (`Invalid`): one reading of a request,
   never a repaired one.
-  - A URL that is not `http://host[:port][/path][?query]`: a scheme other than `http`
-    (`https` is `Unsupported`), no host, a port that is not 1 to 65535, a user and a
+  - A URL that is not `http://host[:port][/path][?query]` or `https://...`: another
+    scheme, no host, a port that is not 1 to 65535, a user and a
     password in it (`user:pass@host`: logs and recordings keep a URL, so credentials go in
     `basic_auth` or `secret_header`), a fragment (`#...`, which is never sent), or a
     character that RFC 3986 does not allow where it is (a space, a control character, a
@@ -6583,27 +6613,30 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   deadline (`x-envoy-expected-rq-timeout-ms`, §16 "Cloud native, 2").
 - **Redirects** are followed only when `max_redirects(n)` says so, since a redirect is a
   call to another place, which a program that follows none does not make.
-  - 301, 302, 303, 307 and 308, with one `Location`: an `http://` URL, or a reference
-    resolved against the URL (RFC 3986). A redirect without one is the response.
+  - 301, 302, 303, 307 and 308, with one `Location`: an `http://` or `https://` URL,
+    or a reference resolved against the URL (RFC 3986). A redirect without one is the
+    response.
   - A 303, and a 301 or 302 after a `POST`, are followed with a `GET` without the body
     (and its `Content-Type`), as browsers do; a 307 or 308 sends the request again as it
     was.
-  - To another host or port, the request goes without `Authorization`,
+  - To another origin (scheme, host or port), the request goes without `Authorization`,
     `Proxy-Authorization`, `Cookie` and the client's secret headers: what proves who
     the program is goes only where it was meant to.
-  - Never from `https` to `http`, once TLS is there.
+  - Never from `https` to `http` (`Redirect`): what was sent inside TLS is not sent
+    again in the clear. From `http` to `https` is followed.
 - **Secrets in headers.** A token goes in with `secret_header`, `bearer` or `basic_auth`,
   which take a `Secret[String]` (§4), so it is not shown, logged or written as JSON on
   its way. The values of those headers, and of `Authorization`, `Proxy-Authorization` and
   `Cookie` however they were set, are left out of recordings (`***`), never in an error
   or a span, and not sent on to another host by a redirect. A header set with
   `with_header(name, token.expose())` works too, and `.expose()` is the place a review
-  looks for. What the server answers is recorded as it came (below). Until TLS is
-  built (below), a secret header travels in the clear: anyone on the network's path
-  can read the token, and `public_only()` with `bearer` over the internet is no
-  exception. The client does not refuse to send one; it is said here so that a token
-  worth protecting is sent only where the path is trusted, or behind a proxy that adds
-  TLS.
+  looks for. What the server answers is recorded as it came (below). To an
+  `https://` URL a secret header travels inside TLS, to the server whose certificate
+  was verified. To an `http://` URL it travels in the clear: anyone on the network's
+  path can read the token, and `public_only()` with `bearer` over the internet is no
+  exception. The client does not refuse to send one over `http://`; it is said here so
+  that a token worth protecting is sent over `https://`, or only where the path is
+  trusted.
 - **Calling what a user names (SSRF).** By default the client connects wherever the URL
   says, this machine and private networks included: a service calls its neighbours,
   its sidecar and its database's admin port by such addresses. A URL that comes from a
@@ -6623,12 +6656,14 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   as what it wrote; its answer is the whole response, or the error. A replay connects
   to nothing and gives the recorded answer, and a call that asks something else is a
   replay that diverged. The URL is recorded as it was asked, so a token belongs in a
-  header, not in a query. The response's headers and body are recorded as they came,
+  header, not in a query. TLS is below the recorded call, so a replay makes no
+  handshake either; the settings name the authorities of `trust` and the certificate
+  of `client_cert` by a hash of their PEM (`trust=3f2a...`), and never the key. The response's headers and body are recorded as they came,
   as a database's rows are: a response that holds a secret is in the recording (§12.8,
   Secrets).
 - **Tracing** (§12.7). In a traced run the call is a span of kind `CLIENT`, named by
   its method, with OpenTelemetry's attributes for an HTTP client: `http.request.method`,
-  `server.address`, `server.port`, `url.scheme`, `http.response.status_code`, and
+  `server.address`, `server.port`, `url.scheme` (`http` or `https`), `http.response.status_code`, and
   `error.type` (the `ClientError`'s kind, or the status from 400) with an error status.
   `url.full` is left out, as an error leaves the URL out. The request carries
   `traceparent` (W3C Trace Context) naming that span, unless the request has one, so
@@ -6647,18 +6682,63 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   `ayu caps` lists both. Narrowing `Net` to some hosts is *(later)* (§16, "Narrower
   capabilities").
 - **On greent** (§8.4) a call waits on greent's blocking pool, as `accept`, `read`,
-  `write` and `Db` do: its green thread alone waits.
-- **TLS.** An `https://` URL is `Unsupported("TLS is not supported yet: ...")` until TLS
-  is built, with rustls in the host (§16). Until then everything a call sends is in the
-  clear, its secret headers (`bearer`, `basic_auth`) included: anyone on the path can
-  read the token, with `public_only()` too. Then certificates are verified by default,
-  turning that off takes a name that says it is dangerous, and a redirect from `https`
-  to `http` is refused.
+  `write` and `Db` do, its TLS handshake included: its green thread alone waits.
+- **TLS.** An `https://` URL is the same exchange inside TLS, made by rustls in the host
+  (ROADMAP, "Cryptography and TLS"): no cryptography is written in Ayu or by hand.
+  - **Verified, always.** The server's certificate must chain to an authority the client
+    trusts, be valid now, and be for the URL's host: a name (also sent as SNI) or an IP
+    address. Nothing turns this off, so no setting says `insecure`: a test's server, or a
+    service whose certificate a private authority issued, is called by trusting that
+    authority (`.trust(pem)`), which is as short as turning verification off and keeps
+    it on. A review sees which clients trust what by finding `.trust(`.
+  - **Whom it trusts.** Without `.trust`, the public authorities of Mozilla's root
+    program, built into the runner (webpki-roots, about 50 KB): the same on every
+    machine a program runs on, a container without a CA bundle (distroless, `scratch`)
+    included, and changed only with the runner, so what a call trusts is known from the
+    program and the runner's version, not from the machine. The machine's own store is
+    not read *(later, as a setting that names it)*. `.trust(pem)` replaces the public
+    authorities with those in `pem` for that client; a program that calls both keeps two
+    clients.
+  - **Versions.** TLS 1.3 and 1.2, nothing older. The key exchange prefers
+    X25519MLKEM768 (post-quantum, with X25519), then X25519 and the NIST curves. ALPN
+    says `http/1.1`.
+  - **Client certificates** (mutual TLS): `.client_cert(cert, key)`, the key a
+    `Secret[String]` (§4): it is never in a recording, an error or a span.
+  - **Errors.** A certificate refused, or a handshake that fails, is `Tls(why)`, before
+    anything of the request is sent. It names the host, never what the certificate
+    holds (its subject, its names): `the certificate of api.example.com is not trusted:
+    no authority the client trusts issued it`, `... has expired`, `... is not valid
+    yet`, `... is for another name`, `api.example.com does not speak TLS 1.2 or 1.3, the
+    versions the client speaks`, `the TLS handshake with api.example.com failed: ...`.
+    In TLS 1.3 a server refuses the client's certificate only after the client has
+    finished its side of the handshake, and may have read the request: that is `Io`
+    (`api.example.com asks for a client certificate (client_cert)`, `... did not accept
+    the client's certificate`). A `pem` that does not read as certificates, or a key
+    that does not, is `Invalid`.
+  - **Cut short.** A body read to the end of the connection (neither a length nor
+    chunks) must end with TLS's `close_notify`: without it someone on the path could
+    have cut the body short, so it is `Io`. A body with a length, or in chunks, is
+    whole without it.
+  - **The provider** is aws-lc-rs, rustls's default: it has the post-quantum key
+    exchange, which ring does not (rustls deprecates its ring provider for that), and a
+    FIPS build if one is ever needed. It costs more than ring: 2.3 MB of the runner
+    where ring took 0.9 MB, and about 20 ms the first time a process makes a TLS
+    connection (aws-lc seeds its random generator from CPU jitter as well as the
+    operating system); later calls cost what ring's do. It builds with a C compiler,
+    without CMake, for every target `ayu-runner` is built for.
+  - **The cost.** `ayu-runner` grows from 3.5 MB to 5.9 MB (arm64 macOS, the `runner`
+    profile), whether a program calls `https://` or not: the URL is a string known only
+    when the program runs, so the runner always has TLS, and an executable never meets
+    a runner without it. A call to a server on the same machine took 0.6 ms over
+    `https://` (TLS 1.3) and 0.4 ms over `http://`. A client's TLS settings are made
+    into a configuration once and kept, with the sessions it can resume.
 - **Built on two builtins** (§6.2): `http_send(request)`, which sends a request encoded
   as `Bytes` and leaves the response or the error with the host, and `http_take(n)`,
   which takes it. Only `std/http` calls them. The client is written in the host, in
-  Rust: a small, strict HTTP/1.1 client of its own, without a dependency.
-- *(later)*: TLS; a pool of connections kept alive for each host; a body streamed as it
+  Rust: a small, strict HTTP/1.1 client of its own, with rustls for TLS.
+- *(later)*: TLS for a server (until then, behind a proxy or the mesh's sidecar); the
+  machine's own trust store, as a setting that names it; a pool of connections kept
+  alive for each host, which would also save TLS handshakes; a body streamed as it
   comes, and a request's body sent in pieces; a proxy (`HTTP_PROXY` is not read);
   `Expect: 100-continue`; compressed bodies; cookies; changing an `http.send` answer in a
   counterfactual replay (§12.8); calling an `Endpoint` with its types; and retries, only
@@ -6928,8 +7008,10 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   hole of any `ToJson` type.
 - **TLS and database drivers** in the host (rustls and existing crates), offered as
   builtins behind capabilities, until static linking with Rust (§10.2) can use the
-  crates directly. The HTTP client is built, over plain HTTP/1.1 (§13.6, "The
-  client"); with TLS it calls `https://` too, verifying certificates by default.
+  crates directly. The HTTP client is built, over HTTP/1.1, and TLS for outgoing
+  connections: the client's `https://` (§13.6, "TLS") and Postgres (§6.1, `sslmode`),
+  verifying certificates always. Left: TLS for a server, and client certificates for
+  Postgres.
 - **Services, for microservices**: a call to another service as a language feature.
   `pub service Billing { fn charge(req: Charge) -> Result[Receipt, String] requires ... }`
   declares one; the server and the client are generated from it. A function that calls

@@ -23,12 +23,24 @@ runner = ["run", "greent-wasmtime/compiler", "greent-wasmtime/perf-map", "dep:cr
 # Running code compiled ahead of time: the host (`runtime`, `db`, `admin`,
 # ...) and Wasmtime. `ayu-runner` is built with this alone (SPEC §12.9):
 #   cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
-run = ["dep:greent-wasmtime", "dep:signal-hook", "dep:postgres", "dep:libc"]
+run = ["dep:greent-wasmtime", "dep:signal-hook", "dep:postgres", "dep:libc", "dep:rustls", "dep:webpki-roots", "dep:tokio-rustls", "dep:tokio"]
 # The `ayu-runner` binary.
 ayu-runner = ["run"]
 
 [dependencies]
 anyhow = "1.0.105"
+# TLS for the HTTP client's `https://` and for Postgres (SPEC §13.6, "TLS"):
+# rustls on aws-lc-rs, with Mozilla's roots built in (webpki-roots). aws-lc-rs
+# rather than ring: rustls's default, with post-quantum key exchange
+# (X25519MLKEM768), where ring's provider is deprecated for lacking it. It
+# adds 2.3 MB to `ayu-runner` (ring would add 0.9 MB) and builds with a C
+# compiler, without CMake.
+rustls = { version = "0.23.48", optional = true, default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+webpki-roots = { version = "1.0.12", optional = true }
+# Postgres's TLS: the driver is tokio-postgres beneath, so its stream is
+# tokio's.
+tokio-rustls = { version = "0.26.6", optional = true, default-features = false }
+tokio = { version = "1.54.1", optional = true, default-features = false }
 # The `Db` capability's driver (std/db): Postgres, in the host.
 postgres = { version = "0.19.15", optional = true }
 # Content hashes of fetched modules (ayu.lock).
@@ -58,6 +70,10 @@ cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev =
 [target.'cfg(unix)'.dependencies]
 # `poll`, so that a waiting `accept` stops when its task is cancelled.
 libc = { version = "0.2.191", optional = true }
+
+[dev-dependencies]
+# Certificates for the TLS tests' own servers, made as the tests run.
+rcgen = { version = "0.14.11", default-features = false, features = ["crypto", "pem", "aws_lc_rs"] }
 
 [lib]
 name = "ayu"

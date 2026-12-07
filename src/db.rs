@@ -9,8 +9,12 @@
 //! name, so `std/db` reads them with `FromJson`. Errors come back as JSON too
 //! (`kind`, `code`, `message`, `constraint`, `detail`): `message` is
 //! Postgres's primary message only, as `detail` may hold the row's values.
+//!
+//! A connection to a database on another machine is inside TLS, its
+//! certificate verified (SPEC §6.1, `sslmode`; [`crate::tls`]).
 
 use crate::json::{self, Value};
+use crate::tls::postgres::MakeTls;
 use postgres::types::{FromSql, IsNull, ToSql, Type};
 use postgres::{Client, NoTls};
 use std::collections::HashMap;
@@ -46,6 +50,8 @@ static DBS: LazyLock<Mutex<Dbs>> = LazyLock::new(Mutex::default);
 /// Connections to one database, at most `size` of them.
 struct Pool {
     config: postgres::Config,
+    /// TLS, unless `sslmode=disable` or a database on this machine.
+    tls: Option<MakeTls>,
     size: usize,
     max_rows: usize,
     /// How long a call waits for a connection when all are in use (the
@@ -162,7 +168,8 @@ type DbResult<T> = Result<T, DbError>;
 /// `db_open(url, options)`: a pool's handle. It connects once, so a wrong
 /// URL or password is an error here. Options (JSON, each optional):
 /// `pool_size` (10), `connect_timeout_ms` (5000), `statement_timeout_ms`
-/// (30000; 0 for none) and `max_rows` (10000).
+/// (30000; 0 for none), `max_rows` (10000) and `trust` (PEM: the
+/// authorities TLS trusts instead of the public ones).
 pub fn open(url: &str, options: &str) -> DbResult<i64> {
     let opts = if options.trim().is_empty() {
         Value::Obj(Vec::new())
@@ -183,21 +190,36 @@ pub fn open(url: &str, options: &str) -> DbResult<i64> {
     let connect_timeout = number("connect_timeout_ms", 5000.0)?;
     let statement_timeout = number("statement_timeout_ms", 30000.0)?;
     let max_rows = number("max_rows", 10000.0)? as usize;
+    let trust = match opts.get("trust") {
+        None | Some(Value::Null) => "",
+        Some(Value::Str(s)) => s.as_str(),
+        Some(_) => return Err(DbError::new("options", "trust must be PEM text")),
+    };
     // Not echoed in errors: the URL holds the password.
+    let (mode, url) = sslmode(url)?;
     let mut config: postgres::Config = url
         .parse()
         .map_err(|_| DbError::new("connect", "the database URL is not valid"))?;
+    let tls = match mode.unwrap_or_else(|| default_ssl(&config)) {
+        Ssl::Off => {
+            config.ssl_mode(postgres::config::SslMode::Disable);
+            None
+        }
+        Ssl::Verify => {
+            config.ssl_mode(postgres::config::SslMode::Require);
+            Some(MakeTls::new(trust).map_err(|e| DbError::new("options", &e))?)
+        }
+    };
     if connect_timeout > 0 {
         config.connect_timeout(Duration::from_millis(connect_timeout));
     }
     if statement_timeout > 0 {
         config.options(&format!("-c statement_timeout={statement_timeout}"));
     }
-    let first = config
-        .connect(NoTls)
-        .map_err(|e| DbError::from_pg(e, true))?;
+    let first = connect(&config, &tls)?;
     let pool = Pool {
         config,
+        tls,
         size,
         max_rows,
         wait: (connect_timeout > 0).then(|| Duration::from_millis(connect_timeout)),
@@ -213,6 +235,106 @@ pub fn open(url: &str, options: &str) -> DbResult<i64> {
     let h = dbs.next;
     dbs.pools.insert(h, Arc::new(pool));
     Ok(h)
+}
+
+/// How a pool's connections use TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ssl {
+    /// In the clear: `sslmode=disable`.
+    Off,
+    /// Inside TLS, the server's certificate verified for its host name:
+    /// `require`, `verify-ca` and `verify-full` alike.
+    Verify,
+}
+
+/// Ayu's reading of the URL's `sslmode` (SPEC §6.1): the mode it says, if
+/// it says one, and the URL with tokio-postgres's word for it (which has
+/// no `verify-full`). libpq's `prefer` and `allow`, which go on in the
+/// clear when the server (or anyone on the path) says it has no TLS, are
+/// refused. Errors do not show the URL, only the mode's value.
+fn sslmode(url: &str) -> DbResult<(Option<Ssl>, String)> {
+    let mut mode = None;
+    let mut out = String::with_capacity(url.len());
+    let mut from = 0;
+    while let Some(i) = url[from..].find("sslmode=") {
+        let at = from + i;
+        let value_at = at + "sslmode=".len();
+        let end = url[value_at..]
+            .find(|c: char| c == '&' || c.is_whitespace())
+            .map_or(url.len(), |e| value_at + e);
+        let a_key = at == 0 || matches!(url.as_bytes()[at - 1], b'?' | b'&' | b' ' | b'\t' | b'\n');
+        out.push_str(&url[from..value_at]);
+        if a_key {
+            let value = &url[value_at..end];
+            let (ssl, word) = match value {
+                "disable" => (Ssl::Off, "disable"),
+                "require" | "verify-ca" | "verify-full" => (Ssl::Verify, "require"),
+                "prefer" | "allow" => {
+                    return Err(DbError::new(
+                        "connect",
+                        &format!(
+                            "sslmode={value} goes on in the clear whenever the server, or anyone on the path, says it has no TLS: write sslmode=verify-full, or sslmode=disable"
+                        ),
+                    ));
+                }
+                _ => {
+                    return Err(DbError::new(
+                        "connect",
+                        "the database URL's sslmode is not disable, require, verify-ca or verify-full",
+                    ));
+                }
+            };
+            mode = Some(ssl);
+            out.push_str(word);
+        } else {
+            out.push_str(&url[value_at..end]);
+        }
+        from = end;
+    }
+    out.push_str(&url[from..]);
+    Ok((mode, out))
+}
+
+/// Without `sslmode`: in the clear to a database on this machine
+/// (`localhost`, a loopback address, a Unix socket), where there is no
+/// path to protect, and inside TLS to any other.
+fn default_ssl(config: &postgres::Config) -> Ssl {
+    use postgres::config::Host;
+    let hosts = config.get_hosts();
+    let here = !hosts.is_empty()
+        && hosts.iter().all(|h| match h {
+            Host::Tcp(name) => {
+                name.eq_ignore_ascii_case("localhost")
+                    || name
+                        .parse::<std::net::IpAddr>()
+                        .is_ok_and(|ip| ip.is_loopback())
+            }
+            #[cfg(unix)]
+            Host::Unix(_) => true,
+        });
+    if here { Ssl::Off } else { Ssl::Verify }
+}
+
+/// A new connection, inside TLS if the pool says so. A TLS error says what
+/// went wrong, without tokio-postgres's words around it.
+fn connect(config: &postgres::Config, tls: &Option<MakeTls>) -> DbResult<Client> {
+    let r = match tls {
+        Some(tls) => config.connect(tls.clone()),
+        None => config.connect(NoTls),
+    };
+    r.map_err(|e| {
+        if !e.to_string().starts_with("error performing TLS handshake") {
+            return DbError::from_pg(e, true);
+        }
+        let why = std::error::Error::source(&e).map_or(String::new(), |s| s.to_string());
+        if why == "server does not support TLS" {
+            return DbError::new(
+                "connect",
+                "the database server has no TLS, which the URL's sslmode asks for, or which Ayu uses for a database on another machine: if the path to it is trusted, write sslmode=disable",
+            );
+        }
+        DbError::new("connect", &why)
+    })
 }
 
 impl Pool {
@@ -240,10 +362,9 @@ impl Pool {
             if state.open < self.size {
                 state.open += 1;
                 drop(state);
-                return self.config.connect(NoTls).map_err(|e| {
+                return connect(&self.config, &self.tls).inspect_err(|_| {
                     self.state.lock().unwrap().open -= 1;
                     self.freed.notify_one();
-                    DbError::from_pg(e, true)
                 });
             }
             let left = until.map(|u| u.saturating_duration_since(Instant::now()));
@@ -361,7 +482,7 @@ fn with_client<T>(
     match of {
         Of::Pool(pool) => {
             let (mut c, statement) = pool.take_ready(cancelled, prepare)?;
-            let r = watched(&mut c, cancelled, |c| f(c, &statement, &pool));
+            let r = watched(&mut c, &pool.tls, cancelled, |c| f(c, &statement, &pool));
             match &r {
                 Err(e) if e.broken => pool.discard(c),
                 _ => pool.give(c),
@@ -369,7 +490,8 @@ fn with_client<T>(
             r
         }
         Of::Tx(pool, mut c) => {
-            let r = watched(&mut c, cancelled, |c| {
+            let tls = pool.tls.clone();
+            let r = watched(&mut c, &tls, cancelled, |c| {
                 let statement = prepare(c)?;
                 f(c, &statement, &pool)
             });
@@ -393,6 +515,7 @@ fn with_client<T>(
 /// kind `cancelled`. A thread beside it watches, as `f` blocks.
 fn watched<T>(
     c: &mut Client,
+    tls: &Option<MakeTls>,
     cancelled: Cancelled,
     f: impl FnOnce(&mut Client) -> DbResult<T>,
 ) -> DbResult<T> {
@@ -415,7 +538,11 @@ fn watched<T>(
                     // The statement then fails with code 57014. A
                     // cancellation that comes after it ended is ignored by
                     // the server, which is waiting for a statement.
-                    let _ = token.cancel_query(NoTls);
+                    // On a connection of its own, made as the pool's are.
+                    let _ = match tls {
+                        Some(tls) => token.cancel_query(tls.clone()),
+                        None => token.cancel_query(NoTls),
+                    };
                     break;
                 }
             }
@@ -1044,6 +1171,52 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sslmode_is_read_as_ayu_reads_it() {
+        let read = |url: &str| sslmode(url).map_err(|e| e.text());
+        assert_eq!(
+            read("postgres://u:p@db.example.com/app?sslmode=verify-full&x=1").unwrap(),
+            (
+                Some(Ssl::Verify),
+                "postgres://u:p@db.example.com/app?sslmode=require&x=1".to_string()
+            )
+        );
+        assert_eq!(
+            read("host=h sslmode=verify-ca").unwrap().0,
+            Some(Ssl::Verify)
+        );
+        assert_eq!(
+            read("postgres://h/a?sslmode=require").unwrap().0,
+            Some(Ssl::Verify)
+        );
+        assert_eq!(
+            read("postgres://h/a?sslmode=disable").unwrap().0,
+            Some(Ssl::Off)
+        );
+        assert_eq!(read("postgres://h/a?xsslmode=disable").unwrap().0, None);
+        assert_eq!(
+            read("postgres://h/a").unwrap(),
+            (None, "postgres://h/a".to_string())
+        );
+        for refused in ["prefer", "allow", "verify", ""] {
+            let e = read(&format!("postgres://u:secret@h/a?sslmode={refused}")).unwrap_err();
+            assert!(!e.contains("secret") && e.contains("sslmode"), "{e}");
+        }
+    }
+
+    #[test]
+    fn without_sslmode_only_this_machine_is_in_the_clear() {
+        let default = |url: &str| default_ssl(&url.parse().unwrap());
+        assert_eq!(default("postgres://u@localhost/a"), Ssl::Off);
+        assert_eq!(default("postgres://u@127.0.0.1:5433/a"), Ssl::Off);
+        assert_eq!(default("postgres://u@[::1]/a"), Ssl::Off);
+        assert_eq!(default("host=/var/run/postgresql user=u"), Ssl::Off);
+        assert_eq!(default("postgres://u@db.example.com/a"), Ssl::Verify);
+        assert_eq!(default("postgres://u@10.0.0.5/a"), Ssl::Verify);
+        assert_eq!(default("postgres://u@db/a"), Ssl::Verify);
+        assert_eq!(default("host=localhost,db.example.com user=u"), Ssl::Verify);
+    }
 
     #[test]
     fn base64_round_trips() {

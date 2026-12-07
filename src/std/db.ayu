@@ -505,12 +505,14 @@ pub opaque struct Options {
   connect_ms: Int
   statement_ms: Int
   rows: Int
+  // PEM: the authorities TLS trusts instead of the public ones; "" for those.
+  trust: String
 }
 
 // A pool to open, for the database at `url` (`postgres://user:password@host:5432/name`).
 // The URL holds a password, so it is a `Secret`: `std/config` reads one as a
 // field of that type.
-pub fn pool(url: Secret[String]) -> Options = Options { url: url, connections: 10, connect_ms: 5000, statement_ms: 30000, rows: 10000 }
+pub fn pool(url: Secret[String]) -> Options = Options { url: url, connections: 10, connect_ms: 5000, statement_ms: 30000, rows: 10000, trust: "" }
 
 // A pool for the database at `url`, as `db.pool(url).open()`.
 pub fn open(url: Secret[String]) -> Result[Pool, Error] with Db = pool(url).open()
@@ -523,17 +525,24 @@ pub fn ping(url: Secret[String]) -> Result[(), Error] with Db = pool(url).connec
 
 impl Options {
   // How many connections the pool may hold at once: 10.
-  pub fn max_connections(self, n: Int) -> Options = Options { url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows }
+  pub fn max_connections(self, n: Int) -> Options = Options { url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
   // How long connecting may take: 5 seconds.
-  pub fn connect_timeout_ms(self, ms: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: ms, statement_ms: self.statement_ms, rows: self.rows }
+  pub fn connect_timeout_ms(self, ms: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
   // How long a statement may take: 30 seconds. 0 is no limit.
-  pub fn statement_timeout_ms(self, ms: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: ms, rows: self.rows }
+  pub fn statement_timeout_ms(self, ms: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: ms, rows: self.rows, trust: self.trust }
 
   // How many rows a statement may give: 10000. More is an error, not a
   // program out of memory.
-  pub fn max_rows(self, n: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n }
+  pub fn max_rows(self, n: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n, trust: self.trust }
+
+  // For a connection inside TLS (SPEC §6.1, `sslmode`): trusts the
+  // certificate authorities in `pem` (PEM certificates) instead of the
+  // public ones the runner carries, for a database whose certificate a
+  // private authority issued (a cloud's own, or a test's). Given again, it
+  // trusts those too.
+  pub fn trust(self, pem: String) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust + pem + "\n" }
 
   // Whether the database answers: one connection, opened, asked `select 1`
   // and closed, within the options' timeouts.
@@ -549,11 +558,14 @@ impl Options {
 
   // Opens the pool. It connects once, so a wrong URL or password fails here.
   pub fn open(self) -> Result[Pool, Error] with Db {
-    let options = "{\"pool_size\":${self.connections},\"connect_timeout_ms\":${self.connect_ms},\"statement_timeout_ms\":${self.statement_ms},\"max_rows\":${self.rows}}"
+    let options = "{\"pool_size\":${self.connections},\"connect_timeout_ms\":${self.connect_ms},\"statement_timeout_ms\":${self.statement_ms},\"max_rows\":${self.rows}${trusted(self.trust)}}"
     let handle = db_open(self.url.expose(), options)
     if handle < 0 { Err(failed(db_take(-1 - handle))) } else { Ok(Pool { handle: handle }) }
   }
 }
+
+// The `trust` option, when there is one.
+fn trusted(pem: String) -> String = if pem == "" { "" } else { ",\"trust\":" + json.write(pem) }
 
 // Connections to a database. A statement takes one and gives it back.
 pub opaque struct Pool {

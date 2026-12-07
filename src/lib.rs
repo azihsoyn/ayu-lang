@@ -52,6 +52,8 @@ pub mod runtime;
 #[cfg(feature = "run")]
 pub mod sched;
 #[cfg(feature = "run")]
+pub mod tls;
+#[cfg(feature = "run")]
 pub mod trace;
 pub mod typeck;
 pub mod types;

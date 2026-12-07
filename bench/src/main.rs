@@ -329,19 +329,31 @@ fn main() {
 fn print_row(m: &Measured, first: bool) {
     if first {
         println!(
-            "{:<10} {:>10} {:>10} {:>10} {:>10} {:>8}",
-            "benchmark", "compile", "wasmtime", "ayu run", "rust", "ratio"
+            "{:<10} {:>10} {:>10} {:>10} {:>10}  ayu next to rust",
+            "benchmark", "compile", "wasmtime", "ayu run", "rust"
         );
     }
     println!(
-        "{:<10} {:>7.1} ms {:>7.1} ms {:>7.1} ms {:>7.1} ms {:>7.1}x",
+        "{:<10} {:>7.1} ms {:>7.1} ms {:>7.1} ms {:>7.1} ms  {}",
         m.name,
         ms(m.compile),
         ms(m.jit),
         ms(m.run),
         ms(m.native),
-        m.run.as_secs_f64() / m.native.as_secs_f64().max(1e-9)
+        next_to(m.run, m.native)
     );
+}
+
+/// How `run` compares with `native`, in words, so that which one is faster
+/// is not read off whether a number is above or below one: `2.3x slower`,
+/// `2.4x faster`.
+fn next_to(run: Duration, native: Duration) -> String {
+    let (run, native) = (run.as_secs_f64().max(1e-9), native.as_secs_f64().max(1e-9));
+    if run >= native {
+        format!("{:.1}x slower", run / native)
+    } else {
+        format!("{:.1}x faster", native / run)
+    }
 }
 
 #[cfg(test)]

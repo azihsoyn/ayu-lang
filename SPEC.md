@@ -1337,7 +1337,7 @@ Built-in effects:
 | `Spawn` | `spawn` and channels | `ayu:spawn` functions, and `wasi.thread-spawn` with shared memory |
 | `Ffi` | Calling `extern` functions (§10) | the declared imports |
 | `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
-| `Db` | A database, through a driver in the host (Postgres) | `ayu:db` functions |
+| `Db` | A database, through a driver: the host's (Postgres), or a package's (§13.6) | `ayu:db` functions |
 | `Log` | Structured logs, and turning the program's tracing on and off (§12.7) | `ayu:log` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
@@ -6045,8 +6045,99 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   when a readiness check can be given it (§12.9, *later*). An error is as any other of
   `std/db`, and does not say the URL.
 - **One way to call any SQL database**, as Go's `database/sql` and Rust's sqlx are:
-  the SQL is the database's own, and nothing translates it. The driver is in the host;
-  Postgres is the first, and the URL's scheme says which.
+  the SQL is the database's own, and nothing translates it. What connects it to a
+  database is a driver (below): the host has one, for Postgres, which `db.pool(url)`
+  uses.
+- **Drivers.** A driver is a value, `db.Driver`, that a package gives, and a pool is
+  opened with it by `db.pool_with(driver, url)`: the same `Pool` and `Tx`, the same
+  statements, the same errors. `db.pool(url)` is `db.pool_with` with the host's.
+  - **What a driver is**: `Driver { open }`, a function from the URL (a `Secret`) and
+    the pool's `db.Settings` (`max_connections`, `connect_timeout_ms`,
+    `statement_timeout_ms`, `max_rows`, `trust`) to its `db.Connections`: the functions
+    `query` (the rows, as JSON text: an array of objects by column name), `exec` (how
+    many rows changed), `begin` (a `db.Transaction`: `query`, `exec`, `commit`,
+    `rollback`) and `close`. The functions hold what the driver knows (its
+    connections), so nothing of a driver is kept by a number. The pool of connections
+    is the driver's: `std/db` asks for a statement to be run and does not say on which
+    connection. *(later)* A pool written in Ayu that a driver of single connections
+    is given.
+  - **How a statement is written is the driver's**: `db.statement_as(q, placeholder,
+    name)` gives a `db.Statement`, the text and the parameters (`db.Param`) in order,
+    writing each parameter as `placeholder` says for its number (`$1` for Postgres,
+    `?` for MySQL) and each `db.ident` as `name` says (`"a"`, or `` `a` ``). A
+    parameter's value is in `params` and never in the text, whichever driver writes
+    it.
+  - **What a driver keeps to**, which `std/db` cannot check for it: values go beside
+    the statement; an error (a `db.Error`, which the driver makes) does not say what a
+    row or a parameter held, nor the URL; a statement that may have run is not run
+    again; no more connections, time or rows than the settings say.
+  - The host's driver is the one `ayu check --db` asks (§12): a statement for another
+    driver is not checked before the program runs. Its reading of Postgres's error
+    codes and its limit of 65535 parameters are its own, not `std/db`'s.
+  - *(later)* A driver written in Ayu for a real database: it needs to connect out
+    (`Net`), which Ayu code cannot do yet, and to offer `Db` for what it does with
+    `Net`. Until then a driver's functions are written `with Db`, and one that calls
+    nothing of the host's is for a test:
+
+  ```ayu run
+  import "std/db"
+  import "std/json"
+
+  // A driver for a database that is not there: every query gives one row,
+  // the statement as this driver would send it.
+  fn mark(_n: Int) -> String = "?"
+
+  fn backticks(name: String) -> String = "`" + name.split("`").join("``") + "`"
+
+  fn echo(q: db.Sql) -> Result[String, db.Error] with Db {
+    let s = db.statement_as(q, mark, backticks)
+    Ok("[{\"text\":${json.write(s.text)},\"params\":${s.params.len()}}]")
+  }
+
+  fn count(q: db.Sql) -> Result[Int, db.Error] with Db = Ok(db.statement_as(q, mark, backticks).params.len())
+
+  fn done() -> Result[(), db.Error] with Db = Ok(())
+
+  fn begin() -> Result[db.Transaction, db.Error] with Db = Ok(db.Transaction { query: echo, exec: count, commit: done, rollback: done })
+
+  fn open(_url: Secret[String], s: db.Settings) -> Result[db.Connections, db.Error] with Db {
+    if s.max_connections > 4 {
+      return Err(db.Connect("this driver has 4 connections"))
+    }
+    Ok(db.Connections { query: echo, exec: count, begin: begin, close: done })
+  }
+
+  struct Sent derives FromJson { text: String, params: Int }
+
+  fn go(url: Secret[String]) -> Result[(), db.Error] with Db, Stdio {
+    let pool = db.pool_with(db.Driver { open: open }, url).max_connections(2).open()?
+    let sent: Sent = pool.one(t"select ${db.ident("na`me")} from t where id = ${7} and plan = ${"pro"}")?
+    print("${sent.text} / ${sent.params}")
+    let changed = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] { tx.run(t"update t set a = ${1}, b = ${2}") })?
+    print("${changed}")
+    pool.close()
+  }
+
+  @allow(secret_in_source)
+  pub fn main() with Db, Stdio {
+    let url = Secret.new("fake://nowhere")
+    match go(url) {
+      Ok(_) => print("ok")
+      Err(e) => print("${e}")
+    }
+    match db.pool_with(db.Driver { open: open }, url).open() {
+      Ok(_) => print("opened")
+      Err(e) => print("${e}")
+    }
+  }
+  ```
+
+  ```output
+  select `na``me` from t where id = ? and plan = ? / 2
+  2
+  ok
+  the database could not be reached: this driver has 4 connections
+  ```
 - There is no context to pass, as Go has: cancelling and deadlines belong to the task
   (§8.2), as in Kotlin and Swift.
 - Other languages, for how SQL is written: a tag on a template in TypeScript

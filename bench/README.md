@@ -3,9 +3,9 @@
 ## Where Ayu stands
 
 In one line: **plain code is within about 2x of Rust and Go, text and arrays are about 3x
-behind, maps 3x to 7x, allocating is faster, channels are where Go's are, and starting a
+behind, maps about 2x, allocating is faster, channels are where Go's are, and starting a
 task is about 4x behind Go.** So Ayu is in the class of Go and Rust (SPEC §1's aim) for
-allocation and channels, near it for loops and calls, and not yet for collections.
+allocation and channels, near it for loops, calls and maps, and not yet for lists and text.
 
 Each row is one run of the same algorithm in each language on an arm64 laptop; the
 sections below say how they were measured.
@@ -19,20 +19,20 @@ sections below say how they were measured.
 | | `fib`: calls | 129.0 ms | 56.2 ms | 82.7 ms | 2.3x slower | 1.6x slower |
 | | `parallel`: `fib` in 8 tasks | 32.7 ms | | 20.0 ms | | 1.6x slower |
 | | `sha256`: bit operations | 22.3 ms | 9.7 ms | | 2.3x slower | |
+| | `maps`: a map of numbers | 6.1 ms | 3.1 ms | 3.2 ms | 2.0x slower | 1.9x slower |
 | **About 3x** | `strings`: building and splitting text | 8.4 ms | 3.2 ms | 3.4 ms | 2.6x slower | 2.5x slower |
 | | `sieve`: an array changed in place | 12.4 ms | 4.4 ms | 3.5 ms | 2.8x slower | 3.5x slower |
 | | `arrays`: `push`, `map`, a loop | 11.2 ms | 3.1 ms | | 3.6x slower | |
+| | `words`: text and a map | 7.4 ms | 2.9 ms | 2.9 ms | 2.6x slower | 2.6x slower |
 | | `spawn`: start and join 10,000 tasks | 10.1 ms | | 2.7 ms | | 3.7x slower |
 | | `results`: `?` through small functions | 5.6 ms | 1.2 ms | 3.6 ms | 4.7x slower | 1.6x slower |
-| **Far behind** | `words`: text and a map | 14.5 ms | 5.2 ms | 2.9 ms | 2.8x slower | 5.0x slower |
-| | `maps`: a map of numbers | 22.1 ms | 7.5 ms | 3.0 ms | 2.9x slower | 7.4x slower |
-| | `lists`: a linked list, against an array | 76.7 ms | 1.1 ms | 3.8 ms | 70x slower | 20x slower |
+| **Far behind** | `lists`: a linked list, against an array | 76.7 ms | 1.1 ms | 3.8 ms | 70x slower | 20x slower |
 
 What the rows that are behind have in common:
 
-- **`maps`, `words`**: Ayu's `Map` is a balanced tree that keeps its keys in order, as
-  Rust's `BTreeMap` does. Go's map is a hash table, which is why Go is ahead of Rust
-  here too. Ayu has no hash map yet.
+- **`maps`, `words`**: `Map` is a hash table, as Rust's `HashMap` and Go's map are
+  (as a tree it took 22.1 ms and 14.5 ms). What is left is the code for a generic
+  table written in Ayu, and in `words` the text around it.
 - **`lists`**: a linked list, with a cell for each element, against an array in the
   other languages. `arrays` is the same work on Ayu's `Array`, 7 times faster.
 - **`results`**: the three small functions are expanded in place, as Rust's are (SPEC
@@ -85,9 +85,9 @@ lists          3.6 ms     1.4 ms    74.3 ms     1.1 ms  65.5x slower
 arrays         4.2 ms     1.0 ms    10.9 ms     3.3 ms  3.3x slower
 sieve          3.8 ms     0.9 ms    12.8 ms     4.2 ms  3.0x slower
 trees          3.5 ms     0.8 ms   102.1 ms   234.5 ms  2.3x faster
-maps           3.9 ms     1.5 ms    21.6 ms     7.5 ms  2.9x slower
+maps           7.1 ms     5.0 ms     6.1 ms     3.1 ms  2.0x slower
 strings        3.5 ms     1.5 ms     8.5 ms     3.2 ms  2.7x slower
-words          4.0 ms     2.4 ms    14.4 ms     4.9 ms  3.0x slower
+words          5.3 ms     2.4 ms     7.4 ms     3.0 ms  2.5x slower
 results        5.2 ms     5.1 ms     5.6 ms     1.2 ms  4.7x slower
 sha256         4.3 ms     1.7 ms    21.9 ms     9.5 ms  2.3x slower
 ```
@@ -106,7 +106,7 @@ slower.
 | `arrays` | what `lists` does, on arrays: `push`, `map`, a `for` over the elements, `at` | the Rust version keeps its three `Vec`s too. Next to `lists`, it says what the linked list costs: the same work is 7 times faster on an `Array` |
 | `sieve` | an `Array` updated in place two million times | `at` and `set` check the index inline, and an array that is not shared is changed without a call |
 | `trees` | builds and walks complete binary trees | faster than Rust: freed cells go on a free list for their size and are reused, against a general-purpose `malloc`, and a leaf is a static object. The overflow checks of `depth - 1` and the two `+` of `count` cost a fifth (87 ms without them): `depth == 0` says nothing of a `depth` below it, and a count has no bound the compiler sees, so they stay; those of the loops' counters in `main` are proved away |
-| `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place, and a lookup counts no reference |
+| `maps` | inserts and lookups in a `Map[Int, Int]` | a hash table written in Ayu against `HashMap`; a map that is not shared is updated in place, and a lookup counts no reference |
 | `strings` | interpolation, concatenation, `split`, `len` | `line = line + ...` adds to the line where it is (SPEC §9), as the Rust version writes into one buffer, and the parts of `"w${n},"` go in one by one; the number is a string of its own first, where Rust writes it straight into the buffer |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
 | `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | a `Result` is returned as its tag and fields, with no cell (SPEC §9), as Rust returns it in registers; the three functions are expanded in place where they are called (SPEC §12.7), as Rust's compiler expands them; what is left is the divisions and the checked arithmetic. The `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
@@ -157,9 +157,9 @@ are in Ayu and Rust only):
 | `lists` | 76.7 ms | 1.1 ms | 3.8 ms | 8.4 ms | 2.2 ms |
 | `sieve` | 12.4 ms | 4.4 ms | 3.5 ms | 7.9 ms | 3.8 ms |
 | `trees` | 102.2 ms | 234.0 ms | 127.0 ms | 79.2 ms | 90.2 ms |
-| `maps` | 22.1 ms | 7.5 ms | 3.0 ms | 3.3 ms | 3.7 ms |
+| `maps` | 6.1 ms | 3.1 ms | 3.2 ms | 4.3 ms | 3.7 ms |
 | `strings` | 8.4 ms | 3.2 ms | 3.4 ms | 5.0 ms | 5.5 ms |
-| `words` | 14.5 ms | 5.2 ms | 2.9 ms | 5.5 ms | 4.9 ms |
+| `words` | 7.4 ms | 2.9 ms | 2.9 ms | 5.6 ms | 5.0 ms |
 | `results` | 5.6 ms | 1.2 ms | 3.6 ms | 9.5 ms | 1.1 ms |
 
 - The point is to compare, so each version, the Rust one too, is written to be fast in
@@ -172,8 +172,8 @@ are in Ayu and Rust only):
   garbage collector, run by `moon run` (V8) where Ayu's is run by Wasmtime. `moonbit
   native` is MoonBit's C backend.
 - `lists` is an array in the other languages, as in Rust. `maps` and `words` use each
-  language's built-in map, a hash table in Go and MoonBit, where Ayu's `Map` and Rust's
-  `BTreeMap` keep their keys in order.
+  language's built-in map, a hash table in all of them; `words` lists the words in
+  order, which Ayu's `Map` does when it is walked and the others do by sorting.
 - `results` is `(value, error)` in Go and a function that `raise`s in MoonBit (a
   `Result` returned by hand is slower there).
 
@@ -193,9 +193,9 @@ linear memory and counts references. The `wasmtime` command, `--runs 15`:
 | `lists` | 76.7 ms | 1.8 ms | 4.7 ms | 3.7 ms |
 | `sieve` | 12.4 ms | 4.3 ms | 5.8 ms | 10.7 ms |
 | `trees` | 102.2 ms | 315.9 ms | 678.9 ms | 232.0 ms |
-| `maps` | 22.1 ms | 8.6 ms | 6.3 ms | 9.4 ms |
+| `maps` | 6.1 ms | 3.1 ms | 6.0 ms | 6.6 ms |
 | `strings` | 8.4 ms | 5.5 ms | 7.0 ms | 22.1 ms |
-| `words` | 14.5 ms | 5.7 ms | 10.0 ms | 15.4 ms |
+| `words` | 7.4 ms | 3.6 ms | 9.6 ms | 14.3 ms |
 | `results` | 5.6 ms | 1.8 ms | 9.4 ms | 7.2 ms |
 
 - `collatz` is the same in all four, and `fib` in Ayu is what MoonBit's is: for loops and
@@ -205,7 +205,7 @@ linear memory and counts references. The `wasmtime` command, `--runs 15`:
   against the general allocators that Rust's and MoonBit's modules carry and Go's
   garbage collector.
 - `lists`, `maps` and `results` are behind Rust on the same engine too, so those are
-  Ayu's own: its lists and maps, and the code it generates for them. `strings`, `words`
+  Ayu's own: its lists and maps, and the code it generates for them (`maps` is level with Go and ahead of MoonBit here, and `words` ahead of both). `strings`
   and `results` are within 1.5x of Go's here, where natively Go is 2x to 5x ahead: much
   of that distance is the engine's.
 

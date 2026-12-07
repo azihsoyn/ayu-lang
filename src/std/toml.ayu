@@ -204,7 +204,9 @@ pub fn parse(source: String) -> Result[json.Value, json.Error] {
 // logarithm of how many there are, so a file of many keys is read in time
 // in proportion to its length.
 struct Table {
-  at: Map[String, Node]
+  // A tree: a table inside this one is taken out, added to and put back
+  // (`[a.b]` after `[a.c]`), which a tree shares and a `Map` would copy.
+  at: SortedMap[String, Node]
   order: List[String]
 }
 
@@ -227,7 +229,7 @@ enum Made {
   ByDottedKey
 }
 
-fn no_table() -> Table = Table { at: Map.new(), order: Nil }
+fn no_table() -> Table = Table { at: SortedMap.new(), order: Nil }
 
 fn having(t: Table, name: String, node: Node) -> Table =
   Table { at: t.at.insert(name, node), order: if t.at.get(name).is_some() { t.order } else { Cons(name, t.order) } }

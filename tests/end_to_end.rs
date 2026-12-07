@@ -6092,11 +6092,17 @@ fn a_field_moves_out_at_the_last_use_of_its_object() {
     // `b.label` is read after `b.items`, and is the last use.
     assert_eq!(moves("labelled"), [false, true]);
     // The object is owned, so that its field can move.
-    for name in ["bumped", "both", "labelled", "Map.insert[String, Int]"] {
+    for name in [
+        "bumped",
+        "both",
+        "labelled",
+        "Map.insert[String, Int]",
+        "Map.remove[String, Int]",
+    ] {
         assert_eq!(func(name).borrowed.first(), None, "{name}");
     }
-    assert_eq!(moves("Map.insert[String, Int]"), [false, false, true]);
-    assert_eq!(moves("Map.remove[String, Int]"), [false, true]);
+    // (A `Map`'s arrays go into variables that are assigned again, each
+    // taken out of the map when nothing else holds it: SPEC §9.)
 }
 
 /// The instructions `func(n)` runs, counted with Wasmtime's fuel.
@@ -8892,8 +8898,8 @@ pub fn main() with Stdio {
         compile_err("struct Q derives Show { f: fn() -> Int }")
             .contains("1:18: cannot turn a function (fn() -> Int) into text")
     );
-    assert!(compile_err("struct Q derives Hash { x: Int }").contains(
-        "cannot derive 'Hash'; the traits that can be derived are Eq, Ord, Show, Json, FromJson and ToJson"
+    assert!(compile_err("struct Q derives Clone { x: Int }").contains(
+        "cannot derive 'Clone'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson and ToJson"
     ));
     assert!(compile_err("struct Q derives Eq, Eq { x: Int }").contains("'Eq' is derived twice"));
     assert!(
@@ -9364,8 +9370,142 @@ pub fn main() with Stdio {
     );
 }
 
+/// `Map` is a hash table whose results depend on its keys and values alone:
+/// next to a tree (`SortedMap`) and to Rust's `BTreeMap`, the same steps
+/// give the same maps, walked in key order.
 #[test]
-fn maps_stay_balanced_and_free_their_nodes() {
+fn a_map_is_a_hash_table_that_shows_only_its_keys_and_values() {
+    let src = std::fs::read_to_string("tests/data/maps.ayu").unwrap();
+    assert_eq!(
+        lines(&src),
+        [
+            "368 368 true true true",
+            "true true",
+            "true true",
+            "{1: A, 2: b, 3: c} {1: A, 2: b, 3: c} true [1, 2, 3] [A, b, c]",
+            "{1: A, 2: b, 3: c} {2: b!, 3: c, 4: d} false 3 3",
+            "{: 1, a longer word than eight bytes: 1, apple: 3, pear: 2} Some(3) None true",
+            "1 [one again]",
+            "{Name(a): 1, Name(b): 1, Id(1): 1, Id(2): 1, At(Point { x: 1, y: 2 }): 2, Nothing: 1} Some(2) None",
+            "{} 0 None true true",
+        ]
+    );
+    // The same steps on a `BTreeMap`.
+    let churn = |n: i64| {
+        let mut m = std::collections::BTreeMap::new();
+        let (mut x, mut check) = (12345i64, 0i64);
+        for i in 0..n {
+            x = (x * 1103515245 + 12345) % 2147483648;
+            let k = x % 500;
+            match x / 500 % 4 {
+                0 => {
+                    m.remove(&k);
+                }
+                1 => *m.entry(k).or_insert(0) += 1,
+                _ => {
+                    m.insert(k, i);
+                }
+            }
+            let found = m.get(&(x / 7 % 500)).copied().unwrap_or(-1);
+            check = (check * 31 + m.len() as i64 + found) % 1_000_000_007;
+        }
+        check
+    };
+    for n in [10, 3_000, 50_000] {
+        assert_eq!(call(&src, "churn", &[n]), Some(churn(n)), "{n} steps");
+    }
+    assert_eq!(call(&src, "nested", &[1000]), Some(250 + 4));
+    assert_eq!(call(&src, "pushed", &[1000]), Some(500 + 2));
+    assert_eq!(call(&src, "plain", &[1000]), Some(2000));
+    // A map that nothing else holds is changed in place, and so is a map
+    // or an array inside it that `update` takes out: four times the steps
+    // take about four times the work.
+    let wasm = wasm(&src);
+    for func in ["plain", "nested", "pushed"] {
+        assert_linear(&wasm, func, 4_000);
+    }
+    // Entries removed and put back leave memory as it was.
+    let (_, small) = run_and_measure(&wasm, "churn", 5_000);
+    let (_, large) = run_and_measure(&wasm, "churn", 200_000);
+    assert_eq!(small, large, "memory grew with the steps");
+}
+
+/// A `String`'s and an `Int`'s hash is SipHash-1-3 of its bytes, under the
+/// key (`state`, `state ^ 0x9e3779b97f4a7c15`): the values of a reference
+/// implementation.
+#[test]
+fn a_hash_is_siphash_1_3() {
+    let src = r#"
+pub fn main() with Stdio {
+  let k = 81985529216486895
+  for s in ["", "a", "apple", "12345678", "a longer word than eight bytes"] {
+    print(s.hash(k))
+  }
+  print(42.hash(k))
+  print((0 - 7).hash(k))
+}
+"#;
+    fn sip13(k0: u64, k1: u64, data: &[u8]) -> u64 {
+        let mut v = [
+            k0 ^ 0x736f6d6570736575,
+            k1 ^ 0x646f72616e646f6d,
+            k0 ^ 0x6c7967656e657261,
+            k1 ^ 0x7465646279746573,
+        ];
+        fn round(v: &mut [u64; 4]) {
+            v[0] = v[0].wrapping_add(v[1]);
+            v[1] = v[1].rotate_left(13) ^ v[0];
+            v[0] = v[0].rotate_left(32);
+            v[2] = v[2].wrapping_add(v[3]);
+            v[3] = v[3].rotate_left(16) ^ v[2];
+            v[0] = v[0].wrapping_add(v[3]);
+            v[3] = v[3].rotate_left(21) ^ v[0];
+            v[2] = v[2].wrapping_add(v[1]);
+            v[1] = v[1].rotate_left(17) ^ v[2];
+            v[2] = v[2].rotate_left(32);
+        }
+        let (words, rest) = data.as_chunks::<8>();
+        for c in words {
+            let w = u64::from_le_bytes(*c);
+            v[3] ^= w;
+            round(&mut v);
+            v[0] ^= w;
+        }
+        let mut last = (data.len() as u64 & 255) << 56;
+        for (i, b) in rest.iter().enumerate() {
+            last |= (*b as u64) << (8 * i);
+        }
+        v[3] ^= last;
+        round(&mut v);
+        v[0] ^= last;
+        v[2] ^= 0xff;
+        for _ in 0..3 {
+            round(&mut v);
+        }
+        v[0] ^ v[1] ^ v[2] ^ v[3]
+    }
+    let k0 = 0x0123_4567_89ab_cdefu64;
+    let k1 = k0 ^ 0x9e37_79b9_7f4a_7c15;
+    let mut want: Vec<String> = [
+        "",
+        "a",
+        "apple",
+        "12345678",
+        "a longer word than eight bytes",
+    ]
+    .iter()
+    .map(|s| (sip13(k0, k1, s.as_bytes()) as i64).to_string())
+    .collect();
+    want.push((sip13(k0, k1, &42i64.to_le_bytes()) as i64).to_string());
+    want.push((sip13(k0, k1, &(-7i64).to_le_bytes()) as i64).to_string());
+    // The reference's own answer for one of them, so that both are not
+    // wrong the same way.
+    assert_eq!(want[2], "-1950434183565828309");
+    assert_eq!(lines(src), want);
+}
+
+#[test]
+fn maps_keep_their_entries_in_place_and_free_them() {
     let src = r#"
 fn build(n: Int) -> Map[Int, Int] {
   var m = Map.new()
@@ -9376,8 +9516,8 @@ fn build(n: Int) -> Map[Int, Int] {
   }
   m
 }
-// The height of an AVL tree of n nodes is below 1.45 log2(n + 2).
-pub fn height(n: Int) -> Int = map_height(build(n).tree)
+// The index is a power of two long, and at most three quarters full.
+pub fn slots(n: Int) -> Int = build(n).index.len()
 pub fn churn(n: Int) -> Int {
   var m = build(64)
   var i = 0
@@ -9390,7 +9530,7 @@ pub fn churn(n: Int) -> Int {
   sum + m.len()
 }
 // Keys in no order, some of them again, with an older map kept: it stays as
-// it was, and the newer one is in order and balanced.
+// it was, and the newer one walks in key order.
 pub fn shared(n: Int) -> Int {
   var m: Map[Int, Int] = Map.new()
   var old = m
@@ -9404,7 +9544,7 @@ pub fn shared(n: Int) -> Int {
     m = m.insert(x % 1000, i)
     i = i + 1
   }
-  var good = if map_height(m.tree) <= 14 { 1 } else { 0 }
+  var good = 1
   var last = -1
   for k in m.keys() {
     if k <= last {
@@ -9416,7 +9556,10 @@ pub fn shared(n: Int) -> Int {
   (sum * 10000 + m.len()) * 10 + good
 }
 "#;
-    assert_eq!(call(src, "height", &[100_000]), Some(17));
+    assert_eq!(call(src, "slots", &[0]), Some(8));
+    assert_eq!(call(src, "slots", &[6]), Some(8));
+    assert_eq!(call(src, "slots", &[7]), Some(16));
+    assert_eq!(call(src, "slots", &[100_000]), Some(262_144));
     let shared = |n: i64| {
         let (mut old, mut m) = (0, std::collections::BTreeMap::new());
         let mut x: i64 = 12345;
@@ -9436,7 +9579,7 @@ pub fn shared(n: Int) -> Int {
     let (small, pages_small) = run_and_measure(&wasm, "churn", 100);
     let (large, pages_large) = run_and_measure(&wasm, "churn", 20_000);
     assert_eq!((small, large), (4950 + 64, 199_990_000 + 64));
-    assert_eq!(pages_small, pages_large, "map nodes were not freed");
+    assert_eq!(pages_small, pages_large, "a map's entries were not freed");
 }
 
 #[test]
@@ -12418,8 +12561,8 @@ fn derived_structs_report_what_they_cannot_copy() {
             "2:1: 'A' is derived from itself: A = B = A",
         ),
         (
-            "struct A = User pick(id) derives Hash\n",
-            "2:34: cannot derive 'Hash'",
+            "struct A = User pick(id) derives Clone\n",
+            "2:34: cannot derive 'Clone'",
         ),
         (
             "struct A = User pick(id) derives Json\n",

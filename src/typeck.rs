@@ -4330,7 +4330,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 "List" => Some(("list", ty)),
                 "Array" if *a == ARRAY => Some(("array", ty)),
                 "Bytes" if *a == BYTES => Some(("array", ty)),
-                "Map" => Some(("map", ty)),
+                "Map" | "SortedMap" => Some(("map", ty)),
                 "Range" => Some(("range", ty)),
                 _ => None,
             },

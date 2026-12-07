@@ -13006,9 +13006,12 @@ fn greent_reports_failures_as_threads_does() {
             "pub fn main() -> Int with Spawn {\n  let t = spawn deep(100000000)\n  t.join().unwrap_or(0)\n}\n",
             "a spawned task failed: runtime error: wasm trap: call stack exhausted",
         ),
+        // The sleep is for the task to have stopped: the trap is reported
+        // with the stack's frames, which takes a while in a debug build on
+        // a busy machine (300 ms was too short once on CI).
         (
             "school",
-            "pub fn main() with Stdio, Spawn, Clock {\n  spawn deep(100000000)\n  let _ = sleep_ms(300)\n  spawn nap(1)\n  print(\"not reached\")\n}\n",
+            "pub fn main() with Stdio, Spawn, Clock {\n  spawn deep(100000000)\n  let _ = sleep_ms(2000)\n  spawn nap(1)\n  print(\"not reached\")\n}\n",
             "a spawned task failed: runtime error: wasm trap: call stack exhausted",
         ),
     ];

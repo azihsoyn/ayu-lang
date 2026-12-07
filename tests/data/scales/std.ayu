@@ -5,6 +5,7 @@
 
 import "std/base64"
 import "std/db"
+import "std/csv"
 import "std/hash"
 import "std/url"
 import "std/json"
@@ -131,4 +132,34 @@ test "url: n bytes written, read, and looked up" {
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { url.encode(letters(n, 38)) }, run: fn(s: String) -> Option[String] { url.decode(s, true) })
   assert_scales(GrowsLinear, from: 1000, make: long_url, run: url.parse)
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { letters(n, 38) }, run: fn(s: String) -> Result[url.Url, url.Error] { url.from(t"https://h.example/a/${s}?q=${s}") })
+}
+
+// n rows of four fields, one of them in quotes.
+fn csv_rows(n: Int) -> String {
+  var out: List[String] = ["id,name,note,seats\r\n"]
+  var i = 0
+  while i < n {
+    out = Cons("${i},Ada,\"a, b\",3\r\n", out)
+    i = i + 1
+  }
+  out.reverse().join("")
+}
+
+struct CsvRow derives FromJson, ToJson {
+  id: Int
+  name: String
+  note: Option[String]
+  seats: Int
+}
+
+test "csv: n rows read, read as a type, and written" {
+  assert_scales(GrowsLinear, from: 500, make: csv_rows, run: csv.parse)
+  assert_scales(GrowsLinear, from: 500, make: csv_rows, run: fn(text: String) -> Result[List[CsvRow], csv.Error] { csv.read(text) })
+  assert_scales(GrowsLinear, from: 500, make: fn(n: Int) -> List[CsvRow] {
+    let read: Result[List[CsvRow], csv.Error] = csv.read(csv_rows(n))
+    read.unwrap_or(Nil)
+  }, run: fn(rows: List[CsvRow]) -> Result[String, csv.Error] { csv.write(rows) })
+  // One field of n bytes, and one row of n fields.
+  assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { "\"" + letters(n, 97) + "\"\n" }, run: csv.parse)
+  assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { letters(n, 44) + "\n" }, run: csv.parse)
 }

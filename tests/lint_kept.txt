@@ -13,6 +13,9 @@ src/std/config.ayu: L0003 unused-function: function 'std/config:parsed' is never
 src/std/config.ayu: L0003 unused-function: function 'std/config:places' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:shape_at' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:structs' is never called
+src/std/csv.ayu: L0003 unused-function: function 'std/csv:optional' is never called
+src/std/csv.ayu: L0003 unused-function: function 'std/csv:place' is never called
+src/std/csv.ayu: L0007 quadratic-loop: `reverse` goes through all of 'fields', which this loop makes longer, so the loop takes quadratic time; do it once after the loop, or keep what is needed in a Map
 src/std/db.ayu: L0003 unused-function: function 'std/db:is_struct' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:is_json' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:names_of' is never called

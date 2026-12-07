@@ -1,0 +1,376 @@
+// std/csv: rows of text with commas between, read and written (RFC 4180;
+// SPEC §13.6).
+//
+//   import "std/csv"
+//
+//   let people: List[Person] = csv.read(text)?     // by the names of the first row
+//   let rows = csv.parse(text)?                    // or every row, as texts
+//   csv.write(people)?                             // a header and a row for each
+//
+// It is pure.
+//
+// **A file is read a piece at a time.** A `Reader` is given bytes as they
+// come (`feed`), in pieces that end anywhere, and gives the rows that are
+// whole; what it keeps is the row it is in, not the file. `parse` and `read`
+// are that reader given the whole text.
+//
+// **A row is read one way.** A quote that is not closed, text after a
+// closing quote, a quote in a field that is not in quotes, a row with more
+// or fewer fields than the first, and bytes that are not UTF-8 are errors
+// with the line they are on, and are not repaired: a reader that guesses
+// puts a value in the wrong column. An error does not say what a field
+// holds: a row may be a person's.
+//
+// **Text is not a formula.** A spreadsheet runs a cell that begins with
+// `=`, `+`, `-` or `@` as a formula, so a name such as `=HYPERLINK(...)`
+// that a user typed runs for whoever opens the export. `write` and `record`
+// put a `'` before such text; a number is written as it is.
+
+import "std/json"
+
+// Why text is not CSV, or a row is not what a type reads.
+pub struct Error derives Eq {
+  // The line the row begins on, from 1.
+  line: Int
+  // The field of the row, from 1; 0 for the row itself.
+  field: Int
+  message: String
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = if self.field == 0 { "line ${self.line}: ${self.message}" } else { "line ${self.line}, field ${self.field}: ${self.message}" }
+}
+
+// --------------------------------------------------------------- reading
+
+// What reads CSV a piece at a time: `csv.reader()`, then `feed` for each
+// piece and `finish` after the last.
+pub opaque struct Reader {
+  separator: Int
+  max_field: Int
+  // Whether the start of the text (a byte order mark, if it has one) is
+  // behind; until then `held` is what came.
+  started: Bool
+  held: Bytes
+  // The line being read, and the one the row began on.
+  now: Int
+  line: Int
+  // How many fields the first row had; 0 before it ends.
+  width: Int
+  // The row so far: its fields, the last first, how many they are, and the
+  // field being read.
+  fields: List[String]
+  count: Int
+  field: Bytes
+  // Where in a field the reader is: `at_start`, `plain`, `quoted`,
+  // `after_quote` (the quote may close the field or be the first of two),
+  // `after_cr`.
+  mode: Int
+}
+
+fn at_start() -> Int = 0
+
+fn plain() -> Int = 1
+
+fn quoted() -> Int = 2
+
+fn after_quote() -> Int = 3
+
+fn after_cr() -> Int = 4
+
+// A reader of fields with commas between, each of 1 MiB at most.
+pub fn reader() -> Reader = Reader { separator: 44, max_field: 1048576, started: false, held: Bytes.new(), now: 1, line: 1, width: 0, fields: Nil, count: 0, field: Bytes.new(), mode: 0 }
+
+impl Reader {
+  // With another separator: `";"`, or `"\t"`. It is one ASCII character
+  // that is not a quote or a line end.
+  pub fn separator(self, sep: String) -> Reader
+    requires sep.len() == 1 && sep != "\"" && sep != "\r" && sep != "\n"
+    = Reader { separator: sep.to_bytes().at(0), max_field: self.max_field, started: self.started, held: self.held, now: self.now, line: self.line, width: self.width, fields: self.fields, count: self.count, field: self.field, mode: self.mode }
+
+  // The longest field that is read, in bytes: a longer one is an error, not
+  // a program out of memory. 1 MiB if not said.
+  pub fn max_field_bytes(self, n: Int) -> Reader
+    requires n > 0
+    = Reader { separator: self.separator, max_field: n, started: self.started, held: self.held, now: self.now, line: self.line, width: self.width, fields: self.fields, count: self.count, field: self.field, mode: self.mode }
+
+  // The reader after `chunk`, and the rows that ended in it. A piece may
+  // end anywhere: in a field, between a quote and its pair, in a character.
+  pub fn feed(self, chunk: Bytes) -> Result[(Reader, List[List[String]]), Error] = advance(self, chunk, false)
+
+  // The last row, if the text did not end with a line end. A quote that is
+  // still open is an error.
+  pub fn finish(self) -> Result[List[List[String]], Error] {
+    let (_, rows) = advance(self, Bytes.new(), true)?
+    Ok(rows)
+  }
+}
+
+// `r` after `chunk`, with the rows that ended; `last` says nothing follows.
+fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[List[String]]), Error] {
+  var data = chunk
+  var started = r.started
+  var held = r.held
+  if !started {
+    // A byte order mark (EF BB BF), which a spreadsheet writes first, is not
+    // part of the first field. Fewer than three bytes may yet be one.
+    data = held.concat(chunk)
+    held = Bytes.new()
+    let n = data.len()
+    let mark = n >= 3 && data.at(0) == 239 && data.at(1) == 187 && data.at(2) == 191
+    let may_be = n < 3 && (n == 0 || data.at(0) == 239) && (n < 2 || data.at(1) == 187)
+    if may_be && !last {
+      return Ok((Reader { separator: r.separator, max_field: r.max_field, started: false, held: data, now: r.now, line: r.line, width: r.width, fields: r.fields, count: r.count, field: r.field, mode: r.mode }, Nil))
+    }
+    if mark {
+      data = data.slice(3, n)
+    }
+    started = true
+  }
+  var now = r.now
+  var line = r.line
+  var width = r.width
+  var fields = r.fields
+  var count = r.count
+  var field = r.field
+  var mode = r.mode
+  var rows: List[List[String]] = Nil
+  let n = data.len()
+  var i = 0
+  // One more turn after the last byte, if nothing follows: the end of the
+  // text ends a row as a line end does.
+  while i < n || (last && i == n) {
+    let end = i == n
+    let c = if end { 10 } else { data.at(i) }
+    i = i + 1
+    // What `c` does: 0 is a byte of the field, 1 ends the field, 2 ends the
+    // field and the row, 3 is nothing to keep.
+    var does = 0
+    if mode == quoted() {
+      if end {
+        return Err(Error { line: line, field: count + 1, message: "a quote is opened and not closed" })
+      }
+      if c == 34 {
+        mode = after_quote()
+        does = 3
+      } else if c == 10 {
+        now = now + 1
+      }
+    } else if mode == after_cr() {
+      if c != 10 || end {
+        return Err(Error { line: line, field: 0, message: "a line ends with CR and no LF after it" })
+      }
+      does = 2
+    } else if c == 34 {
+      if mode == at_start() {
+        mode = quoted()
+        does = 3
+      } else if mode == after_quote() {
+        // Two quotes in a quoted field are one quote of the text.
+        mode = quoted()
+      } else {
+        return Err(Error { line: line, field: count + 1, message: "a quote in a field that is not in quotes: a field with a quote is written in quotes, with the quote twice" })
+      }
+    } else if c == r.separator {
+      does = 1
+    } else if c == 10 {
+      if end && mode == at_start() && count == 0 {
+        // Nothing after the last line end: no row.
+        does = 3
+      } else {
+        does = 2
+      }
+    } else if c == 13 {
+      does = 1
+      mode = after_cr()
+    } else if mode == after_quote() {
+      return Err(Error { line: line, field: count + 1, message: "text after a closing quote: a quote inside a field in quotes is written twice" })
+    } else {
+      mode = plain()
+    }
+    if does == 0 {
+      if field.len() >= r.max_field {
+        return Err(Error { line: line, field: count + 1, message: "a field is longer than ${r.max_field} bytes" })
+      }
+      field = field.push(c)
+    } else if does == 1 || does == 2 {
+      if mode != after_cr() || does == 1 {
+        match field.decode_utf8() {
+          Some(text) => fields = Cons(text, fields)
+          None => return Err(Error { line: line, field: count + 1, message: "a field is not UTF-8: text in another encoding is converted before it is read" })
+        }
+        field = Bytes.new()
+        count = count + 1
+      }
+      if does == 2 {
+        if width == 0 {
+          width = count
+        } else if count != width {
+          return Err(Error { line: line, field: 0, message: "the row's fields are ${count}, and the first row's are ${width}" })
+        }
+        rows = Cons(fields.reverse(), rows)
+        fields = Nil
+        count = 0
+        if !end {
+          now = now + 1
+        }
+        line = now
+      }
+      if mode != after_cr() || does == 2 {
+        mode = at_start()
+      }
+    }
+  }
+  Ok((Reader { separator: r.separator, max_field: r.max_field, started: started, held: held, now: now, line: line, width: width, fields: fields, count: count, field: field, mode: mode }, rows.reverse()))
+}
+
+// Every row of `text`, the first one too, as its fields.
+pub fn parse(text: String) -> Result[List[List[String]], Error] = reader().finish_with(text.to_bytes())
+
+impl Reader {
+  // The rows of `data`, which is all there is.
+  pub fn finish_with(self, data: Bytes) -> Result[List[List[String]], Error] {
+    let (_, rows) = advance(self, data, true)?
+    Ok(rows)
+  }
+}
+
+// The rows of `text` after the first, each read as a `T` by the names the
+// first row gives its fields (`derives FromJson`): a field's text is a
+// number if the type takes one, and an empty field is `None` where the type
+// takes an `Option` (and the empty text where it takes text).
+pub fn read[T: json.FromJson](text: String) -> Result[List[T], Error] {
+  match parse(text)? {
+    Nil => Err(Error { line: 1, field: 0, message: "there is no first row to name the fields" })
+    Cons(names, rows) => {
+      header(names)?
+      let may_be_none = optional(json.shape_of(fn(x: T) -> () {}))
+      var out: List[T] = Nil
+      var line = 2
+      for row in rows {
+        out = Cons(row_with(names, row, may_be_none, line)?, out)
+        line = line + 1
+      }
+      Ok(out.reverse())
+    }
+  }
+}
+
+// `names` as a first row: it is an error if a name is there twice, since
+// one of the two fields would not be read.
+pub fn header(names: List[String]) -> Result[(), Error] {
+  var seen: Map[String, Bool] = Map.new()
+  var at = 1
+  for name in names {
+    if seen.contains(name) {
+      return Err(Error { line: 1, field: at, message: "a name of the first row is there twice" })
+    }
+    seen = seen.insert(name, true)
+    at = at + 1
+  }
+  Ok(())
+}
+
+// A row as a `T`, by the names of the first row. `line` is where the row is,
+// for an error. (A row among those of `read` is counted from the first row,
+// one line each.)
+pub fn row_as[T: json.FromJson](names: List[String], row: List[String], *, line: Int) -> Result[T, Error] =
+  row_with(names, row, optional(json.shape_of(fn(x: T) -> () {})), line)
+
+// The names of the fields of a type that may be `None`.
+fn optional(shape: json.Shape) -> List[String] = match shape {
+  json.Fields(fields) => fields().filter(fn(f: (String, json.Shape)) -> Bool {
+    match f.1 {
+      json.Maybe(_) => true
+      _ => false
+    }
+  }).map(fn(f: (String, json.Shape)) -> String { f.0 })
+  _ => Nil
+}
+
+fn row_with[T: json.FromJson](names: List[String], row: List[String], may_be_none: List[String], line: Int) -> Result[T, Error] {
+  // An empty field of an `Option` is not given: it is then `None`.
+  let given = names.zip(row).filter(fn(pair: (String, String)) -> Bool { pair.1 != "" || !may_be_none.contains(pair.0) })
+  let read: Result[T, json.Error] = json.from_texts(given.map(fn(pair: (String, String)) -> (String, List[String]) { (pair.0, [pair.1]) }))
+  match read {
+    Ok(x) => Ok(x)
+    // (What was found is the row's, and is not said.)
+    Err(why) => Err(Error { line: line, field: place(names, why.path), message: if why.path == "" { why.message } else { "${why.path}: ${why.message}" } })
+  }
+}
+
+// Which field of the row a path names, from 1; 0 if none.
+fn place(names: List[String], path: String) -> Int {
+  var at = 1
+  for name in names {
+    if path == name || path.starts_with(name + ".") || path.starts_with(name + "[") {
+      return at
+    }
+    at = at + 1
+  }
+  0
+}
+
+// --------------------------------------------------------------- writing
+
+// One row, with its line end (CR LF): each field in quotes if it has a
+// comma, a quote, a line end, or a space at either end. Text that a
+// spreadsheet would run as a formula (it begins with `=`, `+`, `-`, `@`, a
+// tab or a CR) has a `'` put before it.
+pub fn record(fields: List[String]) -> String = fields.map(fn(f: String) -> String { cell(f, true) }).join(",") + "\r\n"
+
+// As `record`, with every field as it is: for text that is meant to be a
+// formula, and for one that is known to be a number.
+pub fn record_as_is(fields: List[String]) -> String = fields.map(fn(f: String) -> String { cell(f, false) }).join(",") + "\r\n"
+
+// A header and a row for each of `rows`, by the fields of `T` (`derives
+// ToJson`): text is written as `record` writes it, a number and a Bool as
+// they are, and `None` as nothing. No rows are no text: the names are not
+// known. A field that is a list or a struct is an error.
+pub fn write[T: json.ToJson](rows: List[T]) -> Result[String, Error] {
+  var out: List[String] = Nil
+  var line = 2
+  for row in rows {
+    let fields = match row.to_json() {
+      json.Object(fields) => fields
+      _ => return Err(Error { line: line, field: 0, message: "a row is written from a struct, by its fields" })
+    }
+    if line == 2 {
+      out = Cons(record(fields.map(fn(f: (String, json.Value)) -> String { f.0 })), out)
+    }
+    var cells: List[String] = Nil
+    for f in fields {
+      let text = match f.1 {
+        json.Null => ""
+        json.Bool(b) => "${b}"
+        json.Int(n) => "${n}"
+        json.Float(x) => json.write(x)
+        json.String(s) => cell(s, true)
+        _ => return Err(Error { line: line, field: cells.len() + 1, message: "${f.0}: a list or a struct has no one field to be written in" })
+      }
+      cells = Cons(text, cells)
+    }
+    out = Cons(cells.reverse().join(",") + "\r\n", out)
+    line = line + 1
+  }
+  Ok(out.reverse().join(""))
+}
+
+// The byte order mark a spreadsheet looks for to read a file as UTF-8:
+// written first, before the header, in a file made for one.
+pub fn byte_order_mark() -> String = "\u{FEFF}"
+
+fn cell(text: String, guard: Bool) -> String {
+  let b = text.to_bytes()
+  let n = b.len()
+  let first = if n == 0 { 0 } else { b.at(0) }
+  let formula = guard && (first == 61 || first == 43 || first == 45 || first == 64 || first == 9 || first == 13)
+  var quote = n > 0 && (first == 32 || b.at(n - 1) == 32)
+  for c in b {
+    if c == 44 || c == 34 || c == 10 || c == 13 {
+      quote = true
+    }
+  }
+  let safe = if formula { "'" + text } else { text }
+  if quote { "\"" + safe.split("\"").join("\"\"") + "\"" } else { safe }
+}

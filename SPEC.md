@@ -2556,8 +2556,7 @@ Ordinary builds do not include the shim and pay nothing for it.
     function that reads `var text = so_far.text` out of the struct it is given, adds to
     the text and gives back a struct with it, called once for each of n parts, takes
     time in proportion to n instead of n², as does `acc = Acc { text: acc.text.concat(part), n: acc.n + 1 }` in a loop
-    (`String`'s `+` always makes a new string, so it is `Bytes` or an `Array` that grows
-    in place). For the object to be owned, a parameter whose field goes into a variable
+    (a `String`, `Bytes` and an `Array` all grow in place). For the object to be owned, a parameter whose field goes into a variable
     that is assigned again, or to `set`, `push` or `pop`, is not borrowed (see below).
   - **Reuse in place** (FBIP, the second Perceus optimization). A `match` arm whose
     pattern takes a constructor apart and whose body builds a constructor value with as
@@ -2580,6 +2579,16 @@ Ordinary builds do not include the shim and pay nothing for it.
     added to a field only to be dropped again when the cell goes, and the cell goes as
     soon as the arm starts rather than at the function's exit. A struct pattern on an
     owned struct is released the same way.
+  - **A `String` is added to where it is.** `a + b` copies `b` in after `a`, in `a`'s
+    memory, when nothing else holds `a` (its count is 1, which a string literal's never
+    is) and that memory has room; `a` is then the result, and nobody can see that it
+    changed. Otherwise the result is a new string, and one that takes the place of such
+    an `a` of 32 bytes or more is given half as much room again as it needs. So `s = s +
+    part` in a loop takes time in proportion to what it builds: each byte is copied a
+    constant number of times, where every turn would copy all of `s`. What it costs is
+    memory: a string made by adding to one may hold up to half as much again as its
+    text, until it is freed. A string held anywhere else (another variable, a field, a
+    list, a closure, a task) is never changed: adding to it makes a new one, as before.
   - **A `Result` or an `Option` is returned without its cell.** A function that returns
     one returns its tag and its fields (an `Err`'s provenance too, §5) as Wasm values,
     so `Ok(x)` at the end of a function allocates nothing, and what another such
@@ -3802,7 +3811,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0004 | `needless-var` | a `var` that is never assigned after its declaration | `var` → `let` |
   | L0005 | `unused-capability` | a capability in `with` that the body never uses | drop it from `with` |
   | L0006 | `n-plus-one` | a call that uses `Net`, made for each element of a collection | |
-  | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, `s = s + ...` on a `String`, or going through a `List` or `Bytes` that the loop itself makes longer (`find`, `filter`, `map`, `reverse`, `join`, `slice`) | |
+  | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or going through a `List` or `Bytes` that the loop itself makes longer (`find`, `filter`, `map`, `reverse`, `join`, `slice`) | |
   | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
   | L0009 | `unsafe-sql` | SQL made from text (`std/db`, §13.6): each call of `db.unsafe_sql`, which stays only with an `@allow(unsafe_sql)` that says where the text comes from | |
   | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
@@ -3843,8 +3852,9 @@ test "reads config" with Fs {          // tests declare their capabilities too
   them might do. `while` loops and `for` over channels are left alone, as reading a
   connection or serving one request per iteration is what they are for. Types say which
   operations take linear time: `quadratic-loop` reports `get(i)`, `len()` and `append` on
-  a `List` and `s = s + ...` on a `String` inside any loop, and suggests an `Array`, a
-  `len()` computed once, `Cons` with one `reverse()`, or `join`. It also reports work on what the loop itself makes
+  a `List` inside any loop, and suggests an `Array`, a `len()` computed once, or `Cons`
+  with one `reverse()` (`s = s + ...` on a `String` is not one of them: it adds to the
+  string where it is, §9). It also reports work on what the loop itself makes
   longer, whatever the loop is over: a variable that is set to something made from itself
   (`fields = Cons(f, fields)`, `out = out.push(c)`) grows with the turns, so
   `fields.find(...)` to refuse a key written twice, `seen.reverse()`, or
@@ -4029,7 +4039,7 @@ same trace.
   measures each performance finding (§12.3) in the run: how many times the callee ran
   inside each call of the function the pattern is in (at any depth, so the closure
   `map` calls counts; a nested call of the function is measured for itself), and how
-  long those calls took. A host call or `s = s + ...`, which has no span of its own, is
+  long those calls took. A host call, which has no span of its own, is
   measured by the function's self time. Findings are listed with what they cost, most
   first; those under 1% of the run are only counted, and those that never ran are left
   out. So a rule that reads code says where a cost could be, and the trace says which

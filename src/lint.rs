@@ -148,7 +148,7 @@ pub struct Finding {
 
 /// What a trace can measure of a performance finding: the calls of `callee`
 /// made inside each call of `func` (function names without type arguments).
-/// Without a `callee` (a host call, or `s = s + ...`), `func`'s own time.
+/// Without a `callee` (a host call), `func`'s own time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Watch {
     pub func: String,
@@ -584,29 +584,6 @@ impl Cx<'_> {
                         });
                         x
                     }));
-                }
-            }
-            // `s = s + t`: each `+` copies all of `s`.
-            TExprKind::SetLocal(i, v) if in_loop != Loop::None && v.ty == Types::STRING => {
-                if let TExprKind::Binary(BinOp::Add, l, _) = &v.kind
-                    && matches!(l.kind, TExprKind::Local(j) | TExprKind::Move(j) if j == *i)
-                {
-                    let name = match f.local_names.get(*i as usize) {
-                        Some((Some(n), _, _)) => n.as_str(),
-                        _ => "the string",
-                    };
-                    let message = format!(
-                        "`{name} = {name} + ...` copies all of '{name}' on each iteration, so the loop takes quadratic time; collect the parts in a List and `join` them once"
-                    );
-                    out.extend(self.finding(f, QUADRATIC_LOOP, e.span, message, None).map(
-                        |mut x| {
-                            x.watch = Some(Watch {
-                                func: base(&f.name).to_string(),
-                                callee: None,
-                            });
-                            x
-                        },
-                    ));
                 }
             }
             _ => {}

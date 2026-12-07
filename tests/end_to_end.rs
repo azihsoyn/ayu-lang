@@ -3449,6 +3449,119 @@ pub fn many(rounds: Int) -> Int with Spawn {
     );
 }
 
+// ---------------------------------------- a String added to in place
+
+/// `a + b` writes `b` after `a` in `a`'s memory when nothing else holds
+/// `a`: a string that something else holds is never changed, and a loop of
+/// `s = s + part` takes time in proportion to what it builds.
+#[test]
+fn a_string_is_added_to_in_place_only_when_nothing_else_holds_it() {
+    let src = r#"
+struct Kept { text: String }
+
+fn long(tag: String) -> String = tag + "-0123456789012345678901234567890123456789"
+
+pub fn main() with Stdio {
+  // A second variable holds it: it stays as it was.
+  var s = long("a")
+  let kept = s
+  s = s + "!"
+  s = s + "?"
+  print("${kept.len()} ${s.len()} ${kept == long("a")} ${s == long("a") + "!?"}")
+  // Twice from the same string, which is read again after each.
+  let base = long("b")
+  let x = base + "x"
+  let y = base + "y"
+  print("${base == long("b")} ${x == long("b") + "x"} ${y == long("b") + "y"}")
+  // A literal on the left, each time round.
+  var i = 0
+  var all = ""
+  while i < 3 {
+    let piece = "0123456789012345678901234567890123456789" + "${i}"
+    all = all + piece + ","
+    i = i + 1
+  }
+  print(all.len())
+  // In a field, in a list, and in a closure.
+  let k = Kept { text: long("c") }
+  let more = k.text + "+"
+  let list = [long("d"), long("e")]
+  let first = list.get(0).unwrap_or("") + "+"
+  let held = long("f")
+  let show = fn() -> String { held }
+  let longer = held + "+"
+  print("${k.text == long("c")} ${more.len()} ${list.get(0).unwrap_or("") == long("d")} ${first.len()}")
+  print("${show() == long("f")} ${longer == long("f") + "+"}")
+  // What was added to in place reads as the whole text.
+  var t = long("g")
+  var n = 0
+  while n < 50 {
+    t = t + "${n}"
+    n = n + 1
+  }
+  print("${t.len()} ${t.ends_with("4849")} ${t.starts_with("g-0123")}")
+}
+
+pub fn built(n: Int) -> Int {
+  var s = ""
+  var i = 0
+  while i < n {
+    s = s + "part ${i % 10},"
+    i = i + 1
+  }
+  s.len()
+}
+
+// Built and dropped `rounds` times: what is added to is freed.
+pub fn again(rounds: Int) -> Int {
+  var total = 0
+  var k = 0
+  while k < rounds {
+    total = total + built(500)
+    k = k + 1
+  }
+  total
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "42 44 true true",
+            "true true true",
+            "126",
+            "true 43 true 43",
+            "true true",
+            "132 true true",
+        ]
+    );
+    let wasm = wasm(src);
+    assert_eq!(run(&wasm, "built", &[1000], false).unwrap().0, Some(7000));
+    assert_linear(&wasm, "built", 2_000);
+    let (small, pages_small) = run_and_measure(&wasm, "again", 10);
+    let (large, pages_large) = run_and_measure(&wasm, "again", 2_000);
+    assert_eq!((small, large), (35_000, 7_000_000));
+    assert_eq!(pages_small, pages_large);
+
+    // The same in a task, where counts change atomically.
+    let threaded = r#"
+fn long(tag: String) -> String = tag + "-0123456789012345678901234567890123456789"
+
+fn in_task(n: Int) -> Int with Spawn {
+  var s = long("t")
+  let kept = s
+  var i = 0
+  while i < n {
+    s = s + "ab"
+    i = i + 1
+  }
+  if kept == long("t") { s.len() - kept.len() } else { -2 }
+}
+
+pub fn spawned(n: Int) -> Int with Spawn = (spawn in_task(n)).join().unwrap_or(-1)
+"#;
+    assert_eq!(call(threaded, "spawned", &[1000]), Some(2000));
+}
+
 // ------------------------------- values returned without their cell
 
 /// A function returns a `Result` or an `Option` as its tag and fields, and

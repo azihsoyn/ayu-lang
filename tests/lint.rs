@@ -241,17 +241,14 @@ fn performance_rules() {
             (19, 57, "n_plus_one"),
             (24, 15, "quadratic_loop"),
             (25, 29, "quadratic_loop"),
-            (37, 5, "quadratic_loop"),
         ]
     );
     let findings = lint::lint(&dir).unwrap();
     assert!(findings[1].message.contains("'load' uses Net"));
     assert!(findings[2].message.contains("`map` makes a network call"));
-    assert!(
-        findings[5]
-            .message
-            .contains("`s = s + ...` copies all of 's'")
-    );
+    // `csv` adds to a String with `s = s + ...` in a loop: the string is
+    // added to where it is (SPEC §9), so that is not reported.
+    assert!(findings.iter().all(|f| !f.message.contains("'s'")));
 
     // A `while` loop reading a connection is not N+1, and `@allow` keeps a
     // small loop.

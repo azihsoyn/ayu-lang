@@ -1638,7 +1638,7 @@ impl<'p> Cx<'p> {
             K::Call(Callee::Func(g), args) => self.call(*g, args, e.span, pc),
             K::While(cond, body) => self.while_loop(cond, body, pc),
             K::Alloc { tag, fields, .. } => self.alloc(e, *tag, fields, pc),
-            K::Load { obj, offset } => {
+            K::Load { obj, offset, .. } => {
                 let Some(sort) = self.sort(obj.ty).filter(|s| s.starts_with('D')) else {
                     return Err("closures".into());
                 };

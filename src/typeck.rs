@@ -955,6 +955,11 @@ pub enum TExprKind {
     Load {
         obj: Box<TExpr>,
         offset: u32,
+        /// Set by [`crate::perceus`] when `obj` is a variable that owns its
+        /// value, or a field of one (`s.a`), and neither it nor this field
+        /// is read again: if every object on the way is uniquely owned, the
+        /// field's reference moves out, and its slot is left empty.
+        take: bool,
     },
     Block(Vec<TExpr>, Option<Box<TExpr>>),
     /// A string operation, done by a helper function that takes owned
@@ -6745,6 +6750,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     TExprKind::Load {
                         obj: Box::new(obj),
                         offset: SLOT * i as u32,
+                        take: false,
                     },
                     ty,
                 )
@@ -7285,6 +7291,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 kind: TExprKind::Load {
                     obj: Box::new(env),
                     offset: CLOSURE_ENV + SLOT * i as u32,
+                    take: false,
                 },
                 ty: *ty,
                 span,

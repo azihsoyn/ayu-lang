@@ -2461,6 +2461,25 @@ Ordinary builds do not include the shim and pay nothing for it.
     place. Channel, task, `select` and assertion
     expressions are left as they are for now. In the examples this removes about half of
     the reference increments in the code.
+  - **Fields move out of a variable that does not read them again.** The liveness pass
+    tracks a variable read only through its fields by those fields (`s.text`, and
+    `s.a.b` as a path), apart from reads of it whole. A read of a reference-counted
+    field (`s.f`, `s.a.b`) of a variable that owns its value moves the field out when,
+    after it, the variable is not read whole and that field is not read again, nor a
+    field inside it (other fields may be: `var text = so_far.text`, then
+    `so_far.params` and `so_far.count`). The check is made at run time: if every object
+    on the way (`s`, `s.a`) has a count of 1, the field's reference goes to the reader
+    and its slot is cleared, so dropping the object later does not drop it, and nothing
+    is counted; otherwise the field gets a reference of its own, as any read gives it,
+    and the object is left as it is. A count of 1 held by this thread cannot change
+    under it, so the check is the same with threads. The field is then the only
+    reference to a value that was not shared, and updates on it happen in place: a
+    function that reads `var text = so_far.text` out of the struct it is given, adds to
+    the text and gives back a struct with it, called once for each of n parts, takes
+    time in proportion to n instead of n², as does `acc = Acc { text: acc.text.concat(part), n: acc.n + 1 }` in a loop
+    (`String`'s `+` always makes a new string, so it is `Bytes` or an `Array` that grows
+    in place). For the object to be owned, a parameter whose field goes into a variable
+    that is assigned again, or to `set`, `push` or `pop`, is not borrowed (see below).
   - **Reuse in place** (FBIP, the second Perceus optimization). A `match` arm whose
     pattern takes a constructor apart and whose body builds a constructor value with as
     many fields (the same object size) gets a reuse local. After the pattern and guard
@@ -2496,8 +2515,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     reference: the caller neither adds one nor gives one up, and the callee drops
     nothing. Inspecting means a `match` (unless an arm reuses the memory, which needs
     ownership), a field read (unless the field goes straight to a function that owns
-    it, as `self.tree` above: then the object is owned, so that the field can move out
-    of it), `len()`, a comparison of strings (`compare`, `<`), or passing it on to
+    it, as `self.tree` above, or to `set`, `push` or `pop`, or into a variable that is
+    assigned again: then the object is owned, so that the field can move out of it),
+    `len()`, a comparison of strings (`compare`, `<`), or passing it on to
     another borrowed parameter;
     the variables a pattern binds in a borrowed value are borrowed too, under the same
     rule, and so is a variable that is only ever assigned borrowed values: a borrowed

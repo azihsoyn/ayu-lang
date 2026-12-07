@@ -6,7 +6,10 @@
 //! moves: the read takes the variable's reference instead of adding one, and
 //! leaves the variable empty, so nothing is dropped for it at the end. Each
 //! move saves an increment and a decrement, and the value's count drops
-//! earlier.
+//! earlier. A variable read only through its fields is live by those
+//! fields, so a field that is not read again can move out of it (`take`):
+//! the slot is cleared when the object is unique, and the reader gets the
+//! field's only reference, which can then be updated in place.
 //!
 //! Then, a `match` with an arm that takes a constructor apart and builds a
 //! value of the same size gets a reuse local: when the scrutinee is uniquely
@@ -26,9 +29,59 @@ use crate::codegen::{managed, owners};
 use crate::typeck::{
     ArrayOp, Callee, TExpr, TExprKind, TPat, TProgram, for_each_child, for_each_child_ref,
 };
-use crate::types::Types;
+use crate::types::{TyKind, Types};
 
-type Live = HashSet<u32>;
+/// What is read later, at some point of a function: variables read whole,
+/// and parts of variables, each a path of field offsets from the variable
+/// (`s.a.b`), for those read only through fields there.
+#[derive(Clone, Default, PartialEq, Eq)]
+struct Live {
+    whole: HashSet<u32>,
+    parts: HashSet<(u32, Vec<u32>)>,
+}
+
+impl Live {
+    fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether variable `i` is read later, whole or through a field.
+    fn contains(&self, i: &u32) -> bool {
+        self.whole.contains(i) || self.parts.iter().any(|(j, _)| j == i)
+    }
+
+    fn insert(&mut self, i: u32) {
+        self.whole.insert(i);
+    }
+
+    /// Variable `i` is read later only through the fields on `path`.
+    fn insert_part(&mut self, i: u32, path: Vec<u32>) {
+        self.parts.insert((i, path));
+    }
+
+    /// Variable `i` is assigned (or bound) here: nothing read later reads
+    /// what it holds before.
+    fn remove(&mut self, i: &u32) {
+        self.whole.remove(i);
+        self.parts.retain(|(j, _)| j != i);
+    }
+
+    /// Whether nothing read later reads the field at `path` of variable `i`,
+    /// whole or in part, or `i` whole: then the field can move out of it.
+    /// Other fields may still be read.
+    fn untouched(&self, i: u32, path: &[u32]) -> bool {
+        !self.whole.contains(&i)
+            && !self
+                .parts
+                .iter()
+                .any(|(j, q)| *j == i && (q.starts_with(path) || path.starts_with(q)))
+    }
+
+    fn extend(&mut self, other: &Live) {
+        self.whole.extend(&other.whole);
+        self.parts.extend(other.parts.iter().cloned());
+    }
+}
 
 /// Borrows what can be borrowed, then turns last uses into moves, in every
 /// function of the program.
@@ -172,12 +225,34 @@ pub fn borrow(prog: &mut TProgram) {
                 .collect()
         })
         .collect();
+    // The variables assigned more than once in each function (`var text
+    // = so_far.text`, then `text = text.concat(...)`).
+    let updated: Vec<Vec<bool>> = prog
+        .funcs
+        .iter()
+        .map(|f| {
+            let mut count = vec![0u8; f.params.len() + f.locals.len()];
+            for e in contracts_and_body(f) {
+                each(e, &mut |e| {
+                    if let TExprKind::SetLocal(i, _) = e.kind {
+                        count[i as usize] = count[i as usize].saturating_add(1);
+                    }
+                });
+            }
+            count.iter().map(|c| *c > 1).collect()
+        })
+        .collect();
     loop {
         let mut changed = false;
         for fi in 0..n {
             let mut mine = borrowed[fi].clone();
+            let cx = Demote {
+                all: &borrowed,
+                types,
+                updated: &updated[fi],
+            };
             for e in contracts_and_body(&prog.funcs[fi]) {
-                demote(e, &mut mine, &borrowed, types);
+                demote(e, &mut mine, &cx);
             }
             if mine != borrowed[fi] {
                 borrowed[fi] = mine;
@@ -292,8 +367,28 @@ pub fn borrows_callee(callee: &TExpr, args: &[TExpr]) -> bool {
     })
 }
 
+/// What [`demote`] looks at, besides what it changes.
+struct Demote<'a> {
+    /// Which parameters of each function are borrowed, so far.
+    all: &'a [Vec<bool>],
+    types: &'a Types,
+    /// Which locals of this function are assigned more than once.
+    updated: &'a [bool],
+}
+
 /// Clears `mine` for the locals `e` reads in a way that needs a reference.
-fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>], types: &Types) {
+fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
+    // A field that goes where it can be updated in place: the object it is
+    // read from is owned, so that the field can move out of it (see `walk`)
+    // unshared, at the object's last use or when the field is not read
+    // again.
+    let owns_field = |a: &TExpr, mine: &mut [bool]| {
+        if managed(cx.types, a.ty)
+            && let Some(i) = field_root(a)
+        {
+            mine[i as usize] = false;
+        }
+    };
     match &e.kind {
         TExprKind::Local(i) | TExprKind::Move(i) => mine[*i as usize] = false,
         // A variable stays borrowed while everything assigned to it is
@@ -301,7 +396,12 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>], types: &Types) {
         TExprKind::SetLocal(i, v) => {
             if !(mine[*i as usize] && borrowed_source(v, mine)) {
                 mine[*i as usize] = false;
-                demote(v, mine, all, types);
+                // A variable that is assigned again is updated, as `var
+                // text = so_far.text` is by `text = text.concat(...)`.
+                if cx.updated[*i as usize] {
+                    owns_field(v, mine);
+                }
+                demote(v, mine, cx);
             }
         }
         TExprKind::Load { obj, .. }
@@ -314,12 +414,12 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>], types: &Types) {
         // An array's length and elements are read without a reference.
         TExprKind::ArrayOp(ArrayOp::Len | ArrayOp::Get(_), xs, _) if var(&xs[0]).is_some() => {
             for x in &xs[1..] {
-                demote(x, mine, all, types);
+                demote(x, mine, cx);
             }
         }
         TExprKind::Match { scrut, arms, .. } => {
             if !borrows_scrutinee(scrut, arms, mine) {
-                demote(scrut, mine, all, types);
+                demote(scrut, mine, cx);
                 // The scrutinee is owned, and so are the parts bound.
                 for a in arms {
                     binds(&a.pat, &mut |l| mine[l as usize] = false);
@@ -327,37 +427,35 @@ fn demote(e: &TExpr, mine: &mut [bool], all: &[Vec<bool>], types: &Types) {
             }
             for a in arms {
                 if let Some(g) = &a.guard {
-                    demote(g, mine, all, types);
+                    demote(g, mine, cx);
                 }
-                demote(&a.body, mine, all, types);
+                demote(&a.body, mine, cx);
             }
         }
         TExprKind::Call(Callee::Func(g), args) => {
             for (k, a) in args.iter().enumerate() {
-                if all[*g].get(k) == Some(&true) && var(a).is_some() {
+                if cx.all[*g].get(k) == Some(&true) && var(a).is_some() {
                     continue;
                 }
                 // A field handed to a function that owns it (`map_insert(
-                // self.tree, ...)`): the object is owned too, so that at
-                // its last use the field can move out of it (see `walk`)
-                // and reach the function unshared.
-                if let TExprKind::Load { obj, .. } = &a.kind
-                    && let Some(i) = var(obj)
-                    && managed(types, a.ty)
-                {
-                    mine[i as usize] = false;
-                }
-                demote(a, mine, all, types);
+                // self.tree, ...)`) can reach it unshared.
+                owns_field(a, mine);
+                demote(a, mine, cx);
             }
+        }
+        // So can an array that `set`, `push` or `pop` is given.
+        TExprKind::ArrayOp(ArrayOp::Set(_) | ArrayOp::Push(_) | ArrayOp::Pop, xs, _) => {
+            owns_field(&xs[0], mine);
+            xs.iter().for_each(|x| demote(x, mine, cx));
         }
         TExprKind::Call(Callee::Builtin(b), args) if b.borrows() => {
             for a in args {
                 if var(a).is_none() {
-                    demote(a, mine, all, types);
+                    demote(a, mine, cx);
                 }
             }
         }
-        _ => for_each_child_ref(e, &mut |c| demote(c, mine, all, types)),
+        _ => for_each_child_ref(e, &mut |c| demote(c, mine, cx)),
     }
 }
 
@@ -569,10 +667,33 @@ impl Pass<'_> {
     /// `mark`, turns last uses in `e` into moves.
     fn walk(&self, e: &mut TExpr, after: &Live, mark: bool) -> Live {
         let ty = e.ty;
+        // A field of a variable (`s.f`, `s.a.b`) that is read again only
+        // through other fields, if at all, moves out of it when the
+        // variable owns it (`take`, see `Ctx::take_field`): so `var text =
+        // so_far.text` leaves `text` the only reference to a unique value,
+        // which can then be updated in place. Before the read, the variable
+        // is live only through that field. (At the variable's last use, the
+        // read takes the variable instead: see below.)
+        if let Some((i, path)) = field_path(e)
+            && !(mark && path.len() == 1 && managed(self.types, ty) && self.last_use(i, after))
+        {
+            if mark
+                && managed(self.types, ty)
+                && self.candidates.get(i as usize) == Some(&true)
+                && after.untouched(i, &path)
+                && objects(e).all(|o| matches!(self.types.kind(o.ty), TyKind::Adt(..)))
+                && let TExprKind::Load { take, .. } = &mut e.kind
+            {
+                *take = true;
+            }
+            let mut live = after.clone();
+            live.insert_part(i, path);
+            return live;
+        }
         match &mut e.kind {
             TExprKind::Local(i) => {
                 let i = *i;
-                if mark && self.candidates.get(i as usize) == Some(&true) && !after.contains(&i) {
+                if mark && self.last_use(i, after) {
                     e.kind = TExprKind::Move(i);
                 }
                 with(after, i)
@@ -598,13 +719,12 @@ impl Pass<'_> {
                 let mut live = after.clone();
                 for k in (0..xs.len()).rev() {
                     let mut held = live.clone();
-                    held.extend(
-                        xs[..k]
-                            .iter()
-                            .enumerate()
-                            .filter(|(j, _)| borrowed.get(*j) == Some(&true))
-                            .filter_map(|(_, a)| var(a)),
-                    );
+                    xs[..k]
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| borrowed.get(*j) == Some(&true))
+                        .filter_map(|(_, a)| var(a))
+                        .for_each(|v| held.insert(v));
                     live = self.walk(&mut xs[k], &held, mark);
                 }
                 live
@@ -663,15 +783,16 @@ impl Pass<'_> {
             // the field is not shared with an object that is about to go
             // (and `Map { tree: map_insert(self.tree, ..), .. }` updates a
             // unique tree in place).
-            TExprKind::Load { obj: x, .. }
+            TExprKind::Load { obj: x, offset, .. }
                 if mark
                     && managed(self.types, ty)
-                    && matches!(x.kind, TExprKind::Local(i)
-                        if self.candidates.get(i as usize) == Some(&true) && !after.contains(&i)) =>
+                    && matches!(x.kind, TExprKind::Local(i) if self.last_use(i, after)) =>
             {
                 let i = var(x).expect("a variable");
                 x.kind = TExprKind::Move(i);
-                with(after, i)
+                let mut live = after.clone();
+                live.insert_part(i, vec![*offset]);
+                live
             }
             // A field read, a length or a look at a task's end borrows a
             // variable without a reference.
@@ -801,6 +922,11 @@ impl Pass<'_> {
         }
     }
 
+    /// Whether a read of variable `i` is its last, and can take its reference.
+    fn last_use(&self, i: u32, after: &Live) -> bool {
+        self.candidates.get(i as usize) == Some(&true) && !after.contains(&i)
+    }
+
     /// Expressions evaluated in order.
     fn seq<'e>(
         &self,
@@ -823,7 +949,9 @@ fn with(live: &Live, i: u32) -> Live {
 }
 
 fn union(a: &Live, b: &Live) -> Live {
-    a.union(b).copied().collect()
+    let mut l = a.clone();
+    l.extend(b);
+    l
 }
 
 fn kill_binds(p: &TPat, live: &mut Live) {
@@ -834,6 +962,36 @@ fn kill_binds(p: &TPat, live: &mut Live) {
         TPat::Ctor { fields, .. } => fields.iter().for_each(|(p, _)| kill_binds(p, live)),
         _ => {}
     }
+}
+
+/// The variable and the path of field offsets a field read reads, if it is
+/// a field of a variable or of its fields (`s.a.b` is `s` and `[a, b]`).
+fn field_path(e: &TExpr) -> Option<(u32, Vec<u32>)> {
+    let mut path = Vec::new();
+    let mut at = e;
+    while let TExprKind::Load { obj, offset, .. } = &at.kind {
+        path.push(*offset);
+        at = obj;
+    }
+    let TExprKind::Local(i) = at.kind else {
+        return None;
+    };
+    path.reverse();
+    (!path.is_empty()).then_some((i, path))
+}
+
+/// The objects a field read goes through: for `s.a.b`, `s.a` and `s`.
+fn objects(e: &TExpr) -> impl Iterator<Item = &TExpr> {
+    std::iter::successors(Some(e), |x| match &x.kind {
+        TExprKind::Load { obj, .. } => Some(obj),
+        _ => None,
+    })
+    .skip(1)
+}
+
+/// The variable at the bottom of a field read (`s` of `s.a.b`).
+fn field_root(e: &TExpr) -> Option<u32> {
+    field_path(e).map(|(i, _)| i)
 }
 
 /// Adds every variable `e` reads to `live`.

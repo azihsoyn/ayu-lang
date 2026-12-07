@@ -2632,7 +2632,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     inside the pattern) puts what was returned in a cell, as the function would have,
     and a function that returns a value it was given takes its cell apart. Functions
     that something else calls return the cell: exported ones and tests, a closure, a
-    function a `spawn` starts, one with an `ensures`. Under `ayu why`, all do.
+    function a `spawn` starts, one with an `ensures`. Under `ayu why`, all do. A
+    channel's `send` and `recv` give their `Result` the same way: `ch.recv()?` and
+    `match ch.recv() { ... }` allocate nothing for an `Ok`.
   - **A matched variable that only some arms read again** moves into the `match`. In the
     usual loop over a list, `match rest { Cons(x, tail) => { ...; rest = tail }, Nil =>
     going = false }`, the `Cons` arm assigns `rest` before anything reads it, but the

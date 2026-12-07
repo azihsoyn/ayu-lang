@@ -126,8 +126,18 @@ pub fn optimize(prog: &mut TProgram) {
                 owners[i] && managed(types, ty)
             })
             .collect();
+        let named: Vec<bool> = (0..owners.len())
+            .map(|i| {
+                // `?` names the local it keeps its `Result` in `?tried`.
+                f.local_names
+                    .get(i)
+                    .is_some_and(|(name, ..)| matches!(name, Some(n) if !n.starts_with('?')))
+            })
+            .collect();
         let pass = Pass {
             candidates: &candidates,
+            named: &named,
+            temps_only: Default::default(),
             exit: &exit,
             params: &params,
             types,
@@ -652,6 +662,15 @@ pub fn allocates(e: &TExpr, n: usize) -> bool {
 struct Pass<'a> {
     /// Locals whose reads may become moves: owners of reference-counted values.
     candidates: &'a [bool],
+    /// Which locals the program named: the others are the compiler's own
+    /// (what `?` keeps its `Result` in).
+    named: &'a [bool],
+    /// Inside a `send` or a `recv`: only the compiler's own locals move.
+    /// A variable of the program read there keeps its reference to the end
+    /// of its scope, as before these were walked, so that what a program
+    /// can see of when a value is let go (a school reports a failed task
+    /// once nothing else holds it) is what it was.
+    temps_only: std::cell::Cell<bool>,
     /// What is live when the function returns.
     exit: &'a Live,
     /// Which parameters of each function are borrowed.
@@ -679,7 +698,7 @@ impl Pass<'_> {
         {
             if mark
                 && managed(self.types, ty)
-                && self.candidates.get(i as usize) == Some(&true)
+                && self.candidate(i)
                 && after.untouched(i, &path)
                 && objects(e).all(|o| matches!(self.types.kind(o.ty), TyKind::Adt(..)))
                 && let TExprKind::Load { take, .. } = &mut e.kind
@@ -884,7 +903,7 @@ impl Pass<'_> {
                 // give it a reference back.
                 if mark
                     && let TExprKind::Local(v) = scrut.kind
-                    && self.candidates.get(v as usize) == Some(&true)
+                    && self.candidate(v)
                     && next.contains(&v)
                     && entry.iter().any(|l| !l.contains(&v))
                 {
@@ -913,8 +932,37 @@ impl Pass<'_> {
             // whose body it does not walk, these are not reached.
             TExprKind::Break => self.loops.borrow().last().expect("a loop").0.clone(),
             TExprKind::Continue => self.loops.borrow().last().expect("a loop").1.clone(),
-            // Everything else (channels, tasks, select, assertions) keeps
-            // every variable it reads, and nothing inside it becomes a move.
+            // A `send` takes its channel and then its value, and owns both,
+            // as a call owns its arguments; a `recv` takes its channel. So
+            // the last use of a local of the compiler's in them is a move
+            // (see `temps_only`): in `back.send(ping.recv()? + 1)` the
+            // `Result` that `?` takes apart moves into its `match`, which
+            // can then take it without its cell. The `Err` of a cancelled
+            // one is made on one way out only, so nothing in it moves.
+            TExprKind::Send {
+                chan,
+                value,
+                cancel,
+                ..
+            } => {
+                let mut live = after.clone();
+                reads(&cancel.err, &mut live);
+                let outer = self.temps_only.replace(true);
+                let live = self.seq([&mut **chan, &mut **value].into_iter(), &live, mark);
+                self.temps_only.set(outer);
+                live
+            }
+            TExprKind::Recv { chan, cancel, .. } => {
+                let mut live = after.clone();
+                reads(&cancel.err, &mut live);
+                let outer = self.temps_only.replace(true);
+                let live = self.walk(chan, &live, mark);
+                self.temps_only.set(outer);
+                live
+            }
+            // Everything else (tasks, select, a channel's `for`, assertions)
+            // keeps every variable it reads, and nothing inside it becomes a
+            // move.
             _ => {
                 let mut live = after.clone();
                 reads(e, &mut live);
@@ -925,7 +973,13 @@ impl Pass<'_> {
 
     /// Whether a read of variable `i` is its last, and can take its reference.
     fn last_use(&self, i: u32, after: &Live) -> bool {
-        self.candidates.get(i as usize) == Some(&true) && !after.contains(&i)
+        self.candidate(i) && !after.contains(&i)
+    }
+
+    /// Whether a read of variable `i` may become a move here.
+    fn candidate(&self, i: u32) -> bool {
+        self.candidates.get(i as usize) == Some(&true)
+            && !(self.temps_only.get() && self.named.get(i as usize) == Some(&true))
     }
 
     /// Expressions evaluated in order.

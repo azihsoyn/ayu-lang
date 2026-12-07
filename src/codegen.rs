@@ -719,6 +719,30 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let rc_base = str_base + str_count;
     let rc = Some(RcPlan::new(program, rc_base, threaded)).filter(|r| !r.order.is_empty());
     let rc_count = rc.as_ref().map_or(0, |r| r.function_count());
+    // Functions that return a `Result` or an `Option` without its cell.
+    // Not those something else calls: the host (exports, tests), a thread's
+    // start, a closure's caller, the check of an `ensures`. `ayu why` reads
+    // each value a function returns, so there every function returns a cell.
+    let unboxed: Vec<bool> = program
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            rc.is_some()
+                && !options.why
+                && live[i]
+                && !f.closure
+                && !f.export
+                && !f.ready
+                && f.import.is_none()
+                && f.test.is_none()
+                && f.result_local.is_none()
+                && f.ensures.is_empty()
+                && !spawn_targets.contains(&i)
+                && !(threaded && has_school(tys, &f.body))
+                && unboxed_variants(tys, &program.adts, program.provenance, f.ret).is_some()
+        })
+        .collect();
     let first_inner = rc_base + rc_count;
     // Closures: their bodies are the last functions, and table slot `i` holds
     // closure body `i`. A call through a closure value uses `call_indirect`
@@ -792,13 +816,30 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         strings: &strings,
         str_base,
         why: None,
+        unboxed: &unboxed,
+        ret_unboxed: false,
+        ub: 0,
+        adts: &program.adts,
+        provenance: program.provenance,
     };
     // Bodies of functions with `ensures` clauses, emitted after `alloc`:
     // (type, code, name).
     let mut inner_bodies: Vec<(u32, Function, String)> = Vec::new();
 
     for (i, f) in program.funcs.iter().enumerate() {
-        let ty = add_type(&mut types, &f.params, f.ret);
+        let ty = if unboxed[i] {
+            // The tag, then each field as an i64.
+            let variants = unboxed_variants(tys, &program.adts, program.provenance, f.ret);
+            let slots = variants.iter().flatten().map(Vec::len).max().unwrap_or(0);
+            let params: Vec<ValType> = f.params.iter().filter_map(|t| val_type(tys, *t)).collect();
+            let mut results = vec![ValType::I32];
+            results.resize(1 + slots, ValType::I64);
+            let index = types.len();
+            types.ty().function(params, results);
+            index
+        } else {
+            add_type(&mut types, &f.params, f.ret)
+        };
         functions.function(ty);
         if f.export {
             exports.export(&f.name, ExportKind::Func, import_count + i as u32);
@@ -850,6 +891,10 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         // Three scratch i64s after it, for the operands and the result of
         // Int arithmetic that is checked.
         locals.push((3, ValType::I64));
+        // A value without its cell: its tag and a cell, and two fields.
+        let ub = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+        locals.push((2, ValType::I32));
+        locals.push((2, ValType::I64));
         // The arguments of each call that is expanded in place.
         let mut next = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
         let mut inline_slots = HashMap::new();
@@ -914,6 +959,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             ret: f.ret,
             inline_slots: &inline_slots,
             why,
+            ub,
+            ret_unboxed: unboxed[i],
             ..base
         };
         let mut func = Function::new(locals.clone());
@@ -945,6 +992,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                         sink.local_get(result);
                     }
                 }
+            } else if unboxed[i] {
+                // Every way through it ends in a `return`.
+                ctx.tail(&mut sink, &f.body);
             } else if f.ensures.is_empty() {
                 ctx.expr(&mut sink, &f.body);
                 ctx.why_return(&mut sink, &f.body, f.ret);
@@ -991,9 +1041,11 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
                 }
                 inner_bodies.push((ty, inner, format!("{}.body", f.name)));
             }
-            ctx.drop_owners(&mut sink);
-            ctx.trace_point(&mut sink, false);
-            ctx.why_exit(&mut sink);
+            if !unboxed[i] {
+                ctx.drop_owners(&mut sink);
+                ctx.trace_point(&mut sink, false);
+                ctx.why_exit(&mut sink);
+            }
             sink.end();
         }
         codes.function(&func);
@@ -3076,6 +3128,16 @@ struct Ctx<'a> {
     inline_base: Option<u32>,
     /// The `ayu why` instrumentation, in a function it instruments.
     why: Option<WhyCtx<'a>>,
+    /// Which functions return without the cell (see [`unboxed_variants`]).
+    unboxed: &'a [bool],
+    /// Whether the function being emitted is one of them.
+    ret_unboxed: bool,
+    /// The locals a value without its cell is kept in, where one is taken
+    /// apart or put in a cell: the tag and a cell (i32), then two fields (i64).
+    ub: u32,
+    /// The program's types, and the type of an error's provenance.
+    adts: &'a [AdtDef],
+    provenance: Option<Ty>,
 }
 
 /// How many Wasm labels (`block`, `loop`, `if`) are open around the code
@@ -4799,46 +4861,9 @@ impl Ctx<'_> {
                 body.expr(s, &callee.body);
             }
             TExprKind::Call(callee, args) => {
-                let borrowed =
-                    crate::perceus::borrowed_params(*callee, self.borrowed_params, self.types);
-                // A borrowed parameter gets the variable's value without a
-                // reference (`perceus::borrow` made each such argument a
-                // variable). One read for the last time is dropped after the
-                // call, as the callee would have dropped it.
-                let mut after = Vec::new();
-                for (k, a) in args.iter().enumerate() {
-                    if borrowed.get(k) != Some(&true) {
-                        self.expr(s, a);
-                        self.why_arg(s, *callee, k, a);
-                        continue;
-                    }
-                    match a.kind {
-                        TExprKind::Local(i) => {
-                            s.local_get(self.local(i));
-                        }
-                        TExprKind::Move(i) => {
-                            s.local_get(self.local(i));
-                            after.push((i, a.ty));
-                        }
-                        _ => unreachable!("an argument for a borrowed parameter is a variable"),
-                    }
-                    self.why_arg(s, *callee, k, a);
-                }
-                if let (
-                    Callee::Builtin(Builtin::Print | Builtin::PrintStr | Builtin::Eprint),
-                    Some(a),
-                ) = (callee, args.first())
-                {
-                    self.why_out(s, a, e.span);
-                }
-                s.call(self.func_index(*callee));
-                for (i, ty) in after {
-                    s.local_get(self.local(i));
-                    self.drop_value(s, ty);
-                    s.i32_const(0).local_set(self.local(i));
-                }
-                if self.is_task(e.ty) {
-                    self.adopt(s);
+                self.call(s, e, *callee, args);
+                if self.unboxed_callee(e) {
+                    self.box_unboxed(s, e.ty);
                 }
             }
             TExprKind::Unary(UnOp::Neg, x) if x.ty == Types::FLOAT => {
@@ -5216,27 +5241,7 @@ impl Ctx<'_> {
                     self.drop_value(s, obj.ty);
                 }
             }
-            TExprKind::Block(stmts, tail) => {
-                for st in stmts {
-                    self.stmt(s, st);
-                    // What its calls returned flows nowhere.
-                    if let Some(w) = self.why
-                        && !matches!(st.kind, TExprKind::SetLocal(..))
-                        && crate::why::calls(st)
-                    {
-                        let site = w.sites.site(self.why_base(
-                            crate::why::Kind::Clear,
-                            st.span,
-                            String::new(),
-                            Vec::new(),
-                        ));
-                        self.why_mark(s, site);
-                    }
-                }
-                if let Some(t) = tail {
-                    self.expr(s, t);
-                }
-            }
+            TExprKind::Block(stmts, tail) => self.block(s, stmts, tail.as_deref(), false),
             TExprKind::If(cond, then, els) => {
                 self.expr(s, cond);
                 let branch = self.why_branch(e, "if", crate::why::reads(cond), Types::BOOL);
@@ -5264,130 +5269,7 @@ impl Ctx<'_> {
                 self.leave_loop();
                 self.why_mark(s, branch);
             }
-            TExprKind::Match {
-                scrut,
-                local,
-                arms,
-                reuse,
-            } => {
-                // A borrowed scrutinee is read without a reference, and the
-                // match does not own it (see `owners`).
-                match scrut.kind {
-                    TExprKind::Local(w) | TExprKind::Move(w)
-                        if crate::perceus::borrows_scrutinee(scrut, arms, self.borrowed) =>
-                    {
-                        s.local_get(self.local(w));
-                    }
-                    _ => {
-                        self.expr(s, scrut);
-                        self.release_local(s, *local);
-                    }
-                }
-                s.local_set(self.local(*local));
-                // The scrutinee is a temporary that what the arms bind
-                // reads; the arm chosen depends on it.
-                self.why_bind_local(s, *local, crate::why::reads(scrut), e.span);
-                // A match with one arm that always matches (a `for` loop's
-                // pattern) chooses nothing.
-                let chooses = arms.len() > 1
-                    || arms
-                        .iter()
-                        .any(|a| !a.pat.is_irrefutable() || a.guard.is_some());
-                let branch = if chooses {
-                    self.why_branch(e, "match", vec![*local], scrut.ty)
-                } else {
-                    0
-                };
-                if branch != 0 && self.vt(scrut.ty).is_some() {
-                    s.local_get(self.local(*local));
-                    self.why_value(s, branch, scrut.ty);
-                    s.drop();
-                }
-                let owned =
-                    self.owners.get(*local as usize) == Some(&true) && self.managed(scrut.ty);
-                s.block(block_type(self.types, e.ty)); // $done
-                self.labels.open(1);
-                for arm in arms {
-                    s.block(BlockType::Empty); // $next
-                    self.labels.open(1);
-                    if !arm.pat.is_irrefutable() {
-                        self.test(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
-                        s.i32_eqz().br_if(0);
-                    }
-                    // The scrutinee moved here from a variable this arm
-                    // still reads: give the variable a reference back. It
-                    // may hold one already, if an earlier arm's guard failed.
-                    if let Some(v) = arm.restore {
-                        let ty = self.local_ty(v);
-                        s.local_get(self.local(v));
-                        self.drop_value(s, ty);
-                        s.local_get(self.local(*local));
-                        self.dup(s, ty);
-                        s.local_set(self.local(v));
-                    }
-                    // Drop specialization: an arm that takes the owned
-                    // scrutinee apart (with no guard, which could still send
-                    // it to the next arm) releases it right away.
-                    let special = match &arm.pat {
-                        TPat::Ctor { tag, fields } if owned && arm.guard.is_none() => {
-                            Some((TPat::field_base(*tag), fields))
-                        }
-                        _ => None,
-                    };
-                    match special {
-                        Some((base, fields)) => self.bind_moving(s, base, fields, *local),
-                        None => self.bind(s, &arm.pat, *local, &mut Vec::new(), scrut.ty),
-                    }
-                    if self.why.is_some() {
-                        let mut bound = Vec::new();
-                        crate::why::pattern_binds(&arm.pat, &mut bound);
-                        for l in bound {
-                            self.why_bind_local(s, l, vec![*local], arm.body.span);
-                        }
-                    }
-                    if let Some(g) = &arm.guard {
-                        self.expr(s, g);
-                        s.i32_eqz().br_if(0);
-                    }
-                    let token = match (reuse, crate::perceus::reuse_size(arm)) {
-                        (Some(t), Some(_)) => Some(*t),
-                        _ => None,
-                    };
-                    if let Some((base, fields)) = special {
-                        self.release_scrutinee(s, *local, base, fields, token);
-                    }
-                    match (reuse, crate::perceus::reuse_size(arm), &arm.pat) {
-                        (Some(token), Some(n), TPat::Ctor { fields, .. }) if self.rc.is_some() => {
-                            if special.is_none() {
-                                self.take_for_reuse(s, *local, *token, fields);
-                            }
-                            let inner = Ctx {
-                                reuse: Some((*token, n)),
-                                ..*self
-                            };
-                            inner.branch(s, &arm.body, e.ty);
-                            // Not used on this path: free the memory.
-                            let token = self.local(*token);
-                            s.local_get(token);
-                            s.if_(BlockType::Empty);
-                            s.local_get(token)
-                                .call(self.rc.unwrap().free_index())
-                                .i32_const(0)
-                                .local_set(token);
-                            s.end();
-                        }
-                        _ => self.branch(s, &arm.body, e.ty),
-                    }
-                    s.br(1);
-                    s.end();
-                    self.labels.close(1);
-                }
-                // The type checker proved the match exhaustive.
-                s.unreachable();
-                s.end();
-                self.labels.close(1);
-                self.why_mark(s, branch);
-            }
+            TExprKind::Match { .. } => self.match_expr(s, e, None, false),
             TExprKind::Hole(site) => self.fail(s, *site),
             TExprKind::Spawn { callee, args, tmp } => {
                 let tmp = self.local(*tmp);
@@ -6053,6 +5935,7 @@ impl Ctx<'_> {
                 };
                 s.br(self.labels.to(target));
             }
+            TExprKind::Return(Some(v)) if self.ret_unboxed => self.tail(s, v),
             TExprKind::Return(v) => {
                 if let Some(v) = v {
                     self.expr(s, v);
@@ -6335,6 +6218,596 @@ impl Ctx<'_> {
         }
     }
 
+    /// A call of a function, with what it returns as it returns it: for one
+    /// that returns without the cell, the tag and the fields.
+    fn call(&self, s: &mut InstructionSink<'_>, e: &TExpr, callee: Callee, args: &[TExpr]) {
+        let borrowed = crate::perceus::borrowed_params(callee, self.borrowed_params, self.types);
+        // A borrowed parameter gets the variable's value without a
+        // reference (`perceus::borrow` made each such argument a
+        // variable). One read for the last time is dropped after the
+        // call, as the callee would have dropped it.
+        let mut after = Vec::new();
+        for (k, a) in args.iter().enumerate() {
+            if borrowed.get(k) != Some(&true) {
+                self.expr(s, a);
+                self.why_arg(s, callee, k, a);
+                continue;
+            }
+            match a.kind {
+                TExprKind::Local(i) => {
+                    s.local_get(self.local(i));
+                }
+                TExprKind::Move(i) => {
+                    s.local_get(self.local(i));
+                    after.push((i, a.ty));
+                }
+                _ => unreachable!("an argument for a borrowed parameter is a variable"),
+            }
+            self.why_arg(s, callee, k, a);
+        }
+        if let (Callee::Builtin(Builtin::Print | Builtin::PrintStr | Builtin::Eprint), Some(a)) =
+            (callee, args.first())
+        {
+            self.why_out(s, a, e.span);
+        }
+        s.call(self.func_index(callee));
+        for (i, ty) in after {
+            s.local_get(self.local(i));
+            self.drop_value(s, ty);
+            s.i32_const(0).local_set(self.local(i));
+        }
+        if self.is_task(e.ty) {
+            self.adopt(s);
+        }
+    }
+
+    /// The statements of a block, and its value. With `ret`, the value is
+    /// what the function returns (see [`Self::tail`]).
+    fn block(&self, s: &mut InstructionSink<'_>, stmts: &[TExpr], tail: Option<&TExpr>, ret: bool) {
+        // The call a `let` kept for the `match` that follows it.
+        let mut call: Option<&TExpr> = None;
+        for (k, st) in stmts.iter().enumerate() {
+            if let Some(c) = call.take() {
+                self.match_expr(s, st, Some(c), false);
+                if st.ty == Types::NEVER {
+                    s.unreachable();
+                } else if self.managed(st.ty) {
+                    self.drop_value(s, st.ty);
+                } else if self.vt(st.ty).is_some() {
+                    s.drop();
+                }
+                continue;
+            }
+            if let Some(next) = stmts.get(k + 1).or(tail) {
+                call = self.fuses(s, st, next);
+                if call.is_some() {
+                    continue;
+                }
+            }
+            self.stmt(s, st);
+            // What its calls returned flows nowhere.
+            if let Some(w) = self.why
+                && !matches!(st.kind, TExprKind::SetLocal(..))
+                && crate::why::calls(st)
+            {
+                let site = w.sites.site(self.why_base(
+                    crate::why::Kind::Clear,
+                    st.span,
+                    String::new(),
+                    Vec::new(),
+                ));
+                self.why_mark(s, site);
+            }
+        }
+        let Some(t) = tail else {
+            return;
+        };
+        match call {
+            Some(c) => {
+                self.match_expr(s, t, Some(c), ret);
+                if ret || t.ty == Types::NEVER {
+                    s.unreachable();
+                }
+            }
+            None if ret => self.tail(s, t),
+            None => self.expr(s, t),
+        }
+    }
+
+    // ------------------------------------- values returned without a cell
+
+    /// Whether `e` calls a function that returns without the cell.
+    fn unboxed_callee(&self, e: &TExpr) -> bool {
+        matches!(&e.kind, TExprKind::Call(Callee::Func(g), _) if self.unboxed[*g])
+    }
+
+    /// The fields of each variant of `ty`, which is returned without the cell.
+    fn variants(&self, ty: Ty) -> Vec<Vec<Ty>> {
+        unboxed_variants(self.types, self.adts, self.provenance, ty)
+            .expect("a type that is returned without its cell")
+    }
+
+    /// The local that holds field `k` of a value without its cell.
+    fn field_local(&self, k: usize) -> u32 {
+        self.ub + 2 + k as u32
+    }
+
+    /// The value of type `ty` on the stack, if it has one, as the i64 it is
+    /// returned as.
+    fn widen(&self, s: &mut InstructionSink<'_>, ty: Ty) {
+        match self.vt(ty) {
+            Some(ValType::I64) => {}
+            Some(ValType::F64) => {
+                s.i64_reinterpret_f64();
+            }
+            Some(_) => {
+                s.i64_extend_i32_u();
+            }
+            None => {
+                s.i64_const(0);
+            }
+        }
+    }
+
+    /// The reverse of [`Self::widen`].
+    fn narrow(&self, s: &mut InstructionSink<'_>, ty: Ty) {
+        match self.vt(ty) {
+            Some(ValType::I64) => {}
+            Some(ValType::F64) => {
+                s.f64_reinterpret_i64();
+            }
+            Some(_) => {
+                s.i32_wrap_i64();
+            }
+            None => {
+                s.drop();
+            }
+        }
+    }
+
+    /// Code for the variant whose tag is in the tag local: there are two.
+    fn by_tag(
+        &self,
+        s: &mut InstructionSink<'_>,
+        ty: BlockType,
+        variants: &[Vec<Ty>],
+        mut code: impl FnMut(&mut InstructionSink<'_>, i32, &[Ty]),
+    ) {
+        s.local_get(self.ub).if_(ty);
+        code(s, 1, &variants[1]);
+        s.else_();
+        code(s, 0, &variants[0]);
+        s.end();
+    }
+
+    /// With a tag and the fields on the stack, as a call returned them: the
+    /// cell that holds them, as any other code reads the value.
+    fn box_unboxed(&self, s: &mut InstructionSink<'_>, ty: Ty) {
+        let variants = self.variants(ty);
+        let slots = variants.iter().map(Vec::len).max().unwrap_or(0);
+        for k in (0..slots).rev() {
+            s.local_set(self.field_local(k));
+        }
+        s.local_set(self.ub);
+        let cell = self.ub + 1;
+        self.by_tag(
+            s,
+            BlockType::Result(ValType::I32),
+            &variants,
+            |s, tag, fields| {
+                if fields.is_empty() {
+                    s.i32_const(self.strings.nullary[&Some(tag)] as i32);
+                    return;
+                }
+                self.alloc(s, ENUM_HEADER + SLOT * fields.len() as u32, cell);
+                s.local_set(cell);
+                s.local_get(cell).i32_const(tag).i32_store(mem(0, 2));
+                for k in 0..fields.len() {
+                    // All eight bytes of the field, whatever its type.
+                    s.local_get(cell)
+                        .local_get(self.field_local(k))
+                        .i64_store(mem(ENUM_HEADER + SLOT * k as u32, 3));
+                }
+                s.local_get(cell);
+            },
+        );
+    }
+
+    /// With a cell of type `ty` on the stack, which this owns: its tag and
+    /// fields, as a function returns them. The fields take over the cell's
+    /// references to them if it had the only reference to the cell.
+    fn unbox(&self, s: &mut InstructionSink<'_>, ty: Ty) {
+        let rc = self.rc.expect("reference counting");
+        let variants = self.variants(ty);
+        let slots = variants.iter().map(Vec::len).max().unwrap_or(0);
+        let (tag, cell) = (self.ub, self.ub + 1);
+        s.local_set(cell);
+        s.local_get(cell).i32_load(mem(0, 2)).local_set(tag);
+        self.by_tag(s, BlockType::Empty, &variants, |s, _, fields| {
+            for k in 0..slots {
+                match fields.get(k) {
+                    Some(f) if self.vt(*f).is_some() => {
+                        s.local_get(cell);
+                        self.load(s, *f, ENUM_HEADER + SLOT * k as u32);
+                        self.widen(s, *f);
+                    }
+                    _ => {
+                        s.i64_const(0);
+                    }
+                }
+                s.local_set(self.field_local(k));
+            }
+        });
+        if variants.iter().flatten().any(|f| self.managed(*f)) {
+            s.local_get(cell).i32_const(HEADER as i32).i32_sub();
+            if rc.atomic {
+                s.i32_atomic_load(mem(HDR_RC, 2));
+            } else {
+                s.i32_load(mem(HDR_RC, 2));
+            }
+            s.i32_const(1).i32_eq();
+            s.if_(BlockType::Empty);
+            s.local_get(cell).call(rc.free_index());
+            s.else_();
+            self.by_tag(s, BlockType::Empty, &variants, |s, _, fields| {
+                for (k, f) in fields.iter().enumerate() {
+                    if self.managed(*f) {
+                        s.local_get(self.field_local(k));
+                        self.narrow(s, *f);
+                        self.dup(s, *f);
+                        s.drop();
+                    }
+                }
+            });
+            s.local_get(cell);
+            self.drop_value(s, ty);
+            s.end();
+        } else {
+            s.local_get(cell);
+            self.drop_value(s, ty);
+        }
+        s.local_get(tag);
+        for k in 0..slots {
+            s.local_get(self.field_local(k));
+        }
+    }
+
+    /// In a function that returns without the cell: emits `e`, whose value
+    /// the function returns, and returns it. A constructor's fields are
+    /// returned as they are, and so is what another such function returns;
+    /// any other value is a cell, taken apart. Nothing runs after it.
+    fn tail(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::Block(stmts, Some(t)) => self.block(s, stmts, Some(t), true),
+            TExprKind::If(cond, then, Some(els)) => {
+                self.expr(s, cond);
+                s.if_(BlockType::Empty);
+                self.labels.open(1);
+                self.tail(s, then);
+                s.else_();
+                self.tail(s, els);
+                s.end();
+                self.labels.close(1);
+            }
+            TExprKind::Match { .. } => self.match_expr(s, e, None, true),
+            // It does not come back: a `return`, a failure.
+            _ if self.vt(e.ty).is_none() => self.expr(s, e),
+            _ => {
+                match &e.kind {
+                    TExprKind::Alloc {
+                        tag: Some(tag),
+                        fields,
+                        ..
+                    } => {
+                        let slots = self.variants(self.ret).iter().map(Vec::len).max();
+                        s.i32_const(*tag);
+                        for k in 0..slots.unwrap_or(0) {
+                            match fields.get(k) {
+                                Some(f) => {
+                                    self.expr(s, f);
+                                    self.widen(s, f.ty);
+                                }
+                                None => {
+                                    s.i64_const(0);
+                                }
+                            }
+                        }
+                    }
+                    TExprKind::Call(callee, args) if self.unboxed_callee(e) => {
+                        self.call(s, e, *callee, args)
+                    }
+                    _ => {
+                        self.expr(s, e);
+                        self.unbox(s, self.ret);
+                    }
+                }
+                self.drop_owners(s);
+                self.trace_point(s, false);
+                s.return_();
+            }
+        }
+        s.unreachable();
+    }
+
+    /// Whether a `match` with these arms can take a value without its cell
+    /// apart: each arm is a variant with its fields bound or ignored, or `_`.
+    fn unboxed_arms(&self, arms: &[TArm]) -> bool {
+        arms.iter().all(|a| {
+            a.guard.is_none()
+                && a.restore.is_none()
+                && match &a.pat {
+                    TPat::Wild => true,
+                    TPat::Ctor {
+                        tag: Some(_),
+                        fields,
+                    } => fields.iter().all(|(p, ty)| match p {
+                        TPat::Wild => true,
+                        TPat::Bind(l) => {
+                            !self.managed(*ty) || self.owners.get(*l as usize) == Some(&true)
+                        }
+                        _ => false,
+                    }),
+                    _ => false,
+                }
+        })
+    }
+
+    /// Whether `set` keeps what a call returns without the cell in a
+    /// variable only for `next`, a `match` that takes it apart (`f(x)?` is
+    /// that): then the call is the `match`'s scrutinee, which this gives,
+    /// and the variable is left empty, as the `match` would have left it.
+    fn fuses<'e>(
+        &self,
+        s: &mut InstructionSink<'_>,
+        set: &'e TExpr,
+        next: &TExpr,
+    ) -> Option<&'e TExpr> {
+        let TExprKind::SetLocal(var, call) = &set.kind else {
+            return None;
+        };
+        let TExprKind::Match { scrut, arms, .. } = &next.kind else {
+            return None;
+        };
+        let moved = matches!(scrut.kind, TExprKind::Move(m) if m == *var);
+        if !moved
+            || self.borrowed.get(*var as usize) == Some(&true)
+            || !self.unboxed_callee(call)
+            || !self.unboxed_arms(arms)
+        {
+            return None;
+        }
+        let ty = self.local_ty(*var);
+        if self.owners.get(*var as usize) == Some(&true) && self.managed(ty) {
+            let l = self.local(*var);
+            s.local_get(l);
+            s.if_(BlockType::Empty);
+            s.local_get(l);
+            self.drop_value(s, ty);
+            s.i32_const(0).local_set(l);
+            s.end();
+        }
+        Some(call)
+    }
+
+    /// A `match` on what `call` returns without the cell: the tag chooses
+    /// the arm, and the fields go to the variables its pattern binds, with
+    /// the references they hold. The fields no variable takes are dropped.
+    fn match_unboxed(
+        &self,
+        s: &mut InstructionSink<'_>,
+        e: &TExpr,
+        call: &TExpr,
+        arms: &[TArm],
+        body: &dyn Fn(&Ctx<'_>, &mut InstructionSink<'_>, &TExpr),
+    ) {
+        let TExprKind::Call(callee, args) = &call.kind else {
+            unreachable!("a call")
+        };
+        self.call(s, call, *callee, args);
+        let variants = self.variants(call.ty);
+        let slots = variants.iter().map(Vec::len).max().unwrap_or(0);
+        for k in (0..slots).rev() {
+            s.local_set(self.field_local(k));
+        }
+        s.local_set(self.ub);
+        let release = |s: &mut InstructionSink<'_>, k: usize, ty: Ty| {
+            if self.managed(ty) {
+                s.local_get(self.field_local(k));
+                self.narrow(s, ty);
+                self.drop_value(s, ty);
+            }
+        };
+        s.block(block_type(self.types, e.ty)); // $done
+        self.labels.open(1);
+        for arm in arms {
+            s.block(BlockType::Empty); // $next
+            self.labels.open(1);
+            match &arm.pat {
+                TPat::Ctor {
+                    tag: Some(tag),
+                    fields,
+                } => {
+                    s.local_get(self.ub).i32_const(*tag).i32_ne().br_if(0);
+                    for (k, ty) in variants[*tag as usize].iter().enumerate() {
+                        match fields.get(k) {
+                            Some((TPat::Bind(l), _)) => {
+                                if self.vt(*ty).is_some() {
+                                    s.local_get(self.field_local(k));
+                                    self.narrow(s, *ty);
+                                    self.release_local(s, *l);
+                                    s.local_set(self.local(*l));
+                                }
+                            }
+                            _ => release(s, k, *ty),
+                        }
+                    }
+                }
+                _ => {
+                    if variants.iter().flatten().any(|f| self.managed(*f)) {
+                        self.by_tag(s, BlockType::Empty, &variants, |s, _, fields| {
+                            for (k, ty) in fields.iter().enumerate() {
+                                release(s, k, *ty);
+                            }
+                        });
+                    }
+                }
+            }
+            body(self, s, &arm.body);
+            s.br(1);
+            s.end();
+            self.labels.close(1);
+        }
+        // The type checker proved the match exhaustive.
+        s.unreachable();
+        s.end();
+        self.labels.close(1);
+    }
+
+    /// A `match`. With `ret`, in a function that returns its value without
+    /// the cell (see [`unboxed_variants`]), the value of each arm is what
+    /// the function returns. `call` is the scrutinee in place of the
+    /// `match`'s own: a call that [`Self::fuses`] found.
+    fn match_expr(&self, s: &mut InstructionSink<'_>, e: &TExpr, call: Option<&TExpr>, ret: bool) {
+        let TExprKind::Match {
+            scrut,
+            local,
+            arms,
+            reuse,
+        } = &e.kind
+        else {
+            unreachable!("a match")
+        };
+        let body = |ctx: &Ctx<'_>, s: &mut InstructionSink<'_>, b: &TExpr| {
+            if ret {
+                ctx.tail(s, b);
+            } else {
+                ctx.branch(s, b, e.ty);
+            }
+        };
+        let call = call.or_else(|| {
+            (self.unboxed_callee(scrut) && self.unboxed_arms(arms)).then_some(&**scrut)
+        });
+        if let Some(call) = call {
+            return self.match_unboxed(s, e, call, arms, &body);
+        }
+        // A borrowed scrutinee is read without a reference, and the
+        // match does not own it (see `owners`).
+        match scrut.kind {
+            TExprKind::Local(w) | TExprKind::Move(w)
+                if crate::perceus::borrows_scrutinee(scrut, arms, self.borrowed) =>
+            {
+                s.local_get(self.local(w));
+            }
+            _ => {
+                self.expr(s, scrut);
+                self.release_local(s, *local);
+            }
+        }
+        s.local_set(self.local(*local));
+        // The scrutinee is a temporary that what the arms bind
+        // reads; the arm chosen depends on it.
+        self.why_bind_local(s, *local, crate::why::reads(scrut), e.span);
+        // A match with one arm that always matches (a `for` loop's
+        // pattern) chooses nothing.
+        let chooses = arms.len() > 1
+            || arms
+                .iter()
+                .any(|a| !a.pat.is_irrefutable() || a.guard.is_some());
+        let branch = if chooses {
+            self.why_branch(e, "match", vec![*local], scrut.ty)
+        } else {
+            0
+        };
+        if branch != 0 && self.vt(scrut.ty).is_some() {
+            s.local_get(self.local(*local));
+            self.why_value(s, branch, scrut.ty);
+            s.drop();
+        }
+        let owned = self.owners.get(*local as usize) == Some(&true) && self.managed(scrut.ty);
+        s.block(block_type(self.types, e.ty)); // $done
+        self.labels.open(1);
+        for arm in arms {
+            s.block(BlockType::Empty); // $next
+            self.labels.open(1);
+            if !arm.pat.is_irrefutable() {
+                self.test(s, &arm.pat, *local, &mut Vec::new(), scrut.ty);
+                s.i32_eqz().br_if(0);
+            }
+            // The scrutinee moved here from a variable this arm
+            // still reads: give the variable a reference back. It
+            // may hold one already, if an earlier arm's guard failed.
+            if let Some(v) = arm.restore {
+                let ty = self.local_ty(v);
+                s.local_get(self.local(v));
+                self.drop_value(s, ty);
+                s.local_get(self.local(*local));
+                self.dup(s, ty);
+                s.local_set(self.local(v));
+            }
+            // Drop specialization: an arm that takes the owned
+            // scrutinee apart (with no guard, which could still send
+            // it to the next arm) releases it right away.
+            let special = match &arm.pat {
+                TPat::Ctor { tag, fields } if owned && arm.guard.is_none() => {
+                    Some((TPat::field_base(*tag), fields))
+                }
+                _ => None,
+            };
+            match special {
+                Some((base, fields)) => self.bind_moving(s, base, fields, *local),
+                None => self.bind(s, &arm.pat, *local, &mut Vec::new(), scrut.ty),
+            }
+            if self.why.is_some() {
+                let mut bound = Vec::new();
+                crate::why::pattern_binds(&arm.pat, &mut bound);
+                for l in bound {
+                    self.why_bind_local(s, l, vec![*local], arm.body.span);
+                }
+            }
+            if let Some(g) = &arm.guard {
+                self.expr(s, g);
+                s.i32_eqz().br_if(0);
+            }
+            let token = match (reuse, crate::perceus::reuse_size(arm)) {
+                (Some(t), Some(_)) => Some(*t),
+                _ => None,
+            };
+            if let Some((base, fields)) = special {
+                self.release_scrutinee(s, *local, base, fields, token);
+            }
+            match (reuse, crate::perceus::reuse_size(arm), &arm.pat) {
+                (Some(token), Some(n), TPat::Ctor { fields, .. }) if self.rc.is_some() => {
+                    if special.is_none() {
+                        self.take_for_reuse(s, *local, *token, fields);
+                    }
+                    let inner = Ctx {
+                        reuse: Some((*token, n)),
+                        ..*self
+                    };
+                    body(&inner, s, &arm.body);
+                    // Not used on this path: free the memory.
+                    let token = self.local(*token);
+                    s.local_get(token);
+                    s.if_(BlockType::Empty);
+                    s.local_get(token)
+                        .call(self.rc.unwrap().free_index())
+                        .i32_const(0)
+                        .local_set(token);
+                    s.end();
+                }
+                _ => body(self, s, &arm.body),
+            }
+            s.br(1);
+            s.end();
+            self.labels.close(1);
+        }
+        // The type checker proved the match exhaustive.
+        s.unreachable();
+        s.end();
+        self.labels.close(1);
+        self.why_mark(s, branch);
+    }
+
     /// Pushes the value at `path` below the scrutinee in `local`. Every step of
     /// the path except the last loads a pointer.
     fn value(&self, s: &mut InstructionSink<'_>, local: u32, path: &[u32], ty: Ty) {
@@ -6596,6 +7069,15 @@ impl Strings {
             crate::typeck::for_each_child_ref(e, &mut |c| walk(c, texts, used, tags));
         }
         for f in &program.funcs {
+            // A call that returns a `None` without its cell puts this one
+            // in its place.
+            let variants =
+                unboxed_variants(&program.types, &program.adts, program.provenance, f.ret);
+            for (tag, fields) in variants.iter().flatten().enumerate() {
+                if fields.is_empty() {
+                    tags.insert(Some(tag as i32));
+                }
+            }
             walk(&f.body, &mut texts, &mut used, &mut tags);
             for (_, c) in f.requires.iter().chain(&f.ensures) {
                 walk(c, &mut texts, &mut used, &mut tags);
@@ -7968,6 +8450,49 @@ impl RcPlan {
         s.end();
         f
     }
+}
+
+/// The fields of each variant of `ty`, by tag, if a function can return a
+/// value of it without the cell: a `Result` or an `Option`, which the
+/// caller most often takes apart at once (`f(x)?`, a `match`). Such a
+/// function returns the tag (i32) and the fields, each as an i64 (zero for
+/// those the variant does not have), where another returns the address of
+/// a cell that holds them; so an `Ok` that is made and taken apart is never
+/// in memory. Its callers put what it returns in a cell where they need
+/// the value as one.
+fn unboxed_variants(
+    types: &Types,
+    adts: &[AdtDef],
+    provenance: Option<Ty>,
+    ty: Ty,
+) -> Option<Vec<Vec<Ty>>> {
+    let TyKind::Adt(a, args) = types.kind(ty) else {
+        return None;
+    };
+    if *a != RESULT && *a != OPTION {
+        return None;
+    }
+    let AdtKind::Enum { variants } = &adts[*a].kind else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for (i, v) in variants.iter().enumerate() {
+        let mut fields = match v.fields.len() {
+            0 => Vec::new(),
+            1 if *a == RESULT => vec![*args.get(i)?],
+            1 => vec![*args.first()?],
+            _ => return None,
+        };
+        // An `Err` has its provenance after the error (SPEC §5).
+        if *a == RESULT
+            && i == 1
+            && let Some(steps) = provenance
+        {
+            fields.push(steps);
+        }
+        out.push(fields);
+    }
+    (out.len() == 2).then_some(out)
 }
 
 /// The field types of a struct (one entry, no tag) or of each enum variant

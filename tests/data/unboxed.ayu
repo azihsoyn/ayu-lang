@@ -1,0 +1,128 @@
+// Functions that return a `Result` or an `Option`, and each way a caller
+// takes what they return: `?`, a `match` on the call or on a variable that
+// holds it, a `match` with a guard or a pattern inside a pattern, a value
+// that is kept, one that is ignored, and a call through a closure. Each
+// round adds what `tests/end_to_end.rs` works out the same way.
+
+fn parse(i: Int) -> Result[Int, String] =
+  if i % 7 == 0 { Err("bad ${i}") } else { Ok(i % 10) }
+
+fn twice(i: Int) -> Result[Int, String] {
+  let v = parse(i)?
+  Ok(v * 2)
+}
+
+// What it is given, which may have other owners.
+fn keep(r: Result[String, String]) -> Result[String, String] = r
+
+fn text(i: Int) -> Result[String, String] =
+  if i % 3 == 0 { Err("e${i}") } else { Ok("v${i}") }
+
+fn label(i: Int) -> Option[String] = if i % 4 == 0 { None } else { Some("l${i}") }
+
+fn half(i: Int) -> Result[Float, String] =
+  if i % 5 == 0 { Err("fifth") } else { Ok(i.to_float() / 2.0) }
+
+fn check(i: Int) -> Result[(), String] = if i % 6 == 0 { Err("six") } else { Ok(()) }
+
+fn checked(i: Int) -> Result[Int, String] {
+  check(i)?
+  Ok(1)
+}
+
+fn deep(i: Int) -> Option[Option[Int]] =
+  if i % 3 == 0 {
+    None
+  } else if i % 3 == 1 {
+    Some(None)
+  } else {
+    Some(Some(i % 10))
+  }
+
+fn apply(f: fn(Int) -> Result[Int, String], i: Int) -> Result[Int, String] = f(i)
+
+// What another function returns, as it returns it.
+fn pass(i: Int) -> Result[Int, String] = parse(i)
+
+fn early(i: Int) -> Result[Int, String] {
+  if i % 2 == 0 {
+    return Ok(7)
+  }
+  let v = parse(i)?
+  if v > 5 {
+    return Err("big")
+  }
+  pass(i)
+}
+
+fn first(i: Int) -> Option[Int] {
+  let s = label(i)?
+  Some(s.len())
+}
+
+fn length(r: Result[String, String]) -> Int = match r {
+  Ok(s) => s.len(),
+  Err(e) => e.len() + 100,
+}
+
+fn round(i: Int) -> Int {
+  let a = match twice(i) {
+    Ok(v) => v,
+    Err(e) => e.len(),
+  }
+  let b = match twice(i) {
+    Ok(v) => v,
+    _ => 1,
+  }
+  let c = match keep(text(i)) {
+    Ok(s) => s.len(),
+    Err(e) => e.len() + 100,
+  }
+  let shared = text(i)
+  let c2 = length(keep(shared)) + length(shared)
+  let d = match label(i) {
+    Some(s) => s.len(),
+    None => 0,
+  }
+  let kept = label(i)
+  let _ = label(i)
+  let d2 = kept.unwrap_or("").len()
+  let e = match half(i) {
+    Ok(h) => if h > 2.0 { 1 } else { 0 },
+    Err(_) => 2,
+  }
+  let f = match checked(i) {
+    Ok(v) => v,
+    Err(e) => e.len(),
+  }
+  let g = match parse(i) {
+    Ok(v) if v > 3 => 1,
+    Ok(_) => 2,
+    Err(_) => 3,
+  }
+  let g2 = match deep(i) {
+    Some(Some(v)) => v,
+    Some(None) => 100,
+    None => 200,
+  }
+  let h = match apply(fn(x: Int) -> Result[Int, String] { parse(x) }, i) {
+    Ok(v) => v,
+    Err(_) => 50,
+  }
+  let k = match early(i) {
+    Ok(v) => v,
+    Err(e) => e.len(),
+  }
+  let j = first(i).unwrap_or(0)
+  a + b + c + c2 + d + d2 + e + f + g + g2 + h + k + j
+}
+
+pub fn rounds(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    total = total + round(i)
+    i = i + 1
+  }
+  total
+}

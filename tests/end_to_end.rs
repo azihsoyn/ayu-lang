@@ -3449,6 +3449,78 @@ pub fn many(rounds: Int) -> Int with Spawn {
     );
 }
 
+// ------------------------------- values returned without their cell
+
+/// A function returns a `Result` or an `Option` as its tag and fields, and
+/// the caller makes the cell where it needs one: whatever the caller does
+/// with it, the value is the same, and what is no longer used is freed.
+#[test]
+fn a_result_or_an_option_is_returned_whole_however_it_is_taken() {
+    let src = std::fs::read_to_string("tests/data/unboxed.ayu").unwrap();
+    let wasm = wasm(&src);
+    let len = |s: String| s.len() as i64;
+    let parse = |i: i64| {
+        if i % 7 == 0 {
+            Err(format!("bad {i}"))
+        } else {
+            Ok(i % 10)
+        }
+    };
+    let text = |i: i64| {
+        if i % 3 == 0 {
+            len(format!("e{i}")) + 100
+        } else {
+            len(format!("v{i}"))
+        }
+    };
+    let label = |i: i64| {
+        if i % 4 == 0 { 0 } else { len(format!("l{i}")) }
+    };
+    let round = |i: i64| -> i64 {
+        let a = parse(i).map_or_else(len, |v| v * 2);
+        let b = parse(i).map_or(1, |v| v * 2);
+        let c = text(i);
+        let c2 = 2 * text(i);
+        let d = label(i);
+        let d2 = label(i);
+        let e = if i % 5 == 0 {
+            2
+        } else if i as f64 / 2.0 > 2.0 {
+            1
+        } else {
+            0
+        };
+        let f = if i % 6 == 0 { 3 } else { 1 };
+        let g = match parse(i) {
+            Ok(v) if v > 3 => 1,
+            Ok(_) => 2,
+            Err(_) => 3,
+        };
+        let g2 = match i % 3 {
+            0 => 200,
+            1 => 100,
+            _ => i % 10,
+        };
+        let h = parse(i).unwrap_or(50);
+        let k = if i % 2 == 0 {
+            7
+        } else {
+            match parse(i) {
+                Err(e) => len(e),
+                Ok(v) if v > 5 => 3,
+                Ok(v) => v,
+            }
+        };
+        let j = label(i);
+        a + b + c + c2 + d + d2 + e + f + g + g2 + h + k + j
+    };
+    let expected = |n: i64| (0..n).map(round).sum::<i64>();
+    let (small, pages_small) = run_and_measure(&wasm, "rounds", 200);
+    let (large, pages_large) = run_and_measure(&wasm, "rounds", 20_000);
+    assert_eq!((small, large), (expected(200), expected(20_000)));
+    assert_eq!(pages_small, pages_large);
+}
+
 // ------------------------------------------- Option and string patterns
 
 #[test]

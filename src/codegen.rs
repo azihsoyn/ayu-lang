@@ -3392,15 +3392,25 @@ impl Ctx<'_> {
         s.end().end();
     }
 
-    /// Bumps the global send count and wakes any `select` sleeping on it.
+    /// Bumps the global send count and wakes any `select` sleeping on it,
+    /// if there is one: a send in a program with no `select` asleep only
+    /// reads [`SELECT_SLEEPERS`], and writes nothing that every other
+    /// thread's sends would wait for.
+    ///
+    /// No wake is lost. The sender has put its value in the channel
+    /// before it reads the sleepers; a `select` counts itself, reads the
+    /// send count and then looks at its channels again before it sleeps on
+    /// that count. The loads and stores are sequentially consistent, so
+    /// either the `select` finds the value, or the sender finds the
+    /// `select` counted, and bumps the count after the `select` read it.
     fn wake_selects(&self, s: &mut InstructionSink<'_>) {
+        self.if_sleepers(s, &|s| {
+            s.i32_const(SELECT_SLEEPERS as i32);
+        });
         s.i32_const(0)
             .i32_const(1)
             .i32_atomic_rmw_add(mem(SEND_COUNT, 2))
             .drop();
-        self.if_sleepers(s, &|s| {
-            s.i32_const(SELECT_SLEEPERS as i32);
-        });
         s.i32_const(0).i32_const(-1);
         emit_notify(s, self.sched, SEND_COUNT);
         s.drop();
@@ -5664,7 +5674,16 @@ impl Ctx<'_> {
                 }
                 emit_yield(s, self.sched);
                 // Try the arms in order; with none ready, run `else` or sleep
-                // until the next send anywhere and try again.
+                // until the next send anywhere and try again. Which arm it
+                // is goes in `seen` on the way out, and `chosen` says until
+                // then whether this `select` is counted as a sleeper
+                // (`COUNTED`): it counts itself after the first round, and
+                // goes round once more before it sleeps, as a send bumps the
+                // count only for a `select` it finds counted (see
+                // [`Ctx::wake_selects`]).
+                const UNCOUNTED: i32 = -2;
+                const COUNTED: i32 = -3;
+                s.i32_const(UNCOUNTED).local_set(chosen);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 s.i32_const(0)
                     .i32_atomic_load(mem(SEND_COUNT, 2))
@@ -5687,7 +5706,7 @@ impl Ctx<'_> {
                             .i32_and();
                         s.if_(BlockType::Empty);
                         self.unlock(s, ch);
-                        s.i32_const(i as i32).local_set(chosen);
+                        s.i32_const(i as i32).local_set(seen);
                         s.br(2);
                         s.end();
                         self.unlock(s, ch);
@@ -5710,7 +5729,7 @@ impl Ctx<'_> {
                     self.bump_counter(s, ch, CHAN_HEAD, n);
                     self.unlock(s, ch);
                     self.notify(s, ch, CHAN_HEAD);
-                    s.i32_const(i as i32).local_set(chosen);
+                    s.i32_const(i as i32).local_set(seen);
                     s.br(2); // out of the `if`, the loop and its block
                     s.end();
                     self.unlock(s, ch);
@@ -5722,25 +5741,38 @@ impl Ctx<'_> {
                         s.i32_const(SEND_COUNT as i32);
                     });
                     s.if_(BlockType::Empty);
-                    s.i32_const(arms.len() as i32).local_set(chosen).br(2);
+                    s.i32_const(arms.len() as i32).local_set(seen).br(2);
                     s.end();
                 }
                 if default.is_some() {
-                    s.i32_const(-1).local_set(chosen).br(1);
+                    s.i32_const(-1).local_set(seen).br(1);
                 }
-                // Counted before the arms are tried again, by going round:
-                // a send after this one's look at the count wakes it.
                 let selects = |s: &mut InstructionSink<'_>| {
                     s.i32_const(SELECT_SLEEPERS as i32);
                 };
-                self.count_sleeper(s, &selects, 1);
+                // Under the deterministic scheduler nothing is counted, and
+                // every send bumps the count and wakes.
+                if self.sched.is_none() {
+                    s.local_get(chosen).i32_const(UNCOUNTED).i32_eq();
+                    s.if_(BlockType::Empty);
+                    self.count_sleeper(s, &selects, 1);
+                    s.i32_const(COUNTED).local_set(chosen);
+                    s.br(1);
+                    s.end();
+                }
                 s.i32_const(0).local_get(seen);
                 self.waits().timeout(s, true);
                 emit_wait(s, self.sched, SEND_COUNT, false, WaitFor::Select);
                 s.drop();
-                self.count_sleeper(s, &selects, -1);
                 s.br(0);
                 s.end().end();
+                if self.sched.is_none() {
+                    s.local_get(chosen).i32_const(COUNTED).i32_eq();
+                    s.if_(BlockType::Empty);
+                    self.count_sleeper(s, &selects, -1);
+                    s.end();
+                }
+                s.local_get(seen).local_set(chosen);
                 for a in arms {
                     s.local_get(self.local(a.tmps[0]));
                     self.drop_value(s, a.chan.ty);

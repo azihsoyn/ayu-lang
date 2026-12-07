@@ -5270,6 +5270,68 @@ fn select_receives_from_whichever_channel_is_ready() {
     assert_eq!(pages(20_000), small, "received values were not freed");
 }
 
+/// A send bumps the count a `select` sleeps on only when it finds one
+/// counted as asleep, and a `select` looks at its channels again after it
+/// counts itself. No wake is lost between the two: selects that keep
+/// falling asleep, each fed by two senders on other threads, take every
+/// value (a lost wake would leave one asleep, and the run would not end).
+#[test]
+fn a_select_falling_asleep_misses_no_send() {
+    let src = r#"
+fn sender(ch: Chan[Int], n: Int) with Spawn {
+  var i = 0
+  while i < n {
+    let _ = ch.send(1)
+    i = i + 1
+  }
+}
+
+fn taker(a: Chan[Int], b: Chan[Int], n: Int) -> Int with Spawn {
+  var sum = 0
+  var i = 0
+  while i < n {
+    sum = sum + select {
+      v = a.recv() => v
+      w = b.recv() => w
+    }
+    i = i + 1
+  }
+  sum
+}
+
+fn pair(n: Int, room: Int) -> Int with Spawn {
+  let a = chan(room)
+  let b = chan(room)
+  spawn sender(a, n)
+  spawn sender(b, n)
+  taker(a, b, 2 * n)
+}
+
+// Unbuffered channels and ones with room, so that both the senders and
+// the selects wait.
+pub fn race(pairs: Int, n: Int) -> Int with Spawn {
+  var tasks: List[Task[Int]] = Nil
+  var i = 0
+  while i < pairs {
+    tasks = Cons(spawn pair(n, i % 3), tasks)
+    i = i + 1
+  }
+  var total = 0
+  for t in tasks {
+    total = total + t.join().unwrap_or(-1000000)
+  }
+  total
+}
+"#;
+    let wasm = wasm(src);
+    for _ in 0..5 {
+        assert_eq!(
+            run(&wasm, "race", &[4, 5_000], false).unwrap().0,
+            Some(40_000)
+        );
+    }
+}
+
 #[test]
 fn select_deadlocks_and_errors() {
     let src = r#"

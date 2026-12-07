@@ -2277,7 +2277,10 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
     lets a quit channel come first). With `else`, a select that finds nothing ready runs
     `else` instead of waiting. Otherwise it sleeps until the next send on any channel
     (a global send counter it waits on) and tries again; deadlock reports say "waits in
-    a select". An arm `ch.closed() => ...` is ready once the channel is closed and
+    a select". A send moves that counter only when a select is asleep: the select
+    counts itself and looks at its channels once more before it sleeps, so a send either
+    is found or finds the select counted, and a program whose selects are not waiting
+    has no word of memory that all its sends write. An arm `ch.closed() => ...` is ready once the channel is closed and
     empty; a `recv` arm on such a channel never is. An arm `cancelled() => ...` is
     ready in a cancelled task when no other is (§8.2). Not yet: `send` arms and
     timeouts.

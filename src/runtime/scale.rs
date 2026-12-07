@@ -10,6 +10,7 @@
 
 use super::Host;
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use wasmtime::{Caller, Linker, Store};
 
 /// The fuel of a store with no limit: more than any run uses.

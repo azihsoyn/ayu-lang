@@ -10090,12 +10090,10 @@ fn readiness_check_decides_readyz(runtime: &str) {
     std::fs::write(&state, "fail").unwrap();
     let (status, body) = http_get(admin, "/readyz").unwrap();
     assert_eq!(status, 503);
-    // greent does not give Ayu the failed thread's site yet (SPEC §8.4).
-    let failed = match runtime {
-        "threads" => "not ready: the readiness check failed: assertion failed",
-        _ => "not ready: the readiness check failed: a check failed in ready",
-    };
-    assert!(body.starts_with(failed), "{body}");
+    assert!(
+        body.starts_with("not ready: the readiness check failed: assertion failed"),
+        "{body}"
+    );
     assert_eq!(http_get(port, "/"), Some((200, "hello\n".into())));
     // A check that hangs is not ready within the time limit; liveness is
     // not held up by it.
@@ -12912,5 +12910,64 @@ fn greent_runs_threaded_programs() {
     assert!(took < std::time::Duration::from_millis(1300), "{took:?}");
     let (ok, _, err) = run(&sleepy, &[("AYU_WORKERS", "none")]);
     assert!(!ok && err.contains("AYU_WORKERS"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A failure on greent is reported as on OS threads (SPEC §8.4): the site
+/// of a failed check in `main`, a task that stopped on a trap, which its
+/// `try_join` sees as `Err` while the run goes on, and a school that finds
+/// such a task when it spawns the next one.
+#[test]
+fn greent_reports_failures_as_threads_does() {
+    let dir = std::env::temp_dir().join(format!("ayu-greent-fail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |file: &std::path::Path, runtime: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(["run", file.to_str().unwrap()])
+            .env("AYU_RUNTIME", runtime)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let deep = "fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }\n\
+                fn ratio(a: Int, b: Int) -> Int = a / b\n\
+                fn nap(ms: Int) -> Int with Clock {\n  let _ = sleep_ms(ms)\n  ms\n}\n";
+    let programs = [
+        (
+            "assert",
+            "pub fn main() with Spawn {\n  let t = spawn ratio(7, 2)\n  assert_eq(t.join().unwrap_or(0), 4)\n}\n",
+            "assertion failed at 9:3 in 'main': left = 3, right = 4",
+        ),
+        (
+            "try_join",
+            "pub fn main() with Stdio, Spawn {\n  let t = spawn deep(100000000)\n  let u = spawn ratio(7, 0)\n  let v = spawn ratio(7, 2)\n  \
+             match t.try_join() {\n    Ok(_) => print(\"no\")\n    Err(m) => print(if m.starts_with(\"the task stopped on a Wasm trap\") { \"a trap\" } else { m })\n  }\n  \
+             match u.try_join() {\n    Ok(_) => print(\"no\")\n    Err(m) => print(m)\n  }\n  print(v.join().unwrap_or(0))\n}\n",
+            "",
+        ),
+        (
+            "join",
+            "pub fn main() -> Int with Spawn {\n  let t = spawn deep(100000000)\n  t.join().unwrap_or(0)\n}\n",
+            "a spawned task failed: runtime error: wasm trap: call stack exhausted",
+        ),
+        (
+            "school",
+            "pub fn main() with Stdio, Spawn, Clock {\n  spawn deep(100000000)\n  let _ = sleep_ms(300)\n  spawn nap(1)\n  print(\"not reached\")\n}\n",
+            "a spawned task failed: runtime error: wasm trap: call stack exhausted",
+        ),
+    ];
+    for (name, main, failure) in programs {
+        let file = dir.join(format!("{name}.ayu"));
+        std::fs::write(&file, format!("{deep}{main}")).unwrap();
+        let greent = run(&file, "greent");
+        let threads = run(&file, "threads");
+        assert_eq!(greent, threads, "{name}");
+        assert_eq!(greent.0, failure.is_empty(), "{name}: {greent:?}");
+        assert!(greent.2.contains(failure), "{name}: {greent:?}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -196,9 +196,6 @@ pub struct Host {
     /// Shared with the other threads of a run on greent.
     #[cfg(feature = "runner")]
     greent: Option<Arc<greent::Run>>,
-    /// Whether this thread has told the greent run its shared memory.
-    #[cfg(feature = "runner")]
-    memory_told: bool,
 }
 
 impl Host {

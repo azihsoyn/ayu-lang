@@ -19,7 +19,7 @@ default = ["runner"]
 # Running programs: `ayu run`, `test` and `replay`, with Wasmtime and Cranelift.
 # Without it the library only compiles, and builds for wasm32 (the site's
 # playground).
-runner = ["run", "greent-wasmtime/perf-map", "dep:cranelift-codegen"]
+runner = ["run", "greent-wasmtime/compiler", "greent-wasmtime/perf-map", "dep:cranelift-codegen"]
 # Running code compiled ahead of time: the host (`runtime`, `db`, `admin`,
 # ...) and Wasmtime. `ayu-runner` is built with this alone (SPEC §12.9):
 #   cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
@@ -44,11 +44,11 @@ wasmparser = "0.263.0"
 # everything else too, so the binary has one Wasmtime. greent is not
 # published, so it is pinned to a commit. The `runner` feature adds profiling
 # (perf maps).
-greent-wasmtime = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "684b9220f7826e2ac57bf38b700255825754538e", optional = true }
+greent-wasmtime = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "c4d34d291b24333b90b068252a1c62039fcc43a3", default-features = false, optional = true }
 # Not used directly: it gives Wasmtime's Cranelift both the x86-64 and the
 # arm64 backend, so that `ayu build --exe` compiles for a runner of the other
 # architecture. It is the one in greent's patched Wasmtime.
-cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "684b9220f7826e2ac57bf38b700255825754538e", optional = true, default-features = false, features = [
+cranelift-codegen = { git = "https://github.com/azihsoyn/greent-wasmtime", rev = "c4d34d291b24333b90b068252a1c62039fcc43a3", optional = true, default-features = false, features = [
     "x86",
     "arm64",
 ] }

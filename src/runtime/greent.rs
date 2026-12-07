@@ -14,13 +14,17 @@
 //! and replaying, `ayu why`, tracing and perf maps ([`fits`]), and code
 //! compiled ahead of time (executables).
 
-use super::failure::explain_trap;
+use super::failure::{explain_globals, explain_trap};
 use super::memory::read_shared_string;
-use super::{Data, Host, RunOptions, StopFlag, Value};
+use super::{Data, Host, MAX_FRAMES, RunOptions, StopFlag, Value};
 use anyhow::{Result, anyhow, bail};
 use greent_wasmtime::wasmtime;
-use greent_wasmtime::{Embedder, End, OnTrap, Options, Program, RunHandle};
+use greent_wasmtime::{
+    ConfigHook, Embedder, End, Globals, OnTrap, Options, Program, RunHandle, Trapped,
+};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 use wasmtime::{Caller, Linker, SharedMemory, Val, ValType};
 
 /// Whether `ayu run` runs modules with threads on greent: `AYU_RUNTIME`,
@@ -55,6 +59,8 @@ pub(super) fn fits(wasm: &[u8], options: &RunOptions) -> bool {
         && options.why.is_none()
         && options.path.is_none()
         && !options.virtual_time
+        && options.max_work.is_none()
+        && !options.skip_scales
         && super::uses_threads(wasm)
         && !imports_any(
             wasm,
@@ -81,14 +87,18 @@ fn imports_any(wasm: &[u8], modules: &[&str]) -> bool {
 #[derive(Default)]
 pub(super) struct Run {
     echo: bool,
+    /// The module, for the sites of failed checks.
+    wasm: Vec<u8>,
     /// What every thread printed, in order.
     output: Mutex<Vec<Value>>,
-    /// The first failure of a spawned task, which ends the run.
+    /// The first failure of a spawned task that ends the run.
     failure: Mutex<Option<String>>,
+    /// Why each task that stopped on a trap did, for a `join` of the first,
+    /// which fails with [`crate::codegen::TRAP_SITE`].
+    traps: Mutex<Vec<String>>,
     /// The run, once greent has set it up: for the readiness check.
     handle: OnceLock<RunHandle>,
-    /// The run's shared memory, once a thread has called the host (greent
-    /// gives it to host functions, not to the embedder).
+    /// The run's shared memory, from the same moment.
     memory: OnceLock<SharedMemory>,
 }
 
@@ -102,10 +112,11 @@ impl Run {
         out.push(v);
     }
 
-    fn found_memory(&self, memory: &SharedMemory) {
-        if self.memory.set(memory.clone()).is_ok() {
-            // The end of a shutdown's grace period cancels its tasks.
-            super::shutdown::keep_memory(memory);
+    /// Why a thread of this run failed, from its instance's globals.
+    fn explain(&self, globals: &Globals, e: &wasmtime::Error) -> String {
+        match self.memory.get() {
+            Some(memory) => explain_globals(&self.wasm, globals, memory, e),
+            None => explain_trap(e),
         }
     }
 }
@@ -118,14 +129,6 @@ impl std::fmt::Debug for Run {
 
 impl Data for greent_wasmtime::Host {
     fn host(&mut self) -> &mut Host {
-        // The first call of each thread tells the run its memory.
-        if !self.thread::<Host>().memory_told {
-            let host = self.thread::<Host>();
-            host.memory_told = true;
-            if let Some(run) = host.greent.clone() {
-                run.found_memory(self.memory());
-            }
-        }
         self.thread::<Host>()
     }
 
@@ -133,8 +136,7 @@ impl Data for greent_wasmtime::Host {
         caller: &mut Caller<'_, Self>,
         f: impl FnOnce() -> R + Send + 'static,
     ) -> wasmtime::Result<R> {
-        // Ayu's own pool, not greent's `blocking` (see `pool`).
-        greent_wasmtime::block_on(caller, pool::run(f))
+        greent_wasmtime::blocking(caller, f)
     }
 
     fn sleep(caller: &mut Caller<'_, Self>, d: std::time::Duration) -> wasmtime::Result<()> {
@@ -175,13 +177,17 @@ impl Embedder for Ayu {
     }
 
     fn started(&self, run: &RunHandle) {
+        let memory = run.memory();
+        // The end of a shutdown's grace period cancels its tasks.
+        super::shutdown::keep_memory(&memory);
+        let _ = self.run.memory.set(memory);
         let _ = self.run.handle.set(*run);
         if self.ready {
             super::ready::register_greent(self.run.clone());
         }
     }
 
-    fn spawn(&self, parent: &mut Host, tid: i32) -> Option<Host> {
+    fn spawn(&self, parent: &mut Host, tid: i32, _task: i32) -> Option<Host> {
         // Named by its place in the spawn tree, as on OS threads.
         parent.spawned += 1;
         let name = format!("{}.{}", parent.thread(), parent.spawned);
@@ -195,19 +201,25 @@ impl Embedder for Ayu {
         })
     }
 
-    fn thread_trapped(
-        &self,
-        _thread: &mut Host,
-        memory: &SharedMemory,
-        error: &wasmtime::Error,
-    ) -> OnTrap {
-        self.run.found_memory(memory);
+    fn thread_trapped(&self, _thread: &mut Host, trap: &Trapped<'_>) -> OnTrap {
         // A failure of Ayu code is caught by `wasi_thread_start` and reaches
-        // `join`; this is a trap of the Wasm code itself (or of a host
-        // function). On OS threads it fails the task, for `join` to see;
-        // greent does not say which task the thread ran, so it ends the run,
-        // as wasi-threads specifies.
-        let msg = explain_trap(error);
+        // `join`; this is a trap of the Wasm code itself, or a host
+        // function's error. A trap of the module's own code fails the task
+        // (the thread's start argument), as a broken contract would: it
+        // reaches `join`, `try_join` and the school, and the run goes on, as
+        // on OS threads. A host function's error ends the run.
+        let msg = self.run.explain(trap.globals, trap.error);
+        let is_trap = trap.error.downcast_ref::<wasmtime::Trap>().is_some();
+        if is_trap
+            && let Some(handle) = self.run.handle.get()
+            && super::threads::fail_task(trap.memory, trap.start_arg, |addr| {
+                // greent parks the waiters itself.
+                handle.notify(addr, u32::MAX);
+            })
+        {
+            self.run.traps.lock().unwrap().push(msg);
+            return OnTrap::Continue;
+        }
         self.run
             .failure
             .lock()
@@ -239,21 +251,19 @@ pub(super) fn run(
     // Ayu keeps compiled code itself (`super::cache`); greent's cache would
     // be Wasmtime's, in a directory of its own.
     greent.cache = false;
-    // No compaction of parked threads' stacks: a green thread waiting in
-    // `block_on` (a socket, a database, `sleep`) keeps a waiter of greent's
-    // stop signal in a list, on its stack, and a stack copied out and back
-    // loses what other threads wrote to it meanwhile, which corrupts the
-    // list (greent at this commit).
-    greent.compact = None;
-    // Preemption by epoch checks in the code, not by a signal, unless
-    // GREENT_ASYNC_PREEMPTION asks for it: a signal that lands at the wrong
-    // moment finds no instance (Wasmtime's `InstanceId::from_u32` fails its
-    // assertion in a debug build; greent at this commit).
-    if std::env::var_os("GREENT_ASYNC_PREEMPTION").is_none() {
-        greent.async_preemption = false;
-    }
-    let program =
-        crate::phase("wasm compile", || Program::new(&greent, wasm)).map_err(|e| anyhow!("{e}"))?;
+    // A failure's call path as long as on OS threads (`engine_config`).
+    greent.configure = Some(ConfigHook(Arc::new(|c| {
+        c.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
+    })));
+    // greent makes each green thread's instance itself, so in a debug run
+    // the switch is on from the start in every one, not set after.
+    let wasm = if options.debug {
+        debug_on(wasm)
+    } else {
+        wasm.to_vec()
+    };
+    let program = crate::phase("wasm compile", || Program::new(&greent, &wasm))
+        .map_err(|e| anyhow!("{e}"))?;
     let ty = match program.module().get_export(name) {
         Some(wasmtime::ExternType::Func(ty)) => ty,
         _ => bail!("no exported function named '{name}' (did you mark it `pub`?)"),
@@ -276,6 +286,7 @@ pub(super) fn run(
         .collect();
     let run = Arc::new(Run {
         echo: options.echo,
+        wasm,
         ..Run::default()
     });
     let ready = super::ready::take_permission()
@@ -300,8 +311,10 @@ pub(super) fn run(
         super::ready::unregister();
     }
     // `main` has returned: the tasks still running are stopped, as when a
-    // Go program's `main` returns.
+    // Go program's `main` returns. They end at once; a host call that runs
+    // on a thread of its own finishes there, unwaited.
     outcome.run.stop();
+    outcome.run.wait_for_threads(Duration::from_secs(1));
     let mut host = outcome.main;
     // The main task has ended: a transaction it left open rolls back.
     crate::db::end_task(host.task.0);
@@ -312,7 +325,7 @@ pub(super) fn run(
     let message = match (outcome.end, failure) {
         (_, Some(message)) => Some(message),
         (End::Returned, None) => None,
-        (End::Trap(e), None) => Some(explain_main(&e)),
+        (End::Trap(e), None) => Some(explain_main(&run, &outcome.trap_globals, &e)),
         (End::Exit(code), None) => Some(format!("a thread exited with status {code}")),
         (End::Stopped, None) => Some("the run was stopped".to_string()),
     };
@@ -327,18 +340,20 @@ pub(super) fn run(
     Ok((result, host))
 }
 
-/// Why the main thread failed. A failed check (a contract, an assertion,
-/// or a task's, which `join` throws again) is an `ayu.fail` exception that
-/// leaves its site in the thread's globals; greent does not let Ayu read
-/// them once the thread has failed, so the site is not named here.
-fn explain_main(e: &wasmtime::Error) -> String {
-    if e.is::<wasmtime::ThrownException>() {
-        return format!(
-            "a check failed{} (greent does not say which yet; AYU_RUNTIME=threads names it)",
-            super::failure::call_path(e)
-        );
+/// Why the main thread (or a readiness check) failed: a failed check (a
+/// contract, an assertion, or a task's, which `join` throws again) left its
+/// site in the thread's globals; a task that stopped on a trap says why.
+fn explain_main(run: &Run, globals: &Globals, e: &wasmtime::Error) -> String {
+    let site = globals
+        .iter()
+        .find(|(n, _)| n == "ayu_fail")
+        .and_then(|(_, v)| v.i32());
+    if site == Some(crate::codegen::TRAP_SITE)
+        && let Some(msg) = run.traps.lock().unwrap().first()
+    {
+        return format!("a spawned task failed: {msg}");
     }
-    explain_trap(e)
+    run.explain(globals, e)
 }
 
 /// Calls the program's readiness check in a green thread of its own, as
@@ -355,12 +370,13 @@ pub(super) fn call_ready_check(run: &Arc<Run>) -> Option<Result<(), String>> {
         ..Host::default()
     };
     let task = ready.task.0;
-    let (result, _) = handle.call_aside(ready, crate::codegen::READY_EXPORT, &[]);
+    let aside = handle.call_aside(ready, crate::codegen::READY_EXPORT, &[]);
     let outcome = (|| {
-        let r = match result {
+        let r = match aside.result {
             Ok(r) => r.first().and_then(|v| v.i32()).unwrap_or(0),
             Err(e) => {
-                return Err(format!("the readiness check failed: {}", explain_main(&e)));
+                let why = explain_main(run, &aside.trap_globals, &e);
+                return Err(format!("the readiness check failed: {why}"));
             }
         };
         let Some(memory) = run.memory.get() else {
@@ -397,117 +413,50 @@ pub(super) fn call_ready_check(run: &Arc<Run>) -> Option<Result<(), String>> {
     Some(outcome)
 }
 
-/// A pool of OS threads for the host calls that wait: a green thread that
-/// makes one is parked until its call returns, and its worker runs others.
-///
-/// greent has `blocking` for this, but its pool (greent-wasi's, at the commit
-/// Ayu pins) can leave a call queued behind one that waits long: it wakes an
-/// idle thread for each call while that thread still counts as idle, so two
-/// calls in a row may both go to it. A server's `accept` then held up a
-/// connection's `read` until its deadline passed. This pool starts a thread
-/// whenever the calls queued outnumber the threads idle. (Asked of greent;
-/// to go once its pool does the same.)
-mod pool {
-    use std::collections::VecDeque;
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::sync::{Arc, Condvar, Mutex, OnceLock};
-    use std::task::{Context, Poll, Waker};
-    use std::time::Duration;
-
-    /// A thread without work for this long ends.
-    const IDLE: Duration = Duration::from_secs(10);
-
-    type Job = Box<dyn FnOnce() + Send>;
-
-    #[derive(Default)]
-    struct State {
-        queue: VecDeque<Job>,
-        idle: usize,
-    }
-
-    #[derive(Default)]
-    struct Pool {
-        state: Mutex<State>,
-        work: Condvar,
-    }
-
-    fn pool() -> &'static Pool {
-        static POOL: OnceLock<Pool> = OnceLock::new();
-        POOL.get_or_init(Pool::default)
-    }
-
-    fn submit(job: Job) {
-        let pool = pool();
-        let mut state = pool.state.lock().unwrap();
-        state.queue.push_back(job);
-        if state.queue.len() > state.idle {
-            drop(state);
-            std::thread::Builder::new()
-                .name("ayu-blocking".into())
-                .spawn(work)
-                .expect("a thread for a blocking call");
-        } else {
-            pool.work.notify_one();
+/// `wasm` with its debug switch (`ayu_debug`, SPEC §12.12) on from the
+/// start: the global's initial `i32.const 0` becomes `i32.const 1`, of the
+/// same length. A module without the switch comes back as it is.
+fn debug_on(wasm: &[u8]) -> Vec<u8> {
+    use wasmparser::{ExternalKind, Payload, TypeRef};
+    let mut out = wasm.to_vec();
+    let mut imported = 0;
+    let mut index = None;
+    let mut section = None;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm).flatten() {
+        match payload {
+            Payload::ImportSection(r) => {
+                imported += r
+                    .into_imports()
+                    .flatten()
+                    .filter(|i| matches!(i.ty, TypeRef::Global(_)))
+                    .count() as u32;
+            }
+            Payload::GlobalSection(r) => section = Some(r),
+            Payload::ExportSection(r) => {
+                index = r
+                    .into_iter()
+                    .flatten()
+                    .find(|e| {
+                        e.name == crate::codegen::DEBUG_EXPORT && e.kind == ExternalKind::Global
+                    })
+                    .map(|e| e.index);
+            }
+            _ => {}
         }
     }
-
-    fn work() {
-        let pool = pool();
-        let mut state = pool.state.lock().unwrap();
-        loop {
-            if let Some(job) = state.queue.pop_front() {
-                drop(state);
-                job();
-                state = pool.state.lock().unwrap();
-                continue;
-            }
-            state.idle += 1;
-            let (next, waited) = pool.work.wait_timeout(state, IDLE).unwrap();
-            state = next;
-            state.idle -= 1;
-            if waited.timed_out() && state.queue.is_empty() {
-                return;
-            }
-        }
+    let (Some(index), Some(section)) = (index, section) else {
+        return out;
+    };
+    let Some(Ok((at, _))) = index
+        .checked_sub(imported)
+        .and_then(|i| section.into_iter_with_offsets().nth(i as usize))
+    else {
+        return out;
+    };
+    let at = at as usize;
+    // The global: its type (a mutable i32), then `i32.const 0; end`.
+    if out.get(at..at + 5) == Some(&[0x7f, 0x01, 0x41, 0x00, 0x0b][..]) {
+        out[at + 3] = 0x01;
     }
-
-    /// The result of `f`, run on the pool, once it is there.
-    pub(super) fn run<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'static) -> Done<R> {
-        let slot = Arc::new(Mutex::new(Slot {
-            value: None,
-            waker: None,
-        }));
-        let filled = slot.clone();
-        submit(Box::new(move || {
-            let value = f();
-            let mut slot = filled.lock().unwrap();
-            slot.value = Some(value);
-            if let Some(waker) = slot.waker.take() {
-                waker.wake();
-            }
-        }));
-        Done(slot)
-    }
-
-    struct Slot<R> {
-        value: Option<R>,
-        waker: Option<Waker>,
-    }
-
-    pub(super) struct Done<R>(Arc<Mutex<Slot<R>>>);
-
-    impl<R> Future for Done<R> {
-        type Output = R;
-        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<R> {
-            let mut slot = self.0.lock().unwrap();
-            match slot.value.take() {
-                Some(value) => Poll::Ready(value),
-                None => {
-                    slot.waker = Some(cx.waker().clone());
-                    Poll::Pending
-                }
-            }
-        }
-    }
+    out
 }

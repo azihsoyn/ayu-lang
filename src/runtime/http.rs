@@ -54,6 +54,29 @@ const RESERVED: &[&str] = &[
     "expect",
 ];
 
+/// Headers that RFC 9110 (and RFC 6265 for `Cookie`, W3C Trace Context for
+/// `traceparent`) give one value: a request that has one twice, from the
+/// client's headers, its secret headers and the request's own together, is
+/// refused, since servers and proxies differ on which of the two they read.
+const SINGLE: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "content-type",
+    "content-location",
+    "user-agent",
+    "traceparent",
+    "date",
+    "from",
+    "referer",
+    "origin",
+    "max-forwards",
+    "range",
+    "if-range",
+    "if-modified-since",
+    "if-unmodified-since",
+];
+
 /// Headers whose values are never recorded, whoever set them.
 const SENSITIVE: &[&str] = &["authorization", "proxy-authorization", "cookie"];
 
@@ -595,6 +618,19 @@ impl Call {
                 )));
             }
         }
+        for (i, h) in headers.iter().enumerate() {
+            let name = h.name.to_ascii_lowercase();
+            if SINGLE.contains(&name.as_str())
+                && headers[..i]
+                    .iter()
+                    .any(|o| o.name.eq_ignore_ascii_case(&name))
+            {
+                return Err(invalid(format!(
+                    "the header {} is given twice, and HTTP gives it one value",
+                    h.name
+                )));
+            }
+        }
         Ok(Call {
             method,
             url,
@@ -818,7 +854,11 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
                 || (s[0] == 0x2001 && s[1] == 0x0db8)
+                // NAT64: 64:ff9b::/96 (RFC 6052) and the local-use
+                // 64:ff9b:1::/48 (RFC 8215), both inside 64:ff9b::/32.
                 || (s[0] == 0x0064 && s[1] == 0xff9b)
+                // Teredo, 2001::/32, which carries an IPv4 address inside.
+                || (s[0] == 0x2001 && s[1] == 0x0000)
                 || s[0] == 0x2002
                 || (s[0] == 0 && s[1] == 0 && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0))
         }
@@ -1357,7 +1397,14 @@ mod tests {
     #[test]
     fn public_addresses() {
         let public = |s: &str| is_public(s.parse().unwrap());
-        for p in ["8.8.8.8", "1.1.1.1", "2606:4700::1111"] {
+        for p in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "2606:4700::1111",
+            // Next to the ranges refused below, and public.
+            "2001:1::1",
+            "64:ff9a::1",
+        ] {
             assert!(public(p), "{p}");
         }
         for p in [
@@ -1377,6 +1424,14 @@ mod tests {
             "::ffff:127.0.0.1",
             "::ffff:10.0.0.1",
             "2001:db8::1",
+            // Ranges that carry an IPv4 address inside: 6to4, NAT64 (the
+            // well-known prefix and local use), and Teredo.
+            "2002:7f00:1::1",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::a00:1",
+            "64:ff9b:1:ffff::1",
+            "2001::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
         ] {
             assert!(!public(p), "{p}");
         }

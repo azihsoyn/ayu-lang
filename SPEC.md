@@ -6464,6 +6464,16 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   - A header the client writes itself: `Host`, `Content-Length`, `Transfer-Encoding`,
     `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Upgrade` and
     `Expect`. A request says its body's length as the body has it, and only one way.
+  - A header that HTTP gives one value, twice: `Authorization`, `Proxy-Authorization`,
+    `Cookie` (RFC 6265), `Content-Type`, `Content-Location`, `User-Agent`,
+    `traceparent` (W3C Trace Context), `Date`, `From`, `Referer`, `Origin`,
+    `Max-Forwards`, `Range`, `If-Range`, `If-Modified-Since` and
+    `If-Unmodified-Since`, counted over the request's headers and the client's secret
+    headers together, whatever their letters' case. So `bearer(t).basic_auth(u, p)`, a
+    `secret_header("Authorization", ...)` given twice, and `bearer(t)` with a request
+    that has its own `Authorization` are each refused: servers and proxies differ on
+    which of two they read, the same two readings the response side refuses. Other
+    headers (`Accept`, say) may be given more than once, as lists.
 - **What is sent**: the request line with the URL's path and query, `Host`,
   `User-Agent: ayu` unless the request has one, the request's headers in order, the
   client's secret headers, `traceparent` in a traced run (below), `Content-Length` when
@@ -6515,7 +6525,12 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   `Cookie` however they were set, are left out of recordings (`***`), never in an error
   or a span, and not sent on to another host by a redirect. A header set with
   `with_header(name, token.expose())` works too, and `.expose()` is the place a review
-  looks for. What the server answers is recorded as it came (below).
+  looks for. What the server answers is recorded as it came (below). Until TLS is
+  built (below), a secret header travels in the clear: anyone on the network's path
+  can read the token, and `public_only()` with `bearer` over the internet is no
+  exception. The client does not refuse to send one; it is said here so that a token
+  worth protecting is sent only where the path is trusted, or behind a proxy that adds
+  TLS.
 - **Calling what a user names (SSRF).** By default the client connects wherever the URL
   says, this machine and private networks included: a service calls its neighbours,
   its sidecar and its database's admin port by such addresses. A URL that comes from a
@@ -6525,8 +6540,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   where clouds keep instance metadata, and fe80::/10), shared (100.64.0.0/10), this
   network (0.0.0.0/8, ::), multicast, broadcast, reserved (240.0.0.0/4), the
   documentation and benchmarking ranges, these written as IPv4-mapped IPv6 addresses,
-  and all of 6to4 (2002::/16) and NAT64 (64:ff9b::/96), which carry an IPv4 address
-  inside. It is checked on each address the name resolves to, before connecting, and
+  and all of 6to4 (2002::/16), NAT64 (64:ff9b::/96, and 64:ff9b:1::/48 for local use,
+  RFC 8215) and Teredo (2001::/32), which carry an IPv4 address inside. It is checked on each address the name resolves to, before connecting, and
   again at every redirect, so a name that resolves to an inner address (DNS rebinding)
   is refused too. Not checked: the port, the path, and which public host it is; a
   program that allows only some hosts checks the URL's host itself.
@@ -6561,7 +6576,9 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
 - **On greent** (§8.4) a call waits on greent's blocking pool, as `accept`, `read`,
   `write` and `Db` do: its green thread alone waits.
 - **TLS.** An `https://` URL is `Unsupported("TLS is not supported yet: ...")` until TLS
-  is built, with rustls in the host (§16). Then certificates are verified by default,
+  is built, with rustls in the host (§16). Until then everything a call sends is in the
+  clear, its secret headers (`bearer`, `basic_auth`) included: anyone on the path can
+  read the token, with `public_only()` too. Then certificates are verified by default,
   turning that off takes a name that says it is dangerous, and a redirect from `https`
   to `http` is refused.
 - **Built on two builtins** (§6.2): `http_send(request)`, which sends a request encoded

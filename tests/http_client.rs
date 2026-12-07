@@ -820,3 +820,93 @@ fn a_close_without_a_response_is_io() {
         );
     }
 }
+
+/// A header that HTTP gives one value is sent once: given twice, over the
+/// client's secret headers and the request's own, the request is refused,
+/// so no server or proxy can read the other one. A list header (`Accept`)
+/// may be given twice.
+#[test]
+fn a_single_header_given_twice_is_not_sent() {
+    let server = Server::new(|_| reply("200 OK", &[], "sent"));
+    let url = server.url("/");
+    let out = run(&program(&[
+        // bearer, then basic_auth: two Authorization lines.
+        format!(
+            "http.client().bearer(Secret.new(\"t\")).basic_auth(\"u\", Secret.new(\"p\")).get(\"{url}\")"
+        ),
+        // The same secret header twice.
+        format!(
+            "http.client().secret_header(\"Authorization\", Secret.new(\"a\")).secret_header(\"Authorization\", Secret.new(\"b\")).get(\"{url}\")"
+        ),
+        // bearer, and a request with its own Authorization, in other letters.
+        format!(
+            "http.client().bearer(Secret.new(\"t\")).send(http.request(\"GET\", \"{url}\").with_header(\"authorization\", \"Basic x\"))"
+        ),
+        // Content-Type twice: with_json, then with_header.
+        format!(
+            "http.client().send(http.request(\"POST\", \"{url}\").with_json(1).with_header(\"Content-Type\", \"text/plain\"))"
+        ),
+        format!(
+            "http.client().send(http.request(\"GET\", \"{url}\").with_header(\"traceparent\", \"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01\").with_header(\"Traceparent\", \"00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203332-01\"))"
+        ),
+        format!(
+            "http.client().send(http.request(\"GET\", \"{url}\").with_header(\"User-Agent\", \"a\").with_header(\"User-Agent\", \"b\"))"
+        ),
+        format!(
+            "http.client().secret_header(\"Cookie\", Secret.new(\"a=1\")).send(http.request(\"GET\", \"{url}\").with_header(\"Cookie\", \"b=2\"))"
+        ),
+        format!(
+            "http.client().secret_header(\"Proxy-Authorization\", Secret.new(\"a\")).secret_header(\"proxy-authorization\", Secret.new(\"b\")).get(\"{url}\")"
+        ),
+        // A list may be given twice.
+        format!(
+            "http.client().send(http.request(\"GET\", \"{url}\").with_header(\"Accept\", \"text/plain\").with_header(\"Accept\", \"text/html\"))"
+        ),
+    ]));
+    let names = [
+        "Authorization",
+        "Authorization",
+        "Authorization",
+        "Content-Type",
+        "Traceparent",
+        "User-Agent",
+        "Cookie",
+        "proxy-authorization",
+    ];
+    for (line, name) in out.iter().zip(names) {
+        assert!(
+            line.starts_with("error: the request is not one the client sends: ")
+                && line.ends_with(&format!(
+                    "the header {name} is given twice, and HTTP gives it one value"
+                )),
+            "{line}"
+        );
+        // Neither value is in the error.
+        for v in ["Bearer", "Basic", "b=2", "a=1", "text/plain"] {
+            assert!(!line.contains(v), "{line}");
+        }
+    }
+    assert_eq!(out[8], "200 sent", "{out:?}");
+    let sent = server.requests();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("Accept: text/plain\r\nAccept: text/html\r\n"));
+}
+
+/// `bearer` with an empty token sends `Authorization: Bearer `, which ends
+/// in a space: refused, not sent as a credential that is none.
+#[test]
+fn an_empty_bearer_token_is_not_sent() {
+    let server = Server::new(|_| reply("200 OK", &[], "sent"));
+    let out = run(&program(&[format!(
+        "http.client().bearer(Secret.new(\"\")).get(\"{}\")",
+        server.url("/")
+    )]));
+    assert_eq!(
+        out,
+        [
+            "error: the request is not one the client sends: the value of the header \
+             Authorization begins or ends with a space"
+        ],
+    );
+    assert!(server.requests().is_empty());
+}

@@ -1269,7 +1269,9 @@ impl Client {
 
   // A header every request has, whose value is a secret: left out of
   // recordings, never in an error, and not sent on to another host by a
-  // redirect.
+  // redirect. Until TLS, it crosses the network in the clear, as all of a
+  // call does. A header HTTP gives one value (`Authorization`, say) is
+  // given once: set twice, here or in the request, the call is `Invalid`.
   pub fn secret_header(self, name: String, value: Secret[String]) -> Client =
     Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets.append((name, value)) }
 

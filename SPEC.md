@@ -2288,7 +2288,10 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   expression of type `Task` (a call or a `join` that hands one over). Any other function,
   one that only computes, is the same code in a program with threads as in one without.
 - **Failures in threaded modules** throw the Wasm exception `ayu.fail` instead of trapping,
-  because wasi-threads ends the whole program when any thread traps.
+  because wasi-threads ends the whole program when any thread traps. A failed check
+  calls one function of the module with its site, `ayu.fail`, which holds the module's
+  only `throw`: a function with a `throw` of its own ran several times slower under
+  Wasmtime, even when the check never failed.
   `wasi_thread_start` catches it and stores the site and values in the task, and `join`
   or the school's end throws it again in the parent. `try_join` marks it as handled
   instead (task state 3) and finds its text in a table of the sites' texts, which the

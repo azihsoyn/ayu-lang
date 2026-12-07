@@ -28,7 +28,7 @@ pub fn main() with Net, Env, Stdio {
   match client().get(url) {
     Ok(res) => {
       // A status is an answer, not an error: a 404 is printed like a 200.
-      print("${res.status} ${res.header_value("Content-Type").unwrap_or("(no Content-Type)")}")
+      print("${res.status} ${res.header("Content-Type").unwrap_or("(no Content-Type)")}")
       print(res.text().unwrap_or("(${res.body.len()} bytes that are not text)"))
     }
     Err(e) => eprint("cannot GET it: ${e}")

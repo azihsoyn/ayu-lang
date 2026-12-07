@@ -254,8 +254,10 @@ pub(super) fn run(
     // be Wasmtime's, in a directory of its own.
     greent.cache = false;
     // A failure's call path as long as on OS threads (`engine_config`).
+    // And the same settings for the program's own code (`own_code`).
     greent.configure = Some(ConfigHook(Arc::new(|c| {
         c.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
+        super::own_code(c);
     })));
     // greent makes each green thread's instance itself, so in a debug run
     // the switch is on from the start in every one, not set after.

@@ -2344,6 +2344,14 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   compiles, where `ayu build --exe` compiles for either architecture and an executable's
   mode is chosen when it starts. Wasmtime is greent's patched one in every case, so the
   binary has one Wasmtime.
+- **Spectre hardening.** On both runtimes, code the compiler made from the program's own
+  source is compiled without Cranelift's Spectre hardening of memory accesses
+  (`enable_heap_access_spectre_mitigation`). That hardening keeps one part of a process
+  from reading another part's memory through speculation; here the program is the whole
+  process, as a Go or Rust binary is, so there is nothing for it to guard, and it costs
+  about 9% on code that copies bytes (a bounds check before every `memory.copy` and
+  `memory.fill`). Wasm built by someone else, plugins (§10.7), runs in an engine of its
+  own that keeps it.
 - Tracing follows tasks (§12.7): every thread records its own spans, and a task's first
   span is a child of the span that spawned it.
 
@@ -3292,7 +3300,8 @@ canary = { share = 5, promote_after_ms = 3600000 }   # optional: start each one 
    - Plugins get a wasmtime `Engine` of their own, configured with fuel
      (`Config::consume_fuel`) and epoch interruption (`Config::epoch_interruption`).
      Fuel instruments all code an engine compiles, so the program's own code, in its
-     own engine, pays nothing for it. Values cross through the host's Rust code, which
+     own engine, pays nothing for it. The plugins' engine keeps Cranelift's Spectre
+     hardening, which the program's own engine leaves out (§8.4). Values cross through the host's Rust code, which
      reads one memory and writes the other, so the two engines share nothing.
    - Each instance has its own `Store`, memory and limits; a store is used by one thread
      at a time (calls take it by `&mut`).

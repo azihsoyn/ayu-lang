@@ -518,6 +518,7 @@ pub type HostCall = Box<dyn Fn(&[Val]) -> Option<Val> + Send + Sync>;
 pub fn engine_config(threaded: bool) -> Config {
     let mut config = Config::new();
     config.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
+    own_code(&mut config);
     if threaded {
         // Shared memory is a tier 2 feature in Wasmtime, so it is opt-in.
         config.wasm_threads(true).shared_memory(true);
@@ -525,6 +526,23 @@ pub fn engine_config(threaded: bool) -> Config {
         config.epoch_interruption(true);
     }
     config
+}
+
+/// Settings for code the Ayu compiler made from the program's own source, as
+/// opposed to Wasm from elsewhere (SPEC §8.4).
+///
+/// Cranelift's Spectre hardening of memory accesses is off: it guards one
+/// part of a process against code in another part, but here the program is
+/// the whole process, as a Go or Rust binary is, and the hardening costs
+/// about 9% on code that copies bytes (a bounds check before every
+/// `memory.copy` and `memory.fill`). Plugins (SPEC §10.7), which run Wasm
+/// someone else built, must get an engine of their own that keeps it.
+pub(crate) fn own_code(config: &mut Config) {
+    // SAFETY: the flag is a boolean Cranelift setting that Wasmtime checks
+    // when compiling, and changing it changes no Wasm semantics.
+    unsafe {
+        config.cranelift_flag_set("enable_heap_access_spectre_mitigation", "false");
+    }
 }
 
 /// Compiles `wasm` ahead of time for `target` (a target triple, such as

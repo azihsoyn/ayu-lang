@@ -43,6 +43,52 @@ pub struct Report {
     /// because the program does not say every statement they can be.
     pub checked: usize,
     pub skipped: usize,
+    /// Where the calls that were not checked are.
+    pub skipped_at: Vec<Span>,
+}
+
+/// Why a call is not checked.
+pub const SKIPPED: &str =
+    "what the statement is depends on the run: it is made in a loop, by db.join or with db.ident";
+
+/// What `ayu check --db --json` adds to the report, with the comma before
+/// it: `,"db":{"checked":2,"skipped":[...],"problems":[...]}`, or
+/// `,"db_error":"..."` when the database was not reached. A place is a
+/// file, a line and a column, as the report's other places are.
+pub fn json(report: &Result<Report, String>, files: &[std::path::PathBuf]) -> String {
+    use crate::json::quote;
+    let report = match report {
+        Ok(report) => report,
+        Err(why) => return format!(",\"db_error\":{}", quote(why)),
+    };
+    let at = |span: Span| {
+        let file = files
+            .get(span.file as usize)
+            .map(|f| f.display().to_string())
+            .unwrap_or_default();
+        format!(
+            "\"file\":{},\"line\":{},\"col\":{}",
+            quote(&file),
+            span.line,
+            span.col
+        )
+    };
+    let problems: Vec<String> = report
+        .findings
+        .iter()
+        .map(|f| format!("{{{},\"message\":{}}}", at(f.span), quote(&f.message)))
+        .collect();
+    let skipped: Vec<String> = report
+        .skipped_at
+        .iter()
+        .map(|s| format!("{{{},\"why\":{}}}", at(*s), quote(SKIPPED)))
+        .collect();
+    format!(
+        ",\"db\":{{\"checked\":{},\"skipped\":[{}],\"problems\":[{}]}}",
+        report.checked,
+        skipped.join(","),
+        problems.join(",")
+    )
 }
 
 /// Checks the statements of `prog` against the database at `url`. `ast` is
@@ -82,6 +128,7 @@ pub fn check(prog: &TProgram, ast: &Program, url: &str) -> Result<Report, String
             // where its parts are chosen as the program runs.
             let Some(alts) = cx.sqls(fi, q, &HashMap::new(), 0) else {
                 report.skipped += 1;
+                report.skipped_at.push(q.span);
                 return;
             };
             // A generic function is checked once for each of its instances.

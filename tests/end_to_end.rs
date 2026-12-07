@@ -11106,7 +11106,57 @@ fn check_db_compares_statements_with_the_database() {
         ) && err.contains("4 problem(s)"),
         "{err}"
     );
-    // Without a database to reach, it says so, and not the URL.
+    // With `--json` the same is a member of the report, `db`: each problem
+    // and each call that was not checked with its file, line and column.
+    let (ok, out, err) = ayu_cli(&["check", file.to_str().unwrap(), "--db", &url, "--json"]);
+    assert!(!ok && err.is_empty(), "{out}{err}");
+    let name = file.to_str().unwrap();
+    assert!(
+        out.starts_with(&format!(
+            "{{\"file\":\"{name}\",\"ok\":true,\"holes\":[],\"db\":{{\"checked\":9,\"skipped\":[{{\"file\":\"{name}\",\"line\":"
+        )) && out.ends_with("}]}}\n"),
+        "{out}"
+    );
+    assert_eq!(
+        out.matches("\"why\":\"what the statement is depends on the run")
+            .count(),
+        2,
+        "{out}"
+    );
+    assert_eq!(out.matches("\"message\":").count(), 4, "{out}");
+    assert!(
+        out.contains(&format!("{{\"file\":\"{name}\",\"line\":"))
+            && out.contains("\"message\":\"column \\\"nope\\\" of relation \\\"ayu_check_db\\\" does not exist, in `update ayu_check_db set plan = $1, nope = $2 where id = $3`\"}"),
+        "{out}"
+    );
+    // A program whose statements fit: no problem, and exit 0.
+    let (ok, out, _) = ayu_cli(&[
+        "check",
+        dir.join("fits.ayu").to_str().unwrap(),
+        "--json",
+        "--db",
+        &url,
+    ]);
+    assert!(
+        ok && out.contains("\"checked\":8,") && out.contains("\"problems\":[]}}"),
+        "{out}"
+    );
+    // Without a database to reach, it says so, and not the URL: `db_error`
+    // in the report.
+    let (ok, out, err) = ayu_cli(&[
+        "check",
+        dir.join("fits.ayu").to_str().unwrap(),
+        "--db",
+        "postgres://ayu:hunter2@127.0.0.1:1/none",
+        "--json",
+    ]);
+    assert!(
+        !ok && err.is_empty()
+            && out.contains("\"ok\":true")
+            && out.contains("\"db_error\":\"the database was not reached")
+            && !out.contains("hunter2"),
+        "{out}{err}"
+    );
     let (ok, _, err) = ayu_cli(&[
         "check",
         dir.join("fits.ayu").to_str().unwrap(),

@@ -390,9 +390,6 @@ fn real_main() -> Result<()> {
                     _ => inputs.push(a),
                 }
             }
-            if db.is_some() && json {
-                bail!("--db does not go with --json yet\n{USAGE}");
-            }
             let [input] = inputs[..] else {
                 bail!("{USAGE}")
             };
@@ -407,19 +404,34 @@ fn real_main() -> Result<()> {
                     (Ok(program), true) => Some(ayu::verify::coverage(program)),
                     _ => None,
                 };
+                // What the database says of the statements (`--db`): a
+                // member of the same report.
+                let asked = match (&result, &db) {
+                    (Ok(program), Some(url)) => Some(db_report(program, input, url.as_deref())),
+                    _ => None,
+                };
+                let more = asked
+                    .as_ref()
+                    .map(|report| ayu::dbcheck::json(report, &files))
+                    .unwrap_or_default();
                 print!(
                     "{}",
-                    ayu::holes::json_with_coverage(
+                    ayu::holes::json_with_more(
                         input,
                         &result,
                         goals.as_ref(),
-                        covered.as_ref()
+                        covered.as_ref(),
+                        &more
                     )
                 );
                 let failed = match &goals {
                     Some(Ok(goals)) => goals
                         .iter()
                         .any(|g| matches!(g.outcome, ayu::verify::Outcome::Refuted(_))),
+                    Some(Err(_)) => true,
+                    None => false,
+                } || match &asked {
+                    Some(Ok(report)) => !report.findings.is_empty(),
                     Some(Err(_)) => true,
                     None => false,
                 };
@@ -444,19 +456,8 @@ fn real_main() -> Result<()> {
                 report_coverage(&files, &covered);
             }
             if let Some(url) = db {
-                let url = match url {
-                    Some(url) => url,
-                    None => std::env::var("DATABASE_URL").map_err(|_| {
-                        anyhow::anyhow!(
-                            "--db needs a database: give its URL after --db, or set DATABASE_URL"
-                        )
-                    })?,
-                };
-                let mut again = Vec::new();
-                let ast = ayu::package::load(Path::new(input), &mut again)
-                    .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&again, &e)))?;
-                let report = ayu::dbcheck::check(&program, &ast, &url)
-                    .map_err(|e| anyhow::anyhow!("--db: the database was not reached: {e}"))?;
+                let report = db_report(&program, input, url.as_deref())
+                    .map_err(|e| anyhow::anyhow!("--db: {e}"))?;
                 for f in &report.findings {
                     let e = ayu::error::CompileError::new(f.span, f.message.as_str());
                     eprintln!("error: {}", ayu::package::describe(&files, &e));
@@ -466,9 +467,7 @@ fn real_main() -> Result<()> {
                     report.checked,
                     match report.skipped {
                         0 => String::new(),
-                        n => format!(
-                            ", {n} not checked (what the statement is depends on the run: it is made in a loop, by db.join or with db.ident)"
-                        ),
+                        n => format!(", {n} not checked ({})", ayu::dbcheck::SKIPPED),
                     }
                 );
                 if !report.findings.is_empty() {
@@ -1490,6 +1489,26 @@ fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<V
 /// The .ayu files at `path`: the file itself, or those in the directory and
 /// below it, leaving out hidden directories and `target`.
 /// Prints each contract goal and what became of it; returns how many might fail.
+/// What the database at `url` (or at `DATABASE_URL`) says of the statements
+/// of `program`, which is the file or the directory `input`
+/// (`ayu check --db`). An `Err` is why it was not asked.
+fn db_report(
+    program: &ayu::typeck::TProgram,
+    input: &str,
+    url: Option<&str>,
+) -> Result<ayu::dbcheck::Report, String> {
+    let url = match url {
+        Some(url) => url.to_string(),
+        None => std::env::var("DATABASE_URL").map_err(|_| {
+            "it needs a database: give its URL after --db, or set DATABASE_URL".to_string()
+        })?,
+    };
+    let mut files = Vec::new();
+    let ast = ayu::package::load(Path::new(input), &mut files)
+        .map_err(|e| ayu::package::describe(&files, &e))?;
+    ayu::dbcheck::check(program, &ast, &url)
+        .map_err(|e| format!("the database was not reached: {e}"))
+}
 fn report_goals(files: &[PathBuf], goals: &[ayu::verify::Goal]) -> usize {
     use ayu::verify::Outcome;
     let mut failed = 0;

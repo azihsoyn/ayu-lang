@@ -86,6 +86,19 @@ pub fn json_with_coverage(
     goals: Option<&Result<Vec<crate::verify::Goal>, String>>,
     coverage: Option<&Result<Vec<crate::verify::Coverage>, String>>,
 ) -> String {
+    json_with_more(path, result, goals, coverage, "")
+}
+
+/// [`json_with_coverage`], and `more`: members of the report that another
+/// check made, as JSON that starts with a comma (`,"db":{...}`), or "".
+/// They are in the report of a program that compiles.
+pub fn json_with_more(
+    path: &str,
+    result: &Result<TProgram, CompileError>,
+    goals: Option<&Result<Vec<crate::verify::Goal>, String>>,
+    coverage: Option<&Result<Vec<crate::verify::Coverage>, String>>,
+    more: &str,
+) -> String {
     match result {
         Err(e) => format!(
             "{{\"file\":{},\"ok\":false,\"error\":{{\"line\":{},\"col\":{},\"message\":{}}}}}\n",
@@ -137,7 +150,7 @@ pub fn json_with_coverage(
                 }
             };
             format!(
-                "{{\"file\":{},\"ok\":true,\"holes\":[{}]{verify}{coverage}}}\n",
+                "{{\"file\":{},\"ok\":true,\"holes\":[{}]{verify}{coverage}{more}}}\n",
                 quote(path),
                 holes.join(",")
             )

@@ -3465,6 +3465,13 @@ Commands that report problems give them as JSON with `--json`. The shapes so far
 - `check --json`: one object, `{"file", "ok", "error"}` when the program does not compile
   (`error` has `line`, `col` and `message`), or `{"file", "ok": true, "holes"}` with each
   typed hole (§7.3), and `verified` and `goals` with `--verify` (§7.1).
+- `check --json --db` adds `db` to that object (§13.6): `{"checked", "skipped",
+  "problems"}`, where `checked` is how many statements were prepared, each of
+  `problems` has `file`, `line`, `col` and `message`, and each of `skipped` (a call
+  whose statement depends on the run) has `file`, `line`, `col` and `why`. When the
+  database is not reached it is `db_error` instead, a text without the URL. It exits 1
+  for a problem and for `db_error`; `ok` says that the program compiles, as without
+  `--db`.
 - `lint --json`: `{"diagnostics": [...]}`, each with a stable `code` (`L0001`), its
   `rule`, `severity`, `file`, `line`, `col`, `message` and `fixes`, each fix a message and
   a list of text edits (§12.3).
@@ -5410,6 +5417,10 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   error: app.ayu:40:20: parameter $2 is `uuid` in the database, and its hole gives an Int
   app.ayu: 16 statement(s) checked against the database, 3 not checked (...)
   ```
+
+  With `--json` the same is the `db` member of the report of `check --json` (§12): the
+  problems and the calls that were not checked, each with its file, line and column,
+  for a tool or an agent to read.
 
   - **The statement**: SQL that does not parse, a table or a column that is not there,
     an operator that does not take those types. The message is the database's.

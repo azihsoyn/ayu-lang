@@ -784,7 +784,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // The types of the blocks that hold such a body where it returns
     // without a cell: no parameters, and the tag and one or two fields.
     let mut ub_blocks = [0; 3];
-    if unboxed.iter().any(|u| *u) {
+    // What a channel's `send` and `recv` give goes without a cell too.
+    let chan_ub = threaded && rc.is_some() && !options.why;
+    if chan_ub || unboxed.iter().any(|u| *u) {
         for (slots, ty) in ub_blocks.iter_mut().enumerate() {
             let mut results = vec![ValType::I32];
             results.resize(1 + slots, ValType::I64);
@@ -834,6 +836,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         why: None,
         unboxed: &unboxed,
         ub_blocks,
+        chan_ub,
+        ub_at: std::ptr::null(),
         inline_ret: None,
         ret_unboxed: false,
         ub: 0,
@@ -3152,6 +3156,12 @@ struct Ctx<'a> {
     ret_unboxed: bool,
     /// The types of blocks that give a tag and 0, 1 or 2 fields.
     ub_blocks: [u32; 3],
+    /// Whether a `send` or a `recv` whose `Result` is taken apart at once
+    /// gives it without a cell, as a function does.
+    chan_ub: bool,
+    /// The `send` or `recv` being emitted that way (see
+    /// [`Ctx::unboxed_value`]), if this is one.
+    ub_at: *const TExpr,
     /// Inside the body of such a function expanded in place: the depth of
     /// the block that takes what it returns.
     inline_ret: Option<u32>,
@@ -5494,7 +5504,7 @@ impl Ctx<'_> {
                 }
                 emit_yield(s, self.sched);
                 // The result; inside it, the block a cancelled send leaves.
-                s.block(BlockType::Result(ValType::I32));
+                s.block(self.chan_block(e));
                 s.block(BlockType::Empty);
                 s.block(BlockType::Empty).loop_(BlockType::Empty);
                 self.lock(s, ch);
@@ -5611,10 +5621,10 @@ impl Ctx<'_> {
                 s.end().end();
                 self.count_sleeper(s, &handoffs, -1);
                 s.end();
-                self.wrap_ok(s, e.ty, None, cancel);
+                self.chan_ok(s, e, None, cancel);
                 s.br(1);
                 s.end();
-                self.expr(s, &cancel.err);
+                self.chan_err(s, e, cancel);
                 s.end();
                 s.local_get(ch);
                 self.drop_value(s, chan.ty);
@@ -5635,7 +5645,7 @@ impl Ctx<'_> {
                 s.local_set(ch);
                 emit_yield(s, self.sched);
                 // The result; inside it, the block a cancelled receive leaves.
-                s.block(BlockType::Result(ValType::I32));
+                s.block(self.chan_block(e));
                 s.block(BlockType::Empty);
                 self.receive(
                     s,
@@ -5653,10 +5663,10 @@ impl Ctx<'_> {
                         s.br(3);
                     },
                 );
-                self.wrap_ok(s, e.ty, Some(tmps[1]), cancel);
+                self.chan_ok(s, e, Some(tmps[1]), cancel);
                 s.br(1);
                 s.end();
-                self.expr(s, &cancel.err);
+                self.chan_err(s, e, cancel);
                 s.end();
                 s.local_get(ch);
                 self.drop_value(s, chan.ty);
@@ -6445,7 +6455,76 @@ impl Ctx<'_> {
 
     /// Whether `e` calls a function that returns without the cell.
     fn unboxed_callee(&self, e: &TExpr) -> bool {
-        matches!(&e.kind, TExprKind::Call(Callee::Func(g), _) if self.unboxed[*g])
+        match &e.kind {
+            TExprKind::Call(Callee::Func(g), _) => self.unboxed[*g],
+            TExprKind::Send { .. } | TExprKind::Recv { .. } => {
+                self.chan_ub
+                    && unboxed_variants(self.types, self.adts, self.provenance, e.ty).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// Emits `e`, which [`Ctx::unboxed_callee`] accepts, leaving its tag
+    /// and its fields: a call, or a `send` or a `recv`, whose `Ok` is then
+    /// never in memory.
+    fn unboxed_value(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::Call(callee, args) => self.call(s, e, *callee, args),
+            _ => Ctx {
+                ub_at: e as *const TExpr,
+                ..*self
+            }
+            .expr(s, e),
+        }
+    }
+
+    /// The type of the block that holds a `send` or a `recv` `e`: its
+    /// `Result`, as a cell or as its tag and fields.
+    fn chan_block(&self, e: &TExpr) -> BlockType {
+        if !std::ptr::eq(self.ub_at, e) {
+            return BlockType::Result(ValType::I32);
+        }
+        let slots = self.variants(e.ty).iter().map(Vec::len).max().unwrap_or(0);
+        BlockType::FunctionType(self.ub_blocks[slots])
+    }
+
+    /// `Ok` of a `send` or a `recv` `e`, with the value in local `value`
+    /// (of the type checker's numbering), if it has one: a cell, or tag 0
+    /// and the value.
+    fn chan_ok(
+        &self,
+        s: &mut InstructionSink<'_>,
+        e: &TExpr,
+        value: Option<u32>,
+        cancel: &Cancellable,
+    ) {
+        if !std::ptr::eq(self.ub_at, e) {
+            return self.wrap_ok(s, e.ty, value, cancel);
+        }
+        let variants = self.variants(e.ty);
+        let slots = variants.iter().map(Vec::len).max().unwrap_or(0);
+        s.i32_const(0);
+        for k in 0..slots {
+            match (k, value, variants[0].first()) {
+                (0, Some(v), Some(ty)) if self.vt(*ty).is_some() => {
+                    s.local_get(self.local(v));
+                    self.widen(s, *ty);
+                }
+                _ => {
+                    s.i64_const(0);
+                }
+            }
+        }
+    }
+
+    /// The `Err` of a cancelled `send` or `recv` `e`: as it is made, or
+    /// taken out of its cell.
+    fn chan_err(&self, s: &mut InstructionSink<'_>, e: &TExpr, cancel: &Cancellable) {
+        self.expr(s, &cancel.err);
+        if std::ptr::eq(self.ub_at, e) {
+            self.unbox(s, e.ty);
+        }
     }
 
     /// The fields of each variant of `ty`, which is returned without the cell.
@@ -6640,9 +6719,7 @@ impl Ctx<'_> {
                             }
                         }
                     }
-                    TExprKind::Call(callee, args) if self.unboxed_callee(e) => {
-                        self.call(s, e, *callee, args)
-                    }
+                    _ if self.unboxed_callee(e) => self.unboxed_value(s, e),
                     _ => {
                         self.expr(s, e);
                         self.unbox(s, self.ret);
@@ -6735,10 +6812,7 @@ impl Ctx<'_> {
         arms: &[TArm],
         body: &dyn Fn(&Ctx<'_>, &mut InstructionSink<'_>, &TExpr),
     ) {
-        let TExprKind::Call(callee, args) = &call.kind else {
-            unreachable!("a call")
-        };
-        self.call(s, call, *callee, args);
+        self.unboxed_value(s, call);
         let variants = self.variants(call.ty);
         let slots = variants.iter().map(Vec::len).max().unwrap_or(0);
         for k in (0..slots).rev() {

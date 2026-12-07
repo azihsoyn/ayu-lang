@@ -5270,6 +5270,86 @@ fn select_receives_from_whichever_channel_is_ready() {
     assert_eq!(pages(20_000), small, "received values were not freed");
 }
 
+/// What `send` and `recv` give is taken apart without a cell when a `?` or
+/// a `match` follows at once, and is a cell when it is kept: the values are
+/// the same either way, whatever their type, and they are freed.
+#[test]
+fn what_a_send_or_a_receive_gives_is_the_same_however_it_is_taken() {
+    let src = r#"
+fn texts(ch: Chan[String], n: Int) -> Result[(), String] with Spawn {
+  var i = 0
+  while i < n {
+    ch.send("text ${i}")?
+    i = i + 1
+  }
+  Ok(())
+}
+
+// The last thing a function does: passed on as it is.
+fn next(ch: Chan[String]) -> Result[String, String] with Spawn = ch.recv()
+
+fn lengths(n: Int) -> Result[Int, String] with Spawn {
+  let ch: Chan[String] = chan(2)
+  let t = spawn texts(ch, n)
+  var total = 0
+  var i = 0
+  while i < n {
+    // `?`, a `match`, a kept value, and through a function, in turn.
+    if i % 4 == 0 {
+      total = total + ch.recv()?.len()
+    } else if i % 4 == 1 {
+      total = total + match ch.recv() {
+        Ok(text) => text.len()
+        Err(_) => -1000
+      }
+    } else if i % 4 == 2 {
+      let kept = ch.recv()
+      total = total + kept.unwrap_or("").len()
+    } else {
+      total = total + next(ch)?.len()
+    }
+    i = i + 1
+  }
+  t.join()??
+  Ok(total)
+}
+
+pub fn strings(n: Int) -> Int with Spawn = lengths(n).unwrap_or(-1)
+
+fn halves(ch: Chan[Float], done: Chan[()]) -> Result[(), String] with Spawn {
+  ch.send(0.5)?
+  ch.send(1.25)?
+  done.send(())
+}
+
+pub fn floats() -> Int with Spawn {
+  let ch: Chan[Float] = chan(0)
+  let done: Chan[()] = chan(0)
+  spawn halves(ch, done)
+  let a = match ch.recv() {
+    Ok(x) => x
+    Err(_) => -1.0
+  }
+  let b = ch.recv().unwrap_or(-1.0)
+  let ended = match done.recv() {
+    Ok(_) => 1
+    Err(_) => 0
+  }
+  ((a + b) * 100.0).to_int() + ended
+}
+"#;
+    let wasm = wasm(src);
+    let digits = |i: i64| i.to_string().len() as i64;
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "strings", &[n], false).unwrap();
+        assert_eq!(result, Some((0..n).map(|i| 5 + digits(i)).sum()));
+        host.memory_pages
+    };
+    let small = pages(100);
+    assert_eq!(pages(20_000), small, "what was received was not freed");
+    assert_eq!(run(&wasm, "floats", &[], false).unwrap().0, Some(176));
+}
+
 /// A send bumps the count a `select` sleeps on only when it finds one
 /// counted as asleep, and a `select` looks at its channels again after it
 /// counts itself. No wake is lost between the two: selects that keep

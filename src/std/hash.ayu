@@ -183,7 +183,10 @@ fn words(digits: String) -> Array[Int] {
 fn twice(x: Int) -> Int = x.bit_or(x.shift_left(32))
 
 // The blocks of 64 bytes of `src` from `from` to `to`, taken into `state`.
-// A word is 32 bits in an `Int`: a sum is cut to them with `mask`.
+// A word is 32 bits in an `Int`: a sum is cut to them with `mask`. The sums
+// are `wrapping_add`, which does not check: each word is below 2^32, so no
+// sum of them goes over what an `Int` holds, and the check is a branch for
+// every sum.
 fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> Array[Int] {
   let mask = 4294967295
   var s = state
@@ -203,7 +206,7 @@ fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> A
       let yy = twice(y)
       let s0 = xx.shift_right(7).bit_xor(xx.shift_right(18)).bit_xor(x.shift_right(3)).bit_and(mask)
       let s1 = yy.shift_right(17).bit_xor(yy.shift_right(19)).bit_xor(y.shift_right(10)).bit_and(mask)
-      w = w.set(t, (w.at(t - 16) + s0 + w.at(t - 7) + s1).bit_and(mask))
+      w = w.set(t, w.at(t - 16).wrapping_add(s0).wrapping_add(w.at(t - 7)).wrapping_add(s1).bit_and(mask))
       t = t + 1
     }
     var a = s.at(0)
@@ -220,17 +223,17 @@ fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> A
       let aa = twice(a)
       let s1 = ee.shift_right(6).bit_xor(ee.shift_right(11)).bit_xor(ee.shift_right(25)).bit_and(mask)
       let ch = g.bit_xor(e.bit_and(f.bit_xor(g)))
-      let t1 = h + s1 + ch + k.at(t) + w.at(t)
+      let t1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(k.at(t)).wrapping_add(w.at(t))
       let s0 = aa.shift_right(2).bit_xor(aa.shift_right(13)).bit_xor(aa.shift_right(22)).bit_and(mask)
       let maj = a.bit_and(b).bit_or(c.bit_and(a.bit_or(b)))
       h = g
       g = f
       f = e
-      e = (d + t1).bit_and(mask)
+      e = d.wrapping_add(t1).bit_and(mask)
       d = c
       c = b
       b = a
-      a = (t1 + s0 + maj).bit_and(mask)
+      a = t1.wrapping_add(s0).wrapping_add(maj).bit_and(mask)
       t = t + 1
     }
     s = s.set(0, (s.at(0) + a).bit_and(mask)).set(1, (s.at(1) + b).bit_and(mask)).set(2, (s.at(2) + c).bit_and(mask)).set(3, (s.at(3) + d).bit_and(mask))

@@ -40,11 +40,11 @@ ayu run x/openapi/main.ayu -- endpoints.json "Todos" 1.0.0 > openapi.json
 ## map
 
 ```sh
-ayu run x/map/main.ayu -- services/web services/todos services/billing > map.mmd
+ayu run x/map/main.ayu -- services/web/ayu.toml services/todos/ayu.toml services/billing/ayu.toml > map.mmd
 ```
 
-Each argument is the directory of one service's project, the one that holds its
-`ayu.toml`:
+Each argument is the `ayu.toml` of one service's project (or its directory, which is read
+as the `ayu.toml` in it). A service is a project of its own, as `[net]` is a project's:
 
 ```text
 services/
@@ -56,7 +56,7 @@ services/
 listens and connects is the `[net]` of its `ayu.toml` (the list the host holds it to), so
 there is nothing to build first. `todos@10.0.0.7` says the host the others reach it by,
 when that is not its name. [map/example.mmd](map/example.mmd) is what it writes for
-[map/example/web](map/example/web/ayu.toml) and `examples/api@127.0.0.1`:
+[map/example/web/ayu.toml](map/example/web/ayu.toml) and `examples/api/ayu.toml@127.0.0.1`:
 
 ```mermaid
 flowchart LR

@@ -112,7 +112,7 @@ jobs:
           done
           cargo run --quiet --locked -- endpoints examples/api/main.ayu > /tmp/endpoints.json
           cargo run --quiet --locked -- run x/openapi/main.ayu -- /tmp/endpoints.json Todos 1.0.0 | diff - x/openapi/example.json
-          cargo run --quiet --locked -- run x/map/main.ayu -- x/map/example/web examples/api@127.0.0.1 | diff - x/map/example.mmd
+          cargo run --quiet --locked -- run x/map/main.ayu -- x/map/example/web/ayu.toml examples/api/ayu.toml@127.0.0.1 | diff - x/map/example.mmd
       - name: Run the tour's lessons (tour)
         # The lessons are the site's tour. Each must run, pass its tests and be
         # formatted, so a change to the language cannot leave one out of date.

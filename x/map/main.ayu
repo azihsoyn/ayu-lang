@@ -1,17 +1,17 @@
 // A map of services, as a Mermaid flowchart, from the `ayu.toml` of each of
 // them.
 //
-//   ayu run x/map/main.ayu -- services/web services/todos services/billing > map.mmd
+//   ayu run x/map/main.ayu -- services/web/ayu.toml services/todos/ayu.toml services/billing/ayu.toml > map.mmd
 //
-// Each argument is the directory of one service's project, the one that
-// holds its `ayu.toml`:
+// Each argument is the `ayu.toml` of one service's project (or its
+// directory, which is read as the `ayu.toml` in it):
 //
 //   services/
 //     web/      ayu.toml  main.ayu
 //     todos/    ayu.toml  main.ayu
 //     billing/  ayu.toml  main.ayu
 //
-// A service is a project's directory. Its name is its package's, and where
+// A service is a project. Its name is its package's, and where
 // it listens and connects is its `[net]` (SPEC §12.5), the list the host
 // holds it to. `todos@10.0.0.7` says the host the others reach it by, when
 // that is not its name.
@@ -66,7 +66,7 @@ struct Service {
 pub fn main() with Env, Fs, Stdio {
   let given = args()
   if given == Nil {
-    print("usage: ayu run x/map/main.ayu -- <a service's directory, with its ayu.toml>[@<host>] ...")
+    print("usage: ayu run x/map/main.ayu -- <a service's ayu.toml>[@<host>] ...")
     return
   }
   var services: List[Service] = Nil
@@ -82,14 +82,14 @@ pub fn main() with Env, Fs, Stdio {
   print(chart(services.reverse()))
 }
 
-// The service an argument names: a project's directory, or one and `@` and
-// the host the others reach it by.
+// The service an argument names: a project's `ayu.toml` (or its directory),
+// or one and `@` and the host the others reach it by.
 fn service(arg: String) -> Result[Service, String] with Fs {
-  let (dir, said) = match arg.split("@") {
-    Cons(dir, Cons(host, Nil)) => (dir, Some(host))
+  let (path, said) = match arg.split("@") {
+    Cons(path, Cons(host, Nil)) => (path, Some(host))
     _ => (arg, None)
   }
-  let project = read_project(read_file(dir + "/ayu.toml")?)?
+  let project = read_project(read_file(toml_of(path))?)?
   let name = project.package.name
   let host = said.unwrap_or(name)
   if host == "" {
@@ -101,6 +101,9 @@ fn service(arg: String) -> Result[Service, String] with Fs {
   }
   Ok(Service { name: name, host: host, net: net })
 }
+
+// The `ayu.toml` a path names: itself, or the one in the directory it is.
+fn toml_of(path: String) -> String = if path.ends_with(".toml") { path } else { path + "/ayu.toml" }
 
 fn read_project(text: String) -> Result[Project, String] {
   let read: Result[Project, json.Error] = toml.read(text)
@@ -236,6 +239,8 @@ test "names and labels are written as Mermaid takes them" {
 }
 
 test "a service is read from its ayu.toml" {
+  assert_eq(toml_of("services/web/ayu.toml"), "services/web/ayu.toml")
+  assert_eq(toml_of("services/web"), "services/web/ayu.toml")
   let p = read_project("[package]\nname = \"todos\"\nversion = \"0.1.0\"\n\n[net]\nlisten = [\":8080\"]\n")
   assert_eq(p.map(fn(p: Project) -> String { p.package.name }), Ok("todos"))
   assert_eq(p.map(fn(p: Project) -> Bool { p.net.is_some() }), Ok(true))

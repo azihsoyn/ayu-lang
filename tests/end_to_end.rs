@@ -3436,8 +3436,16 @@ pub fn many(rounds: Int) -> Int with Spawn {
         assert_eq!(result, Some(rounds * (55 + 89 + 3)));
         host.memory_pages
     };
-    let small = pages(20);
-    assert_eq!(pages(2_000), small, "tasks or channels were not freed");
+    // A thread that has ended gives its cache of freed objects back a moment
+    // after its task is done, and a task that starts before then takes a new
+    // one: how much memory a run uses depends a little on how fast threads
+    // end, not on the rounds. A leak grows with them: 16 bytes a round, the
+    // smallest object, would be five pages here.
+    let (few, many) = (pages(20), pages(20_000));
+    assert!(
+        many <= few + 1,
+        "tasks or channels were not freed: {few} page(s) for 20 rounds, {many} for 20,000"
+    );
 }
 
 // ------------------------------------------- Option and string patterns

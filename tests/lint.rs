@@ -407,6 +407,35 @@ pub fn main() with Stdio {
     assert_eq!(found(&dir), []);
 }
 
+/// A `Secret` made of text that the program has in it.
+#[test]
+fn a_secret_written_in_the_program() {
+    let dir = project(
+        "secret-in-source",
+        "fn token() -> Secret[String] = Secret.new(\"s3cret\")\n\n\
+         fn key() -> Secret[Bytes] {\n  let text = \"k3y\"\n  Secret.new(text.to_bytes())\n}\n\n\
+         fn given(from: String) -> Secret[String] = Secret.new(from)\n\n\
+         fn none() -> Secret[String] = Secret.new(\"\")\n\n\
+         // Everyone has it.\n\
+         @allow(secret_in_source)\n\
+         fn public() -> Secret[String] = Secret.new(\"changeme\")\n\n\
+         pub fn main() with Stdio {\n  print(\"${token().expose()} ${key().expose().len()} ${given(\"x\").expose()} ${none().expose()} ${public().expose()}\")\n}\n\n\
+         test \"a test makes its own\" {\n  assert_eq(Secret.new(\"t\").expose(), \"t\")\n}\n",
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    let names: Vec<(usize, &str)> = findings
+        .iter()
+        .map(|f| (f.span.line, f.rule.name))
+        .collect();
+    assert_eq!(names, [(1, "secret_in_source"), (5, "secret_in_source")]);
+    assert!(
+        findings[0]
+            .message
+            .starts_with("a secret written in the program")
+    );
+}
+
 /// `std/hash`: a signature compared with `==`, through `bytes()` or
 /// `hex()`, and a key that is written as nothing.
 #[test]
@@ -422,6 +451,7 @@ fn a_signature_compared_with_eq_and_a_key_that_is_empty() {
          @allow(timing_compare)\n\
          fn agreed(key: Secret[Bytes], body: Bytes, sent: Bytes) -> Bool = hash.hmac_sha256(key, body).bytes() == sent\n\n\
          fn fine(key: Secret[Bytes], body: Bytes, sent: Bytes) -> Bool = hash.hmac_sha256(key, body).same(sent) && body == sent\n\n\
+         @allow(secret_in_source)\n\
          fn key() -> Secret[Bytes] = Secret.new(\"k\".to_bytes())\n\n\
          pub fn main() with Stdio {\n  let b = \"b\".to_bytes()\n  print(\"${bytes(key(), b, b)} ${hex(key(), b, \"s\")} ${kept(key(), b, b)} ${none(b).hex()} ${no_text(b).hex()} ${agreed(key(), b, b)} ${fine(key(), b, b)}\")\n}\n",
         None,

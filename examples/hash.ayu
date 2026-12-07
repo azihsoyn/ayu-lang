@@ -31,6 +31,9 @@ fn from_the_service(key: Secret[Bytes], body: String, signature: String) -> Bool
     None => false
   }
 
+// The key is the example's own: a program reads its key from its settings
+// (`std/config`), and `ayu lint` says so of one that is written here.
+@allow(secret_in_source)
 pub fn main() with Stdio {
   print(sha("abc"))
   let key = Secret.new("a key that is shared".to_bytes())

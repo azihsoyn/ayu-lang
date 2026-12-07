@@ -3786,6 +3786,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
   | L0011 | `timing-compare` | a signature compared with `==` or `!=` (`std/hash`, §13.6): the `bytes()` or `hex()` of an `Hmac`, written in the comparison or kept in a `let` first, where `mac.same(signature)` looks at every byte | |
   | L0012 | `empty-key` | a message signed with a key that is written as no bytes (`std/hash`, §13.6): `hash.hmac_sha256(Secret.new(Bytes.new()), ...)`, which anyone can sign as | |
+  | L0013 | `secret-in-source` | a `Secret` made of text that is written in the program (`Secret.new("s3cret")`, or its bytes), in place or through a `let`: whoever has the source, a build or the history has it. Not in a test, which makes its own; one that is no secret stays with `@allow(secret_in_source)` | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

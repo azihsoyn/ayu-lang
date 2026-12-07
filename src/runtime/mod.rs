@@ -424,6 +424,7 @@ fn define_externs<T: Data>(
         m.starts_with("ayu:")
             || m == "wasi"
             || m == "env"
+            || m == crate::codegen::WAKE_MODULE
             || m == crate::codegen::SCHED_MODULE
             || m == crate::codegen::REPLAY_MODULE
             || m == crate::codegen::TRACE_MODULE

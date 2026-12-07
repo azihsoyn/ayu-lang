@@ -102,6 +102,9 @@ pub fn report(program: &TProgram) -> String {
     if scales {
         out.push_str("  ayu:scale.scale_counting, scale_start, scale_stop  (assert_scales: the instructions a call runs, counted under `ayu test`)\n");
     }
+    if spawns {
+        out.push_str("\nruntime (not a capability; reaches only the program's own tasks):\n  greent.wake_all  (`cancel` wakes the tasks that wait, on a host that can; elsewhere it answers that it cannot)\n");
+    }
     out
 }
 

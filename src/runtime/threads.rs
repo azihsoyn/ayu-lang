@@ -222,8 +222,14 @@ impl Threads {
 }
 
 /// Links `wasi.thread-spawn`, in a module with threads: it starts the task
-/// at `arg` on a new OS thread.
+/// at `arg` on a new OS thread. And the import that would wake every
+/// thread, which says that this host cannot (-1), the same in a recording
+/// and its replay: the module's waits stay in slices.
 pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+    use crate::codegen::{WAKE_ALL, WAKE_MODULE};
+    linker
+        .func_wrap(WAKE_MODULE, WAKE_ALL, || -> i32 { -1 })
+        .map_err(|e| anyhow!("{e}"))?;
     linker
         .func_wrap(
             "wasi",

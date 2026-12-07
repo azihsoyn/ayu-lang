@@ -12925,6 +12925,41 @@ fn greent_runs_threaded_programs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// On greent a wait of the module has no timeout (SPEC §8.2), so a
+/// cancellation wakes every task it stops: the task, and those below it,
+/// in a `join`, a `recv`, a `send` and a `select`, whether they wait already
+/// or are about to. One that was not woken would wait for ever. On OS
+/// threads the same program ends by its waits' timeouts.
+#[test]
+fn a_cancellation_wakes_the_tasks_below_the_cancelled_one() {
+    let dir = std::env::temp_dir().join(format!("ayu-cancel-wakes-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("cancel_wakes.ayu");
+    let source = std::fs::read_to_string("tests/data/cancel_wakes.ayu").unwrap();
+    std::fs::write(
+        &file,
+        format!("{source}\npub fn main() -> Int with Spawn, Clock = cancelled_families(60)\n"),
+    )
+    .unwrap();
+    for (runtime, workers) in [("greent", "1"), ("greent", "4"), ("threads", "4")] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(["run", file.to_str().unwrap()])
+            .env("AYU_RUNTIME", runtime)
+            .env("AYU_WORKERS", workers)
+            .output()
+            .unwrap();
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(
+            out.status.success() && stdout.contains("=> 60"),
+            "{runtime}, {workers} worker(s): {stdout}{stderr}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A failure on greent is reported as on OS threads (SPEC §8.4): the site
 /// of a failed check in `main`, a task that stopped on a trap, which its
 /// `try_join` sees as `Err` while the run goes on, and a school that finds

@@ -24,7 +24,7 @@ fn in_pieces(text: String, size: Int) -> Result[List[List[String]], csv.Error] {
   var at = 0
   while at < data.len() {
     let to = if at + size < data.len() { at + size } else { data.len() }
-    let (next, whole) = r.feed(data.slice(at, to))?
+    let (next, whole) = r.feed(data.subbytes(at, to))?
     r = next
     for row in whole {
       rows = Cons(row, rows)

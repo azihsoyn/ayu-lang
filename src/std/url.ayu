@@ -83,7 +83,7 @@ impl Url {
   pub fn query_value(self, name: String) -> Option[String] {
     for pair in self.query.split("&") {
       let (key, value) = match pair.find("=") {
-        Some(i) => (pair.slice(0, i), pair.slice(i + 1, pair.len()))
+        Some(i) => (pair.substring(0, i), pair.substring(i + 1, pair.len()))
         None => (pair, "")
       }
       if pair != "" && decode(key, true) == Some(name) {
@@ -199,14 +199,14 @@ pub fn from(draft: Draft) -> Result[Url, Error] {
 // scheme, and a base brings its own).
 fn after_authority(piece: String, first: Bool) -> Bool = if first {
   match piece.find("://") {
-    Some(i) => piece.slice(i + 3, piece.len()).find("/").is_some()
+    Some(i) => piece.substring(i + 3, piece.len()).find("/").is_some()
     None => false
   }
 } else {
   piece.find("/").is_some()
 }
 
-fn without_last_slash(text: String) -> String = if text.ends_with("/") { text.slice(0, text.len() - 1) } else { text }
+fn without_last_slash(text: String) -> String = if text.ends_with("/") { text.substring(0, text.len() - 1) } else { text }
 
 // --------------------------------------------------------------- %XX
 
@@ -272,7 +272,7 @@ pub fn parse(text: String) -> Result[Url, Error] {
     }
   }
   let (scheme, rest) = match text.find("://") {
-    Some(i) => (text.slice(0, i), text.slice(i + 3, text.len()))
+    Some(i) => (text.substring(0, i), text.substring(i + 3, text.len()))
     None => return bad("the URL has no `scheme://`")
   }
   if !is_scheme(scheme) {
@@ -281,7 +281,7 @@ pub fn parse(text: String) -> Result[Url, Error] {
   let (before_fragment, fragment) = cut(rest, "#")
   let (before_query, query) = cut(before_fragment, "?")
   let (authority, path) = match before_query.find("/") {
-    Some(i) => (before_query.slice(0, i), before_query.slice(i, before_query.len()))
+    Some(i) => (before_query.substring(0, i), before_query.substring(i, before_query.len()))
     None => (before_query, "")
   }
   if authority.find("@").is_some() {
@@ -295,7 +295,7 @@ pub fn parse(text: String) -> Result[Url, Error] {
 }
 
 fn cut(text: String, at: String) -> (String, String) = match text.find(at) {
-  Some(i) => (text.slice(0, i), text.slice(i + 1, text.len()))
+  Some(i) => (text.substring(0, i), text.substring(i + 1, text.len()))
   None => (text, "")
 }
 
@@ -316,12 +316,12 @@ fn is_scheme(s: String) -> Bool {
 fn host_and_port(authority: String) -> Result[(String, Option[Int]), Error] {
   let (host, port_text) = if authority.starts_with("[") {
     match authority.find("]") {
-      Some(i) => (authority.slice(0, i + 1), authority.slice(i + 1, authority.len()))
+      Some(i) => (authority.substring(0, i + 1), authority.substring(i + 1, authority.len()))
       None => return bad("the URL's host begins with `[` and has no `]`")
     }
   } else {
     match authority.find(":") {
-      Some(i) => (authority.slice(0, i), authority.slice(i, authority.len()))
+      Some(i) => (authority.substring(0, i), authority.substring(i, authority.len()))
       None => (authority, "")
     }
   }
@@ -330,7 +330,7 @@ fn host_and_port(authority: String) -> Result[(String, Option[Int]), Error] {
   }
   let hb = host.to_bytes()
   if host.starts_with("[") {
-    if !ipv6(host.slice(1, host.len() - 1)) {
+    if !ipv6(host.substring(1, host.len() - 1)) {
       return bad("the URL's host in `[...]` is not an IPv6 address")
     }
   } else {
@@ -390,8 +390,8 @@ fn host_and_port(authority: String) -> Result[(String, Option[Int]), Error] {
 // machine.
 fn ipv6(text: String) -> Bool = match text.find("::") {
   Some(i) => {
-    let head = groups(text.slice(0, i), false)
-    let tail = groups(text.slice(i + 2, text.len()), true)
+    let head = groups(text.substring(0, i), false)
+    let tail = groups(text.substring(i + 2, text.len()), true)
     head >= 0 && tail >= 0 && head + tail <= 7
   }
   None => groups(text, true) == 8

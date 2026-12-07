@@ -6343,7 +6343,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 };
                 op(kind, all, Types::BOOL)
             }
-            "slice" => {
+            "substring" => {
                 let mut all = vec![obj];
                 all.extend(self.args(method, &[Types::INT, Types::INT], args, span)?);
                 op(StrOp::Slice, all, Types::STRING)

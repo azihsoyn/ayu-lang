@@ -5,7 +5,7 @@
 //
 // The source is read as bytes (`s.to_bytes()`): Ayu text is ASCII but for
 // what string and character literals and comments hold. Text is cut out of
-// the source with `slice`, or built in `Bytes` where escapes change it.
+// the source with `substring`, or built in `Bytes` where escapes change it.
 
 pub enum Tok {
   // `42`, `1_000`
@@ -280,7 +280,7 @@ fn unicode_escape(src: String, b: Bytes, i: Int, line: Int, col: Int) -> Result[
   if close == -1 {
     return fail(line, col, "unterminated \\u{...} escape")
   }
-  let n = hex(src.slice(i + 3, close))
+  let n = hex(src.substring(i + 3, close))
   if n == -1 || !scalar(n) {
     return fail(line, col, "\\u{...} needs 1 to 6 hex digits naming a Unicode scalar value")
   }
@@ -408,7 +408,7 @@ fn too_large(text: String) -> Bool {
   }
   // The exponent: one too large to be an Int is beyond any Float, or 0.
   let e = if i < n {
-    let rest = text.slice(i + 1, n)
+    let rest = text.substring(i + 1, n)
     match rest.to_int() {
       Some(x) => x,
       None => if rest.starts_with("-") { -1000 } else { 1000 },
@@ -551,7 +551,7 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
         while is_word(at(b, i)) {
           i = i + 1
         }
-        let word = src.slice(start, i)
+        let word = src.substring(start, i)
         // `t` right before `"` starts a template literal, `t"..."`; it is
         // shown as `kw t`. Elsewhere `t` is a name.
         tok = if keyword(word) || (word == "t" && at(b, i) == code('"')) {
@@ -596,13 +596,13 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
         while is_word(at(b, i)) {
           i = i + 1
         }
-        tok = Hole(src.slice(start + 1, i))
+        tok = Hole(src.substring(start + 1, i))
         out = out.push(Token { tok: tok, line: line, col: col, start: start, end: i })
         col = col + (i - start)
       } else {
         let p = punct(b, i)
         if p == "" {
-          let ch = src.slice(i, i + utf8_len(c))
+          let ch = src.substring(i, i + utf8_len(c))
           return fail(line, col, "unexpected character '${ch}'")
         }
         if p == "(" || p == "[" || p == "{" {
@@ -663,7 +663,7 @@ fn one(c: Int) -> String {
   var k = 0
   while k < s.len() {
     if s.at(k) == c {
-      return singles.slice(k, k + 1)
+      return singles.substring(k, k + 1)
     }
     k = k + 1
   }

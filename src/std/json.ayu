@@ -284,7 +284,7 @@ fn element(b: Bytes, i: Int, depth: Int) -> Result[Parsed, Error] {
 }
 
 fn word(b: Bytes, i: Int, name: String, v: Value) -> Result[Parsed, Error] =
-  if b.slice(i, i + name.len()) == name.to_bytes() {
+  if b.subbytes(i, i + name.len()) == name.to_bytes() {
     Ok(Parsed { value: v, next: i + name.len() })
   } else {
     syntax(b, i, "expected a value")
@@ -358,7 +358,7 @@ fn quoted(b: Bytes, start: Int) -> Result[Text, Error] {
   while true {
     let c = byte(b, i)
     if c == 34 {
-      return utf8(b, start, b.slice(start, i), i + 1)
+      return utf8(b, start, b.subbytes(start, i), i + 1)
     }
     if c == 92 {
       return escaped(b, start, i)
@@ -381,7 +381,7 @@ fn utf8(b: Bytes, start: Int, bytes: Bytes, next: Int) -> Result[Text, Error] = 
 
 // A string with escapes: `from` is its first escape.
 fn escaped(b: Bytes, start: Int, from: Int) -> Result[Text, Error] {
-  var out = b.slice(start, from)
+  var out = b.subbytes(start, from)
   var i = from
   while true {
     let c = byte(b, i)
@@ -1014,7 +1014,7 @@ fn rounded(v: Digits, n: Int) -> Digits {
     }
     up = more || digit(v.digits, n - 1) % 2 == 1
   }
-  var out = v.digits.slice(0, n)
+  var out = v.digits.subbytes(0, n)
   if !up {
     return Digits { digits: out, point: v.point }
   }
@@ -1263,7 +1263,7 @@ pub fn error[T](message: String) -> Result[T, Error] = Err(Error { path: "", mes
 // `expected "Red", "Green" or "Blue", found another String`. The name is
 // kept apart, as a value that does not fit is.
 pub fn other_name[T](names: String, *, name: String) -> Result[T, Error] =
-  Err(Error { path: "", message: "expected ${names}, found another String", found: Some(text(String(if name.len() > 40 { name.slice(0, 40) + "..." } else { name }))) })
+  Err(Error { path: "", message: "expected ${names}, found another String", found: Some(text(String(if name.len() > 40 { name.substring(0, 40) + "..." } else { name }))) })
 
 // What was read from the field `name` of a value, with the name added to
 // where an error is: for a field that is read in steps, as
@@ -1327,7 +1327,7 @@ impl[T: FromJson] FromJson for PII[T] {
 fn unquoted(e: Error) -> Error = Error {
   path: e.path,
   message: match e.message.find(", found ") {
-    Some(i) => e.message.slice(0, i)
+    Some(i) => e.message.substring(0, i)
     None => e.message
   },
   found: None,
@@ -1348,7 +1348,7 @@ fn expected[T](what: String, found: Value) -> Result[T, Error] {
   let value = match found {
     Array(_) => None
     Object(_) => None
-    String(s) => Some(text(String(if s.len() > 40 { s.slice(0, 40) + "..." } else { s })))
+    String(s) => Some(text(String(if s.len() > 40 { s.substring(0, 40) + "..." } else { s })))
     other => Some(text(other))
   }
   Err(Error { path: "", message: "expected ${what}, found ${kind}", found: value })

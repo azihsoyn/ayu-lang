@@ -68,7 +68,7 @@ fn document(list: String, title: String, version: String) -> Result[json.Value, 
 
 // `/todos/:id` as OpenAPI writes it: `/todos/{id}`.
 fn braced(path: String) -> String =
-  path.split("/").map(fn(part: String) -> String { if part.starts_with(":") { "{" + part.slice(1, part.len()) + "}" } else { part } }).join("/")
+  path.split("/").map(fn(part: String) -> String { if part.starts_with(":") { "{" + part.substring(1, part.len()) + "}" } else { part } }).join("/")
 
 fn operation(e: json.Value, types: List[(String, json.Value)]) -> json.Value {
   let request = part(e, "request")

@@ -384,7 +384,7 @@ impl Show for Error {
     // syntax for type integer: "x"`.
     Other(code, message) => if code.starts_with("22") {
       match message.find(":") {
-        Some(i) => "${message.slice(0, i)} (${code})"
+        Some(i) => "${message.substring(0, i)} (${code})"
         None => "${message} (${code})"
       }
     } else if code == "" {

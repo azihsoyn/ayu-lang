@@ -644,7 +644,7 @@ impl Cx<'_> {
                         "`{method}` goes through all of '{name}', which this loop makes longer, so the loop takes quadratic time; do it once after the loop, or keep what is needed in a Map"
                     )
                 }
-                "bytes_slice" | "bytes_to_list" => format!(
+                "bytes_subbytes" | "bytes_to_list" => format!(
                     "this copies '{name}', which this loop makes longer, so the loop takes quadratic time; keep apart what may be cut off until it is known, or cut once after the loop"
                 ),
                 _ => return,

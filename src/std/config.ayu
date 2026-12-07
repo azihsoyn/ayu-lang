@@ -130,7 +130,7 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
   var given_by: Map[String, String] = Map.new()
   for v in vars {
     if v.0.starts_with(prefix) {
-      let name = cased(v.0.slice(prefix.len(), v.0.len()), false)
+      let name = cased(v.0.substring(prefix.len(), v.0.len()), false)
       match given_by.get(name) {
         Some(other) => if other != v.0 {
           return Err(json.Error { path: v.0, message: "is the same setting as `${other}`, in another case: set one of them", found: None })
@@ -275,7 +275,7 @@ fn places(name: String, fields: List[(String, json.Shape)]) -> List[List[String]
     if lower == name {
       found = Cons([key], found)
     } else if is_struct(shape) && name.starts_with(lower + "_") {
-      let rest = name.slice(lower.len() + 1, name.len())
+      let rest = name.substring(lower.len() + 1, name.len())
       let inside = places(rest, fields_of(shape))
       if inside == Nil {
         loose = Cons([key, rest], loose)
@@ -332,7 +332,7 @@ fn of_variable(prefix: String, why: json.Error) -> json.Error {
     return why
   }
   json.Error {
-    path: prefix + cased(name.decode_utf8().unwrap_or(""), true) + why.path.slice(end, why.path.len()),
+    path: prefix + cased(name.decode_utf8().unwrap_or(""), true) + why.path.substring(end, why.path.len()),
     message: if why.message == "the field is missing" { "is not set" } else { without_value(why.message) },
     // (What a variable holds may be a secret: it is not kept.)
     found: None,
@@ -343,7 +343,7 @@ fn of_variable(prefix: String, why: json.Error) -> json.Error {
 // text, whatever it holds): `expected an Int, found a String` as `expected
 // an Int`.
 fn without_value(message: String) -> String = match message.find(", found ") {
-  Some(i) => message.slice(0, i)
+  Some(i) => message.substring(0, i)
   None => message
 }
 

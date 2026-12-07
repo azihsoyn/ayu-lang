@@ -123,7 +123,7 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[List[Str
       return Ok((Reader { separator: r.separator, max_field: r.max_field, started: false, held: data, now: r.now, line: r.line, width: r.width, fields: r.fields, count: r.count, field: r.field, mode: r.mode }, Nil))
     }
     if mark {
-      data = data.slice(3, n)
+      data = data.subbytes(3, n)
     }
     started = true
   }

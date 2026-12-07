@@ -161,7 +161,7 @@ impl Request {
   pub fn query_value(self, name: String) -> Option[String] {
     for pair in self.query.split("&") {
       let (key, value) = match pair.find("=") {
-        Some(i) => (pair.slice(0, i), pair.slice(i + 1, pair.len()))
+        Some(i) => (pair.substring(0, i), pair.substring(i + 1, pair.len()))
         None => (pair, "")
       }
       if decoded(key, true) == name {
@@ -198,7 +198,7 @@ impl Request {
     var allowed: List[String] = Nil
     for pattern in patterns {
       let (method, path) = match pattern.find(" ") {
-        Some(i) => (pattern.slice(0, i), pattern.slice(i + 1, pattern.len()).trim())
+        Some(i) => (pattern.substring(0, i), pattern.substring(i + 1, pattern.len()).trim())
         None => ("", pattern)
       }
       match matched(path.split("/"), parts) {
@@ -368,7 +368,7 @@ impl[A: Sent, B: Sent, C: Sent] Sent for (A, B, C) {
 // ends `+json`, with or without parameters after it.
 fn is_json(content_type: String) -> Bool {
   let kind = lower(match content_type.find(";") {
-    Some(i) => content_type.slice(0, i)
+    Some(i) => content_type.substring(0, i)
     None => content_type
   }).trim()
   kind == "application/json" || (kind.starts_with("application/") && kind.ends_with("+json"))
@@ -498,7 +498,7 @@ fn names_of(query: String) -> Result[List[(String, List[String])], json.Error] {
   for pair in query.split("&") {
     if pair != "" {
       let (key, written) = match pair.find("=") {
-        Some(i) => (pair.slice(0, i), pair.slice(i + 1, pair.len()))
+        Some(i) => (pair.substring(0, i), pair.substring(i + 1, pair.len()))
         None => (pair, "")
       }
       let name = decoded(key, true)
@@ -531,7 +531,7 @@ fn matched(pattern: List[String], path: List[String]) -> Option[List[(String, St
       if part == "" {
         return None
       }
-      params = params.append((want.slice(1, want.len()), decoded(part, false)))
+      params = params.append((want.substring(1, want.len()), decoded(part, false)))
     } else if want != part {
       return None
     }
@@ -541,7 +541,7 @@ fn matched(pattern: List[String], path: List[String]) -> Option[List[(String, St
 
 // `/todos?done=true` as its path and its query.
 fn split_target(target: String) -> (String, String) = match target.find("?") {
-  Some(i) => (target.slice(0, i), target.slice(i + 1, target.len()))
+  Some(i) => (target.substring(0, i), target.substring(i + 1, target.len()))
   None => (target, "")
 }
 
@@ -612,7 +612,7 @@ fn max_body() -> Int = 1048576
 // response that says why it is not one (400).
 pub fn parse(source: String) -> Result[Request, Response] {
   let (head, body) = match source.find("\r\n\r\n") {
-    Some(i) => (source.slice(0, i), source.slice(i + 4, source.len()))
+    Some(i) => (source.substring(0, i), source.substring(i + 4, source.len()))
     None => (source, "")
   }
   let lines = head.split("\r\n")
@@ -641,12 +641,12 @@ pub fn parse(source: String) -> Result[Request, Response] {
     if n > 0 {
       match line.find(":") {
         Some(i) => {
-          let name = line.slice(0, i)
+          let name = line.substring(0, i)
           // (A space before the colon would let two readers disagree on the name.)
           if !is_token(name) {
             return Err(text(400, "bad request: a header's name is not a word\n"))
           }
-          headers = headers.append((name, line.slice(i + 1, line.len()).trim()))
+          headers = headers.append((name, line.substring(i + 1, line.len()).trim()))
         }
         None => return Err(text(400, "bad request: a header has no colon\n"))
       }
@@ -1110,7 +1110,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   if head_end > max_head() {
     return Refused(text(431, "the request's head is too large\n"))
   }
-  let head = match all.slice(0, head_end + 4).decode_utf8() {
+  let head = match all.subbytes(0, head_end + 4).decode_utf8() {
     Some(written) => written
     None => return Refused(text(400, "bad request: the head is not UTF-8\n"))
   }
@@ -1135,7 +1135,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   // HTTP/1.1 names the host it asks, once (RFC 9112, 3.2): what routes by
   // the first of two and what routes by the last would disagree.
   let hosts = all_of(req, "Host").len()
-  if hosts > 1 || (hosts == 0 && head.slice(0, head.find("\r\n").unwrap_or(head.len())).ends_with(" HTTP/1.1")) {
+  if hosts > 1 || (hosts == 0 && head.substring(0, head.find("\r\n").unwrap_or(head.len())).ends_with(" HTTP/1.1")) {
     return Refused(text(400, if hosts == 0 { "bad request: no Host\n" } else { "bad request: more than one Host\n" }))
   }
   if length > max_body() {
@@ -1146,8 +1146,8 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   // after the body is the next request's.
   conn.set_deadline(limits.body_ms)
   let after = head_end + 4
-  var body = Bytes.with_capacity(length).concat(all.slice(after, after + length))
-  var rest = if all.len() > after + length { all.slice(after + length, all.len()) } else { Bytes.new() }
+  var body = Bytes.with_capacity(length).concat(all.subbytes(after, after + length))
+  var rest = if all.len() > after + length { all.subbytes(after + length, all.len()) } else { Bytes.new() }
   while body.len() < length {
     let chunk = match conn.read_bytes() {
       Ok(c) => c
@@ -1158,9 +1158,9 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
     }
     let wanted = length - body.len()
     if chunk.len() > wanted {
-      rest = chunk.slice(wanted, chunk.len())
+      rest = chunk.subbytes(wanted, chunk.len())
     }
-    body = body.concat(chunk.slice(0, wanted))
+    body = body.concat(chunk.subbytes(0, wanted))
   }
   Asked(req.with_bytes(body), rest, limits.keep_alive && goes_on(req, head))
 }
@@ -1169,7 +1169,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
 // its response: HTTP/1.1, without `Connection: close`.
 fn goes_on(req: Request, head: String) -> Bool {
   let line = match head.find("\r\n") {
-    Some(i) => head.slice(0, i)
+    Some(i) => head.substring(0, i)
     None => head
   }
   let asked_to_close = match req.header("Connection") {
@@ -1407,7 +1407,7 @@ fn field(b: Bytes, at: Int) -> (String, Int) {
     i = i + 1
   }
   let start = i + 1
-  (b.slice(start, start + n).decode_utf8().unwrap_or(""), start + n)
+  (b.subbytes(start, start + n).decode_utf8().unwrap_or(""), start + n)
 }
 
 // A number written in digits.
@@ -1427,13 +1427,13 @@ fn response_of(b: Bytes) -> Response {
     at = after_value
     left = left - 1
   }
-  Response { status: number(status), headers: headers.reverse(), body: b.slice(at, b.len()), as_is: false }
+  Response { status: number(status), headers: headers.reverse(), body: b.subbytes(at, b.len()), as_is: false }
 }
 
 // The host's error, its kind and a line break before its text.
 fn client_error(text: String) -> ClientError {
   let (kind, why) = match text.find("\n") {
-    Some(i) => (text.slice(0, i), text.slice(i + 1, text.len()))
+    Some(i) => (text.substring(0, i), text.substring(i + 1, text.len()))
     None => (text, "")
   }
   match kind {

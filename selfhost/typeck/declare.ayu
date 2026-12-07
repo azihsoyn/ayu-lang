@@ -116,7 +116,7 @@ fn last_part(name: String) -> String {
   var k = b.len() - 1
   while k >= 0 {
     if b.at(k) == 46 || b.at(k) == 58 {
-      return name.slice(k + 1, b.len())
+      return name.substring(k + 1, b.len())
     }
     k = k - 1
   }
@@ -320,8 +320,8 @@ fn hidden(name: String, exists: fn(String) -> Bool) -> String {
   if dot < 0 {
     return ""
   }
-  let path = name.slice(0, dot)
-  let item = name.slice(dot + 1, b.len())
+  let path = name.substring(0, dot)
+  let item = name.substring(dot + 1, b.len())
   if exists("${path}:${item}") {
     " ('${item}' is not `pub` in the package ${parser.quote(path)})"
   } else {

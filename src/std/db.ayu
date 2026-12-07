@@ -483,7 +483,7 @@ fn unsaid(code: String, message: String) -> String {
     return message
   }
   let kept = match message.find(":") {
-    Some(i) => message.slice(0, i)
+    Some(i) => message.substring(0, i)
     None => message
   }
   // Every second part between quotes is one that was in them.

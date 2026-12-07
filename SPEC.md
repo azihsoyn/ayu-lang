@@ -254,8 +254,8 @@ escapes `\"`, `\\`, `\n`, `\r`, `\t`, `\0`, `\$` and `\u{1F41F}` (1 to 6 hex
 digits naming a Unicode scalar value, as in a `Char`); `+` (concatenation), `==` and `!=`; `s.len()` (bytes); `to_string()` on any `Show`
 value; `print(String)`; and `assert_eq` on strings, which shows both sides
 as quoted text. Methods for parsing text: `find(p) -> Option[Int]`, `contains(p)`,
-`starts_with(p)`, `ends_with(p)`, `slice(from, to)` (byte offsets, clamped to the string,
-so it never fails), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (an optional
+`starts_with(p)`, `ends_with(p)`, `substring(from, to)` (byte offsets, clamped to the string,
+so it never fails; a new string, as `subbytes(from, to)` on a `Bytes` is new bytes: the word `slice` is kept for a part that is not copied), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (an optional
 sign and decimal digits, within `Int`), and `split(sep) -> List[String]`. Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
@@ -296,7 +296,7 @@ place in the same way, and the elements are `Int`s from 0 to 255.
 - Making one: `Bytes.new()`, `Bytes.with_capacity(n)`, `Bytes.filled(n, b)`, and
   `s.to_bytes()`, a string's UTF-8 bytes.
 - Reading: `b.len()`, `get(i) -> Option[Int]`, `at(i)`, `is_empty()`, `for x in b`,
-  `fold(init, f)`, `to_list()`, `slice(from, to)` (clamped, as on a string),
+  `fold(init, f)`, `to_list()`, `subbytes(from, to)` (clamped, as `substring` on a string),
   `concat(other)`, `==` and `"${b}"` (`[104, 105]`).
 - Changing: `set(i, b)` and `push(b)`, whose `requires` also checks that `b` is a byte
   (`'push' requires 0 <= byte <= 255`), and `pop()`.
@@ -4108,7 +4108,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   longer, whatever the loop is over: a variable that is set to something made from itself
   (`fields = Cons(f, fields)`, `out = out.push(c)`) grows with the turns, so
   `fields.find(...)` to refuse a key written twice, `seen.reverse()`, or
-  `out = out.slice(0, n)` in the same loop takes quadratic time; the fix is a `Map`
+  `out = out.subbytes(0, n)` in the same loop takes quadratic time; the fix is a `Map`
   beside the list, or doing it once after the loop. (This is how `std/yaml` and
   `std/toml` once took seconds for a file of a few thousand keys.) What is under a
   `return` runs once and is not reported. These are hints, not

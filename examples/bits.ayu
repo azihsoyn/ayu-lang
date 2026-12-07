@@ -3,7 +3,7 @@
 
 // The digit for six bits.
 fn digit(n: Int) -> String =
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".slice(n, n + 1)
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".substring(n, n + 1)
 
 fn base64(data: Bytes) -> String {
   // The digits, last first, joined once at the end.
@@ -39,7 +39,7 @@ fn hex(n: Int) -> String {
   var shift = 0
   while shift < 64 {
     let d = n.shift_right_unsigned(shift).bit_and(15)
-    out = Cons("0123456789abcdef".slice(d, d + 1), out)
+    out = Cons("0123456789abcdef".substring(d, d + 1), out)
     shift = shift + 4
   }
   out.join("")

@@ -9655,6 +9655,74 @@ pub fn main() with Stdio {
     assert_eq!(lines(src), want);
 }
 
+/// An `Array` has what a `List` has under the same names, and each gives
+/// what the list's gives: the same elements in the same order.
+#[test]
+fn an_array_has_the_lists_methods_with_the_same_results() {
+    let src = r#"
+fn even(x: Int) -> Bool = x % 2 == 0
+fn big(x: Int) -> Bool = x > 90
+
+pub fn same(n: Int) -> Int {
+  var xs: List[Int] = Nil
+  var names: List[String] = Nil
+  var i = n
+  while i > 0 {
+    i = i - 1
+    xs = Cons(i * 37 % 101, xs)
+    names = Cons("n${i}", names)
+  }
+  let a = xs.to_array()
+  let b = names.to_array()
+  var ok = 0
+  if a.filter(even).to_list() == xs.filter(even) { ok = ok + 1 }
+  if a.reverse().to_list() == xs.reverse() { ok = ok + 1 }
+  if a.zip(b).to_list() == xs.zip(names) { ok = ok + 1 }
+  if a.zip(b.filter(fn(s: String) -> Bool { s.len() < 3 })).len() == xs.zip(names.filter(fn(s: String) -> Bool { s.len() < 3 })).len() { ok = ok + 1 }
+  if b.enumerate().to_list() == names.enumerate() { ok = ok + 1 }
+  if a.find(big) == xs.find(big) { ok = ok + 1 }
+  if a.find(fn(x: Int) -> Bool { x > 1000 }) == None { ok = ok + 1 }
+  if a.contains(37) == xs.contains(37) && a.contains(0 - 1) == false { ok = ok + 1 }
+  if b.join(", ") == names.join(", ") && b.join("") == names.join("") { ok = ok + 1 }
+  // The array they were made from is as it was.
+  if a.to_list() == xs && a.len() == n { ok = ok + 1 }
+  ok
+}
+
+pub fn main() with Stdio {
+  let a = [5, 2, 8, 3].to_array()
+  let b = ["x", "y", "z"].to_array()
+  let none: Array[String] = Array.new()
+  let solo = ["solo"].to_array()
+  print("${a.filter(even)} ${a.reverse()} ${a.zip(b)} ${b.enumerate()}")
+  print("${a.find(even)} ${a.find(big)} ${a.contains(8)} ${a.contains(9)} ${b.join(", ")}")
+  print("[${none.join("-")}] ${none.reverse()} ${none.zip(a)} ${b.zip(none).len()} ${none.enumerate()} ${none.find(fn(s: String) -> Bool { true })} ${solo.join("-")}")
+}
+
+// A chain on an array of n elements takes work in proportion to n.
+pub fn chain(n: Int) -> Int {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n { a = a.push(i); i = i + 1 }
+  let kept = a.map(fn(x: Int) -> Int { x * 3 }).filter(even).reverse()
+  kept.zip(kept.enumerate()).len() + if kept.contains(0 - 1) { 1 } else { 0 }
+}
+"#;
+    for n in [0, 1, 2, 50, 300] {
+        assert_eq!(call(src, "same", &[n]), Some(10), "{n} elements");
+    }
+    assert_eq!(
+        lines(src),
+        [
+            "[2, 8] [3, 8, 2, 5] [(5, x), (2, y), (8, z)] [(0, x), (1, y), (2, z)]",
+            "Some(2) None true false x, y, z",
+            "[] [] [] 0 [] None solo",
+        ]
+    );
+    assert_eq!(call(src, "chain", &[1000]), Some(500));
+    assert_linear(&wasm(src), "chain", 4_000);
+}
+
 #[test]
 fn maps_keep_their_entries_in_place_and_free_them() {
     let src = r#"

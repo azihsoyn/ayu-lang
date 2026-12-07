@@ -247,6 +247,109 @@ fn array_fold[T, A, e](a: Array[T], init: A, f: fn(A, T) -> A with e) -> A with 
   acc
 }
 
+// The elements `keep` is true of, in order.
+fn array_filter[T, e](a: Array[T], keep: fn(T) -> Bool with e) -> Array[T] with e
+  ensures result.len() <= a.len()
+{
+  var out: Array[T] = Array.new()
+  var i = 0
+  while i < a.len() {
+    let x = a.raw_get(i)
+    if keep(x) {
+      out = out.raw_push(x)
+    }
+    i = i + 1
+  }
+  out
+}
+
+// The elements from the last to the first.
+fn array_reverse[T](a: Array[T]) -> Array[T]
+  ensures result.len() == a.len()
+{
+  var out: Array[T] = Array.with_capacity(a.len())
+  var i = a.len() - 1
+  while i >= 0 {
+    out = out.raw_push(a.raw_get(i))
+    i = i - 1
+  }
+  out
+}
+
+// Pairs of the elements at the same place, as many as the shorter has.
+fn array_zip[T, U](a: Array[T], b: Array[U]) -> Array[(T, U)]
+  ensures result.len() == if a.len() < b.len() { a.len() } else { b.len() }
+{
+  let n = if a.len() < b.len() { a.len() } else { b.len() }
+  var out: Array[(T, U)] = Array.with_capacity(n)
+  var i = 0
+  while i < n {
+    out = out.raw_push((a.raw_get(i), b.raw_get(i)))
+    i = i + 1
+  }
+  out
+}
+
+// Each element with its index, from 0.
+fn array_enumerate[T](a: Array[T]) -> Array[(Int, T)]
+  ensures result.len() == a.len()
+{
+  var out: Array[(Int, T)] = Array.with_capacity(a.len())
+  var i = 0
+  while i < a.len() {
+    out = out.raw_push((i, a.raw_get(i)))
+    i = i + 1
+  }
+  out
+}
+
+// The first element `f` is true of.
+fn array_find[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Option[T] with e {
+  var i = 0
+  while i < a.len() {
+    let x = a.raw_get(i)
+    if f(x) {
+      return Some(x)
+    }
+    i = i + 1
+  }
+  None
+}
+
+fn array_contains[T: Eq](a: Array[T], x: T) -> Bool {
+  var i = 0
+  while i < a.len() {
+    if a.raw_get(i) == x {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+// The strings of `a`, with `sep` between them, in time in proportion to
+// the result (see `list_join`).
+fn array_join(a: Array[String], sep: String) -> String {
+  let sep_bytes = sep.to_bytes()
+  var total = 0
+  var i = 0
+  while i < a.len() {
+    total = total + a.raw_get(i).len()
+    i = i + 1
+  }
+  var out = Bytes.with_capacity(total + if a.len() > 1 { (a.len() - 1) * sep.len() } else { 0 })
+  i = 0
+  while i < a.len() {
+    if i > 0 {
+      out = out.concat(sep_bytes)
+    }
+    out = out.concat(a.raw_get(i).to_bytes())
+    i = i + 1
+  }
+  // The bytes of strings, so they are UTF-8.
+  out.raw_string()
+}
+
 fn array_to_list[T](a: Array[T]) -> List[T]
   ensures result.len() == a.len()
 {

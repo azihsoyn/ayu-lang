@@ -55,12 +55,13 @@ pub struct Error derives Eq {
   found: Option[String]
 }
 
-impl Error {
-  // The error with the value that was found: `age: expected an Int, found
-  // a String: "12"`. For a developer to read: it is the data that was sent,
-  // so it does not go where the data may not (a log that is kept, an
-  // answer to another client).
-  pub fn detailed(self) -> String = match self.found {
+// The error with the value that was found: `age: expected an Int, found a
+// String: "12"`. For a developer to read: it is the data that was sent, so
+// it does not go where the data may not (a log that is kept, an answer to
+// another client). A debug run writes it for a failed `assert_eq` and in a
+// log line (SPEC §12.12); a release run, and `Show`, do not.
+impl Detailed for Error {
+  fn detailed(self) -> String = match self.found {
     Some(value) => "${self}: ${value}"
     None => "${self}"
   }

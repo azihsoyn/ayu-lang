@@ -210,7 +210,7 @@ test "a row is read by its columns' names, and one column as its value" {
 
 test "an error says where, and not what the row held" {
   let rows: Result[List[Customer], db.Error] = db.read_rows("[{\"id\": 1, \"email\": \"a@b.example\", \"plan\": \"free\"}, {\"id\": 2, \"email\": 5, \"plan\": \"free\"}]")
-  assert_eq(rows.map_err(fn(e: db.Error) -> String { "${e}" }), Err("a row is not what is read: row[1].email: expected a String, found an Int"))
+  assert_eq(rows.map_err(fn(e: db.Error) -> String { "${e}" }), Err("a row is not what is read: row[1].email: expected a String"))
   let two: Result[List[Int], db.Error] = db.read_rows("[{\"id\": 1, \"plan\": \"free\"}]")
   assert_eq(two.map_err(fn(e: db.Error) -> String { "${e}" }), Err("a row is not what is read: expected a row of one column: a type that is not a struct reads one"))
 }

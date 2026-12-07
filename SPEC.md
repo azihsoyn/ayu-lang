@@ -5102,8 +5102,10 @@ impl json.FromJson for Todo {
   text; nothing for an array, an object, or a field of a `Secret` or a `PII`), and
   `e.detailed()` writes the error with it, `...: expected a String, found an Int: 2`,
   where the program asks: at a developer's terminal, not in a log that is kept.
-  `std/http`'s answers, `std/config` and `std/db` never say it. *(planned)* A debug
-  build that shows the value without a change to the program.
+  `std/http`'s answers, `std/config` and `std/db` never say it. `json.Error` has
+  `Detailed`, so a debug run (`ayu run`, `ayu test`; §12.12) writes the value for a
+  failed `assert_eq` and for an error in a log line, and a release run does not; the
+  program is the same in both. `std/yaml` and `std/toml` give the same error.
   Other languages: Go's `encoding/json` and Rust's serde put the value in the message
   (`invalid type: string "..."`), which is how request bodies get into logs; Jackson
   leaves the source out of its messages by default since 2.16 for this reason. Each reader adds the field or the index

@@ -45,7 +45,7 @@ fn parent(p: String) -> Option[String] {
   } else if slash == 0 {
     "/"
   } else {
-    p.slice(0, slash)
+    p.substring(0, slash)
   })
 }
 
@@ -106,7 +106,7 @@ fn read_all(files: List[String], at: parser.Span) -> Result[List[(String, String
       // The host's message starts with the path, which this one has too.
       Err(e) => {
         let why = if e.starts_with("${f}: ") {
-          e.slice(f.to_bytes().len() + 2, e.to_bytes().len())
+          e.substring(f.to_bytes().len() + 2, e.to_bytes().len())
         } else {
           e
         }
@@ -200,7 +200,7 @@ fn import(l: Loader, path: String, at: parser.Span) -> Result[Loader, LoadError]
     return Ok(l)
   }
   if path.starts_with("std/") {
-    let name = path.slice(4, path.to_bytes().len())
+    let name = path.substring(4, path.to_bytes().len())
     if standard().find(fn(p: String) -> Bool { p == path }) == None {
       return load_fail(at, "there is no standard package ${parser.quote(path)}; the standard packages are ${standard().join(", ")}")
     }

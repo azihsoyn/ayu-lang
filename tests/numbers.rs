@@ -416,7 +416,7 @@ fn factorial(n: Int) -> BigInt {
 pub fn main() with Stdio {
   let f = factorial(1000)
   let s = "${f}"
-  print("${s.len()} ${s.slice(0, 20)}")
+  print("${s.len()} ${s.substring(0, 20)}")
   // 1000! / 998! = 1000 * 999
   print("${f.div(factorial(998))}")
   let d = factorial(998) + BigInt.from(1)

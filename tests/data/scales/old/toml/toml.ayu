@@ -352,7 +352,7 @@ fn keys(b: Bytes, start: Int) -> Result[Keys, json.Error] {
       if j == i {
         return syntax(b, i, "expected a key")
       }
-      names = Cons(b.slice(i, j).decode_utf8().unwrap_or(""), names)
+      names = Cons(b.subbytes(i, j).decode_utf8().unwrap_or(""), names)
       i = j
     }
     i = spaces(b, i)
@@ -665,7 +665,7 @@ fn scalar(b: Bytes, i: Int) -> Result[Parsed, json.Error] {
       j = j + 1
     }
   }
-  let t = b.slice(i, j)
+  let t = b.subbytes(i, j)
   let text = t.decode_utf8().unwrap_or("")
   if text == "true" {
     return Ok(Parsed { value: json.Bool(true), next: j })

@@ -17,7 +17,7 @@ fn trimmed(b: Bytes) -> Bytes {
   while i < b.len() {
     let c = b.get(i).unwrap_or(0)
     if c == 10 {
-      out = out.slice(0, out.len() - 1)
+      out = out.subbytes(0, out.len() - 1)
     } else {
       out = out.push(c)
     }

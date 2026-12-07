@@ -585,14 +585,14 @@ fn wild(s: String) -> String {
       while e < b.len() && digit(b.at(e)) {
         e = e + 1
       }
-      parts = parts.push(s.slice(from, k + 1))
+      parts = parts.push(s.substring(from, k + 1))
       from = e
       k = e
     } else {
       k = k + 1
     }
   }
-  parts.push(s.slice(from, b.len())).to_list().join("")
+  parts.push(s.substring(from, b.len())).to_list().join("")
 }
 
 // Compares pairs in order: the first that differ decide.
@@ -618,12 +618,12 @@ fn derive_escape(s: String) -> String {
   while k < b.len() {
     let x = b.at(k)
     if x == 92 || x == 34 {
-      out = out + s.slice(from, k) + "\\"
+      out = out + s.substring(from, k) + "\\"
       from = k
     }
     k = k + 1
   }
-  out + s.slice(from, b.len())
+  out + s.substring(from, b.len())
 }
 
 // A name in the JSON as the text of a string literal: `\`, `"` and `$`
@@ -636,12 +636,12 @@ fn literal(s: String) -> String {
   while k < b.len() {
     let x = b.at(k)
     if x == 92 || x == 34 || x == 36 {
-      out = out + s.slice(from, k) + "\\"
+      out = out + s.substring(from, k) + "\\"
       from = k
     }
     k = k + 1
   }
-  out + s.slice(from, b.len())
+  out + s.substring(from, b.len())
 }
 
 // The derivable traits.
@@ -654,7 +654,7 @@ fn of_json(name: String) -> Bool = name == "Json" || name == "ToJson" || name ==
 // `to_json`, then `from_json`.
 fn json_half(both: String, of: String) -> String {
   let at = both.find("\n  fn from_json(").unwrap_or(both.len())
-  if of == "ToJson" { both.slice(0, at) } else { both.slice(at, both.len()).trim() }
+  if of == "ToJson" { both.substring(0, at) } else { both.substring(at, both.len()).trim() }
 }
 
 // Checks a `derives` clause: each trait can be derived, none twice, and

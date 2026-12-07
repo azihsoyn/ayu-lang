@@ -386,7 +386,7 @@ fn trimmed(b: Bytes, from: Int, to: Int) -> String {
   while z > a && is_gap(byte(b, z - 1)) {
     z = z - 1
   }
-  b.slice(a, z).decode_utf8().unwrap_or("")
+  b.subbytes(a, z).decode_utf8().unwrap_or("")
 }
 
 fn newlines(n: Int) -> String {
@@ -536,7 +536,7 @@ fn aliased(b: Bytes, p: Int, end: Int, here: Here, notes: Notes) -> Result[Parse
   if end == p + 1 {
     return syntax(b, p, "expected a name after '*'")
   }
-  let name = b.slice(p + 1, end).decode_utf8().unwrap_or("")
+  let name = b.subbytes(p + 1, end).decode_utf8().unwrap_or("")
   let a = match notes.anchors.find(fn(a: Anchor) -> Bool { a.name == name }) {
     Some(a) => a
     None => return syntax(b, p, "the alias names no anchor ('&') written before it")
@@ -558,7 +558,7 @@ fn anchor_name(b: Bytes, p: Int, end: Int) -> Result[String, json.Error] {
   if end == p + 1 {
     return syntax(b, p, "expected a name after '&'")
   }
-  Ok(b.slice(p + 1, end).decode_utf8().unwrap_or(""))
+  Ok(b.subbytes(p + 1, end).decode_utf8().unwrap_or(""))
 }
 
 // Whether a key of a mapping in a block starts at `p`.
@@ -980,7 +980,7 @@ fn plain_end(b: Bytes, p: Int) -> Int {
 fn scalar(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
   var end = plain_end(b, p)
   // (The pieces, the last first: joined once.)
-  var pieces: List[String] = [b.slice(p, end).decode_utf8().unwrap_or("")]
+  var pieces: List[String] = [b.subbytes(p, end).decode_utf8().unwrap_or("")]
   while true {
     // (A comment ends it.)
     if !is_break(byte(b, gap(b, end))) {
@@ -1000,7 +1000,7 @@ fn scalar(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
       return syntax(b, first, "a key in the lines of a value: a mapping starts on a line of its own")
     }
     let stop = plain_end(b, first)
-    pieces = Cons(b.slice(first, stop).decode_utf8().unwrap_or(""), Cons(if empty <= 0 { " " } else { newlines(empty) }, pieces))
+    pieces = Cons(b.subbytes(first, stop).decode_utf8().unwrap_or(""), Cons(if empty <= 0 { " " } else { newlines(empty) }, pieces))
     end = stop
   }
   Ok(Text { text: pieces.reverse().join(""), next: end })
@@ -1328,7 +1328,7 @@ fn block(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
     let after = if byte(b, end) == 13 { end + 2 } else { end + 1 }
     if is_break(byte(b, first)) {
       // An empty line: its spaces past the indent are its own.
-      lines = Cons(if indent >= 0 && first - i > indent { b.slice(i + indent, end).decode_utf8().unwrap_or("") } else { "" }, lines)
+      lines = Cons(if indent >= 0 && first - i > indent { b.subbytes(i + indent, end).decode_utf8().unwrap_or("") } else { "" }, lines)
     } else {
       if indent < 0 {
         if first - i <= n {
@@ -1339,7 +1339,7 @@ fn block(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
       if first - i < indent || (first == i && (marker(b, i, 45) || marker(b, i, 46))) {
         break
       }
-      lines = Cons(b.slice(i + indent, end).decode_utf8().unwrap_or(""), lines)
+      lines = Cons(b.subbytes(i + indent, end).decode_utf8().unwrap_or(""), lines)
     }
     i = after
   }

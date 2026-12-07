@@ -393,9 +393,9 @@ fn filled_bytes(n: Int, x: Int) -> Bytes
   out
 }
 
-// The bytes from `from` up to `to`, clamped to the bytes, as `slice` on a
-// string is.
-fn bytes_slice(b: Bytes, from: Int, to: Int) -> Bytes
+// The bytes from `from` up to `to`, clamped to the bytes, as `substring` on
+// a string is.
+fn bytes_subbytes(b: Bytes, from: Int, to: Int) -> Bytes
   ensures result.len() <= b.len()
 {
   let start = if from < 0 { 0 } else if from > b.len() { b.len() } else { from }
@@ -640,10 +640,10 @@ fn string_split(s: String, sep: String) -> List[String]
   while going {
     let at = s.find_from(sep, from)
     if at < 0 {
-      parts = Cons(s.slice(from, s.len()), parts)
+      parts = Cons(s.substring(from, s.len()), parts)
       going = false
     } else {
-      parts = Cons(s.slice(from, at), parts)
+      parts = Cons(s.substring(from, at), parts)
       from = at + sep.len()
     }
   }
@@ -791,16 +791,16 @@ fn float_to_string(x: Float) -> String {
   }
   let all = m.to_int().to_string()
   var n = all.len()
-  while n > 1 && all.slice(n - 1, n) == "0" {
+  while n > 1 && all.substring(n - 1, n) == "0" {
     n = n - 1
   }
-  let d = all.slice(0, n)
+  let d = all.substring(0, n)
   let body = if e >= 15 || e < -5 {
-    let frac = if n > 1 { d.slice(1, n) } else { "0" }
-    d.slice(0, 1) + "." + frac + "e" + e.to_string()
+    let frac = if n > 1 { d.substring(1, n) } else { "0" }
+    d.substring(0, 1) + "." + frac + "e" + e.to_string()
   } else if e >= 0 {
     if n > e + 1 {
-      d.slice(0, e + 1) + "." + d.slice(e + 1, n)
+      d.substring(0, e + 1) + "." + d.substring(e + 1, n)
     } else {
       d + fmt_zeros(e + 1 - n) + ".0"
     }
@@ -3291,8 +3291,8 @@ fn dec_to_string(d: Decimal) -> String {
     }
     return out.concat(digits).raw_string()
   }
-  out = out.concat(digits.slice(0, n - d.scale)).raw_push(46)
-  out.concat(digits.slice(n - d.scale, n)).raw_string()
+  out = out.concat(digits.subbytes(0, n - d.scale)).raw_push(46)
+  out.concat(digits.subbytes(n - d.scale, n)).raw_string()
 }
 
 fn dec_parse(s: String) -> Option[Decimal] {

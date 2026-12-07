@@ -16,9 +16,9 @@ pub fn main() with Stdio {
   print("ab".starts_with("abc").to_string())
   print("index.html".ends_with(".html").to_string())
   print("index.html".ends_with(".css").to_string())
-  print("[${"hello".slice(1, 3)}]")
-  print("[${"hello".slice(-5, 99)}]")
-  print("[${"hello".slice(4, 2)}]")
+  print("[${"hello".substring(1, 3)}]")
+  print("[${"hello".substring(-5, 99)}]")
+  print("[${"hello".substring(4, 2)}]")
   print("[${"  \t padded \r\n".trim()}]")
   print("[${"   ".trim()}]")
   print(show("42".to_int()))
@@ -37,9 +37,9 @@ pub fn main() with Stdio {
 // The path of a request line, e.g. "/users/42".
 fn path_of(line: String) -> String = match line.find(" ") {
   Some(a) => {
-    let rest = line.slice(a + 1, line.len())
+    let rest = line.substring(a + 1, line.len())
     match rest.find(" ") {
-      Some(b) => rest.slice(0, b)
+      Some(b) => rest.substring(0, b)
       None => rest
     }
   }
@@ -53,7 +53,7 @@ pub fn churn(n: Int) -> Int {
   while i < n {
     let line = "GET /item/${i} HTTP/1.1"
     let p = path_of(line)
-    let id = match p.slice(6, p.len()).to_int() { Some(v) => v, None => -1 }
+    let id = match p.substring(6, p.len()).to_int() { Some(v) => v, None => -1 }
     if p.starts_with("/item/") && line.ends_with("1.1") && " x ".trim() == "x" {
       total = total + id
     }

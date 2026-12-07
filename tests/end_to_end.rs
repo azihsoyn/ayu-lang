@@ -10187,7 +10187,7 @@ pub fn main() -> Int {
   n = n + a.map(fn(x: Int) -> Int { x }).len() + a.to_list().len() + empty.to_list().len()
   let b = "ab".to_bytes()
   n = n + byte(b, 1) + byte(b, 2) + Bytes.filled(2, 7).len() + Bytes.filled(-1, 7).len()
-  n = n + b.slice(1, 9).len() + b.slice(2, 1).len() + b.concat(b).len() + b.to_list().len()
+  n = n + b.subbytes(1, 9).len() + b.subbytes(2, 1).len() + b.concat(b).len() + b.to_list().len()
   let max = 9223372036854775807
   let min = -max - 1
   n = n + fits(max.checked_add(1)) + fits(min.checked_add(-1)) + fits(1.checked_add(2))
@@ -10200,7 +10200,7 @@ pub fn main() -> Int {
     // reverse 3, get 3 + 2 - 3, map 3, append 5, filter 2, zip 2, enumerate 3,
     // split 4 + 1 + 1, chars 3; arrays: to_array and get 2 + 6 - 1 - 1, set,
     // push and pop 2 + 3 + 1 + 0, filled 3 + 0, map and to_list 2 + 2 + 0;
-    // bytes: get 98 - 1, filled 2 + 0, slice 1 + 0, concat 4, to_list 2;
+    // bytes: get 98 - 1, filled 2 + 0, subbytes 1 + 0, concat 4, to_list 2;
     // checked arithmetic: 1 + 1 + 3 that fit
     assert_eq!(call(src, "main", &[]), Some(29 + 19 + 106 + 5));
 }
@@ -10359,8 +10359,8 @@ fn show(o: Option[String]) -> String = match o {
 
 pub fn main() with Stdio {
   let b = "héllo, 鮎🐟".to_bytes()
-  print("${b.len()} ${b.slice(0, 3)} ${b.slice(-5, 1)} ${b.slice(20, 30).len()}")
-  print("${show(b.decode_utf8())} ${show(b.slice(0, 2).decode_utf8())}")
+  print("${b.len()} ${b.subbytes(0, 3)} ${b.subbytes(-5, 1)} ${b.subbytes(20, 30).len()}")
+  print("${show(b.decode_utf8())} ${show(b.subbytes(0, 2).decode_utf8())}")
   var c = Bytes.new()
   for x in "abc".to_bytes() {
     c = c.push(x + 1)
@@ -10435,7 +10435,7 @@ pub fn churn(rounds: Int) -> Int {
     var b = \"some text, ${r}\".to_bytes()
     let kept = b
     b = b.set(0, 83).push(33).concat(kept)
-    sum = sum + b.len() + kept.slice(1, 4).len()
+    sum = sum + b.len() + kept.subbytes(1, 4).len()
     sum = sum + match b.decode_utf8() {
       Some(s) => s.len(),
       None => 0,
@@ -10482,11 +10482,21 @@ fn method_errors_list_every_method() {
         ),
         (
             "\"a\".to_bytes().foo()",
-            "pop(), get(i), is_empty(), slice(from, to), concat(other), fold(init, f), to_list() and decode_utf8()",
+            "pop(), get(i), is_empty(), subbytes(from, to), concat(other), fold(init, f), to_list() and decode_utf8()",
         ),
         (
             "[1].foo()",
             "to_array(), find(f), contains(x) and join(sep)",
+        ),
+        // The names these two had: `slice` is kept for a part of an array
+        // that is not copied.
+        (
+            "\"abc\".slice(0, 1)",
+            "type String has no method 'slice'; it is `substring(from, to)` now",
+        ),
+        (
+            "\"abc\".to_bytes().slice(0, 1)",
+            "type Bytes has no method 'slice'; it is `subbytes(from, to)` now",
         ),
     ] {
         let err = compile_err(&format!("pub fn f() -> Int {{\n  let x = {body}\n  0\n}}"));

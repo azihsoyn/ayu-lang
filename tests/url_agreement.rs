@@ -199,7 +199,7 @@ fn std_readings(urls: &[String]) -> Vec<Reading> {
              }}\n    \
              let whole = u.text()\n    \
              let fragment = match whole.find(\"#\") {{\n      \
-               Some(i) => \"#\" + whole.slice(i + 1, whole.len())\n      \
+               Some(i) => \"#\" + whole.substring(i + 1, whole.len())\n      \
                None => \"\"\n    \
              }}\n    \
              \"ok\\t\" + u.scheme() + \"\\t\" + u.host() + \"\\t\" + port + \"\\t\" + u.path() + \"\\t\" + u.query() + \"\\t\" + fragment\n  \

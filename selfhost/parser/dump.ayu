@@ -26,12 +26,12 @@ fn text(s: String) -> String {
       ""
     }
     if e != "" {
-      out = out + s.slice(from, k) + e
+      out = out + s.substring(from, k) + e
       from = k + 1
     }
     k = k + 1
   }
-  out + s.slice(from, b.len()) + "\""
+  out + s.substring(from, b.len()) + "\""
 }
 
 fn list[T](xs: List[T], f: fn(T) -> String) -> String = "[${xs.map(f).join(" ")}]"

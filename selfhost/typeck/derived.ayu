@@ -89,7 +89,7 @@ fn own_name(name: String, package: String) -> String =
   if package == "" {
     name
   } else {
-    name.slice(package.to_bytes().len() + 1, name.to_bytes().len())
+    name.substring(package.to_bytes().len() + 1, name.to_bytes().len())
   }
 
 fn has_attr(attrs: List[parser.Attribute], name: String) -> Bool =
@@ -253,7 +253,7 @@ fn source_of(r: Resolver, source: String, at: parser.Span, target: Target) -> Re
       let parts = source.split(".")
       let why = if parts.len() > 1 {
         let item = parts.get(parts.len() - 1).unwrap_or("")
-        let path = source.slice(0, source.to_bytes().len() - item.to_bytes().len() - 1)
+        let path = source.substring(0, source.to_bytes().len() - item.to_bytes().len() - 1)
         if r.types.contains("${path}:${item}") {
           " ('${item}' is not `pub` in the package ${parser.quote(path)})"
         } else {

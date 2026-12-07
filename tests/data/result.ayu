@@ -35,7 +35,7 @@ fn show(r: Result[Int, ParseError]) -> String = match r {
 // `?` on Option, in a function that returns an Option.
 fn port_of(addr: String) -> Option[Int] {
   let colon = addr.find(":")?
-  addr.slice(colon + 1, addr.len()).to_int()
+  addr.substring(colon + 1, addr.len()).to_int()
 }
 
 fn show_port(o: Option[Int]) -> String = match o {

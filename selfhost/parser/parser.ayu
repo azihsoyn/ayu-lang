@@ -199,7 +199,7 @@ fn unexpected[T](c: Cx, i: Int, what: String) -> Result[T, ParseError] =
 // The token at `i` as an error message shows it.
 fn found(c: Cx, i: Int) -> String = match tok(c, i) {
   // As written: `1e5`, `1_000.5`.
-  lexer.Real(_) => "float ${c.src.slice(c.ts.at(i).start, c.ts.at(i).end)}",
+  lexer.Real(_) => "float ${c.src.substring(c.ts.at(i).start, c.ts.at(i).end)}",
   t => describe(t),
 }
 
@@ -329,7 +329,7 @@ fn hex_digits(n: Int) -> String {
   var out = ""
   var m = n
   while m > 0 || out == "" {
-    out = digits.slice(m % 16, m % 16 + 1) + out
+    out = digits.substring(m % 16, m % 16 + 1) + out
     m = m / 16
   }
   out
@@ -397,12 +397,12 @@ pub fn quote(s: String) -> String {
       control_escape(x)
     }
     if e != "" {
-      out = out + s.slice(from, k) + e
+      out = out + s.substring(from, k) + e
       from = k + 1
     }
     k = k + 1
   }
-  out + s.slice(from, b.len()) + "\""
+  out + s.substring(from, b.len()) + "\""
 }
 
 // ----------------------------------------------------------------- files
@@ -1104,7 +1104,7 @@ fn fn_decl(c: Cx, i: Int, self_ty: Option[TypeExpr], in_trait: Bool, module: Opt
 fn contract(c: Cx, i: Int, kind: String, s: Span, visible: Option[Int]) -> Result[(Contract, Int), ParseError] {
   // Not `expr`: in `requires x = x`, the `=` starts the body.
   let (e, j) = pipe(deeper(c, i)?, i, true)?
-  let text = c.src.slice(c.ts.at(i).start, c.ts.at(j - 1).end)
+  let text = c.src.substring(c.ts.at(i).start, c.ts.at(j - 1).end)
   Ok((Contract { kind: kind, expr: e, text: text, span: s, visible: visible }, j))
 }
 
@@ -1882,7 +1882,7 @@ fn postfix(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
         lexer.Real(_) => true,
         _ => false,
       }
-      let text = c.src.slice(c.ts.at(j).start, c.ts.at(j).end)
+      let text = c.src.substring(c.ts.at(j).start, c.ts.at(j).end)
       if number && index_text(text) {
         j = j + 1
         for index in text.split(".") {

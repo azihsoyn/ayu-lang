@@ -301,7 +301,7 @@ const METHODS: &[Method] = &[
     m(R::String, "contains", "contains(s)", Op::Str),
     m(R::String, "starts_with", "starts_with(s)", Op::Str),
     m(R::String, "ends_with", "ends_with(s)", Op::Str),
-    m(R::String, "slice", "slice(from, to)", Op::Str),
+    m(R::String, "substring", "substring(from, to)", Op::Str),
     m(R::String, "trim", "trim()", Op::Str),
     m(R::String, "to_int", "to_int()", Op::Str),
     m(R::String, "to_bytes", "to_bytes()", Op::ToBytes),
@@ -462,6 +462,21 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             }
         }
         let n = self.name(oty);
+        // The old name of `substring` and of `subbytes`: `slice` is kept
+        // for a part of an array that is not copied.
+        if method == "slice" {
+            let now = match on {
+                Receiver::String => Some("substring"),
+                Receiver::Bytes => Some("subbytes"),
+                _ => None,
+            };
+            if let Some(now) = now {
+                return self.err(
+                    span,
+                    format!("type {n} has no method 'slice'; it is `{now}(from, to)` now"),
+                );
+            }
+        }
         let has = self.methods_of(on);
         self.err(
             span,

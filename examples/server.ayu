@@ -120,7 +120,7 @@ test "a body that is not text" {
   assert_eq(res.body, picture)
   assert_eq(res.headers, [("Content-Type", "image/png")])
   let sent = http.render(res)
-  assert_eq(sent.slice(sent.len() - 4, sent.len()), picture)
+  assert_eq(sent.subbytes(sent.len() - 4, sent.len()), picture)
   // Read as JSON, it is an error and not a failure.
   assert_eq(sum(req).status, 422)
 }

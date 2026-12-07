@@ -61,7 +61,7 @@ headers
 .split("\r\n")
 .map(fn(line: String) -> String {
 match line.find(":") {
-Some(i) => line.slice(0, i)
+Some(i) => line.substring(0, i)
 None =>
 line
 }
@@ -84,7 +84,7 @@ b
     .split("\r\n")
     .map(fn(line: String) -> String {
       match line.find(":") {
-        Some(i) => line.slice(0, i)
+        Some(i) => line.substring(0, i)
         None =>
           line
       }

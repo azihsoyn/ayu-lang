@@ -75,7 +75,7 @@ test "HMAC-SHA-256: the test vectors of RFC 4231" {
   assert_eq(mac(filled(20, 170), filled(50, 221)), "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe")
   assert_eq(mac(bytes("0102030405060708090a0b0c0d0e0f10111213141516171819"), filled(50, 205)), "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b")
   // §4.6 gives the first 16 bytes.
-  assert_eq(mac(filled(20, 12), "Test With Truncation".to_bytes()).slice(0, 32), "a3b6167473100ee06e0c796c2955552b")
+  assert_eq(mac(filled(20, 12), "Test With Truncation".to_bytes()).substring(0, 32), "a3b6167473100ee06e0c796c2955552b")
   // A key longer than a block is hashed first.
   assert_eq(mac(filled(131, 170), "Test Using Larger Than Block-Size Key - Hash Key First".to_bytes()), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
   assert_eq(mac(filled(131, 170), "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.".to_bytes()), "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2")
@@ -119,8 +119,8 @@ test "same: not a part of it, and not nothing" {
   // Nothing, as a header that is not there gives.
   assert_eq(code.same(Bytes.new()), false)
   // Its first bytes only, and its bytes with more after them.
-  assert_eq(code.same(all.slice(0, 31)), false)
-  assert_eq(code.same(all.slice(0, 1)), false)
+  assert_eq(code.same(all.subbytes(0, 31)), false)
+  assert_eq(code.same(all.subbytes(0, 1)), false)
   assert_eq(code.same(all.push(0)), false)
   assert_eq(code.same(all.concat(all)), false)
   // One bit of the last byte.

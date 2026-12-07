@@ -380,7 +380,7 @@ fn rename(n: String, to: Map[String, String]) -> String = to.get_or(n, n)
 fn rename_fn(f: parser.FnDecl, to: Map[String, String]) -> parser.FnDecl {
   let name = match owner_of(f.name) {
     Some(owner) => match to.get(owner) {
-      Some(new) => new + f.name.slice(owner.to_bytes().len(), f.name.to_bytes().len()),
+      Some(new) => new + f.name.substring(owner.to_bytes().len(), f.name.to_bytes().len()),
       None => f.name,
     },
     None => f.name,

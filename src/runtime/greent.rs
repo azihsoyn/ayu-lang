@@ -67,6 +67,7 @@ pub(super) fn fits(wasm: &[u8], options: &RunOptions) -> bool {
             &[
                 crate::codegen::SCHED_MODULE,
                 crate::codegen::REPLAY_MODULE,
+                crate::codegen::SCALE_MODULE,
                 crate::why::MODULE,
             ],
         )
@@ -170,6 +171,7 @@ impl Embedder for Ayu {
             super::fs::link::<G>(linker)?;
             super::db::link::<G>(linker)?;
             super::log::link::<G>(linker)?;
+            super::tracing::link_untraced::<G>(linker)?;
             super::hooks::link_trace::<G>(linker)?;
             Ok(())
         })();

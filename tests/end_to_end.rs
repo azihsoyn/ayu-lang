@@ -12895,6 +12895,18 @@ fn greent_runs_threaded_programs() {
         assert!(greent.0, "{example}: {}", greent.2);
         assert_eq!(greent.1, threads.1, "{example}");
     }
+    // A program that turns its tracing off and on runs there too, untraced.
+    let toggles = dir.join("toggles.ayu");
+    std::fs::write(
+        &toggles,
+        "fn off() with Log = set_tracing(false)\n\
+         pub fn main() with Log, Spawn, Stdio {\n  let _ = (spawn off()).join()\n  set_tracing(true)\n  \
+         let _ = set_trace_sampling(ratio: 0.5)\n  let t = tracing()\n  print(\"${t.on} ${t.ratio} ${t.exporting}\")\n}\n",
+    )
+    .unwrap();
+    let greent = run(&toggles, &[]);
+    assert!(greent.0, "{}", greent.2);
+    assert_eq!(greent.1, run(&toggles, &[("AYU_RUNTIME", "threads")]).1);
     let sleepy = dir.join("sleepy.ayu");
     std::fs::write(
         &sleepy,

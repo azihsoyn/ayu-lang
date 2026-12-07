@@ -4905,7 +4905,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/base64`, `std/config`, `std/db`, `std/html` (§10.4), `std/http`, `std/json`, `std/toml` and
+  `std/base64`, `std/config`, `std/db`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/toml` and
   `std/yaml` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -5566,6 +5566,58 @@ fn back(text: String) -> Result[Bytes, base64.Error] = base64.decode(text)
   call takes may tell something of what is read.
 - `examples/base64.ayu` tests the vectors of RFC 4648 §10, and each of the texts
   above.
+
+**`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
+message with a key. It is pure.
+
+```ayu
+import "std/hash"
+
+fn etag(body: Bytes) -> String = hash.hex(hash.sha256(body))   // 64 hex digits
+
+// A message as a service sends it to a program it shares a key with: the body, and
+// the signature of the body as hex digits. Is it from the service?
+fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool =
+  match hash.from_hex(signature) {
+    Some(given) => hash.hmac_sha256(key, body).same(given)
+    None => false
+  }
+```
+
+- `hash.sha256(data)` is the 32 bytes of the hash. `hash.hex(bytes)` writes bytes as
+  hex digits in lower case, and `hash.from_hex(text)` reads them, in either case, as
+  `Option[Bytes]`: `None` for anything but two hex digits for every byte.
+- `hash.hmac_sha256(key, message)` is an `Hmac`. The key is a `Secret[Bytes]` (§4),
+  so it is not printed or logged. `mac.bytes()` and `mac.hex()` are what is sent
+  with a message, and `mac.same(signature)` says whether a signature that came is
+  this one.
+- **A signature is not compared with `==`.** `==` stops at the first byte that
+  differs, so how long it takes tells how much of a guess is right, and a signature
+  is found a byte at a time. Elsewhere the result is bytes, and the function that
+  compares them safely is another one to know of. An `Hmac` has no `==`:
+
+  ```ayu error `==` needs type std/hash.Hmac to implement trait 'Eq'
+  import "std/hash"
+
+  fn from_the_service(key: Secret[Bytes], body: Bytes, sent: hash.Hmac) -> Bool =
+    hash.hmac_sha256(key, body) == sent
+  ```
+
+  `hash.same(a, b)` is the same comparison for two `Bytes`, for a token that is
+  compared with one that came. Bytes of another length are not the same, and nor is
+  nothing: a comparison of the bytes that both have takes an empty signature, or
+  the first byte of one.
+- What `same` promises is how it is written: it looks at every byte of its first
+  value, and no step depends on what a byte is. What the machine that runs it does
+  is not in its hands. `mac.bytes() == signature` can be written, and is the
+  comparison this is here to avoid.
+- **Not for a password.** SHA-256 is fast, which a password's hash must not be: one
+  that is stolen is guessed a billion times a second. Hashing passwords, signatures
+  with a public key, encryption and keys made at random are not written in Ayu:
+  they are for the runtime *(later)*. MD5 and SHA-1 are not here, as they are
+  broken.
+- `examples/hash.ayu` tests the examples of FIPS 180-4, every case of RFC 4231, and
+  the lengths around a block, where the padding changes.
 
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).

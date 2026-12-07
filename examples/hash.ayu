@@ -1,0 +1,132 @@
+// std/hash: SHA-256, and a message signed with a key (HMAC-SHA-256).
+//
+//   ayu run examples/hash.ayu
+//   ayu test examples/hash.ayu
+
+import "std/hash"
+
+fn sha(text: String) -> String = hash.hex(hash.sha256(text.to_bytes()))
+
+// `n` bytes that are all `c`.
+fn filled(n: Int, c: Int) -> Bytes {
+  var out = Bytes.new()
+  var i = 0
+  while i < n {
+    out = out.push(c)
+    i = i + 1
+  }
+  out
+}
+
+fn bytes(digits: String) -> Bytes = hash.from_hex(digits).unwrap_or(Bytes.new())
+
+fn mac(key: Bytes, message: Bytes) -> String = hash.hmac_sha256(Secret.new(key), message).hex()
+
+// A message as a service sends it to a program that it shares a key with:
+// the body, and the signature of the body in a header, as hex digits. Is it
+// from the service?
+fn from_the_service(key: Secret[Bytes], body: String, signature: String) -> Bool =
+  match hash.from_hex(signature) {
+    Some(given) => hash.hmac_sha256(key, body.to_bytes()).same(given)
+    None => false
+  }
+
+pub fn main() with Stdio {
+  print(sha("abc"))
+  let key = Secret.new("a key that is shared".to_bytes())
+  let body = "{\"paid\": 100}"
+  let signature = hash.hmac_sha256(key, body.to_bytes()).hex()
+  print(signature)
+  print("${from_the_service(key, body, signature)}")
+  print("${from_the_service(key, "{\"paid\": 900}", signature)}")
+}
+
+// FIPS 180-4's examples, and the million `a`s.
+test "SHA-256: the test vectors" {
+  assert_eq(sha(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  assert_eq(sha("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  assert_eq(sha("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1")
+  assert_eq(sha("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmnoijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu"), "cf5b16a778af8380036ce59e7b0492370b249b11e8f07a51afac45037afee9d1")
+  assert_eq(hash.hex(hash.sha256(filled(1000000, 97))), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
+}
+
+// Where the length no longer fits in the last block, and where a block is
+// full: the lengths an off-by-one is at.
+test "SHA-256: the lengths around a block" {
+  assert_eq(hash.hex(hash.sha256(filled(55, 97))), "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318")
+  assert_eq(hash.hex(hash.sha256(filled(56, 97))), "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a")
+  assert_eq(hash.hex(hash.sha256(filled(57, 97))), "f13b2d724659eb3bf47f2dd6af1accc87b81f09f59f2b75e5c0bed6589dfe8c6")
+  assert_eq(hash.hex(hash.sha256(filled(63, 97))), "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34")
+  assert_eq(hash.hex(hash.sha256(filled(64, 97))), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb")
+  assert_eq(hash.hex(hash.sha256(filled(65, 97))), "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0")
+  assert_eq(hash.hex(hash.sha256(filled(119, 97))), "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb")
+  assert_eq(hash.hex(hash.sha256(filled(120, 97))), "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c")
+  assert_eq(hash.hex(hash.sha256(filled(128, 97))), "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e")
+  assert_eq(hash.sha256(filled(1000, 0)).len(), 32)
+}
+
+// RFC 4231 §4.2 to §4.8.
+test "HMAC-SHA-256: the test vectors of RFC 4231" {
+  assert_eq(mac(filled(20, 11), "Hi There".to_bytes()), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+  assert_eq(mac("Jefe".to_bytes(), "what do ya want for nothing?".to_bytes()), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+  assert_eq(mac(filled(20, 170), filled(50, 221)), "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe")
+  assert_eq(mac(bytes("0102030405060708090a0b0c0d0e0f10111213141516171819"), filled(50, 205)), "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b")
+  // §4.6 gives the first 16 bytes.
+  assert_eq(mac(filled(20, 12), "Test With Truncation".to_bytes()).slice(0, 32), "a3b6167473100ee06e0c796c2955552b")
+  // A key longer than a block is hashed first.
+  assert_eq(mac(filled(131, 170), "Test Using Larger Than Block-Size Key - Hash Key First".to_bytes()), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54")
+  assert_eq(mac(filled(131, 170), "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.".to_bytes()), "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2")
+}
+
+test "HMAC-SHA-256: a key of a block, and of one byte more" {
+  assert_eq(mac(filled(64, 107), "msg".to_bytes()), "d62ad25bb128e96ab6ef43464aaf2bb91b5b85f013381e9ba6be747e8d0911b2")
+  assert_eq(mac(filled(65, 107), "msg".to_bytes()), "c65585780e821bd312cfaa440c33cb28d6af6b323d4977ae83934834ce589e38")
+}
+
+test "a signature is the one that came, or it is not" {
+  let key = Secret.new("a key that is shared".to_bytes())
+  let body = "{\"paid\": 100}"
+  let signature = hash.hmac_sha256(key, body.to_bytes()).hex()
+  assert_eq(from_the_service(key, body, signature), true)
+  assert_eq(from_the_service(key, "{\"paid\": 900}", signature), false)
+  assert_eq(from_the_service(Secret.new("another key".to_bytes()), body, signature), false)
+  // Not hex digits, and nothing, are not it.
+  assert_eq(from_the_service(key, body, "sha256=" + signature), false)
+  assert_eq(from_the_service(key, body, ""), false)
+}
+
+// What a comparison elsewhere has taken for the signature.
+test "same: not a part of it, and not nothing" {
+  let code = hash.hmac_sha256(Secret.new("k".to_bytes()), "m".to_bytes())
+  let all = code.bytes()
+  assert_eq(code.same(all), true)
+  // Nothing, as a header that is not there gives.
+  assert_eq(code.same(Bytes.new()), false)
+  // Its first bytes only, and its bytes with more after them.
+  assert_eq(code.same(all.slice(0, 31)), false)
+  assert_eq(code.same(all.slice(0, 1)), false)
+  assert_eq(code.same(all.push(0)), false)
+  assert_eq(code.same(all.concat(all)), false)
+  // One bit of the last byte.
+  assert_eq(code.same(all.set(31, all.at(31).bit_xor(1))), false)
+  assert_eq(code.same(all.set(0, all.at(0).bit_xor(128))), false)
+  assert_eq(hash.same(Bytes.new(), Bytes.new()), true)
+  assert_eq(hash.same(Bytes.new(), filled(1, 0)), false)
+  assert_eq(hash.same(filled(1, 0), Bytes.new()), false)
+  assert_eq(hash.same(filled(2, 7), filled(4, 7)), false)
+  assert_eq(hash.same(filled(4, 7), filled(2, 7)), false)
+  assert_eq(hash.same("token".to_bytes(), "token".to_bytes()), true)
+  assert_eq(hash.same("token".to_bytes(), "tokem".to_bytes()), false)
+}
+
+test "hex: two digits for a byte, and nothing else is read" {
+  assert_eq(hash.hex(bytes("00ff10ab")), "00ff10ab")
+  assert_eq(hash.from_hex("00FF10aB"), Some(bytes("00ff10ab")))
+  assert_eq(hash.from_hex(""), Some(Bytes.new()))
+  assert_eq(hash.from_hex("0"), None)
+  assert_eq(hash.from_hex("0g"), None)
+  assert_eq(hash.from_hex("0x10"), None)
+  assert_eq(hash.from_hex("00 ff"), None)
+  assert_eq(hash.from_hex("00ff\n"), None)
+  assert_eq(hash.from_hex("-1"), None)
+}

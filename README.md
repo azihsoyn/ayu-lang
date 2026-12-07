@@ -210,8 +210,8 @@ capabilities a function declares but does not use, and a struct's fields that no
 (`unread-field`: one that a derived struct got from its source and no function followed);
 `ayu lint --fix` fixes what it can. Two
 rules read performance from capabilities and types: `n-plus-one` (a `Net` call for each
-element of a collection) and `quadratic-loop` (`get(i)`, `len()` or `append` on a `List`,
-or `s = s + ...`, inside a loop):
+element of a collection) and `quadratic-loop` (`get(i)`, `len()` or `append` on a `List`
+inside a loop):
 
 ```console
 $ ayu lint

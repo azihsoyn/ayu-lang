@@ -174,6 +174,10 @@ const STR_HELPERS: [&str; 14] = [
     "ayu.str_compare_borrowed",
 ];
 const STR_CONCAT: u32 = 0;
+/// The length from which a string that is appended to gets room to grow
+/// (see [`str_concat_function`]). Below it, copying is cheap, and most
+/// strings made of two or three parts stay as long as their text.
+const STR_GROWS: i32 = 32;
 const STR_EQ: u32 = 1;
 const INT_TO_STR: u32 = 2;
 
@@ -1138,7 +1142,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let slice = str_base + str_op_index(StrOp::Slice);
         let bodies = [
-            str_concat_function(alloc_index, drop_str),
+            str_concat_function(alloc_index, drop_str, threaded),
             str_eq_function(drop_str),
             int_to_str_function(alloc_index),
             str_find_function(drop_str),
@@ -7163,29 +7167,91 @@ impl Strings {
     }
 }
 
-/// `ayu.str_concat(a, b) -> new string`.
-fn str_concat_function(alloc: u32, drop_str: Option<u32>) -> Function {
+/// `ayu.str_concat(a, b) -> string`: `a` and then `b`. It owns both.
+///
+/// When `a` has no other owner and its memory has room for `b` too, `b` is
+/// copied in after it, and `a` is the result: nobody else can see that it
+/// changed. A new string that takes the place of such an `a` of
+/// [`STR_GROWS`] bytes or more is given half as much room again as it
+/// needs, so `s = s + t` in a loop copies each byte a constant number of
+/// times, where it would copy all of `s` every time round.
+fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Function {
     let ([a, b], mut l) = Locals::params();
     let len_a = l.i32();
     let len_b = l.i32();
     let result = l.i32();
+    let size = l.i32();
+    let own = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
     s.local_get(a).i32_load(mem(STR_LEN, 2)).local_set(len_a);
     s.local_get(b).i32_load(mem(STR_LEN, 2)).local_set(len_b);
+    // The bytes the result needs.
     s.local_get(len_a)
         .local_get(len_b)
         .i32_add()
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .call(alloc)
-        .local_set(result);
+        .local_set(size);
+    // Whether `a` is this call's alone (a static string's count is
+    // negative). A module that counts no references cannot tell.
+    if drop_str.is_some() {
+        s.local_get(a).i32_const(HEADER as i32).i32_sub();
+        if atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_eq().local_set(own);
+    }
+    s.local_get(own);
+    s.if_(BlockType::Empty);
+    s.local_get(a)
+        .i32_const(HEADER as i32)
+        .i32_sub()
+        .i32_load(mem(HDR_SIZE, 2))
+        .local_get(size)
+        .i32_ge_u();
+    s.if_(BlockType::Empty);
+    // memory.copy(a + 4 + len a, b + 4, len b)
+    s.local_get(a)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(len_a)
+        .i32_add()
+        .local_get(b)
+        .i32_const(STR_BYTES as i32)
+        .i32_add()
+        .local_get(len_b)
+        .memory_copy(0, 0);
+    s.local_get(a)
+        .local_get(len_a)
+        .local_get(len_b)
+        .i32_add()
+        .i32_store(mem(STR_LEN, 2));
+    if let Some(d) = drop_str {
+        s.local_get(b).call(d);
+    }
+    s.local_get(a).return_();
+    s.end();
+    // No room: room to grow into, if it is long enough to be worth it.
+    s.local_get(len_a).i32_const(STR_GROWS).i32_ge_u();
+    s.if_(BlockType::Empty);
+    s.local_get(size)
+        .local_get(size)
+        .i32_const(1)
+        .i32_shr_u()
+        .i32_add()
+        .local_set(size);
+    s.end();
+    s.end();
+    s.local_get(size).call(alloc).local_set(result);
     s.local_get(result)
         .local_get(len_a)
         .local_get(len_b)
         .i32_add()
         .i32_store(mem(STR_LEN, 2));
-    // memory.copy(result + 8, a + 8, len a)
+    // memory.copy(result + 4, a + 4, len a)
     s.local_get(result)
         .i32_const(STR_BYTES as i32)
         .i32_add()
@@ -7194,7 +7260,7 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>) -> Function {
         .i32_add()
         .local_get(len_a)
         .memory_copy(0, 0);
-    // memory.copy(result + 8 + len a, b + 8, len b)
+    // memory.copy(result + 4 + len a, b + 4, len b)
     s.local_get(result)
         .i32_const(STR_BYTES as i32)
         .i32_add()

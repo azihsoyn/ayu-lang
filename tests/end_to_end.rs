@@ -5932,6 +5932,10 @@ fn between(x: Float, lo: Float, hi: Float) -> Bool = lo <= x && x <= hi
 fn vowel(c: Char) -> Bool = c == 'a' || c == 'e' || c == 'i' || c == 'o' || c == 'u'
 fn flip(b: Bool) -> Bool = !b
 fn sign(n: Int) -> Int = if n < 0 { -1 } else if n > 0 { 1 } else { 0 }
+// Operations that are one instruction: on bits, wrapping, a conversion.
+fn rotate(x: Int, n: Int) -> Int = x.bit_or(x.shift_left(32)).shift_right(n).bit_and(4294967295)
+fn mix(a: Int, b: Int) -> Int = a.wrapping_mul(31).wrapping_add(b).bit_xor(a.shift_right_unsigned(7))
+fn root(x: Float) -> Int = x.sqrt().floor().to_int()
 
 // Not expanded: it can fail, it calls, it allocates.
 fn half(a: Int, b: Int) -> Int = a / b
@@ -5969,9 +5973,12 @@ pub fn main() with Stdio {
   print(pick(3, 4) + half(9, 2) + twice(5) + text(7).len() + checked(2, 6))
   print([3, 1, 2].fold(0, fn(m: Int, x: Int) -> Int { larger(m, x) }))
   print(5.compare(3) + 3.compare(5) * 10 + 'a'.compare('a') * 100)
+  print(rotate(1, 1) + mix(noisy(2), 3) + root(17.0))
 }
 
 pub fn most(a: Int, b: Int) -> Int = larger(sign(a), sign(b))
+// A shift by more than 63 fails where it is written, expanded or not.
+pub fn turned(n: Int) -> Int = rotate(6, n)
 "#;
     // With trace points (calls) and without (bodies in place of calls).
     for wasm in [wasm(src), wasm_no_trace(src)] {
@@ -5984,7 +5991,28 @@ pub fn most(a: Int, b: Int) -> Int = larger(sign(a), sign(b))
             .collect();
         assert_eq!(
             out,
-            ["3", "7", "7", "9", "-99", "1", "1", "75", "29", "3", "-9"]
+            [
+                "3",
+                "7",
+                "7",
+                "9",
+                "-99",
+                "1",
+                "1",
+                "75",
+                "29",
+                "3",
+                "-9",
+                "2",
+                "2147483717"
+            ]
+        );
+        assert_eq!(run(&wasm, "turned", &[1], false).unwrap().0, Some(3));
+        let failure = format!("{:#}", run(&wasm, "turned", &[64], false).unwrap_err());
+        assert!(
+            failure.contains("shift by 64 out of range in `shift_right`")
+                && failure.contains("in 'rotate'"),
+            "{failure}"
         );
         assert_eq!(run(&wasm, "most", &[-4, 0], false).unwrap().0, Some(0));
         assert_eq!(run(&wasm, "most", &[-4, -1], false).unwrap().0, Some(-1));
@@ -6037,14 +6065,17 @@ pub fn most(a: Int, b: Int) -> Int = larger(sign(a), sign(b))
             count("between"),
             count("vowel"),
             count("flip"),
+            count("rotate"),
+            count("mix"),
+            count("root"),
             count("half"),
             count("twice"),
             count("text"),
         ]
     };
-    assert_eq!(calls(false), [0, 0, 0, 0, 0, 1, 1, 1]);
+    assert_eq!(calls(false), [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]);
     let traced = calls(true);
-    assert!(traced[..5].iter().all(|n| *n > 0), "{traced:?}");
+    assert!(traced[..8].iter().all(|n| *n > 0), "{traced:?}");
 }
 
 #[test]

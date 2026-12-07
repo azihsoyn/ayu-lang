@@ -148,6 +148,23 @@ test "a URL that readers take differently is not read" {
     "https://[::1/",
     "https://[::1]x/",
     "https://[bank.example]/",
+    // An address written another way than four numbers from 0 to 255, which
+    // some readers take as 127.0.0.1 and some as a name.
+    "https://2130706433/",
+    "https://0x7f000001/",
+    "https://0x7f.0.0.1/",
+    "https://0177.0.0.1/",
+    "https://127.1/",
+    "https://127.0.0.01/",
+    "https://256.0.0.1/",
+    "https://1.2.3.4.5/",
+    "https://example.123/",
+    "https://example.0xyz/",
+    // Empty labels: a `.` first or last, or two together.
+    "https://bank.example./",
+    "https://.bank.example/",
+    "https://bank..example/",
+    "https://./",
     // An IPv6 address is eight groups, `::` once, and no zone.
     "https://[abc]/",
     "https://[::1::2]/",
@@ -169,6 +186,10 @@ test "a URL that readers take differently is not read" {
   ]
   for text in refused {
     assert_eq(url.parse(text).is_err(), true)
+  }
+  // A name may begin with a digit, and an address is four numbers.
+  for text in ["https://1password.example/", "https://3com.example/", "https://example.x123/", "https://a.0a/", "https://127.0.0.1/", "https://0.0.0.0/", "https://255.255.255.255:8080/", "https://10.example/"] {
+    assert_eq(url.parse(text).is_ok(), true)
   }
 }
 

@@ -1,5 +1,49 @@
 # Benchmarks
 
+## Where Ayu stands
+
+In one line: **plain code is within about 2x of Rust and Go, text and arrays are about 3x
+behind, maps 3x to 7x, allocating is faster, channels are where Go's are, and starting a
+task is about 4x behind Go.** So Ayu is in the class of Go and Rust (SPEC §1's aim) for
+allocation and channels, near it for loops and calls, and not yet for collections.
+
+Each row is one run of the same algorithm in each language on an arm64 laptop; the
+sections below say how they were measured.
+
+| | benchmark | ayu | rust | go | next to rust | next to go |
+| --- | --- | ---: | ---: | ---: | --- | --- |
+| **Faster** | `trees`: allocate and free | 102.2 ms | 234.0 ms | 127.0 ms | 2.3x faster | 1.2x faster |
+| **The same** | `pingpong`: unbuffered channels | 2.5 ms | | 2.6 ms | | the same |
+| | `pipeline`: a channel shared by 4 workers | 9.0 ms | | 9.3 ms | | the same |
+| **Within about 2x** | `collatz`: a loop | 165.0 ms | 95.4 ms | 139.5 ms | 1.7x slower | 1.2x slower |
+| | `fib`: calls | 129.0 ms | 56.2 ms | 82.7 ms | 2.3x slower | 1.6x slower |
+| | `parallel`: `fib` in 8 tasks | 32.7 ms | | 20.0 ms | | 1.6x slower |
+| | `sha256`: bit operations | 22.3 ms | 9.7 ms | | 2.3x slower | |
+| **About 3x** | `strings`: building and splitting text | 8.4 ms | 3.2 ms | 3.4 ms | 2.6x slower | 2.5x slower |
+| | `sieve`: an array changed in place | 12.4 ms | 4.4 ms | 3.5 ms | 2.8x slower | 3.5x slower |
+| | `arrays`: `push`, `map`, a loop | 11.2 ms | 3.1 ms | | 3.6x slower | |
+| | `spawn`: start and join 10,000 tasks | 10.1 ms | | 2.7 ms | | 3.7x slower |
+| **Far behind** | `words`: text and a map | 14.5 ms | 5.2 ms | 2.9 ms | 2.8x slower | 5.0x slower |
+| | `results`: `?` through small functions | 8.0 ms | 1.2 ms | 3.6 ms | 6.7x slower | 2.2x slower |
+| | `maps`: a map of numbers | 22.1 ms | 7.5 ms | 3.0 ms | 2.9x slower | 7.4x slower |
+| | `lists`: a linked list, against an array | 76.7 ms | 1.1 ms | 3.8 ms | 70x slower | 20x slower |
+
+What the rows that are behind have in common:
+
+- **`maps`, `words`**: Ayu's `Map` is a balanced tree that keeps its keys in order, as
+  Rust's `BTreeMap` does. Go's map is a hash table, which is why Go is ahead of Rust
+  here too. Ayu has no hash map yet.
+- **`lists`**: a linked list, with a cell for each element, against an array in the
+  other languages. `arrays` is the same work on Ayu's `Array`, 7 times faster.
+- **`results`**: Rust expands the small functions in place; Ayu does that for the
+  smallest only.
+- **`fib`, `parallel`, `collatz`**: the machine code is Cranelift's, from Wasm, against
+  LLVM's and Go's own, and `Int` arithmetic checks for overflow.
+- **`spawn`**: a task is a guest thread of the host's, with an instance of the module of
+  its own; a goroutine is a few kilobytes of the program's own.
+
+## Running them
+
 Each program in [programs/](programs) stresses one thing, and [src/native.rs](src/native.rs)
 has the same algorithm in idiomatic Rust. The runner compiles each program, runs both, and
 fails if they do not return the same number:
@@ -102,21 +146,20 @@ python3 bench/other/compare.py --runs 15 maps words
 ```
 
 Neither is part of `ayu-bench` or of CI, so building Ayu needs neither toolchain. On the
-same laptop (the best of three runs with `--runs 15`; Go 1.26, moon 0.1.20260629):
-
-Ayu's numbers here are from before `Int` arithmetic checked for overflow (above).
+same laptop (one run with `--runs 15`; Go 1.26, moon 0.1.20260629; `arrays` and `sha256`
+are in Ayu and Rust only):
 
 | benchmark | ayu | rust | go | moonbit wasm-gc | moonbit native |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `fib` | 125.1 ms | 56.2 ms | 82.0 ms | 97.5 ms | 56.6 ms |
-| `collatz` | 164.1 ms | 94.8 ms | 144.9 ms | 144.8 ms | 94.4 ms |
-| `lists` | 76.6 ms | 1.1 ms | 3.8 ms | 7.6 ms | 2.2 ms |
-| `sieve` | 11.9 ms | 4.3 ms | 3.6 ms | 8.1 ms | 3.8 ms |
-| `trees` | 85.5 ms | 237.2 ms | 126.9 ms | 71.7 ms | 88.4 ms |
-| `maps` | 23.4 ms | 7.7 ms | 3.0 ms | 3.3 ms | 3.7 ms |
-| `strings` | 8.5 ms | 3.2 ms | 3.4 ms | 5.0 ms | 5.2 ms |
-| `words` | 14.6 ms | 4.9 ms | 2.9 ms | 5.6 ms | 4.8 ms |
-| `results` | 7.9 ms | 1.2 ms | 3.5 ms | 9.4 ms | 1.1 ms |
+| `fib` | 129.0 ms | 56.2 ms | 82.7 ms | 96.3 ms | 58.3 ms |
+| `collatz` | 165.0 ms | 95.4 ms | 139.5 ms | 141.3 ms | 93.5 ms |
+| `lists` | 76.7 ms | 1.1 ms | 3.8 ms | 8.4 ms | 2.2 ms |
+| `sieve` | 12.4 ms | 4.4 ms | 3.5 ms | 7.9 ms | 3.8 ms |
+| `trees` | 102.2 ms | 234.0 ms | 127.0 ms | 79.2 ms | 90.2 ms |
+| `maps` | 22.1 ms | 7.5 ms | 3.0 ms | 3.3 ms | 3.7 ms |
+| `strings` | 8.4 ms | 3.2 ms | 3.4 ms | 5.0 ms | 5.5 ms |
+| `words` | 14.5 ms | 5.2 ms | 2.9 ms | 5.5 ms | 4.9 ms |
+| `results` | 8.0 ms | 1.2 ms | 3.6 ms | 9.5 ms | 1.1 ms |
 
 - The point is to compare, so each version, the Rust one too, is written to be fast in
   its language with what its standard library has: buffers given their size, numbers
@@ -140,19 +183,19 @@ With the `wasmtime` command installed, the script prints a second table: the sam
 programs compiled to Wasm and run by Wasmtime, as `ayu run` runs Ayu's. Rust is built for
 `wasm32-wasip1` ([other/rust](other/rust), the functions of `src/native.rs`), Go with
 `GOOS=wasip1`, and MoonBit for its `wasm` target, which like Ayu keeps its objects in
-linear memory and counts references. Wasmtime 51, `--runs 15`:
+linear memory and counts references. The `wasmtime` command, `--runs 15`:
 
 | benchmark | ayu | rust | go | moonbit |
 | --- | ---: | ---: | ---: | ---: |
-| `fib` | 125.4 ms | 94.6 ms | 347.0 ms | 125.7 ms |
-| `collatz` | 167.1 ms | 165.0 ms | 173.1 ms | 168.6 ms |
-| `lists` | 79.4 ms | 1.8 ms | 5.6 ms | 3.6 ms |
-| `sieve` | 12.9 ms | 4.2 ms | 5.7 ms | 10.5 ms |
-| `trees` | 87.0 ms | 315.4 ms | 726.2 ms | 231.5 ms |
-| `maps` | 23.4 ms | 8.4 ms | 6.1 ms | 6.6 ms |
-| `strings` | 8.5 ms | 5.8 ms | 6.8 ms | 20.4 ms |
-| `words` | 14.6 ms | 5.7 ms | 10.0 ms | 14.4 ms |
-| `results` | 7.9 ms | 1.8 ms | 10.1 ms | 7.5 ms |
+| `fib` | 129.0 ms | 93.9 ms | 351.7 ms | 137.5 ms |
+| `collatz` | 165.0 ms | 158.6 ms | 169.1 ms | 180.6 ms |
+| `lists` | 76.7 ms | 1.8 ms | 4.7 ms | 3.7 ms |
+| `sieve` | 12.4 ms | 4.3 ms | 5.8 ms | 10.7 ms |
+| `trees` | 102.2 ms | 315.9 ms | 678.9 ms | 232.0 ms |
+| `maps` | 22.1 ms | 8.6 ms | 6.3 ms | 9.4 ms |
+| `strings` | 8.4 ms | 5.5 ms | 7.0 ms | 22.1 ms |
+| `words` | 14.5 ms | 5.7 ms | 10.0 ms | 15.4 ms |
+| `results` | 8.0 ms | 1.8 ms | 9.4 ms | 7.2 ms |
 
 - `collatz` is the same in all four, and `fib` in Ayu is what MoonBit's is: for loops and
   calls the engine decides. Rust's `fib` is faster by what its compiler does to the
@@ -160,8 +203,10 @@ linear memory and counts references. Wasmtime 51, `--runs 15`:
 - `trees` is where Ayu's allocator shows: a free list for each size, in the module,
   against the general allocators that Rust's and MoonBit's modules carry and Go's
   garbage collector.
-- `lists`, `maps`, `strings`, `words` and `results` are behind on the same engine too, so
-  those are Ayu's own: its lists and maps, and the code it generates for them.
+- `lists`, `maps` and `results` are behind Rust on the same engine too, so those are
+  Ayu's own: its lists and maps, and the code it generates for them. `strings`, `words`
+  and `results` are within 1.5x of Go's here, where natively Go is 2x to 5x ahead: much
+  of that distance is the engine's.
 
 ## Tasks and channels
 
@@ -190,7 +235,47 @@ Go 1.26:
   its own, where a goroutine is a few kilobytes of the program's own.
 - `parallel` is `fib` again (2.3x slower than Rust above, where Go is 1.5x).
 
-The tables below are the history: what each step gave when it was made.
+What each step gave when it was made is under [History](#history-of-the-task-workloads).
+
+## Comparing two versions of the compiler
+
+A change to the compiler is measured against the compiler before it, not only against
+Rust:
+
+```sh
+cargo run --release -p ayu-bench -- --save /tmp/before     # before the change (or on main)
+# ... change the compiler ...
+cargo run --release -p ayu-bench -- --compare /tmp/before  # after it
+```
+
+`--save` writes the Wasm module of each program into the directory. `--compare` builds
+each program again and runs the saved module and the new one in turn (`--runs` times
+each, 5 by default), so that whatever else the machine is doing falls on both. Its output looks like this:
+
+```
+benchmark      before      after   change      bytes   change
+fib          125.3 ms   125.5 ms    +0.1%        419       +0  the same module
+trees         89.0 ms    83.3 ms    -6.4%       1073      +38
+maps          33.1 ms    33.0 ms    -0.3%       4310      +12  within the runs' spread
+```
+
+- `the same module`: the compiler's output did not change, so the difference is the
+  machine's. It shows how much to trust the other rows.
+- `within the runs' spread`: the difference is smaller than the runs of one module
+  differ among themselves (half the range of their middle half).
+- `bytes` is the size of the new module and how it changed.
+- It fails if the two modules return different numbers.
+
+It compares what the compiler generates, on the runtime of the `ayu-bench` that runs it:
+a change to the runtime itself needs two builds of `ayu-bench` run in turn.
+
+To see where a program spends its time, `ayu run prog.ayu --perf-map` writes the map a
+sampling profiler needs to name the functions of the module, the runtime's helpers
+(`ayu.alloc`, `ayu.drop[T]`, ...) included.
+
+## History of the task workloads
+
+What each step gave when it was made; the numbers now are under [Tasks and channels](#tasks-and-channels).
 
 `ayu run` runs these on [greent](https://github.com/azihsoyn/greent-wasmtime), embedded,
 with a worker for each core (SPEC §8.4); `AYU_RUNTIME=threads` gives each task an OS
@@ -246,39 +331,3 @@ with 18 of them (`greent --workers N tasks.wasm`):
   program with threads is compiled there with a check at each call and loop that lets
   the runner stop them. greent stops threads with a signal instead, and is at 1.6.
   Embedded in `ayu run`, greent preempts with a signal as well.
-
-## Comparing two versions of the compiler
-
-A change to the compiler is measured against the compiler before it, not only against
-Rust:
-
-```sh
-cargo run --release -p ayu-bench -- --save /tmp/before     # before the change (or on main)
-# ... change the compiler ...
-cargo run --release -p ayu-bench -- --compare /tmp/before  # after it
-```
-
-`--save` writes the Wasm module of each program into the directory. `--compare` builds
-each program again and runs the saved module and the new one in turn (`--runs` times
-each, 5 by default), so that whatever else the machine is doing falls on both. Its output looks like this:
-
-```
-benchmark      before      after   change      bytes   change
-fib          125.3 ms   125.5 ms    +0.1%        419       +0  the same module
-trees         89.0 ms    83.3 ms    -6.4%       1073      +38
-maps          33.1 ms    33.0 ms    -0.3%       4310      +12  within the runs' spread
-```
-
-- `the same module`: the compiler's output did not change, so the difference is the
-  machine's. It shows how much to trust the other rows.
-- `within the runs' spread`: the difference is smaller than the runs of one module
-  differ among themselves (half the range of their middle half).
-- `bytes` is the size of the new module and how it changed.
-- It fails if the two modules return different numbers.
-
-It compares what the compiler generates, on the runtime of the `ayu-bench` that runs it:
-a change to the runtime itself needs two builds of `ayu-bench` run in turn.
-
-To see where a program spends its time, `ayu run prog.ayu --perf-map` writes the map a
-sampling profiler needs to name the functions of the module, the runtime's helpers
-(`ayu.alloc`, `ayu.drop[T]`, ...) included.

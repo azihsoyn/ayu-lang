@@ -2589,6 +2589,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     memory: a string made by adding to one may hold up to half as much again as its
     text, until it is freed. A string held anywhere else (another variable, a field, a
     list, a closure, a task) is never changed: adding to it makes a new one, as before.
+    In `s = s + "w${n},"` (or `s = s + a + (b + c)`), each part of what is added goes
+    after `s` in turn, in the order written, so the parts are not first put together in
+    a string of their own.
   - **A `Result` or an `Option` is returned without its cell.** A function that returns
     one returns its tag and its fields (an `Err`'s provenance too, §5) as Wasm values,
     so `Ok(x)` at the end of a function allocates nothing, and what another such

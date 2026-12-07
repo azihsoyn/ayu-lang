@@ -4730,6 +4730,28 @@ impl Ctx<'_> {
                 }
                 s.local_set(self.local(*i));
             }
+            // `text = text + "w${n},"`: each part of what is added goes
+            // after `text` in turn, where the parts would be put together
+            // in a string of their own first. `text` is given up to the
+            // first `+`, which adds to it where it is when nothing else
+            // holds it (see [`str_concat_function`]), and so do the rest.
+            // The parts are evaluated in the same order, and `+` owns
+            // what it is given either way.
+            TExprKind::SetLocal(i, v)
+                if self.why.is_none()
+                    && v.ty == Types::STRING
+                    && matches!(&v.kind, TExprKind::Binary(BinOp::Add, l, r)
+                        if matches!(l.kind, TExprKind::Move(m) if m == *i)
+                            && matches!(r.kind, TExprKind::Binary(BinOp::Add, ..))) =>
+            {
+                let TExprKind::Binary(_, l, r) = &v.kind else {
+                    unreachable!("matched above")
+                };
+                self.expr(s, l);
+                self.append_parts(s, r);
+                self.release_local(s, *i);
+                s.local_set(self.local(*i));
+            }
             TExprKind::SetLocal(i, v) => {
                 self.expr(s, v);
                 if self.vt(v.ty).is_some() {
@@ -6243,6 +6265,21 @@ impl Ctx<'_> {
 
     /// A call of a function, with what it returns as it returns it: for one
     /// that returns without the cell, the tag and the fields.
+    /// Adds each part of `e`, a string made with `+`, to the string on
+    /// the stack, in order.
+    fn append_parts(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::Binary(BinOp::Add, l, r) if l.ty == Types::STRING => {
+                self.append_parts(s, l);
+                self.append_parts(s, r);
+            }
+            _ => {
+                self.expr(s, e);
+                s.call(self.str_base + STR_CONCAT);
+            }
+        }
+    }
+
     fn call(&self, s: &mut InstructionSink<'_>, e: &TExpr, callee: Callee, args: &[TExpr]) {
         // A small function that returns without a cell (see [`inlinable`]):
         // its body, in a block that takes what it returns.

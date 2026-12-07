@@ -3562,6 +3562,93 @@ pub fn spawned(n: Int) -> Int with Spawn = (spawn in_task(n)).join().unwrap_or(-
     assert_eq!(call(threaded, "spawned", &[1000]), Some(2000));
 }
 
+/// `text = text + "w${n},"` adds each part to `text` in turn. What is
+/// built is the same string, the parts are evaluated in the order they are
+/// written, and a string that something else holds is not changed.
+#[test]
+fn the_parts_of_what_is_added_to_a_string_go_in_one_by_one() {
+    let src = r#"
+fn long(tag: String) -> String = tag + "-0123456789012345678901234567890123456789"
+
+fn noisy(n: Int) -> Int with Stdio {
+  print("part ${n}")
+  n
+}
+
+pub fn main() with Stdio {
+  // The parts in order, each evaluated once.
+  var s = long("a")
+  s = s + "<${noisy(1)}|${noisy(2)}>" + "${noisy(3)}"
+  print(s)
+  // A part that reads the string being added to.
+  var t = long("b")
+  t = t + "[${t.len()}:${t}]"
+  print(t)
+  // Held by another variable: that one stays as it was.
+  var u = long("c")
+  let kept = u
+  u = u + "x${1}y${2}z"
+  u = u + "x${3}y${4}z"
+  print("${kept == long("c")} ${u == long("c") + "x1y2zx3y4z"}")
+  // Short strings, a literal on the left, and parts in brackets.
+  var v = ""
+  var i = 0
+  while i < 4 {
+    v = v + "${i}" + ("-" + ("${i * 2}" + ";"))
+    i = i + 1
+  }
+  print(v)
+  // A part that is itself built from the string.
+  var w = long("d")
+  w = w + (w + "!") + "${w.len()}"
+  print(w)
+}
+
+pub fn built(n: Int) -> Int {
+  var s = ""
+  var i = 0
+  while i < n {
+    s = s + "part ${i % 10}, ${i % 7};"
+    i = i + 1
+  }
+  s.len()
+}
+
+pub fn again(rounds: Int) -> Int {
+  var total = 0
+  var k = 0
+  while k < rounds {
+    total = total + built(500)
+    k = k + 1
+  }
+  total
+}
+"#;
+    let a = "a-0123456789012345678901234567890123456789";
+    let b = "b-0123456789012345678901234567890123456789";
+    let d = "d-0123456789012345678901234567890123456789";
+    assert_eq!(
+        lines(src),
+        [
+            "part 1".to_string(),
+            "part 2".to_string(),
+            "part 3".to_string(),
+            format!("{a}<1|2>3"),
+            format!("{b}[42:{b}]"),
+            "true true".to_string(),
+            "0-0;1-2;2-4;3-6;".to_string(),
+            format!("{d}{d}!42"),
+        ]
+    );
+    let wasm = wasm(src);
+    assert_eq!(run(&wasm, "built", &[1000], false).unwrap().0, Some(10_000));
+    assert_linear(&wasm, "built", 2_000);
+    let (small, pages_small) = run_and_measure(&wasm, "again", 10);
+    let (large, pages_large) = run_and_measure(&wasm, "again", 2_000);
+    assert_eq!((small, large), (50_000, 10_000_000));
+    assert_eq!(pages_small, pages_large);
+}
+
 // ------------------------------- values returned without their cell
 
 /// A function returns a `Result` or an `Option` as its tag and fields, and

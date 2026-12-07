@@ -172,6 +172,26 @@ and [concurrent/go](concurrent/go) the same with goroutines:
 python3 bench/concurrent/compare.py   # `ayu run` on greent and on OS threads, and Go
 ```
 
+On the same laptop (18 cores), the medians of 15 timings (three runs of each program,
+which times each workload five times itself), `ayu run` with greent at `ed08896` next to
+Go 1.26:
+
+| workload | `ayu run` (greent) | go | ayu next to go |
+| --- | ---: | ---: | --- |
+| `pingpong` | 2.5 ms | 2.6 ms | the same |
+| `spawn` | 10.1 ms | 2.7 ms | 3.7x slower |
+| `pipeline` | 9.0 ms | 9.3 ms | the same |
+| `parallel` | 32.7 ms | 20.0 ms | 1.6x slower |
+
+- A channel is where Go is: a send writes nothing that other sends wait for unless a
+  `select` is asleep, what `send` and `recv` give is taken apart without a cell (SPEC
+  §9), and greent leaves a woken task to the worker that woke it for a moment.
+- `spawn` is the host's: a task is a guest thread, with an instance of the module of
+  its own, where a goroutine is a few kilobytes of the program's own.
+- `parallel` is `fib` again (2.3x slower than Rust above, where Go is 1.5x).
+
+The tables below are the history: what each step gave when it was made.
+
 `ayu run` runs these on [greent](https://github.com/azihsoyn/greent-wasmtime), embedded,
 with a worker for each core (SPEC §8.4); `AYU_RUNTIME=threads` gives each task an OS
 thread, as `ayu run` did before. Medians of 25 (five runs of the program, each run five
@@ -220,11 +240,6 @@ with 18 of them (`greent --workers N tasks.wasm`):
 - A goroutine is still far cheaper: Go's scheduler is part of the program and knows its
   channels, where greent sees only threads that wait on a word of memory and wake each
   other, and gives every guest thread an instance of the module.
-- Since then a send no longer adds to the counter that a `select` sleeps on unless one
-  is asleep (SPEC §8): every send wrote that one word, so the cores passed its cache
-  line around. Under `ayu run` (greent embedded, 18 workers) `pingpong` went from 8.6 ms
-  to 3.7 ms and `pipeline` from 51 ms to 36 ms, the medians of 14 timings each, taken
-  together on this laptop; the tables above are from before it.
 - `pipeline` is fastest on one worker, where no thread has to be woken on another core,
   and `parallel` needs the cores: one worker runs the eight tasks in turn.
 - `parallel` under `ayu run` is 2.2 times Go's, where `fib` alone is 1.5 times: a

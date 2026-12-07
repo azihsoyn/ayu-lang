@@ -69,6 +69,9 @@ fn show(req: http.Request, token: Secret[String]) with Log, Stdio {
   print("${req.method} ${req.path} -> ${res.status} ${res.text().unwrap_or("")}")
 }
 
+// The token is the example's own: a program reads its token from its
+// settings (`std/config`), and `ayu lint` says so of one that is written here.
+@allow(secret_in_source)
 pub fn main() with Log, Stdio {
   let token = Secret.new("let-me-in")
   let auth = "Bearer let-me-in"

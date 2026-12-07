@@ -14,6 +14,7 @@
 //! | L0010 | unread-field      | a struct's field that nothing reads           |                     |
 //! | L0011 | timing-compare    | a signature compared with `==`                |                     |
 //! | L0012 | empty-key         | a message signed with a key that is empty     |                     |
+//! | L0013 | secret-in-source  | a `Secret` made of text written in the program |                     |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -103,7 +104,11 @@ pub const EMPTY_KEY: Rule = Rule {
     code: "L0012",
     name: "empty_key",
 };
-pub const RULES: [Rule; 12] = [
+pub const SECRET_IN_SOURCE: Rule = Rule {
+    code: "L0013",
+    name: "secret_in_source",
+};
+pub const RULES: [Rule; 13] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -116,6 +121,7 @@ pub const RULES: [Rule; 12] = [
     UNREAD_FIELD,
     TIMING_COMPARE,
     EMPTY_KEY,
+    SECRET_IN_SOURCE,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -800,6 +806,31 @@ impl Cx<'_> {
                 TExprKind::Call(Callee::Func(gi), args) => {
                     match (base(&self.prog.funcs[*gi].name), &args[..]) {
                         ("Bytes.eq", [a, b]) => (a, b),
+                        // A secret that is in the program is in its
+                        // repository, its builds and its reviews. (A test
+                        // makes its own.)
+                        ("Secret.new", [value]) => {
+                            let text =
+                                |x: &TExpr| matches!(&x.kind, TExprKind::Str(s) if !s.is_empty());
+                            let written = match held(value).map(|x| &x.kind) {
+                                Some(TExprKind::Str(s)) => !s.is_empty(),
+                                Some(TExprKind::ArrayOp(ArrayOp::FromString, s, _)) => {
+                                    s.first().and_then(&held).is_some_and(text)
+                                }
+                                _ => false,
+                            };
+                            if written && f.test.is_none() {
+                                let message = "a secret written in the program: whoever reads the source, a build of it or its history has it, and changing it takes a release. Read it from the settings (`std/config`, a field that is a `Secret`). If it is no secret (an example's, a value everyone has), keep it with `@allow(secret_in_source)` and say so".to_string();
+                                out.extend(self.finding(
+                                    f,
+                                    SECRET_IN_SOURCE,
+                                    e.span,
+                                    message,
+                                    None,
+                                ));
+                            }
+                            return;
+                        }
                         ("std/hash.hmac_sha256", [key, _]) => {
                             let Some(TExprKind::Call(_, made)) = held(key).map(|k| &k.kind) else {
                                 return;

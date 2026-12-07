@@ -274,3 +274,42 @@ pub fn main() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other);
 }
+
+/// An executable calls another server with `std/http`'s client (SPEC
+/// §13.6): the runner has the client too. The server is a thread of this
+/// test, on port 0.
+#[test]
+fn an_executable_calls_out() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut conn, _) = listener.accept().unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 1024];
+        while !got.ends_with(b"\r\n\r\n") {
+            let n = conn.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            got.extend_from_slice(&buf[..n]);
+        }
+        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfrom!")
+            .unwrap();
+        String::from_utf8(got).unwrap()
+    });
+    let dir = scratch("http");
+    let src = format!(
+        "import \"std/http\"\npub fn main() with Net, Stdio {{\n  match http.fetch(\"http://127.0.0.1:{port}/x\") {{\n    Ok(res) => print(\"${{res.status}} ${{res.text().unwrap_or(\"\")}}\")\n    Err(e) => print(\"error: ${{e}}\")\n  }}\n}}\n"
+    );
+    let (exe, _) = build(&dir, &src);
+    let out = run(&exe, &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "200 from!\n",
+        "{}",
+        stderr(&out)
+    );
+    assert!(server.join().unwrap().starts_with("GET /x HTTP/1.1\r\n"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

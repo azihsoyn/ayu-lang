@@ -1,4 +1,4 @@
-// std/http: an HTTP/1.1 server (SPEC §13.6).
+// std/http: an HTTP/1.1 server, and a client (SPEC §13.6).
 //
 //   import "std/http"
 //
@@ -24,7 +24,11 @@
 //
 // Reading a request and writing a response are pure, so a server is tested
 // without a network: `app(http.request("GET", "/square/12"))`.
+//
+// A `Client` calls another server, with `Net` alone: `http.fetch(url)`, or
+// `http.client()` and its methods (below).
 
+import "std/base64"
 import "std/json"
 
 // A request. `path` is as it was sent, without the query: `/todos/3`.
@@ -94,7 +98,18 @@ impl Response {
   // The body as text, if it is UTF-8: what a test compares.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
 
-  // The body read as JSON: what a test of an endpoint compares.
+  // The first header of that name, whatever its letters' case: what a
+  // client reads of a response.
+  pub fn header_value(self, name: String) -> Option[String] {
+    let wanted = lower(name)
+    match self.headers.find(fn(h: (String, String)) -> Bool { lower(h.0) == wanted }) {
+      Some((_, value)) => Some(value)
+      None => None
+    }
+  }
+
+  // The body read as JSON: what a test of an endpoint compares, and what a
+  // client reads of a response.
   pub fn json[T: json.FromJson](self) -> Result[T, json.Error] = json.read_bytes(self.body)
 }
 
@@ -1194,4 +1209,205 @@ fn blank_line(b: Bytes, from: Int) -> Int {
     i = i + 1
   }
   - 1
+}
+
+// ----------------------------------------------------------- the client
+//
+// A client calls another server, over HTTP/1.1 (SPEC §13.6, "The client"):
+//
+//   let api = http.client().timeout_ms(5000).bearer(token)
+//   let res = api.send(http.request("POST", "http://todos:8080/todos").with_json(new))?
+//
+// A `Response` is what the server answered, whatever its status: a 404 is
+// not an error. An `Err` is a call that got no response.
+
+// How a client calls: each method gives the client with one thing changed.
+// What is not said is the careful choice: 30 seconds for a whole call, a
+// body of at most 10 MiB, and no redirect followed.
+pub opaque struct Client {
+  timeout_ms: Int
+  max_body: Int
+  redirects: Int
+  public_only: Bool
+  // Headers every request has, whose values are kept out of recordings and
+  // do not follow a redirect to another host.
+  secrets: List[(String, Secret[String])]
+}
+
+// A client with the careful settings.
+pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: Nil }
+
+// GET `url`, with the careful settings: `http.client().get(url)`.
+pub fn fetch(url: String) -> Result[Response, ClientError] with Net = client().get(url)
+
+impl Client {
+  // How long a whole call may take: resolving the name, connecting,
+  // sending, the response's head and body, and every redirect. 30 seconds
+  // if not said. There is no call without a limit.
+  pub fn timeout_ms(self, ms: Int) -> Client
+    requires ms > 0
+    = Client { timeout_ms: ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets }
+
+  // The largest body of a response that is read: a larger one is
+  // `TooLarge`. 10 MiB if not said; at most 1 GiB.
+  pub fn max_body(self, bytes: Int) -> Client
+    requires bytes > 0 && bytes <= 1073741824
+    = Client { timeout_ms: self.timeout_ms, max_body: bytes, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets }
+
+  // How many redirects (301, 302, 303, 307, 308) a call follows: 0 if not
+  // said, so that a redirect is the response; at most 20.
+  pub fn max_redirects(self, n: Int) -> Client
+    requires n >= 0 && n <= 20
+    = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: n, public_only: self.public_only, secrets: self.secrets }
+
+  // Connecting only to public addresses: not to this machine, a private
+  // network or a link-local address (where clouds keep instance metadata).
+  // For a URL that comes from a user (a webhook), so that it cannot reach
+  // what is inside. Checked on the address connected to, after its name is
+  // resolved, and at each redirect.
+  pub fn public_only(self) -> Client = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: true, secrets: self.secrets }
+
+  // A header every request has, whose value is a secret: left out of
+  // recordings, never in an error, and not sent on to another host by a
+  // redirect.
+  pub fn secret_header(self, name: String, value: Secret[String]) -> Client =
+    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets.append((name, value)) }
+
+  // `Authorization: Bearer <token>` on every request.
+  pub fn bearer(self, token: Secret[String]) -> Client =
+    self.secret_header("Authorization", Secret.new("Bearer " + token.expose()))
+
+  // `Authorization: Basic ...` (RFC 7617) on every request. A user's name
+  // cannot hold a colon.
+  pub fn basic_auth(self, user: String, password: Secret[String]) -> Client
+    requires user.find(":").is_none()
+    = self.secret_header("Authorization", Secret.new("Basic " + base64.encode("${user}:${password.expose()}".to_bytes())))
+
+  // GET `url`: `self.send(http.request("GET", url))`.
+  pub fn get(self, url: String) -> Result[Response, ClientError] with Net = self.send(request("GET", url))
+
+  // Sends a request made with `http.request(method, url)`, whose target is
+  // a whole `http://` URL, and its `with_header`, `with_body`, `with_bytes`
+  // or `with_json`; the response, whatever its status.
+  pub fn send(self, req: Request) -> Result[Response, ClientError] with Net = exchange(self, req)
+}
+
+// Why a call got no response. Its text names the host at most: never the
+// URL (its query may hold a token), a header's value or a body.
+pub enum ClientError derives Eq {
+  // The request is not one the client sends: a URL or a header that is not
+  // as the RFCs write it, which is refused, never repaired.
+  Invalid(String)
+  // What the client does not do yet: an `https://` URL; any call under
+  // `ayu test`.
+  Unsupported(String)
+  // The host's name could not be resolved.
+  Dns(String)
+  // No connection could be made: nothing was sent.
+  Connect(String)
+  // The client's timeout passed.
+  Timeout
+  // The task was cancelled, or its deadline passed (SPEC §8.2).
+  Cancelled
+  // The response's head or body is larger than the client takes.
+  TooLarge(String)
+  // The response is not HTTP/1.1 as RFC 9112 writes it.
+  Protocol(String)
+  // A redirect that was not followed: one more than the client follows, or
+  // one that does not say where to.
+  Redirect(String)
+  // The connection failed after the request began to be sent: the server
+  // may have acted on it.
+  Io(String)
+}
+
+impl Show for ClientError {
+  fn to_string(self) -> String = match self {
+    Invalid(why) => "the request is not one the client sends: ${why}"
+    Unsupported(why) => why
+    Dns(why) => why
+    Connect(why) => why
+    Timeout => "the call took longer than the client's timeout"
+    Cancelled => "cancelled"
+    TooLarge(why) => why
+    Protocol(why) => "the response is not HTTP/1.1: ${why}"
+    Redirect(why) => why
+    Io(why) => why
+  }
+}
+
+// The call itself: the request, as the host reads it, and its answer. In a
+// traced run its span is the call's (kind CLIENT, named by the method), and
+// the request's `traceparent` names it.
+fn exchange(c: Client, req: Request) -> Result[Response, ClientError] with Net {
+  let url = if req.query == "" { req.path } else { "${req.path}?${req.query}" }
+  var parts: List[String] = Nil
+  for h in req.headers {
+    parts = Cons(netstring("h") + netstring(h.0) + netstring(h.1), parts)
+  }
+  for s in c.secrets {
+    parts = Cons(netstring("s") + netstring(s.0) + netstring(s.1.expose()), parts)
+  }
+  let settings = netstring(req.method) + netstring(url) + netstring("${c.timeout_ms}") + netstring("${c.max_body}") + netstring("${c.redirects}") + netstring(if c.public_only { "1" } else { "0" }) + netstring("${req.headers.len() + c.secrets.len()}")
+  let encoded = (settings + parts.reverse().join("")).to_bytes().concat(req.body)
+  let got = http_send(encoded)
+  if got < 0 {
+    return Err(client_error(http_take(-1 - got).decode_utf8().unwrap_or("")))
+  }
+  Ok(response_of(http_take(got)))
+}
+
+// `s` as a netstring: its length in bytes, a colon, and itself.
+fn netstring(s: String) -> String = "${s.len()}:${s}"
+
+// The netstring at `at` in `b`: its text, and where the next one starts.
+fn field(b: Bytes, at: Int) -> (String, Int) {
+  var i = at
+  var n = 0
+  while byte(b, i) >= 48 && byte(b, i) <= 57 {
+    n = n * 10 + (byte(b, i) - 48)
+    i = i + 1
+  }
+  let start = i + 1
+  (b.slice(start, start + n).decode_utf8().unwrap_or(""), start + n)
+}
+
+// A number written in digits.
+fn number(s: String) -> Int = s.to_bytes().fold(0, fn(n: Int, c: Int) -> Int { n * 10 + (c - 48) })
+
+// The response as the host left it: the status, the headers and the body.
+fn response_of(b: Bytes) -> Response {
+  let (status, after_status) = field(b, 0)
+  let (count, after_count) = field(b, after_status)
+  var at = after_count
+  var headers: List[(String, String)] = Nil
+  var left = number(count)
+  while left > 0 {
+    let (name, after_name) = field(b, at)
+    let (value, after_value) = field(b, after_name)
+    headers = Cons((name, value), headers)
+    at = after_value
+    left = left - 1
+  }
+  Response { status: number(status), headers: headers.reverse(), body: b.slice(at, b.len()), as_is: false }
+}
+
+// The host's error, its kind and a line break before its text.
+fn client_error(text: String) -> ClientError {
+  let (kind, why) = match text.find("\n") {
+    Some(i) => (text.slice(0, i), text.slice(i + 1, text.len()))
+    None => (text, "")
+  }
+  match kind {
+    "invalid" => Invalid(why)
+    "unsupported" => Unsupported(why)
+    "dns" => Dns(why)
+    "connect" => Connect(why)
+    "timeout" => Timeout
+    "cancelled" => Cancelled
+    "too_large" => TooLarge(why)
+    "protocol" => Protocol(why)
+    "redirect" => Redirect(why)
+    _ => Io(why)
+  }
 }

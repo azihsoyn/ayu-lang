@@ -1,0 +1,72 @@
+// A client
+//
+// `std/http` also calls other servers. A `Client` is set up as a server is,
+// one method for each thing said, and what is not said is the careful
+// choice: a whole call may take 30 seconds, a body 10 MiB, and no redirect
+// is followed. `send` takes the same `Request` a server is given, with a
+// whole URL as its target, and gives the same `Response`.
+//
+// A status is not an error: a 404 is a `Response`, read like any other, and
+// `Err` is a call that got no response at all (`http.ClientError`: the host
+// could not be reached, the timeout passed, the task was cancelled, ...).
+// So the code that reads a response is pure, and this lesson runs it on
+// responses made by hand. Calling needs `Net`: `find` below is compiled
+// here and not called, since a page has no network.
+//
+// The token is a `Secret`: `bearer` takes one, so it is never printed, and
+// a recording of the run (`ayu run --record`) holds `Authorization: ***`.
+//
+// Change `read_todo` to treat a 404 as an `Err`, and see which line of the
+// output changes.
+
+import "std/http"
+import "std/json"
+
+struct Todo derives Eq, Show, Json {
+  id: Int
+  text: String
+}
+
+// What a response means for the program: the todo, none, or why not.
+fn read_todo(res: http.Response) -> Result[Option[Todo], String] {
+  if res.status == 404 {
+    return Ok(None)
+  }
+  if res.status != 200 {
+    return Err("the todo service answered ${res.status}")
+  }
+  let todo: Result[Todo, json.Error] = res.json()
+  match todo {
+    Ok(t) => Ok(Some(t))
+    Err(e) => Err("the todo service sent something else: ${e}")
+  }
+}
+
+// The call itself. `timeout_ms` bounds all of it: connecting, sending,
+// and reading the answer.
+fn find(base: String, token: Secret[String], id: Int) -> Result[Option[Todo], String] with Net {
+  let api = http.client().timeout_ms(2000).bearer(token)
+  match api.get("${base}/todos/${id}") {
+    Ok(res) => read_todo(res)
+    Err(e) => Err("the todo service could not be called: ${e}")
+  }
+}
+
+fn show(res: http.Response) with Stdio {
+  match read_todo(res) {
+    Ok(Some(t)) => print("found: ${t}")
+    Ok(None) => print("no such todo")
+    Err(why) => print(why)
+  }
+}
+
+pub fn main() with Stdio {
+  show(http.json(200, Todo { id: 2, text: "wade upstream" }))
+  show(http.text(404, "not found\n"))
+  show(http.text(503, "later\n"))
+  show(http.text(200, "<html>"))
+}
+
+test "a 404 is no todo, not an error" {
+  assert_eq(read_todo(http.text(404, "")), Ok(None))
+}

@@ -184,6 +184,28 @@ pub struct Recording {
     /// are sampled.
     name: String,
     roots: u64,
+    /// What the host said of some of this thread's spans: an HTTP client
+    /// call's (see [`Recording::annotate_client`]), by the span's place
+    /// among the thread's spans.
+    pub notes: Vec<(usize, ClientNote)>,
+}
+
+/// An attribute's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Attr {
+    Str(String),
+    Int(i64),
+}
+
+/// A span that is an HTTP client call (SPEC §13.6, "The client"): kind
+/// `CLIENT`, named by the method, with OpenTelemetry's HTTP client
+/// attributes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientNote {
+    pub name: String,
+    pub attrs: Vec<(&'static str, Attr)>,
+    /// What went wrong, if anything: the span's status is an error then.
+    pub error: Option<String>,
 }
 
 impl Recording {
@@ -212,6 +234,7 @@ impl Recording {
             trace: seed,
             name: "0".to_string(),
             roots: 0,
+            notes: Vec::new(),
         }
     }
 
@@ -250,6 +273,7 @@ impl Recording {
             trace: self.seed,
             name: name.to_string(),
             roots: 0,
+            notes: Vec::new(),
         }
     }
 
@@ -349,6 +373,16 @@ impl Recording {
         self.started.elapsed().as_nanos() as u64
     }
 
+    /// Says that the span open now is an HTTP client call.
+    pub fn annotate_client(&mut self, note: ClientNote) {
+        if self.control.epoch.load(Ordering::Acquire) != self.epoch {
+            return;
+        }
+        if let Some(&open) = self.open.last() {
+            self.notes.push((open, note));
+        }
+    }
+
     /// The trace id and the id of a span open now: the innermost, or with
     /// `up` the one `up` calls out from it (a log line names the function
     /// that called `log_info`, not `log_info`).
@@ -414,6 +448,8 @@ pub struct Span {
     pub tid: u32,
     /// Set if the span never exited because the program stopped inside it.
     pub error: Option<String>,
+    /// Set if the span is an HTTP client call.
+    pub client: Option<ClientNote>,
 }
 
 /// Pairs enter and exit events into spans, in the order they started. Spans
@@ -434,6 +470,7 @@ pub fn spans(events: &[Event], sites: &[SiteRecord], end: u64, failure: Option<&
                 parent: open.last().copied(),
                 tid: 0,
                 error: None,
+                client: None,
             });
             open.push(out.len() - 1);
         } else if let Some(i) = open.pop() {
@@ -463,6 +500,7 @@ pub fn all_spans(
     failure: Option<&str>,
 ) -> Vec<Span> {
     let mut out = spans(&rec.settled_events(), sites, end, failure);
+    noted(&mut out, 0, rec);
     let mut offsets: HashMap<u32, usize> = HashMap::from([(rec.tid, 0)]);
     let mut threads: Vec<&Recording> = rec.threads.iter().collect();
     // A task's id is larger than the id of the thread that spawned it.
@@ -484,8 +522,18 @@ pub fn all_spans(
             s.parent = s.parent.map(|p| p + base).or(linked);
             out.push(s);
         }
+        noted(&mut out, base, t);
     }
     out
+}
+
+/// Puts the notes of `rec`, whose spans start at `base` in `out`, on them.
+fn noted(out: &mut [Span], base: usize, rec: &Recording) {
+    for (seq, note) in &rec.notes {
+        if let Some(s) = out.get_mut(base + seq) {
+            s.client = Some(note.clone());
+        }
+    }
 }
 
 /// The Chrome trace event format, which Perfetto and `chrome://tracing` open.
@@ -538,6 +586,15 @@ pub fn chrome_json(spans: &[Span], file: &str) -> String {
             s.line,
             s.col,
             s.error.as_ref().map_or(String::new(), |e| format!(",\"error\":{}", quote(e)))
+                + &s.client.as_ref().map_or(String::new(), |c| {
+                    c.attrs
+                        .iter()
+                        .map(|(k, v)| match v {
+                            Attr::Str(t) => format!(",{}:{}", quote(k), quote(t)),
+                            Attr::Int(n) => format!(",{}:{n}", quote(k)),
+                        })
+                        .collect()
+                })
         )
         .unwrap();
     }
@@ -765,15 +822,35 @@ pub fn otlp_json(
         let parent = s.parent.map_or(String::new(), |p| {
             format!(",\"parentSpanId\":\"{}\"", span_id(p))
         });
-        let status = s.error.as_ref().map_or(String::new(), |e| {
+        let failed = s
+            .error
+            .as_ref()
+            .or(s.client.as_ref().and_then(|c| c.error.as_ref()));
+        let status = failed.map_or(String::new(), |e| {
             format!(",\"status\":{{\"code\":2,\"message\":{}}}", quote(e))
         });
+        // An HTTP client call is a span of kind CLIENT (3), named by its
+        // method, with its attributes after the code's.
+        let (name, kind, extra) = match &s.client {
+            Some(c) => {
+                let attrs: String = c
+                    .attrs
+                    .iter()
+                    .map(|(k, v)| match v {
+                        Attr::Str(t) => format!(",{}", attr_str(k, t)),
+                        Attr::Int(n) => format!(",{}", attr_int(k, *n)),
+                    })
+                    .collect();
+                (c.name.as_str(), 3, attrs)
+            }
+            None => (s.name.as_str(), 1, String::new()),
+        };
         write!(
             out,
-            "{{\"traceId\":\"{}\",\"spanId\":\"{}\"{parent},\"name\":{},\"kind\":1,\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":[{},{},{},{}]{status}}}",
+            "{{\"traceId\":\"{}\",\"spanId\":\"{}\"{parent},\"name\":{},\"kind\":{kind},\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":[{},{},{},{}{extra}]{status}}}",
             traces[i],
             span_id(i),
-            quote(&s.name),
+            quote(name),
             start_unix_nanos + s.start,
             start_unix_nanos + s.end,
             attr_str("code.function", &s.name),

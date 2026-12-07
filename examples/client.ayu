@@ -1,0 +1,36 @@
+// An HTTP client (SPEC §13.6, "The client"): GET the URL given as the
+// argument and print the status, a header and the body.
+//
+//   ayu run examples/server.ayu &
+//   ayu run examples/client.ayu -- http://localhost:8080/square/12
+//
+// With `TOKEN` set, it is sent as `Authorization: Bearer ...`; a recording
+// of the run (`ayu run --record`) holds `Authorization: ***`.
+
+import "std/http"
+
+fn client() -> http.Client with Env {
+  let c = http.client().timeout_ms(5000).max_redirects(3)
+  match env_var("TOKEN") {
+    Some(token) => c.bearer(Secret.new(token))
+    None => c
+  }
+}
+
+pub fn main() with Net, Env, Stdio {
+  let url = match args().get(0) {
+    Some(url) => url
+    None => {
+      eprint("usage: ayu run examples/client.ayu -- <url>")
+      return
+    }
+  }
+  match client().get(url) {
+    Ok(res) => {
+      // A status is an answer, not an error: a 404 is printed like a 200.
+      print("${res.status} ${res.header_value("Content-Type").unwrap_or("(no Content-Type)")}")
+      print(res.text().unwrap_or("(${res.body.len()} bytes that are not text)"))
+    }
+    Err(e) => eprint("cannot GET it: ${e}")
+  }
+}

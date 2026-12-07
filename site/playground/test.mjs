@@ -71,6 +71,13 @@ const files = await play('pub fn main() with Fs {\n  let _ = read_file("a.txt")\
 assert.equal(files.status, "error");
 assert.match(files.message, /capability Fs/);
 
+// A page has no network: the HTTP client is refused before it runs.
+const client = await play(
+  'import "std/http"\n\npub fn main() with Net, Stdio {\n  match http.fetch("http://localhost:8080/") {\n    Ok(res) => print(res.status)\n    Err(e) => print("${e}")\n  }\n}\n',
+);
+assert.equal(client.status, "error");
+assert.match(client.message, /capability Net, which pages do not have/);
+
 const zero = await play("pub fn main() with Stdio {\n  var d = 0\n  print(1 / d)\n}\n");
 assert.equal(zero.status, "failure");
 assert.match(zero.message, /division by zero at 3:11/);

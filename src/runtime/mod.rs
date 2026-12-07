@@ -11,6 +11,7 @@
 //! | [`sys`] | `Clock`, `Random`, `Env` |
 //! | [`fs`] | `Fs` |
 //! | [`net`] | `Net`: the socket table, `accept` and its deadlines |
+//! | [`http`] | `Net`'s HTTP client: one request, a strict reading of its response |
 //! | [`db`], [`log`] | `Db` and `Log`, the host side of [`crate::db`] and [`crate::log`] |
 //! | [`dom`] | `ayu:dom`, which draws nothing outside a browser |
 //! | [`threads`] | wasi-threads: spawning, stopping and failing tasks, one OS thread each |
@@ -70,6 +71,7 @@ mod fs;
 #[cfg(feature = "runner")]
 mod greent;
 mod hooks;
+mod http;
 mod log;
 mod memory;
 mod net;

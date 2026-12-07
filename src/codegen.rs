@@ -4702,6 +4702,25 @@ impl Ctx<'_> {
                     .i32_store(mem(ARR_LEN, 2));
                 s.local_get(bytes);
             }
+            TExprKind::Call(Callee::Builtin(Builtin::HttpTake), args) => {
+                // As a take, into a `Bytes` of exactly `n` bytes.
+                let (bytes, n) = (self.rc_scratch, self.rc_scratch + 1);
+                self.expr(s, &args[0]);
+                s.i32_wrap_i64().local_set(n);
+                s.local_get(n)
+                    .i32_const(ARR_SLOTS as i32)
+                    .i32_add()
+                    .call(self.alloc_index)
+                    .local_set(bytes);
+                s.local_get(bytes).local_get(n).i32_store(mem(ARR_CAP, 2));
+                s.local_get(bytes).local_get(n).i32_store(mem(ARR_LEN, 2));
+                s.local_get(bytes)
+                    .i32_const(ARR_SLOTS as i32)
+                    .i32_add()
+                    .local_get(n)
+                    .call(self.func_index(Callee::Builtin(Builtin::HttpTake)));
+                s.local_get(bytes);
+            }
             TExprKind::Call(Callee::Builtin(b), args) if b.takes() => {
                 // The host holds a string of `n` bytes: allocate it, and the
                 // host copies the bytes in.

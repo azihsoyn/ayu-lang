@@ -443,7 +443,8 @@ that are not methods have other names, and an error for a method that does not e
 the type's methods from both sources. So far: `xs.len()`, `reverse()`, `get(i) ->
 Option[T]`, `find(f) -> Option[T]`, `contains(x)` (when `T` is `Eq`), `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
 `s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
-stack.
+stack. Other functions of the prelude include `Map`, `BigInt`, `Decimal` and
+`assert_scales` (§12.2).
 - Prelude functions are instantiated only when called, so a program pays only for what it
   uses, and typed holes do not list them.
 - A program may define a name the prelude defines (a `List`, `Map` or `Range` of its own,
@@ -3450,7 +3451,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P]` | Run tests (§12.2, §8.5) |
+| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N]` | Run tests (§12.2, §8.5) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
@@ -3547,9 +3548,97 @@ test "reads config" with Fs {          // tests declare their capabilities too
 - Tests that use `Spawn` run under the deterministic scheduler and support `--explore`,
   `--systematic`, `--seed` and `--schedule` (§8.5). `Clock` and `Random` are recorded and
   can be replayed.
+- **How work grows (implemented).** `assert_scales` fails a test when the work of a call
+  grows with its input faster than declared: a quadratic loop that a lint cannot see,
+  because it is spread over functions or recursion, fails in CI the day it is written.
+
+  ```ayu
+  import "std/toml"
+
+  fn keys(n: Int) -> String = (0..n).to_list().map(fn(i: Int) -> String { "k${i} = ${i}" }).join("\n")
+
+  test "a table of n keys is read in linear time" {
+    assert_scales(GrowsLinear, from: 1000, make: keys, run: toml.parse)
+  }
+  ```
+
+  ```text
+  FAIL  a table of n keys is read in linear time
+        assert_scales failed in test "a table of n keys is read in linear time": grows faster
+        than linear: 100 -> 6,266,831 instructions, 400 -> 80,512,178, 1,600 -> more than
+        532,251,091 (stopped there: linear allows no more)
+  ```
+
+  (That is std/toml before it kept its tables in a map, at `from: 100`.)
+  - `assert_scales[T, U, e](growth: Growth, *, from: Int, make: fn(Int) -> T with e,
+    run: fn(T) -> U with e) with e` is a prelude function: no new syntax. `make(n)` builds
+    an input of size `n` and is not counted; `run` is given it, and what it does is.
+    Building the input is often as slow as the work or slower, so it stays out. The input
+    and `run`'s result are dropped after the count stops, so freeing them is not counted
+    either.
+  - `Growth` is `GrowsConstant`, `GrowsLog`, `GrowsLinear`, `GrowsNLogN` or
+    `GrowsQuadratic`. Each name starts with `Grows`, as `Rounding`'s start with `Round`,
+    so that they do not take a name a program wants (`Linear`).
+  - **What is counted** is the instructions `run` executes, from Wasmtime's fuel: the
+    same on every machine, under any load, so the assertion is never flaky. Not time,
+    and not allocations (an allocation is instructions of `ayu.alloc`, which are
+    counted). Only the thread that calls `assert_scales` is counted: what a task it
+    spawns does is not, and waiting for one counts nothing.
+  - **The rule.** It runs at `n = from`, `4n` and `16n`, giving work `w1`, `w2`, `w3`.
+    The work added from `4n` to `16n` may be at most `1.5 * r` times that added from `n`
+    to `4n`, plus `w1`: `w3 - w2 <= 1.5 * r * (w2 - w1) + w1`, where `r` is 0 for constant, 1 for logarithmic, 4 for linear,
+    `(f(16n) - f(4n)) / (f(4n) - f(n))` with `f(x) = x ln x` for n log n (4.6 to 7 at
+    the usual sizes), and 16 for quadratic. Comparing what is added, not the totals,
+    cancels the work that does not grow (a call, a setup inside `run`); the added `w1`
+    lets a step pass (a table that doubles, a tree one level deeper). Quadratic work at
+    `16n` fails `GrowsLinear` (16 against 6), and cubic work fails `GrowsQuadratic` (64
+    against 24); n log n cannot be told from linear at these sizes, nor logarithmic
+    from constant.
+  - **Choosing `from`.** Big enough that the work that grows is most of the work at
+    `from`, and small enough that `16 * from` is quick: an input of a few hundred to a
+    few thousand items. A quadratic term is caught once it is a twentieth of the
+    linear one at `from`. The failure prints the counts, so a test whose numbers are
+    mostly constant shows it.
+  - **Stopped early.** The third size is stopped as soon as it has run more than the
+    class allows, so a loop that grows much faster fails in about the time the
+    allowed work takes.
+  - **Where it counts.** Only `ayu test` counts, with the fuel it has for every test
+    (below). `ayu run`, `ayu bench` and executables run without fuel, and there
+    `assert_scales` fails, saying that this host does not count instructions; the
+    playground skips a test that calls it.
+  - Under `--explore` and `--systematic` the first schedule measures and the others
+    pass over `assert_scales` without running `make` or `run`: the count of the calling
+    thread does not depend on the schedule.
+  - The imports (`ayu:scale.scale_counting`, `scale_start`, `scale_stop`) are not a
+    capability and are not recorded (§12.8): like trace points they only observe, and
+    `ayu caps` lists them so. A failure is a test failure like an assertion's, without
+    a line and column yet: it names the test.
+  - It is a measurement, not a contract: §16 leaves `complexity` contracts out, since
+    they cannot be proved.
+- **A test that loops forever is stopped (implemented).** Each thread of a test may run
+  `--max-work N` instructions, 50,000,000,000 unless said (`ayu test --max-work N`), and
+  one that runs more is stopped, and fails the test: `the test did more than
+  50,000,000,000 instructions of work, and was stopped: it may loop forever (raise the
+  limit with ayu test --max-work N)` (`the task` for a spawned one). The other tests run
+  on.
+  - Work is counted in instructions, as for `assert_scales`, so where a test stops does
+    not depend on the machine or its load, and a test never fails for being slow on a
+    busy one. Each thread has its own count: under the deterministic scheduler only one
+    runs at a time, a thread that waits counts nothing, and a run where every thread
+    waits is a deadlock (§8.5), so every test ends.
+  - The default is about ten times the largest test in the repository (the YAML
+    reader's long document, 5,200,000,000), which is 1 to 20 seconds of work. `--json`
+    gives each test's `work`, the instructions of its own thread, to choose a limit by.
+  - Counting costs every test build some speed: Wasmtime's fuel adds a count to each
+    block of the code. Running every test of the repository's examples, tour, tools and
+    self-hosted compiler takes about 18% longer with it. `ayu run` is not limited and
+    does not count.
+  - The playground stops a run or a test after 5 seconds, by ending the worker it runs
+    in, says so, and starts a new worker for the next run.
 - `--json` prints one line of JSON per test, after it has run: `{"test", "result"
-  ("pass" or "fail"), "elapsed_ms", "output"}` (the lines it printed), with the failure's
-  message and, for a test with threads, the seed or schedule that replays it. *(later)*
+  ("pass" or "fail"), "elapsed_ms", "output", "work"}` (the lines it printed, and the
+  instructions its thread ran), with the failure's message and, for a test with
+  threads, the seed or schedule that replays it. *(later)*
   An event stream like `go test -json`, with tests starting and their output as it comes.
 - *(later)* **Test files**, as in Go: the tests for `fib.ayu` in `fib_test.ayu`.
 

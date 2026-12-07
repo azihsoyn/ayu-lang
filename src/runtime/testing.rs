@@ -25,6 +25,8 @@ pub struct TestResult {
     /// For a systematic run that passed: whether it ran every schedule
     /// within the bound (or stopped at the limit).
     pub complete: Option<bool>,
+    /// The instructions the test's own thread ran (in its last schedule).
+    pub work: Option<u64>,
 }
 
 impl TestResult {
@@ -47,6 +49,9 @@ impl TestResult {
                 ",\"schedules\":{},\"complete\":{complete}",
                 r.schedules
             ));
+        }
+        if let Some(w) = r.work {
+            failure.push_str(&format!(",\"work\":{w}"));
         }
         format!(
             "{{\"test\":{},\"result\":\"{}\",\"elapsed_ms\":{:.3},\"output\":[{}]{failure}}}",
@@ -93,6 +98,9 @@ pub struct TestOptions {
     pub preemptions: Option<u32>,
     /// Run the one schedule this path gives (`ayu test --schedule`).
     pub schedule: Option<Vec<u32>>,
+    /// The most instructions one thread of a test may run before it is
+    /// stopped as one that may loop forever (`ayu test --max-work`).
+    pub max_work: u64,
 }
 
 impl Default for TestOptions {
@@ -102,6 +110,7 @@ impl Default for TestOptions {
             explore: 1,
             preemptions: None,
             schedule: None,
+            max_work: super::scale::MAX_WORK,
         }
     }
 }
@@ -113,7 +122,7 @@ pub const SYSTEMATIC_LIMIT: u64 = 10_000;
 /// each test runs under the deterministic scheduler once per seed, and stops
 /// at the first seed that fails.
 pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<TestResult> {
-    let runner = Runner::new(wasm);
+    let runner = Runner::for_tests(wasm);
     let scheduled = runner.as_ref().is_ok_and(|r| r.core.sched);
     let seeds = if scheduled { options.explore } else { 1 };
     test_names(wasm)
@@ -124,6 +133,7 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
             let export = format!("{}{name}", crate::codegen::TEST_PREFIX);
             let mut failure = None;
             let mut output = Vec::new();
+            let mut work = None;
             if scheduled && (options.preemptions.is_some() || options.schedule.is_some()) {
                 return run_systematic(runner.as_ref().ok(), name, &export, &options, start);
             }
@@ -132,17 +142,20 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                 let run = RunOptions {
                     seed: Some(seed),
                     virtual_time: true,
+                    // `assert_scales` measures on the first schedule only.
+                    skip_scales: seed != options.seed,
+                    max_work: Some(options.max_work),
                     ..RunOptions::default()
                 };
                 let result = match &runner {
                     Ok(r) => r.call(&export, &[], run),
                     Err(e) => Err(anyhow!("{e}")),
                 };
-                (failure, output) = match result {
-                    Ok((_, host)) => (None, host.output),
+                (failure, output, work) = match result {
+                    Ok((_, host)) => (None, host.output, host.work),
                     Err(e) => match e.downcast::<Failure>() {
-                        Ok(f) => (Some(f.message), f.host.output),
-                        Err(e) => (Some(e.to_string()), Vec::new()),
+                        Ok(f) => (Some(f.message), f.host.output, f.host.work),
+                        Err(e) => (Some(e.to_string()), Vec::new(), None),
                     },
                 };
                 if failure.is_some() {
@@ -159,6 +172,7 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                 schedule: None,
                 schedules: failed_seed.map_or(seeds, |s| s - options.seed + 1),
                 complete: None,
+                work,
             }
         })
         .collect()
@@ -182,11 +196,13 @@ fn run_systematic(
     } else {
         SYSTEMATIC_LIMIT
     };
-    let run_one = |prefix: Vec<u32>| {
+    let run_one = |prefix: Vec<u32>, first: bool| {
         let path = Arc::new(Path::new(prefix));
         let run = RunOptions {
             path: Some(path.clone()),
             virtual_time: true,
+            skip_scales: !first,
+            max_work: Some(options.max_work),
             ..RunOptions::default()
         };
         let (failure, output) = match runner.call(export, &[], run) {
@@ -207,9 +223,10 @@ fn run_systematic(
         seed: None,
         schedules,
         complete,
+        work: None,
     };
     if let Some(prefix) = &options.schedule {
-        let (path, failure, output) = run_one(prefix.clone());
+        let (path, failure, output) = run_one(prefix.clone(), true);
         return result(failure, output, &path, 1, None);
     }
     let bound = options.preemptions.unwrap_or(0);
@@ -219,7 +236,7 @@ fn run_systematic(
         let mut schedules = 0;
         let mut prefix = Vec::new();
         loop {
-            let (path, failure, output) = run_one(prefix);
+            let (path, failure, output) = run_one(prefix, runs == 0);
             runs += 1;
             schedules += 1;
             if failure.is_some() {

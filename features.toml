@@ -187,3 +187,13 @@ id = "labelled-parameters"
 status = "implemented"
 spec = "6"
 readme = "labelled"
+
+[[feature]]
+id = "assert-scales"
+status = "implemented"
+spec = "12.2"
+
+[[feature]]
+id = "test-work-limit"
+status = "implemented"
+spec = "12.2"

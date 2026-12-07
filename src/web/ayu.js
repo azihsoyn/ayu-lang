@@ -8,7 +8,8 @@
 // `eprint`'s lines go to the `eprint` option, `console.error` unless given),
 // `ayu:dom` (drawing a page, for `std/html`), `ayu:random`, the reading
 // half of `ayu:clock`, `ayu:log` (a log line is printed, as JSON, from
-// `info` up), and `ayu:trace` (tracing, left off). A failure of the program (a broken contract, an assertion, a hole) is
+// `info` up), `ayu:trace` (tracing, left off) and `ayu:scale`, whose
+// `assert_scales` fails here: only `ayu test` counts instructions. A failure of the program (a broken contract, an assertion, a hole) is
 // thrown as an `AyuFailure` with the same message the command-line runner
 // prints.
 //
@@ -24,6 +25,19 @@ export class AyuFailure extends Error {
   constructor(message) {
     super(message);
     this.name = "AyuFailure";
+  }
+}
+
+/**
+ * `assert_scales` in a host that does not count instructions: only `ayu
+ * test` does. A test that reaches one is not run here, rather than failed.
+ */
+export class NotCounted extends Error {
+  constructor() {
+    super(
+      "assert_scales counts the instructions a call runs, which only `ayu test` does: this host does not count them",
+    );
+    this.name = "NotCounted";
   }
 }
 
@@ -201,6 +215,15 @@ export function hostImports(print = console.log, view = null, eprint = console.e
     "ayu:trace": {
       enter: () => {},
       exit: () => {},
+    },
+    // `assert_scales` counts the instructions a call runs, which only
+    // `ayu test` does: a browser has no such count.
+    "ayu:scale": {
+      scale_counting: () => {
+        throw new NotCounted();
+      },
+      scale_start: () => {},
+      scale_stop: () => {},
     },
   };
   host.imports = imports;

@@ -1232,6 +1232,12 @@ impl[T] Secret[T] {
   fn expose(self) -> T = self.hidden
 }
 
+// A key read as text (from `std/config`) and used as bytes (`std/hash`)
+// stays a secret on the way: no `expose()` where nothing leaves.
+impl Secret[String] {
+  fn to_bytes(self) -> Secret[Bytes] = Secret { hidden: self.hidden.to_bytes() }
+}
+
 // -------------------------------------------------------------------- PII
 //
 // `PII[T]`: personal data (a name, an email, an address). Unlike a Secret it

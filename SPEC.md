@@ -916,6 +916,10 @@ print("${password}")                  // error: a Secret is never shown, printed
   type that holds them derives `FromJson`.
 - `Secret.new(v)` makes one and `s.expose()` gives the value back: the places a secret
   leaves its wrapper are explicit, and a review or `grep` finds them.
+- `s.to_bytes()` turns a `Secret[String]` into a `Secret[Bytes]` (its UTF-8) without
+  leaving the wrapper, so a key read as text (`std/config`) is used as bytes (`std/hash`)
+  with no `expose()` where nothing leaves. There is no general `map`: a function given
+  the value could still put it in a failure's message.
 - `PII[T]`, next to it, is for personal data (a customer's name, email, address): data
   that must go back to its owner in a response and into a store, but not into a log. Its
   `Show` is `***`, so a struct holding one keeps `derives Show` and shows `email: ***`;

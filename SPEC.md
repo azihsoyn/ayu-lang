@@ -1378,7 +1378,8 @@ Rules:
   - `Random`: `random_int(lo, hi)` (from `lo` up to, not including, `hi`) and
     `random_float()`.
   - `Net`: TCP (`listen` on localhost, `listen_on` on any address, `accept`, `is_open`,
-    `read`, `write`, `read_bytes`, `write_bytes`).
+    `read`, `write`, `read_bytes`, `write_bytes`), and calling other servers over HTTP
+    (`std/http`'s client, §13.6, on the builtins `http_send` and `http_take`).
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
   - `Ffi`: calling `extern` functions (§10.1).
@@ -1462,9 +1463,9 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 accept arg_count assert assert_eq cancelled chan close db_begin db_close db_commit db_exec
 db_open db_query db_rollback db_take dom_attr dom_close dom_commit dom_on dom_open
 dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file_exists
-fs_list fs_read fs_take fs_write is_open listen listen_on log_write monotonic_ns now_ms
-port print random_bits read read_bytes set_deadline sleep_ms trace_enable trace_flags
-trace_ratio trace_sample write write_bytes
+fs_list fs_read fs_take fs_write http_send http_take is_open listen listen_on log_write
+monotonic_ns now_ms port print random_bits read read_bytes set_deadline sleep_ms
+trace_enable trace_flags trace_ratio trace_sample write write_bytes
 ```
 
 ## 7. Contracts and proofs
@@ -3985,9 +3986,10 @@ same trace.
   of schools comes later.
 - On an M:N host such as greent, the host adds what only it knows: the OS thread each span
   ran on, and how long the task was parked (waiting on a channel, a lock or I/O).
-- *(later)* Standard library calls that cross a process boundary under `Net` propagate the
-  W3C `traceparent` header. A host that invokes an exported function can pass in a parent
-  context.
+- A call of `std/http`'s client is a span of kind `CLIENT`, and its request carries the
+  W3C `traceparent` header that names it (§13.6, "The client"). *(later)* The server
+  reading the `traceparent` that comes with a request; a host that invokes an exported
+  function passing in a parent context.
 
 **Outputs.**
 
@@ -4346,7 +4348,9 @@ the output differs from line 1
   Wasm boundary: an environment variable, a network read or a database row that held a
   secret is in it as it was read, whether or not the program then made it a `Secret`
   (§4). Treat recording files as sensitive. What is left out: the password of a database
-  URL as `db.open` was asked it (`db.open("postgres://ayu:***@db/shop")`), and the values
+  URL as `db.open` was asked it (`db.open("postgres://ayu:***@db/shop")`), the values of
+  an HTTP call's secret headers and of its `Authorization`, `Proxy-Authorization` and
+  `Cookie` (`Authorization: ***`, §13.6, "The client"), and the values
   of the variables named in `AYU_RECORD_REDACT` (`AYU_RECORD_REDACT=DB_PASSWORD,API_KEY`):
   the answer of an `env.lookup` of one, or of an `env.list` that holds one, is recorded as
   `redacted`. A replay that reads a redacted value stops with `env.lookup("API_KEY") in
@@ -6035,8 +6039,8 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   function that began it would be a linear value (§4), which a statement cannot yet
   borrow, so each would have to give it back); rows read one at a time; TLS; other databases.
 
-**`std/http`** is an HTTP/1.1 server. A server is one function from a request to a
-response.
+**`std/http`** is an HTTP/1.1 server, and a client (below). A server is one function
+from a request to a response.
 
 ```ayu fragment
 import "std/http"
@@ -6363,6 +6367,232 @@ pub fn main() with Net, Spawn, Stdio {
   - Also: a body sent in chunks (`Transfer-Encoding`), a `HEAD` answered by the
     handler of its `GET`, and a limit on the requests of one connection.
 
+**The client.** `std/http` also calls other servers, over plain HTTP/1.1, with `Net`
+alone. TLS is *(later)* (§16).
+
+```ayu
+import "std/http"
+import "std/json"
+
+pub struct Todo derives Json { id: Int, text: String }
+pub struct NewTodo derives Json { text: String }
+
+fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String] with Net {
+  let api = http.client().timeout_ms(5000).bearer(token)
+  let res = match api.send(http.request("POST", "${base}/todos").with_json(NewTodo { text: text })) {
+    Ok(res) => res
+    Err(e) => return Err("the todo service could not be called: ${e}")
+  }
+  if res.status != 201 {
+    return Err("the todo service answered ${res.status}")
+  }
+  match res.json() {
+    Ok(todo) => Ok(todo)
+    Err(e) => Err("the todo service answered something else: ${e}")
+  }
+}
+```
+
+- **A call sends a `Request` and gives a `Response`**, the types a server is given and
+  answers, so there is one of each to learn. The request is made as a test makes one,
+  `http.request(method, url)` and its `with_header`, `with_body`, `with_bytes` and
+  `with_json`, with a whole URL as its target (the absolute form of RFC 9112); the
+  client sends its path and query, and a `Host`. The response has the `status`, the
+  `headers` in the order they came, and the `body` as `Bytes`; `res.text()`,
+  `res.json()` and `res.header_value(name)` (the first of that name, whatever its
+  case) read it.
+- **`http.fetch(url) -> Result[Response, ClientError] with Net`** is a GET with the
+  careful settings: `http.client().get(url)`. `http.get` and `http.post` are not the
+  client's: they make endpoints (above).
+- **A client set up another way is a `Client` and its methods**, each giving the client
+  with one thing changed, as a `Server` is set up. A program keeps one for each service
+  it calls.
+
+  | Method | Says |
+  | --- | --- |
+  | `http.client()` | a client with the settings below: what is not said is the careful choice |
+  | `.timeout_ms(ms)` | how long a whole call may take: resolving the name, connecting, sending, the response's head and body, and every redirect. 30 seconds if not said; `ms > 0` is a contract, so no call waits without a limit |
+  | `.max_body(bytes)` | the largest body read; a larger one is `TooLarge`. 10 MiB if not said; at most 1 GiB |
+  | `.max_redirects(n)` | how many redirects a call follows. 0 if not said, so that a redirect is the response; at most 20 |
+  | `.public_only()` | to connect only to public addresses (below) |
+  | `.secret_header(name, value)` | a header every request has, its value a `Secret[String]` (below) |
+  | `.bearer(token)` | `.secret_header("Authorization", ...)` with `Bearer <token>` |
+  | `.basic_auth(user, password)` | the same with `Basic` and `user:password` in base64 (RFC 7617; `std/base64`); the password is a `Secret[String]`, and a user's name holds no colon |
+  | `.get(url)` | `.send(http.request("GET", url))` |
+  | `.send(req)` | sends the request; the response, whatever its status |
+
+  `Client` is opaque: a program sets one up through these methods, whose contracts say
+  what a setting may be. The settings that differ in type (`secret_header`'s name and
+  `Secret`) are passed by position; none takes two of one type.
+- **A status is not an error.** A 404 or a 503 is a `Response`, and `Err` is a call that
+  got none. The status is the server's answer, which the program reads as it reads the
+  body: a 404 may be "there is none", a 409 a conflict to show the user, and the body of
+  a 422 says what was wrong, which an error made of the status alone would drop. A
+  `match` on `res.status` says which answers the program expects. Go's `net/http`,
+  Rust's reqwest, the browser's `fetch` and Python's requests do the same.
+- **`ClientError`** says why there is no response. It has `Eq` and `Show`; its text
+  names the host at most, never the URL (whose query may hold a token), a header's value
+  or a body, since an error is printed and kept in logs.
+
+  | Variant | When |
+  | --- | --- |
+  | `Invalid(why)` | the request is not one the client sends (below): nothing was sent |
+  | `Unsupported(why)` | an `https://` URL, until TLS; any call under `ayu test` (below) |
+  | `Dns(why)` | the host's name could not be resolved |
+  | `Connect(why)` | no connection could be made (refused, unreachable, or not a public address under `public_only`): nothing was sent |
+  | `Timeout` | the client's timeout passed |
+  | `Cancelled` | the task was cancelled, or its deadline or the shutdown's grace period passed (§8.2) |
+  | `TooLarge(why)` | the response's head is over 64 KiB, or its body over `max_body` |
+  | `Protocol(why)` | the response is not HTTP/1.1 as RFC 9112 writes it (below) |
+  | `Redirect(why)` | one redirect more than `max_redirects`, a redirect with more than one `Location`, or one that is not to an `http://` URL |
+  | `Io(why)` | the connection failed after the request began to be sent: the server may have acted on it, which a retry must consider |
+
+- **What is refused, before anything is sent** (`Invalid`): one reading of a request,
+  never a repaired one.
+  - A URL that is not `http://host[:port][/path][?query]`: a scheme other than `http`
+    (`https` is `Unsupported`), no host, a port that is not 1 to 65535, a user and a
+    password in it (`user:pass@host`: logs and recordings keep a URL, so credentials go in
+    `basic_auth` or `secret_header`), a fragment (`#...`, which is never sent), or a
+    character that RFC 3986 does not allow where it is (a space, a control character, a
+    line break, a character that is not ASCII, `|`, a `%` not followed by two hex
+    digits). It is not percent-encoded for the program: what it meant is not the
+    client's to guess. A host is a name, an IPv4 address or an IPv6 one in brackets;
+    a name that is not ASCII is written in its `xn--` form.
+  - A method or a header's name that is not a token (RFC 9110), and a header's value with
+    a line break or another control character, or a space at either end: CR LF in a value
+    would end the header there and start another, or another request (request
+    splitting).
+  - A header the client writes itself: `Host`, `Content-Length`, `Transfer-Encoding`,
+    `Connection`, `Keep-Alive`, `Proxy-Connection`, `TE`, `Trailer`, `Upgrade` and
+    `Expect`. A request says its body's length as the body has it, and only one way.
+  - A header that HTTP gives one value, twice: `Authorization`, `Proxy-Authorization`,
+    `Cookie` (RFC 6265), `Content-Type`, `Content-Location`, `User-Agent`,
+    `traceparent` (W3C Trace Context), `Date`, `From`, `Referer`, `Origin`,
+    `Max-Forwards`, `Range`, `If-Range`, `If-Modified-Since` and
+    `If-Unmodified-Since`, counted over the request's headers and the client's secret
+    headers together, whatever their letters' case. So `bearer(t).basic_auth(u, p)`, a
+    `secret_header("Authorization", ...)` given twice, and `bearer(t)` with a request
+    that has its own `Authorization` are each refused: servers and proxies differ on
+    which of two they read, the same two readings the response side refuses. Other
+    headers (`Accept`, say) may be given more than once, as lists.
+- **What is sent**: the request line with the URL's path and query, `Host`,
+  `User-Agent: ayu` unless the request has one, the request's headers in order, the
+  client's secret headers, `traceparent` in a traced run (below), `Content-Length` when
+  there is a body (and for a `POST`, `PUT` or `PATCH` without one), and `Connection:
+  close`.
+- **What is read, strictly** (`Protocol`, unless it says `TooLarge`): what is not read
+  one way is refused, so that the client and a proxy before it cannot take one response
+  for two.
+
+  | The response | |
+  | --- | --- |
+  | a first line that is not `HTTP/1.1` or `HTTP/1.0`, a space, a status from 100 to 599, and a reason (or none) | refused |
+  | a line that does not end in CR LF; a control character in the head; a header without a colon, or whose name is not a token (a space before the colon among them); a header continued on the next line (obs-fold) | refused |
+  | a head of more than 64 KiB | `TooLarge` |
+  | a `Content-Length` that is not digits, or more than one | refused |
+  | both a `Content-Length` and a `Transfer-Encoding`, or a `Transfer-Encoding` other than one `chunked` | refused |
+  | a body in chunks | read, its trailers passed over |
+  | neither a length nor chunks | read to the end of the connection |
+  | a body larger than `max_body`, said or sent | `TooLarge`, when it is said, before it is read |
+  | an interim response (1xx) | passed over; `101` (switching protocols, not asked for) is refused |
+  | a response to `HEAD`, a 204 or a 304 | read without a body, whatever its length says |
+  | a header's value that is not UTF-8 | refused (a `String` is UTF-8) |
+
+- **Limits.** Every call has a timeout, the client's or 30 seconds, and is bounded in
+  what it reads: 64 KiB of head, `max_body` of body (10 MiB). Each call opens a
+  connection and closes it after the response (`Connection: close`); a pool of
+  connections kept alive for each host is *(later)*.
+- **Deadlines and cancellation** (§8.2). A call in a task stops when its task is
+  cancelled, when the task's deadline (a school's) passes, or at the shutdown's grace
+  period, within 10 ms, with `Cancelled`; the client's own timeout gives `Timeout`. The
+  host's waits are the network's: resolving the name and connecting run beside the task
+  so that neither can hold it past its deadline, and each read and write waits in
+  slices, as `conn.read` does. *(later)* Sending the callee what is left of the
+  deadline (`x-envoy-expected-rq-timeout-ms`, §16 "Cloud native, 2").
+- **Redirects** are followed only when `max_redirects(n)` says so, since a redirect is a
+  call to another place, which a program that follows none does not make.
+  - 301, 302, 303, 307 and 308, with one `Location`: an `http://` URL, or a reference
+    resolved against the URL (RFC 3986). A redirect without one is the response.
+  - A 303, and a 301 or 302 after a `POST`, are followed with a `GET` without the body
+    (and its `Content-Type`), as browsers do; a 307 or 308 sends the request again as it
+    was.
+  - To another host or port, the request goes without `Authorization`,
+    `Proxy-Authorization`, `Cookie` and the client's secret headers: what proves who
+    the program is goes only where it was meant to.
+  - Never from `https` to `http`, once TLS is there.
+- **Secrets in headers.** A token goes in with `secret_header`, `bearer` or `basic_auth`,
+  which take a `Secret[String]` (§4), so it is not shown, logged or written as JSON on
+  its way. The values of those headers, and of `Authorization`, `Proxy-Authorization` and
+  `Cookie` however they were set, are left out of recordings (`***`), never in an error
+  or a span, and not sent on to another host by a redirect. A header set with
+  `with_header(name, token.expose())` works too, and `.expose()` is the place a review
+  looks for. What the server answers is recorded as it came (below). Until TLS is
+  built (below), a secret header travels in the clear: anyone on the network's path
+  can read the token, and `public_only()` with `bearer` over the internet is no
+  exception. The client does not refuse to send one; it is said here so that a token
+  worth protecting is sent only where the path is trusted, or behind a proxy that adds
+  TLS.
+- **Calling what a user names (SSRF).** By default the client connects wherever the URL
+  says, this machine and private networks included: a service calls its neighbours,
+  its sidecar and its database's admin port by such addresses. A URL that comes from a
+  user (a webhook, an import from a link) could name those as well, so `.public_only()`
+  refuses any address that is not public: loopback (127.0.0.0/8, ::1), private
+  (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7), link-local (169.254.0.0/16,
+  where clouds keep instance metadata, and fe80::/10), shared (100.64.0.0/10), this
+  network (0.0.0.0/8, ::), multicast, broadcast, reserved (240.0.0.0/4), the
+  documentation and benchmarking ranges, these written as IPv4-mapped IPv6 addresses,
+  and all of 6to4 (2002::/16), NAT64 (64:ff9b::/96, and 64:ff9b:1::/48 for local use,
+  RFC 8215) and Teredo (2001::/32), which carry an IPv4 address inside. It is checked on each address the name resolves to, before connecting, and
+  again at every redirect, so a name that resolves to an inner address (DNS rebinding)
+  is refused too. Not checked: the port, the path, and which public host it is; a
+  program that allows only some hosts checks the URL's host itself.
+- **Record and replay** (§12.8). A call is one recorded call, `http.send`, asked the
+  method, the URL, the headers (sensitive values as `***`), the settings, and the body
+  as what it wrote; its answer is the whole response, or the error. A replay connects
+  to nothing and gives the recorded answer, and a call that asks something else is a
+  replay that diverged. The URL is recorded as it was asked, so a token belongs in a
+  header, not in a query. The response's headers and body are recorded as they came,
+  as a database's rows are: a response that holds a secret is in the recording (§12.8,
+  Secrets).
+- **Tracing** (§12.7). In a traced run the call is a span of kind `CLIENT`, named by
+  its method, with OpenTelemetry's attributes for an HTTP client: `http.request.method`,
+  `server.address`, `server.port`, `url.scheme`, `http.response.status_code`, and
+  `error.type` (the `ClientError`'s kind, or the status from 400) with an error status.
+  `url.full` is left out, as an error leaves the URL out. The request carries
+  `traceparent` (W3C Trace Context) naming that span, unless the request has one, so
+  the server's spans join the trace. Without a trace (a run on greent, §8.4, or one
+  whose trace is off or not sampled) nothing is added. *(later)* `tracestate` and
+  `baggage`, and the server reading `traceparent` (§12.7).
+- **Under `ayu test`** a call is `Unsupported`, at once: a test's time is virtual and
+  its schedule the seed's (§8.5), and a call to the network would make its result
+  depend on what answered. Code that calls a service is tested around the call (the
+  handler of a server is a function, above), or recorded with `ayu run --record` and
+  replayed; *(later)* test doubles for capabilities (§16).
+- **The capability is `Net`**, as for listening: a call to another service is what
+  `Net` is for (§6.1), and one more capability would split the same thing in two.
+  What a program does with `Net` is still known before it runs: the module imports
+  `ayu:net.http_send` only when it calls out, and `listen` only when it listens, and
+  `ayu caps` lists both. Narrowing `Net` to some hosts is *(later)* (§16, "Narrower
+  capabilities").
+- **On greent** (§8.4) a call waits on greent's blocking pool, as `accept`, `read`,
+  `write` and `Db` do: its green thread alone waits.
+- **TLS.** An `https://` URL is `Unsupported("TLS is not supported yet: ...")` until TLS
+  is built, with rustls in the host (§16). Until then everything a call sends is in the
+  clear, its secret headers (`bearer`, `basic_auth`) included: anyone on the path can
+  read the token, with `public_only()` too. Then certificates are verified by default,
+  turning that off takes a name that says it is dangerous, and a redirect from `https`
+  to `http` is refused.
+- **Built on two builtins** (§6.2): `http_send(request)`, which sends a request encoded
+  as `Bytes` and leaves the response or the error with the host, and `http_take(n)`,
+  which takes it. Only `std/http` calls them. The client is written in the host, in
+  Rust: a small, strict HTTP/1.1 client of its own, without a dependency.
+- *(later)*: TLS; a pool of connections kept alive for each host; a body streamed as it
+  comes, and a request's body sent in pieces; a proxy (`HTTP_PROXY` is not read);
+  `Expect: 100-continue`; compressed bodies; cookies; changing an `http.send` answer in a
+  counterfactual replay (§12.8); calling an `Endpoint` with its types; and retries, only
+  for what is marked idempotent (§16, "Cloud native, 2"). The page calls its own server
+  through `Fetch`, not this client (§10.6).
+
 ### 13.7 Language versions
 
 A package says which version of the language it is written for, so that the language
@@ -6624,9 +6854,10 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   shutdown are built (§12.9).
 - **Structured logs, the rest** (§12.7): exporting them over OTLP beside the spans, and a
   hole of any `ToJson` type.
-- **TLS, an HTTP client and database drivers** in the host (rustls and existing crates),
-  offered as builtins behind capabilities, until static linking with Rust (§10.2) can use
-  the crates directly.
+- **TLS and database drivers** in the host (rustls and existing crates), offered as
+  builtins behind capabilities, until static linking with Rust (§10.2) can use the
+  crates directly. The HTTP client is built, over plain HTTP/1.1 (§13.6, "The
+  client"); with TLS it calls `https://` too, verifying certificates by default.
 - **Services, for microservices**: a call to another service as a language feature.
   `pub service Billing { fn charge(req: Charge) -> Result[Receipt, String] requires ... }`
   declares one; the server and the client are generated from it. A function that calls

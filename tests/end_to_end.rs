@@ -1656,6 +1656,7 @@ fn span(name: &str, start: u64, end: u64, parent: Option<usize>) -> Span {
         parent,
         tid: 0,
         error: None,
+        client: None,
     }
 }
 

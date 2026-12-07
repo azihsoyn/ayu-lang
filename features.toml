@@ -212,3 +212,14 @@ spec = "12.7"
 id = "otel-traces-sampler"
 status = "implemented"
 spec = "12.7"
+
+[[feature]]
+id = "http-client"
+status = "implemented"
+spec = "13.6"
+
+[[feature]]
+id = "tls"
+status = "later"
+spec = "16"
+readme = "no tls"

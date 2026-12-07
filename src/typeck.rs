@@ -220,6 +220,14 @@ pub enum Builtin {
     TraceFlags,
     /// `trace_ratio()`: the share of traces kept.
     TraceRatio,
+    // The HTTP client (SPEC §13.6, "The client"), under `Net`: `std/http`
+    // encodes a request as `Bytes`, the host sends it and leaves the
+    // response, or the error, for `http_take`.
+    /// `http_send(request)`: the response's length, or `-1 - length` of an
+    /// error (`kind`, a line break, and what happened).
+    HttpSend,
+    /// `http_take(n)`: the bytes the last `http_send` left, `n` of them.
+    HttpTake,
 }
 
 /// The most bytes of an error message from the host.
@@ -229,7 +237,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 53] = [
+    pub const ALL: [Builtin; 55] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -283,6 +291,8 @@ impl Builtin {
         Builtin::TraceSample,
         Builtin::TraceFlags,
         Builtin::TraceRatio,
+        Builtin::HttpSend,
+        Builtin::HttpTake,
     ];
 
     /// The name of the Wasm import.
@@ -339,6 +349,8 @@ impl Builtin {
             Builtin::TraceSample => "trace_sample",
             Builtin::TraceFlags => "trace_flags",
             Builtin::TraceRatio => "trace_ratio",
+            Builtin::HttpSend => "http_send",
+            Builtin::HttpTake => "take",
         }
     }
 
@@ -353,7 +365,10 @@ impl Builtin {
         matches!(
             self.effect(),
             Effect::Dom | Effect::Env | Effect::Fs | Effect::Db | Effect::Log
-        ) || matches!(self, Builtin::WriteBytes | Builtin::ListenOn)
+        ) || matches!(
+            self,
+            Builtin::WriteBytes | Builtin::ListenOn | Builtin::HttpSend
+        )
     }
 
     /// Whether the call may fail: the type checker wraps its result in a
@@ -407,7 +422,7 @@ impl Builtin {
             }
             Builtin::NetError | Builtin::DomValue => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
             // `take(buffer, length)`
-            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake => {
+            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::HttpTake => {
                 (vec![Types::BOOL, Types::BOOL], Types::UNIT)
             }
             _ => (self.params(), self.ret()),
@@ -451,6 +466,7 @@ impl Builtin {
             Builtin::DbClose => "db_close",
             Builtin::DbTake => "db_take",
             Builtin::LogWrite => "log_write",
+            Builtin::HttpTake => "http_take",
             b => b.name(),
         }
     }
@@ -501,6 +517,8 @@ impl Builtin {
             Builtin::TraceEnable => vec![Types::BOOL],
             Builtin::TraceSample => vec![Types::FLOAT],
             Builtin::TraceFlags | Builtin::TraceRatio => Vec::new(),
+            Builtin::HttpSend => vec![Types::BYTES],
+            Builtin::HttpTake => vec![Types::INT],
         }
     }
 
@@ -551,6 +569,8 @@ impl Builtin {
             Builtin::LogWrite | Builtin::TraceEnable | Builtin::TraceSample => Types::UNIT,
             Builtin::TraceFlags => Types::INT,
             Builtin::TraceRatio => Types::FLOAT,
+            Builtin::HttpSend => Types::INT,
+            Builtin::HttpTake => Types::BYTES,
         }
     }
 

@@ -57,7 +57,7 @@ language. Every missing piece is a reason to go back to Go.
 | `BigInt` and `Decimal` for exact amounts; `Int` overflow fails instead of wrapping | done |
 | Labelled arguments (`a.div(b, scale: 2, round: RoundHalfEven)`) | in progress (#243) |
 | Time types: instants, durations, dates and time zones, replacing milliseconds as `Int` | todo |
-| HTTP client | todo (§16) |
+| HTTP client: plain HTTP/1.1, with timeouts, limits, redirects, secrets kept out of recordings, and `traceparent` (§13.6) | in progress (feat/http-client) |
 | TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | todo (§16) |
 | Cryptography: hashes, HMAC, constant-time comparison, authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |
 | base64, hex, UUID | todo |

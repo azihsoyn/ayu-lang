@@ -624,5 +624,6 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             }
         })
         .map_err(e)?;
-    Ok(())
+    // The HTTP client, under `Net` too.
+    super::http::link(linker)
 }

@@ -54,3 +54,4 @@ tour/23-state.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on e
 tour/24-database.ayu: L0003 unused-function: function 'change' is never called
 tour/24-database.ayu: L0003 unused-function: function 'find' is never called
 tour/24-database.ayu: L0003 unused-function: function 'signup_all' is never called
+tour/26-client.ayu: L0003 unused-function: function 'find' is never called

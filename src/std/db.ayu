@@ -23,6 +23,7 @@
 // SQL is the database's own. The driver is in the host; Postgres is the
 // first.
 
+import "std/base64"
 import "std/json"
 
 // ------------------------------------------------------------------- SQL
@@ -340,7 +341,7 @@ fn tag(p: Param) -> String = match p {
   Int(n) => "{\"int\":\"${n}\"}"
   Float(x) => if x - x == 0.0 { "{\"float\":${json.write(x)}}" } else { "{\"text\":${json.write(spelled(x))}}" }
   Text(s) => "{\"text\":${json.write(s)}}"
-  Bytes(b) => "{\"bytes\":\"${base64(b)}\"}"
+  Bytes(b) => "{\"bytes\":\"${base64.encode(b)}\"}"
   Array(items) => "{\"text\":${json.write(array(items))}}"
 }
 
@@ -365,22 +366,6 @@ fn hex(b: Bytes) -> String {
   var out = Bytes.new()
   for c in b {
     out = out.push(digits.get(c / 16).unwrap_or(48)).push(digits.get(c % 16).unwrap_or(48))
-  }
-  out.decode_utf8().unwrap_or("")
-}
-
-fn base64(b: Bytes) -> String {
-  let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".to_bytes()
-  var out = Bytes.new()
-  var i = 0
-  while i < b.len() {
-    let x = b.get(i).unwrap_or(0)
-    let y = b.get(i + 1).unwrap_or(0)
-    let z = b.get(i + 2).unwrap_or(0)
-    out = out.push(letters.get(x / 4).unwrap_or(61)).push(letters.get(x % 4 * 16 + y / 16).unwrap_or(61))
-    out = out.push(if i + 1 < b.len() { letters.get(y % 16 * 4 + z / 64).unwrap_or(61) } else { 61 })
-    out = out.push(if i + 2 < b.len() { letters.get(z % 64).unwrap_or(61) } else { 61 })
-    i = i + 3
   }
   out.decode_utf8().unwrap_or("")
 }

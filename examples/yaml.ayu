@@ -207,6 +207,77 @@ test "what anchors did to other readers" {
   assert_eq(as_json("a: &a [1, &in 2]\nb: *in\nc: *a"), "{\"a\":[1,2],\"b\":2,\"c\":[1,2]}")
 }
 
+// What is written is read back as what it was, by this reader and (as a
+// value without a type) by any other.
+fn there_and_back(v: json.Value) -> Bool = yaml.parse(yaml.write(v)) == Ok(v)
+
+test "a type is written as YAML, and read back as itself" {
+  let r = Release {
+    name: "reel",
+    version: "1.10",
+    country: "NO",
+    replicas: 3,
+    ratio: 0.5,
+    canary: true,
+    regions: ["tokyo", "osaka north"],
+    owner: None,
+    notes: "one line\nand another",
+    database: Database { host: "db.internal", port: 5432 },
+  }
+  let text = yaml.write(r)
+  assert_eq(text, [
+    "name: reel",
+    "version: \"1.10\"",
+    "country: \"NO\"",
+    "replicas: 3",
+    "ratio: 0.5",
+    "canary: true",
+    "regions:",
+    "  - tokyo",
+    "  - osaka north",
+    "owner: null",
+    "notes: \"one line\\nand another\"",
+    "database:",
+    "  host: db.internal",
+    "  port: 5432",
+    "",
+  ].join("\n"))
+  assert_eq(yaml.read(text), Ok(r))
+}
+
+test "what writing YAML did to other readers" {
+  // A text that is written as it is, and read as something else: Norway
+  // as false, a version as a number, a postcode without its zeros, a time
+  // as a count of seconds, a date as a date, nothing as null. Each is in
+  // quotes, as a key too.
+  for s in ["no", "No", "NO", "yes", "on", "Off", "y", "N", "true", "null", "~", "", "1.10", "007", "1e3", "0x1F", "0o17", "1_000", "1:30", "12:30:00", "2026-12-06", ".inf", ".nan", "-1", "+1"] {
+    assert(yaml.write(s).starts_with("\""))
+    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1)), ("l", json.Array([json.String(s)]))])))
+  }
+  // A text that is YAML itself: a key, a comment, an item, a sequence, an
+  // anchor, a tag, a block, the end of the document.
+  for s in ["a: b", "a #b", "#a", "- a", "-", "[a]", "{a}", "a,b", "&a", "*a", "!a", "|", ">", "? a", "<<", "---", "...", "%a", "@a", "'a'", "\"a\"", " a", "a ", "a  b"] {
+    assert(yaml.write(s).starts_with("\""))
+    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1)), ("l", json.Array([json.String(s), json.Array([json.String(s)])]))])))
+  }
+  // A line's end, a tab and what is not seen stay in the text, and do not
+  // end it.
+  for s in ["a\nb", "a\r\nb", "a\tb", "a\u{0}b", "a\u{7f}b", "a\u{85}b", "a\u{2028}b", "\u{feff}a", "a\\b", "鮎", "😀"] {
+    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1))])))
+  }
+  // What is plain is plain: not every text is in quotes.
+  assert_eq(yaml.write(["reel", "a.b-c/d_e 1", "/usr/bin", "_x"]), "- reel\n- a.b-c/d_e 1\n- \"/usr/bin\"\n- _x\n")
+  // What has nothing in it, and what is in what: an empty list is not
+  // null, and a list in a list is not one list.
+  let nothing: List[Int] = Nil
+  assert_eq(yaml.write(nothing), "[]\n")
+  assert_eq(yaml.write([[1, 2], [3, 4]]), "- [1, 2]\n- [3, 4]\n")
+  assert(there_and_back(json.Array([json.Array(Nil), json.Object(Nil), json.Null, json.Array([json.Array([json.Object([("a", json.Array([json.Int(1)]))])])])])))
+  // A number that is not one, and the largest ones.
+  assert_eq(yaml.write([0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.0e21]), "- .nan\n- .inf\n- -.inf\n- 1.0e21\n")
+  assert(there_and_back(json.Array([json.Int(9223372036854775807), json.Int(-9223372036854775807 - 1), json.Float(1.5e-7), json.Float(1.0)])))
+}
+
 test "a long document is read in time in proportion to its length" {
   // A mapping of many keys, a string of many lines and a merge of many
   // fields each took time in the square of them in a reader that looked

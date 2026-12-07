@@ -36,6 +36,121 @@ pub fn read[T: json.FromJson](source: String) -> Result[T, json.Error] {
   read_document(d, fn(v: json.Value) -> Result[T, json.Error] { json.from(v) })
 }
 
+// `x` as YAML: what `read` reads back as `x`, whatever reads it. A struct
+// is a mapping with its fields in their order, a list is a sequence under
+// its key, and a text that a reader could take for something else (`no`,
+// `1.10`, `2026-12-06`, `a: b`, ``) is in quotes.
+pub fn write[T: json.ToJson](x: T) -> String = written(x.to_json(), 0, "", Nil).reverse().join("")
+
+// The pieces of `v` after `out` (the last first), in a block indented by
+// `indent`. Its first line starts with `lead`, when that is not "": the
+// `- ` of the item it is.
+fn written(v: json.Value, indent: Int, lead: String, out: List[String]) -> List[String] {
+  let pad = spaces_of(indent)
+  var all = out
+  var first = lead
+  match v {
+    json.Object(Cons(field, more)) => {
+      for f in Cons(field, more) {
+        all = Cons(":", Cons(text_of(f.0), Cons(if first == "" { pad } else { first }, all)))
+        first = ""
+        all = if is_block(f.1) { written(f.1, indent + 2, "", Cons("\n", all)) } else { Cons("\n", Cons(scalar_of(f.1), Cons(" ", all))) }
+      }
+      all
+    }
+    json.Array(Cons(item, more)) => {
+      for x in Cons(item, more) {
+        let dash = if first == "" { pad } else { first }
+        first = ""
+        all = match x {
+          // (A mapping's first key is on the line of its `-`.)
+          json.Object(Cons(_, _)) => written(x, indent + 2, dash + "- ", all)
+          // (A sequence of values that are each on one line is on one line
+          // itself: a row of a table.)
+          json.Array(Cons(y, ys)) => if Cons(y, ys).find(is_block).is_none() {
+            Cons("]\n", Cons(Cons(y, ys).map(scalar_of).join(", "), Cons("- [", Cons(dash, all))))
+          } else {
+            written(x, indent + 2, "", Cons("\n", Cons("-", Cons(dash, all))))
+          }
+          _ => Cons("\n", Cons(scalar_of(x), Cons("- ", Cons(dash, all))))
+        }
+      }
+      all
+    }
+    _ => Cons("\n", Cons(scalar_of(v), Cons(if first == "" { pad } else { first }, all)))
+  }
+}
+
+// Whether a value is written on lines of its own: a mapping or a sequence
+// with something in it.
+fn is_block(v: json.Value) -> Bool = match v {
+  json.Object(Cons(_, _)) => true
+  json.Array(Cons(_, _)) => true
+  _ => false
+}
+
+fn spaces_of(n: Int) -> String {
+  var out = Bytes.new()
+  var i = 0
+  while i < n {
+    out = out.push(32)
+    i = i + 1
+  }
+  out.decode_utf8().unwrap_or("")
+}
+
+// A value that is on one line.
+fn scalar_of(v: json.Value) -> String = match v {
+  json.Null => "null"
+  json.Bool(b) => if b { "true" } else { "false" }
+  json.Int(n) => "${n}"
+  json.Float(x) => if x != x {
+    ".nan"
+  } else if x - x != 0.0 {
+    if x > 0.0 { ".inf" } else { "-.inf" }
+  } else {
+    json.write(x)
+  }
+  json.String(s) => text_of(s)
+  json.Array(_) => "[]"
+  json.Object(_) => "{}"
+}
+
+// A text, or a key: as it is where every reader takes it as that text, and
+// in quotes otherwise, written as JSON writes a string (which YAML reads).
+// As it is: letters first, then letters, digits, `_`, `.`, `/`, `-` and
+// single spaces between them, and not a word that some reader takes as a
+// Bool or as nothing (`no`, `On`, `null`, `y`).
+fn text_of(s: String) -> String {
+  let b = s.to_bytes()
+  var plain = b.len() > 0 && (is_letter(byte(b, 0)) || byte(b, 0) == 95)
+  var i = 1
+  while plain && i < b.len() {
+    let c = byte(b, i)
+    plain = is_letter(c) || is_digit(c) || c == 95 || c == 46 || c == 47 || c == 45 || (c == 32 && byte(b, i - 1) != 32 && i + 1 < b.len())
+    i = i + 1
+  }
+  if plain {
+    plain = match resolve(s) {
+      json.String(_) => !is_word(s)
+      _ => false
+    }
+  }
+  if plain { s } else { json.write(s) }
+}
+
+fn is_letter(c: Int) -> Bool = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+
+// A word that YAML 1.1 reads as a Bool, in any case.
+fn is_word(s: String) -> Bool {
+  var lower = Bytes.new()
+  for c in s.to_bytes() {
+    lower = lower.push(if c >= 65 && c <= 90 { c + 32 } else { c })
+  }
+  let w = lower.decode_utf8().unwrap_or("")
+  w == "y" || w == "n" || w == "yes" || w == "no" || w == "on" || w == "off"
+}
+
 // Reads YAML text as a `json.Value`, each value written without quotes as
 // what YAML 1.2 says it is.
 pub fn parse(source: String) -> Result[json.Value, json.Error] {

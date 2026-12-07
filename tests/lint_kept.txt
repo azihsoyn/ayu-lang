@@ -11,9 +11,11 @@ selfhost/parser/derive.ayu: L0007 quadratic-loop: `read = read + ...` copies all
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `read = read + ...` copies all of 'read' on each iteration, so the loop takes quadratic time; collect the parts in a List and `join` them once
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `write = write + ...` copies all of 'write' on each iteration, so the loop takes quadratic time; collect the parts in a List and `join` them once
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `write = write + ...` copies all of 'write' on each iteration, so the loop takes quadratic time; collect the parts in a List and `join` them once
+src/std/config.ayu: L0003 unused-function: function 'std/config:is_list' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:of_variable' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:parsed' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:places' is never called
+src/std/config.ayu: L0003 unused-function: function 'std/config:shape_at' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:structs' is never called
 src/std/db.ayu: L0003 unused-function: function 'std/db:is_struct' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:is_json' is never called
@@ -39,6 +41,7 @@ src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on ev
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/yaml.ayu: L0003 unused-function: function 'std/yaml:written' is never called
 src/std/yaml.ayu: L0007 quadratic-loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array
 src/std/yaml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/yaml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array

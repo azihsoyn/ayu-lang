@@ -17,6 +17,7 @@
 //! | [`sched`] | the deterministic scheduler's hooks (test builds) |
 //! | [`record`] | record and replay of capability calls, and the replay hooks |
 //! | [`hooks`] | trace points and `ayu why`'s log |
+//! | [`scale`] | `assert_scales`: the instructions a call runs |
 //!
 //! And what the imports share, or what is not an import:
 //!
@@ -67,6 +68,7 @@ mod memory;
 mod net;
 mod ready;
 mod record;
+mod scale;
 mod sched;
 mod shutdown;
 mod stdio;
@@ -171,6 +173,8 @@ pub struct Host {
     why_thread: crate::why::Thread,
     /// What a `bench` block's `measure` measured (see [`bench`]).
     pub bench: Measured,
+    /// What `assert_scales` has measured (see [`scale`]).
+    scale: scale::Scaling,
     /// The virtual clock of a run without threads whose time is virtual
     /// (see [`RunOptions::virtual_time`]), in nanoseconds.
     virtual_clock: Option<Arc<std::sync::atomic::AtomicU64>>,
@@ -210,6 +214,9 @@ pub struct RunOptions {
     /// [`VIRTUAL_EPOCH_MS`]. With threads it is the deterministic
     /// scheduler's; without, the run's own.
     pub virtual_time: bool,
+    /// `assert_scales` passes without measuring: a later schedule of a
+    /// test that the first one measured.
+    pub skip_scales: bool,
 }
 
 /// What `now_ms` gives when a run's time is virtual and nothing has slept:
@@ -334,6 +341,16 @@ pub fn uses_threads(wasm: &[u8]) -> bool {
     })
 }
 
+/// True if the module imports a function of `module`.
+pub fn imports_module(wasm: &[u8], module: &str) -> bool {
+    wasmparser::Parser::new(0).parse_all(wasm).any(|p| match p {
+        Ok(wasmparser::Payload::ImportSection(r)) => {
+            r.into_imports().flatten().any(|i| i.module == module)
+        }
+        _ => false,
+    })
+}
+
 /// A host function for an `extern` function (§10.1): what a host that
 /// embeds the runner provides. It gets the arguments and gives the result,
 /// if the function has one.
@@ -405,10 +422,32 @@ impl Runner {
         Self::build(wasm, perf_map, Vec::new())
     }
 
+    /// A runner for `ayu test`: one that counts the instructions a thread
+    /// runs, with fuel, if the module uses `assert_scales` (an import of
+    /// `ayu:scale`). Fuel slows all the code an engine compiles, so other
+    /// modules, and other commands, run without it.
+    #[cfg(feature = "runner")]
+    pub fn for_tests(wasm: &[u8]) -> Result<Runner> {
+        Self::configured(
+            wasm,
+            false,
+            Vec::new(),
+            imports_module(wasm, crate::codegen::SCALE_MODULE),
+        )
+    }
+
     #[cfg(feature = "runner")]
     fn build(wasm: &[u8], perf_map: bool, externs: Vec<HostFn>) -> Result<Runner> {
+        Self::configured(wasm, perf_map, externs, false)
+    }
+
+    #[cfg(feature = "runner")]
+    fn configured(wasm: &[u8], perf_map: bool, externs: Vec<HostFn>, fuel: bool) -> Result<Runner> {
         let threaded = uses_threads(wasm);
         let mut config = engine_config(threaded);
+        if fuel {
+            config.consume_fuel(true);
+        }
         if perf_map {
             config.profiler(wasmtime::ProfilingStrategy::PerfMap);
         }
@@ -454,6 +493,7 @@ impl Runner {
         dom::link(&mut linker)?;
         sys::link(&mut linker)?;
         bench::link(&mut linker)?;
+        scale::link(&mut linker)?;
         fs::link(&mut linker)?;
         db::link(&mut linker)?;
         log::link(&mut linker)?;
@@ -531,6 +571,8 @@ impl Runner {
                 ..Host::default()
             },
         );
+        scale::fill(&mut store);
+        store.data_mut().scale.skip = options.skip_scales;
         let threads = match &core.shared_memory {
             None => None,
             Some(ty) => {
@@ -630,9 +672,19 @@ impl Runner {
                 .get_global(&mut store, "ayu_fail")
                 .and_then(|g| g.get(&mut store).i32())
                 == Some(crate::codegen::TRAP_SITE);
+            let scale = &mut store.data_mut().scale;
+            let out_of_fuel =
+                e.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::OutOfFuel);
+            let scaled = scale
+                .failure
+                .take()
+                .or_else(|| out_of_fuel.then(|| scale.stopped()).flatten());
             failure = match threads.as_ref().and_then(|t| t.trap()) {
                 Some(msg) if trapped => Some(format!("a spawned task failed: {msg}")),
-                _ => Some(explain(&core.wasm, &instance, &mut store, e)),
+                _ => match scaled {
+                    Some(why) => Some(scale::failed(&why, e)),
+                    None => Some(explain(&core.wasm, &instance, &mut store, e)),
+                },
             };
         }
         let pages = match instance.get_export(&mut store, "memory") {

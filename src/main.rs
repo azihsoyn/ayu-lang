@@ -1053,6 +1053,7 @@ fn real_main() -> Result<()> {
                 args: std::sync::Arc::new(program_args),
                 why: None,
                 virtual_time: false,
+                skip_scales: false,
             };
             if perf_map {
                 eprintln!(

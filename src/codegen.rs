@@ -342,6 +342,9 @@ fn why_instrumented(f: &TFunc) -> bool {
 /// returns how many times to run what is measured, and `stop` takes what
 /// those runs allocated (objects, then bytes) and a word made of their values.
 pub const BENCH_MODULE: &str = "ayu:bench";
+/// The import module of `assert_scales` (SPEC §12.2): the prelude's
+/// `extern` functions that count the instructions a call runs.
+pub const SCALE_MODULE: &str = "ayu:scale";
 /// Bench blocks are exported as `bench:<name>` when compiling for `ayu bench`.
 pub const BENCH_PREFIX: &str = "bench:";
 

@@ -10,7 +10,8 @@
 //   "failure"  a contract, an assertion, a hole or a deadlock stopped it, or
 //              a test failed
 //   "trap"     it stopped another way (division by zero, ...)
-//   "unsupported"  it has threads, and this browser cannot run them
+//   "unsupported"  it has threads, and this browser cannot run them; or
+//              it calls `assert_scales`, which only `ayu test` counts
 //
 // A web app (a `main` that returns a `std/html` App) is started, not run to
 // its end: `result.app` is the running app, as `start` of ayu.js gives it
@@ -21,7 +22,7 @@
 // `main` with schedule seed 1, so that it runs the same way every time, and
 // each test with the seeds 1 to `SCHEDULES`, as `ayu test --explore` does.
 
-import { run, start, AyuFailure } from "./ayu.js";
+import { run, start, AyuFailure, NotCounted } from "./ayu.js";
 import { canRunThreads, hasThreads, runScheduled } from "./threads.js";
 
 /** How many schedules a test with threads is tried with. */
@@ -48,6 +49,9 @@ async function call(wasm, entry, print, seed) {
 
 /** How a run that threw `e` ended. */
 export function stopped(e) {
+  if (e instanceof NotCounted) {
+    return { status: "unsupported", message: e.message };
+  }
   return {
     status: e instanceof AyuFailure ? "failure" : "trap",
     message: String(e.message ?? e),
@@ -92,6 +96,7 @@ export async function play(compile, source, mode, print) {
     return { status: "ok" };
   }
   let failed = 0;
+  let skipped = 0;
   for (const name of names) {
     // With threads, the test is tried with one schedule after another, up
     // to the first that fails.
@@ -107,7 +112,11 @@ export async function play(compile, source, mode, print) {
       seed++;
     }
     const title = name.slice("test:".length);
-    if (result.status === "ok") {
+    if (result.status === "unsupported") {
+      // `assert_scales`: it counts on your machine, under `ayu test`.
+      skipped++;
+      print(`skip  ${title}: ${result.message}`);
+    } else if (result.status === "ok") {
       print(threads ? `ok    ${title} (${SCHEDULES} schedules)` : `ok    ${title}`);
     } else {
       failed++;
@@ -121,8 +130,12 @@ export async function play(compile, source, mode, print) {
       print(`      | ${line}`);
     }
   }
-  const passed = names.length - failed;
-  print(`${passed} passed, ${failed} failed`);
+  const passed = names.length - failed - skipped;
+  print(
+    skipped > 0
+      ? `${passed} passed, ${failed} failed, ${skipped} not run here`
+      : `${passed} passed, ${failed} failed`,
+  );
   return failed === 0
     ? { status: "ok" }
     : { status: "failure", message: `${failed} of ${names.length} tests failed` };

@@ -63,6 +63,7 @@ impl Threads {
                 ..Host::default()
             },
         );
+        super::scale::fill(&mut store);
         let failure = self.run_in(&mut store, tid, arg);
         // The task has ended: a transaction it left open rolls back.
         crate::db::end_thread();

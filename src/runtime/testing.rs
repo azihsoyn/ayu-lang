@@ -113,7 +113,7 @@ pub const SYSTEMATIC_LIMIT: u64 = 10_000;
 /// each test runs under the deterministic scheduler once per seed, and stops
 /// at the first seed that fails.
 pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<TestResult> {
-    let runner = Runner::new(wasm);
+    let runner = Runner::for_tests(wasm);
     let scheduled = runner.as_ref().is_ok_and(|r| r.core.sched);
     let seeds = if scheduled { options.explore } else { 1 };
     test_names(wasm)
@@ -132,6 +132,8 @@ pub fn run_tests_with(wasm: &[u8], filter: &str, options: TestOptions) -> Vec<Te
                 let run = RunOptions {
                     seed: Some(seed),
                     virtual_time: true,
+                    // `assert_scales` measures on the first schedule only.
+                    skip_scales: seed != options.seed,
                     ..RunOptions::default()
                 };
                 let result = match &runner {
@@ -182,11 +184,12 @@ fn run_systematic(
     } else {
         SYSTEMATIC_LIMIT
     };
-    let run_one = |prefix: Vec<u32>| {
+    let run_one = |prefix: Vec<u32>, first: bool| {
         let path = Arc::new(Path::new(prefix));
         let run = RunOptions {
             path: Some(path.clone()),
             virtual_time: true,
+            skip_scales: !first,
             ..RunOptions::default()
         };
         let (failure, output) = match runner.call(export, &[], run) {
@@ -209,7 +212,7 @@ fn run_systematic(
         complete,
     };
     if let Some(prefix) = &options.schedule {
-        let (path, failure, output) = run_one(prefix.clone());
+        let (path, failure, output) = run_one(prefix.clone(), true);
         return result(failure, output, &path, 1, None);
     }
     let bound = options.preemptions.unwrap_or(0);
@@ -219,7 +222,7 @@ fn run_systematic(
         let mut schedules = 0;
         let mut prefix = Vec::new();
         loop {
-            let (path, failure, output) = run_one(prefix);
+            let (path, failure, output) = run_one(prefix, runs == 0);
             runs += 1;
             schedules += 1;
             if failure.is_some() {

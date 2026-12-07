@@ -1226,8 +1226,8 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     see the error alone: two errors that differ only in where they went are equal.
   - **Cost.** Only an error's path pays: making an `Err` and each `?` that passes one on
     is a call of the prelude (`error_made`, `error_passed`) that adds a step, a cell and
-    a list cell. The `Ok` path of `?` is the code it was, and allocates nothing more
-    (`bench/programs/results.ayu`).
+    a list cell. The `Ok` path of `?` is the code it was, and allocates nothing
+    (`bench/programs/results.ayu`): the `Ok` is returned without a cell (§9).
   - *(later)* Which task a `join` waited for and where it was spawned; a trap of a task
     written as an `error` log line with the backtrace and the task's spawn path.
 - A failure (a contract or an assertion that does not hold, a division by zero, a trap)
@@ -2578,6 +2578,18 @@ Ordinary builds do not include the shim and pay nothing for it.
     added to a field only to be dropped again when the cell goes, and the cell goes as
     soon as the arm starts rather than at the function's exit. A struct pattern on an
     owned struct is released the same way.
+  - **A `Result` or an `Option` is returned without its cell.** A function that returns
+    one returns its tag and its fields (an `Err`'s provenance too, §5) as Wasm values,
+    so `Ok(x)` at the end of a function allocates nothing, and what another such
+    function returns is passed on as it is. A caller that takes the value apart at once
+    (`f(x)?`, `match f(x) { Ok(v) => ..., Err(e) => ... }`, or a `let` whose value only
+    such a `match` reads) tests the tag and gives the fields to the variables of the
+    pattern, with the references they hold: the value is never in memory. Any other
+    caller (one that keeps the value, passes it on, or matches with a guard or a pattern
+    inside the pattern) puts what was returned in a cell, as the function would have,
+    and a function that returns a value it was given takes its cell apart. Functions
+    that something else calls return the cell: exported ones and tests, a closure, a
+    function a `spawn` starts, one with an `ensures`. Under `ayu why`, all do.
   - **A matched variable that only some arms read again** moves into the `match`. In the
     usual loop over a list, `match rest { Cons(x, tail) => { ...; rest = tail }, Nil =>
     going = false }`, the `Cons` arm assigns `rest` before anything reads it, but the
@@ -3794,7 +3806,6 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
   | L0011 | `timing-compare` | a signature compared with `==` or `!=` (`std/hash`, §13.6): the `bytes()` or `hex()` of an `Hmac`, written in the comparison or kept in a `let` first, where `mac.same(signature)` looks at every byte | |
   | L0012 | `empty-key` | a message signed with a key that is written as no bytes (`std/hash`, §13.6): `hash.hmac_sha256(Secret.new(Bytes.new()), ...)`, which anyone can sign as | |
-  | L0013 | `secret-in-source` | a `Secret` made of text that is written in the program (`Secret.new("s3cret")`, or its bytes), in place or through a `let`: whoever has the source, a build or the history has it. Not in a test, which makes its own; one that is no secret stays with `@allow(secret_in_source)` | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the

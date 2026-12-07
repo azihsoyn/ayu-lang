@@ -1,6 +1,7 @@
 // `?` on the `Ok` path: a number taken apart into digits by three layers of
 // functions that return a `Result`, a million times, with an `Err` once in a
-// thousand. Each `Ok` is a cell; an `Err` also carries its provenance.
+// thousand. No `Ok` is a cell: a function returns its tag and its value. An
+// `Err` also carries its provenance.
 fn digit(d: Int) -> Result[Int, String] =
   if d >= 0 && d <= 9 { Ok(d) } else { Err("not a digit") }
 

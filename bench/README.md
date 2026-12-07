@@ -42,13 +42,15 @@ trees          2.5 ms     0.8 ms   106.2 ms   238.4 ms     0.4x
 maps           6.1 ms     1.6 ms    32.4 ms     7.5 ms     4.3x
 strings        2.4 ms     1.3 ms    12.6 ms     3.3 ms     3.8x
 words          2.9 ms     2.3 ms    19.4 ms     5.0 ms     3.9x
-results        2.4 ms     1.3 ms    16.3 ms     1.2 ms    13.2x
+results        2.4 ms     1.3 ms     9.3 ms     1.2 ms     7.6x
 sha256         6.1 ms     5.7 ms    29.0 ms    11.0 ms     2.6x
 ```
 
 These are with Wasmtime 51, except `sha256`, which was added later and measured with
-greent's Wasmtime (at greent's `a24e62c`). With greent's Wasmtime (53.0.0-dev at greent's `c4d34d2`,
-SPEC §8.4), measured against it in turn, the programs are within 4%, except `strings`,
+greent's Wasmtime (at greent's `a24e62c`), as `results` was again when a `Result` came
+to be returned without its cell (16.3 ms before). With greent's Wasmtime (53.0.0-dev
+at greent's `c4d34d2`, SPEC §8.4), measured against it in turn, the programs are within
+4%, except `strings`,
 about 9% slower (12.6 to 13.7 ms).
 
 | program | what it does | what the number says |
@@ -61,7 +63,7 @@ about 9% slower (12.6 to 13.7 ms).
 | `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place, and a lookup counts no reference |
 | `strings` | interpolation, concatenation, `split`, `len` | each `+` makes a new string, where the Rust version writes into one buffer |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
-| `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | each `Ok` is a cell on the heap where Rust returns it in registers; the `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
+| `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | a `Result` is returned as its tag and fields, with no cell (SPEC §9), as Rust returns it in registers; what is left is the calls, which Rust's compiler expands in place. The `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
 | `sha256` | `std/hash`'s SHA-256, written in Ayu, of a megabyte four times (the buffer is built first, a byte at a time) | bit operations on 32-bit words kept in the 64-bit `Int`, against the same rounds on `u32` in Rust with no instructions of the processor's own for SHA: each sum is masked back to 32 bits and checked for overflow, a rotation is two shifts of the word doubled into both halves, and each word of the input is four reads of `Bytes` |
 
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
@@ -113,7 +115,7 @@ Ayu's numbers here are from before `Int` arithmetic checked for overflow (above)
 | `maps` | 33.0 ms | 7.7 ms | 3.0 ms | 3.3 ms | 3.7 ms |
 | `strings` | 12.7 ms | 3.2 ms | 3.4 ms | 5.0 ms | 5.2 ms |
 | `words` | 18.7 ms | 4.9 ms | 2.9 ms | 5.6 ms | 4.8 ms |
-| `results` | 15.2 ms | 1.2 ms | 3.5 ms | 9.4 ms | 1.1 ms |
+| `results` | 9.3 ms | 1.2 ms | 3.5 ms | 9.4 ms | 1.1 ms |
 
 - The point is to compare, so each version, the Rust one too, is written to be fast in
   its language with what its standard library has: buffers given their size, numbers
@@ -149,7 +151,7 @@ linear memory and counts references. Wasmtime 51, `--runs 15`:
 | `maps` | 33.5 ms | 8.4 ms | 6.1 ms | 6.6 ms |
 | `strings` | 13.4 ms | 5.8 ms | 6.8 ms | 20.4 ms |
 | `words` | 18.6 ms | 5.7 ms | 10.0 ms | 14.4 ms |
-| `results` | 15.3 ms | 1.8 ms | 10.1 ms | 7.5 ms |
+| `results` | 9.3 ms | 1.8 ms | 10.1 ms | 7.5 ms |
 
 - `collatz` is the same in all four, and `fib` in Ayu is what MoonBit's is: for loops and
   calls the engine decides. Rust's `fib` is faster by what its compiler does to the

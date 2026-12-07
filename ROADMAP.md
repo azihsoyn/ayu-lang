@@ -58,13 +58,16 @@ language. Every missing piece is a reason to go back to Go.
 | Labelled arguments (`a.div(b, scale: 2, round: RoundHalfEven)`) | in progress (#243) |
 | Time types: instants, durations, dates and time zones, replacing milliseconds as `Int` | todo |
 | HTTP client: HTTP/1.1, with timeouts, limits, redirects, secrets kept out of recordings, and `traceparent` (§13.6) | done (#287) |
-| TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | in progress (feat/tls-client): `https://` and Postgres's `sslmode` (§13.6 "TLS", §6.1); TLS for servers todo |
-| Cryptography: hashes, HMAC, constant-time comparison, authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |
-| base64, hex, UUID | todo |
+| TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | done for clients (#308): `https://` and Postgres's `sslmode` (§13.6 "TLS", §6.1); TLS for servers todo |
+| Cryptography: SHA-256, HMAC-SHA-256 and a comparison that looks at every byte (`std/hash`, §13.6) | done (#282) |
+| Cryptography: authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |
+| base64 (`std/base64`) and hex (`hash.hex`, `hash.from_hex`) (§13.6) | done (#278, #282) |
+| UUID | todo: it needs secure random bytes |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
 | Database migrations | todo |
 | From #242: `List.contains`, writing to stderr (`eprint`), `with` in a lambda's header, generic functions as values, the builtins' names in SPEC §6.2 | done |
-| The other gaps found in #242 (`http.Error` deriving `Eq`; base64 is above) | in progress |
+| The other gaps found in #242 (`http.Error` deriving `Eq`; base64 is above) | done |
+| A database driver as a value (`db.pool_with`), so that a package can give one; the host's Postgres is the built-in one (§13.6) | done (#316): the interface. todo: a driver written in Ayu, which needs to connect out (`[net]`, #314) |
 
 **Runtime and operations**
 
@@ -114,9 +117,13 @@ None of this is code.
 
 Getting these wrong is worse than not having them, so the rules come first.
 
-- **No cryptography is written in Ayu or by hand.** Wasm gives no constant-time guarantee,
-  and new code has no review history. Everything runs in the host, in audited crates:
-  rustls for TLS, and aws-lc-rs or ring for the primitives.
+- **Cryptography runs in the host, in audited crates**: rustls for TLS, and aws-lc-rs or
+  ring for the primitives. Wasm gives no constant-time guarantee, and new code has no
+  review history. The one exception is `std/hash` (SHA-256, HMAC-SHA-256 and its
+  comparison), which is written in Ayu and checked against FIPS 180-4's and RFC 4231's
+  vectors. No step of it depends on a byte's value as it is written, which is all Ayu can
+  promise of it; and its API is one the host can take over without a program changing.
+  Encryption, signatures, password hashing and random bytes are not written in Ayu.
 - **Only a high-level API is exposed**, one that is hard to misuse: hashes (SHA-256,
   BLAKE3), HMAC, constant-time equality, authenticated encryption whose nonce the library
   makes, password hashing (Argon2id), Ed25519 signatures, and random bytes from the OS. No

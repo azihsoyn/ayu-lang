@@ -150,7 +150,7 @@ fn a_long_list_formats() {
 
 /// The shortest of a few compiles of `src` to a module.
 fn compile_time(src: &str) -> Duration {
-    (0..3)
+    (0..5)
         .map(|_| {
             let start = Instant::now();
             ayu::compile(src).unwrap();
@@ -161,11 +161,13 @@ fn compile_time(src: &str) -> Duration {
 }
 
 /// Compiling a list 8 times as long takes about 8 times as long; quadratic
-/// would be 64. The bound leaves room for a busy machine.
+/// would be 64. The bound leaves room for a busy machine, and the shorter
+/// list is long enough (tens of milliseconds) that the other tests running
+/// beside it in CI do not swing the ratio: at 4,000 elements it was once 35.
 #[test]
 fn compile_time_is_linear_in_the_length() {
     let src = |n| program(&list(n, |i| i.to_string()), "Int", "x");
-    let (short, long) = (src(4_000), src(32_000));
+    let (short, long) = (src(16_000), src(128_000));
     // The prelude's part is the same at either length: take it out.
     let base = compile_time(&src(1));
     let a = compile_time(&short).saturating_sub(base);

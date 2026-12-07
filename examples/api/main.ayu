@@ -132,6 +132,13 @@ test "a query's values are read as what the fields take" {
 // What a page of another site can make a browser send without asking the
 // server first, and with the user's cookies: a body as text, as a form, or
 // with no type at all. None of them is read as JSON.
+test "a handler is a function, tested as one" {
+  // What a handler gives is compared as it is: `http.Error` has `Eq` and
+  // `Show`, so `assert_eq` takes a `Result` of it.
+  assert_eq(find(1).map(fn(t: api.Todo) -> Int { t.id }), Ok(1))
+  assert_eq(find(9), Err(http.error(404, "there is no todo 9")))
+}
+
 test "a body is JSON only if it says so" {
   let body = "{\"text\": \"tie a fly\"}"
   let sent = fn(content_type: String) -> Int { app(http.request("POST", "/todos").with_body(body).with_header("Content-Type", content_type)).status }

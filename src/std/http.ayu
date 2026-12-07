@@ -362,7 +362,7 @@ fn is_json(content_type: String) -> Bool {
 // Why a handler did not answer: the status, and words for the one who asked.
 // It is sent as RFC 9457 has it: `{"title": "Not Found", "status": 404,
 // "detail": "there is no todo 9"}`, as `application/problem+json`.
-pub struct Error {
+pub struct Error derives Eq, Show {
   status: Int
   message: String
 }

@@ -5,6 +5,7 @@
 
 import "std/base64"
 import "std/db"
+import "std/hash"
 import "std/json"
 import "std/toml"
 import "std/yaml"
@@ -108,4 +109,11 @@ test "base64: writing n bytes, and reading them" {
   assert_scales(GrowsLinear, from: 1000, make: filled, run: base64.encode)
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { base64.encode(filled(n)) }, run: base64.decode)
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { base64.encode_url(filled(n)) }, run: base64.decode_url)
+}
+
+test "hash: n bytes hashed, signed and compared" {
+  assert_scales(GrowsLinear, from: 2000, make: filled, run: hash.sha256)
+  assert_scales(GrowsLinear, from: 2000, make: filled, run: fn(b: Bytes) -> hash.Hmac { hash.hmac_sha256(Secret.new(b), b) })
+  assert_scales(GrowsLinear, from: 2000, make: filled, run: fn(b: Bytes) -> Bool { hash.same(b, b) })
+  assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { hash.hex(filled(n)) }, run: hash.from_hex)
 }

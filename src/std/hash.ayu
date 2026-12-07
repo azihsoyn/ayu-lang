@@ -1,0 +1,240 @@
+// std/hash: SHA-256, and HMAC-SHA-256 to sign a message with a key
+// (FIPS 180-4, RFC 2104; SPEC §13.6).
+//
+//   import "std/hash"
+//
+//   hash.hex(hash.sha256(data))                 // "ba7816bf...", 64 digits
+//   let mac = hash.hmac_sha256(key, message)    // key: Secret[Bytes]
+//   mac.same(signature)                         // is this the signature that came?
+//
+// It is pure.
+//
+// **A signature is not compared with `==`.** `==` stops at the first byte
+// that differs, so how long it takes tells how much of a guess is right,
+// and a signature can be found a byte at a time. An `Hmac` has no `==`:
+// `same` looks at every byte whatever they are. `hash.same(a, b)` is the
+// same for two `Bytes`, for a token that is compared with one that came.
+//
+// What `same` promises is how it is written: no step of it depends on a
+// byte's value. What a machine does with it is not in its hands.
+//
+// **Not for a password.** SHA-256 is fast, which is what a password's hash
+// must not be: one that is stolen is guessed a billion times a second. And
+// not here: MD5 and SHA-1, which are broken, encryption, and keys or tokens
+// made at random.
+
+// The SHA-256 of `data`: 32 bytes.
+pub fn sha256(data: Bytes) -> Bytes {
+  let k = round_constants()
+  let n = data.len()
+  let whole = n - n % 64
+  var s = start()
+  s = absorb(s, data, 0, whole, k)
+  // The rest, a 1 bit, 0s, and the length in bits as 8 bytes: one block or
+  // two.
+  var last = Bytes.new()
+  var i = whole
+  while i < n {
+    last = last.push(data.at(i))
+    i = i + 1
+  }
+  last = last.push(128)
+  while last.len() % 64 != 56 {
+    last = last.push(0)
+  }
+  let bits = n * 8
+  var shift = 56
+  while shift >= 0 {
+    last = last.push(bits.shift_right(shift).bit_and(255))
+    shift = shift - 8
+  }
+  s = absorb(s, last, 0, last.len(), k)
+  var out = Bytes.new()
+  for word in s {
+    out = out.push(word.shift_right(24)).push(word.shift_right(16).bit_and(255)).push(word.shift_right(8).bit_and(255)).push(word.bit_and(255))
+  }
+  out
+}
+
+// `data` as hex digits, two for a byte, `a` to `f` in lower case.
+pub fn hex(data: Bytes) -> String {
+  var out = Bytes.new()
+  for c in data {
+    let hi = c.shift_right(4)
+    let lo = c.bit_and(15)
+    out = out.push(if hi < 10 { hi + 48 } else { hi + 87 }).push(if lo < 10 { lo + 48 } else { lo + 87 })
+  }
+  out.decode_utf8().unwrap_or("")
+}
+
+// The bytes `text` is the hex digits of, in either case, or `None` if it is
+// not two hex digits for every byte.
+pub fn from_hex(text: String) -> Option[Bytes] {
+  let b = text.to_bytes()
+  if b.len() % 2 != 0 {
+    return None
+  }
+  var out = Bytes.new()
+  var i = 0
+  while i < b.len() {
+    let hi = hex_value(b.at(i))
+    let lo = hex_value(b.at(i + 1))
+    if hi.bit_or(lo) < 0 {
+      return None
+    }
+    out = out.push(hi * 16 + lo)
+    i = i + 2
+  }
+  Some(out)
+}
+
+fn hex_value(c: Int) -> Int =
+  if c >= 48 && c <= 57 {
+    c - 48
+  } else if c >= 97 && c <= 102 {
+    c - 87
+  } else if c >= 65 && c <= 70 {
+    c - 55
+  } else {
+    -1
+  }
+
+// What a message and a key give: only one who has the key can make it, so
+// a message that comes with it came from one, as it is.
+pub opaque struct Hmac {
+  code: Bytes
+}
+
+// The HMAC-SHA-256 of `message` with `key`: 32 bytes.
+pub fn hmac_sha256(key: Secret[Bytes], message: Bytes) -> Hmac {
+  let given = key.expose()
+  // A key longer than a block is its hash.
+  let k = if given.len() > 64 { sha256(given) } else { given }
+  var inner = Bytes.new()
+  var outer = Bytes.new()
+  var i = 0
+  while i < 64 {
+    let c = if i < k.len() { k.at(i) } else { 0 }
+    inner = inner.push(c.bit_xor(54))
+    outer = outer.push(c.bit_xor(92))
+    i = i + 1
+  }
+  Hmac { code: sha256(outer.concat(sha256(inner.concat(message)))) }
+}
+
+impl Hmac {
+  // Whether `signature` is this, looking at every byte.
+  pub fn same(self, signature: Bytes) -> Bool = same(self.code, signature)
+
+  // Its 32 bytes, to send with the message.
+  pub fn bytes(self) -> Bytes = self.code
+
+  // Its bytes as 64 hex digits, to send with the message.
+  pub fn hex(self) -> String = hex(self.code)
+}
+
+// Whether `a` and `b` are the same bytes, looking at every byte of `a`
+// whatever `b` is: how long it takes says how long `a` is and nothing else.
+pub fn same(a: Bytes, b: Bytes) -> Bool {
+  var differ = a.len().bit_xor(b.len())
+  var i = 0
+  while i < a.len() {
+    // A byte of `b` for every byte of `a`, whatever their lengths.
+    let other = if b.len() == 0 { 0 } else { b.at(i % b.len()) }
+    differ = differ.bit_or(a.at(i).bit_xor(other))
+    i = i + 1
+  }
+  differ == 0
+}
+
+// The first 32 bits of what is after the point in the cube roots of the
+// first 64 primes, as FIPS 180-4 §4.2.2 writes them.
+fn round_constants() -> Array[Int] =
+  words(
+    "428a2f9871374491b5c0fbcfe9b5dba53956c25b59f111f1923f82a4ab1c5ed5" +
+      "d807aa9812835b01243185be550c7dc372be5d7480deb1fe9bdc06a7c19bf174" +
+      "e49b69c1efbe47860fc19dc6240ca1cc2de92c6f4a7484aa5cb0a9dc76f988da" +
+      "983e5152a831c66db00327c8bf597fc7c6e00bf3d5a7914706ca635114292967" +
+      "27b70a852e1b21384d2c6dfc53380d13650a7354766a0abb81c2c92e92722c85" +
+      "a2bfe8a1a81a664bc24b8b70c76c51a3d192e819d6990624f40e3585106aa070" +
+      "19a4c1161e376c082748774c34b0bcb5391c0cb34ed8aa4a5b9cca4f682e6ff3" +
+      "748f82ee78a5636f84c878148cc7020890befffaa4506cebbef9a3f7c67178f2"
+  )
+
+// The same of the square roots of the first 8 primes (§5.3.3): what the
+// state starts as.
+fn start() -> Array[Int] = words("6a09e667bb67ae853c6ef372a54ff53a510e527f9b05688c1f83d9ab5be0cd19")
+
+// The words of 32 bits that `digits` is the hex digits of.
+fn words(digits: String) -> Array[Int] {
+  let b = from_hex(digits).unwrap_or(Bytes.new())
+  var out = Array.filled(b.len() / 4, 0)
+  var i = 0
+  while i < out.len() {
+    out = out.set(i, b.at(i * 4).shift_left(24).bit_or(b.at(i * 4 + 1).shift_left(16)).bit_or(b.at(i * 4 + 2).shift_left(8)).bit_or(b.at(i * 4 + 3)))
+    i = i + 1
+  }
+  out
+}
+
+// The 32 bits of `x` twice, so that a shift right of it is a rotation of
+// `x` in its low 32 bits.
+fn twice(x: Int) -> Int = x.bit_or(x.shift_left(32))
+
+// The blocks of 64 bytes of `src` from `from` to `to`, taken into `state`.
+// A word is 32 bits in an `Int`: a sum is cut to them with `mask`.
+fn absorb(state: Array[Int], src: Bytes, from: Int, to: Int, k: Array[Int]) -> Array[Int] {
+  let mask = 4294967295
+  var s = state
+  var w = Array.filled(64, 0)
+  var at = from
+  while at < to {
+    var t = 0
+    while t < 16 {
+      let i = at + t * 4
+      w = w.set(t, src.at(i).shift_left(24).bit_or(src.at(i + 1).shift_left(16)).bit_or(src.at(i + 2).shift_left(8)).bit_or(src.at(i + 3)))
+      t = t + 1
+    }
+    while t < 64 {
+      let x = w.at(t - 15)
+      let y = w.at(t - 2)
+      let xx = twice(x)
+      let yy = twice(y)
+      let s0 = xx.shift_right(7).bit_xor(xx.shift_right(18)).bit_xor(x.shift_right(3)).bit_and(mask)
+      let s1 = yy.shift_right(17).bit_xor(yy.shift_right(19)).bit_xor(y.shift_right(10)).bit_and(mask)
+      w = w.set(t, (w.at(t - 16) + s0 + w.at(t - 7) + s1).bit_and(mask))
+      t = t + 1
+    }
+    var a = s.at(0)
+    var b = s.at(1)
+    var c = s.at(2)
+    var d = s.at(3)
+    var e = s.at(4)
+    var f = s.at(5)
+    var g = s.at(6)
+    var h = s.at(7)
+    t = 0
+    while t < 64 {
+      let ee = twice(e)
+      let aa = twice(a)
+      let s1 = ee.shift_right(6).bit_xor(ee.shift_right(11)).bit_xor(ee.shift_right(25)).bit_and(mask)
+      let ch = g.bit_xor(e.bit_and(f.bit_xor(g)))
+      let t1 = h + s1 + ch + k.at(t) + w.at(t)
+      let s0 = aa.shift_right(2).bit_xor(aa.shift_right(13)).bit_xor(aa.shift_right(22)).bit_and(mask)
+      let maj = a.bit_and(b).bit_or(c.bit_and(a.bit_or(b)))
+      h = g
+      g = f
+      f = e
+      e = (d + t1).bit_and(mask)
+      d = c
+      c = b
+      b = a
+      a = (t1 + s0 + maj).bit_and(mask)
+      t = t + 1
+    }
+    s = s.set(0, (s.at(0) + a).bit_and(mask)).set(1, (s.at(1) + b).bit_and(mask)).set(2, (s.at(2) + c).bit_and(mask)).set(3, (s.at(3) + d).bit_and(mask))
+    s = s.set(4, (s.at(4) + e).bit_and(mask)).set(5, (s.at(5) + f).bit_and(mask)).set(6, (s.at(6) + g).bit_and(mask)).set(7, (s.at(7) + h).bit_and(mask))
+    at = at + 64
+  }
+  s
+}

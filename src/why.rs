@@ -514,7 +514,8 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         | K::Continue
         | K::Hole(_)
         | K::Cancelled(_)
-        | K::DebugOutput => Vec::new(),
+        | K::DebugOutput
+        | K::HashSeed => Vec::new(),
         K::Num(_, xs)
         | K::StrOp(_, xs)
         | K::ArrayOp(_, xs, _)

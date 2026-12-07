@@ -51,6 +51,7 @@ fn quick() -> BenchOptions {
     BenchOptions {
         time: Duration::from_millis(30),
         samples: 3,
+        ..BenchOptions::default()
     }
 }
 

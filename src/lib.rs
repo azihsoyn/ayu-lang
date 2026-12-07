@@ -149,6 +149,31 @@ fn check_text(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileError> {
     check_program(program, mode, &files, Default::default())
 }
 
+/// [`check_mode`], with the functions named in `prelude` taken as the
+/// prelude's, so that they may call what only the prelude may, such as
+/// `hash_seed()`. For the tests that check what the host sets in a module
+/// (`tests/hash_seed.rs`); no command compiles a program this way.
+#[doc(hidden)]
+pub fn check_with_prelude_fns(
+    src: &str,
+    mode: Mode,
+    prelude: &[&str],
+) -> Result<typeck::TProgram, CompileError> {
+    on_compiler_stack(|| {
+        let tokens = lexer::lex(src)?;
+        let mut program = parser::parse(tokens, src)?;
+        for item in &mut program.items {
+            if let ast::Item::Fn(f) = item
+                && prelude.contains(&f.name.as_str())
+            {
+                f.prelude = true;
+            }
+        }
+        derived::resolve(&mut program.items)?;
+        check_program(program, mode, &[], Default::default())
+    })
+}
+
 /// Loads the program at `path` (a file, or a directory: the main package)
 /// with the packages it imports, and type-checks it. `files` receives the
 /// source files, indexed by [`error::Span::file`]; see [`package::describe`].

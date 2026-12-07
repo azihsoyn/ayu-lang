@@ -503,6 +503,8 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
         skip_scales: false,
         max_work: None,
         debug: crate::runtime::debug_from_env(debug),
+        // Drawn once, the same in every task on either runtime.
+        hash_seed: Some(crate::runtime::run_hash_seed()?),
         // A module with threads runs on greent (SPEC §8.4), as under `ayu
         // run`, unless AYU_RUNTIME=threads, or the run traces.
         greent: crate::runtime::greent_selected()?,

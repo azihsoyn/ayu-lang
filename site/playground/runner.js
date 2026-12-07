@@ -24,7 +24,7 @@
 // `main` with schedule seed 1, so that it runs the same way every time, and
 // each test with the seeds 1 to `SCHEDULES`, as `ayu test --explore` does.
 
-import { run, start, AyuFailure, NotCounted } from "./ayu.js";
+import { run, start, testHashSeed, AyuFailure, NotCounted } from "./ayu.js";
 import { canRunThreads, hasThreads, runScheduled } from "./threads.js";
 
 /** How many schedules a test with threads is tried with. */
@@ -35,11 +35,17 @@ const NO_THREADS =
   "it needs WebAssembly's JavaScript Promise Integration, which Chrome and Edge have. " +
   "On your machine, `ayu run` and `ayu test` run it.";
 
-/** Runs `entry` of the module `wasm`, with schedule `seed` if it has threads; how it ended. */
+/**
+ * Runs `entry` of the module `wasm`, with schedule `seed` if it has threads;
+ * how it ended. A test without threads has the hash seed of `ayu test`'s
+ * first schedule, so it runs the same every time; `main`'s is random, as
+ * under `ayu run`.
+ */
 async function call(wasm, entry, print, seed) {
   try {
     if (seed === undefined) {
-      await run(wasm, { entry, print, eprint: print, debug: true });
+      const hashSeed = entry.startsWith("test:") ? testHashSeed(1) : undefined;
+      await run(wasm, { entry, print, eprint: print, debug: true, hashSeed });
     } else {
       await runScheduled(wasm, { entry, seed, print, eprint: print, debug: true });
     }

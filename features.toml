@@ -239,3 +239,13 @@ id = "net-peers-per-module"
 status = "later"
 spec = "16"
 readme = "not enforced per module"
+
+[[feature]]
+id = "hash-seed"
+status = "implemented"
+spec = "4"
+
+[[feature]]
+id = "hash-map"
+status = "later"
+spec = "4"

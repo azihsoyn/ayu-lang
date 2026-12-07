@@ -18,6 +18,13 @@
 // debug mode, as `ayu run` does, where they show a `Detailed` value's
 // detailed text; what the program computes is the same.
 //
+// A module whose `Map` places its keys by hash has the global
+// `ayu_hash_seed` (SPEC §4, "The hash seed"): each load sets it to 64
+// random bits from `crypto.getRandomValues`, so that keys chosen to collide
+// cannot slow a page down; `run(source, { hashSeed })` fixes it, as
+// `AYU_DEBUG_HASH_SEED` does on the command line. Nothing the program
+// computes depends on it.
+//
 // A web app (a `main` that returns a `std/html` App) is started with `start`:
 //
 //   const app = await start("app.wasm", document.getElementById("app"));
@@ -60,8 +67,9 @@ export async function run(source, options = {}) {
     print = console.log,
     eprint = console.error,
     debug = false,
+    hashSeed = randomHashSeed(),
   } = options;
-  const { module, instance } = await load(source, print, null, eprint, debug);
+  const { module, instance } = await load(source, print, null, eprint, debug, hashSeed);
   const fn = instance.exports[entry];
   if (typeof fn !== "function") {
     throw new Error(`no exported function named '${entry}' (did you mark it \`pub\`?)`);
@@ -134,7 +142,8 @@ export async function start(source, mount, options = {}) {
 
 /**
  * Instantiates the module at `source` with the Ayu host imports, in debug
- * mode if `debug`.
+ * mode if `debug`, with the hash seed `hashSeed` (a BigInt; random unless
+ * given).
  */
 export async function load(
   source,
@@ -142,12 +151,47 @@ export async function load(
   view = null,
   eprint = console.error,
   debug = false,
+  hashSeed = randomHashSeed(),
 ) {
   const host = hostImports(print, view, eprint);
   const { module, instance } = await instantiate(source, host.imports);
   host.memory = instance.exports.memory;
   setDebug(instance, debug);
+  setHashSeed(instance, hashSeed);
   return { module, instance };
+}
+
+/**
+ * Sets an instance's hash seed (SPEC §4, "The hash seed"), if its module
+ * has one (the global `ayu_hash_seed`, which a module has only if its code
+ * reads the seed). Every instance of a run gets the same seed, before any
+ * of its code runs.
+ */
+export function setHashSeed(instance, seed) {
+  const global = instance.exports.ayu_hash_seed;
+  if (global) {
+    global.value = BigInt.asIntN(64, BigInt(seed));
+  }
+}
+
+/** 64 random bits, as a BigInt: a run's hash seed. */
+export function randomHashSeed() {
+  const words = new BigInt64Array(1);
+  crypto.getRandomValues(words);
+  return words[0];
+}
+
+/**
+ * The hash seed of a run under the deterministic scheduler with schedule
+ * `seed`, as `ayu test --seed` has it (`test_hash_seed` in
+ * src/runtime/mod.rs): fixed by the seed, so the run is the same every time.
+ */
+export function testHashSeed(seed) {
+  const mask = (1n << 64n) - 1n;
+  let z = (BigInt(seed) ^ 0x6a09e667f3bcc909n) & mask;
+  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & mask;
+  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & mask;
+  return BigInt.asIntN(64, z ^ (z >> 31n));
 }
 
 /**

@@ -277,3 +277,19 @@ const others = await play('import "util"\n\npub fn main() with Stdio {\n  print(
 assert.equal(others.status, "error");
 assert.match(others.message, /except the standard ones/);
 console.log("ok  web apps start and handle events");
+
+// The hash seed (SPEC §4, "The hash seed"): a module that has the global
+// gets it set, one without is left alone; a seed of the deterministic
+// scheduler's is `ayu test`'s (`test_hash_seed` in src/runtime/mod.rs, which
+// tests/hash_seed.rs holds to these numbers), and a page's is random.
+const ayu = await import(pathToFileURL(join(dir, "ayu.js")));
+assert.equal(ayu.testHashSeed(1), 5272463233947570727n);
+assert.equal(ayu.testHashSeed(5), 6303508680818792179n);
+const global = new WebAssembly.Global({ value: "i64", mutable: true }, 7n);
+ayu.setHashSeed({ exports: { ayu_hash_seed: global } }, ayu.testHashSeed(1));
+assert.equal(global.value, 5272463233947570727n);
+ayu.setHashSeed({ exports: { ayu_hash_seed: global } }, (1n << 64n) - 2n);
+assert.equal(global.value, -2n);
+ayu.setHashSeed({ exports: {} }, 1n);
+assert.notEqual(ayu.randomHashSeed(), ayu.randomHashSeed());
+console.log("ok  the hash seed is set where a module has it");

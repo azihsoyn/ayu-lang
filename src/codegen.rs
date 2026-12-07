@@ -308,8 +308,19 @@ const FAIL_VALUES: [u32; 2] = [2, 3];
 const TRACE_ON: u32 = 4;
 /// The global a module exports when its code reads the debug switch
 /// (`TExprKind::DebugOutput`): 0, release, until the host sets it to 1 for a
-/// debug run (SPEC §12.12). It is the last global.
+/// debug run (SPEC §12.12). Only the hash seed's global comes after it.
 pub const DEBUG_EXPORT: &str = "ayu_debug";
+/// The global a module exports when its code reads the run's hash seed
+/// (`hash_seed()`, `TExprKind::HashSeed`, which only the prelude calls):
+/// an i64 that the host sets to the same value in every instance of a run,
+/// before any of the module's code runs (SPEC §4, "The hash seed"). It is
+/// the last global. No import and no capability: a function that reads it
+/// stays pure.
+pub const HASH_SEED_EXPORT: &str = "ayu_hash_seed";
+/// The hash seed of an instance the host has not set: any value works, as
+/// nothing the program computes depends on it, and it is not 0, so that a
+/// hash that multiplies by it does not lose its input.
+pub const DEFAULT_HASH_SEED: i64 = 0x2545_f491_4f6c_dd1d;
 /// The import module of the trace points. It is not a capability: trace points
 /// only observe (SPEC §12.7).
 pub const TRACE_MODULE: &str = "ayu:trace";
@@ -652,6 +663,13 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             + if threaded { 2 } else { 0 }
             + if bench.is_some() { 3 } else { 0 }
     });
+    // The hash seed, after that, if code reads it.
+    let hash_seed = live_funcs().any(reads_hash_seed).then(|| {
+        task_global(options.trace)
+            + if threaded { 2 } else { 0 }
+            + if bench.is_some() { 3 } else { 0 }
+            + u32::from(debug.is_some())
+    });
     // `extern` functions (§10.1): one import each, called from the
     // function in place of a body.
     let mut extern_imports: HashMap<usize, u32> = HashMap::new();
@@ -822,6 +840,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         replay,
         bench,
         debug,
+        hash_seed,
         types: &program.types,
         import_count,
         alloc_index,
@@ -1448,6 +1467,17 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             &ConstExpr::i32_const(0),
         );
         exports.export(DEBUG_EXPORT, ExportKind::Global, g);
+    }
+    if let Some(g) = hash_seed {
+        globals.global(
+            GlobalType {
+                val_type: ValType::I64,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i64_const(DEFAULT_HASH_SEED),
+        );
+        exports.export(HASH_SEED_EXPORT, ExportKind::Global, g);
     }
     exports.export("ayu_fail", ExportKind::Global, FAIL_SITE);
     exports.export("ayu_fail_left", ExportKind::Global, FAIL_VALUES[0]);
@@ -3132,6 +3162,8 @@ struct Ctx<'a> {
     bench: Option<BenchGen>,
     /// The global `ayu_debug`, in a module that reads it.
     debug: Option<u32>,
+    /// The global `ayu_hash_seed`, in a module that reads it.
+    hash_seed: Option<u32>,
     /// Inside a `match` arm that may reuse its scrutinee: the reuse local and
     /// the number of fields of a constructor that fits in its memory.
     reuse: Option<(u32, usize)>,
@@ -5930,6 +5962,9 @@ impl Ctx<'_> {
             TExprKind::DebugOutput => {
                 s.global_get(self.debug.expect("the module has the debug switch"));
             }
+            TExprKind::HashSeed => {
+                s.global_get(self.hash_seed.expect("the module has the hash seed"));
+            }
             TExprKind::Cancelled(idle) => {
                 if self.threaded {
                     // A loop that only checks `cancelled()` must let the
@@ -7154,6 +7189,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Continue
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
+        | TExprKind::HashSeed
         | TExprKind::Hole(_) => false,
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -7218,6 +7254,17 @@ fn reads_debug(e: &TExpr) -> bool {
     let mut found = matches!(e.kind, TExprKind::DebugOutput);
     crate::typeck::for_each_child_ref(e, &mut |c| found = found || reads_debug(c));
     found
+}
+
+/// Whether `f` reads the run's hash seed (`hash_seed()`), in its body or
+/// its contracts.
+fn reads_hash_seed(f: &TFunc) -> bool {
+    fn reads(e: &TExpr) -> bool {
+        let mut found = matches!(e.kind, TExprKind::HashSeed);
+        crate::typeck::for_each_child_ref(e, &mut |c| found = found || reads(c));
+        found
+    }
+    reads(&f.body) || f.requires.iter().chain(&f.ensures).any(|(_, c)| reads(c))
 }
 
 /// Calls `f` with the type of every closure called in `e`.

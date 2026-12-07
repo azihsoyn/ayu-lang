@@ -14,7 +14,7 @@
 // A thread that is not picked is parked in the middle of its call. That
 // needs WebAssembly's JavaScript Promise Integration: see `canRunThreads`.
 
-import { hostImports, explain, setDebug, AyuFailure } from "./ayu.js";
+import { hostImports, explain, setDebug, setHashSeed, testHashSeed, AyuFailure } from "./ayu.js";
 
 /** Whether this browser can park a WebAssembly call (JSPI). */
 export const canRunThreads =
@@ -206,6 +206,9 @@ export async function runScheduled(wasm, options = {}) {
     eprint = console.error,
     debug = false,
   } = options;
+  // Fixed by the schedule seed, as under `ayu test --seed`, and the same in
+  // every thread: maps live in the shared memory and cross tasks.
+  const hashSeed = options.hashSeed ?? testHashSeed(seed);
   if (!canRunThreads) {
     throw new Error("this browser cannot run a program with threads");
   }
@@ -257,6 +260,7 @@ export async function runScheduled(wasm, options = {}) {
       },
     });
     setDebug(instance, debug);
+    setHashSeed(instance, hashSeed);
     return instance;
   };
 

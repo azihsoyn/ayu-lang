@@ -839,6 +839,56 @@ pub fn main() with Stdio {
   and values do.
 - *(later)* Iterators over a map, `Set`, and a hash map for keys that implement `Hash`.
 
+**The hash seed (implemented; the hash map that reads it is *(later)*).** A run has a
+hash seed: 64 bits that the prelude's hash tables start each key's hash from, so that a
+client who chooses the keys (a JSON object's, a request's headers) cannot make them all
+collide and turn every lookup into a walk through the table. The seed, the global that
+holds it and the host's side are built; `Map` as a hash table over keys that implement
+`Hash`, and `Set`, which are its only readers, come in a change of their own *(later)*.
+Until then no module reads it.
+
+- **Results never depend on it.** Only `Map` and `Set` read it, and only to choose a
+  key's slot: what they return, the order they walk in and what they print are the same
+  under every seed. A program cannot read it: `hash_seed()` is the prelude's, and a call
+  of it anywhere else is an error (`'hash_seed' is the prelude's: a Map reads it to place
+  its keys, and nothing a program computes may depend on it`). So what is proved, tested,
+  compared or recorded holds whatever the seed (§1, the first aim).
+- *(later)* **An `impl Hash` treats `state` as opaque.** `Hash` is
+  `fn hash(self, state: Int) -> Int`, a fold over the value's parts that `Map` starts
+  from the seed. An `impl` passes `state` on, through the `hash` of each part, and never
+  tests it, compares it, or drops it for a value of its own: a hash that ignores `state`
+  collides the same way under every seed, and one that looks at it computes something
+  that depends on the seed.
+- **Work can vary with it.** Which keys collide depends on the seed, and so does how many
+  instructions a lookup takes: a count of work (`--max-work`, `assert_scales`, §12.2) may
+  come out a little differently from one run to the next. Not under `ayu test`, where the
+  seed is fixed (below), so a test's work is the same every time.
+- **How it is compiled.** `hash_seed()` reads a mutable `i64` global, exported as
+  `ayu_hash_seed`, whose value until the host sets it is a constant that is not 0. A
+  module whose code never reaches `hash_seed()` has no such global. No import and no
+  capability comes with it, so a function that uses a `Map` stays pure (§6).
+- **Where it comes from.** The host draws it once per run and writes the same value into
+  every instance before any of its code runs: the main task's, each task's, the
+  readiness check's (§12.9), and on greent each instance as greent makes or reuses it
+  (§8.4). Maps live in the shared memory and cross tasks, so it is never drawn per
+  instance: a task would not find the keys another put in.
+
+  | Run | Its seed |
+  | --- | --- |
+  | `ayu run`, `ayu bench`, an executable (on greent or on OS threads) | 64 random bits from the operating system, drawn as the process starts; `AYU_DEBUG_HASH_SEED` fixes it |
+  | `ayu test` | fixed by the schedule seed (`--seed`, 1 by default; a `--schedule` run takes `--seed`'s), so a test runs the same every time and a failure's seed reproduces it (§8.5) |
+  | `ayu replay`, `ayu why`, a counterfactual replay | the recording's (§12.8) |
+  | a page of `ayu build --target web` | 64 bits of `crypto.getRandomValues`, as `ayu.js` loads the module, if it has the global; `run(source, { hashSeed })` fixes it |
+  | the site's playground | as a page; a test, and a program with threads (which runs under the deterministic scheduler), as `ayu test` |
+  | a plugin (§10.7, planned) | the run's, as every instance has: a `Map` crosses into a plugin as a list of pairs and is built again, so another seed would also do, but one seed per run is the simpler rule |
+
+- **`AYU_DEBUG_HASH_SEED=<n>`** fixes the seed of `ayu run`, `ayu bench` and an
+  executable, to measure runs that differ in nothing else: a 64-bit integer in decimal,
+  signed or not. A value that is not one stops the run before it starts. With it set, a
+  run starts with a warning on stderr: `warning: AYU_DEBUG_HASH_SEED is set: maps are
+  open to keys chosen to collide; not for production`. `ayu test` and `ayu replay` do not
+  read it: their seeds are fixed already.
+
 **Tuples (implemented).** `(A, B)` is a type, `(a, b)` a value and a pattern, for two to
 six elements; `(x)` only groups, and `()` is the unit.
 
@@ -1491,8 +1541,9 @@ exported from the Wasm module (§9).
 ### 6.2 Builtin functions
 
 The compiler implements some functions itself: those of the capabilities (§6.1), `assert`
-and `assert_eq` (§12.2), `chan` and `cancelled` (§8), and the ones beneath the prelude's
-functions (`fs_read` beneath `read_file`). A function of the program may not have one of
+and `assert_eq` (§12.2), `chan` and `cancelled` (§8), the ones beneath the prelude's
+functions (`fs_read` beneath `read_file`), and `hash_seed`, which only the prelude may
+call (§4, "The hash seed"). A function of the program may not have one of
 their names (`'read' is a builtin function`), though a method may. The names, which
 `cargo test --test docs` checks against the compiler:
 
@@ -1500,8 +1551,8 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 accept arg_count assert assert_eq cancelled chan close db_begin db_close db_commit db_exec
 db_open db_query db_rollback db_take dom_attr dom_close dom_commit dom_on dom_open
 dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file_exists
-fs_list fs_read fs_take fs_write http_send http_take is_open listen listen_on log_write
-monotonic_ns now_ms port print random_bits read read_bytes set_deadline sleep_ms
+fs_list fs_read fs_take fs_write hash_seed http_send http_take is_open listen listen_on
+log_write monotonic_ns now_ms port print random_bits read read_bytes set_deadline sleep_ms
 trace_enable trace_flags trace_ratio trace_sample write write_bytes
 ```
 
@@ -2470,6 +2521,8 @@ Ordinary builds do not include the shim and pay nothing for it.
   and stops at the first failure. A failure prints its seed, and rerunning that
   seed replays it; the seed is the replay key, so no trace file is needed yet. `--json`
   includes `"seed"`.
+- The schedule seed also fixes the run's hash seed (§4, "The hash seed"), in a test with
+  threads or without, so a seed gives the same run, work counts included, every time.
 - `ayu test --systematic [--preemptions K]` (K is 2 by default) runs schedules depth first
   instead of by seed. Where more than one thread can run, option 0 is the thread that was
   running, if it can go on, and the others follow in order; a schedule is the list of
@@ -3626,6 +3679,15 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 `ayu`, `ayu help`, `ayu --help` and `ayu -h` print the usage text; `help` and `--help`
 exit with status 0, and a mistake in a command's arguments exits with 1.
 
+**Environment variables.** Each is described where it applies; those that change how a
+run goes are `AYU_MODE` (§12.12), `AYU_RUNTIME` and `AYU_WORKERS` (§8.4), `AYU_ADMIN_PORT`,
+`AYU_DRAIN_MS`, `AYU_GRACE_MS` and `AYU_READY_TIMEOUT_MS` (§12.9), `AYU_LOG_LEVEL` and
+`AYU_LOG_FORMAT` (§12.7), `AYU_RECORD_REDACT` (§12.8) and `AYU_DEBUG_HASH_SEED` (§4). A
+variable that is not meant for production says so in its name: it starts `AYU_DEBUG_`,
+and a run that reads one set says so on stderr as it starts, so that it is not left on
+in a deployment by accident. `AYU_DEBUG_HASH_SEED` is the first: it fixes the hash seed,
+which leaves maps open to keys chosen to collide.
+
 Commands that report problems give them as JSON with `--json`. The shapes so far:
 
 - `check --json`: one object, `{"file", "ok", "error"}` when the program does not compile
@@ -4426,6 +4488,12 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
 - A recording starts `ayu-recording 2`. One made before cancellations were recorded
   (`ayu-recording 1`) still replays, with a warning if the program has tasks: its
   cancellations take effect as timing has it, so they may differ from the recorded run.
+- The header has the run's hash seed (`hash-seed <n>`, §4, "The hash seed"), and a
+  replay, `ayu why` and a counterfactual replay set it again in every instance, so a
+  `Map` places its keys as it did, whatever `AYU_DEBUG_HASH_SEED` says. A recording made
+  before the seed was recorded has no such line, and replays with the module's own
+  seed; it is still `ayu-recording 2`, so an `ayu` from before then does not read a new
+  recording (`unknown event`), as with `mode debug`.
 - Events are buffered and written out every 100 ms, on ^C and at the end, so a run cut
   short still leaves a recording (killed without warning, it loses at most the last
   100 ms). A replay that reaches its end stops with `the replay reached the end of the

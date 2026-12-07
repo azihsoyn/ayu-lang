@@ -15,8 +15,10 @@
 //! thread per task stays there: the deterministic scheduler of `ayu test`,
 //! recording and replaying, `ayu why`, tracing and perf maps ([`fits`]).
 //!
-//! An instance's debug switch (SPEC §12.12) is set when greent makes it
-//! (`Embedder::instantiated`), so one compiled module runs in either mode.
+//! An instance's debug switch (SPEC §12.12) and the run's hash seed (SPEC
+//! §4, "The hash seed") are set when greent makes it
+//! (`Embedder::instantiated`), so one compiled module runs in either mode,
+//! and every instance of a run has the same seed.
 
 use super::failure::{explain_globals, explain_trap};
 use super::memory::read_shared_string;
@@ -175,8 +177,9 @@ struct Ayu {
     run: Arc<Run>,
     /// Whether `/readyz` calls this run's readiness check.
     ready: bool,
-    /// A debug run (SPEC §12.12): every instance's switch is on.
-    debug: bool,
+    /// What every instance is set as greent makes it: the debug switch
+    /// (SPEC §12.12) and the hash seed.
+    switches: super::Switches,
 }
 
 impl Embedder for Ayu {
@@ -234,10 +237,13 @@ impl Embedder for Ayu {
         // Before the instance runs anything: the main thread, each task and
         // the readiness check, also a reused instance (whose globals greent
         // has reset). A module whose code writes no `Detailed` value has no
-        // switch, and runs the same in either mode.
-        let name = crate::codegen::DEBUG_EXPORT;
-        if self.debug && globals.get(name).is_some() {
-            globals.set(name, Val::I32(1))?;
+        // debug switch, and runs the same in either mode; one that reads no
+        // hash seed has no seed. The seed is the run's, the same in every
+        // instance: maps live in the shared memory and cross tasks.
+        for (name, value) in self.switches.globals() {
+            if globals.get(name).is_some() {
+                globals.set(name, value)?;
+            }
         }
         Ok(())
     }
@@ -416,7 +422,7 @@ fn run_program(
     let ayu = Arc::new(Ayu {
         run: run.clone(),
         ready,
-        debug: options.debug,
+        switches: super::Switches::of(&options),
     });
     let main = Host {
         echo: options.echo,

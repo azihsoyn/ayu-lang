@@ -1173,6 +1173,12 @@ pub enum TExprKind {
     /// what the runtime writes for a person (`Detailed`, in a failed
     /// `assert_eq` and a log line); a program cannot read it.
     DebugOutput,
+    /// `hash_seed()` (prelude only): the run's hash seed, the exported
+    /// global `ayu_hash_seed`, which the host sets to the same value in
+    /// every instance of a run (SPEC §4, "The hash seed"). A `Map` reads it
+    /// to place its keys, so that a client choosing keys cannot make them
+    /// collide; what the program computes never depends on it.
+    HashSeed,
     /// Fails with `site` unless `cond` holds. `values` are reported with the
     /// failure (the two sides of `assert_eq`).
     Assert {
@@ -2027,7 +2033,7 @@ pub fn builtin_names() -> Vec<&'static str> {
     let mut names: Vec<&str> = Builtin::ALL
         .iter()
         .map(|b| b.source_name())
-        .chain(["assert", "assert_eq", "chan", "cancelled"])
+        .chain(["assert", "assert_eq", "chan", "cancelled", "hash_seed"])
         // Not names a program could write (`school(deadline_ms:)`).
         .filter(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
         .collect();
@@ -2947,6 +2953,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Continue
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
+        | TExprKind::HashSeed
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -3071,6 +3078,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         | TExprKind::Continue
         | TExprKind::Cancelled(_)
         | TExprKind::DebugOutput
+        | TExprKind::HashSeed
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -7002,6 +7010,17 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         span,
                     };
                     return Ok(self.net_result(b, call, span));
+                } else if name == "hash_seed" {
+                    // Only a `Map` reads it, to place its keys: a result
+                    // that depended on it would differ from run to run.
+                    if !self.decl.prelude {
+                        return self.err(
+                            span,
+                            "'hash_seed' is the prelude's: a Map reads it to place its keys, and nothing a program computes may depend on it",
+                        );
+                    }
+                    self.args(name, &[], args, span)?;
+                    (TExprKind::HashSeed, Types::INT)
                 } else {
                     let why = hidden(name, |n| self.g.fn_names.contains_key(n));
                     return self.err(span, format!("unknown function '{name}'{why}"));

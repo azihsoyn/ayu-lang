@@ -5682,7 +5682,9 @@ pub fn main() with Net, Spawn, Stdio {
   - **`http.router(req)`** takes a request through the endpoints:
     `.handle(endpoint, f)` answers it with `f: fn(Req) -> Result[Res, http.Error]` if it
     is that endpoint's, and `.response()` is the answer. The handlers may differ in
-    their capabilities; the function that chains them has them all.
+    their capabilities; the function that chains them has them all. An `http.Error`
+    has `Eq` and `Show`, so a test compares what a handler gives as it is:
+    `assert_eq(find(9), Err(http.error(404, "there is no todo 9")))`.
   - What comes back is `Res` as JSON, with the status 200, or the one the endpoint
     says: `http.post("/todos").status(201)`. It is one of a success that has a body
     (200 to 299 but 204 and 205; a contract of `status`).

@@ -1550,7 +1550,7 @@ impl FromJson for BigInt {
   fn from_json(v: Value) -> Result[BigInt, Error] = match v {
     String(s) => match BigInt.parse(s) {
       Some(n) => Ok(n)
-      None => expected("a BigInt (decimal digits)", String(s))
+      None => other_name("a BigInt (decimal digits)", s)
     }
     Int(n) => Ok(BigInt.from(n))
     other => expected("a BigInt (decimal digits)", other)
@@ -1565,7 +1565,7 @@ impl FromJson for Decimal {
   fn from_json(v: Value) -> Result[Decimal, Error] = match v {
     String(s) => match Decimal.parse(s) {
       Some(d) => Ok(d)
-      None => expected("a Decimal (such as \"12.30\")", String(s))
+      None => other_name("a Decimal (such as \"12.30\")", s)
     }
     Int(n) => Ok(Decimal.from(n))
     Float(_) => error("expected a Decimal as a string (such as \"12.30\"): a JSON number with a fraction has lost its exact digits")

@@ -2162,8 +2162,17 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   and a task is cancelled if it or any task above it is marked, so `cancelled()` walks
   up the chain. Before a wait it can stop, a task stores the address it waits at in its
   record; `cancel` sets the mark and wakes that address. The tasks below a cancelled one
-  see the mark when their wait next times out (every 10 ms), or at once under the
-  deterministic scheduler, where `cancel` wakes every waiting thread. The host's waits
+  see the mark when their wait next times out (every 10 ms), or at once where `cancel`
+  wakes every waiting thread: under the deterministic scheduler, and on a host that can
+  (greent, §8.4), where a wait has no timeout. A module that spawns imports
+  `greent.wake_all: () -> i32` for that, and its first `spawn` calls it once: a count of
+  the threads woken (0 or more) says that the host can, and -1 that it cannot, which every
+  host with an OS thread for each task answers, in a recording and its replay too. A
+  thread that does not wait yet when it is called returns from its next wait at once, so
+  a task between its check of the mark and its wait is not missed. A task with a
+  deadline still waits in slices of 10 ms, as nothing wakes it when the deadline
+  passes, and so does a wait for a channel's lock, which is short and which no
+  cancellation ends. The host's waits
   check the mark between slices of 10 ms, reading the task from the module's
   `ayu_task` global: `sleep`; `read` and `write`, whose socket times out every slice
   (and at the connection's deadline); `accept`, which polls its listener (made not to
@@ -2186,7 +2195,8 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   `cancelled()` checks the task's deadline before the marks above it, and so do the
   host's waits. A select with a `cancelled()` arm stores the address it waits at (the
   count of sends), so `cancel` wakes it. The shutdown cancels every task by setting a
-  word of the shared memory that `cancelled()` and the host's waits read.
+  word of the shared memory that `cancelled()` and the host's waits read, and then
+  waking every task that waits, on a host where their waits have no timeout.
 - Stages: (1) `cancel`, `cancelled`, and the `Result` of `recv`, `send`, `join` and
   `sleep_ms` *(implemented)*; (2) the network calls and the `Db` calls, and the rollback
   of a transaction whose task ends without ending it *(implemented)*; (3) the
@@ -2253,7 +2263,9 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   export it as `memory`). Modules that `spawn` also import `wasi.thread-spawn` and export
   `wasi_thread_start`. These names come
   from wasi-threads rather than the `ayu:<capability>` scheme, so any wasi-threads host can
-  start its threads; the imports of its capabilities still need a host of Ayu's (§1). The heap's bump offset moves from a global, which is per instance and so
+  start its threads; the imports of its capabilities still need a host of Ayu's (§1), and
+  so does `greent.wake_all` (§8.2), which a host that cannot wake every thread gives as a
+  function that returns -1. The heap's bump offset moves from a global, which is per instance and so
   per thread, to address 0, and allocation takes it with an atomic add. A task is a heap
   object: `[0] state | [4] failed site | [8] function | [12] next task in the school |
   [16] result | [24] [32] failed values | [40] cancelled | [44] the task that spawned it |
@@ -2320,12 +2332,13 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   and the worker runs another. The host's calls that wait park only their green thread too:
   `accept`, `read` and `write` on a socket and every `Db` call run on greent's pool of OS
   threads while the green thread is parked (greent's `blocking`), and `sleep_ms` waits on
-  greent's timer. A wait of the module (`join`, a channel, a lock) and those host calls still
-  wait in slices of 10 ms that see the task's cancellation, its deadline and the end of a
-  shutdown's grace period (§8.2, §12.9): a task below a cancelled one, and a deadline that
-  passes while a task waits, are seen only at the end of a slice. *(planned)* On greent,
-  stopping a run wakes every task that waits, so the slices can go once cancellation and
-  deadlines wake the tasks they reach. The readiness check is a green thread of its own,
+  greent's timer. A wait of the module (`join`, a channel, a `select`) has no timeout
+  there: greent wakes every task that waits when a `cancel` or the end of a shutdown's
+  grace period asks it to (`greent.wake_all`, §8.2, §12.9), and when the run is stopped.
+  The host calls still wait in slices of 10 ms that see the task's cancellation, its
+  deadline and the end of the grace period, and so does a wait of the module in a task
+  with a deadline: a deadline that passes while a task waits is seen only at the end of
+  a slice. *(planned)* A task with a deadline waits for the time that is left of it. The readiness check is a green thread of its own,
   called from the admin server's thread (greent's `call_aside`). When the called function
   returns, the run is stopped: the tasks still running end at once, at their wait or their
   next preemption. Failures are as on OS threads: a failed check names its site, in `main`,

@@ -61,6 +61,20 @@ fn grace_period() -> std::time::Duration {
     std::time::Duration::from_millis(ms)
 }
 
+/// The runs on greent, whose waiting tasks [`cancel_every_task`] wakes: a
+/// wait of the module has no timeout there. Kept as [`MEMORIES`] is.
+#[cfg(feature = "runner")]
+static RUNS: Mutex<Vec<greent_wasmtime::RunHandle>> = Mutex::new(Vec::new());
+
+/// Keeps `run`, a run on greent, for [`cancel_every_task`], if this process
+/// handles the signals.
+#[cfg(feature = "runner")]
+pub(super) fn keep_run(run: greent_wasmtime::RunHandle) {
+    if MEMORIES.lock().unwrap().is_some() {
+        RUNS.lock().unwrap().push(run);
+    }
+}
+
 /// Cancels every task of every run (SPEC §8.2): the end of a shutdown's
 /// grace period. Their waits give `Err("cancelled")`.
 fn cancel_every_task() {
@@ -72,6 +86,11 @@ fn cancel_every_task() {
             unsafe { &*(cells[0].get() as *const std::sync::atomic::AtomicI32) }
                 .store(1, Ordering::SeqCst);
         }
+    }
+    // After the mark: a task that waits, or is about to, looks again.
+    #[cfg(feature = "runner")]
+    for run in RUNS.lock().unwrap().iter() {
+        run.wake_all();
     }
 }
 

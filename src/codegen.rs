@@ -122,6 +122,10 @@ const STATIC_START: u32 = FREE_LISTS + 4 * 140;
 /// in every thread of the run (their memory is shared; each has its own
 /// globals). The host writes it, under the run's `TraceControl`.
 pub const TRACE_OFF: u32 = FREE_LISTS + 4 * 138;
+/// In modules with threads: whether a wait of the module has no timeout: 0
+/// until the first `spawn` asks the host ([`Waits`]), then 1 (none) or 2
+/// (slices of [`JOIN_WAIT_NS`]).
+const WAIT_FOREVER: u32 = FREE_LISTS + 4 * 139;
 /// In modules with threads: how many tasks have failed so far. A task adds
 /// itself after it has stored its state (and so does the host, for one that
 /// stopped on a trap), so a school that finds the count as it left it has
@@ -277,9 +281,16 @@ const CHAN_SLEEPERS: u32 = 32;
 const CHAN_HANDOFFS: u32 = 36;
 const CHAN_BUF: u32 = 40;
 
-/// How long `join` sleeps between checks, in nanoseconds. Waking is by
-/// `notify`; the timeout only lets the host stop a waiting thread.
+/// How long a wait sleeps between checks, in nanoseconds, on a host that
+/// cannot wake every thread ([`Waits`]). Waking is by `notify`; the timeout
+/// lets the host stop a waiting thread, and a task see a cancellation that
+/// did not wake it: of a task above it, by a deadline or by the shutdown.
 const JOIN_WAIT_NS: i64 = 10_000_000;
+/// The module and name of the import that wakes every thread of the run
+/// ([`Waits`]). greent provides it, and its count of woken threads is never
+/// negative; a host that cannot gives -1.
+pub const WAKE_MODULE: &str = "greent";
+pub const WAKE_ALL: &str = "wake_all";
 
 /// Global 1 holds the id of the failed site (0 while nothing has failed).
 const FAIL_SITE: u32 = 1;
@@ -522,6 +533,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         imports.import("wasi", "thread-spawn", EntityType::Function(ty));
         used_builtins.len() as u32
     });
+    // The deterministic scheduler wakes every thread itself (`ayu.cancel`).
+    let wake_all = (spawns && !options.sched).then(|| {
+        let ty = add_type(&mut types, &[], Types::BOOL);
+        imports.import(WAKE_MODULE, WAKE_ALL, EntityType::Function(ty));
+        used_builtins.len() as u32 + 1
+    });
     if threaded {
         imports.import(
             "env",
@@ -535,7 +552,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             }),
         );
     }
-    let mut import_count = used_builtins.len() as u32 + u32::from(spawns);
+    let mut import_count =
+        used_builtins.len() as u32 + u32::from(spawns) + u32::from(wake_all.is_some());
     let sched = (threaded && options.sched).then(|| {
         let i32_ = Types::BOOL;
         let wait = add_type(
@@ -780,6 +798,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         trace,
         fn_site: 0,
         thread_spawn,
+        wake_all,
         spawn_targets: &spawn_targets,
         strings: &strings,
         str_base,
@@ -1020,15 +1039,20 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             .position(|b| *b == Builtin::ClockPassed)
             .map(|i| i as u32);
         let decide = replay.map(|r| r.cancelled);
+        let waits = Waits {
+            wake_all,
+            me,
+            deadlines: used_builtins.contains(&Builtin::ClockDeadline),
+        };
         let bodies = [
-            task_wait_function(sched),
+            task_wait_function(sched, waits),
             school_end_function(alloc_index + 1 + TASK_WAIT, task_drop),
             school_prune_function(alloc_index + 1 + TASK_WAIT, task_drop),
             adopt_function(),
-            task_settle_function(sched, me, cancelled, decide),
+            task_settle_function(sched, waits, me, cancelled, decide),
             cancelled_function(me, passed),
-            cancel_function(sched),
-            task_join_function(sched, me, cancelled, decide),
+            cancel_function(sched, waits),
+            task_join_function(sched, waits, me, cancelled, decide),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -1175,6 +1199,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     }
     if spawns {
         name("wasi.thread-spawn");
+    }
+    if wake_all.is_some() {
+        name(&format!("{WAKE_MODULE}.{WAKE_ALL}"));
     }
     if sched.is_some() {
         for n in ["wait", "notify", "yield", "idle"] {
@@ -1714,6 +1741,80 @@ struct SchedImports {
     idle: u32,
 }
 
+/// How the module's waits end when nothing notifies them (SPEC §8.2).
+///
+/// On a host that can wake every thread of the run (`wake_all`, the import
+/// [`WAKE_ALL`]), a wait has no timeout: `cancel` calls it after setting its
+/// mark, so the tasks below the cancelled one, and one between its check and
+/// its wait, look again (the host leaves a thread that does not wait yet a
+/// permit, with which its next wait returns at once); the host calls it
+/// after setting [`SHUTDOWN_CELL`], and stopping the run wakes them too.
+/// Elsewhere a wait is in slices of [`JOIN_WAIT_NS`], and so is one of a task
+/// with a deadline anywhere, which nothing wakes when it passes.
+///
+/// Which it is, is in [`WAIT_FOREVER`]: the first `spawn` asks, by calling
+/// the import once ([`Waits::ask`]). Until then nothing can be cancelled.
+#[derive(Clone, Copy)]
+struct Waits {
+    /// The import, in a module that spawns and is not under the
+    /// deterministic scheduler (which has no timeouts).
+    wake_all: Option<u32>,
+    /// The global of the running task.
+    me: u32,
+    /// Whether the module has school deadlines.
+    deadlines: bool,
+}
+
+impl Waits {
+    /// Leaves whether waits have no timeout.
+    fn forever(self, s: &mut InstructionSink<'_>) {
+        s.i32_const(0)
+            .i32_atomic_load(mem(WAIT_FOREVER, 2))
+            .i32_const(1)
+            .i32_eq();
+    }
+
+    /// Leaves the timeout of a wait, an i64 for `memory.atomic.wait`. One
+    /// that a cancellation ends (`cancellable`) is in slices in a task with
+    /// a deadline.
+    fn timeout(self, s: &mut InstructionSink<'_>, cancellable: bool) {
+        if self.wake_all.is_none() {
+            s.i64_const(JOIN_WAIT_NS);
+            return;
+        }
+        s.i64_const(-1).i64_const(JOIN_WAIT_NS);
+        self.forever(s);
+        if cancellable && self.deadlines {
+            // The main thread (task 0) is never cancelled.
+            s.global_get(self.me);
+            s.if_(BlockType::Result(ValType::I32));
+            s.global_get(self.me)
+                .i64_load(mem(TASK_DEADLINE, 3))
+                .i64_eqz();
+            s.else_();
+            s.i32_const(1);
+            s.end();
+            s.i32_and();
+        }
+        s.select();
+    }
+
+    /// At a `spawn`: asks the host, the first time.
+    fn ask(self, s: &mut InstructionSink<'_>) {
+        let Some(wake_all) = self.wake_all else {
+            return;
+        };
+        s.i32_const(0)
+            .i32_atomic_load(mem(WAIT_FOREVER, 2))
+            .i32_eqz();
+        s.if_(BlockType::Empty);
+        s.i32_const(0).i32_const(1).i32_const(2);
+        s.call(wake_all).i32_const(0).i32_ge_s().select();
+        s.i32_atomic_store(mem(WAIT_FOREVER, 2));
+        s.end();
+    }
+}
+
 /// With `[addr, expected, timeout]` on the stack, waits like
 /// `memory.atomic.wait32/64` at `addr + offset` and leaves an i32.
 fn emit_wait(
@@ -1782,7 +1883,7 @@ fn rethrow(s: &mut InstructionSink<'_>, task: u32) {
 }
 
 /// `ayu.task_wait(task)`: waits until the task has ended; a failure is thrown again.
-fn task_wait_function(sched: Option<SchedImports>) -> Function {
+fn task_wait_function(sched: Option<SchedImports>, waits: Waits) -> Function {
     let ([task], l) = Locals::params();
     let mut f = l.function();
     let mut s = f.instructions();
@@ -1790,7 +1891,8 @@ fn task_wait_function(sched: Option<SchedImports>) -> Function {
     s.local_get(task)
         .i32_atomic_load(mem(TASK_STATE, 2))
         .br_if(1);
-    s.local_get(task).i32_const(0).i64_const(JOIN_WAIT_NS);
+    s.local_get(task).i32_const(0);
+    waits.timeout(&mut s, false);
     emit_wait(&mut s, sched, TASK_STATE, false, WaitFor::Task);
     s.drop().br(0);
     s.end().end();
@@ -1852,6 +1954,7 @@ fn emit_wait_decided(s: &mut InstructionSink<'_>, me: u32, hook: u32) {
 /// 3), so its school does not throw it again.
 fn task_settle_function(
     sched: Option<SchedImports>,
+    waits: Waits,
     me: u32,
     cancelled: u32,
     decide: Option<u32>,
@@ -1876,7 +1979,8 @@ fn task_settle_function(
     s.if_(BlockType::Empty);
     s.i32_const(2).return_();
     s.end();
-    s.local_get(task).i32_const(0).i64_const(JOIN_WAIT_NS);
+    s.local_get(task).i32_const(0);
+    waits.timeout(&mut s, true);
     emit_wait(&mut s, sched, TASK_STATE, false, WaitFor::Task);
     s.drop().br(0);
     s.end().end();
@@ -1901,6 +2005,7 @@ fn task_settle_function(
 /// waiting if the running task is cancelled.
 fn task_join_function(
     sched: Option<SchedImports>,
+    waits: Waits,
     me: u32,
     cancelled: u32,
     decide: Option<u32>,
@@ -1925,7 +2030,8 @@ fn task_join_function(
     s.if_(BlockType::Empty);
     s.i32_const(1).return_();
     s.end();
-    s.local_get(task).i32_const(0).i64_const(JOIN_WAIT_NS);
+    s.local_get(task).i32_const(0);
+    waits.timeout(&mut s, true);
     emit_wait(&mut s, sched, TASK_STATE, false, WaitFor::Task);
     s.drop().br(0);
     s.end().end();
@@ -1988,10 +2094,10 @@ fn cancelled_function(me: u32, passed: Option<u32>) -> Function {
 }
 
 /// `ayu.cancel(task)`: marks a task that has not ended as cancelled and
-/// wakes it where it waits. Under the deterministic scheduler it wakes
-/// every waiting thread instead, so the tasks below it see the flag too
-/// (each wait checks again what it waits for).
-fn cancel_function(sched: Option<SchedImports>) -> Function {
+/// wakes it where it waits. Under the deterministic scheduler, and on a host
+/// that can ([`Waits`]), it wakes every waiting thread instead, so the tasks
+/// below it see the flag too (each wait checks again what it waits for).
+fn cancel_function(sched: Option<SchedImports>, waits: Waits) -> Function {
     let ([task], mut l) = Locals::params();
     let addr = l.i32();
     let mut f = l.function();
@@ -2010,6 +2116,12 @@ fn cancel_function(sched: Option<SchedImports>) -> Function {
         emit_notify(&mut s, sched, 0);
         s.drop();
     } else {
+        if let Some(wake_all) = waits.wake_all {
+            waits.forever(&mut s);
+            s.if_(BlockType::Empty);
+            s.call(wake_all).drop().return_();
+            s.end();
+        }
         s.local_get(task)
             .i32_atomic_load(mem(TASK_WAITING, 2))
             .local_tee(addr);
@@ -2898,6 +3010,8 @@ struct Ctx<'a> {
     fn_site: u32,
     /// The `wasi.thread-spawn` import, in modules with threads.
     thread_spawn: Option<u32>,
+    /// The import that wakes every thread ([`Waits`]).
+    wake_all: Option<u32>,
     /// The functions `spawn` runs; a task records its callee's position here.
     spawn_targets: &'a [usize],
     /// The module uses threads: failures throw, and functions are schools.
@@ -3047,6 +3161,9 @@ impl Ctx<'_> {
                 .i32_atomic_rmw_xchg(mem(CHAN_LOCK, 2))
                 .i32_eqz()
                 .br_if(1);
+            // Short, and no cancellation ends it. With a timeout: greent
+            // was measured to take longer over a wait without one here
+            // (a pipeline of four workers on two cores, 47 ms to 87 ms).
             s.local_get(ch).i32_const(2).i64_const(JOIN_WAIT_NS);
             emit_wait(s, None, CHAN_LOCK, false, WaitFor::Lock);
             s.drop().br(0);
@@ -3219,7 +3336,8 @@ impl Ctx<'_> {
             s.local_get(ch).i32_const(CHAN_SLEEPERS as i32).i32_add();
         };
         self.count_sleeper(s, &sleepers, 1);
-        s.local_get(ch).local_get(seen).i64_const(JOIN_WAIT_NS);
+        s.local_get(ch).local_get(seen);
+        self.waits().timeout(s, true);
         let what = if counter == CHAN_HEAD {
             WaitFor::Send
         } else {
@@ -3627,6 +3745,14 @@ impl Ctx<'_> {
     /// Whether the module has school deadlines (SPEC §8.2).
     fn deadlines(&self) -> bool {
         self.used_builtins.contains(&Builtin::ClockDeadline)
+    }
+
+    fn waits(&self) -> Waits {
+        Waits {
+            wake_all: self.wake_all,
+            me: self.me(),
+            deadlines: self.deadlines(),
+        }
     }
 
     /// See [`emit_cancel_check`]; `kind` is the check's for a recording
@@ -5250,6 +5376,7 @@ impl Ctx<'_> {
                 let spawn = self
                     .thread_spawn
                     .expect("spawn in a module without threads");
+                self.waits().ask(s);
                 // A negative thread id means the host could not start a thread.
                 s.local_get(tmp).call(spawn).i32_const(0).i32_lt_s();
                 s.if_(BlockType::Empty).unreachable().end();
@@ -5445,7 +5572,8 @@ impl Ctx<'_> {
                 s.if_(BlockType::Empty);
                 take_back(s, 3, true);
                 s.end();
-                s.local_get(ch).local_get(head).i64_const(JOIN_WAIT_NS);
+                s.local_get(ch).local_get(head);
+                self.waits().timeout(s, true);
                 emit_wait(s, self.sched, CHAN_HEAD, true, WaitFor::Handoff);
                 s.drop().br(0);
                 s.end().end();
@@ -5584,7 +5712,8 @@ impl Ctx<'_> {
                     s.i32_const(SELECT_SLEEPERS as i32);
                 };
                 self.count_sleeper(s, &selects, 1);
-                s.i32_const(0).local_get(seen).i64_const(JOIN_WAIT_NS);
+                s.i32_const(0).local_get(seen);
+                self.waits().timeout(s, true);
                 emit_wait(s, self.sched, SEND_COUNT, false, WaitFor::Select);
                 s.drop();
                 self.count_sleeper(s, &selects, -1);

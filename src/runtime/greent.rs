@@ -182,6 +182,7 @@ impl Embedder for Ayu {
         let memory = run.memory();
         // The end of a shutdown's grace period cancels its tasks.
         super::shutdown::keep_memory(&memory);
+        super::shutdown::keep_run(*run);
         let _ = self.run.memory.set(memory);
         let _ = self.run.handle.set(*run);
         if self.ready {

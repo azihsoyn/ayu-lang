@@ -1,0 +1,51 @@
+// A cancellation reaches every task it stops, wherever it waits: the task
+// itself, in a `join`, and the tasks below it, in a `recv`, a `send` to an
+// unbuffered channel nobody receives from, and a `select`. Nothing else
+// would wake them: the channels stay empty and open.
+
+fn receiver(never: Chan[Int]) -> Int with Spawn = match never.recv() {
+  Ok(v) => v,
+  Err(_) => 1,
+}
+
+fn sender(never: Chan[Int]) -> Int with Spawn = match never.send(1) {
+  Ok(_) => 0,
+  Err(_) => 1,
+}
+
+fn chooser(a: Chan[Int], b: Chan[Int]) -> Int with Spawn = select {
+  v = a.recv() => v
+  v = b.recv() => v
+  cancelled() => 1
+}
+
+// Three tasks that wait for ever, and a `join` of the first, which ends
+// when the family is cancelled (or when the first has seen that it is).
+fn family(a: Chan[Int], b: Chan[Int], c: Chan[Int]) -> Int with Spawn {
+  let r = spawn receiver(a)
+  spawn sender(b)
+  spawn chooser(a, c)
+  let _ = r.join()
+  1
+}
+
+// How many of `n` families ended, each once it was cancelled. Every other
+// one is cancelled at once, when its tasks may not wait yet, and the rest
+// after a moment, when they do.
+pub fn cancelled_families(n: Int) -> Int with Spawn, Clock {
+  var ended = 0
+  var i = 0
+  while i < n {
+    let a: Chan[Int] = chan(0)
+    let b: Chan[Int] = chan(0)
+    let c: Chan[Int] = chan(0)
+    let t = spawn family(a, b, c)
+    if i % 2 == 1 {
+      let _ = sleep_ms(2)
+    }
+    t.cancel()
+    ended = ended + t.join().unwrap_or(0)
+    i = i + 1
+  }
+  ended
+}

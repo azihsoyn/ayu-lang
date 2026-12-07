@@ -5180,7 +5180,7 @@ impl json.FromJson for Todo {
     `json.inside("size", size.nth(0))?`.
   - `json.omit_nulls(fields, names)` is an object's fields without those of `names` that
     are null: what `@json(omit_none)` writes.
-  - `v.only(names, of)` is the object if every key is one of `names`, and otherwise the
+  - `v.only(names, of: name)` is the object if every key is one of `names`, and otherwise the
     error of a strict type named `of`: what `@json(strict)` reads first.
 - **An error says where, and not what was there.** `json.Error` has a `path` and a
   `message`, and shows as `todos[0].tags[1]: expected a String, found an Int`: the
@@ -5266,7 +5266,7 @@ hundred thousand brackets, or digits).
   - A name that is not given is a field that is missing, which an `Option` reads as
     `None`. A type that is not a struct or a map (`()`, an `Option` of one) reads
     `null`, whatever the names.
-  - `json.from_texts_split(names, ",")` also reads one text as the items of a list,
+  - `json.from_texts_split(names, separator: ",")` also reads one text as the items of a list,
     for a field that takes one: `a, b` is two, and an empty text is none. A field that
     takes text reads the same text as it is. The environment has one text for a name,
     so `std/config` reads it so; a query repeats the name (`?id=1&id=2`), and does not.
@@ -5492,7 +5492,7 @@ pub fn main() with Env, Stdio {
 - `config.read()` needs `Env` (it calls `env_vars()`, §6.1). `config.from(vars)` makes
   the settings from variables given as `List[(String, String)]`, and is pure: it is
   what a test calls.
-- `config.read_prefixed("APP_")` and `config.from_prefixed("APP_", vars)` read only
+- `config.read_prefixed("APP_")` and `config.from_prefixed(vars, prefix: "APP_")` read only
   the variables whose names start so, without the prefix: `port` is `APP_PORT`. A
   type with `@json(strict)` then refuses a misspelled variable, which it cannot among
   all of the environment's.
@@ -5557,8 +5557,8 @@ pub fn main() with Env, Stdio {
     say what either holds. What neither has names both:
     `db.url: is not set: give it in settings.json, or as DB_URL`.
   - A file that is not there is an error; so is a file that is not an object.
-  - `config.load_prefixed(path, "APP_")` takes only the variables that start so.
-    `config.from_file(name, text, vars)` and `from_file_prefixed` are pure: a test
+  - `config.load_prefixed(path, prefix: "APP_")` takes only the variables that start so.
+    `config.from_file(name, text: text, vars: vars)` and `from_file_prefixed` are pure: a test
     gives them the file's text and the variables.
   - The format is the name's ending: `.json`, `.toml` (`std/toml`), or `.yaml` and
     `.yml` (`std/yaml`). Each is read into the same `json.Value`, so all of the above
@@ -5594,7 +5594,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     there or not is written without joining text.
     `let only: db.Sql = if active { t" and active" } else { t"" }`, then
     `t"select ... where tenant = ${tenant}${only}"`.
-  - **`db.join(parts, between)`** is the parts as one, each with its own parameters,
+  - **`db.join(parts, between: sql)`** is the parts as one, each with its own parameters,
     with one text between them. (Slonik's `sql.join`.) No part is no SQL. It is the
     general tool, which `ayu check --db` does not follow; the functions below are
     for what a program builds most, and are checked.
@@ -5903,13 +5903,13 @@ pub fn main() with Net, Spawn, Stdio {
   with one thing changed, and `run` starting it:
 
   ```text
-  http.server().on("0.0.0.0", 8080).run(app)
+  http.server().on("0.0.0.0", port: 8080).run(app)
   ```
 
   | Method | Says |
   | --- | --- |
   | `http.server()` | a server on port 8080 of this machine alone: what is not said is the careful choice |
-  | `.on(host, port)` | the address and the port. `"0.0.0.0"` is every address the machine has: what a server in a container needs to be reached from outside |
+  | `.on(host, port: port)` | the address and the port. `"0.0.0.0"` is every address the machine has: what a server in a container needs to be reached from outside |
   | `.stop_after(n)` | to stop once `n` connections were taken: for a test |
   | `.head_timeout_ms(ms)` | how long a request's head may take to come, from the connection's start. 10 seconds if not said |
   | `.body_timeout_ms(ms)` | how long its body may take, from the head's end. 30 seconds if not said |
@@ -5917,7 +5917,7 @@ pub fn main() with Net, Spawn, Stdio {
   | `.max_connections(n)` | how many connections it has at one time. 1000 if not said |
   | `.idle_timeout_ms(ms)` | how long a connection may wait for its next request. 75 seconds if not said |
   | `.keep_alive(false)` | that each connection is closed after its response |
-  | `.run(handle)` | serve, as `http.serve` does. `http.serve(port, handle)` is `http.server().on("127.0.0.1", port).run(handle)` |
+  | `.run(handle)` | serve, as `http.serve` does. `http.serve(port, handle)` is `http.server().on("127.0.0.1", port: port).run(handle)` |
   | `.run_with(handle, on_failure)` | serve, and say what a handler's failure is answered with (below) |
 
   - **The limits are on unless the program says otherwise**, `http.serve`'s too: a

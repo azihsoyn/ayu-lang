@@ -475,7 +475,7 @@ fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[St
   }
   // A strict type first refuses the keys that are not its fields.
   let known = keys.map(fn(k: String) -> String { "\"${k}\"" })
-  "fn to_json(self) -> json.Value = ${object}\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] {\n    let v: json.Value = v.only([${known.join(", ")}], \"${d.name}\")?\n    ${from}\n  }${shape}"
+  "fn to_json(self) -> json.Value = ${object}\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] {\n    let v: json.Value = v.only([${known.join(", ")}], of: \"${d.name}\")?\n    ${from}\n  }${shape}"
 }
 
 // `to_json` and `from_json` for an enum.
@@ -556,7 +556,7 @@ fn enum_json(d: EnumDecl, names: List[String], t: String) -> String {
   } else {
     ")"
   }
-  "fn to_json(self) -> json.Value = match self {\n${write}  }\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] {\n    let name: String = ${name_from}\n${read}    ${unknown}(\"${one_of(names)}\", name)${close}\n  }"
+  "fn to_json(self) -> json.Value = match self {\n${write}  }\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] {\n    let name: String = ${name_from}\n${read}    ${unknown}(\"${one_of(names)}\", name: name)${close}\n  }"
 }
 
 // A pattern's numbered wildcards (`_0`) as plain `_`.

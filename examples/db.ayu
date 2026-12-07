@@ -162,9 +162,9 @@ test "parts joined into one statement" {
   assert_eq(text_of(changes(Patch { email: None, plan: Some("pro") })), Some("plan = $1"))
   assert_eq(text_of(changes(Patch { email: None, plan: None })), None)
   let conditions: List[db.Sql] = [t"plan = ${"pro"}", t"id > ${10}"]
-  let filtered: db.Sql = t"select id from example_customers where ${db.join(conditions, t" and ")}"
+  let filtered: db.Sql = t"select id from example_customers where ${db.join(conditions, between: t" and ")}"
   assert_eq(filtered.text(), "select id from example_customers where plan = $1 and id > $2")
-  let nothing: db.Sql = db.join(Nil, t", ")
+  let nothing: db.Sql = db.join(Nil, between: t", ")
   assert_eq(nothing.text(), "")
 }
 

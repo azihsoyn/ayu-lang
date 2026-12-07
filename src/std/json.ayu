@@ -1259,7 +1259,7 @@ pub fn error[T](message: String) -> Result[T, Error] = Err(Error { path: "", mes
 // The error of a name that is none of those a type has (an enum's case):
 // `expected "Red", "Green" or "Blue", found another String`. The name is
 // kept apart, as a value that does not fit is.
-pub fn other_name[T](names: String, name: String) -> Result[T, Error] =
+pub fn other_name[T](names: String, *, name: String) -> Result[T, Error] =
   Err(Error { path: "", message: "expected ${names}, found another String", found: Some(text(String(if name.len() > 40 { name.slice(0, 40) + "..." } else { name }))) })
 
 // What was read from the field `name` of a value, with the name added to
@@ -1451,7 +1451,7 @@ impl Value {
   // The object itself, if each of its keys is one of `names`: what a type
   // that refuses the fields it does not know (`@json(strict)`) checks before
   // it reads its own. `of` is the type's name, for the error.
-  pub fn only(self, names: List[String], of: String) -> Result[Value, Error] = match self {
+  pub fn only(self, names: List[String], *, of: String) -> Result[Value, Error] = match self {
     Object(fields) => {
       var rest = fields
       var found: Option[String] = None
@@ -1551,7 +1551,7 @@ impl FromJson for BigInt {
   fn from_json(v: Value) -> Result[BigInt, Error] = match v {
     String(s) => match BigInt.parse(s) {
       Some(n) => Ok(n)
-      None => other_name("a BigInt (decimal digits)", s)
+      None => other_name("a BigInt (decimal digits)", name: s)
     }
     Int(n) => Ok(BigInt.from(n))
     other => expected("a BigInt (decimal digits)", other)
@@ -1566,7 +1566,7 @@ impl FromJson for Decimal {
   fn from_json(v: Value) -> Result[Decimal, Error] = match v {
     String(s) => match Decimal.parse(s) {
       Some(d) => Ok(d)
-      None => other_name("a Decimal (such as \"12.30\")", s)
+      None => other_name("a Decimal (such as \"12.30\")", name: s)
     }
     Int(n) => Ok(Decimal.from(n))
     Float(_) => error("expected a Decimal as a string (such as \"12.30\"): a JSON number with a fraction has lost its exact digits")
@@ -1668,14 +1668,14 @@ fn read_fields[T: FromJson](fields: List[(String, Value)]) -> Result[Map[String,
 // One text is a number or a Bool if it is written as one, or text, or a list
 // of one; several are a list. A type that is not an object's (`()`, or an
 // `Option`) reads `null` whatever the names are.
-pub fn from_texts[T: FromJson](names: List[(String, List[String])]) -> Result[T, Error] = from_texts_split(names, "")
+pub fn from_texts[T: FromJson](names: List[(String, List[String])]) -> Result[T, Error] = from_texts_split(names, separator: "")
 
 // As `from_texts`, where one text may hold the items of a list with
 // `separator` between them: with `","`, `a, b` is read as a list of two by a
 // field that takes a list, and as the text it is by one that takes text. An
 // empty text is then a list of none. (The environment has one text for each
 // name, so `std/config` reads it so.)
-pub fn from_texts_split[T: FromJson](names: List[(String, List[String])], separator: String) -> Result[T, Error] =
+pub fn from_texts_split[T: FromJson](names: List[(String, List[String])], *, separator: String) -> Result[T, Error] =
   from_texts_placed(names.map(fn(n: (String, List[String])) -> (List[String], List[String]) { ([n.0], n.1) }), Nil, separator)
 
 // As `from_texts_split`, where a name is a place in the object: `["db",

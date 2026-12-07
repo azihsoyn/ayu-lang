@@ -777,18 +777,18 @@ fn reason(status: Int) -> String = match status {
 // asked to stop (SIGTERM, ^C: then it returns `Ok` once the requests in
 // flight are answered) or the listener fails: `handle` answers each. The
 // error is why it could not listen, or why it stopped. Only this machine can
-// reach it. It is `http.server().on("127.0.0.1", port).run(handle)`: a
+// reach it. It is `http.server().on("127.0.0.1", port: port).run(handle)`: a
 // server that is set up another way is written so.
 //
 // A request whose `handle` fails (a contract, an `assert`) is answered with
 // a 500, and the server goes on. `run_with` says what else to do then.
 pub fn serve[e](port: Int, handle: fn(Request) -> Response with e) -> Result[(), String] with Net, Spawn, e =
-  server().on("127.0.0.1", port).run(handle)
+  server().on("127.0.0.1", port: port).run(handle)
 
 // How a server is set up: what it listens on, and when it stops. Each method
 // gives the server with one thing changed, and `run` starts it:
 //
-//   http.server().on("0.0.0.0", 8080).run(app)
+//   http.server().on("0.0.0.0", port: 8080).run(app)
 //
 // What is not said is the careful choice: only this machine reaches it.
 pub opaque struct Server {
@@ -830,7 +830,7 @@ pub fn server() -> Server = Server {
 impl Server {
   // On an address of this machine and a port: `"0.0.0.0"` is every address
   // it has, which is what a container needs to be reached from outside.
-  pub fn on(self, host: String, port: Int) -> Server = Server { host: host, port: port, stop_after: self.stop_after, limits: self.limits }
+  pub fn on(self, host: String, *, port: Int) -> Server = Server { host: host, port: port, stop_after: self.stop_after, limits: self.limits }
 
   // Stopping once that many connections were taken: for a test.
   pub fn stop_after(self, connections: Int) -> Server

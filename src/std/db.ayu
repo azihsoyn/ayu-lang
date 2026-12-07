@@ -148,12 +148,12 @@ impl Hole[Part] for Ident {
 // The parts with `between` between them, as one: many rows for an `insert`,
 //
 //   let rows = customers.map(fn(c: New) -> db.Sql { t"(${c.email}, ${c.plan})" })
-//   pool.run(t"insert into customers (email, plan) values ${db.join(rows, t", ")}")
+//   pool.run(t"insert into customers (email, plan) values ${db.join(rows, between: t", ")}")
 //
 // or the conditions of a `where` that are there or not (`t" and "`). Each
 // part keeps its own parameters. No part is no SQL: the caller says what a
 // statement is then.
-pub fn join(parts: List[Sql], between: Sql) -> Sql {
+pub fn join(parts: List[Sql], *, between: Sql) -> Sql {
   var pieces: List[String] = [""]
   var holes: List[Part] = Nil
   var first = true
@@ -197,7 +197,7 @@ fn conditions_of(conditions: List[Sql], between: Sql, none: Sql) -> Sql {
   }
   match there {
     Nil => none
-    _ => t"(${join(there.reverse(), between)})"
+    _ => t"(${join(there.reverse(), between: between)})"
   }
 }
 
@@ -219,7 +219,7 @@ pub fn values[R](rows: List[R], row: fn(R) -> Sql) -> Option[Sql] {
   }
   match made {
     Nil => None
-    _ => Some(join(made.reverse(), t", "))
+    _ => Some(join(made.reverse(), between: t", "))
   }
 }
 
@@ -244,7 +244,7 @@ pub fn set(assignments: List[Sql]) -> Option[Sql] {
   }
   match there {
     Nil => None
-    _ => Some(join(there.reverse(), t", "))
+    _ => Some(join(there.reverse(), between: t", "))
   }
 }
 

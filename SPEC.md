@@ -5582,7 +5582,12 @@ pub fn main() with Env, Stdio {
   may hold a secret, whether or not its field says so. It is the first variable that
   does not fit, not all of them.
 - **A secret is a `Secret` from the start**: `db_password: Secret[String]` in a type
-  that derives `FromJson`. The settings then cannot be printed or sent.
+  that derives `FromJson`. The settings then cannot be printed or sent. **A secret
+  that is set to nothing is an error** (`WEBHOOK_KEY: is empty`, for `WEBHOOK_KEY=`
+  or spaces, in the environment or in a file): a key that is empty signs for anyone,
+  and elsewhere it is found when someone does. One that may be left out is an
+  `Option[Secret[String]]`, and is left out. A field that is not a `Secret` may be
+  empty.
 - **Two variables that differ only in their case** (`PORT` and `port`) are one
   setting, and an error: which of them is read is not left to the order of the
   environment. **A list with nothing between two commas, or after the last**
@@ -5622,8 +5627,9 @@ pub fn main() with Env, Stdio {
     `DB_URL` so, knowing the type; .NET, pydantic-settings and Rust's config need
     `DB__URL`, not knowing it.
 - **What a type is made of** is `json.shape_of(fn(x: Settings) -> () {})`, a
-  `json.Shape`: `Plain`, `Items(shape)`, `Maybe(shape)` or `Fields(fn() -> List[(String,
-  Shape)])` (a function, so that a type that holds itself can say so). It is
+  `json.Shape`: `Plain`, `Items(shape)`, `Maybe(shape)`, `Hidden(shape)` (a `Secret` of
+  it) or `Fields(fn() -> List[(String, Shape)])` (a function, so that a type that holds
+  itself can say so). It is
   `FromJson`'s second method, `shape`, which `derives` writes for a struct and which
   is `Plain` where it is not written; the function given to `shape_of` is not called,
   and only names the type.

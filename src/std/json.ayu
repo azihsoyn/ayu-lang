@@ -1220,6 +1220,9 @@ pub enum Shape {
   Items(Shape)
   // This, or null.
   Maybe(Shape)
+  // This in a `Secret`: what is read is not to be shown, and `std/config`
+  // does not take one that is empty.
+  Hidden(Shape)
   // An object with these fields, by their names in the JSON. (It is a
   // function so that a type that holds itself can say so.)
   Fields(fn() -> List[(String, Shape)])
@@ -1299,7 +1302,7 @@ impl[T: FromJson] FromJson for Secret[T] {
 
   fn shape(of: Option[Secret[T]]) -> Shape {
     let inner: Option[T] = None
-    T.shape(inner)
+    Hidden(T.shape(inner))
   }
 }
 

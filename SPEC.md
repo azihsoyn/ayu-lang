@@ -6691,8 +6691,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   `Net` is for (§6.1), and one more capability would split the same thing in two.
   What a program does with `Net` is still known before it runs: the module imports
   `ayu:net.http_send` only when it calls out, and `listen` only when it listens, and
-  `ayu caps` lists both. Narrowing `Net` to some hosts is *(later)* (§16, "Narrower
-  capabilities").
+  `ayu caps` lists both. Narrowing `Net` to some hosts is *(planned)* (§16, "Where the
+  network goes").
 - **On greent** (§8.4) a call waits on greent's blocking pool, as `accept`, `read`,
   `write` and `Db` do, its TLS handshake included: its green thread alone waits.
 - **TLS.** An `https://` URL is the same exchange inside TLS, made by rustls in the host
@@ -6971,6 +6971,42 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   `Conn[Closed]`): no new syntax.
 - **Narrower capabilities**: `restrict` (§6.1) also taking capability values limited to a
   directory (`Fs` under `./data`) or to hosts (`Net` to `api.example.com`).
+- **Where the network goes: peers in `ayu.toml`, direction from the imports** *(planned;
+  before Ayu code may open sockets of its own, e.g. a database driver written in Ayu)*.
+  `Net` stays one capability. Which way a connection goes and to whom are said beside it,
+  not in the type:
+  - **Direction is already known.** A module imports `listen` only when it listens and
+    `http_send` (later a socket's `connect`) only when it calls out (§13.6). `ayu caps`
+    prints, for each function with `Net`, whether it reaches a listen, a connect or both
+    (`"net": ["connect"]` in `--json`); `ayu endpoints` lists the routes it serves.
+  - **Peers go in `ayu.toml`**, because a host name usually comes from settings at run
+    time and cannot be in a type:
+
+    ```toml
+    [net]
+    listen  = [":8080"]
+    connect = ["db.internal:5432", "api.stripe.com:443"]
+    ```
+
+    The host refuses any other listen or connect, before a byte is sent, with an error
+    naming the host and the key to add it under; a refused call is recorded and replayed as
+    the error it gave. A program without `[net]` is not limited, as today. Ports are
+    required; `*.internal:443` matches one label. Redirects (§13.6) are held to the list
+    as well.
+  - **Dependencies** get the same keys in their entry
+    (`{ version = "...", caps = ["Net"], connect = ["api.stripe.com:443"] }`), with
+    `listen = []` as their default when they are granted `Net`. Holding a call to its
+    module's list at run time needs the compiler to pass which module made it; until then
+    the lists of dependencies are checked against the program's (a dependency cannot be
+    given a peer the program is not) and enforced at the program's level.
+  - **An architecture map** comes from these outputs without running anything: per
+    service, the routes it listens with (`ayu endpoints`), the functions that connect
+    (`ayu caps`) and the peers they may reach (`[net]`). Drawing it across services is a
+    tool in `x/`.
+  - This is not `ayu run --allow` (Decided against, below): that flag would repeat what
+    the types already say, while a peer list says what they cannot, and it is part of the
+    project, reviewed in its diff, not a flag at run time.
+  - *(later)* `Fs` the same way: directories to read and to write in `[fs]`.
 - **Test doubles for capabilities**: `test "..." with Clock = fixed(...), Net = fake(routes)`.
   For now record and replay (§12.8) and capabilities cover this.
 
@@ -7270,6 +7306,13 @@ either.
   conditional compilation, `cfg!(debug_assertions)`): a program that computes something
   else in one of them is two programs, and what was proved, tested or recorded of one
   would not hold for the other. The mode changes only what the runtime writes (§12.12).
+- Splitting `Net` by direction in types (`Listen` and `Connect`, or `NetIn` and
+  `NetOut`): listening happens in `main` or the one function that starts a server, so
+  nearly every `with Net` below it would be the outgoing one, and every signature in std,
+  the examples and the tour would change for little the reader does not already see.
+  The direction is in the module's imports, shown by `ayu caps`, and the peers in
+  `ayu.toml` (§16, "Where the network goes"). Splitting later remains possible, with
+  `ayu fix` rewriting `Net`.
 - `ayu run --allow Net` sandboxing (as in Deno), for code built from source: what such
   code may do is already in its types, in `ayu caps`, in the dependencies' capability
   budgets and in the module's imports, all known before it runs, so a flag at run time

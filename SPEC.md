@@ -3804,7 +3804,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
   | L0009 | `unsafe-sql` | SQL made from text (`std/db`, §13.6): each call of `db.unsafe_sql`, which stays only with an `@allow(unsafe_sql)` that says where the text comes from | |
   | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
-  | L0011 | `timing-compare` | a signature compared with `==` or `!=` (`std/hash`, §13.6): the `bytes()` or `hex()` of an `Hmac`, written in the comparison or kept in a `let` first, where `mac.same(signature)` looks at every byte | |
+  | L0011 | `timing-compare` | a signature compared with `==` or `!=` (`std/hash`, §13.6): the `bytes()` or `hex()` of an `Hmac`, written in the comparison or kept in a `let` first, where `mac.same(signature)` looks at every byte. And what a `Secret` held (`token.expose()`), compared so as it is, in a `Some`, or in a text made with it (`"Bearer " + token.expose()`), where `hash.same(a, b)` does; not in a test | |
   | L0012 | `empty-key` | a message signed with a key that is written as no bytes (`std/hash`, §13.6): `hash.hmac_sha256(Secret.new(Bytes.new()), ...)`, which anyone can sign as | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a

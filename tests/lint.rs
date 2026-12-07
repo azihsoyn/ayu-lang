@@ -407,6 +407,47 @@ pub fn main() with Stdio {
     assert_eq!(found(&dir), []);
 }
 
+/// What a `Secret` held, compared with `==`: as it is, in a `Some`, in a
+/// text made with it, and through a `let`.
+#[test]
+fn a_secret_compared_with_eq() {
+    let dir = project(
+        "secret-compare",
+        "import \"std/hash\"\n\
+         import \"std/http\"\n\n\
+         fn header(req: http.Request, token: Secret[String]) -> Bool = req.header(\"Authorization\") == Some(\"Bearer \" + token.expose())\n\n\
+         fn text(given: String, token: Secret[String]) -> Bool = given != token.expose()\n\n\
+         fn kept(given: String, token: Secret[String]) -> Bool {\n  let wanted = token.expose()\n  wanted == given\n}\n\n\
+         fn bytes(given: Bytes, key: Secret[Bytes]) -> Bool = key.expose() == given\n\n\
+         fn template(given: String, token: Secret[String]) -> Bool = \"Bearer ${token.expose()}\" == given\n\n\
+         fn length(token: Secret[String]) -> Bool = token.expose().len() == 0\n\n\
+         fn same(given: String, token: Secret[String]) -> Bool = hash.same(token.expose().to_bytes(), given.to_bytes())\n\n\
+         fn made() -> String = \"x\" + \"y\"\n\n\
+         pub fn main() with Stdio {\n  let t = Secret.new(made())\n  let r = http.request(\"GET\", \"/\")\n  print(\"${header(r, t)} ${text(\"x\", t)} ${kept(\"x\", t)} ${bytes(\"x\".to_bytes(), t.to_bytes())} ${template(\"x\", t)} ${length(t)} ${same(\"x\", t)}\")\n}\n",
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    let names: Vec<(usize, &str)> = findings
+        .iter()
+        .map(|f| (f.span.line, f.rule.name))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (4, "timing_compare"),
+            (6, "timing_compare"),
+            (10, "timing_compare"),
+            (13, "timing_compare"),
+            (15, "timing_compare"),
+        ]
+    );
+    assert!(
+        findings[0]
+            .message
+            .starts_with("a secret compared with `==` or `!=`")
+    );
+}
+
 /// A `Secret` made of text that the program has in it.
 #[test]
 fn a_secret_written_in_the_program() {

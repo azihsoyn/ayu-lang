@@ -836,7 +836,7 @@ impl Cx<'_> {
                 .chain(&f.trusted);
             for body in bodies {
                 each(body, &mut |e| {
-                    if let TExprKind::Load { obj, offset } = &e.kind
+                    if let TExprKind::Load { obj, offset, .. } = &e.kind
                         && let TyKind::Adt(adt, _) = self.prog.types.kind(obj.ty)
                     {
                         read.insert((*adt, (*offset / crate::typeck::SLOT) as usize));

@@ -23,7 +23,19 @@ fn failure(r: &TestResult) -> &str {
 #[test]
 fn the_standard_packages_scale() {
     let results = tests_of("tests/data/scales/std.ayu");
-    assert_eq!(results.len(), 4);
+    assert_eq!(results.len(), 5);
+    for r in &results {
+        assert!(r.failure.is_none(), "{}: {}", r.name, failure(r));
+    }
+}
+
+/// A field read out of a struct that is not read again moves out of it, so
+/// adding to it in a loop is linear: the shape of std/db's `written` before
+/// #269, and the same in three lines.
+#[test]
+fn fields_that_move_out_scale() {
+    let results = tests_of("tests/data/scales/fields.ayu");
+    assert_eq!(results.len(), 2);
     for r in &results {
         assert!(r.failure.is_none(), "{}: {}", r.name, failure(r));
     }

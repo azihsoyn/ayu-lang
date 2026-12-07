@@ -2,11 +2,8 @@
 // input as it should: `ayu test` fails here if a change makes one grow
 // faster (`assert_scales`, SPEC §12.2). `old_std.ayu` runs the same tests on
 // the packages as they were before they were made linear, and fails.
-//
-// (std/db is not here yet: making a statement of n rows, `db.values(...)`
-// and `.text()`, still takes time in n squared. Its text is copied where it
-// is read out of the `Draft` it is kept in.)
 
+import "std/db"
 import "std/json"
 import "std/toml"
 import "std/yaml"
@@ -35,4 +32,13 @@ test "yaml: a string in quotes of n lines" {
 
 test "json: an object of n keys" {
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { "{" + lines(n, fn(i: Int) -> String { "\"k${i}\": ${i}," }) + "\"end\": 0}" }, run: json.parse)
+}
+
+test "db: a statement of n rows" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> List[Int] { (0..n).to_list() }, run: fn(rows: List[Int]) -> String {
+    match db.values(rows, fn(r: Int) -> db.Sql { t"(${r}, ${r + 1})" }) {
+      Some(q) => q.text()
+      None => ""
+    }
+  })
 }

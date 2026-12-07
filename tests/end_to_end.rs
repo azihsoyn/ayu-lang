@@ -5670,6 +5670,173 @@ fn a_field_moves_out_at_the_last_use_of_its_object() {
     assert_eq!(moves("Map.remove[String, Int]"), [false, true]);
 }
 
+/// The instructions `func(n)` runs, counted with Wasmtime's fuel.
+fn work(wasm: &[u8], func: &str, n: i64) -> u64 {
+    let mut config = wasmtime::Config::new();
+    config.consume_fuel(true);
+    let engine = wasmtime::Engine::new(&config).unwrap();
+    let module = wasmtime::Module::new(&engine, wasm).unwrap();
+    let mut linker = wasmtime::Linker::<()>::new(&engine);
+    linker.define_unknown_imports_as_traps(&module).unwrap();
+    let mut store = wasmtime::Store::new(&engine, ());
+    store.set_fuel(u64::MAX).unwrap();
+    let instance = linker.instantiate(&mut store, &module).unwrap();
+    let f = instance
+        .get_typed_func::<i64, i64>(&mut store, func)
+        .unwrap();
+    let before = store.get_fuel().unwrap();
+    f.call(&mut store, n).unwrap();
+    before - store.get_fuel().unwrap()
+}
+
+/// Asserts that the work of `func(n)` grows in proportion to `n`: four
+/// times the input takes about four times the instructions (sixteen if
+/// each round copied what the rounds before built).
+fn assert_linear(wasm: &[u8], func: &str, n: i64) {
+    let (small, large) = (work(wasm, func, n), work(wasm, func, 4 * n));
+    assert!(
+        large < 6 * small,
+        "{func}: {n} -> {small} instructions, {} -> {large}",
+        4 * n
+    );
+}
+
+#[test]
+fn a_field_moves_out_of_a_variable_not_read_again() {
+    let src = std::fs::read_to_string("tests/data/field_takes.ayu").unwrap();
+    // `main` spawns, so this is a module with threads (atomic counts).
+    let out: Vec<String> = printed(&src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "a! a/[7, 7]/0",
+            "bx/[7, 7, 0]/1 [b/[7, 7]/0, b/[7, 7]/0]",
+            "cx/[7, 7, 0]/1 c/[7, 7]/0",
+            "dx/[7, 7, 0]/1 d/[7, 7]/0",
+            "o+ o/[7, 7]/0 L",
+            "p+ M 0",
+            "01234z/[0, 7, 0, 1, 2, 3, 4]/6 01234/[7, 7, 0, 1, 2, 3, 4]/5",
+            "[base2, base1, base0] base/[7, 7]/0",
+            "e1! e2/[7, 7]/0",
+            "h?"
+        ]
+    );
+    let module = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&module, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(3);
+    let (_, pages_large) = pages(5_000);
+    assert_eq!(small, Some(3 * (1 + 1 + 11 + 2) + 15));
+    assert_eq!(
+        pages_small, pages_large,
+        "memory grew with the iteration count"
+    );
+    // For each field read in the function, in order (an outer one before
+    // the ones it reads through): whether it takes the field.
+    let typed = ayu::check(&src).unwrap();
+    let takes = |name: &str| {
+        let mut found = Vec::new();
+        fn walk(e: &ayu::typeck::TExpr, found: &mut Vec<bool>) {
+            if let ayu::typeck::TExprKind::Load { take, .. } = &e.kind {
+                found.push(*take);
+            }
+            ayu::typeck::for_each_child_ref(e, &mut |c| walk(c, found));
+        }
+        let f = typed.funcs.iter().find(|f| f.name == name).unwrap();
+        walk(&f.body, &mut found);
+        found
+    };
+    // `d.text` and `d.items` move out; `d.n` is a number. So `d` is owned.
+    assert_eq!(takes("grown"), [true, true, false, false]);
+    assert_eq!(
+        typed
+            .funcs
+            .iter()
+            .find(|f| f.name == "grown")
+            .unwrap()
+            .borrowed
+            .first(),
+        None
+    );
+    // `grown(shared).n` reads no variable; `own.label` and `own.inner.text`
+    // (not `own.inner`, which it reads through) move, as other fields of
+    // `own` are read after them but not these; `shared.text` does not, as
+    // `shared` is read in the next round; `own.inner.items` moves too.
+    assert_eq!(
+        takes("churn"),
+        [false, true, true, false, false, true, false]
+    );
+}
+
+#[test]
+fn a_field_that_moves_out_is_updated_in_place() {
+    // The work grows with the rounds, not their square.
+    let shapes = r#"
+struct Acc { text: Bytes, n: Int }
+struct Box { acc: Acc, label: String }
+
+// std/db's `written`, in three lines.
+fn grow(a: Acc) -> Acc {
+  var text = a.text
+  text = text.push(65)
+  Acc { text: text, n: a.n + 1 }
+}
+
+pub fn grows(n: Int) -> Int {
+  var a = Acc { text: Bytes.new(), n: 0 }
+  for _ in 0..n {
+    a = grow(a)
+  }
+  a.text.len()
+}
+
+// A field of a variable in tail position.
+fn pushed(a: Acc) -> Bytes = a.text.push(66)
+
+pub fn tail(n: Int) -> Int {
+  var a = Acc { text: Bytes.new(), n: 0 }
+  for i in 0..n {
+    a = Acc { text: pushed(a), n: i }
+  }
+  a.text.len()
+}
+
+// Rebuilt from its own fields.
+pub fn rebuilt(n: Int) -> Int {
+  var acc = Acc { text: Bytes.new(), n: 0 }
+  for _ in 0..n {
+    acc = Acc { text: acc.text.concat("ab".to_bytes()), n: acc.n + 1 }
+  }
+  acc.text.len()
+}
+
+// A field of a field.
+pub fn nested(n: Int) -> Int {
+  var b = Box { acc: Acc { text: Bytes.new(), n: 0 }, label: "x" }
+  for i in 0..n {
+    var t = b.acc.text
+    t = t.push(67)
+    b = Box { acc: Acc { text: t, n: i }, label: b.label }
+  }
+  b.acc.text.len()
+}
+"#;
+    let shapes = wasm(shapes);
+    for func in ["grows", "tail", "rebuilt", "nested"] {
+        assert_linear(&shapes, func, 20_000);
+    }
+    // std/db's statement of n rows, as it was made before it collected its
+    // pieces in a List.
+    let rows = wasm(&std::fs::read_to_string("tests/data/old_written.ayu").unwrap());
+    assert_eq!(
+        run_and_measure(&rows, "rows", 3).0,
+        "($1), ($2), ($3)".len() as i64 + 3
+    );
+    assert_linear(&rows, "rows", 5_000);
+}
+
 #[test]
 fn small_functions_of_numbers_are_expanded_in_place() {
     let src = r#"

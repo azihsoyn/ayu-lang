@@ -1,0 +1,127 @@
+// A field read out of a variable that is not read again whole, nor that
+// field again, moves out of it when the object has one reference: its slot
+// is emptied, and the variable it goes to holds the only reference, which
+// can then be updated in place. These cases check that an object someone
+// else still holds (another variable, a list, a closure, a task) keeps its
+// fields, and that a field read again (in a loop, in another branch) is
+// not taken.
+
+struct Draft {
+  text: Bytes
+  items: Array[Int]
+  n: Int
+}
+
+struct Outer {
+  inner: Draft
+  label: String
+}
+
+fn draft(s: String) -> Draft = Draft { text: s.to_bytes(), items: Array.filled(2, 7), n: 0 }
+
+fn show(d: Draft) -> String = "${d.text.decode_utf8().unwrap_or("?")}/${d.items}/${d.n}"
+
+fn str(b: Bytes) -> String = b.decode_utf8().unwrap_or("?")
+
+// The shape of std/db's `written`: fields read into variables that are
+// updated, the others read after them.
+fn grown(d: Draft) -> Draft {
+  var text = d.text
+  var items = d.items
+  text = text.concat("x".to_bytes())
+  items = items.push(d.n)
+  Draft { text: text, items: items, n: d.n + 1 }
+}
+
+pub fn main() with Stdio, Spawn {
+  // Read again after the field: the original stays.
+  let a = draft("a")
+  var t = a.text
+  t = t.concat("!".to_bytes())
+  print("${str(t)} ${show(a)}")
+
+  // Shared in a list twice.
+  let b = draft("b")
+  let both = [b, b]
+  print("${show(grown(b))} ${both.map(show)}")
+
+  // Captured by a closure.
+  let c = draft("c")
+  let f = fn() -> String { show(c) }
+  print("${show(grown(c))} ${f()}")
+
+  // Sent to another task.
+  let d = draft("d")
+  let task = spawn show(d)
+  print("${show(grown(d))} ${task.join().unwrap_or("failed")}")
+
+  // A field of a field, the outer object shared or not.
+  let o = Outer { inner: draft("o"), label: "L" }
+  let kept = o
+  var ot = o.inner.text
+  ot = ot.concat("+".to_bytes())
+  print("${str(ot)} ${show(kept.inner)} ${kept.label}")
+  let p = Outer { inner: draft("p"), label: "M" }
+  var pt = p.inner.text
+  pt = pt.concat("+".to_bytes())
+  print("${str(pt)} ${p.label} ${p.inner.n}")
+
+  // Rebuilt from its own fields in a loop, then shared once.
+  var acc = draft("")
+  var i = 0
+  while i < 5 {
+    acc = Draft { text: acc.text.concat("${i}".to_bytes()), items: acc.items.push(i), n: acc.n + 1 }
+    i = i + 1
+  }
+  let shared = acc
+  acc = Draft { text: acc.text.concat("z".to_bytes()), items: acc.items.set(0, 0), n: acc.n + 1 }
+  print("${show(acc)} ${show(shared)}")
+
+  // Read again in each round of a loop: never taken.
+  let base = draft("base")
+  var out: List[String] = Nil
+  var k = 0
+  while k < 3 {
+    var bt = base.text
+    bt = bt.concat("${k}".to_bytes())
+    out = Cons(str(bt), out)
+    k = k + 1
+  }
+  print("${out} ${show(base)}")
+
+  // Taken, then the variable holds a new value whose field is read.
+  var e = draft("e1")
+  var et = e.text
+  et = et.concat("!".to_bytes())
+  e = draft("e2")
+  print("${str(et)} ${show(e)}")
+
+  // Taken in one branch, read whole in the other.
+  let h = draft("h")
+  let r = if k > 2 {
+    var ht = h.text
+    ht = ht.concat("?".to_bytes())
+    str(ht)
+  } else {
+    show(h)
+  }
+  print(r)
+}
+
+// Memory must not grow with the number of rounds.
+pub fn churn(rounds: Int) -> Int {
+  let shared = draft("shared")
+  var total = 0
+  var i = 0
+  while i < rounds {
+    let own = Outer { inner: draft("own ${i}"), label: "l" }
+    total = total + grown(shared).n + own.label.len()
+    // `own.inner.text` moves out; `own.inner.items` is read after it, and
+    // `own` is dropped with the slot it left empty.
+    var t = own.inner.text
+    t = t.concat(shared.text)
+    total = total + t.len() + own.inner.items.len()
+    i = i + 1
+  }
+  total + show(shared).len()
+}

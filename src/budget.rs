@@ -253,6 +253,7 @@ pub(crate) fn walk(e: &Expr, f: &mut dyn FnMut(&Expr)) {
         | ExprKind::Continue
         | ExprKind::Str(_) => {}
         ExprKind::Ctor(_, args)
+        | ExprKind::List(args)
         | ExprKind::Call(_, args)
         | ExprKind::Spawn(_, args)
         | ExprKind::Template(args)

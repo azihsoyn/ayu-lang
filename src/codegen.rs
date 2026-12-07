@@ -541,19 +541,6 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         imports.import(WAKE_MODULE, WAKE_ALL, EntityType::Function(ty));
         used_builtins.len() as u32 + 1
     });
-    if threaded {
-        imports.import(
-            "env",
-            "memory",
-            EntityType::Memory(MemoryType {
-                minimum: 1,
-                maximum: Some(MAX_SHARED_PAGES),
-                memory64: false,
-                shared: true,
-                page_size_log2: None,
-            }),
-        );
-    }
     let mut import_count =
         used_builtins.len() as u32 + u32::from(spawns) + u32::from(wake_all.is_some());
     let sched = (threaded && options.sched).then(|| {
@@ -1272,9 +1259,25 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let mut name_section = NameSection::new();
     name_section.functions(&names);
 
-    if !threaded {
+    // Enough pages for the static data: a program with many literals has
+    // more than one page of it.
+    let pages = (strings.heap_start as u64).div_ceil(1 << 16).max(1);
+    if threaded {
+        // The last import: the functions' indices count only functions.
+        imports.import(
+            "env",
+            "memory",
+            EntityType::Memory(MemoryType {
+                minimum: pages,
+                maximum: Some(MAX_SHARED_PAGES),
+                memory64: false,
+                shared: true,
+                page_size_log2: None,
+            }),
+        );
+    } else {
         memories.memory(MemoryType {
-            minimum: 1,
+            minimum: pages,
             maximum: None,
             memory64: false,
             shared: false,
@@ -5128,6 +5131,58 @@ impl Ctx<'_> {
                 }
                 s.local_get(self.local(*tmp));
             }
+            TExprKind::List {
+                items,
+                cons,
+                nil,
+                tmp,
+                list,
+                stack,
+            } => {
+                // From `Nil`, each element in a new cell in front:
+                // straight-line code, however long the list. The cells are
+                // allocated by the allocator's function rather than its
+                // inlined fast path, which would make two branches of each.
+                let (t, l) = (self.local(*tmp), self.local(*list));
+                let held = stack.filter(|_| self.vt(items[0].ty).is_some());
+                if stack.is_some() {
+                    for item in items {
+                        self.expr(s, item);
+                    }
+                }
+                s.i32_const(self.strings.nullary[&Some(*nil)] as i32)
+                    .local_set(l);
+                // The last element is on top of the stack.
+                let cells: Box<dyn Iterator<Item = &TExpr>> = match stack {
+                    Some(_) => Box::new(items.iter().rev()),
+                    None => Box::new(items.iter()),
+                };
+                for item in cells {
+                    if let Some(h) = held {
+                        s.local_set(self.local(h));
+                    }
+                    s.i32_const((ENUM_HEADER + 2 * SLOT) as i32)
+                        .call(self.alloc_index)
+                        .local_tee(t)
+                        .i32_const(*cons)
+                        .i32_store(mem(0, 2));
+                    s.local_get(t);
+                    match (stack, held) {
+                        (None, _) => self.expr(s, item),
+                        (Some(_), Some(h)) => {
+                            s.local_get(self.local(h));
+                        }
+                        // The element has no value to store.
+                        (Some(_), None) => {}
+                    }
+                    self.store(s, item.ty, ENUM_HEADER);
+                    s.local_get(t)
+                        .local_get(l)
+                        .i32_store(mem(ENUM_HEADER + SLOT, 2));
+                    s.local_get(t).local_set(l);
+                }
+                s.local_get(l);
+            }
             TExprKind::Load {
                 obj,
                 offset,
@@ -6399,7 +6454,7 @@ fn uses_builtin(e: &TExpr, b: Builtin) -> bool {
         | TExprKind::Num(_, args)
         | TExprKind::ArrayOp(_, args, _)
         | TExprKind::Bench(_, args) => any(args),
-        TExprKind::Alloc { fields, .. } => any(fields),
+        TExprKind::Alloc { fields, .. } | TExprKind::List { items: fields, .. } => any(fields),
         TExprKind::Block(stmts, tail) => {
             any(stmts) || tail.as_ref().is_some_and(|t| uses_builtin(t, b))
         }
@@ -6509,6 +6564,9 @@ impl Strings {
                 TExprKind::Str(t) => texts.push(t.clone()),
                 TExprKind::Alloc { tag, fields, .. } if fields.is_empty() => {
                     tags.insert(*tag);
+                }
+                TExprKind::List { nil, .. } => {
+                    tags.insert(Some(*nil));
                 }
                 TExprKind::ToStr(x) if x.ty == Types::BOOL => {
                     texts.push("true".into());

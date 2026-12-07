@@ -134,7 +134,11 @@ fn far_too_deep_stops_at_the_limit() {
         format!("fn main() -> Int = {}1{}\n", "(".repeat(n), ")".repeat(n)),
         format!("fn main() -> Int = {}1\n", "- ".repeat(n)),
         format!("fn main() -> Int = 1{}\n", " + 1".repeat(n)),
-        format!("fn main() -> Int = [{}].len()\n", vec!["1"; n].join(",")),
+        format!(
+            "fn main() -> Int = {}1{}.len()\n",
+            "[".repeat(n),
+            "]".repeat(n)
+        ),
         format!("fn f(x: {}Int{}) = 0\n", "List[".repeat(n), "]".repeat(n)),
         format!(
             "fn main() -> String = \"{}a{}\"\n",

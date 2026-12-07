@@ -41,9 +41,15 @@ pub const CASES: &[(&str, Make, usize)] = &[
         127,
     ),
     (
-        "a long list",
-        |n| body(&format!("[{}].len()", vec!["x"; n].join(", "))),
-        254,
+        "an operator chain in a long list",
+        |n| {
+            body(&format!(
+                "[{}, x{}].len()",
+                vec!["x"; 1000].join(", "),
+                " + 1".repeat(n)
+            ))
+        },
+        253,
     ),
     (
         "types",

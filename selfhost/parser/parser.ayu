@@ -39,15 +39,16 @@ fn max_effect_vars() -> Int = 7
 fn max_nesting() -> Int = 128
 
 // How deep one expression's tree may grow where the source does not nest:
-// each binary operator, call or field after a value, `|>`, list element and
-// `else if` of a chain is a level of the tree (SPEC §3).
+// each binary operator, call or field after a value, `|>` and
+// `else if` of a chain is a level of the tree (SPEC §3). A list literal is
+// one level, however many elements it has.
 fn max_height() -> Int = 256
 
 fn too_deep() -> String =
   "nested too deeply: more than ${max_nesting()} levels of `(`, `[`, `{`, types or patterns; split it into named parts"
 
 fn too_tall() -> String =
-  "expression nested too deeply: more than ${max_height()} levels, counting each operator, call, list element and `else if` of a chain as one; split it into named parts"
+  "expression nested too deeply: more than ${max_height()} levels, counting each operator, call and `else if` of a chain as one; split it into named parts"
 
 // `c` one level deeper, for a production at `i`; past `max_nesting()` an error.
 fn deeper(c: Cx, i: Int) -> Result[Cx, ParseError] =
@@ -61,6 +62,7 @@ fn deeper(c: Cx, i: Int) -> Result[Cx, ParseError] =
 // arms add no level. A chain checks its height with it (`link`).
 fn height(e: Expr) -> Int = 1 + match e.kind {
   ECtor(_, args) => heights(args),
+  EList(items) => heights(items),
   EStruct(_, fields) => fields.fold(0, fn(h: Int, f: FieldInit) -> Int { h.max(height(f.value)) }),
   EField(x, _) => height(x),
   ECall(_, args) => heights(args),
@@ -2237,15 +2239,9 @@ fn list_lit(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
   let s = span(c, i)
   var j = i + 1
   var items: Array[Expr] = Array.new()
-  // The list is `Cons(a, rest)`: each element is a level, below which the
-  // tallest of them stands at most.
-  var tallest = 0
+  // One level above the tallest element, however many there are.
   while !punct(c, j, "]") {
     let (e, k) = expr(c, j, false)?
-    tallest = tallest.max(height(e))
-    if tallest + items.len() + 1 > max_height() {
-      return fail(span(c, j), too_tall())
-    }
     items = items.push(e)
     j = k
     if punct(c, j, ",") {
@@ -2255,13 +2251,7 @@ fn list_lit(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
     }
   }
   j = expect(c, j, "]", "']'")?
-  var list = ECtor("Nil", Nil)
-  var k = items.len() - 1
-  while k >= 0 {
-    list = ECtor("Cons", [items.at(k), Expr { kind: list, span: s }])
-    k = k - 1
-  }
-  Ok((Expr { kind: list, span: s }, j))
+  Ok((Expr { kind: EList(items.to_list()), span: s }, j))
 }
 
 // `Name { field: value, ... }`, at the `{`.

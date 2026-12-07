@@ -576,6 +576,7 @@ fn dump_expr(e: &Expr) -> String {
         ExprKind::Unit => format!("(unit{a})"),
         ExprKind::Var(x) => format!("(var{a} {x})"),
         ExprKind::Ctor(n, args) => format!("(ctor{a} {n} {})", dump_exprs(args)),
+        ExprKind::List(items) => format!("(list{a} {})", dump_exprs(items)),
         ExprKind::StructLit(n, fields) => {
             let shown = list(fields, |(f, v, s)| {
                 format!("({f}{} {})", at(*s), dump_expr(v))
@@ -1065,6 +1066,15 @@ fn parser_agrees_on_deep_nesting() {
         cases.push(make(*deepest));
         cases.push(make(deepest + 1));
     }
+    // A list literal is one level however long: both parsers take 10,000
+    // elements, and refuse an element too tall among them.
+    let items: Vec<String> = (0..10_000).map(|i| i.to_string()).collect();
+    cases.push(format!("fn f() -> Int = [{}].len()\n", items.join(", ")));
+    cases.push(format!(
+        "fn f(x: Int) -> Int = [{}, x{}].len()\n",
+        items.join(", "),
+        " + 1".repeat(256)
+    ));
     // The Rust parser and `rust_tree` recurse as deep as the source nests:
     // more than a test thread's stack holds in a debug build.
     let diffs = std::thread::Builder::new()

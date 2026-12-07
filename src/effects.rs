@@ -95,6 +95,18 @@ thread_local! {
         Default::default();
 }
 
+/// The declared capabilities as they are on this thread, for
+/// [`set_declared`] on another: the compiler runs on a thread of its own
+/// (`crate::on_compiler_stack`), and its caller names them after.
+pub(crate) fn declared() -> (Vec<String>, std::collections::HashMap<String, usize>) {
+    DECLARED.with(|d| d.borrow().clone())
+}
+
+/// Makes `declared` this thread's declared capabilities.
+pub(crate) fn set_declared(declared: (Vec<String>, std::collections::HashMap<String, usize>)) {
+    DECLARED.with(|d| *d.borrow_mut() = declared);
+}
+
 /// Starts the list of declared capabilities over, for a new program.
 pub fn clear_declared() {
     DECLARED.with(|d| *d.borrow_mut() = Default::default());

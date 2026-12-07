@@ -538,6 +538,7 @@ impl Analysis<'_> {
             // operand writes a local: otherwise, as what is not modelled.
             TExprKind::Call(_, xs)
             | TExprKind::Alloc { fields: xs, .. }
+            | TExprKind::List { items: xs, .. }
             | TExprKind::StrOp(_, xs)
             | TExprKind::ArrayOp(_, xs, _)
             | TExprKind::Num(_, xs)
@@ -599,6 +600,7 @@ impl Analysis<'_> {
             // follows.
             TExprKind::Call(..)
             | TExprKind::Alloc { .. }
+            | TExprKind::List { .. }
             | TExprKind::StrOp(..)
             | TExprKind::ArrayOp(..)
             | TExprKind::Num(..)
@@ -1088,6 +1090,13 @@ fn untracked(f: &TFunc) -> HashSet<u32> {
             | TExprKind::Cancelled(_)
             | TExprKind::DebugOutput
             | TExprKind::Assert { .. } => {}
+            TExprKind::List {
+                tmp, list, stack, ..
+            } => {
+                out.insert(*tmp);
+                out.insert(*list);
+                out.extend(stack);
+            }
             TExprKind::Alloc { tmp, .. }
             | TExprKind::Close { tmp, .. }
             | TExprKind::Spawn { tmp, .. }

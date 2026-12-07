@@ -213,8 +213,8 @@ fn sha256_digest(data: &[u8]) -> [u8; 32] {
     ];
     let block = |s: &mut [u32; 8], b: &[u8]| {
         let mut w = [0u32; 64];
-        for (i, word) in b.chunks_exact(4).enumerate() {
-            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        for (i, word) in b.as_chunks::<4>().0.iter().enumerate() {
+            w[i] = u32::from_be_bytes(*word);
         }
         for i in 16..64 {
             let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -250,7 +250,7 @@ fn sha256_digest(data: &[u8]) -> [u8; 32] {
         }
     };
     let whole = data.len() - data.len() % 64;
-    for b in data[..whole].chunks_exact(64) {
+    for b in data[..whole].as_chunks::<64>().0 {
         block(&mut s, b);
     }
     let mut last = data[whole..].to_vec();
@@ -259,7 +259,7 @@ fn sha256_digest(data: &[u8]) -> [u8; 32] {
         last.push(0);
     }
     last.extend_from_slice(&(data.len() as u64 * 8).to_be_bytes());
-    for b in last.chunks_exact(64) {
+    for b in last.as_chunks::<64>().0 {
         block(&mut s, b);
     }
     let mut out = [0u8; 32];

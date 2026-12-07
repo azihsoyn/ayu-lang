@@ -1087,8 +1087,13 @@ fn real_main() -> Result<()> {
                             debug,
                             hash_seed,
                         };
-                        let r = ayu::replay::Replay::record(&file, &header)
+                        // How much of each file read in pieces it keeps
+                        // (SPEC §12.5, `[record]`).
+                        let max_blob = ayu::replay::max_blob_of(Path::new(input))
+                            .map_err(|e| anyhow::anyhow!(e))?;
+                        let mut r = ayu::replay::Replay::record(&file, &header)
                             .with_context(|| format!("writing {}", file.display()))?;
+                        r.set_max_blob(max_blob);
                         let r = std::sync::Arc::new(r);
                         ayu::replay::Replay::keep_flushed(&r);
                         // A signal that ends the run at once keeps what was recorded.

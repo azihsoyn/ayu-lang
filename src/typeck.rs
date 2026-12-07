@@ -186,6 +186,31 @@ pub enum Builtin {
     FsList,
     /// `fs_take(n)`: the string the last `Fs` call left, of length `n`.
     FsTake,
+    // A file in pieces (SPEC §6.1), beneath the prelude's `fold_chunks`,
+    // `write_chunks`, `file_size` and `read_range`; prelude only, so a
+    // program never holds a file open.
+    /// `fs_stat(path)`: leaves `<size> <version>`; its length, or `-1 -
+    /// length` of an error message.
+    FsStat,
+    /// `fs_chunk(path, from, len, version)`: leaves the bytes from `from`, at
+    /// most `len` and at most the host's chunk; their length, or `-1 -
+    /// length` of an error message.
+    FsChunk,
+    /// `fs_range(path, from, len, version)`: leaves exactly `len` bytes from
+    /// `from`, as `fs_chunk` does.
+    FsRange,
+    /// `fs_take_bytes(n)`: the bytes the last `Fs` call left, `n` of them.
+    FsTakeBytes,
+    /// `fs_create(path)`: a handle to a new file beside `path`, which
+    /// `fs_commit` puts in its place; or `-1 - length` of an error message.
+    /// A failed `fs_append` or `fs_commit` removes the new file, and so does
+    /// the end of the task that made it.
+    FsCreate,
+    /// `fs_append(handle, bytes)`: 0, or `-1 - length` of an error message.
+    FsAppend,
+    /// `fs_commit(handle)`: renames the new file onto its path; 0, or `-1 -
+    /// length` of an error message.
+    FsCommit,
     // `Db`: a driver in the host, which `std/db` is built on. Each returns a
     // handle or a count, or `-1 - length` of an error (JSON) left for
     // `db_take`; a query leaves its rows as JSON.
@@ -237,7 +262,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 55] = [
+    pub const ALL: [Builtin; 62] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -278,6 +303,13 @@ impl Builtin {
         Builtin::FsExists,
         Builtin::FsList,
         Builtin::FsTake,
+        Builtin::FsStat,
+        Builtin::FsChunk,
+        Builtin::FsRange,
+        Builtin::FsTakeBytes,
+        Builtin::FsCreate,
+        Builtin::FsAppend,
+        Builtin::FsCommit,
         Builtin::DbOpen,
         Builtin::DbQuery,
         Builtin::DbExec,
@@ -344,6 +376,13 @@ impl Builtin {
             Builtin::FsWrite => "write",
             Builtin::FsExists => "exists",
             Builtin::FsList => "list",
+            Builtin::FsStat => "stat",
+            Builtin::FsChunk => "chunk",
+            Builtin::FsRange => "range",
+            Builtin::FsTakeBytes => "take_bytes",
+            Builtin::FsCreate => "create",
+            Builtin::FsAppend => "append",
+            Builtin::FsCommit => "commit",
             Builtin::LogWrite => "write",
             Builtin::TraceEnable => "trace_enable",
             Builtin::TraceSample => "trace_sample",
@@ -352,6 +391,21 @@ impl Builtin {
             Builtin::HttpSend => "http_send",
             Builtin::HttpTake => "take",
         }
+    }
+
+    /// Whether the builtin is one of those beneath reading and writing a
+    /// file in pieces, which only the prelude calls.
+    pub fn in_pieces(self) -> bool {
+        matches!(
+            self,
+            Builtin::FsStat
+                | Builtin::FsChunk
+                | Builtin::FsRange
+                | Builtin::FsTakeBytes
+                | Builtin::FsCreate
+                | Builtin::FsAppend
+                | Builtin::FsCommit
+        )
     }
 
     /// Whether the builtin makes a string the host left: `env_take(n)`.
@@ -422,9 +476,11 @@ impl Builtin {
             }
             Builtin::NetError | Builtin::DomValue => (vec![Types::BOOL, Types::BOOL], Types::BOOL),
             // `take(buffer, length)`
-            Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake | Builtin::HttpTake => {
-                (vec![Types::BOOL, Types::BOOL], Types::UNIT)
-            }
+            Builtin::EnvTake
+            | Builtin::FsTake
+            | Builtin::DbTake
+            | Builtin::HttpTake
+            | Builtin::FsTakeBytes => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
             _ => (self.params(), self.ret()),
         }
     }
@@ -457,6 +513,13 @@ impl Builtin {
             Builtin::FsExists => "file_exists",
             Builtin::FsList => "fs_list",
             Builtin::FsTake => "fs_take",
+            Builtin::FsStat => "fs_stat",
+            Builtin::FsChunk => "fs_chunk",
+            Builtin::FsRange => "fs_range",
+            Builtin::FsTakeBytes => "fs_take_bytes",
+            Builtin::FsCreate => "fs_create",
+            Builtin::FsAppend => "fs_append",
+            Builtin::FsCommit => "fs_commit",
             Builtin::DbOpen => "db_open",
             Builtin::DbQuery => "db_query",
             Builtin::DbExec => "db_exec",
@@ -519,6 +582,12 @@ impl Builtin {
             Builtin::TraceFlags | Builtin::TraceRatio => Vec::new(),
             Builtin::HttpSend => vec![Types::BYTES],
             Builtin::HttpTake => vec![Types::INT],
+            Builtin::FsStat | Builtin::FsCreate => vec![Types::STRING],
+            Builtin::FsChunk | Builtin::FsRange => {
+                vec![Types::STRING, Types::INT, Types::INT, Types::STRING]
+            }
+            Builtin::FsTakeBytes | Builtin::FsCommit => vec![Types::INT],
+            Builtin::FsAppend => vec![Types::INT, Types::BYTES],
         }
     }
 
@@ -570,7 +639,13 @@ impl Builtin {
             Builtin::TraceFlags => Types::INT,
             Builtin::TraceRatio => Types::FLOAT,
             Builtin::HttpSend => Types::INT,
-            Builtin::HttpTake => Types::BYTES,
+            Builtin::HttpTake | Builtin::FsTakeBytes => Types::BYTES,
+            Builtin::FsStat
+            | Builtin::FsChunk
+            | Builtin::FsRange
+            | Builtin::FsCreate
+            | Builtin::FsAppend
+            | Builtin::FsCommit => Types::INT,
         }
     }
 
@@ -600,7 +675,14 @@ impl Builtin {
             | Builtin::FsWrite
             | Builtin::FsExists
             | Builtin::FsList
-            | Builtin::FsTake => Effect::Fs,
+            | Builtin::FsTake
+            | Builtin::FsStat
+            | Builtin::FsChunk
+            | Builtin::FsRange
+            | Builtin::FsTakeBytes
+            | Builtin::FsCreate
+            | Builtin::FsAppend
+            | Builtin::FsCommit => Effect::Fs,
             Builtin::DbOpen
             | Builtin::DbQuery
             | Builtin::DbExec
@@ -6991,6 +7073,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(
                             span,
                             "'log_write' is the prelude's; log with log_info(t\"...\") (or log_debug, log_warn, log_error)",
+                        );
+                    }
+                    if b.in_pieces() && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            format!(
+                                "'{}' is the prelude's: the host opens and closes the file; call fold_chunks, fold_range, write_chunks, file_size or read_range",
+                                b.source_name()
+                            ),
                         );
                     }
                     if b.effect() == Effect::Log && b != Builtin::LogWrite && !self.decl.prelude {

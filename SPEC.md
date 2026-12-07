@@ -1473,7 +1473,90 @@ Rules:
     `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
     `read_dir(path) -> Result[List[String], String]`: the names in a directory, files and
     directories alike, sorted by their bytes (what a compiler written in Ayu needs to read
-    a package).
+    a package). And a file of any size in pieces, below.
+  - **Files in pieces**: files of hundreds of megabytes (a CSV import or export), read and
+    written without holding them whole. The host opens and closes the file; the program
+    writes only what to do with each piece, so nothing can be left open, and the language
+    needs nothing new. They are prelude functions, like `read_file` (there is no `std/fs`):
+
+    ```ayu run
+    fn newlines(chunk: Bytes) -> Int = chunk.fold(0, fn(n: Int, b: Int) -> Int { if b == 10 { n + 1 } else { n } })
+
+    fn lines(path: String) -> Result[Int, String] with Fs {
+      fold_chunks(path, 0, fn(n: Int, chunk: Bytes) -> Step[Int] { Continue(n + newlines(chunk)) })
+    }
+
+    fn header(path: String) -> Result[String, String] with Fs {
+      let first = fold_chunks(path, "", fn(s: String, chunk: Bytes) -> Step[String] {
+        Stop(chunk.decode_utf8().unwrap_or("?"))
+      })?
+      Ok(first.split("\n").get(0).unwrap_or(""))
+    }
+
+    pub fn main() with Stdio, Fs, Env {
+      let path = "${env_var("TMPDIR").unwrap_or("/tmp")}/ayu-spec-rows.csv"
+      let written = write_chunks(path, 0, fn(i: Int) -> Option[(Bytes, Int)] {
+        if i < 3 { Some(("row,${i}\n".to_bytes(), i + 1)) } else { None }
+      })
+      print("${written.is_ok()}")
+      print("${lines(path).unwrap_or(-1)} lines")
+      print(header(path).unwrap_or("none"))
+    }
+    ```
+
+    ```output
+    true
+    3 lines
+    row,0
+    ```
+
+    - **Reading is a fold.** `fold_chunks(path, init, f)`, with `f: fn(S, Bytes) ->
+      Step[S]`: the host reads the file in chunks of 64 KiB, in order, and calls `f` with
+      the state so far and the chunk; `f` returns `Continue(state)` or `Stop(state)`
+      (`pub enum Step[S]` in the prelude), and the call returns the last state, in a
+      `Result[S, String]`. A chunk may end anywhere, inside a UTF-8 character or a CSV
+      field: a reader that needs whole units keeps the incomplete end in its state.
+      `fold_range(path, init, f, from: n, len: m)` folds over the `m` bytes from `n`
+      (`requires 0 <= from && 0 <= len`); a range past the end is an error, not cut short.
+      There are two functions because a call passes every parameter (§6, no defaults).
+    - **Writing is an unfold.** `write_chunks(path, init, next)`, with `next: fn(S) ->
+      Option[(Bytes, S)]`: the host calls `next` with its state until it returns `None`,
+      writing each `Some((chunk, next_state))`. The file appears whole or not at all: the
+      host writes a new file beside it (`.<name>.<pid>-<n>.ayu-new`, with the old file's
+      permissions) and renames it onto the path at the end, after writing it out to the
+      disk. An error, a trap in `next`, or a cancellation leaves the old file, and the new
+      one is removed: by the host on an error or a cancellation, and when the task ends on
+      a trap.
+    - **Random access without a handle.** `file_size(path) -> Result[(Int, FileVersion),
+      String]` gives the length and a `FileVersion` (an opaque value: the length, the
+      modification time, and the device and inode on Unix); `read_range(path, from, len,
+      version: v) -> Result[Bytes, String]` (`requires 0 <= from && 0 <= len`) reads
+      that range, and fails if the file is no longer that version (`data.csv: the file
+      changed: it is no longer the version it was when its size was read`), or if the
+      range is past its end (`data.csv: bytes 8 to 12 are past its end, at 10`). That
+      reads formats with an index at the end (ZIP, Parquet) without holding the file, and
+      without reading a file that changed under it. A fold takes the version as it starts
+      and holds every chunk to it, so it never mixes two versions of a file.
+    - **How the host does it.** Beneath them are builtins only the prelude may call
+      (`'fs_chunk' is the prelude's: the host opens and closes the file; call
+      fold_chunks, ...`): `fs_stat` (the size and version), `fs_chunk` and `fs_range`
+      (one piece: open, check the version, read, close, in one call), `fs_take_bytes`,
+      and `fs_create`, `fs_append` and `fs_commit` (the new file, by a handle the host
+      keeps for the task that made it). The loop that calls `f` is the prelude's, in
+      Ayu, so the host never calls into the program. So no file is open between two
+      calls: a `Stop`, an error, a trap in `f` or a cancellation leaves nothing open,
+      whenever it comes. The new file of a write is removed by the call that fails, and
+      by the host when the task that made it ends (a trap included), or on a second
+      signal.
+    - **Cancellation and deadlines** are checked between chunks: in a cancelled task, or
+      one past its school's deadline (§8.2), the next chunk is `Err("cancelled")`, and a
+      write's new file is removed. A deadline covers the whole fold, not one chunk. Each
+      read and write runs on greent's blocking pool (§8.4), as every host call that may
+      wait does, and on the task's own thread under `AYU_RUNTIME=threads`.
+    - **Capabilities**: all of them need `Fs`. A fold is one call in `ayu caps`.
+    - **Record and replay** (§12.8): each piece read is kept beside the recording by its
+      content, up to `[record] max_blob` (§12.5) of each file; a write is kept by its hash.
+    - See §16, "Data in pieces", for what is still to come: HTTP bodies, and handles.
   - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
     `env_var(name) -> Option[String]`, and `env_vars() -> List[(String, String)]`: every
     variable, sorted by name (one that is not UTF-8 text is left out).
@@ -1598,8 +1681,9 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 accept arg_count assert assert_eq cancelled chan close db_begin db_close db_commit db_exec
 db_open db_query db_rollback db_take dom_attr dom_close dom_commit dom_on dom_open
 dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file_exists
-fs_list fs_read fs_take fs_write hash_seed http_send http_take is_open listen listen_on
-log_write monotonic_ns now_ms port print random_bits read read_bytes set_deadline sleep_ms
+fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
+fs_take_bytes fs_write hash_seed http_send http_take is_open listen listen_on log_write
+monotonic_ns now_ms port print random_bits read read_bytes set_deadline sleep_ms
 trace_enable trace_flags trace_ratio trace_sample write write_bytes
 ```
 
@@ -4167,6 +4251,18 @@ n_plus_one = "allow"
     admin server of §12.9, the export of a trace to `OTEL_EXPORTER_OTLP_ENDPOINT`).
     The HTTP client has no proxy setting, so there is no other way out to check. Plugins
     (§10.7) keep their own grants. *(later)* The rest of §16, "Where the network goes".
+- `[record]` sets what `ayu run --record` keeps (§12.8). `max_blob` is how many bytes of
+  each file read in pieces (§6.1) a recording keeps beside it; past them a piece is kept
+  by its hash and length only, and a replay that reaches it asks for the bytes. A size in
+  bytes, or a string with `B`, `KiB`, `MiB` or `GiB`; `0` keeps only hashes, and
+  `"none"` keeps everything. Without it, 16 MiB. A mistake fails `ayu run --record`, with
+  its line.
+
+  ```toml
+  [record]
+  max_blob = "64MiB"
+  ```
+
 - *(later)* `[extensions]`, the toolchain's extensions (§12.4), each with its path and its
   grant:
 
@@ -4567,6 +4663,37 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
 - `Clock`, `Random`, `Env` and `Fs` are recorded the same way. A replay reads no clock,
   file or variable and writes no file, so a recording of a run that read files replays
   on a machine without them.
+- **Files read in pieces** (§6.1, `fold_chunks`, `fold_range` and `read_range`) are kept
+  beside the recording, not in it: each piece read is a file named by its SHA-256 in a
+  directory named after the recording (`run.ayurec`'s in `run.blobs/`), so data read
+  twice, by two folds or in two places of a file, is kept once. The call's line says
+  `@<sha256>:<length>` where its bytes would be. Past `[record] max_blob` (§12.5; 16 MiB
+  of each file by default, so that a recording kept all the time does not fill a disk;
+  `0` keeps only hashes, `"none"` everything), a piece is recorded by its hash and length
+  only (`#<sha256>:<length>`). A replay that reaches a piece looks for it in that
+  directory, checks its hash, and never reads anything else in its place: without it,
+  it stops and names the call, the size and the hash, and where to put the bytes:
+
+  ```text
+  the replay stopped: fs.chunk("data.csv", 4, 10) in task 0 (fs.chunk#2) read 4 bytes,
+  sha256 3f2a…, which the recording keeps only by its hash ([record] max_blob in
+  ayu.toml): put those bytes in run.blobs/3f2a… and replay again
+  ```
+
+  It says `which the recording kept beside it, but run.blobs/3f2a… is missing` for a
+  piece that was kept and is lost, and `holds other bytes` for a file whose hash is not
+  that one. `fs.stat` (`file_size`, and the start of a fold) is recorded as other
+  answers are, the version with it, so a replay holds the pieces to the recorded
+  version without reading the file.
+- **What a run writes in pieces** (`write_chunks`) is recorded as hashes and lengths
+  (`fs.append(1)` wrote `sha256 9b1c… (6 bytes)`), not as the bytes: a replay compares
+  what the program writes against them, and a write of other bytes is a divergence, as
+  any other (`thread 0 wrote sha256 … (6 bytes) with fs.append(1), but the recording has
+  sha256 … (5 bytes)`). A counterfactual replay reports it and goes on, as for
+  `fs.write`.
+- A recording without pieces is written as before, and a recording from before them
+  replays as it did. An `ayu` from before them stops at a piece's line (`bad bytes`)
+  rather than read something else in its place.
 - So are `set_tracing`, `set_trace_sampling` and `tracing` (§12.7): a replay checks that
   the program set the same, applies it to its own trace (so `ayu replay --trace` turns
   tracing off where the recorded run did), and answers `tracing()` with what it answered
@@ -7395,7 +7522,8 @@ shows what makes the language different. The features are then deepened afterwar
    - remaining: the rest of `String`
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,
-   `Env`, `Clock` and `Random` offer, recorded for replay (done). Capability
+   `Env`, `Clock` and `Random` offer, recorded for replay (done). Files read and written
+   in pieces, their pieces kept beside a recording (done, §6.1). Capability
    polymorphism, capability variables `[e]` (done, §5). Later: `restrict` (§6.1), and
    capability variables inside other types.
 3. **Contracts and holes.**
@@ -7522,52 +7650,21 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   used once (a bound).
 - **Typestate**, with phantom type parameters and linear types (`Conn[Open]`,
   `Conn[Closed]`): no new syntax.
-- **Data in pieces** *(planned)*: files and HTTP bodies of hundreds of megabytes, read and
-  written without holding them whole (CSV import and export first). The host opens and
-  closes; the program writes only what to do with each piece, so nothing can be left
-  open, and the language needs nothing new.
-  - **Reading is a fold.** The host reads chunks of `Bytes` in order and calls the
-    function with the state so far and the chunk; the function returns `Continue(state)`
-    or `Stop(state)`, and the call returns the last state:
-
-    ```ayu later
-    let lines = fs.fold_chunks(path, 0, fn(n: Int, chunk: Bytes) -> Step[Int] {
-      Continue(n + count_newlines(chunk))
-    })?
-    ```
-
-    `from:` and `len:` limit it to a range of the file. The chunk size is the host's
-    (64 KiB), and a chunk may end anywhere, inside a UTF-8 character or a CSV field: a
-    reader that needs whole units keeps the incomplete end in its state.
-  - **Writing is an unfold.** The host calls the function with its state until it
-    returns `None`, writing each `Some((chunk, next_state))`:
-    `fs.write_chunks(path, rows, fn(rest) -> Option[(Bytes, List[Row])] { ... })`.
-    The file appears whole or not at all: the host writes beside it and renames at the
-    end, so an error or a cancellation leaves the old file.
-  - **Random access without a handle.** `fs.size(path)` gives the length and a
-    `FileVersion` (modification time and identity); `fs.read_range(path, from, len,
-    version:)` reads that range, and fails if the file is no longer that version. That
-    reads formats with an index at the end (ZIP, Parquet) without holding the file, and
-    without reading a file that changed under it.
+- **Data in pieces** *(planned)* for HTTP bodies. Files are built (§6.1, "Files in
+  pieces": `fold_chunks`, `fold_range`, `write_chunks`, `file_size` and
+  `read_range`, with their recording in §12.8 and `[record] max_blob` in §12.5); bodies
+  of hundreds of megabytes get the same shapes, so that nothing is held whole and the
+  host opens and closes:
   - **HTTP, the same shapes.** A handler folds over the request body
     (`req.fold_body(limit:, init, f)`), with a limit the route gives instead of today's 1
     MiB for every body; a response can be an unfold (`Response.stream(state, next)`),
     sent with chunked transfer encoding by std/http. The client gets the same pair, and
     `Range` requests for random access.
-  - **Cancellation and deadlines** are checked between chunks, and each read or write
-    runs on greent's blocking pool, as every host call does. A deadline covers the whole
-    fold, not one chunk.
-  - **Capabilities and limits**: files under `Fs` (and `[fs]` when it exists), bodies
-    under the `Net` call they belong to. A fold is one call in `ayu caps`.
-  - **Record and replay.** The pieces a run read are stored beside the recording, one
-    file per content hash, so data read twice is kept once. Past a size the project sets
-    for each file or body (`[record] max_blob` in `ayu.toml`, 16 MiB by default, so a
-    recording kept all the time does not fill a disk; `0` keeps only hashes, and no limit
-    keeps everything), only the hash and the length are kept, and a replay that
-    reaches such a piece stops and names it (`the body of POST /import, 412 MB, sha256
-    3f2a...: put it in <dir>`), never reads something else in its place. What a run
-    writes is recorded as hashes: a replay compares what the new code writes against
-    them.
+  - **Capabilities and limits**: bodies under the `Net` call they belong to; files under
+    `[fs]` too when it exists.
+  - **Record and replay**: a body's pieces kept beside the recording as a file's are, under
+    the same `max_blob`, and a replay that needs one stops and names it (`the body of
+    POST /import, 412 MB, sha256 3f2a...: put it in <dir>`).
   - **Handles are for dialogues**, and come with the database drivers written in Ayu
     (§13.6, "Drivers"): a socket that sends and receives in turn is a linear handle
     (`Conn`), once a linear value may be replaced inside a loop (`conn = conn.write(q)?`)

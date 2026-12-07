@@ -154,6 +154,218 @@ impl Asked {
             ..self
         }
     }
+
+    /// The same, for a write of a piece of a file (`write_chunks`), kept by
+    /// its hash and length: `sha256 3f2a... (65536 bytes)`.
+    pub fn wrote_hash(self, bytes: &[u8]) -> Asked {
+        Asked {
+            payload: Some(format!("sha256 {} ({} bytes)", sha256(bytes), bytes.len())),
+            ..self
+        }
+    }
+}
+
+/// The SHA-256 of `bytes`, in hex.
+pub fn sha256(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Whether the answers of the calls named `call` are pieces of a file
+/// (`fold_chunks`, `read_range`), which a recording keeps beside it, one
+/// file per content hash, rather than in its lines.
+fn is_piece(call: &str) -> bool {
+    matches!(call, "fs.chunk" | "fs.range")
+}
+
+/// Where the pieces of the recording at `path` are kept: `run.ayurec`'s in
+/// `run.blobs/`, one file per SHA-256, named by it.
+pub fn blob_dir(path: &Path) -> std::path::PathBuf {
+    path.with_extension("blobs")
+}
+
+/// How many bytes of each file a recording keeps by default
+/// (`[record] max_blob` in `ayu.toml`, SPEC §12.5): 16 MiB.
+pub const MAX_BLOB: u64 = 16 << 20;
+
+/// A piece of a file, as a recording's line names it: kept beside the
+/// recording, or only by its hash and length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PieceRef {
+    pub sha256: String,
+    pub len: usize,
+    /// Kept beside the recording; else past `[record] max_blob`.
+    pub kept: bool,
+}
+
+/// The pieces a recording keeps: where, and how much of each file.
+struct Blobs {
+    dir: std::path::PathBuf,
+    /// The bytes of one file kept at most; `None` for no limit.
+    max: Option<u64>,
+    /// The bytes kept of each file so far, by the file as the call names it.
+    kept: HashMap<String, u64>,
+}
+
+impl Blobs {
+    fn new(recording: &Path) -> Blobs {
+        Blobs {
+            dir: blob_dir(recording),
+            max: Some(MAX_BLOB),
+            kept: HashMap::new(),
+        }
+    }
+
+    /// Keeps `bytes`, a piece of the file the call (asked `asked`) names,
+    /// if the pieces of that file kept so far leave room: its reference.
+    fn keep(&mut self, asked: &Asked, bytes: &[u8]) -> PieceRef {
+        let sha = sha256(bytes);
+        let file = asked
+            .args
+            .split(", ")
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let so_far = self.kept.get(&file).copied().unwrap_or(0);
+        let room = self
+            .max
+            .is_none_or(|max| so_far + bytes.len() as u64 <= max);
+        let kept = room && self.write(&sha, bytes);
+        if kept {
+            self.kept.insert(file, so_far + bytes.len() as u64);
+        }
+        PieceRef {
+            sha256: sha,
+            len: bytes.len(),
+            kept,
+        }
+    }
+
+    /// Writes the blob `sha` (once: data read twice is kept once).
+    fn write(&self, sha: &str, bytes: &[u8]) -> bool {
+        let path = self.dir.join(sha);
+        if path.exists() {
+            return true;
+        }
+        let part = self.dir.join(format!(".{sha}.{}", std::process::id()));
+        std::fs::create_dir_all(&self.dir).is_ok()
+            && std::fs::write(&part, bytes).is_ok()
+            && std::fs::rename(&part, &path).is_ok()
+    }
+}
+
+/// The piece `p` that `call` read, from the blobs beside the recording, or
+/// why the replay cannot go on: it never reads anything else in its place.
+fn piece_bytes(dir: &Path, p: &PieceRef, call: &Call) -> Result<Vec<u8>, String> {
+    let path = dir.join(&p.sha256);
+    let what = format!(
+        "{} in task {} ({}#{}) read {} bytes, sha256 {}",
+        call.shown(),
+        call.thread,
+        call.name,
+        call.nth,
+        p.len,
+        p.sha256
+    );
+    match std::fs::read(&path) {
+        Ok(bytes) if sha256(&bytes) == p.sha256 => Ok(bytes),
+        Ok(bytes) => Err(format!(
+            "the replay stopped: {what}, but {} holds other bytes (sha256 {}): put those bytes there and replay again",
+            path.display(),
+            sha256(&bytes)
+        )),
+        Err(_) if p.kept => Err(format!(
+            "the replay stopped: {what}, which the recording kept beside it, but {} is missing: put those bytes there and replay again",
+            path.display()
+        )),
+        Err(_) => Err(format!(
+            "the replay stopped: {what}, which the recording keeps only by its hash ([record] max_blob in ayu.toml): put those bytes in {} and replay again",
+            path.display()
+        )),
+    }
+}
+
+/// The `[record] max_blob` of an `ayu.toml` (SPEC §12.5): how many bytes of
+/// each file a recording keeps, `None` for no limit; [`MAX_BLOB`] without
+/// one.
+pub fn read_max_blob(toml: &str) -> Result<Option<u64>, String> {
+    let mut section = String::new();
+    let mut max = Some(MAX_BLOB);
+    for (n, line) in toml.lines().enumerate() {
+        let line = crate::module::strip_comment(line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') {
+            section = line
+                .trim_matches(|c| c == '[' || c == ']')
+                .trim()
+                .to_string();
+            continue;
+        }
+        if section != "record" {
+            continue;
+        }
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        if key.trim() != "max_blob" {
+            return Err(format!(
+                "line {}: [record] has max_blob, not {:?}",
+                n + 1,
+                key.trim()
+            ));
+        }
+        max = size(value.trim()).ok_or_else(|| {
+            format!(
+                "line {}: max_blob is a size in bytes (16777216, \"64MiB\", \"512KiB\"), 0 to keep only hashes, or \"none\" for no limit; not {}",
+                n + 1,
+                value.trim()
+            )
+        })?;
+    }
+    Ok(max)
+}
+
+/// A size as `max_blob` gives it: a number of bytes, or a string of one
+/// with `B`, `KiB`, `MiB` or `GiB` (`"64MiB"`, `"64 MiB"`), or `"none"`.
+fn size(value: &str) -> Option<Option<u64>> {
+    if let Ok(n) = value.parse::<u64>() {
+        return Some(Some(n));
+    }
+    let text = value.strip_prefix('"')?.strip_suffix('"')?.trim();
+    if text == "none" {
+        return Some(None);
+    }
+    let digits = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (n, unit) = text.split_at(digits);
+    let n: u64 = n.parse().ok()?;
+    let unit = match unit.trim() {
+        "" | "B" => 1,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        _ => return None,
+    };
+    n.checked_mul(unit).map(Some)
+}
+
+/// The `[record] max_blob` of the project `program` (a file or a
+/// directory) belongs to.
+pub fn max_blob_of(program: &Path) -> Result<Option<u64>, String> {
+    let dir = if program.is_dir() {
+        program
+    } else {
+        program.parent().unwrap_or(Path::new(""))
+    };
+    let root = crate::package::project_root(dir);
+    match std::fs::read_to_string(root.join("ayu.toml")) {
+        Ok(toml) => read_max_blob(&toml).map_err(|e| format!("ayu.toml: [record]: {e}")),
+        Err(_) => Ok(Some(MAX_BLOB)),
+    }
 }
 
 /// `bytes` as a quoted string: cut after [`SHOWN`] bytes, with the length
@@ -213,6 +425,9 @@ pub struct Call {
     /// among those of its thread.
     pub nth: usize,
     pub nth_in_thread: usize,
+    /// The piece of a file it read, kept beside the recording: its outcome's
+    /// bytes are read from there when the replay reaches it.
+    pub piece: Option<PieceRef>,
 }
 
 impl Call {
@@ -308,6 +523,8 @@ struct Out {
     chans: HashMap<u32, String>,
     /// The variables whose values are left out (`AYU_RECORD_REDACT`).
     redact: Vec<String>,
+    /// The pieces of files read, kept beside the recording.
+    blobs: Blobs,
 }
 
 impl Out {
@@ -332,6 +549,7 @@ impl Out {
             file,
             chans: HashMap::new(),
             redact: redacted_names(),
+            blobs: Blobs::new(path),
         })
     }
 
@@ -387,9 +605,23 @@ impl Out {
         } else {
             o
         };
+        // A piece of a file is kept beside the recording, by its hash:
+        // `@<sha256>:<length>`, or `#<sha256>:<length>` when only the hash
+        // is kept (past `[record] max_blob`).
+        let piece = (is_piece(call) && o.error.is_none() && o.ret >= 0 && !o.bytes.is_empty())
+            .then(|| self.blobs.keep(asked, &o.bytes));
         let file = &mut self.file;
         let _ = write!(file, "N {thread} {call} {} ", o.ret);
-        let _ = write_hex(file, &o.bytes);
+        let _ = match &piece {
+            Some(p) => write!(
+                file,
+                "{}{}:{}",
+                if p.kept { '@' } else { '#' },
+                p.sha256,
+                p.len
+            ),
+            None => write_hex(file, &o.bytes),
+        };
         let _ = file.write_all(b" ");
         let _ = match &o.error {
             Some(e) => write_hex(file, e.as_bytes()),
@@ -419,6 +651,8 @@ struct Playback {
     decides: bool,
     /// Set for a counterfactual replay.
     cf: Option<Box<Counterfactual>>,
+    /// Where the pieces of files the recording read are kept.
+    blobs: std::path::PathBuf,
 }
 
 /// A counterfactual replay: the answers changed, what it saw, and the
@@ -454,6 +688,15 @@ enum Turn {
 }
 
 impl Replay {
+    /// How many bytes of each file a recording keeps beside it (`[record]
+    /// max_blob`): past them, a piece is kept by its hash and length only.
+    /// `None` keeps everything.
+    pub fn set_max_blob(&mut self, max: Option<u64>) {
+        if let Mode::Record(out) = &mut self.mode {
+            out.get_mut().unwrap().blobs.max = max;
+        }
+    }
+
     /// Starts recording to `path`.
     pub fn record(path: &Path, header: &Header) -> std::io::Result<Replay> {
         Ok(Replay {
@@ -572,7 +815,23 @@ impl Replay {
                     let thread = field()?.to_string();
                     let call = field()?.to_string();
                     let ret = field()?.parse().map_err(|_| bad(n, "bad result"))?;
-                    let bytes = unhex(field()?).ok_or_else(|| bad(n, "bad bytes"))?;
+                    let (bytes, piece) = match field()? {
+                        b if b.starts_with(['@', '#']) => {
+                            let (sha, len) =
+                                b[1..].split_once(':').ok_or_else(|| bad(n, "bad bytes"))?;
+                            let len = len.parse().map_err(|_| bad(n, "bad bytes"))?;
+                            if sha.len() != 64 || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
+                                return Err(bad(n, "bad bytes"));
+                            }
+                            let piece = PieceRef {
+                                sha256: sha.to_string(),
+                                len,
+                                kept: b.starts_with('@'),
+                            };
+                            (Vec::new(), Some(piece))
+                        }
+                        b => (unhex(b).ok_or_else(|| bad(n, "bad bytes"))?, None),
+                    };
                     let error = match field()? {
                         "-" => None,
                         e => Some(
@@ -601,6 +860,7 @@ impl Replay {
                         asked,
                         nth: *nth,
                         nth_in_thread: *nth_in_thread,
+                        piece,
                     };
                     seq += 1;
                     script.calls.entry(thread).or_default().push_back(c);
@@ -635,6 +895,7 @@ impl Replay {
                 complete,
                 decides,
                 cf: None,
+                blobs: blob_dir(path),
             }),
             chans: Mutex::default(),
             events: AtomicU64::new(0),
@@ -1001,6 +1262,16 @@ impl Replay {
             .as_ref()
             .is_some_and(|r| r.args != asked.args);
         let mut outcome = recorded.outcome.clone();
+        let changed =
+            p.cf.as_ref()
+                .is_some_and(|cf| cf.changes.contains_key(&recorded.seq));
+        if let Some(piece) = &recorded.piece
+            && recorded.name == call
+            && !other_args
+            && !changed
+        {
+            outcome.bytes = piece_bytes(&p.blobs, piece, &recorded)?;
+        }
         if recorded.name != call || other_args {
             let Some(cf) = &p.cf else {
                 return Err(format!(
@@ -1321,6 +1592,37 @@ mod tests {
         assert!(p.cancelled("0.1", -1, WAIT));
         assert_eq!(p.left(), 0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn max_blob_reads_sizes() {
+        let max = |v: &str| {
+            read_max_blob(&format!(
+                "[package]\nname = \"p\"\n[record]\nmax_blob = {v}\n"
+            ))
+        };
+        assert_eq!(
+            read_max_blob("[package]\nname = \"p\"\n"),
+            Ok(Some(MAX_BLOB))
+        );
+        assert_eq!(max("0"), Ok(Some(0)));
+        assert_eq!(max("1048576"), Ok(Some(1 << 20)));
+        assert_eq!(max("\"64MiB\""), Ok(Some(64 << 20)));
+        assert_eq!(max("\"512 KiB\""), Ok(Some(512 << 10)));
+        assert_eq!(max("\"2GiB\"  # a comment"), Ok(Some(2 << 30)));
+        assert_eq!(max("\"100B\""), Ok(Some(100)));
+        assert_eq!(max("\"none\""), Ok(None));
+        for bad in ["\"64MB\"", "none", "-1", "\"\"", "\"lots\""] {
+            assert!(
+                max(bad).unwrap_err().contains("max_blob is a size"),
+                "{bad}"
+            );
+        }
+        assert!(
+            read_max_blob("[record]\nmax_size = 1\n")
+                .unwrap_err()
+                .contains("has max_blob, not \"max_size\"")
+        );
     }
 
     #[test]

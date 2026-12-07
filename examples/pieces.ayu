@@ -1,0 +1,72 @@
+// Files in pieces (SPEC §6.1): a file of any size is read with a fold and
+// written with an unfold, a chunk at a time, and never held whole. The host
+// opens and closes the file, so nothing is left open, whatever happens.
+//
+//   ayu run examples/pieces.ayu
+//
+// It writes a file of numbered rows, counts its lines with `fold_chunks`,
+// copies it with `write_chunks` and `read_range`, and reads the copy's last
+// row.
+
+// The newlines in a chunk. A chunk may end anywhere, inside a line or a
+// UTF-8 character: counting bytes needs nothing carried over.
+fn newlines(chunk: Bytes) -> Int = chunk.fold(0, fn(n: Int, b: Int) -> Int { if b == 10 { n + 1 } else { n } })
+
+fn count_lines(path: String) -> Result[Int, String] with Fs {
+  fold_chunks(path, 0, fn(n: Int, chunk: Bytes) -> Step[Int] { Continue(n + newlines(chunk)) })
+}
+
+// Writes `rows` rows, one chunk each: the state is the next row's number.
+fn write_rows(path: String, rows: Int) -> Result[(), String] with Fs {
+  write_chunks(path, 1, fn(i: Int) -> Option[(Bytes, Int)] {
+    if i <= rows { Some(("row ${i}: ${i * i}\n".to_bytes(), i + 1)) } else { None }
+  })
+}
+
+// Copies `from` to `to` 1000 bytes at a time. Each read is of the version
+// the copy started with: were `from` to change meanwhile, the copy would
+// stop with an error rather than mix two versions, and leave `to` as it was.
+fn copy(from: String, to: String) -> Result[(), String] with Fs {
+  let (size, version) = file_size(from)?
+  write_chunks(to, 0, fn(at: Int) -> Option[(Bytes, Int)] {
+    let n = if size - at < 1000 { size - at } else { 1000 }
+    if n <= 0 {
+      None
+    } else {
+      match read_range(from, at, n, version: version) {
+        Ok(bytes) => Some((bytes, at + n)),
+        Err(_) => None,
+      }
+    }
+  })
+}
+
+// The bytes after the last newline but one: the last row, read from the end
+// without reading the rest.
+fn last_row(path: String) -> Result[String, String] with Fs {
+  let (size, version) = file_size(path)?
+  let from = if size > 40 { size - 40 } else { 0 }
+  let tail = read_range(path, from, size - from, version: version)?
+  let text = tail.decode_utf8().unwrap_or("")
+  match text.trim().split("\n").reverse() {
+    Cons(last, _) => Ok(last),
+    Nil => Err("${path} is empty"),
+  }
+}
+
+fn demo(dir: String) -> Result[(), String] with Stdio, Fs {
+  let rows = "${dir}/ayu-pieces-rows.txt"
+  let copied = "${dir}/ayu-pieces-copy.txt"
+  write_rows(rows, 5000)?
+  print("${count_lines(rows)?} lines")
+  copy(rows, copied)?
+  print("the copy ends with ${last_row(copied)?}")
+  Ok(())
+}
+
+pub fn main() with Stdio, Fs, Env {
+  match demo(env_var("TMPDIR").unwrap_or("/tmp")) {
+    Ok(_) => print("done"),
+    Err(e) => eprint(e),
+  }
+}

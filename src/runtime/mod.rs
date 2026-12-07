@@ -963,6 +963,7 @@ impl Runner {
         let result = func.call(&mut store, &inputs, &mut outputs);
         // The main task has ended: a transaction it left open rolls back.
         crate::db::end_task(store.data().task.0);
+        fs::end_task(store.data().task.0);
         if ready {
             ready::unregister();
         }

@@ -249,3 +249,14 @@ spec = "4"
 id = "hash-map"
 status = "implemented"
 spec = "4"
+
+[[feature]]
+id = "files-in-pieces"
+status = "implemented"
+spec = "6.1"
+
+[[feature]]
+id = "http-bodies-in-pieces"
+status = "planned"
+spec = "16"
+readme = "bodies in pieces"

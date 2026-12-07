@@ -947,6 +947,122 @@ fn read_dir(path: String) -> Result[List[String], String] with Fs {
   }
 }
 
+// ---------------------------------------------------------- files in pieces
+//
+// A file of any size, read and written a piece at a time (SPEC §6.1). The
+// host opens and closes the file within each call beneath these, so the
+// program never holds one open: a `Stop`, an error, a trap or a
+// cancellation leaves nothing open.
+
+// What the function of a fold says after each piece: go on with the state,
+// or stop with it.
+pub enum Step[S] {
+  Continue(S),
+  Stop(S),
+}
+
+// Which contents of a file: its size, its modification time and its
+// identity (device and inode), as `file_size` saw them. A fold and
+// `read_range` refuse a file that is no longer that version.
+pub opaque struct FileVersion derives Eq { stamp: String }
+
+// The size of the file at `path`, in bytes, and its version.
+fn file_size(path: String) -> Result[(Int, FileVersion), String] with Fs {
+  let n = fs_stat(path)
+  if n < 0 {
+    return Err(fs_take(-1 - n))
+  }
+  // `<size> <rest of the stamp>`
+  let stamp = fs_take(n)
+  match stamp.split(" ") {
+    Cons(size, _) => match size.to_int() {
+      Some(s) => Ok((s, FileVersion { stamp: stamp })),
+      None => Err("${path}: the host gave no size"),
+    },
+    Nil => Err("${path}: the host gave no size"),
+  }
+}
+
+// Folds `f` over the file at `path`: the host reads it in chunks of 64 KiB
+// and calls `f` with the state so far and each chunk, until the end or a
+// `Stop`, and gives the last state. A chunk may end anywhere, inside a
+// UTF-8 character too. The file changing under the fold, and the task
+// being cancelled or past its deadline (both checked between chunks), are
+// errors.
+fn fold_chunks[S, e](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e) -> Result[S, String] with Fs, e {
+  let (size, version) = file_size(path)?
+  fold_pieces(path, version.stamp, 0, size, init, f)
+}
+
+// `fold_chunks` over the `len` bytes from `from`, which must be in the file.
+fn fold_range[S, e](path: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, from: Int, len: Int) -> Result[S, String] with Fs, e
+  requires 0 <= from && 0 <= len
+{
+  let (size, version) = file_size(path)?
+  if from + len > size {
+    return Err("${path}: bytes ${from} to ${from + len} are past its end, at ${size}")
+  }
+  fold_pieces(path, version.stamp, from, from + len, init, f)
+}
+
+fn fold_pieces[S, e](path: String, stamp: String, from: Int, end: Int, init: S, f: fn(S, Bytes) -> Step[S] with e) -> Result[S, String] with Fs, e {
+  var state = init
+  var at = from
+  var going = true
+  while going && at < end {
+    let n = fs_chunk(path, at, end - at, stamp)
+    if n <= 0 {
+      return Err(if n < 0 { fs_take(-1 - n) } else { "${path}: the host read nothing" })
+    }
+    at = at + n
+    match f(state, fs_take_bytes(n)) {
+      Continue(s) => { state = s }
+      Stop(s) => {
+        state = s
+        going = false
+      }
+    }
+  }
+  Ok(state)
+}
+
+// The `len` bytes from `from` of the file at `path`, if it is still
+// `version`. A range past the end is an error.
+fn read_range(path: String, from: Int, len: Int, *, version: FileVersion) -> Result[Bytes, String] with Fs
+  requires 0 <= from && 0 <= len
+{
+  let n = fs_range(path, from, len, version.stamp)
+  if n < 0 { Err(fs_take(-1 - n)) } else { Ok(fs_take_bytes(n)) }
+}
+
+// Writes the file at `path` from `init`: `next` gives each chunk and the
+// state after it, until `None`. The host writes a new file beside it and
+// renames it into place at the end, so the file appears whole or not at
+// all: an error, a trap or a cancellation (checked between chunks) leaves
+// the old file, and no new one.
+fn write_chunks[S, e](path: String, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[(), String] with Fs, e {
+  let h = fs_create(path)
+  if h < 0 {
+    return Err(fs_take(-1 - h))
+  }
+  var state = init
+  var going = true
+  while going {
+    match next(state) {
+      Some((chunk, rest)) => {
+        let r = fs_append(h, chunk)
+        if r < 0 {
+          return Err(fs_take(-1 - r))
+        }
+        state = rest
+      }
+      None => { going = false }
+    }
+  }
+  let r = fs_commit(h)
+  if r < 0 { Err(fs_take(-1 - r)) } else { Ok(()) }
+}
+
 // The program's arguments: `ayu run prog.ayu -- a b` gives `["a", "b"]`.
 fn args() -> List[String] with Env {
   var out: List[String] = Nil

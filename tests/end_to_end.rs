@@ -8646,8 +8646,49 @@ pub fn churn(n: Int) -> Int {
   }
   sum + m.len()
 }
+// Keys in no order, some of them again, with an older map kept: it stays as
+// it was, and the newer one is in order and balanced.
+pub fn shared(n: Int) -> Int {
+  var m: Map[Int, Int] = Map.new()
+  var old = m
+  var x = 12345
+  var i = 0
+  while i < n {
+    x = (x * 1103515245 + 12345) % 2147483648
+    if i == n / 2 {
+      old = m
+    }
+    m = m.insert(x % 1000, i)
+    i = i + 1
+  }
+  var good = if map_height(m.tree) <= 14 { 1 } else { 0 }
+  var last = -1
+  for k in m.keys() {
+    if k <= last {
+      good = 0
+    }
+    last = k
+  }
+  let sum = old.fold(0, fn(acc: Int, k: Int, v: Int) -> Int { acc + k + v })
+  (sum * 10000 + m.len()) * 10 + good
+}
 "#;
     assert_eq!(call(src, "height", &[100_000]), Some(17));
+    let shared = |n: i64| {
+        let (mut old, mut m) = (0, std::collections::BTreeMap::new());
+        let mut x: i64 = 12345;
+        for i in 0..n {
+            x = (x * 1103515245 + 12345) % 2147483648;
+            if i == n / 2 {
+                old = m.iter().map(|(k, v)| k + v).sum::<i64>();
+            }
+            m.insert(x % 1000, i);
+        }
+        (old * 10000 + m.len() as i64) * 10 + 1
+    };
+    for n in [10, 700, 5_000] {
+        assert_eq!(call(src, "shared", &[n]), Some(shared(n)), "{n} keys");
+    }
     let wasm = wasm(src);
     let (small, pages_small) = run_and_measure(&wasm, "churn", 100);
     let (large, pages_large) = run_and_measure(&wasm, "churn", 20_000);

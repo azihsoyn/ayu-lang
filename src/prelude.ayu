@@ -1579,7 +1579,6 @@ impl[K: Ord, V] Map[K, V] {
   // The value for `key`, if it has one.
   fn get(self, key: K) -> Option[V] {
     var t = self.tree
-    var found = None
     var going = true
     while going {
       match t {
@@ -1591,13 +1590,12 @@ impl[K: Ord, V] Map[K, V] {
           } else if c > 0 {
             t = r
           } else {
-            found = Some(v)
-            going = false
+            return Some(v)
           }
         }
       }
     }
-    found
+    None
   }
 
   // The value for `key`, or `default` if it has none.
@@ -1693,15 +1691,22 @@ fn map_balance[K, V](l: MapTree[K, V], k: K, v: V, r: MapTree[K, V]) -> MapTree[
   }
 }
 
-// The tree's depth is O(log n), so recursion is safe here.
+// The tree's depth is O(log n), so recursion is safe here. A side that is
+// as high as it was leaves the node as high as it was, and balanced: the
+// node is made again as it is (in its own memory, when nothing else holds
+// it, §9), which is the case at all but the last few levels.
 fn map_insert[K: Ord, V](t: MapTree[K, V], key: K, value: V) -> MapTree[K, V] = match t {
   MapLeaf => MapNode(MapLeaf, key, value, MapLeaf, 1)
   MapNode(l, k, v, r, h) => {
     let c = key.compare(k)
     if c < 0 {
-      map_balance(map_insert(l, key, value), k, v, r)
+      let was = map_height(l)
+      let side = map_insert(l, key, value)
+      if map_height(side) == was { MapNode(side, k, v, r, h) } else { map_balance(side, k, v, r) }
     } else if c > 0 {
-      map_balance(l, k, v, map_insert(r, key, value))
+      let was = map_height(r)
+      let side = map_insert(r, key, value)
+      if map_height(side) == was { MapNode(l, k, v, side, h) } else { map_balance(l, k, v, side) }
     } else {
       MapNode(l, key, value, r, h)
     }

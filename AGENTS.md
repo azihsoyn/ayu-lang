@@ -24,6 +24,9 @@ cargo test --locked
 
 CI runs these three, with warnings as errors.
 
+- Before adding or changing a feature, check it against SPEC §1's two aims (know what a
+  program will do before it runs; speed in the class of Go and Rust), §2's principles and
+  §16's "Decided against". Say in the pull request which aim it serves.
 - A change to the language updates `SPEC.md` (and the README's table, if it shows there) in
   the same change. They are the documentation: the site under [site/](site) is generated
   from them, and nothing in it is written by hand.

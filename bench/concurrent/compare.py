@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Runs the task workloads in Ayu and in Go and prints one table.
+"""Runs the task workloads in Ayu (on greent, and on OS threads) and in Go,
+and prints one table.
 
     python3 bench/concurrent/compare.py
 
 Each program runs every workload five times and prints `name result
 microseconds`; the table has the medians. Go is left out if it is not
-installed. Fails if a workload's result differs between the two.
+installed. Fails if a workload's result differs between them.
 """
 
+import os
 import pathlib
 import shutil
 import statistics
@@ -18,9 +20,10 @@ HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
 
 
-def run(cmd, cwd):
+def run(cmd, cwd, env=None):
     """What `cmd` prints, as {name: (result, median ms)}."""
-    out = subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout
+    env = {**os.environ, **(env or {})}
+    out = subprocess.run(cmd, cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout
     results, times = {}, {}
     for line in out.splitlines():
         parts = line.split()
@@ -33,7 +36,11 @@ def run(cmd, cwd):
 
 def main():
     ayu = ["cargo", "run", "--release", "--quiet", "--", "run", str(HERE / "tasks.ayu")]
-    columns = [("ayu run", run(ayu, ROOT))]
+    # On greent (the default), and with an OS thread for each task.
+    columns = [
+        ("ayu run", run(ayu, ROOT)),
+        ("ayu run, threads", run(ayu, ROOT, {"AYU_RUNTIME": "threads"})),
+    ]
     if shutil.which("go"):
         columns.append(("go", run(["go", "run", "."], HERE / "go")))
 

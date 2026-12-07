@@ -1,8 +1,9 @@
 //! The `ayu:bench` imports that a `bench` block's `measure { ... }` calls
 //! (SPEC §12.11). `ayu bench` itself is in [`super::benching`].
 
-use super::Host;
+use super::Data;
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::time::{Duration, Instant};
 use wasmtime::{Caller, Linker};
 
@@ -20,14 +21,14 @@ pub struct Measured {
 }
 
 /// Links the `ayu:bench` imports.
-pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     let e = |e: wasmtime::Error| anyhow!("{e}");
     linker
         .func_wrap(
             crate::codegen::BENCH_MODULE,
             "start",
-            |mut caller: Caller<'_, Host>| -> i64 {
-                let b = &mut caller.data_mut().bench;
+            |mut caller: Caller<'_, T>| -> i64 {
+                let b = &mut caller.data_mut().host().bench;
                 b.rounds = b.rounds.max(1);
                 // The last thing before the program goes on.
                 b.started = Some(Instant::now());
@@ -39,9 +40,9 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             crate::codegen::BENCH_MODULE,
             "stop",
-            |mut caller: Caller<'_, Host>, objects: i64, bytes: i64, _word: i64| {
+            |mut caller: Caller<'_, T>, objects: i64, bytes: i64, _word: i64| {
                 let now = Instant::now();
-                let b = &mut caller.data_mut().bench;
+                let b = &mut caller.data_mut().host().bench;
                 if let Some(start) = b.started.take() {
                     b.time = now - start;
                     b.objects = objects;

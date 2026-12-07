@@ -45,6 +45,10 @@ words          2.9 ms     2.3 ms    19.4 ms     5.0 ms     3.9x
 results        2.4 ms     1.3 ms    16.3 ms     1.2 ms    13.2x
 ```
 
+These are with Wasmtime 51. With greent's Wasmtime (53.0.0-dev at greent's `c4d34d2`,
+SPEC §8.4), measured against it in turn, the programs are within 4%, except `strings`,
+about 9% slower (12.6 to 13.7 ms).
+
 | program | what it does | what the number says |
 | --- | --- | --- |
 | `fib` | function calls and `Int` arithmetic | nothing here allocates: the difference is the code Cranelift makes for calls, and the overflow check of `+` (SPEC §4), which Rust's release build leaves out. `n - 1` and `n - 2` have none: in the `else` of `n < 2` the compiler proves they cannot overflow (`fib` took 186 ms with all three checks, 125 ms with none) |
@@ -159,26 +163,42 @@ linear memory and counts references. Wasmtime 51, `--runs 15`:
 and [concurrent/go](concurrent/go) the same with goroutines:
 
 ```sh
-python3 bench/concurrent/compare.py   # `ayu run` and Go; without `go`, Ayu alone
+python3 bench/concurrent/compare.py   # `ayu run` on greent and on OS threads, and Go
 ```
 
-On the same laptop (18 cores; medians of 20, each timed by the program itself; Go 1.26).
-The two `greent` columns are the same module, built with `ayu build --no-trace`, run by
-[greent](https://github.com/azihsoyn/greent-wasmtime) (commit `9038fab`), which schedules
-guest threads as fibers on a few threads of the operating system, with 1 and with 18 of
-them (`greent --workers N tasks.wasm`):
+`ayu run` runs these on [greent](https://github.com/azihsoyn/greent-wasmtime), embedded,
+with a worker for each core (SPEC §8.4); `AYU_RUNTIME=threads` gives each task an OS
+thread, as `ayu run` did before. Medians of 25 (five runs of the program, each run five
+times), on the same laptop (18 cores) with other work running (a load average of 7 to 44),
+greent at `c4d34d2`; `parallel` needs free cores, so take it least of all:
 
-| workload | | ayu run | greent, 1 | greent, 18 | go |
+| workload | `ayu run` before (OS threads) | `ayu run` (greent) | `AYU_RUNTIME=threads` |
+| --- | ---: | ---: | ---: |
+| `pingpong` | 732.6 ms | 22.5 ms | 729.1 ms |
+| `spawn` | 209.2 ms | 9.6 ms | 206.8 ms |
+| `pipeline` | 135.1 ms | 47.7 ms | 135.3 ms |
+| `parallel` | 160.2 ms | 159.3 ms | 161.3 ms |
+
+Earlier, on the same laptop at rest (18 cores; medians of 20, each timed by the program
+itself; Go 1.26), before greent was part of `ayu run`.
+The two `greent` columns are the same module, built with `ayu build --no-trace`, run by
+[greent](https://github.com/azihsoyn/greent-wasmtime) (commit `9038fab`) as a command, which
+schedules guest threads as fibers on a few threads of the operating system, with 1 and
+with 18 of them (`greent --workers N tasks.wasm`):
+
+| workload | | `ayu run`, OS threads | greent, 1 | greent, 18 | go |
 | --- | --- | ---: | ---: | ---: | ---: |
 | `pingpong` | 100 pairs of tasks, 1,000 round trips each over unbuffered channels | 856.8 ms | 132.1 ms | 119.1 ms | 4.2 ms |
 | `spawn` | start and join 10,000 tasks | 208.5 ms | 79.7 ms | 17.6 ms | 2.4 ms |
 | `pipeline` | 200,000 numbers through a channel of 64 to 4 workers | 174.9 ms | 14.2 ms | 50.9 ms | 9.3 ms |
 | `parallel` | `fib(35)` in 8 tasks | 43.7 ms | 237.4 ms | 31.0 ms | 19.9 ms |
 
-- `ayu run` is Wasmtime, where a task is a thread of the operating system: starting and
-  joining one takes about 20 µs here, and a send that has to wait goes through the
-  kernel to wake the other thread. Ayu leaves scheduling to the host (SPEC §8), so on
-  greent the same module is 7 times faster at `pingpong` and 12 times at `spawn`.
+- `ayu run` was Wasmtime alone, where a task is a thread of the operating system:
+  starting and joining one takes about 20 µs here, and a send that has to wait goes
+  through the kernel to wake the other thread. Ayu leaves scheduling to the host (SPEC
+  §8), so on greent the same module is 7 times faster at `pingpong` and 12 times at
+  `spawn`. Embedded in `ayu run` at greent's `c4d34d2`, as above, it is about 30 times
+  faster at `pingpong` and 20 times at `spawn` than OS threads.
 - A goroutine is still far cheaper: Go's scheduler is part of the program and knows its
   channels, where greent sees only threads that wait on a word of memory and wake each
   other, and gives every guest thread an instance of the module.
@@ -187,6 +207,7 @@ them (`greent --workers N tasks.wasm`):
 - `parallel` under `ayu run` is 2.2 times Go's, where `fib` alone is 1.5 times: a
   program with threads is compiled there with a check at each call and loop that lets
   the runner stop them. greent stops threads with a signal instead, and is at 1.6.
+  Embedded in `ayu run`, greent preempts with a signal as well.
 
 ## Comparing two versions of the compiler
 

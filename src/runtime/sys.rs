@@ -3,36 +3,37 @@
 //! Under `ayu test` time is virtual (SPEC §8.5): the clocks read the
 //! deterministic scheduler's, or the run's own, which only sleeps move.
 
-use super::Host;
+use super::Data;
 use super::cancel::{Cancel, deadline_clock};
 use super::memory::{link_take, string_arg};
 use super::record::{host_call, leaving_call, left, nothing, replaying, stopper, value};
 use super::sched::sched_of;
 use crate::replay::{Arg, Asked};
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::sync::atomic::Ordering;
 use wasmtime::{Caller, Linker};
 
 /// The virtual clock, in nanoseconds, if the run's time is virtual: the
 /// deterministic scheduler's, or that of a test run without threads.
-fn virtual_ns(caller: &Caller<'_, Host>) -> Option<u64> {
+fn virtual_ns<T: Data>(caller: &mut Caller<'_, T>) -> Option<u64> {
     if let Some((sched, _)) = sched_of(caller) {
         return Some(sched.now());
     }
-    let clock = caller.data().virtual_clock.as_ref()?;
+    let clock = caller.data_mut().host().virtual_clock.as_ref()?;
     Some(clock.load(Ordering::SeqCst))
 }
 
 /// Links the `ayu:clock`, `ayu:random` and `ayu:env` imports.
-pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     use std::time::{Duration, Instant};
     let e = |e: wasmtime::Error| anyhow!("{e}");
     linker
         .func_wrap(
             "ayu:clock",
             "now",
-            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
-                let virtual_ns = virtual_ns(&caller);
+            move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
+                let virtual_ns = virtual_ns(&mut caller);
                 let o = host_call(&mut caller, "clock.now", nothing, || {
                     if let Some(ns) = virtual_ns {
                         let ms = i64::try_from(ns / 1_000_000).unwrap_or(i64::MAX);
@@ -51,10 +52,10 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:clock",
             "monotonic",
-            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+            move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
                 // The clock's zero: the first read of it, by any thread of any run.
                 static START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
-                let virtual_ns = virtual_ns(&caller);
+                let virtual_ns = virtual_ns(&mut caller);
                 let o = host_call(
                     &mut caller,
                     "clock.monotonic",
@@ -72,38 +73,41 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:clock",
             "sleep",
-            |mut caller: Caller<'_, Host>, ms: i64| {
+            |mut caller: Caller<'_, T>, ms: i64| -> wasmtime::Result<()> {
                 // A replay does not wait: what the program saw next is recorded.
-                if replaying(&caller) {
-                    return;
+                if replaying(&mut caller) {
+                    return Ok(());
                 }
-                let stop = stopper(&caller);
+                let stop = stopper(&mut caller);
                 let cancel = Cancel::of(&mut caller);
                 // The deterministic scheduler's time is virtual: the thread
                 // waits for the clock to reach its time, while others run.
-                if let Some((sched, me)) = sched_of(&caller) {
+                if let Some((sched, me)) = sched_of(&mut caller) {
                     let until = sched.now() + (ms.max(0) as u64).saturating_mul(1_000_000);
                     while !cancel.is_set() && sched.now() < until {
                         if sched.sleep(me, until).is_err() {
                             break;
                         }
                     }
-                    return;
+                    return Ok(());
                 }
                 // A test run without threads: the clock moves at once.
-                if let Some(clock) = &caller.data().virtual_clock {
+                if let Some(clock) = &caller.data_mut().host().virtual_clock {
                     let ns = (ms.max(0) as u64).saturating_mul(1_000_000);
                     clock.fetch_add(ns, Ordering::SeqCst);
-                    return;
+                    return Ok(());
                 }
+                // In slices, so that the task's cancellation ends the wait.
+                // On greent only the green thread waits, on greent's timer.
                 let until = Instant::now() + Duration::from_millis(ms.max(0) as u64);
                 while !stop() && !cancel.is_set() {
                     let left = until.saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         break;
                     }
-                    std::thread::sleep(left.min(Duration::from_millis(10)));
+                    T::sleep(&mut caller, left.min(Duration::from_millis(10)))?;
                 }
+                Ok(())
             },
         )
         .map_err(e)?;
@@ -113,8 +117,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:clock",
             "deadline",
-            |caller: Caller<'_, Host>, ms: i64| -> i64 {
-                let sched = sched_of(&caller).map(|(s, _)| s);
+            |mut caller: Caller<'_, T>, ms: i64| -> i64 {
+                let sched = sched_of(&mut caller).map(|(s, _)| s);
                 let at = deadline_clock(sched.as_deref())
                     .saturating_add(ms.max(0).saturating_mul(1_000_000))
                     .max(1); // 0 is no deadline
@@ -129,8 +133,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:clock",
             "passed",
-            |caller: Caller<'_, Host>, at: i64| -> i32 {
-                let sched = sched_of(&caller).map(|(s, _)| s);
+            |mut caller: Caller<'_, T>, at: i64| -> i32 {
+                let sched = sched_of(&mut caller).map(|(s, _)| s);
                 i32::from(deadline_clock(sched.as_deref()) >= at)
             },
         )
@@ -139,7 +143,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:random",
             "bits",
-            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+            move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
                 let o = host_call(&mut caller, "random.bits", nothing, || value(random_bits()))?;
                 Ok(o.ret)
             },
@@ -149,8 +153,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:env",
             "arg_count",
-            move |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
-                let n = caller.data().args.len() as i64;
+            move |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
+                let n = caller.data_mut().host().args.len() as i64;
                 Ok(host_call(&mut caller, "env.arg_count", nothing, || value(n))?.ret)
             },
         )
@@ -159,10 +163,10 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:env",
             "arg",
-            |mut caller: Caller<'_, Host>, i: i64| -> wasmtime::Result<i64> {
+            |mut caller: Caller<'_, T>, i: i64| -> wasmtime::Result<i64> {
                 let arg = usize::try_from(i)
                     .ok()
-                    .and_then(|i| caller.data().args.get(i).cloned())
+                    .and_then(|i| caller.data_mut().host().args.get(i).cloned())
                     .unwrap_or_default();
                 leaving_call(
                     &mut caller,
@@ -177,7 +181,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:env",
             "list",
-            |mut caller: Caller<'_, Host>| -> wasmtime::Result<i64> {
+            |mut caller: Caller<'_, T>| -> wasmtime::Result<i64> {
                 leaving_call(&mut caller, "env.list", nothing, || {
                     // Only what is UTF-8 text, as `String`s are; sorted, so
                     // the order is the same on every host.
@@ -195,7 +199,7 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         .func_wrap(
             "ayu:env",
             "lookup",
-            |mut caller: Caller<'_, Host>, name: i32| -> wasmtime::Result<i64> {
+            |mut caller: Caller<'_, T>, name: i32| -> wasmtime::Result<i64> {
                 let name = string_arg(&mut caller, name);
                 leaving_call(
                     &mut caller,

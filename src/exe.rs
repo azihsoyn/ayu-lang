@@ -442,6 +442,9 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
         skip_scales: false,
         max_work: None,
         debug: crate::runtime::debug_from_env(debug),
+        // greent compiles the module itself, and cannot load code compiled
+        // ahead of time: an executable runs each task on an OS thread.
+        greent: false,
     };
     let (runner, sites) = match kind {
         Kind::Precompiled => {

@@ -10,6 +10,7 @@ use super::Host;
 use super::record::{host_call, nothing, value};
 use crate::replay::{Arg, Asked};
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::sync::atomic::{AtomicI32, Ordering};
 use wasmtime::{Caller, Linker};
 
@@ -102,4 +103,25 @@ fn set_cell(caller: &mut Caller<'_, Host>, off: bool) {
         }
         _ => {}
     }
+}
+
+/// The same imports for a run that does not trace (a run on greent, which
+/// a traced run never is: SPEC §8.4): turning tracing on or off and setting
+/// the sampling change nothing, and `tracing()` says the run exports nothing.
+#[cfg(feature = "runner")]
+pub(super) fn link_untraced<D: super::Data>(linker: &mut Linker<D>) -> Result<()> {
+    let e = |e: wasmtime::Error| anyhow!("{e}");
+    linker
+        .func_wrap("ayu:log", "trace_enable", |_: Caller<'_, D>, _: i32| {})
+        .map_err(e)?;
+    linker
+        .func_wrap("ayu:log", "trace_sample", |_: Caller<'_, D>, _: f64| {})
+        .map_err(e)?;
+    linker
+        .func_wrap("ayu:log", "trace_flags", |_: Caller<'_, D>| -> i64 { 0 })
+        .map_err(e)?;
+    linker
+        .func_wrap("ayu:log", "trace_ratio", |_: Caller<'_, D>| -> f64 { 1.0 })
+        .map_err(e)?;
+    Ok(())
 }

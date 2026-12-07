@@ -158,22 +158,37 @@ fn a_log_line_has_the_detailed_text_in_a_debug_run() {
         r#"{"level":"info","msg":"task 7","template":"{e}","e":"task 7"}"#,
         "7",
     ];
-    // `ayu run` is a debug run unless `--release` or `AYU_MODE` says.
-    assert_eq!(output(ayu().arg("run").arg(&file)), debug);
-    assert_eq!(output(ayu().args(["run", "--release"]).arg(&file)), release);
-    assert_eq!(
-        output(ayu().arg("run").arg(&file).env("AYU_MODE", "release")),
-        release
-    );
-    assert_eq!(
-        output(
-            ayu()
-                .args(["run", "--debug"])
-                .arg(&file)
-                .env("AYU_MODE", "Release")
-        ),
-        debug
-    );
+    // `ayu run` is a debug run unless `--release` or `AYU_MODE` says. The
+    // program has a task, so it runs on greent unless `AYU_RUNTIME` says
+    // otherwise: there too, every task's instance is in the run's mode.
+    for runtime in ["greent", "threads"] {
+        let ayu = || {
+            let mut cmd = ayu();
+            cmd.env("AYU_RUNTIME", runtime);
+            cmd
+        };
+        assert_eq!(output(ayu().arg("run").arg(&file)), debug, "{runtime}");
+        assert_eq!(
+            output(ayu().args(["run", "--release"]).arg(&file)),
+            release,
+            "{runtime}"
+        );
+        assert_eq!(
+            output(ayu().arg("run").arg(&file).env("AYU_MODE", "release")),
+            release,
+            "{runtime}"
+        );
+        assert_eq!(
+            output(
+                ayu()
+                    .args(["run", "--debug"])
+                    .arg(&file)
+                    .env("AYU_MODE", "Release")
+            ),
+            debug,
+            "{runtime}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

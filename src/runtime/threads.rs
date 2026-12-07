@@ -7,6 +7,7 @@ use crate::replay::Replay;
 use crate::sched::Sched;
 use crate::trace::Recording;
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -70,7 +71,7 @@ impl Threads {
         super::scale::fill(&mut store, self.max_work);
         let failure = self.run_in(&mut store, tid, arg);
         // The task has ended: a transaction it left open rolls back.
-        crate::db::end_thread();
+        crate::db::end_task(store.data().task.0);
         if let Some(s) = &self.sched {
             s.finish(tid as u32, failure.as_deref());
         }
@@ -178,37 +179,9 @@ impl Threads {
     /// Marks the task at `task` as failed on a trap, as `wasi_thread_start`
     /// does for a failure it catches, and wakes whoever waits for it.
     fn fail_task(&self, task: i32) -> bool {
-        use crate::codegen::{FAILURES, HDR_RC, HEADER, TASK_SITE, TASK_STATE, TRAP_SITE};
-        use std::sync::atomic::AtomicI32;
-        let data = self.memory.data();
-        let cell = |offset: i64| {
-            let at = usize::try_from(i64::from(task) + offset).ok()?;
-            let cells = data.get(at..at + 4)?;
-            // SAFETY: the fields are naturally aligned i32s, and other
-            // threads only touch them atomically (the task's own thread has
-            // stopped).
-            Some(unsafe { &*(cells[0].get() as *const AtomicI32) })
-        };
-        let (Some(state), Some(site), Some(rc)) = (
-            cell(i64::from(TASK_STATE)),
-            cell(i64::from(TASK_SITE)),
-            cell(i64::from(HDR_RC) - i64::from(HEADER)),
-        ) else {
-            return false;
-        };
-        site.store(TRAP_SITE, Ordering::SeqCst);
-        state.store(2, Ordering::SeqCst);
-        // Counted like a failure the task's own code caught, for its school
-        // to look for it at the next spawn.
-        if let Some(failures) = cell(i64::from(FAILURES) - i64::from(task)) {
-            failures.fetch_add(1, Ordering::SeqCst);
-        }
-        // The thread's own reference, which it would have dropped. Its
-        // memory is not freed: the task's result was never written.
-        rc.fetch_sub(1, Ordering::SeqCst);
-        let addr = u64::try_from(i64::from(task) + i64::from(TASK_STATE)).unwrap_or(0);
-        let _ = self.memory.atomic_notify(addr, u32::MAX);
-        true
+        fail_task(&self.memory, task, |addr| {
+            let _ = self.memory.atomic_notify(addr, u32::MAX);
+        })
     }
 
     /// Why the first task that stopped on a trap did, for a failure with
@@ -291,4 +264,42 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
         )
         .map_err(|e| anyhow!("{e}"))?;
     Ok(())
+}
+
+/// Marks the task at `task` failed on a trap of its thread, as
+/// `wasi_thread_start` does for a failure it catches, and wakes whoever
+/// waits for it with `wake(addr)`: [`Threads`]' runs and greent's (whose
+/// waiters only its own `notify` wakes) share it. Returns whether `task`
+/// is a task in `memory`.
+pub(super) fn fail_task(memory: &SharedMemory, task: i32, wake: impl FnOnce(u64)) -> bool {
+    use crate::codegen::{FAILURES, HDR_RC, HEADER, TASK_SITE, TASK_STATE, TRAP_SITE};
+    let data = memory.data();
+    let cell = |offset: i64| {
+        let at = usize::try_from(i64::from(task) + offset).ok()?;
+        let cells = data.get(at..at + 4)?;
+        // SAFETY: the fields are naturally aligned i32s, and other
+        // threads only touch them atomically (the task's own thread has
+        // stopped).
+        Some(unsafe { &*(cells[0].get() as *const AtomicI32) })
+    };
+    let (Some(state), Some(site), Some(rc)) = (
+        cell(i64::from(TASK_STATE)),
+        cell(i64::from(TASK_SITE)),
+        cell(i64::from(HDR_RC) - i64::from(HEADER)),
+    ) else {
+        return false;
+    };
+    site.store(TRAP_SITE, Ordering::SeqCst);
+    state.store(2, Ordering::SeqCst);
+    // Counted like a failure the task's own code caught, for its school
+    // to look for it at the next spawn.
+    if let Some(failures) = cell(i64::from(FAILURES) - i64::from(task)) {
+        failures.fetch_add(1, Ordering::SeqCst);
+    }
+    // The thread's own reference, which it would have dropped. Its
+    // memory is not freed: the task's result was never written.
+    rc.fetch_sub(1, Ordering::SeqCst);
+    let addr = u64::try_from(i64::from(task) + i64::from(TASK_STATE)).unwrap_or(0);
+    wake(addr);
+    true
 }

@@ -4,6 +4,7 @@
 
 use super::memory::read_string;
 use super::{Host, MAX_FRAMES};
+use greent_wasmtime::wasmtime;
 use wasmtime::{Instance, Store};
 
 /// Explains why a call trapped: a failed site, or a plain Wasm trap.
@@ -25,18 +26,41 @@ pub(super) fn explain(
     ];
     let memory = instance.get_export(&mut *store, "memory");
     let mut read = |v: i64| read_string(&mut *store, memory.clone(), v);
-    failed_site(wasm, site, values, &mut read).unwrap_or_else(|| {
-        match e.downcast_ref::<wasmtime::Trap>() {
-            Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
-            // A host function failed (e.g. `listen` on a port in use): its
-            // message is the root cause, under the Wasm backtrace.
-            None => format!("runtime error: {}{}", e.root_cause(), call_path(e)),
-        }
-    })
+    failed_site(wasm, site, values, &mut read).unwrap_or_else(|| explain_trap(e))
+}
+
+/// [`explain`] from what greent gives after a trap: the instance's exported
+/// globals, read as it trapped, and the run's shared memory.
+#[cfg(feature = "runner")]
+pub(super) fn explain_globals(
+    wasm: &[u8],
+    globals: &[(String, wasmtime::Val)],
+    memory: &wasmtime::SharedMemory,
+    e: &wasmtime::Error,
+) -> String {
+    let global = |name: &str| globals.iter().find(|(n, _)| n == name).map(|(_, v)| v);
+    let site = global("ayu_fail").and_then(|v| v.i32()).unwrap_or(0);
+    let values = [
+        global("ayu_fail_left").and_then(|v| v.i64()).unwrap_or(0),
+        global("ayu_fail_right").and_then(|v| v.i64()).unwrap_or(0),
+    ];
+    let mut read = |v: i64| super::memory::read_shared_string(memory, v);
+    failed_site(wasm, site, values, &mut read).unwrap_or_else(|| explain_trap(e))
+}
+
+/// Explains a trap that no failed site of the module explains: a Wasm trap,
+/// or a host function's error, with the call path.
+pub(super) fn explain_trap(e: &wasmtime::Error) -> String {
+    match e.downcast_ref::<wasmtime::Trap>() {
+        Some(trap) => format!("runtime error: {trap}{}", call_path(e)),
+        // A host function failed (e.g. `listen` on a port in use): its
+        // message is the root cause, under the Wasm backtrace.
+        None => format!("runtime error: {}{}", e.root_cause(), call_path(e)),
+    }
 }
 
 /// ` in fib <- main`: where a trap happened, innermost function first.
-fn call_path(e: &wasmtime::Error) -> String {
+pub(super) fn call_path(e: &wasmtime::Error) -> String {
     let Some(bt) = e.downcast_ref::<wasmtime::WasmBacktrace>() else {
         return String::new();
     };

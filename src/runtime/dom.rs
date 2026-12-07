@@ -1,13 +1,14 @@
 //! The `ayu:dom` imports, which draw nothing outside a browser.
 
-use super::Host;
+use super::Data;
 use anyhow::{Result, anyhow};
+use greent_wasmtime::wasmtime;
 use wasmtime::Linker;
 
 /// The `ayu:dom` imports. A page is drawn only in a browser (`ayu.js`); here
 /// drawing does nothing, so that a web program's logic runs under `ayu test`
 /// and `ayu run`. No event is being handled, so `dom_value()` is `""`.
-pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
+pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     let m = "ayu:dom";
     let e = |e: wasmtime::Error| anyhow!("{e}");
     linker.func_wrap(m, "open", |_: i32| {}).map_err(e)?;

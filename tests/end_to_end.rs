@@ -1,4 +1,5 @@
 use ayu::{compile, runtime::run};
+use greent_wasmtime::wasmtime;
 
 fn wasm(src: &str) -> Vec<u8> {
     let wasm = compile(src).unwrap_or_else(|e| panic!("compile error: {e}"));
@@ -10045,9 +10046,16 @@ fn probes_and_the_drain_on_the_admin_port() {
 /// `@health(ready)` gives `/readyz` the program's own check (SPEC §12.9):
 /// `Ok` is ready, `Err` says why not, a check that fails or hangs is not
 /// ready (within `AYU_READY_TIMEOUT_MS`), and `--record` leaves it out.
+/// On greent (the default) and on OS threads.
 #[test]
 fn a_readiness_check_decides_readyz() {
-    let dir = std::env::temp_dir().join(format!("ayu-ready-{}", std::process::id()));
+    for runtime in ["greent", "threads"] {
+        readiness_check_decides_readyz(runtime);
+    }
+}
+
+fn readiness_check_decides_readyz(runtime: &str) {
+    let dir = std::env::temp_dir().join(format!("ayu-ready-{}-{runtime}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("state");
     std::fs::write(&state, "starting").unwrap();
@@ -10065,7 +10073,11 @@ fn a_readiness_check_decides_readyz() {
     .unwrap();
     let (mut child, port) = start_server(
         &server,
-        &[("AYU_ADMIN_PORT", "0"), ("AYU_READY_TIMEOUT_MS", "1000")],
+        &[
+            ("AYU_ADMIN_PORT", "0"),
+            ("AYU_READY_TIMEOUT_MS", "1000"),
+            ("AYU_RUNTIME", runtime),
+        ],
     );
     let admin = child.admin_port();
     assert_eq!(
@@ -12853,4 +12865,141 @@ fn only_a_function_with_log_can_turn_tracing_off() {
         err.contains("'trace_enable' is the prelude's; call set_tracing"),
         "{err}"
     );
+}
+
+/// `ayu run` runs a module with threads on greent (SPEC §8.4): its output is
+/// the same as on OS threads (`AYU_RUNTIME=threads`), and a task waiting in
+/// `sleep_ms` parks only its green thread, so five of them on one worker
+/// (`AYU_WORKERS=1`) take the time of one.
+#[test]
+fn greent_runs_threaded_programs() {
+    let dir = std::env::temp_dir().join(format!("ayu-greent-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |file: &std::path::Path, env: &[(&str, &str)]| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"));
+        cmd.args(["run", file.to_str().unwrap()]);
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    for example in ["examples/spawn.ayu", "examples/chan.ayu"] {
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(example);
+        let greent = run(&file, &[]);
+        let threads = run(&file, &[("AYU_RUNTIME", "threads")]);
+        assert!(greent.0, "{example}: {}", greent.2);
+        assert_eq!(greent.1, threads.1, "{example}");
+    }
+    // A program that turns its tracing off and on runs there too, untraced.
+    let toggles = dir.join("toggles.ayu");
+    std::fs::write(
+        &toggles,
+        "fn off() with Log = set_tracing(false)\n\
+         pub fn main() with Log, Spawn, Stdio {\n  let _ = (spawn off()).join()\n  set_tracing(true)\n  \
+         let _ = set_trace_sampling(ratio: 0.5)\n  let t = tracing()\n  print(\"${t.on} ${t.ratio} ${t.exporting}\")\n}\n",
+    )
+    .unwrap();
+    let greent = run(&toggles, &[]);
+    assert!(greent.0, "{}", greent.2);
+    assert_eq!(greent.1, run(&toggles, &[("AYU_RUNTIME", "threads")]).1);
+    let sleepy = dir.join("sleepy.ayu");
+    std::fs::write(
+        &sleepy,
+        "fn nap(i: Int) -> Int with Clock {\n  let _ = sleep_ms(300)\n  i\n}\n\
+         pub fn main() -> Int with Clock, Spawn {\n  let a = spawn nap(1)\n  let b = spawn nap(2)\n  let c = spawn nap(3)\n  let d = spawn nap(4)\n  let e = spawn nap(5)\n  \
+         match (a.join(), b.join(), c.join(), d.join(), e.join()) {\n    (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) => a + b + c + d + e\n    _ => 0\n  }\n}\n",
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let (ok, out, err) = run(&sleepy, &[("AYU_WORKERS", "1")]);
+    let took = started.elapsed();
+    assert!(ok && out.contains("=> 15"), "{out}{err}");
+    assert!(took < std::time::Duration::from_millis(1300), "{took:?}");
+    let (ok, _, err) = run(&sleepy, &[("AYU_WORKERS", "none")]);
+    assert!(!ok && err.contains("AYU_WORKERS"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A failure on greent is reported as on OS threads (SPEC §8.4): the site
+/// of a failed check in `main`, a task that stopped on a trap, which its
+/// `try_join` sees as `Err` while the run goes on, and a school that finds
+/// such a task when it spawns the next one.
+#[test]
+fn greent_reports_failures_as_threads_does() {
+    let dir = std::env::temp_dir().join(format!("ayu-greent-fail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let run = |file: &std::path::Path, runtime: &str| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .args(["run", file.to_str().unwrap()])
+            .env("AYU_RUNTIME", runtime)
+            .output()
+            .unwrap();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let deep = "fn deep(n: Int) -> Int = if n == 0 { 0 } else { 1 + deep(n - 1) }\n\
+                fn ratio(a: Int, b: Int) -> Int = a / b\n\
+                fn nap(ms: Int) -> Int with Clock {\n  let _ = sleep_ms(ms)\n  ms\n}\n";
+    let programs = [
+        (
+            "assert",
+            "pub fn main() with Spawn {\n  let t = spawn ratio(7, 2)\n  assert_eq(t.join().unwrap_or(0), 4)\n}\n",
+            "assertion failed at 9:3 in 'main': left = 3, right = 4",
+        ),
+        (
+            "try_join",
+            "pub fn main() with Stdio, Spawn {\n  let t = spawn deep(100000000)\n  let u = spawn ratio(7, 0)\n  let v = spawn ratio(7, 2)\n  \
+             match t.try_join() {\n    Ok(_) => print(\"no\")\n    Err(m) => print(if m.starts_with(\"the task stopped on a Wasm trap\") { \"a trap\" } else { m })\n  }\n  \
+             match u.try_join() {\n    Ok(_) => print(\"no\")\n    Err(m) => print(m)\n  }\n  print(v.join().unwrap_or(0))\n}\n",
+            "",
+        ),
+        (
+            "join",
+            "pub fn main() -> Int with Spawn {\n  let t = spawn deep(100000000)\n  t.join().unwrap_or(0)\n}\n",
+            "a spawned task failed: runtime error: wasm trap: call stack exhausted",
+        ),
+        (
+            "school",
+            "pub fn main() with Stdio, Spawn, Clock {\n  spawn deep(100000000)\n  let _ = sleep_ms(300)\n  spawn nap(1)\n  print(\"not reached\")\n}\n",
+            "a spawned task failed: runtime error: wasm trap: call stack exhausted",
+        ),
+    ];
+    for (name, main, failure) in programs {
+        let file = dir.join(format!("{name}.ayu"));
+        std::fs::write(&file, format!("{deep}{main}")).unwrap();
+        let greent = run(&file, "greent");
+        let threads = run(&file, "threads");
+        // How deep a stack overflow goes (`deep x8178`) depends on each
+        // runtime's stack size, so the count of repeated frames is left out.
+        let masked = |r: &(bool, String, String)| (r.0, r.1.clone(), mask_repeats(&r.2));
+        assert_eq!(masked(&greent), masked(&threads), "{name}");
+        assert_eq!(greent.0, failure.is_empty(), "{name}: {greent:?}");
+        assert!(greent.2.contains(failure), "{name}: {greent:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `text` with the count after a repeated frame (` x8178`) replaced by `xN`.
+fn mask_repeats(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(" x") {
+        out.push_str(&rest[..i + 2]);
+        rest = &rest[i + 2..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits > 0 {
+            out.push('N');
+            rest = &rest[digits..];
+        }
+    }
+    out.push_str(rest);
+    out
 }

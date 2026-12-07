@@ -2,10 +2,10 @@
 //! or one above it, is cancelled or past its deadline, and how long one
 //! slice of a wait is, so that a blocking call notices.
 
-use super::Host;
 use super::sched::sched_of;
-use super::threads::Threads;
+use super::{Data, StopFlag};
 use crate::sched::Sched;
+use greent_wasmtime::wasmtime;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 use wasmtime::{Caller, SharedMemory};
@@ -33,7 +33,7 @@ pub(super) struct Cancel {
 }
 
 impl Cancel {
-    pub(super) fn of(caller: &mut Caller<'_, Host>) -> Cancel {
+    pub(super) fn of<T: Data>(caller: &mut Caller<'_, T>) -> Cancel {
         let task = match caller.get_export("ayu_task") {
             Some(wasmtime::Extern::Global(g)) => g.get(&mut *caller).i32().unwrap_or(0),
             _ => 0,
@@ -109,24 +109,21 @@ impl Cancel {
 /// ending (then nobody sees the result).
 pub(super) struct Interrupt {
     cancel: Cancel,
-    threads: Option<Arc<Threads>>,
+    stop: StopFlag,
 }
 
 impl Interrupt {
-    pub(super) fn of(caller: &mut Caller<'_, Host>) -> Interrupt {
+    pub(super) fn of<T: Data>(caller: &mut Caller<'_, T>) -> Interrupt {
         Interrupt {
             cancel: Cancel::of(caller),
-            threads: caller.data().threads.clone(),
+            stop: caller.data_mut().stop_flag(),
         }
     }
 
     /// Why the wait ends now, if it does: `cancelled`, the error of every
     /// interrupted wait (SPEC §8.2).
     pub(super) fn why(&self) -> Option<String> {
-        let stopping = self
-            .threads
-            .as_ref()
-            .is_some_and(|t| t.stopping.load(Ordering::SeqCst));
+        let stopping = self.stop.is_set();
         (stopping || self.cancel.is_set()).then(|| "cancelled".to_string())
     }
 

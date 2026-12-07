@@ -31,9 +31,10 @@ struct Tx {
     pool: Arc<Pool>,
     /// Taken out while a statement runs, so the table's lock is not held.
     client: Option<Client>,
-    /// The thread of the task that began it: when the thread ends, a
-    /// transaction it left open rolls back ([`end_thread`]).
-    owner: std::thread::ThreadId,
+    /// The task that began it: when the task ends, a transaction it left
+    /// open rolls back ([`end_task`]). The runtime names its tasks: under
+    /// greent, a task is not an OS thread of its own.
+    owner: u64,
 }
 
 /// Whether the calling task is cancelled (SPEC §8.2); `None` in a thread
@@ -453,8 +454,8 @@ pub fn exec(h: i64, sql: &str, params: &str, cancelled: Cancelled) -> DbResult<i
 }
 
 /// `db_begin(pool)`: a transaction, with a connection of its own. It
-/// belongs to the calling thread's task until it ends.
-pub fn begin(h: i64, cancelled: Cancelled) -> DbResult<i64> {
+/// belongs to the calling task, `owner`, until it ends.
+pub fn begin(h: i64, cancelled: Cancelled, owner: u64) -> DbResult<i64> {
     if cancelled.is_some_and(|c| c()) {
         return Err(DbError::cancelled());
     }
@@ -476,7 +477,7 @@ pub fn begin(h: i64, cancelled: Cancelled) -> DbResult<i64> {
         Tx {
             pool,
             client: Some(c),
-            owner: std::thread::current().id(),
+            owner,
         },
     );
     Ok(t)
@@ -499,11 +500,17 @@ pub fn end(h: i64, commit: bool) -> DbResult<i64> {
     r.map(|()| 0).map_err(|e| DbError::from_pg(e, false))
 }
 
-/// Rolls back the transactions the calling thread began and left open: its
-/// task has ended, by returning, failing or being cancelled (SPEC §6.1).
-/// One running a statement in another task rolls back when that ends.
-pub fn end_thread() {
-    let me = std::thread::current().id();
+/// Whether task `owner` has a transaction open, which [`end_task`] would
+/// roll back.
+pub fn has_transactions(owner: u64) -> bool {
+    DBS.lock().unwrap().txs.values().any(|tx| tx.owner == owner)
+}
+
+/// Rolls back the transactions task `owner` began and left open: it has
+/// ended, by returning, failing or being cancelled (SPEC §6.1). One running
+/// a statement in another task rolls back when that ends.
+pub fn end_task(owner: u64) {
+    let me = owner;
     let left: Vec<Tx> = {
         let mut dbs = DBS.lock().unwrap();
         if !dbs.txs.values().any(|tx| tx.owner == me) {

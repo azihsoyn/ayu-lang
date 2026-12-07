@@ -4014,6 +4014,12 @@ n_plus_one = "allow"
     - `listen` and `listen_on` give it as their error (and so `http.serve` and
       `Server.run`): `[net] in ayu.toml does not list 0.0.0.0:9000 to listen on: add
       "0.0.0.0:9000" (or ":9000", every address) to its listen list to allow it`.
+    - A refusal is permanent, but it shares `Connect` (and `db.Connect`) with a server
+      that is down, which a caller may retry. A retry loop gets the same refusal each
+      time until it gives up; the message, not the variant, tells the two apart.
+      *(later)* A variant of its own, if retry code needs to tell.
+  - **`ayu test` is not held to `[net]`**: tests call servers of their own on this
+    machine. `run`, replays and executables are.
   - **A program without `[net]` is not limited**, as before. With it, a key left out is
     an empty list: a server that writes only `connect` listens nowhere.
   - **The limits travel in the module.** The compiler writes `[net]` into the module as

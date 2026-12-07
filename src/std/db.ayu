@@ -283,16 +283,16 @@ fn sendable(s: Statement) -> Result[Statement, Error] {
 }
 
 fn statement(q: Sql) -> Statement {
-  let d = written(q, Draft { text: Bytes.new(), params: Nil, count: 0 })
-  Statement { text: d.text.decode_utf8().unwrap_or(""), params: d.params.reverse() }
+  let d = written(q, Draft { text: Nil, params: Nil, count: 0 })
+  Statement { text: d.text.reverse().join(""), params: d.params.reverse() }
 }
 
 // A statement as it is being written: its text so far, its parameters (the
-// last first) and how many they are. The text is bytes that are added to
-// where they are, so a statement of many parts (the rows of `db.values`)
-// takes time in proportion to its length.
+// last first) and how many they are. The text is its pieces, the last first,
+// joined once at the end, so a statement of many parts (the rows of
+// `db.values`) takes time in proportion to its length.
 struct Draft {
-  text: Bytes
+  text: List[String]
   params: List[Param]
   count: Int
 }
@@ -304,18 +304,18 @@ fn written(q: Sql, so_far: Draft) -> Draft {
   var count = so_far.count
   var parts = q.parts
   for piece in q.pieces {
-    text = text.concat(piece.to_bytes())
+    text = Cons(piece, text)
     match parts {
       Cons(part, rest) => {
         parts = rest
         match part.kind {
           Value(p) => {
             count = count + 1
-            text = text.concat("$${count}".to_bytes())
+            text = Cons("$${count}", text)
             params = Cons(p, params)
           }
           Name(name) => {
-            text = text.concat(("\"" + name.split("\"").join("\"\"") + "\"").to_bytes())
+            text = Cons("\"" + name.split("\"").join("\"\"") + "\"", text)
           }
           Piece(inner) => {
             let d = written(inner, Draft { text: text, params: params, count: count })

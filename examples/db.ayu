@@ -214,3 +214,24 @@ test "an error says where, and not what the row held" {
   let two: Result[List[Int], db.Error] = db.read_rows("[{\"id\": 1, \"plan\": \"free\"}]")
   assert_eq(two.map_err(fn(e: db.Error) -> String { "${e}" }), Err("a row is not what is read: expected a row of one column: a type that is not a struct reads one"))
 }
+
+// A statement of many rows is written once, in time in proportion to its
+// length: its text is not copied for each row. (20,000 rows of two values
+// are 40,000 parameters; the database takes 65,535 in a statement.)
+test "a statement of many rows is still one statement" {
+  var customers: List[New] = Nil
+  var i = 0
+  while i < 20000 {
+    customers = Cons(New { email: PII.new("a@b.example"), plan: "free" }, customers)
+    i = i + 1
+  }
+  let text = match db.values(customers, row) {
+    Some(rows) => many(rows).text()
+    None => ""
+  }
+  assert(text.starts_with("insert into example_customers (email, plan) values ($1, $2), ($3, $4), "))
+  assert(text.ends_with(", ($39999, $40000)"))
+  assert_eq(text.split("), (").len(), 20000)
+}
+
+fn many(rows: db.Sql) -> db.Sql = t"insert into example_customers (email, plan) values ${rows}"

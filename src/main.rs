@@ -139,21 +139,39 @@ fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -
                     this.wasmtime
                 ))
             } else {
-                ayu::runtime::precompile(wasm, &info.target)
+                // A module with threads also for greent, which runs its tasks
+                // as green threads; the other code serves AYU_RUNTIME=threads
+                // and a traced run (SPEC §12.9).
+                let greent = if ayu::runtime::runs_on_greent(wasm) {
+                    ayu::runtime::precompile_greent(wasm, &info.target).map(Some)
+                } else {
+                    Ok(None)
+                };
+                greent
+                    .and_then(|greent| {
+                        let (code, threaded) = ayu::runtime::precompile(wasm, &info.target)?;
+                        Ok((code, threaded, greent))
+                    })
                     .with_context(|| format!("compiling for the runner {}", runner.display()))
             };
             match compiled {
-                Ok((code, threaded)) => {
+                Ok((code, threaded, greent)) => {
                     let sites = exe::custom_sections(wasm);
                     let payload = Precompiled {
                         threaded,
                         sites: &sites,
+                        greent: greent.as_deref(),
                         code: &code,
                     }
                     .encode();
+                    let on = if greent.is_some() {
+                        " (for greent and for OS threads)"
+                    } else {
+                        ""
+                    };
                     (
                         exe::pack(base, Kind::Precompiled, &payload, debug),
-                        format!("compiled for {}", info.target),
+                        format!("compiled for {}{on}", info.target),
                     )
                 }
                 Err(e) if info.jit => {

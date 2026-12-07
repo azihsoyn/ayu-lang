@@ -28,7 +28,6 @@ enum Registered {
     /// Each task an OS thread: the check is called on the admin server's.
     Threads(Arc<Threads>),
     /// On greent: the check is a green thread of its own.
-    #[cfg(feature = "runner")]
     Greent(Arc<super::greent::Run>),
 }
 
@@ -54,7 +53,6 @@ pub(super) fn register(module: &Module, replay: bool, threads: Option<&Arc<Threa
 }
 
 /// Registers a run on greent, once greent has set it up.
-#[cfg(feature = "runner")]
 pub(super) fn register_greent(run: Arc<super::greent::Run>) {
     *READY.lock().unwrap() = Some(Registered::Greent(run));
 }
@@ -79,11 +77,8 @@ pub fn has_ready_check() -> bool {
 /// task's thread does. Its `Result` is read and dropped here. `None` when
 /// the program has none, or its run has ended.
 pub fn call_ready_check() -> Option<Result<(), String>> {
-    // (Without the runner feature only the first arm is there.)
-    #[allow(clippy::infallible_destructuring_match)]
     let threads = match READY.lock().unwrap().clone()? {
         Registered::Threads(t) => t,
-        #[cfg(feature = "runner")]
         Registered::Greent(run) => return super::greent::call_ready_check(&run),
     };
     if threads.stopping.load(Ordering::SeqCst) {

@@ -186,6 +186,18 @@ greent at `c4d34d2`; `parallel` needs free cores, so take it least of all:
 | `pipeline` | 135.1 ms | 47.7 ms | 135.3 ms |
 | `parallel` | 160.2 ms | 159.3 ms | 161.3 ms |
 
+An executable (`ayu build --exe`, on `ayu-runner` in the `runner` profile) runs them on
+greent too, from code compiled ahead of time. Medians of 25 as above, on the same laptop
+(a load average of 6 to 39, partly from the runs on OS threads, which start hundreds of
+threads), greent at `ccb2381`:
+
+| workload | executable before (OS threads) | executable (greent) | `AYU_RUNTIME=threads` |
+| --- | ---: | ---: | ---: |
+| `pingpong` | 702.1 ms | 24.1 ms | 727.3 ms |
+| `spawn` | 196.0 ms | 10.7 ms | 198.4 ms |
+| `pipeline` | 147.2 ms | 60.4 ms | 146.9 ms |
+| `parallel` | 45.8 ms | 45.0 ms | 46.4 ms |
+
 Earlier, on the same laptop at rest (18 cores; medians of 20, each timed by the program
 itself; Go 1.26), before greent was part of `ayu run`.
 The two `greent` columns are the same module, built with `ayu build --no-trace`, run by

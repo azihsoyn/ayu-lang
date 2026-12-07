@@ -9,10 +9,14 @@
 //! database) runs on a thread of its own while only its green thread waits
 //! ([`Data::blocking`]), and `sleep` waits on greent's timer.
 //!
-//! `ayu run` runs here ([`greent_selected`]); what needs an OS thread per
-//! task stays there: the deterministic scheduler of `ayu test`, recording
-//! and replaying, `ayu why`, tracing and perf maps ([`fits`]), and code
-//! compiled ahead of time (executables).
+//! `ayu run` runs here ([`greent_selected`]), compiling the module
+//! (`run`), and so do executables, with code `ayu build --exe` compiled
+//! for greent ahead of time (`precompile`, [`Loaded`]). What needs an OS
+//! thread per task stays there: the deterministic scheduler of `ayu test`,
+//! recording and replaying, `ayu why`, tracing and perf maps ([`fits`]).
+//!
+//! An instance's debug switch (SPEC §12.12) is set when greent makes it
+//! (`Embedder::instantiated`), so one compiled module runs in either mode.
 
 use super::failure::{explain_globals, explain_trap};
 use super::memory::read_shared_string;
@@ -20,7 +24,8 @@ use super::{Data, Host, MAX_FRAMES, RunOptions, StopFlag, Value};
 use anyhow::{Result, anyhow, bail};
 use greent_wasmtime::wasmtime;
 use greent_wasmtime::{
-    ConfigHook, Embedder, End, Globals, OnTrap, Options, Program, RunHandle, Trapped,
+    ConfigHook, Embedder, End, Globals, InstanceGlobals, OnTrap, Options, Program, RunHandle,
+    Trapped,
 };
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -49,9 +54,16 @@ fn workers() -> Result<usize> {
     }
 }
 
-/// Whether this run goes on greent: a module with threads, asked for
-/// ([`RunOptions::greent`]), and nothing that needs an OS thread per task.
+/// Whether this run goes on greent: a module with threads that greent runs
+/// ([`runs_on_greent`]), and options that allow it ([`options_fit`]).
+#[cfg(feature = "runner")]
 pub(super) fn fits(wasm: &[u8], options: &RunOptions) -> bool {
+    options_fit(options) && runs_on_greent(wasm)
+}
+
+/// Whether `options` let a run go on greent: it is asked for
+/// ([`RunOptions::greent`]), and nothing needs an OS thread per task.
+pub(super) fn options_fit(options: &RunOptions) -> bool {
     options.greent
         && !options.trace
         && !options.perf_map
@@ -61,7 +73,13 @@ pub(super) fn fits(wasm: &[u8], options: &RunOptions) -> bool {
         && !options.virtual_time
         && options.max_work.is_none()
         && !options.skip_scales
-        && super::uses_threads(wasm)
+}
+
+/// Whether greent can run `wasm`: a module with threads, built for neither
+/// the deterministic scheduler, recording, `assert_scales`' counting nor
+/// `ayu why`, whose imports only a run on OS threads gives.
+pub fn runs_on_greent(wasm: &[u8]) -> bool {
+    super::uses_threads(wasm)
         && !imports_any(
             wasm,
             &[
@@ -155,6 +173,8 @@ struct Ayu {
     run: Arc<Run>,
     /// Whether `/readyz` calls this run's readiness check.
     ready: bool,
+    /// A debug run (SPEC §12.12): every instance's switch is on.
+    debug: bool,
 }
 
 impl Embedder for Ayu {
@@ -204,6 +224,22 @@ impl Embedder for Ayu {
         })
     }
 
+    fn instantiated(
+        &self,
+        _thread: &mut Host,
+        globals: &mut InstanceGlobals<'_>,
+    ) -> wasmtime::Result<()> {
+        // Before the instance runs anything: the main thread, each task and
+        // the readiness check, also a reused instance (whose globals greent
+        // has reset). A module whose code writes no `Detailed` value has no
+        // switch, and runs the same in either mode.
+        let name = crate::codegen::DEBUG_EXPORT;
+        if self.debug && globals.get(name).is_some() {
+            globals.set(name, Val::I32(1))?;
+        }
+        Ok(())
+    }
+
     fn thread_trapped(&self, _thread: &mut Host, trap: &Trapped<'_>) -> OnTrap {
         // A failure of Ayu code is caught by `wasi_thread_start` and reaches
         // `join`; this is a trap of the Wasm code itself, or a host
@@ -241,16 +277,18 @@ impl Embedder for Ayu {
     }
 }
 
-/// Runs the exported function `name` with `args` on greent, as
-/// [`super::run_with`] does on OS threads.
-pub(super) fn run(
-    wasm: &[u8],
-    name: &str,
-    args: &[i64],
-    options: RunOptions,
-) -> Result<(Option<i64>, Host)> {
-    let mut greent = Options::from_env().map_err(|e| anyhow!("{e}"))?;
-    greent.workers = workers()?;
+/// The greent options code is compiled with, here and ahead of time
+/// (`precompile`): greent's defaults, with Ayu's settings for the engine.
+/// Wasmtime loads code only into an engine of the settings it was compiled
+/// with, so this is the same on both sides.
+#[cfg(feature = "runner")]
+fn compile_options() -> Options {
+    configured(Options::default())
+}
+
+/// `greent` with Ayu's settings: no cache of greent's, and the engine's
+/// settings of the program's own code.
+fn configured(mut greent: Options) -> Options {
     // Ayu keeps compiled code itself (`super::cache`); greent's cache would
     // be Wasmtime's, in a directory of its own.
     greent.cache = false;
@@ -260,15 +298,84 @@ pub(super) fn run(
         c.wasm_backtrace_max_frames(NonZeroUsize::new(MAX_FRAMES));
         super::own_code(c);
     })));
-    // greent makes each green thread's instance itself, so in a debug run
-    // the switch is on from the start in every one, not set after.
-    let wasm = if options.debug {
-        debug_on(wasm)
-    } else {
-        wasm.to_vec()
-    };
-    let program = crate::phase("wasm compile", || Program::new(&greent, &wasm))
-        .map_err(|e| anyhow!("{e}"))?;
+    greent
+}
+
+/// The options of a run: greent's `GREENT_*` variables and `AYU_WORKERS`.
+fn run_options() -> Result<Options> {
+    let mut greent = configured(Options::from_env().map_err(|e| anyhow!("{e}"))?);
+    greent.workers = workers()?;
+    Ok(greent)
+}
+
+/// Runs the exported function `name` with `args` on greent, as
+/// [`super::run_with`] does on OS threads.
+#[cfg(feature = "runner")]
+pub(super) fn run(
+    wasm: &[u8],
+    name: &str,
+    args: &[i64],
+    options: RunOptions,
+) -> Result<(Option<i64>, Host)> {
+    let greent = run_options()?;
+    let program =
+        crate::phase("wasm compile", || Program::new(&greent, wasm)).map_err(|e| anyhow!("{e}"))?;
+    run_program(&program, wasm.to_vec(), name, args, options)
+}
+
+/// Compiles `wasm` ahead of time for greent on `target` (a target triple),
+/// for an executable (`ayu build --exe`). As with [`super::precompile`], the
+/// code uses only the CPU features every machine of the target has.
+#[cfg(feature = "runner")]
+pub fn precompile(wasm: &[u8], target: &str) -> Result<Vec<u8>> {
+    Program::precompile_for(&compile_options(), wasm, target)
+        .map_err(|e| anyhow!("compiling for greent on {target}: {e:#}"))
+}
+
+/// Code that `precompile` wrote, loaded for runs on greent.
+pub struct Loaded(Program);
+
+impl Loaded {
+    /// Loads code that `precompile` wrote, with this run's options (greent's
+    /// `GREENT_*` variables, `AYU_WORKERS`). The outer error is in those
+    /// options; the inner one is Wasmtime refusing the code, compiled for
+    /// another platform, Wasmtime or settings (a `GREENT_*` variable can
+    /// change them).
+    ///
+    /// # Safety
+    ///
+    /// As [`super::Runner::precompiled`]: `code` must be what `precompile`
+    /// wrote, not bytes from elsewhere.
+    pub unsafe fn new(code: &[u8]) -> Result<Result<Loaded>> {
+        let greent = run_options()?;
+        // SAFETY: the caller's.
+        let program = unsafe { Program::from_precompiled(&greent, code) };
+        Ok(program.map(Loaded).map_err(|e| anyhow!("{e:#}")))
+    }
+
+    /// Calls the exported function `name` with `args`, as
+    /// [`super::Runner::call`] does on OS threads. `sites` is a module with
+    /// the custom sections of the one compiled (see `Core::wasm`).
+    pub fn call(
+        &self,
+        sites: Vec<u8>,
+        name: &str,
+        args: &[i64],
+        options: RunOptions,
+    ) -> Result<(Option<i64>, Host)> {
+        run_program(&self.0, sites, name, args, options)
+    }
+}
+
+/// Runs `name` of a compiled `program`; `wasm` is the module, or one with
+/// its custom sections, for the sites of failures.
+fn run_program(
+    program: &Program,
+    wasm: Vec<u8>,
+    name: &str,
+    args: &[i64],
+    options: RunOptions,
+) -> Result<(Option<i64>, Host)> {
     let ty = match program.module().get_export(name) {
         Some(wasmtime::ExternType::Func(ty)) => ty,
         _ => bail!("no exported function named '{name}' (did you mark it `pub`?)"),
@@ -302,6 +409,7 @@ pub(super) fn run(
     let ayu = Arc::new(Ayu {
         run: run.clone(),
         ready,
+        debug: options.debug,
     });
     let main = Host {
         echo: options.echo,
@@ -310,7 +418,7 @@ pub(super) fn run(
         ..Host::default()
     };
     let wasi = greent_wasmtime::greent_wasi::WasiCtxBuilder::new();
-    let outcome = greent_wasmtime::run(&program, ayu, main, wasi, name, &inputs)
+    let outcome = greent_wasmtime::run(program, ayu, main, wasi, name, &inputs)
         .map_err(|e| anyhow!("{e}"))?;
     if ready {
         super::ready::unregister();
@@ -416,52 +524,4 @@ pub(super) fn call_ready_check(run: &Arc<Run>) -> Option<Result<(), String>> {
     // A transaction the check left open rolls back.
     crate::db::end_task(task);
     Some(outcome)
-}
-
-/// `wasm` with its debug switch (`ayu_debug`, SPEC §12.12) on from the
-/// start: the global's initial `i32.const 0` becomes `i32.const 1`, of the
-/// same length. A module without the switch comes back as it is.
-fn debug_on(wasm: &[u8]) -> Vec<u8> {
-    use wasmparser::{ExternalKind, Payload, TypeRef};
-    let mut out = wasm.to_vec();
-    let mut imported = 0;
-    let mut index = None;
-    let mut section = None;
-    for payload in wasmparser::Parser::new(0).parse_all(wasm).flatten() {
-        match payload {
-            Payload::ImportSection(r) => {
-                imported += r
-                    .into_imports()
-                    .flatten()
-                    .filter(|i| matches!(i.ty, TypeRef::Global(_)))
-                    .count() as u32;
-            }
-            Payload::GlobalSection(r) => section = Some(r),
-            Payload::ExportSection(r) => {
-                index = r
-                    .into_iter()
-                    .flatten()
-                    .find(|e| {
-                        e.name == crate::codegen::DEBUG_EXPORT && e.kind == ExternalKind::Global
-                    })
-                    .map(|e| e.index);
-            }
-            _ => {}
-        }
-    }
-    let (Some(index), Some(section)) = (index, section) else {
-        return out;
-    };
-    let Some(Ok((at, _))) = index
-        .checked_sub(imported)
-        .and_then(|i| section.into_iter_with_offsets().nth(i as usize))
-    else {
-        return out;
-    };
-    let at = at as usize;
-    // The global: its type (a mutable i32), then `i32.const 0; end`.
-    if out.get(at..at + 5) == Some(&[0x7f, 0x01, 0x41, 0x00, 0x0b][..]) {
-        out[at + 3] = 0x01;
-    }
-    out
 }

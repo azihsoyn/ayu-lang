@@ -15,7 +15,7 @@
 //! | [`db`], [`log`] | `Db` and `Log`, the host side of [`crate::db`] and [`crate::log`] |
 //! | [`dom`] | `ayu:dom`, which draws nothing outside a browser |
 //! | [`threads`] | wasi-threads: spawning, stopping and failing tasks, one OS thread each |
-//! | [`greent`] | the same on greent: tasks as green threads (`ayu run`) |
+//! | [`greent`] | the same on greent: tasks as green threads (`ayu run`, executables) |
 //! | [`sched`] | the deterministic scheduler's hooks (test builds) |
 //! | [`record`] | record and replay of capability calls, and the replay hooks |
 //! | [`hooks`] | trace points and `ayu why`'s log |
@@ -68,7 +68,6 @@ mod db;
 mod dom;
 mod failure;
 mod fs;
-#[cfg(feature = "runner")]
 mod greent;
 mod hooks;
 mod http;
@@ -96,7 +95,8 @@ pub use benching::{
 pub use cache::{enable_compile_cache, finish_compile_cache};
 pub use failure::{Failure, SiteRecord, sites};
 #[cfg(feature = "runner")]
-pub use greent::greent_selected;
+pub use greent::precompile as precompile_greent;
+pub use greent::{Loaded as GreentCode, greent_selected, runs_on_greent};
 pub use net::{host_responsive, listener_open};
 pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
 pub use shutdown::{begin_shutdown, handle_signals, shutting_down};
@@ -196,7 +196,6 @@ pub struct Host {
     /// This thread's task, for what the host keeps for it (a transaction).
     task: TaskKey,
     /// Shared with the other threads of a run on greent.
-    #[cfg(feature = "runner")]
     greent: Option<Arc<greent::Run>>,
 }
 
@@ -273,7 +272,6 @@ enum StopFlag {
     /// Each task an OS thread: set when `main` returns or a task fails.
     Threads(Option<Arc<Threads>>),
     /// On greent: the run was stopped.
-    #[cfg(feature = "runner")]
     Greent(greent_wasmtime::RunHandle),
 }
 
@@ -283,7 +281,6 @@ impl StopFlag {
             StopFlag::Threads(t) => t
                 .as_ref()
                 .is_some_and(|t| t.stopping.load(std::sync::atomic::Ordering::SeqCst)),
-            #[cfg(feature = "runner")]
             StopFlag::Greent(run) => run.is_stopped(),
         }
     }
@@ -329,6 +326,15 @@ pub struct RunOptions {
     /// thread of the operating system for each task (see `greent::fits`).
     /// `ayu run` sets it ([`greent_selected`]).
     pub greent: bool,
+}
+
+impl RunOptions {
+    /// Whether these options let a module with threads run on greent: it is
+    /// asked for ([`RunOptions::greent`]), and nothing needs an OS thread
+    /// per task (tracing, recording, the deterministic scheduler, ...).
+    pub fn greent_fits(&self) -> bool {
+        greent::options_fit(self)
+    }
 }
 
 /// The environment variable that chooses a run's mode (SPEC §12.12):

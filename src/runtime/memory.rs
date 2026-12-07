@@ -52,7 +52,6 @@ fn shared_object(m: &wasmtime::SharedMemory, ptr: usize, start: usize) -> Option
 }
 
 /// [`read_string`] in a shared memory, without a store.
-#[cfg(feature = "runner")]
 pub(super) fn read_shared_string(m: &wasmtime::SharedMemory, ptr: i64) -> Option<String> {
     let bytes = shared_object(m, usize::try_from(ptr).ok()?, 4)?;
     Some(String::from_utf8_lossy(&bytes).into_owned())

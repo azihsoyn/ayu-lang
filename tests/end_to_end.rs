@@ -12977,9 +12977,29 @@ fn greent_reports_failures_as_threads_does() {
         std::fs::write(&file, format!("{deep}{main}")).unwrap();
         let greent = run(&file, "greent");
         let threads = run(&file, "threads");
-        assert_eq!(greent, threads, "{name}");
+        // How deep a stack overflow goes (`deep x8178`) depends on each
+        // runtime's stack size, so the count of repeated frames is left out.
+        let masked = |r: &(bool, String, String)| (r.0, r.1.clone(), mask_repeats(&r.2));
+        assert_eq!(masked(&greent), masked(&threads), "{name}");
         assert_eq!(greent.0, failure.is_empty(), "{name}: {greent:?}");
         assert!(greent.2.contains(failure), "{name}: {greent:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `text` with the count after a repeated frame (` x8178`) replaced by `xN`.
+fn mask_repeats(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(" x") {
+        out.push_str(&rest[..i + 2]);
+        rest = &rest[i + 2..];
+        let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        if digits > 0 {
+            out.push('N');
+            rest = &rest[digits..];
+        }
+    }
+    out.push_str(rest);
+    out
 }

@@ -22,7 +22,7 @@ cargo test -p ayu-bench                         # the programs agree with their 
 | `wasmtime` | [Wasmtime](https://wasmtime.dev) compiling that module to machine code (Cranelift) |
 | `ayu run` | the median time of the program's `main` in Wasmtime |
 | `rust` | the median time of the same algorithm, compiled into the runner |
-| `ayu next to rust` | how many times longer (`slower`) or shorter (`faster`) `ayu run` is than `rust` |
+| `ayu next to rust` | how many times longer (`slower`, red on a terminal) or shorter (`faster`, green) `ayu run` is than `rust` |
 
 So the last column compares code that Cranelift compiled from Ayu's Wasm, with Ayu's own
 reference counting and allocator inside the module, against code that LLVM compiled from

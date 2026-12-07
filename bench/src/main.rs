@@ -346,13 +346,20 @@ fn print_row(m: &Measured, first: bool) {
 
 /// How `run` compares with `native`, in words, so that which one is faster
 /// is not read off whether a number is above or below one: `2.3x slower`,
-/// `2.4x faster`.
+/// `2.4x faster`. On a terminal, slower is red and faster is green (not
+/// when `NO_COLOR` is set, or when the output goes to a file or a pipe).
 fn next_to(run: Duration, native: Duration) -> String {
+    use std::io::IsTerminal;
     let (run, native) = (run.as_secs_f64().max(1e-9), native.as_secs_f64().max(1e-9));
-    if run >= native {
-        format!("{:.1}x slower", run / native)
+    let (text, color) = if run >= native {
+        (format!("{:.1}x slower", run / native), 31)
     } else {
-        format!("{:.1}x faster", native / run)
+        (format!("{:.1}x faster", native / run), 32)
+    };
+    if std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() {
+        format!("\x1b[{color}m{text}\x1b[0m")
+    } else {
+        text
     }
 }
 

@@ -97,6 +97,8 @@ pub use failure::{Failure, SiteRecord, sites};
 #[cfg(feature = "runner")]
 pub use greent::precompile as precompile_greent;
 pub use greent::{Loaded as GreentCode, greent_selected, runs_on_greent};
+#[doc(hidden)]
+pub use http::{UrlParts, read_url};
 pub use net::{host_responsive, listener_open};
 pub use ready::{call_ready_check, enable_ready_checks, has_ready_check};
 pub use shutdown::{begin_shutdown, handle_signals, shutting_down};

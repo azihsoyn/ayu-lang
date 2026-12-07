@@ -879,7 +879,11 @@ pub fn main() with Stdio {
 - **`Hash`** is `fn hash(self, state: Int) -> Int`: `state` with the value mixed in. Equal
   values give the same result from the same `state`. `derives Hash` folds the fields in,
   in order (and which variant, for an enum); an `impl` written by hand does the same
-  with the `hash` of each part.
+  with the `hash` of each part. The hash of a `String` (its bytes) and of an `Int`, `Char`
+  or `Bool` (eight bytes) is SipHash-1-3, the keyed hash Rust's and Swift's maps use,
+  under the key `state` and `state ^ 0x9e3779b97f4a7c15`; a value of several parts is
+  hashed part by part, each under the hash of the one before. A `Map` starts from the
+  run's seed (below), which no program can read, so keys cannot be chosen to collide.
 - *(later)* Iterators over a map, and `Set`.
 
 **The hash seed (implemented).** A run has a

@@ -9430,6 +9430,80 @@ fn a_map_is_a_hash_table_that_shows_only_its_keys_and_values() {
     assert_eq!(small, large, "memory grew with the steps");
 }
 
+/// A `String`'s and an `Int`'s hash is SipHash-1-3 of its bytes, under the
+/// key (`state`, `state ^ 0x9e3779b97f4a7c15`): the values of a reference
+/// implementation.
+#[test]
+fn a_hash_is_siphash_1_3() {
+    let src = r#"
+pub fn main() with Stdio {
+  let k = 81985529216486895
+  for s in ["", "a", "apple", "12345678", "a longer word than eight bytes"] {
+    print(s.hash(k))
+  }
+  print(42.hash(k))
+  print((0 - 7).hash(k))
+}
+"#;
+    fn sip13(k0: u64, k1: u64, data: &[u8]) -> u64 {
+        let mut v = [
+            k0 ^ 0x736f6d6570736575,
+            k1 ^ 0x646f72616e646f6d,
+            k0 ^ 0x6c7967656e657261,
+            k1 ^ 0x7465646279746573,
+        ];
+        fn round(v: &mut [u64; 4]) {
+            v[0] = v[0].wrapping_add(v[1]);
+            v[1] = v[1].rotate_left(13) ^ v[0];
+            v[0] = v[0].rotate_left(32);
+            v[2] = v[2].wrapping_add(v[3]);
+            v[3] = v[3].rotate_left(16) ^ v[2];
+            v[0] = v[0].wrapping_add(v[3]);
+            v[3] = v[3].rotate_left(21) ^ v[0];
+            v[2] = v[2].wrapping_add(v[1]);
+            v[1] = v[1].rotate_left(17) ^ v[2];
+            v[2] = v[2].rotate_left(32);
+        }
+        let (words, rest) = data.as_chunks::<8>();
+        for c in words {
+            let w = u64::from_le_bytes(*c);
+            v[3] ^= w;
+            round(&mut v);
+            v[0] ^= w;
+        }
+        let mut last = (data.len() as u64 & 255) << 56;
+        for (i, b) in rest.iter().enumerate() {
+            last |= (*b as u64) << (8 * i);
+        }
+        v[3] ^= last;
+        round(&mut v);
+        v[0] ^= last;
+        v[2] ^= 0xff;
+        for _ in 0..3 {
+            round(&mut v);
+        }
+        v[0] ^ v[1] ^ v[2] ^ v[3]
+    }
+    let k0 = 0x0123_4567_89ab_cdefu64;
+    let k1 = k0 ^ 0x9e37_79b9_7f4a_7c15;
+    let mut want: Vec<String> = [
+        "",
+        "a",
+        "apple",
+        "12345678",
+        "a longer word than eight bytes",
+    ]
+    .iter()
+    .map(|s| (sip13(k0, k1, s.as_bytes()) as i64).to_string())
+    .collect();
+    want.push((sip13(k0, k1, &42i64.to_le_bytes()) as i64).to_string());
+    want.push((sip13(k0, k1, &(-7i64).to_le_bytes()) as i64).to_string());
+    // The reference's own answer for one of them, so that both are not
+    // wrong the same way.
+    assert_eq!(want[2], "-1950434183565828309");
+    assert_eq!(lines(src), want);
+}
+
 #[test]
 fn maps_keep_their_entries_in_place_and_free_them() {
     let src = r#"

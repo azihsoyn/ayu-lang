@@ -275,97 +275,155 @@ pub struct Url {
     pub target: String,
 }
 
+/// A URL as RFC 3986 writes one, `scheme://host[:port][/path][?query][#fragment]`,
+/// read the way `std/url`'s `url.parse` reads it (SPEC §13.6), before the
+/// client's own rules (`http` or `https`, no fragment) are applied.
+/// `tests/url_agreement.rs` holds the two readers to one corpus.
+struct Parts {
+    /// In lower case.
+    scheme: String,
+    /// In lower case, without the brackets of an IPv6 address.
+    host: String,
+    ipv6: bool,
+    /// The port, if the URL writes one.
+    port: Option<u16>,
+    /// The path and the query: what the request line names. `/` if the
+    /// path is empty.
+    target: String,
+    /// Without its `#`.
+    fragment: Option<String>,
+}
+
+/// Reads `s` into its parts, or says why it is not a URL. Nothing is
+/// repaired, and the error does not show the URL (its query may hold a
+/// token).
+fn read(s: &str) -> Result<Parts, Fail> {
+    if let Some(c) = s.chars().find(|c| !c.is_ascii_graphic()) {
+        return Err(invalid(format!(
+            "the URL has {}: percent-encode it",
+            describe_char(c)
+        )));
+    }
+    let Some((scheme, rest)) = s.split_once("://") else {
+        return Err(invalid(
+            "the URL is not absolute: write it as http://host/path",
+        ));
+    };
+    let mut name = scheme.bytes();
+    if !name.next().is_some_and(|b| b.is_ascii_alphabetic())
+        || !name.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return Err(invalid(
+            "the URL's scheme is not a name (a letter, then letters, digits, `+`, `-` or `.`)",
+        ));
+    }
+    let (rest, fragment) = match rest.split_once('#') {
+        Some((r, f)) => (r, Some(f)),
+        None => (rest, None),
+    };
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, target) = rest.split_at(end);
+    if authority.contains('@') {
+        return Err(invalid(
+            "the URL has credentials (user@host), which logs and recordings keep: give them with basic_auth or secret_header",
+        ));
+    }
+    let (host, ipv6, port_text) = if let Some(inside) = authority.strip_prefix('[') {
+        let Some((addr, after)) = inside.split_once(']') else {
+            return Err(invalid("the URL's IPv6 address has no closing ]"));
+        };
+        if addr.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(invalid("the URL's IPv6 address does not read as one"));
+        }
+        let port = match after {
+            "" => None,
+            p => Some(
+                p.strip_prefix(':')
+                    .ok_or_else(|| invalid("the URL has something after its IPv6 address"))?,
+            ),
+        };
+        (addr, true, port)
+    } else {
+        match authority.split_once(':') {
+            Some((h, p)) => (h, false, Some(p)),
+            None => (authority, false, None),
+        }
+    };
+    if host.is_empty() {
+        return Err(invalid("the URL has no host"));
+    }
+    // A name has letters, digits, `-` and `.` (RFC 1123), as std/url's
+    // does: not the `_` and `~` RFC 3986 would allow.
+    if !ipv6
+        && !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    {
+        return Err(invalid(
+            "the URL's host has a character a host name cannot have",
+        ));
+    }
+    let port = match port_text {
+        None => None,
+        Some(p) => {
+            if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(invalid("the URL's port is not a number from 1 to 65535"));
+            }
+            match p.parse::<u16>() {
+                Ok(n) if n > 0 => Some(n),
+                _ => return Err(invalid("the URL's port is not a number from 1 to 65535")),
+            }
+        }
+    };
+    let target = if target.starts_with('?') || target.is_empty() {
+        format!("/{target}")
+    } else {
+        target.to_string()
+    };
+    check_target(&target)?;
+    if let Some(f) = fragment {
+        check_target(f)?;
+    }
+    Ok(Parts {
+        scheme: scheme.to_ascii_lowercase(),
+        host: host.to_ascii_lowercase(),
+        ipv6,
+        port,
+        target,
+        fragment: fragment.map(str::to_string),
+    })
+}
+
 impl Url {
     /// Reads `s`, which must be an absolute `http://` or `https://` URL: a host, an
     /// optional port, and a path and query in which every character that
-    /// RFC 3986 does not allow there is percent-encoded. Nothing is
-    /// repaired: what does not read so is an error, which does not show the
-    /// URL (its query may hold a token).
+    /// RFC 3986 does not allow there is percent-encoded ([`read`]), and no
+    /// fragment, which is never sent. Nothing is repaired: what does not
+    /// read so is an error, which does not show the URL (its query may hold
+    /// a token).
     pub fn parse(s: &str) -> Result<Url, Fail> {
-        if let Some(c) = s.chars().find(|c| !c.is_ascii_graphic()) {
-            return Err(invalid(format!(
-                "the URL has {}: percent-encode it",
-                describe_char(c)
-            )));
-        }
-        let Some((scheme, rest)) = s.split_once("://") else {
-            return Err(invalid(
-                "the URL is not absolute: write it as http://host/path",
-            ));
+        Url::of(read(s)?)
+    }
+
+    /// The URL the client calls, of what [`read`] made of one: its own
+    /// rules, after the reading `std/url` shares.
+    fn of(parts: Parts) -> Result<Url, Fail> {
+        let tls = match parts.scheme.as_str() {
+            "https" => true,
+            "http" => false,
+            _ => return Err(invalid("the URL's scheme is not http or https")),
         };
-        let tls = scheme.eq_ignore_ascii_case("https");
-        if !tls && !scheme.eq_ignore_ascii_case("http") {
-            return Err(invalid("the URL's scheme is not http or https"));
-        }
-        if rest.contains('#') {
+        if parts.fragment.is_some() {
             return Err(invalid(
                 "the URL has a fragment (#...), which is never sent: leave it out",
             ));
         }
-        let end = rest.find(['/', '?']).unwrap_or(rest.len());
-        let (authority, target) = rest.split_at(end);
-        if authority.contains('@') {
-            return Err(invalid(
-                "the URL has credentials (user@host), which logs and recordings keep: give them with basic_auth or secret_header",
-            ));
-        }
-        let (host, ipv6, port_text) = if let Some(inside) = authority.strip_prefix('[') {
-            let Some((addr, after)) = inside.split_once(']') else {
-                return Err(invalid("the URL's IPv6 address has no closing ]"));
-            };
-            if addr.parse::<std::net::Ipv6Addr>().is_err() {
-                return Err(invalid("the URL's IPv6 address does not read as one"));
-            }
-            let port = match after {
-                "" => None,
-                p => Some(
-                    p.strip_prefix(':')
-                        .ok_or_else(|| invalid("the URL has something after its IPv6 address"))?,
-                ),
-            };
-            (addr.to_string(), true, port)
-        } else {
-            match authority.split_once(':') {
-                Some((h, p)) => (h.to_string(), false, Some(p)),
-                None => (authority.to_string(), false, None),
-            }
-        };
-        if host.is_empty() {
-            return Err(invalid("the URL has no host"));
-        }
-        if !ipv6
-            && !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
-        {
-            return Err(invalid(
-                "the URL's host has a character a host name cannot have",
-            ));
-        }
-        let port = match port_text {
-            None => default_port(tls),
-            Some(p) => {
-                if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
-                    return Err(invalid("the URL's port is not a number from 1 to 65535"));
-                }
-                match p.parse::<u16>() {
-                    Ok(n) if n > 0 => n,
-                    _ => return Err(invalid("the URL's port is not a number from 1 to 65535")),
-                }
-            }
-        };
-        let target = if target.starts_with('?') || target.is_empty() {
-            format!("/{target}")
-        } else {
-            target.to_string()
-        };
-        check_target(&target)?;
         Ok(Url {
             tls,
-            host: host.to_ascii_lowercase(),
-            ipv6,
-            port,
-            target,
+            host: parts.host,
+            ipv6: parts.ipv6,
+            port: parts.port.unwrap_or(default_port(tls)),
+            target: parts.target,
         })
     }
 
@@ -446,6 +504,56 @@ impl Url {
     }
 }
 
+/// What the client's reader makes of a URL, in the terms `std/url`'s
+/// `url.parse` gives (SPEC §13.6): for `tests/url_agreement.rs`, which holds
+/// the two readers to one corpus.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UrlParts {
+    /// In lower case.
+    pub scheme: String,
+    /// In lower case; an IPv6 address in its brackets.
+    pub host: String,
+    /// The port the URL writes, if it writes one.
+    pub port: Option<u16>,
+    /// The path (`/` if it is empty) and the query, as the request line
+    /// names them.
+    pub target: String,
+    /// Without its `#`.
+    pub fragment: Option<String>,
+    /// Whether the client calls the URL, after its own rules (`http` or
+    /// `https`, no fragment): `Err` says why not.
+    pub called: Result<(), String>,
+}
+
+/// Reads `s` as the client does before a call; the error is the client's
+/// message. Public (as `ayu::runtime::read_url`) for
+/// `tests/url_agreement.rs` only.
+#[doc(hidden)]
+pub fn read_url(s: &str) -> Result<UrlParts, String> {
+    let message = |f: Fail| f.text().replace('\n', ": ");
+    let parts = read(s).map_err(message)?;
+    let host = if parts.ipv6 {
+        format!("[{}]", parts.host)
+    } else {
+        parts.host.clone()
+    };
+    let (scheme, port, target, fragment) = (
+        parts.scheme.clone(),
+        parts.port,
+        parts.target.clone(),
+        parts.fragment.clone(),
+    );
+    Ok(UrlParts {
+        scheme,
+        host,
+        port,
+        target,
+        fragment,
+        called: Url::of(parts).map(|_| ()).map_err(message),
+    })
+}
+
 fn default_port(tls: bool) -> u16 {
     if tls { 443 } else { 80 }
 }
@@ -500,7 +608,7 @@ fn check_target(target: &str) -> Result<(), Fail> {
             );
         if !allowed {
             return Err(invalid(format!(
-                "the URL's path or query has `{}`, which must be percent-encoded",
+                "the URL has `{}` where it must be percent-encoded",
                 c as char
             )));
         }
@@ -1569,6 +1677,13 @@ mod tests {
         assert!(refused("h/x").contains("absolute"));
         assert!(refused("http:///x").contains("no host"));
         assert!(refused("http://h%41/").contains("host"));
+        // A host name is what RFC 1123 writes, as std/url reads it.
+        assert!(refused("http://a_b/").contains("host"));
+        assert!(refused("http://a~b/").contains("host"));
+        // A fragment is read, and then refused: it is never sent.
+        assert!(refused("http://h/#a b").contains("a space"));
+        assert!(refused("http://h/#a|b").contains("`|`"));
+        assert!(refused("http://h/#").contains("fragment"));
         let tls = Url::parse("HTTPS://h/x").unwrap();
         assert!(tls.tls);
         assert_eq!(

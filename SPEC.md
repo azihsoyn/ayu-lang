@@ -6039,11 +6039,23 @@ not a URL: the URL has a user before its host (`user@host`): what proves who cal
   - a `%` that is not `%XX`, and a character a path, a query or a fragment does not
     hold (`"`, `<`, `{`, a second `#`);
   - no scheme, no `//`, no host; a host with a character that is not a letter, a
-    digit, `-` or `.` (or an IPv6 address in `[...]`); a port that is not 1 to 65535.
+    digit, `-` or `.` (so no `_`), unless it is an IPv6 address in `[...]` as RFC 4291
+    writes one (eight groups, `::` once, the last two may be an IPv4 address; no zone,
+    `%25eth0`); a port that is not 1 to 65535.
 
   The scheme and the host are given in lower case. Nothing is repaired, and a path's
   `.` and `..` are kept as they are written: `parse` says what a URL is, not what a
   server will make of it.
+- **It reads a URL as the client does.** `http.fetch` and the other calls of the
+  client (below, "The client") read a URL in the host, with a reader of their own:
+  the two are held to one corpus, `tests/data/urls.txt` (`tests/url_agreement.rs`),
+  over 300 URLs of ordinary ones and of the ways readers are made to disagree (a
+  user and `@`, `\`, `%XX` in the host, IPv4 written in decimal, octal or hex, IPv6
+  zones, ports, spaces and control characters, letters outside ASCII, fullwidth
+  letters, odd and doubled schemes, `?` and `#` around `@`). Over each, both refuse
+  it, or both give the same scheme, host, port, path, query and fragment, so a host
+  a program checks with `url.parse` is the host the client calls. The client then
+  calls only `http` and `https`, and refuses a fragment, which it never sends.
 - **What a `Url` gives**: `text()`, `scheme()`, `host()`, `port()` (`None` if it writes
   none), `path()` and `query()` (as they are written, their `%XX` not read), `origin()`
   (`https://api.example.com:8443`) and `same_origin(other)`, `query_value(name)` (the
@@ -7081,8 +7093,11 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
     character that RFC 3986 does not allow where it is (a space, a control character, a
     line break, a character that is not ASCII, `|`, a `%` not followed by two hex
     digits). It is not percent-encoded for the program: what it meant is not the
-    client's to guess. A host is a name, an IPv4 address or an IPv6 one in brackets;
-    a name that is not ASCII is written in its `xn--` form.
+    client's to guess. A host is a name (letters, digits, `-` and `.`), an IPv4
+    address or an IPv6 one in brackets, without a zone; a name that is not ASCII is
+    written in its `xn--` form. The client reads a URL as `std/url`'s `url.parse`
+    does (above), held to one corpus with it, and then refuses another scheme and a
+    fragment.
   - A method or a header's name that is not a token (RFC 9110), and a header's value with
     a line break or another control character, or a space at either end: CR LF in a value
     would end the header there and start another, or another request (request

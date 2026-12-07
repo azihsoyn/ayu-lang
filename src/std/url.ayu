@@ -330,16 +330,7 @@ fn host_and_port(authority: String) -> Result[(String, Option[Int]), Error] {
   }
   let hb = host.to_bytes()
   if host.starts_with("[") {
-    // An IPv6 address: hex digits, `:` and `.` between the brackets.
-    var i = 1
-    while i < hb.len() - 1 {
-      let c = hb.at(i)
-      if !(hex(c) >= 0 || c == 58 || c == 46) {
-        return bad("the URL's host in `[...]` is not an IPv6 address")
-      }
-      i = i + 1
-    }
-    if hb.len() < 4 {
+    if !ipv6(host.slice(1, host.len() - 1)) {
       return bad("the URL's host in `[...]` is not an IPv6 address")
     }
   } else {
@@ -372,6 +363,80 @@ fn host_and_port(authority: String) -> Result[(String, Option[Int]), Error] {
     return bad("the URL's port is not a number from 1 to 65535")
   }
   Ok((lower(host), Some(port)))
+}
+
+// Whether `text` is an IPv6 address as RFC 4291 writes one, and as the
+// HTTP client reads one: eight groups of one to four hex digits between
+// `:`, `::` once for one or more groups of zeros, and the last two groups
+// may be an IPv4 address. No zone (`%...`): it names an interface of one
+// machine.
+fn ipv6(text: String) -> Bool = match text.find("::") {
+  Some(i) => {
+    let head = groups(text.slice(0, i), false)
+    let tail = groups(text.slice(i + 2, text.len()), true)
+    head >= 0 && tail >= 0 && head + tail <= 7
+  }
+  None => groups(text, true) == 8
+}
+
+// How many 16-bit groups `text` writes (none if it is ""), or -1 if it is
+// not groups between `:`; with `v4`, the last may be an IPv4 address, which
+// is two.
+fn groups(text: String, v4: Bool) -> Int {
+  if text == "" {
+    return 0
+  }
+  let parts = text.split(":")
+  let last = parts.len() - 1
+  var n = 0
+  var at = 0
+  for part in parts {
+    if v4 && at == last && part.find(".").is_some() {
+      if !ipv4(part) {
+        return -1
+      }
+      n = n + 2
+    } else {
+      let b = part.to_bytes()
+      if b.len() < 1 || b.len() > 4 {
+        return -1
+      }
+      for c in b {
+        if hex(c) < 0 {
+          return -1
+        }
+      }
+      n = n + 1
+    }
+    at = at + 1
+  }
+  n
+}
+
+// Whether `text` is four numbers from 0 to 255 between `.`, each without a
+// leading zero.
+fn ipv4(text: String) -> Bool {
+  let parts = text.split(".")
+  if parts.len() != 4 {
+    return false
+  }
+  for part in parts {
+    let b = part.to_bytes()
+    if b.len() < 1 || b.len() > 3 || (b.len() > 1 && b.at(0) == 48) {
+      return false
+    }
+    var n = 0
+    for c in b {
+      if !digit(c) {
+        return false
+      }
+      n = n * 10 + c - 48
+    }
+    if n > 255 {
+      return false
+    }
+  }
+  true
 }
 
 // Whether a path, a query or a fragment is written as the RFC writes one:

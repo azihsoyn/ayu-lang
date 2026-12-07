@@ -148,6 +148,12 @@ test "a URL that readers take differently is not read" {
     "https://[::1/",
     "https://[::1]x/",
     "https://[bank.example]/",
+    // An IPv6 address is eight groups, `::` once, and no zone.
+    "https://[abc]/",
+    "https://[::1::2]/",
+    "https://[1:2:3:4:5:6:7:8:9]/",
+    "https://[::1.2.3.256]/",
+    "https://[fe80::1%25eth0]/",
     // Letters outside ASCII, and a `%` that is not `%XX`.
     "https://bänk.example/",
     "https://bank.example/é",

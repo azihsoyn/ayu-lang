@@ -355,6 +355,10 @@ impl Loader<'_> {
 /// be imported.
 const STD: &[(&str, &[(&str, &str)])] = &[
     (
+        "std/base64",
+        &[("base64.ayu", include_str!("std/base64.ayu"))],
+    ),
+    (
         "std/config",
         &[("config.ayu", include_str!("std/config.ayu"))],
     ),

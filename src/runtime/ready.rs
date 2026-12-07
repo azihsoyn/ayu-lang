@@ -144,5 +144,6 @@ pub fn call_ready_check() -> Option<Result<(), String>> {
     })();
     // A transaction the check left open rolls back.
     crate::db::end_task(store.data().task.0);
+    super::fs::end_task(store.data().task.0);
     Some(result)
 }

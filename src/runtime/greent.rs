@@ -279,6 +279,8 @@ impl Embedder for Ayu {
         // A transaction the task left open rolls back, on a thread of its
         // own: the worker runs other green threads.
         let task = thread.task.0;
+        // So does a new file it was writing.
+        super::fs::end_task(task);
         if crate::db::has_transactions(task) {
             std::thread::spawn(move || crate::db::end_task(task));
         }
@@ -444,6 +446,7 @@ fn run_program(
     let mut host = outcome.main;
     // The main task has ended: a transaction it left open rolls back.
     crate::db::end_task(host.task.0);
+    super::fs::end_task(host.task.0);
     host.output = std::mem::take(&mut *run.output.lock().unwrap());
     host.memory_pages = run.memory.get().map_or(0, |m| m.size());
     host.greent = None;
@@ -536,5 +539,6 @@ pub(super) fn call_ready_check(run: &Arc<Run>) -> Option<Result<(), String>> {
     })();
     // A transaction the check left open rolls back.
     crate::db::end_task(task);
+    super::fs::end_task(task);
     Some(outcome)
 }

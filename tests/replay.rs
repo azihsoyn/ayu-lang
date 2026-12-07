@@ -631,6 +631,31 @@ fn a_recording_without_cancellations_still_replays() {
     );
 }
 
+/// A recording of the lines written before files were read in pieces
+/// (SPEC §12.8): a file read whole, its bytes in the line, and no
+/// arguments kept, still replays, with no blobs beside it.
+#[test]
+fn a_recording_from_before_pieces_still_replays() {
+    let dir = Dir::new("before-pieces");
+    let program = dir.write("config.ayu", CONFIG);
+    let rec = recording(
+        &dir,
+        &program,
+        "old.ayurec",
+        &[
+            call("env.lookup", -1, "", None),
+            call("fs.read", 5, "hello", None),
+            printed("config hello"),
+            call("fs.write", 0, "", None),
+            printed("wrote"),
+        ],
+    );
+    let (ok, out, err) = dir.ayu(&["replay", &rec], &[]);
+    assert!(ok && err.contains("the run matched the recording"), "{err}");
+    assert_eq!(out, "config hello\nwrote\n");
+    assert!(!dir.0.join("old.blobs").exists());
+}
+
 const SECRETS: &str = r#"
 pub fn main() with Stdio, Env {
   let key = env_var("API_KEY").unwrap_or("none")

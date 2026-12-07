@@ -151,6 +151,7 @@ pub fn handle_signals(before_exit: impl Fn() + Send + 'static) {
                 continue;
             }
             // Step 5.
+            super::fs::remove_new_files();
             before_exit();
             std::process::exit(128 + signal);
         }

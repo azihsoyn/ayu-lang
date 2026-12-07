@@ -64,6 +64,7 @@ cargo run -- run examples/http.ayu          # HTTP server: parsing, routing with
 cargo run -- run examples/traits.ayu        # traits: `impl Ord` makes `<` and sorting work
 cargo run -- run examples/words.ayu        # `Map`: counts words, groups them by count
 cargo run -- run examples/wc.ayu -- README.md   # files and arguments (`Fs`, `Env`); counts like `wc`
+cargo run -- run examples/pieces.ayu   # a file written, counted and copied a chunk at a time (`fold_chunks`, `write_chunks`)
 cargo run -- build examples/wc.ayu --exe -o wc && ./wc README.md   # one executable, e.g. for a container image
 cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner   # the runner without the compiler, then:
 cargo run -- build examples/wc.ayu --exe --runner target/runner/ayu-runner -o wc   # ~3.6 MB, compiled ahead of time for the runner's target
@@ -292,6 +293,7 @@ instance.exports.fib(20n); // 6765n (Int is i64, which maps to BigInt in JS)
 | Operators | `+ - * / %`, `== != < <= > >=`, `&& \|\| !` (short-circuit), unary `-`. On a struct or enum, `+`, `-`, `*` and unary `-` call the traits `Add`, `Sub`, `Mul` and `Neg` (`a.add(b)`), and `==` and `<` call `Eq` and `Ord`; generic code bounds them (`fn sum[T: Add](...)`) |
 | Pipes | `x \|> f(a)` is `f(x, a)`, and `x \|> f` is `f(x)`, with the lowest precedence. A line that starts with `\|>` or `.method(...)` continues the line before (SPEC §3, line continuation) |
 | Capabilities | `fn main() with Stdio { ... }`. A function may only call functions whose capabilities it declares. One without `with` is pure |
+| Files in pieces | `fold_chunks(path, 0, fn(n: Int, chunk: Bytes) -> Step[Int] { Continue(n + count(chunk)) })` reads a file of any size in chunks of 64 KiB (`fold_range(..., from:, len:)` a part of it), `write_chunks(path, state, next)` writes one from an unfold, whole or not at all (a new file beside it, renamed at the end), and `file_size(path)` with `read_range(path, from, len, version:)` reads a version of it at any place. The host opens and closes the file in each call, so a `Stop`, an error, a trap or a cancellation (checked between chunks) leaves nothing open and no half-written file; a recording keeps what was read beside it, one file per SHA-256, up to `[record] max_blob` of each file (SPEC §6.1, §12.8) |
 | Own capabilities | `pub capability AllTenants`, then `fn report() -> Report with Db, AllTenants`: a capability of the program's own propagates like `Net`, so every function that may cross tenants says so and `ayu caps` lists them; another package's is `tenancy.AllTenants` |
 | Where the network goes | `[net]` in `ayu.toml`: `listen = [":8080"]`, `connect = ["db.internal:5432", "*.internal:443"]`. The host refuses any other listen, HTTP call, redirect or database connection before anything is resolved or sent, with an error that names the host and port and the key to add it under. The limits travel in the module, so an executable holds them with no `ayu.toml` beside it, and a replay gives a refused call back as it was. A dependency's own `connect` and `listen` must be within the program's. `ayu caps` shows `Net (listen, connect)` for each function, and the lists |
 | Hidden insides | `pub opaque struct Admin { id: Int }`: other packages cannot build one, read its fields or match its constructors, so holding an `Admin` proves the check that made it ran; `private hash: Int` hides one field of a struct |
@@ -349,6 +351,8 @@ Current limitations:
   it when the program is built, not enforced per module at run time.
 - No TLS for servers yet: a server is put behind a proxy that adds TLS. The HTTP client
   calls `https://`, and `std/db` connects to Postgres inside TLS (SPEC §13.6, §6.1).
+- Files are read and written in pieces; HTTP bodies in pieces (a handler folding over a
+  request body, a streamed response) come later (SPEC §16).
 - A generic `pub` function is not exported from the module (it has no single Wasm
   signature); other packages can still call it.
 - Every *(later)* in [SPEC.md](SPEC.md) is something not built yet.

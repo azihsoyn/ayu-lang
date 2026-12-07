@@ -470,6 +470,51 @@ fn run_env(exe: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     output(&mut cmd)
 }
 
+/// An executable reads a file in pieces (SPEC §6.1, `fold_chunks`) on the
+/// runner, in a task (greent's) and in the main thread, and writes one
+/// with `write_chunks`.
+#[test]
+fn an_executable_folds_over_a_file() {
+    let dir = scratch("pieces");
+    let data = dir.join("data.txt");
+    std::fs::write(&data, "one\ntwö\nthree\n").unwrap();
+    let src = r#"
+fn lines(path: String) -> Int with Fs {
+  fold_chunks(path, 0, fn(n: Int, chunk: Bytes) -> Step[Int] {
+    Continue(chunk.fold(n, fn(k: Int, b: Int) -> Int { if b == 10 { k + 1 } else { k } }))
+  }).unwrap_or(-1)
+}
+pub fn main() with Stdio, Env, Fs, Spawn {
+  let path = args().get(0).unwrap_or("")
+  let t = spawn lines(path)
+  print(t.join().unwrap_or(-2))
+  print(lines(path))
+  let copy = "${path}.copy"
+  let w = write_chunks(copy, 0, fn(i: Int) -> Option[(Bytes, Int)] {
+    if i < 2 { Some(("${i}\n".to_bytes(), i + 1)) } else { None }
+  })
+  print(read_file(copy).unwrap_or("none"))
+  print("${w.is_ok()}")
+}
+"#;
+    let (exe, _) = build(&dir, src);
+    let path = data.to_str().unwrap();
+    for runtime in ["greent", "threads"] {
+        let out = run_env(
+            &exe,
+            &[path],
+            &[("AYU_RUNTIME", runtime), ("AYU_TEST_FS_CHUNK", "3")],
+        );
+        assert!(out.status.success(), "{runtime}: {}", stderr(&out));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "3\n3\n0\n1\n\ntrue\n",
+            "{runtime}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A module with threads runs its tasks on greent in an executable, as
 /// under `ayu run` (SPEC §8.4, §12.9): the payload carries greent's code
 /// and Wasmtime's, and `AYU_RUNTIME=threads` runs the second. Only greent

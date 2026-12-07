@@ -42,6 +42,7 @@ src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on ev
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/toml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
+src/std/yaml.ayu: L0003 unused-function: function 'std/yaml:written' is never called
 src/std/yaml.ayu: L0007 quadratic-loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array
 src/std/yaml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array
 src/std/yaml.ayu: L0007 quadratic-loop: `len()` on a List walks all of it, on every iteration; compute it once before the loop, or use an Array

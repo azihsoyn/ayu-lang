@@ -7431,8 +7431,9 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
     under the `Net` call they belong to. A fold is one call in `ayu caps`.
   - **Record and replay.** The pieces a run read are stored beside the recording, one
     file per content hash, so data read twice is kept once. Past a size the project sets
-    (`[record] max_blob` in `ayu.toml`, 1 GiB by default; `0` keeps only hashes, and no
-    limit keeps everything), only the hash and the length are kept, and a replay that
+    for each file or body (`[record] max_blob` in `ayu.toml`, 16 MiB by default, so a
+    recording kept all the time does not fill a disk; `0` keeps only hashes, and no limit
+    keeps everything), only the hash and the length are kept, and a replay that
     reaches such a piece stops and names it (`the body of POST /import, 412 MB, sha256
     3f2a...: put it in <dir>`), never reads something else in its place. What a run
     writes is recorded as hashes: a replay compares what the new code writes against

@@ -10331,6 +10331,29 @@ fn secrets_are_never_shown() {
     assert!(e.contains(hint), "{e}");
 }
 
+/// A `Secret[String]` becomes a `Secret[Bytes]` without leaving its wrapper,
+/// and the result is as hidden as the text was.
+#[test]
+fn a_secret_string_becomes_secret_bytes() {
+    assert_eq!(
+        call(
+            "pub fn main() -> Int {\n  let key: Secret[Bytes] = Secret.new(\"héllo\").to_bytes()\n  key.expose().len()\n}\n",
+            "main",
+            &[]
+        ),
+        Some(6)
+    );
+    let e = compile_err(
+        "pub fn main() with Stdio {\n  print(\"${Secret.new(\"k\").to_bytes()}\")\n}\n",
+    );
+    assert!(e.contains("cannot turn a Secret[Bytes] into text"), "{e}");
+    let e = compile_err("pub fn main() {\n  let b = Secret.new(1).to_bytes()\n}\n");
+    assert!(
+        e.contains("expected Secret[String], found Secret[Int]"),
+        "{e}"
+    );
+}
+
 /// `PII[T]` shows as `***`, so a struct holding one keeps `derives Show`.
 #[test]
 fn personal_data_shows_as_stars() {

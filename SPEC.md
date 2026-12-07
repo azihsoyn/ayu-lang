@@ -5250,7 +5250,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/base64`, `std/config`, `std/db`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/toml`, `std/url` and
+  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/toml`, `std/url` and
   `std/yaml` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -6069,6 +6069,94 @@ not a URL: the URL has a user before its host (`user@host`): what proves who cal
   `u.text()`); a list or an `Option` as a value of the query; a reference resolved
   against a base (RFC 3986 §5).
 - `examples/url.ayu` tests each of the above.
+
+**`std/csv`** reads and writes rows of text with commas between (RFC 4180). It is
+pure.
+
+```ayu run
+import "std/csv"
+import "std/json"
+
+struct Customer derives FromJson, ToJson {
+  name: String
+  seats: Int
+  note: Option[String]
+}
+
+pub fn main() with Stdio {
+  let read: Result[List[Customer], csv.Error] = csv.read("name,seats,note\r\nAda,36,\r\n\"Lovelace, Inc.\",2,vip\r\n")
+  match read {
+    Ok(customers) => {
+      for c in customers {
+        print("${c.name}: ${c.seats}")
+      }
+    }
+    Err(e) => print("${e}")
+  }
+  let wrong: Result[List[Customer], csv.Error] = csv.read("name,seats,note\nAda,many,\n")
+  match wrong {
+    Ok(_) => print("read")
+    Err(e) => print("${e}")
+  }
+  let typed = Customer { name: "=HYPERLINK(\"http://evil.example\")", seats: -5, note: None }
+  print(csv.write([typed]).unwrap_or("").split("\r\n").join(" | "))
+}
+```
+
+```output
+Ada: 36
+Lovelace, Inc.: 2
+line 2, field 2: seats: expected an Int, found a String
+name,seats,note | "'=HYPERLINK(""http://evil.example"")",-5, | 
+```
+
+- **Rows are read as a type.** `csv.read(text)` gives a `List[T]` for a struct that
+  `derives FromJson`: the first row names the fields, in any order, and each row after
+  it is a `T`. A field's text is a number or a Bool where the type takes one. An empty
+  field is `None` where the type takes an `Option`, and the empty text where it takes
+  text. A name that is in the first row twice is an error, as one of the two would not
+  be read. `csv.parse(text)` gives every row, the first too, as its texts, and
+  `csv.row_as(names, row, line: n)` reads one of them as a type.
+- **A file is read a piece at a time.** `csv.reader()` is given bytes as they come:
+  `r.feed(chunk)` gives the reader to go on with and the rows that ended in the chunk,
+  and `r.finish()` the last row, if the text did not end with a line end. A piece may
+  end anywhere (in a field, between a quote and its pair, between CR and LF, in a
+  character, in the byte order mark), and the rows are the same whatever the pieces
+  are. The reader keeps the row it is in and nothing of the file, so a file of some
+  hundreds of MB is read in the memory of its longest row; it read 88 MB a second on an
+  arm64 Mac (rows of 50 bytes, as texts, in a release build). `parse` and `read` are
+  that reader given the whole text. *(later)* `csv.each` over a file or a request's
+  body, when those are read in pieces (§16).
+  - `.separator(";")` reads another separator (`"\t"`), and `.max_field_bytes(n)` sets
+    the longest field that is read: 1 MiB if not said, and a longer one is an error,
+    not a program out of memory.
+- **A row is read one way.** These are errors, with the line the row begins on, and
+  nothing is repaired, since a reader that guesses puts a value in the wrong column:
+  a quote that is not closed; text after a closing quote; a quote in a field that is
+  not in quotes; a row with more or fewer fields than the first; a CR without an LF;
+  bytes that are not UTF-8. A line ends with CR LF or with LF, the last line need not
+  end, and an empty line is a row of one empty field. A byte order mark at the start
+  (which a spreadsheet writes) is not part of the first name. Text in another encoding
+  (Shift_JIS, say) is converted before it is read; *(later)* a package that converts
+  it a piece at a time.
+- **An error says where, and not what a field holds**: `line 3, field 2: seats:
+  expected an Int, found a String`. A row may be a person's.
+- **Text is not written as a formula.** A spreadsheet runs a cell that begins with
+  `=`, `+`, `-` or `@` (or a tab or a CR) as a formula, so what a user typed as a name
+  runs for whoever opens the export. `csv.write(rows)`, for structs that `derive
+  ToJson`, writes a header and a row for each: text with a `'` before it if it begins
+  so, a number and a Bool as they are (the type says `-5` is a number), and `None` as
+  nothing; a field that is a list or a struct is an error. `csv.record(fields)` writes
+  one row of texts the same way, and `csv.record_as_is(fields)` writes them as they
+  are, for text that is meant to be a formula. A field is in quotes if it has a comma,
+  a quote, a line end, or a space at either end, and lines end with CR LF.
+  `csv.byte_order_mark()` is written first in a file made for a spreadsheet, which
+  reads it as UTF-8 by that.
+- Other languages: Go's `encoding/csv` and Rust's `csv` read UTF-8 and leave other
+  encodings to a converter before them, as here. Go leaves the byte order mark in the
+  first field, where it is found as a first column that is not there. Neither guards
+  against formulas; OWASP's advice is the `'` written here.
+- `examples/csv.ayu` tests each of the above, and that the pieces may end anywhere.
 
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).

@@ -10,12 +10,16 @@
 //   cargo run -- run examples/tracing.ayu --trace    (the run exports spans)
 //   cargo run -- run examples/tracing.ayu            (it exports none)
 
+import "std/hash"
 import "std/http"
 
-// Whether the request carries the admin token. (A real service would check a
-// signed token, or compare in constant time.)
-fn authorized(req: http.Request, token: Secret[String]) -> Bool =
-  req.header("Authorization") == Some("Bearer " + token.expose())
+// Whether the request carries the admin token. It is compared with
+// `hash.same`, which looks at every byte: a `==` stops at the first that
+// differs, and so tells one who guesses how much of the guess is right.
+fn authorized(req: http.Request, token: Secret[String]) -> Bool = match req.header("Authorization") {
+  Some(given) => hash.same(("Bearer " + token.expose()).to_bytes(), given.to_bytes())
+  None => false
+}
 
 fn state() -> http.Response with Log {
   let t = tracing()

@@ -2713,7 +2713,12 @@ fn threaded_modules_use_wasi_threads() {
     let wasm = wasm_no_trace(THREADS);
     assert_eq!(
         imports(&wasm),
-        [pair("wasi", "thread-spawn"), pair("env", "memory")]
+        [
+            pair("wasi", "thread-spawn"),
+            // Asked once whether the host can wake every thread (SPEC §8.2).
+            pair("greent", "wake_all"),
+            pair("env", "memory")
+        ]
     );
     let exports: Vec<String> = wasmparser::Parser::new(0)
         .parse_all(&wasm)

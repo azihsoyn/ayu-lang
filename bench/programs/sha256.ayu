@@ -1,0 +1,24 @@
+// Bit operations on 32-bit words kept in `Int`, and reads of `Bytes`:
+// `std/hash`'s SHA-256, written in Ayu, of a megabyte, four times.
+import "std/hash"
+
+pub fn main() -> Int {
+  var data = Bytes.new()
+  var x = 12345
+  var i = 0
+  while i < 1000000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    data = data.push(x / 65536 % 256)
+    i = i + 1
+  }
+  var total = 0
+  var round = 0
+  while round < 4 {
+    for b in hash.sha256(data) {
+      total = (total * 31 + b) % 1000000007
+    }
+    data = data.push(round)
+    round = round + 1
+  }
+  total
+}

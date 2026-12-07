@@ -43,9 +43,11 @@ maps           6.1 ms     1.6 ms    32.4 ms     7.5 ms     4.3x
 strings        2.4 ms     1.3 ms    12.6 ms     3.3 ms     3.8x
 words          2.9 ms     2.3 ms    19.4 ms     5.0 ms     3.9x
 results        2.4 ms     1.3 ms    16.3 ms     1.2 ms    13.2x
+sha256         6.1 ms     5.7 ms    29.0 ms    11.0 ms     2.6x
 ```
 
-These are with Wasmtime 51. With greent's Wasmtime (53.0.0-dev at greent's `c4d34d2`,
+These are with Wasmtime 51, except `sha256`, which was added later and measured with
+greent's Wasmtime (at greent's `a24e62c`). With greent's Wasmtime (53.0.0-dev at greent's `c4d34d2`,
 SPEC §8.4), measured against it in turn, the programs are within 4%, except `strings`,
 about 9% slower (12.6 to 13.7 ms).
 
@@ -60,6 +62,7 @@ about 9% slower (12.6 to 13.7 ms).
 | `strings` | interpolation, concatenation, `split`, `len` | each `+` makes a new string, where the Rust version writes into one buffer |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
 | `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | each `Ok` is a cell on the heap where Rust returns it in registers; the `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
+| `sha256` | `std/hash`'s SHA-256, written in Ayu, of a megabyte four times (the buffer is built first, a byte at a time) | bit operations on 32-bit words kept in the 64-bit `Int`, against the same rounds on `u32` in Rust with no instructions of the processor's own for SHA: each sum is masked back to 32 bits and checked for overflow, a rotation is two shifts of the word doubled into both halves, and each word of the input is four reads of `Bytes` |
 
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.

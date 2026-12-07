@@ -24,7 +24,7 @@ sections below say how they were measured.
 | | `sieve`: an array changed in place | 12.4 ms | 4.4 ms | 3.5 ms | 2.8x slower | 3.5x slower |
 | | `arrays`: `push`, `map`, a loop | 11.2 ms | 3.1 ms | | 3.6x slower | |
 | | `words`: text and a map | 7.4 ms | 2.9 ms | 2.9 ms | 2.6x slower | 2.6x slower |
-| | `spawn`: start and join 10,000 tasks | 10.1 ms | | 2.7 ms | | 3.7x slower |
+| | `spawn`: start and join 10,000 tasks | 7.3 ms | | 2.7 ms | | 2.7x slower |
 | | `results`: `?` through small functions | 5.6 ms | 1.2 ms | 3.6 ms | 4.7x slower | 1.6x slower |
 | **Far behind** | `lists`: a linked list, against an array | 76.7 ms | 1.1 ms | 3.8 ms | 70x slower | 20x slower |
 
@@ -225,7 +225,7 @@ Go 1.26:
 | workload | `ayu run` (greent) | go | ayu next to go |
 | --- | ---: | ---: | --- |
 | `pingpong` | 2.5 ms | 2.6 ms | the same |
-| `spawn` | 10.1 ms | 2.7 ms | 3.7x slower |
+| `spawn` | 7.3 ms | 2.7 ms | 2.7x slower |
 | `pipeline` | 9.0 ms | 9.3 ms | the same |
 | `parallel` | 32.7 ms | 20.0 ms | 1.6x slower |
 

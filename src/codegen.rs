@@ -94,10 +94,13 @@ const FREE_LISTS: u32 = 8;
 /// `8 * k`. A batch is a list linked through the objects' first words, and
 /// the header of its first object (the count's place) links to the next batch.
 const FREE_LOCK: u32 = 4;
-/// In modules with threads: the head of the list of caches that no thread
-/// uses, linked through their first words. In the free-list slot after
-/// [`SHUTDOWN_CELL`].
-const CACHES: u32 = FREE_LISTS + 4 * 131;
+/// In modules with threads: the list of caches that no thread uses, linked
+/// through their first words. An i64: the first cache in its low half, and
+/// in its high half a count of the changes made to the list, so that a
+/// thread can take a cache or leave one with a compare-and-exchange and no
+/// lock (a head that is the same cache again after other changes does not
+/// compare equal). In the two slots after the last.
+const CACHES: u32 = FREE_LISTS + 4 * 140;
 /// In modules with threads: the global that holds the running thread's cache
 /// of freed objects, or 0 in a thread that is not a task (the one that runs
 /// `main`) until it first allocates or frees, when it takes one. A module with threads keeps the end
@@ -115,7 +118,7 @@ const CACHE_SPARE: u32 = 8;
 const BATCH: i32 = 32;
 const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
-const STATIC_START: u32 = FREE_LISTS + 4 * 140;
+const STATIC_START: u32 = FREE_LISTS + 4 * 142;
 /// 1 while the program has turned tracing off (`set_tracing(false)`, SPEC
 /// §12.7): a trace point calls the host only if [`TRACE_ON`] is set and
 /// this is 0. It is in memory, not a global, so that one write turns it off
@@ -1692,6 +1695,7 @@ fn shared_alloc_function(alloc: u32, heap_start: i32, bench: Option<BenchGen>) -
     let object = l.i32();
     let end = l.i32(); // the size with the header, then the new end
     let cell = l.i32();
+    let head = l.i64();
     let mut f = l.function();
     let mut s = f.instructions();
     // size = max(8, (size + 7) & ~7)
@@ -1710,7 +1714,7 @@ fn shared_alloc_function(alloc: u32, heap_start: i32, bench: Option<BenchGen>) -
     if let Some(b) = bench {
         b.count(&mut s, size);
     }
-    pop_shared(&mut s, alloc, size, object, cell);
+    pop_shared(&mut s, alloc, size, object, cell, head);
     s.local_get(size)
         .i32_const(HEADER as i32)
         .i32_add()
@@ -2563,7 +2567,14 @@ fn shared_list(s: &mut InstructionSink<'_>, size: u32) {
 /// a batch at a time from the shared lists, and so does the thread that is
 /// not a task, which gets its cache here the first time (`alloc` is this
 /// function). Locals `object` and `cell` are scratch.
-fn pop_shared(s: &mut InstructionSink<'_>, alloc: u32, size: u32, object: u32, cell: u32) {
+fn pop_shared(
+    s: &mut InstructionSink<'_>,
+    alloc: u32,
+    size: u32,
+    object: u32,
+    cell: u32,
+    head: u32,
+) {
     s.loop_(BlockType::Empty); // run again once the thread has a cache
     s.local_get(size).i32_const(SMALL_MAX).i32_le_u();
     s.if_(BlockType::Empty);
@@ -2635,7 +2646,7 @@ fn pop_shared(s: &mut InstructionSink<'_>, alloc: u32, size: u32, object: u32, c
         // The thread that is not a task, at its first allocation: with a
         // cache like a task's, it takes the allocator's lock once in a
         // batch too.
-        enter_cache(s, alloc, object);
+        enter_cache(s, alloc, object, head);
         s.br(2); // again, from the loop's start
     }
     s.end();
@@ -2645,24 +2656,36 @@ fn pop_shared(s: &mut InstructionSink<'_>, alloc: u32, size: u32, object: u32, c
     s.end(); // loop
 }
 
-/// At the end of a thread: leaves its cache, with the freed objects in it,
-/// for a thread that starts later. `cache` is a scratch local.
 /// Gives the thread its cache of freed objects: one that an ended thread
 /// left, or a new one. A task takes it as it starts, and the thread that is
-/// not a task at its first allocation or free. Local `cache` is scratch.
-fn enter_cache(s: &mut InstructionSink<'_>, alloc: u32, cache: u32) {
-    spin_lock(s);
+/// not a task at its first allocation or free. It takes no lock (see
+/// [`CACHES`]): every task does this, and they start many at a time. Locals
+/// `cache` (i32) and `head` (i64) are scratch.
+fn enter_cache(s: &mut InstructionSink<'_>, alloc: u32, cache: u32, head: u32) {
+    s.block(BlockType::Empty); // left with a cache in `cache`
+    s.loop_(BlockType::Empty);
     s.i32_const(CACHES as i32)
-        .i32_load(mem(0, 2))
+        .i64_atomic_load(mem(0, 3))
+        .local_tee(head)
+        .i32_wrap_i64()
         .local_tee(cache);
     s.if_(BlockType::Empty);
-    s.i32_const(CACHES as i32)
-        .local_get(cache)
+    // The list without its first cache. Another thread may have taken the
+    // cache since, so what is read from it may be anything: the exchange
+    // then fails, as the count has moved.
+    s.i32_const(CACHES as i32).local_get(head);
+    bump_changes(s, head);
+    s.local_get(cache)
         .i32_load(mem(0, 2))
-        .i32_store(mem(0, 2));
-    unlock(s);
-    s.else_();
-    unlock(s);
+        .i64_extend_i32_u()
+        .i64_or();
+    s.i64_atomic_rmw_cmpxchg(mem(0, 3))
+        .local_get(head)
+        .i64_eq()
+        .br_if(2);
+    s.br(1);
+    s.end();
+    s.end(); // loop: the list is empty
     // Larger than the sizes a cache holds, so this does not come back here.
     s.i32_const(CACHE_SIZE)
         .call(alloc)
@@ -2674,18 +2697,38 @@ fn enter_cache(s: &mut InstructionSink<'_>, alloc: u32, cache: u32) {
     s.local_get(cache).global_set(CACHE);
 }
 
-fn leave_cache(s: &mut InstructionSink<'_>, cache: u32) {
+/// At the end of a thread: leaves its cache, with the freed objects in it,
+/// for a thread that starts later. Locals `cache` (i32) and `head` (i64)
+/// are scratch.
+fn leave_cache(s: &mut InstructionSink<'_>, cache: u32, head: u32) {
     s.global_get(CACHE).local_set(cache);
     s.i32_const(0).global_set(CACHE);
-    spin_lock(s);
-    s.local_get(cache)
-        .i32_const(CACHES as i32)
-        .i32_load(mem(0, 2))
-        .i32_store(mem(0, 2));
+    s.loop_(BlockType::Empty);
+    s.local_get(cache);
     s.i32_const(CACHES as i32)
-        .local_get(cache)
+        .i64_atomic_load(mem(0, 3))
+        .local_tee(head)
+        .i32_wrap_i64()
         .i32_store(mem(0, 2));
-    unlock(s);
+    s.i32_const(CACHES as i32).local_get(head);
+    bump_changes(s, head);
+    s.local_get(cache).i64_extend_i32_u().i64_or();
+    s.i64_atomic_rmw_cmpxchg(mem(0, 3))
+        .local_get(head)
+        .i64_ne()
+        .br_if(0);
+    s.end();
+}
+
+/// Pushes the high half of the i64 local `head` plus one, the low half 0.
+fn bump_changes(s: &mut InstructionSink<'_>, head: u32) {
+    s.local_get(head)
+        .i64_const(32)
+        .i64_shr_u()
+        .i64_const(1)
+        .i64_add()
+        .i64_const(32)
+        .i64_shl();
 }
 
 /// Takes the allocator lock at [`FREE_LOCK`]: 0 when free, 1 when held, 2
@@ -3028,6 +3071,7 @@ fn shared_free_function(alloc: u32, free: u32) -> Function {
     let size = l.i32();
     let cell = l.i32();
     let other = l.i32(); // the count, then the spare batch or the first batch
+    let head = l.i64();
     let mut f = l.function();
     let mut s = f.instructions();
     s.local_get(object)
@@ -3086,7 +3130,7 @@ fn shared_free_function(alloc: u32, free: u32) -> Function {
     s.else_();
     {
         // The thread that is not a task, when it frees before it allocates.
-        enter_cache(&mut s, alloc, other);
+        enter_cache(&mut s, alloc, other, head);
         s.local_get(object).call(free);
     }
     s.end();
@@ -3559,12 +3603,13 @@ impl Ctx<'_> {
     /// `wasi_thread_start(tid, task)`: runs the task's function with its
     /// arguments, stores the result, marks the task done and wakes joiners.
     fn thread_start(&self, funcs: &[TFunc], why: Option<(u32, u32)>) -> Function {
-        let mut f = Function::new([(1, ValType::I32)]);
+        let mut f = Function::new([(1, ValType::I32), (1, ValType::I64)]);
         let mut s = f.instructions();
         let task = 1;
         let cache = 2;
+        let head = 3;
         s.local_get(task).global_set(self.me());
-        enter_cache(&mut s, self.alloc_index, cache);
+        enter_cache(&mut s, self.alloc_index, cache, head);
         if self.deadlines() {
             // The tasks it spawns are cancelled at its deadline too.
             s.local_get(task)
@@ -3611,7 +3656,7 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
-        leave_cache(&mut s, cache);
+        leave_cache(&mut s, cache, head);
         s.return_();
         s.end(); // try_table
         s.end(); // block: the task failed
@@ -3636,7 +3681,7 @@ impl Ctx<'_> {
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
         self.drop_task_ref(&mut s, task);
-        leave_cache(&mut s, cache);
+        leave_cache(&mut s, cache, head);
         s.end();
         f
     }

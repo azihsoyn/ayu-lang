@@ -2645,7 +2645,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     (`memory.atomic.wait32`) until it is freed, since a host may have stopped the thread
     that holds it; it is held only inside the allocator, which never blocks, so the
     deterministic scheduler never switches threads while it is held. A task that ends
-    leaves its cache, with what is in it, to a task that starts later (one stopped by a
+    leaves its cache, with what is in it, to a task that starts later, on a list that
+    both change with a compare-and-exchange: starting and ending a task takes no lock (one stopped by a
     trap of the machine does not, as it does not free what it held either). The thread that is
     not a task (it runs `main`) takes a cache the first time it allocates or frees, and
     keeps it. Ownership moves with

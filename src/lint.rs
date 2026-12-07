@@ -12,6 +12,8 @@
 //! | L0008 | http-no-body      | a body for a status that HTTP gives none      |                     |
 //! | L0009 | unsafe-sql        | SQL made from text, around the template       |                     |
 //! | L0010 | unread-field      | a struct's field that nothing reads           |                     |
+//! | L0011 | timing-compare    | a signature compared with `==`                |                     |
+//! | L0012 | empty-key         | a message signed with a key that is empty     |                     |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -35,7 +37,7 @@ use crate::ast::{BinOp, Item};
 use crate::effects::Effect;
 use crate::error::Span;
 use crate::typeck::AdtKind;
-use crate::typeck::{Callee, TExpr, TExprKind, TFunc, TPat, TProgram, for_each_child_ref};
+use crate::typeck::{ArrayOp, Callee, TExpr, TExprKind, TFunc, TPat, TProgram, for_each_child_ref};
 use crate::types::{TyKind, Types};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -93,7 +95,15 @@ pub const UNREAD_FIELD: Rule = Rule {
     code: "L0010",
     name: "unread_field",
 };
-pub const RULES: [Rule; 10] = [
+pub const TIMING_COMPARE: Rule = Rule {
+    code: "L0011",
+    name: "timing_compare",
+};
+pub const EMPTY_KEY: Rule = Rule {
+    code: "L0012",
+    name: "empty_key",
+};
+pub const RULES: [Rule; 12] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -104,6 +114,8 @@ pub const RULES: [Rule; 10] = [
     HTTP_NO_BODY,
     UNSAFE_SQL,
     UNREAD_FIELD,
+    TIMING_COMPARE,
+    EMPTY_KEY,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -227,6 +239,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.performance(f, &f.body, Loop::None, &mut out);
         cx.http(f, &mut out);
         cx.unsafe_sql(f, &mut out);
+        cx.signatures(f, &mut out);
         if f.closure {
             continue;
         }
@@ -748,6 +761,89 @@ impl Cx<'_> {
         });
     }
 
+    /// `timing-compare` and `empty-key` (`std/hash`). An `Hmac` has no `==`,
+    /// so that a signature is compared with `same`; its `bytes()` or `hex()`
+    /// compared with `==` is the way around that. And a key that is written
+    /// as no bytes signs for anyone.
+    fn signatures<'f>(&self, f: &'f TFunc, out: &mut Vec<Finding>) {
+        // What a variable that is set once holds: an argument is such a
+        // variable, and so is a `let`.
+        let mut set: HashMap<u32, Option<&TExpr>> = HashMap::new();
+        each(&f.body, &mut |e| {
+            if let TExprKind::SetLocal(v, value) = &e.kind {
+                set.entry(*v)
+                    .and_modify(|x| *x = None)
+                    .or_insert(Some(value));
+            }
+        });
+        fn held<'a>(set: &HashMap<u32, Option<&'a TExpr>>, mut e: &'a TExpr) -> Option<&'a TExpr> {
+            for _ in 0..8 {
+                match &e.kind {
+                    TExprKind::Local(v) | TExprKind::Move(v) => {
+                        e = set.get(v).copied().flatten()?
+                    }
+                    // (A method called on what is made in place.)
+                    TExprKind::Block(_, Some(last)) => e = last,
+                    _ => break,
+                }
+            }
+            Some(e)
+        }
+        let held = |e: &'f TExpr| held(&set, e);
+        let name_of = |e: &'f TExpr| match &held(e)?.kind {
+            TExprKind::Call(Callee::Func(gi), _) => Some(base(&self.prog.funcs[*gi].name)),
+            _ => None,
+        };
+        each(&f.body, &mut |e| {
+            let (a, b) = match &e.kind {
+                TExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) => (&**a, &**b),
+                TExprKind::Call(Callee::Func(gi), args) => {
+                    match (base(&self.prog.funcs[*gi].name), &args[..]) {
+                        ("Bytes.eq", [a, b]) => (a, b),
+                        ("std/hash.hmac_sha256", [key, _]) => {
+                            let Some(TExprKind::Call(_, made)) = held(key).map(|k| &k.kind) else {
+                                return;
+                            };
+                            let empty = name_of(key) == Some("Secret.new")
+                                && match made.first().and_then(&held).map(|x| &x.kind) {
+                                    Some(TExprKind::ArrayOp(ArrayOp::New, _, _)) => true,
+                                    Some(TExprKind::ArrayOp(ArrayOp::FromString, s, _)) => {
+                                        matches!(s.first().map(|x| &x.kind), Some(TExprKind::Str(s)) if s.is_empty())
+                                    }
+                                    _ => false,
+                                };
+                            if empty {
+                                let message = "the key is empty, so anyone can make this signature: a message signed with it is from no one in particular. Read the key from the settings as a `Secret` (`std/config`, which refuses one that is set to nothing)".to_string();
+                                let at = held(key).map_or(key.span, |k| k.span);
+                                out.extend(self.finding(f, EMPTY_KEY, at, message, None));
+                            }
+                            return;
+                        }
+                        _ => return,
+                    }
+                }
+                _ => return,
+            };
+            for side in [a, b] {
+                let how = match name_of(side) {
+                    Some("std/hash:Hmac.bytes") => "bytes",
+                    Some("std/hash:Hmac.hex") => "hex",
+                    _ => continue,
+                };
+                let message = format!(
+                    "a signature compared with `==` or `!=`: the comparison stops at the first byte that differs, so how long it takes tells how much of a guess is right. `mac.same(signature)` looks at every byte{}",
+                    if how == "hex" {
+                        " (`hash.from_hex` reads one that came as hex digits)"
+                    } else {
+                        ""
+                    }
+                );
+                out.extend(self.finding(f, TIMING_COMPARE, e.span, message, None));
+                return;
+            }
+        });
+    }
+
     /// `http-no-body`: what `std/http` is asked to send against HTTP. A
     /// response made with a body for a status that has none (the body is not
     /// sent), and one marked `as_is()` (it is, whatever HTTP says). A
@@ -1068,7 +1164,7 @@ fn pattern_reads(
     }
 }
 
-fn each(e: &TExpr, f: &mut dyn FnMut(&TExpr)) {
+fn each<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
     f(e);
     for_each_child_ref(e, &mut |c| each(c, f));
 }

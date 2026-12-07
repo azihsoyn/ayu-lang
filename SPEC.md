@@ -3781,6 +3781,8 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
   | L0009 | `unsafe-sql` | SQL made from text (`std/db`, §13.6): each call of `db.unsafe_sql`, which stays only with an `@allow(unsafe_sql)` that says where the text comes from | |
   | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |
+  | L0011 | `timing-compare` | a signature compared with `==` or `!=` (`std/hash`, §13.6): the `bytes()` or `hex()` of an `Hmac`, written in the comparison or kept in a `let` first, where `mac.same(signature)` looks at every byte | |
+  | L0012 | `empty-key` | a message signed with a key that is written as no bytes (`std/hash`, §13.6): `hash.hmac_sha256(Secret.new(Bytes.new()), ...)`, which anyone can sign as | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
@@ -5610,7 +5612,10 @@ fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool 
 - What `same` promises is how it is written: it looks at every byte of its first
   value, and no step depends on what a byte is. What the machine that runs it does
   is not in its hands. `mac.bytes() == signature` can be written, and is the
-  comparison this is here to avoid.
+  comparison this is here to avoid: `ayu lint` reports it (`timing-compare`, §12.3).
+- **A key may be empty**, as RFC 2104 has it, and then anyone can sign. One that is
+  written so is reported by `ayu lint` (`empty-key`), and `std/config` does not
+  read a `Secret` that is set to nothing.
 - **Not for a password.** SHA-256 is fast, which a password's hash must not be: one
   that is stolen is guessed a billion times a second. Hashing passwords, signatures
   with a public key, encryption and keys made at random are not written in Ayu:

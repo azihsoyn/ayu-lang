@@ -6,6 +6,8 @@
 //! an `ayu-runner` built without Cranelift (CI builds one and runs these
 //! tests with it).
 
+mod tls_util;
+
 use ayu::exe::{self, Kind, Precompiled};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -837,6 +839,57 @@ pub fn main() -> Result[(), String] with Db, Spawn, Clock, Stdio {{
         assert_eq!(
             String::from_utf8_lossy(&out.stdout),
             "[{\"n\":2}]\n[{\"n\":4}]\n{\"kind\":\"cancelled\",\"message\":\"cancelled\"}\npromptly\n",
+            "{runtime}: {}",
+            stderr(&out)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An executable calls an `https://` server, on greent's pool and on
+/// threads of its own: the runner verifies the server's certificate, here
+/// issued by the test's own authority, which the program trusts.
+#[test]
+fn an_executable_calls_https() {
+    use tls_util::{Ca, TlsServer, literal, reply, server_config};
+    let ca = Ca::new("Ayu test authority");
+    let server = TlsServer::new(server_config(&ca.server(&["localhost"]), None), |req| {
+        reply("200 OK", &[], req.split(' ').nth(1).unwrap_or(""))
+    });
+    let dir = scratch("https");
+    let src = format!(
+        r#"
+import "std/http"
+
+fn call(path: String) -> String with Net {{
+  let c = http.client().trust({ca})
+  match c.get("{base}" + path) {{
+    Ok(res) => "${{res.status}} ${{res.text().unwrap_or("")}}"
+    Err(e) => "error: ${{e}}"
+  }}
+}}
+
+pub fn main() with Net, Spawn, Stdio {{
+  let a = spawn call("/a")
+  let b = spawn call("/b")
+  print(a.join().unwrap_or("?"))
+  print(b.join().unwrap_or("?"))
+  match http.fetch("{base}/public") {{
+    Ok(_) => print("trusted without trust")
+    Err(e) => print("${{e}}")
+  }}
+}}
+"#,
+        ca = literal(&ca.pem()),
+        base = server.url("localhost", ""),
+    );
+    let (exe, _) = build(&dir, &src);
+    for runtime in ["greent", "threads"] {
+        let out = run_env(&exe, &[], &[("AYU_RUNTIME", runtime)]);
+        assert!(out.status.success(), "{runtime}: {out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "200 /a\n200 /b\nthe certificate of localhost is not trusted: no authority the client trusts issued it\n",
             "{runtime}: {}",
             stderr(&out)
         );

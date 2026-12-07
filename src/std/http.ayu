@@ -1213,7 +1213,8 @@ fn blank_line(b: Bytes, from: Int) -> Int {
 
 // ----------------------------------------------------------- the client
 //
-// A client calls another server, over HTTP/1.1 (SPEC §13.6, "The client"):
+// A client calls another server, over HTTP/1.1, inside TLS for an
+// `https://` URL (SPEC §13.6, "The client"):
 //
 //   let api = http.client().timeout_ms(5000).bearer(token)
 //   let res = api.send(http.request("POST", "http://todos:8080/todos").with_json(new))?
@@ -1232,10 +1233,21 @@ pub opaque struct Client {
   // Headers every request has, whose values are kept out of recordings and
   // do not follow a redirect to another host.
   secrets: List[(String, Secret[String])]
+  tls: TlsSettings
+}
+
+// What an `https://` call trusts and shows, as PEM: `trust` "" is the
+// public authorities the runner carries; `client` says `client_cert` was
+// called, so that an empty certificate is an error, not none.
+struct TlsSettings {
+  trust: String
+  client: Bool
+  cert: String
+  key: Secret[String]
 }
 
 // A client with the careful settings.
-pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: Nil }
+pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: Nil, tls: TlsSettings { trust: "", client: false, cert: "", key: Secret.new("") } }
 
 // GET `url`, with the careful settings: `http.client().get(url)`.
 pub fn fetch(url: String) -> Result[Response, ClientError] with Net = client().get(url)
@@ -1246,34 +1258,35 @@ impl Client {
   // if not said. There is no call without a limit.
   pub fn timeout_ms(self, ms: Int) -> Client
     requires ms > 0
-    = Client { timeout_ms: ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets }
+    = Client { timeout_ms: ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: self.tls }
 
   // The largest body of a response that is read: a larger one is
   // `TooLarge`. 10 MiB if not said; at most 1 GiB.
   pub fn max_body(self, bytes: Int) -> Client
     requires bytes > 0 && bytes <= 1073741824
-    = Client { timeout_ms: self.timeout_ms, max_body: bytes, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets }
+    = Client { timeout_ms: self.timeout_ms, max_body: bytes, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: self.tls }
 
   // How many redirects (301, 302, 303, 307, 308) a call follows: 0 if not
   // said, so that a redirect is the response; at most 20.
   pub fn max_redirects(self, n: Int) -> Client
     requires n >= 0 && n <= 20
-    = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: n, public_only: self.public_only, secrets: self.secrets }
+    = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: n, public_only: self.public_only, secrets: self.secrets, tls: self.tls }
 
   // Connecting only to public addresses: not to this machine, a private
   // network or a link-local address (where clouds keep instance metadata).
   // For a URL that comes from a user (a webhook), so that it cannot reach
   // what is inside. Checked on the address connected to, after its name is
   // resolved, and at each redirect.
-  pub fn public_only(self) -> Client = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: true, secrets: self.secrets }
+  pub fn public_only(self) -> Client = Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: true, secrets: self.secrets, tls: self.tls }
 
   // A header every request has, whose value is a secret: left out of
   // recordings, never in an error, and not sent on to another host by a
-  // redirect. Until TLS, it crosses the network in the clear, as all of a
-  // call does. A header HTTP gives one value (`Authorization`, say) is
-  // given once: set twice, here or in the request, the call is `Invalid`.
+  // redirect. To an `http://` URL it crosses the network in the clear, as
+  // all of the call does; to an `https://` one, inside TLS. A header HTTP
+  // gives one value (`Authorization`, say) is given once: set twice, here or
+  // in the request, the call is `Invalid`.
   pub fn secret_header(self, name: String, value: Secret[String]) -> Client =
-    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets.append((name, value)) }
+    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets.append((name, value)), tls: self.tls }
 
   // `Authorization: Bearer <token>` on every request.
   pub fn bearer(self, token: Secret[String]) -> Client =
@@ -1285,11 +1298,28 @@ impl Client {
     requires user.find(":").is_none()
     = self.secret_header("Authorization", Secret.new("Basic " + base64.encode("${user}:${password.expose()}".to_bytes())))
 
+  // For `https://` only: trusts the certificate authorities in `pem` (one
+  // or more PEM certificates, `-----BEGIN CERTIFICATE-----`) instead of the
+  // public ones the runner carries, for a private service or a test's
+  // server. Given again, it trusts those too. A `pem` that does not read as
+  // certificates makes each `https://` call `Invalid`; an `http://` call
+  // has no TLS, and this changes nothing of it. Nothing turns verifying off.
+  pub fn trust(self, pem: String) -> Client =
+    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust + pem + "\n", client: self.tls.client, cert: self.tls.cert, key: self.tls.key } }
+
+  // For `https://` only: the client's own certificate (PEM, the chain from
+  // its own up), shown to a server that asks for one (mutual TLS), and its
+  // private key (PEM), a secret: never in a recording or an error. An
+  // empty or unreadable certificate or key makes each `https://` call
+  // `Invalid`; an `http://` call shows no certificate.
+  pub fn client_cert(self, cert: String, key: Secret[String]) -> Client =
+    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets, tls: TlsSettings { trust: self.tls.trust, client: true, cert: cert, key: key } }
+
   // GET `url`: `self.send(http.request("GET", url))`.
   pub fn get(self, url: String) -> Result[Response, ClientError] with Net = self.send(request("GET", url))
 
   // Sends a request made with `http.request(method, url)`, whose target is
-  // a whole `http://` URL, and its `with_header`, `with_body`, `with_bytes`
+  // a whole `http://` or `https://` URL, and its `with_header`, `with_body`, `with_bytes`
   // or `with_json`; the response, whatever its status.
   pub fn send(self, req: Request) -> Result[Response, ClientError] with Net = exchange(self, req)
 }
@@ -1300,13 +1330,16 @@ pub enum ClientError derives Eq {
   // The request is not one the client sends: a URL or a header that is not
   // as the RFCs write it, which is refused, never repaired.
   Invalid(String)
-  // What the client does not do yet: an `https://` URL; any call under
-  // `ayu test`.
+  // What the client does not do: any call under `ayu test`.
   Unsupported(String)
   // The host's name could not be resolved.
   Dns(String)
   // No connection could be made: nothing was sent.
   Connect(String)
+  // No TLS connection could be made: the server's certificate was refused
+  // (not trusted, expired, for another name), or the handshake failed.
+  // Nothing was sent.
+  Tls(String)
   // The client's timeout passed.
   Timeout
   // The task was cancelled, or its deadline passed (SPEC §8.2).
@@ -1329,6 +1362,7 @@ impl Show for ClientError {
     Unsupported(why) => why
     Dns(why) => why
     Connect(why) => why
+    Tls(why) => why
     Timeout => "the call took longer than the client's timeout"
     Cancelled => "cancelled"
     TooLarge(why) => why
@@ -1350,7 +1384,7 @@ fn exchange(c: Client, req: Request) -> Result[Response, ClientError] with Net {
   for s in c.secrets {
     parts = Cons(netstring("s") + netstring(s.0) + netstring(s.1.expose()), parts)
   }
-  let settings = netstring(req.method) + netstring(url) + netstring("${c.timeout_ms}") + netstring("${c.max_body}") + netstring("${c.redirects}") + netstring(if c.public_only { "1" } else { "0" }) + netstring("${req.headers.len() + c.secrets.len()}")
+  let settings = netstring(req.method) + netstring(url) + netstring("${c.timeout_ms}") + netstring("${c.max_body}") + netstring("${c.redirects}") + netstring(if c.public_only { "1" } else { "0" }) + netstring(c.tls.trust) + netstring(if c.tls.client { "1" } else { "0" }) + netstring(c.tls.cert) + netstring(c.tls.key.expose()) + netstring("${req.headers.len() + c.secrets.len()}")
   let encoded = (settings + parts.reverse().join("")).to_bytes().concat(req.body)
   let got = http_send(encoded)
   if got < 0 {
@@ -1405,6 +1439,7 @@ fn client_error(text: String) -> ClientError {
     "unsupported" => Unsupported(why)
     "dns" => Dns(why)
     "connect" => Connect(why)
+    "tls" => Tls(why)
     "timeout" => Timeout
     "cancelled" => Cancelled
     "too_large" => TooLarge(why)

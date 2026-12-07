@@ -57,8 +57,8 @@ language. Every missing piece is a reason to go back to Go.
 | `BigInt` and `Decimal` for exact amounts; `Int` overflow fails instead of wrapping | done |
 | Labelled arguments (`a.div(b, scale: 2, round: RoundHalfEven)`) | in progress (#243) |
 | Time types: instants, durations, dates and time zones, replacing milliseconds as `Int` | todo |
-| HTTP client: plain HTTP/1.1, with timeouts, limits, redirects, secrets kept out of recordings, and `traceparent` (§13.6) | in progress (feat/http-client) |
-| TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | todo (§16) |
+| HTTP client: HTTP/1.1, with timeouts, limits, redirects, secrets kept out of recordings, and `traceparent` (§13.6) | done (#287) |
+| TLS, client first (outgoing HTTP and Postgres); servers behind a proxy until then | in progress (feat/tls-client): `https://` and Postgres's `sslmode` (§13.6 "TLS", §6.1); TLS for servers todo |
 | Cryptography: hashes, HMAC, constant-time comparison, authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |
 | base64, hex, UUID | todo |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
@@ -126,11 +126,16 @@ Getting these wrong is worse than not having them, so the rules come first.
   Randomness and TLS sit behind capabilities (`Random`, `Net`). Recordings must not keep
   key material; this goes with redaction in recordings.
 - **Certificates are verified by default.** Turning verification off needs a name that says
-  it is dangerous.
+  it is dangerous. The client has no such setting at all: a private authority is trusted
+  instead (`.trust(pem)`, §13.6 "TLS"), which keeps verification on for tests too.
 - **Checked against known answers**: NIST vectors and Wycheproof, run through Ayu's API.
 - **The API is designed in SPEC first**, reviewed, then built.
-- **Size has a cost**: TLS adds one to two megabytes to `ayu-runner`, so it can be left out
-  with a build feature. The playground uses the browser's WebCrypto.
+- **Size has a cost**: TLS adds 2.3 MB to `ayu-runner` (rustls on aws-lc-rs, with the
+  public roots built in; ring would be 0.9 MB, without post-quantum key exchange). It is
+  not a build feature: whether a program calls `https://` is known only when it runs, and
+  a runner without TLS would turn that into a failure in production. A runner without it
+  for programs that use neither `Net` nor `Db` is *(later)* (§12.9). The playground uses
+  the browser's WebCrypto.
 
 ## Capabilities of libraries, infrastructure and authorization
 

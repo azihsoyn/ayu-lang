@@ -1,16 +1,18 @@
 //! The HTTP client (SPEC §13.6, "The client"): `ayu:net.http_send` and
 //! `ayu:net.take`, beneath `std/http`'s `Client`.
 //!
-//! Plain HTTP/1.1, written here rather than taken from a crate: what it
-//! needs is small (one request on a connection of its own, a strict reading
-//! of the response), and `ayu-runner`'s size counts (SPEC §12.9). TLS is for
-//! later, with rustls (SPEC §16); an `https://` URL is refused, saying so.
+//! HTTP/1.1, written here rather than taken from a crate: what it needs is
+//! small (one request on a connection of its own, a strict reading of the
+//! response), and `ayu-runner`'s size counts (SPEC §12.9). An `https://`
+//! URL is the same exchange inside TLS, with rustls ([`crate::tls`]): the
+//! server's certificate is verified, always.
 //!
 //! The guest encodes a request as netstrings (`<length>:<bytes>`): the
 //! method, the URL, the timeout, the largest body, the redirects to follow,
-//! whether only public addresses may be reached, the number of headers and
-//! each header's kind (`h`, or `s` for a secret), name and value; the body
-//! is what follows. The host leaves the response the same way (the status,
+//! whether only public addresses may be reached, the authorities TLS trusts
+//! instead of the public ones, the client's certificate and its key (PEM,
+//! each empty if not given), the number of headers and each header's kind
+//! (`h`, or `s` for a secret), name and value; the body is what follows. The host leaves the response the same way (the status,
 //! the number of headers, each name and value, then the body), or an error:
 //! its kind, a line break, and what happened. An error names the host at
 //! most: never the URL, which may hold a token in its query, a header's
@@ -153,7 +155,7 @@ fn client_note(raw: &[u8], o: &Outcome) -> crate::trace::ClientNote {
     if let Some(url) = url {
         attrs.push(("server.address", Attr::Str(url.host.clone())));
         attrs.push(("server.port", Attr::Int(i64::from(url.port))));
-        attrs.push(("url.scheme", Attr::Str("http".to_string())));
+        attrs.push(("url.scheme", Attr::Str(url.scheme().to_string())));
     }
     let mut error = None;
     if o.ret >= 0 {
@@ -186,12 +188,15 @@ fn client_note(raw: &[u8], o: &Outcome) -> crate::trace::ClientNote {
 pub enum Fail {
     /// The request is not one the client sends: a URL or a header.
     Invalid(String),
-    /// What the client does not do yet: `https://`; any call under `ayu test`.
+    /// What the client does not do: any call under `ayu test`.
     Unsupported(String),
     /// The host's name could not be resolved.
     Dns(String),
     /// No connection could be made: nothing was sent.
     Connect(String),
+    /// No TLS connection could be made: the server's certificate was
+    /// refused, or the handshake failed. Nothing was sent.
+    Tls(String),
     /// The client's timeout passed.
     Timeout,
     /// The task was cancelled, or its deadline passed (SPEC §8.2).
@@ -214,6 +219,7 @@ impl Fail {
             Fail::Unsupported(_) => "unsupported",
             Fail::Dns(_) => "dns",
             Fail::Connect(_) => "connect",
+            Fail::Tls(_) => "tls",
             Fail::Timeout => "timeout",
             Fail::Cancelled => "cancelled",
             Fail::TooLarge(_) => "too_large",
@@ -230,6 +236,7 @@ impl Fail {
             | Fail::Unsupported(m)
             | Fail::Dns(m)
             | Fail::Connect(m)
+            | Fail::Tls(m)
             | Fail::TooLarge(m)
             | Fail::Protocol(m)
             | Fail::Redirect(m)
@@ -250,9 +257,11 @@ fn protocol(m: impl Into<String>) -> Fail {
 
 // ---------------------------------------------------------------- URLs
 
-/// An `http://` URL, read strictly.
+/// An `http://` or `https://` URL, read strictly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url {
+    /// `https://`: the exchange is inside TLS.
+    pub tls: bool,
     /// As written, without the brackets of an IPv6 address.
     pub host: String,
     pub ipv6: bool,
@@ -262,7 +271,7 @@ pub struct Url {
 }
 
 impl Url {
-    /// Reads `s`, which must be an absolute `http://` URL: a host, an
+    /// Reads `s`, which must be an absolute `http://` or `https://` URL: a host, an
     /// optional port, and a path and query in which every character that
     /// RFC 3986 does not allow there is percent-encoded. Nothing is
     /// repaired: what does not read so is an error, which does not show the
@@ -279,11 +288,9 @@ impl Url {
                 "the URL is not absolute: write it as http://host/path",
             ));
         };
-        if scheme.eq_ignore_ascii_case("https") {
-            return Err(tls_unsupported());
-        }
-        if !scheme.eq_ignore_ascii_case("http") {
-            return Err(invalid("the URL's scheme is not http"));
+        let tls = scheme.eq_ignore_ascii_case("https");
+        if !tls && !scheme.eq_ignore_ascii_case("http") {
+            return Err(invalid("the URL's scheme is not http or https"));
         }
         if rest.contains('#') {
             return Err(invalid(
@@ -331,7 +338,7 @@ impl Url {
             ));
         }
         let port = match port_text {
-            None => 80,
+            None => default_port(tls),
             Some(p) => {
                 if p.is_empty() || p.len() > 5 || !p.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(invalid("the URL's port is not a number from 1 to 65535"));
@@ -349,6 +356,7 @@ impl Url {
         };
         check_target(&target)?;
         Ok(Url {
+            tls,
             host: host.to_ascii_lowercase(),
             ipv6,
             port,
@@ -356,14 +364,15 @@ impl Url {
         })
     }
 
-    /// The `Host` header: the host, and the port unless it is 80.
+    /// The `Host` header: the host, and the port unless it is the scheme's
+    /// (80, or 443 for https).
     fn authority(&self) -> String {
         let host = if self.ipv6 {
             format!("[{}]", self.host)
         } else {
             self.host.clone()
         };
-        if self.port == 80 {
+        if self.port == default_port(self.tls) {
             host
         } else {
             format!("{host}:{}", self.port)
@@ -380,7 +389,7 @@ impl Url {
         let absolute = if has_scheme {
             location.to_string()
         } else if location.starts_with("//") {
-            format!("http:{location}")
+            format!("{}:{location}", self.scheme())
         } else {
             let (path, query) = match self.target.split_once('?') {
                 Some((p, q)) => (p, Some(q)),
@@ -411,22 +420,29 @@ impl Url {
                 }
                 t
             };
-            format!("http://{}{target}", self.authority())
+            format!("{}://{}{target}", self.scheme(), self.authority())
         };
         Url::parse(&absolute)
     }
 
-    /// Whether `other` is another origin: then what proves who the program
-    /// is does not go there.
+    /// Whether `other` is another origin (scheme, host and port): then what
+    /// proves who the program is does not go there.
     fn same_origin(&self, other: &Url) -> bool {
-        self.host == other.host && self.port == other.port
+        self.tls == other.tls && self.host == other.host && self.port == other.port
+    }
+
+    fn scheme(&self) -> &'static str {
+        if self.tls { "https" } else { "http" }
+    }
+
+    /// The whole URL, as a recording keeps it.
+    fn full(&self) -> String {
+        format!("{}://{}{}", self.scheme(), self.authority(), self.target)
     }
 }
 
-fn tls_unsupported() -> Fail {
-    Fail::Unsupported(
-        "TLS is not supported yet: an https:// URL cannot be called (SPEC §16); call the service over http:// inside the cluster, or through a proxy that adds TLS".to_string(),
-    )
+fn default_port(tls: bool) -> u16 {
+    if tls { 443 } else { 80 }
 }
 
 fn describe_char(c: char) -> String {
@@ -545,6 +561,14 @@ pub struct Call {
     max_body: usize,
     redirects: u32,
     public_only: bool,
+    /// PEM: the authorities trusted instead of the public ones, the client's
+    /// certificate and its key; each empty if not given.
+    trust: String,
+    /// Whether `client_cert` was given (an empty certificate is then an
+    /// error, not none).
+    client: bool,
+    cert: String,
+    key: String,
     headers: Vec<Header>,
     body: Vec<u8>,
 }
@@ -573,6 +597,10 @@ impl Call {
         let max_body = number(next(&mut at)?)?;
         let redirects = number(next(&mut at)?)?;
         let public_only = next(&mut at)? == "1";
+        let trust = next(&mut at)?;
+        let client = next(&mut at)? == "1";
+        let cert = next(&mut at)?;
+        let key = next(&mut at)?;
         let count = number(next(&mut at)?)?;
         let mut headers = Vec::new();
         for _ in 0..count {
@@ -638,13 +666,18 @@ impl Call {
             max_body: max_body as usize,
             redirects: redirects as u32,
             public_only,
+            trust,
+            client,
+            cert,
+            key,
             headers,
             body,
         })
     }
 
     /// What a recording keeps of the call: everything it asked, with the
-    /// values of sensitive headers as `***`.
+    /// values of sensitive headers as `***`, the certificates by their hash
+    /// (they are public, and long), and never the client's key.
     fn asked(&self) -> Asked {
         let headers: Vec<String> = self
             .headers
@@ -654,14 +687,23 @@ impl Call {
                 format!("{}: {value}", h.name)
             })
             .collect();
-        let settings = format!(
+        let mut settings = format!(
             "timeout_ms={} max_body={} redirects={} public_only={}",
             self.timeout.as_millis(),
             self.max_body,
             self.redirects,
             self.public_only
         );
-        let url = format!("http://{}{}", self.url.authority(), self.url.target);
+        if !self.trust.is_empty() {
+            settings.push_str(&format!(" trust={}", crate::tls::short_hash(&self.trust)));
+        }
+        if self.client {
+            settings.push_str(&format!(
+                " client_cert={}",
+                crate::tls::short_hash(&self.cert)
+            ));
+        }
+        let url = self.url.full();
         Asked::new(&[
             Arg::Text(&self.method),
             Arg::Text(&url),
@@ -723,14 +765,20 @@ impl Call {
             hop += 1;
             let next = match url.resolve(location) {
                 Ok(next) => next,
-                Err(Fail::Unsupported(m)) => return Err(Fail::Unsupported(m)),
                 Err(_) => {
                     return Err(Fail::Redirect(format!(
-                        "a {} from {} has a Location that is not an http:// URL",
+                        "a {} from {} has a Location that is not an http:// or https:// URL",
                         answer.status, url.host
                     )));
                 }
             };
+            // What was asked inside TLS is not sent on in the clear.
+            if url.tls && !next.tls {
+                return Err(Fail::Redirect(format!(
+                    "a {} from {} is to an http:// URL, and the client does not follow https to http",
+                    answer.status, url.host
+                )));
+            }
             if !url.same_origin(&next) {
                 headers.retain(|h| !h.sensitive());
             }
@@ -760,6 +808,22 @@ impl Call {
         traceparent: Option<&str>,
     ) -> Result<Answer, Fail> {
         let stream = connect(url, self.public_only, deadline, interrupt)?;
+        let tls = if url.tls {
+            let settings = crate::tls::Settings {
+                trust: &self.trust,
+                client: self
+                    .client
+                    .then_some((self.cert.as_str(), self.key.as_str())),
+            };
+            let config =
+                crate::tls::config(settings, crate::tls::Alpn::Http1).map_err(Fail::Invalid)?;
+            let name = crate::tls::server_name(&url.host).map_err(Fail::Invalid)?;
+            let conn = rustls::ClientConnection::new(config, name)
+                .map_err(|e| Fail::Tls(crate::tls::describe(&e, &url.host)))?;
+            Some(Box::new(conn))
+        } else {
+            None
+        };
         let mut head = format!(
             "{method} {} HTTP/1.1\r\nHost: {}\r\n",
             url.target,
@@ -783,12 +847,17 @@ impl Call {
         head.push_str("Connection: close\r\n\r\n");
         let mut io = Io {
             stream,
+            tls,
             deadline,
             interrupt,
             buf: Vec::new(),
             pos: 0,
             eof: false,
+            unclean: false,
         };
+        if io.tls.is_some() {
+            io.handshake(&url.host)?;
+        }
         let mut out = head.into_bytes();
         out.extend_from_slice(body);
         io.write_all(&out, &url.host)?;
@@ -949,22 +1018,28 @@ fn resolve_and_connect(
 }
 
 /// A connection's reads and writes, each up to the call's deadline, in
-/// slices in a task that can be cancelled (SPEC §8.2).
+/// slices in a task that can be cancelled (SPEC §8.2), inside TLS for an
+/// `https://` URL.
 struct Io<'a> {
     stream: TcpStream,
+    tls: Option<Box<rustls::ClientConnection>>,
     deadline: Instant,
     interrupt: &'a Interrupt,
     buf: Vec<u8>,
     pos: usize,
     eof: bool,
+    /// The TLS connection ended without the server's `close_notify`: a body
+    /// read to the end may have been cut short by someone on the path.
+    unclean: bool,
 }
 
 impl Io<'_> {
-    /// Runs `op` until it gives something other than a time-out.
+    /// Runs `op` on the socket (and the TLS connection) until it gives
+    /// something other than a time-out.
     fn wait<R>(
         &mut self,
         host: &str,
-        mut op: impl FnMut(&mut TcpStream) -> std::io::Result<R>,
+        mut op: impl FnMut(&mut TcpStream, Option<&mut rustls::ClientConnection>) -> std::io::Result<R>,
     ) -> Result<R, Fail> {
         use std::io::ErrorKind;
         loop {
@@ -975,7 +1050,7 @@ impl Io<'_> {
             let slice = self.interrupt.slice().map_or(left, |s| s.min(left));
             let _ = self.stream.set_read_timeout(Some(slice));
             let _ = self.stream.set_write_timeout(Some(slice));
-            match op(&mut self.stream) {
+            match op(&mut self.stream, self.tls.as_deref_mut()) {
                 Ok(v) => return Ok(v),
                 Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                     if self.interrupt.why().is_some() {
@@ -988,9 +1063,80 @@ impl Io<'_> {
         }
     }
 
+    /// The TLS handshake, before anything of the request is sent: the
+    /// server's certificate is verified here. Its failures are `Tls`.
+    fn handshake(&mut self, host: &str) -> Result<(), Fail> {
+        let failed = |e: Fail| match e {
+            Fail::Io(m) => Fail::Tls(m),
+            e => e,
+        };
+        loop {
+            let tls = self.tls.as_deref_mut().expect("a TLS connection");
+            if tls.wants_write() {
+                self.flush_tls(host).map_err(failed)?;
+                continue;
+            }
+            if !tls.is_handshaking() {
+                return Ok(());
+            }
+            self.read_tls(host).map_err(failed)?;
+        }
+    }
+
+    /// Sends what TLS has to send.
+    fn flush_tls(&mut self, host: &str) -> Result<(), Fail> {
+        while self.tls.as_deref().is_some_and(|t| t.wants_write()) {
+            let n = self.wait(host, |s, t| t.expect("a TLS connection").write_tls(s))?;
+            if n == 0 {
+                return Err(Fail::Io(format!(
+                    "the connection to {host} took no more of the request"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what the server sent into TLS, and has TLS read it: false at
+    /// the end of the connection. A TLS error (a certificate refused, an
+    /// alert) ends the connection, its alert sent if it can be.
+    fn read_tls(&mut self, host: &str) -> Result<bool, Fail> {
+        let n = self.wait(host, |s, t| t.expect("a TLS connection").read_tls(s))?;
+        let tls = self.tls.as_deref_mut().expect("a TLS connection");
+        let handshaking = tls.is_handshaking();
+        if let Err(e) = tls.process_new_packets() {
+            let _ = tls.write_tls(&mut self.stream);
+            // After the handshake, the request may have gone: in TLS 1.3
+            // a server refuses the client's certificate only then.
+            return Err(if handshaking {
+                Fail::Tls(crate::tls::describe(&e, host))
+            } else if matches!(e, rustls::Error::AlertReceived(_)) {
+                Fail::Io(crate::tls::describe(&e, host))
+            } else {
+                Fail::Io(format!("the TLS connection to {host} failed: {e}"))
+            });
+        }
+        if n == 0 && tls.is_handshaking() {
+            return Err(Fail::Io(format!(
+                "{host} closed the connection during the TLS handshake"
+            )));
+        }
+        Ok(n > 0)
+    }
+
     fn write_all(&mut self, mut bytes: &[u8], host: &str) -> Result<(), Fail> {
         while !bytes.is_empty() {
-            let n = self.wait(host, |s| s.write(bytes))?;
+            let n = match self.tls.as_deref_mut() {
+                // Taken whole into TLS's buffer, up to its limit, then sent
+                // as records.
+                Some(tls) => tls
+                    .writer()
+                    .write(bytes)
+                    .map_err(|e| Fail::Io(format!("the connection to {host} failed: {e}")))?,
+                None => self.wait(host, |s, _| s.write(bytes))?,
+            };
+            if self.tls.is_some() {
+                self.flush_tls(host)?;
+            }
             if n == 0 {
                 return Err(Fail::Io(format!(
                     "the connection to {host} took no more of the request"
@@ -1011,13 +1157,39 @@ impl Io<'_> {
             self.pos = 0;
         }
         let mut chunk = [0u8; 16 * 1024];
-        let n = self.wait(host, |s| s.read(&mut chunk))?;
+        let n = if self.tls.is_some() {
+            self.fill_tls(&mut chunk, host)?
+        } else {
+            self.wait(host, |s, _| s.read(&mut chunk))?
+        };
         if n == 0 {
             self.eof = true;
             return Ok(false);
         }
         self.buf.extend_from_slice(&chunk[..n]);
         Ok(true)
+    }
+
+    /// What TLS has read of the response, reading more until there is some:
+    /// 0 at its end.
+    fn fill_tls(&mut self, chunk: &mut [u8], host: &str) -> Result<usize, Fail> {
+        use std::io::ErrorKind;
+        loop {
+            let tls = self.tls.as_deref_mut().expect("a TLS connection");
+            match tls.reader().read(chunk) {
+                Ok(n) => return Ok(n),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {}
+                // Closed without `close_notify`.
+                Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
+                    self.unclean = true;
+                    return Ok(0);
+                }
+                Err(e) => return Err(Fail::Io(format!("the connection to {host} failed: {e}"))),
+            }
+            self.flush_tls(host)?;
+            // At the end, the reader says next how it ended.
+            self.read_tls(host)?;
+        }
     }
 
     /// A line of the head, without its CR LF; `used` counts the head's bytes.
@@ -1273,6 +1445,11 @@ fn read_body(
             if out.len() > max {
                 return Err(too_large(host, max));
             }
+            if io.unclean {
+                return Err(Fail::Io(format!(
+                    "{host} ended the TLS connection without close_notify, so the body, read to the end, may have been cut short"
+                )));
+            }
             Ok(out)
         }
         [one] => {
@@ -1369,7 +1546,14 @@ mod tests {
         assert!(refused("h/x").contains("absolute"));
         assert!(refused("http:///x").contains("no host"));
         assert!(refused("http://h%41/").contains("host"));
-        assert!(matches!(Url::parse("https://h/"), Err(Fail::Unsupported(m)) if m.contains("TLS")));
+        let tls = Url::parse("HTTPS://h/x").unwrap();
+        assert!(tls.tls);
+        assert_eq!(
+            (tls.port, tls.authority(), tls.full()),
+            (443, "h".to_string(), "https://h/x".to_string())
+        );
+        assert_eq!(Url::parse("https://h:80/").unwrap().authority(), "h:80");
+        assert_eq!(Url::parse("http://h:443/").unwrap().authority(), "h:443");
         // Never the URL itself in a message.
         assert!(!refused("http://h/?token=secret value").contains("secret"));
     }
@@ -1387,11 +1571,17 @@ mod tests {
         assert_eq!(at("//o/p").host, "o");
         assert_eq!(at("//o/p").port, 80);
         assert_eq!(at("http://o:5/p#f").target, "/p");
-        assert!(matches!(
-            base.resolve("https://o/"),
-            Err(Fail::Unsupported(_))
-        ));
+        assert!(base.resolve("https://o/").unwrap().tls);
+        assert!(!at("//o/p").tls);
         assert!(base.resolve("mailto:x@y").is_err());
+        // From https, a reference keeps the scheme; another origin is another
+        // scheme too.
+        let secure = Url::parse("https://h/a").unwrap();
+        let next = secure.resolve("//o/p").unwrap();
+        assert!(next.tls && next.port == 443);
+        assert!(secure.resolve("/b").unwrap().tls);
+        assert!(!secure.same_origin(&Url::parse("http://h:443/a").unwrap()));
+        assert!(secure.same_origin(&secure.resolve("/b").unwrap()));
     }
 
     #[test]
@@ -1440,6 +1630,15 @@ mod tests {
     #[test]
     fn requests_decode_and_refuse_what_could_split_them() {
         fn enc(method: &str, url: &str, headers: &[(&str, &str, &str)], body: &[u8]) -> Vec<u8> {
+            enc_tls(method, url, ["", "", ""], headers, body)
+        }
+        fn enc_tls(
+            method: &str,
+            url: &str,
+            tls: [&str; 3],
+            headers: &[(&str, &str, &str)],
+            body: &[u8],
+        ) -> Vec<u8> {
             let mut out = Vec::new();
             let mut put = |s: &str| out.extend_from_slice(format!("{}:{s}", s.len()).as_bytes());
             put(method);
@@ -1448,6 +1647,10 @@ mod tests {
             put("100");
             put("0");
             put("0");
+            put(tls[0]);
+            put(if tls[1].is_empty() { "0" } else { "1" });
+            put(tls[1]);
+            put(tls[2]);
             put(&headers.len().to_string());
             for (k, n, v) in headers {
                 put(k);
@@ -1491,5 +1694,29 @@ mod tests {
             Call::decode(&enc("GE T", "http://h/", &[], b"")),
             Err(Fail::Invalid(_))
         ));
+        // A recording keeps the certificates' hashes, and nothing of the
+        // client's key; without them, what it keeps is as before TLS.
+        let tls = Call::decode(&enc_tls(
+            "GET",
+            "https://h/",
+            ["CA-PEM", "CERT-PEM", "KEY-PEM"],
+            &[],
+            b"",
+        ))
+        .unwrap();
+        let asked = tls.asked().args;
+        assert!(asked.contains("https://h/"), "{asked}");
+        assert!(
+            asked.contains(&format!(" trust={}", crate::tls::short_hash("CA-PEM"))),
+            "{asked}"
+        );
+        assert!(asked.contains(" client_cert="), "{asked}");
+        assert!(!asked.contains("PEM"), "{asked}");
+        let plain = Call::decode(&enc("GET", "http://h/", &[], b"")).unwrap();
+        assert!(
+            plain.asked().args.ends_with("public_only=false\""),
+            "{}",
+            plain.asked().args
+        );
     }
 }

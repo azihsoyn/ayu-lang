@@ -176,7 +176,7 @@ fn program(calls: &[String]) -> String {
          fn kind(r: Result[http.Response, http.ClientError]) -> String = match r {{\n  \
            Ok(res) => \"ok ${{res.status}}\"\n  Err(http.Timeout) => \"timeout\"\n  Err(http.Cancelled) => \"cancelled\"\n  \
            Err(http.Connect(_)) => \"connect\"\n  Err(http.TooLarge(_)) => \"too large\"\n  Err(http.Protocol(_)) => \"protocol\"\n  \
-           Err(http.Redirect(_)) => \"redirect\"\n  Err(http.Invalid(_)) => \"invalid\"\n  Err(http.Unsupported(_)) => \"unsupported\"\n  \
+           Err(http.Redirect(_)) => \"redirect\"\n  Err(http.Invalid(_)) => \"invalid\"\n  Err(http.Unsupported(_)) => \"unsupported\"\n  Err(http.Tls(_)) => \"tls\"\n  \
            Err(http.Dns(_)) => \"dns\"\n  Err(http.Io(_)) => \"io\"\n}}\n\
          pub fn main() with Net, Spawn, Clock, Stdio {{\n{main}}}\n"
     )
@@ -514,7 +514,8 @@ fn redirects_are_followed_only_when_asked_and_keep_secrets_home() {
         "/seen" => reply("200 OK", &[], req.split(' ').next().unwrap()),
         "/loop" => reply("302 Found", &["Location: /loop"], ""),
         "/nowhere" => reply("302 Found", &["Location: ftp://h/"], ""),
-        "/tls" => reply("302 Found", &["Location: https://h/"], ""),
+        // From http to https is followed (here, to nothing listening).
+        "/tls" => reply("302 Found", &["Location: https://127.0.0.1:1/"], ""),
         _ => reply("404 Not Found", &[], ""),
     });
     let follows = "http.client().max_redirects(3).bearer(Secret.new(\"tok\")).secret_header(\"X-Key\", Secret.new(\"k\"))";
@@ -544,10 +545,10 @@ fn redirects_are_followed_only_when_asked_and_keep_secrets_home() {
     );
     assert_eq!(
         out[5],
-        "error: a 302 from 127.0.0.1 has a Location that is not an http:// URL"
+        "error: a 302 from 127.0.0.1 has a Location that is not an http:// or https:// URL"
     );
     assert!(
-        out[6].starts_with("error: TLS is not supported yet"),
+        out[6].starts_with("error: cannot connect to 127.0.0.1:1"),
         "{out:?}"
     );
     // On the same host the secrets go along; to another port they do not,
@@ -574,7 +575,7 @@ fn redirects_are_followed_only_when_asked_and_keep_secrets_home() {
 }
 
 /// A request that could be read two ways is refused before anything is
-/// sent; so is an https:// URL, until TLS.
+/// sent; so is a URL of another scheme, without showing it.
 #[test]
 fn what_is_not_sent() {
     let server = Server::new(|_| reply("200 OK", &[], "sent"));
@@ -591,7 +592,7 @@ fn what_is_not_sent() {
         format!("http.fetch(\"{url}a b\")"),
         format!("http.fetch(\"{url}a\\r\\nb\")"),
         format!("http.fetch(\"http://user:pw@127.0.0.1:{}/\")", server.port),
-        "http.fetch(\"https://example.com/?token=abc\")".to_string(),
+        "http.fetch(\"ftp://example.com/?token=abc\")".to_string(),
         "http.fetch(\"/relative\")".to_string(),
     ]);
     let out = run(&src);
@@ -612,7 +613,7 @@ fn what_is_not_sent() {
         );
     }
     assert!(
-        out[7].starts_with("error: TLS is not supported yet: an https:// URL cannot be called"),
+        out[7].ends_with("the URL's scheme is not http or https"),
         "{}",
         out[7]
     );

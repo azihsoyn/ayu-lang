@@ -219,7 +219,12 @@ status = "implemented"
 spec = "13.6"
 
 [[feature]]
-id = "tls"
+id = "tls-client"
+status = "implemented"
+spec = "13.6"
+
+[[feature]]
+id = "tls-server"
 status = "later"
 spec = "16"
-readme = "no tls"
+readme = "no tls for servers"

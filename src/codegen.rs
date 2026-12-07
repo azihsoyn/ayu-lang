@@ -778,8 +778,20 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     let inline: Vec<bool> = program
         .funcs
         .iter()
-        .map(|f| !options.trace && inlinable(f))
+        .enumerate()
+        .map(|(i, f)| !options.trace && inlinable(f, unboxed[i]))
         .collect();
+    // The types of the blocks that hold such a body where it returns
+    // without a cell: no parameters, and the tag and one or two fields.
+    let mut ub_blocks = [0; 3];
+    if unboxed.iter().any(|u| *u) {
+        for (slots, ty) in ub_blocks.iter_mut().enumerate() {
+            let mut results = vec![ValType::I32];
+            results.resize(1 + slots, ValType::I64);
+            *ty = types.len();
+            types.ty().function([], results);
+        }
+    }
     let no_slots = HashMap::new();
     let base_labels = Labels::default();
     let base = Ctx {
@@ -821,6 +833,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         str_base,
         why: None,
         unboxed: &unboxed,
+        ub_blocks,
+        inline_ret: None,
         ret_unboxed: false,
         ub: 0,
         adts: &program.adts,
@@ -3136,6 +3150,11 @@ struct Ctx<'a> {
     unboxed: &'a [bool],
     /// Whether the function being emitted is one of them.
     ret_unboxed: bool,
+    /// The types of blocks that give a tag and 0, 1 or 2 fields.
+    ub_blocks: [u32; 3],
+    /// Inside the body of such a function expanded in place: the depth of
+    /// the block that takes what it returns.
+    inline_ret: Option<u32>,
     /// The locals a value without its cell is kept in, where one is taken
     /// apart or put in a cell: the tag and a cell (i32), then two fields (i64).
     ub: u32,
@@ -4842,7 +4861,7 @@ impl Ctx<'_> {
             // the arguments in locals, in place of the call. Wasmtime does
             // not inline calls within a module.
             TExprKind::Call(Callee::Func(g), args)
-                if self.inline_slots.contains_key(&(e as *const TExpr)) =>
+                if !self.unboxed[*g] && self.inline_slots.contains_key(&(e as *const TExpr)) =>
             {
                 let base = self.inline_slots[&(e as *const TExpr)];
                 for a in args {
@@ -6225,6 +6244,41 @@ impl Ctx<'_> {
     /// A call of a function, with what it returns as it returns it: for one
     /// that returns without the cell, the tag and the fields.
     fn call(&self, s: &mut InstructionSink<'_>, e: &TExpr, callee: Callee, args: &[TExpr]) {
+        // A small function that returns without a cell (see [`inlinable`]):
+        // its body, in a block that takes what it returns.
+        if let Callee::Func(g) = callee
+            && self.unboxed[g]
+            && let Some(&base) = self.inline_slots.get(&(e as *const TExpr))
+        {
+            for a in args {
+                self.expr(s, a);
+            }
+            for k in (0..args.len() as u32).rev() {
+                s.local_set(base + k);
+            }
+            let f = &self.funcs[g];
+            let slots = self.variants(f.ret).iter().map(Vec::len).max().unwrap_or(0);
+            s.block(BlockType::FunctionType(self.ub_blocks[slots]));
+            let depth = self.labels.depth.get() + 1;
+            self.labels.open(1);
+            let body = Ctx {
+                params: &f.params,
+                locals: &[],
+                owners: &[],
+                borrowed: &[],
+                reuse: None,
+                inline_base: Some(base),
+                why: None,
+                ret: f.ret,
+                ret_unboxed: true,
+                inline_ret: Some(depth),
+                ..*self
+            };
+            body.tail(s, &f.body);
+            s.end();
+            self.labels.close(1);
+            return;
+        }
         let borrowed = crate::perceus::borrowed_params(callee, self.borrowed_params, self.types);
         // A borrowed parameter gets the variable's value without a
         // reference (`perceus::borrow` made each such argument a
@@ -6525,9 +6579,17 @@ impl Ctx<'_> {
                         self.unbox(s, self.ret);
                     }
                 }
-                self.drop_owners(s);
-                self.trace_point(s, false);
-                s.return_();
+                match self.inline_ret {
+                    // Expanded in place: the block takes it.
+                    Some(depth) => {
+                        s.br(self.labels.to(depth));
+                    }
+                    None => {
+                        self.drop_owners(s);
+                        self.trace_point(s, false);
+                        s.return_();
+                    }
+                }
             }
         }
         s.unreachable();
@@ -7961,11 +8023,20 @@ fn fitting_operand(op: BinOp, c: i64, left: bool) -> (i128, i128) {
 /// `Int` that may be `MIN` (SPEC §4): expanded in place, it fails at its
 /// own site, which names `f`, as it would in a call of `f`. (Only a
 /// backtrace would show the call, and trace points turn expanding off.)
-fn inlinable(f: &TFunc) -> bool {
+///
+/// With `results`, `f` returns a `Result` or an `Option` without its cell
+/// (see [`unboxed_variants`]), and its body may also build one (`Ok(d)`),
+/// hold a string literal, and call a function with such arguments (what
+/// makes an `Err`): a check like `if d >= 0 && d <= 9 { Ok(d) } else {
+/// Err("not a digit") }`, whose caller then tests a tag it can see being
+/// set. A call in it stays a call.
+fn inlinable(f: &TFunc, results: bool) -> bool {
     let scalar = |t: Ty| [Types::INT, Types::FLOAT, Types::BOOL, Types::CHAR].contains(&t);
-    fn simple(e: &TExpr, params: u32, size: &mut u32) -> bool {
+    fn simple(e: &TExpr, params: u32, size: &mut u32, results: bool) -> bool {
         *size += 1;
         let ok = match &e.kind {
+            // An argument of what the body returns.
+            TExprKind::Str(_) | TExprKind::Unit => results,
             TExprKind::Int(_) | TExprKind::Float(_) | TExprKind::Char(_) | TExprKind::Bool(_) => {
                 true
             }
@@ -7993,11 +8064,35 @@ fn inlinable(f: &TFunc) -> bool {
         };
         let mut all = ok;
         if ok {
-            for_each_child_ref(e, &mut |c| all &= simple(c, params, size));
+            for_each_child_ref(e, &mut |c| all &= simple(c, params, size, results));
         }
         all
     }
+    // What a body that returns without a cell ends in, on each way through
+    // it: a constructor or a call, of simple arguments. (A constructor's
+    // own local is not used there, so the function's locals are not.)
+    fn returns(e: &TExpr, params: u32, size: &mut u32) -> bool {
+        *size += 1;
+        match &e.kind {
+            TExprKind::If(c, a, Some(b)) => {
+                simple(c, params, size, false)
+                    && returns(a, params, size)
+                    && returns(b, params, size)
+            }
+            TExprKind::Block(stmts, Some(t)) => stmts.is_empty() && returns(t, params, size),
+            TExprKind::Alloc {
+                tag: Some(_),
+                fields: args,
+                ..
+            }
+            | TExprKind::Call(Callee::Func(_), args) => {
+                args.iter().all(|a| simple(a, params, size, true))
+            }
+            _ => false,
+        }
+    }
     let mut size = 0;
+    let params = f.params.len() as u32;
     !f.closure
         && !f.export
         && f.import.is_none()
@@ -8005,10 +8100,12 @@ fn inlinable(f: &TFunc) -> bool {
         && f.result_local.is_none()
         && f.requires.is_empty()
         && f.ensures.is_empty()
-        && f.locals.is_empty()
         && f.params.iter().all(|t| scalar(*t))
-        && scalar(f.ret)
-        && simple(&f.body, f.params.len() as u32, &mut size)
+        && if results {
+            returns(&f.body, params, &mut size)
+        } else {
+            f.locals.is_empty() && scalar(f.ret) && simple(&f.body, params, &mut size, false)
+        }
         && size <= 24
 }
 

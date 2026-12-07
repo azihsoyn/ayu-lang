@@ -49,8 +49,8 @@ enum Kind {
   Piece(Sql)
 }
 
-// A parameter's value.
-enum Param {
+// A parameter's value, as a driver is given it.
+pub enum Param {
   Null
   Bool(Bool)
   Int(Int)
@@ -261,9 +261,10 @@ pub fn like_exact(text: String) -> String = text.split("\\").join("\\\\").split(
 // text that a request gave must not come here.
 pub fn unsafe_sql(text: String) -> Sql = Sql { pieces: [text], parts: Nil }
 
-// A statement as the driver takes it: its text, with `$1`, `$2` where its
-// parameters are, and the parameters.
-struct Statement {
+// A statement as a driver sends it: its text, with what the database
+// writes where a parameter is (`$1`, `$2` for Postgres), and the
+// parameters in that order.
+pub struct Statement {
   text: String
   params: List[Param]
 }
@@ -283,10 +284,20 @@ fn sendable(s: Statement) -> Result[Statement, Error] {
   Ok(s)
 }
 
-fn statement(q: Sql) -> Statement {
-  let d = written(q, Draft { text: Nil, params: Nil, count: 0 })
+fn statement(q: Sql) -> Statement = statement_as(q, numbered, in_quotes)
+
+// `q` as a driver sends it. `placeholder` writes what stands for the
+// parameter of a number, from 1 (`$1` for Postgres, `?` for MySQL), and
+// `name` writes a name (`db.ident`) as the database quotes one. A value is
+// never in the text: it is in `params`.
+pub fn statement_as(q: Sql, placeholder: fn(Int) -> String, name: fn(String) -> String) -> Statement {
+  let d = written(q, Draft { text: Nil, params: Nil, count: 0 }, placeholder, name)
   Statement { text: d.text.reverse().join(""), params: d.params.reverse() }
 }
+
+fn numbered(n: Int) -> String = "$${n}"
+
+fn in_quotes(name: String) -> String = "\"" + name.split("\"").join("\"\"") + "\""
 
 // A statement as it is being written: its text so far, its parameters (the
 // last first) and how many they are. The text is its pieces, the last first,
@@ -299,7 +310,7 @@ struct Draft {
 }
 
 // `so_far` and `q` after it.
-fn written(q: Sql, so_far: Draft) -> Draft {
+fn written(q: Sql, so_far: Draft, placeholder: fn(Int) -> String, name: fn(String) -> String) -> Draft {
   var text = so_far.text
   var params = so_far.params
   var count = so_far.count
@@ -312,14 +323,14 @@ fn written(q: Sql, so_far: Draft) -> Draft {
         match part.kind {
           Value(p) => {
             count = count + 1
-            text = Cons("$${count}", text)
+            text = Cons(placeholder(count), text)
             params = Cons(p, params)
           }
-          Name(name) => {
-            text = Cons("\"" + name.split("\"").join("\"\"") + "\"", text)
+          Name(named) => {
+            text = Cons(name(named), text)
           }
           Piece(inner) => {
-            let d = written(inner, Draft { text: text, params: params, count: count })
+            let d = written(inner, Draft { text: text, params: params, count: count }, placeholder, name)
             text = d.text
             params = d.params
             count = d.count
@@ -500,6 +511,7 @@ fn said(v: json.Value, name: String) -> String {
 
 // How a pool is opened: `db.pool(url).max_connections(4).open()`.
 pub opaque struct Options {
+  driver: Driver
   url: Secret[String]
   connections: Int
   connect_ms: Int
@@ -512,7 +524,12 @@ pub opaque struct Options {
 // A pool to open, for the database at `url` (`postgres://user:password@host:5432/name`).
 // The URL holds a password, so it is a `Secret`: `std/config` reads one as a
 // field of that type.
-pub fn pool(url: Secret[String]) -> Options = Options { url: url, connections: 10, connect_ms: 5000, statement_ms: 30000, rows: 10000, trust: "" }
+pub fn pool(url: Secret[String]) -> Options = pool_with(host(), url)
+
+// A pool to open with a driver that is not the host's: a package's own, for
+// another database (`db.pool_with(mysql.driver(), url)`). What `url` is, is
+// the driver's to read.
+pub fn pool_with(driver: Driver, url: Secret[String]) -> Options = Options { driver: driver, url: url, connections: 10, connect_ms: 5000, statement_ms: 30000, rows: 10000, trust: "" }
 
 // A pool for the database at `url`, as `db.pool(url).open()`.
 pub fn open(url: Secret[String]) -> Result[Pool, Error] with Db = pool(url).open()
@@ -525,24 +542,24 @@ pub fn ping(url: Secret[String]) -> Result[(), Error] with Db = pool(url).connec
 
 impl Options {
   // How many connections the pool may hold at once: 10.
-  pub fn max_connections(self, n: Int) -> Options = Options { url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
+  pub fn max_connections(self, n: Int) -> Options = Options { driver: self.driver, url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
   // How long connecting may take: 5 seconds.
-  pub fn connect_timeout_ms(self, ms: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
+  pub fn connect_timeout_ms(self, ms: Int) -> Options = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
   // How long a statement may take: 30 seconds. 0 is no limit.
-  pub fn statement_timeout_ms(self, ms: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: ms, rows: self.rows, trust: self.trust }
+  pub fn statement_timeout_ms(self, ms: Int) -> Options = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: ms, rows: self.rows, trust: self.trust }
 
   // How many rows a statement may give: 10000. More is an error, not a
   // program out of memory.
-  pub fn max_rows(self, n: Int) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n, trust: self.trust }
+  pub fn max_rows(self, n: Int) -> Options = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n, trust: self.trust }
 
   // For a connection inside TLS (SPEC §6.1, `sslmode`): trusts the
   // certificate authorities in `pem` (PEM certificates) instead of the
   // public ones the runner carries, for a database whose certificate a
   // private authority issued (a cloud's own, or a test's). Given again, it
   // trusts those too.
-  pub fn trust(self, pem: String) -> Options = Options { url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust + pem + "\n" }
+  pub fn trust(self, pem: String) -> Options = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust + pem + "\n" }
 
   // Whether the database answers: one connection, opened, asked `select 1`
   // and closed, within the options' timeouts.
@@ -558,91 +575,169 @@ impl Options {
 
   // Opens the pool. It connects once, so a wrong URL or password fails here.
   pub fn open(self) -> Result[Pool, Error] with Db {
-    let options = "{\"pool_size\":${self.connections},\"connect_timeout_ms\":${self.connect_ms},\"statement_timeout_ms\":${self.statement_ms},\"max_rows\":${self.rows}${trusted(self.trust)}}"
-    let handle = db_open(self.url.expose(), options)
-    if handle < 0 { Err(failed(db_take(-1 - handle))) } else { Ok(Pool { handle: handle }) }
+    let to = (self.driver.open)(self.url, Settings { max_connections: self.connections, connect_timeout_ms: self.connect_ms, statement_timeout_ms: self.statement_ms, max_rows: self.rows, trust: self.trust })?
+    Ok(Pool { to: to })
   }
+}
+
+// --------------------------------------------------------------- drivers
+//
+// A driver connects `std/db` to a database. The host has one, for Postgres,
+// which `db.pool(url)` uses; a package gives another as a `Driver` value,
+// for `db.pool_with`.
+//
+// What a driver keeps to:
+// - A value of a parameter is sent beside the statement, never written into
+//   its text (`statement_as` writes the text).
+// - Rows are JSON text: an array of objects, a row's values by its columns'
+//   names, in the columns' order.
+// - An error does not say what a row or a parameter held, nor the URL: it
+//   is printed and kept in logs.
+// - A statement that may have run is not run again.
+// - It keeps to the settings: no more connections, time or rows than they
+//   say.
+
+// What `db.pool(url)`'s options say, for the driver to keep to.
+pub struct Settings {
+  max_connections: Int
+  connect_timeout_ms: Int
+  // 0 is no limit.
+  statement_timeout_ms: Int
+  max_rows: Int
+  // PEM: the authorities TLS trusts instead of the public ones (`.trust`);
+  // "" for the public ones.
+  trust: String
+}
+
+// A driver: how connections to a database are opened.
+pub struct Driver {
+  // Opens connections to the database at the URL, connecting once, so that
+  // a wrong URL or password fails here.
+  open: fn(Secret[String], Settings) -> Result[Connections, Error] with Db
+}
+
+// A driver's connections to one database: what a `Pool` is made of.
+pub struct Connections {
+  // The rows of a statement, as JSON.
+  query: fn(Sql) -> Result[String, Error] with Db
+  // Runs a statement: how many rows it changed.
+  exec: fn(Sql) -> Result[Int, Error] with Db
+  // Begins a transaction, on a connection of its own.
+  begin: fn() -> Result[Transaction, Error] with Db
+  // Closes them: a statement afterwards is `Closed`.
+  close: fn() -> Result[(), Error] with Db
+}
+
+// A driver's transaction: what a `Tx` is made of.
+pub struct Transaction {
+  query: fn(Sql) -> Result[String, Error] with Db
+  exec: fn(Sql) -> Result[Int, Error] with Db
+  commit: fn() -> Result[(), Error] with Db
+  rollback: fn() -> Result[(), Error] with Db
+}
+
+// The host's driver, for Postgres.
+fn host() -> Driver = Driver { open: host_open }
+
+fn host_open(url: Secret[String], s: Settings) -> Result[Connections, Error] with Db {
+  let options = "{\"pool_size\":${s.max_connections},\"connect_timeout_ms\":${s.connect_timeout_ms},\"statement_timeout_ms\":${s.statement_timeout_ms},\"max_rows\":${s.max_rows}${trusted(s.trust)}}"
+  let handle = db_open(url.expose(), options)
+  if handle < 0 {
+    return Err(failed(db_take(-1 - handle)))
+  }
+  Ok(Connections {
+    query: fn(q: Sql) -> Result[String, Error] with Db { host_query(handle, q) },
+    exec: fn(q: Sql) -> Result[Int, Error] with Db { host_exec(handle, q) },
+    begin: fn() -> Result[Transaction, Error] with Db { host_begin(handle) },
+    close: fn() -> Result[(), Error] with Db { host_done(db_close(handle)) },
+  })
+}
+
+fn host_begin(pool: Int) -> Result[Transaction, Error] with Db {
+  let handle = db_begin(pool)
+  if handle < 0 {
+    return Err(failed(db_take(-1 - handle)))
+  }
+  Ok(Transaction {
+    query: fn(q: Sql) -> Result[String, Error] with Db { host_query(handle, q) },
+    exec: fn(q: Sql) -> Result[Int, Error] with Db { host_exec(handle, q) },
+    commit: fn() -> Result[(), Error] with Db { host_done(db_commit(handle)) },
+    rollback: fn() -> Result[(), Error] with Db { host_done(db_rollback(handle)) },
+  })
 }
 
 // The `trust` option, when there is one.
 fn trusted(pem: String) -> String = if pem == "" { "" } else { ",\"trust\":" + json.write(pem) }
 
+fn host_done(done: Int) -> Result[(), Error] with Db = if done < 0 { Err(failed(db_take(-1 - done))) } else { Ok(()) }
+
+fn host_exec(handle: Int, q: Sql) -> Result[Int, Error] with Db {
+  let s = sendable(statement(q))?
+  let changed = db_exec(handle, s.text, tagged(s.params))
+  if changed < 0 { Err(failed(db_take(-1 - changed))) } else { Ok(changed) }
+}
+
+fn host_query(handle: Int, q: Sql) -> Result[String, Error] with Db {
+  let s = sendable(statement(q))?
+  let got = db_query(handle, s.text, tagged(s.params))
+  if got < 0 { Err(failed(db_take(-1 - got))) } else { Ok(db_take(got)) }
+}
+
 // Connections to a database. A statement takes one and gives it back.
 pub opaque struct Pool {
-  handle: Int
+  to: Connections
 }
 
 // A transaction: statements that take effect together or not at all.
 pub opaque struct Tx {
-  handle: Int
+  of: Transaction
 }
 
 impl Pool {
   // The one row of `q`. No row and more than one are errors.
-  pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(query(self.handle, q)?)
+  pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(read_rows((self.to.query)(q)?)?)
 
   // The row of `q`, or `None` if there is none. More than one is an error.
-  pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(query(self.handle, q)?)
+  pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.to.query)(q)?)?)
 
   // The rows of `q`.
-  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[List[T], Error] with Db = query(self.handle, q)
+  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[List[T], Error] with Db = read_rows((self.to.query)(q)?)
 
   // Runs `q`, and says how many rows it changed.
-  pub fn run(self, q: Sql) -> Result[Int, Error] with Db = exec(self.handle, q)
+  pub fn run(self, q: Sql) -> Result[Int, Error] with Db = (self.to.exec)(q)
 
   // Runs `body` in a transaction: what it does takes effect if it gives
   // `Ok`, and none of it if it gives `Err`.
   pub fn transaction[T, e](self, body: fn(Tx) -> Result[T, Error] with e) -> Result[T, Error] with Db, e {
-    let handle = db_begin(self.handle)
-    if handle < 0 {
-      return Err(failed(db_take(-1 - handle)))
-    }
-    match body(Tx { handle: handle }) {
+    let of = (self.to.begin)()?
+    match body(Tx { of: of }) {
       Ok(x) => {
-        let done = db_commit(handle)
-        if done < 0 { Err(failed(db_take(-1 - done))) } else { Ok(x) }
+        (of.commit)()?
+        Ok(x)
       }
       Err(why) => {
-        let _ = db_rollback(handle)
+        let _ = (of.rollback)()
         Err(why)
       }
     }
   }
 
   // Closes the pool's connections. A statement on it afterwards is `Closed`.
-  pub fn close(self) -> Result[(), Error] with Db {
-    let done = db_close(self.handle)
-    if done < 0 { Err(failed(db_take(-1 - done))) } else { Ok(()) }
-  }
+  pub fn close(self) -> Result[(), Error] with Db = (self.to.close)()
 }
 
 impl Tx {
   // As a pool's, in the transaction.
-  pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(query(self.handle, q)?)
+  pub fn one[T: json.FromJson](self, q: Sql) -> Result[T, Error] with Db = only(read_rows((self.of.query)(q)?)?)
 
-  pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(query(self.handle, q)?)
+  pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.of.query)(q)?)?)
 
-  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[List[T], Error] with Db = query(self.handle, q)
+  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[List[T], Error] with Db = read_rows((self.of.query)(q)?)
 
-  pub fn run(self, q: Sql) -> Result[Int, Error] with Db = exec(self.handle, q)
+  pub fn run(self, q: Sql) -> Result[Int, Error] with Db = (self.of.exec)(q)
 }
 
 // ------------------------------------------------------------ statements
-
-fn exec(handle: Int, q: Sql) -> Result[Int, Error] with Db {
-  let s = sendable(statement(q))?
-  let changed = db_exec(handle, s.text, tagged(s.params))
-  if changed < 0 { Err(failed(db_take(-1 - changed))) } else { Ok(changed) }
-}
-
-fn query[T: json.FromJson](handle: Int, q: Sql) -> Result[List[T], Error] with Db {
-  let s = sendable(statement(q))?
-  let got = db_query(handle, s.text, tagged(s.params))
-  if got < 0 {
-    return Err(failed(db_take(-1 - got)))
-  }
-  read_rows(db_take(got))
-}
 
 // The driver's rows, a JSON array of objects by column name, as `T`s. It is
 // pure: a test gives it rows as text.

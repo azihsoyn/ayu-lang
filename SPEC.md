@@ -272,8 +272,10 @@ grow doubles its capacity, so `push` is amortized constant time.
 - Making one: `Array.new()`, `Array.with_capacity(n)`, `Array.filled(n, x)` and
   `xs.to_array()` on a `List`.
 - Reading: `a.len()`, `a.get(i) -> Option[T]`, `a.at(i)` with `requires 0 <= index <
-  len()`, `last() -> Option[T]`, `is_empty()`, `for x in a`, `map(f)`, `fold(init, f)`
-  and `to_list()`. `==` and `"${a}"` (`[1, 2, 3]`) for elements with `Eq` and `Show`.
+  len()`, `last() -> Option[T]`, `is_empty()`, `for x in a`, `map(f)`, `filter(keep)`,
+  `fold(init, f)`, `reverse()`, `zip(b)`, `enumerate()`, `find(f) -> Option[T]`,
+  `contains(x)` (when `T` is `Eq`), `join(sep)` (on `Array[String]`) and `to_list()`:
+  what a `List` has under the same names, with the same results. `==` and `"${a}"` (`[1, 2, 3]`) for elements with `Eq` and `Show`.
 - Changing: `set(i, x)` (same `requires` as `at`), `push(x)`, `pop()` (an empty array
   stays empty).
 - The compiler implements `len`, `push`, `pop`, `at` and `set`; the index check of `at`

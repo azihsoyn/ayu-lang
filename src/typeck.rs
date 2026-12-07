@@ -955,6 +955,11 @@ pub enum TExprKind {
     Load {
         obj: Box<TExpr>,
         offset: u32,
+        /// Set by [`crate::perceus`] when `obj` is a variable that owns its
+        /// value, or a field of one (`s.a`), and neither it nor this field
+        /// is read again: if every object on the way is uniquely owned, the
+        /// field's reference moves out, and its slot is left empty.
+        take: bool,
     },
     Block(Vec<TExpr>, Option<Box<TExpr>>),
     /// A string operation, done by a helper function that takes owned
@@ -1937,6 +1942,16 @@ pub fn builtin_names() -> Vec<&'static str> {
     names.sort();
     names.dedup();
     names
+}
+
+/// Whether `f` is one of the prelude's `extern` functions of
+/// `assert_scales` (`ayu:scale`), which only observe the program, as trace
+/// points do: calling one needs no capability, though its signature has
+/// `Ffi`, as every `extern` function's has.
+fn observes_only(f: &FnDecl) -> bool {
+    f.prelude
+        && matches!(&f.body.kind, ExprKind::Hole(h)
+            if h.strip_prefix(crate::parser::EXTERN_BODY) == Some(crate::codegen::SCALE_MODULE))
 }
 
 /// Adds a function's signature to the globals; returns its index.
@@ -4728,7 +4743,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         args: &[TExpr],
         ret: Ty,
     ) -> Result<(Effects, Ty), CompileError> {
-        let declared = self.g.sigs[fi].effects;
+        let sig = &self.g.sigs[fi];
+        let declared = if observes_only(sig.decl) {
+            Effects::NONE
+        } else {
+            sig.effects
+        };
         let mut bound = [Effects::NONE; crate::effects::MAX_VARS];
         for (p, a) in params.iter().zip(args) {
             self.collect_bounds(*p, a.ty, &mut bound);
@@ -6730,6 +6750,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     TExprKind::Load {
                         obj: Box::new(obj),
                         offset: SLOT * i as u32,
+                        take: false,
                     },
                     ty,
                 )
@@ -7270,6 +7291,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 kind: TExprKind::Load {
                     obj: Box::new(env),
                     offset: CLOSURE_ENV + SLOT * i as u32,
+                    take: false,
                 },
                 ty: *ty,
                 span,

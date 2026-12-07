@@ -1,0 +1,48 @@
+// The standard packages as they were before three changes that made them
+// read or write in linear time (`old/`, copied from git history), and the
+// assertions of `scales.ayu` on them: each of these tests fails, which is
+// what `tests/scales.rs` checks.
+//
+// - old/toml: std/toml before #246. `put` placed each key in a JSON value
+//   rebuilt from its start (`placed`), after searching it (`lookup`).
+// - old/yaml: std/yaml before #248. A mapping looked through its keys so
+//   far for each key; a string in quotes copied itself at each line's end.
+// - old/db: std/db before #232. A statement copied its text for each part,
+//   and counted its parameters again for each one.
+
+import "old/db"
+import "old/toml"
+import "old/yaml"
+
+fn lines(n: Int, line: fn(Int) -> String) -> String {
+  var out: List[String] = Nil
+  var i = 0
+  while i < n {
+    out = Cons(line(i), out)
+    i = i + 1
+  }
+  out.reverse().join("\n")
+}
+
+fn numbers(n: Int) -> List[Int] = (0..n).to_list()
+
+test "toml: a table of n keys" {
+  assert_scales(GrowsLinear, from: 100, make: fn(n: Int) -> String { lines(n, fn(i: Int) -> String { "k${i} = ${i}" }) }, run: toml.parse)
+}
+
+test "yaml: a mapping of n keys" {
+  assert_scales(GrowsLinear, from: 100, make: fn(n: Int) -> String { lines(n, fn(i: Int) -> String { "k${i}: ${i}" }) }, run: yaml.parse)
+}
+
+test "yaml: a string in quotes of n lines" {
+  assert_scales(GrowsLinear, from: 100, make: fn(n: Int) -> String { "s: \"" + lines(n, fn(i: Int) -> String { "word ${i}" }) + "\"" }, run: yaml.parse)
+}
+
+test "db: a statement of n rows" {
+  assert_scales(GrowsLinear, from: 100, make: numbers, run: fn(rows: List[Int]) -> String {
+    match db.values(rows, fn(r: Int) -> db.Sql { t"(${r}, ${r + 1})" }) {
+      Some(q) => q.text()
+      None => ""
+    }
+  })
+}

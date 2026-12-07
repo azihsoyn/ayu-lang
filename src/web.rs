@@ -11,8 +11,17 @@ use std::path::Path;
 /// The JavaScript runtime.
 pub const RUNTIME: &str = include_str!("web/ayu.js");
 
-/// The import modules a page supplies.
-const SUPPORTED: &[&str] = &["ayu:stdio", "ayu:dom", "ayu:trace", "ayu:random", "ayu:log"];
+/// The import modules a page supplies. (`ayu:scale` is there so that a test
+/// that calls `assert_scales` is skipped, saying why: a page counts no
+/// instructions.)
+const SUPPORTED: &[&str] = &[
+    "ayu:stdio",
+    "ayu:dom",
+    "ayu:trace",
+    "ayu:random",
+    "ayu:log",
+    crate::codegen::SCALE_MODULE,
+];
 
 /// Imports a page supplies from modules it does not supply whole: the clock
 /// can be read, but a page cannot sleep.

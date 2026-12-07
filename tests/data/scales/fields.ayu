@@ -1,0 +1,93 @@
+// A field read out of a struct that is not read again moves out of it
+// (SPEC §9), so a variable it goes to is updated in place: these grow
+// linearly, where each round would copy the text if the field stayed shared.
+
+struct Acc {
+  text: Bytes
+  n: Int
+}
+
+// The three lines.
+fn grow(a: Acc) -> Acc {
+  var text = a.text
+  text = text.push(65)
+  Acc { text: text, n: a.n + 1 }
+}
+
+fn grown(n: Int) -> Int {
+  var a = Acc { text: Bytes.new(), n: 0 }
+  for _ in 0..n {
+    a = grow(a)
+  }
+  a.text.len()
+}
+
+test "a field read into a variable that is added to" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> Int { n }, run: grown)
+}
+
+test "std/db's written, before #269" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> Int { n }, run: rows)
+}
+
+// The shape of std/db's `written` before it was changed to collect its
+// pieces in a List: the text of a statement is kept in the `Draft` that each
+// part is given and gives back, and read out of it into a variable that is
+// added to. That is linear only if the text moves out of the `Draft`.
+enum Part {
+  Value(Int)
+  Piece(Query)
+}
+
+struct Query {
+  pieces: List[String]
+  parts: List[Part]
+}
+
+struct Draft {
+  text: Bytes
+  params: List[Int]
+  count: Int
+}
+
+fn written(q: Query, so_far: Draft) -> Draft {
+  var text = so_far.text
+  var params = so_far.params
+  var count = so_far.count
+  var parts = q.parts
+  for piece in q.pieces {
+    text = text.concat(piece.to_bytes())
+    match parts {
+      Cons(part, rest) => {
+        parts = rest
+        match part {
+          Value(p) => {
+            count = count + 1
+            text = text.concat("$${count}".to_bytes())
+            params = Cons(p, params)
+          }
+          Piece(inner) => {
+            let d = written(inner, Draft { text: text, params: params, count: count })
+            text = d.text
+            params = d.params
+            count = d.count
+          }
+        }
+      }
+      Nil => {}
+    }
+  }
+  Draft { text: text, params: params, count: count }
+}
+
+// A statement of n rows, `(${i})` joined by `, `.
+fn rows(n: Int) -> Int {
+  var pieces: List[String] = [""]
+  var parts: List[Part] = Nil
+  for i in 0..n {
+    pieces = Cons(if i == 0 { "" } else { ", " }, pieces)
+    parts = Cons(Piece(Query { pieces: ["(", ")"], parts: [Value(i)] }), parts)
+  }
+  let d = written(Query { pieces: pieces, parts: parts.reverse() }, Draft { text: Bytes.new(), params: Nil, count: 0 })
+  d.text.len() + d.params.len()
+}

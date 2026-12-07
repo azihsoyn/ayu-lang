@@ -355,6 +355,9 @@ fn why_instrumented(f: &TFunc) -> bool {
 /// returns how many times to run what is measured, and `stop` takes what
 /// those runs allocated (objects, then bytes) and a word made of their values.
 pub const BENCH_MODULE: &str = "ayu:bench";
+/// The import module of `assert_scales` (SPEC §12.2): the prelude's
+/// `extern` functions that count the instructions a call runs.
+pub const SCALE_MODULE: &str = "ayu:scale";
 /// Bench blocks are exported as `bench:<name>` when compiling for `ayu bench`.
 pub const BENCH_PREFIX: &str = "bench:";
 
@@ -3836,6 +3839,65 @@ impl Ctx<'_> {
         s.end();
     }
 
+    /// Reads the field at `offset` of the object `obj`, a variable or a
+    /// field of one (`s.a`), which nothing reads again (see `perceus`): if
+    /// each object on the way has one reference, which the variable holds,
+    /// the field's reference moves out, and its slot is cleared, so that
+    /// dropping the object later does not drop the field. Otherwise the
+    /// field gets a reference of its own, as any read gives it. With
+    /// threads, a count of 1 that this thread holds cannot change under it.
+    fn take_field(&self, s: &mut InstructionSink<'_>, obj: &TExpr, offset: u32, ty: Ty) {
+        let rc = self.rc.expect("reference counting");
+        // The objects from the variable to the one holding the field.
+        let mut chain = Vec::new();
+        let mut at = obj;
+        while let TExprKind::Load { obj, .. } = &at.kind {
+            chain.push(at);
+            at = obj;
+        }
+        chain.push(at);
+        chain.reverse();
+        let TExprKind::Local(var) = chain[0].kind else {
+            unreachable!("a field taken from a variable")
+        };
+        let var = self.local(var);
+        // Pushes object `k` of the chain, read without references.
+        let push = |s: &mut InstructionSink<'_>, k: usize| {
+            s.local_get(var);
+            for o in &chain[1..=k] {
+                let TExprKind::Load { offset, .. } = o.kind else {
+                    unreachable!()
+                };
+                s.i32_load(mem(offset, 2));
+            }
+        };
+        for k in 0..chain.len() {
+            push(s, k);
+            s.i32_const(HEADER as i32).i32_sub();
+            if rc.atomic {
+                s.i32_atomic_load(mem(HDR_RC, 2));
+            } else {
+                s.i32_load(mem(HDR_RC, 2));
+            }
+            s.i32_const(1).i32_eq();
+            if k > 0 {
+                s.i32_and();
+            }
+        }
+        let last = chain.len() - 1;
+        s.if_(BlockType::Result(self.vt(ty).expect("a managed value")));
+        push(s, last);
+        self.load(s, ty, offset);
+        push(s, last);
+        s.i32_const(0);
+        self.store(s, ty, offset);
+        s.else_();
+        push(s, last);
+        self.load(s, ty, offset);
+        self.dup(s, ty);
+        s.end();
+    }
+
     /// Binds the fields of the scrutinee in local `scrut`, as for
     /// [`Self::release_scrutinee`]: a field bound to a variable directly is
     /// not given a reference yet. The fields start at `base` in the object.
@@ -4407,7 +4469,7 @@ impl Ctx<'_> {
                     TExprKind::Local(w) => {
                         s.local_get(self.local(*w));
                     }
-                    TExprKind::Load { obj, offset } => {
+                    TExprKind::Load { obj, offset, .. } => {
                         let TExprKind::Local(w) = obj.kind else {
                             unreachable!("a field of a borrowed local")
                         };
@@ -4904,7 +4966,12 @@ impl Ctx<'_> {
                 }
                 s.local_get(self.local(*tmp));
             }
-            TExprKind::Load { obj, offset } => {
+            TExprKind::Load {
+                obj,
+                offset,
+                take: true,
+            } if self.managed(e.ty) => self.take_field(s, obj, *offset, e.ty),
+            TExprKind::Load { obj, offset, .. } => {
                 let release = self.borrow(s, obj);
                 self.load(s, e.ty, *offset);
                 self.dup(s, e.ty);

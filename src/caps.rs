@@ -26,7 +26,13 @@ pub fn report(program: &TProgram) -> String {
         .zip(&live)
         .filter(|(f, l)| **l && shown(f))
     {
-        let caps = if f.effects == Effects::NONE {
+        let observes = f
+            .import
+            .as_ref()
+            .is_some_and(|(m, _)| m == crate::codegen::SCALE_MODULE);
+        let caps = if observes {
+            "pure (only observes: assert_scales)".to_string()
+        } else if f.effects == Effects::NONE {
             "pure".to_string()
         } else {
             format!("with {}", f.effects)
@@ -44,6 +50,7 @@ pub fn report(program: &TProgram) -> String {
     }
     let mut imports = BTreeSet::new();
     let mut externs = Vec::new();
+    let mut scales = false;
     let mut spawns = false;
     let mut threaded = false;
     // Only what can run is compiled, so only its imports are in the module.
@@ -56,7 +63,12 @@ pub fn report(program: &TProgram) -> String {
     {
         collect_builtins(&f.body, &mut imports);
         if let Some((module, name)) = &f.import {
-            externs.push(format!("{module}.{name}"));
+            // `assert_scales`'s imports only observe (see below).
+            if module == crate::codegen::SCALE_MODULE {
+                scales = true;
+            } else {
+                externs.push(format!("{module}.{name}"));
+            }
         }
         spawns |= uses_spawn(&f.body);
         threaded |= f.ready || crate::codegen::uses_threads(&f.body);
@@ -87,6 +99,9 @@ pub fn report(program: &TProgram) -> String {
         }
     }
     out.push_str("\nobservability (not a capability; only observes):\n  ayu:trace.enter, ayu:trace.exit  (off until the host enables tracing; `ayu build --no-trace` removes them)\n");
+    if scales {
+        out.push_str("  ayu:scale.scale_counting, scale_start, scale_stop  (assert_scales: the instructions a call runs, counted under `ayu test`)\n");
+    }
     out
 }
 

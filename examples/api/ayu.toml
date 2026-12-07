@@ -3,3 +3,10 @@
 name = "api"
 version = "0.1.0"
 ayu = "0.1"
+
+# Where the network goes (SPEC §12.5): the server listens on this machine's
+# port 8080 and calls nothing, so the host refuses any other listen or connect.
+# `ayu caps examples/api/main.ayu` shows which functions listen.
+[net]
+listen = ["127.0.0.1:8080"]
+connect = []

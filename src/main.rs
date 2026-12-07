@@ -74,7 +74,9 @@ usage:
                                                  the old version is the latest vX.Y.Z tag, else
                                                  HEAD; fails if a breaking change comes without
                                                  a major bump, given by tags or --as)
-  ayu caps <program>                            (capabilities of every function)
+  ayu caps <program> [--json]                   (capabilities of every function, which way
+                                                 its connections go, and the peers [net]
+                                                 in ayu.toml allows)
   ayu endpoints <program>                       (its typed endpoints and their types, as JSON)
   ayu lint [--fix] [--json] [program]          (built-in lint rules; --fix applies their
                                                  fixes; the program defaults to `.`; a
@@ -117,6 +119,19 @@ fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -
         .with_context(|| format!("reading the runner {}", runner.display()))?;
     let base = exe::base(&bytes);
     let this = RunnerInfo::this();
+    // A program with `[net]` goes only to a runner that holds it to it
+    // (SPEC §16, "Where the network goes").
+    let net = ayu::peers::in_module(wasm)
+        .map_err(|e| anyhow::anyhow!(e))?
+        .is_some();
+    if net && !RunnerInfo::find(base).is_some_and(|i| i.net) {
+        bail!(
+            "the runner {} is from before [net] in ayu.toml: it would run the program without \
+             the limits on where it listens and connects; use a runner built from the same Ayu \
+             as this ayu",
+            runner.display()
+        );
+    }
     let (packed, how) = match RunnerInfo::find(base) {
         None => {
             eprintln!(
@@ -162,6 +177,7 @@ fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -
                         sites: &sites,
                         greent: greent.as_deref(),
                         code: &code,
+                        net,
                     }
                     .encode();
                     let on = if greent.is_some() {
@@ -939,11 +955,16 @@ fn real_main() -> Result<()> {
         }
         Some("why") => why(&args[1..]),
         Some("caps") => {
-            let [_, input] = args.as_slice() else {
-                bail!("{USAGE}")
-            };
+            let json = args[1..].iter().any(|a| a == "--json");
+            let rest: Vec<&String> = args[1..].iter().filter(|a| *a != "--json").collect();
+            let [input] = rest[..] else { bail!("{USAGE}") };
             let program = load(input, ayu::Mode::Build)?;
-            print!("{}", ayu::caps::report(&program));
+            let peers = ayu::peers::of_program(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+            if json {
+                print!("{}", ayu::caps::report_json(&program, peers.as_ref()));
+            } else {
+                print!("{}", ayu::caps::report_with(&program, peers.as_ref()));
+            }
             Ok(())
         }
         Some("endpoints") => {
@@ -1347,7 +1368,10 @@ fn why(args: &[String]) -> Result<()> {
         let Ok(typed) = ayu::check_path(Path::new(candidate), ayu::Mode::Build, &mut files) else {
             continue;
         };
-        if ayu::generate_with(&typed, recorded) == header.wasm {
+        let Ok(built) = with_peers(candidate, ayu::generate_with(&typed, recorded)) else {
+            continue;
+        };
+        if built == header.wasm {
             found = Some((typed, files));
             break;
         }
@@ -1525,7 +1549,17 @@ fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<V
             h.span.line, h.span.col, h.name
         );
     }
-    Ok(ayu::generate_with(&program, options))
+    with_peers(path, ayu::generate_with(&program, options))
+}
+
+/// The module with the `[net]` of the program's `ayu.toml` in it, if it has
+/// one: what carries the limits to `ayu run`, an executable and a replay
+/// (SPEC §16, "Where the network goes").
+fn with_peers(path: &str, wasm: Vec<u8>) -> Result<Vec<u8>> {
+    match ayu::peers::of_program(Path::new(path)).map_err(|e| anyhow::anyhow!(e))? {
+        Some(peers) => Ok(ayu::peers::embed(wasm, &peers)),
+        None => Ok(wasm),
+    }
 }
 
 /// The .ayu files at `path`: the file itself, or those in the directory and

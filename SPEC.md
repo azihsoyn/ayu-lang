@@ -1424,6 +1424,10 @@ Rules:
       (`23505`), its primary `message`, and `constraint` and `detail` when it gives them.
       `detail` may hold the row's values (`Key (email)=(...) already exists`), so
       `std/db` leaves it out of what it shows.
+    - With `[net]` in `ayu.toml` (§12.5), `db_open` connects only to a host and port
+      its `connect` lists: each `host` of the URL with its port, and each `hostaddr`,
+      where the connection goes when one is given. Any other is an error of kind
+      `connect`, before anything is resolved or sent.
     - Calls are recorded and replayed like the others, so a recorded run replays without a
       database: TLS is below the recorded calls, and a replay connects to nothing.
     - **TLS** (`sslmode` in the URL), with rustls in the host, as the HTTP client's
@@ -3601,7 +3605,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
 | `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
 | `ayu check [--verify] [--coverage] [--json] [--db [<url>]]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
-| `ayu caps` | Capabilities of every function, and the module's host imports (§6.1) |
+| `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), and the peers `[net]` allows (§12.5) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
@@ -3638,6 +3642,12 @@ Commands that report problems give them as JSON with `--json`. The shapes so far
   `rule`, `severity`, `file`, `line`, `col`, `message` and `fixes`, each fix a message and
   a list of text edits (§12.3).
 - `test --json`: one line per test (§12.2).
+- `caps --json`: `{"functions", "imports", "net"}`. Each compiled function has `name`,
+  `caps` (its capabilities), `exported`, and with `Net` also `net`, the directions it
+  reaches (`["listen", "connect"]`, or `[]` for one that only reads and writes
+  connections it was given); `imports` are the module's capability imports
+  (`ayu:net.http_send`), and `net` is the program's `[net]`, `{"listen", "connect"}`, or
+  `null` without one (§12.5).
 - *(later)* One schema for the diagnostics of `check`, `lint` and `test`, with stable codes
   for compile errors too (`E0042`), so that an agent reads all three the same way.
 ### 12.1 `fmt`
@@ -3957,6 +3967,84 @@ n_plus_one = "allow"
 - `[lint]` sets each rule's level (§12.3).
 - `[dependencies]` and the capability budgets of dependencies are §13.2's; `ayu get`
   writes them.
+- `[net]` says where the network goes: the peers the program may listen on and connect
+  to (`src/peers.rs`). `Net` (§6.1) says that a function may use the network; `[net]`
+  says with whom, which a type cannot, since a host name usually comes from settings at
+  run time:
+
+  ```toml
+  [net]
+  listen  = [":8080", "127.0.0.1:9000"]
+  connect = [
+    "db.internal:5432",
+    "api.stripe.com:443",
+    "*.internal:443",      # one label: a.internal, not a.b.internal
+  ]
+  ```
+
+  - **A peer** is a host and a port, and the port is required. The host is a name, an
+    IPv4 address or an IPv6 address in brackets (`[::1]:8080`); `*.` and a name matches
+    exactly one more leading label. A `listen` peer may leave the host out (`:8080`,
+    every address of the machine), and its port may be 0 (a port the system chooses,
+    `listen(0)`). A mistake (no port, `::1:8080` without brackets, `*` inside a name, a
+    key other than `listen` and `connect`) fails `ayu check`, `ayu build` and `ayu run`,
+    with its line. A list may span lines.
+  - **What is matched** is the host as the program wrote it, before any name is
+    resolved: the URL's host for the HTTP client (§13.6), each `host` and `hostaddr` of
+    a database's URL (§6.1, `Db`; the port is 5432 unless the URL says), the address
+    given to `listen_on` (`listen(port)` is `127.0.0.1`). Names are matched without
+    regard to case and to a final dot; addresses as addresses (`[0:0::1]` is `[::1]`).
+    A name never matches an address and an address never matches a name, so a program
+    that calls `http://10.0.0.5/` lists `"10.0.0.5:80"`, and `localhost` is not
+    `127.0.0.1`. What a name resolves to is not checked: `[net]` says whom the program
+    names, and DNS whom the name is.
+  - **The host refuses** any other listen or connect before anything is resolved, bound
+    or sent, with an error that names the host and port and the key to add it under,
+    and only those (never a URL's path or query, or a database's URL):
+    - an HTTP call is `Connect` (§13.6): `[net] in ayu.toml does not list
+      localhost:8080 to connect to: add "localhost:8080" to its connect list to allow
+      it`;
+    - each redirect it would follow is checked too, and one to a peer `connect` does
+      not list is `Redirect`: `a 302 from api.internal is to evil.example:443, which
+      [net] in ayu.toml does not list: add "evil.example:443" to its connect list to
+      follow it`;
+    - a database pool's `open` is `db.Connect` (§6.1, §13.6), with the same words after
+      `the database could not be reached: `; a Unix socket is not the network, and is
+      not held to it;
+    - `listen` and `listen_on` give it as their error (and so `http.serve` and
+      `Server.run`): `[net] in ayu.toml does not list 0.0.0.0:9000 to listen on: add
+      "0.0.0.0:9000" (or ":9000", every address) to its listen list to allow it`.
+    - A refusal is permanent, but it shares `Connect` (and `db.Connect`) with a server
+      that is down, which a caller may retry. A retry loop gets the same refusal each
+      time until it gives up; the message, not the variant, tells the two apart.
+      *(later)* A variant of its own, if retry code needs to tell.
+  - **`ayu test` is not held to `[net]`**: tests call servers of their own on this
+    machine. `run`, replays and executables are.
+  - **A program without `[net]` is not limited**, as before. With it, a key left out is
+    an empty list: a server that writes only `connect` listens nowhere.
+  - **The limits travel in the module.** The compiler writes `[net]` into the module as
+    the custom section `ayu:net`, a line `listen <peer>` or `connect <peer>` for each,
+    so whatever runs the module reads them from it: `ayu run`, an executable from
+    `ayu build --exe`, which keeps the `ayu:` sections and needs no `ayu.toml` beside
+    it (§12.9), and a replay. A plain `.wasm` from `ayu build` carries the section too,
+    but only Ayu's host reads it: another wasi-threads host, greent on its own, and the
+    page runtime of `--target web` do not hold the program to it. A section that does not
+    read is an error, not a program without limits. `ayu test` does not hold the
+    program to `[net]`: its builds make no HTTP calls (§13.6) and listen where a test
+    says.
+  - **Record and replay** (§12.8). The check is part of the call, so a refused call is
+    recorded as the error it gave, and a replay gives that error back without the
+    network and without checking again: a replay does what the recorded run did.
+  - **Dependencies** (§13.2) get the same keys in their entry; their lists are checked
+    against the program's when it is built.
+  - **`ayu caps`** shows, for each function with `Net`, whether it reaches a listen, a
+    connect or both (`with Net (connect)`; `"net": ["connect"]` with `--json`), from
+    the imports it can reach through its calls, spawns and closures, and ends with the
+    program's lists (§12).
+  - Not held to it: what the host does for itself, outside the program's calls (the
+    admin server of §12.9, the export of a trace to `OTEL_EXPORTER_OTLP_ENDPOINT`).
+    The HTTP client has no proxy setting, so there is no other way out to check. Plugins
+    (§10.7) keep their own grants. *(later)* The rest of §16, "Where the network goes".
 - *(later)* `[extensions]`, the toolchain's extensions (§12.4), each with its path and its
   grant:
 
@@ -4568,7 +4656,15 @@ the file to put in a container image, with nothing else to install.
 
   Flag 1 is a module with threads (Wasmtime's settings for one); flag 2 says greent's code
   is there. A runner from before flag 2 refuses such a payload as one that a newer `ayu`
-  made, and an executable from before it runs its tasks on OS threads.
+  made, and an executable from before it runs its tasks on OS threads. Flag 4 says the
+  program has `[net]` (§12.5): its peers are the `ayu:net` section among the `ayu:`
+  sections, and the runner holds the program to them, with no `ayu.toml` where the
+  executable runs. A runner from before flag 4 refuses such a payload as one a newer
+  `ayu` made, rather than run the program without its limits; a payload with the flag
+  and no peers it can read is damaged. A runner says that it holds programs to `[net]`
+  in its info (`net=1`, below), and `ayu build --exe` refuses a runner that does not,
+  for either kind of payload: a whole `ayu` of before then would run a Wasm module
+  without reading the section.
 - **What is refused.** A payload whose SHA-256 does not match (a damaged file) is refused
   before anything runs. Wasmtime then checks that the code was compiled by its own
   version, for this architecture and operating system, with these settings and CPU
@@ -4582,7 +4678,7 @@ the file to put in a container image, with nothing else to install.
   another platform serves as it is: `--runner <file>` names it, and `ayu build --exe`
   reads its target triple and Wasmtime version from the file, without running it. Each
   runner carries a line saying them (`ayu-runner --runner-info` prints it:
-  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+ccb23819;jit=0;`:
+  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+ccb23819;jit=0;net=1;`:
   greent's Wasmtime is a version in development, so the first 8 digits of greent's commit
   are part of it).
   `ayu` has Cranelift's x86-64 and arm64 backends, so on an arm64 Mac an `ayu-runner`
@@ -5108,6 +5204,16 @@ Implemented (`src/module.rs`), as `go get` does it but without a proxy:
     which uses Stdio directly. If that is expected, grant it there:
     "github.com/someone/ayu-greet" = { version = "v0.2.0", caps = ["Stdio"] }
     ```
+  - **Peers.** A module granted `Net` may also be given the peers it reaches, with the
+    keys of `[net]` (§12.5): `{ version = "v1.4.0", caps = ["Net"], connect =
+    ["api.stripe.com:443"] }`. `listen` is `[]` unless its entry says otherwise, and
+    either key without `Net` is an error. When the program has `[net]`, a dependency's
+    lists must be within the program's, or the build fails naming both: `ayu.toml:
+    github.com/example/pay is given connect "evil.example.com:443", which the
+    program's [net] does not list under connect: add "evil.example.com:443" to connect
+    under [net], or take it out of the dependency's entry`. At run time the host holds
+    every call to the program's lists; holding a call to its own module's list is
+    *(later)* (§16, "Where the network goes").
   - **`ayu get`** grants a module new to the project what its public items declare. The
     grant shows up in the diff of `ayu.toml`. Updating a module keeps its grant, so a
     dependency that starts using `Net` in a patch release is stopped, and `ayu get` warns
@@ -6645,13 +6751,13 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   | `Invalid(why)` | the request is not one the client sends (below): nothing was sent |
   | `Unsupported(why)` | any call under `ayu test` (below) |
   | `Dns(why)` | the host's name could not be resolved |
-  | `Connect(why)` | no connection could be made (refused, unreachable, or not a public address under `public_only`): nothing was sent |
+  | `Connect(why)` | no connection could be made (refused, unreachable, not a public address under `public_only`, or a peer `[net]` does not list, §12.5): nothing was sent |
   | `Tls(why)` | for `https://`, the server's certificate was refused (not trusted, expired, not valid yet, for another name) or the handshake failed (below, "TLS"): nothing was sent |
   | `Timeout` | the client's timeout passed |
   | `Cancelled` | the task was cancelled, or its deadline or the shutdown's grace period passed (§8.2) |
   | `TooLarge(why)` | the response's head is over 64 KiB, or its body over `max_body` |
   | `Protocol(why)` | the response is not HTTP/1.1 as RFC 9112 writes it (below) |
-  | `Redirect(why)` | one redirect more than `max_redirects`, a redirect with more than one `Location`, one that is not to an `http://` or `https://` URL, or one from `https` to `http` |
+  | `Redirect(why)` | one redirect more than `max_redirects`, a redirect with more than one `Location`, one that is not to an `http://` or `https://` URL, one from `https` to `http`, or one to a peer `[net]` does not list (§12.5) |
   | `Io(why)` | the connection failed after the request began to be sent: the server may have acted on it, which a retry must consider |
 
 - **What is refused, before anything is sent** (`Invalid`): one reading of a request,
@@ -6729,6 +6835,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
     the program is goes only where it was meant to.
   - Never from `https` to `http` (`Redirect`): what was sent inside TLS is not sent
     again in the clear. From `http` to `https` is followed.
+  - With `[net]` (§12.5), only to a peer its `connect` lists (`Redirect`), checked
+    before the next request is sent.
 - **Secrets in headers.** A token goes in with `secret_header`, `bearer` or `basic_auth`,
   which take a `Secret[String]` (§4), so it is not shown, logged or written as JSON on
   its way. The values of those headers, and of `Authorization`, `Proxy-Authorization` and
@@ -6754,8 +6862,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   and all of 6to4 (2002::/16), NAT64 (64:ff9b::/96, and 64:ff9b:1::/48 for local use,
   RFC 8215) and Teredo (2001::/32), which carry an IPv4 address inside. It is checked on each address the name resolves to, before connecting, and
   again at every redirect, so a name that resolves to an inner address (DNS rebinding)
-  is refused too. Not checked: the port, the path, and which public host it is; a
-  program that allows only some hosts checks the URL's host itself.
+  is refused too. Not checked: the port, the path, and which public host it is; the
+  hosts a program calls are listed in `[net]` (§12.5).
 - **Record and replay** (§12.8). A call is one recorded call, `http.send`, asked the
   method, the URL, the headers (sensitive values as `***`), the settings, and the body
   as what it wrote; its answer is the whole response, or the error. A replay connects
@@ -6784,8 +6892,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   `Net` is for (§6.1), and one more capability would split the same thing in two.
   What a program does with `Net` is still known before it runs: the module imports
   `ayu:net.http_send` only when it calls out, and `listen` only when it listens, and
-  `ayu caps` lists both. Narrowing `Net` to some hosts is *(planned)* (§16, "Where the
-  network goes").
+  `ayu caps` lists both, and says which way each function's connections go. To whom
+  they go is `[net]` in `ayu.toml` (§12.5).
 - **On greent** (§8.4) a call waits on greent's blocking pool, as `accept`, `read`,
   `write` and `Db` do, its TLS handshake included: its green thread alone waits.
 - **TLS.** An `https://` URL is the same exchange inside TLS, made by rustls in the host
@@ -7049,7 +7157,7 @@ covers part of one, it is named.
 What was built from this list is described in its own section, and only what is left of
 it stays here: cancellation and school deadlines (§8.2), health and readiness probes
 (§12.9), structured logs (§12.7), `ayu compat` (§7.1), counterfactual replay and
-`ayu why` (§12.8).
+`ayu why` (§12.8), and peers in `ayu.toml` with the direction `ayu caps` shows (§12.5).
 
 **Language**
 
@@ -7064,42 +7172,23 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   `Conn[Closed]`): no new syntax.
 - **Narrower capabilities**: `restrict` (§6.1) also taking capability values limited to a
   directory (`Fs` under `./data`) or to hosts (`Net` to `api.example.com`).
-- **Where the network goes: peers in `ayu.toml`, direction from the imports** *(planned;
-  before Ayu code may open sockets of its own, e.g. a database driver written in Ayu)*.
-  `Net` stays one capability. Which way a connection goes and to whom are said beside it,
-  not in the type:
-  - **Direction is already known.** A module imports `listen` only when it listens and
-    `http_send` (later a socket's `connect`) only when it calls out (§13.6). `ayu caps`
-    prints, for each function with `Net`, whether it reaches a listen, a connect or both
-    (`"net": ["connect"]` in `--json`); `ayu endpoints` lists the routes it serves.
-  - **Peers go in `ayu.toml`**, because a host name usually comes from settings at run
-    time and cannot be in a type:
-
-    ```toml
-    [net]
-    listen  = [":8080"]
-    connect = ["db.internal:5432", "api.stripe.com:443"]
-    ```
-
-    The host refuses any other listen or connect, before a byte is sent, with an error
-    naming the host and the key to add it under; a refused call is recorded and replayed as
-    the error it gave. A program without `[net]` is not limited, as today. Ports are
-    required; `*.internal:443` matches one label. Redirects (§13.6) are held to the list
-    as well.
-  - **Dependencies** get the same keys in their entry
-    (`{ version = "...", caps = ["Net"], connect = ["api.stripe.com:443"] }`), with
-    `listen = []` as their default when they are granted `Net`. Holding a call to its
-    module's list at run time needs the compiler to pass which module made it; until then
-    the lists of dependencies are checked against the program's (a dependency cannot be
-    given a peer the program is not) and enforced at the program's level.
-  - **An architecture map** comes from these outputs without running anything: per
-    service, the routes it listens with (`ayu endpoints`), the functions that connect
-    (`ayu caps`) and the peers they may reach (`[net]`). Drawing it across services is a
+- **Where the network goes, the rest.** `Net` stays one capability; which way a
+  connection goes is in the module's imports and shown by `ayu caps`, and to whom is
+  `[net]` in `ayu.toml` (§12.5), which the host enforces for the whole program. Left:
+  - **Each module held to its own list** at run time: a dependency's `connect` and
+    `listen` (§13.2) are now checked against the program's when it is built, and its
+    calls are held to the program's lists. Holding them to the module's own needs the
+    host to know which module a call comes from; the compiler knows each call site's
+    package, so it can pass it, or emit an import per module. Needed before Ayu code
+    opens sockets of its own (a database driver written in Ayu, a socket's `connect`).
+  - **An architecture map** from these outputs without running anything: per service,
+    the routes it listens with (`ayu endpoints`), the functions that connect
+    (`ayu caps`) and the peers they may reach (`[net]`), drawn across services by a
     tool in `x/`.
+  - `Fs` the same way: directories to read and to write in `[fs]`.
   - This is not `ayu run --allow` (Decided against, below): that flag would repeat what
-    the types already say, while a peer list says what they cannot, and it is part of the
-    project, reviewed in its diff, not a flag at run time.
-  - *(later)* `Fs` the same way: directories to read and to write in `[fs]`.
+    the types already say, while a peer list says what they cannot, and it is part of
+    the project, reviewed in its diff, not a flag at run time.
 - **Test doubles for capabilities**: `test "..." with Clock = fixed(...), Net = fake(routes)`.
   For now record and replay (§12.8) and capabilities cover this.
 
@@ -7404,7 +7493,7 @@ either.
   nearly every `with Net` below it would be the outgoing one, and every signature in std,
   the examples and the tour would change for little the reader does not already see.
   The direction is in the module's imports, shown by `ayu caps`, and the peers in
-  `ayu.toml` (§16, "Where the network goes"). Splitting later remains possible, with
+  `ayu.toml` (§12.5). Splitting later remains possible, with
   `ayu fix` rewriting `Net`.
 - `ayu run --allow Net` sandboxing (as in Deno), for code built from source: what such
   code may do is already in its types, in `ayu caps`, in the dependencies' capability

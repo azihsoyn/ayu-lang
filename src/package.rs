@@ -121,6 +121,11 @@ fn locked_modules(root: &Path) -> Result<(Vec<Locked>, Vec<Dependency>), Compile
     let fail = |m: String| CompileError::new(Span::default(), m);
     let toml = std::fs::read_to_string(root.join("ayu.toml")).unwrap_or_default();
     let required = module::dependencies(&toml).map_err(|e| fail(format!("ayu.toml: {e}")))?;
+    // Where the network goes (SPEC §16): `[net]` reads, and gives each
+    // dependency no peer the program is not given.
+    let peers = crate::peers::read(&toml).map_err(|e| fail(format!("ayu.toml: [net]: {e}")))?;
+    crate::peers::check_dependencies(peers.as_ref(), &required)
+        .map_err(|e| fail(format!("ayu.toml: {e}")))?;
     let lock = match std::fs::read_to_string(root.join("ayu.lock")) {
         Ok(text) => module::read_lock(&text).map_err(|e| fail(format!("ayu.lock: {e}")))?,
         Err(_) => Vec::new(),

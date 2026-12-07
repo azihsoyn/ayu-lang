@@ -1,0 +1,692 @@
+//! Where the network goes (SPEC §16, "Where the network goes"): the peers a
+//! program may listen on and connect to, from `[net]` in its `ayu.toml`.
+//!
+//! ```toml
+//! [net]
+//! listen  = [":8080", "127.0.0.1:9000"]
+//! connect = ["db.internal:5432", "api.stripe.com:443", "*.internal:443"]
+//! ```
+//!
+//! - **A peer** is a host and a port; the port is required. The host is a
+//!   name (matched without regard to case, as DNS does), an IPv4 address, an
+//!   IPv6 address in brackets (`[::1]:8080`), or `*.` and a name: `*` stands
+//!   for exactly one leading label, so `*.internal` matches `db.internal` and
+//!   not `a.b.internal` or `internal`. A `listen` peer may leave the host out
+//!   (`:8080`): every address of this machine.
+//! - **What is matched** is the host as the program wrote it (the URL's
+//!   host, the database URL's `host` and `hostaddr`, the address given to
+//!   `listen_on`), before any name is resolved. A name never matches an
+//!   address and an address never matches a name, so an IP literal is listed
+//!   as an IP.
+//! - **Without `[net]`** a program is not limited. With it, a key left out
+//!   is an empty list: nothing may go that way.
+//!
+//! The host checks every listen and connect against the lists before a byte
+//! is sent ([`Peers::check_connect`], [`Peers::check_listen`]). The limits
+//! travel inside the compiled module, as the custom section [`SECTION`]
+//! ([`embed`], [`in_module`]), so `ayu run`, an executable and a replay all
+//! read them from what they run.
+
+use crate::module::Dependency;
+use std::fmt;
+use std::net::IpAddr;
+use std::path::Path;
+
+/// The custom section that carries a program's `[net]` in its module.
+pub const SECTION: &str = "ayu:net";
+
+/// Which way a connection goes: what `ayu caps` shows of a function with
+/// `Net`, and the key of `[net]` that lists its peers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Direction {
+    Listen,
+    Connect,
+}
+
+impl Direction {
+    pub fn key(self) -> &'static str {
+        match self {
+            Direction::Listen => "listen",
+            Direction::Connect => "connect",
+        }
+    }
+}
+
+/// The host of a [`Peer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Host {
+    /// `:8080` (listen only): every address of this machine.
+    Any,
+    /// A name, in lowercase, without a trailing dot.
+    Name(String),
+    /// `*.suffix`: a name of one more label than `suffix`.
+    Wild(String),
+    Ip(IpAddr),
+}
+
+/// One entry of `listen` or `connect`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Peer {
+    host: Host,
+    port: u16,
+}
+
+/// A host as a program gave it, read for matching: an address, or a name in
+/// lowercase without a trailing dot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Target {
+    Ip(IpAddr),
+    Name(String),
+}
+
+impl Target {
+    fn of(host: &str) -> Target {
+        let bare = host
+            .strip_prefix('[')
+            .and_then(|h| h.strip_suffix(']'))
+            .unwrap_or(host);
+        match bare.parse::<IpAddr>() {
+            Ok(ip) => Target::Ip(ip),
+            Err(_) => Target::Name(bare.trim_end_matches('.').to_ascii_lowercase()),
+        }
+    }
+}
+
+/// `host:port` as a peer is written: `[::1]:8080` for IPv6.
+fn shown(host: &Target, port: u16) -> String {
+    match host {
+        Target::Ip(IpAddr::V6(a)) => format!("[{a}]:{port}"),
+        Target::Ip(a) => format!("{a}:{port}"),
+        Target::Name(n) => format!("{n}:{port}"),
+    }
+}
+
+/// Whether `name` is a host name: labels of letters, digits, `-` and `_`,
+/// the last not all digits (that would be an address written another way).
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 253
+        && name.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
+        && !name
+            .rsplit('.')
+            .next()
+            .is_some_and(|l| l.bytes().all(|b| b.is_ascii_digit()))
+}
+
+impl Peer {
+    /// Reads one entry of `listen` (where the host may be left out, and the
+    /// port may be 0: any port the system chooses) or `connect`.
+    pub fn parse(text: &str, dir: Direction) -> Result<Peer, String> {
+        let listen = dir == Direction::Listen;
+        let example = if listen {
+            "\":8080\""
+        } else {
+            "\"api.example.com:443\""
+        };
+        let (host, port) = if let Some(inside) = text.strip_prefix('[') {
+            let (addr, after) = inside
+                .split_once(']')
+                .ok_or_else(|| format!("{text:?}: an IPv6 address has no closing ]"))?;
+            let ip = addr
+                .parse::<std::net::Ipv6Addr>()
+                .map_err(|_| format!("{text:?}: {addr:?} is not an IPv6 address"))?;
+            let port = after
+                .strip_prefix(':')
+                .ok_or_else(|| format!("{text:?} has no port: write it as \"[{addr}]:8080\""))?;
+            (Host::Ip(IpAddr::V6(ip)), port)
+        } else {
+            let Some((host, port)) = text.rsplit_once(':') else {
+                return Err(format!(
+                    "{text:?} has no port: a peer is a host and a port, as {example}"
+                ));
+            };
+            if host.contains(':') {
+                return Err(format!(
+                    "{text:?}: an IPv6 address is written in brackets, as \"[::1]:8080\""
+                ));
+            }
+            let host = if host.is_empty() {
+                if !listen {
+                    return Err(format!(
+                        "{text:?} has no host: a peer to connect to names one, as {example} (a port alone is for listen)"
+                    ));
+                }
+                Host::Any
+            } else if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+                Host::Ip(IpAddr::V4(ip))
+            } else if let Some(rest) = host.strip_prefix("*.").filter(|r| !r.contains('*')) {
+                let rest = rest.to_ascii_lowercase();
+                if !is_name(&rest) {
+                    return Err(format!(
+                        "{text:?}: after \"*.\" comes a host name, as \"*.internal:443\""
+                    ));
+                }
+                Host::Wild(rest)
+            } else if host.contains('*') {
+                return Err(format!(
+                    "{text:?}: * stands only for a whole first label, as \"*.internal:443\""
+                ));
+            } else {
+                let name = host.trim_end_matches('.').to_ascii_lowercase();
+                if !is_name(&name) {
+                    return Err(format!(
+                        "{text:?}: {host:?} is not a host name or an IP address"
+                    ));
+                }
+                Host::Name(name)
+            };
+            (host, port)
+        };
+        let bad_port = || {
+            if listen {
+                format!("{text:?}: the port is not a number from 0 to 65535")
+            } else {
+                format!("{text:?}: the port is not a number from 1 to 65535")
+            }
+        };
+        if port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(bad_port());
+        }
+        let port: u16 = port.parse().map_err(|_| bad_port())?;
+        if port == 0 && !listen {
+            return Err(bad_port());
+        }
+        Ok(Peer { host, port })
+    }
+
+    /// Whether a listen or a connect on `host`:`port` is this peer's.
+    fn matches(&self, host: &Target, port: u16) -> bool {
+        self.port == port
+            && match (&self.host, host) {
+                (Host::Any, _) => true,
+                (Host::Ip(a), Target::Ip(b)) => a == b,
+                (Host::Name(a), Target::Name(b)) => a == b,
+                (Host::Wild(suffix), Target::Name(b)) => b
+                    .strip_suffix(suffix.as_str())
+                    .and_then(|first| first.strip_suffix('.'))
+                    .is_some_and(|first| !first.is_empty() && !first.contains('.')),
+                _ => false,
+            }
+    }
+
+    /// Whether every listen or connect `other` allows, this peer allows too.
+    pub fn covers(&self, other: &Peer) -> bool {
+        self.port == other.port
+            && match (&self.host, &other.host) {
+                (Host::Any, _) => true,
+                (a, b) if a == b => true,
+                (Host::Wild(_), Host::Name(n)) => self.matches(&Target::Name(n.clone()), self.port),
+                _ => false,
+            }
+    }
+}
+
+impl fmt::Display for Peer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.host {
+            Host::Any => write!(f, ":{}", self.port),
+            Host::Name(n) => write!(f, "{n}:{}", self.port),
+            Host::Wild(s) => write!(f, "*.{s}:{}", self.port),
+            Host::Ip(IpAddr::V6(a)) => write!(f, "[{a}]:{}", self.port),
+            Host::Ip(a) => write!(f, "{a}:{}", self.port),
+        }
+    }
+}
+
+/// A program's `[net]`: the peers it may listen on and connect to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Peers {
+    pub listen: Vec<Peer>,
+    pub connect: Vec<Peer>,
+}
+
+impl Peers {
+    pub fn list(&self, dir: Direction) -> &[Peer] {
+        match dir {
+            Direction::Listen => &self.listen,
+            Direction::Connect => &self.connect,
+        }
+    }
+
+    /// Whether a connection to `host`:`port` may be made; the error says
+    /// which key to add it under. `host` is as the program wrote it (an
+    /// IPv6 address with or without its brackets).
+    pub fn check_connect(&self, host: &str, port: u16) -> Result<(), String> {
+        let target = Target::of(host);
+        if self.connect.iter().any(|p| p.matches(&target, port)) {
+            return Ok(());
+        }
+        let peer = shown(&target, port);
+        Err(format!(
+            "[net] in ayu.toml does not list {peer} to connect to: add \"{peer}\" to its connect list to allow it"
+        ))
+    }
+
+    /// The error of a redirect (SPEC §13.6) to `host`:`port`, if it goes
+    /// to a peer `connect` does not list.
+    pub fn check_redirect(&self, host: &str, port: u16) -> Result<(), String> {
+        let target = Target::of(host);
+        if self.connect.iter().any(|p| p.matches(&target, port)) {
+            return Ok(());
+        }
+        let peer = shown(&target, port);
+        Err(format!(
+            "is to {peer}, which [net] in ayu.toml does not list: add \"{peer}\" to its connect list to follow it"
+        ))
+    }
+
+    /// Whether the program may listen on `host`:`port`.
+    pub fn check_listen(&self, host: &str, port: u16) -> Result<(), String> {
+        let target = Target::of(host);
+        if self.listen.iter().any(|p| p.matches(&target, port)) {
+            return Ok(());
+        }
+        let peer = shown(&target, port);
+        Err(format!(
+            "[net] in ayu.toml does not list {peer} to listen on: add \"{peer}\" (or \":{port}\", every address) to its listen list to allow it"
+        ))
+    }
+
+    /// The text of the module's [`SECTION`]: a line `listen <peer>` or
+    /// `connect <peer>` for each.
+    pub fn encode(&self) -> String {
+        let mut out = String::new();
+        for dir in [Direction::Listen, Direction::Connect] {
+            for p in self.list(dir) {
+                out += &format!("{} {p}\n", dir.key());
+            }
+        }
+        out
+    }
+
+    /// Reads what [`Peers::encode`] wrote.
+    pub fn decode(text: &str) -> Result<Peers, String> {
+        let mut peers = Peers::default();
+        for line in text.lines().filter(|l| !l.is_empty()) {
+            let (key, peer) = line
+                .split_once(' ')
+                .ok_or_else(|| format!("{line:?} is not a peer"))?;
+            match key {
+                "listen" => peers.listen.push(Peer::parse(peer, Direction::Listen)?),
+                "connect" => peers.connect.push(Peer::parse(peer, Direction::Connect)?),
+                _ => {
+                    return Err(format!(
+                        "{key:?} is a kind of peer this runner does not know; a newer ayu built the program"
+                    ));
+                }
+            }
+        }
+        Ok(peers)
+    }
+}
+
+/// A list of strings, `["a", "b"]`, as TOML writes it; `what` names it in
+/// errors.
+fn string_list(value: &str, what: &str) -> Result<Vec<String>, String> {
+    let inner = value
+        .trim()
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .ok_or_else(|| format!("{what} must be a list of strings, as [\"api.example.com:443\"]"))?;
+    let mut out = Vec::new();
+    let mut rest = inner.trim_start();
+    while !rest.is_empty() {
+        let after = rest.strip_prefix('"').ok_or_else(|| {
+            format!("{what} must be a list of strings, as [\"api.example.com:443\"]")
+        })?;
+        let end = after
+            .find('"')
+            .ok_or_else(|| format!("{what}: a string has no closing quote"))?;
+        out.push(after[..end].to_string());
+        rest = after[end + 1..].trim_start();
+        match rest.strip_prefix(',') {
+            Some(r) => rest = r.trim_start(),
+            None if rest.is_empty() => {}
+            None => return Err(format!("{what}: expected a comma between the strings")),
+        }
+    }
+    Ok(out)
+}
+
+/// The peers of a list of strings, for `dir`.
+pub fn parse_list(value: &str, dir: Direction, what: &str) -> Result<Vec<Peer>, String> {
+    string_list(value, what)?
+        .iter()
+        .map(|s| Peer::parse(s, dir).map_err(|e| format!("{what}: {e}")))
+        .collect()
+}
+
+/// The `[net]` of an `ayu.toml`, if it has one. A list may span lines.
+pub fn read(toml: &str) -> Result<Option<Peers>, String> {
+    let mut found = None;
+    let mut section = String::new();
+    let mut lines = toml.lines().enumerate();
+    while let Some((n, line)) = lines.next() {
+        let line = crate::module::strip_comment(line);
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && section != "net-value" {
+            section = line
+                .trim_matches(|c| c == '[' || c == ']')
+                .trim()
+                .to_string();
+            if section == "net" {
+                if found.is_some() {
+                    return Err(format!("line {}: [net] is given twice", n + 1));
+                }
+                found = Some(Peers::default());
+            }
+            continue;
+        }
+        if section != "net" {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            return Err(format!(
+                "line {}: expected `listen = [...]` or `connect = [...]`",
+                n + 1
+            ));
+        };
+        let key = key.trim();
+        let dir = match key {
+            "listen" => Direction::Listen,
+            "connect" => Direction::Connect,
+            _ => {
+                return Err(format!(
+                    "line {}: [net] has listen and connect, not {key:?}",
+                    n + 1
+                ));
+            }
+        };
+        // The list, up to its closing bracket.
+        let mut value = value.trim().to_string();
+        while value.starts_with('[') && !closed(&value) {
+            let Some((_, more)) = lines.next() else {
+                return Err(format!("line {}: the list of {key} is not closed", n + 1));
+            };
+            value.push(' ');
+            value.push_str(crate::module::strip_comment(more));
+        }
+        let peers = found.as_mut().expect("in [net]");
+        let list = match dir {
+            Direction::Listen => &mut peers.listen,
+            Direction::Connect => &mut peers.connect,
+        };
+        if !list.is_empty() {
+            return Err(format!("line {}: [net] gives {key} twice", n + 1));
+        }
+        *list = parse_list(&value, dir, &format!("line {}: {key}", n + 1))?;
+    }
+    Ok(found)
+}
+
+/// Whether a list's text has its closing bracket, outside its strings.
+fn closed(value: &str) -> bool {
+    let mut in_str = false;
+    for c in value.chars() {
+        match c {
+            '"' => in_str = !in_str,
+            ']' if !in_str => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The `[net]` of the project `program` (a file or a directory) belongs to.
+pub fn of_program(program: &Path) -> Result<Option<Peers>, String> {
+    let dir = if program.is_dir() {
+        program
+    } else {
+        program.parent().unwrap_or(Path::new(""))
+    };
+    let root = crate::package::project_root(dir);
+    match std::fs::read_to_string(root.join("ayu.toml")) {
+        Ok(toml) => read(&toml).map_err(|e| format!("ayu.toml: [net]: {e}")),
+        Err(_) => Ok(None),
+    }
+}
+
+/// Checks the peers each dependency's entry gives against the program's
+/// `[net]` (SPEC §13.2): a dependency is given no peer the program is not.
+/// Holding each call to its module's own list is *(later)*; until then the
+/// program's lists are what the host enforces.
+pub fn check_dependencies(program: Option<&Peers>, deps: &[Dependency]) -> Result<(), String> {
+    // Without `[net]` the program, and so each dependency, goes anywhere.
+    let Some(program) = program else {
+        return Ok(());
+    };
+    for d in deps {
+        for dir in [Direction::Listen, Direction::Connect] {
+            let Some(list) = d.peers(dir) else {
+                continue;
+            };
+            if let Some(p) = list
+                .iter()
+                .find(|p| !program.list(dir).iter().any(|q| q.covers(p)))
+            {
+                return Err(format!(
+                    "{} is given {} \"{p}\", which the program's [net] does not list under {}: add \"{p}\" to {} under [net], or take it out of the dependency's entry",
+                    d.path,
+                    dir.key(),
+                    dir.key(),
+                    dir.key()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `wasm` with `peers` as its [`SECTION`], at its end.
+pub fn embed(mut wasm: Vec<u8>, peers: &Peers) -> Vec<u8> {
+    fn leb(mut n: usize, out: &mut Vec<u8>) {
+        loop {
+            let byte = (n & 0x7f) as u8;
+            n >>= 7;
+            if n == 0 {
+                out.push(byte);
+                return;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    // A custom section: id 0, its size, then its name and its contents.
+    let mut body = Vec::new();
+    leb(SECTION.len(), &mut body);
+    body.extend_from_slice(SECTION.as_bytes());
+    body.extend_from_slice(peers.encode().as_bytes());
+    wasm.push(0);
+    leb(body.len(), &mut wasm);
+    wasm.extend_from_slice(&body);
+    wasm
+}
+
+/// The peers a module carries (see [`embed`]): `None` for a program
+/// without `[net]`. A section that does not read is an error, not no
+/// limits.
+pub fn in_module(wasm: &[u8]) -> Result<Option<Peers>, String> {
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let Ok(wasmparser::Payload::CustomSection(c)) = payload
+            && c.name() == SECTION
+        {
+            let text = std::str::from_utf8(c.data())
+                .map_err(|_| "the program's [net] (its ayu:net section) is not text".to_string())?;
+            return Peers::decode(text)
+                .map(Some)
+                .map_err(|e| format!("the program's [net] (its ayu:net section): {e}"));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connect(list: &[&str]) -> Peers {
+        Peers {
+            listen: Vec::new(),
+            connect: list
+                .iter()
+                .map(|s| Peer::parse(s, Direction::Connect).unwrap())
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn peers_need_ports_and_hosts_they_can_read() {
+        let err = |s: &str, dir| Peer::parse(s, dir).unwrap_err();
+        assert!(err("api.example.com", Direction::Connect).contains("has no port"));
+        assert!(err(":443", Direction::Connect).contains("has no host"));
+        assert!(err("a.b:0", Direction::Connect).contains("from 1 to 65535"));
+        assert!(err("a.b:65536", Direction::Connect).contains("from 1 to 65535"));
+        assert!(err("a.b:http", Direction::Connect).contains("from 1 to 65535"));
+        assert!(err("::1:8080", Direction::Listen).contains("in brackets"));
+        assert!(err("[::1]", Direction::Listen).contains("has no port"));
+        assert!(err("[::g]:80", Direction::Listen).contains("not an IPv6 address"));
+        assert!(err("a.*.b:443", Direction::Connect).contains("whole first label"));
+        assert!(err("*:443", Direction::Connect).contains("whole first label"));
+        assert!(err("*.:443", Direction::Connect).contains("after \"*.\""));
+        assert!(err("a b:443", Direction::Connect).contains("not a host name"));
+        assert!(err("10.0.0:443", Direction::Connect).contains("not a host name"));
+        // Listening may leave the host out, and take a port the system chooses.
+        assert_eq!(
+            Peer::parse(":0", Direction::Listen).unwrap().to_string(),
+            ":0"
+        );
+        assert_eq!(
+            Peer::parse("[0:0::1]:8080", Direction::Listen)
+                .unwrap()
+                .to_string(),
+            "[::1]:8080"
+        );
+        assert_eq!(
+            Peer::parse("API.Example.COM.:443", Direction::Connect)
+                .unwrap()
+                .to_string(),
+            "api.example.com:443"
+        );
+    }
+
+    #[test]
+    fn hosts_match_as_written_by_port_label_and_case() {
+        let p = connect(&[
+            "db.internal:5432",
+            "*.svc.internal:443",
+            "10.0.0.5:80",
+            "[::1]:8080",
+        ]);
+        assert!(p.check_connect("db.internal", 5432).is_ok());
+        assert!(p.check_connect("DB.Internal", 5432).is_ok());
+        assert!(p.check_connect("db.internal.", 5432).is_ok());
+        // The port is part of the peer.
+        assert!(p.check_connect("db.internal", 5433).is_err());
+        // `*` is exactly one label.
+        assert!(p.check_connect("api.svc.internal", 443).is_ok());
+        assert!(p.check_connect("a.b.svc.internal", 443).is_err());
+        assert!(p.check_connect("svc.internal", 443).is_err());
+        assert!(p.check_connect("xsvc.internal", 443).is_err());
+        // Addresses match addresses, never names.
+        assert!(p.check_connect("10.0.0.5", 80).is_ok());
+        assert!(p.check_connect("::1", 8080).is_ok());
+        assert!(p.check_connect("[::1]", 8080).is_ok());
+        assert!(p.check_connect("0:0:0:0:0:0:0:1", 8080).is_ok());
+        assert!(p.check_connect("127.0.0.1", 8080).is_err());
+        assert!(p.check_connect("localhost", 8080).is_err());
+        assert_eq!(
+            p.check_connect("::2", 8080).unwrap_err(),
+            "[net] in ayu.toml does not list [::2]:8080 to connect to: add \"[::2]:8080\" to its connect list to allow it"
+        );
+        // A wildcard stands for a label of a name, never part of an address.
+        assert!(Peer::parse("*.0.0.1:80", Direction::Connect).is_err());
+        let w = connect(&["*.local:80"]);
+        assert!(w.check_connect("127.0.0.1", 80).is_err());
+    }
+
+    #[test]
+    fn listen_with_or_without_an_address() {
+        let p = Peers {
+            listen: [":8080", "127.0.0.1:9000"]
+                .iter()
+                .map(|s| Peer::parse(s, Direction::Listen).unwrap())
+                .collect(),
+            connect: Vec::new(),
+        };
+        assert!(p.check_listen("0.0.0.0", 8080).is_ok());
+        assert!(p.check_listen("::", 8080).is_ok());
+        assert!(p.check_listen("127.0.0.1", 9000).is_ok());
+        assert!(p.check_listen("0.0.0.0", 9000).is_err());
+        assert!(p.check_listen("127.0.0.1", 0).is_err());
+        assert_eq!(
+            p.check_listen("0.0.0.0", 9000).unwrap_err(),
+            "[net] in ayu.toml does not list 0.0.0.0:9000 to listen on: add \"0.0.0.0:9000\" (or \":9000\", every address) to its listen list to allow it"
+        );
+        // Nothing is connected to.
+        assert!(p.check_connect("127.0.0.1", 8080).is_err());
+    }
+
+    #[test]
+    fn net_tables_are_read_and_checked() {
+        let toml = "[package]\nname = \"x\"\n\n[net]\nlisten = [\":8080\"] # the API\nconnect = [\n  \"db.internal:5432\", # the database\n  \"*.internal:443\",\n]\n\n[lint]\n";
+        let p = read(toml).unwrap().unwrap();
+        assert_eq!(p.listen.len(), 1);
+        assert_eq!(
+            p.connect.iter().map(Peer::to_string).collect::<Vec<_>>(),
+            ["db.internal:5432", "*.internal:443"]
+        );
+        assert_eq!(Peers::decode(&p.encode()), Ok(p));
+        assert_eq!(read("[package]\nname = \"x\"\n"), Ok(None));
+        // A key left out is an empty list.
+        let only = read("[net]\nconnect = [\"a.b:1\"]\n").unwrap().unwrap();
+        assert!(only.listen.is_empty());
+        let err = |t: &str| read(t).unwrap_err();
+        assert!(
+            err("[net]\nlisten = [\"8080\"]\n").contains("line 2: listen: \"8080\" has no port")
+        );
+        assert!(err("[net]\nconnect = \"a.b:1\"\n").contains("must be a list of strings"));
+        assert!(err("[net]\nconnect = [a.b:1]\n").contains("must be a list of strings"));
+        assert!(err("[net]\nconnect = [\"a:1\" \"b:2\"]\n").contains("comma"));
+        assert!(err("[net]\nallow = []\n").contains("has listen and connect, not \"allow\""));
+        assert!(err("[net]\nconnect = [\n\"a.b:1\",\n").contains("not closed"));
+        assert!(err("[net]\nconnect = [\"a.b:1\"]\nconnect = [\"c.d:1\"]\n").contains("twice"));
+        assert!(err("[net]\n[net]\n").contains("twice"));
+        assert!(
+            Peers::decode("bind :80\n")
+                .unwrap_err()
+                .contains("newer ayu")
+        );
+    }
+
+    #[test]
+    fn modules_carry_their_peers() {
+        let wasm = wasm_encoder::Module::new().finish();
+        assert_eq!(in_module(&wasm), Ok(None));
+        let p = connect(&["api.example.com:443"]);
+        let with = embed(wasm.clone(), &p);
+        assert!(wasmparser::Validator::new().validate_all(&with).is_ok());
+        assert_eq!(in_module(&with), Ok(Some(p)));
+        // An empty [net] is a limit too: nothing may go out.
+        assert_eq!(
+            in_module(&embed(wasm, &Peers::default())),
+            Ok(Some(Peers::default()))
+        );
+    }
+
+    #[test]
+    fn wider_peers_cover_narrower_ones() {
+        let parse = |s: &str| Peer::parse(s, Direction::Connect).unwrap();
+        assert!(parse("*.internal:443").covers(&parse("db.internal:443")));
+        assert!(parse("*.internal:443").covers(&parse("*.internal:443")));
+        assert!(!parse("db.internal:443").covers(&parse("*.internal:443")));
+        assert!(!parse("*.internal:443").covers(&parse("db.internal:80")));
+        let any = Peer::parse(":8080", Direction::Listen).unwrap();
+        assert!(any.covers(&Peer::parse("127.0.0.1:8080", Direction::Listen).unwrap()));
+    }
+}

@@ -169,8 +169,9 @@ type DbResult<T> = Result<T, DbError>;
 /// URL or password is an error here. Options (JSON, each optional):
 /// `pool_size` (10), `connect_timeout_ms` (5000), `statement_timeout_ms`
 /// (30000; 0 for none), `max_rows` (10000) and `trust` (PEM: the
-/// authorities TLS trusts instead of the public ones).
-pub fn open(url: &str, options: &str) -> DbResult<i64> {
+/// authorities TLS trusts instead of the public ones). With `[net]`
+/// (`peers`), a host it does not list is refused before connecting.
+pub fn open(url: &str, options: &str, peers: Option<&crate::peers::Peers>) -> DbResult<i64> {
     let opts = if options.trim().is_empty() {
         Value::Obj(Vec::new())
     } else {
@@ -200,6 +201,9 @@ pub fn open(url: &str, options: &str) -> DbResult<i64> {
     let mut config: postgres::Config = url
         .parse()
         .map_err(|_| DbError::new("connect", "the database URL is not valid"))?;
+    if let Some(peers) = peers {
+        check_peers(&config, peers)?;
+    }
     let tls = match mode.unwrap_or_else(|| default_ssl(&config)) {
         // Authorities to trust for a connection in the clear: a mistake
         // that would otherwise pass unseen.
@@ -243,6 +247,33 @@ pub fn open(url: &str, options: &str) -> DbResult<i64> {
     let h = dbs.next;
     dbs.pools.insert(h, Arc::new(pool));
     Ok(h)
+}
+
+/// Whether `[net]` lets the pool connect where `config` says (SPEC §16,
+/// "Where the network goes"): each host with its port (5432 unless the URL
+/// says), and each `hostaddr`, where tokio-postgres connects when one is
+/// given. A Unix socket is not the network, and is not held to it.
+fn check_peers(config: &postgres::Config, peers: &crate::peers::Peers) -> DbResult<()> {
+    use postgres::config::Host;
+    let ports = config.get_ports();
+    let port = |i: usize| match ports {
+        [] => 5432,
+        [one] => *one,
+        many => many.get(i).copied().unwrap_or(5432),
+    };
+    for (i, h) in config.get_hosts().iter().enumerate() {
+        if let Host::Tcp(name) = h {
+            peers
+                .check_connect(name, port(i))
+                .map_err(|e| DbError::new("connect", &e))?;
+        }
+    }
+    for (i, ip) in config.get_hostaddrs().iter().enumerate() {
+        peers
+            .check_connect(&ip.to_string(), port(i))
+            .map_err(|e| DbError::new("connect", &e))?;
+    }
+    Ok(())
 }
 
 /// How a pool's connections use TLS.

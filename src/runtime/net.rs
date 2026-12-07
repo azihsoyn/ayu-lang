@@ -8,6 +8,7 @@ use super::cancel::Interrupt;
 use super::memory::{read_object, read_string, write_bytes};
 use super::record::{blocking_call, host_call, outcome, replaying};
 use super::shutdown::shutting_down;
+use crate::peers::Peers;
 use crate::replay::{Arg, Asked, Outcome};
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
@@ -306,9 +307,14 @@ fn wait_readable(_l: &TcpListener, slice: std::time::Duration) {
 
 /// `listen(port)` (on localhost) and `listen_on(host, port)`: a listener's
 /// handle. The listener does not block, so that `accept` can stop waiting.
-fn listen_at(host: &str, port: i64) -> Outcome {
+/// With `[net]`, an address it does not list is refused before anything is
+/// bound (SPEC §16, "Where the network goes").
+fn listen_at(host: &str, port: i64, peers: Option<&Peers>) -> Outcome {
     outcome((|| {
         let port = u16::try_from(port).map_err(|_| format!("bad port {port}"))?;
+        if let Some(peers) = peers {
+            peers.check_listen(host, port)?;
+        }
         let addrs: Vec<std::net::SocketAddr> =
             std::net::ToSocketAddrs::to_socket_addrs(&(host, port))
                 .map_err(|err| format!("listen on {host}:{port}: {err}"))?
@@ -373,11 +379,12 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             m,
             "listen",
             |mut caller: Caller<'_, T>, port: i64| -> wasmtime::Result<i32> {
+                let peers = caller.data_mut().host().peers();
                 let o = net_call(
                     &mut caller,
                     "listen",
                     || Asked::new(&[Arg::Int(port)]),
-                    || listen_at("127.0.0.1", port),
+                    || listen_at("127.0.0.1", port, peers.as_deref()),
                 )?;
                 Ok(o.ret as i32)
             },
@@ -390,11 +397,12 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             |mut caller: Caller<'_, T>, host: i32, port: i64| -> wasmtime::Result<i32> {
                 let memory = caller.get_export("memory");
                 let host = read_string(&mut caller, memory, host as u32 as i64).unwrap_or_default();
+                let peers = caller.data_mut().host().peers();
                 let o = net_call(
                     &mut caller,
                     "listen_on",
                     || Asked::new(&[Arg::Text(&host), Arg::Int(port)]),
-                    || listen_at(&host, port),
+                    || listen_at(&host, port, peers.as_deref()),
                 )?;
                 Ok(o.ret as i32)
             },

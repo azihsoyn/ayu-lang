@@ -1,8 +1,8 @@
 flowchart LR
   svc_web["web<br/>listens on :443"]
-  svc_todos["todos<br/>listens on 127.0.0.1:8080<br/>5 endpoints"]
+  svc_api["api<br/>listens on 127.0.0.1:8080"]
   out_db_internal_5432[("db.internal:5432")]
   out_api_example_com_443(["api.example.com:443"])
-  svc_web -->|"127.0.0.1:8080"| svc_todos
+  svc_web -->|"127.0.0.1:8080"| svc_api
   svc_web --> out_db_internal_5432
   svc_web --> out_api_example_com_443

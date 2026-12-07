@@ -1,1 +1,0 @@
-{"functions":[],"imports":["ayu:net.http_send","ayu:net.listen_on"],"net":{"listen":[":443"],"connect":["127.0.0.1:8080","db.internal:5432","api.example.com:443"]}}

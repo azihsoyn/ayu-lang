@@ -1,16 +1,14 @@
-// A map of services, as a Mermaid flowchart, from what `ayu caps --json`
-// writes for each of them.
+// A map of services, as a Mermaid flowchart, from the `ayu.toml` of each of
+// them.
 //
-//   ayu caps --json todos/main.ayu > todos.json
-//   ayu caps --json billing/main.ayu > billing.json
-//   ayu endpoints todos/main.ayu > todos.endpoints.json
-//   ayu run x/map/main.ayu -- todos=todos.json,todos.endpoints.json billing=billing.json
+//   ayu run x/map/main.ayu -- web todos billing > map.mmd
 //
-// A service is a name and its file; a second file, after a comma, is its
-// list of `ayu endpoints`, whose number the map shows. `todos@10.0.0.7=...`
-// says the host the others reach it by, when that is not its name.
+// A service is a project's directory. Its name is its package's, and where
+// it listens and connects is its `[net]` (SPEC §12.5), the list the host
+// holds it to. `todos@10.0.0.7` says the host the others reach it by, when
+// that is not its name.
 //
-// What the files say and how it is drawn:
+// What an `ayu.toml` says and how it is drawn:
 //
 //   - a service is a box, with where it listens (`[net]`'s `listen`);
 //   - a peer it may connect to (`[net]`'s `connect`) is an arrow. It goes to
@@ -26,18 +24,27 @@
 // The arrows are what a service may do, not what it did: `[net]` is the
 // list the host holds it to.
 import "std/json"
+import "std/toml"
 
-struct Caps derives FromJson {
-  net: Option[Peers]
+// What is read of an `ayu.toml`.
+struct Project derives FromJson {
+  package: Package
+  net: Option[Net]
 }
 
-struct Peers derives FromJson {
+struct Package derives FromJson {
+  name: String
+}
+
+// `[net]`: a list that is not written allows nothing.
+struct Net derives FromJson {
+  listen: Option[List[String]]
+  connect: Option[List[String]]
+}
+
+struct Peers {
   listen: List[String]
   connect: List[String]
-}
-
-struct Endpoints derives FromJson {
-  endpoints: List[json.Value]
 }
 
 struct Service {
@@ -46,14 +53,12 @@ struct Service {
   host: String
   // `None`: the program has no `[net]`.
   net: Option[Peers]
-  // How many endpoints it has, if its list was given.
-  endpoints: Option[Int]
 }
 
 pub fn main() with Env, Fs, Stdio {
   let given = args()
   if given == Nil {
-    print("usage: ayu run x/map/main.ayu -- <name>[@<host>]=<caps.json>[,<endpoints.json>] ...")
+    print("usage: ayu run x/map/main.ayu -- <directory>[@<host>] ...")
     return
   }
   var services: List[Service] = Nil
@@ -69,44 +74,31 @@ pub fn main() with Env, Fs, Stdio {
   print(chart(services.reverse()))
 }
 
-// The service an argument names: `name=caps.json`,
-// `name=caps.json,endpoints.json`, or either with `name@host`.
+// The service an argument names: a project's directory, or one and `@` and
+// the host the others reach it by.
 fn service(arg: String) -> Result[Service, String] with Fs {
-  let (named, files) = match arg.split("=") {
-    Cons(named, Cons(files, Nil)) => (named, files.split(","))
-    _ => return Err("expected <name>[@<host>]=<caps.json>[,<endpoints.json>]")
+  let (dir, said) = match arg.split("@") {
+    Cons(dir, Cons(host, Nil)) => (dir, Some(host))
+    _ => (arg, None)
   }
-  let (name, host) = match named.split("@") {
-    Cons(name, Cons(host, Nil)) => (name, host)
-    _ => (named, named)
+  let project = read_project(read_file(dir + "/ayu.toml")?)?
+  let name = project.package.name
+  let host = said.unwrap_or(name)
+  if host == "" {
+    return Err("no host after @")
   }
-  if name == "" || host == "" {
-    return Err("the service has no name, or no host after @")
-  }
-  let caps = match files.get(0) {
-    Some(path) => read_caps(read_file(path)?)?
-    None => return Err("no file")
-  }
-  let endpoints = match files.get(1) {
-    Some(path) => Some(count_endpoints(read_file(path)?)?)
+  let net = match project.net {
+    Some(n) => Some(Peers { listen: n.listen.unwrap_or(Nil), connect: n.connect.unwrap_or(Nil) })
     None => None
   }
-  Ok(Service { name: name, host: host, net: caps.net, endpoints: endpoints })
+  Ok(Service { name: name, host: host, net: net })
 }
 
-fn read_caps(text: String) -> Result[Caps, String] {
-  let read: Result[Caps, json.Error] = json.read(text)
+fn read_project(text: String) -> Result[Project, String] {
+  let read: Result[Project, json.Error] = toml.read(text)
   match read {
-    Ok(c) => Ok(c)
-    Err(why) => Err("not what `ayu caps --json` writes: ${why}")
-  }
-}
-
-fn count_endpoints(text: String) -> Result[Int, String] {
-  let read: Result[Endpoints, json.Error] = json.read(text)
-  match read {
-    Ok(e) => Ok(e.endpoints.len())
-    Err(why) => Err("not what `ayu endpoints` writes: ${why}")
+    Ok(p) => Ok(p)
+    Err(why) => Err("ayu.toml: ${why}")
   }
 }
 
@@ -161,10 +153,6 @@ fn label(s: Service) -> String {
     }
     None => parts = Cons("no [net]: not limited", parts)
   }
-  match s.endpoints {
-    Some(n) => parts = Cons(if n == 1 { "1 endpoint" } else { "${n} endpoints" }, parts)
-    None => {}
-  }
   parts.reverse().join("<br/>")
 }
 
@@ -217,9 +205,9 @@ test "peers are split at the last colon" {
 }
 
 test "a peer is a service of the map by its name and its port" {
-  let todos = Service { name: "todos", host: "todos", net: Some(Peers { listen: [":8080"], connect: Nil }), endpoints: Some(5) }
-  let web = Service { name: "web", host: "web", net: Some(Peers { listen: ["0.0.0.0:443"], connect: ["todos.internal:8080", "db.internal:5432", "*.internal:8080", "api.example.com:443"] }), endpoints: None }
-  let free = Service { name: "jobs", host: "10.0.0.9", net: None, endpoints: None }
+  let todos = Service { name: "todos", host: "todos", net: Some(Peers { listen: [":8080"], connect: Nil }) }
+  let web = Service { name: "web", host: "web", net: Some(Peers { listen: ["0.0.0.0:443"], connect: ["todos.internal:8080", "db.internal:5432", "*.internal:8080", "api.example.com:443"] }) }
+  let free = Service { name: "jobs", host: "10.0.0.9", net: None }
   let services = [web, todos, free]
   assert_eq(targets(services, "web", "todos.internal", "8080"), ["todos"])
   assert_eq(targets(services, "web", "todos", "8080"), ["todos"])
@@ -231,10 +219,19 @@ test "a peer is a service of the map by its name and its port" {
   assert_eq(targets(services, "web", "10.0.0.9", "8080"), Nil)
   // A service is not its own peer.
   assert_eq(targets(services, "todos", "*.internal", "8080"), Nil)
-  assert_eq(chart(services), "flowchart LR\n  svc_web[\"web<br/>listens on 0.0.0.0:443\"]\n  svc_todos[\"todos<br/>listens on :8080<br/>5 endpoints\"]\n  svc_jobs[\"jobs<br/>no [net]: not limited\"]\n  out_db_internal_5432[(\"db.internal:5432\")]\n  out_api_example_com_443([\"api.example.com:443\"])\n  svc_web -->|\"todos.internal:8080\"| svc_todos\n  svc_web --> out_db_internal_5432\n  svc_web -.->|\"*.internal:8080\"| svc_todos\n  svc_web --> out_api_example_com_443")
+  assert_eq(chart(services), "flowchart LR\n  svc_web[\"web<br/>listens on 0.0.0.0:443\"]\n  svc_todos[\"todos<br/>listens on :8080\"]\n  svc_jobs[\"jobs<br/>no [net]: not limited\"]\n  out_db_internal_5432[(\"db.internal:5432\")]\n  out_api_example_com_443([\"api.example.com:443\"])\n  svc_web -->|\"todos.internal:8080\"| svc_todos\n  svc_web --> out_db_internal_5432\n  svc_web -.->|\"*.internal:8080\"| svc_todos\n  svc_web --> out_api_example_com_443")
 }
 
 test "names and labels are written as Mermaid takes them" {
   assert_eq(id("svc", "to-do s"), "svc_to_do_s")
   assert_eq(quoted("a\"b"), "a#quot;b")
+}
+
+test "a service is read from its ayu.toml" {
+  let p = read_project("[package]\nname = \"todos\"\nversion = \"0.1.0\"\n\n[net]\nlisten = [\":8080\"]\n")
+  assert_eq(p.map(fn(p: Project) -> String { p.package.name }), Ok("todos"))
+  assert_eq(p.map(fn(p: Project) -> Bool { p.net.is_some() }), Ok(true))
+  let free = read_project("[package]\nname = \"jobs\"\n")
+  assert_eq(free.map(fn(p: Project) -> Bool { p.net.is_none() }), Ok(true))
+  assert_eq(read_project("[net]\n").is_err(), true)
 }

@@ -6130,6 +6130,85 @@ fn assert_linear(wasm: &[u8], func: &str, n: i64) {
     );
 }
 
+/// A variable lent to a call (a borrowed parameter) for the last time is
+/// released when the call returns, whatever the other arguments are: what
+/// the call took out of it is then the only reference.
+#[test]
+fn a_variable_lent_for_the_last_time_is_released_after_the_call() {
+    let src = r#"
+fn pick(held: Option[Array[Int]], default: Array[Int]) -> Array[Int] = match held {
+  Some(a) => a
+  None => default
+}
+
+fn longer(a: List[Int], b: List[Int]) -> Int = if a.len() > b.len() { a.len() } else { b.len() }
+
+// The variable first, another argument after it.
+pub fn picked(n: Int) -> Int {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n {
+    let held = Some(a)
+    let got = pick(held, Array.new())
+    a = got.push(i)
+    i = i + 1
+  }
+  a.len()
+}
+
+// Not a variable: kept in one for the call.
+pub fn direct(n: Int) -> Int {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n {
+    a = pick(Some(a), Array.new()).push(i)
+    i = i + 1
+  }
+  a.len()
+}
+
+// The prelude's own.
+pub fn unwrapped(n: Int) -> Int {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n {
+    let held = Some(a)
+    a = held.unwrap_or(Array.new()).push(i)
+    i = i + 1
+  }
+  a.len()
+}
+
+// Lent twice to one call, lent and read by another argument, and read
+// again after the call: each is released once, and not before its last use.
+pub fn shared(n: Int) -> Int {
+  var sum = 0
+  var i = 0
+  while i < n {
+    let xs = [i, i + 1, i + 2]
+    let ys = Cons(i, xs)
+    sum = sum + longer(xs, xs) + longer(ys, Cons(1, ys)) + longer(xs, ys)
+    let held = Some(Array.filled(3, i))
+    let got = pick(held, pick(held, Array.new()))
+    sum = sum + got.len() + pick(held, got).len()
+    i = i + 1
+  }
+  sum
+}
+"#;
+    for func in ["picked", "direct", "unwrapped"] {
+        assert_eq!(call(src, func, &[1000]), Some(1000), "{func}");
+    }
+    assert_eq!(call(src, "shared", &[10]), Some(10 * (3 + 5 + 4 + 3 + 3)));
+    let wasm = wasm(src);
+    for func in ["picked", "direct", "unwrapped"] {
+        assert_linear(&wasm, func, 2_000);
+    }
+    let (_, small) = run_and_measure(&wasm, "shared", 10);
+    let (_, large) = run_and_measure(&wasm, "shared", 20_000);
+    assert_eq!(small, large, "memory grew with the rounds");
+}
+
 #[test]
 fn a_field_moves_out_of_a_variable_not_read_again() {
     let src = std::fs::read_to_string("tests/data/field_takes.ayu").unwrap();

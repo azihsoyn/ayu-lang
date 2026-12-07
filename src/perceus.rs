@@ -709,6 +709,7 @@ impl Pass<'_> {
             live.insert_part(i, path);
             return live;
         }
+        let returns_managed = managed(self.types, e.ty);
         match &mut e.kind {
             TExprKind::Local(i) => {
                 let i = *i;
@@ -735,13 +736,37 @@ impl Pass<'_> {
             // `b` into `g`, which would drop it before `f` runs.
             TExprKind::Call(callee, xs) => {
                 let borrowed = borrowed_params(*callee, self.params, self.types);
+                let lent = |k: usize, a: &TExpr| borrowed.get(k) == Some(&true) && var(a).is_some();
                 let mut live = after.clone();
+                if returns_managed {
+                    // What the call returns may be a part of what it was
+                    // lent (`held.unwrap_or(default)`), to be changed in
+                    // place next. So those reads come last: one that
+                    // nothing after the call reads again is the variable's
+                    // last use (it is dropped when the call returns),
+                    // whatever the other arguments are; a variable passed
+                    // twice is dropped once.
+                    for k in (0..xs.len()).rev() {
+                        if lent(k, &xs[k]) {
+                            live = self.walk(&mut xs[k], &live, mark);
+                        }
+                    }
+                    // The other arguments run before, with those held.
+                    for k in (0..xs.len()).rev() {
+                        if !lent(k, &xs[k]) {
+                            live = self.walk(&mut xs[k], &live, mark);
+                        }
+                    }
+                    return live;
+                }
+                // Otherwise a variable lent before another argument stays
+                // until it is assigned again or the function returns.
                 for k in (0..xs.len()).rev() {
                     let mut held = live.clone();
                     xs[..k]
                         .iter()
                         .enumerate()
-                        .filter(|(j, _)| borrowed.get(*j) == Some(&true))
+                        .filter(|(j, a)| lent(*j, a))
                         .filter_map(|(_, a)| var(a))
                         .for_each(|v| held.insert(v));
                     live = self.walk(&mut xs[k], &held, mark);

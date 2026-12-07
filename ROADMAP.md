@@ -72,7 +72,7 @@ language. Every missing piece is a reason to go back to Go.
 | --- | --- |
 | Small executables with code compiled ahead of time (§12.9) | done |
 | Readiness, liveness and graceful shutdown | done |
-| M:N scheduling on greent for threaded modules (§8.4) | in progress |
+| M:N scheduling on greent for threaded modules (§8.4) | done for `ayu run` (#265); executables todo |
 | Fewer overflow checks where a range analysis proves them unneeded | in progress |
 | Exporting logs and spans over OTLP (§12.7) | todo |
 | Allocator behaviour under many workers: a benchmark where one task allocates and another frees, and the host allocator measured on Linux | todo |
@@ -131,6 +131,35 @@ Getting these wrong is worse than not having them, so the rules come first.
 - **The API is designed in SPEC first**, reviewed, then built.
 - **Size has a cost**: TLS adds one to two megabytes to `ayu-runner`, so it can be left out
   with a build feature. The playground uses the browser's WebCrypto.
+
+## Capabilities of libraries, infrastructure and authorization
+
+These are directions only; each is designed in SPEC before it is built.
+
+- **Libraries declare their own capabilities today** (§6.1, "Capabilities of the program's
+  own"). An `aws` package can declare `pub capability S3Read` and `S3Write`. Then
+  `fn fetch_image(path: String) -> Result[Bytes, Error] with Net, aws.S3Read` says what
+  the function touches, a caller must say it too, and `ayu caps` lists every function that
+  reads S3.
+- **Next: a manifest, not IAM in the program.** `ayu caps --json` lists each capability
+  with the functions and entry points that use it. The program does not name cloud
+  permissions. Mapping a capability to IAM actions and resources (`aws.S3Read` to
+  `s3:GetObject` on a bucket) stays with the infrastructure, in its own repository and
+  tools, so the application says what it does and the infrastructure decides what that
+  is allowed to be. Whether a capability may carry such a mapping itself is open; the
+  worry is that it blurs which side owns permissions.
+- **Next: capability budgets for dependencies** (§13.2, *later*). A library could still
+  call S3 with only `Net` and never declare `S3Read`. A budget closes that: the project
+  says which packages may use `Net` directly.
+- **Later:** a capability that implies another (`S3Read` needs `Net`), so signatures stay
+  short. Also host-side enforcement of where `Net` may connect, so the manifest is also a
+  limit at run time.
+- **Authentication and authorization** have a design in SPEC §16: the actor as a
+  capability (`with Actor[User]`), a `Permit[Edit, Doc]` that only `authorize` makes, and
+  policies as pure functions the verifier can analyze. What exists now is the
+  foundation: opaque types (§13.1: holding an `Admin` proves the check that made it ran)
+  and the program's own capabilities. Building the rest needs capabilities with a type
+  parameter, a permit type that cannot be forged or stored, and `act_as`.
 
 ## Keeping an AI-built project honest
 

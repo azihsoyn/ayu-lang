@@ -6049,6 +6049,15 @@ fn sign(n: Int) -> Int = if n < 0 { -1 } else if n > 0 { 1 } else { 0 }
 fn rotate(x: Int, n: Int) -> Int = x.bit_or(x.shift_left(32)).shift_right(n).bit_and(4294967295)
 fn mix(a: Int, b: Int) -> Int = a.wrapping_mul(31).wrapping_add(b).bit_xor(a.shift_right_unsigned(7))
 fn root(x: Float) -> Int = x.sqrt().floor().to_int()
+// A check that returns a `Result` or an `Option`: what it ends in is a
+// constructor, or the call that makes an `Err`.
+fn digit(d: Int) -> Result[Int, String] = if d >= 0 && d <= 9 { Ok(d) } else { Err("not a digit") }
+fn even(n: Int) -> Option[Int] = if n.bit_and(1) == 0 { Some(n) } else { None }
+fn two(a: Int, b: Int) -> Result[Int, String] {
+  let x = digit(a)?
+  let y = digit(b)?
+  Ok(x * 10 + y)
+}
 
 // Not expanded: it can fail, it calls, it allocates.
 fn half(a: Int, b: Int) -> Int = a / b
@@ -6087,6 +6096,22 @@ pub fn main() with Stdio {
   print([3, 1, 2].fold(0, fn(m: Int, x: Int) -> Int { larger(m, x) }))
   print(5.compare(3) + 3.compare(5) * 10 + 'a'.compare('a') * 100)
   print(rotate(1, 1) + mix(noisy(2), 3) + root(17.0))
+  // Taken apart at once, kept, and passed on.
+  print("${two(4, 2).unwrap_or(-1)} ${two(4, 12).unwrap_or(-1)} ${two(noisy(1), 0).unwrap_or(-1)}")
+  let kept = digit(11)
+  let found = match even(4) {
+    Some(n) => n
+    None => 0
+  }
+  let missing = match even(3) {
+    Some(n) => n
+    None => 0
+  }
+  print("${kept.unwrap_or(-1)} ${digit(7).unwrap_or(-1)} ${found} ${missing} ${even(8).unwrap_or(0)}")
+  match digit(12) {
+    Ok(_) => print("ok")
+    Err(e) => print(e)
+  }
 }
 
 pub fn most(a: Int, b: Int) -> Int = larger(sign(a), sign(b))
@@ -6117,7 +6142,11 @@ pub fn turned(n: Int) -> Int = rotate(6, n)
                 "3",
                 "-9",
                 "2",
-                "2147483717"
+                "2147483717",
+                "1",
+                "42 -1 10",
+                "-1 7 4 0 8",
+                "not a digit"
             ]
         );
         assert_eq!(run(&wasm, "turned", &[1], false).unwrap().0, Some(3));
@@ -6181,14 +6210,16 @@ pub fn turned(n: Int) -> Int = rotate(6, n)
             count("rotate"),
             count("mix"),
             count("root"),
+            count("digit"),
+            count("even"),
             count("half"),
             count("twice"),
             count("text"),
         ]
     };
-    assert_eq!(calls(false), [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]);
+    assert_eq!(calls(false), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1]);
     let traced = calls(true);
-    assert!(traced[..8].iter().all(|n| *n > 0), "{traced:?}");
+    assert!(traced[..10].iter().all(|n| *n > 0), "{traced:?}");
 }
 
 #[test]

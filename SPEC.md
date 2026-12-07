@@ -3991,7 +3991,10 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   allocates nothing and counts no reference, and where it can fail (`-x` of the least
   `Int`, a shift by more than 63) it fails at the same place with the same message, so
   the expansion cannot be observed; with trace points every call is a span, and stays
-  a call.
+  a call. A check that returns a `Result` or an `Option` is expanded the same way when
+  each way through it ends in a constructor or a call (`if d >= 0 && d <= 9 { Ok(d) }
+  else { Err("not a digit") }`): the caller then tests a tag it can see being set
+  (§9). What makes the `Err` stays a call, so an error's provenance (§5) is the same.
 - *(later)* `trace "load users" { ... }` is an expression that opens a
   span around a block, with optional attributes. Very small functions can opt out with an
   attribute, and a lint rule suggests it when their spans dominate a profile.

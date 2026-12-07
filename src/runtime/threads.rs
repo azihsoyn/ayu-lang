@@ -169,7 +169,7 @@ impl Threads {
     /// Marks the task at `task` as failed on a trap, as `wasi_thread_start`
     /// does for a failure it catches, and wakes whoever waits for it.
     fn fail_task(&self, task: i32) -> bool {
-        use crate::codegen::{HDR_RC, HEADER, TASK_SITE, TASK_STATE, TRAP_SITE};
+        use crate::codegen::{FAILURES, HDR_RC, HEADER, TASK_SITE, TASK_STATE, TRAP_SITE};
         use std::sync::atomic::AtomicI32;
         let data = self.memory.data();
         let cell = |offset: i64| {
@@ -189,6 +189,11 @@ impl Threads {
         };
         site.store(TRAP_SITE, Ordering::SeqCst);
         state.store(2, Ordering::SeqCst);
+        // Counted like a failure the task's own code caught, for its school
+        // to look for it at the next spawn.
+        if let Some(failures) = cell(i64::from(FAILURES) - i64::from(task)) {
+            failures.fetch_add(1, Ordering::SeqCst);
+        }
         // The thread's own reference, which it would have dropped. Its
         // memory is not freed: the task's result was never written.
         rc.fetch_sub(1, Ordering::SeqCst);

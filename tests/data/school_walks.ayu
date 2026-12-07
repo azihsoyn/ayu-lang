@@ -1,0 +1,151 @@
+// A school does not walk its list of tasks at every spawn. These hold what
+// walking at every spawn gave: a failed task that only the school holds
+// stops the school at the next spawn, whatever else is in the list, and one
+// that code still holds is left until the school ends.
+//
+// Each function counts how far it got in `steps` (1, 2, 4), and the exported
+// one runs it as a task and adds the steps up, plus 1000 if it failed.
+
+fn pos(n: Int where n > 0) -> Int = n
+
+// Says it runs, then fails.
+fn failing(ready: Chan[Int]) -> Int with Spawn {
+  let _ = ready.send(1)
+  pos(0)
+}
+
+// Lives for a while: long enough to be alive at every step, and it ends by
+// itself, so a school that was not stopped can still end.
+fn nap() -> Int with Clock {
+  let _ = sleep_ms(1500)
+  0
+}
+
+// Lives until `gate` is closed.
+fn wait(gate: Chan[Int]) -> Int with Spawn {
+  var n = 0
+  for v in gate {
+    n = n + v
+  }
+  n
+}
+
+// Waits until the task that said it runs has failed.
+fn has_failed(ready: Chan[Int]) with Spawn, Clock {
+  let _ = ready.recv()
+  let _ = sleep_ms(300)
+}
+
+fn steps_of(steps: Chan[Int], gate: Chan[Int], t: Task[Int]) -> Int with Spawn {
+  let was = match t.try_join() {
+    Ok(_) => 0,
+    Err(_) => 1000,
+  }
+  gate.close()
+  steps.close()
+  var sum = was
+  for v in steps {
+    sum = sum + v
+  }
+  sum
+}
+
+// The task fails among live ones, after the school last walked its list and
+// before it would again.
+fn among(gate: Chan[Int], steps: Chan[Int], n: Int) -> Int with Spawn, Clock {
+  let ready = chan(1)
+  var i = 0
+  while i < n {
+    spawn nap()
+    i = i + 1
+  }
+  spawn failing(ready)
+  has_failed(ready)
+  let _ = steps.send(1)
+  spawn nap() // thrown here
+  let _ = steps.send(2)
+  0
+}
+
+pub fn among_live(n: Int) -> Int with Spawn, Clock {
+  let gate = chan(1)
+  let steps = chan(8)
+  steps_of(steps, gate, spawn among(gate, steps, n))
+}
+
+fn count(ts: List[Task[Int]]) -> Int = ts.len()
+
+// While code holds the failed task the school leaves it, to be handled. The
+// list lives to the end of the function, so no spawn throws, and the end of
+// the school does.
+fn held(gate: Chan[Int], steps: Chan[Int], n: Int) -> Int with Spawn, Clock {
+  let ready = chan(1)
+  let ts = Cons(spawn failing(ready), Nil)
+  has_failed(ready)
+  var i = 0
+  while i < n {
+    spawn nap() // not thrown: `ts` holds the task
+    i = i + 1
+  }
+  let _ = steps.send(1)
+  let _ = steps.send(2 * count(ts))
+  spawn nap() // nor here
+  let _ = steps.send(4)
+  0
+}
+
+pub fn held_then_dropped(n: Int) -> Int with Spawn, Clock {
+  let gate = chan(1)
+  let steps = chan(8)
+  steps_of(steps, gate, spawn held(gate, steps, n))
+}
+
+fn maker(ready: Chan[Int]) -> Task[Int] with Spawn = spawn failing(ready)
+
+// A task that failed in another school, handed to this one after this one
+// has walked its list since. The task that made it still holds it, so here
+// too the end of the school throws.
+fn given(gate: Chan[Int], steps: Chan[Int], n: Int) -> Int with Spawn, Clock {
+  let ready = chan(1)
+  let m = spawn maker(ready)
+  has_failed(ready)
+  var i = 0
+  while i < n {
+    spawn nap() // walks the list, after the failure
+    i = i + 1
+  }
+  let _ = steps.send(1)
+  match m.join() {
+    Ok(_) => { let _ = steps.send(2) }
+    Err(_) => {}
+  }
+  spawn nap() // not thrown
+  let _ = steps.send(4)
+  0
+}
+
+pub fn handed_a_failed_task(n: Int) -> Int with Spawn, Clock {
+  let gate = chan(1)
+  let steps = chan(8)
+  steps_of(steps, gate, spawn given(gate, steps, n))
+}
+
+fn brief(n: Int) -> Int = n + 1
+
+// Tasks that end, spawned next to ones that live: the school keeps the live
+// ones and frees the others as it goes.
+pub fn churn(n: Int) -> Int with Spawn {
+  let gate = chan(1)
+  var i = 0
+  while i < 20 {
+    spawn wait(gate)
+    i = i + 1
+  }
+  var i = 0
+  while i < n {
+    spawn brief(i)
+    i = i + 1
+  }
+  gate.close()
+  n
+}

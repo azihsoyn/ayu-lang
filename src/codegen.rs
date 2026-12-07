@@ -24,8 +24,9 @@
 //! and is advanced with an atomic add. A task is a heap object:
 //! `[0] state (0 running, 1 done, 2 failed, 3 failed and handled by `try_join`) | [4] failed site | [8] which function |
 //! [12] next task in its school | [16] result | [24] [32] failed values |
-//! [40] cancelled | [44] parent task | [48] address it waits at | [56] deadline |
-//! [64..] arguments`.
+//! [40] cancelled | [44] parent task | [48] address it waits at |
+//! [52] spawns until its school looks for finished tasks | [56] deadline |
+//! [64] the failures there had been when it last looked | [72..] arguments`.
 //! `wasi_thread_start` calls the function, stores the result, sets the state
 //! and wakes any `join` waiting on it.
 //!
@@ -115,6 +116,11 @@ const BATCH: i32 = 32;
 const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
 const STATIC_START: u32 = FREE_LISTS + 4 * 138;
+/// In modules with threads: how many tasks have failed so far. A task adds
+/// itself after it has stored its state (and so does the host, for one that
+/// stopped on a trap), so a school that finds the count as it left it has
+/// no newly failed task in its list.
+pub const FAILURES: u32 = FREE_LISTS + 4 * 137;
 /// In modules with threads: how many `select`s sleep on [`SEND_COUNT`]
 /// (counted as [`CHAN_SLEEPERS`] is).
 const SELECT_SLEEPERS: u32 = FREE_LISTS + 4 * 136;
@@ -200,7 +206,14 @@ const TASK_WAITING: u32 = 48;
 /// or 0 for never. A task takes the deadline its spawner's thread had for
 /// the tasks it spawned, so the deadlines of the tasks above it are in it.
 pub const TASK_DEADLINE: u32 = 56;
-const TASK_ARGS: u32 = 64;
+/// In the first task of a school's list, for `ayu.school_prune`: how many
+/// more spawns go by before the school walks its list again (0: at the next
+/// one), and what [`FAILURES`] was when it last did.
+const TASK_BUDGET: u32 = 52;
+const TASK_SEEN: u32 = 64;
+const TASK_ARGS: u32 = 72;
+/// A school walks its list at least once in this many spawns.
+const PRUNE_EVERY: i32 = 16;
 /// The `ayu.fail` exception tag, in modules with threads.
 const FAIL_TAG: u32 = 0;
 /// Helper functions that follow `ayu.alloc` in modules with threads.
@@ -2016,14 +2029,43 @@ fn school_end_function(task_wait: u32, task_drop: Option<u32>) -> Function {
 /// `ayu.school_prune(list) -> list`: unlinks the tasks that have finished, so a
 /// long-running school (a server's accept loop) only keeps live tasks, and
 /// throws the failure of any task that failed and that only the school holds.
+///
+/// Every `spawn` calls it, and it walks the list only when it has to, so a
+/// school with many live tasks does not walk them all for each new one:
+///
+/// - when a task has failed since the last walk ([`FAILURES`] changed), or
+///   the last walk left a failed task that code still held, or a task was
+///   adopted since: a failure is thrown at the same `spawn` as if every
+///   call walked;
+/// - otherwise once in as many spawns as the last walk kept tasks (at least
+///   [`PRUNE_EVERY`]), so the list is at most about twice the live tasks.
 fn school_prune_function(task_wait: u32, task_drop: Option<u32>) -> Function {
     let ([task], mut l) = Locals::params();
     let head = l.i32();
     let prev = l.i32();
     let next = l.i32();
     let state = l.i32();
+    let failures = l.i32();
+    let kept = l.i32();
+    let pending = l.i32();
     let mut f = l.function();
     let mut s = f.instructions();
+    s.local_get(task).i32_eqz();
+    s.if_(BlockType::Empty).i32_const(0).return_().end();
+    // Read before the walk: a task that fails during it is counted after.
+    s.i32_const(0)
+        .i32_atomic_load(mem(FAILURES, 2))
+        .local_set(failures);
+    s.local_get(task)
+        .i32_load(mem(TASK_BUDGET, 2))
+        .i32_const(0)
+        .i32_ne()
+        .local_get(task)
+        .i32_load(mem(TASK_SEEN, 2))
+        .local_get(failures)
+        .i32_eq()
+        .i32_and();
+    s.if_(BlockType::Empty).local_get(task).return_().end();
     s.local_get(task).local_set(head);
     s.block(BlockType::Empty).loop_(BlockType::Empty);
     s.local_get(task).i32_eqz().br_if(1);
@@ -2035,6 +2077,12 @@ fn school_prune_function(task_wait: u32, task_drop: Option<u32>) -> Function {
         .local_tee(state)
         .i32_const(2)
         .i32_eq();
+    // Failed and (below) not thrown: the next spawn looks again.
+    s.if_(BlockType::Empty)
+        .i32_const(1)
+        .local_set(pending)
+        .end();
+    s.local_get(state).i32_const(2).i32_eq();
     if task_drop.is_some() {
         // Only once the school holds the last reference: while code still
         // has the task, it may handle the failure with `try_join`. (The end
@@ -2066,9 +2114,30 @@ fn school_prune_function(task_wait: u32, task_drop: Option<u32>) -> Function {
     }
     s.else_();
     s.local_get(task).local_set(prev);
+    s.local_get(kept).i32_const(1).i32_add().local_set(kept);
     s.end();
     s.local_get(next).local_set(task).br(0);
     s.end().end();
+    s.local_get(head);
+    s.if_(BlockType::Empty);
+    // max(PRUNE_EVERY, kept), or 0 with a failed task left.
+    s.local_get(head);
+    s.local_get(pending);
+    s.if_(BlockType::Result(ValType::I32));
+    s.i32_const(0);
+    s.else_();
+    s.local_get(kept)
+        .i32_const(PRUNE_EVERY)
+        .local_get(kept)
+        .i32_const(PRUNE_EVERY)
+        .i32_gt_s()
+        .select();
+    s.end();
+    s.i32_store(mem(TASK_BUDGET, 2));
+    s.local_get(head)
+        .local_get(failures)
+        .i32_store(mem(TASK_SEEN, 2));
+    s.end();
     s.local_get(head);
     s.end();
     f
@@ -2088,6 +2157,10 @@ fn adopt_function() -> Function {
     s.local_get(task)
         .local_get(list)
         .i32_store(mem(TASK_NEXT, 2));
+    // It may have failed long ago: the next spawn walks the list.
+    s.local_get(task)
+        .i32_const(0)
+        .i32_store(mem(TASK_BUDGET, 2));
     s.local_get(task);
     s.else_();
     s.local_get(list);
@@ -3259,6 +3332,10 @@ impl Ctx<'_> {
         s.local_get(task)
             .i32_const(2)
             .i32_atomic_store(mem(TASK_STATE, 2));
+        s.i32_const(0)
+            .i32_const(1)
+            .i32_atomic_rmw_add(mem(FAILURES, 2))
+            .drop();
         s.local_get(task).i32_const(-1);
         emit_notify(&mut s, self.sched, TASK_STATE);
         s.drop();
@@ -5057,6 +5134,33 @@ impl Ctx<'_> {
                     self.why_arg(s, *callee, i, a);
                 }
                 self.why_chan(s, crate::why::Kind::Spawn, e.span, None, tmp);
+                // The list's first task says when the school walks it next
+                // (`ayu.school_prune`), and this one is the first now: one
+                // spawn fewer to go. A list that was empty has no failed task.
+                s.local_get(list);
+                s.if_(BlockType::Empty);
+                s.local_get(tmp)
+                    .local_get(list)
+                    .i32_load(mem(TASK_BUDGET, 2))
+                    .local_get(list)
+                    .i32_load(mem(TASK_BUDGET, 2))
+                    .i32_const(0)
+                    .i32_ne()
+                    .i32_sub()
+                    .i32_store(mem(TASK_BUDGET, 2));
+                s.local_get(tmp)
+                    .local_get(list)
+                    .i32_load(mem(TASK_SEEN, 2))
+                    .i32_store(mem(TASK_SEEN, 2));
+                s.else_();
+                s.local_get(tmp)
+                    .i32_const(PRUNE_EVERY)
+                    .i32_store(mem(TASK_BUDGET, 2));
+                s.local_get(tmp)
+                    .i32_const(0)
+                    .i32_atomic_load(mem(FAILURES, 2))
+                    .i32_store(mem(TASK_SEEN, 2));
+                s.end();
                 s.local_get(tmp)
                     .local_get(list)
                     .i32_store(mem(TASK_NEXT, 2));

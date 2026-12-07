@@ -5051,7 +5051,39 @@ fn load(text: String) -> Result[(Settings, json.Value), json.Error] {
   here; StrictYAML reads a part of YAML and refuses the rest, as here.
 - Text that is not YAML is reported with its line and column, and never with what is
   written there.
-- **Not yet**: writing YAML.
+- **`yaml.write(x)` writes a value as YAML** that reads back as that value, for any
+  type with `ToJson`: a struct is a mapping with its fields in their order, a list a
+  sequence of `- ` items under its key, and a list of values that are each on one line,
+  in a list, a row (`- [1, 2]`).
+
+  ```yaml
+  name: reel
+  version: "1.10"
+  regions:
+    - tokyo
+    - osaka north
+  owner: null
+  database:
+    host: db.internal
+    port: 5432
+  ```
+
+  - **A text is in quotes unless every reader takes it as that text.** As it is:
+    letters first, then letters, digits, `_`, `.`, `/`, `-` and single spaces
+    between them, and no word that some reader takes for a Bool or for nothing. So
+    `NO`, `on`, `y`, `1.10`, `007`, `1:30`, `2026-12-06`, `null`, `~` and the empty
+    text are in quotes, in a value and in a key, and so is what is YAML itself
+    (`a: b`, `- a`, `#a`, `*a`, `---`). The reader here lets the type decide; what
+    is written must not depend on that, since PyYAML or Psych may read it.
+  - In quotes a text is written as JSON writes it, which YAML reads: a line's end is
+    `\n`, and a text of several lines is one line of the file.
+  - `None` is `null`, an empty list `[]` and an empty mapping `{}`; a NaN and the
+    infinities are `.nan`, `.inf` and `-.inf`. A `Secret` is not written (it has no
+    `ToJson`, §4), and a `BigInt` or `Decimal` is its digits in quotes.
+  - Not written: comments, anchors and aliases (a value that is in two places is
+    written twice), blocks (`|`), and what was read is not written back as it was.
+  - `examples/yaml.ayu` tests what writing YAML has done to other readers: each of
+    those texts as a value, as a key and as an item, written and read back.
 
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).

@@ -6130,6 +6130,138 @@ fn assert_linear(wasm: &[u8], func: &str, n: i64) {
     );
 }
 
+/// A part a pattern takes out of a parameter, changed in place: the
+/// parameter is owned, so the `match` takes it apart and the part is the
+/// only reference when nothing else holds the whole.
+#[test]
+fn a_part_a_pattern_takes_out_is_changed_in_place() {
+    let src = r#"
+struct Bag { items: Array[Int], extra: Array[Int], n: Int }
+
+fn empty() -> Bag = Bag { items: Array.new(), extra: Array.new(), n: 0 }
+
+// `push` on what `Some` held.
+fn grow(held: Option[Array[Int]], k: Int) -> Array[Int] = match held {
+  Some(a) => a.push(k)
+  None => Array.new().push(k)
+}
+
+// A struct taken apart with `let`.
+fn bump(b: Bag, i: Int) -> Bag {
+  let Bag { items, extra, n } = b
+  Bag { items: items.push(i), extra: extra, n: n + 1 }
+}
+
+// The part goes to a function that changes it in place.
+fn add(a: Array[Int], k: Int) -> Array[Int] = a.push(k)
+fn through(held: Option[Array[Int]], k: Int) -> Array[Int] = match held {
+  Some(a) => add(a, k)
+  None => Array.new()
+}
+
+// A field of the part.
+fn inside(held: Option[Bag], i: Int) -> Bag = match held {
+  Some(b) => Bag { items: b.items.push(i), extra: b.extra, n: b.n + 1 }
+  None => empty()
+}
+
+// A part of a part.
+fn deep(held: Option[Option[Array[Int]]], k: Int) -> Array[Int] = match held {
+  Some(inner) => match inner {
+    Some(a) => a.push(k)
+    None => Array.new()
+  }
+  None => Array.new()
+}
+
+pub fn grown(n: Int) -> Int {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n {
+    a = grow(Some(a), i)
+    i = i + 1
+  }
+  a.len()
+}
+
+pub fn bumped(n: Int) -> Int {
+  var b = empty()
+  var i = 0
+  while i < n {
+    b = bump(b, i)
+    i = i + 1
+  }
+  b.items.len() + b.n
+}
+
+pub fn passed(n: Int) -> Int {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n {
+    a = through(Some(a), i)
+    i = i + 1
+  }
+  a.len()
+}
+
+pub fn within(n: Int) -> Int {
+  var b = empty()
+  var i = 0
+  while i < n {
+    b = inside(Some(b), i)
+    i = i + 1
+  }
+  b.items.len() + b.n
+}
+
+pub fn deeper(n: Int) -> Int {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n {
+    a = deep(Some(Some(a)), i)
+    i = i + 1
+  }
+  a.len()
+}
+
+// What something else holds is copied, and stays as it was.
+pub fn kept(n: Int) -> Int {
+  let first = Array.filled(n, 7)
+  let held = Some(first)
+  let more = grow(held, 1)
+  let bag = Bag { items: first, extra: first, n: 0 }
+  let other = bump(bag, 2)
+  let third = inside(Some(bag), 3)
+  first.len() * 1000000 + more.len() * 10000 + other.items.len() * 100 + third.items.len() +
+    (match held { Some(a) => a.len(), None => 0 }) * 100000000 + bag.items.len() * 10000000000
+}
+
+// Nothing is left behind, taken apart or copied.
+pub fn churn(n: Int) -> Int {
+  var sum = 0
+  var i = 0
+  while i < n {
+    sum = sum + grown(40) + bumped(40) + passed(40) + within(40) + deeper(40) + kept(40) % 7
+    i = i + 1
+  }
+  sum
+}
+"#;
+    assert_eq!(call(src, "grown", &[1000]), Some(1000));
+    assert_eq!(call(src, "bumped", &[1000]), Some(2000));
+    assert_eq!(call(src, "passed", &[1000]), Some(1000));
+    assert_eq!(call(src, "within", &[1000]), Some(2000));
+    assert_eq!(call(src, "deeper", &[1000]), Some(1000));
+    assert_eq!(call(src, "kept", &[5]), Some(50_505_060_606));
+    let wasm = wasm(src);
+    for func in ["grown", "bumped", "passed", "within", "deeper"] {
+        assert_linear(&wasm, func, 2_000);
+    }
+    let (_, small) = run_and_measure(&wasm, "churn", 10);
+    let (_, large) = run_and_measure(&wasm, "churn", 3_000);
+    assert_eq!(small, large, "memory grew with the rounds");
+}
+
 /// A variable lent to a call (a borrowed parameter) for the last time is
 /// released when the call returns, whatever the other arguments are: what
 /// the call took out of it is then the only reference.

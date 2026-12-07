@@ -21,6 +21,7 @@
 //! reference. Codegen also specializes the drop of a `match` scrutinee in each
 //! arm (see `Ctx::release_scrutinee`).
 
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use crate::typeck::StrOp;
@@ -252,6 +253,34 @@ pub fn borrow(prog: &mut TProgram) {
             count.iter().map(|c| *c > 1).collect()
         })
         .collect();
+    // For each variable a pattern binds, the variable that is matched on:
+    // the value it is a part of.
+    let part_of: Vec<Vec<Option<u32>>> = prog
+        .funcs
+        .iter()
+        .map(|f| {
+            let mut of = vec![None; f.params.len() + f.locals.len()];
+            for e in contracts_and_body(f) {
+                each(e, &mut |e| {
+                    if let TExprKind::Match { scrut, arms, .. } = &e.kind
+                        && let Some(whole) = var(scrut)
+                    {
+                        for a in arms {
+                            binds(&a.pat, &mut |l| of[l as usize] = Some(whole));
+                        }
+                    }
+                });
+            }
+            of
+        })
+        .collect();
+    // The parameters each function changes in place when it is given the
+    // only reference: found with what is borrowed, as one decides the other.
+    let mut updates: Vec<Vec<bool>> = prog
+        .funcs
+        .iter()
+        .map(|f| vec![false; f.params.len()])
+        .collect();
     loop {
         let mut changed = false;
         for fi in 0..n {
@@ -260,12 +289,20 @@ pub fn borrow(prog: &mut TProgram) {
                 all: &borrowed,
                 types,
                 updated: &updated[fi],
+                part_of: &part_of[fi],
+                updates: &updates,
+                updated_params: RefCell::new(updates[fi].clone()),
             };
             for e in contracts_and_body(&prog.funcs[fi]) {
                 demote(e, &mut mine, &cx);
             }
+            let now = cx.updated_params.into_inner();
             if mine != borrowed[fi] {
                 borrowed[fi] = mine;
+                changed = true;
+            }
+            if now != updates[fi] {
+                updates[fi] = now;
                 changed = true;
             }
         }
@@ -384,6 +421,39 @@ struct Demote<'a> {
     types: &'a Types,
     /// Which locals of this function are assigned more than once.
     updated: &'a [bool],
+    /// For each local of this function a pattern binds, the variable that
+    /// was matched on.
+    part_of: &'a [Option<u32>],
+    /// Which parameters of each function are changed in place, so far.
+    updates: &'a [Vec<bool>],
+    /// Those of this function, as this pass finds them.
+    updated_params: RefCell<Vec<bool>>,
+}
+
+impl Demote<'_> {
+    /// Local `i`, if it is a parameter, is one this function changes in
+    /// place.
+    fn updates_param(&self, i: u32) {
+        if let Some(p) = self.updated_params.borrow_mut().get_mut(i as usize) {
+            *p = true;
+        }
+    }
+
+    /// What local `i` is a part of, if a pattern bound it, is owned and
+    /// changed in place too, and so on outward.
+    fn owns_whole(&self, mut i: u32, mine: &mut [bool]) {
+        let mut steps = 0;
+        while let Some(whole) = self.part_of[i as usize] {
+            // (A variable matched on in a loop can be a part of itself.)
+            if whole == i || steps > self.part_of.len() {
+                break;
+            }
+            mine[whole as usize] = false;
+            self.updates_param(whole);
+            i = whole;
+            steps += 1;
+        }
+    }
 }
 
 /// Clears `mine` for the locals `e` reads in a way that needs a reference.
@@ -397,7 +467,22 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
             && let Some(i) = field_root(a)
         {
             mine[i as usize] = false;
+            cx.updates_param(i);
+            cx.owns_whole(i, mine);
         }
+    };
+    // A variable that goes where it is changed in place. If a pattern bound
+    // it, what was matched on is owned (and so on outward), so that the
+    // `match` takes it apart and the part comes out of it unshared: in
+    // `match held { Some(a) => a.push(x), ... }` the array is then the only
+    // reference when nothing else holds `held`.
+    let updates_var = |a: &TExpr, mine: &mut [bool]| {
+        if !managed(cx.types, a.ty) {
+            return;
+        }
+        let Some(i) = var(a) else { return };
+        cx.updates_param(i);
+        cx.owns_whole(i, mine);
     };
     match &e.kind {
         TExprKind::Local(i) | TExprKind::Move(i) => mine[*i as usize] = false,
@@ -410,6 +495,7 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
                 // text = so_far.text` is by `text = text.concat(...)`.
                 if cx.updated[*i as usize] {
                     owns_field(v, mine);
+                    updates_var(v, mine);
                 }
                 demote(v, mine, cx);
             }
@@ -450,12 +536,18 @@ fn demote(e: &TExpr, mine: &mut [bool], cx: &Demote) {
                 // A field handed to a function that owns it (`map_insert(
                 // self.tree, ...)`) can reach it unshared.
                 owns_field(a, mine);
+                // And a part a pattern took out, handed to a function that
+                // changes it in place.
+                if cx.updates[*g].get(k) == Some(&true) {
+                    updates_var(a, mine);
+                }
                 demote(a, mine, cx);
             }
         }
         // So can an array that `set`, `push` or `pop` is given.
         TExprKind::ArrayOp(ArrayOp::Set(_) | ArrayOp::Push(_) | ArrayOp::Pop, xs, _) => {
             owns_field(&xs[0], mine);
+            updates_var(&xs[0], mine);
             xs.iter().for_each(|x| demote(x, mine, cx));
         }
         TExprKind::Call(Callee::Builtin(b), args) if b.borrows() => {

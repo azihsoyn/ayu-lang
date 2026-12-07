@@ -4,7 +4,8 @@
 //   import "std/hash"
 //
 //   hash.hex(hash.sha256(data))                 // "ba7816bf...", 64 digits
-//   let mac = hash.hmac_sha256(key, message)    // key: Secret[Bytes]
+//   let mac = hash.hmac_sha256(key, message)    // key: Secret[Bytes]; of a
+//                                               // Secret[String], key.to_bytes()
 //   mac.same(signature)                         // is this the signature that came?
 //
 // It is pure.

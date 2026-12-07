@@ -86,6 +86,19 @@ test "HMAC-SHA-256: a key of a block, and of one byte more" {
   assert_eq(mac(filled(65, 107), "msg".to_bytes()), "c65585780e821bd312cfaa440c33cb28d6af6b323d4977ae83934834ce589e38")
 }
 
+// What a program's settings give is text (`std/config`): `to_bytes()` makes
+// the key of it, and it is a secret all the way.
+struct Settings {
+  webhook_key: Secret[String]
+}
+
+test "a key from the settings" {
+  let settings = Settings { webhook_key: Secret.new("a key that is shared") }
+  let body = "{\"paid\": 100}"
+  let signature = hash.hmac_sha256(settings.webhook_key.to_bytes(), body.to_bytes()).hex()
+  assert_eq(from_the_service(Secret.new("a key that is shared".to_bytes()), body, signature), true)
+}
+
 test "a signature is the one that came, or it is not" {
   let key = Secret.new("a key that is shared".to_bytes())
   let body = "{\"paid\": 100}"

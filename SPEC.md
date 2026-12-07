@@ -5616,7 +5616,8 @@ fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool 
   hex digits in lower case, and `hash.from_hex(text)` reads them, in either case, as
   `Option[Bytes]`: `None` for anything but two hex digits for every byte.
 - `hash.hmac_sha256(key, message)` is an `Hmac`. The key is a `Secret[Bytes]` (§4),
-  so it is not printed or logged. `mac.bytes()` and `mac.hex()` are what is sent
+  so it is not printed or logged; a key that is read as text, as `std/config` reads
+  one, is `key.to_bytes()`, which is a secret still. `mac.bytes()` and `mac.hex()` are what is sent
   with a message, and `mac.same(signature)` says whether a signature that came is
   this one.
 - **A signature is not compared with `==`.** `==` stops at the first byte that

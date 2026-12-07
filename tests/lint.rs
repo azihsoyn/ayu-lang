@@ -407,6 +407,53 @@ pub fn main() with Stdio {
     assert_eq!(found(&dir), []);
 }
 
+/// `std/hash`: a signature compared with `==`, through `bytes()` or
+/// `hex()`, and a key that is written as nothing.
+#[test]
+fn a_signature_compared_with_eq_and_a_key_that_is_empty() {
+    let dir = project(
+        "signatures",
+        "import \"std/hash\"\n\n\
+         fn bytes(key: Secret[Bytes], body: Bytes, sent: Bytes) -> Bool = hash.hmac_sha256(key, body).bytes() == sent\n\n\
+         fn hex(key: Secret[Bytes], body: Bytes, sent: String) -> Bool = sent != hash.hmac_sha256(key, body).hex()\n\n\
+         fn kept(key: Secret[Bytes], body: Bytes, sent: Bytes) -> Bool {\n  let made = hash.hmac_sha256(key, body).bytes()\n  made == sent\n}\n\n\
+         fn none(body: Bytes) -> hash.Hmac = hash.hmac_sha256(Secret.new(Bytes.new()), body)\n\n\
+         fn no_text(body: Bytes) -> hash.Hmac = hash.hmac_sha256(Secret.new(\"\".to_bytes()), body)\n\n\
+         @allow(timing_compare)\n\
+         fn agreed(key: Secret[Bytes], body: Bytes, sent: Bytes) -> Bool = hash.hmac_sha256(key, body).bytes() == sent\n\n\
+         fn fine(key: Secret[Bytes], body: Bytes, sent: Bytes) -> Bool = hash.hmac_sha256(key, body).same(sent) && body == sent\n\n\
+         fn key() -> Secret[Bytes] = Secret.new(\"k\".to_bytes())\n\n\
+         pub fn main() with Stdio {\n  let b = \"b\".to_bytes()\n  print(\"${bytes(key(), b, b)} ${hex(key(), b, \"s\")} ${kept(key(), b, b)} ${none(b).hex()} ${no_text(b).hex()} ${agreed(key(), b, b)} ${fine(key(), b, b)}\")\n}\n",
+        None,
+    );
+    let findings = lint::lint(&dir).unwrap();
+    let names: Vec<(usize, &str)> = findings
+        .iter()
+        .map(|f| (f.span.line, f.rule.name))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (3, "timing_compare"),
+            (5, "timing_compare"),
+            (9, "timing_compare"),
+            (12, "empty_key"),
+            (14, "empty_key"),
+        ]
+    );
+    assert!(
+        findings[0]
+            .message
+            .contains("`mac.same(signature)` looks at every byte")
+    );
+    assert!(findings[1].message.contains("`hash.from_hex`"));
+    assert!(
+        findings[3]
+            .message
+            .starts_with("the key is empty, so anyone can make this signature")
+    );
+}
+
 #[test]
 fn a_body_for_a_status_that_has_none() {
     let dir = project(

@@ -17,6 +17,7 @@
 //! | [`sched`] | the deterministic scheduler's hooks (test builds) |
 //! | [`record`] | record and replay of capability calls, and the replay hooks |
 //! | [`hooks`] | trace points and `ayu why`'s log |
+//! | [`tracing`] | the program turning its trace on and off, and its sampling |
 //! | [`scale`] | `assert_scales`: the instructions a call runs |
 //!
 //! And what the imports share, or what is not an import:
@@ -76,6 +77,7 @@ mod sys;
 #[cfg(feature = "runner")]
 mod testing;
 mod threads;
+mod tracing;
 
 pub use bench::Measured;
 #[cfg(feature = "runner")]
@@ -532,6 +534,7 @@ impl Runner {
         fs::link(&mut linker)?;
         db::link(&mut linker)?;
         log::link(&mut linker)?;
+        tracing::link(&mut linker)?;
         hooks::link_trace(&mut linker)?;
         // Those of some builds only.
         if threaded {

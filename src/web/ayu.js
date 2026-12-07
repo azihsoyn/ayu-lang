@@ -244,6 +244,12 @@ export function hostImports(print = console.log, view = null, eprint = console.e
             `${rest ? "," + rest : ""}}`,
         );
       },
+      // A page exports no spans, so `set_tracing` and `set_trace_sampling`
+      // change nothing, and `tracing()` says it is not exporting.
+      trace_enable: () => {},
+      trace_sample: () => {},
+      trace_flags: () => 0n,
+      trace_ratio: () => 1,
     },
     "ayu:trace": {
       enter: () => {},

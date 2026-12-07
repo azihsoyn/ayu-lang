@@ -1,0 +1,94 @@
+// Turning tracing on and off while a service runs, from a route of its own.
+//
+// The runtime never offers such a switch itself (SPEC §12.7): no admin
+// endpoint, no signal, no file it watches. The program decides where tracing
+// can be turned, and by whom: here, admin routes that check a token before
+// they show or change anything. A real service serves `admin` with
+// `http.serve` and reads the token from its configuration; `main` here sends
+// it requests and prints what it answers.
+//
+//   cargo run -- run examples/tracing.ayu --trace    (the run exports spans)
+//   cargo run -- run examples/tracing.ayu            (it exports none)
+
+import "std/http"
+
+// Whether the request carries the admin token. (A real service would check a
+// signed token, or compare in constant time.)
+fn authorized(req: http.Request, token: Secret[String]) -> Bool =
+  req.header("Authorization") == Some("Bearer " + token.expose())
+
+fn state() -> http.Response with Log {
+  let t = tracing()
+  http.text(200, "on: ${t.on}, ratio: ${t.ratio}, exporting: ${t.exporting}")
+}
+
+// `?percent=10` keeps one trace in ten.
+fn sampling(req: http.Request) -> http.Response with Log {
+  let percent = match req.query_value("percent") {
+    Some(p) => p.to_int()
+    None => None
+  }
+  match percent {
+    None => http.text(400, "give ?percent=, from 0 to 100")
+    Some(p) => match set_trace_sampling(ratio: p.to_float() / 100.0) {
+      Ok(_) => state()
+      Err(e) => http.text(400, e)
+    }
+  }
+}
+
+// The admin routes. Only this function can turn tracing on or off, and
+// `ayu caps` shows it: it is one of those that need `Log`.
+fn admin(req: http.Request, token: Secret[String]) -> http.Response with Log {
+  if !authorized(req, token) {
+    return http.text(401, "unauthorized")
+  }
+  let at = req.route([
+    "GET /admin/tracing",
+    "POST /admin/tracing/on",
+    "POST /admin/tracing/off",
+    "POST /admin/tracing/sampling",
+  ])
+  match at.pattern {
+    "GET /admin/tracing" => state()
+    "POST /admin/tracing/on" => {
+      set_tracing(true)
+      state()
+    }
+    "POST /admin/tracing/off" => {
+      set_tracing(false)
+      state()
+    }
+    "POST /admin/tracing/sampling" => sampling(req)
+    _ => at.unmatched()
+  }
+}
+
+fn show(req: http.Request, token: Secret[String]) with Log, Stdio {
+  let res = admin(req, token)
+  print("${req.method} ${req.path} -> ${res.status} ${res.text().unwrap_or("")}")
+}
+
+pub fn main() with Log, Stdio {
+  let token = Secret.new("let-me-in")
+  let auth = "Bearer let-me-in"
+  show(http.request("POST", "/admin/tracing/off"), token)
+  show(http.request("POST", "/admin/tracing/off").with_header("Authorization", "Bearer guess"), token)
+  show(http.request("GET", "/admin/tracing").with_header("Authorization", auth), token)
+  show(http.request("POST", "/admin/tracing/off").with_header("Authorization", auth), token)
+  show(http.request("POST", "/admin/tracing/sampling?percent=10").with_header("Authorization", auth), token)
+  show(http.request("POST", "/admin/tracing/on").with_header("Authorization", auth), token)
+}
+
+test "a request without the token changes nothing" with Log {
+  let token = Secret.new("let-me-in")
+  let before = tracing()
+  assert_eq(admin(http.request("POST", "/admin/tracing/off"), token).status, 401)
+  assert_eq(admin(http.request("POST", "/admin/tracing/off").with_header("Authorization", "Bearer no"), token).status, 401)
+  assert_eq(tracing().on, before.on)
+}
+
+test "a sampling share out of range is refused" with Log {
+  let req = http.request("POST", "/admin/tracing/sampling?percent=150").with_header("Authorization", "Bearer t")
+  assert_eq(admin(req, Secret.new("t")).status, 400)
+}

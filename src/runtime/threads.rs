@@ -267,11 +267,11 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
                 if let Some(s) = &threads.sched {
                     s.add(tid as u32);
                 }
-                let trace = caller.data().trace.as_ref().map(|r| r.spawned(tid as u32));
                 // Named by its place in the spawn tree, the same in a replay.
                 let parent = caller.data_mut();
                 parent.spawned += 1;
                 let name = format!("{}.{}", parent.thread(), parent.spawned);
+                let trace = parent.trace.as_ref().map(|r| r.spawned(tid as u32, &name));
                 let t = threads.clone();
                 let handle = std::thread::spawn(move || t.run_thread(tid, arg, trace, name));
                 let mut handles = threads.handles.lock().unwrap();

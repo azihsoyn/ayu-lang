@@ -1,7 +1,8 @@
 //! Tracing and profiling (SPEC §12.7).
 //!
 //! Compiled modules call `ayu:trace.enter(site)` and `exit(site)` at the entry
-//! and exit of every function while the host has set the global `ayu_trace`.
+//! and exit of every function while the host has set the global `ayu_trace`
+//! and the program has not turned tracing off (see [`TraceControl`]).
 //! The runner records those calls as [`Event`]s. This module turns them into
 //! spans and writes them out: in the Chrome trace event format (for Perfetto),
 //! as a per-function profile with folded stacks (for flame graphs), or as
@@ -14,6 +15,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write as _;
 use std::hash::BuildHasher;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// One call of `enter` or `exit`.
@@ -25,6 +28,118 @@ pub struct Event {
     pub at: u64,
 }
 
+/// What the program decides about its trace at run time, shared by every
+/// thread of a run (SPEC §12.7, "Turning tracing on and off"): whether
+/// tracing is on, and the share of traces kept. Only the program changes it,
+/// through `set_tracing` and `set_trace_sampling`; the host never does on
+/// its own.
+///
+/// A thread notices a change at its next trace point: each thread keeps the
+/// `epoch` it last saw, and a new one means tracing was turned off since
+/// then, so the spans it had open ended at `off_at` (see
+/// [`Recording::record`]).
+#[derive(Debug)]
+pub struct TraceControl {
+    started: Instant,
+    on: AtomicBool,
+    /// How many times `on` has changed.
+    epoch: AtomicU64,
+    /// When tracing was last turned off, in nanoseconds since `started`.
+    off_at: AtomicU64,
+    /// A trace is kept if its sampling key is below this, or it is `u64::MAX`.
+    threshold: AtomicU64,
+    /// Held while a change is made, so that the guest's cell (see
+    /// `codegen::TRACE_OFF`) and `on` end up agreeing.
+    pub changing: Mutex<()>,
+}
+
+impl TraceControl {
+    fn new(started: Instant) -> Self {
+        TraceControl {
+            started,
+            on: AtomicBool::new(true),
+            epoch: AtomicU64::new(0),
+            off_at: AtomicU64::new(0),
+            threshold: AtomicU64::new(threshold(sampler_ratio())),
+            changing: Mutex::new(()),
+        }
+    }
+
+    /// Turns tracing on or off; whether that changed it.
+    pub fn set_on(&self, on: bool) -> bool {
+        if self.on.swap(on, Ordering::SeqCst) == on {
+            return false;
+        }
+        if !on {
+            let now = self.started.elapsed().as_nanos() as u64;
+            self.off_at.store(now, Ordering::SeqCst);
+        }
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        true
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.on.load(Ordering::Acquire)
+    }
+
+    /// Keeps `ratio` of the traces that start from now on (0 to 1).
+    pub fn set_ratio(&self, ratio: f64) {
+        self.threshold.store(threshold(ratio), Ordering::Relaxed);
+    }
+
+    pub fn ratio(&self) -> f64 {
+        match self.threshold.load(Ordering::Relaxed) {
+            u64::MAX => 1.0,
+            t => t as f64 / TWO_64,
+        }
+    }
+
+    fn keeps(&self, key: u64) -> bool {
+        let t = self.threshold.load(Ordering::Relaxed);
+        t == u64::MAX || key < t
+    }
+}
+
+const TWO_64: f64 = 18_446_744_073_709_551_616.0;
+
+fn threshold(ratio: f64) -> u64 {
+    if ratio >= 1.0 {
+        u64::MAX
+    } else if ratio > 0.0 {
+        (ratio * TWO_64) as u64
+    } else {
+        0
+    }
+}
+
+/// The share of traces kept at the start, from the standard
+/// `OTEL_TRACES_SAMPLER` (and `OTEL_TRACES_SAMPLER_ARG`): `always_off` keeps
+/// none, `traceidratio` and `parentbased_traceidratio` the ratio given (1 if
+/// it is missing or not a number from 0 to 1), anything else all.
+fn sampler_ratio() -> f64 {
+    let sampler = std::env::var("OTEL_TRACES_SAMPLER").unwrap_or_default();
+    match sampler.trim() {
+        "always_off" | "parentbased_always_off" => 0.0,
+        "traceidratio" | "parentbased_traceidratio" => std::env::var("OTEL_TRACES_SAMPLER_ARG")
+            .ok()
+            .and_then(|a| a.trim().parse::<f64>().ok())
+            .filter(|r| (0.0..=1.0).contains(r))
+            .unwrap_or(1.0),
+        _ => 1.0,
+    }
+}
+
+/// Where a spawned task's outermost spans belong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// To no trace: each starts a trace of its own.
+    None,
+    /// To the trace of the span that spawned the task (its key).
+    Span(u64),
+    /// To a trace that is not kept: they are not kept either.
+    Dropped,
+}
+
 /// Trace events of one thread of a run. The recording of the thread that made
 /// the call also holds those of the tasks it spawned, in `threads`.
 #[derive(Debug, Clone)]
@@ -32,8 +147,8 @@ pub struct Recording {
     started: Instant,
     /// Wall-clock start, for OpenTelemetry timestamps.
     pub start_unix_nanos: u64,
-    /// What the run's trace id and its spans' ids are made from (see
-    /// [`trace_id`] and [`span_id`]), shared by its threads, so that a log
+    /// What the run's trace ids and their spans' ids are made from (see
+    /// [`trace_key`] and [`span_id`]), shared by its threads, so that a log
     /// line names the spans that are exported.
     pub seed: u64,
     pub events: Vec<Event>,
@@ -50,16 +165,37 @@ pub struct Recording {
     /// Indices of the spans open now, innermost last.
     open: Vec<usize>,
     entered: usize,
+    /// What the program decided, shared by the run's threads.
+    pub control: Arc<TraceControl>,
+    /// The control's epoch when this thread last looked.
+    epoch: u64,
+    /// How deep the thread is in calls that are not kept: those of a trace
+    /// that was not sampled.
+    dropped: usize,
+    /// Where this task's next outermost span belongs.
+    link: Link,
+    /// The outermost spans before this index belong to `parent`'s trace;
+    /// once tracing has been turned off, later ones start traces of their own.
+    linked_until: usize,
+    /// The key of the trace the open spans belong to.
+    trace: u64,
+    /// This thread's name in the spawn tree (`0`, `0.1`, ...), the same in a
+    /// replay, and how many traces have started on it: what decides which
+    /// are sampled.
+    name: String,
+    roots: u64,
 }
 
 impl Recording {
     pub fn start() -> Self {
+        let started = Instant::now();
+        let seed = std::collections::hash_map::RandomState::new().hash_one("trace");
         Recording {
-            started: Instant::now(),
+            started,
             start_unix_nanos: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos() as u64),
-            seed: std::collections::hash_map::RandomState::new().hash_one("trace"),
+            seed,
             events: Vec::new(),
             tid: 0,
             parent: None,
@@ -68,34 +204,145 @@ impl Recording {
             failure: None,
             open: Vec::new(),
             entered: 0,
+            control: Arc::new(TraceControl::new(started)),
+            epoch: 0,
+            dropped: 0,
+            link: Link::None,
+            linked_until: usize::MAX,
+            trace: seed,
+            name: "0".to_string(),
+            roots: 0,
         }
     }
 
-    /// A recording for task `tid`, spawned from the span open in this one now.
-    /// It shares this recording's clock.
-    pub fn spawned(&self, tid: u32) -> Recording {
+    /// A recording for task `tid`, named `name`, spawned from the span open
+    /// in this one now. It shares this recording's clock and control.
+    pub fn spawned(&self, tid: u32, name: &str) -> Recording {
+        let epoch = self.control.epoch.load(Ordering::Acquire);
+        // Spans this thread has open but has not seen end (tracing was
+        // turned off since) are no parents.
+        let (parent, link) = if epoch != self.epoch {
+            (None, Link::None)
+        } else if self.dropped > 0 {
+            (None, Link::Dropped)
+        } else if let Some(&open) = self.open.last() {
+            (Some((self.tid, Some(open))), Link::Span(self.trace))
+        } else {
+            (None, Link::None)
+        };
         Recording {
+            started: self.started,
+            start_unix_nanos: self.start_unix_nanos,
+            seed: self.seed,
             events: Vec::new(),
             tid,
-            parent: Some((self.tid, self.open.last().copied())),
+            parent,
             threads: Vec::new(),
             ended: None,
             failure: None,
             open: Vec::new(),
             entered: 0,
-            ..*self
+            control: self.control.clone(),
+            epoch,
+            dropped: 0,
+            link,
+            linked_until: usize::MAX,
+            trace: self.seed,
+            name: name.to_string(),
+            roots: 0,
         }
     }
 
+    /// A trace point's `enter` or `exit`.
+    ///
+    /// While tracing is on, every call of a kept trace is recorded. A span
+    /// with no span open around it on its thread (nor, for a task's, on the
+    /// thread that spawned it) starts a trace, and the sampler decides there
+    /// whether the whole trace is kept, so a sampled trace is kept whole or
+    /// not at all. Turning tracing off ends the spans open on every thread
+    /// at that moment, and starts no more: the guest stops calling (see
+    /// `codegen::TRACE_OFF`), so a thread catches up at its next call after
+    /// tracing is turned on again, or when the run ends.
     pub fn record(&mut self, site: u32, enter: bool) {
-        let at = self.started.elapsed().as_nanos() as u64;
-        self.events.push(Event { site, enter, at });
-        if enter {
-            self.open.push(self.entered);
-            self.entered += 1;
-        } else {
-            self.open.pop();
+        let epoch = self.control.epoch.load(Ordering::Acquire);
+        if epoch != self.epoch {
+            self.settle(epoch);
         }
+        let at = self.now();
+        if !enter {
+            if self.dropped > 0 {
+                self.dropped -= 1;
+            } else if self.open.pop().is_some() {
+                self.events.push(Event { site, enter, at });
+            }
+            // Otherwise the call began before tracing was turned off.
+            return;
+        }
+        if !self.control.is_on() {
+            return;
+        }
+        if self.dropped > 0 {
+            self.dropped += 1;
+            return;
+        }
+        if self.open.is_empty() {
+            match self.link {
+                Link::Dropped => {
+                    self.dropped = 1;
+                    return;
+                }
+                Link::Span(trace) => self.trace = trace,
+                Link::None => {
+                    let key = mix(fnv(self.name.as_bytes()) ^ mix(self.roots));
+                    self.roots += 1;
+                    if !self.control.keeps(key) {
+                        self.dropped = 1;
+                        return;
+                    }
+                    self.trace = trace_key(self.seed, self.tid, self.entered);
+                }
+            }
+        }
+        self.events.push(Event { site, enter, at });
+        self.open.push(self.entered);
+        self.entered += 1;
+    }
+
+    /// Catches up with the control: tracing was turned off (and perhaps on
+    /// again) since this thread last looked, so the spans it has open ended
+    /// then, and a task's later spans no longer belong to its parent's trace.
+    fn settle(&mut self, epoch: u64) {
+        let ends = self.ends();
+        self.events.extend(ends);
+        self.open.clear();
+        self.dropped = 0;
+        self.link = Link::None;
+        self.linked_until = self.linked_until.min(self.entered);
+        self.epoch = epoch;
+    }
+
+    /// The exits of the spans open now, at the time tracing was last turned
+    /// off (not before this thread's last event).
+    fn ends(&self) -> Vec<Event> {
+        let off = self.control.off_at.load(Ordering::SeqCst);
+        let at = off.max(self.events.last().map_or(0, |e| e.at));
+        let end = Event {
+            site: 0,
+            enter: false,
+            at,
+        };
+        vec![end; self.open.len()]
+    }
+
+    /// The events, with the ends of the spans that tracing being turned off
+    /// ended when this thread had not looked since.
+    fn settled_events(&self) -> std::borrow::Cow<'_, [Event]> {
+        if self.open.is_empty() || self.control.epoch.load(Ordering::Acquire) == self.epoch {
+            return std::borrow::Cow::Borrowed(&self.events);
+        }
+        let mut events = self.events.clone();
+        events.extend(self.ends());
+        std::borrow::Cow::Owned(events)
     }
 
     pub fn now(&self) -> u64 {
@@ -106,9 +353,31 @@ impl Recording {
     /// `up` the one `up` calls out from it (a log line names the function
     /// that called `log_info`, not `log_info`).
     pub fn current_ids(&self, up: usize) -> Option<(String, String)> {
+        if self.control.epoch.load(Ordering::Acquire) != self.epoch {
+            return None;
+        }
         let open = *self.open.iter().rev().nth(up).or(self.open.last())?;
-        Some((trace_id(self.seed), span_id(self.seed, self.tid, open)))
+        Some((trace_id(self.trace), span_id(self.seed, self.tid, open)))
     }
+}
+
+/// The key of the trace whose first span is span `seq` of thread `tid`:
+/// what its id is made from (see [`trace_id`]). The first span of the
+/// thread that made the call has the run's seed, so a run traced from start
+/// to end is one trace, with the id it always had.
+pub fn trace_key(seed: u64, tid: u32, seq: usize) -> u64 {
+    if tid == 0 && seq == 0 {
+        seed
+    } else {
+        mix(seed ^ mix(((tid as u64) << 40) ^ seq as u64 ^ 0x5472_6163))
+    }
+}
+
+/// FNV-1a, for a thread's name.
+fn fnv(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 /// A run's trace id: 32 hex digits.
@@ -193,7 +462,7 @@ pub fn all_spans(
     end: u64,
     failure: Option<&str>,
 ) -> Vec<Span> {
-    let mut out = spans(&rec.events, sites, end, failure);
+    let mut out = spans(&rec.settled_events(), sites, end, failure);
     let mut offsets: HashMap<u32, usize> = HashMap::from([(rec.tid, 0)]);
     let mut threads: Vec<&Recording> = rec.threads.iter().collect();
     // A task's id is larger than the id of the thread that spawned it.
@@ -205,9 +474,14 @@ pub fn all_spans(
             .parent
             .and_then(|(ptid, span)| Some(offsets.get(&ptid)? + span?));
         let t_end = t.ended.unwrap_or(end);
-        for mut s in spans(&t.events, sites, t_end, t.failure.as_deref()) {
+        let events = t.settled_events();
+        for (seq, mut s) in spans(&events, sites, t_end, t.failure.as_deref())
+            .into_iter()
+            .enumerate()
+        {
             s.tid = t.tid;
-            s.parent = s.parent.map(|p| p + base).or(parent);
+            let linked = parent.filter(|_| seq < t.linked_until);
+            s.parent = s.parent.map(|p| p + base).or(linked);
             out.push(s);
         }
     }
@@ -459,7 +733,8 @@ pub fn run_time(spans: &[Span]) -> u64 {
 
 /// The spans as OTLP/JSON. Their ids come from `seed` (the recording's), as
 /// those of log lines do: a thread's spans are together in `spans`, in the
-/// order they started.
+/// order they started, after those of the thread that spawned it. Each span
+/// without a parent starts a trace (see [`trace_key`]).
 pub fn otlp_json(
     spans: &[Span],
     service: &str,
@@ -467,13 +742,19 @@ pub fn otlp_json(
     start_unix_nanos: u64,
     seed: u64,
 ) -> String {
-    let trace_id = trace_id(seed);
     let mut seqs = Vec::with_capacity(spans.len());
     let mut counts: HashMap<u32, usize> = HashMap::new();
-    for s in spans {
+    let mut traces: Vec<String> = Vec::with_capacity(spans.len());
+    for (i, s) in spans.iter().enumerate() {
         let n = counts.entry(s.tid).or_default();
         seqs.push(*n);
         *n += 1;
+        // A parent comes before its children.
+        let trace = match s.parent.filter(|p| *p < i) {
+            Some(p) => traces[p].clone(),
+            None => trace_id(trace_key(seed, s.tid, seqs[i])),
+        };
+        traces.push(trace);
     }
     let span_id = |i: usize| span_id(seed, spans[i].tid, seqs[i]);
     let mut out = String::new();
@@ -489,7 +770,8 @@ pub fn otlp_json(
         });
         write!(
             out,
-            "{{\"traceId\":\"{trace_id}\",\"spanId\":\"{}\"{parent},\"name\":{},\"kind\":1,\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":[{},{},{},{}]{status}}}",
+            "{{\"traceId\":\"{}\",\"spanId\":\"{}\"{parent},\"name\":{},\"kind\":1,\"startTimeUnixNano\":\"{}\",\"endTimeUnixNano\":\"{}\",\"attributes\":[{},{},{},{}]{status}}}",
+            traces[i],
             span_id(i),
             quote(&s.name),
             start_unix_nanos + s.start,

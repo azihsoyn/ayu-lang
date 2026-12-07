@@ -223,6 +223,40 @@ pub struct RunOptions {
     /// The most instructions a thread may run (`ayu test --max-work`), in a
     /// runner that counts them ([`Runner::for_tests`]); `None` for no limit.
     pub max_work: Option<u64>,
+    /// A debug run (SPEC §12.12): what the runtime writes for a person (a
+    /// failed `assert_eq`, a log line) shows a `Detailed` value's detailed
+    /// text. Only the module's global `ayu_debug` says so; what the program
+    /// computes is the same either way.
+    pub debug: bool,
+}
+
+/// The environment variable that chooses a run's mode (SPEC §12.12):
+/// `debug` or `release`, in any case. A flag of `ayu run` and `ayu test`
+/// comes before it; an executable has no flags of its own, so it is how one
+/// is run in the other mode than the one it was built with.
+pub const MODE_VAR: &str = "AYU_MODE";
+
+/// Whether a run is a debug run: what `AYU_MODE` says, if it says `debug`
+/// or `release`, else `default` (as `AYU_LOG_LEVEL` does with a value it
+/// does not know).
+pub fn debug_from_env(default: bool) -> bool {
+    match std::env::var(MODE_VAR)
+        .map(|v| v.to_ascii_lowercase())
+        .as_deref()
+    {
+        Ok("debug") => true,
+        Ok("release") => false,
+        _ => default,
+    }
+}
+
+/// Sets the debug switch of an instance (SPEC §12.12) for a debug run, if
+/// its code reads it: a module whose code writes no `Detailed` value has
+/// no switch, and every instance of one starts in release mode.
+pub(crate) fn set_debug(instance: &wasmtime::Instance, store: &mut Store<Host>, debug: bool) {
+    if debug && let Some(g) = instance.get_global(&mut *store, crate::codegen::DEBUG_EXPORT) {
+        let _ = g.set(&mut *store, Val::I32(1));
+    }
 }
 
 /// What `now_ms` gives when a run's time is virtual and nothing has slept:
@@ -606,6 +640,7 @@ impl Runner {
                     args: options.args.clone(),
                     why: options.why.clone(),
                     max_work: options.max_work,
+                    debug: options.debug,
                 }))
             }
         };
@@ -622,6 +657,7 @@ impl Runner {
         {
             g.set(&mut store, Val::I32(1)).map_err(|e| anyhow!("{e}"))?;
         }
+        set_debug(&instance, &mut store, options.debug);
         let func = instance.get_func(&mut store, name).with_context(|| {
             format!("no exported function named '{name}' (did you mark it `pub`?)")
         })?;

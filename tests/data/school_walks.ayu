@@ -133,7 +133,9 @@ pub fn handed_a_failed_task(n: Int) -> Int with Spawn, Clock {
 fn brief(n: Int) -> Int = n + 1
 
 // Tasks that end, spawned next to ones that live: the school keeps the live
-// ones and frees the others as it goes.
+// ones and frees the others as it goes. Each has ended before the next is
+// spawned, so how many are alive at once does not depend on how fast
+// threads start.
 pub fn churn(n: Int) -> Int with Spawn {
   let gate = chan(1)
   var i = 0
@@ -143,9 +145,9 @@ pub fn churn(n: Int) -> Int with Spawn {
   }
   var i = 0
   while i < n {
-    spawn brief(i)
-    i = i + 1
+    let t = spawn brief(i)
+    i = t.join().unwrap_or(n)
   }
   gate.close()
-  n
+  i
 }

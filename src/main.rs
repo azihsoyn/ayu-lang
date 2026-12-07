@@ -9,12 +9,17 @@ usage:
                                                 (--verify: leave out the contract checks
                                                  that `ayu check --verify` proves)
   ayu build <program> --target web [-o <dir>]  (a page: <dir>/index.html, ayu.js, the module)
-  ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>]
+  ayu build <program> --exe [-o <file>] [--runner <ayu-runner or ayu binary>] [--debug | --release]
                                                 (one executable that runs `main`, compiled ahead
                                                  of time for the runner's platform; the runner
-                                                 is the ayu-runner next to this ayu, else this ayu)
+                                                 is the ayu-runner next to this ayu, else this ayu;
+                                                 it runs in release mode unless --debug, and
+                                                 AYU_MODE=debug or release overrides either)
   ayu run <program> [function] [int args...] [--trace[=file]] [--profile[=file]] [--perf-map] [--verify]
                                                 (function defaults to `main`)
+          [--debug | --release]                 (debug by default: a failed assert_eq and a log
+                                                 line show a Detailed value's detailed text;
+                                                 what the program computes is the same)
           [--record[=file.ayurec]]              (record the run, to replay it exactly)
           [-- program args...]                  (what `args()` returns)
   ayu replay <file.ayurec> [--trace[=file]] [--profile[=file]]
@@ -36,7 +41,7 @@ usage:
   ayu why <file.ayurec> <program> --output N [--depth D] [--json]
                                                 (the same, for the N-th line it printed)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
-          [--systematic [--preemptions K]] [--schedule S] [--max-work N]
+          [--systematic [--preemptions K]] [--schedule S] [--max-work N] [--debug | --release]
                                                 (run the program's `test` blocks;
                                                  --systematic runs every thread schedule
                                                  with at most K preemptions, 2 by default;
@@ -102,7 +107,7 @@ usage:
 /// without compiling. A runner from before that format gets the module in
 /// the first format, and so does a runner with a compiler when its Wasmtime
 /// or its target is not one this `ayu` compiles for.
-fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path) -> Result<()> {
+fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -> Result<()> {
     use ayu::exe::{self, Kind, Precompiled, RunnerInfo};
     let runner = match runner {
         Some(r) => r,
@@ -147,14 +152,14 @@ fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path) -> Result<()> 
                     }
                     .encode();
                     (
-                        exe::pack(base, Kind::Precompiled, &payload),
+                        exe::pack(base, Kind::Precompiled, &payload, debug),
                         format!("compiled for {}", info.target),
                     )
                 }
                 Err(e) if info.jit => {
                     eprintln!("note: {e:#}; the executable compiles the module when it starts");
                     (
-                        exe::pack(base, Kind::Wasm, wasm),
+                        exe::pack(base, Kind::Wasm, wasm, debug),
                         "compiled when it starts".to_string(),
                     )
                 }
@@ -261,6 +266,7 @@ fn real_main() -> Result<()> {
             let mut verify = false;
             let mut exe = false;
             let mut runner = None;
+            let mut debug = None;
             for f in flags {
                 if let Some(path) = f.strip_prefix("--runner=") {
                     runner = Some(PathBuf::from(path));
@@ -268,6 +274,8 @@ fn real_main() -> Result<()> {
                 }
                 match f.as_str() {
                     "--exe" => exe = true,
+                    "--debug" => debug = Some(true),
+                    "--release" => debug = Some(false),
                     "--no-trace" => trace = false,
                     "--target=web" => web = true,
                     "--target=wasi" => web = false,
@@ -280,6 +288,13 @@ fn real_main() -> Result<()> {
             }
             if runner.is_some() && !exe {
                 bail!("--runner goes with --exe\n{USAGE}");
+            }
+            // The mode is the host's, not the module's: a `.wasm` or a page
+            // has none.
+            if debug.is_some() && !exe {
+                bail!(
+                    "--debug and --release go with --exe: the mode is the runner's, and a module runs in either\n{USAGE}"
+                );
             }
             let (input, rest) = rest.split_first().context(USAGE)?;
             let output = match rest {
@@ -329,7 +344,7 @@ fn real_main() -> Result<()> {
                 return Ok(());
             }
             if exe {
-                return build_exe(&wasm, runner, &output);
+                return build_exe(&wasm, runner, &output, debug.unwrap_or(false));
             }
             std::fs::write(&output, wasm)
                 .with_context(|| format!("writing {}", output.display()))?;
@@ -580,6 +595,7 @@ fn real_main() -> Result<()> {
         Some("test") => {
             let mut json = false;
             let mut options = ayu::runtime::TestOptions::default();
+            let mut debug = None;
             let mut rest = Vec::new();
             let mut it = args[1..].iter();
             while let Some(a) = it.next() {
@@ -592,6 +608,8 @@ fn real_main() -> Result<()> {
                 };
                 match a.as_str() {
                     "--json" => json = true,
+                    "--debug" => debug = Some(true),
+                    "--release" => debug = Some(false),
                     "--seed" => options.seed = number("--seed")?,
                     "--explore" => options.explore = number("--explore")?.max(1),
                     "--max-work" => options.max_work = number("--max-work")?.max(1),
@@ -616,6 +634,7 @@ fn real_main() -> Result<()> {
                 [input, filter] => (*input, *filter),
                 _ => bail!("{USAGE}"),
             };
+            options.debug = debug.unwrap_or_else(|| ayu::runtime::debug_from_env(true));
             let program = load(input, ayu::Mode::Test)?;
             let results = ayu::runtime::run_tests_with(
                 &ayu::generate_tests(&program),
@@ -959,8 +978,11 @@ fn real_main() -> Result<()> {
             let mut perf_map = false;
             let mut record = None;
             let mut verify = false;
+            let mut debug = None;
             for f in flags {
                 match f.split_once('=') {
+                    None if f == "--debug" && !replaying => debug = Some(true),
+                    None if f == "--release" && !replaying => debug = Some(false),
                     None if f == "--record" && !replaying => record = Some(None),
                     Some(("--record", file)) if !replaying => record = Some(Some(file.to_string())),
                     None if f == "--perf-map" => perf_map = true,
@@ -975,6 +997,9 @@ fn real_main() -> Result<()> {
             let otlp = ayu::trace::otlp_endpoint();
             let tracing = trace_file.is_some() || profile_file.is_some() || otlp.is_some();
             let (input, rest) = rest.split_first().context(USAGE)?;
+            // A run is a debug run unless asked otherwise; a replay runs in
+            // the mode of the run it repeats (SPEC §12.12).
+            let mut debug = debug.unwrap_or_else(|| ayu::runtime::debug_from_env(true));
             // What to run: a program, or the module a recording holds.
             let (wasm, name, int_args, replay, record_file) = if replaying {
                 if !rest.is_empty() {
@@ -986,6 +1011,7 @@ fn real_main() -> Result<()> {
                     eprintln!("{w}");
                 }
                 let r = std::sync::Arc::new(replay);
+                debug = header.debug;
                 (header.wasm, header.entry, header.args, Some(r), None)
             } else {
                 let (name, int_args) = match rest.split_first() {
@@ -1023,6 +1049,7 @@ fn real_main() -> Result<()> {
                             wasm: wasm.clone(),
                             entry: name.clone(),
                             args: int_args.clone(),
+                            debug,
                         };
                         let r = ayu::replay::Replay::record(&file, &header)
                             .with_context(|| format!("writing {}", file.display()))?;
@@ -1058,6 +1085,7 @@ fn real_main() -> Result<()> {
                 virtual_time: false,
                 skip_scales: false,
                 max_work: None,
+                debug,
             };
             if perf_map {
                 eprintln!(
@@ -1347,6 +1375,7 @@ fn why(args: &[String]) -> Result<()> {
     let options = ayu::runtime::RunOptions {
         replay: Some(std::sync::Arc::new(replay)),
         why: Some(log.clone()),
+        debug: header.debug,
         ..ayu::runtime::RunOptions::default()
     };
     // The run is the recorded one, so it ends as that did; a replay that

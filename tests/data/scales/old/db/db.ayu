@@ -591,20 +591,24 @@ pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
     let v = if whole { row } else {
       match row {
         json.Object(Cons(column, Nil)) => column.1
-        _ => return Err(Row(json.Error { path: "", message: "expected a row of one column: a type that is not a struct reads one" }))
+        // (Fixture: the error is made through std/json's functions, not its
+        // fields, so this copy builds whatever fields json.Error has.)
+        _ => {
+          let bad: Result[json.Value, json.Error] = json.error("expected a row of one column: a type that is not a struct reads one")
+          match bad {
+            Ok(x) => x
+            Err(why) => return Err(Row(why))
+          }
+        }
       }
     }
     let read: Result[T, json.Error] = json.from(v)
     match read {
       Ok(x) => out = Cons(x, out)
       // (What was found is the row's, and is not said.)
-      Err(why) => return Err(Row(json.Error {
-        path: json.path_item("row", at) + (if why.path == "" { "" } else { "." + why.path }),
-        message: match why.message.find(", found ") {
-          Some(i) => why.message.slice(0, i)
-          None => why.message
-        },
-      }))
+      // (Fixture: the error is passed on as std/json made it, with the row
+      // left out, so this copy builds whatever fields json.Error has.)
+      Err(why) => return Err(Row(why))
     }
     at = at + 1
   }

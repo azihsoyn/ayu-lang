@@ -18,7 +18,9 @@ toolchain command is `ayu`.
   whether every interleaving is right (§8.5), what a change breaks or changes (`ayu compat`,
   `ayu diff`), and how its work grows with its input. What already happened can be known
   exactly too (record and replay, §12.8). This is what lets people trust code they did not
-  read line by line, which matters more as AI agents write more of it.
+  read line by line, which matters more as AI agents write more of it. So a program
+  cannot tell a debug run from a release run (§12.12): the mode changes only what the
+  runtime writes for a person, and what was proved, tested or recorded holds in both.
 - **Speed in the class of Go and Rust, always pursued.** Ayu may not match them everywhere,
   but the gap is measured against their versions of the same programs (`bench/`) and kept
   closing. What Ayu knows ahead of time is also how it gets faster: a check that is proved
@@ -648,12 +650,16 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     Strings compare by bytes, which for UTF-8 is by code points, and lists
     lexicographically.
   - `Show` (`to_string`): `"${x}"` calls it.
+  - `Detailed` (`detailed`): a value's text with what `Show` leaves out, such as the
+    input an error was about. A program calls it where it wants it; the runtime calls
+    it only in a debug run, where it writes a value for a person (§12.12). It is not
+    derived.
   - `Add`, `Sub`, `Mul` and `Neg`: `+`, `-`, `*` and unary `-` on a struct or an enum
     (above).
   - `Int`, `Float`, `Char`, `Bool` and `String` implement all three (`Bool` not `Ord`),
     `Option` and `Result` implement `Eq` and `Show`, and `List` implements `Eq`, `Ord`
     and `Show` (`[1, 2, 3]`), each when its elements do.
-- A program that defines its own `Eq`, `Ord`, `Show`, `Add`, `Sub`, `Mul` or `Neg` trait leaves out the prelude's,
+- A program that defines its own `Eq`, `Ord`, `Show`, `Detailed`, `Add`, `Sub`, `Mul` or `Neg` trait leaves out the prelude's,
   and the prelude items that use it (§4, the prelude). Likewise `Template` and `Hole`:
   template literals then use the program's own, which must have the prelude's shape.
 - **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
@@ -3460,8 +3466,8 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 
 | Command | Purpose |
 | --- | --- |
-| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9); `--obj` emits a relocatable object *(stage 2)* |
-| `ayu run [--trace[=file]] [--profile[=file]] [--perf-map] [--verify]` | Build and run with the bundled runner, optionally traced (§12.7) |
+| `ayu build [-o <out>] [--no-trace] [--verify]` | Compile to `.wasm`; `--verify` leaves out the checks `ayu check --verify` proves (§7.1); `--target web` writes a page (§10.4); `--exe` makes one executable, with `--runner` choosing the `ayu` it carries (§12.9), which runs in release mode unless `--debug` (`--release` says so; §12.12); `--obj` emits a relocatable object *(stage 2)* |
+| `ayu run [--trace[=file]] [--profile[=file]] [--perf-map] [--verify] [--debug \| --release]` | Build and run with the bundled runner, optionally traced (§12.7); a debug run unless `--release` (§12.12) |
 | `ayu run --record[=file.ayurec]` | Record the run, to replay it exactly (§12.8) |
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
 | `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
@@ -3471,7 +3477,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N]` | Run tests (§12.2, §8.5) |
+| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N] [--debug \| --release]` | Run tests (§12.2, §8.5); a debug run unless `--release` (§12.12) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
@@ -3562,7 +3568,8 @@ test "reads config" with Fs {          // tests declare their capabilities too
   `ayu_fail_right`. A failure therefore reads
   `assertion failed at 4:14 in test "add": left = 5, right = 4`, followed by whatever the
   test printed. `assert` and `assert_eq` need no capability and work in any function, but
-  not in contracts.
+  not in contracts. `ayu test` is a debug run (§12.12), so a side whose type implements
+  `Detailed` shows as its `detailed()`, and `--release` shows its `Show`.
 - A test gets only the capabilities in its `with` clause. Everything else is denied by the
   test host.
 - Tests that use `Spawn` run under the deterministic scheduler and support `--explore`,
@@ -4017,7 +4024,10 @@ fn sign_in(user: User, ip: String) with Log {
 
   The error's type must implement `Hole[LogValue]`, as any hole's: `String` does, and an
   enum of the program's own (or `db.Error`) through its text, `impl Hole[LogValue] for
-  LoadError { fn hole(self) -> LogValue = self.to_string().hole() }`.
+  LoadError { fn hole(self) -> LogValue = self.to_string().hole() }`. In a debug run
+  (§12.12), a hole whose type also implements `Detailed` is written as its `detailed()`
+  instead, in the message and in its attribute; its name and its provenance are as in a
+  release run.
 - **Levels.** `AYU_LOG_LEVEL` (`debug`, `info`, `warn` or `error`, in any case) is the
   least level written; `info` by default, and for a value it does not know.
 - **For people.** `AYU_LOG_FORMAT=text` writes `2026-12-06T09:30:00.123Z INFO  user 42
@@ -4052,6 +4062,11 @@ same answers from the network. The replay does not open a socket, and the record
 the compiled module, so it needs neither the sources nor the clients that talked to the
 program. A server can be recorded while it serves, stopped with ^C, and the recording
 replayed on another machine, under `--trace` or `--profile`.
+
+A recording of a debug run (§12.12) says so in its header (`mode debug`), and `ayu replay`,
+`ayu why` and a counterfactual replay run it in that mode, whatever `--release` or
+`AYU_MODE` say: a log line asked with other text would be a replay that diverged. The
+mode is not part of what the program did, which is the same in both.
 
 This is cheap because of what Ayu already guarantees:
 
@@ -4339,7 +4354,9 @@ the file to put in a container image, with nothing else to install.
   There are no released binaries yet; `cargo install` builds them.
 
 - **Running.** Every argument is the program's (`args()`); the executable takes no flags
-  of its own. Output goes to stdout as with `ayu run`, but `main`'s result is not printed.
+  of its own. It runs in release mode, or in debug mode if it was built with `--debug`;
+  `AYU_MODE=debug` or `AYU_MODE=release` in its environment decides instead (§12.12).
+  Output goes to stdout as with `ayu run`, but `main`'s result is not printed.
   A failure is printed to stderr (`error: assertion failed at 3:5 in 'main'`) and the exit
   status is 1. With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the run is traced and its spans are
   exported at the end, named by `OTEL_SERVICE_NAME` or the executable's name. Trace points
@@ -4575,6 +4592,109 @@ sum a list    15.36 µs    2.6%          1          8        14611
   only observe.
 - *(later)* Benches in test files (§12.2), a history of results (`ayu bench --history`),
   and a bench per input size (`bench "sort" for n in [10, 100, 1000]`).
+
+### 12.12 Debug and release runs
+
+A run is a **debug run** or a **release run**. The mode changes what the runtime writes
+for a person, and nothing that the program computes: in a debug run, where the runtime
+writes a value for someone to read, it writes the value's `detailed()` when its type
+implements the prelude's `Detailed` (§4), and its `Show` otherwise; a release run always
+writes `Show`. An error can then keep the input it was about out of its message, which is
+logged, kept and sent to clients, and still show it to a developer at a terminal.
+
+```ayu
+struct ParseError derives Eq { message: String, found: String }
+
+impl Show for ParseError { fn to_string(self) -> String = self.message }
+impl Detailed for ParseError { fn detailed(self) -> String = "${self.message}: ${self.found}" }
+impl Hole[LogValue] for ParseError { fn hole(self) -> LogValue = self.to_string().hole() }
+
+fn parse(s: String) -> Result[Int, ParseError] =
+  Err(ParseError { message: "expected an Int, found a String", found: "\"${s}\"" })
+
+test "parses" {
+  assert_eq(parse("Ayu Kawa"), Ok(1))
+}
+
+pub fn main() with Log {
+  match parse("Ayu Kawa") {
+    Ok(_) => {}
+    Err(e) => log_error(t"could not read the id: ${e}")
+  }
+}
+```
+
+```text
+$ ayu test parse.ayu
+FAIL  parses
+      assertion failed at 11:3 in test "parses": left = Err(expected an Int, found a String: "Ayu Kawa"), right = Ok(1)
+$ ayu test parse.ayu --release
+FAIL  parses
+      assertion failed at 11:3 in test "parses": left = Err(expected an Int, found a String), right = Ok(1)
+$ ayu build parse.ayu --exe && ./parse
+{"time":"...","level":"error","msg":"could not read the id: expected an Int, found a String","template":"could not read the id: {e}","e":"expected an Int, found a String","err.trace":["parse.ayu:8 parse"],"err.notes":[]}
+```
+
+- **Where the runtime writes a value for a person**, and what a debug run writes there:
+
+  | Where | In a debug run |
+  | --- | --- |
+  | A failed `assert_eq`, in a test or anywhere else (§12.2) | each side's `detailed()`; an `Option` or a `Result` whose value in `Some` or error in `Err` is `Detailed` shows that one's (`Err(expected an Int, found a String: "Ayu Kawa")`), the rest as `Show` writes it |
+  | A log line whose message is a `t"..."` literal at the call of `log_debug`, `log_info`, `log_warn` or `log_error` (§12.7) | a hole whose type is `Detailed` as its `detailed()`, in `msg` and in its attribute (as a string); the attribute's name and the error's provenance as in a release run |
+
+  The other places the runtime writes for a person write no value of the program's:
+  a broken contract, a hole, a trap or a deadlock says where (the values of `assert_eq`
+  are the only ones a failure carries, and `task.try_join()` gets the failure without
+  them); `ayu run`'s `=> n` is an `Int`; a readiness check's `Err(why)` is a `String`
+  the program made. What `std/http` answers a client, what `print` prints and the text
+  of `"${e}"` are the program's own output, and are the same in both modes.
+- **The program cannot tell which mode it runs in.** There is no `is_debug()` and no
+  conditional compilation: values, results and `Show` text are the same in both modes,
+  and so are a `LogMessage` the program holds and what it does with it (`let m:
+  LogMessage = t"${e}"` writes `Show`'s text when logged, in either mode; only a literal
+  at the log call gets the detailed text, which goes from the literal to the host and
+  is never a value the program has). So what the verifier proves, what `ayu diff`
+  compares, what a test checks and what a recording replays hold for the program in
+  either mode (§1, the first aim): a debug run is not another program. Rust's
+  `cfg!(debug_assertions)` and C's `NDEBUG` change the program instead, so a bug can
+  live in one build and not the other.
+- **Choosing the mode.** It is the host's, not the module's: one module runs in either.
+
+  | Run | Mode |
+  | --- | --- |
+  | `ayu run`, `ayu test` | debug; `--release` for a release run |
+  | an executable of `ayu build --exe` | release; `ayu build --exe --debug` makes one that runs in debug mode by default |
+  | a page of `ayu build --target web` | release; `run(source, { debug: true })` of `ayu.js` runs in debug mode |
+  | the site's playground | debug, as `ayu run` |
+  | `ayu bench` | release |
+  | `ayu replay`, `ayu why` | the mode of the recorded run (§12.8) |
+
+  `AYU_MODE=debug` or `AYU_MODE=release` (in any case) in the environment decides where
+  no flag does, over the default of the command and of the executable; another value is
+  ignored, as `AYU_LOG_LEVEL` ignores one. An executable takes no flags of its own, so
+  that is how one is run in the other mode. `--debug` and `--release` go with `--exe` in
+  `ayu build`: a `.wasm` or a page has no mode.
+- **How it is compiled.** A module whose code writes a `Detailed` value somewhere has a
+  global, exported as `ayu_debug`, which is 0 until the host sets it to 1 in each
+  instance of a debug run (each thread's, the readiness check's). At each place above,
+  the compiler emits both texts and a branch on it: a failed `assert_eq` computes the
+  one the mode asks for, and a log call with a `Detailed` hole is compiled twice, the
+  debug call taking each such hole's `detailed()`; each hole is evaluated once either
+  way. A module whose code writes no `Detailed` value has no global and no branch, and
+  is the module it was before. One that has costs a global read and a branch at each
+  such log call: 2,000,000 calls of `log_debug(t"failed: ${e}")` with a `Detailed` `e`
+  took the same time in a release run as with `e` not `Detailed` (6.4 s either way,
+  under a debug build of `ayu`, where the host's work is most of it), and the module
+  was 529 bytes larger.
+- **A `Secret` stays hidden.** `Detailed` adds a way to write a value, not a way around
+  `Secret` (§4): a `Secret` has neither `Show` nor `Detailed`, and `Detailed` is not
+  derived, so a type that holds a `Secret` says in its own `detailed()` what it shows,
+  and takes the secret out only with `.expose()`, which a review finds, as in its
+  `to_string()`. A log hole's type must still implement `Hole[LogValue]` (the release
+  call is always compiled), so logging a `Secret` is a type error in both modes, and
+  the mode is not known when the program is compiled. A `PII` shows as `***` in both.
+- *(later)* A log hole of a `List` or a `Result` of a `Detailed` type, and a message
+  that is not a literal at the log call, in their detailed form.
 
 ## 13. Packages, builds and caching
 
@@ -6485,6 +6605,10 @@ either.
 
 **Decided against, and why**
 
+- A program that knows whether it is a debug or a release run (`is_debug()`,
+  conditional compilation, `cfg!(debug_assertions)`): a program that computes something
+  else in one of them is two programs, and what was proved, tested or recorded of one
+  would not hold for the other. The mode changes only what the runtime writes (§12.12).
 - `ayu run --allow Net` sandboxing (as in Deno), for code built from source: what such
   code may do is already in its types, in `ayu caps`, in the dependencies' capability
   budgets and in the module's imports, all known before it runs, so a flag at run time

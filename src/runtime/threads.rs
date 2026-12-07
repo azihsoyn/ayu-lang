@@ -39,6 +39,8 @@ pub(super) struct Threads {
     pub(super) why: Option<Arc<crate::why::Log>>,
     /// The most instructions each thread may run (see [`super::RunOptions::max_work`]).
     pub(super) max_work: Option<u64>,
+    /// A debug run (see [`super::RunOptions::debug`]).
+    pub(super) debug: bool,
 }
 
 impl std::fmt::Debug for Threads {
@@ -103,6 +105,7 @@ impl Threads {
         {
             let _ = g.set(&mut store, Val::I32(1));
         }
+        super::set_debug(&instance, store, self.debug);
         if let Some(s) = &self.sched
             && s.wait_turn(tid as u32).is_err()
         {

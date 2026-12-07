@@ -3445,7 +3445,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
 | `ayu fmt [--check]` | Canonical formatter (§12.1) |
-| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P]` | Run tests (§12.2, §8.5) |
+| `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P] [--max-work N]` | Run tests (§12.2, §8.5) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
 | `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
@@ -3589,12 +3589,10 @@ test "reads config" with Fs {          // tests declare their capabilities too
   - **Stopped early.** The third size is stopped as soon as it has run more than the
     class allows, so a loop that grows much faster fails in about the time the
     allowed work takes.
-  - **Where it counts.** Only `ayu test` counts: its engine compiles the module with
-    fuel when it imports `ayu:scale`, which a module has only when it calls
-    `assert_scales`. Fuel slows the code of that module (each block counts its
-    instructions), so other test modules, `ayu run`, `ayu bench` and executables
-    run without it. Elsewhere `assert_scales` fails, saying that this host does not
-    count instructions; the playground skips a test that calls it.
+  - **Where it counts.** Only `ayu test` counts, with the fuel it has for every test
+    (below). `ayu run`, `ayu bench` and executables run without fuel, and there
+    `assert_scales` fails, saying that this host does not count instructions; the
+    playground skips a test that calls it.
   - Under `--explore` and `--systematic` the first schedule measures and the others
     pass over `assert_scales` without running `make` or `run`: the count of the calling
     thread does not depend on the schedule.
@@ -3604,9 +3602,30 @@ test "reads config" with Fs {          // tests declare their capabilities too
     a line and column yet: it names the test.
   - It is a measurement, not a contract: §16 leaves `complexity` contracts out, since
     they cannot be proved.
+- **A test that loops forever is stopped (implemented).** Each thread of a test may run
+  `--max-work N` instructions, 50,000,000,000 unless said (`ayu test --max-work N`), and
+  one that runs more is stopped, and fails the test: `the test did more than
+  50,000,000,000 instructions of work, and was stopped: it may loop forever (raise the
+  limit with ayu test --max-work N)` (`the task` for a spawned one). The other tests run
+  on.
+  - Work is counted in instructions, as for `assert_scales`, so where a test stops does
+    not depend on the machine or its load, and a test never fails for being slow on a
+    busy one. Each thread has its own count: under the deterministic scheduler only one
+    runs at a time, a thread that waits counts nothing, and a run where every thread
+    waits is a deadlock (§8.5), so every test ends.
+  - The default is about ten times the largest test in the repository (the YAML
+    reader's long document, 5,200,000,000), which is 1 to 20 seconds of work. `--json`
+    gives each test's `work`, the instructions of its own thread, to choose a limit by.
+  - Counting costs every test build some speed: Wasmtime's fuel adds a count to each
+    block of the code. Running every test of the repository's examples, tour, tools and
+    self-hosted compiler takes about 18% longer with it. `ayu run` is not limited and
+    does not count.
+  - The playground stops a run or a test after 5 seconds, by ending the worker it runs
+    in, says so, and starts a new worker for the next run.
 - `--json` prints one line of JSON per test, after it has run: `{"test", "result"
-  ("pass" or "fail"), "elapsed_ms", "output"}` (the lines it printed), with the failure's
-  message and, for a test with threads, the seed or schedule that replays it. *(later)*
+  ("pass" or "fail"), "elapsed_ms", "output", "work"}` (the lines it printed, and the
+  instructions its thread ran), with the failure's message and, for a test with
+  threads, the seed or schedule that replays it. *(later)*
   An event stream like `go test -json`, with tests starting and their output as it comes.
 - *(later)* **Test files**, as in Go: the tests for `fib.ayu` in `fib_test.ayu`.
 

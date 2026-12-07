@@ -4,16 +4,21 @@
 //!
 //! Counting is deterministic: the same module and input run the same
 //! instructions on every machine, so the assertion never depends on how
-//! busy the machine is. Fuel is on only in the engines of `ayu test` for
-//! modules that import `ayu:scale` ([`super::Runner::for_tests`]), since it
-//! instruments all the code an engine compiles.
+//! busy the machine is. Fuel is on in the engines of `ayu test`
+//! ([`super::Runner::for_tests`]), which also stops a thread that runs more
+//! than `--max-work` instructions (see [`out_of_work`]); `ayu run` has none.
 
 use super::Host;
 use anyhow::{Result, anyhow};
 use wasmtime::{Caller, Linker, Store};
 
-/// The fuel a store starts with: more than any run uses.
+/// The fuel of a store with no limit: more than any run uses.
 pub(super) const FUEL: u64 = i64::MAX as u64;
+
+/// How many instructions one thread of a test may run unless `ayu test
+/// --max-work` says (SPEC §12.2): a test that runs longer probably loops
+/// forever. The largest test in the repository runs about a tenth of it.
+pub const MAX_WORK: u64 = 50_000_000_000;
 
 /// How much more than the growth class's own ratio the work may grow.
 pub const SLACK: f64 = 1.5;
@@ -40,16 +45,17 @@ pub struct Scaling {
     started: Option<u64>,
     /// In the last step: the most it may run, past which the host stops it.
     limit: Option<u64>,
+    /// The most this thread may run in all ([`MAX_WORK`]).
+    cap: u64,
     /// Later schedules of `ayu test --explore` and `--systematic` do not
     /// measure again: the first one did.
     pub(super) skip: bool,
 }
 
 impl Scaling {
-    /// Called once the store's fuel is set to [`FUEL`].
-    fn filled(&mut self, done: u64) {
-        self.before = done;
-        self.set = FUEL;
+    /// The fuel left for the rest of the thread's run, after `done`.
+    fn rest(&self, done: u64) -> u64 {
+        self.cap.saturating_sub(done)
     }
 
     /// The message of a run stopped by fuel in the last step, which ran
@@ -72,11 +78,36 @@ impl Scaling {
     }
 }
 
-/// Gives a new store its fuel, if its engine counts it.
-pub(super) fn fill(store: &mut Store<Host>) {
-    if store.set_fuel(FUEL).is_ok() {
-        store.data_mut().scale.filled(0);
+/// Gives a new store its fuel, `cap` instructions (or as good as no limit),
+/// if its engine counts it.
+pub(super) fn fill(store: &mut Store<Host>, cap: Option<u64>) {
+    let cap = cap.unwrap_or(FUEL).min(FUEL);
+    if store.set_fuel(cap).is_ok() {
+        let s = &mut store.data_mut().scale;
+        s.before = 0;
+        s.set = cap;
+        s.cap = cap;
     }
+}
+
+/// The instructions a store has run, if its engine counts them.
+pub(super) fn work_of(store: &Store<Host>) -> Option<u64> {
+    let left = store.get_fuel().ok()?;
+    let s = &store.data().scale;
+    Some(s.before + s.set.saturating_sub(left))
+}
+
+/// Why a thread stopped, if it ran out of fuel: it ran more than its
+/// `--max-work` (a run stopped by `assert_scales` says why itself).
+pub(super) fn out_of_work(e: &wasmtime::Error, host: &Host) -> Option<String> {
+    let s = &host.scale;
+    (e.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::OutOfFuel) && s.limit.is_none())
+        .then(|| {
+            format!(
+                "did more than {} instructions of work, and was stopped: it may loop forever (raise the limit with `ayu test --max-work N`)",
+                num(s.cap)
+            )
+        })
 }
 
 /// The instructions this thread has run, or `None` if its engine does not
@@ -257,9 +288,13 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
                     let s = &caller.data().scale;
                     let most = allowed_added(growth, s.sizes[0], [s.work[0], s.work[1]]);
                     let limit = (s.work[1] as f64 + most).min(FUEL as f64 / 2.0) as u64;
-                    // A margin for the calls on the way in and out.
-                    refill(&mut caller, limit + 1000)?;
-                    caller.data_mut().scale.limit = Some(limit);
+                    // A margin for the calls on the way in and out. Past
+                    // the thread's `--max-work`, that is what stops it.
+                    let rest = s.rest(done(&caller).unwrap_or(0));
+                    if limit + 1000 < rest {
+                        refill(&mut caller, limit + 1000)?;
+                        caller.data_mut().scale.limit = Some(limit);
+                    }
                 }
                 let now = done(&caller).unwrap_or(0);
                 caller.data_mut().scale.started = Some(now);
@@ -272,7 +307,8 @@ pub(super) fn link(linker: &mut Linker<Host>) -> Result<()> {
             let now = done(&caller).unwrap_or(0);
             let limited = caller.data().scale.limit.is_some();
             if limited {
-                refill(&mut caller, FUEL)?;
+                let rest = caller.data().scale.rest(now);
+                refill(&mut caller, rest)?;
             }
             let s = &mut caller.data_mut().scale;
             s.limit = None;

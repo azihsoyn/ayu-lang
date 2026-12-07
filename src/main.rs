@@ -36,10 +36,13 @@ usage:
   ayu why <file.ayurec> <program> --output N [--depth D] [--json]
                                                 (the same, for the N-th line it printed)
   ayu test <program> [--json] [--seed N] [--explore N] [filter]
-          [--systematic [--preemptions K]] [--schedule S]
+          [--systematic [--preemptions K]] [--schedule S] [--max-work N]
                                                 (run the program's `test` blocks;
                                                  --systematic runs every thread schedule
-                                                 with at most K preemptions, 2 by default)
+                                                 with at most K preemptions, 2 by default;
+                                                 a thread that runs more than N
+                                                 instructions fails, 50,000,000,000 by
+                                                 default)
   ayu bench <program> [--json] [--time MS] [--samples N] [filter]
           [--save DIR | --compare DIR]          (measure the program's `bench` blocks: the
                                                  time, objects and bytes of one run of each
@@ -592,6 +595,7 @@ fn real_main() -> Result<()> {
                     "--json" => json = true,
                     "--seed" => options.seed = number("--seed")?,
                     "--explore" => options.explore = number("--explore")?.max(1),
+                    "--max-work" => options.max_work = number("--max-work")?.max(1),
                     "--systematic" => options.preemptions = Some(options.preemptions.unwrap_or(2)),
                     "--preemptions" => {
                         options.preemptions =
@@ -1054,6 +1058,7 @@ fn real_main() -> Result<()> {
                 why: None,
                 virtual_time: false,
                 skip_scales: false,
+                max_work: None,
             };
             if perf_map {
                 eprintln!(

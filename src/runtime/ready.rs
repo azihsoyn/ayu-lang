@@ -72,7 +72,7 @@ pub fn call_ready_check() -> Option<Result<(), String>> {
             ..Host::default()
         },
     );
-    super::scale::fill(&mut store);
+    super::scale::fill(&mut store, threads.max_work);
     // The end of the run interrupts it, as it does a task.
     store.set_epoch_deadline(1);
     store.epoch_deadline_trap();

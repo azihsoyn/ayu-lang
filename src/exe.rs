@@ -430,6 +430,7 @@ fn run_payload(kind: Kind, payload: &[u8]) -> anyhow::Result<()> {
         why: None,
         virtual_time: false,
         skip_scales: false,
+        max_work: None,
     };
     let (runner, sites) = match kind {
         Kind::Precompiled => {

@@ -175,6 +175,9 @@ pub struct Host {
     pub bench: Measured,
     /// What `assert_scales` has measured (see [`scale`]).
     scale: scale::Scaling,
+    /// The instructions the thread that made the call ran, when the
+    /// runner counts them ([`Runner::for_tests`]).
+    pub work: Option<u64>,
     /// The virtual clock of a run without threads whose time is virtual
     /// (see [`RunOptions::virtual_time`]), in nanoseconds.
     virtual_clock: Option<Arc<std::sync::atomic::AtomicU64>>,
@@ -217,6 +220,9 @@ pub struct RunOptions {
     /// `assert_scales` passes without measuring: a later schedule of a
     /// test that the first one measured.
     pub skip_scales: bool,
+    /// The most instructions a thread may run (`ayu test --max-work`), in a
+    /// runner that counts them ([`Runner::for_tests`]); `None` for no limit.
+    pub max_work: Option<u64>,
 }
 
 /// What `now_ms` gives when a run's time is virtual and nothing has slept:
@@ -423,17 +429,12 @@ impl Runner {
     }
 
     /// A runner for `ayu test`: one that counts the instructions a thread
-    /// runs, with fuel, if the module uses `assert_scales` (an import of
-    /// `ayu:scale`). Fuel slows all the code an engine compiles, so other
-    /// modules, and other commands, run without it.
+    /// runs, with fuel, for `assert_scales` and to stop a test that loops
+    /// forever ([`RunOptions::max_work`]). Fuel slows the code a little
+    /// (SPEC §12.2), so other commands run without it.
     #[cfg(feature = "runner")]
     pub fn for_tests(wasm: &[u8]) -> Result<Runner> {
-        Self::configured(
-            wasm,
-            false,
-            Vec::new(),
-            imports_module(wasm, crate::codegen::SCALE_MODULE),
-        )
+        Self::configured(wasm, false, Vec::new(), true)
     }
 
     #[cfg(feature = "runner")]
@@ -571,7 +572,7 @@ impl Runner {
                 ..Host::default()
             },
         );
-        scale::fill(&mut store);
+        scale::fill(&mut store, options.max_work);
         store.data_mut().scale.skip = options.skip_scales;
         let threads = match &core.shared_memory {
             None => None,
@@ -604,6 +605,7 @@ impl Runner {
                     replay: options.replay.clone(),
                     args: options.args.clone(),
                     why: options.why.clone(),
+                    max_work: options.max_work,
                 }))
             }
         };
@@ -683,7 +685,10 @@ impl Runner {
                 Some(msg) if trapped => Some(format!("a spawned task failed: {msg}")),
                 _ => match scaled {
                     Some(why) => Some(scale::failed(&why, e)),
-                    None => Some(explain(&core.wasm, &instance, &mut store, e)),
+                    None => match scale::out_of_work(e, store.data()) {
+                        Some(m) => Some(format!("the test {m}")),
+                        None => Some(explain(&core.wasm, &instance, &mut store, e)),
+                    },
                 },
             };
         }
@@ -692,7 +697,9 @@ impl Runner {
             Some(wasmtime::Extern::SharedMemory(m)) => m.size(),
             _ => 0,
         };
+        let work = scale::work_of(&store);
         let mut host = store.into_data();
+        host.work = work;
         host.memory_pages = pages;
         host.threads = None;
         if let Some(message) = failure {

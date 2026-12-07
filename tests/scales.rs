@@ -255,3 +255,61 @@ fn from_must_be_positive() {
         failure(&results[0])
     );
 }
+
+const LOOPS: &str = r#"
+fn spin() -> Int {
+  var i = 0
+  while true {
+    i = (i + 1) % 1000
+  }
+  i
+}
+
+test "loops forever" {
+  assert_eq(spin(), 1)
+}
+
+test "after it" {
+  assert_eq(1 + 1, 2)
+}
+"#;
+
+/// A test that loops forever is stopped after `--max-work` instructions,
+/// fails saying so, and the tests after it run.
+#[test]
+fn a_test_that_loops_forever_is_stopped() {
+    let wasm = ayu::compile_tests(LOOPS).expect("compiles");
+    let options = TestOptions {
+        max_work: 50_000_000,
+        ..TestOptions::default()
+    };
+    let results = run_tests_with(&wasm, "", options);
+    assert_eq!(
+        failure(&results[0]),
+        "the test did more than 50,000,000 instructions of work, and was stopped: it may loop forever (raise the limit with `ayu test --max-work N`)"
+    );
+    assert!(results[1].failure.is_none(), "{}", failure(&results[1]));
+    // `--json` says how much work a test did, to choose a limit by.
+    assert!(results[1].work.is_some_and(|w| w > 0));
+    assert!(results[1].to_json().contains(",\"work\":"));
+}
+
+/// The same in a task, under the deterministic scheduler.
+#[test]
+fn a_task_that_loops_forever_is_stopped() {
+    let src = LOOPS.replace(
+        "test \"after it\"",
+        "test \"in a task\" with Spawn {\n  let t = spawn spin()\n  assert_eq(t.join().unwrap_or(0), 1)\n}\n\ntest \"after it\"",
+    );
+    let wasm = ayu::compile_tests(&src).expect("compiles");
+    let options = TestOptions {
+        max_work: 50_000_000,
+        ..TestOptions::default()
+    };
+    let results = run_tests_with(&wasm, "in a task", options);
+    assert!(
+        failure(&results[0]).contains("the task did more than 50,000,000 instructions of work"),
+        "{}",
+        failure(&results[0])
+    );
+}

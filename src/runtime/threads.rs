@@ -37,6 +37,8 @@ pub(super) struct Threads {
     pub(super) replay: Option<Arc<Replay>>,
     pub(super) args: Arc<Vec<String>>,
     pub(super) why: Option<Arc<crate::why::Log>>,
+    /// The most instructions each thread may run (see [`super::RunOptions::max_work`]).
+    pub(super) max_work: Option<u64>,
 }
 
 impl std::fmt::Debug for Threads {
@@ -63,7 +65,7 @@ impl Threads {
                 ..Host::default()
             },
         );
-        super::scale::fill(&mut store);
+        super::scale::fill(&mut store, self.max_work);
         let failure = self.run_in(&mut store, tid, arg);
         // The task has ended: a transaction it left open rolls back.
         crate::db::end_thread();
@@ -146,7 +148,10 @@ impl Threads {
                     .unwrap_or_else(|| "stopped because the run ended".to_string()),
             ),
             Err(e) => {
-                let msg = explain(&self.core.wasm, &instance, store, &e);
+                let msg = match super::scale::out_of_work(&e, store.data()) {
+                    Some(m) => format!("the task {m}"),
+                    None => explain(&self.core.wasm, &instance, store, &e),
+                };
                 // A failure of the task, as a broken contract would be: it
                 // reaches `join`, `try_join` and the school. (Under the
                 // deterministic scheduler, which tracks waiting itself, it

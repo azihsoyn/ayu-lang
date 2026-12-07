@@ -4493,7 +4493,7 @@ the file to put in a container image, with nothing else to install.
   exported at the end, named by `OTEL_SERVICE_NAME` or the executable's name. Trace points
   are kept, as `ayu build` keeps them; `--no-trace` leaves them out.
 - **Size and startup**, on an arm64 Mac (`ayu-runner` 2.6 MB in the `runner` profile;
-  `ayu` AYU_RELEASE_MB in a release build). The startup is to the first line printed, and the
+  `ayu` 23.3 MB in a release build). The startup is to the first line printed, and the
   first format compiled the module at start. The last column is the runner with Wasmtime
   51, before Ayu took Wasmtime from greent (2.2 MB); greent's Wasmtime has its garbage
   collector and asynchronous calls in, for exceptions and green threads:

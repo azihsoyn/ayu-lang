@@ -247,5 +247,5 @@ spec = "4"
 
 [[feature]]
 id = "hash-map"
-status = "later"
+status = "implemented"
 spec = "4"

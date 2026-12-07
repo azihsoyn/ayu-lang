@@ -665,18 +665,19 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 - A program that defines its own `Eq`, `Ord`, `Show`, `Detailed`, `Add`, `Sub`, `Mul` or `Neg` trait leaves out the prelude's,
   and the prelude items that use it (§4, the prelude). Likewise `Template` and `Hole`:
   template literals then use the program's own, which must have the prelude's shape.
-- **Deriving (implemented).** `struct Card derives Eq, Ord, Show { ... }` (or `enum ...
+- **Deriving (implemented).** `struct Card derives Eq, Ord, Hash, Show { ... }` (or `enum ...
   derives ...`) writes the impls from the fields:
   - `Json`, both traits of `std/json`, and `ToJson` and `FromJson`, each of them: see
     §13.6.
   - `Eq`: equal when the variants are the same and every field is equal.
   - `Ord`: by the variants' order, then field by field, lexicographically.
+  - `Hash` (for a `Map`'s keys, above): which variant, then every field, in order.
   - `Show`: `Card { rank: 3, suit: ♥ }` for a struct, `Rect(2.0, 3.0)` and `Dot` for
     variants.
   - A generic type's impl bounds every parameter: `struct Pair[A, B] derives Eq` gives
     `impl[A: Eq, B: Eq] Eq for Pair[A, B]`.
   - A field whose type lacks the trait is an error at the trait's name in `derives`.
-- *(later)* Trait objects; supertraits; associated types; `Hash`.
+- *(later)* Trait objects; supertraits; associated types.
 
 **Derived structs** *(implemented)*. A struct can be declared as some of the fields of
 others: the row a table gives, the one an `insert` takes, the few a list shows, a change
@@ -812,9 +813,11 @@ enum Status derives Json {
 - An attribute does not change what a program means beyond what its row says: there are
   none that a program defines, and none that run code at compile time.
 
-**Maps (implemented).** `Map[K, V]`, in the prelude, maps keys of an `Ord` type to values.
-It is an AVL tree written in Ayu, and a value like any other: `insert` and `remove`
-return a new map and leave the old one as it was (they share the untouched nodes).
+**Maps (implemented).** `Map[K, V]`, in the prelude, maps keys to values. It is a hash
+table written in Ayu, and a value like any other: `insert`, `remove` and `update` return
+a new map and leave the old one as it was. A map that nothing else holds is changed in
+place, as an `Array` is (§9), so the usual `m = m.insert(k, v)` takes a constant number
+of steps on average; one that something else holds too is copied first, whole.
 
 ```ayu run
 pub fn main() with Stdio {
@@ -830,22 +833,60 @@ pub fn main() with Stdio {
 {a: 2, the: 4}
 ```
 
+- **Keys** implement `Hash`, `Eq` and `Ord`: `Int`, `Char`, `Bool`, `String`, `BigInt`,
+  `Decimal` (`1.0` and `1.00` are one key), an `Option`, `List` or `Array` of those, and
+  a struct or enum that `derives Eq, Ord, Hash`. Not `Float`.
 - `Map.new()`, `m.insert(k, v)`, `remove(k)`, `get(k) -> Option[V]`, `get_or(k, default)`,
-  `contains(k)`, `len()`, `is_empty()`; lookups and updates take O(log n) steps.
-- `keys()`, `values()`, `entries()` (`List[(K, V)]`) and `fold(init, f)` (`f(acc, k, v)`,
-  generic over capabilities like `List.fold`) walk in key order. `Map.from_list(pairs)`
-  builds a map; a later pair's value wins.
-- `Map` implements `Eq` (same keys and values) and `Show` (`{a: 1, b: 2}`) when its keys
-  and values do.
-- *(later)* Iterators over a map, `Set`, and a hash map for keys that implement `Hash`.
+  `contains(k)`, `len()`, `is_empty()`: a constant number of steps on average, and in
+  the worst case (keys that collide) as many as the map has keys.
+- **What a program sees depends on the keys and values alone**, never on their hashes or
+  on the order they were put in. `keys()`, `values()`, `entries()` (`List[(K, V)]`),
+  `fold(init, f)` (`f(acc, k, v)`, generic over capabilities like `List.fold`), `for (k,
+  v) in m` and `"${m}"` (`{a: 1, b: 2}`) go in key order: the entries are sorted for the
+  walk (n log n steps), unless the keys were inserted in ascending order and none was
+  removed, when they are in order as they are. `==` is the same keys with equal values.
+  `Map.from_list(pairs)` builds a map; a later pair's value wins.
+- **`m.update(k, f)`** sets `k` to `f` of the value it had (`Some(v)`, or `None`). The
+  value is taken out of the map first, so `f` is given one that nothing else holds: a
+  map inside a map, or an array, is then changed in place. This is how a value inside a
+  map is changed:
 
-**The hash seed (implemented; the hash map that reads it is *(later)*).** A run has a
+  ```ayu run
+  pub fn main() with Stdio {
+    var by_team: Map[String, Map[String, Int]] = Map.new()
+    for (team, user) in [("b", "x"), ("a", "y"), ("b", "z"), ("b", "x")] {
+      by_team = by_team.update(team, fn(users: Option[Map[String, Int]]) -> Map[String, Int] {
+        users.unwrap_or(Map.new()).update(user, fn(n: Option[Int]) -> Int { n.unwrap_or(0) + 1 })
+      })
+    }
+    print("${by_team}")
+  }
+  ```
+
+  ```output
+  {a: {y: 1}, b: {x: 2, z: 1}}
+  ```
+
+  Written as `by_team.insert(team, by_team.get_or(team, Map.new()).insert(user, 1))`
+  the inner map is still in `by_team` when it is added to, so it is copied each time,
+  and a loop of n such steps takes n² (`assert_scales`, §12.2, finds it).
+- **`SortedMap[K, V]`** is the same map as a tree (an AVL tree), for keys that implement
+  `Ord`, with the same methods. Every operation takes O(log n) steps however the map is
+  held: one that something else holds too shares all of its tree but the path to the
+  key. So it is the map to keep older versions of, and to change a map inside a map
+  without `update`; a `Map` is several times faster where neither is needed
+  (`bench/README.md`).
+- **`Hash`** is `fn hash(self, state: Int) -> Int`: `state` with the value mixed in. Equal
+  values give the same result from the same `state`. `derives Hash` folds the fields in,
+  in order (and which variant, for an enum); an `impl` written by hand does the same
+  with the `hash` of each part.
+- *(later)* Iterators over a map, and `Set`.
+
+**The hash seed (implemented).** A run has a
 hash seed: 64 bits that the prelude's hash tables start each key's hash from, so that a
 client who chooses the keys (a JSON object's, a request's headers) cannot make them all
-collide and turn every lookup into a walk through the table. The seed, the global that
-holds it and the host's side are built; `Map` as a hash table over keys that implement
-`Hash`, and `Set`, which are its only readers, come in a change of their own *(later)*.
-Until then no module reads it.
+collide and turn every lookup into a walk through the table. `Map` is its only reader
+(and `Set`, *(later)*).
 
 - **Results never depend on it.** Only `Map` and `Set` read it, and only to choose a
   key's slot: what they return, the order they walk in and what they print are the same
@@ -853,7 +894,7 @@ Until then no module reads it.
   of it anywhere else is an error (`'hash_seed' is the prelude's: a Map reads it to place
   its keys, and nothing a program computes may depend on it`). So what is proved, tested,
   compared or recorded holds whatever the seed (§1, the first aim).
-- *(later)* **An `impl Hash` treats `state` as opaque.** `Hash` is
+- **An `impl Hash` treats `state` as opaque.** `Hash` is
   `fn hash(self, state: Int) -> Int`, a fold over the value's parts that `Map` starts
   from the seed. An `impl` passes `state` on, through the `hash` of each part, and never
   tests it, compares it, or drops it for a value of its own: a hash that ignores `state`
@@ -2621,8 +2662,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     reads and `len()` borrow, so they never move, with one exception: the read of a
     reference-counted field at the variable's last use takes the variable's reference
     and releases the object there, so the field is not shared with an object that is
-    about to go. In `Map { tree: map_insert(self.tree, key, value), size: size }` the
-    tree of a map that is not shared reaches `map_insert` unshared, and is updated in
+    about to go. In `SortedMap { tree: sorted_insert(self.tree, key, value), size: size }` the
+    tree of a map that is not shared reaches `sorted_insert` unshared, and is updated in
     place. Channel, task, `select` and assertion
     expressions are left as they are for now. In the examples this removes about half of
     the reference increments in the code.
@@ -2721,7 +2762,7 @@ Ordinary builds do not include the shim and pay nothing for it.
     parameter or variable, or a field of one (`var rest = xs`, then `rest = tail` in a
     loop; `var t = self.tree`, then `t = l` down a tree). Whatever is borrowed is a
     parameter's value or a part of one, which the caller keeps alive until the function
-    returns. So the loops of `len`, `fold`, `get` and `find` on a list and of `Map.get`
+    returns. So the loops of `len`, `fold`, `get` and `find` on a list and of `SortedMap.get`
     count nothing. The largest consistent set is found by starting from every candidate and
     dropping those with other reads, across all functions, until nothing changes.
     Parameters of exported functions, tests, closures and spawned functions stay owned,

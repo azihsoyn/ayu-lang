@@ -1,0 +1,144 @@
+// `Map` (a hash table) next to `SortedMap` (a tree): the same operations on
+// both give the same maps, whatever order the keys went in and whatever the
+// run's hash seed is.
+
+struct Point derives Eq, Ord, Hash, Show { x: Int, y: Int }
+enum Key derives Eq, Ord, Hash, Show { Name(String), Id(Int), At(Point), Nothing }
+
+fn bump(old: Option[Int]) -> Int = old.unwrap_or(0) + 1
+
+// What a walk gives depends on its order.
+fn mixed(acc: Int, k: Int, v: Int) -> Int = (acc * 3 + k + v) % 1000000007
+
+// Inserts, removals and updates of keys in no order: the length of the map
+// and a sum over what was looked up, after every step.
+pub fn churn(n: Int) -> Int {
+  var m: Map[Int, Int] = Map.new()
+  var x = 12345
+  var check = 0
+  var i = 0
+  while i < n {
+    x = (x * 1103515245 + 12345) % 2147483648
+    let k = x % 500
+    let op = x / 500 % 4
+    if op == 0 {
+      m = m.remove(k)
+    } else if op == 1 {
+      m = m.update(k, bump)
+    } else {
+      m = m.insert(k, i)
+    }
+    check = (check * 31 + m.len() + m.get_or(x / 7 % 500, 0 - 1)) % 1000000007
+    i = i + 1
+  }
+  check
+}
+
+// A map inside a map, changed with `update`: in place.
+pub fn nested(n: Int) -> Int {
+  var teams: Map[Int, Map[Int, Int]] = Map.new()
+  var i = 0
+  while i < n {
+    let k = i
+    teams = teams.update(k % 4, fn(users: Option[Map[Int, Int]]) -> Map[Int, Int] {
+      users.unwrap_or(Map.new()).update(k, bump)
+    })
+    i = i + 1
+  }
+  teams.get_or(1, Map.new()).len() + teams.len()
+}
+
+// An array inside a map.
+pub fn pushed(n: Int) -> Int {
+  var lists: Map[String, Array[Int]] = Map.new()
+  var i = 0
+  while i < n {
+    let k = i
+    lists = lists.update(if k % 2 == 0 { "even" } else { "odd" }, fn(a: Option[Array[Int]]) -> Array[Int] {
+      a.unwrap_or(Array.new()).push(k)
+    })
+    i = i + 1
+  }
+  lists.get_or("odd", Array.new()).len() + lists.len()
+}
+
+// One map, added to and looked up.
+pub fn plain(n: Int) -> Int {
+  var m: Map[Int, Int] = Map.new()
+  var i = 0
+  while i < n {
+    m = m.insert(i * 7919 % n, i)
+    i = i + 1
+  }
+  var hits = 0
+  i = 0
+  while i < n {
+    if m.contains(i) {
+      hits = hits + 1
+    }
+    i = i + 1
+  }
+  hits + m.len()
+}
+
+pub fn main() with Stdio {
+  // The same steps on a tree.
+  var m: Map[Int, Int] = Map.new()
+  var s: SortedMap[Int, Int] = SortedMap.new()
+  var x = 12345
+  var i = 0
+  while i < 20000 {
+    x = (x * 1103515245 + 12345) % 2147483648
+    let k = x % 500
+    let op = x / 500 % 4
+    if op == 0 {
+      m = m.remove(k)
+      s = s.remove(k)
+    } else if op == 1 {
+      m = m.update(k, bump)
+      s = s.update(k, bump)
+    } else {
+      m = m.insert(k, i)
+      s = s.insert(k, i)
+    }
+    i = i + 1
+  }
+  print("${m.len()} ${s.len()} ${m.keys() == s.keys()} ${m.values() == s.values()} ${m.entries() == s.entries()}")
+  print("${"${m}" == "${s}"} ${m.fold(0, mixed) == s.fold(0, mixed)}")
+  var walked = 0
+  var last = 0 - 1
+  var in_order = true
+  for (k, v) in m {
+    if k <= last {
+      in_order = false
+    }
+    last = k
+    walked = walked + v % 2
+  }
+  print("${in_order} ${walked == s.fold(0, fn(a: Int, k: Int, v: Int) -> Int { a + v % 2 })}")
+  // The order the keys went in does not show, and equal maps are equal.
+  let a = Map.from_list([(3, "c"), (1, "a"), (2, "b"), (1, "A")])
+  let b = Map.from_list([(2, "b"), (1, "A"), (3, "c")])
+  print("${a} ${b} ${a == b} ${a.keys()} ${a.values()}")
+  // An older map stays as it was.
+  let newer = a.insert(4, "d").remove(1).update(2, fn(old: Option[String]) -> String { old.unwrap_or("") + "!" })
+  print("${a} ${newer} ${a == newer} ${a.len()} ${newer.len()}")
+  // Keys of other types: text, a decimal written two ways, a type of the program's.
+  var words: Map[String, Int] = Map.new()
+  for w in ["pear", "", "apple", "a longer word than eight bytes", "apple", "pear", "apple"] {
+    words = words.update(w, bump)
+  }
+  print("${words} ${words.get("apple")} ${words.get("appl")} ${words.contains("")}")
+  var prices: Map[Decimal, String] = Map.new()
+  prices = prices.insert(Decimal.parse("1.0").unwrap_or(Decimal.from(0)), "one")
+  prices = prices.insert(Decimal.parse("1.00").unwrap_or(Decimal.from(0)), "one again")
+  print("${prices.len()} ${prices.values()}")
+  var keys: Map[Key, Int] = Map.new()
+  for k in [Id(2), Name("b"), At(Point { x: 1, y: 2 }), Nothing, Name("a"), Id(1), At(Point { x: 1, y: 2 })] {
+    keys = keys.update(k, bump)
+  }
+  print("${keys} ${keys.get(At(Point { x: 1, y: 2 }))} ${keys.get(At(Point { x: 2, y: 1 }))}")
+  // An empty map, and one emptied.
+  let none: Map[Int, Int] = Map.new()
+  print("${none} ${none.len()} ${none.get(1)} ${none.remove(1) == none} ${a.remove(1).remove(2).remove(3) == Map.new()}")
+}

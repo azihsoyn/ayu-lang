@@ -39,6 +39,10 @@ pub fn derive_struct(d: StructDecl, packages: Map[String, String]) -> Result[Lis
     } else if trait_name == "Ord" {
       let pairs = fields.map(fn(f: String) -> (String, String) { ("self.${f}", "other.${f}") })
       "fn compare(self, other: Self) -> Int {\n${lexicographic(pairs)}\n}"
+    } else if trait_name == "Hash" {
+      // Each field into the state, in order.
+      let mixed = fields.fold("state", fn(h: String, f: String) -> String { "self.${f}.hash(${h})" })
+      "fn hash(self, state: Int) -> Int = ${mixed}"
     } else {
       let shown = fields.map(fn(f: String) -> String { "${f}: \${self.${f}}" })
       let shown_text = if shown.len() == 0 {
@@ -129,6 +133,15 @@ fn derive_enum(d: EnumDecl, packages: Map[String, String]) -> Result[List[Item],
       } else {
         "fn compare(self, other: Self) -> Int = match self {\n${arms}  }"
       }
+    } else if trait_name == "Hash" {
+      // Which variant it is, then its fields, in order.
+      let arms = variants.enumerate().map(fn(e: (Int, (String, Int))) -> String {
+        let (i, v) = e
+        let (name, n) = v
+        let mixed = numbered("a", n).fold("${i}.hash(state)", fn(h: String, x: String) -> String { "${x}.hash(${h})" })
+        "    ${variant_pattern(name, n, "a")} => ${mixed}\n"
+      }).join("")
+      "fn hash(self, state: Int) -> Int = match self {\n${arms}  }"
     } else {
       let arms = variants.map(fn(v: (String, Int)) -> String {
         let (name, n) = v
@@ -632,7 +645,7 @@ fn literal(s: String) -> String {
 }
 
 // The derivable traits.
-fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Show" || of_json(name)
+fn derivable(name: String) -> Bool = name == "Eq" || name == "Ord" || name == "Hash" || name == "Show" || of_json(name)
 
 // What `std/json` derives: `Json` is both of the others, which are its traits.
 fn of_json(name: String) -> Bool = name == "Json" || name == "ToJson" || name == "FromJson"
@@ -651,7 +664,7 @@ fn check_clause(derived: List[Name], packages: Map[String, String]) -> Result[()
   for d in derived {
     let name = d.text
     if !derivable(name) {
-      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord, Show, Json, FromJson and ToJson")
+      return fail(d.span, "cannot derive '${name}'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson and ToJson")
     }
     let json = of_json(name)
     // (`Json` is `ToJson` and `FromJson`: with either, one is derived twice.)

@@ -14,7 +14,7 @@ use crate::error::{CompileError, Span};
 use std::collections::HashMap;
 
 /// The traits that can be derived.
-pub const DERIVABLE: [&str; 6] = ["Eq", "Ord", "Show", "Json", "FromJson", "ToJson"];
+pub const DERIVABLE: [&str; 7] = ["Eq", "Ord", "Hash", "Show", "Json", "FromJson", "ToJson"];
 
 /// What `std/json` derives: `Json` is both of the others, which are its
 /// traits (one to write a value, one to read it).
@@ -446,6 +446,13 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                     lexicographic(&pairs)
                 )
             }
+            // Each field into the state, in order.
+            "Hash" => {
+                let mixed = fields
+                    .iter()
+                    .fold("state".to_string(), |h, f| format!("self.{f}.hash({h})"));
+                format!("fn hash(self, state: Int) -> Int = {mixed}")
+            }
             _ => {
                 let shown: Vec<String> = fields
                     .iter()
@@ -545,6 +552,16 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
                 } else {
                     format!("fn compare(self, other: Self) -> Int = match self {{\n{arms}  }}")
                 }
+            }
+            // Which variant it is, then its fields, in order.
+            "Hash" => {
+                let mut arms = String::new();
+                for (i, &(v, n)) in variants.iter().enumerate() {
+                    let mixed =
+                        (0..n).fold(format!("{i}.hash(state)"), |h, k| format!("a{k}.hash({h})"));
+                    arms += &format!("    {} => {mixed}\n", pattern(v, n, "a"));
+                }
+                format!("fn hash(self, state: Int) -> Int = match self {{\n{arms}  }}")
             }
             _ => {
                 let mut arms = String::new();
@@ -694,7 +711,7 @@ pub fn check_clause(derives: &[(String, Span)], packages: &Packages) -> Result<(
             return Err(CompileError::new(
                 *span,
                 format!(
-                    "cannot derive '{name}'; the traits that can be derived are Eq, Ord, Show, Json, FromJson and ToJson"
+                    "cannot derive '{name}'; the traits that can be derived are Eq, Ord, Hash, Show, Json, FromJson and ToJson"
                 ),
             ));
         }

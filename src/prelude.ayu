@@ -1557,20 +1557,422 @@ fn error_provenance_of[T, E](r: Result[T, E]) -> List[ErrorStep] = match r {
   Err(e) => error_provenance(e),
 }
 
+// ------------------------------------------------------------------- Hash
+//
+// `Hash`: a value mixed into a number, for a `Map`'s keys. Values that are
+// equal (`Eq`) give the same number from the same `state`. An impl folds
+// its parts in with `hash` on each, and treats `state` as opaque: a `Map`
+// starts from a seed that differs from run to run, so that keys cannot be
+// chosen to collide, and nothing a program computes may depend on it.
+
+trait Hash {
+  fn hash(self, state: Int) -> Int
+}
+
+// `state` with `x` mixed in: every bit of either changes about half of the
+// result's (the finalizer of SplitMix64).
+fn hash_mix(state: Int, x: Int) -> Int {
+  let a = state.bit_xor(x)
+  let b = a.bit_xor(a.shift_right_unsigned(30)).wrapping_mul(-4658895280553007687)
+  let c = b.bit_xor(b.shift_right_unsigned(27)).wrapping_mul(-7723592293110705685)
+  c.bit_xor(c.shift_right_unsigned(31))
+}
+
+impl Hash for Int { fn hash(self, state: Int) -> Int = hash_mix(state, self) }
+impl Hash for Char { fn hash(self, state: Int) -> Int = hash_mix(state, self.to_int()) }
+impl Hash for Bool { fn hash(self, state: Int) -> Int = hash_mix(state, if self { 1 } else { 0 }) }
+
+// Eight bytes at a time, then the rest and the length.
+impl Hash for String {
+  fn hash(self, state: Int) -> Int {
+    let n = self.len()
+    var h = state
+    var i = 0
+    while i + 8 <= n {
+      let w = self.byte_at(i)
+        .bit_or(self.byte_at(i + 1).shift_left(8))
+        .bit_or(self.byte_at(i + 2).shift_left(16))
+        .bit_or(self.byte_at(i + 3).shift_left(24))
+        .bit_or(self.byte_at(i + 4).shift_left(32))
+        .bit_or(self.byte_at(i + 5).shift_left(40))
+        .bit_or(self.byte_at(i + 6).shift_left(48))
+        .bit_or(self.byte_at(i + 7).shift_left(56))
+      h = hash_mix(h, w)
+      i = i + 8
+    }
+    var w = n
+    while i < n {
+      w = w.shift_left(8).bit_or(self.byte_at(i))
+      i = i + 1
+    }
+    hash_mix(h, w)
+  }
+}
+
+impl[T: Hash] Hash for Option[T] {
+  fn hash(self, state: Int) -> Int = match self {
+    Some(x) => x.hash(hash_mix(state, 1))
+    None => hash_mix(state, 0)
+  }
+}
+
+impl[T: Hash] Hash for List[T] {
+  fn hash(self, state: Int) -> Int {
+    var h = state
+    var n = 0
+    for x in self {
+      h = x.hash(h)
+      n = n + 1
+    }
+    hash_mix(h, n)
+  }
+}
+
+impl[T: Hash] Hash for Array[T] {
+  fn hash(self, state: Int) -> Int {
+    var h = state
+    for x in self {
+      h = x.hash(h)
+    }
+    hash_mix(h, self.len())
+  }
+}
+
 // -------------------------------------------------------------------- Map
 //
-// `Map[K, V]`: keys of an ordered type, each with a value. It is a value like
-// any other: `m.insert(k, v)` returns a new map and leaves `m` as it was. The
-// tree is an AVL tree, so lookups, inserts and removals take O(log n) steps,
-// and walks go in key order.
+// `Map[K, V]`: keys, each with a value. It is a value like any other:
+// `m.insert(k, v)` returns a new map and leaves `m` as it was; a map that
+// nothing else holds is changed in place, as an `Array` is.
+//
+// It is a hash table: the entries are side by side in `keys`, `vals` and
+// `hashes`, in no order that means anything, and `index` (a power of two
+// long, `mask` one less) has for a hash the place of its entry plus one, or
+// 0, found by looking from the hash's slot onward. So a lookup, an insert
+// and a removal take a constant number of steps on average. What a program
+// sees depends on the keys and values alone, never on the hashes or on the
+// order they were put in: walks (`keys`, `entries`, `fold`, `for`, `Show`)
+// go in key order, sorting the entries first unless they are already in
+// order (`ordered`), as they are when the keys were inserted ascending.
 
-pub struct Map[K, V] { tree: MapTree[K, V], size: Int }
+pub struct Map[K, V] {
+  index: Array[Int],
+  hashes: Array[Int],
+  keys: Array[K],
+  vals: Array[V],
+  mask: Int,
+  ordered: Bool,
+}
+
+impl[K: Hash + Eq + Ord, V] Map[K, V] {
+  fn new() -> Map[K, V] =
+    Map { index: Array.filled(8, 0), hashes: Array.new(), keys: Array.new(), vals: Array.new(), mask: 7, ordered: true }
+
+  fn len(self) -> Int = self.keys.len()
+
+  fn is_empty(self) -> Bool = self.keys.len() == 0
+
+  // The value for `key`, if it has one.
+  fn get(self, key: K) -> Option[V] {
+    let at = map_find(self, key, key.hash(hash_seed()))
+    if at < 0 { None } else { Some(self.vals.raw_get(at)) }
+  }
+
+  fn get_or(self, key: K, default: V) -> V {
+    let at = map_find(self, key, key.hash(hash_seed()))
+    if at < 0 { default } else { self.vals.raw_get(at) }
+  }
+
+  fn contains(self, key: K) -> Bool =
+    map_find(self, key, key.hash(hash_seed())) >= 0
+
+  // The map with `key` set to `value`, in place of any value it had.
+  fn insert(self, key: K, value: V) -> Map[K, V] {
+    let h = key.hash(hash_seed())
+    // Variables that are assigned again, so that the map is owned and its
+    // arrays move out of it: one that nothing else holds is changed in
+    // place.
+    var index = self.index
+    var hashes = self.hashes
+    var keys = self.keys
+    var vals = self.vals
+    var mask = self.mask
+    let ordered = self.ordered
+    var i = h.bit_and(mask)
+    while true {
+      let p = index.raw_get(i)
+      if p == 0 {
+        let n = keys.len()
+        let still = ordered && (n == 0 || keys.raw_get(n - 1).compare(key) < 0)
+        hashes = hashes.raw_push(h)
+        keys = keys.raw_push(key)
+        vals = vals.raw_push(value)
+        // Three quarters full at most.
+        if (n + 1) * 4 > (mask + 1) * 3 {
+          mask = mask * 2 + 1
+          index = map_index(hashes, mask)
+        } else {
+          index = index.raw_set(i, n + 1)
+        }
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: still }
+      }
+      if hashes.raw_get(p - 1) == h && keys.raw_get(p - 1) == key {
+        vals = vals.raw_set(p - 1, value)
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+      }
+      i = (i + 1).bit_and(mask)
+    }
+    Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+  }
+
+  // The map without `key`.
+  fn remove(self, key: K) -> Map[K, V] {
+    let h = key.hash(hash_seed())
+    var index = self.index
+    var hashes = self.hashes
+    var keys = self.keys
+    var vals = self.vals
+    let mask = self.mask
+    let ordered = self.ordered
+    // The slot of the key's entry.
+    var i = h.bit_and(mask)
+    var at = 0 - 1
+    while at < 0 {
+      let p = index.raw_get(i)
+      if p == 0 {
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+      }
+      if hashes.raw_get(p - 1) == h && keys.raw_get(p - 1) == key {
+        at = p - 1
+      } else {
+        i = (i + 1).bit_and(mask)
+      }
+    }
+    // The slots after it move back over the gap, each as far as its own
+    // hash allows, so every entry is still found from its hash's slot.
+    var j = i
+    var going = true
+    while going {
+      j = (j + 1).bit_and(mask)
+      let q = index.raw_get(j)
+      if q == 0 {
+        going = false
+      } else {
+        let home = hashes.raw_get(q - 1).bit_and(mask)
+        if (j - home).bit_and(mask) >= (j - i).bit_and(mask) {
+          index = index.raw_set(i, q)
+          i = j
+        }
+      }
+    }
+    index = index.raw_set(i, 0)
+    // The last entry takes the place of the one removed.
+    let last = keys.len() - 1
+    if at != last {
+      var s = hashes.raw_get(last).bit_and(mask)
+      while index.raw_get(s) != last + 1 {
+        s = (s + 1).bit_and(mask)
+      }
+      index = index.raw_set(s, at + 1)
+      let moved_hash = hashes.raw_get(last)
+      let moved_key = keys.raw_get(last)
+      let moved_val = vals.raw_get(last)
+      hashes = hashes.raw_set(at, moved_hash)
+      keys = keys.raw_set(at, moved_key)
+      vals = vals.raw_set(at, moved_val)
+    }
+    hashes = hashes.raw_pop()
+    keys = keys.raw_pop()
+    vals = vals.raw_pop()
+    Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered && at == last }
+  }
+
+  // The keys, in order.
+  fn keys(self) -> List[K] {
+    let order = map_order(self.keys, self.ordered)
+    var out: List[K] = Nil
+    var i = order.len() - 1
+    while i >= 0 {
+      out = Cons(self.keys.raw_get(order.raw_get(i)), out)
+      i = i - 1
+    }
+    out
+  }
+
+  // The values, in the order of their keys.
+  fn values(self) -> List[V] {
+    let order = map_order(self.keys, self.ordered)
+    var out: List[V] = Nil
+    var i = order.len() - 1
+    while i >= 0 {
+      out = Cons(self.vals.raw_get(order.raw_get(i)), out)
+      i = i - 1
+    }
+    out
+  }
+
+  // The keys with their values, in key order.
+  fn entries(self) -> List[(K, V)] {
+    let order = map_order(self.keys, self.ordered)
+    var out: List[(K, V)] = Nil
+    var i = order.len() - 1
+    while i >= 0 {
+      let at = order.raw_get(i)
+      out = Cons((self.keys.raw_get(at), self.vals.raw_get(at)), out)
+      i = i - 1
+    }
+    out
+  }
+
+  // The map with `key` set to `f` of the value it had, if any. The value is
+  // taken out of the map first, so `f` is given one that nothing else
+  // holds, and what it does to it (an `insert` into a map in this map, a
+  // `push`) happens in place.
+  fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e {
+    let at = map_find(self, key, key.hash(hash_seed()))
+    if at < 0 {
+      return self.insert(key, f(None))
+    }
+    let old = self.vals.raw_get(at)
+    let rest = self.remove(key)
+    rest.insert(key, f(Some(old)))
+  }
+
+  // The map of the pairs; a later pair's value wins over an earlier one's.
+  fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
+    pairs.fold(Map.new(), fn(m: Map[K, V], p: (K, V)) -> Map[K, V] { m.insert(p.0, p.1) })
+
+  // `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
+  fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e {
+    let order = map_order(self.keys, self.ordered)
+    var acc = init
+    var i = 0
+    while i < order.len() {
+      let at = order.raw_get(i)
+      acc = f(acc, self.keys.raw_get(at), self.vals.raw_get(at))
+      i = i + 1
+    }
+    acc
+  }
+}
+
+// The place of `key`'s entry in `m`, or -1. (It is given the map, not its
+// arrays: the map is lent, and no reference to an array is taken that
+// would make the caller's next change copy it.)
+fn map_find[K: Eq, V](m: Map[K, V], key: K, h: Int) -> Int {
+  var i = h.bit_and(m.mask)
+  while true {
+    let p = m.index.raw_get(i)
+    if p == 0 {
+      return 0 - 1
+    }
+    if m.hashes.raw_get(p - 1) == h && m.keys.raw_get(p - 1) == key {
+      return p - 1
+    }
+    i = (i + 1).bit_and(m.mask)
+  }
+  0 - 1
+}
+
+// An index of `mask + 1` slots for the entries with these hashes.
+fn map_index(hashes: Array[Int], mask: Int) -> Array[Int] {
+  var index = Array.filled(mask + 1, 0)
+  var at = 0
+  let n = hashes.len()
+  while at < n {
+    var i = hashes.raw_get(at).bit_and(mask)
+    while index.raw_get(i) != 0 {
+      i = (i + 1).bit_and(mask)
+    }
+    index = index.raw_set(i, at + 1)
+    at = at + 1
+  }
+  index
+}
+
+// The places of the entries, in the order of their keys: a merge sort,
+// unless they are in order as they are.
+fn map_order[K: Ord](keys: Array[K], ordered: Bool) -> Array[Int] {
+  let n = keys.len()
+  var a: Array[Int] = Array.with_capacity(n)
+  var i = 0
+  while i < n {
+    a = a.raw_push(i)
+    i = i + 1
+  }
+  if ordered || n < 2 {
+    return a
+  }
+  var b = Array.filled(n, 0)
+  var width = 1
+  while width < n {
+    var lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + 2 * width < n { lo + 2 * width } else { n }
+      var l = lo
+      var r = mid
+      var o = lo
+      while o < hi {
+        if l < mid && (r >= hi || keys.raw_get(a.raw_get(l)).compare(keys.raw_get(a.raw_get(r))) <= 0) {
+          b = b.raw_set(o, a.raw_get(l))
+          l = l + 1
+        } else {
+          b = b.raw_set(o, a.raw_get(r))
+          r = r + 1
+        }
+        o = o + 1
+      }
+      lo = lo + 2 * width
+    }
+    let t = a
+    a = b
+    b = t
+    width = width * 2
+  }
+  a
+}
+
+// The same keys, each with an equal value.
+impl[K: Hash + Eq + Ord, V: Eq] Eq for Map[K, V] {
+  fn eq(self, other: Map[K, V]) -> Bool {
+    let n = self.keys.len()
+    if n != other.keys.len() {
+      return false
+    }
+    var i = 0
+    while i < n {
+      let at = map_find(other, self.keys.raw_get(i), self.hashes.raw_get(i))
+      if at < 0 || self.vals.raw_get(i) != other.vals.raw_get(at) {
+        return false
+      }
+      i = i + 1
+    }
+    true
+  }
+}
+
+// `{a: 1, b: 2}`
+impl[K: Hash + Eq + Ord + Show, V: Show] Show for Map[K, V] {
+  fn to_string(self) -> String =
+    "{" + self.entries().map(fn(e: (K, V)) -> String { "${e.0}: ${e.1}" }).join(", ") + "}"
+}
+
+// -------------------------------------------------------------- SortedMap
+//
+// `SortedMap[K, V]`: a `Map` that is a tree (an AVL tree), for keys of an
+// ordered type. Lookups, inserts and removals take O(log n) steps however
+// the map is held: a map that something else holds too shares all of its
+// tree but the path to the key, where a `Map` is copied whole. So it is the
+// one to keep older versions of, and to change a map inside a map without
+// `update`. Walks go in key order.
+
+pub struct SortedMap[K, V] { tree: SortedTree[K, V], size: Int }
 
 // The node's height is kept with it.
-enum MapTree[K, V] { MapLeaf, MapNode(MapTree[K, V], K, V, MapTree[K, V], Int) }
+enum SortedTree[K, V] { SortedLeaf, SortedNode(SortedTree[K, V], K, V, SortedTree[K, V], Int) }
 
-impl[K: Ord, V] Map[K, V] {
-  fn new() -> Map[K, V] = Map { tree: MapLeaf, size: 0 }
+impl[K: Ord, V] SortedMap[K, V] {
+  fn new() -> SortedMap[K, V] = SortedMap { tree: SortedLeaf, size: 0 }
 
   fn len(self) -> Int = self.size
 
@@ -1582,8 +1984,8 @@ impl[K: Ord, V] Map[K, V] {
     var going = true
     while going {
       match t {
-        MapLeaf => going = false
-        MapNode(l, k, v, r, _) => {
+        SortedLeaf => going = false
+        SortedNode(l, k, v, r, _) => {
           let c = key.compare(k)
           if c < 0 {
             t = l
@@ -1610,84 +2012,88 @@ impl[K: Ord, V] Map[K, V] {
   }
 
   // The map with `key` set to `value`, in place of any value it had.
-  fn insert(self, key: K, value: V) -> Map[K, V] {
+  fn insert(self, key: K, value: V) -> SortedMap[K, V] {
     let size = if self.contains(key) { self.size } else { self.size + 1 }
-    Map { tree: map_insert(self.tree, key, value), size: size }
+    SortedMap { tree: sorted_insert(self.tree, key, value), size: size }
   }
 
   // The map without `key`.
-  fn remove(self, key: K) -> Map[K, V] =
+  fn remove(self, key: K) -> SortedMap[K, V] =
     if self.contains(key) {
       // The size first: reading the tree is then the last use of `self`,
       // and a map that is not shared is changed in place.
       let size = self.size - 1
-      Map { tree: map_remove(self.tree, key), size: size }
+      SortedMap { tree: sorted_remove(self.tree, key), size: size }
     } else {
       self
     }
 
   // The keys, in order.
-  fn keys(self) -> List[K] = map_keys(self.tree, Nil)
+  fn keys(self) -> List[K] = sorted_keys(self.tree, Nil)
 
   // The values, in the order of their keys.
-  fn values(self) -> List[V] = map_values(self.tree, Nil)
+  fn values(self) -> List[V] = sorted_values(self.tree, Nil)
 
   // The keys with their values, in key order.
-  fn entries(self) -> List[(K, V)] = map_entries(self.tree, Nil)
+  fn entries(self) -> List[(K, V)] = sorted_entries(self.tree, Nil)
+
+  // The map with `key` set to `f` of the value it had, if any.
+  fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> SortedMap[K, V] with e =
+    self.insert(key, f(self.get(key)))
 
   // The map of the pairs; a later pair's value wins over an earlier one's.
-  fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
-    pairs.fold(Map.new(), fn(m: Map[K, V], p: (K, V)) -> Map[K, V] { m.insert(p.0, p.1) })
+  fn from_list(pairs: List[(K, V)]) -> SortedMap[K, V] =
+    pairs.fold(SortedMap.new(), fn(m: SortedMap[K, V], p: (K, V)) -> SortedMap[K, V] { m.insert(p.0, p.1) })
 
   // `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
-  fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e = map_fold(self.tree, init, f)
+  fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e = sorted_fold(self.tree, init, f)
 }
 
-fn map_height[K, V](t: MapTree[K, V]) -> Int = match t {
-  MapLeaf => 0
-  MapNode(_, _, _, _, h) => h
+fn sorted_height[K, V](t: SortedTree[K, V]) -> Int = match t {
+  SortedLeaf => 0
+  SortedNode(_, _, _, _, h) => h
 }
 
 // A node over `l` and `r`, whose heights differ by at most one.
-fn map_node[K, V](l: MapTree[K, V], k: K, v: V, r: MapTree[K, V]) -> MapTree[K, V] {
-  let hl = map_height(l)
-  let hr = map_height(r)
-  MapNode(l, k, v, r, if hl > hr { hl + 1 } else { hr + 1 })
+fn sorted_node[K, V](l: SortedTree[K, V], k: K, v: V, r: SortedTree[K, V]) -> SortedTree[K, V] {
+  let hl = sorted_height(l)
+  let hr = sorted_height(r)
+  SortedNode(l, k, v, r, if hl > hr { hl + 1 } else { hr + 1 })
 }
 
 // A node over `l` and `r`, whose heights differ by at most two, rotated so
 // that they differ by at most one.
-fn map_balance[K, V](l: MapTree[K, V], k: K, v: V, r: MapTree[K, V]) -> MapTree[K, V] {
-  let hl = map_height(l)
-  let hr = map_height(r)
+fn sorted_balance[K, V](l: SortedTree[K, V], k: K, v: V, r: SortedTree[K, V]) -> SortedTree[K, V] {
+  let hl = sorted_height(l)
+  let hr = sorted_height(r)
   if hl > hr + 1 {
     match l {
-      MapNode(ll, lk, lv, lr, _) => if map_height(ll) >= map_height(lr) {
-        map_node(ll, lk, lv, map_node(lr, k, v, r))
+      SortedNode(ll, lk, lv, lr, _) => if sorted_height(ll) >= sorted_height(lr) {
+        sorted_node(ll, lk, lv, sorted_node(lr, k, v, r))
       } else {
         match lr {
-          MapNode(lrl, lrk, lrv, lrr, _) =>
-            map_node(map_node(ll, lk, lv, lrl), lrk, lrv, map_node(lrr, k, v, r))
-          MapLeaf => map_node(l, k, v, r)
+          SortedNode(lrl, lrk, lrv, lrr, _) =>
+            sorted_node(sorted_node(ll, lk, lv, lrl), lrk, lrv, sorted_node(lrr, k, v, r))
+          SortedLeaf => sorted_node(l, k, v, r)
         }
       }
-      MapLeaf => map_node(l, k, v, r)
+      SortedLeaf => sorted_node(l, k, v, r)
     }
   } else if hr > hl + 1 {
     match r {
-      MapNode(rl, rk, rv, rr, _) => if map_height(rr) >= map_height(rl) {
-        map_node(map_node(l, k, v, rl), rk, rv, rr)
+      SortedNode(rl, rk, rv, rr, _) => if sorted_height(rr) >= sorted_height(rl) {
+        sorted_node(sorted_node(l, k, v, rl), rk, rv, rr)
       } else {
         match rl {
-          MapNode(rll, rlk, rlv, rlr, _) =>
-            map_node(map_node(l, k, v, rll), rlk, rlv, map_node(rlr, rk, rv, rr))
-          MapLeaf => map_node(l, k, v, r)
+          SortedNode(rll, rlk, rlv, rlr, _) =>
+            sorted_node(sorted_node(l, k, v, rll), rlk, rlv, sorted_node(rlr, rk, rv, rr))
+          SortedLeaf => sorted_node(l, k, v, r)
         }
       }
-      MapLeaf => map_node(l, k, v, r)
+      SortedLeaf => sorted_node(l, k, v, r)
     }
   } else {
-    map_node(l, k, v, r)
+    sorted_node(l, k, v, r)
   }
 }
 
@@ -1695,98 +2101,98 @@ fn map_balance[K, V](l: MapTree[K, V], k: K, v: V, r: MapTree[K, V]) -> MapTree[
 // as high as it was leaves the node as high as it was, and balanced: the
 // node is made again as it is (in its own memory, when nothing else holds
 // it, §9), which is the case at all but the last few levels.
-fn map_insert[K: Ord, V](t: MapTree[K, V], key: K, value: V) -> MapTree[K, V] = match t {
-  MapLeaf => MapNode(MapLeaf, key, value, MapLeaf, 1)
-  MapNode(l, k, v, r, h) => {
+fn sorted_insert[K: Ord, V](t: SortedTree[K, V], key: K, value: V) -> SortedTree[K, V] = match t {
+  SortedLeaf => SortedNode(SortedLeaf, key, value, SortedLeaf, 1)
+  SortedNode(l, k, v, r, h) => {
     let c = key.compare(k)
     if c < 0 {
-      let was = map_height(l)
-      let side = map_insert(l, key, value)
-      if map_height(side) == was { MapNode(side, k, v, r, h) } else { map_balance(side, k, v, r) }
+      let was = sorted_height(l)
+      let side = sorted_insert(l, key, value)
+      if sorted_height(side) == was { SortedNode(side, k, v, r, h) } else { sorted_balance(side, k, v, r) }
     } else if c > 0 {
-      let was = map_height(r)
-      let side = map_insert(r, key, value)
-      if map_height(side) == was { MapNode(l, k, v, side, h) } else { map_balance(l, k, v, side) }
+      let was = sorted_height(r)
+      let side = sorted_insert(r, key, value)
+      if sorted_height(side) == was { SortedNode(l, k, v, side, h) } else { sorted_balance(l, k, v, side) }
     } else {
-      MapNode(l, key, value, r, h)
+      SortedNode(l, key, value, r, h)
     }
   }
 }
 
-fn map_remove[K: Ord, V](t: MapTree[K, V], key: K) -> MapTree[K, V] = match t {
-  MapLeaf => MapLeaf
-  MapNode(l, k, v, r, _) => {
+fn sorted_remove[K: Ord, V](t: SortedTree[K, V], key: K) -> SortedTree[K, V] = match t {
+  SortedLeaf => SortedLeaf
+  SortedNode(l, k, v, r, _) => {
     let c = key.compare(k)
     if c < 0 {
-      map_balance(map_remove(l, key), k, v, r)
+      sorted_balance(sorted_remove(l, key), k, v, r)
     } else if c > 0 {
-      map_balance(l, k, v, map_remove(r, key))
+      sorted_balance(l, k, v, sorted_remove(r, key))
     } else {
-      map_join(l, r)
+      sorted_join(l, r)
     }
   }
 }
 
 // `l` and `r`, all of whose keys are below those of `r`, as one tree: the
 // smallest node of `r` becomes the root.
-fn map_join[K, V](l: MapTree[K, V], r: MapTree[K, V]) -> MapTree[K, V] = match r {
-  MapLeaf => l
-  MapNode(_, _, _, _, _) => match map_first(r) {
-    MapNode(_, k, v, _, _) => map_balance(l, k, v, map_drop_first(r))
-    MapLeaf => l
+fn sorted_join[K, V](l: SortedTree[K, V], r: SortedTree[K, V]) -> SortedTree[K, V] = match r {
+  SortedLeaf => l
+  SortedNode(_, _, _, _, _) => match sorted_first(r) {
+    SortedNode(_, k, v, _, _) => sorted_balance(l, k, v, sorted_drop_first(r))
+    SortedLeaf => l
   }
 }
 
 // The node with the smallest key.
-fn map_first[K, V](t: MapTree[K, V]) -> MapTree[K, V] = match t {
-  MapNode(MapLeaf, _, _, _, _) => t
-  MapNode(l, _, _, _, _) => map_first(l)
-  MapLeaf => MapLeaf
+fn sorted_first[K, V](t: SortedTree[K, V]) -> SortedTree[K, V] = match t {
+  SortedNode(SortedLeaf, _, _, _, _) => t
+  SortedNode(l, _, _, _, _) => sorted_first(l)
+  SortedLeaf => SortedLeaf
 }
 
-fn map_drop_first[K, V](t: MapTree[K, V]) -> MapTree[K, V] = match t {
-  MapNode(MapLeaf, _, _, r, _) => r
-  MapNode(l, k, v, r, _) => map_balance(map_drop_first(l), k, v, r)
-  MapLeaf => MapLeaf
+fn sorted_drop_first[K, V](t: SortedTree[K, V]) -> SortedTree[K, V] = match t {
+  SortedNode(SortedLeaf, _, _, r, _) => r
+  SortedNode(l, k, v, r, _) => sorted_balance(sorted_drop_first(l), k, v, r)
+  SortedLeaf => SortedLeaf
 }
 
 // The keys of `t`, in order, before `rest`.
-fn map_keys[K, V](t: MapTree[K, V], rest: List[K]) -> List[K] = match t {
-  MapLeaf => rest
-  MapNode(l, k, _, r, _) => map_keys(l, Cons(k, map_keys(r, rest)))
+fn sorted_keys[K, V](t: SortedTree[K, V], rest: List[K]) -> List[K] = match t {
+  SortedLeaf => rest
+  SortedNode(l, k, _, r, _) => sorted_keys(l, Cons(k, sorted_keys(r, rest)))
 }
 
-fn map_values[K, V](t: MapTree[K, V], rest: List[V]) -> List[V] = match t {
-  MapLeaf => rest
-  MapNode(l, _, v, r, _) => map_values(l, Cons(v, map_values(r, rest)))
+fn sorted_values[K, V](t: SortedTree[K, V], rest: List[V]) -> List[V] = match t {
+  SortedLeaf => rest
+  SortedNode(l, _, v, r, _) => sorted_values(l, Cons(v, sorted_values(r, rest)))
 }
 
-fn map_entries[K, V](t: MapTree[K, V], rest: List[(K, V)]) -> List[(K, V)] = match t {
-  MapLeaf => rest
-  MapNode(l, k, v, r, _) => map_entries(l, Cons((k, v), map_entries(r, rest)))
+fn sorted_entries[K, V](t: SortedTree[K, V], rest: List[(K, V)]) -> List[(K, V)] = match t {
+  SortedLeaf => rest
+  SortedNode(l, k, v, r, _) => sorted_entries(l, Cons((k, v), sorted_entries(r, rest)))
 }
 
-fn map_fold[K, V, A, e](t: MapTree[K, V], acc: A, f: fn(A, K, V) -> A with e) -> A with e = match t {
-  MapLeaf => acc
-  MapNode(l, k, v, r, _) => map_fold(r, f(map_fold(l, acc, f), k, v), f)
+fn sorted_fold[K, V, A, e](t: SortedTree[K, V], acc: A, f: fn(A, K, V) -> A with e) -> A with e = match t {
+  SortedLeaf => acc
+  SortedNode(l, k, v, r, _) => sorted_fold(r, f(sorted_fold(l, acc, f), k, v), f)
 }
 
 // The same keys with the same values.
-impl[K: Eq, V: Eq] Eq for Map[K, V] {
-  fn eq(self, other: Map[K, V]) -> Bool =
+impl[K: Eq, V: Eq] Eq for SortedMap[K, V] {
+  fn eq(self, other: SortedMap[K, V]) -> Bool =
     self.size == other.size &&
-      map_keys(self.tree, Nil) == map_keys(other.tree, Nil) &&
-      map_values(self.tree, Nil) == map_values(other.tree, Nil)
+      sorted_keys(self.tree, Nil) == sorted_keys(other.tree, Nil) &&
+      sorted_values(self.tree, Nil) == sorted_values(other.tree, Nil)
 }
 
 // `{a: 1, b: 2}`
-impl[K: Show, V: Show] Show for Map[K, V] {
-  fn to_string(self) -> String = "{" + map_show(self.tree, Nil).join(", ") + "}"
+impl[K: Show, V: Show] Show for SortedMap[K, V] {
+  fn to_string(self) -> String = "{" + sorted_show(self.tree, Nil).join(", ") + "}"
 }
 
-fn map_show[K: Show, V: Show](t: MapTree[K, V], rest: List[String]) -> List[String] = match t {
-  MapLeaf => rest
-  MapNode(l, k, v, r, _) => map_show(l, Cons("${k}: ${v}", map_show(r, rest)))
+fn sorted_show[K: Show, V: Show](t: SortedTree[K, V], rest: List[String]) -> List[String] = match t {
+  SortedLeaf => rest
+  SortedNode(l, k, v, r, _) => sorted_show(l, Cons("${k}: ${v}", sorted_show(r, rest)))
 }
 
 // ---------------------------------------------------------------- BigInt
@@ -1875,6 +2281,9 @@ impl Sub for BigInt { fn sub(self, other: BigInt) -> BigInt = big_add(self, big_
 impl Mul for BigInt { fn mul(self, other: BigInt) -> BigInt = big_mul(self, other) }
 impl Neg for BigInt { fn neg(self) -> BigInt = big_neg(self) }
 impl Eq for BigInt { fn eq(self, other: BigInt) -> Bool = big_compare(self, other) == 0 }
+impl Hash for BigInt {
+  fn hash(self, state: Int) -> Int = self.limbs.hash(self.negative.hash(state))
+}
 impl Ord for BigInt { fn compare(self, other: BigInt) -> Int = big_compare(self, other) }
 impl Show for BigInt { fn to_string(self) -> String = big_to_string(self) }
 // In a log's JSON as a string, so that no digit is lost to a reader's Float.
@@ -2433,6 +2842,13 @@ impl Neg for Decimal {
 }
 // By value: 1.0 == 1.00.
 impl Eq for Decimal { fn eq(self, other: Decimal) -> Bool = dec_compare(self, other) == 0 }
+// Of the shortest way to write the value, as `1.0 == 1.00`.
+impl Hash for Decimal {
+  fn hash(self, state: Int) -> Int {
+    let d = dec_normalized(self)
+    d.scale.hash(d.coefficient.hash(state))
+  }
+}
 impl Ord for Decimal { fn compare(self, other: Decimal) -> Int = dec_compare(self, other) }
 // With every digit of the scale: 12.30 shows as `12.30`, never in exponent form.
 impl Show for Decimal { fn to_string(self) -> String = dec_to_string(self) }

@@ -128,16 +128,22 @@ fn hash_seed_is_the_preludes() {
 
 #[test]
 fn a_module_that_does_not_read_the_seed_has_no_global() {
-    // Not a program that does not reach it, nor one that uses a `Map`
-    // (until the prelude's `Map` hashes its keys), nor a test build.
+    // Not a program that does not reach it, nor one whose map only walks
+    // (a `SortedMap` hashes nothing), nor a test build.
     for src in [
         "pub fn main() with Stdio { print(6 * 7) }\n",
-        "pub fn main() with Stdio { print(Map.new().insert(\"a\", 1).len()) }\n",
+        "pub fn main() with Stdio { print(SortedMap.new().insert(\"a\", 1).len()) }\n",
         "fn seed() -> Int = hash_seed()\npub fn main() with Stdio { print(1) }\n",
     ] {
         let wasm = compile(src, codegen::Options::default());
         assert!(!has_seed(&wasm), "{src}");
     }
+    // A `Map` hashes its keys from the seed.
+    let src = "pub fn main() with Stdio { print(Map.new().insert(\"a\", 1).len()) }\n";
+    assert!(
+        has_seed(&compile(src, codegen::Options::default())),
+        "{src}"
+    );
     // One that reads it has it: a mutable i64, not 0 by default, and no
     // import comes with it.
     let src = "fn seed() -> Int = hash_seed()\npub fn main() with Stdio { print(seed()) }\n";
@@ -166,6 +172,36 @@ fn a_module_that_does_not_read_the_seed_has_no_global() {
         out
     };
     assert_eq!(imports(&wasm), imports(&plain));
+}
+
+/// What a program computes with a `Map` is the same under every seed:
+/// the seed only chooses where a key's entry is.
+#[test]
+fn a_maps_results_are_the_same_under_every_seed() {
+    let src = std::fs::read_to_string("tests/data/maps.ayu").unwrap();
+    let wasm = compile(&src, codegen::Options::default());
+    assert!(has_seed(&wasm));
+    let under = |seed: Option<u64>| {
+        printed(
+            &wasm,
+            RunOptions {
+                hash_seed: seed,
+                ..RunOptions::default()
+            },
+        )
+    };
+    let first = under(None);
+    assert_eq!(first.len(), 9);
+    for seed in [
+        0u64,
+        1,
+        2,
+        u64::MAX,
+        0x0123_4567_89ab_cdef,
+        0x9e37_79b9_7f4a_7c15,
+    ] {
+        assert_eq!(under(Some(seed)), first, "seed {seed}");
+    }
 }
 
 #[test]

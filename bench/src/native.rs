@@ -2,7 +2,7 @@
 //! results, as the programs in `programs/`. Inputs pass through
 //! `black_box`, so that the compiler cannot compute them ahead of time.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fmt::Write;
 use std::hint::black_box;
 
@@ -133,7 +133,7 @@ pub fn trees() -> i64 {
 }
 
 pub fn maps() -> i64 {
-    let mut m = BTreeMap::new();
+    let mut m = HashMap::new();
     let mut x: i64 = black_box(12345);
     for i in 0..100_000 {
         x = (x * 1_103_515_245 + 12345) % 2_147_483_648;
@@ -175,12 +175,15 @@ pub fn words() -> i64 {
     }
     words.reverse();
     let text = words.join(" ");
-    let mut counts: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut counts: HashMap<&str, i64> = HashMap::new();
     for w in text.split(' ') {
         *counts.entry(w).or_insert(0) += 1;
     }
+    // In key order, as Ayu's map is walked.
+    let mut entries: Vec<(&str, i64)> = counts.iter().map(|(k, v)| (*k, *v)).collect();
+    entries.sort_unstable();
     let mut report = String::new();
-    for (i, (k, v)) in counts.iter().enumerate() {
+    for (i, (k, v)) in entries.iter().enumerate() {
         if i > 0 {
             report.push(',');
         }

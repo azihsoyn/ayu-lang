@@ -12,7 +12,7 @@
 //! | L0008 | http-no-body      | a body for a status that HTTP gives none      |                     |
 //! | L0009 | unsafe-sql        | SQL made from text, around the template       |                     |
 //! | L0010 | unread-field      | a struct's field that nothing reads           |                     |
-//! | L0011 | timing-compare    | a signature compared with `==`                |                     |
+//! | L0011 | timing-compare    | a signature or a secret compared with `==`    |                     |
 //! | L0012 | empty-key         | a message signed with a key that is empty     |                     |
 //! | L0013 | secret-in-source  | a `Secret` made of text written in the program |                     |
 //!
@@ -805,7 +805,7 @@ impl Cx<'_> {
                 TExprKind::Binary(BinOp::Eq | BinOp::Ne, a, b) => (&**a, &**b),
                 TExprKind::Call(Callee::Func(gi), args) => {
                     match (base(&self.prog.funcs[*gi].name), &args[..]) {
-                        ("Bytes.eq", [a, b]) => (a, b),
+                        (name, [a, b]) if name.ends_with(".eq") => (a, b),
                         // A secret that is in the program is in its
                         // repository, its builds and its reviews. (A test
                         // makes its own.)
@@ -855,10 +855,44 @@ impl Cx<'_> {
                 }
                 _ => return,
             };
+            // What a `Secret` held, compared as it is, or in a `Some` or a
+            // text made with it.
+            fn exposed<'a, 'b>(
+                held: &dyn Fn(&'a TExpr) -> Option<&'a TExpr>,
+                name_of: &dyn Fn(&'a TExpr) -> Option<&'b str>,
+                e: &'a TExpr,
+                depth: u32,
+            ) -> bool {
+                if name_of(e) == Some("Secret.expose") {
+                    return true;
+                }
+                let Some(e) = held(e) else { return false };
+                depth < 4
+                    && match &e.kind {
+                        TExprKind::StrOp(_, parts) => {
+                            parts.iter().any(|p| exposed(held, name_of, p, depth + 1))
+                        }
+                        TExprKind::Binary(BinOp::Add, x, y) => {
+                            exposed(held, name_of, x, depth + 1)
+                                || exposed(held, name_of, y, depth + 1)
+                        }
+                        TExprKind::ToStr(x) => exposed(held, name_of, x, depth + 1),
+                        TExprKind::Alloc { fields, .. } => {
+                            fields.iter().any(|p| exposed(held, name_of, p, depth + 1))
+                        }
+                        _ => false,
+                    }
+            }
             for side in [a, b] {
                 let how = match name_of(side) {
                     Some("std/hash:Hmac.bytes") => "bytes",
                     Some("std/hash:Hmac.hex") => "hex",
+                    // (A test compares what it made itself.)
+                    _ if f.test.is_none() && exposed(&held, &name_of, side, 0) => {
+                        let message = "a secret compared with `==` or `!=`: the comparison stops at the first byte that differs, so how long it takes tells how much of a guess is right. `hash.same(secret.to_bytes(), given.to_bytes())` looks at every byte (`std/hash`)".to_string();
+                        out.extend(self.finding(f, TIMING_COMPARE, e.span, message, None));
+                        return;
+                    }
                     _ => continue,
                 };
                 let message = format!(

@@ -3442,7 +3442,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu test [--json] [--seed S] [--explore N] [--systematic [--preemptions K]] [--schedule P]` | Run tests (§12.2, §8.5) |
 | `ayu test --affected` *(later)* | Run only the tests a change can affect (§13.4) |
 | `ayu bench [--json] [--time MS] [--samples N] [--save DIR] [--compare DIR]` | Measure the `bench` blocks: the time, objects and bytes of one run of each `measure`; `--save` keeps the module and `--compare` measures it in turn with the one built now (§12.11) |
-| `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3) |
+| `ayu lint [--fix] [--json]` | Run the built-in lint rules (§12.3); `ayu lint std/yaml` lints a standard package |
 | `ayu fill [--tries N]` | Fill in typed holes with a model (`$AYU_FILL_CMD`) until the code compiles and its contracts are proved (§7.3) |
 | `ayu mcp` | The toolchain as a Model Context Protocol server for AI agents (§12.10) |
 | `ayu get [host/owner/repo[@vX.Y.Z]]...` | Add or update dependencies in `ayu.toml`, fetch them and write `ayu.lock` (§13.2) |
@@ -3633,6 +3633,17 @@ test "reads config" with Fs {          // tests declare their capabilities too
   proofs (a loop may run only a few times), so they warn, and `@allow` keeps a case that
   is known to be small, with a comment saying why. `ayu run --profile` measures each
   finding in the run and reports the ones that actually cost (§12.7).
+- **The standard packages** (§13.6) are linted by their import path: `ayu lint std/yaml`.
+  A file of one cannot be linted as a program of its own, as `ayu lint src/std/yaml.ayu`:
+  in the compiler it is a package that a program imports, its names qualified
+  (`std/yaml.read`), so its `read` does not clash with the builtin as a program's would.
+  `ayu lint std/yaml` lints the package as the compiler compiles it for a program that
+  imports it, from the files built into the compiler, and names them by their paths in
+  the compiler's source (`src/std/yaml.ayu`); `--fix` is refused, as the fix belongs
+  there. A project's own directory `std` cannot be imported, so `std/...` always names a
+  standard package. As for any package, a generic function is linted through its
+  instances, and a package imported alone has none: a generic function is not linted,
+  and a private function that only generic ones call is reported by `unused-function`.
 
 ### 12.4 Extensions (extending `lint` and `test`) *(later)*
 

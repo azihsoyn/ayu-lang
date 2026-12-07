@@ -506,3 +506,123 @@ pub fn main() with Stdio {
         ]
     );
 }
+
+/// The `.ayu` files directly in `dir`, and the directories under it that
+/// hold some (its packages), sorted.
+fn ayu_files_and_packages(dir: &Path, files: &mut Vec<PathBuf>, packages: &mut Vec<PathBuf>) {
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            if std::fs::read_dir(&path)
+                .unwrap()
+                .any(|e| e.unwrap().path().extension().is_some_and(|x| x == "ayu"))
+            {
+                packages.push(path.clone());
+            }
+            ayu_files_and_packages(&path, files, packages);
+        } else if path.extension().is_some_and(|x| x == "ayu") {
+            files.push(path);
+        }
+    }
+}
+
+/// What `ayu lint` finds in the repository's Ayu code must be what
+/// `tests/lint_kept.txt` keeps: a new finding fails, and so does a fixed one
+/// that is still listed; `AYU_BLESS=1` writes the file, and its diff is part
+/// of the review. A finding is kept without its line and column, so an edit
+/// elsewhere in the file leaves it be.
+///
+/// Linted: each standard package by its import path (`ayu lint std/yaml`),
+/// as a program that imports it compiles it, with its names qualified (so its
+/// own `read` is no clash with the builtin) and its findings named by its
+/// file in the compiler's source; each program in `examples/` and `tour/`;
+/// and each package in `examples/`, `selfhost/` and `x/`.
+#[test]
+fn repository_lint_findings_are_kept() {
+    // Run from the repository root, as `cargo test` does, so that the
+    // findings name files by their paths in it.
+    let mut std_names: Vec<String> = std::fs::read_dir("src/std")
+        .unwrap()
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let name = path.file_name()?.to_str()?.strip_suffix(".ayu")?;
+            Some(name.to_string())
+        })
+        .collect();
+    std_names.sort();
+    assert!(std_names.contains(&"yaml".to_string()), "{std_names:?}");
+    let mut inputs: Vec<PathBuf> = std_names
+        .iter()
+        .map(|n| PathBuf::from(format!("std/{n}")))
+        .collect();
+    for dir in ["examples", "tour", "selfhost", "x"] {
+        let (mut files, mut packages) = (Vec::new(), Vec::new());
+        ayu_files_and_packages(Path::new(dir), &mut files, &mut packages);
+        if matches!(dir, "examples" | "tour") {
+            // Programs of one file each; a package's files are linted with it.
+            inputs.extend(
+                files
+                    .into_iter()
+                    .filter(|f| f.parent() == Some(Path::new(dir))),
+            );
+        }
+        inputs.extend(packages);
+    }
+    let mut got = Vec::new();
+    for input in &inputs {
+        // The compiler's stages in Ayu nest deeper than a test thread's stack.
+        let at = input.clone();
+        let findings = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || lint::lint(&at))
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap_or_else(|e| panic!("ayu lint {}: {e}", input.display()));
+        for f in findings {
+            if let Some(name) = input.to_str().and_then(|i| i.strip_prefix("std/")) {
+                assert_eq!(f.file, PathBuf::from(format!("src/std/{name}.ayu")));
+            }
+            got.push(format!(
+                "{}: {} {}: {}",
+                f.file.display(),
+                f.rule.code,
+                f.rule.name.replace('_', "-"),
+                f.message
+            ));
+        }
+    }
+    got.sort();
+    let path = Path::new("tests/lint_kept.txt");
+    let text = std::fs::read_to_string(path).unwrap_or_default();
+    if std::env::var_os("AYU_BLESS").is_some() {
+        let mut out: Vec<&str> = text.lines().take_while(|l| l.starts_with('#')).collect();
+        out.extend(got.iter().map(String::as_str));
+        std::fs::write(path, out.join("\n") + "\n").unwrap();
+        return;
+    }
+    let mut gone: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    let mut new = Vec::new();
+    for line in &got {
+        match gone.iter().position(|w| w == line) {
+            Some(i) => {
+                gone.remove(i);
+            }
+            None => new.push(line.as_str()),
+        }
+    }
+    assert!(
+        new.is_empty() && gone.is_empty(),
+        "the lint findings in the repository are not those kept in tests/lint_kept.txt \
+         (`ayu lint <file or std/name>` shows where; `AYU_BLESS=1 cargo test --test lint` \
+         writes the file)\nnew:\n  {}\nno longer found:\n  {}",
+        new.join("\n  "),
+        gone.join("\n  ")
+    );
+    let err = lint::lint(Path::new("std/nothing")).unwrap_err();
+    assert!(err.contains("there is no standard package"), "{err}");
+}

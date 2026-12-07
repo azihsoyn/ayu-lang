@@ -54,6 +54,10 @@ jobs:
       - name: Install Z3 (for `ayu check --verify`)
         run: sudo apt-get update && sudo apt-get install -y z3
       - name: Test
+        # Among them, `repository_lint_findings_are_kept` in tests/lint.rs runs
+        # `ayu lint` over the standard packages (`ayu lint std/<name>`),
+        # examples/, tour/, selfhost/ and x/, and fails on any finding that
+        # tests/lint_kept.txt does not keep, or one it keeps that is fixed.
         run: cargo test --locked
       - name: The runner without a compiler (ayu-runner)
         # What `ayu build --exe` compiles ahead of time for: the host and
@@ -87,7 +91,8 @@ jobs:
           cargo test --locked -p ayu-bench
       - name: The compiler's stages written in Ayu (selfhost)
         # `tests/selfhost.rs` checks them against the Rust ones; here they must
-        # be formatted, lint-clean and pass their own tests.
+        # be formatted and pass their own tests, and their lint findings are
+        # those tests/lint_kept.txt keeps (checked by `cargo test`).
         run: |
           cargo run --quiet --locked -- fmt --check selfhost
           for d in selfhost/*/; do
@@ -96,7 +101,8 @@ jobs:
           done
       - name: Tools outside the language (x)
         # Ayu programs built on what the compiler writes out. Each must be
-        # formatted, lint-clean and pass its tests; the OpenAPI document of
+        # formatted and pass its tests, with the lint findings that
+        # tests/lint_kept.txt keeps; the OpenAPI document of
         # `examples/api` is kept, so a change to it is seen in review.
         run: |
           cargo run --quiet --locked -- fmt --check x

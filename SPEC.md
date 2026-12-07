@@ -2644,6 +2644,12 @@ Ordinary builds do not include the shim and pay nothing for it.
     time in proportion to n instead of n², as does `acc = Acc { text: acc.text.concat(part), n: acc.n + 1 }` in a loop
     (a `String`, `Bytes` and an `Array` all grow in place). For the object to be owned, a parameter whose field goes into a variable
     that is assigned again, or to `set`, `push` or `pop`, is not borrowed (see below).
+    The same holds for a part a pattern takes out: in `match held { Some(a) => a.push(x),
+    ... }`, and in `let Bag { items, n } = bag` followed by `items.push(x)`, the
+    parameter matched on is owned, so the `match` takes it apart and the part is the only
+    reference when nothing else holds the whole (a loop of such calls on an array of n
+    elements takes time in proportion to n, not n²). So is one whose part goes to a
+    function that changes that parameter in place.
   - **Reuse in place** (FBIP, the second Perceus optimization). A `match` arm whose
     pattern takes a constructor apart and whose body builds a constructor value with as
     many fields (the same object size) gets a reuse local. After the pattern and guard
@@ -2704,8 +2710,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     list benchmark: 146 ms to 105 ms).
   - **Borrowed parameters.** A parameter that is only inspected is passed without a
     reference: the caller neither adds one nor gives one up, and the callee drops
-    nothing. Inspecting means a `match` (unless an arm reuses the memory, which needs
-    ownership), a field read (unless the field goes straight to a function that owns
+    nothing. Inspecting means a `match` (unless an arm reuses the memory, or changes in
+    place a part its pattern binds: both need ownership), a field read (unless the field goes straight to a function that owns
     it, as `self.tree` above, or to `set`, `push` or `pop`, or into a variable that is
     assigned again: then the object is owned, so that the field can move out of it),
     `len()`, a comparison of strings (`compare`, `<`), or passing it on to

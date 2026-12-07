@@ -2777,8 +2777,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     the call: always when it is the last argument, and whatever the other arguments are
     when the call returns a value with a reference count, which may be a part of what
     was lent (`held.unwrap_or(default)` gives what `held` had: it is then the only
-    reference, and `push` on it is in place). Otherwise a variable lent before another
-    argument stays until it is assigned again or the function returns. With these two, `length`, `sum` and `contains` on a list, and `size` on a
+    reference, and `push` on it is in place), or when the argument was a field
+    (`count(b.items, x)`: the field can then move out of `b` and be changed in place,
+    as `var items = b.items` then `items.push(x)` does). Otherwise a variable lent
+    before another argument stays until it is assigned again or the function returns. With these two, `length`, `sum` and `contains` on a list, and `size` on a
     tree, change no reference count at all; a benchmark of list and tree functions runs
     in less than half the time (0.61 s to 0.28 s).
   - **Closure calls.** A closure's body borrows the closure: it reads the captured

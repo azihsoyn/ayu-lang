@@ -6322,6 +6322,103 @@ pub fn churn(n: Int) -> Int {
     assert_eq!(small, large, "memory grew with the rounds");
 }
 
+/// A field lent to a call (`count(b.items, x)`) is let go when the call
+/// returns, so the field can then move out of its object and be changed in
+/// place, as it is when the call is not there.
+#[test]
+fn a_field_lent_to_a_call_is_changed_in_place_after_it() {
+    let src = r#"
+struct Bag { items: Array[Int], names: List[String], n: Int }
+
+fn count(items: Array[Int], x: Int) -> Int = items.len() + x % 2
+fn both(items: Array[Int], names: List[String]) -> Int = items.len() + names.len()
+
+// Lent, then taken out and added to.
+fn add(b: Bag, x: Int) -> Bag {
+  let seen = count(b.items, x)
+  var items = b.items
+  items = items.push(x + seen)
+  Bag { items: items, names: b.names, n: b.n + 1 }
+}
+
+// Two fields lent to one call, and the same field twice.
+fn add_two(b: Bag, x: Int) -> Bag {
+  let seen = both(b.items, b.names) + count(b.items, x) - count(b.items, x)
+  var items = b.items
+  items = items.push(x + seen)
+  Bag { items: items, names: b.names, n: b.n + 1 }
+}
+
+// Lent in a condition, and changed in one branch only.
+fn add_some(b: Bag, x: Int) -> Bag {
+  if count(b.items, x) % 3 == 0 {
+    b
+  } else {
+    var items = b.items
+    items = items.push(x)
+    Bag { items: items, names: b.names, n: b.n + 1 }
+  }
+}
+
+pub fn lent(n: Int) -> Int {
+  var b = Bag { items: Array.new(), names: ["a", "b"], n: 0 }
+  var i = 0
+  while i < n { b = add(b, i); i = i + 1 }
+  b.items.len() + b.n
+}
+pub fn lent_two(n: Int) -> Int {
+  var b = Bag { items: Array.new(), names: ["a", "b"], n: 0 }
+  var i = 0
+  while i < n { b = add_two(b, i); i = i + 1 }
+  b.items.len() + b.n + b.names.len()
+}
+pub fn lent_some(n: Int) -> Int {
+  var b = Bag { items: Array.new(), names: ["a", "b"], n: 0 }
+  var i = 0
+  while i < n { b = add_some(b, i); i = i + 1 }
+  b.items.len() + b.n
+}
+
+// What was lent is still whole after the call, and an object that
+// something else holds is not changed.
+pub fn kept(n: Int) -> Int {
+  var b = Bag { items: Array.new(), names: ["a"], n: 0 }
+  var i = 0
+  while i < n { b = add(b, i); i = i + 1 }
+  let older = b
+  let newer = add_two(add(b, 1000), 2000)
+  var sum = 0
+  for x in older.items { sum = sum + x }
+  for x in newer.items { sum = sum + x }
+  sum * 1000 + older.items.len() * 10 + newer.items.len() - older.n
+}
+"#;
+    assert_eq!(call(src, "lent", &[1000]), Some(2000));
+    assert_eq!(call(src, "lent_two", &[1000]), Some(2002));
+    // i: 0..1000, pushed when (len + i % 2) % 3 != 0.
+    let some = {
+        let mut len = 0i64;
+        for i in 0..1000i64 {
+            if (len + i % 2) % 3 != 0 {
+                len += 1;
+            }
+        }
+        2 * len
+    };
+    assert_eq!(call(src, "lent_some", &[1000]), Some(some));
+    // add: items[i] = i + i + i % 2.
+    let older: Vec<i64> = (0..10i64).map(|i| i + i + i % 2).collect();
+    let mut newer = older.clone();
+    newer.push(1000 + 10);
+    newer.push(2000 + 11 + 1);
+    let sum: i64 = older.iter().sum::<i64>() + newer.iter().sum::<i64>();
+    assert_eq!(call(src, "kept", &[10]), Some(sum * 1000 + 100 + 12 - 10));
+    let wasm = wasm(src);
+    for func in ["lent", "lent_two", "lent_some"] {
+        assert_linear(&wasm, func, 4_000);
+    }
+}
+
 /// A variable lent to a call (a borrowed parameter) for the last time is
 /// released when the call returns, whatever the other arguments are: what
 /// the call took out of it is then the only reference.

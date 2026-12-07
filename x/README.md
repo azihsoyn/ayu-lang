@@ -2,8 +2,8 @@
 
 Tools that are built on Ayu and are not part of it, in the way of Go's `golang.org/x`.
 
-- They are Ayu programs that use what the compiler writes out (`ayu endpoints`, for one),
-  not the compiler itself: `ayu` knows nothing of them, and they are not in `SPEC.md`.
+- They are Ayu programs that use what the compiler writes out (`ayu endpoints`, for one)
+  or what a project says of itself (`ayu.toml`), not the compiler itself: `ayu` knows nothing of them, and they are not in `SPEC.md`.
 - They may change, or go, without the language changing. What they read is the language's
   and is kept: a tool here is also an example of how to write one elsewhere, in any
   language.
@@ -12,6 +12,7 @@ Tools that are built on Ayu and are not part of it, in the way of Go's `golang.o
 | Tool | What it does |
 | --- | --- |
 | [openapi](openapi) | An OpenAPI 3.1 document from the list of `ayu endpoints` |
+| [map](map) | A map of services, as a Mermaid flowchart, from the `[net]` of each one's `ayu.toml` |
 
 ## openapi
 
@@ -35,3 +36,48 @@ ayu run x/openapi/main.ayu -- endpoints.json "Todos" 1.0.0 > openapi.json
 | an `Option` | `anyOf` the type and `null`; as a parameter, one that is not required |
 | a type with type parameters | written out where it is used, with what they stand for: OpenAPI has no such types |
 | `json.Value`, or a type whose JSON is written by hand | any value (`{}`) |
+
+## map
+
+```sh
+ayu run x/map/main.ayu -- services/web/ayu.toml services/todos/ayu.toml services/billing/ayu.toml > map.mmd
+```
+
+Each argument is the `ayu.toml` of one service's project (or its directory, which is read
+as the `ayu.toml` in it). A service is a project of its own, as `[net]` is a project's:
+
+```text
+services/
+  web/      ayu.toml  main.ayu
+  todos/    ayu.toml  main.ayu
+  billing/  ayu.toml  main.ayu
+```
+ The service's name is its package's, and where it
+listens and connects is the `[net]` of its `ayu.toml` (the list the host holds it to), so
+there is nothing to build first. `todos@10.0.0.7` says the host the others reach it by,
+when that is not its name. [map/example.mmd](map/example.mmd) is what it writes for
+[map/example/web/ayu.toml](map/example/web/ayu.toml) and `examples/api/ayu.toml@127.0.0.1`:
+
+```mermaid
+flowchart LR
+  svc_web["web<br/>listens on :443"]
+  svc_api["api<br/>listens on 127.0.0.1:8080"]
+  out_db_internal_5432[("db.internal:5432")]
+  out_api_example_com_443(["api.example.com:443"])
+  svc_web -->|"127.0.0.1:8080"| svc_api
+  svc_web --> out_db_internal_5432
+  svc_web --> out_api_example_com_443
+```
+
+| In `ayu.toml` | In the map |
+| --- | --- |
+| `[package]`'s `name` | the service's box, and the host the others reach it by unless `@host` says another |
+| `[net]`'s `listen` | its box says where it listens |
+| a peer of `[net]`'s `connect` whose host is another service's, or begins with it and a dot, and whose port that service listens on | an arrow to that service, with the peer on it |
+| a peer with `*` (`*.internal:8080`) | a dotted arrow to every service that listens on that port |
+| any other peer | a node outside the services: a database for the ports 5432 and 3306, a rounded box otherwise |
+| no `[net]` | the box says it is not limited: where it goes is not known before it runs |
+
+The arrows are what a service may do, not what it did. Which service a peer is, is read
+from names and ports alone, so a peer reached through a load balancer or by another name
+is drawn outside.

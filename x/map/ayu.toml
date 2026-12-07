@@ -1,0 +1,5 @@
+# The project root: imports are directories relative to this file.
+[package]
+name = "map"
+version = "0.1.0"
+ayu = "0.1"

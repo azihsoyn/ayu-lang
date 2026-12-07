@@ -1104,6 +1104,11 @@ pub enum TExprKind {
     /// (a loop that only checks it waits for a deadline); `false` for the
     /// check after `sleep_ms`.
     Cancelled(bool),
+    /// Whether the host runs the module in debug mode (SPEC §12.12): the
+    /// exported global `ayu_debug`. Only the compiler writes it, to choose
+    /// what the runtime writes for a person (`Detailed`, in a failed
+    /// `assert_eq` and a log line); a program cannot read it.
+    DebugOutput,
     /// Fails with `site` unless `cond` holds. `values` are reported with the
     /// failure (the two sides of `assert_eq`).
     Assert {
@@ -2854,6 +2859,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         | TExprKind::Break
         | TExprKind::Continue
         | TExprKind::Cancelled(_)
+        | TExprKind::DebugOutput
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -2976,6 +2982,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         | TExprKind::Break
         | TExprKind::Continue
         | TExprKind::Cancelled(_)
+        | TExprKind::DebugOutput
         | TExprKind::Hole(_) => {}
         TExprKind::SetLocal(_, x)
         | TExprKind::Unary(_, x)
@@ -3249,6 +3256,12 @@ struct FnChecker<'g, 'a> {
     bounds: Vec<Vec<TraitApp>>,
     /// The template literals in the body, in order.
     templates: Vec<PendingTemplate>,
+    /// While a log call is checked for its debug form (see `log_detailed`).
+    in_log_detail: bool,
+    /// For the next template literal: the holes as written, which name its
+    /// attributes and give their provenance, where the literal's own holes
+    /// are their `detailed()` (see `log_detailed`).
+    hole_origins: Option<Vec<Expr>>,
 }
 
 impl<'g, 'a> FnChecker<'g, 'a> {
@@ -3298,6 +3311,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             pending: Vec::new(),
             bounds: sig.bounds.clone(),
             templates: Vec::new(),
+            in_log_detail: false,
+            hole_origins: None,
         }
     }
 
@@ -5312,14 +5327,16 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let targs = self.type_args(tt.from_template, span);
         let (ty, part) = (targs[0], targs[1]);
+        let origins = self.hole_origins.take();
+        let origin = |i: usize| origins.as_ref().map_or(&holes[i], |o| &o[i]);
         let mut parts = Vec::with_capacity(holes.len());
         let mut hole_tys = Vec::with_capacity(holes.len());
         // Each hole's provenance, when it is an error (SPEC §5).
         let mut errors = Vec::with_capacity(holes.len());
-        for h in holes {
+        for (i, h) in holes.iter().enumerate() {
             let mut x = self.expr(h)?;
             errors.push(if tt.named.is_some() && tt.errors.is_some() {
-                self.hole_provenance(h, &mut x)
+                self.hole_provenance(origin(i), &mut x)
             } else {
                 None
             });
@@ -5346,10 +5363,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         let mut args = vec![texts, parts];
         let callee = match tt.named {
             Some(named) => {
-                let names = holes
-                    .iter()
-                    .map(|h| TExpr {
-                        kind: TExprKind::Str(hole_name(h).unwrap_or_default()),
+                let names = (0..holes.len())
+                    .map(|i| TExpr {
+                        kind: TExprKind::Str(hole_name(origin(i)).unwrap_or_default()),
                         ty: Types::STRING,
                         span,
                     })
@@ -5386,6 +5402,152 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ty,
             span,
         })
+    }
+
+    // ------------------------------------------------- debug runs (§12.12)
+
+    /// The prelude's trait `Detailed`, unless the program has a trait of
+    /// its own by that name (which drops the prelude's, and the helpers
+    /// that use it).
+    fn detailed_trait(&self) -> Option<usize> {
+        self.prelude_fn("detailed_some")?;
+        self.g.trait_names.get("Detailed").copied()
+    }
+
+    /// Whether `ty`, a type known here, implements `Detailed`.
+    fn is_detailed(&mut self, ty: Ty) -> bool {
+        let Some(ti) = self.detailed_trait() else {
+            return false;
+        };
+        let ty = self.zonk(ty);
+        !matches!(self.types.kind(ty), TyKind::Var(_))
+            && self.implements(ty, ti)
+            && self.find_method(ty, "detailed").is_some()
+    }
+
+    /// What a debug run writes for `value` (of type `ty`) where a release run
+    /// writes its `Show`: its `detailed()`, or, for an `Option` or a `Result`,
+    /// that of the value in a `Some` or the error in an `Err`. `None` if the
+    /// type offers no such text.
+    fn detailed_text(
+        &mut self,
+        value: TExpr,
+        ty: Ty,
+        span: Span,
+    ) -> Result<Option<TExpr>, CompileError> {
+        let ty = self.zonk(ty);
+        if self.is_detailed(ty) {
+            let fi = self.find_method(ty, "detailed").expect("a Detailed type");
+            return self.call_checked(fi, vec![value], span).map(Some);
+        }
+        let helper = match self.types.kind(ty).clone() {
+            TyKind::Adt(OPTION, args) if self.is_detailed(args[0]) => "detailed_some",
+            TyKind::Adt(RESULT, args)
+                if self.is_detailed(args[1])
+                    && self.find_method(args[0], "to_string").is_some() =>
+            {
+                "detailed_err"
+            }
+            _ => return Ok(None),
+        };
+        let fi = self.prelude_fn(helper).expect("the prelude's helpers");
+        self.call_checked(fi, vec![value], span).map(Some)
+    }
+
+    /// `debug_text` in a debug run, else `text`.
+    fn if_debug(&self, debug_text: TExpr, text: TExpr, span: Span) -> TExpr {
+        let ty = text.ty;
+        TExpr {
+            kind: TExprKind::If(
+                Box::new(TExpr {
+                    kind: TExprKind::DebugOutput,
+                    ty: Types::BOOL,
+                    span,
+                }),
+                Box::new(debug_text),
+                Some(Box::new(text)),
+            ),
+            ty,
+            span,
+        }
+    }
+
+    /// `log_info(t"... ${e} ...")` (or `log_debug`, `log_warn`,
+    /// `log_error`) where a hole is `Detailed`: the call, and in a debug run
+    /// the same call with `e.detailed()` in that hole instead (SPEC §12.12).
+    /// Each run evaluates each hole once, and the attributes keep their
+    /// names and the error's provenance. The program never holds the
+    /// detailed message: it goes from the literal to the host. `None` for
+    /// any other call, checked as usual.
+    fn log_detailed(
+        &mut self,
+        call: &Expr,
+        name: &str,
+        args: &[Expr],
+        span: Span,
+    ) -> Option<Result<TExpr, CompileError>> {
+        const LOGS: [&str; 4] = ["log_debug", "log_info", "log_warn", "log_error"];
+        if self.in_log_detail || !LOGS.contains(&name) || self.var_visible(name) {
+            return None;
+        }
+        let fi = self.find_fn(name)?;
+        if !self.g.sigs[fi].decl.prelude {
+            return None;
+        }
+        let [arg] = args else { return None };
+        let ExprKind::TemplateLit(pieces, holes) = &arg.kind else {
+            return None;
+        };
+        self.detailed_trait()?;
+        self.in_log_detail = true;
+        let r = self.log_detailed_call(call, name, arg, pieces, holes, span);
+        self.in_log_detail = false;
+        self.hole_origins = None;
+        Some(r)
+    }
+
+    fn log_detailed_call(
+        &mut self,
+        call: &Expr,
+        name: &str,
+        arg: &Expr,
+        pieces: &[String],
+        holes: &[Expr],
+        span: Span,
+    ) -> Result<TExpr, CompileError> {
+        let plain = self.expr(call)?;
+        let hole_tys: Vec<Ty> = match self.templates.last() {
+            Some(t) if t.span == arg.span => t.holes.iter().map(|(ty, _)| *ty).collect(),
+            _ => return Ok(plain),
+        };
+        let detailed: Vec<bool> = hole_tys.iter().map(|t| self.is_detailed(*t)).collect();
+        if !detailed.contains(&true) {
+            return Ok(plain);
+        }
+        let debug_holes = holes
+            .iter()
+            .zip(&detailed)
+            .map(|(h, &d)| match d {
+                true => Expr {
+                    kind: ExprKind::Method(Box::new(h.clone()), "detailed".into(), Vec::new()),
+                    span: h.span,
+                },
+                false => h.clone(),
+            })
+            .collect();
+        let debug_call = Expr {
+            kind: ExprKind::Call(
+                name.to_string(),
+                vec![Expr {
+                    kind: ExprKind::TemplateLit(pieces.to_vec(), debug_holes),
+                    span: arg.span,
+                }],
+            ),
+            span,
+        };
+        self.hole_origins = Some(holes.to_vec());
+        let debug = self.expr(&debug_call)?;
+        Ok(self.if_debug(debug, plain, span))
     }
 
     /// `[a, b, c]` of `items`, with the prelude's `List` (the one the first
@@ -6531,6 +6693,9 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 if let Some(r) = self.provenance_call(name, args, span) {
                     return r;
                 }
+                if let Some(r) = self.log_detailed(e, name, args, span) {
+                    return r;
+                }
                 if let Some(v) = self.find_var(name, span)? {
                     let callee = TExpr {
                         kind: TExprKind::Local(v.index),
@@ -7060,7 +7225,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             (Some(_), Some(fi)) => {
                 let mut out = Vec::new();
                 for l in &temps {
-                    out.push(self.call_checked(fi, vec![local(*l, t)], span)?);
+                    let shown = self.call_checked(fi, vec![local(*l, t)], span)?;
+                    // A debug run shows the sides' detailed text (SPEC §12.12).
+                    out.push(match self.detailed_text(local(*l, t), t, span)? {
+                        Some(detailed) => self.if_debug(detailed, shown, span),
+                        None => shown,
+                    });
                 }
                 out
             }

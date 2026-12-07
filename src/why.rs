@@ -513,7 +513,8 @@ fn children(e: &TExpr) -> Vec<&TExpr> {
         | K::Break
         | K::Continue
         | K::Hole(_)
-        | K::Cancelled(_) => Vec::new(),
+        | K::Cancelled(_)
+        | K::DebugOutput => Vec::new(),
         K::Num(_, xs)
         | K::StrOp(_, xs)
         | K::ArrayOp(_, xs, _)

@@ -905,6 +905,28 @@ trait Show {
   fn to_string(self) -> String
 }
 
+// A value's text with what `Show` leaves out, such as the input an error
+// was about (SPEC §12.12). A program calls `x.detailed()` where it wants it;
+// the runtime calls it only in a debug run, where it writes a value for a
+// person: the sides of a failed `assert_eq` and an error in a log line. A
+// release run writes `Show`'s text there. The program cannot tell which:
+// what it computes is the same in both.
+trait Detailed {
+  fn detailed(self) -> String
+}
+
+// What a failed `assert_eq` shows in a debug run for an `Option` or a
+// `Result` whose value is `Detailed`, the rest as `Show` writes it.
+fn detailed_some[T: Detailed](o: Option[T]) -> String = match o {
+  Some(x) => "Some(${x.detailed()})"
+  None => "None"
+}
+
+fn detailed_err[T: Show, E: Detailed](r: Result[T, E]) -> String = match r {
+  Ok(x) => "Ok(${x.to_string()})"
+  Err(e) => "Err(${e.detailed()})"
+}
+
 // Arithmetic on a struct or an enum: `a + b` is `a.add(b)`, `a - b` is
 // `a.sub(b)`, `a * b` is `a.mul(b)` and `-a` is `a.neg()` (`BigInt` and
 // `Decimal` below). Both sides have one type: there is no conversion. `/` and

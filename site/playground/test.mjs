@@ -127,6 +127,23 @@ assert.match(
 );
 console.log("ok  log lines are printed");
 
+// The playground is a debug run, as `ayu run` is: a log line and a failed
+// `assert_eq` show a `Detailed` value's detailed text (SPEC §12.12).
+const detailed =
+  'struct E derives Eq { message: String, found: String }\n' +
+  'impl Show for E { fn to_string(self) -> String = self.message }\n' +
+  'impl Detailed for E { fn detailed(self) -> String = "${self.message}: ${self.found}" }\n' +
+  'impl Hole[LogValue] for E { fn hole(self) -> LogValue = self.to_string().hole() }\n' +
+  'fn e() -> E = E { message: "expected an Int", found: "Ayu" }\n' +
+  'pub fn main() with Log {\n  log_error(t"failed: ${e()}")\n}\n' +
+  'test "e" {\n  assert_eq(e(), E { message: "m", found: "1" })\n}\n';
+const debugLog = await play(detailed);
+assert.equal(debugLog.status, "ok", debugLog.message);
+assert.match(debugLog.lines[0], /"msg":"failed: expected an Int: Ayu"/);
+const debugTest = await play(detailed, "test");
+assert.match(debugTest.lines[1], /left = expected an Int: Ayu, right = m: 1/);
+console.log("ok  the playground is a debug run");
+
 // The tour: every lesson with a Run button runs, and its tests pass.
 const tour = fileURLToPath(new URL("../src/tour/", import.meta.url));
 const lessons = readdirSync(tour).filter((name) => name.endsWith(".md")).sort();

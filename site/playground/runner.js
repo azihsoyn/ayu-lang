@@ -18,6 +18,8 @@
 // without an element to draw in (`app.tree` is its page, and
 // `app.dispatch(handler, value)` handles an event).
 //
+// It runs in debug mode, as `ayu run` and `ayu test` do (SPEC §12.12).
+//
 // A program with threads runs under the deterministic scheduler (threads.js):
 // `main` with schedule seed 1, so that it runs the same way every time, and
 // each test with the seeds 1 to `SCHEDULES`, as `ayu test --explore` does.
@@ -37,9 +39,9 @@ const NO_THREADS =
 async function call(wasm, entry, print, seed) {
   try {
     if (seed === undefined) {
-      await run(wasm, { entry, print, eprint: print });
+      await run(wasm, { entry, print, eprint: print, debug: true });
     } else {
-      await runScheduled(wasm, { entry, seed, print, eprint: print });
+      await runScheduled(wasm, { entry, seed, print, eprint: print, debug: true });
     }
     return { status: "ok" };
   } catch (e) {

@@ -74,6 +74,54 @@ pub enum Mode {
     Bench,
 }
 
+/// The stack the compiler runs on. Its stages walk the program's tree by
+/// recursion, as deep as the parser lets it nest (`parser::MAX_NESTING` and
+/// `MAX_HEIGHT`); a debug build's frames are many times a release build's,
+/// and the 2 MB of a spawned thread (a test's, say) or the main thread's
+/// 8 MB hold too few of them. Only what is used is ever mapped in.
+pub const COMPILER_STACK: usize = 256 << 20;
+
+thread_local! {
+    /// Whether this thread has [`COMPILER_STACK`]: started by [`on_compiler_stack`].
+    static ON_COMPILER_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` on a thread with [`COMPILER_STACK`], unless this is one already,
+/// and waits for it. Each entry point of the compiler goes through it, so
+/// that an embedder's thread, whatever its stack, compiles what the `ayu`
+/// command compiles. A panic in `f` is resumed here. Starting the thread
+/// takes tens of microseconds; on the web, which has no threads, `f` runs
+/// where it is called, on the stack the host gives it.
+pub fn on_compiler_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    if cfg!(target_family = "wasm") || ON_COMPILER_STACK.get() {
+        return f();
+    }
+    let name = std::thread::current().name().unwrap_or("ayu").to_string();
+    // The capabilities the program declares are kept per thread
+    // (`effects::declare`): they go to the compiler's thread and back.
+    let declared = effects::declared();
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .name(name)
+            .stack_size(COMPILER_STACK)
+            .spawn_scoped(scope, || {
+                ON_COMPILER_STACK.set(true);
+                effects::set_declared(declared);
+                let out = f();
+                (out, effects::declared())
+            })
+            .expect("starting the compiler's thread");
+        match thread.join() {
+            Ok((out, declared)) => {
+                effects::set_declared(declared);
+                out
+            }
+            // The panic was reported on its thread; go on with it here.
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
 /// Parses and type-checks source code, without its tests.
 pub fn check(src: &str) -> Result<typeck::TProgram, CompileError> {
     check_mode(src, Mode::Build)
@@ -83,6 +131,10 @@ pub fn check(src: &str) -> Result<typeck::TProgram, CompileError> {
 /// the standard packages, which are built into the compiler, and no others;
 /// see [`check_path`].
 pub fn check_mode(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileError> {
+    on_compiler_stack(|| check_text(src, mode))
+}
+
+fn check_text(src: &str, mode: Mode) -> Result<typeck::TProgram, CompileError> {
     let tokens = lexer::lex(src)?;
     let mut program = parser::parse(tokens, src)?;
     if program.imports.is_empty() {
@@ -102,8 +154,10 @@ pub fn check_path(
     mode: Mode,
     files: &mut Vec<std::path::PathBuf>,
 ) -> Result<typeck::TProgram, CompileError> {
-    let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
-    check_program(program, mode, files, versions)
+    on_compiler_stack(|| {
+        let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
+        check_program(program, mode, files, versions)
+    })
 }
 
 /// Type-checks the standard package `path` (`std/yaml`) as a program that
@@ -115,8 +169,10 @@ pub fn check_std(
     mode: Mode,
     files: &mut Vec<std::path::PathBuf>,
 ) -> Result<typeck::TProgram, CompileError> {
-    let program = package::load_text_into(&format!("import {path:?}\n"), files)?;
-    check_program(program, mode, files, Default::default())
+    on_compiler_stack(|| {
+        let program = package::load_text_into(&format!("import {path:?}\n"), files)?;
+        check_program(program, mode, files, Default::default())
+    })
 }
 
 /// [`check_path`], letting `before` change the typed program before the
@@ -126,10 +182,12 @@ pub fn check_path_with(
     path: &std::path::Path,
     mode: Mode,
     files: &mut Vec<std::path::PathBuf>,
-    before: impl FnOnce(&mut typeck::TProgram),
+    before: impl FnOnce(&mut typeck::TProgram) + Send,
 ) -> Result<typeck::TProgram, CompileError> {
-    let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
-    check_program_with(program, mode, files, versions, before)
+    on_compiler_stack(|| {
+        let (program, versions) = phase("load and parse", || package::load_versioned(path, files))?;
+        check_program_with(program, mode, files, versions, before)
+    })
 }
 
 /// Runs one phase of the compiler; with `AYU_TIMINGS` set, prints how long
@@ -497,6 +555,13 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
             ExprKind::Ctor(n, _) | ExprKind::StructLit(n, _) => {
                 names.insert(n.clone());
             }
+            // `Cons(a, Cons(b, Nil))`.
+            ExprKind::List(items) => {
+                names.insert("Nil".to_string());
+                if !items.is_empty() {
+                    names.insert("Cons".to_string());
+                }
+            }
             ExprKind::Method(_, m, _) => {
                 for prefix in ["list", "string", "float", "int", "char"] {
                     names.insert(format!("{prefix}_{m}"));
@@ -576,17 +641,17 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
 
 /// Compiles source code into a WebAssembly binary module.
 pub fn compile(src: &str) -> Result<Vec<u8>, CompileError> {
-    Ok(generate(&check(src)?))
+    on_compiler_stack(|| Ok(generate(&check(src)?)))
 }
 
 /// Compiles source code together with its `test` blocks.
 pub fn compile_tests(src: &str) -> Result<Vec<u8>, CompileError> {
-    Ok(generate_tests(&check_mode(src, Mode::Test)?))
+    on_compiler_stack(|| Ok(generate_tests(&check_mode(src, Mode::Test)?)))
 }
 
 /// Compiles source code together with its `bench` blocks.
 pub fn compile_benches(src: &str) -> Result<Vec<u8>, CompileError> {
-    Ok(generate_benches(&check_mode(src, Mode::Bench)?))
+    on_compiler_stack(|| Ok(generate_benches(&check_mode(src, Mode::Bench)?)))
 }
 
 /// Generates a module for `ayu bench`: without trace points, which would
@@ -619,7 +684,7 @@ pub fn generate(typed: &typeck::TProgram) -> Vec<u8> {
 
 /// Emits the WebAssembly module for a checked program.
 pub fn generate_with(typed: &typeck::TProgram, options: codegen::Options) -> Vec<u8> {
-    let wasm = phase("codegen", || codegen::generate(typed, options));
+    let wasm = on_compiler_stack(|| phase("codegen", || codegen::generate(typed, options)));
     debug_assert!(
         wasmparser::validate(&wasm).is_ok(),
         "generated module failed validation"

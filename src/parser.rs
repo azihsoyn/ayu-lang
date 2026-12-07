@@ -31,8 +31,9 @@ pub const PRIVATE_ATTR: &str = " private";
 pub const MAX_NESTING: usize = 128;
 
 /// How deep one expression's tree may grow where the source does not nest:
-/// each binary operator, call or field after a value, `|>`, list element and
-/// `else if` of a chain is a level of the tree (SPEC §3).
+/// each binary operator, call or field after a value, `|>` and
+/// `else if` of a chain is a level of the tree (SPEC §3). A list literal is
+/// one level, however many elements it has.
 pub const MAX_HEIGHT: usize = 256;
 
 /// The error past [`MAX_NESTING`].
@@ -50,7 +51,7 @@ fn too_tall(span: Span) -> CompileError {
     CompileError::new(
         span,
         format!(
-            "expression nested too deeply: more than {MAX_HEIGHT} levels, counting each operator, call, list element and `else if` of a chain as one; split it into named parts"
+            "expression nested too deeply: more than {MAX_HEIGHT} levels, counting each operator, call and `else if` of a chain as one; split it into named parts"
         ),
     )
 }
@@ -74,6 +75,7 @@ fn height(e: &Expr) -> usize {
         | ExprKind::Continue
         | ExprKind::Str(_) => 0,
         ExprKind::Ctor(_, args)
+        | ExprKind::List(args)
         | ExprKind::Call(_, args)
         | ExprKind::Spawn(_, args)
         | ExprKind::Template(args)
@@ -2159,34 +2161,21 @@ impl Parser<'_> {
                 }
             }
             Tok::LBrace => ExprKind::Block(self.block()?),
-            // `[a, b, c]` is `Cons(a, Cons(b, Cons(c, Nil)))`.
+            // `[a, b, c]`: one level above the tallest element, however
+            // many there are.
             Tok::LBracket => {
                 self.bump();
                 let saved = std::mem::replace(&mut self.no_struct, false);
                 let mut items = Vec::new();
-                // The list is `Cons(a, rest)`: each element is a level, below
-                // which the tallest of them stands at most.
-                let mut tallest = 0;
                 while self.peek() != &Tok::RBracket {
-                    let at = self.span();
-                    let item = self.expr()?;
-                    tallest = tallest.max(height(&item));
-                    if tallest + items.len() + 1 > MAX_HEIGHT {
-                        return Err(too_tall(at));
-                    }
-                    items.push(item);
+                    items.push(self.expr()?);
                     if !self.eat(&Tok::Comma) {
                         break;
                     }
                 }
                 self.no_struct = saved;
                 self.expect(Tok::RBracket, "']'")?;
-                let mut list = ExprKind::Ctor("Nil".into(), Vec::new());
-                for item in items.into_iter().rev() {
-                    let rest = Expr { kind: list, span };
-                    list = ExprKind::Ctor("Cons".into(), vec![item, rest]);
-                }
-                list
+                ExprKind::List(items)
             }
             Tok::School => {
                 self.bump();

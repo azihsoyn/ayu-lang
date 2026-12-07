@@ -999,6 +999,22 @@ pub enum TExprKind {
         tag: Option<i32>,
         fields: Vec<TExpr>,
     },
+    /// A list, `Cons(a, Cons(b, ... Nil))`, built without nesting: from
+    /// `Nil` (tag `nil`), each element is put in a new `Cons` (tag `cons`) in
+    /// front of the list so far, the last first. `items` are in the order
+    /// they are evaluated: without `stack`, the elements last first, each
+    /// evaluated as its cell is made; with it, the elements first to last,
+    /// all evaluated first, onto Wasm's stack, and taken off it into local
+    /// `stack` cell by cell. Locals: the new cell (`tmp`) and the list so
+    /// far (`list`).
+    List {
+        items: Vec<TExpr>,
+        cons: i32,
+        nil: i32,
+        tmp: u32,
+        list: u32,
+        stack: Option<u32>,
+    },
     /// Loads the field at byte `offset` of the object `obj` points to.
     Load {
         obj: Box<TExpr>,
@@ -1480,6 +1496,29 @@ fn is_tuple(name: &str) -> bool {
 /// program has its own of the same name: `prelude:List` is `List`.
 pub(crate) fn prelude_name(name: &str) -> &str {
     name.strip_prefix(crate::PRELUDE_PREFIX).unwrap_or(name)
+}
+
+/// The most parts of a string template added up in one chain of `+`; a
+/// longer template adds its chains up in a local.
+const TEMPLATE_CHAIN: usize = 64;
+
+/// Whether `e` is a literal, or a constructor, tuple, struct or list of
+/// literals: evaluating it does nothing but make its value, so it can be
+/// evaluated in any order. Its depth is the source's, which the parser
+/// keeps within `parser::MAX_NESTING`.
+fn constant(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Char(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Unit
+        | ExprKind::Str(_) => true,
+        ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        ExprKind::Ctor(_, args) | ExprKind::List(args) => args.iter().all(constant),
+        ExprKind::StructLit(_, fields) => fields.iter().all(|(_, v, _)| constant(v)),
+        _ => false,
+    }
 }
 
 /// Looks up a global name used in package `pkg` (empty for the main package).
@@ -2923,6 +2962,7 @@ pub fn for_each_child(e: &mut TExpr, f: &mut dyn FnMut(&mut TExpr)) {
         TExprKind::Call(_, xs)
         | TExprKind::Bench(_, xs)
         | TExprKind::Alloc { fields: xs, .. }
+        | TExprKind::List { items: xs, .. }
         | TExprKind::StrOp(_, xs)
         | TExprKind::ArrayOp(_, xs, _)
         | TExprKind::Num(_, xs) => xs.iter_mut().for_each(f),
@@ -3046,6 +3086,7 @@ pub fn for_each_child_ref<'a>(e: &'a TExpr, f: &mut dyn FnMut(&'a TExpr)) {
         TExprKind::Call(_, xs)
         | TExprKind::Bench(_, xs)
         | TExprKind::Alloc { fields: xs, .. }
+        | TExprKind::List { items: xs, .. }
         | TExprKind::StrOp(_, xs)
         | TExprKind::ArrayOp(_, xs, _)
         | TExprKind::Num(_, xs) => xs.iter().for_each(f),
@@ -5615,29 +5656,137 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         };
         let (cons, nil) = (tag("Cons"), tag("Nil"));
         let ty = self.types.intern(TyKind::Adt(list, vec![elem]));
+        // A literal can be built in any order; anything else is evaluated
+        // in order, unless all the rest are variables, which nothing changes.
+        let ordered = items.iter().any(|e| {
+            !matches!(
+                e.kind,
+                TExprKind::Int(_)
+                    | TExprKind::Float(_)
+                    | TExprKind::Char(_)
+                    | TExprKind::Bool(_)
+                    | TExprKind::Unit
+                    | TExprKind::Str(_)
+                    | TExprKind::Local(_)
+            )
+        });
+        self.build_list(ty, elem, (cons, nil), items, ordered, span)
+    }
+
+    /// `[a, b, c]`: the list of `items` built without nesting
+    /// ([`TExprKind::List`]), so that nothing after the type checker walks a
+    /// chain as long as the list. It is built from its end: when the items
+    /// must be evaluated in `order`, first to last, they are all evaluated
+    /// first; otherwise each as its cell is made.
+    fn build_list(
+        &mut self,
+        ty: Ty,
+        elem: Ty,
+        (cons, nil): (i32, i32),
+        mut items: Vec<TExpr>,
+        order: bool,
+        span: Span,
+    ) -> TExpr {
         let tmp = self.new_local(ty, None, span);
-        let mut out = TExpr {
-            kind: TExprKind::Alloc {
-                tmp,
-                tag: Some(nil),
-                fields: Vec::new(),
-            },
-            ty,
-            span,
-        };
-        for item in items.into_iter().rev() {
-            let tmp = self.new_local(ty, None, span);
-            out = TExpr {
+        if items.is_empty() {
+            return TExpr {
                 kind: TExprKind::Alloc {
                     tmp,
-                    tag: Some(cons),
-                    fields: vec![item, out],
+                    tag: Some(nil),
+                    fields: Vec::new(),
                 },
                 ty,
                 span,
             };
         }
-        out
+        let list = self.new_local(ty, None, span);
+        let stack = if order {
+            Some(self.new_local(elem, None, span))
+        } else {
+            items.reverse();
+            None
+        };
+        TExpr {
+            kind: TExprKind::List {
+                items,
+                cons,
+                nil,
+                tmp,
+                list,
+                stack,
+            },
+            ty,
+            span,
+        }
+    }
+
+    /// A list literal, `[a, b, c]`: `Cons(a, Cons(b, Cons(c, Nil)))` with
+    /// the `Cons` and `Nil` that name there (the program's own, if it has
+    /// them), built by [`Self::build_list`].
+    fn list_literal(&mut self, items: &[Expr], span: Span) -> Result<TExpr, CompileError> {
+        // The prelude's `Cons` is renamed where the program has its own
+        // (`add_prelude`).
+        let renamed = format!("{}Cons", crate::PRELUDE_PREFIX);
+        let name = if self.decl.prelude && self.g.ctors.contains_key(&renamed) {
+            renamed.as_str()
+        } else {
+            "Cons"
+        };
+        // Where the program's `Cons` is not a constructor, the prelude's.
+        let found =
+            find(&self.g.ctors, &self.decl.package, name).or_else(|| self.g.ctors.get(&renamed));
+        let Some(&(adt, cons)) = found else {
+            return self.err(span, "unknown constructor 'Cons'".to_string());
+        };
+        let AdtKind::Enum { variants } = &self.g.adts[adt].kind else {
+            unreachable!("a constructor is an enum's")
+        };
+        let nil = variants
+            .iter()
+            .position(|v| prelude_name(&v.name) == "Nil" && v.fields.is_empty());
+        let shape = (
+            variants[cons].fields.len(),
+            variants[cons].fields.get(1).copied(),
+        );
+        let Some(nil) = nil else {
+            return self.err(
+                span,
+                "a list literal needs a constructor 'Nil' beside 'Cons'".to_string(),
+            );
+        };
+        self.check_ctor_visible(adt, name, span)?;
+        let (targs, ty) = self.instantiate_adt(adt);
+        let (2, Some(rest)) = shape else {
+            return self.err(
+                span,
+                "a list literal needs 'Cons' to take an element and the rest of the list"
+                    .to_string(),
+            );
+        };
+        let rest = self.types.subst(rest, &targs);
+        if !self.unify(rest, ty) {
+            return self.err(
+                span,
+                "a list literal needs 'Cons' to take an element and the rest of the list"
+                    .to_string(),
+            );
+        }
+        let AdtKind::Enum { variants } = &self.g.adts[adt].kind else {
+            unreachable!("a constructor is an enum's")
+        };
+        let elem = self.types.subst(variants[cons].fields[0], &targs);
+        // A literal, or a constructor of literals, can be built in any
+        // order; anything else is kept in order, unless all the rest are
+        // variables, which nothing changes.
+        let ordered = items
+            .iter()
+            .any(|e| !constant(e) && !matches!(e.kind, ExprKind::Var(_)));
+        let mut out = Vec::with_capacity(items.len());
+        for item in items {
+            let mut checked = self.args("Cons", &[elem], std::slice::from_ref(item), item.span)?;
+            out.push(checked.pop().expect("one argument"));
+        }
+        Ok(self.build_list(ty, elem, (cons as i32, nil as i32), out, ordered, span))
     }
 
     /// Decides each template literal's type, now that the body is checked:
@@ -6365,23 +6514,52 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ExprKind::Char(c) => (TExprKind::Char(*c), Types::CHAR),
             ExprKind::Bool(b) => (TExprKind::Bool(*b), Types::BOOL),
             ExprKind::Str(s) => (TExprKind::Str(s.clone()), Types::STRING),
+            // `"a ${x} b"` is `"a " + x.show() + " b"`: a chain of `+`, as
+            // deep as its parts are many. A long one is cut into chains of
+            // at most `TEMPLATE_CHAIN` parts, each added to a local in turn.
             ExprKind::Template(parts) => {
+                let acc = (parts.len() > TEMPLATE_CHAIN)
+                    .then(|| self.new_local(Types::STRING, None, span));
+                let local = |i| TExpr {
+                    kind: TExprKind::Local(i),
+                    ty: Types::STRING,
+                    span,
+                };
+                let mut stmts = Vec::new();
                 let mut out: Option<TExpr> = None;
-                for p in parts {
+                for (i, p) in parts.iter().enumerate() {
                     let part = self.expr(p)?;
                     let part = self.stringify(part, p.span)?;
+                    if let Some(acc) = acc
+                        && i > 0
+                        && i % TEMPLATE_CHAIN == 0
+                    {
+                        let chain = out.take().expect("a part");
+                        stmts.push(TExpr {
+                            kind: TExprKind::SetLocal(acc, Box::new(chain)),
+                            ty: Types::UNIT,
+                            span,
+                        });
+                        out = Some(local(acc));
+                    }
                     out = Some(match out {
                         None => part,
-                        Some(acc) => TExpr {
-                            kind: TExprKind::Binary(BinOp::Add, Box::new(acc), Box::new(part)),
+                        Some(chain) => TExpr {
+                            kind: TExprKind::Binary(BinOp::Add, Box::new(chain), Box::new(part)),
                             ty: Types::STRING,
                             span,
                         },
                     });
                 }
-                match out {
-                    Some(e) => (e.kind, Types::STRING),
-                    None => (TExprKind::Str(String::new()), Types::STRING),
+                let out = out.unwrap_or(TExpr {
+                    kind: TExprKind::Str(String::new()),
+                    ty: Types::STRING,
+                    span,
+                });
+                if stmts.is_empty() {
+                    (out.kind, Types::STRING)
+                } else {
+                    (TExprKind::Block(stmts, Some(Box::new(out))), Types::STRING)
                 }
             }
             ExprKind::TemplateLit(pieces, holes) => return self.template_lit(pieces, holes, span),
@@ -6863,6 +7041,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     ty,
                 )
             }
+            ExprKind::List(items) => return self.list_literal(items, span),
             ExprKind::StructLit(name, inits) => {
                 let adt = match find(&self.g.type_names, &self.decl.package, name) {
                     Some(&i) if matches!(self.g.adts[i].kind, AdtKind::Struct { .. }) => i,

@@ -236,6 +236,12 @@ fn expr_refs(e: parser.Expr, acc: Map[String, Bool]) -> Map[String, Bool] {
     parser.ECall(n, _) => add(acc, n),
     parser.ESpawn(n, _) => add(acc, n),
     parser.ECtor(n, _) => add(acc, n),
+    // `Cons(a, Cons(b, Nil))`.
+    parser.EList(items) => if items.len() == 0 {
+      add(acc, "Nil")
+    } else {
+      add(add(acc, "Nil"), "Cons")
+    },
     parser.EStruct(n, _) => add(acc, n),
     parser.EMethod(_, m, _) => add_all(acc, ["list", "string", "float", "int", "char"].map(fn(p: String) -> String { "${p}_${m}" })),
     parser.EBinary(op, _, _) => if op == "==" || op == "!=" {
@@ -262,6 +268,7 @@ fn expr_refs(e: parser.Expr, acc: Map[String, Bool]) -> Map[String, Bool] {
 // The expressions directly inside `e`.
 fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.ECtor(_, args) => args,
+  parser.EList(items) => items,
   parser.ECall(_, args) => args,
   parser.ESpawn(_, args) => args,
   parser.ETemplate(parts) => parts,
@@ -455,6 +462,7 @@ fn rename_expr(e: parser.Expr, to: Map[String, String]) -> parser.Expr {
   let block = fn(b: parser.Block) -> parser.Block { rename_block(b, to) }
   let kind = match e.kind {
     parser.ECtor(n, args) => parser.ECtor(rename(n, to), args.map(x)),
+    parser.EList(items) => parser.EList(items.map(x)),
     parser.EStruct(n, fields) => parser.EStruct(
       rename(n, to),
       fields.map(fn(f: parser.FieldInit) -> parser.FieldInit {

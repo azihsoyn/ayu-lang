@@ -114,8 +114,11 @@ down even when it is convenient.
   leading `||` or `&&` is an open question, §15.)
 - **Nesting.** Brackets, blocks, types, patterns and prefix operators nest at most 128
   levels deep, and one expression is at most 256 levels deep, counting each binary
-  operator, call or field after a value, `|>`, list element and `else if` of a chain as
-  a level. Past either, the program is a compile error (`nested too deeply`), not a
+  operator, call or field after a value, `|>` and `else if` of a chain as a level. A
+  list literal is one level however many elements it has: `[1, 2, ..., 10000]` is no
+  deeper than `[1]`, though an element nested deeply still counts. The same holds for
+  the arguments of a call, the fields of a struct literal and the holes of a string
+  template. Past either, the program is a compile error (`nested too deeply`), not a
   compiler that runs out of stack.
 - Identifiers: `snake_case` for values and functions, `UpperCamel` for types, traits and
   constructors. The compiler enforces this, so a name always shows its namespace.

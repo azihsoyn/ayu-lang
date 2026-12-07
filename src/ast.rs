@@ -433,6 +433,10 @@ pub enum ExprKind {
     Var(String),
     /// `Name` or `Name(args)`: an enum constructor.
     Ctor(String, Vec<Expr>),
+    /// `[a, b, c]`: a list literal, `Cons(a, Cons(b, Cons(c, Nil)))` with
+    /// the elements side by side, so that a long one is no deeper than a
+    /// short one.
+    List(Vec<Expr>),
     /// `Name { field: value, ... }`
     StructLit(String, Vec<(String, Expr, Span)>),
     Field(Box<Expr>, String),
@@ -571,6 +575,7 @@ impl Expr {
             | ExprKind::Str(_)
             | ExprKind::Return(None) => {}
             ExprKind::Ctor(_, args)
+            | ExprKind::List(args)
             | ExprKind::Call(_, args)
             | ExprKind::Spawn(_, args)
             | ExprKind::Template(args)

@@ -168,6 +168,7 @@ fn dump_expr(e: Expr) -> String {
     EUnit => "(unit${a})",
     EVar(x) => "(var${a} ${x})",
     ECtor(n, args) => "(ctor${a} ${n} ${dump_exprs(args)})",
+    EList(items) => "(list${a} ${dump_exprs(items)})",
     EStruct(n, fields) => {
       let shown = list(fields, fn(f: FieldInit) -> String { "(${f.name}${at(f.span)} ${dump_expr(f.value)})" })
       "(struct${a} ${n} ${shown})"

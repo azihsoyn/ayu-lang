@@ -298,8 +298,11 @@ pub enum ExprKind {
   EBool(Bool)
   EUnit
   EVar(String)
-  // `Name` or `Name(args)`; also tuples and `[a, b]` (`Cons(a, ...)`).
+  // `Name` or `Name(args)`; also tuples.
   ECtor(String, List[Expr])
+  // `[a, b, c]`: `Cons(a, Cons(b, Cons(c, Nil)))` with the elements side by
+  // side, so that a long one is no deeper than a short one.
+  EList(List[Expr])
   // `Name { field: value, ... }`
   EStruct(String, List[FieldInit])
   EField(Expr, String)

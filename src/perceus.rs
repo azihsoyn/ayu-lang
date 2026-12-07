@@ -754,6 +754,7 @@ impl Pass<'_> {
             // array: moved there at its last use, they update it in place.
             TExprKind::ArrayOp(_, xs, _)
             | TExprKind::Alloc { fields: xs, .. }
+            | TExprKind::List { items: xs, .. }
             | TExprKind::StrOp(_, xs)
             | TExprKind::Num(_, xs)
             | TExprKind::Bench(_, xs)

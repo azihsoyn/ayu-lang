@@ -341,6 +341,15 @@ const MOST: usize = 64;
 
 /// The elements of a list written out in the program.
 fn list(e: &TExpr) -> Option<Vec<&TExpr>> {
+    // A literal is one node; its `items` are in the order they are
+    // evaluated, which is last first unless they go through Wasm's stack.
+    if let TExprKind::List { items, stack, .. } = &e.kind {
+        let mut items: Vec<&TExpr> = items.iter().collect();
+        if stack.is_none() {
+            items.reverse();
+        }
+        return Some(items);
+    }
     let mut items = Vec::new();
     let mut at = e;
     loop {

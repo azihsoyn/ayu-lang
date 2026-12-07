@@ -209,6 +209,17 @@ pub enum Builtin {
     /// log line, which the host writes out with the time and the trace's
     /// ids (prelude only: programs call `log_info(t"...")` and the others).
     LogWrite,
+    // The program's control of its trace (SPEC §12.7, "Turning tracing on
+    // and off"), under `Log`; prelude only, beneath `set_tracing`,
+    // `set_trace_sampling` and `tracing`.
+    /// `trace_enable(on)`: turns tracing on or off for every thread of the run.
+    TraceEnable,
+    /// `trace_sample(ratio)`: the share of traces kept, 0 to 1.
+    TraceSample,
+    /// `trace_flags()`: 1 if tracing is on, plus 2 if the run exports spans.
+    TraceFlags,
+    /// `trace_ratio()`: the share of traces kept.
+    TraceRatio,
 }
 
 /// The most bytes of an error message from the host.
@@ -218,7 +229,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 49] = [
+    pub const ALL: [Builtin; 53] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -268,6 +279,10 @@ impl Builtin {
         Builtin::DbClose,
         Builtin::DbTake,
         Builtin::LogWrite,
+        Builtin::TraceEnable,
+        Builtin::TraceSample,
+        Builtin::TraceFlags,
+        Builtin::TraceRatio,
     ];
 
     /// The name of the Wasm import.
@@ -320,6 +335,10 @@ impl Builtin {
             Builtin::FsExists => "exists",
             Builtin::FsList => "list",
             Builtin::LogWrite => "write",
+            Builtin::TraceEnable => "trace_enable",
+            Builtin::TraceSample => "trace_sample",
+            Builtin::TraceFlags => "trace_flags",
+            Builtin::TraceRatio => "trace_ratio",
         }
     }
 
@@ -479,6 +498,9 @@ impl Builtin {
             | Builtin::DbClose
             | Builtin::DbTake => vec![Types::INT],
             Builtin::LogWrite => vec![Types::INT, Types::STRING, Types::STRING, Types::STRING],
+            Builtin::TraceEnable => vec![Types::BOOL],
+            Builtin::TraceSample => vec![Types::FLOAT],
+            Builtin::TraceFlags | Builtin::TraceRatio => Vec::new(),
         }
     }
 
@@ -526,7 +548,9 @@ impl Builtin {
             | Builtin::DbCommit
             | Builtin::DbRollback
             | Builtin::DbClose => Types::INT,
-            Builtin::LogWrite => Types::UNIT,
+            Builtin::LogWrite | Builtin::TraceEnable | Builtin::TraceSample => Types::UNIT,
+            Builtin::TraceFlags => Types::INT,
+            Builtin::TraceRatio => Types::FLOAT,
         }
     }
 
@@ -565,7 +589,11 @@ impl Builtin {
             | Builtin::DbRollback
             | Builtin::DbClose
             | Builtin::DbTake => Effect::Db,
-            Builtin::LogWrite => Effect::Log,
+            Builtin::LogWrite
+            | Builtin::TraceEnable
+            | Builtin::TraceSample
+            | Builtin::TraceFlags
+            | Builtin::TraceRatio => Effect::Log,
             _ => Effect::Net,
         }
     }
@@ -6757,6 +6785,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         return self.err(
                             span,
                             "'log_write' is the prelude's; log with log_info(t\"...\") (or log_debug, log_warn, log_error)",
+                        );
+                    }
+                    if b.effect() == Effect::Log && b != Builtin::LogWrite && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            format!(
+                                "'{}' is the prelude's; call set_tracing, set_trace_sampling or tracing",
+                                b.source_name()
+                            ),
                         );
                     }
                     let args = self.args(name, &b.params(), args, span)?;

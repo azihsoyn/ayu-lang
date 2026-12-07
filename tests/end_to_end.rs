@@ -12634,3 +12634,223 @@ fn eprint_writes_standard_error_in_order() {
     let err = compile_err("pub fn main() { eprint(\"x\") }");
     assert!(err.contains("needs the capability Stdio"), "{err}");
 }
+
+// ------------------------------------------- turning tracing on and off
+
+/// The names of the spans, and for each the index of its parent.
+fn shape(spans: &[Span]) -> Vec<(String, Option<usize>, u32)> {
+    spans
+        .iter()
+        .map(|s| (s.name.clone(), s.parent, s.tid))
+        .collect()
+}
+
+#[test]
+fn tracing_turned_off_keeps_no_spans_and_on_starts_a_new_trace() {
+    let src = "
+fn leaf(n: Int) -> Int = n + 1
+fn before() -> Int = leaf(1)
+fn during() -> Int = leaf(2)
+fn after() -> Int = leaf(3)
+pub fn main() -> Int with Log {
+  let a = before()
+  set_tracing(false)
+  let b = during()
+  set_tracing(true)
+  a + b + after()
+}";
+    let spans = traced(src, "main", &[]);
+    let names: Vec<&str> = spans.iter().map(|s| s.name.as_str()).collect();
+    // Nothing of `during`; `main` and the call that turned tracing off end
+    // when it is turned off, and `after` starts a trace of its own.
+    assert_eq!(
+        names,
+        ["main", "before", "leaf", "set_tracing", "after", "leaf"],
+        "{spans:#?}"
+    );
+    let off = spans[3].end;
+    assert_eq!(spans[0].end, off, "{spans:#?}");
+    assert!(spans.iter().all(|s| s.error.is_none()), "{spans:#?}");
+    assert_eq!(spans[4].parent, None);
+    assert!(spans[4].start >= off);
+    // Its own trace id, and the one before keeps the run's.
+    let otlp = ayu::trace::otlp_json(&spans, "svc", "main.ayu", 0, 7);
+    let ids: Vec<&str> = otlp
+        .split("\"traceId\":\"")
+        .skip(1)
+        .map(|s| &s[..32])
+        .collect();
+    assert_eq!(ids.len(), 6);
+    assert!(ids[..4].iter().all(|i| *i == ids[0]), "{ids:?}");
+    assert!(ids[4] == ids[5] && ids[4] != ids[0], "{ids:?}");
+    assert_eq!(ids[0], ayu::trace::trace_id(7));
+    // The program computes the same either way.
+    assert_eq!(call(src, "main", &[]), Some(9));
+}
+
+#[test]
+fn tracing_reports_what_the_program_set() {
+    let src = r#"
+pub fn main() with Log, Stdio {
+  let t = tracing()
+  print("${t.on} ${t.ratio} ${t.exporting}")
+  set_tracing(false)
+  print("${tracing().on}")
+  set_tracing(true)
+  print("${set_trace_sampling(ratio: 0.25).is_ok()} ${tracing().ratio}")
+  match set_trace_sampling(ratio: 1.5) {
+    Ok(_) => print("ok")
+    Err(e) => print(e)
+  }
+}"#;
+    let options = RunOptions {
+        trace: true,
+        ..RunOptions::default()
+    };
+    let (_, host) = run_with(&wasm(src), "main", &[], options).unwrap();
+    let out: Vec<String> = host.output.iter().map(|v| v.to_string()).collect();
+    assert_eq!(
+        out,
+        [
+            "true 1.0 true",
+            "false",
+            "true 0.25",
+            "a sampling ratio is from 0 to 1, not 1.5"
+        ]
+    );
+    // A run that exports nothing says so, and setting changes nothing.
+    let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
+    assert_eq!(out[0], "false 1.0 false");
+    assert_eq!(out[1], "false");
+}
+
+#[test]
+fn sampling_keeps_whole_traces_and_decides_the_same_each_run() {
+    let src = |ratio: &str| {
+        format!(
+            "
+fn leaf(n: Int) -> Int = n
+fn unit(i: Int) -> Int = leaf(i) + leaf(i)
+pub fn main() -> Int with Log {{
+  let _ = set_trace_sampling(ratio: {ratio})
+  // Ends `main`, so that each call of `unit` starts a trace.
+  set_tracing(false)
+  set_tracing(true)
+  var i = 0
+  var s = 0
+  while i < 400 {{
+    s = s + unit(i)
+    i = i + 1
+  }}
+  s
+}}"
+        )
+    };
+    let kept = |ratio: &str| -> Vec<(String, Option<usize>, u32)> {
+        let spans = traced(&src(ratio), "main", &[]);
+        let start = spans
+            .iter()
+            .position(|s| s.name == "unit")
+            .unwrap_or(spans.len());
+        shape(&spans[start..])
+    };
+    let units = |s: &[(String, Option<usize>, u32)]| s.iter().filter(|x| x.0 == "unit").count();
+    assert_eq!(units(&kept("1.0")), 400);
+    assert_eq!(units(&kept("0.0")), 0);
+    let quarter = kept("0.25");
+    let n = units(&quarter);
+    assert!((60..=140).contains(&n), "{n} of 400 kept");
+    // Whole traces: each kept `unit` has both its `leaf`s.
+    assert_eq!(quarter.len(), 3 * n);
+    // The decision depends on where the trace starts in the run (its
+    // thread and its number there), so another run keeps the same ones.
+    assert_eq!(kept("0.25"), quarter);
+}
+
+#[test]
+fn turning_tracing_off_in_a_task_turns_it_off_in_every_thread() {
+    let src = "
+fn leaf(n: Int) -> Int = n + 1
+fn off() with Log = set_tracing(false)
+fn on() with Log = set_tracing(true)
+pub fn main() -> Int with Log, Spawn {
+  let a = leaf(1)
+  let _ = (spawn off()).join()
+  let b = leaf(2)
+  let c = (spawn leaf(3)).join().unwrap_or(0)
+  let _ = (spawn on()).join()
+  a + b + c + leaf(4)
+}";
+    let spans = traced(src, "main", &[]);
+    let main: Vec<&str> = spans
+        .iter()
+        .filter(|s| s.tid == 0)
+        .map(|s| s.name.as_str())
+        .collect();
+    // `leaf(2)` and the task of `leaf(3)` ran while it was off; `leaf(4)`
+    // after a task turned it on again, as a trace of its own.
+    assert_eq!(main, ["main", "leaf", "leaf"], "{spans:#?}");
+    let tasks: Vec<&str> = spans
+        .iter()
+        .filter(|s| s.tid != 0)
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(tasks, ["off", "set_tracing"], "{spans:#?}");
+    let last = spans.iter().rposition(|s| s.tid == 0).unwrap();
+    assert_eq!(spans[last].parent, None);
+    // `main` ended when the task turned tracing off.
+    let set = spans.iter().find(|s| s.name == "set_tracing").unwrap();
+    assert_eq!(spans[0].end, set.end);
+    assert!(spans.iter().all(|s| s.error.is_none()), "{spans:#?}");
+}
+
+#[test]
+fn a_replay_turns_tracing_off_where_the_recorded_run_did() {
+    let dir = std::env::temp_dir().join(format!("ayu-trace-toggle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let program = dir.join("main.ayu");
+    std::fs::write(
+        &program,
+        r#"
+fn before() -> Int = 1
+fn during() -> Int = 2
+pub fn main() with Log, Stdio {
+  print("${before()}")
+  set_tracing(false)
+  print("${during()} ${tracing().exporting}")
+}
+"#,
+    )
+    .unwrap();
+    let (program, rec) = (program.to_str().unwrap(), dir.join("run.ayurec"));
+    let rec = rec.to_str().unwrap();
+    let (ok, recorded, err) = ayu_cli(&["run", program, &format!("--record={rec}")]);
+    assert!(ok, "{err}");
+    // Recorded without exporting: `tracing()` answers what it answered then.
+    assert_eq!(recorded, "1\n2 false\n");
+    let trace = dir.join("t.json");
+    let (ok, replayed, err) = ayu_cli(&["replay", rec, &format!("--trace={}", trace.display())]);
+    assert!(ok, "{err}");
+    assert_eq!(replayed, recorded);
+    let json = std::fs::read_to_string(&trace).unwrap();
+    assert!(
+        json.contains("\"name\":\"before\"") && json.contains("\"name\":\"set_tracing\""),
+        "{json}"
+    );
+    assert!(!json.contains("\"name\":\"during\""), "{json}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_a_function_with_log_can_turn_tracing_off() {
+    let err = compile_err("pub fn main() { set_tracing(false) }");
+    assert!(err.contains("needs the capability Log"), "{err}");
+    let err = compile_err("pub fn main() -> Bool = tracing().on");
+    assert!(err.contains("needs the capability Log"), "{err}");
+    let err = compile_err("pub fn main() with Log { trace_enable(false) }");
+    assert!(
+        err.contains("'trace_enable' is the prelude's; call set_tracing"),
+        "{err}"
+    );
+}

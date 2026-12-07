@@ -60,6 +60,27 @@ results        2.4 ms     1.3 ms    16.3 ms     1.2 ms    13.2x
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
 leaves them out unless it traces; `ayu build` keeps them, and `--trace` measures that.
 
+### Tracing turned off by the program
+
+A program can turn its tracing off and on while it runs (`set_tracing`, SPEC §12.7). Off,
+each trace point stays in and armed, and reads a word of memory and branches past the call
+to the host. A loop of calls of `fn tiny(n: Int) -> Int = n + 1`, each call one span, in
+nanoseconds per call (the best of 5 rounds of 20 million calls, 200,000 when spans are
+kept; release builds on an arm64 laptop, the mean of three runs, which agreed within
+0.1 ns, and within 2 ns when spans are kept):
+
+| how it runs | ns per call |
+| --- | --- |
+| no trace points (`ayu run`, not tracing) | 0.70 |
+| trace points, the host not tracing (`ayu build --exe`, no OTLP endpoint) | 1.70 |
+| trace points, the host tracing, the program turned it off | 1.75 |
+| trace points, spans kept (`ayu run --trace`) | 42.8 |
+
+Before the switch existed, the second row was 1.73 and the last 41.7 (on the same machine,
+in turn): turned off costs a load and a branch more than a host that does not trace
+(0.05 ns a call). A kept span costs about 1 ns more (two atomic loads in the host), within
+the 2 ns its runs spread over.
+
 ## Other languages
 
 [other/](other) has the same programs in Go ([other/go](other/go)) and MoonBit

@@ -115,7 +115,13 @@ const CACHE_SPARE: u32 = 8;
 const BATCH: i32 = 32;
 const SMALL_MAX: i32 = 1024;
 /// String literals start here; the heap starts after them.
-const STATIC_START: u32 = FREE_LISTS + 4 * 138;
+const STATIC_START: u32 = FREE_LISTS + 4 * 140;
+/// 1 while the program has turned tracing off (`set_tracing(false)`, SPEC
+/// §12.7): a trace point calls the host only if [`TRACE_ON`] is set and
+/// this is 0. It is in memory, not a global, so that one write turns it off
+/// in every thread of the run (their memory is shared; each has its own
+/// globals). The host writes it, under the run's `TraceControl`.
+pub const TRACE_OFF: u32 = FREE_LISTS + 4 * 138;
 /// In modules with threads: how many tasks have failed so far. A task adds
 /// itself after it has stored its state (and so does the host, for one that
 /// stopped on a trap), so a school that finds the count as it left it has
@@ -3358,7 +3364,8 @@ impl Ctx<'_> {
         }
     }
 
-    /// Calls `ayu:trace.enter` (or `exit`) if the host turned tracing on.
+    /// Calls `ayu:trace.enter` (or `exit`) if the host turned tracing on
+    /// and the program has not turned it off.
     /// Leaves the operand stack as it was, so it can follow a return value.
     fn trace_point(&self, s: &mut InstructionSink<'_>, enter: bool) {
         let Some((enter_fn, exit_fn)) = self.trace else {
@@ -3369,8 +3376,13 @@ impl Ctx<'_> {
         }
         s.global_get(TRACE_ON);
         s.if_(BlockType::Empty);
+        // Tracing turned off costs this load and a branch (a plain load: a
+        // thread that sees the change late only calls once more).
+        s.i32_const(0).i32_load(mem(TRACE_OFF, 2)).i32_eqz();
+        s.if_(BlockType::Empty);
         s.i32_const(self.fn_site as i32);
         s.call(if enter { enter_fn } else { exit_fn });
+        s.end();
         s.end();
     }
 

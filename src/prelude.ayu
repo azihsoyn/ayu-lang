@@ -1359,6 +1359,38 @@ fn log_info(message: LogMessage) with Log = log_write(1, message.template, messa
 fn log_warn(message: LogMessage) with Log = log_write(2, message.template, message.text, message.attrs)
 fn log_error(message: LogMessage) with Log = log_write(3, message.template, message.text, message.attrs)
 
+// The program's control of its trace (SPEC §12.7, "Turning tracing on and
+// off"). The runtime never changes it on its own: a program that wants a
+// switch at run time writes the route that calls these, with its own
+// authentication, or reads its configuration at start.
+
+// What `tracing()` gives: whether spans are kept now (the run exports them
+// and tracing was not turned off), the share of traces kept, and whether the
+// run exports spans at all (`--trace`, `--profile`, an OTLP endpoint).
+pub struct Tracing { on: Bool, ratio: Float, exporting: Bool }
+
+// Turns tracing on or off, for every thread of the run. Off, a trace point
+// costs a load and a branch, and the spans open end now; on, the next span
+// with none open around it starts a new trace. No value the program
+// computes changes.
+fn set_tracing(on: Bool) with Log = trace_enable(on)
+
+// Keeps `ratio` (0 to 1) of the traces that start from now on. The decision
+// is made when a trace starts, so a trace is kept whole or not at all.
+fn set_trace_sampling(*, ratio: Float) -> Result[(), String] with Log {
+  if ratio >= 0.0 && ratio <= 1.0 {
+    trace_sample(ratio)
+    Ok(())
+  } else {
+    Err("a sampling ratio is from 0 to 1, not ${ratio}")
+  }
+}
+
+fn tracing() -> Tracing with Log {
+  let flags = trace_flags()
+  Tracing { on: flags.bit_and(1) == 1, ratio: trace_ratio(), exporting: flags.bit_and(2) == 2 }
+}
+
 fn log_message(pieces: List[String], parts: List[LogValue], names: List[String]) -> LogMessage {
   // Each list is built backwards, then reversed and joined.
   var template: List[String] = Nil

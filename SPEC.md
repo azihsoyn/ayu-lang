@@ -1331,7 +1331,7 @@ Built-in effects:
 | `Ffi` | Calling `extern` functions (§10) | the declared imports |
 | `Dom` | Drawing a web page and reading the event being handled (§10.4) | `ayu:dom` functions |
 | `Db` | A database, through a driver in the host (Postgres) | `ayu:db` functions |
-| `Log` | Structured logs (§12.7) | `ayu:log` functions |
+| `Log` | Structured logs, and turning the program's tracing on and off (§12.7) | `ayu:log` functions |
 | `Panic` | `panic`, and any trapping operation the verifier cannot rule out | (none) |
 | `Diverge` | Loops or recursion the verifier cannot prove terminate | (none) |
 
@@ -1361,7 +1361,10 @@ Rules:
   - `Log`: `log_debug`, `log_info`, `log_warn` and `log_error`, each taking a `t"..."`
     literal (§12.7, structured logs). Logs are a capability of their own, not `Stdio`, so
     `ayu caps` shows which functions log, a pure function cannot, and a dependency that
-    logs says so in its capability budget (§13.2).
+    logs says so in its capability budget (§13.2). Also `set_tracing`,
+    `set_trace_sampling` and `tracing`, which turn the run's tracing on and off and read
+    it (§12.7): what leaves the process about the program is the program's to decide, in
+    the functions whose signatures say `Log`.
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
     `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
     `read_dir(path) -> Result[List[String], String]`: the names in a directory, files and
@@ -1460,7 +1463,8 @@ accept arg_count assert assert_eq cancelled chan close db_begin db_close db_comm
 db_open db_query db_rollback db_take dom_attr dom_close dom_commit dom_on dom_open
 dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file_exists
 fs_list fs_read fs_take fs_write is_open listen listen_on log_write monotonic_ns now_ms
-port print random_bits read read_bytes set_deadline sleep_ms write write_bytes
+port print random_bits read read_bytes set_deadline sleep_ms trace_enable trace_flags
+trace_ratio trace_sample write write_bytes
 ```
 
 ## 7. Contracts and proofs
@@ -3871,8 +3875,9 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
 - Names and source locations are stored in the module, like contract sites (§7.1), with
   kind `fn`. At run time a trace point passes only a small integer.
 - A trace point first reads the exported global `ayu_trace`, and calls the host only if it
-  is non-zero. Tracing is off unless the host turns it on, so an untraced run pays one global
-  read and one branch at each entry and exit. Measured in V8 with optimized code, that is
+  is non-zero (and the program has not turned tracing off, below). Tracing is off unless
+  the host turns it on, so an untraced run pays one global read and one branch at each
+  entry and exit. Measured in V8 with optimized code, that is
   about 1 ns per call. Only very small functions notice it: a recursive `fib`, whose body is
   a few instructions, runs about 2-3 times slower, partly because the checks stop V8 from
   inlining it. Under Wasmtime the checks themselves are free, but the call they guard
@@ -3897,7 +3902,9 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
 **Not a capability.** Trace points only observe. The host functions they call take
 integers and return nothing, and cannot change the program's results. That is why pure
 functions can be traced and no `with` clause is needed. They are imported from the module
-`ayu:trace`, which `ayu caps` lists apart from capabilities, as observability. Under the
+`ayu:trace`, which `ayu caps` lists apart from capabilities, as observability. Turning
+tracing on and off is different: it decides what leaves the process, so it needs `Log`
+(below). Under the
 deterministic scheduler (§8.5), timestamps are virtual, so a replayed run produces the
 same trace.
 
@@ -3924,7 +3931,10 @@ same trace.
 - `--trace` writes the Chrome trace event format, which Perfetto and `chrome://tracing`
   open directly. `--trace=out.json` chooses the file.
 - With the standard OpenTelemetry environment variables (`OTEL_EXPORTER_OTLP_ENDPOINT`,
-  `OTEL_SERVICE_NAME`, `OTEL_TRACES_SAMPLER`, ...), the runner exports spans over OTLP.
+  `OTEL_SERVICE_NAME`, ...), the runner exports spans over OTLP, when the run ends.
+  `OTEL_TRACES_SAMPLER` sets the share of traces kept at the start: `always_off` none,
+  `traceidratio` (or `parentbased_traceidratio`) `OTEL_TRACES_SAMPLER_ARG` of them, and
+  anything else all. *(later)* Exporting a long run's spans while it runs, in batches.
 - `--profile` aggregates spans into time per function. It prints the slowest call paths
   and writes a flame graph (folded stacks, which most profilers import).
 - **Performance hints.** After the profile, `ayu run --profile` lints the program and
@@ -3968,6 +3978,80 @@ sampling costs nothing until it is used, so Ayu also works with external profile
 
 **Hosts.** The bundled runner and greent implement `ayu:trace`. Any other host can supply
 functions that do nothing, or the module can be built with `--no-trace`.
+
+#### Turning tracing on and off *(implemented)*
+
+A service may keep tracing off most of the time and turn it on while someone looks, or
+keep fewer traces under load. The program does that itself, with three prelude functions
+under `Log` (§6.1):
+
+```ayu fragment
+pub struct Tracing { on: Bool, ratio: Float, exporting: Bool }
+
+fn set_tracing(on: Bool) with Log
+fn set_trace_sampling(*, ratio: Float) -> Result[(), String] with Log
+fn tracing() -> Tracing with Log
+```
+
+```ayu
+import "std/http"
+
+fn admin(req: http.Request, token: Secret[String]) -> http.Response with Log {
+  if req.header("Authorization") != Some("Bearer " + token.expose()) {
+    return http.text(401, "unauthorized")
+  }
+  match req.path {
+    "/admin/tracing/off" => {
+      set_tracing(false)
+      http.text(200, "off")
+    }
+    "/admin/tracing/on" => {
+      set_tracing(true)
+      http.text(200, "on")
+    }
+    _ => http.text(404, "not found")
+  }
+}
+```
+
+- **Never from outside the program.** The runtime offers no other way to change what a
+  run exports while it runs: no endpoint on the admin port (§12.9, which answers probes
+  on every address without authentication), no signal, no file it watches, no
+  environment variable read after the start. A switch anyone who reaches the process
+  could use would let them turn on the export of what it does, or turn it off to hide
+  what they do. The program decides where tracing can be turned and by whom: a route of
+  its own that checks who asks first (`examples/tracing.ayu`), its configuration read at
+  the start, or nowhere. The functions that can are those whose signatures say `Log`, so
+  `ayu caps` lists them.
+- **It changes no value the program computes.** Spans stop or start being kept; the
+  program's results, its output and its log lines are the same either way.
+- **For the whole run.** One setting, kept by the host, for every thread and task: a task
+  that turns tracing off turns it off for `main` too. Off, a trace point reads a word of
+  the module's memory, which threads share, and branches past the call to the host
+  (0.05 ns a call more than a host that does not trace, `bench/README.md`); spans that
+  are kept cost what they did.
+- **Traces in flight.** Turning tracing off ends the spans open on every thread at that
+  moment (normally, not as errors), and starts no more, so every exported span has its
+  end and its parent. Turned on again, the next span with no kept span open around it on
+  its thread starts a new trace: `main`, which began before, is not part of it. A task
+  spawned inside a kept span belongs to its trace. Deciding only when a trace starts,
+  and keeping it whole, would never turn off a service whose `main` runs until it is
+  stopped.
+- **Sampling.** `set_trace_sampling(ratio: r)` keeps `r` (0 to 1, else `Err`) of the traces
+  that start from then on; at the start it is 1, or what `OTEL_TRACES_SAMPLER` says. The
+  decision is made once, when a trace starts, so a trace is kept whole or not at all. It
+  is a hash of where the trace starts, its thread's place in the spawn tree and how many
+  traces started on that thread before it, so a run, its replay and a test keep the same
+  traces. *(later)* With `traceparent` propagated, the decision follows the incoming trace.
+- **A run that exports nothing** (no `--trace`, `--profile` or OTLP endpoint) has
+  `tracing().exporting` false and `on` false, and setting changes nothing: where spans go
+  is decided when the run starts, not by the program.
+- **Replay.** The three are recorded host calls (§12.8): a replay applies what the program
+  set, and answers `tracing()` as it was answered. On the thread that turned tracing off
+  the replayed trace stops where the recorded one did; on other threads, as with their
+  spans' times, where it stops depends on timing.
+- **Hosts.** The runner and executables implement it. The page runtime (§10.4) exports no
+  spans, so there the functions change nothing and `tracing()` says it is not exporting.
 
 #### Structured logs *(implemented)*
 
@@ -4119,6 +4203,10 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
 - `Clock`, `Random`, `Env` and `Fs` are recorded the same way. A replay reads no clock,
   file or variable and writes no file, so a recording of a run that read files replays
   on a machine without them.
+- So are `set_tracing`, `set_trace_sampling` and `tracing` (§12.7): a replay checks that
+  the program set the same, applies it to its own trace (so `ayu replay --trace` turns
+  tracing off where the recorded run did), and answers `tracing()` with what it answered
+  then.
 - *(later)* `ayu test` failures save a recording. Replay under greent's M:N scheduler (§8.5). A
   replay can be paused and inspected at a recorded event.
 
@@ -6202,10 +6290,12 @@ shows what makes the language different. The features are then deepened afterwar
 5. **Tracing.** It comes before threads so that spans follow `spawn` from the start.
    - done: function spans, the `ayu_trace` switch, `ayu run --trace` (Chrome trace format),
      `--profile` (table and folded stacks), OTLP/HTTP JSON export, `ayu build --no-trace`,
-     the name section, named trap paths, `ayu run --perf-map`, and performance hints
-     that measure lint findings in a profile
+     the name section, named trap paths, `ayu run --perf-map`, performance hints
+     that measure lint findings in a profile, and the program turning its tracing on and
+     off and sampling it (`set_tracing`, `OTEL_TRACES_SAMPLER`)
    - remaining: `trace "name" { ... }` blocks, `ayu test --trace`, metrics, OTLP over
-     https / protobuf, and skipping trace points in tiny leaf functions
+     https / protobuf, exporting a long run's spans while it runs, and skipping trace
+     points in tiny leaf functions
 6. **Threads.**
    - done: shared memory and the wasi-threads module layout, `spawn f(x)`, `Task` and
      `join`, failures in tasks, and running threads under Wasmtime

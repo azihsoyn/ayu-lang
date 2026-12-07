@@ -202,3 +202,13 @@ spec = "12.2"
 id = "debug-mode"
 status = "implemented"
 spec = "12.12"
+
+[[feature]]
+id = "tracing-switched-at-run-time"
+status = "implemented"
+spec = "12.7"
+
+[[feature]]
+id = "otel-traces-sampler"
+status = "implemented"
+spec = "12.7"

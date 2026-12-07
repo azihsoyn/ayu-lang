@@ -31,7 +31,7 @@ fn routes(req: http.Request) -> http.Response {
 
 // Adds a header to every response.
 fn powered_by[e](next: fn(http.Request) -> http.Response with e) -> fn(http.Request) -> http.Response with e =
-  fn(req: http.Request) -> http.Response with e { next(req).header("X-Powered-By", "Ayu") }
+  fn(req: http.Request) -> http.Response with e { next(req).with_header("X-Powered-By", "Ayu") }
 
 fn app(req: http.Request) -> http.Response = powered_by(routes)(req)
 

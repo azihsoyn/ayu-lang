@@ -128,7 +128,7 @@ test "a body that is not text" {
 // (The lint rule `http-no-body` reports both of these: here they are meant.)
 @allow(http_no_body)
 test "a status without a body is sent without one" {
-  let sent = http.render(http.text(204, "dropped").header("X-Trace", "1"))
+  let sent = http.render(http.text(204, "dropped").with_header("X-Trace", "1"))
   assert_eq(sent.decode_utf8().unwrap_or(""), "HTTP/1.1 204 No Content\r\nContent-Type: text/plain; charset=utf-8\r\nX-Trace: 1\r\nConnection: close\r\n\r\n")
   // Unless it is to be sent as it is.
   let kept = http.render(http.text(204, "kept").as_is())
@@ -140,15 +140,15 @@ test "a status without a body is sent without one" {
 test "what a value cannot do to a response, and a head to a request" {
   // A value with a line break in it (a name a user typed, put in a header)
   // is a second header, or a second response: it is left out.
-  let split = http.render(http.text(200, "x").header("Location", "/a\r\nSet-Cookie: session=theirs").header("X-Name", "a\nb").header("X-Nul", "a\u{0}b"))
+  let split = http.render(http.text(200, "x").with_header("Location", "/a\r\nSet-Cookie: session=theirs").with_header("X-Name", "a\nb").with_header("X-Nul", "a\u{0}b"))
   let sent = split.decode_utf8().unwrap_or("")
   assert(!sent.contains("Set-Cookie") && !sent.contains("X-Name") && !sent.contains("X-Nul"))
   // The length and the connection are the server's, whatever a response says.
-  let length = http.render(http.text(200, "four").header("Content-Length", "0").header("Transfer-Encoding ", "chunked"))
+  let length = http.render(http.text(200, "four").with_header("Content-Length", "0").with_header("Transfer-Encoding ", "chunked"))
   assert_eq(length.decode_utf8().unwrap_or(""), "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfour")
   // A browser is told not to guess what a body is, unless the response
   // says something else of it.
-  let own = http.render(http.text(200, "x").header("x-content-type-options", "none"))
+  let own = http.render(http.text(200, "x").with_header("x-content-type-options", "none"))
   assert(own.decode_utf8().unwrap_or("").contains("x-content-type-options: none") && !own.decode_utf8().unwrap_or("").contains("nosniff"))
   // A head that two readers would take differently is not a request.
   let refused = fn(head: String) -> Int {
@@ -174,7 +174,7 @@ test "what a value cannot do to a response, and a head to a request" {
 }
 
 test "what is sent, and what is read" {
-  let sent = http.render(http.text(200, "鮎\n").header("X-Trace", "a\r\nSet-Cookie: x"))
+  let sent = http.render(http.text(200, "鮎\n").with_header("X-Trace", "a\r\nSet-Cookie: x"))
   assert_eq(sent.decode_utf8().unwrap_or(""), "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\nContent-Length: 4\r\nConnection: close\r\n\r\n鮎\n")
   match http.parse("POST /sum?x=1 HTTP/1.1\r\nHost: localhost\r\ncontent-length: 2\r\n\r\n{}") {
     Ok(req) => {

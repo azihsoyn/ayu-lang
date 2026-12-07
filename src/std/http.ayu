@@ -85,8 +85,8 @@ pub fn bytes(status: Int, content_type: String, body: Bytes) -> Response =
 pub fn empty(status: Int) -> Response = Response { status: status, headers: Nil, body: Bytes.new(), as_is: false }
 
 impl Response {
-  // The response with one more header.
-  pub fn header(self, name: String, value: String) -> Response =
+  // The response with one more header, as `Request.with_header`.
+  pub fn with_header(self, name: String, value: String) -> Response =
     Response { status: self.status, headers: self.headers.append((name, value)), body: self.body, as_is: self.as_is }
 
   // The response, to be sent as it is given even where HTTP says otherwise:
@@ -100,7 +100,7 @@ impl Response {
 
   // The first header of that name, whatever its letters' case: what a
   // client reads of a response.
-  pub fn header_value(self, name: String) -> Option[String] {
+  pub fn header(self, name: String) -> Option[String] {
     let wanted = lower(name)
     match self.headers.find(fn(h: (String, String)) -> Bool { lower(h.0) == wanted }) {
       Some((_, value)) => Some(value)
@@ -233,7 +233,7 @@ impl Route {
     if self.allowed == Nil {
       text(404, "not found\n")
     } else {
-      text(405, "method not allowed\n").header("Allow", self.allowed.join(", "))
+      text(405, "method not allowed\n").with_header("Allow", self.allowed.join(", "))
     }
 }
 
@@ -424,7 +424,7 @@ impl Router {
       if self.allowed == Nil {
         failure_of(error(404, "not found"))
       } else {
-        failure_of(error(405, "method not allowed")).header("Allow", self.allowed.join(", "))
+        failure_of(error(405, "method not allowed")).with_header("Allow", self.allowed.join(", "))
       }
   }
 
@@ -1035,7 +1035,7 @@ enum Next {
 // connection has a fifth of a second for all of it.
 fn turn_away(conn: Conn) with Net {
   conn.set_deadline(200)
-  let _ = conn.write_bytes(render(text(503, "the server has too many connections\n").header("Retry-After", "1")))
+  let _ = conn.write_bytes(render(text(503, "the server has too many connections\n").with_header("Retry-After", "1")))
   // What was sent is read before the close: closing on unread bytes resets
   // the connection, and the answer is lost with it.
   let _ = conn.read_bytes()

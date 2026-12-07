@@ -209,7 +209,7 @@ fn get_and_post_send_the_request_and_read_the_response() {
          pub fn main() with Net, Stdio {{\n  \
            let c = http.client()\n  \
            match c.send(http.request(\"GET\", \"{hello}\").with_header(\"X-Name\", \"ayu\")) {{\n    \
-             Ok(res) => print(\"${{res.status}} ${{res.header_value(\"x-reply\").unwrap_or(\"-\")}} ${{res.header_value(\"Content-Type\").unwrap_or(\"-\")}} ${{res.text().unwrap_or(\"\")}}\")\n    \
+             Ok(res) => print(\"${{res.status}} ${{res.header(\"x-reply\").unwrap_or(\"-\")}} ${{res.header(\"Content-Type\").unwrap_or(\"-\")}} ${{res.text().unwrap_or(\"\")}}\")\n    \
              Err(e) => print(\"error: ${{e}}\")\n  }}\n  \
            print(shown(c.send(http.request(\"POST\", \"{echo}\").with_body(\"a body\"))))\n  \
            print(shown(http.fetch(\"{missing}\")))\n  \

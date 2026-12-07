@@ -6201,8 +6201,9 @@ pub fn main() with Net, Spawn, Stdio {
     `x` whose type has `Json`) set the `Content-Type`.
   - `http.bytes(status, content_type, body)` sends bytes of any kind: `http.bytes(200,
     "image/png", picture)`.
-  - `http.empty(status)` has no body; `res.header(name, value)` adds a header;
-    `res.text()` is the body as a `String` if it is UTF-8, which a test compares.
+  - `http.empty(status)` has no body; `res.with_header(name, value)` adds a header
+    and `res.header(name)` reads one, as on a request; `res.text()` is the body as a
+    `String` if it is UTF-8, which a test compares.
 - **What is refused**, before `handle` is called:
 
   | The request | The answer |
@@ -6421,7 +6422,7 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   `with_json`, with a whole URL as its target (the absolute form of RFC 9112); the
   client sends its path and query, and a `Host`. The response has the `status`, the
   `headers` in the order they came, and the `body` as `Bytes`; `res.text()`,
-  `res.json()` and `res.header_value(name)` (the first of that name, whatever its
+  `res.json()` and `res.header(name)` (the first of that name, whatever its
   case) read it.
 - **`http.fetch(url) -> Result[Response, ClientError] with Net`** is a GET with the
   careful settings: `http.client().get(url)`. `http.get` and `http.post` are not the

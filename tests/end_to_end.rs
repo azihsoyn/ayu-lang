@@ -3451,8 +3451,8 @@ pub fn many(rounds: Int) -> Int with Spawn {
 
 /// Tasks that start and end many at a time take their caches of freed
 /// objects from one list and leave them there, with no lock: none is lost
-/// and none is given to two tasks, so each wave uses the caches (and the
-/// memory in them) of the wave before, and every task's result is its own.
+/// and none is given to two tasks, so a wave uses the caches (and the
+/// memory in them) of those before, and every task's result is its own.
 #[test]
 fn caches_are_passed_between_tasks_that_start_and_end_together() {
     let src = r#"
@@ -3474,11 +3474,11 @@ fn wave(n: Int) -> Int with Spawn {
 pub fn waves(rounds: Int) -> Int with Spawn {
   var total = 0
   var i = 0
-  while i < rounds { total = total + wave(200); i = i + 1 }
+  while i < rounds { total = total + wave(50); i = i + 1 }
   total
 }
 "#;
-    let one: i64 = (0..200i64)
+    let one: i64 = (0..50i64)
         .map(|i| {
             (0..20)
                 .map(|k| (i + k).to_string().len() as i64)
@@ -3492,12 +3492,14 @@ pub fn waves(rounds: Int) -> Int with Spawn {
         assert_eq!(result, Some(rounds * one));
         host.memory_pages
     };
-    // A cache is 2 KiB: one lost in each wave of 200 tasks would be about
-    // six pages over the 200 waves.
-    let (few, many) = (pages(5), pages(200));
+    // A thread gives its cache back a moment after its task is done, so
+    // there are as many caches as threads that were alive at once: at most
+    // a few waves' worth, 2 KiB each, however many waves there are. One
+    // cache lost in each wave would be 31 pages over the 1,000 waves.
+    let (few, many) = (pages(5), pages(1_000));
     assert!(
-        many <= few + 2,
-        "caches were lost: {few} page(s) for 5 waves, {many} for 200"
+        many <= few + 10,
+        "caches were lost: {few} page(s) for 5 waves, {many} for 1,000"
     );
 }
 

@@ -109,7 +109,7 @@ test "a body of JSON, and one that does not fit" {
   assert_eq(ok.headers, [("Content-Type", "application/json")])
   let bad = post("{\"numbers\": [1, \"two\"]}")
   assert_eq(bad.status, 422)
-  assert_eq(bad.text(), Some("numbers[1]: expected an Int, found \"two\"\n"))
+  assert_eq(bad.text(), Some("numbers[1]: expected an Int, found a String\n"))
 }
 
 test "a body that is not text" {

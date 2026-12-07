@@ -663,7 +663,7 @@ pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
     let v = if whole { row } else {
       match row {
         json.Object(Cons(column, Nil)) => column.1
-        _ => return Err(Row(json.Error { path: "", message: "expected a row of one column: a type that is not a struct reads one" }))
+        _ => return Err(Row(json.Error { path: "", message: "expected a row of one column: a type that is not a struct reads one", found: None }))
       }
     }
     let read: Result[T, json.Error] = json.from(v)
@@ -672,10 +672,8 @@ pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
       // (What was found is the row's, and is not said.)
       Err(why) => return Err(Row(json.Error {
         path: json.path_item("row", at) + (if why.path == "" { "" } else { "." + why.path }),
-        message: match why.message.find(", found ") {
-          Some(i) => why.message.slice(0, i)
-          None => why.message
-        },
+        message: why.message,
+        found: None,
       }))
     }
     at = at + 1

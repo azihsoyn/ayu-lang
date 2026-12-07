@@ -52,10 +52,10 @@ test "what is written reads back" {
 
 test "an error says where" {
   let text = "[{\"id\": 1, \"title\": \"a\", \"done\": true}, {\"id\": 2, \"title\": \"b\", \"done\": true}, {\"id\": 3, \"title\": \"c\", \"done\": 0}]"
-  assert_eq(load(text), Err(json.Error { path: "[2].done", message: "expected a Bool, found 0" }))
+  assert_eq(load(text), Err(json.Error { path: "[2].done", message: "expected a Bool, found an Int", found: Some("0") }))
 }
 
 test "a strict type refuses a key it does not have" {
   let text = "[{\"id\": 1, \"title\": \"a\", \"done\": true, \"colour\": \"red\"}]"
-  assert_eq(load(text), Err(json.Error { path: "[0].colour", message: "not a field of Todo" }))
+  assert_eq(load(text), Err(json.Error { path: "[0].colour", message: "not a field of Todo", found: None }))
 }

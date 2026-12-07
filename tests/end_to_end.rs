@@ -8096,7 +8096,7 @@ fn derived_json() {
         [
             r#"{"json":1,"value":[{"type":"Plain"},{"type":"Sized","value":2},{"type":"Named","value":{"name":"n","value":null}}],"name":null}"#,
             "true",
-            r#"Err(value[0].type: expected "Plain", "Sized" or "Named", found "Big")"#,
+            r#"Err(value[0].type: expected "Plain", "Sized" or "Named", found another String)"#,
         ]
     );
     // An endpoint and a server are made by `std/http`, not by hand.
@@ -8250,10 +8250,10 @@ pub fn main() with Stdio {
             "error ID: the field is missing",
             r#"["in_progress","Done"]"#,
             "true",
-            r#"error [0]: expected "in_progress" or "Done", found "InProgress""#,
+            r#"error [0]: expected "in_progress" or "Done", found another String"#,
             r#"[{"type":"dot"},{"type":"circle \"c\"","value":1.5},{"type":"Rect","value":[1.0,2.0]}]"#,
             "true",
-            r#"error type: expected "dot", "circle \"c\"" or "Rect", found "Dot""#,
+            r#"error type: expected "dot", "circle \"c\"" or "Rect", found another String"#,
         ]
     );
     // What `@json` may say is checked where it is written.
@@ -8468,7 +8468,7 @@ pub fn main() with Stdio {
             r#"{"CREATED_AT":1}"#,
             r#"["in_progress","http_server","sha256_sum","DONE","x"]"#,
             "true",
-            r#"Err(expected "in_progress", "http_server", "sha256_sum", "DONE" or "x", found "InProgress")"#,
+            r#"Err(expected "in_progress", "http_server", "sha256_sum", "DONE" or "x", found another String)"#,
             r#"[{"type":"in-flight","value":1},{"type":"ab-test"}]"#,
             r#"["goingOn","abTest2","httpServer2Go"]"#,
             r#"["STILL_ON","OK2"]"#,
@@ -11014,8 +11014,8 @@ pub fn main() with Db, Stdio {{
             "12345678901234.5671 true",
             "0.3 true",
             r#"a row is not what is read: row[0]: expected a Decimal as a string (such as "12.30"): a JSON number with a fraction has lost its exact digits"#,
-            r#"a row is not what is read: row[0]: expected a Decimal (such as "12.30")"#,
-            "a row is not what is read: row[0]: expected a BigInt (decimal digits)",
+            r#"a row is not what is read: row[0]: expected a Decimal (such as "12.30"), found another String"#,
+            "a row is not what is read: row[0]: expected a BigInt (decimal digits), found another String",
             "numeric field overflow (22003)",
             "[12345678901234.5670] 1",
             "ok",

@@ -64,7 +64,7 @@ pub fn load[T: json.FromJson](path: String) -> Result[T, json.Error] with Fs, En
 pub fn load_prefixed[T: json.FromJson](path: String, prefix: String) -> Result[T, json.Error] with Fs, Env = match read_file(path) {
   Ok(text) => from_file_prefixed(path, text, prefix, env_vars())
   // (The reason starts with the file's name.)
-  Err(why) => Err(json.Error { path: "", message: why })
+  Err(why) => Err(json.Error { path: "", message: why, found: None })
 }
 
 // What `load` does with the file's text and the environment's variables:
@@ -84,14 +84,14 @@ pub fn from_file_prefixed[T: json.FromJson](
     // it is read with what was written at hand.
     let d = match yaml.document(text) {
       Ok(d) => d
-      Err(why) => return Err(json.Error { path: name, message: why.message })
+      Err(why) => return Err(json.Error { path: name, message: why.message, found: None })
     }
     return yaml.read_document(d, fn(v: json.Value) -> Result[T, json.Error] {
       match v {
         json.Object(_) => layered(v, name, prefix, vars)
         // (A file with nothing in it has no settings.)
         json.Null => layered(json.Object(Nil), name, prefix, vars)
-        _ => Err(json.Error { path: name, message: "expected a mapping" })
+        _ => Err(json.Error { path: name, message: "expected a mapping", found: None })
       }
     })
   }
@@ -107,12 +107,12 @@ fn parsed(name: String, text: String) -> Result[json.Value, json.Error] {
   } else if name.ends_with(".toml") {
     toml.parse(text)
   } else {
-    return Err(json.Error { path: name, message: "is not in a format that is read: .json, .toml, .yaml and .yml are" })
+    return Err(json.Error { path: name, message: "is not in a format that is read: .json, .toml, .yaml and .yml are", found: None })
   }
   match read {
     Ok(json.Object(fields)) => Ok(json.Object(fields))
-    Ok(_) => Err(json.Error { path: name, message: "expected an object" })
-    Err(why) => Err(json.Error { path: name, message: without_value(why.message) })
+    Ok(_) => Err(json.Error { path: name, message: "expected an object", found: None })
+    Err(why) => Err(json.Error { path: name, message: without_value(why.message), found: None })
   }
 }
 
@@ -132,7 +132,7 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
       let name = cased(v.0.slice(prefix.len(), v.0.len()), false)
       match given_by.get(name) {
         Some(other) => if other != v.0 {
-          return Err(json.Error { path: v.0, message: "is the same setting as `${other}`, in another case: set one of them" })
+          return Err(json.Error { path: v.0, message: "is the same setting as `${other}`, in another case: set one of them", found: None })
         }
         None => given_by = given_by.insert(name, v.0)
       }
@@ -145,7 +145,7 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
             var i = 0
             for item in v.1.split(",") {
               if item.trim() == "" {
-                return Err(json.Error { path: "${v.0}[${i}]", message: "is empty: there is nothing between two commas, or after the last" })
+                return Err(json.Error { path: "${v.0}[${i}]", message: "is empty: there is nothing between two commas, or after the last", found: None })
               }
               i = i + 1
             }
@@ -155,6 +155,7 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
         Cons(one, Cons(other, _)) => return Err(json.Error {
           path: v.0,
           message: "may be the field `${one.join(".")}` or `${other.join(".")}`: name one of them otherwise",
+          found: None,
         })
       }
     }
@@ -175,9 +176,9 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
   }
   // Otherwise it is the file's, by the field's path in it.
   if why.message == "the field is missing" {
-    return Err(json.Error { path: why.path, message: "is not set: give it in ${file}, or as ${of_variable(prefix, why).path}" })
+    return Err(json.Error { path: why.path, message: "is not set: give it in ${file}, or as ${of_variable(prefix, why).path}", found: None })
   }
-  Err(json.Error { path: why.path, message: "${without_value(why.message)}, in ${file}" })
+  Err(json.Error { path: why.path, message: "${without_value(why.message)}, in ${file}", found: None })
 }
 
 // The fields of a struct's shape, through `Option`; none for another shape.
@@ -279,11 +280,14 @@ fn of_variable(prefix: String, why: json.Error) -> json.Error {
   json.Error {
     path: prefix + cased(name.decode_utf8().unwrap_or(""), true) + why.path.slice(end, why.path.len()),
     message: if why.message == "the field is missing" { "is not set" } else { without_value(why.message) },
+    // (What a variable holds may be a secret: it is not kept.)
+    found: None,
   }
 }
 
-// A message of `std/json` without what it found: `expected an Int, found
-// "http"` as `expected an Int`.
+// A message of `std/json` without the kind of what it found (a variable is
+// text, whatever it holds): `expected an Int, found a String` as `expected
+// an Int`.
 fn without_value(message: String) -> String = match message.find(", found ") {
   Some(i) => message.slice(0, i)
   None => message

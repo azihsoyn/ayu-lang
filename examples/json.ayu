@@ -78,7 +78,7 @@ test "every Int is read as it was written" {
   // read, since no digit of it is lost.
   assert_eq(parsed("[100000000000000000000, 123456789012345680000]"), "[1.0e20,1.2345678901234568e20]")
   let fraction: Result[Int, json.Error] = json.read("1.0")
-  assert_eq(why(fraction), "expected an Int, found 1.0")
+  assert_eq(why(fraction), "expected an Int, found a Float")
   let number: Result[Float, json.Error] = json.read("20")
   assert_eq(got(number), Some(20.0))
 }
@@ -167,10 +167,10 @@ test "what JSON did to other readers" {
   }
   // A value taken for one of another type (PHP's and JavaScript's loose
   // comparisons: `"1"` for 1, 1 for true).
-  assert_eq(account("\"id\": \"1\", ${rest}"), "error id: expected an Int, found \"1\"")
-  assert_eq(account("\"id\": 1, \"name\": \"n\", \"admin\": 1, \"balance\": 1"), "error admin: expected a Bool, found 1")
-  assert_eq(account("\"id\": 1, \"name\": \"n\", \"admin\": \"true\", \"balance\": 1"), "error admin: expected a Bool, found \"true\"")
-  assert_eq(account("\"id\": 1.0, ${rest}"), "error id: expected an Int, found 1.0")
+  assert_eq(account("\"id\": \"1\", ${rest}"), "error id: expected an Int, found a String")
+  assert_eq(account("\"id\": 1, \"name\": \"n\", \"admin\": 1, \"balance\": 1"), "error admin: expected a Bool, found an Int")
+  assert_eq(account("\"id\": 1, \"name\": \"n\", \"admin\": \"true\", \"balance\": 1"), "error admin: expected a Bool, found a String")
+  assert_eq(account("\"id\": 1.0, ${rest}"), "error id: expected an Int, found a Float")
   assert_eq(account("\"id\": null, ${rest}"), "error id: expected an Int, found null")
   // An id past 2^53 that comes back as its neighbour (JavaScript's numbers,
   // Go's float64 for a number of unknown type): every Int is exact, and a
@@ -206,7 +206,7 @@ test "what JSON did to other readers" {
 
 test "a value that does not fit says where" {
   let bad: Result[Map[String, List[Todo]], json.Error] = json.read("{\"mine\": [{\"id\": 1, \"text\": \"a\", \"done\": false, \"tags\": [\"x\", 2]}]}")
-  assert_eq(why(bad), "mine[0].tags[1]: expected a String, found 2")
+  assert_eq(why(bad), "mine[0].tags[1]: expected a String, found an Int")
   let missing: Result[Todo, json.Error] = json.read("{\"id\": 1}")
   assert_eq(why(missing), "text: the field is missing")
   let null: Result[Todo, json.Error] = json.read("{\"id\": null}")
@@ -337,7 +337,7 @@ impl json.FromJson for Span {
 
 test "errors are values, and name their place" {
   let spans: Result[Map[String, List[Span]], json.Error] = json.read("{\"a.b\": [[1, 2], [5, 3]]}")
-  assert_eq(spans, Err(json.Error { path: "[\"a.b\"][1]", message: "the end is before the start" }))
+  assert_eq(spans, Err(json.Error { path: "[\"a.b\"][1]", message: "the end is before the start", found: None }))
   let good: Result[List[Span], json.Error] = json.read("[[1, 2]]")
   assert_eq(good, Ok([Span { from: 1, to: 2 }]))
   // What was found is named, not written out.
@@ -376,7 +376,34 @@ test "personal data and secrets" {
   assert_eq(customer.email.expose(), "a@example.com")
   // An error does not say what was found in them: it may be logged.
   let bad: Result[Login, json.Error] = json.read("{\"email\": \"a@example.com\", \"password\": 12345}")
-  assert_eq(bad.map(fn(l: Login) -> Int { l.email.expose().len() + l.password.expose().len() }), Err(json.Error { path: "password", message: "expected a String" }))
+  assert_eq(bad.map(fn(l: Login) -> Int { l.email.expose().len() + l.password.expose().len() }), Err(json.Error { path: "password", message: "expected a String", found: None }))
+}
+
+test "an error does not say what was found, unless it is asked to" {
+  // A name where a number is read: the field is not marked as personal
+  // data, and the error is still without it.
+  let read: Result[Customer, json.Error] = json.read("{\"id\": \"Ayu Kawa\", \"email\": \"a@example.com\"}")
+  let e = match read {
+    Err(e) => e
+    Ok(_) => return assert(false)
+  }
+  assert_eq("${e}", "id: expected an Int, found a String")
+  assert(!"${e}".contains("Ayu"))
+  assert(!"${read}".contains("Ayu"))
+  // It is kept apart, and written where the program asks.
+  assert_eq(e.found, Some("\"Ayu Kawa\""))
+  assert_eq(e.detailed(), "id: expected an Int, found a String: \"Ayu Kawa\"")
+  // A long text is its start, and a list or an object is not kept.
+  let long: Result[Int, json.Error] = json.read("\"${["0123456789", "0123456789", "0123456789", "0123456789", "0123456789"].join("")}\"")
+  assert_eq(long.map_err(fn(e: json.Error) -> Int { e.detailed().len() }), Err(78))
+  let list: Result[Int, json.Error] = json.read("[\"Ayu Kawa\"]")
+  assert_eq(list.map_err(fn(e: json.Error) -> String { e.detailed() }), Err("expected an Int, found an array"))
+  // A secret is not kept at all.
+  let bad: Result[Login, json.Error] = json.read("{\"email\": 12345, \"password\": 67890}")
+  assert_eq(bad.map(fn(l: Login) -> Int { 0 }).map_err(fn(e: json.Error) -> String { e.detailed() }), Err("email: expected a String"))
+  // An enum's name that is not one of its cases.
+  let color: Result[Color, json.Error] = json.read("\"Pink\"")
+  assert_eq(color.map_err(fn(e: json.Error) -> String { e.detailed() }), Err("expected \"Red\", \"Green\" or \"Blue\", found another String: \"Pink\""))
 }
 
 // A program's own types do not get in the package's way, whatever their
@@ -443,15 +470,15 @@ test "derived for enums and generic types" {
 
 test "derived readers say where and what" {
   let color: Result[Color, json.Error] = json.read("\"Pink\"")
-  assert_eq(why(color), "expected \"Red\", \"Green\" or \"Blue\", found \"Pink\"")
+  assert_eq(why(color), "expected \"Red\", \"Green\" or \"Blue\", found another String")
   let shape: Result[List[Shape], json.Error] = json.read("[{\"type\": \"Oval\"}]")
-  assert_eq(why(shape), "[0].type: expected \"Dot\", \"Circle\", \"Rect\" or \"Label\", found \"Oval\"")
+  assert_eq(why(shape), "[0].type: expected \"Dot\", \"Circle\", \"Rect\" or \"Label\", found another String")
   let short: Result[Shape, json.Error] = json.read("{\"type\": \"Rect\", \"value\": [1.0]}")
   assert_eq(why(short), "value: expected an array of 2 items, found one of 1")
   let wrong: Result[Shape, json.Error] = json.read("{\"type\": \"Rect\", \"value\": [1.0, \"x\"]}")
-  assert_eq(why(wrong), "value[1]: expected a number, found \"x\"")
+  assert_eq(why(wrong), "value[1]: expected a number, found a String")
   let bare: Result[Shape, json.Error] = json.read("\"Dot\"")
-  assert_eq(why(bare), "expected an object, found \"Dot\"")
+  assert_eq(why(bare), "expected an object, found a String")
 }
 
 // A type says how it is read and written where it is declared: a field or a
@@ -494,7 +521,7 @@ test "nothing is null" {
   let nothing: Result[(), json.Error] = json.read("null")
   assert(nothing.is_ok())
   let something: Result[(), json.Error] = json.read("1")
-  assert_eq("${something.err()}", "Some(expected null, found 1)")
+  assert_eq("${something.err()}", "Some(expected null, found an Int)")
 }
 
 test "names by a rule" {
@@ -514,5 +541,5 @@ test "names in the JSON, and a strict type" {
   let extra: Result[List[Event], json.Error] = json.read("[{\"id\": 1, \"created_at\": \"\", \"status\": \"Done\", \"colour\": 2}]")
   assert_eq(why(extra), "[0].colour: not a field of Event")
   let own: Result[Event, json.Error] = json.read("{\"id\": 1, \"created_at\": \"\", \"status\": \"InProgress\"}")
-  assert_eq(why(own), "status: expected \"in_progress\" or \"Done\", found \"InProgress\"")
+  assert_eq(why(own), "status: expected \"in_progress\" or \"Done\", found another String")
 }

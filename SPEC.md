@@ -4987,7 +4987,7 @@ enum Shape derives Json { Dot, Circle(Float), Rect(Float, Float), Label(text: St
   | `Label("a", 3)`: named values | `{"type": "Label", "value": {"text": "a", "size": 3}}` |
 
   A name that is not a constructor's is an error that lists them: `shapes[0].type:
-  expected "Dot", "Circle", "Rect" or "Label", found "Oval"`.
+  expected "Dot", "Circle", "Rect" or "Label", found another String`.
 - A generic type's impl bounds every parameter, as the other derives do (§4).
 - A field whose type lacks the trait is an error at `Json` in `derives`: a type with a
   field that is only read (`FromJson`) derives `FromJson`, not `Json`.
@@ -5094,8 +5094,21 @@ impl json.FromJson for Todo {
     are null: what `@json(omit_none)` writes.
   - `v.only(names, of)` is the object if every key is one of `names`, and otherwise the
     error of a strict type named `of`: what `@json(strict)` reads first.
-- **An error says where.** `json.Error` has a `path` and a `message`, and shows as
-  `todos[0].tags[1]: expected a String, found 2`. Each reader adds the field or the index
+- **An error says where, and not what was there.** `json.Error` has a `path` and a
+  `message`, and shows as `todos[0].tags[1]: expected a String, found an Int`: the
+  kind of what was found, not the value. A value that is read is someone's data, and
+  an error is logged, sent to a client and kept; a field that nobody marked `PII` may
+  hold a name. The value is kept apart, in `found` (as JSON, and the start of a long
+  text; nothing for an array, an object, or a field of a `Secret` or a `PII`), and
+  `e.detailed()` writes the error with it, `...: expected a String, found an Int: 2`,
+  where the program asks: at a developer's terminal, not in a log that is kept.
+  `std/http`'s answers, `std/config` and `std/db` never say it. `json.Error` has
+  `Detailed`, so a debug run (`ayu run`, `ayu test`; §12.12) writes the value for a
+  failed `assert_eq` and for an error in a log line, and a release run does not; the
+  program is the same in both. `std/yaml` and `std/toml` give the same error.
+  Other languages: Go's `encoding/json` and Rust's serde put the value in the message
+  (`invalid type: string "..."`), which is how request bodies get into logs; Jackson
+  leaves the source out of its messages by default since 2.16 for this reason. Each reader adds the field or the index
   it was reading as the error passes through it. Text that is not JSON is an error with
   its line and column: `2:3: expected a field name in quotes`.
   - A field's name that would read as more than one part is in brackets and quotes:
@@ -5177,7 +5190,7 @@ hundred thousand brackets, or digits).
     `base` is: a name in place of what `base` has there, and the rest of `base` as it
     is.
   - The error for a name is that of the form that was read furthest:
-    `ids[0]: expected an Int, found "x"`, not `ids: expected an array`.
+    `ids[0]: expected an Int, found a String`, not `ids: expected an array`.
 
 **`std/toml`** reads TOML, as the value `std/json` reads JSON as. It is pure.
 
@@ -6013,7 +6026,7 @@ pub fn main() with Net, Spawn, Stdio {
 
     | When | The answer |
     | --- | --- |
-    | the request does not read as `Req` | 422, and its `detail` says where: `text: expected a String, found 3` for a body, `in the path, id: expected an Int, found "two"`, `in the query, done: expected a Bool, found "later"` |
+    | the request does not read as `Req` | 422, and its `detail` says where: `text: expected a String, found an Int` for a body, `in the path, id: expected an Int, found a String`, `in the query, done: expected a Bool, found "later"` |
     | the handler gives `Err(http.error(status, message))` | that status, and the message as `detail` |
     | no endpoint has the path | 404 |
     | one has, under another method | 405, with `Allow` |

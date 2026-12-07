@@ -38,7 +38,7 @@ pub fn read[T: json.FromJson](source: String) -> Result[T, json.Error] {
 // `None`.
 pub fn write[T: json.ToJson](x: T) -> Result[String, json.Error] = match x.to_json() {
   json.Object(fields) => Ok(table_text(fields, Nil, "", Nil)?.reverse().join(""))
-  _ => Err(json.Error { path: "", message: "TOML is a table at the top: a struct is written, and this is not one" })
+  _ => Err(json.Error { path: "", message: "TOML is a table at the top: a struct is written, and this is not one", found: None })
 }
 
 // How a field is written: as `key = value`, under a header of its own, or
@@ -93,7 +93,7 @@ fn table_text(fields: List[(String, json.Value)], names: List[String], at: Strin
 
 // A value on its line: a number, a text, or a list and what is in it.
 fn value_text(v: json.Value, at: String) -> Result[String, json.Error] = match v {
-  json.Null => Err(json.Error { path: at, message: "TOML has no null: a `None` is written only as a field that is left out" })
+  json.Null => Err(json.Error { path: at, message: "TOML has no null: a `None` is written only as a field that is left out", found: None })
   json.Bool(b) => Ok(if b { "true" } else { "false" })
   json.Int(n) => Ok("${n}")
   json.Float(x) => Ok(if x != x {
@@ -342,7 +342,7 @@ fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, json.Error] {
     }
     i = i + 1
   }
-  Err(json.Error { path: "", message: "${line}:${col}: ${what}" })
+  Err(json.Error { path: "", message: "${line}:${col}: ${what}", found: None })
 }
 
 // The byte at `i`, or -1 after the end.

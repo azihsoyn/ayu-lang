@@ -37,6 +37,7 @@ benchmark     compile   wasmtime    ayu run       rust  ayu next to rust
 fib            8.0 ms     5.3 ms   128.1 ms    55.1 ms  2.3x slower
 collatz        3.7 ms     0.7 ms   161.0 ms    92.3 ms  1.7x slower
 lists          3.6 ms     1.4 ms    74.3 ms     1.1 ms  65.5x slower
+arrays         4.2 ms     1.0 ms    10.9 ms     3.3 ms  3.3x slower
 sieve          3.8 ms     0.9 ms    12.8 ms     4.2 ms  3.0x slower
 trees          3.5 ms     0.8 ms   102.1 ms   234.5 ms  2.3x faster
 maps           3.9 ms     1.5 ms    21.6 ms     7.5 ms  2.9x slower
@@ -57,6 +58,7 @@ slower.
 | `fib` | function calls and `Int` arithmetic | nothing here allocates: the difference is the code Cranelift makes for calls, and the overflow check of `+` (SPEC §4), which Rust's release build leaves out. `n - 1` and `n - 2` have none: in the `else` of `n < 2` the compiler proves they cannot overflow (`fib` took 186 ms with all three checks, 125 ms with none) |
 | `collatz` | a tight `while` loop | plain loops are within 2x |
 | `lists` | `map`, `filter`, `fold`, `reverse` on linked lists | the Rust version is two `Vec`s and iterators; a list is a cell per element, and `map` and `filter` build a new one |
+| `arrays` | what `lists` does, on arrays: `push`, `map`, a `for` over the elements, `at` | the Rust version keeps its three `Vec`s too. Next to `lists`, it says what the linked list costs: the same work is 7 times faster on an `Array` |
 | `sieve` | an `Array` updated in place two million times | `at` and `set` check the index inline, and an array that is not shared is changed without a call |
 | `trees` | builds and walks complete binary trees | faster than Rust: freed cells go on a free list for their size and are reused, against a general-purpose `malloc`, and a leaf is a static object. The overflow checks of `depth - 1` and the two `+` of `count` cost a fifth (87 ms without them): `depth == 0` says nothing of a `depth` below it, and a count has no bound the compiler sees, so they stay; those of the loops' counters in `main` are proved away |
 | `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place, and a lookup counts no reference |

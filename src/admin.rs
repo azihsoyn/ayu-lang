@@ -54,6 +54,14 @@ pub fn start(checks: bool) -> anyhow::Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", port)).map_err(|e| {
         anyhow::anyhow!("the admin server (AYU_ADMIN_PORT) cannot listen on port {port}: {e}")
     })?;
+    if port == 0
+        && let Ok(addr) = listener.local_addr()
+    {
+        eprintln!(
+            "the admin server listens on port {} (AYU_ADMIN_PORT=0: the system chose it)",
+            addr.port()
+        );
+    }
     if checks {
         crate::runtime::enable_ready_checks();
     }

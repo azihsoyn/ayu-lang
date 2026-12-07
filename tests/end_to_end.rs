@@ -6451,6 +6451,134 @@ pub fn turned(n: Int) -> Int = rotate(6, n)
     assert!(traced[..10].iter().all(|n| *n > 0), "{traced:?}");
 }
 
+/// A small function with variables and `?` in it is expanded where it is
+/// called, and those it calls inside it: what it gives, where its errors
+/// went, and what it holds on to are what a call's are.
+#[test]
+fn a_body_with_variables_and_question_marks_is_expanded_in_place() {
+    let src = r#"
+fn digit(d: Int) -> Result[Int, String] =
+  if d >= 0 && d <= 9 { Ok(d) } else { Err("not a digit") }
+
+fn label(n: Int) -> String = "number ${n} of them"
+
+fn pair(a: Int, b: Int) -> Result[Int, String] {
+  let x = digit(a)?
+  // A variable that holds memory, dropped on each way out.
+  let text = label(x)
+  let y = digit(b)?
+  Ok(x * 10 + y + text.len() - text.len())
+}
+
+fn quad(i: Int) -> Result[Int, String] {
+  let hi = pair(i % 10, i / 10 % 10)?
+  let lo = pair(i / 100 % 10, if i % 7 == 0 { 10 } else { i / 1000 % 10 })?
+  Ok(hi * 100 + lo)
+}
+
+// Calls itself: expanded once at most, and the call inside stays a call.
+fn down(n: Int) -> Result[Int, String] {
+  if n == 0 {
+    return digit(11)
+  }
+  let below = down(n - 1)?
+  Ok(below + 1)
+}
+
+fn first(a: Int, b: Int) -> Option[Int] {
+  let x = if a > 0 { Some(a) } else { None }
+  let got = x?
+  Some(got + b)
+}
+
+pub fn sums(n: Int) -> Int {
+  var total = 0
+  var errors = 0
+  var i = 0
+  while i < n {
+    match quad(i) {
+      Ok(v) => total = total + v
+      Err(_) => errors = errors + 1
+    }
+    total = total + first(i % 3, 1).unwrap_or(0)
+    i = i + 1
+  }
+  total * 1000 + errors
+}
+
+pub fn main() with Stdio, Log {
+  print(sums(2000))
+  match pair(12, 3) {
+    Ok(_) => print("ok")
+    Err(e) => log_error(t"first of the pair: ${e}")
+  }
+  match quad(7000) {
+    Ok(_) => print("ok")
+    Err(e) => log_error(t"second pair: ${e}")
+  }
+  match down(3) {
+    Ok(_) => print("ok")
+    Err(e) => log_error(t"down: ${e}")
+  }
+}
+"#;
+    // The same sums with and without the expansion (trace points keep
+    // every call a call).
+    let expected = {
+        let digit = |d: i64| (0..=9).contains(&d).then_some(d);
+        let pair = |a: i64, b: i64| Some(digit(a)? * 10 + digit(b)?);
+        let (mut total, mut errors) = (0i64, 0i64);
+        for i in 0..2000i64 {
+            let last = if i % 7 == 0 { 10 } else { i / 1000 % 10 };
+            let quad =
+                pair(i % 10, i / 10 % 10).and_then(|hi| Some(hi * 100 + pair(i / 100 % 10, last)?));
+            match quad {
+                Some(v) => total += v,
+                None => errors += 1,
+            }
+            if i % 3 > 0 {
+                total += i % 3 + 1;
+            }
+        }
+        total * 1000 + errors
+    };
+    for trace in [false, true] {
+        let typed = ayu::check(src).unwrap();
+        let wasm = ayu::generate_with(
+            &typed,
+            ayu::codegen::Options {
+                trace,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            run(&wasm, "sums", &[2000], false).unwrap().0,
+            Some(expected)
+        );
+        // What the variables held is dropped on every way out.
+        let pages = |n: i64| run(&wasm, "sums", &[n], false).unwrap().1.memory_pages;
+        assert_eq!(pages(200), pages(40_000), "trace: {trace}");
+    }
+    // Where an error went names the functions it passed, expanded or not.
+    let (out, _) = run_logs("inline-bodies", src, &[], &[]);
+    let traces: Vec<String> = out
+        .lines()
+        .filter_map(|l| {
+            let i = l.find("\"err.trace\":")?;
+            let rest = &l[i..];
+            Some(rest[..rest.find(']')? + 1].to_string())
+        })
+        .collect();
+    assert_eq!(
+        traces,
+        [
+            r#""err.trace":["main.ayu:3 digit","main.ayu:8 pair"]"#,
+            r#""err.trace":["main.ayu:3 digit","main.ayu:11 pair","main.ayu:17 quad"]"#,
+            r#""err.trace":["main.ayu:3 digit","main.ayu:26 down","main.ayu:26 down","main.ayu:26 down"]"#,
+        ]
+    );
+}
+
 #[test]
 fn constructors_take_freed_objects_off_their_lists() {
     // Objects of several sizes, built and freed in turn: each constructor

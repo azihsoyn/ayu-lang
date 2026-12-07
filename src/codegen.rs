@@ -795,6 +795,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         }
     }
     let no_slots = HashMap::new();
+    let all_owners: Vec<Vec<bool>> = program.funcs.iter().map(owners).collect();
     let base_labels = Labels::default();
     let base = Ctx {
         funcs: &program.funcs,
@@ -836,6 +837,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         why: None,
         unboxed: &unboxed,
         ub_blocks,
+        all_owners: &all_owners,
         chan_ub,
         ub_at: std::ptr::null(),
         inline_ret: None,
@@ -918,23 +920,24 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         locals.push((2, ValType::I32));
         locals.push((2, ValType::I64));
         // The arguments of each call that is expanded in place.
-        let mut next = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
+        let next = wasm_params as u32 + locals.iter().map(|(n, _)| n).sum::<u32>();
         let mut inline_slots = HashMap::new();
-        let mut find = |e: &TExpr| {
-            inline_calls(e, &mut |call, g| {
-                if inline[g] {
-                    inline_slots.insert(call as *const TExpr, next);
-                    for t in &program.funcs[g].params {
-                        locals.push((1, val_type(tys, *t).expect("a scalar")));
-                        next += 1;
-                    }
-                }
-            })
+        let first_slot = next;
+        let mut expanded = Expanded {
+            program,
+            tys,
+            inline: &inline,
+            within: vec![i],
+            first: first_slot,
+            next,
+            locals: &mut locals,
+            slots: &mut inline_slots,
         };
-        find(&f.body);
+        expanded.find(&f.body);
         for (_, e) in f.requires.iter().chain(&f.ensures) {
-            find(e);
+            expanded.find(e);
         }
+        let next = expanded.next;
         // The scratch locals of the `ayu why` hooks: an i32, an i64, an f64.
         let why = match (&why_gen, why_imports) {
             (Some(sites), Some(imports)) if why_instrumented(f) => {
@@ -949,7 +952,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             }
             _ => None,
         };
-        let owners = owners(f);
+        let owners = &all_owners[i];
         let fn_site = if trace.is_some() {
             sites.push(Site {
                 kind: SiteKind::Function,
@@ -967,7 +970,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             labels: &labels,
             params: &f.params,
             locals: &f.locals,
-            owners: &owners,
+            owners,
             reuse_locals: &reuse_locals,
             borrowed: &f.borrowed,
             rc_scratch: if threaded {
@@ -3156,6 +3159,8 @@ struct Ctx<'a> {
     ret_unboxed: bool,
     /// The types of blocks that give a tag and 0, 1 or 2 fields.
     ub_blocks: [u32; 3],
+    /// For each function, which of its locals own their values.
+    all_owners: &'a [Vec<bool>],
     /// Whether a `send` or a `recv` whose `Result` is taken apart at once
     /// gives it without a cell, as a function does.
     chan_ub: bool,
@@ -6336,16 +6341,25 @@ impl Ctx<'_> {
                 s.local_set(base + k);
             }
             let f = &self.funcs[g];
+            // Its variables start empty each time, as a call's do: what
+            // they held the time before was dropped on the way out.
+            for (k, ty) in f.locals.iter().enumerate() {
+                if self.managed(*ty) {
+                    s.i32_const(0).local_set(base + (f.params.len() + k) as u32);
+                }
+            }
             let slots = self.variants(f.ret).iter().map(Vec::len).max().unwrap_or(0);
             s.block(BlockType::FunctionType(self.ub_blocks[slots]));
             let depth = self.labels.depth.get() + 1;
             self.labels.open(1);
             let body = Ctx {
                 params: &f.params,
-                locals: &[],
-                owners: &[],
-                borrowed: &[],
+                locals: &f.locals,
+                owners: &self.all_owners[g],
+                reuse_locals: &[],
+                borrowed: &f.borrowed,
                 reuse: None,
+                school: None,
                 inline_base: Some(base),
                 why: None,
                 ret: f.ret,
@@ -6728,6 +6742,7 @@ impl Ctx<'_> {
                 match self.inline_ret {
                     // Expanded in place: the block takes it.
                     Some(depth) => {
+                        self.drop_owners(s);
                         s.br(self.labels.to(depth));
                     }
                     None => {
@@ -8234,8 +8249,59 @@ fn inlinable(f: &TFunc, results: bool) -> bool {
             _ => false,
         }
     }
+    // A body of statements, for a function that returns without a cell:
+    // variables, `?` (a `match` with a `return` in it), arithmetic, calls
+    // and constructors, as in `let x = digit(a)?; let y = digit(b)?;
+    // Ok(x * 10 + y)`. Nothing that belongs to the function it is written
+    // in but its variables: no loop, closure, task or memory to reuse.
+    fn plain(e: &TExpr, size: &mut u32) -> bool {
+        *size += 1;
+        let ok = match &e.kind {
+            TExprKind::Int(_)
+            | TExprKind::Float(_)
+            | TExprKind::Char(_)
+            | TExprKind::Bool(_)
+            | TExprKind::Unit
+            | TExprKind::Str(_)
+            | TExprKind::Local(_)
+            | TExprKind::Move(_)
+            | TExprKind::SetLocal(..)
+            | TExprKind::Num(..)
+            | TExprKind::Unary(..)
+            | TExprKind::Binary(..)
+            | TExprKind::If(..)
+            | TExprKind::Block(..)
+            | TExprKind::Return(Some(_))
+            | TExprKind::Call(Callee::Func(_), _) => true,
+            TExprKind::Alloc { tag, .. } => tag.is_some(),
+            TExprKind::Match { reuse, arms, .. } => {
+                reuse.is_none() && arms.iter().all(|a| a.restore.is_none())
+            }
+            _ => false,
+        };
+        let mut all = ok;
+        if ok {
+            for_each_child_ref(e, &mut |c| all &= plain(c, size));
+        }
+        all
+    }
     let mut size = 0;
     let params = f.params.len() as u32;
+    let mut whole = 0;
+    if results
+        && !f.closure
+        && !f.export
+        && f.import.is_none()
+        && f.test.is_none()
+        && f.result_local.is_none()
+        && f.requires.is_empty()
+        && f.ensures.is_empty()
+        && f.params.iter().all(|t| scalar(*t))
+        && plain(&f.body, &mut whole)
+        && whole <= INLINE_BODY
+    {
+        return true;
+    }
     !f.closure
         && !f.export
         && f.import.is_none()
@@ -8250,6 +8316,64 @@ fn inlinable(f: &TFunc, results: bool) -> bool {
             f.locals.is_empty() && scalar(f.ret) && simple(&f.body, params, &mut size, false)
         }
         && size <= 24
+}
+
+/// The most nodes a body of statements may have to be expanded in place
+/// (see [`inlinable`]).
+const INLINE_BODY: u32 = 64;
+/// How deep expansions go inside one another, and the most locals they
+/// may add to one function.
+const INLINE_DEPTH: usize = 3;
+const INLINE_LOCALS: u32 = 256;
+
+/// The locals a function gets for the calls expanded in it.
+struct Expanded<'a> {
+    program: &'a TProgram,
+    tys: &'a Types,
+    inline: &'a [bool],
+    /// The functions being expanded, the one being compiled first: a
+    /// function is not expanded inside itself.
+    within: Vec<usize>,
+    /// The first local given, and the next one free.
+    first: u32,
+    next: u32,
+    locals: &'a mut Vec<(u32, ValType)>,
+    /// For each call expanded, the first of its locals: the callee's
+    /// parameters, then its variables.
+    slots: &'a mut HashMap<*const TExpr, u32>,
+}
+
+impl Expanded<'_> {
+    /// Gives locals to the calls in `e` that are expanded, and to those in
+    /// the bodies expanded for them: a call inside such a body has one set
+    /// of locals however many times the body is expanded here, as no two
+    /// of them run at once.
+    fn find(&mut self, e: &TExpr) {
+        let mut calls = Vec::new();
+        inline_calls(e, &mut |call, g| calls.push((call as *const TExpr, g)));
+        for (call, g) in calls {
+            let program = self.program;
+            let callee = &program.funcs[g];
+            let wanted = (callee.params.len() + callee.locals.len()) as u32;
+            if !self.inline[g]
+                || self.slots.contains_key(&call)
+                || self.within.contains(&g)
+                || self.within.len() > INLINE_DEPTH
+                || self.next - self.first + wanted > INLINE_LOCALS
+            {
+                continue;
+            }
+            self.slots.insert(call, self.next);
+            for t in callee.params.iter().chain(&callee.locals) {
+                self.locals
+                    .push((1, val_type(self.tys, *t).unwrap_or(ValType::I32)));
+                self.next += 1;
+            }
+            self.within.push(g);
+            self.find(&callee.body);
+            self.within.pop();
+        }
+    }
 }
 
 /// Calls `found` with each call of a function in `e`, and the function.

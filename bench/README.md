@@ -23,8 +23,8 @@ sections below say how they were measured.
 | | `sieve`: an array changed in place | 12.4 ms | 4.4 ms | 3.5 ms | 2.8x slower | 3.5x slower |
 | | `arrays`: `push`, `map`, a loop | 11.2 ms | 3.1 ms | | 3.6x slower | |
 | | `spawn`: start and join 10,000 tasks | 10.1 ms | | 2.7 ms | | 3.7x slower |
+| | `results`: `?` through small functions | 5.6 ms | 1.2 ms | 3.6 ms | 4.7x slower | 1.6x slower |
 | **Far behind** | `words`: text and a map | 14.5 ms | 5.2 ms | 2.9 ms | 2.8x slower | 5.0x slower |
-| | `results`: `?` through small functions | 8.0 ms | 1.2 ms | 3.6 ms | 6.7x slower | 2.2x slower |
 | | `maps`: a map of numbers | 22.1 ms | 7.5 ms | 3.0 ms | 2.9x slower | 7.4x slower |
 | | `lists`: a linked list, against an array | 76.7 ms | 1.1 ms | 3.8 ms | 70x slower | 20x slower |
 
@@ -35,8 +35,9 @@ What the rows that are behind have in common:
   here too. Ayu has no hash map yet.
 - **`lists`**: a linked list, with a cell for each element, against an array in the
   other languages. `arrays` is the same work on Ayu's `Array`, 7 times faster.
-- **`results`**: Rust expands the small functions in place; Ayu does that for the
-  smallest only.
+- **`results`**: the three small functions are expanded in place, as Rust's are (SPEC
+  §12.7); what is left is the arithmetic, whose overflow checks stay, and an error's
+  provenance.
 - **`fib`, `parallel`, `collatz`**: the machine code is Cranelift's, from Wasm, against
   LLVM's and Go's own, and `Int` arithmetic checks for overflow.
 - **`spawn`**: a task is a guest thread of the host's, with an instance of the module of
@@ -87,7 +88,7 @@ trees          3.5 ms     0.8 ms   102.1 ms   234.5 ms  2.3x faster
 maps           3.9 ms     1.5 ms    21.6 ms     7.5 ms  2.9x slower
 strings        3.5 ms     1.5 ms     8.5 ms     3.2 ms  2.7x slower
 words          4.0 ms     2.4 ms    14.4 ms     4.9 ms  3.0x slower
-results        3.7 ms     1.1 ms     7.9 ms     1.2 ms  6.6x slower
+results        5.2 ms     5.1 ms     5.6 ms     1.2 ms  4.7x slower
 sha256         4.3 ms     1.7 ms    21.9 ms     9.5 ms  2.3x slower
 ```
 
@@ -108,7 +109,7 @@ slower.
 | `maps` | inserts and lookups in a `Map[Int, Int]` | a persistent balanced tree against `BTreeMap`; a map that is not shared is updated in place, and a lookup counts no reference |
 | `strings` | interpolation, concatenation, `split`, `len` | `line = line + ...` adds to the line where it is (SPEC §9), as the Rust version writes into one buffer, and the parts of `"w${n},"` go in one by one; the number is a string of its own first, where Rust writes it straight into the buffer |
 | `words` | words built, joined, split again and counted in a `Map` with `String` keys | text and a map together, as a program that reads input does |
-| `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | a `Result` is returned as its tag and fields, with no cell (SPEC §9), as Rust returns it in registers; the smallest of the three functions is expanded in place (SPEC §12.7); what is left is the other calls, which Rust's compiler expands too. The `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
+| `results` | `?` through three layers of functions that return a `Result`, an `Err` once in a thousand | a `Result` is returned as its tag and fields, with no cell (SPEC §9), as Rust returns it in registers; the three functions are expanded in place where they are called (SPEC §12.7), as Rust's compiler expands them; what is left is the divisions and the checked arithmetic. The `Ok` path of `?` is the same code with error provenance as without (SPEC §5) |
 | `sha256` | `std/hash`'s SHA-256, written in Ayu, of a megabyte four times (the buffer is built first, a byte at a time) | bit operations on 32-bit words kept in the 64-bit `Int`, against the same rounds on `u32` in Rust with no instructions of the processor's own for SHA: each sum wraps and is masked back to 32 bits, a rotation is two shifts of the word doubled into both halves, and each word of the input is four reads of `Bytes` |
 
 Trace points cost even when they are off (`fib` takes 180 ms with them), so `ayu run`
@@ -159,7 +160,7 @@ are in Ayu and Rust only):
 | `maps` | 22.1 ms | 7.5 ms | 3.0 ms | 3.3 ms | 3.7 ms |
 | `strings` | 8.4 ms | 3.2 ms | 3.4 ms | 5.0 ms | 5.5 ms |
 | `words` | 14.5 ms | 5.2 ms | 2.9 ms | 5.5 ms | 4.9 ms |
-| `results` | 8.0 ms | 1.2 ms | 3.6 ms | 9.5 ms | 1.1 ms |
+| `results` | 5.6 ms | 1.2 ms | 3.6 ms | 9.5 ms | 1.1 ms |
 
 - The point is to compare, so each version, the Rust one too, is written to be fast in
   its language with what its standard library has: buffers given their size, numbers
@@ -195,7 +196,7 @@ linear memory and counts references. The `wasmtime` command, `--runs 15`:
 | `maps` | 22.1 ms | 8.6 ms | 6.3 ms | 9.4 ms |
 | `strings` | 8.4 ms | 5.5 ms | 7.0 ms | 22.1 ms |
 | `words` | 14.5 ms | 5.7 ms | 10.0 ms | 15.4 ms |
-| `results` | 8.0 ms | 1.8 ms | 9.4 ms | 7.2 ms |
+| `results` | 5.6 ms | 1.8 ms | 9.4 ms | 7.2 ms |
 
 - `collatz` is the same in all four, and `fib` in Ayu is what MoonBit's is: for loops and
   calls the engine decides. Rust's `fib` is faster by what its compiler does to the

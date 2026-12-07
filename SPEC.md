@@ -2443,8 +2443,8 @@ Ordinary builds do not include the shim and pay nothing for it.
     deterministic scheduler never switches threads while it is held. A task that ends
     leaves its cache, with what is in it, to a task that starts later (one stopped by a
     trap of the machine does not, as it does not free what it held either). The thread that is
-    not a task (it runs `main`) has no cache and uses the shared lists, an object at a
-    time. Ownership moves with
+    not a task (it runs `main`) takes a cache the first time it allocates or frees, and
+    keeps it. Ownership moves with
     `spawn` arguments and `send`; `recv` returns an owned value; `join` adds a reference,
     because the task keeps its result.
   - A task starts with three references: the `spawn` expression's value, the school's

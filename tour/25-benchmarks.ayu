@@ -1,0 +1,64 @@
+// Benchmarks
+//
+// A `bench` block sits next to the code it measures, as a `test` does, and
+// a normal build leaves it out. `ayu bench` runs it and says what one run of
+// its `measure { ... }` costs: the time, and the objects and bytes it
+// allocates.
+//
+// What comes before `measure` prepares and is not measured, so there is no
+// timer to reset and no loop to write: `ayu bench` runs the body as many
+// times as it takes for the time to mean something, and divides.
+//
+// ```console
+// $ ayu bench benchmarks.ayu
+// bench                      time       ±    objects      bytes       rounds
+// sum, with fold          1.28 µs    1.1%          1          8       189160
+// sum, with a loop        1.27 µs    1.2%          0          0       185996
+// squares, a new list     5.99 µs    0.3%       1001      24008        39483
+// ```
+//
+// `±` is how much the runs differed: a difference smaller than that says
+// nothing. The objects tell what the time alone does not. The fold makes
+// one, the function value it is given; the loop makes none; and `map`
+// makes a cell for each of the thousand elements, and the function value.
+//
+// A page cannot measure time well, so this lesson's **Run** only prints the
+// sums. Save the program and run `ayu bench` on it; `--save` and `--compare`
+// measure it against an earlier build of itself.
+
+fn sum_fold(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+
+fn sum_loop(xs: List[Int]) -> Int {
+  var total = 0
+  for x in xs {
+    total = total + x
+  }
+  total
+}
+
+fn squares(xs: List[Int]) -> List[Int] = xs.map(fn(x) { x * x })
+
+pub fn main() with Stdio {
+  let xs = (0..1000).to_list()
+  print("${sum_fold(xs)} ${sum_loop(xs)} ${sum_fold(squares(xs))}")
+}
+
+test "both sums agree" {
+  let xs = (0..100).to_list()
+  assert_eq(sum_fold(xs), sum_loop(xs))
+}
+
+bench "sum, with fold" {
+  let xs = (0..1000).to_list()
+  measure { sum_fold(xs) }
+}
+
+bench "sum, with a loop" {
+  let xs = (0..1000).to_list()
+  measure { sum_loop(xs) }
+}
+
+bench "squares, a new list" {
+  let xs = (0..1000).to_list()
+  measure { squares(xs) }
+}

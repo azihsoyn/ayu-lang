@@ -1,0 +1,30 @@
+// What `lists` does, on arrays: `push`, `map`, a `for` over the elements, `at`.
+pub fn main() -> Int {
+  var total = 0
+  var round = 0
+  while round < 20 {
+    let r = round
+    var xs: Array[Int] = Array.new()
+    var i = 0
+    while i < 100000 {
+      xs = xs.push(i)
+      i = i + 1
+    }
+    let mapped = xs.map(fn(x: Int) -> Int { x * 3 + r })
+    var ys: Array[Int] = Array.new()
+    for x in mapped {
+      if x % 2 == 0 {
+        ys = ys.push(x)
+      }
+    }
+    var folded = 0
+    var j = ys.len() - 1
+    while j >= 0 {
+      folded = folded + ys.at(j) % 1000
+      j = j - 1
+    }
+    total = total + folded + ys.len()
+    round = round + 1
+  }
+  total
+}

@@ -49,6 +49,33 @@ pub fn lists() -> i64 {
     total
 }
 
+/// `lists` with the arrays kept: one built by `push`, one mapped from it,
+/// one of what is kept of that, read from the end.
+pub fn arrays() -> i64 {
+    let mut total = 0;
+    for round in 0..black_box(20) {
+        let mut xs: Vec<i64> = Vec::new();
+        for i in 0..100_000 {
+            xs.push(i);
+        }
+        let mapped: Vec<i64> = xs.iter().map(|x| x * 3 + round).collect();
+        let mut ys: Vec<i64> = Vec::new();
+        for x in &mapped {
+            if x % 2 == 0 {
+                ys.push(*x);
+            }
+        }
+        let mut folded = 0;
+        let mut j = ys.len();
+        while j > 0 {
+            j -= 1;
+            folded += ys[j] % 1000;
+        }
+        total += folded + ys.len() as i64;
+    }
+    total
+}
+
 pub fn sieve() -> i64 {
     let n = black_box(2_000_000usize);
     let mut composite = vec![false; n + 1];

@@ -46,6 +46,7 @@ const BENCHES: &[Bench] = &[
     bench!(fib),
     bench!(collatz),
     bench!(lists),
+    bench!(arrays),
     bench!(sieve),
     bench!(trees),
     bench!(maps),

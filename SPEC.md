@@ -7392,6 +7392,59 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   used once (a bound).
 - **Typestate**, with phantom type parameters and linear types (`Conn[Open]`,
   `Conn[Closed]`): no new syntax.
+- **Data in pieces** *(planned)*: files and HTTP bodies of hundreds of megabytes, read and
+  written without holding them whole (CSV import and export first). The host opens and
+  closes; the program writes only what to do with each piece, so nothing can be left
+  open, and the language needs nothing new.
+  - **Reading is a fold.** The host reads chunks of `Bytes` in order and calls the
+    function with the state so far and the chunk; the function returns `Continue(state)`
+    or `Stop(state)`, and the call returns the last state:
+
+    ```ayu later
+    let lines = fs.fold_chunks(path, 0, fn(n: Int, chunk: Bytes) -> Step[Int] {
+      Continue(n + count_newlines(chunk))
+    })?
+    ```
+
+    `from:` and `len:` limit it to a range of the file. The chunk size is the host's
+    (64 KiB), and a chunk may end anywhere, inside a UTF-8 character or a CSV field: a
+    reader that needs whole units keeps the incomplete end in its state.
+  - **Writing is an unfold.** The host calls the function with its state until it
+    returns `None`, writing each `Some((chunk, next_state))`:
+    `fs.write_chunks(path, rows, fn(rest) -> Option[(Bytes, List[Row])] { ... })`.
+    The file appears whole or not at all: the host writes beside it and renames at the
+    end, so an error or a cancellation leaves the old file.
+  - **Random access without a handle.** `fs.size(path)` gives the length and a
+    `FileVersion` (modification time and identity); `fs.read_range(path, from, len,
+    version:)` reads that range, and fails if the file is no longer that version. That
+    reads formats with an index at the end (ZIP, Parquet) without holding the file, and
+    without reading a file that changed under it.
+  - **HTTP, the same shapes.** A handler folds over the request body
+    (`req.fold_body(limit:, init, f)`), with a limit the route gives instead of today's 1
+    MiB for every body; a response can be an unfold (`Response.stream(state, next)`),
+    sent with chunked transfer encoding by std/http. The client gets the same pair, and
+    `Range` requests for random access.
+  - **Cancellation and deadlines** are checked between chunks, and each read or write
+    runs on greent's blocking pool, as every host call does. A deadline covers the whole
+    fold, not one chunk.
+  - **Capabilities and limits**: files under `Fs` (and `[fs]` when it exists), bodies
+    under the `Net` call they belong to. A fold is one call in `ayu caps`.
+  - **Record and replay.** The pieces a run read are stored beside the recording, one
+    file per content hash, so data read twice is kept once. Past a size the project sets
+    (`[record] max_blob` in `ayu.toml`, 1 GiB by default; `0` keeps only hashes, and no
+    limit keeps everything), only the hash and the length are kept, and a replay that
+    reaches such a piece stops and names it (`the body of POST /import, 412 MB, sha256
+    3f2a...: put it in <dir>`), never reads something else in its place. What a run
+    writes is recorded as hashes: a replay compares what the new code writes against
+    them.
+  - **Handles are for dialogues**, and come with the database drivers written in Ayu
+    (§13.6, "Drivers"): a socket that sends and receives in turn is a linear handle
+    (`Conn`), once a linear value may be replaced inside a loop (`conn = conn.write(q)?`)
+    and the host closes one a trapped task leaves. Files get handles from the same work if
+    a program needs two files read side by side (merging two sorted files); until then the
+    fold, the unfold and `read_range` are the one way.
+  - *(later)* A lazy `Iterator` (§4, waiting for associated types) over the same pieces;
+    the fold stays the way the host drives them.
 - **Narrower capabilities**: `restrict` (§6.1) also taking capability values limited to a
   directory (`Fs` under `./data`) or to hosts (`Net` to `api.example.com`).
 - **Where the network goes, the rest.** `Net` stays one capability; which way a

@@ -9453,7 +9453,7 @@ fn a_server_gives_up_on_a_slow_request() {
         &server,
         "import \"std/http\"\n\
          fn app(req: http.Request) -> http.Response = http.text(200, \"got ${req.body.len()}\\n\")\n\
-         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", 0).head_timeout_ms(1000).body_timeout_ms(1000).stop_after(3).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
+         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", port: 0).head_timeout_ms(1000).body_timeout_ms(1000).stop_after(3).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
     let mut child = Spawned::new(&mut ayu_run(&server));
@@ -9515,7 +9515,7 @@ fn a_server_turns_away_connections_beyond_its_limit() {
         &server,
         "import \"std/http\"\n\
          fn slow(req: http.Request) -> http.Response with Clock {\n  let _ = sleep_ms(600)\n  http.text(200, \"done\\n\")\n}\n\
-         pub fn main() with Net, Spawn, Clock, Stdio {\n  match http.server().on(\"127.0.0.1\", 0).max_connections(1).stop_after(3).run(slow) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
+         pub fn main() with Net, Spawn, Clock, Stdio {\n  match http.server().on(\"127.0.0.1\", port: 0).max_connections(1).stop_after(3).run(slow) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
     let mut child = Spawned::new(&mut ayu_run(&server));
@@ -9568,7 +9568,7 @@ fn a_connection_carries_more_than_one_request() {
         &server,
         "import \"std/http\"\n\
          fn app(req: http.Request) -> http.Response = http.text(200, \"${req.method} ${req.path} ${req.body.len()}\\n\")\n\
-         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", 0).idle_timeout_ms(3000).stop_after(5).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
+         pub fn main() with Net, Spawn, Stdio {\n  match http.server().on(\"127.0.0.1\", port: 0).idle_timeout_ms(3000).stop_after(5).run(app) {\n    Ok(_) => print(\"stopped\")\n    Err(e) => print(\"error: \" + e)\n  }\n}\n",
     )
     .unwrap();
     let mut child = Spawned::new(&mut ayu_run(&server));
@@ -11243,7 +11243,7 @@ fn check_db_compares_statements_with_the_database() {
              \x20 let b: List[Customer] = pool.rows(paged(by_id(id), 10))?\n\
              \x20 let c: List[Customer] = pool.rows(search(Some(plan), true))?\n\
              \x20 let d: List[Int] = pool.rows(looped(ids))?\n\
-             \x20 let e: List[Customer] = pool.rows(db.join([by_id(1), by_id(2)], t\" union \"))?\n\
+             \x20 let e: List[Customer] = pool.rows(db.join([by_id(1), by_id(2)], between: t\" union \"))?\n\
              \x20 let of_plan: db.Sql = if id > 0 {{ t\"plan = ${{plan}}\" }} else {{ t\"\" }}\n\
              \x20 let f: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"id = any(${{ids}})\", db.any_of([t\"active\", t\"note is null\"])])}}\")?\n\
              \x20 let g: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"ref = ${{id}}\"])}}\")?\n\

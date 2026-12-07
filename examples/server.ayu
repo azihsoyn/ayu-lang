@@ -59,7 +59,7 @@ fn app(req: http.Request) -> http.Response {
 }
 
 // For tests: serves `n` connections; 0, or -1 if it could not.
-pub fn serve(port: Int, n: Int) -> Int with Net, Spawn = match http.server().on("127.0.0.1", port).stop_after(n).run(app) {
+pub fn serve(port: Int, n: Int) -> Int with Net, Spawn = match http.server().on("127.0.0.1", port: port).stop_after(n).run(app) {
   Ok(_) => 0
   Err(_) => -1
 }
@@ -73,7 +73,7 @@ fn report(req: http.Request, why: String) -> http.Response with Stdio {
 
 pub fn main() with Net, Spawn, Stdio {
   print("listening on http://localhost:8080")
-  match http.server().on("127.0.0.1", 8080).run_with(app, report) {
+  match http.server().on("127.0.0.1", port: 8080).run_with(app, report) {
     Ok(_) => {}
     Err(e) => print("cannot serve: ${e}")
   }

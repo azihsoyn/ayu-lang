@@ -419,7 +419,7 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                 // A strict type first refuses the keys that are not its fields.
                 let known: Vec<String> = keys.iter().map(|k| format!("\"{k}\"")).collect();
                 format!(
-                    "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}], \"{}\")?\n    {from}\n  }}{shape}",
+                    "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}], of: \"{}\")?\n    {from}\n  }}{shape}",
                     known.join(", "),
                     s.name
                 )
@@ -648,7 +648,7 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
     };
     let close = if plain { "" } else { ")" };
     format!(
-        "fn to_json(self) -> json.Value = match self {{\n{write}  }}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let name: String = {name}\n{read}    {unknown}(\"{}\", name){close}\n  }}",
+        "fn to_json(self) -> json.Value = match self {{\n{write}  }}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let name: String = {name}\n{read}    {unknown}(\"{}\", name: name){close}\n  }}",
         one_of(names)
     )
 }

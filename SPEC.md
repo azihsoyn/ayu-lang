@@ -4080,10 +4080,17 @@ fn tracing() -> Tracing with Log
 ```
 
 ```ayu
+import "std/hash"
 import "std/http"
 
+// `hash.same` looks at every byte, where a `==` would tell how much of a guess is right.
+fn authorized(req: http.Request, token: Secret[String]) -> Bool = match req.header("Authorization") {
+  Some(given) => hash.same(("Bearer " + token.expose()).to_bytes(), given.to_bytes())
+  None => false
+}
+
 fn admin(req: http.Request, token: Secret[String]) -> http.Response with Log {
-  if req.header("Authorization") != Some("Bearer " + token.expose()) {
+  if !authorized(req, token) {
     return http.text(401, "unauthorized")
   }
   match req.path {

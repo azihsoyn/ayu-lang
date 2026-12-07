@@ -6,6 +6,7 @@
 import "std/base64"
 import "std/db"
 import "std/hash"
+import "std/url"
 import "std/json"
 import "std/toml"
 import "std/yaml"
@@ -116,4 +117,18 @@ test "hash: n bytes hashed, signed and compared" {
   assert_scales(GrowsLinear, from: 2000, make: filled, run: fn(b: Bytes) -> hash.Hmac { hash.hmac_sha256(Secret.new(b), b) })
   assert_scales(GrowsLinear, from: 2000, make: filled, run: fn(b: Bytes) -> Bool { hash.same(b, b) })
   assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { hash.hex(filled(n)) }, run: hash.from_hex)
+}
+
+// A URL of a path of n letters, with a query of n more that are written as
+// `%XX`.
+fn long_url(n: Int) -> String = "https://h.example/" + letters(n, 97) + "?q=" + url.encode(letters(n, 38))
+
+// The byte `c`, n times, as text.
+fn letters(n: Int, c: Int) -> String = Bytes.filled(n, c).decode_utf8().unwrap_or("")
+
+test "url: n bytes written, read, and looked up" {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { letters(n, 38) }, run: url.encode)
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { url.encode(letters(n, 38)) }, run: fn(s: String) -> Option[String] { url.decode(s, true) })
+  assert_scales(GrowsLinear, from: 1000, make: long_url, run: url.parse)
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { letters(n, 38) }, run: fn(s: String) -> Result[url.Url, url.Error] { url.from(t"https://h.example/a/${s}?q=${s}") })
 }

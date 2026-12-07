@@ -5202,7 +5202,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/base64`, `std/config`, `std/db`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/toml` and
+  `std/base64`, `std/config`, `std/db`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/toml`, `std/url` and
   `std/yaml` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -5929,6 +5929,98 @@ fn from_the_service(key: Secret[Bytes], body: Bytes, signature: String) -> Bool 
   broken.
 - `examples/hash.ayu` tests the examples of FIPS 180-4, every case of RFC 4231, and
   the lengths around a block, where the padding changes.
+
+**`std/url`** makes a URL from parts and reads one into them (RFC 3986). It is pure.
+
+```ayu run
+import "std/url"
+
+fn show(r: Result[url.Url, url.Error]) -> String = match r {
+  Ok(u) => u.text()
+  Err(e) => "not a URL: ${e}"
+}
+
+fn file(api: url.Url, name: String) -> Result[url.Url, url.Error] = url.from(t"${api}/files/${name}?as=${"a&b"}")
+
+pub fn main() with Stdio {
+  match url.parse("https://API.example.com/v1/") {
+    Ok(api) => {
+      print(show(file(api, "report 2026.pdf")))
+      print(show(file(api, "../../admin")))
+      print(show(file(api, "..")))
+      print(api.host())
+    }
+    Err(e) => print("${e}")
+  }
+  print(show(url.parse("https://bank.example@evil.example/login")))
+}
+```
+
+```output
+https://api.example.com/v1/files/report%202026.pdf?as=a%26b
+https://api.example.com/v1/files/..%2F..%2Fadmin?as=a%26b
+not a URL: a value in the path is empty, `.` or `..`: it would be a segment that is not there, or one that goes up
+api.example.com
+not a URL: the URL has a user before its host (`user@host`): what proves who calls is given as a header, and a host after an `@` is how a URL is made to look like another's
+```
+
+- **A value is written for where it stands.** `url.from(t"...")` makes a `Url` from a
+  template, as `std/db` makes a statement from one: what is in a `${...}` (a `String`,
+  an `Int`, a `Bool`) is one segment of the path, or one name or value of the query or
+  the fragment, and every byte of it that is not a letter, a digit or one of `-._~` is
+  written as `%XX`. So a value cannot add a segment (`/`), a parameter (`&`, `=`), a
+  query or a fragment (`?`, `#`), or be read as an escape (`%`). Joining text does not
+  give that: `"/files/" + name` is whatever `name` holds.
+  - **A value in the path is a segment that is there**: one that is empty, `.` or `..`
+    is an error, as a server reads those as no segment or as the directory above.
+  - **Where a URL goes is not a value**: a `${...}` where the scheme, the host or the
+    port is written is an error. The first `${...}` may be a `Url`, the base the rest
+    is added to (with or without its last `/`); a base with a query or a fragment, or
+    one that is not first, is an error.
+  - What the template writes is then read by `url.parse`, so `from` gives nothing that
+    `parse` refuses.
+- **A URL is read one way.** `url.parse(text)` reads
+  `scheme://host[:port][/path][?query][#fragment]` as the RFC writes it, and refuses
+  what readers take differently, since a check made by one reader does not hold for a
+  call made by another:
+  - a user before the host (`https://bank.example@evil.example/`);
+  - a `\`, which is a `/` to a browser and a letter to others;
+  - a space, a tab, a line end or any other control character, anywhere, which some
+    readers take out;
+  - a letter outside ASCII (it is written as `%XX`; a host name, in its `xn--` form);
+  - a `%` that is not `%XX`, and a character a path, a query or a fragment does not
+    hold (`"`, `<`, `{`, a second `#`);
+  - no scheme, no `//`, no host; a host with a character that is not a letter, a
+    digit, `-` or `.` (or an IPv6 address in `[...]`); a port that is not 1 to 65535.
+
+  The scheme and the host are given in lower case. Nothing is repaired, and a path's
+  `.` and `..` are kept as they are written: `parse` says what a URL is, not what a
+  server will make of it.
+- **What a `Url` gives**: `text()`, `scheme()`, `host()`, `port()` (`None` if it writes
+  none), `path()` and `query()` (as they are written, their `%XX` not read), `origin()`
+  (`https://api.example.com:8443`) and `same_origin(other)`, `query_value(name)` (the
+  first value of that name, its `%XX` and `+` read) and `with_query(name, value)`
+  (the URL with `name=value` after what its query has). A `Url` is opaque: one is
+  made by `from` or `parse` only, so holding one says it was read.
+- `url.encode(text)` is what `from` writes for a value, and `url.decode(text, plus)`
+  reads `%XX` back, and `+` as a space if `plus` (a query written by a form); it is
+  `None` for a `%` that is not `%XX`, or bytes that are not UTF-8. A space is written
+  `%20`, never `+`.
+- **An error says what is wrong, and not what is written there**: a URL may hold a
+  token.
+- Other languages: a URL is added to a segment or a parameter at a time in Rust's
+  `url` (`path_segments_mut().push`), OkHttp's `HttpUrl` (`addPathSegment`,
+  `addQueryParameter`) and Swift's `URLComponents`, and by escaping each value with
+  the function for its place in Go (`PathEscape`, `QueryEscape`) and JavaScript
+  (`encodeURIComponent`), where the wrong function, or none, is the usual mistake. A
+  template that knows the place of each value is RFC 6570's idea, with the type of
+  `std/db`'s. Readers that repair what they are given (WHATWG's, which browsers
+  follow) are right for an address bar, and not for a program that checks a URL and
+  then calls it.
+- *(later)* A `Url` given to `std/http`'s client as it is (`http.request` takes text:
+  `u.text()`); a list or an `Option` as a value of the query; a reference resolved
+  against a base (RFC 3986 §5).
+- `examples/url.ayu` tests each of the above.
 
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).

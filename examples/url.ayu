@@ -1,0 +1,194 @@
+// std/url: a URL made from parts, each written for where it stands, and
+// read one way only.
+//
+//   ayu run examples/url.ayu
+//   ayu test examples/url.ayu
+
+import "std/url"
+
+// A URL as text, or why it is not one.
+fn show(r: Result[url.Url, url.Error]) -> String = match r {
+  Ok(u) => u.text()
+  Err(e) => "not a URL: ${e}"
+}
+
+// The posts of a user that have a tag, at an API.
+fn posts(api: url.Url, user: Int, tag: String) -> Result[url.Url, url.Error] = url.from(t"${api}/users/${user}/posts?tag=${tag}&limit=${10}")
+
+// A file of a name that a user gave.
+fn file(api: url.Url, name: String) -> Result[url.Url, url.Error] = url.from(t"${api}/files/${name}")
+
+pub fn main() with Stdio {
+  match url.parse("https://API.example.com/v1/") {
+    Ok(api) => {
+      print(show(posts(api, 7, "a&b=c d/é")))
+      // A name cannot leave its place in the path.
+      print(show(file(api, "report 2026.pdf")))
+      print(show(file(api, "../../admin")))
+      print(show(file(api, "..")))
+    }
+    Err(e) => print("${e}")
+  }
+  // A URL that reads as one host to a person and another to a reader.
+  print(show(url.parse("https://bank.example@evil.example/login")))
+}
+
+// The tests' API, and the two URLs at it.
+fn api() -> Result[url.Url, url.Error] = url.parse("https://api.example.com/v1")
+
+fn posts_at(user: Int, tag: String) -> Result[url.Url, url.Error] = posts(api()?, user, tag)
+
+fn file_at(name: String) -> Result[url.Url, url.Error] = file(api()?, name)
+
+// A base that is not the first thing, and one with a query.
+fn base_after_text() -> Result[url.Url, url.Error] {
+  let base = api()?
+  url.from(t"/x/${base}")
+}
+
+fn base_with_query() -> Result[url.Url, url.Error] {
+  let base = api()?.with_query("a", "1")
+  url.from(t"${base}/x")
+}
+
+test "a value is written for where it stands" {
+  assert_eq(show(posts_at(7, "a&b=c d/é")), "https://api.example.com/v1/users/7/posts?tag=a%26b%3Dc%20d%2F%C3%A9&limit=10")
+  // What a value has of a URL's own marks is not one of them.
+  assert_eq(show(file_at("a/b?c#d%20")), "https://api.example.com/v1/files/a%2Fb%3Fc%23d%2520")
+  assert_eq(show(url.from(t"https://h.example/s?q=${"x&admin=true"}#${"a#b"}")), "https://h.example/s?q=x%26admin%3Dtrue#a%23b")
+  // The letters, the digits and `-._~` are written as they are.
+  assert_eq(url.encode("Az09-._~"), "Az09-._~")
+  assert_eq(url.encode("a+b c"), "a%2Bb%20c")
+  assert_eq(url.encode(""), "")
+}
+
+test "a value in the path is one segment that is there" {
+  assert_eq(show(file_at("../../admin")), "https://api.example.com/v1/files/..%2F..%2Fadmin")
+  for gone in ["", ".", ".."] {
+    assert_eq(file_at(gone).is_err(), true)
+  }
+  // In a query, an empty value and dots are values.
+  assert_eq(show(url.from(t"https://h.example/s?q=${""}&r=${".."}")), "https://h.example/s?q=&r=..")
+}
+
+test "where a URL goes is not a value" {
+  assert_eq(url.from(t"https://${"evil.example"}/x").is_err(), true)
+  assert_eq(url.from(t"${"https"}://h.example/x").is_err(), true)
+  assert_eq(url.from(t"https://h.example:${8080}/x").is_err(), true)
+  assert_eq(url.from(t"https://h.example${"/x"}").is_err(), true)
+  // A base is the first thing, and has neither a query nor a fragment.
+  assert_eq(base_after_text().is_err(), true)
+  assert_eq(base_with_query().is_err(), true)
+  // With or without its last `/`, a base is added to the same way.
+  let slashed = url.parse("https://api.example.com/v1/")
+  assert_eq(slashed.is_ok(), true)
+  match slashed {
+    Ok(base) => assert_eq(show(file(base, "a")), "https://api.example.com/v1/files/a")
+    Err(_) => {}
+  }
+}
+
+test "a URL is read into its parts" {
+  match url.parse("HTTPS://API.Example.com:8443/a/b%20c?x=1&y=a+b%21&x=2#top") {
+    Ok(u) => {
+      assert_eq(u.scheme(), "https")
+      assert_eq(u.host(), "api.example.com")
+      assert_eq(u.port(), Some(8443))
+      assert_eq(u.path(), "/a/b%20c")
+      assert_eq(u.query(), "x=1&y=a+b%21&x=2")
+      assert_eq(u.origin(), "https://api.example.com:8443")
+      assert_eq(u.query_value("x"), Some("1"))
+      assert_eq(u.query_value("y"), Some("a b!"))
+      assert_eq(u.query_value("z"), None)
+      assert_eq(u.text(), "https://api.example.com:8443/a/b%20c?x=1&y=a+b%21&x=2#top")
+      assert_eq(u.with_query("n", "1&2").query(), "x=1&y=a+b%21&x=2&n=1%262")
+    }
+    Err(e) => assert_eq("${e}", "")
+  }
+  assert_eq(show(url.parse("http://[::1]:8080/")), "http://[::1]:8080/")
+  assert_eq(show(url.parse("http://10.0.0.7")), "http://10.0.0.7")
+  match (url.parse("https://a.example/x"), url.parse("https://A.example/y?z"), url.parse("http://a.example/x"), url.parse("https://a.example:444/x")) {
+    (Ok(a), Ok(same), Ok(scheme), Ok(port)) => {
+      assert_eq(a.same_origin(same), true)
+      assert_eq(a.same_origin(scheme), false)
+      assert_eq(a.same_origin(port), false)
+    }
+    _ => assert_eq("a URL of the test", "")
+  }
+}
+
+// What other readers take, each its own way: a check made by one of them
+// does not hold for a call made by another.
+test "a URL that readers take differently is not read" {
+  let refused = [
+    // A host that looks like another's.
+    "https://bank.example@evil.example/",
+    "https://bank.example:pw@evil.example/",
+    // A `\` is a `/` to a browser and a letter to others.
+    "https://evil.example\\@bank.example/",
+    "https:\\\\bank.example/",
+    // Spaces, tabs and line ends, which some readers take out.
+    " https://bank.example/",
+    "https://bank.example/ ",
+    "https://bank.example/a b",
+    "https://bank\t.example/",
+    "https://bank.example/\r\nHost: evil.example",
+    // No scheme, no `//`, no host.
+    "//bank.example/",
+    "bank.example/x",
+    "https:/bank.example/",
+    "https:///x",
+    "://bank.example/",
+    // Hosts and ports that are not ones.
+    "https://bank_example/",
+    "https://bank.example:/",
+    "https://bank.example:0/",
+    "https://bank.example:65536/",
+    "https://bank.example:80a/",
+    "https://[::1/",
+    "https://[::1]x/",
+    "https://[bank.example]/",
+    // Letters outside ASCII, and a `%` that is not `%XX`.
+    "https://bänk.example/",
+    "https://bank.example/é",
+    "https://bank.example/%",
+    "https://bank.example/%2",
+    "https://bank.example/%zz",
+    "https://bank.example/?q=%",
+    // What a path, a query or a fragment does not hold.
+    "https://bank.example/a\"b",
+    "https://bank.example/<a>",
+    "https://bank.example/a#b#c",
+    "https://bank.example/{id}",
+  ]
+  for text in refused {
+    assert_eq(url.parse(text).is_err(), true)
+  }
+}
+
+test "an error does not say what the URL holds" {
+  for text in ["https://user:hunter2@h.example/", "https://h.example/?token=hunter2 x", "https://h.example/hunter2%zz"] {
+    match url.parse(text) {
+      Ok(_) => assert_eq(text, "is refused")
+      Err(e) => assert_eq("${e}".find("hunter2"), None)
+    }
+  }
+  match file_at("") {
+    Ok(_) => assert_eq("an empty name", "is refused")
+    Err(e) => assert_eq("${e}".find("api.example.com"), None)
+  }
+}
+
+test "what is written is read back" {
+  for text in ["", "a b", "a+b", "100%", "é/&=?#", "\u{0}\n"] {
+    assert_eq(url.decode(url.encode(text), false), Some(text))
+    assert_eq(url.decode(url.encode(text), true), Some(text))
+  }
+  assert_eq(url.decode("a+b", true), Some("a b"))
+  assert_eq(url.decode("a+b", false), Some("a+b"))
+  // A `%` that is not `%XX`, and bytes that are not UTF-8.
+  assert_eq(url.decode("%", false), None)
+  assert_eq(url.decode("%4", false), None)
+  assert_eq(url.decode("%4g", false), None)
+  assert_eq(url.decode("%ff", false), None)
+}

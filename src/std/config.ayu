@@ -151,6 +151,11 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
               i = i + 1
             }
           }
+          // A secret that is set to nothing: a key that signs with
+          // nothing, a password that is none.
+          if is_secret(shape_at(fields, place)) && v.1.trim() == "" {
+            return Err(json.Error { path: v.0, message: "is empty: a secret is not set to nothing", found: None })
+          }
           names = Cons((place, [v.1]), names)
         }
         Cons(one, Cons(other, _)) => return Err(json.Error {
@@ -160,6 +165,10 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
         })
       }
     }
+  }
+  match empty_secret(fields, base, Nil, names, 0) {
+    Some(place) => return Err(json.Error { path: place.join("."), message: "is empty: a secret is not set to nothing, in ${file}", found: None })
+    None => {}
   }
   let read: Result[T, json.Error] = json.from_texts_over(base, names.reverse(), structs(fields, Nil, 0), ",")
   let why = match read {
@@ -186,6 +195,7 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
 fn fields_of(shape: json.Shape) -> List[(String, json.Shape)] = match shape {
   json.Fields(fields) => fields()
   json.Maybe(inner) => fields_of(inner)
+  json.Hidden(inner) => fields_of(inner)
   _ => Nil
 }
 
@@ -193,6 +203,7 @@ fn fields_of(shape: json.Shape) -> List[(String, json.Shape)] = match shape {
 fn is_list(shape: json.Shape) -> Bool = match shape {
   json.Items(_) => true
   json.Maybe(inner) => is_list(inner)
+  json.Hidden(inner) => is_list(inner)
   _ => false
 }
 
@@ -209,7 +220,45 @@ fn shape_at(fields: List[(String, json.Shape)], place: List[String]) -> json.Sha
 fn is_struct(shape: json.Shape) -> Bool = match shape {
   json.Fields(_) => true
   json.Maybe(inner) => is_struct(inner)
+  json.Hidden(inner) => is_struct(inner)
   _ => false
+}
+
+// Whether a shape is a `Secret`'s, through `Option`.
+fn is_secret(shape: json.Shape) -> Bool = match shape {
+  json.Hidden(_) => true
+  json.Maybe(inner) => is_secret(inner)
+  _ => false
+}
+
+// The place of a secret that `base` has as text with nothing in it, if it
+// has one that no name of `given` is read in place of. (`at` is kept from
+// the innermost name outwards.)
+fn empty_secret(fields: List[(String, json.Shape)], base: json.Value, at: List[String], given: List[(List[String], List[String])], depth: Int) -> Option[List[String]] {
+  let inside = match base {
+    json.Object(inside) => inside
+    _ => return None
+  }
+  for field in fields {
+    let (key, shape) = field
+    let place = Cons(key, at).reverse()
+    match inside.find(fn(f: (String, json.Value)) -> Bool { f.0 == key }) {
+      Some(f) => match f.1 {
+        json.String(text) => if is_secret(shape) && text.trim() == "" && given.find(fn(g: (List[String], List[String])) -> Bool { g.0 == place }).is_none() {
+          return Some(place)
+        }
+        json.Object(_) => if depth < 8 {
+          match empty_secret(fields_of(shape), f.1, Cons(key, at), given, depth + 1) {
+            Some(found) => return Some(found)
+            None => {}
+          }
+        }
+        _ => {}
+      }
+      None => {}
+    }
+  }
+  None
 }
 
 // Where the variable `name` (in lower case) may be among `fields`: the field
@@ -246,7 +295,11 @@ fn structs(fields: List[(String, json.Shape)], at: List[String], depth: Int) -> 
   var all: List[List[String]] = Nil
   for field in fields {
     let (key, shape) = field
-    match shape {
+    let bare = match shape {
+      json.Hidden(inner) => inner
+      other => other
+    }
+    match bare {
       json.Fields(inside) => {
         // (`at` is kept from the innermost name outwards.)
         let place = Cons(key, at)

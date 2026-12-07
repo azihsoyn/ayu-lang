@@ -217,3 +217,38 @@ test "a variable that two fields could mean is an error" {
   let read: Result[Either, json.Error] = config.from([("DB_URL", "db://x")])
   assert_eq(why(read), "DB_URL: may be the field `db_url` or `db.url`: name one of them otherwise")
 }
+
+struct Hooks derives FromJson {
+  // The key that what a service sends is signed with.
+  key: Secret[String]
+  old_key: Option[Secret[String]]
+  mail: Option[Mail]
+}
+
+fn hooks(read: Result[Hooks, json.Error]) -> String = match read {
+  Ok(h) => "a key of ${h.key.expose().len()}, an old one: ${h.old_key.is_some()}, mail: ${h.mail.is_some()}"
+  Err(e) => "${e}"
+}
+
+// A key that is set to nothing signs for anyone: `KEY=` in a file of
+// variables, where the value was to be filled in.
+test "a secret that is empty is an error" {
+  assert_eq(hooks(config.from([("KEY", "k1")])), "a key of 2, an old one: false, mail: false")
+  assert_eq(hooks(config.from([("KEY", "")])), "KEY: is empty: a secret is not set to nothing")
+  assert_eq(hooks(config.from([("KEY", "  ")])), "KEY: is empty: a secret is not set to nothing")
+  // One that may be left out is left out, and not set to nothing.
+  assert_eq(hooks(config.from([("KEY", "k1"), ("OLD_KEY", "")])), "OLD_KEY: is empty: a secret is not set to nothing")
+  // In a struct, by its own variable.
+  assert_eq(hooks(config.from([("KEY", "k1"), ("MAIL_HOST", "m"), ("MAIL_PASSWORD", ""), ("MAIL_SENDER", "s")])), "MAIL_PASSWORD: is empty: a secret is not set to nothing")
+  assert_eq(hooks(config.from_prefixed([("APP_KEY", "")], prefix: "APP_")), "APP_KEY: is empty: a secret is not set to nothing")
+  // What is not a secret may be empty.
+  let mail: Result[Mail, json.Error] = config.from([("HOST", ""), ("PASSWORD", "p"), ("SENDER", "")])
+  assert_eq(mail.is_ok(), true)
+}
+
+test "a secret that is empty in a file is an error, unless a variable sets it" {
+  assert_eq(hooks(config.from_file("settings.json", text: "{\"key\": \"\"}", vars: Nil)), "key: is empty: a secret is not set to nothing, in settings.json")
+  assert_eq(hooks(config.from_file("settings.yaml", text: "key: k1\nmail:\n  host: m\n  password: \"\"\n  sender: s", vars: Nil)), "mail.password: is empty: a secret is not set to nothing, in settings.yaml")
+  assert_eq(hooks(config.from_file("settings.toml", text: "key = \"\"", vars: [("KEY", "k1")])), "a key of 2, an old one: false, mail: false")
+  assert_eq(hooks(config.from_file("settings.toml", text: "key = \"k1\"", vars: [("KEY", "")])), "KEY: is empty: a secret is not set to nothing")
+}

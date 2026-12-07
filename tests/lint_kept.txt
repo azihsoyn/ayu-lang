@@ -11,6 +11,7 @@ selfhost/parser/derive.ayu: L0007 quadratic-loop: `read = read + ...` copies all
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `read = read + ...` copies all of 'read' on each iteration, so the loop takes quadratic time; collect the parts in a List and `join` them once
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `write = write + ...` copies all of 'write' on each iteration, so the loop takes quadratic time; collect the parts in a List and `join` them once
 selfhost/parser/derive.ayu: L0007 quadratic-loop: `write = write + ...` copies all of 'write' on each iteration, so the loop takes quadratic time; collect the parts in a List and `join` them once
+src/std/config.ayu: L0003 unused-function: function 'std/config:empty_secret' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:is_list' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:of_variable' is never called
 src/std/config.ayu: L0003 unused-function: function 'std/config:parsed' is never called

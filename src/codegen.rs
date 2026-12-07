@@ -7887,7 +7887,8 @@ fn fitting_operand(op: BinOp, c: i64, left: bool) -> (i128, i128) {
 }
 
 /// Whether calls of `f` are expanded in place: a function of numbers that
-/// only compares them, negates them and chooses (`Int.compare`, a `max`).
+/// only compares them, negates them, chooses, and uses the operations that
+/// are one instruction (`Int.compare`, a `max`, a rotation made of shifts).
 /// Such a body allocates nothing and counts no reference, so the call
 /// leaves nothing behind but its result; and it is small, so the program
 /// does not grow. The one thing in it that can fail is a unary `-` of an
@@ -7917,6 +7918,9 @@ fn inlinable(f: &TFunc) -> bool {
             // `-x` fails only for `MIN`, at its own overflow site, which
             // the failure reports the same when expanded in place.
             TExprKind::Unary(..) => true,
+            // One instruction each. A shift by a variable fails outside 0
+            // to 63, at its own site, like `-x`.
+            TExprKind::Num(..) => true,
             TExprKind::If(_, _, Some(_)) => true,
             TExprKind::Block(stmts, Some(_)) => stmts.is_empty(),
             _ => false,

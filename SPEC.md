@@ -3972,11 +3972,14 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   removes them.
   A module without trace points also has the body of a small function of numbers in
   place of each call of it: a function whose parameters and result are `Int`, `Float`,
-  `Bool` or `Char`, and whose body only compares them and chooses (`Int.compare`, which
-  a `Map[Int, V]` calls at every node of a lookup). Wasmtime does not inline calls
-  within a module. Such a body cannot fail, allocates nothing and counts no reference,
-  so the expansion cannot be observed; with trace points every call is a span, and
-  stays a call.
+  `Bool` or `Char`, and whose body only compares them, chooses, and uses the operations
+  that are one instruction (those on bits, the `wrapping_` ones, conversions, `sqrt`):
+  `Int.compare`, which a `Map[Int, V]` calls at every node of a lookup, or a rotation
+  written with two shifts. Wasmtime does not inline calls within a module. Such a body
+  allocates nothing and counts no reference, and where it can fail (`-x` of the least
+  `Int`, a shift by more than 63) it fails at the same place with the same message, so
+  the expansion cannot be observed; with trace points every call is a span, and stays
+  a call.
 - *(later)* `trace "load users" { ... }` is an expression that opens a
   span around a block, with optional attributes. Very small functions can opt out with an
   attribute, and a lint rule suggests it when their spans dominate a profile.

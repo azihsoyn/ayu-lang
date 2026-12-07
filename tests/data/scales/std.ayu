@@ -3,6 +3,7 @@
 // faster (`assert_scales`, SPEC §12.2). `old_std.ayu` runs the same tests on
 // the packages as they were before they were made linear, and fails.
 
+import "std/base64"
 import "std/db"
 import "std/json"
 import "std/toml"
@@ -91,4 +92,20 @@ test "yaml: writing n items, and n fields" {
 test "toml: writing n tables, and n fields" {
   assert_scales(GrowsLinear, from: 500, make: fn(n: Int) -> json.Value { json.Object([("item", items(n))]) }, run: fn(v: json.Value) -> Result[String, json.Error] { toml.write(v) })
   assert_scales(GrowsLinear, from: 500, make: fields, run: fn(v: json.Value) -> Result[String, json.Error] { toml.write(v) })
+}
+
+fn filled(n: Int) -> Bytes {
+  var out = Bytes.new()
+  var i = 0
+  while i < n {
+    out = out.push(i * 7 % 256)
+    i = i + 1
+  }
+  out
+}
+
+test "base64: writing n bytes, and reading them" {
+  assert_scales(GrowsLinear, from: 1000, make: filled, run: base64.encode)
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { base64.encode(filled(n)) }, run: base64.decode)
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { base64.encode_url(filled(n)) }, run: base64.decode_url)
 }

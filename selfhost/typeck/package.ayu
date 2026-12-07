@@ -129,7 +129,7 @@ struct Loader {
 }
 
 // The standard packages, in `src/std` (read from the repository root).
-fn standard() -> List[String] = ["std/config", "std/db", "std/html", "std/http", "std/json", "std/toml", "std/yaml"]
+fn standard() -> List[String] = ["std/base64", "std/config", "std/db", "std/html", "std/http", "std/json", "std/toml", "std/yaml"]
 
 // Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
 // files form the main package.

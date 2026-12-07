@@ -1,0 +1,154 @@
+// std/base64: bytes as text, and back, read one way only.
+//
+//   ayu run examples/base64.ayu
+//   ayu test examples/base64.ayu
+
+import "std/base64"
+
+// The bytes 0, `step`, 2 * `step`, ... below 256.
+fn bytes(step: Int) -> Bytes {
+  var out = Bytes.new()
+  var i = 0
+  while i < 256 {
+    out = out.push(i)
+    i = i + step
+  }
+  out
+}
+
+// The text `encoded` is the base64 of, or why it is not base64.
+fn text(encoded: String) -> String = match base64.decode(encoded) {
+  Ok(b) => b.decode_utf8().unwrap_or("not text")
+  Err(e) => "${e}"
+}
+
+fn url_text(encoded: String) -> String = match base64.decode_url(encoded) {
+  Ok(b) => b.decode_utf8().unwrap_or("not text")
+  Err(e) => "${e}"
+}
+
+pub fn main() with Stdio {
+  print(base64.encode("Ayu".to_bytes()))
+  print(base64.encode(bytes(85)))
+  print(base64.encode_url(bytes(85)))
+  print(text("QXl1"))
+  print(text("QXl1\n"))
+}
+
+// RFC 4648 §10.
+test "the test vectors of RFC 4648" {
+  assert_eq(base64.encode("".to_bytes()), "")
+  assert_eq(base64.encode("f".to_bytes()), "Zg==")
+  assert_eq(base64.encode("fo".to_bytes()), "Zm8=")
+  assert_eq(base64.encode("foo".to_bytes()), "Zm9v")
+  assert_eq(base64.encode("foob".to_bytes()), "Zm9vYg==")
+  assert_eq(base64.encode("fooba".to_bytes()), "Zm9vYmE=")
+  assert_eq(base64.encode("foobar".to_bytes()), "Zm9vYmFy")
+  assert_eq(text(""), "")
+  assert_eq(text("Zg=="), "f")
+  assert_eq(text("Zm8="), "fo")
+  assert_eq(text("Zm9v"), "foo")
+  assert_eq(text("Zm9vYg=="), "foob")
+  assert_eq(text("Zm9vYmE="), "fooba")
+  assert_eq(text("Zm9vYmFy"), "foobar")
+}
+
+test "for a URL: the other two digits, and no padding" {
+  assert_eq(base64.encode_url("".to_bytes()), "")
+  assert_eq(base64.encode_url("f".to_bytes()), "Zg")
+  assert_eq(base64.encode_url("fo".to_bytes()), "Zm8")
+  assert_eq(base64.encode_url("foob".to_bytes()), "Zm9vYg")
+  assert_eq(url_text("Zg"), "f")
+  assert_eq(url_text("Zm8"), "fo")
+  assert_eq(url_text("Zm9vYg"), "foob")
+  // 0xfb 0xff: the digits 62 and 63.
+  let high = Bytes.new().push(251).push(255)
+  assert_eq(base64.encode(high), "+/8=")
+  assert_eq(base64.encode_url(high), "-_8")
+  assert_eq(base64.decode("+/8="), Ok(high))
+  assert_eq(base64.decode_url("-_8"), Ok(high))
+}
+
+test "every byte comes back, in every place of three" {
+  for step in [1, 3, 5, 7, 17, 255] {
+    let data = bytes(step)
+    assert_eq(base64.decode(base64.encode(data)), Ok(data))
+    assert_eq(base64.decode_url(base64.encode_url(data)), Ok(data))
+  }
+  // Every digit, in the order of the alphabet.
+  var all = Bytes.new()
+  var i = 0
+  while i < 64 {
+    all = all.push(i.shift_left(2).bit_or(i.shift_right(4))).push(i.bit_and(15).shift_left(4).bit_or(i.shift_right(2))).push(i.bit_and(3).shift_left(6).bit_or(i))
+    i = i + 1
+  }
+  assert_eq(base64.decode(base64.encode(all)), Ok(all))
+  assert_eq(base64.encode(Bytes.new().push(0).push(16).push(131).push(16).push(81).push(135)), "ABCDEFGH")
+  assert_eq(base64.encode(Bytes.new().push(0).push(0).push(0)), "AAAA")
+  assert_eq(base64.encode(Bytes.new().push(255).push(255).push(255)), "////")
+  assert_eq(base64.encode_url(Bytes.new().push(255).push(255).push(255)), "____")
+}
+
+// What readers elsewhere take, and so give two texts the same bytes.
+
+test "bits that no byte uses must be 0" {
+  // `Zh==` and `Zg==` are both "f" to a reader that drops the last bits.
+  assert_eq(text("Zh=="), "byte 1: the last digit has bits that no byte uses, and they are not 0: this is not what the bytes are written as")
+  assert_eq(text("Zm9="), "byte 2: the last digit has bits that no byte uses, and they are not 0: this is not what the bytes are written as")
+  assert_eq(url_text("Zh"), "byte 1: the last digit has bits that no byte uses, and they are not 0: this is not what the bytes are written as")
+  assert_eq(url_text("Zm9"), "byte 2: the last digit has bits that no byte uses, and they are not 0: this is not what the bytes are written as")
+}
+
+test "padding is all there, and at the end only" {
+  let cut = "the text is not digits in fours: it is cut, or its padding (`=`) is missing or too long"
+  assert_eq(text("Zg"), "byte 2: ${cut}")
+  assert_eq(text("Zg="), "byte 3: ${cut}")
+  assert_eq(text("Zm8"), "byte 3: ${cut}")
+  assert_eq(text("Zg==="), "byte 5: ${cut}")
+  assert_eq(text("Zm9vZ"), "byte 5: ${cut}")
+  assert_eq(text("="), "byte 1: ${cut}")
+  let middle = "padding (`=`) is here, and it is written at the end only, to make the last digits four"
+  // Two texts one after the other are not one text.
+  assert_eq(text("Zg==Zg=="), "byte 2: ${middle}")
+  assert_eq(text("Zm8=Zm8="), "byte 3: ${middle}")
+  assert_eq(text("Z==="), "byte 1: ${middle}")
+  assert_eq(text("===="), "byte 0: ${middle}")
+  assert_eq(text("Zg=v"), "byte 2: ${middle}")
+  assert_eq(url_text("Zg=="), "byte 2: padding (`=`) is not written in URL base64")
+  assert_eq(url_text("Z"), "byte 1: the text ends after one digit of four: it is cut")
+  assert_eq(url_text("Zm9vZ"), "byte 5: the text ends after one digit of four: it is cut")
+}
+
+test "a space or a line break is not skipped" {
+  let space = "a space or a line break: base64 is read with none in it"
+  assert_eq(text("Zm9v\n"), "byte 4: ${space}")
+  assert_eq(text("Zm9v\r\nYmFy"), "byte 4: ${space}")
+  assert_eq(text(" Zm9v"), "byte 0: ${space}")
+  assert_eq(text("Zm 9v"), "byte 2: ${space}")
+  assert_eq(text("Zm9v\tYmFy"), "byte 4: ${space}")
+  assert_eq(url_text("Zm9v\n"), "byte 4: ${space}")
+}
+
+test "a byte that is not a digit is not skipped" {
+  assert_eq(text("Zm9v!A=="), "byte 4: not a base64 digit")
+  assert_eq(text("Zm9\u{0}"), "byte 3: not a base64 digit")
+  assert_eq(text("Zm9é"), "byte 3: not a base64 digit")
+  assert_eq(text("Zm9v.mFy"), "byte 4: not a base64 digit")
+  assert_eq(url_text("Zm9v.mFy"), "byte 4: not a base64 digit")
+}
+
+test "the two alphabets are not mixed" {
+  assert_eq(text("-_8="), "byte 0: a digit of URL base64 (`-` or `_`): `decode_url` reads it")
+  assert_eq(text("+_8="), "byte 1: a digit of URL base64 (`-` or `_`): `decode_url` reads it")
+  assert_eq(url_text("+/8"), "byte 0: a digit of base64 that is not for a URL (`+` or `/`): `decode` reads it")
+  assert_eq(url_text("-/8"), "byte 1: a digit of base64 that is not for a URL (`+` or `/`): `decode` reads it")
+}
+
+test "an error says where, and not what is written" {
+  let shown = match base64.decode("c2VjcmV0!w==") {
+    Ok(_) => "read"
+    Err(e) => "${e}"
+  }
+  assert_eq(shown, "byte 8: not a base64 digit")
+  assert_eq(shown.contains("c2Vj"), false)
+}

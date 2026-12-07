@@ -1,0 +1,188 @@
+// std/base64: bytes as text, and back (RFC 4648; SPEC §13.6).
+//
+//   import "std/base64"
+//
+//   base64.encode(data)             // "Zm9vYg==": `+` and `/`, padded with `=`
+//   base64.decode(text)?            // the bytes, or where the text is not base64
+//   base64.encode_url(data)         // "Zm9vYg": `-` and `_`, no padding (a URL, a JWT)
+//   base64.decode_url(text)?
+//
+// It is pure.
+//
+// **Bytes have one text, and a text is read one way.** `decode` reads what
+// `encode` writes and nothing else: text with a space or a line break in
+// it, with padding that is missing, too long or in the middle, with a digit
+// of the other alphabet, or whose last digit has bits that no byte uses
+// (`Zh==`, where `Zg==` is written) is an error. A reader that takes those
+// gives two texts the same bytes, so a check made on the text (a signature,
+// a list of what was seen) does not hold for the bytes.
+//
+// An error says where the text is wrong, and not what is written there: the
+// text may be a password or a key.
+//
+// It is not written to take the same time for every text of a length, so
+// how long a call takes may tell something of what is read.
+
+// Why a text is not base64.
+pub struct Error derives Eq {
+  // The byte of the text the error is at, from 0.
+  at: Int
+  message: String
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = "byte ${self.at}: ${self.message}"
+}
+
+// `data` in base64: four digits for every three bytes, of `A`-`Z`, `a`-`z`,
+// `0`-`9`, `+` and `/`, and `=` after the last ones to make them four.
+pub fn encode(data: Bytes) -> String = encoded(data, 43, 47, true)
+
+// The bytes `text` is the base64 of, as `encode` writes it.
+pub fn decode(text: String) -> Result[Bytes, Error] = decoded(text, 43, 47, true)
+
+// `data` in the base64 for a URL or a file name (RFC 4648 §5): `-` and `_`
+// where `encode` writes `+` and `/`, and no padding, as in a JWT.
+pub fn encode_url(data: Bytes) -> String = encoded(data, 45, 95, false)
+
+// The bytes `text` is the URL base64 of, as `encode_url` writes it.
+pub fn decode_url(text: String) -> Result[Bytes, Error] = decoded(text, 45, 95, false)
+
+// The digit for six bits, `c62` and `c63` being the last two of the
+// alphabet.
+fn digit(n: Int, c62: Int, c63: Int) -> Int =
+  if n < 26 { n + 65 } else if n < 52 { n + 71 } else if n < 62 { n - 4 } else if n == 62 { c62 } else { c63 }
+
+// The six bits of the digit `c`, or -1 if it is not one.
+fn value(c: Int, c62: Int, c63: Int) -> Int =
+  if c >= 65 && c <= 90 {
+    c - 65
+  } else if c >= 97 && c <= 122 {
+    c - 71
+  } else if c >= 48 && c <= 57 {
+    c + 4
+  } else if c == c62 {
+    62
+  } else if c == c63 {
+    63
+  } else {
+    -1
+  }
+
+fn encoded(data: Bytes, c62: Int, c63: Int, padded: Bool) -> String {
+  let n = data.len()
+  var out = Bytes.new()
+  var i = 0
+  // Three bytes are 24 bits: four digits of six.
+  while i + 2 < n {
+    let x = data.at(i).shift_left(16).bit_or(data.at(i + 1).shift_left(8)).bit_or(data.at(i + 2))
+    out = out.push(digit(x.shift_right(18), c62, c63)).push(digit(x.shift_right(12).bit_and(63), c62, c63))
+    out = out.push(digit(x.shift_right(6).bit_and(63), c62, c63)).push(digit(x.bit_and(63), c62, c63))
+    i = i + 3
+  }
+  if n - i == 1 {
+    let x = data.at(i).shift_left(4)
+    out = out.push(digit(x.shift_right(6), c62, c63)).push(digit(x.bit_and(63), c62, c63))
+    if padded {
+      out = out.push(61).push(61)
+    }
+  } else if n - i == 2 {
+    let x = data.at(i).shift_left(10).bit_or(data.at(i + 1).shift_left(2))
+    out = out.push(digit(x.shift_right(12), c62, c63)).push(digit(x.shift_right(6).bit_and(63), c62, c63))
+    out = out.push(digit(x.bit_and(63), c62, c63))
+    if padded {
+      out = out.push(61)
+    }
+  }
+  out.decode_utf8().unwrap_or("")
+}
+
+fn decoded(text: String, c62: Int, c63: Int, padded: Bool) -> Result[Bytes, Error] {
+  let b = text.to_bytes()
+  let n = b.len()
+  // Where the digits end: before the padding, if it is written.
+  var end = n
+  if padded {
+    if n % 4 != 0 {
+      // A byte that is not a digit is the better error, if there is one
+      // before the padding.
+      var digits = n
+      while digits > 0 && b.at(digits - 1) == 61 {
+        digits = digits - 1
+      }
+      check(b, digits, c62, c63, padded)?
+      return Err(Error { at: n, message: "the text is not digits in fours: it is cut, or its padding (`=`) is missing or too long" })
+    }
+    if n > 0 && b.at(n - 1) == 61 {
+      end = if b.at(n - 2) == 61 { n - 2 } else { n - 1 }
+    }
+  } else if n % 4 == 1 {
+    check(b, n, c62, c63, padded)?
+    return Err(Error { at: n, message: "the text ends after one digit of four: it is cut" })
+  }
+  var out = Bytes.new()
+  var i = 0
+  while i + 4 <= end {
+    let v0 = value(b.at(i), c62, c63)
+    let v1 = value(b.at(i + 1), c62, c63)
+    let v2 = value(b.at(i + 2), c62, c63)
+    let v3 = value(b.at(i + 3), c62, c63)
+    if v0.bit_or(v1).bit_or(v2).bit_or(v3) < 0 {
+      check(b, i + 4, c62, c63, padded)?
+    }
+    let x = v0.shift_left(18).bit_or(v1.shift_left(12)).bit_or(v2.shift_left(6)).bit_or(v3)
+    out = out.push(x.shift_right(16)).push(x.shift_right(8).bit_and(255)).push(x.bit_and(255))
+    i = i + 4
+  }
+  check(b, end, c62, c63, padded)?
+  // The last digits, two or three of them: one byte or two, and bits no
+  // byte uses, which are written as 0.
+  if end - i == 2 {
+    let x = value(b.at(i), c62, c63).shift_left(6).bit_or(value(b.at(i + 1), c62, c63))
+    if x.bit_and(15) != 0 {
+      return Err(unused(i + 1))
+    }
+    out = out.push(x.shift_right(4))
+  } else if end - i == 3 {
+    let x = value(b.at(i), c62, c63).shift_left(12).bit_or(value(b.at(i + 1), c62, c63).shift_left(6)).bit_or(value(b.at(i + 2), c62, c63))
+    if x.bit_and(3) != 0 {
+      return Err(unused(i + 2))
+    }
+    out = out.push(x.shift_right(10)).push(x.shift_right(2).bit_and(255))
+  }
+  Ok(out)
+}
+
+fn unused(at: Int) -> Error =
+  Error { at: at, message: "the last digit has bits that no byte uses, and they are not 0: this is not what the bytes are written as" }
+
+// The first byte before `end` that is not a digit is an error that says
+// what kind of byte it is.
+fn check(b: Bytes, end: Int, c62: Int, c63: Int, padded: Bool) -> Result[(), Error] {
+  var i = 0
+  while i < end {
+    let c = b.at(i)
+    if value(c, c62, c63) < 0 {
+      return Err(Error { at: i, message: not_a_digit(c, padded) })
+    }
+    i = i + 1
+  }
+  Ok(())
+}
+
+fn not_a_digit(c: Int, padded: Bool) -> String =
+  if c == 61 {
+    if padded {
+      "padding (`=`) is here, and it is written at the end only, to make the last digits four"
+    } else {
+      "padding (`=`) is not written in URL base64"
+    }
+  } else if c == 32 || c == 9 || c == 10 || c == 13 {
+    "a space or a line break: base64 is read with none in it"
+  } else if padded && (c == 45 || c == 95) {
+    "a digit of URL base64 (`-` or `_`): `decode_url` reads it"
+  } else if !padded && (c == 43 || c == 47) {
+    "a digit of base64 that is not for a URL (`+` or `/`): `decode` reads it"
+  } else {
+    "not a base64 digit"
+  }

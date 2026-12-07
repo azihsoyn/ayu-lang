@@ -3449,6 +3449,58 @@ pub fn many(rounds: Int) -> Int with Spawn {
     );
 }
 
+/// Tasks that start and end many at a time take their caches of freed
+/// objects from one list and leave them there, with no lock: none is lost
+/// and none is given to two tasks, so each wave uses the caches (and the
+/// memory in them) of the wave before, and every task's result is its own.
+#[test]
+fn caches_are_passed_between_tasks_that_start_and_end_together() {
+    let src = r#"
+fn work(i: Int) -> Int {
+  // Allocates and frees in the task's cache.
+  var text = ""
+  var k = 0
+  while k < 20 { text = text + "${i + k}"; k = k + 1 }
+  text.len() + i
+}
+fn wave(n: Int) -> Int with Spawn {
+  var tasks: List[Task[Int]] = Nil
+  var i = 0
+  while i < n { tasks = Cons(spawn work(i), tasks); i = i + 1 }
+  var total = 0
+  for t in tasks { total = total + t.join().unwrap_or(0 - 1000000) }
+  total
+}
+pub fn waves(rounds: Int) -> Int with Spawn {
+  var total = 0
+  var i = 0
+  while i < rounds { total = total + wave(200); i = i + 1 }
+  total
+}
+"#;
+    let one: i64 = (0..200i64)
+        .map(|i| {
+            (0..20)
+                .map(|k| (i + k).to_string().len() as i64)
+                .sum::<i64>()
+                + i
+        })
+        .sum();
+    let wasm = wasm(src);
+    let pages = |rounds: i64| {
+        let (result, host) = run(&wasm, "waves", &[rounds], false).unwrap();
+        assert_eq!(result, Some(rounds * one));
+        host.memory_pages
+    };
+    // A cache is 2 KiB: one lost in each wave of 200 tasks would be about
+    // six pages over the 200 waves.
+    let (few, many) = (pages(5), pages(200));
+    assert!(
+        many <= few + 2,
+        "caches were lost: {few} page(s) for 5 waves, {many} for 200"
+    );
+}
+
 // ---------------------------------------- a String added to in place
 
 /// `a + b` writes `b` after `a` in `a`'s memory when nothing else holds

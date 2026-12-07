@@ -63,12 +63,10 @@ fn grace_period() -> std::time::Duration {
 
 /// The runs on greent, whose waiting tasks [`cancel_every_task`] wakes: a
 /// wait of the module has no timeout there. Kept as [`MEMORIES`] is.
-#[cfg(feature = "runner")]
 static RUNS: Mutex<Vec<greent_wasmtime::RunHandle>> = Mutex::new(Vec::new());
 
 /// Keeps `run`, a run on greent, for [`cancel_every_task`], if this process
 /// handles the signals.
-#[cfg(feature = "runner")]
 pub(super) fn keep_run(run: greent_wasmtime::RunHandle) {
     if MEMORIES.lock().unwrap().is_some() {
         RUNS.lock().unwrap().push(run);
@@ -88,7 +86,6 @@ fn cancel_every_task() {
         }
     }
     // After the mark: a task that waits, or is about to, looks again.
-    #[cfg(feature = "runner")]
     for run in RUNS.lock().unwrap().iter() {
         run.wake_all();
     }

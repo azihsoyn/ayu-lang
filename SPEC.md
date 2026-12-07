@@ -2332,7 +2332,7 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   behind by a failure that unwound their school are stopped when the call ends, and a trap
   in any thread stops every thread. On OS threads the runner stops them with Wasmtime's
   epoch interruption; on greent, greent stops the run (below).
-- **The runtimes.** `ayu run` runs a module with threads on
+- **The runtimes.** `ayu run` and executables (§12.9) run a module with threads on
   [greent](https://github.com/azihsoyn/greent-wasmtime) (a pinned commit, embedded as a
   library): its tasks are green threads that a few threads of the operating system, the
   workers, take turns running, as many as the machine has cores (`AYU_WORKERS` sets the
@@ -2355,18 +2355,20 @@ fn start(ports: List[Int]) with Net, Spawn, Clock {
   next preemption. Failures are as on OS threads: a failed check names its site, in `main`,
   a task or the readiness check, and a task that stops on a trap of the machine fails only
   its task, which `join` and its school see (§8.2). A debug run (§12.12) is one in every
-  task. Green threads are preempted at greent's tick (1 ms), by a signal where greent
+  task: greent tells the host of each instance it makes, before the instance runs
+  anything (also one it reuses for another task), and the host sets that instance's
+  switch. So the mode is chosen when the run starts, and one compiled module serves both.
+  Green threads are preempted at greent's tick (1 ms), by a signal where greent
   supports it, and the stacks of parked ones are compacted. The runtime takes about 1% of a
   core while the program is idle, for that tick.
   `AYU_RUNTIME=threads` runs every task on an OS thread of its own, with Wasmtime's own
   threads, as before; so does everything that needs one OS thread per task or Ayu's own
   control of each thread: `ayu test` (the deterministic scheduler, §8.5, and the work
   limits of `assert_scales` and `--max-work`), `ayu run --record`, `ayu replay` and `ayu
-  why`, tracing (`--trace`, `--profile`, OTLP), `--perf-map`, a module without threads, and
-  executables (§12.9). *(planned)* Executables on greent: greent loads code compiled ahead of
-  time, but only for the machine it compiles on and with the debug switch fixed when it
-  compiles, where `ayu build --exe` compiles for either architecture and an executable's
-  mode is chosen when it starts. Wasmtime is greent's patched one in every case, so the
+  why`, tracing (`--trace`, `--profile`, OTLP), `--perf-map` and a module without
+  threads. An executable carries a module with threads compiled ahead of time for both,
+  greent's code and Wasmtime's, and runs greent's unless `AYU_RUNTIME=threads` or tracing
+  asks for the other (§12.9). Wasmtime is greent's patched one in every case, so the
   binary has one Wasmtime.
 - **Spectre hardening.** On both runtimes, code the compiler made from the program's own
   source is compiled without Cranelift's Spectre hardening of memory accesses
@@ -4468,8 +4470,8 @@ the file to put in a container image, with nothing else to install.
   verifier or the tools. It is a binary of its own, built with the `run` feature alone (the
   `runner` feature, `ayu`'s default, adds the compiler: Cranelift, with its backends for
   other targets). Its Wasmtime is greent's (§8.4), without greent's compiler, cache or
-  tools (greent's default features are off). An executable runs its tasks on OS threads
-  (§8.4):
+  tools (greent's default features are off), and it has greent's scheduler: an executable
+  runs the tasks of a module with threads as green threads, as `ayu run` does (§8.4):
 
   ```sh
   cargo build --profile runner --no-default-features --features ayu-runner --bin ayu-runner
@@ -4489,12 +4491,33 @@ the file to put in a container image, with nothing else to install.
   has, not the building machine's, so the executable runs on any of them. The payload also
   keeps the module's `ayu:` custom sections, which explain a failure (`assertion failed at
   6:25 in 'main'`); the rest of the module is not in the executable.
+- **A module with threads is compiled twice**: by greent, whose code runs its tasks as
+  green threads, and for Wasmtime's own threads, one OS thread per task. The runner runs
+  greent's, unless `AYU_RUNTIME=threads` or a traced run (an OTLP endpoint) asks for the
+  other, as under `ayu run` (§8.4). `ayu-runner` has no compiler to make one from the
+  other when it starts, so the executable carries both: the second copy (0.8 MB for
+  `examples/api`) lets `AYU_RUNTIME=threads` and tracing be chosen where the executable
+  runs, without building it again. greent compiles for the runner's target too
+  (`Program::precompile_for`), with greent's default settings and the program's own
+  (Spectre hardening off, §8.4), which the runner loads with; a `GREENT_*` variable
+  that changes how code is compiled (`GREENT_EPOCH=false`, `GREENT_ASYNC_PREEMPTION=false`,
+  `GREENT_SHARED_INSTANCE=false`) makes Wasmtime refuse it, and says which. A module
+  without threads, or one greent does not run, is compiled once, as before. The payload
+  of compiled code is (`exe::Precompiled`):
+
+  ```text
+  [flags: u32] [length: u32] [the ayu: sections] ([length: u64] [greent's code]) [Wasmtime's code]
+  ```
+
+  Flag 1 is a module with threads (Wasmtime's settings for one); flag 2 says greent's code
+  is there. A runner from before flag 2 refuses such a payload as one that a newer `ayu`
+  made, and an executable from before it runs its tasks on OS threads.
 - **What is refused.** A payload whose SHA-256 does not match (a damaged file) is refused
   before anything runs. Wasmtime then checks that the code was compiled by its own
   version, for this architecture and operating system, with these settings and CPU
   features no greater than the machine's, and the runner refuses it otherwise
   (`error: the program's precompiled code does not fit this runner (0.1.0 on
-  aarch64-apple-darwin, Wasmtime 53.0.0-dev+c4d34d29): Module was compiled for architecture
+  aarch64-apple-darwin, Wasmtime 53.0.0-dev+ccb23819): Module was compiled for architecture
   'x86_64'`).
   The hash finds damage, not tampering: whoever can change the file can change the runner
   too.
@@ -4502,7 +4525,7 @@ the file to put in a container image, with nothing else to install.
   another platform serves as it is: `--runner <file>` names it, and `ayu build --exe`
   reads its target triple and Wasmtime version from the file, without running it. Each
   runner carries a line saying them (`ayu-runner --runner-info` prints it:
-  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+c4d34d29;jit=0;`:
+  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+ccb23819;jit=0;`:
   greent's Wasmtime is a version in development, so the first 8 digits of greent's commit
   are part of it).
   `ayu` has Cranelift's x86-64 and arm64 backends, so on an arm64 Mac an `ayu-runner`
@@ -4512,7 +4535,7 @@ the file to put in a container image, with nothing else to install.
   before Ayu took Wasmtime from greent, `wasmtime=51.0.0`, gets a module compiled at start
   only if it has a compiler).
 - **Earlier runners and modules.** A runner with a compiler (a whole `ayu`) also runs a
-  payload that is the Wasm module itself, compiled at start; it gets one when `ayu` cannot
+  payload that is the Wasm module itself, compiled at start (on greent, as `ayu run`); it gets one when `ayu` cannot
   compile for it (another Wasmtime version, or an architecture without a backend here).
   Executables of the first format (`[module] [length] AYUEXE01`) still run, and a runner
   from before this format, which says nothing about itself, gets that format. `ayu-runner`
@@ -4536,28 +4559,33 @@ the file to put in a container image, with nothing else to install.
 
 - **Running.** Every argument is the program's (`args()`); the executable takes no flags
   of its own. It runs in release mode, or in debug mode if it was built with `--debug`;
-  `AYU_MODE=debug` or `AYU_MODE=release` in its environment decides instead (§12.12).
+  `AYU_MODE=debug` or `AYU_MODE=release` in its environment decides instead (§12.12), in
+  every task on either runtime. `AYU_RUNTIME` and `AYU_WORKERS` are read as `ayu run`
+  reads them (§8.4).
   Output goes to stdout as with `ayu run`, but `main`'s result is not printed.
   A failure is printed to stderr (`error: assertion failed at 3:5 in 'main'`) and the exit
   status is 1. With `OTEL_EXPORTER_OTLP_ENDPOINT` set, the run is traced and its spans are
   exported at the end, named by `OTEL_SERVICE_NAME` or the executable's name. Trace points
   are kept, as `ayu build` keeps them; `--no-trace` leaves them out.
-- **Size and startup**, on an arm64 Mac (`ayu-runner` 2.6 MB in the `runner` profile;
+- **Size and startup**, on an arm64 Mac (`ayu-runner` 3.5 MB in the `runner` profile;
   `ayu` 23.3 MB in a release build). The startup is to the first line printed, and the
-  first format compiled the module at start. The last column is the runner with Wasmtime
-  51, before Ayu took Wasmtime from greent (2.2 MB); greent's Wasmtime has its garbage
-  collector and asynchronous calls in, for exceptions and green threads:
+  first format compiled the module at start. The third column is the runner before
+  executables ran on greent, without greent's scheduler (2.8 MB), and the last the runner
+  with Wasmtime 51, before Ayu took Wasmtime from greent (2.2 MB); greent's Wasmtime has
+  its garbage collector and asynchronous calls in, for exceptions and green threads:
 
-  | program | first format (`ayu` as runner) | `ayu-runner`, precompiled | the same with Wasmtime 51 |
-  | --- | --- | --- | --- |
-  | hello world | 18.5 MB, 21 ms | 2.7 MB, 12 ms | 2.3 MB, 14 ms |
-  | `examples/api` (a server) | 18.7 MB, 29 ms | 3.4 MB | 3.0 MB, 11 ms |
-  | `examples/db.ayu` (Postgres) | 18.8 MB, 38 ms | 3.3 MB | 2.9 MB, 11 ms |
+  | program | first format (`ayu` as runner) | `ayu-runner`, precompiled | the same, tasks on OS threads only | the same with Wasmtime 51 |
+  | --- | --- | --- | --- | --- |
+  | hello world | 18.5 MB, 21 ms | 3.6 MB, 9 ms | 2.9 MB, 9 ms | 2.3 MB, 14 ms |
+  | `examples/api` (a server) | 18.7 MB, 29 ms | 5.2 MB | 3.7 MB | 3.0 MB, 11 ms |
+  | `examples/db.ayu` (Postgres) | 18.8 MB, 38 ms | 4.4 MB | 3.7 MB | 2.9 MB, 11 ms |
 
   Of the runner with Wasmtime 51 alone, Wasmtime's runtime was about 0.6 MB, the Postgres
   client about 0.2 MB and the host about 0.2 MB; the rest is the standard library and data.
-  The code of a program is a few times the size of its module (0.8 MB for the server's
-  0.23 MB).
+  greent's scheduler, with its pool of threads and its WASI, adds 0.7 MB. The code of a
+  program is a few times the size of its module (0.8 MB for the server's 0.23 MB), and a
+  module with threads carries it twice, for greent and for OS threads (the server's 0.8
+  MB more; `examples/db.ayu` has no tasks).
 - **On macOS**, the appended bytes make `codesign --verify` fail, though the executable
   runs; Linux has no such check.
 - *(later)* `--target` to fetch a released runner for another platform; a runner without
@@ -4860,7 +4888,8 @@ $ ayu build parse.ayu --exe && ./parse
   `ayu build`: a `.wasm` or a page has no mode.
 - **How it is compiled.** A module whose code writes a `Detailed` value somewhere has a
   global, exported as `ayu_debug`, which is 0 until the host sets it to 1 in each
-  instance of a debug run (each thread's, the readiness check's). At each place above,
+  instance of a debug run (each thread's, the readiness check's; on greent, as greent
+  makes each one, §8.4). At each place above,
   the compiler emits both texts and a branch on it: a failed `assert_eq` computes the
   one the mode asks for, and a log call with a `Detailed` hole is compiled twice, the
   debug call taking each such hole's `detailed()`; each hole is evaluated once either

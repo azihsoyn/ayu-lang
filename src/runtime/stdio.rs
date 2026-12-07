@@ -61,7 +61,6 @@ pub(super) fn print_line<T: Data>(caller: &mut Caller<'_, T>, v: Value) -> wasmt
 
 /// Records (and with `echo`, prints) one printed value.
 fn print_value(host: &mut Host, v: Value) {
-    #[cfg(feature = "runner")]
     if let Some(run) = &host.greent {
         return run.print(v);
     }

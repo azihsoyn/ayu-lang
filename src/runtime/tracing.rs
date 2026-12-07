@@ -108,7 +108,6 @@ fn set_cell(caller: &mut Caller<'_, Host>, off: bool) {
 /// The same imports for a run that does not trace (a run on greent, which
 /// a traced run never is: SPEC §8.4): turning tracing on or off and setting
 /// the sampling change nothing, and `tracing()` says the run exports nothing.
-#[cfg(feature = "runner")]
 pub(super) fn link_untraced<D: super::Data>(linker: &mut Linker<D>) -> Result<()> {
     let e = |e: wasmtime::Error| anyhow!("{e}");
     linker

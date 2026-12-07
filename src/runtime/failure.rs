@@ -31,7 +31,6 @@ pub(super) fn explain(
 
 /// [`explain`] from what greent gives after a trap: the instance's exported
 /// globals, read as it trapped, and the run's shared memory.
-#[cfg(feature = "runner")]
 pub(super) fn explain_globals(
     wasm: &[u8],
     globals: &[(String, wasmtime::Val)],

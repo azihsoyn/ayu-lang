@@ -18,8 +18,10 @@
 //! The payload is of one of two kinds ([`Kind`]):
 //!
 //! - **Precompiled**: machine code Cranelift compiled ahead of time for the
-//!   runner's target ([`Precompiled`]). `ayu-runner`, which has no compiler,
-//!   runs only this kind; it starts without compiling anything.
+//!   runner's target ([`Precompiled`]): for a module with threads, both for
+//!   greent, which runs its tasks as green threads, and for OS threads.
+//!   `ayu-runner`, which has no compiler, runs only this kind; it starts
+//!   without compiling anything.
 //! - **Wasm**: the module itself, compiled when the executable starts. Only a
 //!   runner with a compiler (a whole `ayu`) runs it.
 //!
@@ -197,29 +199,49 @@ pub fn unpack(exe: &[u8]) -> Result<Option<(Kind, &[u8])>, String> {
 /// A payload of code compiled ahead of time:
 ///
 /// ```text
-/// [flags: u32 LE] [sites length: u32 LE] [sites] [code]
+/// [flags: u32 LE] [sites length: u32 LE] [sites]
+///     [greent length: u64 LE] [greent]    (with flag 2 only)
+///     [code]
 /// ```
 ///
 /// Flag 1 is a module with threads, whose engine has other settings
 /// (`runtime::engine_config`). `sites` is a Wasm module holding only the
 /// custom sections a failure is explained with (`ayu:sites`), since the code
-/// is not a module the runner can read them from.
+/// is not a module the runner can read them from. `code` is Wasmtime's, for
+/// a run on OS threads.
+///
+/// Flag 2 adds `greent`: the module compiled by greent (SPEC §8.4), which
+/// runs its tasks as green threads. A module with threads that greent runs
+/// has it; the runner runs it unless `AYU_RUNTIME=threads`, or the run
+/// traces, and runs `code` then. A runner from before flag 2 refuses such a
+/// payload as one a newer `ayu` made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Precompiled<'a> {
     pub threaded: bool,
     pub sites: &'a [u8],
+    /// The code greent compiled, for a run on greent.
+    pub greent: Option<&'a [u8]>,
     pub code: &'a [u8],
 }
 
 const THREADED: u32 = 1;
+const GREENT: u32 = 2;
 
 impl<'a> Precompiled<'a> {
     pub fn encode(&self) -> Vec<u8> {
-        let flags = if self.threaded { THREADED } else { 0 };
-        let mut out = Vec::with_capacity(8 + self.sites.len() + self.code.len());
+        let mut flags = if self.threaded { THREADED } else { 0 };
+        if self.greent.is_some() {
+            flags |= GREENT;
+        }
+        let greent = self.greent.map_or(0, |g| 8 + g.len());
+        let mut out = Vec::with_capacity(8 + self.sites.len() + greent + self.code.len());
         out.extend_from_slice(&flags.to_le_bytes());
         out.extend_from_slice(&(self.sites.len() as u32).to_le_bytes());
         out.extend_from_slice(self.sites);
+        if let Some(g) = self.greent {
+            out.extend_from_slice(&(g.len() as u64).to_le_bytes());
+            out.extend_from_slice(g);
+        }
         out.extend_from_slice(self.code);
         out
     }
@@ -236,7 +258,7 @@ impl<'a> Precompiled<'a> {
             ))
         };
         let flags = word(0)?;
-        if flags & !THREADED != 0 {
+        if flags & !(THREADED | GREENT) != 0 {
             return Err(
                 "the precompiled program needs settings this runner does not know; \
                  a newer ayu made it"
@@ -245,10 +267,24 @@ impl<'a> Precompiled<'a> {
         }
         let sites_len = word(4)? as usize;
         let sites = payload.get(8..8 + sites_len).ok_or_else(damaged)?;
+        let mut at = 8 + sites_len;
+        let greent = if flags & GREENT != 0 {
+            let len = payload.get(at..at + 8).ok_or_else(damaged)?;
+            let len = usize::try_from(u64::from_le_bytes(len.try_into().unwrap()))
+                .map_err(|_| damaged())?;
+            let start = at + 8;
+            let end = start.checked_add(len).ok_or_else(damaged)?;
+            let code = payload.get(start..end).ok_or_else(damaged)?;
+            at = end;
+            Some(code)
+        } else {
+            None
+        };
         Ok(Precompiled {
             threaded: flags & THREADED != 0,
             sites,
-            code: &payload[8 + sites_len..],
+            greent,
+            code: &payload[at..],
         })
     }
 }
@@ -442,21 +478,15 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
         skip_scales: false,
         max_work: None,
         debug: crate::runtime::debug_from_env(debug),
-        // greent compiles the module itself, and cannot load code compiled
-        // ahead of time: an executable runs each task on an OS thread.
-        greent: false,
+        // A module with threads runs on greent (SPEC §8.4), as under `ayu
+        // run`, unless AYU_RUNTIME=threads, or the run traces.
+        greent: crate::runtime::greent_selected()?,
     };
-    let (runner, sites) = match kind {
+    let (called, sites) = match kind {
         Kind::Precompiled => {
             let p = Precompiled::decode(payload).map_err(|e| anyhow!("{e}"))?;
             let this = RunnerInfo::this();
-            // Safety: the code is the payload `ayu build --exe` wrote, whole
-            // (its SHA-256 matches), and Wasmtime checks that it was compiled
-            // for this Wasmtime, platform and settings.
-            let runner = unsafe {
-                crate::runtime::Runner::precompiled(p.code, p.threaded, p.sites.to_vec())
-            }
-            .map_err(|e| {
+            let misfit = |e: anyhow::Error| {
                 anyhow!(
                     "the program's precompiled code does not fit this runner ({} on {}, Wasmtime {}): {e}\n\
                      build the executable again with `ayu build --exe --runner <this runner>`",
@@ -464,11 +494,34 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
                     this.target,
                     this.wasmtime
                 )
-            })?;
-            (runner, p.sites.to_vec())
+            };
+            let sites = p.sites.to_vec();
+            let called = match p.greent {
+                Some(code) if options.greent_fits() => {
+                    // Safety: as below.
+                    let loaded =
+                        unsafe { crate::runtime::GreentCode::new(code) }?.map_err(misfit)?;
+                    loaded.call(sites.clone(), "main", &[], options)
+                }
+                _ => {
+                    // Safety: the code is the payload `ayu build --exe` wrote,
+                    // whole (its SHA-256 matches), and Wasmtime checks that it
+                    // was compiled for this Wasmtime, platform and settings.
+                    let runner = unsafe {
+                        crate::runtime::Runner::precompiled(p.code, p.threaded, sites.clone())
+                    }
+                    .map_err(misfit)?;
+                    runner.call("main", &[], options)
+                }
+            };
+            (called, sites)
         }
+        // A module with threads runs on greent, compiled here.
         #[cfg(feature = "runner")]
-        Kind::Wasm => (crate::runtime::Runner::new(payload)?, payload.to_vec()),
+        Kind::Wasm => (
+            crate::runtime::run_with(payload, "main", &[], options),
+            payload.to_vec(),
+        ),
         #[cfg(not(feature = "runner"))]
         Kind::Wasm => bail!(
             "this executable carries a Wasm module, and its runner (ayu-runner) has no \
@@ -476,7 +529,7 @@ fn run_payload(kind: Kind, payload: &[u8], debug: bool) -> anyhow::Result<()> {
              build the executable again with an ayu that has this runner's target"
         ),
     };
-    let (host, failure) = match runner.call("main", &[], options) {
+    let (host, failure) = match called {
         Ok((_, host)) => (host, None),
         Err(e) => {
             let f = e.downcast::<crate::runtime::Failure>()?;
@@ -547,10 +600,21 @@ mod tests {
         let p = Precompiled {
             threaded: true,
             sites: b"sites",
+            greent: None,
             code: b"code",
         };
-        assert_eq!(Precompiled::decode(&p.encode()), Ok(p));
-        assert!(Precompiled::decode(b"\x02\0\0\0\0\0\0\0").is_err());
+        assert_eq!(Precompiled::decode(&p.encode()), Ok(p.clone()));
+        let g = Precompiled {
+            greent: Some(b"green code"),
+            ..p
+        };
+        assert_eq!(Precompiled::decode(&g.encode()), Ok(g.clone()));
+        // Its length past the end is damaged.
+        let mut bad = g.encode();
+        bad.truncate(8 + 5 + 8 + 3);
+        assert!(Precompiled::decode(&bad).unwrap_err().contains("damaged"));
+        // A flag this version does not know.
+        assert!(Precompiled::decode(b"\x04\0\0\0\0\0\0\0").is_err());
         assert!(Precompiled::decode(b"\0\0\0\0\x09\0\0\0").is_err());
     }
 

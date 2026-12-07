@@ -72,7 +72,7 @@ language. Every missing piece is a reason to go back to Go.
 | --- | --- |
 | Small executables with code compiled ahead of time (§12.9) | done |
 | Readiness, liveness and graceful shutdown | done |
-| M:N scheduling on greent for threaded modules (§8.4) | done for `ayu run` (#265); executables todo |
+| M:N scheduling on greent for threaded modules (§8.4) | done: `ayu run` (#265) and executables |
 | Fewer overflow checks where a range analysis proves them unneeded | in progress |
 | Exporting logs and spans over OTLP (§12.7) | todo |
 | Allocator behaviour under many workers: a benchmark where one task allocates and another frees, and the host allocator measured on Linux | todo |

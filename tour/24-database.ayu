@@ -1,0 +1,150 @@
+// A database
+//
+// `std/db` runs SQL against Postgres. A statement is not text: it is a
+// **template**, `t"..."`, and what is in a `${...}` is a parameter, sent
+// apart from the statement. A value cannot become a part of the SQL,
+// whatever it holds, because there is no way to write that: `db.Sql` is
+// made by a template only, and joining text gives a `String`, which no
+// function of the package takes.
+//
+// Building a statement is pure, so this lesson needs no database: `main`
+// prints what would be sent, as the tests check it. Running one needs the
+// capability `Db`: see `find`, `signup_all` and `change` below, which are
+// compiled here and not called.
+//
+// A row is read as a type. The shapes a table's statements need are
+// **derived** from one struct (`New`, `Patch`), so a column added to
+// `Customer` is added to them, and a **struct pattern** names every field,
+// so the function that writes a row stops compiling until the new column
+// is in it. Add `name: String` to `Customer` and see where.
+//
+// With a database, `ayu check --db` asks it whether each statement of the
+// program is right: its tables and columns, the types of its parameters,
+// and that the columns it gives are what the type reads.
+//
+// ```sh
+// DATABASE_URL=postgres://... ayu check main.ayu --db
+// ```
+
+import "std/db"
+import "std/json"
+
+struct Customer derives Eq, Show, FromJson {
+  id: Int
+  // Personal data: written to the database as it is, shown as `***`.
+  email: PII[String]
+  plan: String
+}
+
+// What an insert takes: the database gives the id.
+struct New = Customer omit(id)
+
+// A change: each field is there or not.
+struct Patch = Customer omit(id) partial
+
+// What is in a `${...}` is a parameter.
+fn by_plan(plan: String, limit: Int) -> db.Sql =
+  t"select id, email, plan from customers where plan = ${plan} order by id limit ${limit}"
+
+// SQL goes in SQL: a part that is there or not, without joining text. A
+// name that is not known until the program runs is `db.ident`, in quotes.
+fn search(plan: Option[String], sorted_by: String) -> db.Sql {
+  let only: db.Sql = match plan {
+    Some(p) => t" where plan = ${p}"
+    None => t""
+  }
+  t"select id, email, plan from customers${only} order by ${db.ident(sorted_by)}"
+}
+
+// What a user typed is not a pattern: its `%` and `_` stand for themselves.
+fn starting(typed: String) -> db.Sql = t"select id, email, plan from customers where plan like ${db.like_exact(typed) + "%"}"
+
+// One row of an insert. The pattern names every field of a `New`.
+fn row(New { email, plan }: New) -> db.Sql = t"(${email}, ${plan})"
+
+// Many rows in one statement. With no rows there is nothing to write, and
+// the program says what then.
+fn insert(customers: List[New]) -> Option[db.Sql] = match db.values(customers, row) {
+  Some(rows) => Some(t"insert into customers (email, plan) values ${rows}")
+  None => None
+}
+
+// The fields that were given, and the others as they are.
+fn update(id: Int, patch: Patch) -> Option[db.Sql] {
+  let Patch { email, plan } = patch
+  let of_email: db.Sql = match email {
+    Some(e) => t"email = ${e}"
+    None => t""
+  }
+  let of_plan: db.Sql = match plan {
+    Some(p) => t"plan = ${p}"
+    None => t""
+  }
+  match db.set([of_email, of_plan]) {
+    Some(changes) => Some(t"update customers set ${changes} where id = ${id}")
+    None => None
+  }
+}
+
+// With a database. A row is read as the type asked for: `one` for exactly
+// one row, `maybe` for one or none, `rows` for a list, `run` for how many
+// rows changed. An error is a value to match on.
+fn find(pool: db.Pool, id: Int) -> Result[Option[Customer], db.Error] with Db =
+  pool.maybe(t"select id, email, plan from customers where id = ${id}")
+
+fn signup_all(pool: db.Pool, customers: List[New]) -> Result[Int, db.Error] with Db = match insert(customers) {
+  Some(statement) => match pool.run(statement) {
+    // The address is taken: the constraint's name says which.
+    Err(db.Unique(_)) => Ok(0)
+    other => other
+  }
+  None => Ok(0)
+}
+
+// Both statements take effect, or neither.
+fn change(pool: db.Pool, id: Int, patch: Patch) -> Result[Int, db.Error] with Db =
+  pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {
+    let changed = match update(id, patch) {
+      Some(statement) => tx.run(statement)?
+      None => 0
+    }
+    let _ = tx.run(t"insert into changes (customer_id) values (${id})")?
+    Ok(changed)
+  })
+
+fn shown(statement: Option[db.Sql]) -> String = match statement {
+  Some(s) => s.text()
+  None => "(no statement)"
+}
+
+pub fn main() with Stdio {
+  // The statement that is sent has `$1`, `$2` where the values go.
+  print(by_plan("free'; drop table customers; --", 10).text())
+  print(search(Some("pro"), "id").text())
+  print(search(None, "plan").text())
+  print(starting("50%").text())
+  print(shown(insert([New { email: PII.new("ayu@river.example"), plan: "free" }, New { email: PII.new("koi@pond.example"), plan: "pro" }])))
+  print(shown(insert(Nil)))
+  print(shown(update(7, Patch { email: None, plan: Some("pro") })))
+  print(shown(update(7, Patch { email: None, plan: None })))
+}
+
+test "a value is a parameter, whatever it holds" {
+  assert_eq(by_plan("free'; drop table customers; --", 10).text(), "select id, email, plan from customers where plan = $1 order by id limit $2")
+}
+
+test "a name is in quotes, and a part is there or not" {
+  assert_eq(search(None, "id\"; drop table customers; --").text(), "select id, email, plan from customers order by \"id\"\"; drop table customers; --\"")
+  assert_eq(search(Some("pro"), "id").text(), "select id, email, plan from customers where plan = $1 order by \"id\"")
+}
+
+test "only the fields that were given are changed" {
+  assert_eq(shown(update(7, Patch { email: None, plan: Some("pro") })), "update customers set plan = $1 where id = $2")
+  assert_eq(shown(update(7, Patch { email: Some(PII.new("a@b.example")), plan: Some("pro") })), "update customers set email = $1, plan = $2 where id = $3")
+  assert_eq(shown(update(7, Patch { email: None, plan: None })), "(no statement)")
+}
+
+test "many rows are one statement" {
+  let two = [New { email: PII.new("a@b.example"), plan: "free" }, New { email: PII.new("c@d.example"), plan: "pro" }]
+  assert_eq(shown(insert(two)), "insert into customers (email, plan) values ($1, $2), ($3, $4)")
+}

@@ -218,6 +218,11 @@ with 18 of them (`greent --workers N tasks.wasm`):
 - A goroutine is still far cheaper: Go's scheduler is part of the program and knows its
   channels, where greent sees only threads that wait on a word of memory and wake each
   other, and gives every guest thread an instance of the module.
+- Since then a send no longer adds to the counter that a `select` sleeps on unless one
+  is asleep (SPEC §8): every send wrote that one word, so the cores passed its cache
+  line around. Under `ayu run` (greent embedded, 18 workers) `pingpong` went from 8.6 ms
+  to 3.7 ms and `pipeline` from 51 ms to 36 ms, the medians of 14 timings each, taken
+  together on this laptop; the tables above are from before it.
 - `pipeline` is fastest on one worker, where no thread has to be woken on another core,
   and `parallel` needs the cores: one worker runs the eight tasks in turn.
 - `parallel` under `ayu run` is 2.2 times Go's, where `fib` alone is 1.5 times: a

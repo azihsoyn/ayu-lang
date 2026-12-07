@@ -66,14 +66,34 @@ fn build_with(dir: &Path, src: &str, flags: &[&str]) -> (PathBuf, String) {
 }
 
 fn run(exe: &Path, args: &[&str]) -> Output {
-    Command::new(exe)
-        .args(args)
-        .current_dir(std::env::temp_dir())
-        .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
-        .env_remove("AYU_ADMIN_PORT")
-        .env_remove("AYU_MODE")
-        .output()
-        .unwrap()
+    output(
+        Command::new(exe)
+            .args(args)
+            .current_dir(std::env::temp_dir())
+            .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
+            .env_remove("AYU_ADMIN_PORT")
+            .env_remove("AYU_MODE"),
+    )
+}
+
+/// Runs an executable that a test has just written, and waits for it.
+///
+/// On Linux a file cannot be run while any process has it open for writing
+/// ("Text file busy"), and the tests run at once: a process that another
+/// test starts in the moment between this test's write and its close holds
+/// the file open until it has started. So that failure is tried again.
+fn output(command: &mut Command) -> Output {
+    /// `ETXTBSY`.
+    const BUSY: i32 = 26;
+    for _ in 0..200 {
+        match command.output() {
+            Err(e) if e.raw_os_error() == Some(BUSY) => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            out => return out.unwrap(),
+        }
+    }
+    command.output().unwrap()
 }
 
 fn stderr(out: &Output) -> String {
@@ -238,11 +258,11 @@ pub fn main() {
     let (exe, _) = build(&dir, src);
     assert_eq!(shown(run(&exe, &[])), release);
     let with = |exe: &Path, mode: &str| {
-        Command::new(exe)
-            .current_dir(std::env::temp_dir())
-            .env("AYU_MODE", mode)
-            .output()
-            .unwrap()
+        output(
+            Command::new(exe)
+                .current_dir(std::env::temp_dir())
+                .env("AYU_MODE", mode),
+        )
     };
     assert_eq!(shown(with(&exe, "debug")), debug);
     // Built with `--debug`, it runs in debug mode, and `AYU_MODE` still decides.

@@ -121,7 +121,7 @@ enum Kind {
 }
 
 impl Template[Part] for Draft {
-  fn from_template(pieces: List[String], parts: List[Part]) -> Draft = Draft { pieces: pieces, parts: parts }
+  fn from_template(pieces: Array[String], parts: Array[Part]) -> Draft = Draft { pieces: pieces.to_list(), parts: parts.to_list() }
 }
 
 impl Hole[Part] for String {

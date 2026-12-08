@@ -109,7 +109,7 @@ pub fn add_prelude(program: parser.Program, prelude: parser.Program) -> parser.P
 
 // `Owner` of a method's name `Owner.method`.
 fn owner_of(n: String) -> Option[String] = match n.split(".") {
-  Cons(owner, Cons(_, _)) => Some(owner),
+  [owner, _, ..] => Some(owner),
   _ => None,
 }
 

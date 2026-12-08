@@ -5508,7 +5508,14 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 .methods
                 .iter()
                 .find(|(m, _)| m == method)?;
-            (self.g.traits[ti].generics.len() == 1 && self.g.sigs[fi].params.len() == params)
+            let sig = &self.g.sigs[fi];
+            // A literal gives `from_template` and its kin arrays.
+            let arrays = name != "Template"
+                || sig
+                    .params
+                    .iter()
+                    .all(|p| matches!(self.types.kind(*p), TyKind::Adt(ARRAY, _)));
+            (self.g.traits[ti].generics.len() == 1 && sig.params.len() == params && arrays)
                 .then_some((ti, fi))
         };
         let (template, from_template) = of("Template", "from_template", 2)?;
@@ -5620,8 +5627,8 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 span,
             })
             .collect();
-        let texts = self.list_of(tt.from_template, texts, Types::STRING, span);
-        let parts = self.list_of(tt.from_template, parts, part, span);
+        let texts = self.array_of(texts, Types::STRING, span);
+        let parts = self.array_of(parts, part, span);
         let mut args = vec![texts, parts];
         let callee = match tt.named {
             Some(named) => {
@@ -5632,7 +5639,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                         span,
                     })
                     .collect();
-                args.push(self.list_of(tt.from_template, names, Types::STRING, span));
+                args.push(self.array_of(names, Types::STRING, span));
                 match tt.errors {
                     Some(with_errors) if errors.iter().any(Option::is_some) => {
                         let steps = self.prov().expect("a provenance was found").steps;
@@ -5643,7 +5650,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                                 None => self.no_provenance(span).expect("a provenance"),
                             });
                         }
-                        args.push(self.list_of(tt.from_template, items, steps, span));
+                        args.push(self.array_of(items, steps, span));
                         with_errors
                     }
                     _ => named,
@@ -5812,82 +5819,25 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         Ok(self.if_debug(debug, plain, span))
     }
 
-    /// `[a, b, c]` of `items`, with the prelude's `List` (the one the first
-    /// parameter of `fi` is).
-    fn list_of(&mut self, fi: usize, items: Vec<TExpr>, elem: Ty, span: Span) -> TExpr {
-        let TyKind::Adt(list, _) = *self.types.kind(self.g.sigs[fi].params[0]) else {
-            unreachable!("from_template takes a List")
-        };
-        let AdtKind::Enum { variants } = &self.g.adts[list].kind else {
-            unreachable!("List is an enum")
-        };
-        let tag = |name: &str| {
-            variants
-                .iter()
-                .position(|v| prelude_name(&v.name) == name)
-                .expect("List's constructors") as i32
-        };
-        let (cons, nil) = (tag("Cons"), tag("Nil"));
-        let ty = self.types.intern(TyKind::Adt(list, vec![elem]));
-        // A literal can be built in any order; anything else is evaluated
-        // in order, unless all the rest are variables, which nothing changes.
-        let ordered = items.iter().any(|e| {
-            !matches!(
-                e.kind,
-                TExprKind::Int(_)
-                    | TExprKind::Float(_)
-                    | TExprKind::Char(_)
-                    | TExprKind::Bool(_)
-                    | TExprKind::Unit
-                    | TExprKind::Str(_)
-                    | TExprKind::Local(_)
-            )
-        });
-        self.build_list(ty, elem, (cons, nil), items, ordered, span)
-    }
-
-    /// `[a, b, c]`: the list of `items` built without nesting
-    /// ([`TExprKind::List`]), so that nothing after the type checker walks a
-    /// chain as long as the list. It is built from its end: when the items
-    /// must be evaluated in `order`, first to last, they are all evaluated
-    /// first; otherwise each as its cell is made.
-    fn build_list(
-        &mut self,
-        ty: Ty,
-        elem: Ty,
-        (cons, nil): (i32, i32),
-        mut items: Vec<TExpr>,
-        order: bool,
-        span: Span,
-    ) -> TExpr {
-        let tmp = self.new_local(ty, None, span);
-        if items.is_empty() {
-            return TExpr {
-                kind: TExprKind::Alloc {
-                    tmp,
-                    tag: Some(nil),
-                    fields: Vec::new(),
-                },
-                ty,
-                span,
-            };
-        }
-        let list = self.new_local(ty, None, span);
-        let stack = if order {
-            Some(self.new_local(elem, None, span))
+    /// `[a, b, c]` of `items`, already checked: an array literal, as
+    /// [`Self::array_literal`] makes one, its elements evaluated in order.
+    fn array_of(&mut self, items: Vec<TExpr>, elem: Ty, span: Span) -> TExpr {
+        let ty = self.types.intern(TyKind::Adt(ARRAY, vec![elem]));
+        // Where the array is while its elements are written.
+        let tmps = if items.is_empty() {
+            Vec::new()
         } else {
-            items.reverse();
-            None
+            vec![self.new_local(ty, None, span)]
         };
+        let mut all = Vec::with_capacity(items.len() + 1);
+        all.push(TExpr {
+            kind: TExprKind::Int(items.len() as i64),
+            ty: Types::INT,
+            span,
+        });
+        all.extend(items);
         TExpr {
-            kind: TExprKind::List {
-                items,
-                cons,
-                nil,
-                tmp,
-                list,
-                stack,
-            },
+            kind: TExprKind::ArrayOp(ArrayOp::New, all, tmps),
             ty,
             span,
         }
@@ -5898,27 +5848,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
     /// literal is as flat as it is written.
     fn array_literal(&mut self, items: &[Expr], span: Span) -> Result<TExpr, CompileError> {
         let elem = self.fresh();
-        let ty = self.types.intern(TyKind::Adt(ARRAY, vec![elem]));
-        let mut all = vec![TExpr {
-            kind: TExprKind::Int(items.len() as i64),
-            ty: Types::INT,
-            span,
-        }];
+        let mut all = Vec::with_capacity(items.len());
         for item in items {
             let mut checked = self.args("[", &[elem], std::slice::from_ref(item), item.span)?;
             all.push(checked.pop().expect("one argument"));
         }
-        // Where the array is while its elements are written.
-        let tmps = if items.is_empty() {
-            Vec::new()
-        } else {
-            vec![self.new_local(ty, None, span)]
-        };
-        Ok(TExpr {
-            kind: TExprKind::ArrayOp(ArrayOp::New, all, tmps),
-            ty,
-            span,
-        })
+        Ok(self.array_of(all, elem, span))
     }
 
     /// Decides each template literal's type, now that the body is checked:

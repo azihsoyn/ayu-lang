@@ -627,14 +627,14 @@ fn nap(i: Int) -> Int with Clock {
   i
 }
 pub fn main() with Stdio, Env, Spawn, Clock {
-  if args() == ["naps"].to_list() {
+  if args() == ["naps"] {
     let a = spawn nap(1)
     let b = spawn nap(2)
     let c = spawn nap(3)
     let d = spawn nap(4)
     let e = spawn nap(5)
     print([a.join(), b.join(), c.join(), d.join(), e.join()].to_list().fold(0, fn(t, r) { t + r.unwrap_or(0) }))
-  } else if args() == ["fail"].to_list() {
+  } else if args() == ["fail"] {
     let t = spawn ratio(7, 2)
     assert_eq(t.join().unwrap_or(0), 4)
   } else {

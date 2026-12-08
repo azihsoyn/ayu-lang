@@ -23,26 +23,26 @@ enum Part {
   Value(Int)
 }
 
-struct Sql { text: String, values: List[Int] }
+struct Sql { text: String, values: Array[Int] }
 
 impl Template[Part] for Sql {
   // `pieces` is always one longer than `parts`: the text before each hole,
-  // and the text after the last.
-  fn from_template(pieces: List[String], parts: List[Part]) -> Sql {
+  // and the text after the last. Both are arrays.
+  fn from_template(pieces: Array[String], parts: Array[Part]) -> Sql {
     let shown = parts.map(fn(p: Part) -> String {
       match p {
         Text(s) => s,
         Value(_) => "?",
       }
     })
-    let text = pieces.zip(shown.append("")).map(fn(pair: (String, String)) -> String { pair.0 + pair.1 }).join("")
-    let values = parts.fold(Nil, fn(acc: List[Int], p: Part) -> List[Int] {
+    let text = pieces.zip(shown.push("")).map(fn(pair: (String, String)) -> String { pair.0 + pair.1 }).join("")
+    let values = parts.fold([], fn(acc: Array[Int], p: Part) -> Array[Int] {
       match p {
-        Value(n) => Cons(n, acc),
+        Value(n) => acc.push(n),
         Text(_) => acc,
       }
     })
-    Sql { text: text, values: values.reverse() }
+    Sql { text: text, values: values }
   }
 }
 
@@ -68,5 +68,5 @@ pub fn main() with Stdio {
 test "a value is a parameter, never text" {
   let q = users(18, false)
   assert_eq(q.text, "select name from users where age >= ?")
-  assert_eq(q.values, [18].to_list())
+  assert_eq(q.values, [18])
 }

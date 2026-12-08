@@ -65,7 +65,7 @@ struct Service {
 
 pub fn main() with Env, Fs, Stdio {
   let given = args()
-  if given == Nil {
+  if given.is_empty() {
     print("usage: ayu run x/map/main.ayu -- <a service's ayu.toml>[@<host>] ...")
     return
   }
@@ -86,7 +86,7 @@ pub fn main() with Env, Fs, Stdio {
 // or one and `@` and the host the others reach it by.
 fn service(arg: String) -> Result[Service, String] with Fs {
   let (path, said) = match arg.split("@") {
-    Cons(path, Cons(host, Nil)) => (path, Some(host))
+    [path, host] => (path, Some(host))
     _ => (arg, None)
   }
   let project = read_project(read_file(toml_of(path))?)?
@@ -191,10 +191,9 @@ fn listens_on(s: Service, port: String) -> Bool = match s.net {
 
 // A peer's host and port: `db.internal:5432`, `[::1]:8080`, `:8080`.
 fn split_peer(peer: String) -> (String, String) {
-  let parts = peer.split(":").reverse()
-  match parts {
-    Cons(port, host) => (host.reverse().join(":"), port)
-    Nil => (peer, "")
+  match peer.split(":") {
+    [..host, port] => (host.to_array().join(":"), port)
+    [] => (peer, "")
   }
 }
 

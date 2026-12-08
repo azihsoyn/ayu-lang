@@ -1251,7 +1251,7 @@ fn a_hole_lists_no_prelude_trait_methods_and_no_from_template() {
                impl Score for Card { fn points(self) -> Int = self.rank }\n\
                struct Sql { text: String }\n\
                impl Template[String] for Sql {\n\
-                 fn from_template(pieces: List[String], parts: List[String]) -> Sql = Sql { text: pieces.join(\"?\") }\n\
+                 fn from_template(pieces: Array[String], parts: Array[String]) -> Sql = Sql { text: pieces.join(\"?\") }\n\
                }\n\
                fn f(c: Card) -> Int = ?todo\n";
     let program = ayu::check(src).unwrap();
@@ -4567,8 +4567,8 @@ fn provenance_is_visible_only_in_logs() {
     // Only the prelude's impls of `Template` are given a provenance.
     let own = "struct Seen { n: Int }
 impl Template[String] for Seen {
-  fn from_template(pieces: List[String], parts: List[String]) -> Seen = Seen { n: 0 }
-  fn from_template_errors(pieces: List[String], parts: List[String], names: List[String], errors: List[List[ErrorStep]]) -> Seen =
+  fn from_template(pieces: Array[String], parts: Array[String]) -> Seen = Seen { n: 0 }
+  fn from_template_errors(pieces: Array[String], parts: Array[String], names: Array[String], errors: Array[List[ErrorStep]]) -> Seen =
     Seen { n: errors.len() }
 }
 pub fn main() -> Int = 0";
@@ -5017,12 +5017,7 @@ fn the_prelude_is_compiled_only_when_used() {
     assert_eq!(names("pub fn f() -> Int = 1"), ["f"]);
     assert_eq!(
         names("pub fn f() -> Int = \"a b\".split(\" \").len()"),
-        [
-            "f",
-            "string_split",
-            "list_len[String]",
-            "list_reverse[String]"
-        ]
+        ["f", "string_split"]
     );
 }
 
@@ -8620,20 +8615,27 @@ enum Part {
   Name(String)
 }
 
-struct Sql { text: String, values: List[Int] }
+struct Sql { text: String, values: Array[Int] }
 
 impl Template[Part] for Sql {
-  fn from_template(pieces: List[String], parts: List[Part]) -> Sql = sql_of(pieces, parts, "", Nil)
-}
-
-fn sql_of(pieces: List[String], parts: List[Part], text: String, values: List[Int]) -> Sql =
-  match (pieces, parts) {
-    (Cons(p, ps), Cons(Text(s), rest)) => sql_of(ps, rest, text + p + s, values),
-    (Cons(p, ps), Cons(Value(n), rest)) => sql_of(ps, rest, text + p + "?", values.append(n)),
-    (Cons(p, ps), Cons(Name(s), rest)) => sql_of(ps, rest, text + p + "'" + s + "'", values),
-    (Cons(p, _), _) => Sql { text: text + p, values: values },
-    _ => Sql { text: text, values: values },
+  fn from_template(pieces: Array[String], parts: Array[Part]) -> Sql {
+    var text = ""
+    var values: Array[Int] = []
+    for (i, p) in pieces.enumerate() {
+      text = text + p
+      match parts.get(i) {
+        Some(Text(s)) => text = text + s,
+        Some(Value(n)) => {
+          text = text + "?"
+          values = values.push(n)
+        },
+        Some(Name(s)) => text = text + "'" + s + "'",
+        None => {},
+      }
+    }
+    Sql { text: text, values: values }
   }
+}
 
 impl Hole[Part] for Int { fn hole(self) -> Part = Value(self) }
 impl Hole[Part] for String { fn hole(self) -> Part = Name(self) }
@@ -8645,8 +8647,8 @@ struct Esc { s: String }
 struct Html { s: String }
 
 impl Template[Esc] for Html {
-  fn from_template(pieces: List[String], parts: List[Esc]) -> Html =
-    Html { s: pieces.zip(parts.append(Esc { s: "" })).map(fn(pair: (String, Esc)) -> String { pair.0 + pair.1.s }).join("") }
+  fn from_template(pieces: Array[String], parts: Array[Esc]) -> Html =
+    Html { s: pieces.zip(parts.push(Esc { s: "" })).map(fn(pair: (String, Esc)) -> String { pair.0 + pair.1.s }).join("") }
 }
 impl Hole[Esc] for Int { fn hole(self) -> Esc = Esc { s: "<b>${self}</b>" } }
 "#;
@@ -8776,26 +8778,38 @@ fn template_literal_errors() {
     );
     // `from_template` by hand
     let by_hand = "a Template value is made only by a t\"...\" literal, so that its text is what the program wrote; to build one from a String, use the package's own escape hatch (such as `db.unsafe_sql`)";
-    assert!(err("let q = Sql.from_template([\"a\"], Nil)").contains(by_hand));
-    assert!(
-        err("let f = fn(s: String) -> Sql { Sql.from_template([s].to_list(), Nil) }")
-            .contains(by_hand)
-    );
+    assert!(err("let q = Sql.from_template([\"a\"], [])").contains(by_hand));
+    assert!(err("let f = fn(s: String) -> Sql { Sql.from_template([s], []) }").contains(by_hand));
     assert!(
         compile_err(&format!(
-            "{TEMPLATES}\nfn make[T: Template[Part]](s: String) -> T = T.from_template([s].to_list(), Nil)"
+            "{TEMPLATES}\nfn make[T: Template[Part]](s: String) -> T = T.from_template([s], [])"
         ))
         .contains(by_hand)
     );
     assert!(
         compile_err(&format!(
-            "{TEMPLATES}\nimpl Show for Sql {{ fn to_string(self) -> String = Sql.from_template([self.text], Nil).text }}"
+            "{TEMPLATES}\nimpl Show for Sql {{ fn to_string(self) -> String = Sql.from_template([self.text], []).text }}"
         ))
         .contains(by_hand)
     );
     assert!(
-        compile_err("fn f() -> LogMessage = LogMessage.from_template_named([\"a\"], Nil, Nil)")
+        compile_err("fn f() -> LogMessage = LogMessage.from_template_named([\"a\"], [], [])")
             .contains(by_hand)
+    );
+    // A literal gives arrays: an impl that takes lists does not fit the
+    // trait, and a trait of the program's own that takes them is not one a
+    // literal can call.
+    assert!(
+        compile_err(
+            "struct Q { n: Int }\nimpl Template[Int] for Q {\n  fn from_template(pieces: List[String], parts: List[Int]) -> Q = Q { n: parts.len() }\n}\npub fn main() -> Int = 0"
+        )
+        .contains("does not match its declaration in trait 'Template[Int]': expected `fn from_template(Array[String], Array[Int]) -> Q`")
+    );
+    assert!(
+        compile_err(
+            "trait Template[P] { fn from_template(pieces: List[String], parts: List[P]) -> Self }\ntrait Hole[P] { fn hole(self) -> P }\nstruct Q { n: Int }\nimpl Template[Int] for Q {\n  fn from_template(pieces: List[String], parts: List[Int]) -> Q = Q { n: parts.len() }\n}\nimpl Hole[Int] for Int { fn hole(self) -> Int = self }\nfn f() -> Q = t\"a ${1}\""
+        )
+        .contains("a t\"...\" literal needs the prelude's traits Template and Hole, but this program defines a trait of one of those names in another shape")
     );
 }
 
@@ -11935,6 +11949,43 @@ fn env_vars_lists_the_environment() {
     assert_eq!(stdout, "AYU_TEST_A=line\nbreak\nAYU_TEST_B=two words\n");
 }
 
+/// `args()`, `env_vars()` and `s.split(sep)` give arrays, which an array
+/// pattern takes apart.
+#[test]
+fn args_env_vars_and_split_give_arrays() {
+    let file = std::env::temp_dir().join(format!("ayu-arrays-given-{}.ayu", std::process::id()));
+    std::fs::write(
+        &file,
+        r#"pub fn main() with Env, Stdio {
+  let given: Array[String] = args()
+  match given {
+    [first, ..rest] => print("${first} and ${rest.len()} more"),
+    [] => print("none"),
+  }
+  let vars: Array[(String, String)] = env_vars()
+  for (k, v) in vars.filter(fn(p: (String, String)) -> Bool { p.0.starts_with("AYU_TEST_") }) {
+    print("${k}=${v}")
+  }
+  let parts: Array[String] = "a,,b".split(",")
+  print("${parts.len()} [${parts.at(0)}] [${parts.at(1)}] [${parts.at(2)}]")
+  print("${"".split(",").len()} ${"abc".split("").len()} ${"a--b--".split("--").len()}")
+}
+"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .args(["run", file.to_str().unwrap(), "--", "x y", "z", ""])
+        .env("AYU_TEST_ONE", "1")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_file(&file);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "x y and 2 more\nAYU_TEST_ONE=1\n3 [a] [] [b]\n1 1 3\n",
+        "{out:?}"
+    );
+}
+
 /// A parameter may be a pattern that matches every value: a tuple, `_`, or a
 /// one-constructor enum; so may a `let`.
 #[test]
@@ -13072,7 +13123,7 @@ fn sql_is_made_by_a_template_only() {
     assert!(e.contains(".expose()"), "{e}");
     // A template is not put together by hand.
     let e = compile_err(&with(
-        "let n: Result[Int, db.Error] = pool.one(db.Sql.from_template([\"select \" + input], Nil))",
+        "let n: Result[Int, db.Error] = pool.one(db.Sql.from_template([\"select \" + input], []))",
     ));
     assert!(e.contains("is made only by a t\"...\" literal"), "{e}");
     // The parts of a statement are the package's own.

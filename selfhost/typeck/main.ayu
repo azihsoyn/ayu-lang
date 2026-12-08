@@ -27,8 +27,8 @@ pub fn main() with Stdio, Fs, Env {
     Err(e) => return print("error: ${e}"),
   }
   let (stage, paths) = match args() {
-    Cons(s, rest) => (s, rest),
-    Nil => return print("usage: ayu run selfhost/typeck -- prepare|declare file.ayu..."),
+    [s, ..rest] => (s, rest),
+    [] => return print("usage: ayu run selfhost/typeck -- prepare|declare file.ayu..."),
   }
   for path in paths {
     print("== ${path}")

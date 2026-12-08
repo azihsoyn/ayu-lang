@@ -21,14 +21,14 @@ import "std/json"
 
 pub fn main() with Env, Fs, Stdio {
   match args() {
-    Cons(path, rest) => match read_file(path) {
+    [path, ..rest] => match read_file(path) {
       Ok(text) => match document(text, rest.get(0).unwrap_or("API"), rest.get(1).unwrap_or("0.1.0")) {
         Ok(doc) => print(json.pretty(doc))
         Err(why) => print("openapi: ${path}: ${why}")
       }
       Err(why) => print("openapi: ${why}")
     }
-    Nil => print("usage: ayu run x/openapi/main.ayu -- <endpoints.json> [title] [version]")
+    [] => print("usage: ayu run x/openapi/main.ayu -- <endpoints.json> [title] [version]")
   }
 }
 

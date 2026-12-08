@@ -242,6 +242,24 @@ test "text for people" {
   assert_eq(json.pretty(got(nested)), "{\n  \"a\": [],\n  \"b\": {\n    \"c\": [\n      1\n    ]\n  }\n}")
 }
 
+// An `Array` and a `List` are the same JSON, so one reads what the other
+// wrote.
+test "an Array and a List are both a JSON array" {
+  let numbers = [1, 2, 3]
+  assert_eq(json.write(numbers), "[1,2,3]")
+  assert_eq(json.write(numbers.to_list()), "[1,2,3]")
+  let as_array: Result[Array[Int], json.Error] = json.read(json.write(numbers.to_list()))
+  assert(got(as_array) == Some(numbers))
+  let as_list: Result[List[Int], json.Error] = json.read(json.write(numbers))
+  assert(got(as_list) == Some(numbers.to_list()))
+  let nothing: Result[Array[Int], json.Error] = json.read("[]")
+  assert(got(nothing) == Some([]))
+  let wrong: Result[Array[Int], json.Error] = json.read("[1, \"two\"]")
+  assert_eq(wrong.is_err(), true)
+  // A value keeps its items and its fields as arrays.
+  assert_eq(json.parse("{\"a\": [1, null]}"), Ok(json.Object([("a", json.Array([json.Int(1), json.Null]))])))
+}
+
 // Long arrays and objects are read in a loop, and written in time in
 // proportion to their size.
 test "a long array and a wide object" {

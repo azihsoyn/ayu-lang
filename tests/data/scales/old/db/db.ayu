@@ -590,7 +590,7 @@ pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
   for row in rows {
     let v = if whole { row } else {
       match row {
-        json.Object(Cons(column, Nil)) => column.1
+        json.Object(columns) if columns.len() == 1 => columns.at(0).1
         // (Fixture: the error is made through std/json's functions, not its
         // fields, so this copy builds whatever fields json.Error has.)
         _ => {

@@ -73,11 +73,11 @@ test "toml: n dotted keys of one table" {
   assert_scales(GrowsLinear, from: 500, make: fn(n: Int) -> String { lines(n, fn(i: Int) -> String { "a.b.k${i} = ${i}" }) }, run: toml.parse)
 }
 
-fn items(n: Int) -> json.Value = json.Array((0..n).to_list().map(fn(i: Int) -> json.Value {
-  json.Object([("id", json.Int(i)), ("name", json.String("n${i}")), ("tags", json.Array([json.String("a"), json.String("b c")].to_list()))].to_list())
+fn items(n: Int) -> json.Value = json.Array((0..n).to_list().to_array().map(fn(i: Int) -> json.Value {
+  json.Object([("id", json.Int(i)), ("name", json.String("n${i}")), ("tags", json.Array([json.String("a"), json.String("b c")]))])
 }))
 
-fn fields(n: Int) -> json.Value = json.Object((0..n).to_list().map(fn(i: Int) -> (String, json.Value) { ("k${i}", json.String("v ${i}")) }))
+fn fields(n: Int) -> json.Value = json.Object((0..n).to_list().to_array().map(fn(i: Int) -> (String, json.Value) { ("k${i}", json.String("v ${i}")) }))
 
 test "json: writing n items" {
   assert_scales(GrowsLinear, from: 500, make: items, run: fn(v: json.Value) -> String { json.write(v) })
@@ -93,7 +93,7 @@ test "yaml: writing n items, and n fields" {
 }
 
 test "toml: writing n tables, and n fields" {
-  assert_scales(GrowsLinear, from: 500, make: fn(n: Int) -> json.Value { json.Object([("item", items(n))].to_list()) }, run: fn(v: json.Value) -> Result[String, json.Error] { toml.write(v) })
+  assert_scales(GrowsLinear, from: 500, make: fn(n: Int) -> json.Value { json.Object([("item", items(n))]) }, run: fn(v: json.Value) -> Result[String, json.Error] { toml.write(v) })
   assert_scales(GrowsLinear, from: 500, make: fields, run: fn(v: json.Value) -> Result[String, json.Error] { toml.write(v) })
 }
 

@@ -286,7 +286,7 @@ pub fn row_as[T: json.FromJson](names: List[String], row: List[String], *, line:
 
 // The names of the fields of a type that may be `None`.
 fn optional(shape: json.Shape) -> List[String] = match shape {
-  json.Fields(fields) => fields().filter(fn(f: (String, json.Shape)) -> Bool {
+  json.Fields(fields) => fields().to_list().filter(fn(f: (String, json.Shape)) -> Bool {
     match f.1 {
       json.Maybe(_) => true
       _ => false
@@ -302,12 +302,12 @@ fn row_with[T: json.FromJson](names: List[String], row: List[String], may_be_non
   // writes, or as the text it is. That is the first thing `json.from_texts`
   // tries; the row it does not read (digits in a field of text, say) is
   // given to it, for the other forms and for the error.
-  let at_once: Result[T, json.Error] = T.from_json(json.Object(given.map(fn(pair: (String, String)) -> (String, json.Value) { (pair.0, scalar(pair.1)) })))
+  let at_once: Result[T, json.Error] = T.from_json(json.Object(given.to_array().map(fn(pair: (String, String)) -> (String, json.Value) { (pair.0, scalar(pair.1)) })))
   match at_once {
     Ok(x) => return Ok(x)
     Err(_) => {}
   }
-  let read: Result[T, json.Error] = json.from_texts(given.map(fn(pair: (String, String)) -> (String, List[String]) { (pair.0, [pair.1].to_list()) }))
+  let read: Result[T, json.Error] = json.from_texts(given.to_array().map(fn(pair: (String, String)) -> (String, Array[String]) { (pair.0, [pair.1]) }))
   match read {
     Ok(x) => Ok(x)
     // (What was found is the row's, and is not said.)
@@ -455,7 +455,7 @@ pub fn write[T: json.ToJson](rows: List[T]) -> Result[String, Error] {
   var line = 2
   for row in rows {
     let fields = match row.to_json() {
-      json.Object(fields) => fields
+      json.Object(fields) => fields.to_list()
       _ => return Err(Error { line: line, field: 0, message: "a row is written from a struct, by its fields" })
     }
     if line == 2 {

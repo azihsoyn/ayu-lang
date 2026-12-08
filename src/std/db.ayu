@@ -762,7 +762,7 @@ pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
   for row in rows {
     let v = if whole { row } else {
       match row {
-        json.Object(Cons(column, Nil)) => column.1
+        json.Object(columns) if columns.len() == 1 => columns.at(0).1
         _ => return Err(Row(json.Error { path: "", message: "expected a row of one column: a type that is not a struct reads one", found: None }))
       }
     }

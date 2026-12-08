@@ -52,7 +52,7 @@ pub fn from[T: json.FromJson](vars: List[(String, String)]) -> Result[T, json.Er
 
 // As `from`, of the variables whose names start with `prefix`.
 pub fn from_prefixed[T: json.FromJson](vars: List[(String, String)], *, prefix: String) -> Result[T, json.Error] =
-  layered(json.Object(Nil), "", prefix, vars)
+  layered(json.Object([]), "", prefix, vars)
 
 // The settings in the file at `path`, and the environment over them: a
 // variable that is set is read in place of what the file has, so the file
@@ -91,7 +91,7 @@ pub fn from_file_prefixed[T: json.FromJson](
       match v {
         json.Object(_) => layered(v, name, prefix, vars)
         // (A file with nothing in it has no settings.)
-        json.Null => layered(json.Object(Nil), name, prefix, vars)
+        json.Null => layered(json.Object([]), name, prefix, vars)
         _ => Err(json.Error { path: name, message: "expected a mapping", found: None })
       }
     })
@@ -170,7 +170,10 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
     Some(place) => return Err(json.Error { path: place.join("."), message: "is empty: a secret is not set to nothing, in ${file}", found: None })
     None => {}
   }
-  let read: Result[T, json.Error] = json.from_texts_over(base, names.reverse(), structs(fields, Nil, 0), ",")
+  // (`std/json` takes arrays; this package's own lists become them here.)
+  let named = names.reverse().to_array().map(fn(n: (List[String], List[String])) -> (Array[String], Array[String]) { (n.0.to_array(), n.1.to_array()) })
+  let needed = structs(fields, Nil, 0).to_array().map(fn(place: List[String]) -> Array[String] { place.to_array() })
+  let read: Result[T, json.Error] = json.from_texts_over(base, named, needed, ",")
   let why = match read {
     Ok(x) => return Ok(x)
     Err(why) => why
@@ -193,7 +196,7 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
 
 // The fields of a struct's shape, through `Option`; none for another shape.
 fn fields_of(shape: json.Shape) -> List[(String, json.Shape)] = match shape {
-  json.Fields(fields) => fields()
+  json.Fields(fields) => fields().to_list()
   json.Maybe(inner) => fields_of(inner)
   json.Hidden(inner) => fields_of(inner)
   _ => Nil
@@ -305,7 +308,7 @@ fn structs(fields: List[(String, json.Shape)], at: List[String], depth: Int) -> 
         let place = Cons(key, at)
         all = Cons(place.reverse(), all)
         if depth < 8 {
-          for deeper in structs(inside(), place, depth + 1) {
+          for deeper in structs(inside().to_list(), place, depth + 1) {
             all = Cons(deeper, all)
           }
         }

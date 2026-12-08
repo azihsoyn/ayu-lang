@@ -31,7 +31,7 @@ pub fn read[T: json.FromJson](source: String) -> Result[T, json.Error] {
 // Reads TOML text as a `json.Value`: the object its top table is.
 pub fn parse(source: String) -> Result[json.Value, json.Error] {
   let b = source.to_bytes()
-  var doc = Doc { root: json.Object(Nil), headers: Nil, dotted: Nil, sealed: Nil }
+  var doc = Doc { root: json.Object([]), headers: Nil, dotted: Nil, sealed: Nil }
   // The table that the keys are in: the last header's.
   var table: List[String] = Nil
   var i = blank(b, 0)?
@@ -94,7 +94,7 @@ fn lookup(v: json.Value, path: List[String]) -> Option[json.Value] = match path 
       Some(f) => lookup(f.1, rest)
       None => None
     }
-    json.Array(items) => match items.reverse() {
+    json.Array(items) => match items.to_list().reverse() {
       Cons(last, _) => lookup(last, path)
       Nil => None
     }
@@ -111,10 +111,10 @@ fn placed(v: json.Value, path: List[String], new: json.Value) -> json.Value = ma
         if f.0 == name { (f.0, placed(f.1, rest, new)) } else { f }
       }))
     } else {
-      json.Object(fields.append((name, placed(json.Object(Nil), rest, new))))
+      json.Object(fields.to_list().append((name, placed(json.Object([]), rest, new))).to_array())
     }
-    json.Array(items) => match items.reverse() {
-      Cons(last, before) => json.Array(Cons(placed(last, path, new), before).reverse())
+    json.Array(items) => match items.to_list().reverse() {
+      Cons(last, before) => json.Array(Cons(placed(last, path, new), before).reverse().to_array())
       Nil => v
     }
     _ => v
@@ -156,7 +156,7 @@ fn put(doc: Doc, table: List[String], names: List[String], v: json.Value) -> Res
           return Err("`${named(path)}` has a header: its keys are written under it")
         }
         match lookup(d.root, path) {
-          None => d = Doc { root: placed(d.root, path, json.Object(Nil)), headers: d.headers, dotted: Cons(k, d.dotted), sealed: d.sealed }
+          None => d = Doc { root: placed(d.root, path, json.Object([])), headers: d.headers, dotted: Cons(k, d.dotted), sealed: d.sealed }
           Some(json.Object(_)) => if !has(d.dotted, k) {
             d = Doc { root: d.root, headers: d.headers, dotted: Cons(k, d.dotted), sealed: d.sealed }
           }
@@ -208,7 +208,7 @@ fn open(doc: Doc, names: List[String]) -> Result[Doc, String] {
     return Err("`${named(names)}` is written inline, and nothing is added to it afterwards")
   }
   let root = match lookup(doc.root, names) {
-    None => placed(doc.root, names, json.Object(Nil))
+    None => placed(doc.root, names, json.Object([]))
     Some(json.Object(_)) => doc.root
     Some(json.Array(_)) => return Err("`${named(names)}` is an array of tables: its header is `[[${named(names)}]]`")
     Some(_) => return Err("`${named(names)}` is not a table")
@@ -227,8 +227,8 @@ fn open_list(doc: Doc, names: List[String]) -> Result[Doc, String] {
     return Err("`${named(names)}` is a table, not an array of tables")
   }
   let root = match lookup(doc.root, names) {
-    None => placed(doc.root, names, json.Array([json.Object(Nil)].to_list()))
-    Some(json.Array(items)) => placed(doc.root, names, json.Array(items.append(json.Object(Nil))))
+    None => placed(doc.root, names, json.Array([json.Object([])]))
+    Some(json.Array(items)) => placed(doc.root, names, json.Array(items.to_list().append(json.Object([])).to_array()))
     Some(_) => return Err("`${named(names)}` is not an array of tables")
   }
   // What was written in the table before is not in this one.
@@ -602,7 +602,7 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
   var items: List[json.Value] = Nil
   while true {
     if byte(b, i) == 93 {
-      return Ok(Parsed { value: json.Array(items.reverse()), next: i + 1 })
+      return Ok(Parsed { value: json.Array(items.reverse().to_array()), next: i + 1 })
     }
     let p = value(b, i, depth)?
     items = Cons(p.value, items)
@@ -619,7 +619,7 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
 // The keys of an inline table, after its `{`: on one line, with no comma
 // after the last.
 fn inline(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
-  var doc = Doc { root: json.Object(Nil), headers: Nil, dotted: Nil, sealed: Nil }
+  var doc = Doc { root: json.Object([]), headers: Nil, dotted: Nil, sealed: Nil }
   var i = spaces(b, start)
   if byte(b, i) == 125 {
     return Ok(Parsed { value: doc.root, next: i + 1 })

@@ -49,13 +49,13 @@ fn is_table(v: json.Value) -> Bool = match v {
 }
 
 fn is_tables(v: json.Value) -> Bool = match v {
-  json.Array(Cons(first, rest)) => Cons(first, rest).find(fn(x: json.Value) -> Bool { !is_table(x) }).is_none()
+  json.Array(items) => !items.is_empty() && items.find(fn(x: json.Value) -> Bool { !is_table(x) }).is_none()
   _ => false
 }
 
 // The pieces of the table of `fields` after `out` (the last first). It is at
 // `names` (the innermost first), which is `at` in an error.
-fn table_text(fields: List[(String, json.Value)], names: List[String], at: String, out: List[String]) -> Result[List[String], json.Error] {
+fn table_text(fields: Array[(String, json.Value)], names: List[String], at: String, out: List[String]) -> Result[List[String], json.Error] {
   var all = out
   // The values first: after a header, every key is the header's.
   for f in fields {
@@ -70,7 +70,7 @@ fn table_text(fields: List[(String, json.Value)], names: List[String], at: Strin
     match f.1 {
       json.Object(inner) => {
         // (A table that holds only tables is said by their headers.)
-        let only_tables = inner != Nil && inner.find(fn(g: (String, json.Value)) -> Bool { !is_table(g.1) && !is_tables(g.1) }).is_none()
+        let only_tables = !inner.is_empty() && inner.find(fn(g: (String, json.Value)) -> Bool { !is_table(g.1) && !is_tables(g.1) }).is_none()
         all = table_text(inner, inside, path, if only_tables { all } else { Cons("]\n", Cons(header, Cons(if all == Nil { "[" } else { "\n[" }, all))) })?
       }
       json.Array(items) => if is_tables(f.1) {
@@ -236,11 +236,11 @@ fn having(t: Table, name: String, node: Node) -> Table =
 
 // The table as the value it is.
 fn finished_table(t: Table) -> json.Value =
-  json.Object(t.order.reverse().map(fn(name: String) -> (String, json.Value) {
+  json.Object(t.order.reverse().to_array().map(fn(name: String) -> (String, json.Value) {
     let v = match t.at.get(name) {
       Some(Value(v)) => v
       Some(Under(inner, _)) => finished_table(inner)
-      Some(Each(tables)) => json.Array(tables.reverse().map(finished_table))
+      Some(Each(tables)) => json.Array(tables.reverse().to_array().map(finished_table))
       None => json.Null
     }
     (name, v)
@@ -697,7 +697,7 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
   var items: List[json.Value] = Nil
   while true {
     if byte(b, i) == 93 {
-      return Ok(Parsed { value: json.Array(items.reverse()), next: i + 1 })
+      return Ok(Parsed { value: json.Array(items.reverse().to_array()), next: i + 1 })
     }
     let p = value(b, i, depth)?
     items = Cons(p.value, items)
@@ -717,7 +717,7 @@ fn inline(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
   var doc = no_table()
   var i = spaces(b, start)
   if byte(b, i) == 125 {
-    return Ok(Parsed { value: json.Object(Nil), next: i + 1 })
+    return Ok(Parsed { value: json.Object([]), next: i + 1 })
   }
   while true {
     let k = keys(b, i, depth - 1)?

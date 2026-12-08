@@ -5,7 +5,7 @@
 // fields' names, and a field that is an `Option` may be missing.
 //
 // `json.read` has no argument that says what to read. The type its result is
-// used as decides: here, the `List[Todo]` that `load` returns.
+// used as decides: here, the `Array[Todo]` that `load` returns.
 //
 // A type says how it is read and written where it is declared, with `@json`:
 // `name` gives a field another name in the JSON, and `strict` refuses the
@@ -27,12 +27,12 @@ struct Todo derives Eq, Show, Json {
   note: Option[String]
 }
 
-fn load(text: String) -> Result[List[Todo], json.Error] = json.read(text)
+fn load(text: String) -> Result[Array[Todo], json.Error] = json.read(text)
 
 pub fn main() with Stdio {
   let milk = Todo { id: 1, text: "buy milk", done: false, note: None }
   let call = Todo { id: 2, text: "call \"home\"", done: true, note: Some("after six") }
-  print(json.write([milk, call].to_list()))
+  print(json.write([milk, call]))
   print(json.pretty(call))
 
   match load("[{\"id\": 3, \"title\": \"sleep\", \"done\": false}]") {
@@ -46,7 +46,7 @@ pub fn main() with Stdio {
 }
 
 test "what is written reads back" {
-  let todos = [Todo { id: 1, text: "a", done: true, note: None }].to_list()
+  let todos = [Todo { id: 1, text: "a", done: true, note: None }]
   assert_eq(load(json.write(todos)), Ok(todos))
 }
 

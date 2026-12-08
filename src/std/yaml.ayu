@@ -50,25 +50,25 @@ fn written(v: json.Value, indent: Int, lead: String, out: List[String]) -> List[
   var all = out
   var first = lead
   match v {
-    json.Object(Cons(field, more)) => {
-      for f in Cons(field, more) {
+    json.Object(fields) if !fields.is_empty() => {
+      for f in fields {
         all = Cons(":", Cons(text_of(f.0), Cons(if first == "" { pad } else { first }, all)))
         first = ""
         all = if is_block(f.1) { written(f.1, indent + 2, "", Cons("\n", all)) } else { Cons("\n", Cons(scalar_of(f.1), Cons(" ", all))) }
       }
       all
     }
-    json.Array(Cons(item, more)) => {
-      for x in Cons(item, more) {
+    json.Array(items) if !items.is_empty() => {
+      for x in items {
         let dash = if first == "" { pad } else { first }
         first = ""
         all = match x {
           // (A mapping's first key is on the line of its `-`.)
-          json.Object(Cons(_, _)) => written(x, indent + 2, dash + "- ", all)
+          json.Object(inner) if !inner.is_empty() => written(x, indent + 2, dash + "- ", all)
           // (A sequence of values that are each on one line is on one line
           // itself: a row of a table.)
-          json.Array(Cons(y, ys)) => if Cons(y, ys).find(is_block).is_none() {
-            Cons("]\n", Cons(Cons(y, ys).map(scalar_of).join(", "), Cons("- [", Cons(dash, all))))
+          json.Array(row) if !row.is_empty() => if row.find(is_block).is_none() {
+            Cons("]\n", Cons(row.map(scalar_of).join(", "), Cons("- [", Cons(dash, all))))
           } else {
             written(x, indent + 2, "", Cons("\n", Cons("-", Cons(dash, all))))
           }
@@ -84,8 +84,8 @@ fn written(v: json.Value, indent: Int, lead: String, out: List[String]) -> List[
 // Whether a value is written on lines of its own: a mapping or a sequence
 // with something in it.
 fn is_block(v: json.Value) -> Bool = match v {
-  json.Object(Cons(_, _)) => true
-  json.Array(Cons(_, _)) => true
+  json.Object(fields) => !fields.is_empty()
+  json.Array(items) => !items.is_empty()
   _ => false
 }
 
@@ -218,13 +218,13 @@ fn swapped(v: json.Value, steps: List[Step], new: json.Value) -> json.Value = ma
     }
     Item(index) => match v {
       json.Array(items) => {
-        var out: List[json.Value] = Nil
+        var out: Array[json.Value] = []
         var i = 0
         for item in items {
-          out = Cons(if i == index { swapped(item, rest, new) } else { item }, out)
+          out = out.push(if i == index { swapped(item, rest, new) } else { item })
           i = i + 1
         }
-        json.Array(out.reverse())
+        json.Array(out)
       }
       _ => v
     }
@@ -581,7 +581,7 @@ fn starts_key(b: Bytes, p: Int) -> Bool {
 
 // The mappings a merge key (`<<`) takes: a mapping, or a sequence of them.
 struct Part {
-  fields: List[(String, json.Value)]
+  fields: Array[(String, json.Value)]
   // Where it was read.
   at: Here
 }
@@ -669,7 +669,7 @@ fn merged_into(fields: List[(String, json.Value)], merged: List[Merged], next: I
       count = count + m.plain.len()
     }
   }
-  Parsed { value: json.Object(all.reverse()), next: next, plain: Notes { plain: plain, count: count, anchors: notes.anchors, spent: notes.spent, deepest: notes.deepest } }
+  Parsed { value: json.Object(all.reverse().to_array()), next: next, plain: Notes { plain: plain, count: count, anchors: notes.anchors, spent: notes.spent, deepest: notes.deepest } }
 }
 
 // `notes` without the last `n` values noted, and those.
@@ -944,7 +944,7 @@ fn sequence(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Pa
     noted = v.plain
     let m = content(b, v.next)?
     if m >= b.len() || marker(b, m, 45) || marker(b, m, 46) || col(b, m) < n || (col(b, m) == n && !is_dash(b, m)) {
-      return Ok(Parsed { value: json.Array(items.reverse()), next: m, plain: noted })
+      return Ok(Parsed { value: json.Array(items.reverse().to_array()), next: m, plain: noted })
     }
     if col(b, m) > n {
       return syntax(b, m, "expected a line that is indented as the items before it")
@@ -1448,7 +1448,7 @@ fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error
     var count = 0
     while true {
       if byte(b, i) == 93 {
-        return Ok(Parsed { value: json.Array(items.reverse()), next: i + 1, plain: noted })
+        return Ok(Parsed { value: json.Array(items.reverse().to_array()), next: i + 1, plain: noted })
       }
       let v = flow_item(b, i, item_of(here, count), noted)?
       items = Cons(v.value, items)

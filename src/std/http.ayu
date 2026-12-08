@@ -321,7 +321,7 @@ impl Sent for () {
 
 impl[T: json.FromJson] Sent for Path[T] {
   fn read(_req: Request, at: Route) -> Result[Path[T], Error] {
-    let read: Result[T, json.Error] = json.from_texts(at.params.map(fn(p: (String, String)) -> (String, List[String]) { (p.0, [p.1].to_list()) }))
+    let read: Result[T, json.Error] = json.from_texts(at.params.to_array().map(fn(p: (String, String)) -> (String, Array[String]) { (p.0, [p.1]) }))
     match read {
       Ok(x) => Ok(Path(x))
       Err(why) => Err(error(422, "in the path, ${why}"))
@@ -492,7 +492,7 @@ fn asked[T: json.FromJson](query: String) -> Result[T, json.Error] = json.from_t
 
 // The names of a query, in the order they are first written, each with its
 // values in theirs.
-fn names_of(query: String) -> Result[List[(String, List[String])], json.Error] {
+fn names_of(query: String) -> Result[Array[(String, Array[String])], json.Error] {
   // (A name's values are kept the last first while they are gathered.)
   var names: List[(String, List[String])] = Nil
   for pair in query.split("&") {
@@ -515,7 +515,7 @@ fn names_of(query: String) -> Result[List[(String, List[String])], json.Error] {
       }
     }
   }
-  Ok(names.map(fn(n: (String, List[String])) -> (String, List[String]) { (n.0, n.1.reverse()) }))
+  Ok(names.to_array().map(fn(n: (String, List[String])) -> (String, Array[String]) { (n.0, n.1.reverse().to_array()) }))
 }
 
 // The parts of a pattern's path against a path's: what each `:name` stands

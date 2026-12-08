@@ -3209,8 +3209,8 @@ struct Ctx<'a> {
     /// The global `ayu_hash_seed`, in a module that reads it.
     hash_seed: Option<u32>,
     /// Inside a `match` arm that may reuse its scrutinee: the reuse local and
-    /// the number of fields of a constructor that fits in its memory.
-    reuse: Option<(u32, usize)>,
+    /// the size of an object that fits in its memory.
+    reuse: Option<(u32, u32)>,
     /// All reuse locals of the function, freed at its exit if still set.
     reuse_locals: &'a [u32],
     /// Which locals of the function are borrowed (see `perceus::borrow`).
@@ -4165,6 +4165,7 @@ impl Ctx<'_> {
         s: &mut InstructionSink<'_>,
         scrut: u32,
         token: u32,
+        base: u32,
         fields: &[(TPat, Ty)],
     ) {
         let rc = self.rc.expect("reference counting");
@@ -4180,7 +4181,7 @@ impl Ctx<'_> {
         for (i, (_, ty)) in fields.iter().enumerate() {
             if self.managed(*ty) {
                 s.local_get(scrut);
-                self.load(s, *ty, ENUM_HEADER + SLOT * i as u32);
+                self.load(s, *ty, base + SLOT * i as u32);
                 self.drop_value(s, *ty);
             }
         }
@@ -5300,7 +5301,7 @@ impl Ctx<'_> {
                 let size = header + SLOT * fields.len() as u32;
                 let t = self.local(*tmp);
                 match self.reuse {
-                    Some((token, n)) if tag.is_some() && fields.len() == n => {
+                    Some((token, n)) if size == n => {
                         // The memory of a uniquely owned scrutinee, if there is one.
                         let token = self.local(token);
                         s.local_get(token).i32_eqz();
@@ -7083,9 +7084,9 @@ impl Ctx<'_> {
                 self.release_scrutinee(s, *local, base, fields, token);
             }
             match (reuse, crate::perceus::reuse_size(arm), &arm.pat) {
-                (Some(token), Some(n), TPat::Ctor { fields, .. }) if self.rc.is_some() => {
+                (Some(token), Some(n), TPat::Ctor { tag, fields }) if self.rc.is_some() => {
                     if special.is_none() {
-                        self.take_for_reuse(s, *local, *token, fields);
+                        self.take_for_reuse(s, *local, *token, TPat::field_base(*tag), fields);
                     }
                     let inner = Ctx {
                         reuse: Some((*token, n)),

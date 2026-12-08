@@ -2824,8 +2824,10 @@ Ordinary builds do not include the shim and pay nothing for it.
     the `match` uniquely owned, so `fn inc(xs) = match xs { Cons(h, t) => Cons(h + 1,
     inc(t)), Nil => Nil }` and `reverse` rewrite a unique list in place; a shared one is
     copied as before. The cell may change element type (`List[Int]` to `List[String]`).
-    A struct pattern does not reuse: a struct's object has no tag, so it is not the size
-    of a constructor's.
+    A struct pattern reuses too, for a struct of as many fields (`match p { Point { x, y }
+    => Point { x: x + 1, y: y } }`); what counts is the size of the object, a
+    constructor's being its tag and its fields, so a struct taken apart may become a
+    constructor's value of that size, and the other way.
   - **Drop specialization.** An arm that takes the owned scrutinee apart (with no guard)
     releases it at once, specialized to the pattern. If its count is 1, the variables
     bound to its fields take over the object's references, the other fields are dropped,

@@ -6,6 +6,7 @@
 import "std/base64"
 import "std/db"
 import "std/csv"
+import "std/gzip"
 import "std/hash"
 import "std/url"
 import "std/json"
@@ -111,6 +112,66 @@ test "base64: writing n bytes, and reading them" {
   assert_scales(GrowsLinear, from: 1000, make: filled, run: base64.encode)
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { base64.encode(filled(n)) }, run: base64.decode)
   assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> String { base64.encode_url(filled(n)) }, run: base64.decode_url)
+}
+
+// `n` bytes as gzip writes what does not compress: in blocks of bytes as
+// they are. (Its checksum is not theirs: all of it is read to find that.)
+fn stored(n: Int) -> Bytes {
+  var out = Bytes.filled(10, 0).set(0, 31).set(1, 139).set(2, 8)
+  var left = n
+  while left > 0 {
+    let count = if left > 65535 { 65535 } else { left }
+    left = left - count
+    out = out.push(if left == 0 { 1 } else { 0 }).push(count % 256).push(count / 256).push(255 - count % 256).push(255 - count / 256)
+    var i = 0
+    while i < count {
+      out = out.push(i * 7 % 256)
+      i = i + 1
+    }
+  }
+  out.concat(Bytes.filled(8, 0))
+}
+
+// About `n` zero bytes as gzip writes a run: one byte, and copies of 258
+// bytes from the byte before, in a block of the codes every reader has. A
+// copy is 13 bits (the code of its length, 11000101, and of its distance,
+// 00000), written into the bytes from their lowest bit.
+fn run(n: Int) -> Bytes {
+  var out = Bytes.filled(10, 0).set(0, 31).set(1, 139).set(2, 8)
+  // The block's three bits (the last, of kind 1), and the byte 0 (00110000).
+  var bits = [1, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0]
+  var copies = n / 258
+  while copies > 0 {
+    for bit in [1, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0] {
+      bits = bits.push(bit)
+    }
+    copies = copies - 1
+  }
+  // The end of the block: 0000000.
+  for _i in 0..7 {
+    bits = bits.push(0)
+  }
+  var byte = 0
+  var have = 0
+  for bit in bits {
+    byte = byte + bit.shift_left(have)
+    have = have + 1
+    if have == 8 {
+      out = out.push(byte)
+      byte = 0
+      have = 0
+    }
+  }
+  out.push(byte).concat(Bytes.filled(8, 0))
+}
+
+test "gzip: n bytes read" {
+  assert_eq(gzip.decompress(stored(1000), limit: 1000), Err(gzip.Checksum))
+  assert_scales(GrowsLinear, from: 2000, make: stored, run: fn(b: Bytes) -> Bool { gzip.decompress(b, limit: 100000000).is_ok() })
+  // 2581 zeros, and a checksum that is not theirs.
+  assert_eq(gzip.decompress(run(2580), limit: 2580), Err(gzip.TooLarge(2580)))
+  assert_eq(gzip.decompress(run(2580), limit: 2581), Err(gzip.Checksum))
+  assert_scales(GrowsLinear, from: 20000, make: run, run: fn(b: Bytes) -> Bool { gzip.decompress(b, limit: 100000000).is_ok() })
 }
 
 test "hash: n bytes hashed, signed and compared" {

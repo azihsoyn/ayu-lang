@@ -5712,7 +5712,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/toml`, `std/url` and
+  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/toml`, `std/url` and
   `std/yaml` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -6396,6 +6396,56 @@ fn back(text: String) -> Result[Bytes, base64.Error] = base64.decode(text)
   call takes may tell something of what is read.
 - `examples/base64.ayu` tests the vectors of RFC 4648 §10, and each of the texts
   above.
+
+**`std/gzip`** reads what gzip wrote (RFC 1952, and DEFLATE, RFC 1951). It is pure,
+and written in Ayu: the same bytes give the same answer on every machine and in a page.
+
+```ayu run
+import "std/base64"
+import "std/gzip"
+
+pub fn main() with Stdio {
+  let data = base64.decode("H4sIAAAAAAAAE8tIzcnJ11FIr8os4AIAhh+CpAwAAAA=").unwrap_or(Bytes.new())
+  match gzip.decompress(data, limit: 1024) {
+    Ok(read) => print(read.decode_utf8().unwrap_or("").trim())
+    Err(why) => print("${why}")
+  }
+  print("${gzip.decompress(data, limit: 4)}")
+  print("${gzip.decompress(data.subbytes(0, 20), limit: 1024)}")
+}
+```
+
+```output
+hello, gzip
+Err(the gzip stands for more than 4 bytes)
+Err(the gzip ends before its end)
+```
+
+- `gzip.decompress(data, limit: n) -> Result[Bytes, gzip.Error]` is what `data` is the
+  gzip of.
+- **`limit` is not optional**, and has no default. A few bytes of gzip can stand for
+  gigabytes (100,000 zeros are 132 bytes of it, and so on up), so what reads gzip that
+  came from someone else says the most it will take: more is `TooLarge(limit)`, and no
+  more than `limit` bytes are ever held.
+- **All of it is read.** A file may be several members one after another (`cat a.gz
+  b.gz`), and they are all read, as `gzip -d` reads them: a reader that stops after the
+  first gives a part of the data as if it were the whole. Bytes after the last member
+  that are not gzip are an error, not ignored.
+- **All of it is checked.** A member ends with a CRC-32 and a length, and both must be
+  those of what was read (`Checksum`); a header's own checksum is checked where there is
+  one. A file that was cut short is `Truncated` at every length, never data.
+- `gzip.Error` is `NotGzip`, `Truncated`, `Damaged(what)`, `TooLarge(limit)` or
+  `Checksum`. Its text says what is wrong and never has the data in it.
+- It takes time in proportion to what is read (`tests/scales.rs`): 100 MB of CSV, 24 MB
+  as gzip, was read in 0.55 s, where zlib read it in 0.48 s, on an arm64 Mac in a release
+  build.
+- A header's file name, comment, time and extra field are passed over: they say nothing
+  of the data, and a name out of a file is not a path to write to.
+- `examples/gzip.ayu` reads what zlib wrote (every kind of block, a header with
+  everything it may have, members one after another), and tests each of the above: every
+  length of a file cut short, and every byte of one changed.
+- *(later)*: `gzip.compress`; reading and writing a piece at a time, for a file that is
+  never whole in memory; and a compressed body in `std/http`.
 
 **`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
 message with a key. It is pure.

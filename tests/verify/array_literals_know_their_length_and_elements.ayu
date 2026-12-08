@@ -1,0 +1,39 @@
+// Array literals know their length and elements.
+
+fn third() -> Int
+  ensures result == 3
+{
+  let a = [1, 2, 3]
+  a.at(2)
+}
+
+fn length(x: Int) -> Int
+  ensures result == 3
+= [x, x, x].len()
+
+fn middle(x: Int) -> Int
+  ensures result == x
+= [0, x, 5].at(1)
+
+fn beyond() -> Int {
+  let a = [1, 2]
+  a.at(2)
+}
+
+fn none() -> Int
+  ensures result == 0
+{
+  let e: Array[Int] = []
+  e.len()
+}
+
+fn grown(x: Int) -> Int
+  ensures result == x
+{
+  let a = [1, 2].push(x)
+  a.at(a.len() - 1)
+}
+
+fn wrong(x: Int) -> Int
+  ensures result == x
+= [x, 7].at(1)

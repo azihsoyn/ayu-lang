@@ -1,0 +1,12 @@
+4:3: proved: ensures result == 3 (third)
+7:4: proved: 'at' requires 0 <= index < len() (third)
+11:3: proved: ensures result == 3 (length)
+15:3: proved: ensures result == x (middle)
+16:12: proved: 'at' requires 0 <= index < len() (middle)
+20:4: might fail: 'at' requires 0 <= index < len() (beyond)
+24:3: proved: ensures result == 0 (none)
+31:3: proved: ensures result == x (grown)
+34:4: proved: 'at' requires 0 <= index < len() (grown)
+38:3: might fail: ensures result == x (wrong), e.g. when x = 4611686018427387911
+39:9: proved: 'at' requires 0 <= index < len() (wrong)
+proved: 1 operation(s) do not overflow

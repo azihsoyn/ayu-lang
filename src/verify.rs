@@ -1037,8 +1037,13 @@ impl<'p> Cx<'p> {
         };
         let term = match op {
             ArrayOp::New => {
-                let any = self.declare(&format!("(Array Int {elem_sort})"));
-                mk("0".into(), any)
+                // A literal's elements follow the capacity: each stored at
+                // its index.
+                let mut elems = self.declare(&format!("(Array Int {elem_sort})"));
+                for k in 1..terms.len() {
+                    elems = format!("(store {elems} {} {})", k - 1, value(k));
+                }
+                mk((terms.len() - 1).to_string(), elems)
             }
             ArrayOp::Len => len.clone(),
             ArrayOp::Get(site) => {

@@ -40,7 +40,7 @@ fn release() -> String =
     "database:",
     "  host: db.internal",
     "  port: 5432",
-  ].join("\n")
+  ].to_list().join("\n")
 
 pub fn main() with Stdio {
   let read: Result[Release, json.Error] = yaml.read(release())
@@ -60,7 +60,7 @@ test "the type says what a value without quotes is" {
     replicas: 3,
     ratio: 1.0,
     canary: true,
-    regions: ["tokyo", "0451", "osaka"],
+    regions: ["tokyo", "0451", "osaka"].to_list(),
     owner: None,
     notes: "Cast further.\nReel slower.\n",
     database: Database { host: "db.internal", port: 5432 },
@@ -125,7 +125,7 @@ test "a value with a name is written once: anchors, aliases and merge keys" {
     "  <<: *defaults",
     "  replicas: 5",
     "  debug: yes",
-  ].join("\n"))
+  ].to_list().join("\n"))
   assert_eq(stack, Ok(Stack {
     web: Service { image: "api", version: "1.10", replicas: 2, debug: false },
     worker: Service { image: "api", version: "1.10", replicas: 5, debug: true },
@@ -141,10 +141,10 @@ test "aliases cannot make a value larger than the text allows" {
   assert_eq(as_json("<<: {b: 1}\n<<: {c: 1}"), "2:1: the key is written twice in its mapping")
   // Each line is ten of the line before: twelve lines would be a
   // million million values.
-  var lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
+  var lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"].to_list()
   for i in 1..12 {
     let one = "*a${i - 1}"
-    lines = Cons("a${i}: &a${i} [${[one, one, one, one, one, one, one, one, one, one].join(", ")}]", lines)
+    lines = Cons("a${i}: &a${i} [${[one, one, one, one, one, one, one, one, one, one].to_list().join(", ")}]", lines)
   }
   let laughs = lines.reverse().join("\n")
   assert_eq(as_json(laughs), "6:50: the aliases stand for more than 4000000 bytes of YAML")
@@ -169,14 +169,14 @@ test "what anchors did to other readers" {
   for _i in 0..2000 {
     big = Cons("xxxxxxxxxx", big)
   }
-  var lines = ["big: &big [${big.join(", ")}]"]
+  var lines = ["big: &big [${big.join(", ")}]"].to_list()
   for i in 0..300 {
     lines = Cons("k${i}: *big", lines)
   }
   assert_eq(as_json(lines.reverse().join("\n")), "168:7: the aliases stand for more than 4000000 bytes of YAML")
   // ...and settings that only use aliases a lot are read (a reader that
   // counts aliases, as SnakeYAML's 50, refuses these).
-  var small = ["s: &s {a: 1}"]
+  var small = ["s: &s {a: 1}"].to_list()
   for i in 0..2000 {
     small = Cons("k${i}: *s", small)
   }
@@ -184,7 +184,7 @@ test "what anchors did to other readers" {
   // Nesting made of aliases, one level a line, which the limit on what is
   // written does not see, and which overflows the stack of what reads the
   // value: the limit is on the value.
-  var deep = ["a0: &a0 [x]"]
+  var deep = ["a0: &a0 [x]"].to_list()
   for i in 1..400 {
     deep = Cons("a${i}: &a${i} [*a${i - 1}]", deep)
   }
@@ -219,7 +219,7 @@ test "a type is written as YAML, and read back as itself" {
     replicas: 3,
     ratio: 0.5,
     canary: true,
-    regions: ["tokyo", "osaka north"],
+    regions: ["tokyo", "osaka north"].to_list(),
     owner: None,
     notes: "one line\nand another",
     database: Database { host: "db.internal", port: 5432 },
@@ -241,7 +241,7 @@ test "a type is written as YAML, and read back as itself" {
     "  host: db.internal",
     "  port: 5432",
     "",
-  ].join("\n"))
+  ].to_list().join("\n"))
   assert_eq(yaml.read(text), Ok(r))
 }
 
@@ -250,32 +250,32 @@ test "what writing YAML did to other readers" {
   // as false, a version as a number, a postcode without its zeros, a time
   // as a count of seconds, a date as a date, nothing as null. Each is in
   // quotes, as a key too.
-  for s in ["no", "No", "NO", "yes", "on", "Off", "y", "N", "true", "null", "~", "", "1.10", "007", "1e3", "0x1F", "0o17", "1_000", "1:30", "12:30:00", "2026-12-06", ".inf", ".nan", "-1", "+1"] {
+  for s in ["no", "No", "NO", "yes", "on", "Off", "y", "N", "true", "null", "~", "", "1.10", "007", "1e3", "0x1F", "0o17", "1_000", "1:30", "12:30:00", "2026-12-06", ".inf", ".nan", "-1", "+1"].to_list() {
     assert(yaml.write(s).starts_with("\""))
-    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1)), ("l", json.Array([json.String(s)]))])))
+    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1)), ("l", json.Array([json.String(s)].to_list()))].to_list())))
   }
   // A text that is YAML itself: a key, a comment, an item, a sequence, an
   // anchor, a tag, a block, the end of the document.
-  for s in ["a: b", "a #b", "#a", "- a", "-", "[a]", "{a}", "a,b", "&a", "*a", "!a", "|", ">", "? a", "<<", "---", "...", "%a", "@a", "'a'", "\"a\"", " a", "a ", "a  b"] {
+  for s in ["a: b", "a #b", "#a", "- a", "-", "[a]", "{a}", "a,b", "&a", "*a", "!a", "|", ">", "? a", "<<", "---", "...", "%a", "@a", "'a'", "\"a\"", " a", "a ", "a  b"].to_list() {
     assert(yaml.write(s).starts_with("\""))
-    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1)), ("l", json.Array([json.String(s), json.Array([json.String(s)])]))])))
+    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1)), ("l", json.Array([json.String(s), json.Array([json.String(s)].to_list())].to_list()))].to_list())))
   }
   // A line's end, a tab and what is not seen stay in the text, and do not
   // end it.
   for s in ["a\nb", "a\r\nb", "a\tb", "a\u{0}b", "a\u{7f}b", "a\u{85}b", "a\u{2028}b", "\u{feff}a", "a\\b", "鮎", "😀"] {
-    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1))])))
+    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1))].to_list())))
   }
   // What is plain is plain: not every text is in quotes.
-  assert_eq(yaml.write(["reel", "a.b-c/d_e 1", "/usr/bin", "_x"]), "- reel\n- a.b-c/d_e 1\n- \"/usr/bin\"\n- _x\n")
+  assert_eq(yaml.write(["reel", "a.b-c/d_e 1", "/usr/bin", "_x"].to_list()), "- reel\n- a.b-c/d_e 1\n- \"/usr/bin\"\n- _x\n")
   // What has nothing in it, and what is in what: an empty list is not
   // null, and a list in a list is not one list.
   let nothing: List[Int] = Nil
   assert_eq(yaml.write(nothing), "[]\n")
-  assert_eq(yaml.write([[1, 2], [3, 4]]), "- [1, 2]\n- [3, 4]\n")
-  assert(there_and_back(json.Array([json.Array(Nil), json.Object(Nil), json.Null, json.Array([json.Array([json.Object([("a", json.Array([json.Int(1)]))])])])])))
+  assert_eq(yaml.write([[1, 2].to_list(), [3, 4].to_list()].to_list()), "- [1, 2]\n- [3, 4]\n")
+  assert(there_and_back(json.Array([json.Array(Nil), json.Object(Nil), json.Null, json.Array([json.Array([json.Object([("a", json.Array([json.Int(1)].to_list()))].to_list())].to_list())].to_list())].to_list())))
   // A number that is not one, and the largest ones.
-  assert_eq(yaml.write([0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.0e21]), "- .nan\n- .inf\n- -.inf\n- 1.0e21\n")
-  assert(there_and_back(json.Array([json.Int(9223372036854775807), json.Int(-9223372036854775807 - 1), json.Float(1.5e-7), json.Float(1.0)])))
+  assert_eq(yaml.write([0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.0e21].to_list()), "- .nan\n- .inf\n- -.inf\n- 1.0e21\n")
+  assert(there_and_back(json.Array([json.Int(9223372036854775807), json.Int(-9223372036854775807 - 1), json.Float(1.5e-7), json.Float(1.0)].to_list())))
 }
 
 test "a long document is read in time in proportion to its length" {

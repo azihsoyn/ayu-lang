@@ -279,7 +279,7 @@ fn small(xs: List[Int]) -> String {
   s
 }
 
-pub fn main() with Stdio = print(small([1]))
+pub fn main() with Stdio = print(small([1].to_list()))
 ",
         None,
     );
@@ -354,7 +354,7 @@ pub fn main() with Stdio {
     Ok(u) => print(\"${Seen.from(u).plan}\")
     Err(_) => {}
   }
-  let page = Page { items: [1], total: 1, _later: 0 }
+  let page = Page { items: [1].to_list(), total: 1, _later: 0 }
   print(\"${page.items.len()} ${Shown { a: 1 }} ${Open { a: 1 }.a}\")
   print(\"${changes(Patch { email: None, plan: None, note: None })}\")
   let _card = Card { id: 1, plan: \"\" }

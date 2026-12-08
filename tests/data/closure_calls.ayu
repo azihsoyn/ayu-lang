@@ -55,7 +55,7 @@ pub fn main() with Stdio {
   print(curried(1)(2)(3))
   print(namer("n")(7) + namer("m")(8))
   print(compose(add, compose(add, add))(0))
-  print([1, 2, 3].map(namer("#")).join(""))
+  print([1, 2, 3].to_list().map(namer("#")).join(""))
 }
 
 // Memory must not grow with the number of rounds.

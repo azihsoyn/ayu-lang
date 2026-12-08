@@ -129,14 +129,14 @@ struct Loader {
 }
 
 // The standard packages, in `src/std` (read from the repository root).
-fn standard() -> List[String] = ["std/base64", "std/config", "std/csv", "std/db", "std/hash", "std/html", "std/http", "std/json", "std/toml", "std/url", "std/yaml"]
+fn standard() -> List[String] = ["std/base64", "std/config", "std/csv", "std/db", "std/hash", "std/html", "std/http", "std/json", "std/toml", "std/url", "std/yaml"].to_list()
 
 // Loads the program at `path`: a `.ayu` file, or a directory whose `.ayu`
 // files form the main package.
 pub fn load(path: String) -> Result[parser.Program, LoadError] with Fs {
   let (dir, files) = match read_dir(path) {
     Ok(names) => (path, ayu_files(path, names, no_span())?),
-    Err(_) => (parent(path).unwrap_or(""), [path]),
+    Err(_) => (parent(path).unwrap_or(""), [path].to_list()),
   }
   let l = Loader { root: project_root(dir), done: Map.new(), stack: Nil, items: Array.new() }
   let loaded = package(l, "", read_all(files, no_span())?)?
@@ -208,14 +208,14 @@ fn import(l: Loader, path: String, at: parser.Span) -> Result[Loader, LoadError]
       Ok(t) => t,
       Err(e) => return load_fail(at, e),
     }
-    return package(l, path, [("<std>/${name}/${name}.ayu", text)])
+    return package(l, path, [("<std>/${name}/${name}.ayu", text)].to_list())
   }
   if is_remote(path) {
     let segments = path.split("/")
     if segments.len() < 3 {
       return load_fail(at, "${parser.quote(path)} is not a package path: a module path is host/owner/repo, as in \"github.com/owner/repo\"")
     }
-    let module = [segments.get(0).unwrap_or(""), segments.get(1).unwrap_or(""), segments.get(2).unwrap_or("")].join("/")
+    let module = [segments.get(0).unwrap_or(""), segments.get(1).unwrap_or(""), segments.get(2).unwrap_or("")].to_list().join("/")
     return load_fail(at, "${module} is not a dependency of this project: run `ayu get ${module}`")
   }
   let dir = join(l.root, path)

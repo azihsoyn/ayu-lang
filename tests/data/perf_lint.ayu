@@ -55,9 +55,9 @@ fn fine(xs: List[Int]) -> Int {
 }
 
 pub fn main() with Stdio, Net {
-  print(names([1, 2]).len())
-  print(mapped([1]).len())
-  print(sum([1, 2]))
-  print(csv([1]))
-  print(fine([1]))
+  print(names([1, 2].to_list()).len())
+  print(mapped([1].to_list()).len())
+  print(sum([1, 2].to_list()))
+  print(csv([1].to_list()))
+  print(fine([1].to_list()))
 }

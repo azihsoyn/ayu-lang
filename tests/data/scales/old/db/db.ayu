@@ -143,7 +143,7 @@ impl Hole[Part] for Ident {
 // part keeps its own parameters. No part is no SQL: the caller says what a
 // statement is then.
 pub fn join(parts: List[Sql], between: Sql) -> Sql {
-  var pieces: List[String] = [""]
+  var pieces: List[String] = [""].to_list()
   var holes: List[Part] = Nil
   var first = true
   for part in parts {
@@ -240,7 +240,7 @@ pub fn set(assignments: List[Sql]) -> Option[Sql] {
 // SQL from text, as it is: nothing in it is a parameter. It is the one way
 // around the template, for SQL that is made elsewhere (a migration's file);
 // text that a request gave must not come here.
-pub fn unsafe_sql(text: String) -> Sql = Sql { pieces: [text], parts: Nil }
+pub fn unsafe_sql(text: String) -> Sql = Sql { pieces: [text].to_list(), parts: Nil }
 
 // A statement as the driver takes it: its text, with `$1`, `$2` where its
 // parameters are, and the parameters.

@@ -78,7 +78,7 @@ fn tour(pool: db.Pool) -> Result[(), db.Error] with Db, Stdio {
   print("${found}")
   let free: List[Customer] = pool.rows(by_plan("free", 10))?
   print("${free.len()} on free")
-  let more = signup_all(pool, [New { email: PII.new("tai@sea.example"), plan: "free" }, New { email: PII.new("unagi@lake.example"), plan: "pro" }])?
+  let more = signup_all(pool, [New { email: PII.new("tai@sea.example"), plan: "free" }, New { email: PII.new("unagi@lake.example"), plan: "pro" }].to_list())?
   print("${more} more")
   let changed = change(pool, second, Patch { email: None, plan: Some("pro") })?
   let cards: List[Card] = pool.rows(t"select id, plan from example_customers order by id limit 2")?
@@ -140,7 +140,7 @@ fn changes(patch: Patch) -> Option[db.Sql] {
     Some(e) => t"email = ${e}"
     None => t""
   }
-  db.set([of_plan, of_email])
+  db.set([of_plan, of_email].to_list())
 }
 
 // With nothing to change there is no statement, and the program says so.
@@ -155,13 +155,13 @@ fn text_of(sql: Option[db.Sql]) -> Option[String] = match sql {
 }
 
 test "parts joined into one statement" {
-  let customers = [New { email: PII.new("a@x.example"), plan: "free" }, New { email: PII.new("b@x.example"), plan: "pro" }]
+  let customers = [New { email: PII.new("a@x.example"), plan: "free" }, New { email: PII.new("b@x.example"), plan: "pro" }].to_list()
   assert_eq(text_of(db.values(customers, row)), Some("($1, $2), ($3, $4)"))
   assert_eq(text_of(db.values(Nil, row)), None)
   assert_eq(text_of(changes(Patch { email: Some(PII.new("c@x.example")), plan: Some("pro") })), Some("plan = $1, email = $2"))
   assert_eq(text_of(changes(Patch { email: None, plan: Some("pro") })), Some("plan = $1"))
   assert_eq(text_of(changes(Patch { email: None, plan: None })), None)
-  let conditions: List[db.Sql] = [t"plan = ${"pro"}", t"id > ${10}"]
+  let conditions: List[db.Sql] = [t"plan = ${"pro"}", t"id > ${10}"].to_list()
   let filtered: db.Sql = t"select id from example_customers where ${db.join(conditions, between: t" and ")}"
   assert_eq(filtered.text(), "select id from example_customers where plan = $1 and id > $2")
   let nothing: db.Sql = db.join(Nil, between: t", ")
@@ -176,7 +176,7 @@ fn filtered(plan: Option[String], only_ids: List[Int]) -> db.Sql {
     None => t""
   }
   let of_ids: db.Sql = if only_ids.len() > 0 { t"id = any(${only_ids})" } else { t"" }
-  t"select id from example_customers where ${db.all_of([of_plan, of_ids])} order by id"
+  t"select id from example_customers where ${db.all_of([of_plan, of_ids].to_list())} order by id"
 }
 
 test "what a user typed is not a pattern" {
@@ -188,24 +188,24 @@ test "what a user typed is not a pattern" {
 }
 
 test "conditions that are there or not" {
-  assert_eq(filtered(Some("pro"), [1, 2]).text(), "select id from example_customers where ((plan = $1) and (id = any($2))) order by id")
-  assert_eq(filtered(None, [1]).text(), "select id from example_customers where ((id = any($1))) order by id")
-  assert_eq(filtered(None, []).text(), "select id from example_customers where true order by id")
-  let either: db.Sql = db.any_of([t"plan = ${"pro"}", t"", t"id < ${3}"])
+  assert_eq(filtered(Some("pro"), [1, 2].to_list()).text(), "select id from example_customers where ((plan = $1) and (id = any($2))) order by id")
+  assert_eq(filtered(None, [1].to_list()).text(), "select id from example_customers where ((id = any($1))) order by id")
+  assert_eq(filtered(None, [].to_list()).text(), "select id from example_customers where true order by id")
+  let either: db.Sql = db.any_of([t"plan = ${"pro"}", t"", t"id < ${3}"].to_list())
   assert_eq(either.text(), "((plan = $1) or (id < $2))")
-  assert_eq(db.any_of([]).text(), "false")
+  assert_eq(db.any_of([].to_list()).text(), "false")
 }
 
 test "a row is read by its columns' names, and one column as its value" {
   let rows: Result[List[Customer], db.Error] = db.read_rows("[{\"id\": 1, \"email\": \"ayu@river.example\", \"plan\": \"free\", \"more\": true}]")
-  assert_eq(rows, Ok([Customer { id: 1, email: PII.new("ayu@river.example"), plan: "free" }]))
+  assert_eq(rows, Ok([Customer { id: 1, email: PII.new("ayu@river.example"), plan: "free" }].to_list()))
   let ids: Result[List[Int], db.Error] = db.read_rows("[{\"id\": 1}, {\"id\": 2}]")
-  assert_eq(ids, Ok([1, 2]))
+  assert_eq(ids, Ok([1, 2].to_list()))
   // A derived struct reads the columns it keeps.
   let cards: Result[List[Card], db.Error] = db.read_rows("[{\"id\": 1, \"plan\": \"free\"}]")
-  assert_eq(cards, Ok([Card.from(Customer { id: 1, email: PII.new("ayu@river.example"), plan: "free" })]))
+  assert_eq(cards, Ok([Card.from(Customer { id: 1, email: PII.new("ayu@river.example"), plan: "free" })].to_list()))
   let none: Result[List[Option[String]], db.Error] = db.read_rows("[{\"note\": null}]")
-  assert_eq(none, Ok([None]))
+  assert_eq(none, Ok([None].to_list()))
 }
 
 test "an error says where, and not what the row held" {

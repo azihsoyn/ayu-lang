@@ -41,17 +41,17 @@ fn greeting(m: Model) -> String =
   if m.name.trim() == "" { "Count: ${m.count}" } else { "${m.name.trim()} counted to ${m.count}" }
 
 fn view(m: Model) -> html.Html[Msg] =
-  html.div([], [
-    html.p([], [html.text(greeting(m))]),
-    html.button([html.on_click(Dec)], [html.text("-")]),
-    html.button([html.on_click(Inc)], [html.text("+")]),
-    html.button([html.on_click(Reset)], [html.text("reset")]),
+  html.div([].to_list(), [
+    html.p([].to_list(), [html.text(greeting(m))].to_list()),
+    html.button([html.on_click(Dec)].to_list(), [html.text("-")].to_list()),
+    html.button([html.on_click(Inc)].to_list(), [html.text("+")].to_list()),
+    html.button([html.on_click(Reset)].to_list(), [html.text("reset")].to_list()),
     html.input([
       html.value(m.name),
       html.placeholder("your name"),
       html.on_input(fn(text: String) -> Msg { Typed(text) }),
-    ]),
-  ])
+    ].to_list()),
+  ].to_list())
 
 pub fn main() -> html.App[Model, Msg] with Dom =
   html.app(Model { count: 0, name: "" }, update, view)

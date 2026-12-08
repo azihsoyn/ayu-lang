@@ -13,11 +13,11 @@ fn prefix() -> String = "prelude:"
 
 // The names an item defines: its own, and its constructors.
 fn item_names(item: parser.Item) -> List[String] = match item {
-  parser.FnItem(f) => [f.name],
-  parser.StructItem(d) => [d.name],
+  parser.FnItem(f) => [f.name].to_list(),
+  parser.StructItem(d) => [d.name].to_list(),
   parser.EnumItem(d) => Cons(d.name, d.variants.map(fn(v: parser.Variant) -> String { v.name })),
-  parser.TraitItem(d) => [d.name],
-  parser.CapabilityItem(d) => [d.name],
+  parser.TraitItem(d) => [d.name].to_list(),
+  parser.CapabilityItem(d) => [d.name].to_list(),
   parser.ImplItem(_) => Nil,
 }
 
@@ -141,7 +141,7 @@ fn impl_units(items: List[parser.Item]) -> List[List[parser.Item]] {
       let n = units.len() - 1
       units.set(n, units.at(n).push(it))
     } else {
-      units.push([it].to_array())
+      units.push([it])
     }
   }
   units.to_list().map(fn(u: Array[parser.Item]) -> List[parser.Item] { u.to_list() })
@@ -247,7 +247,7 @@ fn expr_refs(e: parser.Expr, acc: Map[String, Bool]) -> Map[String, Bool] {
       add(add(acc, "Nil"), "Cons")
     },
     parser.EStruct(n, _) => add(acc, n),
-    parser.EMethod(_, m, _) => add_all(acc, ["list", "string", "float", "int", "char"].map(fn(p: String) -> String { "${p}_${m}" })),
+    parser.EMethod(_, m, _) => add_all(acc, ["list", "string", "float", "int", "char"].to_list().map(fn(p: String) -> String { "${p}_${m}" })),
     parser.EBinary(op, _, _) => if op == "==" || op == "!=" {
       add(acc, "Eq")
     } else if op == "<" || op == "<=" || op == ">" || op == ">=" {
@@ -277,28 +277,28 @@ fn children(e: parser.Expr) -> List[parser.Expr] = match e.kind {
   parser.ESpawn(_, args) => args,
   parser.ETemplate(parts) => parts,
   parser.EStruct(_, fields) => fields.map(fn(f: parser.FieldInit) -> parser.Expr { f.value }),
-  parser.EField(x, _) => [x],
-  parser.EUnary(_, x) => [x],
-  parser.EAssign(_, x) => [x],
-  parser.ETry(x) => [x],
-  parser.ELabelled(_, x) => [x],
+  parser.EField(x, _) => [x].to_list(),
+  parser.EUnary(_, x) => [x].to_list(),
+  parser.EAssign(_, x) => [x].to_list(),
+  parser.ETry(x) => [x].to_list(),
+  parser.ELabelled(_, x) => [x].to_list(),
   parser.ESchool(x, deadline) => Cons(x, opt_list(deadline)),
-  parser.EMeasure(x) => [x],
-  parser.ELambda(_, _, _, body) => [body],
+  parser.EMeasure(x) => [x].to_list(),
+  parser.ELambda(_, _, _, body) => [body].to_list(),
   parser.EApply(x, args) => Cons(x, args),
   parser.EMethod(x, _, args) => Cons(x, args),
-  parser.EBinary(_, a, b) => [a, b],
+  parser.EBinary(_, a, b) => [a, b].to_list(),
   parser.EBlock(b) => block_exprs(b),
   parser.EIf(c, then, other) => cat(Cons(c, block_exprs(then)), opt_list(other)),
   parser.EMatch(x, arms) => Cons(x, arms.fold(Nil, fn(acc: List[parser.Expr], arm: parser.Arm) -> List[parser.Expr] {
-    cat(cat(acc, opt_list(arm.guard)), [arm.body])
+    cat(cat(acc, opt_list(arm.guard)), [arm.body].to_list())
   })),
   parser.EWhile(c, contracts, b) => cat(Cons(c, contracts.map(fn(k: parser.Contract) -> parser.Expr { k.expr })), block_exprs(b)),
   parser.EFor(_, c, b) => Cons(c, block_exprs(b)),
   parser.EReturn(x) => opt_list(x),
   parser.ESelect(arms, default, cancelled) => {
     let parts = arms.fold(Nil, fn(acc: List[parser.Expr], arm: parser.SelectArm) -> List[parser.Expr] {
-      cat(acc, [arm.chan, arm.body])
+      cat(acc, [arm.chan, arm.body].to_list())
     })
     cat(cat(parts, opt_list(default)), opt_list(cancelled))
   },
@@ -310,7 +310,7 @@ fn cat[T](xs: List[T], ys: List[T]) -> List[T] =
   xs.reverse().fold(ys, fn(acc: List[T], x: T) -> List[T] { Cons(x, acc) })
 
 fn opt_list[T](x: Option[T]) -> List[T] = match x {
-  Some(v) => [v],
+  Some(v) => [v].to_list(),
   None => Nil,
 }
 

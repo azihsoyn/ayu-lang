@@ -20,7 +20,7 @@ enum Msg {
   ClearDone
 }
 
-fn init() -> Model = Model { items: [], draft: "" }
+fn init() -> Model = Model { items: [].to_list(), draft: "" }
 
 fn update(m: Model, msg: Msg) -> Model = match msg {
   Typed(text) => Model { items: m.items, draft: text }
@@ -44,26 +44,26 @@ fn toggle(items: List[Item], i: Int) -> List[Item] = match items {
 
 fn view(m: Model) -> html.Html[Msg] {
   let left = m.items.filter(fn(it: Item) -> Bool { !it.done }).len()
-  html.div([html.class("todo")], [
-    html.h1([], [html.text("To do")]),
-    html.input([html.value(m.draft), html.placeholder("What needs doing?"), html.on_input(fn(s: String) -> Msg { Typed(s) })]),
-    html.button([html.on_click(Add)], [html.text("add")]),
-    html.ul([], rows(m.items, 0)),
-    html.p([], [
+  html.div([html.class("todo")].to_list(), [
+    html.h1([].to_list(), [html.text("To do")].to_list()),
+    html.input([html.value(m.draft), html.placeholder("What needs doing?"), html.on_input(fn(s: String) -> Msg { Typed(s) })].to_list()),
+    html.button([html.on_click(Add)].to_list(), [html.text("add")].to_list()),
+    html.ul([].to_list(), rows(m.items, 0)),
+    html.p([].to_list(), [
       html.text("${left} left "),
-      html.button([html.on_click(ClearDone)], [html.text("clear done")]),
-    ]),
-  ])
+      html.button([html.on_click(ClearDone)].to_list(), [html.text("clear done")].to_list()),
+    ].to_list()),
+  ].to_list())
 }
 
 fn rows(items: List[Item], i: Int) -> List[html.Html[Msg]] = match items {
-  Nil => []
+  Nil => [].to_list()
   Cons(it, rest) => Cons(row(it, i), rows(rest, i + 1))
 }
 
 fn row(it: Item, i: Int) -> html.Html[Msg] {
   let mark = if it.done { "[x] " } else { "[ ] " }
-  html.li([html.on_click(Toggle(i)), html.class(if it.done { "done" } else { "" })], [html.text(mark + it.text)])
+  html.li([html.on_click(Toggle(i)), html.class(if it.done { "done" } else { "" })].to_list(), [html.text(mark + it.text)].to_list())
 }
 
 pub fn main() -> html.App[Model, Msg] with Dom = html.app(init(), update, view)

@@ -1068,7 +1068,8 @@ pub struct TExpr {
 /// owned and copy it otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArrayOp {
-    /// `(capacity) -> Array[T]`, empty.
+    /// `(capacity) -> Array[T]`, empty; or, for a literal, `(n, x0, ...,
+    /// xn-1) -> Array[T]` of those `n` elements.
     New,
     /// `(a) -> Int`; reads a variable without a reference.
     Len,
@@ -1663,25 +1664,6 @@ pub(crate) fn prelude_name(name: &str) -> &str {
 /// The most parts of a string template added up in one chain of `+`; a
 /// longer template adds its chains up in a local.
 const TEMPLATE_CHAIN: usize = 64;
-
-/// Whether `e` is a literal, or a constructor, tuple, struct or list of
-/// literals: evaluating it does nothing but make its value, so it can be
-/// evaluated in any order. Its depth is the source's, which the parser
-/// keeps within `parser::MAX_NESTING`.
-fn constant(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Char(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Unit
-        | ExprKind::Str(_) => true,
-        ExprKind::Unary(UnOp::Neg, x) => matches!(x.kind, ExprKind::Int(_) | ExprKind::Float(_)),
-        ExprKind::Ctor(_, args) | ExprKind::List(args) => args.iter().all(constant),
-        ExprKind::StructLit(_, fields) => fields.iter().all(|(_, v, _)| constant(v)),
-        _ => false,
-    }
-}
 
 /// Looks up a global name used in package `pkg` (empty for the main package).
 /// A plain name means the package's own item if there is one (public or
@@ -5892,73 +5874,32 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         }
     }
 
-    /// A list literal, `[a, b, c]`: `Cons(a, Cons(b, Cons(c, Nil)))` with
-    /// the `Cons` and `Nil` that name there (the program's own, if it has
-    /// them), built by [`Self::build_list`].
-    fn list_literal(&mut self, items: &[Expr], span: Span) -> Result<TExpr, CompileError> {
-        // The prelude's `Cons` is renamed where the program has its own
-        // (`add_prelude`).
-        let renamed = format!("{}Cons", crate::PRELUDE_PREFIX);
-        let name = if self.decl.prelude && self.g.ctors.contains_key(&renamed) {
-            renamed.as_str()
-        } else {
-            "Cons"
-        };
-        // Where the program's `Cons` is not a constructor, the prelude's.
-        let found =
-            find(&self.g.ctors, &self.decl.package, name).or_else(|| self.g.ctors.get(&renamed));
-        let Some(&(adt, cons)) = found else {
-            return self.err(span, "unknown constructor 'Cons'".to_string());
-        };
-        let AdtKind::Enum { variants } = &self.g.adts[adt].kind else {
-            unreachable!("a constructor is an enum's")
-        };
-        let nil = variants
-            .iter()
-            .position(|v| prelude_name(&v.name) == "Nil" && v.fields.is_empty());
-        let shape = (
-            variants[cons].fields.len(),
-            variants[cons].fields.get(1).copied(),
-        );
-        let Some(nil) = nil else {
-            return self.err(
-                span,
-                "a list literal needs a constructor 'Nil' beside 'Cons'".to_string(),
-            );
-        };
-        self.check_ctor_visible(adt, name, span)?;
-        let (targs, ty) = self.instantiate_adt(adt);
-        let (2, Some(rest)) = shape else {
-            return self.err(
-                span,
-                "a list literal needs 'Cons' to take an element and the rest of the list"
-                    .to_string(),
-            );
-        };
-        let rest = self.types.subst(rest, &targs);
-        if !self.unify(rest, ty) {
-            return self.err(
-                span,
-                "a list literal needs 'Cons' to take an element and the rest of the list"
-                    .to_string(),
-            );
-        }
-        let AdtKind::Enum { variants } = &self.g.adts[adt].kind else {
-            unreachable!("a constructor is an enum's")
-        };
-        let elem = self.types.subst(variants[cons].fields[0], &targs);
-        // A literal, or a constructor of literals, can be built in any
-        // order; anything else is kept in order, unless all the rest are
-        // variables, which nothing changes.
-        let ordered = items
-            .iter()
-            .any(|e| !constant(e) && !matches!(e.kind, ExprKind::Var(_)));
-        let mut out = Vec::with_capacity(items.len());
+    /// An array literal, `[a, b, c]`: `ArrayOp::New` with the capacity and
+    /// then each element, one node however many there are, so that a long
+    /// literal is as flat as it is written.
+    fn array_literal(&mut self, items: &[Expr], span: Span) -> Result<TExpr, CompileError> {
+        let elem = self.fresh();
+        let ty = self.types.intern(TyKind::Adt(ARRAY, vec![elem]));
+        let mut all = vec![TExpr {
+            kind: TExprKind::Int(items.len() as i64),
+            ty: Types::INT,
+            span,
+        }];
         for item in items {
-            let mut checked = self.args("Cons", &[elem], std::slice::from_ref(item), item.span)?;
-            out.push(checked.pop().expect("one argument"));
+            let mut checked = self.args("[", &[elem], std::slice::from_ref(item), item.span)?;
+            all.push(checked.pop().expect("one argument"));
         }
-        Ok(self.build_list(ty, elem, (cons as i32, nil as i32), out, ordered, span))
+        // Where the array is while its elements are written.
+        let tmps = if items.is_empty() {
+            Vec::new()
+        } else {
+            vec![self.new_local(ty, None, span)]
+        };
+        Ok(TExpr {
+            kind: TExprKind::ArrayOp(ArrayOp::New, all, tmps),
+            ty,
+            span,
+        })
     }
 
     /// Decides each template literal's type, now that the body is checked:
@@ -7242,7 +7183,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     ty,
                 )
             }
-            ExprKind::List(items) => return self.list_literal(items, span),
+            ExprKind::List(items) => return self.array_literal(items, span),
             ExprKind::StructLit(name, inits) => {
                 let adt = match find(&self.g.type_names, &self.decl.package, name) {
                     Some(&i) if matches!(self.g.adts[i].kind, AdtKind::Struct { .. }) => i,

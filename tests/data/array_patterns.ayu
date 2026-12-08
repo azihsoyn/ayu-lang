@@ -128,10 +128,10 @@ fn halves(a: Array[Int]) -> String = match a {
 }
 
 pub fn main() with Stdio {
-  print(shape([1, 2, 3, 4, 5].to_array()))
-  print(label([(1, "a"), (2, "b")].to_array()))
-  print(label([(0, "a"), (2, "b")].to_array()))
-  print(label([(0, "a")].to_array()))
-  print("${head(Array.new())} ${head([7, 8].to_array())}")
-  print(halves([1, 2, 3].to_array()))
+  print(shape([1, 2, 3, 4, 5]))
+  print(label([(1, "a"), (2, "b")]))
+  print(label([(0, "a"), (2, "b")]))
+  print(label([(0, "a")]))
+  print("${head(Array.new())} ${head([7, 8])}")
+  print(halves([1, 2, 3]))
 }

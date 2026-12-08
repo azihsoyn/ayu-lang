@@ -46,7 +46,7 @@ test "types and impls" {
       "(struct@1:1 P false [T] [Eq@1:21] [(x@1:26 (named@1:29 T []) [])] [] _)",
       "(impl@1:21 [T] [[Eq@1:21[]]] Eq@1:21[] (named@1:21 P [(named@1:21 T [])]))",
       "(fn@1:21 P.eq (owner@1:21 (named@1:21 P [(named@1:21 T [])]) Eq@1:21 eq true false) false [T] [[Eq@1:21[]]] [] [(self@1:21 (named@1:21 P [(named@1:21 T [])])) (other@1:21 (named@1:21 P [(named@1:21 T [])]))] (named@1:21 Bool []) [] [] _ [] (==@1:21 (field@1:21 (var@1:21 self) x) (field@1:21 (var@1:21 other) x)))",
-    ].join("\n"),
+    ].to_list().join("\n"),
   )
   assert_eq(tree("struct P { x: Int } derives Eq"), "error 1:21: expected 'fn', 'struct', 'enum', 'trait', 'impl', 'test' or 'bench', found 'derives'")
 }

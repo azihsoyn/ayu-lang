@@ -42,7 +42,7 @@ pub fn main() with Stdio, Spawn {
 
   // Shared in a list twice.
   let b = draft("b")
-  let both = [b, b]
+  let both = [b, b].to_list()
   print("${show(grown(b))} ${both.map(show)}")
 
   // Captured by a closure.

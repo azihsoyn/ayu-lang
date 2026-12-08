@@ -354,7 +354,7 @@ fn bigint_parsing_powers_and_conversions() {
         r#"{HELPERS}
 pub fn main() with Stdio {{
   for s in ["0", "-0", "+7", "007", "-000123", "", "-", "+", "1 ", " 1", "1_000", "12a", "0x10",
-            "123456789012345678901234567890123456789012345678901234567890"] {{
+            "123456789012345678901234567890123456789012345678901234567890"].to_list() {{
     print("${{BigInt.parse(s)}}")
   }}
   print("${{BigInt.from(2).pow(256)}}")
@@ -452,7 +452,7 @@ fn square[T: Mul](x: T) -> T = x * x
 
 pub fn main() with Stdio {
   print("${Money { cents: 5 } + Money { cents: 7 }} ${-Money { cents: 3 }}")
-  print("${sum([1, 2, 3], 0)} ${sum([1.5, 2.25], 0.0)} ${sum([BigInt.from(10).pow(20), BigInt.from(1)], BigInt.from(0))}")
+  print("${sum([1, 2, 3].to_list(), 0)} ${sum([1.5, 2.25].to_list(), 0.0)} ${sum([BigInt.from(10).pow(20), BigInt.from(1)].to_list(), BigInt.from(0))}")
   print("${square(7)} ${square(BigInt.from(10).pow(10))} ${5.add(3)} ${4.neg()}")
 }
 "#;

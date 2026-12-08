@@ -267,7 +267,7 @@ counter.app.dispatch(1);
 counter.app.dispatch(1);
 assert.match(counter.app.html(), /<span> 2 <\/span>/);
 const typed = await play(
-  'import "std/html"\n\nfn view(s: String) -> html.Html[String] =\n  html.div([], [html.input([html.on_input(fn(t: String) -> String { t })]), html.text(s)])\n\nfn update(s: String, typed: String) -> String = typed\n\npub fn main() -> html.App[String, String] with Dom = html.app("", update, view)\n',
+  'import "std/html"\n\nfn view(s: String) -> html.Html[String] =\n  html.div([].to_list(), [html.input([html.on_input(fn(t: String) -> String { t })].to_list()), html.text(s)].to_list())\n\nfn update(s: String, typed: String) -> String = typed\n\npub fn main() -> html.App[String, String] with Dom = html.app("", update, view)\n',
 );
 assert.equal(typed.status, "ok", typed.message);
 typed.app.dispatch(0, "ayu");

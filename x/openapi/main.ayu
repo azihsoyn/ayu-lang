@@ -60,10 +60,10 @@ fn document(list: String, title: String, version: String) -> Result[json.Value, 
   schemas = Cons(("Problem", problem()), schemas).reverse()
   Ok(json.Object([
     ("openapi", json.String("3.1.0")),
-    ("info", json.Object([("title", json.String(title)), ("version", json.String(version))])),
+    ("info", json.Object([("title", json.String(title)), ("version", json.String(version))].to_list())),
     ("paths", json.Object(paths.reverse().map(fn(p: (String, List[(String, json.Value)])) -> (String, json.Value) { (p.0, json.Object(p.1)) }))),
-    ("components", json.Object([("schemas", json.Object(schemas))])),
-  ]))
+    ("components", json.Object([("schemas", json.Object(schemas))].to_list())),
+  ].to_list()))
 }
 
 // `/todos/:id` as OpenAPI writes it: `/todos/{id}`.
@@ -76,13 +76,13 @@ fn operation(e: json.Value, types: List[(String, json.Value)]) -> json.Value {
     parameters_of(part(request, "path"), "path", types),
     fn(all: List[json.Value], p: json.Value) -> List[json.Value] { all.append(p) },
   )
-  var op: List[(String, json.Value)] = [("operationId", json.String(text(e, "name")))]
+  var op: List[(String, json.Value)] = [("operationId", json.String(text(e, "name")))].to_list()
   if parameters != Nil {
     op = op.append(("parameters", json.Array(parameters)))
   }
   let body = part(request, "body")
   if body != json.Null {
-    op = op.append(("requestBody", json.Object([("required", json.Bool(!may_be_null(body))), ("content", as_json("application/json", schema(body, Nil, types, 0)))])))
+    op = op.append(("requestBody", json.Object([("required", json.Bool(!may_be_null(body))), ("content", as_json("application/json", schema(body, Nil, types, 0)))].to_list())))
   }
   let status = match e.get("status") {
     Some(json.Int(n)) => n
@@ -90,19 +90,19 @@ fn operation(e: json.Value, types: List[(String, json.Value)]) -> json.Value {
   }
   // (A 204 has no content, whatever the type.)
   let given: List[(String, json.Value)] = if status == 204 {
-    [("description", json.String("No Content"))]
+    [("description", json.String("No Content"))].to_list()
   } else {
-    [("description", json.String("The answer")), ("content", as_json("application/json", schema(part(e, "response"), Nil, types, 0)))]
+    [("description", json.String("The answer")), ("content", as_json("application/json", schema(part(e, "response"), Nil, types, 0)))].to_list()
   }
   let refused = json.Object([
     ("description", json.String("A problem (RFC 9457)")),
     ("content", as_json("application/problem+json", reference("Problem"))),
-  ])
-  op = op.append(("responses", json.Object([("${status}", json.Object(given)), ("default", refused)])))
+  ].to_list())
+  op = op.append(("responses", json.Object([("${status}", json.Object(given)), ("default", refused)].to_list())))
   json.Object(op)
 }
 
-fn as_json(media: String, of: json.Value) -> json.Value = json.Object([(media, json.Object([("schema", of)]))])
+fn as_json(media: String, of: json.Value) -> json.Value = json.Object([(media, json.Object([("schema", of)].to_list()))].to_list())
 
 // The parameters that a path or a query is read as: the fields of its
 // struct. (A type that is not a struct has no names to list.)
@@ -121,7 +121,7 @@ fn parameters_of(shape: json.Value, place: String, types: List[(String, json.Val
       ("in", json.String(place)),
       ("required", json.Bool(place == "path" || flag(f, "required"))),
       ("schema", schema(without_null(part(f, "type")), bound, types, 1)),
-    ])
+    ].to_list())
   })
 }
 
@@ -139,14 +139,14 @@ fn max_depth() -> Int = 16
 fn schema(shape: json.Value, bound: List[(String, json.Value)], types: List[(String, json.Value)], depth: Int) -> json.Value {
   let kind = text(shape, "kind")
   match kind {
-    "int" => json.Object([("type", json.String("integer")), ("format", json.String("int64"))])
+    "int" => json.Object([("type", json.String("integer")), ("format", json.String("int64"))].to_list())
     "float" => of_type("number")
     "bool" => of_type("boolean")
     "string" => of_type("string")
     "null" => of_type("null")
-    "list" => json.Object([("type", json.String("array")), ("items", schema(part(shape, "items"), bound, types, depth))])
-    "option" => json.Object([("anyOf", json.Array([schema(part(shape, "of"), bound, types, depth), of_type("null")]))])
-    "map" => json.Object([("type", json.String("object")), ("additionalProperties", schema(part(shape, "values"), bound, types, depth))])
+    "list" => json.Object([("type", json.String("array")), ("items", schema(part(shape, "items"), bound, types, depth))].to_list())
+    "option" => json.Object([("anyOf", json.Array([schema(part(shape, "of"), bound, types, depth), of_type("null")].to_list()))].to_list())
+    "map" => json.Object([("type", json.String("object")), ("additionalProperties", schema(part(shape, "values"), bound, types, depth))].to_list())
     // Personal data is what it holds. So is a secret, which is sent and never
     // comes back.
     "pii" => schema(part(shape, "of"), bound, types, depth)
@@ -174,9 +174,9 @@ fn schema(shape: json.Value, bound: List[(String, json.Value)], types: List[(Str
   }
 }
 
-fn of_type(name: String) -> json.Value = json.Object([("type", json.String(name))])
+fn of_type(name: String) -> json.Value = json.Object([("type", json.String(name))].to_list())
 
-fn reference(name: String) -> json.Value = json.Object([("$ref", json.String("#/components/schemas/${name}"))])
+fn reference(name: String) -> json.Value = json.Object([("$ref", json.String("#/components/schemas/${name}"))].to_list())
 
 // What the type parameters of `decl` stand for where it is used as `shape`.
 fn bindings(
@@ -197,15 +197,15 @@ fn bindings(
 // The schema of a type of the program, as its declaration in the list says.
 fn declared(decl: json.Value, bound: List[(String, json.Value)], types: List[(String, json.Value)], depth: Int) -> json.Value = match text(decl, "kind") {
   "object" => object(items(decl, "fields"), flag(decl, "strict"), bound, types, depth)
-  "strings" => json.Object([("type", json.String("string")), ("enum", json.Array(items(decl, "values")))])
-  "tagged" => json.Object([("oneOf", json.Array(items(decl, "cases").map(fn(c: json.Value) -> json.Value { case(c, bound, types, depth) })))])
+  "strings" => json.Object([("type", json.String("string")), ("enum", json.Array(items(decl, "values")))].to_list())
+  "tagged" => json.Object([("oneOf", json.Array(items(decl, "cases").map(fn(c: json.Value) -> json.Value { case(c, bound, types, depth) })))].to_list())
   _ => json.Object(Nil)
 }
 
 fn object(fields: List[json.Value], strict: Bool, bound: List[(String, json.Value)], types: List[(String, json.Value)], depth: Int) -> json.Value {
   let properties = fields.map(fn(f: json.Value) -> (String, json.Value) { (text(f, "name"), schema(part(f, "type"), bound, types, depth)) })
   let required = fields.filter(fn(f: json.Value) -> Bool { flag(f, "required") }).map(fn(f: json.Value) -> json.Value { json.String(text(f, "name")) })
-  var out: List[(String, json.Value)] = [("type", json.String("object")), ("properties", json.Object(properties))]
+  var out: List[(String, json.Value)] = [("type", json.String("object")), ("properties", json.Object(properties))].to_list()
   if required != Nil {
     out = out.append(("required", json.Array(required)))
   }
@@ -218,10 +218,10 @@ fn object(fields: List[json.Value], strict: Bool, bound: List[(String, json.Valu
 // One constructor of an enum that holds values: an object with the name in
 // `type`, and in `value` what it holds, if anything.
 fn case(c: json.Value, bound: List[(String, json.Value)], types: List[(String, json.Value)], depth: Int) -> json.Value {
-  let tag = ("type", json.Object([("const", json.String(text(c, "type")))]))
+  let tag = ("type", json.Object([("const", json.String(text(c, "type")))].to_list()))
   let held = part(c, "value")
   if held == json.Null {
-    return json.Object([("type", json.String("object")), ("properties", json.Object([tag])), ("required", json.Array([json.String("type")]))])
+    return json.Object([("type", json.String("object")), ("properties", json.Object([tag].to_list())), ("required", json.Array([json.String("type")].to_list()))].to_list())
   }
   let value = match text(held, "kind") {
     "tuple" => {
@@ -231,25 +231,25 @@ fn case(c: json.Value, bound: List[(String, json.Value)], types: List[(String, j
         ("prefixItems", json.Array(each.map(fn(i: json.Value) -> json.Value { schema(i, bound, types, depth) }))),
         ("minItems", json.Int(each.len())),
         ("maxItems", json.Int(each.len())),
-      ])
+      ].to_list())
     }
     "object" => object(items(held, "fields"), false, bound, types, depth)
     _ => schema(held, bound, types, depth)
   }
   json.Object([
     ("type", json.String("object")),
-    ("properties", json.Object([tag, ("value", value)])),
-    ("required", json.Array([json.String("type"), json.String("value")])),
-  ])
+    ("properties", json.Object([tag, ("value", value)].to_list())),
+    ("required", json.Array([json.String("type"), json.String("value")].to_list())),
+  ].to_list())
 }
 
 // What `std/http` answers with when the answer is not the endpoint's type.
 fn problem() -> json.Value =
   json.Object([
     ("type", json.String("object")),
-    ("properties", json.Object([("title", of_type("string")), ("status", of_type("integer")), ("detail", of_type("string"))])),
-    ("required", json.Array([json.String("title"), json.String("status"), json.String("detail")])),
-  ])
+    ("properties", json.Object([("title", of_type("string")), ("status", of_type("integer")), ("detail", of_type("string"))].to_list())),
+    ("required", json.Array([json.String("title"), json.String("status"), json.String("detail")].to_list())),
+  ].to_list())
 
 // ---------------------------------------------------- reading the list
 
@@ -320,7 +320,7 @@ fn sample() -> String =
     "{\"type\": \"page\", \"value\": {\"kind\": \"int\"}},",
     "{\"type\": \"span\", \"value\": {\"kind\": \"tuple\", \"items\": [{\"kind\": \"int\"}, {\"kind\": \"int\"}]}}]}",
     "}}",
-  ].join(" ")
+  ].to_list().join(" ")
 
 // The part of the sample's document at the end of a path of keys.
 fn at(keys: List[String]) -> String {
@@ -332,15 +332,15 @@ fn at(keys: List[String]) -> String {
 }
 
 test "an endpoint is an operation of its path" {
-  assert_eq(at(["openapi"]), "\"3.1.0\"")
-  assert_eq(at(["info"]), "{\"title\":\"Books\",\"version\":\"1\"}")
-  assert_eq(at(["paths", "/shelves/{shelf}/books", "get", "operationId"]), "\"find\"")
-  assert_eq(at(["paths", "/shelves/{shelf}/books", "delete", "operationId"]), "\"burn\"")
+  assert_eq(at(["openapi"].to_list()), "\"3.1.0\"")
+  assert_eq(at(["info"].to_list()), "{\"title\":\"Books\",\"version\":\"1\"}")
+  assert_eq(at(["paths", "/shelves/{shelf}/books", "get", "operationId"].to_list()), "\"find\"")
+  assert_eq(at(["paths", "/shelves/{shelf}/books", "delete", "operationId"].to_list()), "\"burn\"")
 }
 
 test "a path's and a query's fields are parameters" {
   assert_eq(
-    at(["paths", "/shelves/{shelf}/books", "get", "parameters"]),
+    at(["paths", "/shelves/{shelf}/books", "get", "parameters"].to_list()),
     "[{\"name\":\"shelf\",\"in\":\"path\",\"required\":true,\"schema\":{\"type\":\"integer\",\"format\":\"int64\"}},{\"name\":\"tag\",\"in\":\"query\",\"required\":true,\"schema\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},{\"name\":\"limit\",\"in\":\"query\",\"required\":false,\"schema\":{\"type\":\"integer\",\"format\":\"int64\"}}]",
   )
 }
@@ -348,28 +348,28 @@ test "a path's and a query's fields are parameters" {
 test "a body and what comes back are schemas" {
   // A type with a type parameter is written out where it is used.
   assert_eq(
-    at(["paths", "/shelves/{shelf}/books", "get", "responses", "200", "content", "application/json", "schema"]),
+    at(["paths", "/shelves/{shelf}/books", "get", "responses", "200", "content", "application/json", "schema"].to_list()),
     "{\"type\":\"object\",\"properties\":{\"items\":{\"type\":\"array\",\"items\":{\"$ref\":\"#/components/schemas/Book\"}}},\"required\":[\"items\"],\"additionalProperties\":false}",
   )
   // A body that may be null need not be sent, and a 204 has no content.
-  assert_eq(at(["paths", "/shelves/{shelf}/books", "delete", "requestBody", "required"]), "false")
-  assert_eq(at(["paths", "/shelves/{shelf}/books", "delete", "responses", "204"]), "{\"description\":\"No Content\"}")
+  assert_eq(at(["paths", "/shelves/{shelf}/books", "delete", "requestBody", "required"].to_list()), "false")
+  assert_eq(at(["paths", "/shelves/{shelf}/books", "delete", "responses", "204"].to_list()), "{\"description\":\"No Content\"}")
   assert_eq(
-    at(["paths", "/shelves/{shelf}/books", "delete", "responses", "default", "content", "application/problem+json", "schema"]),
+    at(["paths", "/shelves/{shelf}/books", "delete", "responses", "default", "content", "application/problem+json", "schema"].to_list()),
     "{\"$ref\":\"#/components/schemas/Problem\"}",
   )
 }
 
 test "the program's types are the components" {
-  assert_eq(at(["components", "schemas", "Cover"]), "{\"type\":\"string\",\"enum\":[\"hard\",\"soft\"]}")
-  assert_eq(at(["components", "schemas", "Page"]), "null")
+  assert_eq(at(["components", "schemas", "Cover"].to_list()), "{\"type\":\"string\",\"enum\":[\"hard\",\"soft\"]}")
+  assert_eq(at(["components", "schemas", "Page"].to_list()), "null")
   // Personal data and a secret are what they hold; a secret is only sent.
   assert_eq(
-    at(["components", "schemas", "Reader", "properties"]),
+    at(["components", "schemas", "Reader", "properties"].to_list()),
     "{\"email\":{\"type\":\"string\"},\"card\":{\"writeOnly\":true,\"type\":\"string\"}}",
   )
   assert_eq(
-    at(["components", "schemas", "Mark", "oneOf"]),
+    at(["components", "schemas", "Mark", "oneOf"].to_list()),
     "[{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"none\"}},\"required\":[\"type\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"page\"},\"value\":{\"type\":\"integer\",\"format\":\"int64\"}},\"required\":[\"type\",\"value\"]},{\"type\":\"object\",\"properties\":{\"type\":{\"const\":\"span\"},\"value\":{\"type\":\"array\",\"prefixItems\":[{\"type\":\"integer\",\"format\":\"int64\"},{\"type\":\"integer\",\"format\":\"int64\"}],\"minItems\":2,\"maxItems\":2}},\"required\":[\"type\",\"value\"]}]",
   )
 }

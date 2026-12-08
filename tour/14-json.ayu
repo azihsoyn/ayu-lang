@@ -32,7 +32,7 @@ fn load(text: String) -> Result[List[Todo], json.Error] = json.read(text)
 pub fn main() with Stdio {
   let milk = Todo { id: 1, text: "buy milk", done: false, note: None }
   let call = Todo { id: 2, text: "call \"home\"", done: true, note: Some("after six") }
-  print(json.write([milk, call]))
+  print(json.write([milk, call].to_list()))
   print(json.pretty(call))
 
   match load("[{\"id\": 3, \"title\": \"sleep\", \"done\": false}]") {
@@ -46,7 +46,7 @@ pub fn main() with Stdio {
 }
 
 test "what is written reads back" {
-  let todos = [Todo { id: 1, text: "a", done: true, note: None }]
+  let todos = [Todo { id: 1, text: "a", done: true, note: None }].to_list()
   assert_eq(load(json.write(todos)), Ok(todos))
 }
 

@@ -31,7 +31,7 @@ fn each[e](xs: List[Int], f: fn(Int) with e) with e {
 fn roll() -> Int with Random = random_int(1, 7)
 
 pub fn main() with Stdio, Random {
-  print(sum([1, 2, 3]))
-  each([1, 2, 3], fn(x) { print("item ${x}") })
+  print(sum([1, 2, 3].to_list()))
+  each([1, 2, 3].to_list(), fn(x) { print("item ${x}") })
   print("a die shows ${roll()}")
 }

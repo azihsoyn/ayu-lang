@@ -50,7 +50,7 @@ fn add_todo() -> http.Endpoint[http.Body[NewTodo], Todo] = http.post("/todos")
 fn todos() -> List[Todo] = [
   Todo { id: 1, text: "mend the net", done: true },
   Todo { id: 2, text: "wade upstream", done: false },
-]
+].to_list()
 
 // The handlers: functions of the endpoints' types.
 fn list(_nothing: ()) -> Result[List[Todo], http.Error] = Ok(todos())

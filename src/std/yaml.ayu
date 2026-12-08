@@ -587,7 +587,7 @@ struct Part {
 }
 
 fn parts(v: json.Value, at: Here) -> Option[List[Part]] = match v {
-  json.Object(fields) => Some([Part { fields: fields, at: at }])
+  json.Object(fields) => Some([Part { fields: fields, at: at }].to_list())
   json.Array(items) => {
     var out: List[Part] = Nil
     var i = 0
@@ -980,7 +980,7 @@ fn plain_end(b: Bytes, p: Int) -> Int {
 fn scalar(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
   var end = plain_end(b, p)
   // (The pieces, the last first: joined once.)
-  var pieces: List[String] = [b.subbytes(p, end).decode_utf8().unwrap_or("")]
+  var pieces: List[String] = [b.subbytes(p, end).decode_utf8().unwrap_or("")].to_list()
   while true {
     // (A comment ends it.)
     if !is_break(byte(b, gap(b, end))) {

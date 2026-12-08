@@ -138,7 +138,7 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
         None => given_by = given_by.insert(name, v.0)
       }
       match places(name, fields) {
-        Nil => names = Cons(([name], [v.1]), names)
+        Nil => names = Cons(([name].to_list(), [v.1].to_list()), names)
         Cons(place, Nil) => {
           // A list with nothing between two commas, or after the last:
           // an item that is `""` would be one of an allow-list.
@@ -156,7 +156,7 @@ fn layered[T: json.FromJson](base: json.Value, file: String, prefix: String, var
           if is_secret(shape_at(fields, place)) && v.1.trim() == "" {
             return Err(json.Error { path: v.0, message: "is empty: a secret is not set to nothing", found: None })
           }
-          names = Cons((place, [v.1]), names)
+          names = Cons((place, [v.1].to_list()), names)
         }
         Cons(one, Cons(other, _)) => return Err(json.Error {
           path: v.0,
@@ -273,12 +273,12 @@ fn places(name: String, fields: List[(String, json.Shape)]) -> List[List[String]
     let (key, shape) = field
     let lower = cased(key, false)
     if lower == name {
-      found = Cons([key], found)
+      found = Cons([key].to_list(), found)
     } else if is_struct(shape) && name.starts_with(lower + "_") {
       let rest = name.substring(lower.len() + 1, name.len())
       let inside = places(rest, fields_of(shape))
       if inside == Nil {
-        loose = Cons([key, rest], loose)
+        loose = Cons([key, rest].to_list(), loose)
       }
       for place in inside {
         found = Cons(Cons(key, place), found)

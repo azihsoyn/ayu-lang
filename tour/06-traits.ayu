@@ -35,6 +35,6 @@ pub fn main() with Stdio {
   let three = Card.new(3, "♥")
   print("${queen}")
   print("the queen beats the three: ${queen.beats(three)}")
-  print("points: ${total([queen, three, Card.new(10, "♠")])}")
+  print("points: ${total([queen, three, Card.new(10, "♠")].to_list())}")
   print("the same card: ${three == Card.new(3, "♥")}")
 }

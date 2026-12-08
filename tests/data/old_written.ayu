@@ -50,11 +50,11 @@ fn written(q: Query, so_far: Draft) -> Draft {
 
 // A statement of n rows, `(${i})` joined by `, `.
 pub fn rows(n: Int) -> Int {
-  var pieces: List[String] = [""]
+  var pieces: List[String] = [""].to_list()
   var parts: List[Part] = Nil
   for i in 0..n {
     pieces = Cons(if i == 0 { "" } else { ", " }, pieces)
-    parts = Cons(Piece(Query { pieces: ["(", ")"], parts: [Value(i)] }), parts)
+    parts = Cons(Piece(Query { pieces: ["(", ")"].to_list(), parts: [Value(i)].to_list() }), parts)
   }
   let d = written(Query { pieces: pieces, parts: parts.reverse() }, Draft { text: Bytes.new(), params: Nil, count: 0 })
   d.text.len() + d.params.len()

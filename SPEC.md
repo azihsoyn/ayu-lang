@@ -1606,8 +1606,9 @@ Rules:
     - `db_open(url, options)` gives a pool's handle and connects once, so a wrong URL or
       password fails here; the URL is never shown in an error. The options are JSON, each
       optional: `pool_size` (10), `connect_timeout_ms` (5000; also how long a call waits
-      for a connection of the pool), `statement_timeout_ms` (30000; 0 for none) and
-      `max_rows` (10000).
+      for a connection of the pool), `statement_timeout_ms` (30000) and
+      `max_rows` (10000), each a whole number of at least 1: 0 means neither "none" nor
+      "zero" and is refused, as `std/db`'s setters refuse it.
     - `db_query(handle, sql, params)` gives the rows as JSON, an array of objects keyed by
       column name, and `db_exec(handle, sql, params)` how many rows a statement changed.
       The parameters are a JSON array of tagged values (`{"null": true}`, `{"bool": b}`,

@@ -168,7 +168,8 @@ type DbResult<T> = Result<T, DbError>;
 /// `db_open(url, options)`: a pool's handle. It connects once, so a wrong
 /// URL or password is an error here. Options (JSON, each optional):
 /// `pool_size` (10), `connect_timeout_ms` (5000), `statement_timeout_ms`
-/// (30000; 0 for none), `max_rows` (10000) and `trust` (PEM: the
+/// (30000), `max_rows` (10000), each a whole number of at least 1 (0 has no
+/// meaning: not "none", not "zero"), and `trust` (PEM: the
 /// authorities TLS trusts instead of the public ones). With `[net]`
 /// (`peers`), a host it does not list is refused before connecting.
 pub fn open(url: &str, options: &str, peers: Option<&crate::peers::Peers>) -> DbResult<i64> {
@@ -180,14 +181,14 @@ pub fn open(url: &str, options: &str, peers: Option<&crate::peers::Peers>) -> Db
     let number = |key: &str, default: f64| -> DbResult<u64> {
         match opts.get(key) {
             None | Some(Value::Null) => Ok(default as u64),
-            Some(Value::Num(n)) if *n >= 0.0 && n.fract() == 0.0 => Ok(*n as u64),
+            Some(Value::Num(n)) if *n >= 1.0 && n.fract() == 0.0 => Ok(*n as u64),
             Some(_) => Err(DbError::new(
                 "options",
-                &format!("{key} must be a whole number of at least 0"),
+                &format!("{key} must be a whole number of at least 1"),
             )),
         }
     };
-    let size = number("pool_size", 10.0)?.max(1) as usize;
+    let size = number("pool_size", 10.0)? as usize;
     let connect_timeout = number("connect_timeout_ms", 5000.0)?;
     let statement_timeout = number("statement_timeout_ms", 30000.0)?;
     let max_rows = number("max_rows", 10000.0)? as usize;
@@ -222,12 +223,8 @@ pub fn open(url: &str, options: &str, peers: Option<&crate::peers::Peers>) -> Db
             Some(MakeTls::new(trust).map_err(|e| DbError::new("options", &e))?)
         }
     };
-    if connect_timeout > 0 {
-        config.connect_timeout(Duration::from_millis(connect_timeout));
-    }
-    if statement_timeout > 0 {
-        config.options(&format!("-c statement_timeout={statement_timeout}"));
-    }
+    config.connect_timeout(Duration::from_millis(connect_timeout));
+    config.options(&format!("-c statement_timeout={statement_timeout}"));
     let first = connect(&config, &tls)?;
     let pool = Pool {
         config,
@@ -1218,6 +1215,33 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each number in the options is at least 1: 0 means neither "none"
+    /// nor "zero", so it is refused before anything connects.
+    #[test]
+    fn options_refuse_zero() {
+        for key in [
+            "pool_size",
+            "connect_timeout_ms",
+            "statement_timeout_ms",
+            "max_rows",
+        ] {
+            for bad in ["0", "-1", "1.5", "\"5\""] {
+                let e = open(
+                    "postgres://u@127.0.0.1:1/d",
+                    &format!("{{\"{key}\": {bad}}}"),
+                    None,
+                )
+                .map(|_| ())
+                .map_err(|e| e.text());
+                let e = format!("{e:?}");
+                assert!(
+                    e.contains(&format!("{key} must be a whole number of at least 1")),
+                    "{key}={bad}: {e}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn sslmode_is_read_as_ayu_reads_it() {

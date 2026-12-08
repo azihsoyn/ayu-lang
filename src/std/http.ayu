@@ -50,6 +50,9 @@ pub struct Response {
   body: Bytes
   // Whether it is sent as it is given, even against HTTP: see `as_is`.
   as_is: Bool
+  // Whether it was sent already, in pieces (`Outgoing.stream` gives such a
+  // response for the handler to return): the server then writes nothing.
+  sent: Bool
 }
 
 // Which of a list of patterns a request matched: see `Request.route`.
@@ -66,34 +69,34 @@ pub struct Route {
 
 // A response with a body of plain text.
 pub fn text(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")].to_list(), body: body.to_bytes(), as_is: false }
+  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")].to_list(), body: body.to_bytes(), as_is: false, sent: false }
 
 // A response with a body of HTML.
 pub fn html(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")].to_list(), body: body.to_bytes(), as_is: false }
+  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")].to_list(), body: body.to_bytes(), as_is: false, sent: false }
 
 // A response whose body is `x` as JSON.
 pub fn json[T: json.ToJson](status: Int, x: T) -> Response =
-  Response { status: status, headers: [("Content-Type", "application/json")].to_list(), body: json.write_bytes(x), as_is: false }
+  Response { status: status, headers: [("Content-Type", "application/json")].to_list(), body: json.write_bytes(x), as_is: false, sent: false }
 
 // A response whose body is those bytes, of that type: `http.bytes(200,
 // "image/png", picture)`.
 pub fn bytes(status: Int, content_type: String, body: Bytes) -> Response =
-  Response { status: status, headers: [("Content-Type", content_type)].to_list(), body: body, as_is: false }
+  Response { status: status, headers: [("Content-Type", content_type)].to_list(), body: body, as_is: false, sent: false }
 
 // A response without a body: `http.empty(204)`.
-pub fn empty(status: Int) -> Response = Response { status: status, headers: Nil, body: Bytes.new(), as_is: false }
+pub fn empty(status: Int) -> Response = Response { status: status, headers: Nil, body: Bytes.new(), as_is: false, sent: false }
 
 impl Response {
   // The response with one more header, as `Request.with_header`.
   pub fn with_header(self, name: String, value: String) -> Response =
-    Response { status: self.status, headers: self.headers.append((name, value)), body: self.body, as_is: self.as_is }
+    Response { status: self.status, headers: self.headers.append((name, value)), body: self.body, as_is: self.as_is, sent: false }
 
   // The response, to be sent as it is given even where HTTP says otherwise:
   // with its body, though its status has none (a 204, say). It is for a
   // server that must answer as another one did; what reads such a response
   // may take the body for the next response. `ayu lint` reports each use.
-  pub fn as_is(self) -> Response = Response { status: self.status, headers: self.headers, body: self.body, as_is: true }
+  pub fn as_is(self) -> Response = Response { status: self.status, headers: self.headers, body: self.body, as_is: true, sent: false }
 
   // The body as text, if it is UTF-8: what a test compares.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
@@ -481,6 +484,7 @@ fn failure_of(e: Error) -> Response =
     headers: [("Content-Type", "application/problem+json")].to_list(),
     body: json.write_bytes(Problem { title: reason(e.status), status: e.status, detail: e.message }),
     as_is: false,
+    sent: false,
   }
 
 // How many names a query may have: one of more is refused, not read.
@@ -1014,15 +1018,20 @@ fn answer[e](
       // read to its end and no further, as the host counts from here: with
       // its length, what came with the head and what was read since; in
       // chunks, the fold ends the count at its last chunk (`fold_chunked`).
-      Unread(req, early, length, kept) => {
-        let body = Incoming { conn: Some(conn), early: early, length: length, expects: expects_continue(req) }
+      // A response sent in pieces has said that the connection ends.
+      Unread(req, early, length, kept, modern) => {
+        let body = Incoming { conn: Some(conn), early: early, length: length, expects: expects_continue(req), modern: modern, head_only: req.method == "HEAD" }
         conn_mark(conn)
         let res = guarded_stream(req, body, stream, on_failure)
         let read = conn_unmark(conn)
         let whole = if length >= 0 { early.len() + read == length } else { read < 0 }
-        let stays = kept && whole && listener.is_open() && !(res.as_is && has_no_body(res.status))
-        conn.set_deadline(limits.write_ms)
-        open = conn.write_bytes(rendered(res, !stays, false)).is_ok() && stays
+        let stays = !res.sent && kept && whole && listener.is_open() && !(res.as_is && has_no_body(res.status))
+        if res.sent {
+          open = false
+        } else {
+          conn.set_deadline(limits.write_ms)
+          open = conn.write_bytes(rendered(res, !stays, req.method == "HEAD")).is_ok() && stays
+        }
         if !stays {
           lingered(conn)
         }
@@ -1068,9 +1077,9 @@ fn lingered(conn: Conn) with Net {
 enum Next {
   Asked(Request, Bytes, Bool)
   // A request whose body is read in pieces: its head, what came after the
-  // head, the body's length (-1 for one sent in chunks), and whether the
-  // connection may go on after it.
-  Unread(Request, Bytes, Int, Bool)
+  // head, the body's length (-1 for one sent in chunks), whether the
+  // connection may go on after it, and whether it is HTTP/1.1.
+  Unread(Request, Bytes, Int, Bool, Bool)
   Refused(Response)
   Gone
 }
@@ -1222,7 +1231,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   }
   if streamed {
     // What it may be, and within what time, is said where it is read.
-    return Unread(req, all.subbytes(head_end + 4, all.len()), if codings == Nil { length } else { -1 }, limits.keep_alive && goes_on(req, head))
+    return Unread(req, all.subbytes(head_end + 4, all.len()), if codings == Nil { length } else { -1 }, limits.keep_alive && goes_on(req, head), http11)
   }
   if length > max_body() {
     return Refused(text(413, "the request's body is too large\n"))
@@ -1312,6 +1321,31 @@ pub opaque linear struct Incoming {
   length: Int
   // Whether the one who sends waits to be told to (`Expect: 100-continue`).
   expects: Bool
+  // Whether the request is HTTP/1.1, and whether it asks for the head alone
+  // (HEAD): for the response, if it is sent in pieces.
+  modern: Bool
+  head_only: Bool
+}
+
+// The response to a request, not sent yet (`Incoming.reply`,
+// `Incoming.fold_to_reply`). It is linear: a handler ends it once, by
+// sending a response in pieces (`stream`) or whole (`send`).
+pub opaque linear struct Outgoing {
+  conn: Option[Conn]
+  modern: Bool
+  head_only: Bool
+}
+
+// What the function of a response in pieces says next.
+pub enum Piece[S] {
+  // These bytes, and the state to go on with.
+  More(Bytes, S)
+  // The response is whole.
+  End
+  // It cannot be finished: the connection is closed without the end of the
+  // response, so that the one who reads it knows it is not whole. The text
+  // is the handler's own (to write down before it says so): it is not sent.
+  Fail(String)
 }
 
 // Why a body was not read to its end.
@@ -1343,7 +1377,7 @@ impl BodyError {
 
 // A body that is `bytes`, for a handler's test: `fold` gives them as one
 // piece.
-pub fn incoming_of(bytes: Bytes) -> Incoming = Incoming { conn: None, early: bytes, length: bytes.len(), expects: false }
+pub fn incoming_of(bytes: Bytes) -> Incoming = Incoming { conn: None, early: bytes, length: bytes.len(), expects: false, modern: true, head_only: false }
 
 impl Incoming {
   // Reads the body: folds `f` over its pieces as they come, as `fold_chunks`
@@ -1357,31 +1391,173 @@ impl Incoming {
   // After a `Stop`, or an error, the rest is not read.
   pub fn fold[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within_ms: Int) -> Result[S, BodyError] with Net, e
     requires limit > 0 && within_ms > 0
+    = read_body(self.conn, self.early, self.length, self.expects, init, f, limit, within_ms)
+
+  // As `fold`, giving also the response to send: for a handler that reads
+  // the body and answers in pieces (`Outgoing.stream`).
+  pub fn fold_to_reply[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within_ms: Int) -> (Result[S, BodyError], Outgoing) with Net, e
+    requires limit > 0 && within_ms > 0
   {
-    let conn = self.conn
-    let early = self.early
-    let length = self.length
-    if length > limit {
-      return Err(BodyTooLarge)
-    }
-    match conn {
-      Some(c) => {
-        c.set_deadline(within_ms)
-        if self.expects && early.len() == 0 {
-          match c.write_bytes("HTTP/1.1 100 Continue\r\n\r\n".to_bytes()) {
-            Ok(_) => {}
-            Err(_) => return Err(BodyBroken("the connection closed before the body came"))
-          }
-        }
-      }
-      None => {}
-    }
-    if length >= 0 { fold_sized(conn, early, length, init, f) } else { fold_chunked(conn, early, limit, init, f) }
+    let out = Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only }
+    (read_body(self.conn, self.early, self.length, self.expects, init, f, limit, within_ms), out)
   }
+
+  // The response to send, without reading the body (as `refuse`): for a
+  // handler that answers in pieces.
+  pub fn reply(self) -> Outgoing = Outgoing { conn: self.conn, modern: self.modern, head_only: self.head_only }
 
   // Answers without reading the body: `res`, as it is. One who asked first
   // (`Expect: 100-continue`) then sends none of it.
   pub fn refuse(self, res: Response) -> Response = res
+}
+
+impl Outgoing {
+  // Sends `res`, whole: what a handler answers when it has nothing to send
+  // in pieces (an error it knows before the first piece).
+  pub fn send(self, res: Response) -> Response = res
+
+  // Sends a response in pieces: the status and headers of `head` (its body
+  // is not used), then what `next` gives from the state, piece after piece,
+  // as `write_chunks` writes a file (chunked transfer encoding). It gives
+  // the response for the handler to return, which says it was sent.
+  //
+  // `next` says `More(bytes, state)`, `End`, or `Fail(why)`. After the head
+  // is sent the status cannot change, so a response that cannot be
+  // finished is cut: the connection is closed without the chunk that ends
+  // a response, and the one who reads knows it is not whole. `within_ms`
+  // is the time all of it may take, more than 0: there is no response
+  // without one. One who stops reading ends it the same way.
+  //
+  // HTTP/1.0 has no chunks: to such a request the pieces are sent as they
+  // are, and the response ends where the connection does (RFC 9112, 6.3),
+  // so there one that is cut cannot be told from a whole one.
+  pub fn stream[S, e](self, head: Response, init: S, next: fn(S) -> Piece[S] with e, *, within_ms: Int) -> Response with Net, e
+    requires within_ms > 0
+  {
+    let conn = match self.conn {
+      Some(c) => c
+      // (One made of bytes, in a test: the pieces are the response's body.)
+      None => return gathered(head, init, next)
+    }
+    let sent = Response { status: head.status, headers: Nil, body: Bytes.new(), as_is: false, sent: true }
+    conn.set_deadline(within_ms)
+    let bodiless = has_no_body(head.status) || self.head_only
+    match conn.write_bytes(stream_head(head, !has_no_body(head.status), self.modern)) {
+      Ok(_) => {}
+      Err(_) => return sent
+    }
+    if bodiless {
+      return sent
+    }
+    var state = init
+    while true {
+      match next(state) {
+        More(bytes, s) => {
+          state = s
+          // (A chunk of no bytes would end the response.)
+          if bytes.len() > 0 {
+            let piece = if self.modern { ("${hex_of(bytes.len())}\r\n").to_bytes().concat(bytes).concat("\r\n".to_bytes()) } else { bytes }
+            match conn.write_bytes(piece) {
+              Ok(_) => {}
+              Err(_) => return sent
+            }
+          }
+        }
+        End => {
+          if self.modern {
+            let _ = conn.write_bytes("0\r\n\r\n".to_bytes())
+          }
+          return sent
+        }
+        Fail(_) => return sent
+      }
+    }
+    sent
+  }
+}
+
+// The pieces of a response as one body, where there is no connection.
+fn gathered[S, e](head: Response, init: S, next: fn(S) -> Piece[S] with e) -> Response with e {
+  var state = init
+  var body = Bytes.new()
+  while true {
+    match next(state) {
+      More(bytes, s) => {
+        state = s
+        body = body.concat(bytes)
+      }
+      End => return Response { status: head.status, headers: head.headers, body: body, as_is: false, sent: false }
+      Fail(why) => return text(500, "the response was cut: ${why}\n")
+    }
+  }
+  head
+}
+
+// The head of a response sent in pieces: as `rendered` writes one, with
+// the coding in place of a length, or neither for HTTP/1.0 (`chunked` is
+// false). The connection ends with it.
+fn stream_head(res: Response, has_body: Bool, chunked: Bool) -> Bytes {
+  var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"].to_list()
+  var sniffing_said = false
+  for h in res.headers {
+    let (name, value) = h
+    let said = lower(name)
+    if is_token(name) && !has_control(value) && said != "content-length" && said != "connection" && said != "transfer-encoding" {
+      lines = lines.append("${name}: ${value}")
+      sniffing_said = sniffing_said || said == "x-content-type-options"
+    }
+  }
+  if has_body {
+    if !sniffing_said {
+      lines = lines.append("X-Content-Type-Options: nosniff")
+    }
+    if chunked {
+      lines = lines.append("Transfer-Encoding: chunked")
+    }
+  }
+  lines = lines.append("Connection: close")
+  (lines.join("\r\n") + "\r\n\r\n").to_bytes()
+}
+
+// A number in hex, as a chunk's size is written.
+fn hex_of(n: Int) -> String {
+  if n == 0 {
+    return "0"
+  }
+  var out = Bytes.new()
+  var left = n
+  while left > 0 {
+    let d = left % 16
+    out = out.push(if d < 10 { 48 + d } else { 87 + d })
+    left = left / 16
+  }
+  var text = Bytes.new()
+  var i = out.len() - 1
+  while i >= 0 {
+    text = text.push(out.at(i))
+    i = i - 1
+  }
+  text.decode_utf8().unwrap_or("")
+}
+
+// Reads a body, as `Incoming.fold` says.
+fn read_body[S, e](conn: Option[Conn], early: Bytes, length: Int, expects: Bool, init: S, f: fn(S, Bytes) -> Step[S] with e, limit: Int, within_ms: Int) -> Result[S, BodyError] with Net, e {
+  if length > limit {
+    return Err(BodyTooLarge)
+  }
+  match conn {
+    Some(c) => {
+      c.set_deadline(within_ms)
+      if expects && early.len() == 0 {
+        match c.write_bytes("HTTP/1.1 100 Continue\r\n\r\n".to_bytes()) {
+          Ok(_) => {}
+          Err(_) => return Err(BodyBroken("the connection closed before the body came"))
+        }
+      }
+    }
+    None => {}
+  }
+  if length >= 0 { fold_sized(conn, early, length, init, f) } else { fold_chunked(conn, early, limit, init, f) }
 }
 
 // Whether a request waits to be told to send its body.
@@ -1799,7 +1975,7 @@ fn response_of(b: Bytes) -> Response {
     at = after_value
     left = left - 1
   }
-  Response { status: number(status), headers: headers.reverse(), body: b.subbytes(at, b.len()), as_is: false }
+  Response { status: number(status), headers: headers.reverse(), body: b.subbytes(at, b.len()), as_is: false, sent: false }
 }
 
 // The host's error, its kind and a line break before its text.

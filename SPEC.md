@@ -1651,8 +1651,8 @@ Rules:
     - **Record and replay** (§12.8): each piece read is kept beside the recording by its
       content, up to `[record] max_blob` (§12.5) of each file; a write is kept by its hash.
     - The HTTP client reads and sends bodies the same way (§13.6, "Bodies in pieces"),
-      and the server reads a request's body so on the routes that say so. See §16,
-      "Data in pieces", for what is still to come: the server's responses, and handles.
+      and the server reads a request's body and sends a response so on the routes that
+      say so. See §16, "Data in pieces", for what is still to come: handles.
   - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
     `env_var(name) -> Option[String]`, and `env_vars() -> List[(String, String)]`: every
     variable, sorted by name (one that is not UTF-8 text is left out).
@@ -7222,7 +7222,69 @@ pub fn main() with Net, Spawn, Stdio {
       still comes, as for a refused body.
     - It is `with Net`, since it reads a connection; `http.incoming_of(bytes)` is a
       body made of bytes, for a handler's test.
-    - *(later)* A response sent in pieces (§16).
+  - **A response too large to hold is sent in pieces, by the same routes.** A handler
+    of `run_streaming` takes the response to send from the body it was given:
+    `body.reply()` (the body is not read, as `refuse`), or
+    `body.fold_to_reply(init, f, limit: n, within_ms: ms)`, which reads the body as
+    `fold` does and gives `(Result[S, BodyError], Outgoing)`. An `http.Outgoing` is
+    linear too: it is ended once, by `out.stream(head, init, next, within_ms: ms)` or
+    by `out.send(response)` for a response sent whole (an error known before the
+    first piece).
+
+    ```ayu
+    import "std/http"
+    import "std/csv"
+
+    fn app(req: http.Request) -> http.Response = http.text(200, "hello\n")
+
+    // A page of the export, or its end. (With `with Db`, a page is a query.)
+    fn page(i: Int) -> http.Piece[Int] =
+      if i >= 1000 { http.End } else { http.More(csv.record(["${i}", "a customer"].to_list()).to_bytes(), i + 1) }
+
+    fn export(req: http.Request, body: http.Incoming) -> http.Response with Net {
+      let out = body.reply()
+      if req.header("Authorization").is_none() {
+        return out.send(http.text(401, "no\n"))
+      }
+      out.stream(http.empty(200).with_header("Content-Type", "text/csv"), 0, page, within_ms: 300000)
+    }
+
+    pub fn main() with Net, Spawn {
+      let _ = http.server().run_streaming(app, ["GET /export"].to_list(), export)
+    }
+    ```
+
+    - **`stream`** sends the status and headers of `head`, then what `next` gives
+      from the state, piece after piece, as `write_chunks` writes a file (§6.1), with
+      chunked transfer encoding; a `Content-Length` the handler wrote is not sent.
+      `next` has the handler's capabilities (a page of an export is a query), which a
+      `Response` holding a function could not have: that is why the response is sent
+      by the handler and not returned by it. What `stream` gives is the response for
+      the handler to return, which says it was sent (`sent`): the server writes
+      nothing more.
+    - **A response that cannot be finished is cut, not ended.** `next` says
+      `http.More(bytes, state)`, `http.End`, or `http.Fail(why)`. Once the head is
+      sent the status cannot change, so after a `Fail` the connection is closed
+      without the chunk that ends a response, and whoever reads it knows it is not
+      whole; `why` is the handler's own, to write down, and is not sent. With only
+      "more" and "end", a query that fails on page 40 would end the response, and a
+      file of 39 pages would be taken for the export: Go's handler that returns in
+      the middle does that, and axum's stream of results is the shape taken here.
+    - **`within_ms`** is the time all of the response may take, more than 0, said at
+      each `stream`; one that takes longer is cut the same way, and so is one whose
+      reader went away, without the server waiting.
+    - **To an HTTP/1.0 request the pieces are sent without chunks**, and the response
+      ends where the connection does: HTTP/1.0 has no chunked coding, and RFC 9112
+      (6.3) gives a body without a length this end, as Go's, Node's and nginx's
+      servers do. There a response that is cut cannot be told from a whole one, which
+      is HTTP/1.0's own limit; so a proxy before the server is told to speak HTTP/1.1
+      to it (nginx's `proxy_http_version 1.1`).
+    - A HEAD is answered with the head alone, and a status without a body (204, 304)
+      with no pieces. `http.incoming_of(bytes).reply().stream(...)` gives the pieces
+      as one response's body, for a test.
+    - *(later)* A handler that fails after the first piece: the server then writes
+      its 500 after what was sent, which a reader of chunks refuses as it does a cut
+      response; it will write nothing once it can tell that the head was sent.
   - **A connection carries its requests one after another** (keep-alive), so that one
     who asks often does not connect each time. It is closed after a response:
 
@@ -8094,14 +8156,13 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   used once (a bound).
 - **Typestate**, with phantom type parameters and linear types (`Conn[Open]`,
   `Conn[Closed]`): no new syntax.
-- **Data in pieces** *(planned)* for the server's responses. Files are built (§6.1,
+- **Data in pieces.** Files are built (§6.1,
   "Files in pieces": `fold_chunks`, `fold_range`, `write_chunks`, `file_size` and
   `read_range`, with their recording in §12.8 and `[record] max_blob` in §12.5), and so
   are the client's half of HTTP (§13.6, "Bodies in pieces": `send_fold`, `get_fold`,
-  `send_unfold` and `get_range`) and the server's request bodies (§13.6,
-  `run_streaming` and `http.Incoming`: a route says that it folds); what is left:
-  - **The server's responses, the same shape.** A response can be an unfold
-    (`Response.stream(state, next)`), sent with chunked transfer encoding by std/http.
+  `send_unfold` and `get_range`) and the server's (§13.6, `run_streaming`: a route
+  says that it folds, with `http.Incoming` for the request's body and `http.Outgoing`
+  for the response); what is left:
   - **Capabilities and limits**: bodies under the `Net` call they belong to; files under
     `[fs]` too (§12.5, built).
   - *(later)* **One version across ranges.** A resource that changes between two

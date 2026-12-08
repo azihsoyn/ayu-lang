@@ -1030,8 +1030,54 @@ fn transfer(tx: Tx) -> Int {
   or read after it was used, and used in all branches of an `if` or `match` or in none.
 - Only the type's own methods (in its `impl`, taking `self`) may end a value without
   passing it on: they are where it is committed or closed.
-- A variable from outside a loop cannot be used inside it, and a closure cannot capture
-  one. A linear value cannot be dropped by a statement, by `let _ =` or by `_` in a
+- Assigning to a variable that still holds a value is an error, in a loop or not
+  (`var conn = open()` then `conn = open()`): it would drop that one. One that was used
+  may be given a new value.
+- A `var` from outside a loop may be used inside it if it is given a new value before the
+  next round: used once each round, refilled before the next.
+
+  ```ayu run
+  linear struct Session { sent: Int }
+
+  impl Session {
+    fn send(self, q: Int) -> Session = Session { sent: self.sent + q }
+    fn close(self) -> Int = self.sent
+  }
+
+  fn open() -> Session = Session { sent: 0 }
+
+  pub fn main() with Stdio {
+    var conn = open()
+    for q in [1, 2, 3] {
+      conn = conn.send(q)       // used, and given a new value
+    }
+    print(conn.close())         // after the loop it holds one: used once more
+  }
+  ```
+
+  ```output
+  6
+  ```
+
+  - **On to the next round.** On every path to the end of the body and to each
+    `continue`, the variable holds a value exactly when it did as the round began. One
+    used in the round and not given a new value is an error ("`conn` is used in this
+    loop but not given a new value before the next round"), and so is one given a value
+    in a round that began without one and not used in it.
+  - **Out of the loop.** Every way out of a loop leaves the variable the same: its
+    normal end and each `break`. A `while` or `for` ends normally at the top of a round,
+    after its condition, where by the rule above the variable is as it was before the
+    loop; so a `break` leaves it so too (holding a value, if it held one before). A
+    `while true` has no normal end, and its `break`s agree with each other. After the
+    loop the usual rules go on: a variable that holds a value is used once later.
+  - **`return` and `?`** in a loop are as anywhere: a path that returns while the
+    variable holds a value is an error, and one that returns after it was used is not.
+    In `conn = conn.send(q)?`, a failing `send` was given the value, and ends it.
+  - **Nested loops** hold the rule at each level.
+  - **A `let`** from outside a loop cannot be used inside it, since it cannot be given a
+    new value; the error says to declare it with `var`.
+- A closure cannot capture a linear variable. A linear value cannot be dropped by a
+  statement, by `let _ =` or by `_` in a
   pattern, and cannot go through a generic prelude function such as `is_some` or `map`,
   which could copy or drop it.
 - No channel carries a linear value (`Chan[Tx]`, or `Chan[Option[Tx]]`): one left in the
@@ -8238,7 +8284,8 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 - **Linear types, the rest** (§4): an error path that hands the resource back
   (`Err((tx, e))`); the host closing a linear handle when a task traps; `Conn` and other
   resources of the standard library as linear types; generic code that keeps a value
-  used once (a bound).
+  used once (a bound). The error path is to be done on its own, when a database driver is
+  written in Ayu, apart from a linear `var` given a new value in a loop (built).
 - **Typestate**, with phantom type parameters and linear types (`Conn[Open]`,
   `Conn[Closed]`): no new syntax.
 - **Data in pieces.** Files are built (§6.1,
@@ -8257,8 +8304,8 @@ each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
     `get_range` does not send yet.
   - **Handles are for dialogues**, and come with the database drivers written in Ayu
     (§13.6, "Drivers"): a socket that sends and receives in turn is a linear handle
-    (`Conn`), once a linear value may be replaced inside a loop (`conn = conn.write(q)?`)
-    and the host closes one a trapped task leaves. Files get handles from the same work if
+    (`Conn`). A linear `var` may already be given a new value inside a loop (`conn =
+    conn.write(q)?`, §4); what it waits for is the host closing one a trapped task leaves. Files get handles from the same work if
     a program needs two files read side by side (merging two sorted files); until then the
     fold, the unfold and `read_range` are the one way.
   - *(later)* A lazy `Iterator` (§4, waiting for associated types) over the same pieces;

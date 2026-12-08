@@ -1,0 +1,102 @@
+// A linear `var` from outside a loop, used in it and given a new value
+// before the next round.
+pub linear struct Link { sent: Int, log: String }
+
+impl Link {
+  // Taking it and giving back a new one: the old one ends here.
+  fn send(self, q: Int) -> Link = Link { sent: self.sent + q, log: self.log + "${q}," }
+  // The same, failing on a negative query: the link is closed then.
+  fn try_send(self, q: Int) -> Result[Link, String] {
+    if q < 0 {
+      let closed = self.close()
+      Err("refused ${q} after ${closed}")
+    } else {
+      Ok(self.send(q))
+    }
+  }
+  fn close(self) -> Int = self.sent * 1000 + self.log.len()
+}
+
+fn open() -> Link = Link { sent: 0, log: "" }
+
+// The `for` of SPEC §4.
+pub fn for_each(n: Int) -> Int {
+  var conn = open()
+  for q in 1..(n + 1) {
+    conn = conn.send(q)
+  }
+  conn.close()
+}
+
+// Over a list, refilled on both branches of an `if`, with a `continue`
+// after the refill.
+pub fn branches() -> Int {
+  var conn = open()
+  for q in [1, 2, 3, 4, 5, 6].to_list() {
+    if q % 2 == 0 {
+      conn = conn.send(q)
+      continue
+    } else {
+      conn = conn.send(q * 10)
+    }
+  }
+  conn.close()
+}
+
+// A `while` with no normal end, left by a `break` with the value held.
+pub fn until(limit: Int) -> Int {
+  var conn = open()
+  var i = 0
+  while true {
+    if conn.sent >= limit {
+      break
+    }
+    i = i + 1
+    conn = conn.send(i)
+  }
+  conn.close()
+}
+
+// Nested loops: the rule holds at each level.
+pub fn nested() -> Int {
+  var conn = open()
+  for i in 0..3 {
+    for j in 0..2 {
+      conn = conn.send(i + j)
+    }
+    conn = conn.send(100)
+  }
+  conn.close()
+}
+
+// A `?` after the use: when `try_send` fails, the value went into it.
+fn send_all(qs: Array[Int]) -> Result[Int, String] {
+  var conn = open()
+  for q in qs {
+    conn = conn.try_send(q)?
+  }
+  Ok(conn.close())
+}
+
+pub fn tried(fail: Bool) -> Int {
+  let qs = if fail { [1, 2, -3, 4] } else { [1, 2, 3, 4] }
+  match send_all(qs) {
+    Ok(n) => n
+    Err(why) => -why.len()
+  }
+}
+
+// Many rounds, for the memory to be measured.
+pub fn churn(n: Int) -> Int {
+  var conn = open()
+  var i = 0
+  while i < n {
+    conn = conn.send(i % 10)
+    if conn.log.len() > 100 {
+      let sent = conn.close()
+      conn = Link { sent: sent / 1000, log: "" }
+    }
+    i = i + 1
+  }
+  conn.close()
+}

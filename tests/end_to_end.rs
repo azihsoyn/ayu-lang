@@ -12170,6 +12170,105 @@ fn linear_values_are_used_exactly_once() {
     );
 }
 
+/// A linear `var` from outside a loop may be used in it if it is given a new
+/// value before the next round, and every way out of the loop leaves it the
+/// same (SPEC §4, "Linear types").
+#[test]
+fn a_linear_var_is_given_a_new_value_in_a_loop() {
+    let src = std::fs::read_to_string("tests/data/linear_loops.ayu").unwrap();
+    assert_eq!(call(&src, "for_each", &[4]), Some(10_008));
+    assert_eq!(call(&src, "branches", &[]), Some(102_015));
+    assert_eq!(call(&src, "until", &[10]), Some(10_008));
+    assert_eq!(call(&src, "nested", &[]), Some(309_024));
+    assert_eq!(call(&src, "tried", &[0]), Some(10_008));
+    // "refused -3 after 3004": the value went into `try_send`.
+    assert_eq!(call(&src, "tried", &[1]), Some(-21));
+    // Replaced each round: nothing freed twice, nothing left behind.
+    let wasm = wasm(&src);
+    let pages = |n: i64| {
+        let (result, host) = run(&wasm, "churn", &[n], false).unwrap();
+        (result, host.memory_pages)
+    };
+    let (small, pages_small) = pages(1_000);
+    let (large, pages_large) = pages(100_000);
+    assert_eq!((small, large), (Some(4_500_062), Some(450_000_080)));
+    assert_eq!(pages_small, pages_large, "replaced values were not freed");
+
+    let with = |body: &str| {
+        compile_err(&format!(
+            "linear struct Link {{ id: Int }}\nimpl Link {{ fn send(self, q: Int) -> Link = Link {{ id: self.id + q }}\nfn close(self) -> Int = self.id }}\nfn open() -> Link = Link {{ id: 1 }}\npub fn main() -> Int {{\n{body}\n}}\n"
+        ))
+    };
+    for (body, error) in [
+        // Used, and not given a new value.
+        (
+            "var c = open()\nfor q in 0..3 {\n  let n = c.close()\n}\n0",
+            "8:11: `c` is used in this loop but not given a new value before the next round: assign it (`c = ...`) on every path to the next round, or declare it inside the loop",
+        ),
+        // Given one on one branch only.
+        (
+            "var c = open()\nfor q in 0..3 {\n  let d = c.send(q)\n  if q > 1 { c = d } else { let n = d.close() }\n}\nc.close()",
+            "8:11: `c` is used in this loop but not given a new value before the next round",
+        ),
+        // A `continue` before the new value.
+        (
+            "var c = open()\nfor q in 0..3 {\n  let d = c.send(q)\n  if q > 1 {\n    let n = d.close()\n    continue\n  }\n  c = d\n}\nc.close()",
+            "11:5: `c` is used in this loop (at 8:11) but not given a new value before this `continue`, which starts the next round: assign it (`c = ...`) first",
+        ),
+        // Replacing a value not used yet, outside a loop and in one.
+        (
+            "var c = open()\nc = open()\nc.close()",
+            "7:1: `c` still holds a linear value here: assigning to it would drop that one; use it first",
+        ),
+        (
+            "var c = open()\nfor q in 0..3 {\n  c = open()\n}\nc.close()",
+            "8:3: `c` still holds a linear value here",
+        ),
+        // Given a value in a round and not used in it.
+        (
+            "var c = open()\nlet n = c.close()\nfor q in 0..3 {\n  c = open()\n}\nn",
+            "`c` holds a linear value when the next round of this loop begins, but held none when the loop began",
+        ),
+        // A `break` that leaves it otherwise than the normal end.
+        (
+            "var c = open()\nfor q in 0..3 {\n  let d = c.send(q)\n  if q > 1 {\n    let n = d.close()\n    break\n  }\n  c = d\n}\nc.close()",
+            "11:5: `c` holds no value after this `break` but holds one when the loop ends normally: every way out of a loop must leave it the same; give it a new value before the `break`",
+        ),
+        (
+            "var c = open()\nvar m = c.close()\nwhile m < 5 {\n  m = m + 1\n  if m > 3 {\n    c = open()\n    break\n  }\n}\nc.close()",
+            "12:5: `c` holds a value after this `break` but not when the loop ends normally: every way out of a loop must leave it the same; use it before the `break`",
+        ),
+        // With no normal end, the `break`s agree with each other.
+        (
+            "var c = open()\nvar m = 0\nwhile true {\n  m = m + 1\n  if m > 3 { break }\n  let d = c.send(m)\n  if m > 2 {\n    let n = d.close()\n    break\n  }\n  c = d\n}\nc.close()",
+            "14:5: `c` holds no value after this `break` but holds one after the `break` at 10:14",
+        ),
+        // A `return` with a value held, as anywhere.
+        (
+            "var c = open()\nfor q in 0..3 {\n  if q > 1 { return 0 }\n  c = c.send(q)\n}\nc.close()",
+            "`c` (a linear `Link`) is not used when the function returns here",
+        ),
+        // A `let` cannot be given a new value.
+        (
+            "let c = open()\nfor q in 0..3 {\n  let n = c.close()\n}\n0",
+            "`c` is used in a loop, but it is linear and comes from outside it: it would be used once each round; declare it with `var` and give it a new value before the next round",
+        ),
+        // Nested: the inner loop holds the rule too.
+        (
+            "var c = open()\nfor i in 0..3 {\n  for j in 0..2 {\n    let n = c.close()\n  }\n  c = open()\n}\nc.close()",
+            "9:13: `c` is used in this loop but not given a new value before the next round",
+        ),
+        // A closure still cannot capture one.
+        (
+            "var c = open()\nfor q in 0..3 {\n  let d = c.send(q)\n  let f = fn() -> Int { d.close() }\n  c = open()\n  let n = f()\n}\nc.close()",
+            "a closure cannot capture `d`",
+        ),
+    ] {
+        let e = with(body);
+        assert!(e.contains(error), "{body}\n{e}");
+    }
+}
+
 /// No channel carries a linear value: one left in the channel, or one whose
 /// send fails, would be dropped. A task takes one by `spawn` instead.
 #[test]

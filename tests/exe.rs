@@ -344,6 +344,29 @@ fn an_executable_calls_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Building over an executable writes a new file and renames it into place:
+/// rewritten in place, a binary keeps its inode, and macOS, which caches a
+/// binary's code signature by inode, at times killed the new program as it
+/// started. No file is left beside it.
+#[cfg(unix)]
+#[test]
+fn rebuilding_an_executable_replaces_the_file() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = scratch("rebuild");
+    let (exe, _) = build(&dir, "pub fn main() with Stdio { print(\"one\") }\n");
+    let first = std::fs::metadata(&exe).unwrap().ino();
+    let (exe, _) = build(&dir, "pub fn main() with Stdio { print(\"two\") }\n");
+    assert_ne!(std::fs::metadata(&exe).unwrap().ino(), first);
+    assert_eq!(String::from_utf8_lossy(&run(&exe, &[]).stdout), "two\n");
+    let left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".ayu-new"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An executable holds the program to the `[net]` of the `ayu.toml` it was
 /// built with (SPEC §16, "Where the network goes"), which its payload
 /// carries: run where there is no `ayu.toml`, it refuses what the lists do

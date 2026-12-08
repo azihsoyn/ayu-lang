@@ -110,6 +110,32 @@ usage:
 /// without compiling. A runner from before that format gets the module in
 /// the first format, and so does a runner with a compiler when its Wasmtime
 /// or its target is not one this `ayu` compiles for.
+/// Writes an executable as a new file beside `output`, then renames it over
+/// `output`. Rewriting a binary in place keeps its inode, and macOS caches a
+/// binary's code signature by inode: a program rebuilt over the old one was
+/// at times killed as it started, with nothing printed.
+fn write_new_file(output: &Path, bytes: &[u8]) -> Result<()> {
+    let name = output
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "exe".to_string());
+    let new = output.with_file_name(format!(".{name}.{}.ayu-new", std::process::id()));
+    let written = (|| -> Result<()> {
+        std::fs::write(&new, bytes).with_context(|| format!("writing {}", new.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))
+                .with_context(|| format!("making {} executable", output.display()))?;
+        }
+        std::fs::rename(&new, output).with_context(|| format!("writing {}", output.display()))
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    written
+}
+
 fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -> Result<()> {
     use ayu::exe::{self, Kind, Precompiled, RunnerInfo};
     let runner = match runner {
@@ -229,13 +255,7 @@ fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -
             }
         }
     };
-    std::fs::write(output, &packed).with_context(|| format!("writing {}", output.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(output, std::fs::Permissions::from_mode(0o755))
-            .with_context(|| format!("making {} executable", output.display()))?;
-    }
+    write_new_file(output, &packed)?;
     eprintln!(
         "exe: {} runs `main` (its arguments are what `args()` returns); {:.1} MB, {how}",
         output.display(),

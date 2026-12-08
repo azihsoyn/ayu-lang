@@ -7514,7 +7514,7 @@ pub fn main() with Net, Spawn, Stdio {
     | `int`, `float`, `bool`, `string` | the JSON of that type | |
     | `null` | `()` | |
     | `any` | `json.Value`: any JSON | |
-    | `list` | `List[T]`, an array | `items` |
+    | `list` | `Array[T]` or `List[T]`, an array | `items` |
     | `option` | `Option[T]`: `null`, or the value | `of` |
     | `map` | `Map[String, T]`, an object with any keys | `values` |
     | `pii` | `PII[T]`: personal data, as `T` | `of` |

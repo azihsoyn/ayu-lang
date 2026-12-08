@@ -23,8 +23,10 @@
 // an error too.
 //
 // **What is written is the same every time.** The header has no time, no
-// name and no system, so the same data is the same gzip: a file can be
-// compared with the one written before, and a recording of a run replays.
+// name and no system, so the same data is the same gzip, from the same
+// version of Ayu: a file can be compared with the one written before, and a
+// recording of a run replays. (A version that compresses better writes other
+// bytes, which read back to the same data.)
 // There is one way of compressing and no level to choose: about as small as
 // `gzip -3` makes it.
 //

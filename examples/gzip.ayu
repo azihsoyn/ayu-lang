@@ -86,9 +86,9 @@ test "what is written is read back" {
   }
 }
 
-// The same data is the same gzip, on every machine and every day: no time,
-// no name and no system is written. (So these bytes change only when the
-// package's way of compressing does.)
+// The same data is the same gzip, on every machine and every day, from the
+// same version of Ayu: no time, no name and no system is written. (So these
+// bytes change only when the package's way of compressing does.)
 test "the same bytes are always written" {
   assert_eq(base64.encode(gzip.compress(Bytes.new())), "H4sIAAAAAAAA/wMAAAAAAAAAAAA=")
   assert_eq(base64.encode(gzip.compress("hello, gzip\n".to_bytes())), "H4sIAAAAAAAA/8tIzcnJ11FIr8os4AIAhh+CpAwAAAA=")

@@ -6423,10 +6423,15 @@ Err(the gzip ends before its end)
 
 - `gzip.compress(data) -> Bytes` is `data` as gzip: one member, which `decompress`
   and every other reader of gzip reads back to `data`.
-  - **The same data is the same gzip**, on every machine and every day: the header has
-    no time, no name and no system. A file can be compared with the one written before,
-    and a recorded run replays.
-  - **There is no level to choose.** It is about as small as `gzip -3` makes it: 100 MB
+  - **The same data is the same gzip**, on every machine and every day, from the same
+    version of Ayu: the header has no time, no name and no system. A file can be compared
+    with the one written before, and a recorded run replays. A version that compresses
+    better writes other bytes, which read back to the same data: what is promised is the
+    data, not the bytes of its gzip, as Go, .NET and zlib promise it.
+  - **There is no level to choose** (zlib's 1 to 9, Go's `NewWriterLevel`, Python's
+    `compresslevel`): the web's `CompressionStream` has none either. One may be added,
+    as an optional argument that says what matters (size or time) and not a number whose
+    meaning changes with the implementation. It is about as small as `gzip -3` makes it: 100 MB
     of CSV became 26.3 MB in 1.3 s (zlib: 26.3 MB at level 3 in 0.6 s, 23.7 MB at level 6
     in 1.3 s), on an arm64 Mac in a release build. What does not compress is written as
     it is, 5 bytes larger for each 16 KiB.

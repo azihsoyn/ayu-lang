@@ -6,7 +6,7 @@
 //
 //   let pool = db.open(settings.database_url)?
 //   let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
-//   let page: List[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
+//   let page: Array[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
 //   let total: Int = pool.one(t"select count(*) from customers")?
 //   let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
 //
@@ -117,7 +117,12 @@ impl[T: Hole[Part]] Hole[Part] for PII[T] {
   fn hole(self) -> Part = self.expose().hole()
 }
 
-// A list is one parameter, an array: `where id = any(${ids})`.
+// An array is one parameter, an array of the database's: `where id =
+// any(${ids})`. A list is too.
+impl[T: Hole[Part]] Hole[Part] for Array[T] {
+  fn hole(self) -> Part = self.to_list().hole()
+}
+
 impl[T: Hole[Part]] Hole[Part] for List[T] {
   fn hole(self) -> Part = param(Array(self.map(fn(x: T) -> Param {
     match x.hole().kind {
@@ -154,7 +159,7 @@ impl Hole[Part] for Ident {
 // or the conditions of a `where` that are there or not (`t" and "`). Each
 // part keeps its own parameters. No part is no SQL: the caller says what a
 // statement is then.
-pub fn join(parts: List[Sql], *, between: Sql) -> Sql {
+pub fn join(parts: Array[Sql], *, between: Sql) -> Sql {
   var pieces: List[String] = [""].to_list()
   var holes: List[Part] = Nil
   var first = true
@@ -183,23 +188,20 @@ pub fn join(parts: List[Sql], *, between: Sql) -> Sql {
 // `ayu check --db` checks each condition where the list is written out, and
 // refuses an `update` or a `delete` whose `where` is only this with every
 // condition one that may be left out: that is every row.
-pub fn all_of(conditions: List[Sql]) -> Sql = conditions_of(conditions, t" and ", t"true")
+pub fn all_of(conditions: Array[Sql]) -> Sql = conditions_of(conditions, t" and ", t"true")
 
 // The conditions that are there, one of which must hold: `(a) or (b)`. With
 // none there it is `false`.
-pub fn any_of(conditions: List[Sql]) -> Sql = conditions_of(conditions, t" or ", t"false")
+pub fn any_of(conditions: Array[Sql]) -> Sql = conditions_of(conditions, t" or ", t"false")
 
-fn conditions_of(conditions: List[Sql], between: Sql, none: Sql) -> Sql {
-  var there: List[Sql] = Nil
+fn conditions_of(conditions: Array[Sql], between: Sql, none: Sql) -> Sql {
+  var there: Array[Sql] = []
   for c in conditions {
     if c.text() != "" {
-      there = Cons(t"(${c})", there)
+      there = there.push(t"(${c})")
     }
   }
-  match there {
-    Nil => none
-    _ => t"(${join(there.reverse(), between: between)})"
-  }
+  if there.is_empty() { none } else { t"(${join(there, between: between)})" }
 }
 
 // The rows of an `insert`, each made by `row`: `(a, b), (c, d)`. With no
@@ -213,15 +215,9 @@ fn conditions_of(conditions: List[Sql], between: Sql, none: Sql) -> Sql {
 //
 // `ayu check --db` checks the statement with one row: more rows are more of
 // the same.
-pub fn values[R](rows: List[R], row: fn(R) -> Sql) -> Option[Sql] {
-  var made: List[Sql] = Nil
-  for r in rows {
-    made = Cons(row(r), made)
-  }
-  match made {
-    Nil => None
-    _ => Some(join(made.reverse(), between: t", "))
-  }
+pub fn values[R](rows: Array[R], row: fn(R) -> Sql) -> Option[Sql] {
+  let made = rows.map(row)
+  if made.is_empty() { None } else { Some(join(made, between: t", ")) }
 }
 
 // What an `update` sets, of the assignments that are there: `a = $1, b = $2`.
@@ -236,17 +232,9 @@ pub fn values[R](rows: List[R], row: fn(R) -> Sql) -> Option[Sql] {
 //     Some(changes) => pool.run(t"update customers set ${changes} where id = ${id}")
 //     None => Ok(0)
 //   }
-pub fn set(assignments: List[Sql]) -> Option[Sql] {
-  var there: List[Sql] = Nil
-  for a in assignments {
-    if a.text() != "" {
-      there = Cons(a, there)
-    }
-  }
-  match there {
-    Nil => None
-    _ => Some(join(there.reverse(), between: t", "))
-  }
+pub fn set(assignments: Array[Sql]) -> Option[Sql] {
+  let there = assignments.filter(fn(a: Sql) -> Bool { a.text() != "" })
+  if there.is_empty() { None } else { Some(join(there, between: t", ")) }
 }
 
 // `text` as a `like` pattern that matches only itself: its `%`, `_` and
@@ -709,7 +697,7 @@ impl Pool {
   pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.to.query)(q)?)?)
 
   // The rows of `q`.
-  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[List[T], Error] with Db = read_rows((self.to.query)(q)?)
+  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[Array[T], Error] with Db = read_rows((self.to.query)(q)?)
 
   // Runs `q`, and says how many rows it changed.
   pub fn run(self, q: Sql) -> Result[Int, Error] with Db = (self.to.exec)(q)
@@ -740,7 +728,7 @@ impl Tx {
 
   pub fn maybe[T: json.FromJson](self, q: Sql) -> Result[Option[T], Error] with Db = at_most_one(read_rows((self.of.query)(q)?)?)
 
-  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[List[T], Error] with Db = read_rows((self.of.query)(q)?)
+  pub fn rows[T: json.FromJson](self, q: Sql) -> Result[Array[T], Error] with Db = read_rows((self.of.query)(q)?)
 
   pub fn run(self, q: Sql) -> Result[Int, Error] with Db = (self.of.exec)(q)
 }
@@ -749,7 +737,7 @@ impl Tx {
 
 // The driver's rows, a JSON array of objects by column name, as `T`s. It is
 // pure: a test gives it rows as text.
-pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
+pub fn read_rows[T: json.FromJson](text: String) -> Result[Array[T], Error] {
   let rows = match json.parse(text) {
     Ok(json.Array(rows)) => rows
     _ => return Err(Other("", "the driver's rows are not an array"))
@@ -757,7 +745,7 @@ pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
   // A type that is a struct reads the columns by name; any other reads the
   // one column there is.
   let whole = is_struct(json.shape_of(fn(x: T) -> () {}))
-  var out: List[T] = Nil
+  var out: Array[T] = []
   var at = 0
   for row in rows {
     let v = if whole { row } else {
@@ -768,7 +756,7 @@ pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
     }
     let read: Result[T, json.Error] = json.from(v)
     match read {
-      Ok(x) => out = Cons(x, out)
+      Ok(x) => out = out.push(x)
       // (What was found is the row's, and is not said.)
       Err(why) => return Err(Row(json.Error {
         path: json.path_item("row", at) + (if why.path == "" { "" } else { "." + why.path }),
@@ -778,7 +766,7 @@ pub fn read_rows[T: json.FromJson](text: String) -> Result[List[T], Error] {
     }
     at = at + 1
   }
-  Ok(out.reverse())
+  Ok(out)
 }
 
 fn is_struct(shape: json.Shape) -> Bool = match shape {
@@ -788,14 +776,14 @@ fn is_struct(shape: json.Shape) -> Bool = match shape {
   _ => false
 }
 
-fn only[T](rows: List[T]) -> Result[T, Error] = match rows {
-  Cons(row, Nil) => Ok(row)
-  Nil => Err(NoRow)
+fn only[T](rows: Array[T]) -> Result[T, Error] = match rows {
+  [row] => Ok(row)
+  [] => Err(NoRow)
   _ => Err(ManyRows)
 }
 
-fn at_most_one[T](rows: List[T]) -> Result[Option[T], Error] = match rows {
-  Cons(row, Nil) => Ok(Some(row))
-  Nil => Ok(None)
+fn at_most_one[T](rows: Array[T]) -> Result[Option[T], Error] = match rows {
+  [row] => Ok(Some(row))
+  [] => Ok(None)
   _ => Err(ManyRows)
 }

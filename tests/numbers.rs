@@ -793,7 +793,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   let big = match Decimal.parse("1234567890123456789012345678.0123456789") {{ Some(d) => d, None => Decimal.from(0) }}
   let small = match Decimal.parse("-0.0000000001") {{ Some(d) => d, None => Decimal.from(0) }}
   let _ = pool.run(t"insert into ayu_numbers values (1, ${{big.to_string()}}), (2, ${{small.to_string()}}), (3, '12.3')")?
-  let rows: List[Row] = pool.rows(t"select id, amount from ayu_numbers order by id")?
+  let rows: Array[Row] = pool.rows(t"select id, amount from ayu_numbers order by id")?
   for r in rows {{
     let d = match Decimal.parse(r.amount) {{ Some(d) => d, None => Decimal.from(-1) }}
     print("${{r.id}} ${{d}} ${{d.scale()}}")

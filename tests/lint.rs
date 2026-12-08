@@ -228,6 +228,35 @@ fn work_on_what_a_loop_makes_longer() {
     );
 }
 
+/// The same on arrays, which are searched and gone through as lists are;
+/// and a variable that starts again on each turn is not one the loop makes
+/// longer.
+#[test]
+fn work_on_an_array_a_loop_makes_longer() {
+    let src = std::fs::read_to_string("tests/data/perf_lint_grown_arrays.ayu").unwrap();
+    let dir = project("perf-grown-arrays", &src, None);
+    assert_eq!(
+        found(&dir),
+        [
+            (7, 14, "quadratic_loop"),
+            (18, 12, "quadratic_loop"),
+            (30, 24, "quadratic_loop"),
+        ]
+    );
+    let findings = lint::lint(&dir).unwrap();
+    assert!(
+        findings[0]
+            .message
+            .contains("`contains` walks 'fields', which this loop makes longer")
+    );
+    assert!(findings[1].message.contains("`find` walks 'seen'"));
+    assert!(
+        findings[2]
+            .message
+            .contains("`map` goes through all of 'seen'")
+    );
+}
+
 #[test]
 fn performance_rules() {
     let src = std::fs::read_to_string("tests/data/perf_lint.ayu").unwrap();

@@ -595,19 +595,26 @@ impl Cx<'_> {
     /// A variable that is set to something made from itself (`xs = Cons(x,
     /// xs)`, `out = out.push(c)`) grows with the turns of the loop, so going
     /// through all of it on each turn takes quadratic time, whatever the
-    /// loop is over. What is under a `return` runs once, and is left alone.
+    /// loop is over. What is under a `return` runs once, and is left alone;
+    /// and a variable the body also sets to something that is not made from
+    /// itself (`var row = []` in the body, for a loop inside it to fill)
+    /// starts again on each turn, so it does not grow with this loop.
     fn accumulated(&self, f: &TFunc, body: &TExpr, out: &mut Vec<Finding>) {
         let is = |e: &TExpr, i: u32| matches!(e.kind, TExprKind::Local(j) | TExprKind::Move(j) if j == i);
         let mut grown = Vec::new();
+        let mut fresh = Vec::new();
         each(body, &mut |e| {
             if let TExprKind::SetLocal(i, v) = &e.kind {
                 let mut itself = false;
                 each(v, &mut |c| itself |= is(c, *i));
-                if itself && !is(v, *i) && !grown.contains(i) {
+                if !itself {
+                    fresh.push(*i);
+                } else if !is(v, *i) && !grown.contains(i) {
                     grown.push(*i);
                 }
             }
         });
+        grown.retain(|i| !fresh.contains(i));
         if grown.is_empty() {
             return;
         }
@@ -634,12 +641,19 @@ impl Cx<'_> {
                 _ => return,
             };
             let message = match base(&g.name) {
-                "list_find" => format!(
+                "list_find" | "array_find" => format!(
                     "`find` walks '{name}', which this loop makes longer, so the loop takes quadratic time; keep what is looked for in a Map beside it (`seen.get(key)`)"
                 ),
+                "list_contains" | "array_contains" => format!(
+                    "`contains` walks '{name}', which this loop makes longer, so the loop takes quadratic time; keep what is looked for in a Map beside it (`seen.get(key)`)"
+                ),
                 method @ ("list_filter" | "list_map" | "list_reverse" | "list_join"
-                | "list_fold" | "list_to_array" | "list_zip" | "list_enumerate") => {
-                    let method = method.trim_start_matches("list_");
+                | "list_fold" | "list_to_array" | "list_zip" | "list_enumerate"
+                | "array_filter" | "array_map" | "array_reverse" | "array_join"
+                | "array_fold" | "array_to_list" | "array_zip" | "array_enumerate") => {
+                    let method = method
+                        .trim_start_matches("list_")
+                        .trim_start_matches("array_");
                     format!(
                         "`{method}` goes through all of '{name}', which this loop makes longer, so the loop takes quadratic time; do it once after the loop, or keep what is needed in a Map"
                     )

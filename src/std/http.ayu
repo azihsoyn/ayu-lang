@@ -498,6 +498,8 @@ fn asked[T: json.FromJson](query: String) -> Result[T, json.Error] = json.from_t
 // values in theirs.
 fn names_of(query: String) -> Result[Array[(String, Array[String])], json.Error] {
   var names: Array[(String, Array[String])] = []
+  // Where each name is in `names`.
+  var places: Map[String, Int] = Map.new()
   for pair in query.split("&") {
     if pair != "" {
       let (key, written) = match pair.find("=") {
@@ -506,15 +508,18 @@ fn names_of(query: String) -> Result[Array[(String, Array[String])], json.Error]
       }
       let name = decoded(key, true)
       let value = decoded(written, true)
-      if names.find(fn(n: (String, Array[String])) -> Bool { n.0 == name }).is_none() {
-        if names.len() >= max_names() {
-          return json.error("the query has more than ${max_names()} names")
+      match places.get(name) {
+        None => {
+          if names.len() >= max_names() {
+            return json.error("the query has more than ${max_names()} names")
+          }
+          places = places.insert(name, names.len())
+          names = names.push((name, [value]))
         }
-        names = names.push((name, [value]))
-      } else {
-        names = names.map(fn(n: (String, Array[String])) -> (String, Array[String]) {
-          if n.0 == name { (n.0, n.1.push(value)) } else { n }
-        })
+        Some(i) => match names.get(i) {
+          Some(n) => names = names.set(i, (name, n.1.push(value)))
+          None => {}
+        }
       }
     }
   }

@@ -7025,6 +7025,94 @@ pub fn main() with Stdio, Log {
     );
 }
 
+/// Where a `match` or a `?` takes apart what a body expanded in place
+/// returns, the body goes straight to the arm of the variant it returns,
+/// whatever the arms' order and with `_` among them: the same values as a
+/// call's, and nothing held on to.
+#[test]
+fn an_expanded_body_goes_to_the_arm_of_what_it_returns() {
+    let src = r#"
+fn label(n: Int) -> String = "number ${n} of them"
+
+// Memory in either variant.
+fn word(i: Int) -> Result[String, String] {
+  let s = label(i)
+  if i % 3 == 0 { Err(s) } else { Ok(s) }
+}
+
+fn half(i: Int) -> Option[Int] = if i % 2 == 0 { Some(i / 2) } else { None }
+
+// A `match` whose arms are what the function returns.
+fn both(i: Int) -> Result[Int, String] = match half(i) {
+  Some(h) => if h % 5 == 0 { Err("a multiple of ten") } else { Ok(h) }
+  None => digit(i % 12)
+}
+
+fn digit(d: Int) -> Result[Int, String] =
+  if d >= 0 && d <= 9 { Ok(d) } else { Err("not a digit") }
+
+fn through(i: Int) -> Result[Int, String] {
+  let w = word(i)?
+  let b = both(i)?
+  Ok(w.len() + b)
+}
+
+pub fn sums(n: Int) -> Int {
+  var total = 0
+  var i = 0
+  while i < n {
+    // The arms in the variants' order, and not.
+    match word(i) {
+      Ok(_) => total = total + 1
+      Err(e) => total = total + e.len()
+    }
+    match word(i + 1) {
+      Err(_) => total = total + 2
+      Ok(s) => total = total + s.len() * 3
+    }
+    // `_` for a variant, and for all of them.
+    match word(i + 2) {
+      Ok(s) => total = total + s.len() * 5
+      _ => total = total + 7
+    }
+    match word(i) {
+      _ => total = total + 11
+    }
+    match half(i) {
+      None => total = total + 13
+      Some(h) => total = total + h
+    }
+    total = total + match both(i) {
+      Ok(v) => v * 17
+      Err(e) => e.len() * 19
+    }
+    match through(i) {
+      Ok(v) => total = total + v * 23
+      Err(e) => total = total + e.len() * 29
+    }
+    i = i + 1
+  }
+  total
+}
+"#;
+    let run_with = |trace: bool, n: i64| {
+        let typed = ayu::check(src).unwrap();
+        let wasm = ayu::generate_with(
+            &typed,
+            ayu::codegen::Options {
+                trace,
+                ..Default::default()
+            },
+        );
+        let (value, stats) = run(&wasm, "sums", &[n], false).unwrap();
+        (value, stats.memory_pages)
+    };
+    // Trace points keep every call a call.
+    assert_eq!(run_with(false, 1000).0, Some(4_039_313));
+    assert_eq!(run_with(true, 1000).0, Some(4_039_313));
+    assert_eq!(run_with(false, 200).1, run_with(false, 40_000).1);
+}
+
 #[test]
 fn constructors_take_freed_objects_off_their_lists() {
     // Objects of several sizes, built and freed in turn: each constructor

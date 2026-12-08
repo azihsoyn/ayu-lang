@@ -898,6 +898,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         chan_ub,
         ub_at: std::ptr::null(),
         inline_ret: None,
+        arms: None,
         ret_unboxed: false,
         ub: 0,
         adts: &program.adts,
@@ -3317,6 +3318,10 @@ struct Ctx<'a> {
     /// Inside the body of such a function expanded in place: the depth of
     /// the block that takes what it returns.
     inline_ret: Option<u32>,
+    /// There, where a `match` takes what the body returns apart: for each
+    /// tag, the depth of the block that ends where that tag's arm starts
+    /// (see [`Ctx::match_unboxed`]).
+    arms: Option<[u32; ARMS_MAX]>,
     /// The locals a value without its cell is kept in, where one is taken
     /// apart or put in a cell: the tag and a cell (i32), then two fields (i64).
     ub: u32,
@@ -6554,11 +6559,34 @@ impl Ctx<'_> {
     }
 
     fn call(&self, s: &mut InstructionSink<'_>, e: &TExpr, callee: Callee, args: &[TExpr]) {
+        self.call_into(s, e, callee, args, None);
+    }
+
+    /// The slots of the body `e`, a call, is expanded to in place, if it is
+    /// one that returns without a cell.
+    fn expanded(&self, e: &TExpr) -> Option<u32> {
+        match &e.kind {
+            TExprKind::Call(Callee::Func(g), _) if self.unboxed[*g] => {
+                self.inline_slots.get(&(e as *const TExpr)).copied()
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Ctx::call`], and with `arms`, for a body expanded in place: where
+    /// it goes when it returns a variant it names (see [`Ctx::arms`]).
+    fn call_into(
+        &self,
+        s: &mut InstructionSink<'_>,
+        e: &TExpr,
+        callee: Callee,
+        args: &[TExpr],
+        arms: Option<[u32; ARMS_MAX]>,
+    ) {
         // A small function that returns without a cell (see [`inlinable`]):
         // its body, in a block that takes what it returns.
         if let Callee::Func(g) = callee
-            && self.unboxed[g]
-            && let Some(&base) = self.inline_slots.get(&(e as *const TExpr))
+            && let Some(base) = self.expanded(e)
         {
             for a in args {
                 self.expr(s, a);
@@ -6591,6 +6619,7 @@ impl Ctx<'_> {
                 ret: f.ret,
                 ret_unboxed: true,
                 inline_ret: Some(depth),
+                arms,
                 closures: None,
                 called: None,
                 ..*self
@@ -6941,12 +6970,17 @@ impl Ctx<'_> {
             // It does not come back: a `return`, a failure.
             _ if self.vt(e.ty).is_none() => self.expr(s, e),
             _ => {
+                let mut arm = None;
                 match &e.kind {
                     TExprKind::Alloc {
                         tag: Some(tag),
                         fields,
                         ..
                     } => {
+                        arm = self
+                            .arms
+                            .and_then(|arms| arms.get(*tag as usize).copied())
+                            .filter(|depth| *depth != 0);
                         let slots = self.variants(self.ret).iter().map(Vec::len).max();
                         s.i32_const(*tag);
                         for k in 0..slots.unwrap_or(0) {
@@ -6967,13 +7001,25 @@ impl Ctx<'_> {
                         self.unbox(s, self.ret);
                     }
                 }
-                match self.inline_ret {
+                match (self.inline_ret, arm) {
+                    // Expanded in place for a `match`, and this is one of
+                    // its variants: to that arm, which reads the tag and
+                    // the fields where the `match` would have put them.
+                    (Some(_), Some(depth)) => {
+                        self.drop_owners(s);
+                        let slots = self.variants(self.ret).iter().map(Vec::len).max();
+                        for k in (0..slots.unwrap_or(0)).rev() {
+                            s.local_set(self.field_local(k));
+                        }
+                        s.local_set(self.ub);
+                        s.br(self.labels.to(depth));
+                    }
                     // Expanded in place: the block takes it.
-                    Some(depth) => {
+                    (Some(depth), None) => {
                         self.drop_owners(s);
                         s.br(self.labels.to(depth));
                     }
-                    None => {
+                    (None, _) => {
                         self.drop_owners(s);
                         self.trace_point(s, false);
                         s.return_();
@@ -7055,13 +7101,8 @@ impl Ctx<'_> {
         arms: &[TArm],
         body: &dyn Fn(&Ctx<'_>, &mut InstructionSink<'_>, &TExpr),
     ) {
-        self.unboxed_value(s, call);
         let variants = self.variants(call.ty);
         let slots = variants.iter().map(Vec::len).max().unwrap_or(0);
-        for k in (0..slots).rev() {
-            s.local_set(self.field_local(k));
-        }
-        s.local_set(self.ub);
         let release = |s: &mut InstructionSink<'_>, k: usize, ty: Ty| {
             if self.managed(ty) {
                 s.local_get(self.field_local(k));
@@ -7069,17 +7110,73 @@ impl Ctx<'_> {
                 self.drop_value(s, ty);
             }
         };
+        // The arm each tag takes: the first of its variant, or `_`.
+        let arm_of = |tag: usize| {
+            arms.iter().position(|a| match &a.pat {
+                TPat::Ctor { tag: Some(t), .. } => *t as usize == tag,
+                _ => true,
+            })
+        };
+        // A body expanded in place goes from where it returns a variant it
+        // names to that variant's arm, with no tag made and then tested: a
+        // block for each arm, innermost the first, each ending where its
+        // arm starts.
+        let threaded = self.expanded(call).is_some() && variants.len() <= ARMS_MAX;
         s.block(block_type(self.types, e.ty)); // $done
         self.labels.open(1);
+        let done = self.labels.depth.get();
+        if threaded {
+            let TExprKind::Call(callee, args) = &call.kind else {
+                unreachable!("a call expanded in place")
+            };
+            for _ in arms {
+                s.block(BlockType::Empty);
+            }
+            self.labels.open(arms.len() as u32);
+            // Arm `i`'s block is `i` in from the outermost of them.
+            let depth = |i: usize| done + (arms.len() - i) as u32;
+            let mut to = [0; ARMS_MAX];
+            for (tag, depth_of) in to.iter_mut().enumerate().take(variants.len()) {
+                if let Some(i) = arm_of(tag) {
+                    *depth_of = depth(i);
+                }
+            }
+            self.call_into(s, call, *callee, args, Some(to));
+            // What it returns any other way: by its tag.
+            for k in (0..slots).rev() {
+                s.local_set(self.field_local(k));
+            }
+            s.local_set(self.ub);
+            for (tag, depth_of) in to.iter().enumerate().take(variants.len()) {
+                if *depth_of != 0 {
+                    s.local_get(self.ub).i32_const(tag as i32).i32_eq();
+                    s.br_if(self.labels.to(*depth_of));
+                }
+            }
+            s.unreachable();
+        } else {
+            self.unboxed_value(s, call);
+            for k in (0..slots).rev() {
+                s.local_set(self.field_local(k));
+            }
+            s.local_set(self.ub);
+        }
         for arm in arms {
-            s.block(BlockType::Empty); // $next
-            self.labels.open(1);
+            if threaded {
+                s.end();
+                self.labels.close(1);
+            } else {
+                s.block(BlockType::Empty); // $next
+                self.labels.open(1);
+            }
             match &arm.pat {
                 TPat::Ctor {
                     tag: Some(tag),
                     fields,
                 } => {
-                    s.local_get(self.ub).i32_const(*tag).i32_ne().br_if(0);
+                    if !threaded {
+                        s.local_get(self.ub).i32_const(*tag).i32_ne().br_if(0);
+                    }
                     for (k, ty) in variants[*tag as usize].iter().enumerate() {
                         match fields.get(k) {
                             Some((TPat::Bind(l), _)) => {
@@ -7105,9 +7202,11 @@ impl Ctx<'_> {
                 }
             }
             body(self, s, &arm.body);
-            s.br(1);
-            s.end();
-            self.labels.close(1);
+            s.br(self.labels.to(done));
+            if !threaded {
+                s.end();
+                self.labels.close(1);
+            }
         }
         // The type checker proved the match exhaustive.
         s.unreachable();
@@ -8678,6 +8777,9 @@ struct Known {
 /// The most nodes a function compiled again may have: the program grows by
 /// a copy of it for each closure.
 const KNOWN_MAX: usize = 200;
+
+/// The most variants a type has for [`Ctx::arms`] to name an arm for each.
+const ARMS_MAX: usize = 4;
 
 impl Known {
     fn find(

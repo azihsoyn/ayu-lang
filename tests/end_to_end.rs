@@ -7113,6 +7113,94 @@ pub fn sums(n: Int) -> Int {
     assert_eq!(run_with(false, 200).1, run_with(false, 40_000).1);
 }
 
+/// An `Int` added to a string is written straight after it when the string
+/// has the room: the same text as its string added, for every sign and
+/// length, and a string something else holds is not written to.
+#[test]
+fn an_int_is_written_straight_after_a_string() {
+    let src = r#"
+fn side(n: Int) -> Int with Stdio {
+  print(n)
+  n
+}
+
+pub fn main() with Stdio {
+  // Short and long, with and without room, and every sign.
+  var line = ""
+  let least = -9223372036854775807 - 1
+  let numbers = [0, 7, -7, 10, 99, 100, -100, 123456789, 9223372036854775807, least]
+  for n in numbers {
+    line = line + "<${n}>"
+  }
+  print(line)
+  // A string something else holds stays as it was.
+  let kept = line
+  line = line + 42.to_string()
+  print(kept.len())
+  print(line.len())
+  // A text of the program is not written to.
+  var fixed = "n="
+  var round = 0
+  while round < 3 {
+    let made = fixed + round.to_string()
+    print(made)
+    round = round + 1
+  }
+  print(fixed)
+  // Long enough to grow many times over.
+  var long = ""
+  var i = 0
+  while i < 3000 {
+    long = long + i.to_string() + "," + (-i).to_string() + ";"
+    i = i + 1
+  }
+  print(long.len())
+  print(long.substring(long.len() - 22, long.len()))
+  // What is written out is evaluated after what it is added to.
+  var order = "a"
+  order = order + side(1).to_string() + side(2).to_string() + "${side(3)}"
+  print(order)
+}
+"#;
+    let expected = [
+        "<0><7><-7><10><99><100><-100><123456789><9223372036854775807><-9223372036854775808>",
+        "83",
+        "85",
+        "n=0",
+        "n=1",
+        "n=2",
+        "n=",
+        "30779",
+        "2998,-2998;2999,-2999;",
+        "1",
+        "2",
+        "3",
+        "a123",
+    ];
+    assert_eq!(lines(src), expected);
+    // Nothing is left behind, with room or without.
+    let grows = r#"
+pub fn build(rounds: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < rounds {
+    var line = ""
+    var i = 0
+    while i < 50 {
+      line = line + "w${i * round - 1000},"
+      i = i + 1
+    }
+    total = total + line.len()
+    round = round + 1
+  }
+  total
+}
+"#;
+    let wasm = wasm_no_trace(grows);
+    let pages = |n: i64| run(&wasm, "build", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(20), pages(20_000));
+}
+
 #[test]
 fn constructors_take_freed_objects_off_their_lists() {
     // Objects of several sizes, built and freed in turn: each constructor

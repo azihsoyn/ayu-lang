@@ -160,7 +160,7 @@ const ARR_MAX: i64 = 1 << 28;
 /// String layout: `[0] len (bytes) | [4..] UTF-8 bytes`.
 const STR_LEN: u32 = 0;
 const STR_BYTES: u32 = 4;
-const STR_HELPERS: [&str; 14] = [
+const STR_HELPERS: [&str; 15] = [
     "ayu.str_concat",
     "ayu.str_eq",
     "ayu.int_to_str",
@@ -175,6 +175,7 @@ const STR_HELPERS: [&str; 14] = [
     "ayu.char_to_str",
     "ayu.str_compare",
     "ayu.str_compare_borrowed",
+    "ayu.str_append_int",
 ];
 const STR_CONCAT: u32 = 0;
 /// The length from which a string that is appended to gets room to grow
@@ -183,6 +184,7 @@ const STR_CONCAT: u32 = 0;
 const STR_GROWS: i32 = 32;
 const STR_EQ: u32 = 1;
 const INT_TO_STR: u32 = 2;
+const STR_APPEND_INT: u32 = 14;
 
 /// The helper index of a [`StrOp`], after the first three helpers.
 fn str_op_index(op: StrOp) -> u32 {
@@ -1244,6 +1246,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             add_type(&mut types, &[Types::CHAR], Types::STRING),
             add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
             add_type(&mut types, &[Types::STRING, Types::STRING], Types::INT),
+            // append_int
+            add_type(&mut types, &[Types::STRING, Types::INT], Types::STRING),
         ];
         let drop_str = rc.as_ref().map(|r| r.drop_index(Types::STRING));
         let slice = str_base + str_op_index(StrOp::Slice);
@@ -1262,6 +1266,12 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             char_to_str_function(alloc_index),
             str_compare_function(drop_str),
             str_compare_function(None),
+            str_append_int_function(
+                str_base + STR_CONCAT,
+                str_base + INT_TO_STR,
+                rc.is_some(),
+                threaded,
+            ),
         ];
         for (ty, body) in tys.into_iter().zip(bodies.iter()) {
             functions.function(ty);
@@ -5264,6 +5274,10 @@ impl Ctx<'_> {
                 self.labels.close(1);
                 s.end();
             }
+            TExprKind::Binary(BinOp::Add, l, r) if l.ty == Types::STRING => {
+                self.expr(s, l);
+                self.append(s, r);
+            }
             TExprKind::Binary(op, l, r) if l.ty == Types::STRING => {
                 self.expr(s, l);
                 self.expr(s, r);
@@ -6550,6 +6564,18 @@ impl Ctx<'_> {
             TExprKind::Binary(BinOp::Add, l, r) if l.ty == Types::STRING => {
                 self.append_parts(s, l);
                 self.append_parts(s, r);
+            }
+            _ => self.append(s, e),
+        }
+    }
+
+    /// Adds `e` to the string on the stack. An `Int` written out goes
+    /// straight after it (see [`str_append_int_function`]).
+    fn append(&self, s: &mut InstructionSink<'_>, e: &TExpr) {
+        match &e.kind {
+            TExprKind::ToStr(x) if x.ty == Types::INT && self.why.is_none() => {
+                self.expr(s, x);
+                s.call(self.str_base + STR_APPEND_INT);
             }
             _ => {
                 self.expr(s, e);
@@ -8406,6 +8432,106 @@ fn int_to_str_function(alloc: u32) -> Function {
     s.i64_const(0).i64_ne().br_if(0);
     s.end();
     s.local_get(result).end();
+    f
+}
+
+/// `ayu.str_append_int(a, n) -> string`: `a` and then `n` written out, as
+/// `a + n.to_string()` gives. It owns `a`.
+///
+/// When `a` has no other owner and its memory has room for the digits, they
+/// are written after it and `a` is the result, as [`str_concat_function`]
+/// does with a string, with no string made for the digits on the way.
+/// Otherwise it is those two calls.
+fn str_append_int_function(concat: u32, to_str: u32, counted: bool, atomic: bool) -> Function {
+    let ([a, n], mut l) = Locals::params();
+    let magnitude = l.i64(); // unsigned
+    let rest = l.i64(); // a copy, for counting digits
+    let len = l.i32();
+    let negative = l.i32();
+    let len_a = l.i32();
+    let pos = l.i32(); // the write position
+    let mut f = l.function();
+    let mut s = f.instructions();
+    if counted {
+        s.block(BlockType::Empty); // $slow
+        s.local_get(a).i32_const(HEADER as i32).i32_sub();
+        if atomic {
+            s.i32_atomic_load(mem(HDR_RC, 2));
+        } else {
+            s.i32_load(mem(HDR_RC, 2));
+        }
+        s.i32_const(1).i32_ne().br_if(0);
+        // As `int_to_str` counts: the magnitude (unsigned, so `MIN`
+        // works), and its digits and the sign.
+        s.local_get(n).i64_const(0).i64_lt_s().local_set(negative);
+        s.i64_const(0)
+            .local_get(n)
+            .i64_sub()
+            .local_get(n)
+            .local_get(negative)
+            .select()
+            .local_tee(magnitude)
+            .local_set(rest);
+        s.local_get(negative).i32_const(1).i32_add().local_set(len);
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(rest).i64_const(10).i64_lt_u().br_if(1);
+        s.local_get(rest).i64_const(10).i64_div_u().local_set(rest);
+        s.local_get(len).i32_const(1).i32_add().local_set(len);
+        s.br(0).end().end();
+        s.local_get(a).i32_load(mem(STR_LEN, 2)).local_set(len_a);
+        // Room for them?
+        s.local_get(a)
+            .i32_const(HEADER as i32)
+            .i32_sub()
+            .i32_load(mem(HDR_SIZE, 2))
+            .local_get(len_a)
+            .local_get(len)
+            .i32_add()
+            .i32_const(STR_BYTES as i32)
+            .i32_add()
+            .i32_lt_u()
+            .br_if(0);
+        s.local_get(negative).if_(BlockType::Empty);
+        s.local_get(a)
+            .local_get(len_a)
+            .i32_add()
+            .i32_const(b'-' as i32)
+            .i32_store8(mem(STR_BYTES, 0));
+        s.end();
+        s.local_get(a)
+            .local_get(len_a)
+            .local_get(len)
+            .i32_add()
+            .i32_store(mem(STR_LEN, 2));
+        // Digits from the last one backwards.
+        s.local_get(a)
+            .local_get(len_a)
+            .i32_add()
+            .local_get(len)
+            .i32_add()
+            .i32_const(STR_BYTES as i32 - 1)
+            .i32_add()
+            .local_set(pos);
+        s.loop_(BlockType::Empty);
+        s.local_get(pos)
+            .local_get(magnitude)
+            .i64_const(10)
+            .i64_rem_u()
+            .i32_wrap_i64()
+            .i32_const(b'0' as i32)
+            .i32_add()
+            .i32_store8(mem(0, 0));
+        s.local_get(pos).i32_const(1).i32_sub().local_set(pos);
+        s.local_get(magnitude)
+            .i64_const(10)
+            .i64_div_u()
+            .local_tee(magnitude);
+        s.i64_const(0).i64_ne().br_if(0);
+        s.end();
+        s.local_get(a).return_();
+        s.end();
+    }
+    s.local_get(a).local_get(n).call(to_str).call(concat).end();
     f
 }
 

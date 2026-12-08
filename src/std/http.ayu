@@ -1937,7 +1937,8 @@ impl Client {
   // It is more than 0: there is no "no limit", so a program that takes
   // anything writes a large number. The client's timeout covers the whole
   // call, the fold included. It does not ask for gzip (`send` does): what
-  // is folded is the body as it came.
+  // is folded is the body as it came, even one a server sent in gzip
+  // unasked (its `Content-Encoding` says so).
   pub fn send_fold[S, e](self, req: Request, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(Response, S), ClientError] with Net, e
     requires limit > 0
   {

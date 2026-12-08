@@ -7969,7 +7969,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
     checksum) is `Protocol`, never bytes that are not the body.
   - A request that says `Accept-Encoding` gets the body as it came, for the program to
     read: `identity` asks for none. `send_fold`, `get_fold` and `get_range` do not ask
-    for gzip: what they fold or cut is the body as sent.
+    for gzip: what they fold or cut is the body as sent, even one a server sent in
+    gzip unasked (its `Content-Encoding` says so).
 - **What is read, strictly** (`Protocol`, unless it says `TooLarge`): what is not read
   one way is refused, so that the client and a proxy before it cannot take one response
   for two.

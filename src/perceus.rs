@@ -111,6 +111,7 @@ pub fn optimize(prog: &mut TProgram) {
                 locals.push(ty);
                 first + locals.len() as u32 - 1
             };
+            keep_before_exits(&mut f.body, &mut new_local);
             defer_reads(&mut f.body, &mut new_local);
             if !f.borrowed.is_empty() {
                 f.borrowed.resize(f.params.len() + f.locals.len(), false);
@@ -637,6 +638,116 @@ fn hoist(
     *e = TExpr {
         ty: call.ty,
         kind: TExprKind::Block(stmts, Some(Box::new(call))),
+        span,
+    };
+}
+
+/// Keeps what an expression has made in variables when a later part of it
+/// may leave the function or the loop: in `Pair(f()?, g()?)` or `x + g()?`,
+/// `g()?` can return while the first operand is on Wasm's stack, where
+/// nothing would drop it. So the operands up to the last one that may leave
+/// are first stored in new variables, in order, which the function drops
+/// when it returns, as it does any other; the expression then reads them,
+/// after every way out.
+fn keep_before_exits(e: &mut TExpr, new_local: &mut dyn FnMut(crate::types::Ty) -> u32) {
+    for_each_child(e, &mut |c| keep_before_exits(c, new_local));
+    // The operands, in the order they run.
+    let mut operands: Vec<&mut TExpr> = match &mut e.kind {
+        TExprKind::Call(_, xs) | TExprKind::StrOp(_, xs) | TExprKind::Num(_, xs) => {
+            xs.iter_mut().collect()
+        }
+        TExprKind::Spawn { args, .. } => args.iter_mut().collect(),
+        TExprKind::ArrayOp(_, xs, _) => xs.iter_mut().collect(),
+        TExprKind::Alloc { fields, .. } => fields.iter_mut().collect(),
+        TExprKind::List { items, stack, .. } => {
+            if stack.is_some() {
+                items.iter_mut().collect()
+            } else {
+                items.iter_mut().rev().collect()
+            }
+        }
+        // The right side of `&&` and `||` runs only sometimes, and the
+        // left is a `Bool`.
+        TExprKind::Binary(crate::ast::BinOp::And | crate::ast::BinOp::Or, ..) => return,
+        TExprKind::Binary(_, a, b) => vec![&mut **a, &mut **b],
+        TExprKind::CallClosure { callee, args, .. } => std::iter::once(&mut **callee)
+            .chain(args.iter_mut())
+            .collect(),
+        TExprKind::Send { chan, value, .. } => vec![&mut **chan, &mut **value],
+        _ => return,
+    };
+    let leaves = |x: &TExpr| {
+        let mut found = false;
+        each(x, &mut |e| {
+            found |= matches!(
+                e.kind,
+                TExprKind::Return(_) | TExprKind::Break | TExprKind::Continue
+            );
+        });
+        found
+    };
+    let Some(last) = operands.iter().rposition(|x| leaves(x)) else {
+        return;
+    };
+    let until = last + 1;
+    // A constant stays where it is, and so does a variable that nothing
+    // after it assigns: reading either later gives the same value.
+    let stays: Vec<bool> = (0..until)
+        .map(|k| match operands[k].kind {
+            TExprKind::Int(_)
+            | TExprKind::Float(_)
+            | TExprKind::Char(_)
+            | TExprKind::Bool(_)
+            | TExprKind::Unit
+            | TExprKind::Str(_) => true,
+            TExprKind::Local(x) => !operands[k + 1..].iter().any(|b| {
+                let mut found = false;
+                each(b, &mut |e| {
+                    if let TExprKind::SetLocal(i, _) = e.kind {
+                        found |= i == x;
+                    }
+                });
+                found
+            }),
+            _ => false,
+        })
+        .collect();
+    if stays.iter().all(|s| *s) {
+        return;
+    }
+    let span = e.span;
+    let mut stmts = Vec::new();
+    for (k, a) in operands.iter_mut().take(until).enumerate() {
+        if stays[k] {
+            continue;
+        }
+        let ty = a.ty;
+        let t = new_local(ty);
+        let value = std::mem::replace(
+            &mut **a,
+            TExpr {
+                kind: TExprKind::Local(t),
+                ty,
+                span,
+            },
+        );
+        stmts.push(TExpr {
+            kind: TExprKind::SetLocal(t, Box::new(value)),
+            ty: Types::UNIT,
+            span,
+        });
+    }
+    let node = std::mem::replace(
+        e,
+        TExpr {
+            kind: TExprKind::Unit,
+            ty: Types::UNIT,
+            span,
+        },
+    );
+    *e = TExpr {
+        ty: node.ty,
+        kind: TExprKind::Block(stmts, Some(Box::new(node))),
         span,
     };
 }

@@ -9816,6 +9816,86 @@ pub fn chain(n: Int) -> Int {
     assert_linear(&wasm(src), "chain", 4_000);
 }
 
+/// A `?`, a `return` or a `break` in the middle of an expression drops what
+/// the expression had made before it: nothing is left on Wasm's stack.
+#[test]
+fn leaving_in_the_middle_of_an_expression_frees_what_it_made() {
+    let src = r#"
+fn half(n: Int) -> Result[String, String] = if n % 2 == 0 { Ok("h${n / 2}") } else { Err("odd ${n}") }
+
+fn first(a: String, b: String) -> String = a
+
+fn tuple(a: Int, b: Int) -> Result[(String, String), String] = Ok((half(a)?, half(b)?))
+fn list(a: Int, b: Int) -> Result[List[String], String] = Ok(Cons(half(a)?, Cons(half(b)?, Nil)))
+fn array(a: Int, b: Int) -> Result[Array[String], String] = Ok([half(a)?, half(b)?, half(a)?])
+fn joined(a: Int, b: Int) -> Result[String, String] = Ok(half(a)? + half(b)?)
+fn template(a: Int, b: Int) -> Result[String, String] = Ok("${half(a)?}-${half(b)?}")
+fn same(a: Int, b: Int) -> Result[Bool, String] = Ok(half(a)? == half(b)?)
+fn called(a: Int, b: Int) -> Result[String, String] = Ok(first(half(a)?, half(b)?))
+fn method(a: Int, b: Int) -> Result[Bool, String] = Ok(half(a)?.starts_with(half(b)?))
+fn pushed(a: Int, b: Int) -> Result[Array[String], String] = Ok(["x${a}"].push(half(b)?))
+
+fn variable(a: Int, b: Int) -> Result[String, String] {
+  let x = "p${a}"
+  Ok(x + half(b)?)
+}
+
+fn returned(a: Int, b: Int) -> String {
+  let x = "p${a}"
+  x + (if b % 2 == 1 { return "odd" } else { "even" })
+}
+
+fn broken(a: Int, b: Int) -> Int {
+  var n = 0
+  var i = 0
+  while i < 3 {
+    let s = "p${a}${i}" + (if b % 2 == 1 { break } else { "even" })
+    n = n + s.len()
+    i = i + 1
+  }
+  n
+}
+
+fn all(a: Int, b: Int) -> Int {
+  var n = 0
+  n = n + match tuple(a, b) { Ok((x, y)) => x.len() + y.len(), Err(e) => e.len() }
+  n = n + match list(a, b) { Ok(xs) => xs.len(), Err(e) => e.len() }
+  n = n + match array(a, b) { Ok(xs) => xs.len(), Err(e) => e.len() }
+  n = n + match joined(a, b) { Ok(s) => s.len(), Err(e) => e.len() }
+  n = n + match template(a, b) { Ok(s) => s.len(), Err(e) => e.len() }
+  n = n + match same(a, b) { Ok(y) => if y { 1 } else { 2 }, Err(e) => e.len() }
+  n = n + match called(a, b) { Ok(s) => s.len(), Err(e) => e.len() }
+  n = n + match method(a, b) { Ok(y) => if y { 1 } else { 2 }, Err(e) => e.len() }
+  n = n + match pushed(a, b) { Ok(xs) => xs.len(), Err(e) => e.len() }
+  n = n + match variable(a, b) { Ok(s) => s.len(), Err(e) => e.len() }
+  n + returned(a, b).len() + broken(a, b)
+}
+
+// The second operand leaves (`b` odd), or nothing does.
+pub fn churn(times: Int, b: Int) -> Int {
+  var i = 0
+  var n = 0
+  while i < times {
+    n = (n + all(2, b)) % 1000
+    i = i + 1
+  }
+  n
+}
+
+pub fn main() with Stdio {
+  print("${all(2, 4)} ${all(2, 5)} ${tuple(2, 5)} ${joined(2, 4)} ${template(2, 5)} ${returned(1, 3)} ${returned(1, 2)} ${broken(1, 3)} ${broken(1, 2)}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        ["57 53 Err(odd 5) Ok(h1h2) Err(odd 5) odd p1even 0 21"]
+    );
+    let wasm = wasm(src);
+    let pages = |n: i64, b: i64| run(&wasm, "churn", &[n, b], false).unwrap().1.memory_pages;
+    assert_eq!(pages(10, 5), pages(50_000, 5));
+    assert_eq!(pages(10, 4), pages(50_000, 4));
+}
+
 /// `[1, 2, 3]` is an `Array`: built in one allocation, its elements in the
 /// order written; a `List` is asked for by name, and a literal does not
 /// become one where one is expected.

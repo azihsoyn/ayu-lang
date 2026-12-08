@@ -63,8 +63,10 @@ language. Every missing piece is a reason to go back to Go.
 | Cryptography: authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |
 | base64 (`std/base64`) and hex (`hash.hex`, `hash.from_hex`) (§13.6) | done (#278, #282) |
 | UUID | todo: it needs secure random bytes |
+| gzip: a response compressed, and a large export or import read and written compressed, a piece at a time | todo |
+| Regular expressions that take time in proportion to the text, whatever the pattern (as Go's and Rust's do): one that a user's input can make take minutes is not offered | todo |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
-| Database migrations | todo |
+| Database migrations | todo, as a tool under [x/](x) and not a standard package: there are many ways to migrate (files of SQL run in order, a schema compared with the database, at start or as a step of its own), and the standard library does not choose one |
 | From #242: `List.contains`, writing to stderr (`eprint`), `with` in a lambda's header, generic functions as values, the builtins' names in SPEC §6.2 | done |
 | The other gaps found in #242 (`http.Error` deriving `Eq`; base64 is above) | done |
 | A database driver as a value (`db.pool_with`), so that a package can give one; the host's Postgres is the built-in one (§13.6) | done (#316): the interface. todo: a driver written in Ayu, which needs to connect out (`[net]`, #314) |
@@ -102,6 +104,24 @@ language. Every missing piece is a reason to go back to Go.
 | A package index, or a documented way to find packages (`ayu get` works from git today) | todo |
 | Writing: why the two places above matter, with the demo from stage 1 | todo |
 | At least one real service of our own running on Ayu, and a write-up of what it took | todo |
+
+**What the standard library leaves to packages.** A standard package is one whose shape
+is settled and whose contents do not follow the world outside: a format, a protocol, a
+type. What has many right ways, or changes when someone else changes, is a package of its
+own or a tool under [x/](x):
+
+- **Database migrations**: many ways, as the table above says.
+- **Clients of one service** (a payment provider, a chat, a mail sender): they follow
+  that service's changes. A database driver is the same (§13.6, "Drivers").
+- **Object storage** (S3 and the like) and **job queues**: each is a service with its own
+  protocol and guarantees, built on what the standard library has (the HTTP client's
+  bodies in pieces, `std/hash` for signing, `std/db`).
+- **The table of the world's currencies** (ISO 4217, which is amended several times a
+  year): an amount that cannot be added to one of another currency is a type a program
+  writes with `Decimal`, for the currencies it has.
+
+Not decided: limiting how often one caller may ask. Within one process it is a small
+thing beside the server's own limits; across several it needs a store they share.
 
 ## Stage 4: companies depend on it
 

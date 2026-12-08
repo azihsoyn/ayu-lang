@@ -2987,6 +2987,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     a string of their own. An `Int` written out (`${n}`, `n.to_string()`) is a part
     like the others, and its digits are written straight after `s` when `s` has the
     room, with no string made for them.
+    A text shorter than 32 bytes is copied by the module's own code, 8 bytes at a
+    time, in `+` and in `substring`: `memory.copy` is a call into the engine, which
+    costs more than so few bytes.
   - **A `Result` or an `Option` is returned without its cell.** A function that returns
     one returns its tag and its fields (an `Err`'s provenance too, §5) as Wasm values,
     so `Ok(x)` at the end of a function allocates nothing, and what another such

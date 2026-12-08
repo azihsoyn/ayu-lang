@@ -7018,6 +7018,79 @@ pub fn main() with Net, Spawn, Stdio {
 
     The names are split as Go's are; that they are on from the start is Node's, nginx's
     and Cowboy's choice, since Go's servers without limits are a known trap.
+  - **A body too large to hold is read in pieces, by the routes that say so.**
+    `http.server().run_streaming(app, streams, stream)` serves as `run(app)` does,
+    but for the requests that match one of `streams` (patterns as `req.route` takes
+    them): those are given to `stream` with their head read and their body not, as
+    an `http.Incoming`. Every other request is read whole before `app`, within 1 MiB,
+    and `app` stays a pure function of a request.
+
+    ```ayu
+    import "std/http"
+
+    fn app(req: http.Request) -> http.Response = http.text(200, "hello\n")
+
+    fn count(n: Int, piece: Bytes) -> Step[Int] = Continue(n + piece.len())
+
+    fn upload(req: http.Request, body: http.Incoming) -> http.Response with Net {
+      if req.header("Authorization").is_none() {
+        return body.refuse(http.text(401, "no\n"))
+      }
+      match body.fold(0, count, limit: 500000000, within_ms: 120000) {
+        Ok(bytes) => http.text(200, "took ${bytes} bytes for ${req.route(["PUT /files/:name"]).param("name")}\n")
+        Err(why) => why.response()
+      }
+    }
+
+    pub fn main() with Net, Spawn {
+      let _ = http.server().run_streaming(app, ["PUT /files/:name"], upload)
+    }
+    ```
+
+    - **Which requests are read so is known from the head**, by method and path,
+      before any handler runs, as axum decides it by the handler's type; Go gives
+      every handler a stream, and the limit is what a handler forgot to set.
+      *(later)* The routes on the server itself (`.post_streaming(path, f)`), when a
+      struct can hold a handler, and `ayu endpoints` showing which routes stream.
+    - **`Incoming` is linear** (§4): a handler ends it exactly once, by
+      `body.fold(init, f, limit: n, within_ms: ms)` or by `body.refuse(response)`. A
+      handler that does neither (a body left on the connection), or reads it twice
+      (the second finds nothing), does not compile:
+
+      ```ayu error is not used when the function ends
+      import "std/http"
+
+      fn upload(req: http.Request, body: http.Incoming) -> http.Response with Net = http.text(200, "ok\n")
+      ```
+
+      Nor can it be read after the response in place of the next request: a task
+      the handler spawns is finished before the handler returns (§8), and the
+      connection is closed with the response, so a body handed to another task
+      through a channel fails there as a closed connection does.
+    - **`fold`** gives `f` the state and each piece as it comes, as `fold_chunks` does
+      for a file (§6.1); a piece may end anywhere. `limit` is the most bytes the body
+      may be and `within_ms` the time all of it may take, a deadline for the whole
+      body and not for each read; both are said at each fold and are more than 0,
+      and there is no "none". It gives `Err(BodyTooLarge)` (before anything is read,
+      when the length is said), `Err(BodyTooSlow)`, or `Err(BodyBroken(why))` for a
+      connection that ended first and for chunks that are not written as RFC 9112
+      writes them; `why.response()` is the 413, 408 or 400 that says so.
+    - **`Expect: 100-continue`**: one who asks before sending is told to send when
+      the handler calls `fold`, and not when it refuses, so a 401 costs none of the
+      body. Without it, a refused body is not read: the response is sent, what
+      still comes is read for a second and 256 KiB at most (so that the response
+      is not lost to a reset), and the connection is closed.
+    - **A body in chunks** (`Transfer-Encoding: chunked`) is read on these routes,
+      and only there. What readers take differently is refused: a length and a
+      coding together (400), a coding that is not `chunked` alone (501), and a
+      chunk's size that is not hex digits alone, so an extension, a space or a sign
+      (400). Trailers are read and not kept.
+    - **The connection is closed after the response**, whatever was read: how much
+      of the body was read is the handler's to know. *(later)* It goes on when the
+      body was read to its end.
+    - It is `with Net`, since it reads a connection; `http.incoming_of(bytes)` is a
+      body made of bytes, for a handler's test.
+    - *(later)* A response sent in pieces (§16).
   - **A connection carries its requests one after another** (keep-alive), so that one
     who asks often does not connect each time. It is closed after a response:
 
@@ -7097,10 +7170,10 @@ pub fn main() with Net, Spawn, Stdio {
   | a `Content-Length` that is not digits, or more than one `Content-Length` | 400 |
   | a control character in the head: a line break that is not CR LF, a NUL | 400 |
   | HTTP/1.1 without a `Host`, or with more than one | 400 |
-  | a body of more than 1 MiB | 413 |
+  | a body of more than 1 MiB, on a route that does not read it in pieces | 413 |
   | a head or a body that takes longer than the server's limit | 408 |
   | a connection more than the server may have at one time | 503 |
-  | a `Transfer-Encoding` (a body in chunks) | 411 |
+  | a `Transfer-Encoding` (a body in chunks), on a route that does not read it in pieces | 411 |
 
   The rows that are about how a request is cut out of the connection's bytes are there
   against **request smuggling**: where a proxy and the server behind it take one stream
@@ -7889,22 +7962,19 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   used once (a bound).
 - **Typestate**, with phantom type parameters and linear types (`Conn[Open]`,
   `Conn[Closed]`): no new syntax.
-- **Data in pieces** *(planned)* for the server's HTTP bodies. Files are built (§6.1,
+- **Data in pieces** *(planned)* for the server's responses. Files are built (§6.1,
   "Files in pieces": `fold_chunks`, `fold_range`, `write_chunks`, `file_size` and
   `read_range`, with their recording in §12.8 and `[record] max_blob` in §12.5), and so
-  is the client's half of HTTP (§13.6, "Bodies in pieces": `send_fold`, `get_fold`,
-  `send_unfold` and `get_range`); the server's bodies of hundreds of megabytes get the
-  same shapes, so that nothing is held whole:
-  - **The server, the same shapes.** A handler folds over the request body
-    (`req.fold_body(limit:, init, f)`), with a limit the route gives instead of today's 1
-    MiB for every body; a response can be an unfold (`Response.stream(state, next)`),
-    sent with chunked transfer encoding by std/http. Not decided: whether the server
-    still reads a small body before the handler asks (so that `req.body` stays a
-    field), or a route says that it folds.
+  are the client's half of HTTP (§13.6, "Bodies in pieces": `send_fold`, `get_fold`,
+  `send_unfold` and `get_range`) and the server's request bodies (§13.6,
+  `run_streaming` and `http.Incoming`: a route says that it folds); what is left:
+  - **The server's responses, the same shape.** A response can be an unfold
+    (`Response.stream(state, next)`), sent with chunked transfer encoding by std/http.
   - **Capabilities and limits**: bodies under the `Net` call they belong to; files under
     `[fs]` too when it exists.
-  - **Record and replay**: a request's body kept beside the recording in pieces as the
-    client's are (§12.8), under the same `max_blob`.
+  - **Record and replay**: a server's request body read in pieces kept beside the
+    recording as the client's are (§12.8), under the same `max_blob`; today its reads
+    are recorded as a connection's are.
   - *(later)* **One version across ranges.** A resource that changes between two
     `get_range` calls gives pieces of two versions. `read_range` refuses that for a
     file by its `FileVersion` (§6.1); the HTTP form is `If-Range` with the resource's

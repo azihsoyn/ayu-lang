@@ -247,15 +247,109 @@ fn get_and_post_send_the_request_and_read_the_response() {
     assert_eq!(
         got[0],
         format!(
-            "GET /hello HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: ayu\r\nX-Name: ayu\r\nConnection: close\r\n\r\n"
+            "GET /hello HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: ayu\r\nX-Name: ayu\r\nAccept-Encoding: gzip\r\nConnection: close\r\n\r\n"
         )
     );
     assert_eq!(
         got[1],
         format!(
-            "POST /echo?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: ayu\r\nContent-Length: 6\r\nConnection: close\r\n\r\na body"
+            "POST /echo?x=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUser-Agent: ayu\r\nAccept-Encoding: gzip\r\nContent-Length: 6\r\nConnection: close\r\n\r\na body"
         )
     );
+}
+
+/// Bytes written in hex.
+fn hex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// A response whose body is `body` in gzip, as it says.
+fn gzipped(body: &[u8]) -> Answer {
+    let mut out = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    Some(out)
+}
+
+/// A body in gzip is asked for and read for the program, within `max_body`
+/// as it is read; one the program asked for itself comes as it is, and one
+/// that is not the gzip it says is an error, never other bytes.
+#[test]
+fn a_body_in_gzip_is_read_for_the_program() {
+    // "fish in a river\n", and 100000 zeros, in gzip.
+    let fish = hex("1f8b08000000000002ff4bcb2cce50c8cc53485428ca2c4b2de202009c830ef210000000");
+    let zeros = hex(&format!(
+        "1f8b08000000000002ffedc13101000000c2a0f54f6d0d0fa0{}8057037d9511d4a0860100",
+        "0".repeat(192)
+    ));
+    let mut changed = fish.clone();
+    let at = changed.len() - 8;
+    changed[at] ^= 1;
+    let cut = fish[..fish.len() - 10].to_vec();
+    let server = Server::new(move |req| match path_of(req) {
+        "/fish" => gzipped(&fish),
+        "/zeros" => gzipped(&zeros),
+        "/changed" => gzipped(&changed),
+        "/cut" => gzipped(&cut),
+        _ => reply("200 OK", &[], "as it is"),
+    });
+    let src = format!(
+        "import \"std/http\"\n\
+         fn shown(r: Result[http.Response, http.ClientError]) -> String = match r {{\n  \
+           Ok(res) => \"${{res.status}} ${{res.header(\"Content-Encoding\")}} ${{res.header(\"Content-Length\")}} ${{res.body.len()}} ${{res.text().unwrap_or(\"<bytes>\")}}\"\n  \
+           Err(e) => \"error: ${{e}}\"\n}}\n\
+         pub fn main() with Net, Stdio {{\n  \
+           let c = http.client()\n  \
+           print(shown(c.get(\"{fish}\")))\n  \
+           print(shown(c.send(http.request(\"GET\", \"{fish}\").with_header(\"Accept-Encoding\", \"gzip\"))))\n  \
+           print(shown(c.max_body(1000).get(\"{zeros}\")))\n  \
+           print(shown(c.get(\"{zeros}\")))\n  \
+           print(shown(c.get(\"{changed}\")))\n  \
+           print(shown(c.get(\"{cut}\")))\n  \
+           print(shown(c.get(\"{plain}\")))\n  \
+           print(shown(c.send(http.request(\"HEAD\", \"{fish}\"))))\n  \
+           print(shown(c.get_range(\"{plain}\", from: 0, len: 2)))\n}}\n",
+        fish = server.url("/fish"),
+        zeros = server.url("/zeros"),
+        changed = server.url("/changed"),
+        cut = server.url("/cut"),
+        plain = server.url("/plain"),
+    );
+    let out = run(&src);
+    assert_eq!(out[0], "200 None None 16 fish in a river\n");
+    // Asked for by the program: as it came.
+    assert_eq!(out[1], "200 Some(gzip) Some(36) 36 <bytes>");
+    // 132 bytes that stand for 100000: `max_body` is of the body as read.
+    assert_eq!(
+        out[2],
+        "error: the response's body, in gzip, stands for more than 1000 bytes"
+    );
+    assert!(out[3].starts_with("200 None None 100000 "), "{out:?}");
+    for line in &out[4..6] {
+        assert!(
+            line.starts_with(
+                "error: the response is not HTTP/1.1: the body is not the gzip its Content-Encoding says: "
+            ),
+            "{out:?}"
+        );
+    }
+    assert_eq!(out[6], "200 None Some(8) 8 as it is");
+    assert_eq!(out[7], "200 Some(gzip) Some(36) 0 ");
+    assert_eq!(out[8], "200 None Some(8) 2 as");
+    let got = server.requests();
+    let asks = |r: &String| r.matches("Accept-Encoding").count();
+    assert_eq!(
+        got.iter().map(asks).collect::<Vec<_>>(),
+        [1, 1, 1, 1, 1, 1, 1, 0, 0],
+        "{got:?}"
+    );
+    assert!(got[0].contains("\r\nAccept-Encoding: gzip\r\n"));
 }
 
 #[test]

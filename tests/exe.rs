@@ -6,6 +6,7 @@
 //! an `ayu-runner` built without Cranelift (CI builds one and runs these
 //! tests with it).
 
+mod modules_util;
 mod streamed;
 mod tls_util;
 
@@ -193,6 +194,7 @@ fn a_damaged_or_mismatched_payload_is_refused() {
         code: &code,
         net: false,
         fs: false,
+        modules: false,
     };
     let path = dir.join("foreign");
     write_exe(
@@ -516,6 +518,79 @@ fn an_executable_holds_its_fs_limits_without_ayu_toml() {
     let _ = std::fs::remove_dir_all(&away);
 }
 
+/// An executable holds each dependency to its own `[net]` and `[fs]`
+/// lists (SPEC §12.5, §13.2), on greent and on OS threads, with no
+/// `ayu.toml` beside it: its payload carries them with flag 16. A runner
+/// from before that flag is refused when building.
+#[test]
+fn an_executable_holds_each_module_to_its_own_lists() {
+    let p = modules_util::Project::new("exe");
+    let exe = p.app.join("main");
+    let (ok, _, err) = p.command(
+        Path::new(env!("CARGO_BIN_EXE_ayu")),
+        &[
+            "build",
+            "main.ayu",
+            "--exe",
+            "--runner",
+            runner().to_str().unwrap(),
+            "-o",
+            exe.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(ok, "{err}");
+    let bytes = std::fs::read(&exe).unwrap();
+    if let Some((Kind::Precompiled, payload)) = exe::unpack(&bytes).unwrap() {
+        let payload = Precompiled::decode(payload).unwrap();
+        assert!(payload.net && payload.fs && payload.modules);
+    }
+    drop(bytes);
+    std::fs::remove_file(p.app.join("ayu.toml")).unwrap();
+    let urls = p.urls();
+    let args: Vec<&str> = urls.iter().map(String::as_str).collect();
+    for env in [&[][..], &[("AYU_RUNTIME", "threads")][..]] {
+        let (ok, out, err) = p.command(&exe, &args, env);
+        assert!(ok, "{env:?}: {err}");
+        assert_eq!(out, p.held(), "{env:?}: {err}");
+    }
+    // A runner that does not say it holds each module to its own lists.
+    p.manifest(true);
+    let mut old = std::fs::read(runner()).unwrap();
+    let said: Vec<usize> = old
+        .windows(11)
+        .enumerate()
+        .filter(|(_, w)| *w == b";modules=1;")
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!said.is_empty(), "the runner says modules=1");
+    for at in said {
+        old[at + 9] = b'0';
+    }
+    assert!(!exe::RunnerInfo::find(&old).unwrap().modules);
+    let old_runner = p.base.join("old-runner");
+    write_exe(&old_runner, &old);
+    drop(old);
+    let (ok, _, err) = p.command(
+        Path::new(env!("CARGO_BIN_EXE_ayu")),
+        &[
+            "build",
+            "main.ayu",
+            "--exe",
+            "--runner",
+            old_runner.to_str().unwrap(),
+            "-o",
+            p.base.join("refused").to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(!ok);
+    assert!(
+        err.contains("is from before dependencies' own [net] and [fs] lists"),
+        "{err}"
+    );
+}
+
 /// What [`THREADED`] prints without arguments.
 const THREADED_OUT: &str = "a trap\ndivision by zero at 2:37 in 'ratio'\n3\n";
 
@@ -809,6 +884,7 @@ pub fn main() with Stdio, Spawn {
         code: &code,
         net: false,
         fs: false,
+        modules: false,
     }
     .encode();
     let path = dir.join("seed");

@@ -205,16 +205,17 @@ pub struct Host {
     /// The program's `[net]` (SPEC §16, "Where the network goes"), for the
     /// thread that made the call when the run has no threads; the others
     /// find it in what their run shares ([`Host::peers`]).
-    peers: Option<Arc<crate::peers::Peers>>,
+    peers: Option<Arc<crate::peers::NetLimits>>,
     /// The program's `[fs]` (SPEC §12.5), made canonical as the run
     /// started, found as [`Host::peers`] finds `[net]`.
-    fs: Option<Arc<crate::dirs::Resolved>>,
+    fs: Option<Arc<FsResolved>>,
 }
 
 impl Host {
-    /// The peers the program may listen on and connect to: `None` when it
-    /// has no `[net]`, and may go anywhere.
-    fn peers(&self) -> Option<Arc<crate::peers::Peers>> {
+    /// The peers the program may listen on and connect to, and each
+    /// module's own: `None` when it has no `[net]`, and may go anywhere.
+    /// A call is held to those of the code that made it ([`peers_for`]).
+    fn peers(&self) -> Option<Arc<crate::peers::NetLimits>> {
         if let Some(p) = &self.peers {
             return Some(p.clone());
         }
@@ -227,7 +228,7 @@ impl Host {
     /// The directories the program may read and write: `None` when it has
     /// no `[fs]`, and may touch any file (or when it replays, and touches
     /// none).
-    fn fs(&self) -> Option<Arc<crate::dirs::Resolved>> {
+    fn fs(&self) -> Option<Arc<FsResolved>> {
         if let Some(d) = &self.fs {
             return Some(d.clone());
         }
@@ -571,10 +572,46 @@ struct Core {
     /// the deterministic scheduler.
     sched: bool,
     /// The program's `[net]`, which its module carries (see [`crate::peers`]).
-    peers: Option<Arc<crate::peers::Peers>>,
+    peers: Option<Arc<crate::peers::NetLimits>>,
     /// The program's `[fs]`, which its module carries (see [`crate::dirs`]),
     /// as written: each run makes it canonical as it starts ([`fs_limits`]).
-    fs: Option<Arc<crate::dirs::Dirs>>,
+    fs: Option<Arc<crate::dirs::FsLimits>>,
+}
+
+/// The directories of `[fs]` as a run holds them: the program's and each
+/// module's own, made canonical.
+type FsResolved = crate::owners::Limits<crate::dirs::Resolved>;
+
+/// The lists of the code that made the call `caller` is in (SPEC §12.5,
+/// "Each module held to its own lists"): the program's, or when modules have
+/// lists of their own, those of the innermost frame on the stack that is
+/// the program's or a listed module's ([`crate::owners`]). Only then is the
+/// stack read.
+fn whose<T: Data, L: crate::owners::Owned>(
+    caller: &Caller<'_, T>,
+    limits: Option<Arc<crate::owners::Limits<L>>>,
+) -> Option<Arc<L>> {
+    let limits = limits?;
+    let Some(owners) = limits.per_module() else {
+        return Some(limits.program.clone());
+    };
+    let trace = wasmtime::WasmBacktrace::capture(caller);
+    let module = owners.caller(trace.frames().iter().map(|f| f.func_name()));
+    Some(limits.of(module))
+}
+
+/// The peers the code that made the call may listen on and connect to
+/// ([`whose`]): `None` without `[net]`.
+fn peers_for<T: Data>(caller: &mut Caller<'_, T>) -> Option<Arc<crate::peers::Peers>> {
+    let limits = caller.data_mut().host().peers();
+    whose(caller, limits)
+}
+
+/// The directories the code that made the call may read and write
+/// ([`whose`]): `None` without `[fs]`, and in a replay.
+fn fs_for<T: Data>(caller: &mut Caller<'_, T>) -> Option<Arc<crate::dirs::Resolved>> {
+    let limits = caller.data_mut().host().fs();
+    whose(caller, limits)
 }
 
 /// The program's `[fs]` as the host holds it for a run that starts now
@@ -582,13 +619,14 @@ struct Core {
 /// canonical; a directory that is not there stops the start. A replay
 /// touches no file, so it neither needs the directories nor checks them.
 fn fs_limits(
-    dirs: Option<&crate::dirs::Dirs>,
+    dirs: Option<&crate::dirs::FsLimits>,
     replay: Option<&Arc<Replay>>,
-) -> Result<Option<Arc<crate::dirs::Resolved>>> {
+) -> Result<Option<Arc<FsResolved>>> {
     match dirs {
-        Some(d) if !replay.is_some_and(|r| r.is_replay()) => {
-            Ok(Some(Arc::new(d.resolve().map_err(|e| anyhow!("{e}"))?)))
-        }
+        Some(d) if !replay.is_some_and(|r| r.is_replay()) => Ok(Some(Arc::new(
+            d.try_map(crate::dirs::Dirs::resolve)
+                .map_err(|e| anyhow!("{e}"))?,
+        ))),
         _ => Ok(None),
     }
 }
@@ -868,10 +906,10 @@ impl Runner {
         // The program's own `extern` functions.
         define_externs(&mut linker, &module, externs)?;
         // A program with limits it cannot read does not run without them.
-        let peers = crate::peers::in_module(&wasm)
+        let peers = crate::peers::limits_in_module(&wasm)
             .map_err(|e| anyhow!("{e}"))?
             .map(Arc::new);
-        let fs = crate::dirs::in_module(&wasm)
+        let fs = crate::dirs::limits_in_module(&wasm)
             .map_err(|e| anyhow!("{e}"))?
             .map(Arc::new);
         Ok(Runner {

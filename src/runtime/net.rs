@@ -459,7 +459,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             m,
             "listen",
             |mut caller: Caller<'_, T>, port: i64| -> wasmtime::Result<i32> {
-                let peers = caller.data_mut().host().peers();
+                let peers = super::peers_for(&mut caller);
                 let o = net_call(
                     &mut caller,
                     "listen",
@@ -477,7 +477,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             |mut caller: Caller<'_, T>, host: i32, port: i64| -> wasmtime::Result<i32> {
                 let memory = caller.get_export("memory");
                 let host = read_string(&mut caller, memory, host as u32 as i64).unwrap_or_default();
-                let peers = caller.data_mut().host().peers();
+                let peers = super::peers_for(&mut caller);
                 let o = net_call(
                     &mut caller,
                     "listen_on",

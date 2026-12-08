@@ -122,10 +122,10 @@ pub(super) struct Run {
     /// The run's shared memory, from the same moment.
     memory: OnceLock<SharedMemory>,
     /// The program's `[net]`, which its module carries (see [`crate::peers`]).
-    pub(super) peers: Option<Arc<crate::peers::Peers>>,
+    pub(super) peers: Option<Arc<crate::peers::NetLimits>>,
     /// The program's `[fs]`, made canonical as the run started (see
     /// [`super::fs_limits`]).
-    pub(super) fs: Option<Arc<crate::dirs::Resolved>>,
+    pub(super) fs: Option<Arc<super::FsResolved>>,
 }
 
 impl Run {
@@ -331,7 +331,14 @@ pub(super) fn run(
     args: &[i64],
     options: RunOptions,
 ) -> Result<(Option<i64>, Host)> {
-    let greent = run_options()?;
+    let mut greent = run_options()?;
+    // Cranelift's inlining (`GREENT_INLINING`) drops an inlined function's
+    // frame from backtraces, and the host tells whose a call is by its
+    // frames (`crate::owners`): never with a module's own lists. Ahead of
+    // time (`precompile`) it is off already.
+    if crate::peers::section_text(wasm, crate::owners::SECTION) != Ok(None) {
+        greent.inlining = false;
+    }
     let program =
         crate::phase("wasm compile", || Program::new(&greent, wasm)).map_err(|e| anyhow!("{e}"))?;
     run_program(&program, wasm.to_vec(), name, args, options)
@@ -411,10 +418,10 @@ fn run_program(
         })
         .collect();
     // A program with limits it cannot read does not run without them.
-    let peers = crate::peers::in_module(&wasm)
+    let peers = crate::peers::limits_in_module(&wasm)
         .map_err(|e| anyhow!("{e}"))?
         .map(Arc::new);
-    let dirs = crate::dirs::in_module(&wasm).map_err(|e| anyhow!("{e}"))?;
+    let dirs = crate::dirs::limits_in_module(&wasm).map_err(|e| anyhow!("{e}"))?;
     let fs = super::fs_limits(dirs.as_ref(), options.replay.as_ref())?;
     let run = Arc::new(Run {
         echo: options.echo,

@@ -238,11 +238,34 @@ impl fmt::Display for Peer {
     }
 }
 
-/// A program's `[net]`: the peers it may listen on and connect to.
+/// A program's `[net]`: the peers it may listen on and connect to. Or a
+/// dependency's own lists (SPEC §13.2), when `module` names it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Peers {
     pub listen: Vec<Peer>,
     pub connect: Vec<Peer>,
+    /// The module these are the lists of; `None` for the program's.
+    pub module: Option<String>,
+}
+
+/// The program's `[net]` and each listed module's own lists, as the host
+/// holds a call to the lists of the code that made it ([`crate::owners`]).
+pub type NetLimits = crate::owners::Limits<Peers>;
+
+impl crate::owners::Owned for Peers {
+    fn module(&self) -> Option<&str> {
+        self.module.as_deref()
+    }
+}
+
+/// The words of a list in an error: `"a:1", "b:2"`, or `none`.
+fn shown_list(list: &[Peer]) -> String {
+    if list.is_empty() {
+        "none".to_string()
+    } else {
+        let l: Vec<String> = list.iter().map(|p| format!("\"{p}\"")).collect();
+        l.join(", ")
+    }
 }
 
 impl Peers {
@@ -262,9 +285,15 @@ impl Peers {
             return Ok(());
         }
         let peer = shown(&target, port);
-        Err(format!(
-            "[net] in ayu.toml does not list {peer} to connect to: add \"{peer}\" to its connect list to allow it"
-        ))
+        Err(match &self.module {
+            None => format!(
+                "[net] in ayu.toml does not list {peer} to connect to: add \"{peer}\" to its connect list to allow it"
+            ),
+            Some(m) => format!(
+                "{m} may not connect to {peer}: its connect in ayu.toml is ({}); add \"{peer}\" to the connect list of its entry (and of [net]) to allow it",
+                shown_list(&self.connect)
+            ),
+        })
     }
 
     /// The error of a redirect (SPEC §13.6) to `host`:`port`, if it goes
@@ -275,9 +304,15 @@ impl Peers {
             return Ok(());
         }
         let peer = shown(&target, port);
-        Err(format!(
-            "is to {peer}, which [net] in ayu.toml does not list: add \"{peer}\" to its connect list to follow it"
-        ))
+        Err(match &self.module {
+            None => format!(
+                "is to {peer}, which [net] in ayu.toml does not list: add \"{peer}\" to its connect list to follow it"
+            ),
+            Some(m) => format!(
+                "is to {peer}, where {m} may not connect: its connect in ayu.toml is ({}); add \"{peer}\" to the connect list of its entry (and of [net]) to follow it",
+                shown_list(&self.connect)
+            ),
+        })
     }
 
     /// Whether the program may listen on `host`:`port`.
@@ -287,9 +322,15 @@ impl Peers {
             return Ok(());
         }
         let peer = shown(&target, port);
-        Err(format!(
-            "[net] in ayu.toml does not list {peer} to listen on: add \"{peer}\" (or \":{port}\", every address) to its listen list to allow it"
-        ))
+        Err(match &self.module {
+            None => format!(
+                "[net] in ayu.toml does not list {peer} to listen on: add \"{peer}\" (or \":{port}\", every address) to its listen list to allow it"
+            ),
+            Some(m) => format!(
+                "{m} may not listen on {peer}: its listen in ayu.toml is ({}); add \"{peer}\" (or \":{port}\", every address) to the listen list of its entry (and of [net]) to allow it",
+                shown_list(&self.listen)
+            ),
+        })
     }
 
     /// The text of the module's [`SECTION`]: a line `listen <peer>` or
@@ -308,21 +349,84 @@ impl Peers {
     pub fn decode(text: &str) -> Result<Peers, String> {
         let mut peers = Peers::default();
         for line in text.lines().filter(|l| !l.is_empty()) {
-            let (key, peer) = line
-                .split_once(' ')
-                .ok_or_else(|| format!("{line:?} is not a peer"))?;
-            match key {
-                "listen" => peers.listen.push(Peer::parse(peer, Direction::Listen)?),
-                "connect" => peers.connect.push(Peer::parse(peer, Direction::Connect)?),
-                _ => {
-                    return Err(format!(
-                        "{key:?} is a kind of peer this runner does not know; a newer ayu built the program"
-                    ));
-                }
-            }
+            decode_line(&mut peers, line)?;
         }
         Ok(peers)
     }
+}
+
+/// Reads one line of the section into `peers`.
+fn decode_line(peers: &mut Peers, line: &str) -> Result<(), String> {
+    let (key, peer) = line
+        .split_once(' ')
+        .ok_or_else(|| format!("{line:?} is not a peer"))?;
+    match key {
+        "listen" => peers.listen.push(Peer::parse(peer, Direction::Listen)?),
+        "connect" => peers.connect.push(Peer::parse(peer, Direction::Connect)?),
+        _ => {
+            return Err(format!(
+                "{key:?} is a kind of peer this runner does not know; a newer ayu built the program"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The text of the module's [`SECTION`]: the program's lines
+/// ([`Peers::encode`]), then for each module with lists of its own a line
+/// `module <path>` and its lines. A runner from before modules had lists
+/// of their own refuses a section with a `module` line.
+pub fn encode_all(limits: &NetLimits) -> String {
+    let mut out = limits.program.encode();
+    for m in &limits.modules {
+        out += &format!("module {}\n", m.module.as_deref().unwrap_or_default());
+        out += &m.encode();
+    }
+    out
+}
+
+/// Reads what [`encode_all`] wrote, without the owners of the functions.
+pub fn decode_all(text: &str) -> Result<NetLimits, String> {
+    let mut program = Peers::default();
+    let mut modules: Vec<Peers> = Vec::new();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        if let Some(path) = line.strip_prefix("module ") {
+            if path.is_empty() || path.contains(' ') {
+                return Err(format!("{path:?} is not a module"));
+            }
+            modules.push(Peers {
+                module: Some(path.to_string()),
+                ..Peers::default()
+            });
+            continue;
+        }
+        decode_line(modules.last_mut().unwrap_or(&mut program), line)?;
+    }
+    Ok(NetLimits {
+        program: std::sync::Arc::new(program),
+        modules: modules.into_iter().map(std::sync::Arc::new).collect(),
+        owners: None,
+    })
+}
+
+/// Each listed module's own lists, for a program with `[net]` (SPEC
+/// §13.2): a module whose entry gives it `connect` or `listen` (and one
+/// granted `Net`, whose `listen` is none unless its entry says), with a key
+/// its entry leaves out being the program's.
+pub fn of_modules(program: &Peers, deps: &[Dependency]) -> Vec<Peers> {
+    deps.iter()
+        .filter_map(|d| {
+            let (listen, connect) = (d.peers(Direction::Listen), d.peers(Direction::Connect));
+            if listen.is_none() && connect.is_none() {
+                return None;
+            }
+            Some(Peers {
+                listen: listen.unwrap_or_else(|| program.listen.clone()),
+                connect: connect.unwrap_or_else(|| program.connect.clone()),
+                module: Some(d.path.clone()),
+            })
+        })
+        .collect()
 }
 
 /// A list of strings, `["a", "b"]`, as TOML writes it; `what` names it in
@@ -480,8 +584,8 @@ pub fn of_program(program: &Path) -> Result<Option<Peers>, String> {
 
 /// Checks the peers each dependency's entry gives against the program's
 /// `[net]` (SPEC §13.2): a dependency is given no peer the program is not.
-/// Holding each call to its module's own list is *(later)*; until then the
-/// program's lists are what the host enforces.
+/// At run time the host holds each call to the lists of the module whose
+/// code made it ([`of_modules`], [`crate::owners`]).
 pub fn check_dependencies(program: Option<&Peers>, deps: &[Dependency]) -> Result<(), String> {
     // Without `[net]` the program, and so each dependency, goes anywhere.
     let Some(program) = program else {
@@ -553,17 +657,40 @@ pub fn embed(wasm: Vec<u8>, peers: &Peers) -> Vec<u8> {
     embed_text(wasm, SECTION, &peers.encode())
 }
 
+/// `wasm` with the program's lists and each module's own as its
+/// [`SECTION`] ([`encode_all`]), at its end.
+pub fn embed_all(wasm: Vec<u8>, limits: &NetLimits) -> Vec<u8> {
+    embed_text(wasm, SECTION, &encode_all(limits))
+}
+
 /// The peers a module carries (see [`embed`]): `None` for a program
 /// without `[net]`. A section that does not read is an error, not no
 /// limits.
 pub fn in_module(wasm: &[u8]) -> Result<Option<Peers>, String> {
-    match section_text(wasm, SECTION) {
-        Ok(None) => Ok(None),
-        Err(()) => Err("the program's [net] (its ayu:net section) is not text".to_string()),
-        Ok(Some(text)) => Peers::decode(&text)
-            .map(Some)
-            .map_err(|e| format!("the program's [net] (its ayu:net section): {e}")),
+    limits_in_module(wasm).map(|l| l.map(|l| (*l.program).clone()))
+}
+
+/// The program's peers and each module's own that a module carries (see
+/// [`embed_all`]), with the owners of its functions ([`crate::owners`]):
+/// `None` for a program without `[net]`. Lists of modules without the
+/// owners of the functions are an error: the host could not tell whose
+/// a call is.
+pub fn limits_in_module(wasm: &[u8]) -> Result<Option<NetLimits>, String> {
+    let what = "the program's [net] (its ayu:net section)";
+    let mut limits = match section_text(wasm, SECTION) {
+        Ok(None) => return Ok(None),
+        Err(()) => return Err(format!("{what} is not text")),
+        Ok(Some(text)) => decode_all(&text).map_err(|e| format!("{what}: {e}"))?,
+    };
+    if !limits.modules.is_empty() {
+        let owners = crate::owners::Owners::in_module(wasm)?.ok_or_else(|| {
+            format!(
+                "{what} has modules' lists, and the module does not say which function is whose"
+            )
+        })?;
+        limits.owners = Some(std::sync::Arc::new(owners));
     }
+    Ok(Some(limits))
 }
 
 #[cfg(test)]
@@ -577,6 +704,7 @@ mod tests {
                 .iter()
                 .map(|s| Peer::parse(s, Direction::Connect).unwrap())
                 .collect(),
+            module: None,
         }
     }
 
@@ -658,6 +786,7 @@ mod tests {
                 .map(|s| Peer::parse(s, Direction::Listen).unwrap())
                 .collect(),
             connect: Vec::new(),
+            module: None,
         };
         assert!(p.check_listen("0.0.0.0", 8080).is_ok());
         assert!(p.check_listen("::", 8080).is_ok());
@@ -728,5 +857,78 @@ mod tests {
         assert!(!parse("*.internal:443").covers(&parse("db.internal:80")));
         let any = Peer::parse(":8080", Direction::Listen).unwrap();
         assert!(any.covers(&Peer::parse("127.0.0.1:8080", Direction::Listen).unwrap()));
+    }
+
+    #[test]
+    fn modules_lists_travel_after_the_programs_and_name_the_module() {
+        let program = connect(&["a.example:443", "b.example:443"]);
+        let mut pay = Dependency::new(
+            "github.com/example/pay",
+            crate::module::Version(1, 0, 0),
+            crate::effects::Effects::one(crate::effects::Effect::Net),
+        );
+        pay.connect = Some(vec![
+            Peer::parse("a.example:443", Direction::Connect).unwrap(),
+        ]);
+        // A module granted `Net` without lists: its `listen` is none, its
+        // `connect` the program's.
+        let csv = Dependency::new(
+            "github.com/example/csv",
+            crate::module::Version(1, 0, 0),
+            crate::effects::Effects::one(crate::effects::Effect::Net),
+        );
+        let pure = Dependency::new(
+            "github.com/example/pure",
+            crate::module::Version(1, 0, 0),
+            crate::effects::Effects::NONE,
+        );
+        let modules = of_modules(&program, &[pay, csv, pure]);
+        assert_eq!(modules.len(), 2);
+        assert_eq!(modules[1].connect, program.connect);
+        assert!(modules[1].listen.is_empty());
+        let limits = NetLimits {
+            program: std::sync::Arc::new(program.clone()),
+            modules: modules.into_iter().map(std::sync::Arc::new).collect(),
+            owners: None,
+        };
+        let text = encode_all(&limits);
+        assert_eq!(
+            text,
+            "connect a.example:443\nconnect b.example:443\nmodule github.com/example/pay\nconnect a.example:443\nmodule github.com/example/csv\nconnect a.example:443\nconnect b.example:443\n"
+        );
+        let back = decode_all(&text).unwrap();
+        assert_eq!(back.program, limits.program);
+        assert_eq!(back.modules, limits.modules);
+        // A runner from before refuses it.
+        assert!(Peers::decode(&text).unwrap_err().contains("newer ayu"));
+        // A module with modules' lists and no owners is refused.
+        let wasm = embed_all(wasm_encoder::Module::new().finish(), &limits);
+        assert!(
+            limits_in_module(&wasm)
+                .unwrap_err()
+                .contains("which function is whose")
+        );
+        let wasm = embed_all(crate::owners::naming(&["main"]), &limits);
+        let wasm = embed_text(wasm, crate::owners::SECTION, ". main\n");
+        let read = limits_in_module(&wasm).unwrap().unwrap();
+        assert!(read.per_module().is_some());
+        assert_eq!(in_module(&wasm), Ok(Some(program)));
+        let pay = read.of(Some("github.com/example/pay"));
+        assert_eq!(
+            pay.check_connect("b.example", 443).unwrap_err(),
+            "github.com/example/pay may not connect to b.example:443: its connect in ayu.toml is (\"a.example:443\"); add \"b.example:443\" to the connect list of its entry (and of [net]) to allow it"
+        );
+        assert_eq!(
+            pay.check_listen("0.0.0.0", 80).unwrap_err(),
+            "github.com/example/pay may not listen on 0.0.0.0:80: its listen in ayu.toml is (none); add \"0.0.0.0:80\" (or \":80\", every address) to the listen list of its entry (and of [net]) to allow it"
+        );
+        // Another module's calls, and the program's, are held to the
+        // program's lists.
+        assert!(
+            read.of(Some("github.com/other/x"))
+                .check_connect("b.example", 443)
+                .is_ok()
+        );
+        assert!(read.of(None).check_connect("b.example", 443).is_ok());
     }
 }

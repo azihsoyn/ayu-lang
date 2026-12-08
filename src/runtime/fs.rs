@@ -105,7 +105,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "read",
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
-                let fs = caller.data_mut().host().fs();
+                let fs = super::fs_for(&mut caller);
                 leaving_call(
                     &mut caller,
                     "fs.read",
@@ -122,7 +122,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             |mut caller: Caller<'_, T>, path: i32, text: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
                 let text = string_arg(&mut caller, text);
-                let fs = caller.data_mut().host().fs();
+                let fs = super::fs_for(&mut caller);
                 leaving_call(
                     &mut caller,
                     "fs.write",
@@ -141,7 +141,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "exists",
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i32> {
                 let path = string_arg(&mut caller, path);
-                let fs = caller.data_mut().host().fs();
+                let fs = super::fs_for(&mut caller);
                 // A path outside `[fs]` is not there, as far as the program
                 // can tell: `file_exists` has no error to give.
                 let o = host_call(
@@ -165,7 +165,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "list",
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
-                let fs = caller.data_mut().host().fs();
+                let fs = super::fs_for(&mut caller);
                 leaving_call(
                     &mut caller,
                     "fs.list",
@@ -474,7 +474,7 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "stat",
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
-                let fs = caller.data_mut().host().fs();
+                let fs = super::fs_for(&mut caller);
                 blocking_leaving_call(
                     &mut caller,
                     "fs.stat",
@@ -502,7 +502,7 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     let path = string_arg(&mut caller, path);
                     let version = string_arg(&mut caller, version);
                     let interrupt = Interrupt::of(&mut caller);
-                    let fs = caller.data_mut().host().fs();
+                    let fs = super::fs_for(&mut caller);
                     blocking_leaving_call(
                         &mut caller,
                         call,
@@ -546,7 +546,7 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
                 let task = caller.data_mut().host().task.0;
-                let fs = caller.data_mut().host().fs();
+                let fs = super::fs_for(&mut caller);
                 blocking_leaving_call(
                     &mut caller,
                     "fs.create",

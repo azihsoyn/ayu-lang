@@ -46,10 +46,28 @@ impl Access {
 }
 
 /// A program's `[fs]`, as written: the directories it may read and write.
+/// Or a dependency's own lists (SPEC §13.2), when `module` names it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Dirs {
     pub read: Vec<String>,
     pub write: Vec<String>,
+    /// The module these are the lists of; `None` for the program's.
+    pub module: Option<String>,
+}
+
+/// The program's `[fs]` and each listed module's own lists, as written.
+pub type FsLimits = crate::owners::Limits<Dirs>;
+
+impl crate::owners::Owned for Dirs {
+    fn module(&self) -> Option<&str> {
+        self.module.as_deref()
+    }
+}
+
+impl crate::owners::Owned for Resolved {
+    fn module(&self) -> Option<&str> {
+        self.dirs.module.as_deref()
+    }
 }
 
 /// Checks a directory of a list, as written.
@@ -109,21 +127,26 @@ impl Dirs {
     pub fn decode(text: &str) -> Result<Dirs, String> {
         let mut dirs = Dirs::default();
         for line in text.lines().filter(|l| !l.is_empty()) {
-            let (key, dir) = line
-                .split_once(' ')
-                .ok_or_else(|| format!("{line:?} is not a directory"))?;
-            check_dir(dir)?;
-            match key {
-                "read" => dirs.read.push(dir.to_string()),
-                "write" => dirs.write.push(dir.to_string()),
-                _ => {
-                    return Err(format!(
-                        "{key:?} is a kind of access this runner does not know; a newer ayu built the program"
-                    ));
-                }
-            }
+            dirs.decode_line(line)?;
         }
         Ok(dirs)
+    }
+
+    fn decode_line(&mut self, line: &str) -> Result<(), String> {
+        let (key, dir) = line
+            .split_once(' ')
+            .ok_or_else(|| format!("{line:?} is not a directory"))?;
+        check_dir(dir)?;
+        match key {
+            "read" => self.read.push(dir.to_string()),
+            "write" => self.write.push(dir.to_string()),
+            _ => {
+                return Err(format!(
+                    "{key:?} is a kind of access this runner does not know; a newer ayu built the program"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The directories as the host holds them: each made absolute (from
@@ -131,7 +154,10 @@ impl Dirs {
     /// One that is not a directory is an error that names it.
     pub fn resolve(&self) -> Result<Resolved, String> {
         let one = |d: &String, access: Access| -> Result<PathBuf, String> {
-            let listed = format!("[fs] in ayu.toml lists {d:?} under {}", access.key());
+            let listed = match &self.module {
+                None => format!("[fs] in ayu.toml lists {d:?} under {}", access.key()),
+                Some(m) => format!("ayu.toml gives {m} {} {d:?}", access.key()),
+            };
             let here = if Path::new(d).is_absolute() {
                 String::new()
             } else {
@@ -218,12 +244,31 @@ fn within(inner: &str, outer: &str) -> bool {
     a == b && i.starts_with(&o) && !i[o.len()..].iter().any(|p| p == "..")
 }
 
+/// Each listed module's own lists, for a program with `[fs]` (SPEC
+/// §13.2): a module whose entry gives it `read` or `write`, with a key its
+/// entry leaves out being the program's.
+pub fn of_modules(program: &Dirs, deps: &[Dependency]) -> Vec<Dirs> {
+    deps.iter()
+        .filter_map(|d| {
+            let (read, write) = (d.dirs(Access::Read), d.dirs(Access::Write));
+            if read.is_none() && write.is_none() {
+                return None;
+            }
+            Some(Dirs {
+                read: read.map_or_else(|| program.read.clone(), <[String]>::to_vec),
+                write: write.map_or_else(|| program.write.clone(), <[String]>::to_vec),
+                module: Some(d.path.clone()),
+            })
+        })
+        .collect()
+}
+
 /// Checks the directories each dependency's entry gives against the
 /// program's `[fs]` (SPEC §13.2): a dependency may read only within what
 /// the program may read or write, and write only within what it may write.
 /// The paths are compared as written, both relative to where the program
-/// starts. Holding each call to its module's own list is *(later)*; until
-/// then the program's lists are what the host enforces.
+/// starts. At run time the host holds each call to the lists of the module
+/// whose code made it ([`of_modules`], [`crate::owners`]).
 pub fn check_dependencies(program: Option<&Dirs>, deps: &[Dependency]) -> Result<(), String> {
     // Without `[fs]` the program, and so each dependency, reads and writes
     // anywhere.
@@ -263,16 +308,71 @@ pub fn embed(wasm: Vec<u8>, dirs: &Dirs) -> Vec<u8> {
     crate::peers::embed_text(wasm, SECTION, &dirs.encode())
 }
 
+/// `wasm` with the program's lists and each module's own as its
+/// [`SECTION`], at its end: the program's lines, then for each module a
+/// line `module <path>` and its lines. A runner from before modules had
+/// lists of their own refuses a section with a `module` line.
+pub fn embed_all(wasm: Vec<u8>, limits: &FsLimits) -> Vec<u8> {
+    let mut text = limits.program.encode();
+    for m in &limits.modules {
+        text += &format!("module {}\n", m.module.as_deref().unwrap_or_default());
+        text += &m.encode();
+    }
+    crate::peers::embed_text(wasm, SECTION, &text)
+}
+
+/// Reads what [`embed_all`] wrote, without the owners of the functions.
+pub fn decode_all(text: &str) -> Result<FsLimits, String> {
+    let mut program = Dirs::default();
+    let mut modules: Vec<Dirs> = Vec::new();
+    for line in text.lines().filter(|l| !l.is_empty()) {
+        if let Some(path) = line.strip_prefix("module ") {
+            if path.is_empty() || path.contains(' ') {
+                return Err(format!("{path:?} is not a module"));
+            }
+            modules.push(Dirs {
+                module: Some(path.to_string()),
+                ..Dirs::default()
+            });
+            continue;
+        }
+        modules
+            .last_mut()
+            .unwrap_or(&mut program)
+            .decode_line(line)?;
+    }
+    Ok(FsLimits {
+        program: std::sync::Arc::new(program),
+        modules: modules.into_iter().map(std::sync::Arc::new).collect(),
+        owners: None,
+    })
+}
+
 /// The directories a module carries (see [`embed`]): `None` for a program
 /// without `[fs]`. A section that does not read is an error, not no limits.
 pub fn in_module(wasm: &[u8]) -> Result<Option<Dirs>, String> {
-    match crate::peers::section_text(wasm, SECTION) {
-        Ok(None) => Ok(None),
-        Err(()) => Err("the program's [fs] (its ayu:fs section) is not text".to_string()),
-        Ok(Some(text)) => Dirs::decode(&text)
-            .map(Some)
-            .map_err(|e| format!("the program's [fs] (its ayu:fs section): {e}")),
+    limits_in_module(wasm).map(|l| l.map(|l| (*l.program).clone()))
+}
+
+/// The program's directories and each module's own that a module carries
+/// (see [`embed_all`]), with the owners of its functions
+/// ([`crate::owners`]): `None` for a program without `[fs]`.
+pub fn limits_in_module(wasm: &[u8]) -> Result<Option<FsLimits>, String> {
+    let what = "the program's [fs] (its ayu:fs section)";
+    let mut limits = match crate::peers::section_text(wasm, SECTION) {
+        Ok(None) => return Ok(None),
+        Err(()) => return Err(format!("{what} is not text")),
+        Ok(Some(text)) => decode_all(&text).map_err(|e| format!("{what}: {e}"))?,
+    };
+    if !limits.modules.is_empty() {
+        let owners = crate::owners::Owners::in_module(wasm)?.ok_or_else(|| {
+            format!(
+                "{what} has modules' lists, and the module does not say which function is whose"
+            )
+        })?;
+        limits.owners = Some(std::sync::Arc::new(owners));
     }
+    Ok(Some(limits))
 }
 
 /// A program's `[fs]` as the host holds it ([`Dirs::resolve`]): each
@@ -302,6 +402,14 @@ impl Resolved {
             }
         }
         let (read, write) = (shown(&self.dirs.read), shown(&self.dirs.write));
+        if let Some(m) = &self.dirs.module {
+            return Err(match access {
+                Access::Write => format!("{path} is outside {m}'s write ({write}) in ayu.toml"),
+                Access::Read => {
+                    format!("{path} is outside {m}'s read ({read}) and write ({write}) in ayu.toml")
+                }
+            });
+        }
         Err(match access {
             Access::Write => format!("{path} is outside [fs] write ({write})"),
             Access::Read if self.dirs.write.is_empty() => {
@@ -350,6 +458,7 @@ mod tests {
         Dirs {
             read: read.iter().map(|s| s.to_string()).collect(),
             write: write.iter().map(|s| s.to_string()).collect(),
+            module: None,
         }
     }
 
@@ -522,5 +631,62 @@ mod tests {
         // A link to nothing would be written through to where it points.
         assert!(limits.check(&s("out/dangling.txt"), Access::Write).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn modules_dirs_travel_after_the_programs_and_name_the_module() {
+        let program = dirs(&["data"], &["out"]);
+        let mut csv = Dependency::new(
+            "github.com/example/csv",
+            crate::module::Version(1, 0, 0),
+            crate::effects::Effects::one(crate::effects::Effect::Fs),
+        );
+        csv.read = Some(vec!["data/in".to_string()]);
+        let modules = of_modules(&program, &[csv]);
+        // The key its entry leaves out is the program's.
+        assert_eq!(modules[0].write, ["out"]);
+        let limits = FsLimits {
+            program: std::sync::Arc::new(program),
+            modules: modules.into_iter().map(std::sync::Arc::new).collect(),
+            owners: None,
+        };
+        let wasm = embed_all(wasm_encoder::Module::new().finish(), &limits);
+        assert!(
+            limits_in_module(&wasm)
+                .unwrap_err()
+                .contains("which function is whose")
+        );
+        let text = crate::peers::section_text(&wasm, SECTION).unwrap().unwrap();
+        assert_eq!(
+            text,
+            "read data\nwrite out\nmodule github.com/example/csv\nread data/in\nwrite out\n"
+        );
+        assert!(Dirs::decode(&text).unwrap_err().contains("newer ayu"));
+        let back = decode_all(&text).unwrap();
+        assert_eq!(back.modules, limits.modules);
+        // Its refusal and its missing directory name it.
+        let tmp = std::env::temp_dir();
+        let module = Dirs {
+            read: vec![tmp.display().to_string()],
+            write: Vec::new(),
+            module: Some("github.com/example/csv".to_string()),
+        };
+        assert_eq!(
+            module
+                .resolve()
+                .unwrap()
+                .check("/nowhere/x", Access::Write)
+                .unwrap_err(),
+            "/nowhere/x is outside github.com/example/csv's write (none) in ayu.toml"
+        );
+        let gone = Dirs {
+            read: vec!["/no/such/dir/ayu".to_string()],
+            ..module
+        };
+        assert!(
+            gone.resolve()
+                .unwrap_err()
+                .starts_with("ayu.toml gives github.com/example/csv read \"/no/such/dir/ayu\", but there is no such directory: ")
+        );
     }
 }

@@ -118,7 +118,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 // Where the program may connect (SPEC §16): checked in the
                 // call, so that a refusal is recorded as its answer, and a
                 // replay gives it back without checking again.
-                let peers = caller.data_mut().host().peers();
+                let peers = super::peers_for(&mut caller);
                 let input = (decoded, interrupt, parent, testing, peers);
                 let o = blocking_call(
                     &mut caller,
@@ -2352,7 +2352,7 @@ fn starting<T: Data>(caller: &mut Caller<'_, T>, request: i32) -> (Starting, Vec
         .as_ref()
         .and_then(|r| r.current_ids(0))
         .map(|(trace, span)| format!("00-{trace}-{span}-01"));
-    let peers = caller.data_mut().host().peers();
+    let peers = super::peers_for(caller);
     let task = caller.data_mut().host().task.0;
     (
         Starting {

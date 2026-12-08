@@ -227,6 +227,13 @@ pub fn unpack(exe: &[u8]) -> Result<Option<(Kind, &[u8])>, String> {
 /// directories, the custom section `ayu:fs`. A runner from before flag 8
 /// refuses the payload, and one with the flag and no directories it can
 /// read is damaged.
+///
+/// Flag 16 says that dependencies have lists of their own in `[net]` or
+/// `[fs]` (SPEC §13.2), each module's call held to its own: `sites` holds
+/// them in `ayu:net` and `ayu:fs`, after a line `module <path>`, and which
+/// function is whose in `ayu:owners`. A runner from before flag 16, which
+/// would hold every call to the program's lists, refuses the payload; one
+/// with the flag and no owners it can read is damaged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Precompiled<'a> {
     pub threaded: bool,
@@ -238,12 +245,15 @@ pub struct Precompiled<'a> {
     pub net: bool,
     /// `sites` carries the program's `[fs]`.
     pub fs: bool,
+    /// `sites` carries modules' own lists and the owners of the functions.
+    pub modules: bool,
 }
 
 const THREADED: u32 = 1;
 const GREENT: u32 = 2;
 const NET: u32 = 4;
 const FS: u32 = 8;
+const MODULES: u32 = 16;
 
 impl<'a> Precompiled<'a> {
     pub fn encode(&self) -> Vec<u8> {
@@ -256,6 +266,9 @@ impl<'a> Precompiled<'a> {
         }
         if self.fs {
             flags |= FS;
+        }
+        if self.modules {
+            flags |= MODULES;
         }
         let greent = self.greent.map_or(0, |g| 8 + g.len());
         let mut out = Vec::with_capacity(8 + self.sites.len() + greent + self.code.len());
@@ -282,7 +295,7 @@ impl<'a> Precompiled<'a> {
             ))
         };
         let flags = word(0)?;
-        if flags & !(THREADED | GREENT | NET | FS) != 0 {
+        if flags & !(THREADED | GREENT | NET | FS | MODULES) != 0 {
             return Err(
                 "the precompiled program needs settings this runner does not know; \
                  a newer ayu made it"
@@ -297,6 +310,10 @@ impl<'a> Precompiled<'a> {
         }
         let fs = flags & FS != 0;
         if fs && !matches!(crate::dirs::in_module(sites), Ok(Some(_))) {
+            return Err(damaged());
+        }
+        let modules = flags & MODULES != 0;
+        if modules && !matches!(crate::owners::Owners::in_module(sites), Ok(Some(_))) {
             return Err(damaged());
         }
         let mut at = 8 + sites_len;
@@ -319,17 +336,24 @@ impl<'a> Precompiled<'a> {
             code: &payload[at..],
             net,
             fs,
+            modules,
         })
     }
 }
 
 /// A Wasm module of `wasm`'s `ayu:` custom sections alone (the sites a
 /// failure is explained with): what a precompiled payload keeps of the module.
+/// With owners (`ayu:owners`), its name section too, which the runner checks
+/// them against (`crate::owners::Owners::in_module`).
 pub fn custom_sections(wasm: &[u8]) -> Vec<u8> {
+    let owned = matches!(
+        crate::peers::section_text(wasm, crate::owners::SECTION),
+        Ok(Some(_))
+    );
     let mut module = wasm_encoder::Module::new();
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         if let Ok(wasmparser::Payload::CustomSection(c)) = payload
-            && c.name().starts_with("ayu:")
+            && (c.name().starts_with("ayu:") || owned && c.name() == "name")
         {
             module.section(&wasm_encoder::CustomSection {
                 name: c.name().into(),
@@ -361,6 +385,9 @@ pub struct RunnerInfo {
     /// It holds a program to its `[fs]` (SPEC §12.5), as `net` says of
     /// `[net]`.
     pub fs: bool,
+    /// It holds each module's calls to the module's own lists (SPEC
+    /// §13.2). A runner from before that would hold them to the program's.
+    pub modules: bool,
 }
 
 /// The first bytes of [`RUNNER_INFO`]. Built at run time, so that this
@@ -396,6 +423,7 @@ pub const RUNNER_INFO: &str = concat!(
     jit_flag!(),
     ";net=1",
     ";fs=1",
+    ";modules=1",
     ";\n"
 );
 
@@ -411,6 +439,7 @@ impl RunnerInfo {
             jit: false,
             net: false,
             fs: false,
+            modules: false,
         };
         for field in text.split(';').filter(|f| !f.is_empty()) {
             let (k, v) = field.split_once('=')?;
@@ -421,6 +450,7 @@ impl RunnerInfo {
                 "jit" => info.jit = v == "1",
                 "net" => info.net = v == "1",
                 "fs" => info.fs = v == "1",
+                "modules" => info.modules = v == "1",
                 // Fields of later versions.
                 _ => {}
             }
@@ -653,6 +683,7 @@ mod tests {
             code: b"code",
             net: false,
             fs: false,
+            modules: false,
         };
         assert_eq!(Precompiled::decode(&p.encode()), Ok(p.clone()));
         let g = Precompiled {
@@ -709,8 +740,31 @@ mod tests {
                 .unwrap_err()
                 .contains("damaged")
         );
+        // Modules' own lists, with the owners of the functions.
+        let sites = crate::peers::embed_text(
+            crate::owners::naming(&["main"]),
+            crate::owners::SECTION,
+            ". main\n",
+        );
+        // What a payload keeps of a module with owners: its names too.
+        assert_eq!(custom_sections(&sites), sites);
+        let m = Precompiled {
+            sites: &sites,
+            modules: true,
+            ..p.clone()
+        };
+        assert_eq!(Precompiled::decode(&m.encode()), Ok(m.clone()));
+        let lying = Precompiled {
+            modules: true,
+            ..p.clone()
+        };
+        assert!(
+            Precompiled::decode(&lying.encode())
+                .unwrap_err()
+                .contains("damaged")
+        );
         // A flag this version does not know.
-        assert!(Precompiled::decode(b"\x10\0\0\0\0\0\0\0").is_err());
+        assert!(Precompiled::decode(b"\x20\0\0\0\0\0\0\0").is_err());
         assert!(Precompiled::decode(b"\0\0\0\0\x09\0\0\0").is_err());
     }
 

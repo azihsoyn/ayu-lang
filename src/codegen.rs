@@ -815,6 +815,14 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             types.ty().function([], results);
         }
     }
+    // Which code each function is (`owners::unit`), when the program has a
+    // dependency's: a call is expanded in place only within one, so that the
+    // host tells whose code made a `Net` or `Fs` call by its frames.
+    let units: Option<Vec<Option<&str>>> = program
+        .funcs
+        .iter()
+        .any(|f| crate::owners::unit(f).is_some_and(|u| !u.is_empty()))
+        .then(|| program.funcs.iter().map(crate::owners::unit).collect());
     let no_slots = HashMap::new();
     let all_owners: Vec<Vec<bool>> = program.funcs.iter().map(owners).collect();
     let base_labels = Labels::default();
@@ -949,6 +957,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             program,
             tys,
             inline: &inline,
+            units: units.as_deref(),
             within: vec![i],
             first: first_slot,
             next,
@@ -8473,6 +8482,8 @@ struct Expanded<'a> {
     program: &'a TProgram,
     tys: &'a Types,
     inline: &'a [bool],
+    /// Which code each function is, when the program has a dependency's.
+    units: Option<&'a [Option<&'a str>]>,
     /// The functions being expanded, the one being compiled first: a
     /// function is not expanded inside itself.
     within: Vec<usize>,
@@ -8497,7 +8508,12 @@ impl Expanded<'_> {
             let program = self.program;
             let callee = &program.funcs[g];
             let wanted = (callee.params.len() + callee.locals.len()) as u32;
+            // Another owner's function keeps its frame.
+            let crosses = self
+                .units
+                .is_some_and(|u| u[g].is_some() && u[g] != u[self.within[0]]);
             if !self.inline[g]
+                || crosses
                 || self.slots.contains_key(&call)
                 || self.within.contains(&g)
                 || self.within.len() > INLINE_DEPTH

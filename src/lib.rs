@@ -42,6 +42,7 @@ pub mod log;
 #[cfg(feature = "runner")]
 pub mod mcp;
 pub mod module;
+pub mod owners;
 pub mod package;
 pub mod parser;
 pub mod peers;

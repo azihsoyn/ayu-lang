@@ -5,6 +5,7 @@
 //   curl -i localhost:8080/percent/1/0     (a bug: answered with a 500, and the server goes on)
 //   cargo run -- test examples/server.ayu   (the tests need no network)
 
+import "std/gzip"
 import "std/http"
 import "std/json"
 
@@ -190,4 +191,87 @@ test "what is sent, and what is read" {
     Ok(req) => assert_eq(req.method, "")
     Err(res) => assert_eq(res.status, 400)
   }
+}
+
+// A report of `n` lines: text that gzip makes small.
+fn lines_of(n: Int) -> String {
+  var text = ""
+  for i in 0..n {
+    text = text + "line ${i % 10} of the report\n"
+  }
+  text
+}
+
+fn asking(coding: String) -> http.Request = http.request("GET", "/report").with_header("Accept-Encoding", coding)
+
+fn in_gzip(res: http.Response) -> Bool = res.header("Content-Encoding") == Some("gzip")
+
+// What is sent of a response: its head and body, as bytes.
+fn sent(res: http.Response) -> String = http.render(res).decode_utf8().unwrap_or("not text")
+
+test "a response in gzip, where the request takes it" {
+  let res = http.text(200, lines_of(100))
+  let packed = res.gzipped(asking("gzip, deflate, br"))
+  assert(in_gzip(packed))
+  assert_eq(packed.header("Vary"), Some("Accept-Encoding"))
+  assert(packed.body.len() < 200)
+  assert_eq(gzip.decompress(packed.body, limit: 4096), Ok(res.body))
+  // `Content-Length` is that of the gzip.
+  let all = http.render(packed)
+  let head = all.subbytes(0, all.len() - packed.body.len()).decode_utf8().unwrap_or("")
+  assert(head.find("Content-Length: ${packed.body.len()}\r\n").is_some())
+  // Without `Accept-Encoding`, as it is: but it says it could have been
+  // otherwise.
+  let plain = res.gzipped(http.request("GET", "/report"))
+  assert_eq(plain.body, res.body)
+  assert_eq(plain.header("Vary"), Some("Accept-Encoding"))
+  assert_eq(plain.header("Content-Encoding"), None)
+}
+
+// What `Accept-Encoding` may say (RFC 9110 §12.5.3).
+test "the weights of Accept-Encoding" {
+  let res = http.text(200, lines_of(100))
+  for taken in ["gzip", "GZIP", "x-gzip", "*", "br;q=1, gzip;q=0.5", "gzip;q=0.001", "gzip;q=1.0", "gzip;q=1.", "identity, *;q=0.1"] {
+    assert_eq((taken, in_gzip(res.gzipped(asking(taken)))), (taken, true))
+  }
+  for refused in ["", "br", "identity", "gzip;q=0", "gzip;q=0.000", "gzip; q=0", "*, gzip;q=0", "*;q=0", "gzip;q=2", "gzip;q=0.5000", "gzip;q=abc", "gzip;q="] {
+    assert_eq((refused, in_gzip(res.gzipped(asking(refused)))), (refused, false))
+  }
+  // Two headers are read as one list.
+  assert(in_gzip(res.gzipped(asking("br").with_header("accept-encoding", "gzip"))))
+}
+
+// A body that is small, already compressed, or not the resource is left as
+// it is, and so is the response's head. (`http-no-body` reports the 304 with a
+// body and the `as_is()`: here they are meant.)
+@allow(http_no_body)
+test "what is not worth gzip" {
+  let req = asking("gzip")
+  for res in [
+    http.text(200, "short"),
+    http.bytes(200, "image/png", lines_of(100).to_bytes()),
+    http.bytes(200, "application/octet-stream", lines_of(100).to_bytes()),
+    http.text(206, lines_of(100)),
+    http.text(304, lines_of(100)),
+    http.text(200, lines_of(100)).with_header("Content-Encoding", "br"),
+    http.text(200, lines_of(100)).as_is(),
+  ] {
+    assert_eq(sent(res.gzipped(req)), sent(res))
+  }
+  // JSON, SVG, and a type with its parameters, are text.
+  assert(in_gzip(http.bytes(200, "application/problem+json", lines_of(100).to_bytes()).gzipped(req)))
+  assert(in_gzip(http.bytes(200, "Image/SVG+XML", lines_of(100).to_bytes()).gzipped(req)))
+  assert(in_gzip(http.bytes(200, "text/csv; charset=utf-8", lines_of(100).to_bytes()).gzipped(req)))
+}
+
+test "Vary is said once, and an ETag of other bytes is weak" {
+  let req = asking("gzip")
+  let tagged = http.text(200, lines_of(100)).with_header("ETag", "\"v1\"").with_header("Vary", "Origin").gzipped(req)
+  assert_eq(tagged.header("ETag"), Some("W/\"v1\""))
+  assert_eq(tagged.headers.filter(fn(h: (String, String)) -> Bool { h.0 == "Vary" }).map(fn(h: (String, String)) -> String { h.1 }), ["Origin", "Accept-Encoding"])
+  let weak = http.text(200, lines_of(100)).with_header("ETag", "W/\"v1\"").with_header("vary", "Accept-Encoding, Origin").gzipped(req)
+  assert_eq(weak.header("ETag"), Some("W/\"v1\""))
+  assert_eq(weak.headers.filter(fn(h: (String, String)) -> Bool { h.0 == "Vary" || h.0 == "vary" }).len(), 1)
+  // (Asked twice, it is gzip once.)
+  assert_eq(sent(tagged.gzipped(req)), sent(tagged))
 }

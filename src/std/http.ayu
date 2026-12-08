@@ -29,6 +29,7 @@
 // `http.client()` and its methods (below).
 
 import "std/base64"
+import "std/gzip"
 import "std/json"
 
 // A request. `path` is as it was sent, without the query: `/todos/3`.
@@ -97,6 +98,40 @@ impl Response {
   // server that must answer as another one did; what reads such a response
   // may take the body for the next response. `ayu lint` reports each use.
   pub fn as_is(self) -> Response = Response { status: self.status, headers: self.headers, body: self.body, as_is: true, sent: false }
+
+  // The response with its body as gzip, if `req` says it takes gzip
+  // (`Accept-Encoding`) and the body is worth it: of a type that is text
+  // (`gzip_worth`), of 1 KiB or more, with a status whose body is the
+  // resource (not a 206, a 204 or a 304) and not encoded already. Otherwise
+  // it is the response as it is. Where the answer depends on the request it
+  // says so (`Vary: Accept-Encoding`), so a cache keeps both; a strong
+  // `ETag` becomes weak, as the bytes are not those it named.
+  //
+  // **It is asked for, response by response, and never of a secret beside
+  // what someone else chose.** How small a body becomes tells what repeats
+  // in it: a page with a token and text from the request, compressed
+  // together, gives the token away to who sees its size (BREACH). So
+  // nothing compresses every response of a server.
+  pub fn gzipped(self, req: Request) -> Response {
+    if self.sent || self.as_is || self.status < 200 || self.status == 204 || self.status == 206 || self.status == 304 || self.body.len() < 1024 || !self.header("Content-Encoding").is_none() || !self.header("Content-Range").is_none() {
+      return self
+    }
+    match self.header("Content-Type") {
+      Some(t) => if !gzip_worth(t) {
+        return self
+      }
+      None => return self
+    }
+    let varies = self.headers.find(fn(h: (String, String)) -> Bool { lower(h.0) == "vary" && (h.1.trim() == "*" || lower(h.1).find("accept-encoding").is_some()) }).is_some()
+    let said = if varies { self.headers } else { self.headers.push(("Vary", "Accept-Encoding")) }
+    if !takes_gzip(req) {
+      return Response { status: self.status, headers: said, body: self.body, as_is: false, sent: false }
+    }
+    let headers = said.map(fn(h: (String, String)) -> (String, String) {
+      if lower(h.0) == "etag" && h.1.starts_with("\"") { (h.0, "W/" + h.1) } else { h }
+    })
+    Response { status: self.status, headers: headers.push(("Content-Encoding", "gzip")), body: gzip.compress(self.body), as_is: false, sent: false }
+  }
 
   // The body as text, if it is UTF-8: what a test compares.
   pub fn text(self) -> Option[String] = self.body.decode_utf8()
@@ -592,6 +627,74 @@ fn hex(c: Int) -> Int =
   } else {
     -1
   }
+
+// Whether a body of the type `content_type` is made smaller by gzip: text,
+// JSON, XML, JavaScript and SVG. Pictures, sound, video, fonts of their own
+// format and archives are compressed already; a type not known is left as
+// it is.
+fn gzip_worth(content_type: String) -> Bool {
+  let t = lower(match content_type.find(";") {
+    Some(i) => content_type.substring(0, i)
+    None => content_type
+  }.trim())
+  t.starts_with("text/") || t == "application/json" || t.ends_with("+json") || t == "application/xml" || t.ends_with("+xml") || t == "application/javascript" || t == "application/x-ndjson" || t == "image/svg+xml"
+}
+
+// Whether `req` takes a body in gzip: its `Accept-Encoding` names `gzip`
+// (or `x-gzip`, or `*`) with a weight that is not 0, and does not give
+// `gzip` the weight 0 (RFC 9110 §12.5.3). Without the header, it does not:
+// HTTP lets a server choose then, and none does.
+fn takes_gzip(req: Request) -> Bool {
+  var named = false
+  var any = false
+  var refused = false
+  for h in req.headers {
+    if lower(h.0) == "accept-encoding" {
+      for part in h.1.split(",") {
+        let (coding, wanted) = match part.find(";") {
+          Some(i) => (lower(part.substring(0, i).trim()), weighted(part.substring(i + 1, part.len())))
+          None => (lower(part.trim()), true)
+        }
+        if coding == "gzip" || coding == "x-gzip" {
+          if wanted { named = true } else { refused = true }
+        } else if coding == "*" && wanted {
+          any = true
+        }
+      }
+    }
+  }
+  !refused && (named || any)
+}
+
+// Whether the parameters after a coding give it a weight that is not 0:
+// none (`gzip`), or `q=` with 1, or 0 and a decimal that is not all zeros
+// (`q=0.5`). A weight that is not written as RFC 9110 §12.4.2 says is 0.
+fn weighted(params: String) -> Bool {
+  for p in params.split(";") {
+    let kv = lower(p.trim())
+    if kv.starts_with("q=") {
+      let q = kv.substring(2, kv.len()).trim().to_bytes()
+      if q.is_empty() || q.len() > 5 || q.len() > 1 && q.at(1) != 46 || q.at(0) != 48 && q.at(0) != 49 {
+        return false
+      }
+      let first = q.at(0)
+      var digits_nonzero = false
+      var i = 2
+      while i < q.len() {
+        let c = q.at(i)
+        if c < 48 || c > 57 || first == 49 && c != 48 {
+          return false
+        }
+        if c != 48 {
+          digits_nonzero = true
+        }
+        i = i + 1
+      }
+      return first == 49 || first == 48 && digits_nonzero
+    }
+  }
+  true
+}
 
 // ASCII letters in lower case: header names are compared so.
 fn lower(s: String) -> String {

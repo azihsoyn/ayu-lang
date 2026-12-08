@@ -66,7 +66,8 @@ language. Every missing piece is a reason to go back to Go.
 | gzip (`std/gzip`, §13.6): `gzip.compress(data)` and `gzip.decompress(data, limit: n)`, in Ayu | done |
 | gzip read a piece at a time (`gzip.reader`, `gzip.fold_file`, §13.6) | done |
 | gzip written a piece at a time (`gzip.writer`, `gzip.write_file`, §13.6) | done |
-| gzip: a response compressed | todo |
+| gzip: a response compressed where the request takes it (`res.gzipped(req)`, §13.6) | done |
+| gzip: the client asks for gzip and reads it | todo |
 | Regular expressions that take time in proportion to the text, whatever the pattern (as Go's and Rust's do): one that a user's input can make take minutes is not offered | todo |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
 | Database migrations | todo, as a tool under [x/](x) and not a standard package: there are many ways to migrate (files of SQL run in order, a schema compared with the database, at start or as a step of its own), and the standard library does not choose one |

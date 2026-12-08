@@ -7630,6 +7630,59 @@ pub fn main() with Net, Spawn, Stdio {
   - **`ayu lint` reports both** (`http-no-body`, §12.3): a body given to a status
     that is written out and has none (`http.text(204, "gone")`: use `http.empty(204)`),
     and each `as_is()`, which stays only with an `@allow(http_no_body)` that says why.
+- **`res.gzipped(req)`** is the response with its body as gzip (`std/gzip`), when the
+  request takes it, and as it is otherwise. It is asked for response by response.
+
+  ```ayu run
+  import "std/gzip"
+  import "std/http"
+
+  fn report(req: http.Request) -> http.Response {
+    var text = ""
+    for i in 0..100 {
+      text = text + "line ${i % 10} of the report\n"
+    }
+    http.text(200, text).gzipped(req)
+  }
+
+  pub fn main() with Stdio {
+    let sent = report(http.request("GET", "/report").with_header("Accept-Encoding", "gzip, br"))
+    print("${sent.header("Content-Encoding")} ${sent.header("Vary")} ${sent.body.len()} bytes")
+    match gzip.decompress(sent.body, limit: 4096) {
+      Ok(body) => print("read back: ${body.len()} bytes")
+      Err(why) => print("${why}")
+    }
+    let plain = report(http.request("GET", "/report"))
+    print("${plain.header("Content-Encoding")} ${plain.header("Vary")} ${plain.body.len()} bytes")
+  }
+  ```
+
+  ```output
+  Some(gzip) Some(Accept-Encoding) 96 bytes
+  read back: 2100 bytes
+  None Some(Accept-Encoding) 2100 bytes
+  ```
+
+  - **Only where the request says it takes gzip**: its `Accept-Encoding` names `gzip`
+    (or `x-gzip`, or `*`) with a weight that is not 0, and does not give `gzip` the
+    weight 0 (RFC 9110 §12.5.3; a weight that is not one, `q=2`, is 0). Without the
+    header HTTP lets a server choose; none sends gzip then, and neither does this.
+  - **Only where it is worth it**: a body of 1 KiB or more, of a type that is text
+    (`text/*`, JSON, XML, JavaScript, SVG; not pictures, sound, video or archives, which
+    are compressed already, nor a type not known), with a status whose body is the
+    resource (not 1xx, 204, 206 or 304), not encoded already, and not `as_is()`.
+  - Where the answer depends on the request, it says so (`Vary: Accept-Encoding`,
+    added once), so a cache keeps both; and a strong `ETag` becomes weak, as the bytes
+    are not those it named (an ETag kept strong is how Apache's caches mixed the two up).
+  - **Nothing compresses every response of a server**, because of what compression
+    tells: how small a body becomes says what repeats in it, so a page with a token and
+    text from the request, compressed together, gives the token away to who can see its
+    size (BREACH). A response with a secret in it and something someone else chose is
+    not `gzipped`. A random padding (Django's) would make the same response other
+    bytes each time, which a replay (§12.8) could not compare; it is not done.
+  - *(later)*: a response in pieces (`Outgoing.stream`) in gzip, with `gzip.writer`;
+    compression said for a group of routes, with what else a router says of a group (a
+    middleware, how it is authenticated); the client asking for gzip and reading it.
 - **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
   of what comes back (§10.6). It is a value in a package that the server and what calls
   it share (`examples/api`):

@@ -37,7 +37,7 @@ pub fn read[T: json.FromJson](source: String) -> Result[T, json.Error] {
 // `None` in a list; a field that is `None` is left out, which reads back as
 // `None`.
 pub fn write[T: json.ToJson](x: T) -> Result[String, json.Error] = match x.to_json() {
-  json.Object(fields) => Ok(table_text(fields, Nil, "", Nil)?.reverse().join(""))
+  json.Object(fields) => Ok(table_text(fields, Nil, "", [])?.join(""))
   _ => Err(json.Error { path: "", message: "TOML is a table at the top: a struct is written, and this is not one", found: None })
 }
 
@@ -53,14 +53,14 @@ fn is_tables(v: json.Value) -> Bool = match v {
   _ => false
 }
 
-// The pieces of the table of `fields` after `out` (the last first). It is at
+// The pieces of the table of `fields` after `out`. It is at
 // `names` (the innermost first), which is `at` in an error.
-fn table_text(fields: Array[(String, json.Value)], names: List[String], at: String, out: List[String]) -> Result[List[String], json.Error] {
+fn table_text(fields: Array[(String, json.Value)], names: List[String], at: String, out: Array[String]) -> Result[Array[String], json.Error] {
   var all = out
   // The values first: after a header, every key is the header's.
   for f in fields {
     if f.1 != json.Null && !is_table(f.1) && !is_tables(f.1) {
-      all = Cons("\n", Cons(value_text(f.1, json.path_field(at, f.0))?, Cons(" = ", Cons(key_text(f.0), all))))
+      all = all.push(key_text(f.0)).push(" = ").push(value_text(f.1, json.path_field(at, f.0))?).push("\n")
     }
   }
   for f in fields {
@@ -71,14 +71,14 @@ fn table_text(fields: Array[(String, json.Value)], names: List[String], at: Stri
       json.Object(inner) => {
         // (A table that holds only tables is said by their headers.)
         let only_tables = !inner.is_empty() && inner.find(fn(g: (String, json.Value)) -> Bool { !is_table(g.1) && !is_tables(g.1) }).is_none()
-        all = table_text(inner, inside, path, if only_tables { all } else { Cons("]\n", Cons(header, Cons(if all == Nil { "[" } else { "\n[" }, all))) })?
+        all = table_text(inner, inside, path, if only_tables { all } else { all.push(if all.is_empty() { "[" } else { "\n[" }).push(header).push("]\n") })?
       }
       json.Array(items) => if is_tables(f.1) {
         var i = 0
         for item in items {
           match item {
             json.Object(inner) => {
-              all = table_text(inner, inside, json.path_item(path, i), Cons("]]\n", Cons(header, Cons(if all == Nil { "[[" } else { "\n[[" }, all))))?
+              all = table_text(inner, inside, json.path_item(path, i), all.push(if all.is_empty() { "[[" } else { "\n[[" }).push(header).push("]]\n"))?
             }
             _ => {}
           }
@@ -105,22 +105,22 @@ fn value_text(v: json.Value, at: String) -> Result[String, json.Error] = match v
   })
   json.String(s) => Ok(quoted_text(s))
   json.Array(items) => {
-    var parts: List[String] = Nil
+    var parts: Array[String] = []
     var i = 0
     for item in items {
-      parts = Cons(value_text(item, json.path_item(at, i))?, parts)
+      parts = parts.push(value_text(item, json.path_item(at, i))?)
       i = i + 1
     }
-    Ok("[" + parts.reverse().join(", ") + "]")
+    Ok("[" + parts.join(", ") + "]")
   }
   json.Object(fields) => {
-    var parts: List[String] = Nil
+    var parts: Array[String] = []
     for f in fields {
       if f.1 != json.Null {
-        parts = Cons(key_text(f.0) + " = " + value_text(f.1, json.path_field(at, f.0))?, parts)
+        parts = parts.push(key_text(f.0) + " = " + value_text(f.1, json.path_field(at, f.0))?)
       }
     }
-    Ok(if parts == Nil { "{}" } else { "{ " + parts.reverse().join(", ") + " }" })
+    Ok(if parts.is_empty() { "{}" } else { "{ " + parts.join(", ") + " }" })
   }
 }
 
@@ -207,6 +207,8 @@ struct Table {
   // A tree: a table inside this one is taken out, added to and put back
   // (`[a.b]` after `[a.c]`), which a tree shares and a `Map` would copy.
   at: SortedMap[String, Node]
+  // The keys, the last first. A list, since a table that is put back shares
+  // it with the one taken out: an array would be copied for each key.
   order: List[String]
 }
 
@@ -694,13 +696,13 @@ fn value(b: Bytes, i: Int, depth: Int) -> Result[Parsed, json.Error] {
 // may follow its last item.
 fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, json.Error] {
   var i = blank(b, start)?
-  var items: List[json.Value] = Nil
+  var items: Array[json.Value] = []
   while true {
     if byte(b, i) == 93 {
-      return Ok(Parsed { value: json.Array(items.reverse().to_array()), next: i + 1 })
+      return Ok(Parsed { value: json.Array(items), next: i + 1 })
     }
     let p = value(b, i, depth)?
-    items = Cons(p.value, items)
+    items = items.push(p.value)
     i = blank(b, p.next)?
     if byte(b, i) == 44 {
       i = blank(b, i + 1)?

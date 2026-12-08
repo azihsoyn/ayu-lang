@@ -29,7 +29,7 @@ struct Database derives Eq, Show, Json {
   url: String
   pool: Int
   // The items between commas: `DB_REPLICAS=db://a, db://b`.
-  replicas: Option[List[String]]
+  replicas: Option[Array[String]]
 }
 
 // A `Secret` is read and never shown or written, so the type derives only
@@ -41,46 +41,46 @@ struct Mail derives FromJson {
 }
 
 test "a variable is read as what its field takes" {
-  assert_eq(describe(config.from([("PORT", "9000"), ("GREETING", "42"), ("VERBOSE", "true"), ("HOME", "/root")].to_list())), "42 on port 9000, verbosely")
-  assert_eq(describe(config.from(Nil)), "hello on port 8080")
+  assert_eq(describe(config.from([("PORT", "9000"), ("GREETING", "42"), ("VERBOSE", "true"), ("HOME", "/root")])), "42 on port 9000, verbosely")
+  assert_eq(describe(config.from([])), "hello on port 8080")
 }
 
 test "an error names the variable" {
-  assert_eq(describe(config.from([("PORT", "http")].to_list())), "cannot start: PORT: expected an Int")
-  let unset: Result[Database, json.Error] = config.from([("URL", "db://x")].to_list())
+  assert_eq(describe(config.from([("PORT", "http")])), "cannot start: PORT: expected an Int")
+  let unset: Result[Database, json.Error] = config.from([("URL", "db://x")])
   assert_eq(unset.map_err(fn(e: json.Error) -> String { "${e}" }), Err("POOL: is not set"))
 }
 
 test "a secret is read, and not shown" {
-  let read: Result[Mail, json.Error] = config.from([("HOST", "mail.example"), ("PASSWORD", "12345"), ("SENDER", "me@mail.example")].to_list())
+  let read: Result[Mail, json.Error] = config.from([("HOST", "mail.example"), ("PASSWORD", "12345"), ("SENDER", "me@mail.example")])
   // Personal data shows as `***`; `expose()` takes a value out where it is used.
   assert_eq(read.map(fn(m: Mail) -> String { "${m.host} ${m.sender} ${m.password.expose().len()}" }).unwrap_or("not read"), "mail.example *** 5")
 }
 
 test "a prefix chooses the variables" {
-  let read: Result[Database, json.Error] = config.from_prefixed([("DB_URL", "db://x"), ("DB_POOL", "4"), ("POOL", "many")].to_list(), prefix: "DB_")
+  let read: Result[Database, json.Error] = config.from_prefixed([("DB_URL", "db://x"), ("DB_POOL", "4"), ("POOL", "many")], prefix: "DB_")
   assert_eq(read, Ok(Database { url: "db://x", pool: 4, replicas: None }))
-  let bad: Result[Database, json.Error] = config.from_prefixed([("DB_URL", "db://x"), ("DB_POOL", "many")].to_list(), prefix: "DB_")
+  let bad: Result[Database, json.Error] = config.from_prefixed([("DB_URL", "db://x"), ("DB_POOL", "many")], prefix: "DB_")
   assert_eq(bad.map_err(fn(e: json.Error) -> String { "${e}" }), Err("DB_POOL: expected an Int"))
 }
 
 struct Lists derives Eq, Show, Json {
-  hosts: List[String]
-  ports: List[Int]
+  hosts: Array[String]
+  ports: Array[Int]
   note: String
 }
 
 test "a list is the items between commas" {
-  let read: Result[Lists, json.Error] = config.from([("HOSTS", "a.example, b.example"), ("PORTS", "80,443"), ("NOTE", "one, two")].to_list())
+  let read: Result[Lists, json.Error] = config.from([("HOSTS", "a.example, b.example"), ("PORTS", "80,443"), ("NOTE", "one, two")])
   // The field says what a comma is: `note` takes text, and keeps its own.
-  assert_eq(read, Ok(Lists { hosts: ["a.example", "b.example"].to_list(), ports: [80, 443].to_list(), note: "one, two" }))
-  let one: Result[Lists, json.Error] = config.from([("HOSTS", "a.example"), ("PORTS", ""), ("NOTE", "")].to_list())
-  assert_eq(one, Ok(Lists { hosts: ["a.example"].to_list(), ports: Nil, note: "" }))
-  let bad: Result[Lists, json.Error] = config.from([("HOSTS", "a"), ("PORTS", "80,http"), ("NOTE", "")].to_list())
+  assert_eq(read, Ok(Lists { hosts: ["a.example", "b.example"], ports: [80, 443], note: "one, two" }))
+  let one: Result[Lists, json.Error] = config.from([("HOSTS", "a.example"), ("PORTS", ""), ("NOTE", "")])
+  assert_eq(one, Ok(Lists { hosts: ["a.example"], ports: [], note: "" }))
+  let bad: Result[Lists, json.Error] = config.from([("HOSTS", "a"), ("PORTS", "80,http"), ("NOTE", "")])
   assert_eq(bad.map_err(fn(e: json.Error) -> String { "${e}" }), Err("PORTS[1]: expected an Int"))
   // The settings of a part are read with its prefix.
-  let db: Result[Database, json.Error] = config.from_prefixed([("DB_URL", "db://x"), ("DB_POOL", "4"), ("DB_REPLICAS", "db://a,db://b")].to_list(), prefix: "DB_")
-  assert_eq(db, Ok(Database { url: "db://x", pool: 4, replicas: Some(["db://a", "db://b"].to_list()) }))
+  let db: Result[Database, json.Error] = config.from_prefixed([("DB_URL", "db://x"), ("DB_POOL", "4"), ("DB_REPLICAS", "db://a,db://b")], prefix: "DB_")
+  assert_eq(db, Ok(Database { url: "db://x", pool: 4, replicas: Some(["db://a", "db://b"]) }))
 }
 
 // Settings in parts: a field that takes a struct reads the variables that
@@ -98,8 +98,8 @@ struct Smtp derives Eq, Show, Json {
 }
 
 // The variables of both.
-fn and(vars: List[(String, String)], more: List[(String, String)]) -> List[(String, String)] =
-  more.fold(vars, fn(all: List[(String, String)], v: (String, String)) -> List[(String, String)] { all.append(v) })
+fn and(vars: Array[(String, String)], more: Array[(String, String)]) -> Array[(String, String)] =
+  more.fold(vars, fn(all: Array[(String, String)], v: (String, String)) -> Array[(String, String)] { all.push(v) })
 
 fn why[T](read: Result[T, json.Error]) -> String = match read {
   Ok(_) => "read"
@@ -107,55 +107,55 @@ fn why[T](read: Result[T, json.Error]) -> String = match read {
 }
 
 test "a struct in a field reads the variables that start with its name" {
-  let vars = [("PORT", "8080"), ("DB_URL", "db://x"), ("DB_POOL", "4"), ("HOME", "/root")].to_list()
+  let vars = [("PORT", "8080"), ("DB_URL", "db://x"), ("DB_POOL", "4"), ("HOME", "/root")]
   let read: Result[Service, json.Error] = config.from(vars)
   assert_eq(read, Ok(Service { port: 8080, db: Database { url: "db://x", pool: 4, replicas: None }, smtp: None }))
   // An optional part is there when one of its variables is.
-  let mail: Result[Service, json.Error] = config.from(and(vars, [("SMTP_HOST", "mail.example"), ("SMTP_PORT", "25")].to_list()))
+  let mail: Result[Service, json.Error] = config.from(and(vars, [("SMTP_HOST", "mail.example"), ("SMTP_PORT", "25")]))
   assert_eq(mail.map(fn(s: Service) -> Option[Smtp] { s.smtp }), Ok(Some(Smtp { host: "mail.example", port: 25 })))
   // An error names the variable, of whichever part.
-  let none: Result[Service, json.Error] = config.from([("PORT", "8080")].to_list())
+  let none: Result[Service, json.Error] = config.from([("PORT", "8080")])
   assert_eq(why(none), "DB_URL: is not set")
-  let half: Result[Service, json.Error] = config.from(and(vars, [("SMTP_HOST", "mail.example")].to_list()))
+  let half: Result[Service, json.Error] = config.from(and(vars, [("SMTP_HOST", "mail.example")]))
   assert_eq(why(half), "SMTP_PORT: is not set")
-  let bad: Result[Service, json.Error] = config.from(and(vars, [("DB_REPLICAS", "a"), ("SMTP_HOST", "m"), ("SMTP_PORT", "smtp")].to_list()))
+  let bad: Result[Service, json.Error] = config.from(and(vars, [("DB_REPLICAS", "a"), ("SMTP_HOST", "m"), ("SMTP_PORT", "smtp")]))
   assert_eq(why(bad), "SMTP_PORT: expected an Int")
   // A strict part refuses a variable that starts as it does and is none of its fields.
-  let typo: Result[Service, json.Error] = config.from(and(vars, [("SMTP_HOST", "m"), ("SMTP_PORT", "25"), ("SMTP_PROT", "25")].to_list()))
+  let typo: Result[Service, json.Error] = config.from(and(vars, [("SMTP_HOST", "m"), ("SMTP_PORT", "25"), ("SMTP_PROT", "25")]))
   assert_eq(why(typo), "SMTP_PROT: not a field of Smtp")
 }
 
 test "a file's settings, and the environment over them" {
   let file = "{\"port\": 8080, \"db\": {\"url\": \"db://file\", \"pool\": 4}}"
-  let read: Result[Service, json.Error] = config.from_file("settings.json", text: file, vars: [("HOME", "/root")].to_list())
+  let read: Result[Service, json.Error] = config.from_file("settings.json", text: file, vars: [("HOME", "/root")])
   assert_eq(read, Ok(Service { port: 8080, db: Database { url: "db://file", pool: 4, replicas: None }, smtp: None }))
   // A variable that is set is read in place of what the file has, and the
   // rest of the file stays.
-  let over: Result[Service, json.Error] = config.from_file("settings.json", text: file, vars: [("DB_URL", "db://env"), ("SMTP_HOST", "m"), ("SMTP_PORT", "25")].to_list())
+  let over: Result[Service, json.Error] = config.from_file("settings.json", text: file, vars: [("DB_URL", "db://env"), ("SMTP_HOST", "m"), ("SMTP_PORT", "25")])
   assert_eq(over, Ok(Service { port: 8080, db: Database { url: "db://env", pool: 4, replicas: None }, smtp: Some(Smtp { host: "m", port: 25 }) }))
   // An error is the variable's, or the file's by the field's path in it.
-  let bad: Result[Service, json.Error] = config.from_file("settings.json", text: file, vars: [("PORT", "http")].to_list())
+  let bad: Result[Service, json.Error] = config.from_file("settings.json", text: file, vars: [("PORT", "http")])
   assert_eq(why(bad), "PORT: expected an Int")
-  let wrong: Result[Service, json.Error] = config.from_file("settings.json", text: "{\"port\": 8080, \"db\": {\"url\": 5}}", vars: Nil)
+  let wrong: Result[Service, json.Error] = config.from_file("settings.json", text: "{\"port\": 8080, \"db\": {\"url\": 5}}", vars: [])
   assert_eq(why(wrong), "db.url: expected a String, in settings.json")
-  let none: Result[Service, json.Error] = config.from_file("settings.json", text: "{\"port\": 8080}", vars: Nil)
+  let none: Result[Service, json.Error] = config.from_file("settings.json", text: "{\"port\": 8080}", vars: [])
   assert_eq(why(none), "db.url: is not set: give it in settings.json, or as DB_URL")
-  let list: Result[Service, json.Error] = config.from_file("settings.json", text: "[1]", vars: Nil)
+  let list: Result[Service, json.Error] = config.from_file("settings.json", text: "[1]", vars: [])
   assert_eq(why(list), "settings.json: expected an object")
-  let other: Result[Service, json.Error] = config.from_file("settings.ini", text: "", vars: Nil)
+  let other: Result[Service, json.Error] = config.from_file("settings.ini", text: "", vars: [])
   assert_eq(why(other), "settings.ini: is not in a format that is read: .json, .toml, .yaml and .yml are")
   // TOML is read as JSON is: the same fields, and the same errors.
   let text = "port = 8080\n\n[db]\nurl = \"db://file\"\npool = 4"
-  let same: Result[Service, json.Error] = config.from_file("settings.toml", text: text, vars: [("DB_POOL", "8")].to_list())
+  let same: Result[Service, json.Error] = config.from_file("settings.toml", text: text, vars: [("DB_POOL", "8")])
   assert_eq(same, Ok(Service { port: 8080, db: Database { url: "db://file", pool: 8, replicas: None }, smtp: None }))
   // And YAML, where the field says what a value without quotes is: the
   // `url` below is text, though it is written as a number.
   let yaml = "port: 8080\ndb:\n  url: 5432\n  pool: 4\n"
-  let third: Result[Service, json.Error] = config.from_file("settings.yaml", text: yaml, vars: [("DB_POOL", "8")].to_list())
+  let third: Result[Service, json.Error] = config.from_file("settings.yaml", text: yaml, vars: [("DB_POOL", "8")])
   assert_eq(third, Ok(Service { port: 8080, db: Database { url: "5432", pool: 8, replicas: None }, smtp: None }))
-  let quoted: Result[Service, json.Error] = config.from_file("settings.yml", text: "port: \"8080\"\ndb:\n  url: x\n", vars: Nil)
+  let quoted: Result[Service, json.Error] = config.from_file("settings.yml", text: "port: \"8080\"\ndb:\n  url: x\n", vars: [])
   assert_eq(why(quoted), "port: expected an Int, in settings.yml")
-  let twice: Result[Service, json.Error] = config.from_file("settings.toml", text: "port = 1\nport = 2", vars: Nil)
+  let twice: Result[Service, json.Error] = config.from_file("settings.toml", text: "port = 1\nport = 2", vars: [])
   assert_eq(why(twice), "settings.toml: 2:1: `port` is set twice")
 }
 
@@ -164,7 +164,7 @@ struct Either derives Eq, Show, Json {
   db: Option[Database]
 }
 
-fn settings(vars: List[(String, String)]) -> String {
+fn settings(vars: Array[(String, String)]) -> String {
   let read: Result[Settings, json.Error] = config.from(vars)
   match read {
     Ok(s) => "${s}"
@@ -172,10 +172,10 @@ fn settings(vars: List[(String, String)]) -> String {
   }
 }
 
-fn database(vars: List[(String, String)]) -> String {
-  let read: Result[Database, json.Error] = config.from_prefixed(Cons(("DB_URL", "db://x"), vars), prefix: "DB_")
+fn database(vars: Array[(String, String)]) -> String {
+  let read: Result[Database, json.Error] = config.from_prefixed(and([("DB_URL", "db://x")], vars), prefix: "DB_")
   match read {
-    Ok(d) => "pool ${d.pool}, replicas ${d.replicas.unwrap_or(Nil)}"
+    Ok(d) => "pool ${d.pool}, replicas ${d.replicas.unwrap_or([])}"
     Err(e) => "${e}"
   }
 }
@@ -183,38 +183,38 @@ fn database(vars: List[(String, String)]) -> String {
 test "what settings did to other programs" {
   // A value from a file of secrets ends with a line's end, and one typed
   // by hand starts with a space: a number and a Bool are read without them.
-  assert_eq(settings([("PORT", "8080\n"), ("VERBOSE", " true")].to_list()), "Settings { port: Some(8080), greeting: None, verbose: Some(true) }")
+  assert_eq(settings([("PORT", "8080\n"), ("VERBOSE", " true")]), "Settings { port: Some(8080), greeting: None, verbose: Some(true) }")
   // What is nearly a number or a Bool is not guessed at: `yes`, `1` and
   // `TRUE` for a Bool (YAML 1.1's Norway), a number in another base, with
   // a sign it does not need, or larger than an Int.
-  for odd in ["yes", "no", "on", "1", "0", "TRUE", "True", "t", ""].to_list() {
-    assert_eq(settings([("VERBOSE", odd)].to_list()), "VERBOSE: expected a Bool")
+  for odd in ["yes", "no", "on", "1", "0", "TRUE", "True", "t", ""] {
+    assert_eq(settings([("VERBOSE", odd)]), "VERBOSE: expected a Bool")
   }
-  for odd in ["0x1F", "1e3", "08", "+5", "1_000", "8080.0", "99999999999999999999", ""].to_list() {
-    assert_eq(settings([("PORT", odd)].to_list()), "PORT: expected an Int")
+  for odd in ["0x1F", "1e3", "08", "+5", "1_000", "8080.0", "99999999999999999999", ""] {
+    assert_eq(settings([("PORT", odd)]), "PORT: expected an Int")
   }
   // A variable that was set to nothing (`PORT=${PORT}` in a compose file)
   // is not the number that was meant, and is not left out without a word.
-  assert_eq(settings([("PORT", "")].to_list()), "PORT: expected an Int")
+  assert_eq(settings([("PORT", "")]), "PORT: expected an Int")
   // A list with a comma after its last item had an item that is `""`,
   // which an allow-list then let through.
-  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "db://a,")].to_list()), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")
-  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "db://a,,db://b")].to_list()), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")
-  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "")].to_list()), "pool 1, replicas []")
+  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "db://a,")]), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")
+  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "db://a,,db://b")]), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")
+  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "")]), "pool 1, replicas []")
   // Two variables that differ only in their case are one setting: which
   // of them is read is not left to the order of the environment.
-  assert_eq(settings([("PORT", "1"), ("port", "2")].to_list()), "port: is the same setting as `PORT`, in another case: set one of them")
+  assert_eq(settings([("PORT", "1"), ("port", "2")]), "port: is the same setting as `PORT`, in another case: set one of them")
   // What a variable holds is in no error, whatever it is.
-  assert_eq(database([("DB_POOL", "s3cret")].to_list()), "DB_POOL: expected an Int")
-  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "s3cret,")].to_list()), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")
-  let file: Result[Database, json.Error] = config.from_file("db.json", text: "{\"url\": \"s3cret\" \"pool\": 1}", vars: Nil)
+  assert_eq(database([("DB_POOL", "s3cret")]), "DB_POOL: expected an Int")
+  assert_eq(database([("DB_POOL", "1"), ("DB_REPLICAS", "s3cret,")]), "DB_REPLICAS[1]: is empty: there is nothing between two commas, or after the last")
+  let file: Result[Database, json.Error] = config.from_file("db.json", text: "{\"url\": \"s3cret\" \"pool\": 1}", vars: [])
   assert_eq(why(file), "db.json: 1:18: expected ',' or '}'")
-  let typed: Result[Database, json.Error] = config.from_file("db.toml", text: "url = \"u\"\npool = \"s3cret\"", vars: Nil)
+  let typed: Result[Database, json.Error] = config.from_file("db.toml", text: "url = \"u\"\npool = \"s3cret\"", vars: [])
   assert_eq(why(typed), "pool: expected an Int, in db.toml")
 }
 
 test "a variable that two fields could mean is an error" {
-  let read: Result[Either, json.Error] = config.from([("DB_URL", "db://x")].to_list())
+  let read: Result[Either, json.Error] = config.from([("DB_URL", "db://x")])
   assert_eq(why(read), "DB_URL: may be the field `db_url` or `db.url`: name one of them otherwise")
 }
 
@@ -233,22 +233,22 @@ fn hooks(read: Result[Hooks, json.Error]) -> String = match read {
 // A key that is set to nothing signs for anyone: `KEY=` in a file of
 // variables, where the value was to be filled in.
 test "a secret that is empty is an error" {
-  assert_eq(hooks(config.from([("KEY", "k1")].to_list())), "a key of 2, an old one: false, mail: false")
-  assert_eq(hooks(config.from([("KEY", "")].to_list())), "KEY: is empty: a secret is not set to nothing")
-  assert_eq(hooks(config.from([("KEY", "  ")].to_list())), "KEY: is empty: a secret is not set to nothing")
+  assert_eq(hooks(config.from([("KEY", "k1")])), "a key of 2, an old one: false, mail: false")
+  assert_eq(hooks(config.from([("KEY", "")])), "KEY: is empty: a secret is not set to nothing")
+  assert_eq(hooks(config.from([("KEY", "  ")])), "KEY: is empty: a secret is not set to nothing")
   // One that may be left out is left out, and not set to nothing.
-  assert_eq(hooks(config.from([("KEY", "k1"), ("OLD_KEY", "")].to_list())), "OLD_KEY: is empty: a secret is not set to nothing")
+  assert_eq(hooks(config.from([("KEY", "k1"), ("OLD_KEY", "")])), "OLD_KEY: is empty: a secret is not set to nothing")
   // In a struct, by its own variable.
-  assert_eq(hooks(config.from([("KEY", "k1"), ("MAIL_HOST", "m"), ("MAIL_PASSWORD", ""), ("MAIL_SENDER", "s")].to_list())), "MAIL_PASSWORD: is empty: a secret is not set to nothing")
-  assert_eq(hooks(config.from_prefixed([("APP_KEY", "")].to_list(), prefix: "APP_")), "APP_KEY: is empty: a secret is not set to nothing")
+  assert_eq(hooks(config.from([("KEY", "k1"), ("MAIL_HOST", "m"), ("MAIL_PASSWORD", ""), ("MAIL_SENDER", "s")])), "MAIL_PASSWORD: is empty: a secret is not set to nothing")
+  assert_eq(hooks(config.from_prefixed([("APP_KEY", "")], prefix: "APP_")), "APP_KEY: is empty: a secret is not set to nothing")
   // What is not a secret may be empty.
-  let mail: Result[Mail, json.Error] = config.from([("HOST", ""), ("PASSWORD", "p"), ("SENDER", "")].to_list())
+  let mail: Result[Mail, json.Error] = config.from([("HOST", ""), ("PASSWORD", "p"), ("SENDER", "")])
   assert_eq(mail.is_ok(), true)
 }
 
 test "a secret that is empty in a file is an error, unless a variable sets it" {
-  assert_eq(hooks(config.from_file("settings.json", text: "{\"key\": \"\"}", vars: Nil)), "key: is empty: a secret is not set to nothing, in settings.json")
-  assert_eq(hooks(config.from_file("settings.yaml", text: "key: k1\nmail:\n  host: m\n  password: \"\"\n  sender: s", vars: Nil)), "mail.password: is empty: a secret is not set to nothing, in settings.yaml")
-  assert_eq(hooks(config.from_file("settings.toml", text: "key = \"\"", vars: [("KEY", "k1")].to_list())), "a key of 2, an old one: false, mail: false")
-  assert_eq(hooks(config.from_file("settings.toml", text: "key = \"k1\"", vars: [("KEY", "")].to_list())), "KEY: is empty: a secret is not set to nothing")
+  assert_eq(hooks(config.from_file("settings.json", text: "{\"key\": \"\"}", vars: [])), "key: is empty: a secret is not set to nothing, in settings.json")
+  assert_eq(hooks(config.from_file("settings.yaml", text: "key: k1\nmail:\n  host: m\n  password: \"\"\n  sender: s", vars: [])), "mail.password: is empty: a secret is not set to nothing, in settings.yaml")
+  assert_eq(hooks(config.from_file("settings.toml", text: "key = \"\"", vars: [("KEY", "k1")])), "a key of 2, an old one: false, mail: false")
+  assert_eq(hooks(config.from_file("settings.toml", text: "key = \"k1\"", vars: [("KEY", "")])), "KEY: is empty: a secret is not set to nothing")
 }

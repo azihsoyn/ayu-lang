@@ -6672,7 +6672,7 @@ pub fn main() with Env, Stdio {
   `DATABASE_URL`. Its value is read as what the field takes (`json.from_texts`), and
   one that is not set is a field that is missing.
 - `config.read()` needs `Env` (it calls `env_vars()`, §6.1). `config.from(vars)` makes
-  the settings from variables given as `List[(String, String)]`, and is pure: it is
+  the settings from variables given as `Array[(String, String)]`, and is pure: it is
   what a test calls.
 - `config.read_prefixed("APP_")` and `config.from_prefixed(vars, prefix: "APP_")` read only
   the variables whose names start so, without the prefix: `port` is `APP_PORT`. A

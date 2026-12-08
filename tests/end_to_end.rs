@@ -3827,20 +3827,42 @@ fn option_is_built_in() {
 fn echo_server_handles_clients_concurrently() {
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    let wasm = wasm(&std::fs::read_to_string("examples/echo.ayu").unwrap());
-    // A free port: the program listens on it.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64, 3], false));
-    let connect = || loop {
-        match TcpStream::connect(("127.0.0.1", port)) {
-            Ok(c) => break c,
-            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+    // The program listens on a port the system chooses (`listen(0)`) and
+    // writes it to a file. A port found free here and then handed to the
+    // program could be taken in between by another test's server, on a
+    // machine where several suites run at once: the client would reach that
+    // server, which closes, and its write fail with a broken pipe.
+    let note = std::env::temp_dir().join(format!("ayu-echo-port-{}", std::process::id()));
+    let _ = std::fs::remove_file(&note);
+    let src = format!(
+        r#"{}
+pub fn serve_any(n: Int) -> Int with Net, Spawn, Fs {{
+  match listen(0) {{
+    Ok(server) => match write_file("{}", "${{server.port()}}") {{
+      Ok(_) => match serve_on(server, n) {{ Ok(k) => k, Err(_) => -1 }}
+      Err(_) => -2
+    }}
+    Err(_) => -1
+  }}
+}}
+"#,
+        std::fs::read_to_string("examples/echo.ayu").unwrap(),
+        note.display()
+    );
+    let wasm = wasm(&src);
+    let server = std::thread::spawn(move || run(&wasm, "serve_any", &[3], false));
+    let port: u16 = loop {
+        if let Some(port) = std::fs::read_to_string(&note)
+            .ok()
+            .and_then(|p| p.parse().ok())
+        {
+            break port;
         }
+        assert!(!server.is_finished(), "the server ended before it listened");
+        std::thread::sleep(std::time::Duration::from_millis(10));
     };
+    let _ = std::fs::remove_file(&note);
+    let connect = || TcpStream::connect(("127.0.0.1", port)).unwrap();
     // Three clients at once: each is served by its own task, so the first
     // one staying open does not block the others.
     let mut clients: Vec<TcpStream> = (0..3).map(|_| connect()).collect();

@@ -15195,3 +15195,239 @@ pub fn main() with Net, Spawn, Stdio {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A streaming route answers in pieces (SPEC §13.6): `Incoming.reply` or
+/// `fold_to_reply` gives a linear `http.Outgoing`, and `stream` sends what
+/// its function gives, in chunks. A response that cannot be finished
+/// (`Fail`), or whose time is over, is cut without the chunk that ends one,
+/// so that it is not taken for a whole one; and one who stops reading does
+/// not hold the server.
+#[test]
+fn a_server_answers_in_pieces() {
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("ayu-outgoing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let server = dir.join("server.ayu");
+    std::fs::write(
+        &server,
+        r#"import "std/http"
+import "std/csv"
+import "std/json"
+
+fn app(req: http.Request) -> http.Response = http.text(200, "hello\n")
+
+struct Filter derives FromJson {
+  pieces: Int
+  fail_at: Int
+}
+
+// A piece is ten rows.
+fn piece(i: Int) -> Bytes {
+  var out = Bytes.new()
+  for k in 0..10 {
+    out = out.concat(csv.record(["${i * 10 + k}", "customer, ${i}"].to_list()).to_bytes())
+  }
+  out
+}
+
+fn rows(out: http.Outgoing, pieces: Int, fail_at: Int, wait_ms: Int, within_ms: Int) -> http.Response with Net, Stdio, Clock =
+  out.stream(http.empty(200).with_header("Content-Type", "text/csv").with_header("Content-Length", "5"), 0, fn(i: Int) -> http.Piece[Int] with Stdio, Clock {
+    let _ = sleep_ms(wait_ms)
+    if i == fail_at {
+      print("failed at ${i}")
+      http.Fail("the database went away")
+    } else if i >= pieces {
+      http.End
+    } else {
+      http.More(piece(i), i + 1)
+    }
+  }, within_ms: within_ms)
+
+fn number(text: String) -> Int = match json.parse(text) {
+  Ok(json.Int(n)) => n
+  _ => 0
+}
+
+fn export(req: http.Request, body: http.Incoming) -> http.Response with Net, Stdio, Clock {
+  let at = req.route(["GET /export/:pieces", "HEAD /export/:pieces", "GET /slow", "POST /report"].to_list())
+  if at.pattern == "POST /report" {
+    let (read, out) = body.fold_to_reply(Bytes.new(), fn(all: Bytes, part: Bytes) -> Step[Bytes] { Continue(all.concat(part)) }, limit: 1000, within_ms: 1000)
+    let all = match read {
+      Ok(all) => all
+      Err(why) => return out.send(why.response())
+    }
+    let filter: Filter = match json.read_bytes(all) {
+      Ok(f) => f
+      Err(_) => return out.send(http.text(422, "not a filter\n"))
+    }
+    rows(out, filter.pieces, filter.fail_at, 0, 5000)
+  } else if at.pattern == "GET /slow" {
+    rows(body.reply(), 20, -1, 100, 350)
+  } else {
+    rows(body.reply(), number(at.param("pieces")), -1, 0, 5000)
+  }
+}
+
+pub fn main() with Net, Spawn, Stdio, Clock {
+  match http.server().on("127.0.0.1", port: 0).stop_after(9).run_streaming(app, ["GET /export/:pieces", "HEAD /export/:pieces", "GET /slow", "POST /report"].to_list(), export) {
+    Ok(_) => print("stopped")
+    Err(e) => print("error: " + e)
+  }
+}
+"#,
+    )
+    .unwrap();
+    let mut child = Spawned::new(&mut ayu_run(&server));
+    let port = child.port();
+    // (Each asks that the connection end with the response: one whose body
+    // was read to its end would go on otherwise, and this reads to the end.)
+    let talk = |request: &str| {
+        let mut conn = connect(port);
+        let request = request.replacen("\r\n", "\r\nConnection: close\r\n", 1);
+        conn.write_all(request.as_bytes()).unwrap();
+        let mut response = Vec::new();
+        let _ = conn.read_to_end(&mut response);
+        let text = String::from_utf8_lossy(&response).into_owned();
+        let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+        (head.to_string(), body.to_string())
+    };
+    // What a body in chunks holds, and whether it has the chunk that ends it.
+    let unchunked = |body: &str| {
+        let mut out = String::new();
+        let mut rest = body;
+        loop {
+            let Some((size, after)) = rest.split_once("\r\n") else {
+                return (out, false);
+            };
+            let Ok(size) = usize::from_str_radix(size, 16) else {
+                return (out, false);
+            };
+            if size == 0 {
+                return (out, after == "\r\n");
+            }
+            if after.len() < size + 2 {
+                return (out, false);
+            }
+            out.push_str(&after[..size]);
+            rest = &after[size + 2..];
+        }
+    };
+    let expected = |pieces: usize| {
+        let mut rows = String::new();
+        for i in 0..pieces * 10 {
+            rows.push_str(&format!("{i},\"customer, {}\"\r\n", i / 10));
+        }
+        rows
+    };
+
+    // 1. 3,000 pieces (some 750 KB), whole: in chunks, without a length (the
+    //    one the handler wrote is not sent), and the connection ends.
+    let (head, body) = talk("GET /export/3000 HTTP/1.1\r\nHost: x\r\n\r\n");
+    let lower = head.to_lowercase();
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert!(
+        lower.contains("transfer-encoding: chunked")
+            && lower.contains("content-type: text/csv")
+            && lower.contains("connection: close")
+            && !lower.contains("content-length"),
+        "{head}"
+    );
+    let (rows, whole) = unchunked(&body);
+    assert!(
+        whole && rows == expected(3000),
+        "{} bytes, whole: {whole}",
+        rows.len()
+    );
+
+    // 2. A body read first, then the response in pieces; and a response
+    //    sent whole from the same handler.
+    let filter = r#"{"pieces":5,"fail_at":-1}"#;
+    let (head, body) = talk(&format!(
+        "POST /report HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{filter}",
+        filter.len()
+    ));
+    let (rows, whole) = unchunked(&body);
+    assert!(
+        head.starts_with("HTTP/1.1 200 ") && whole && rows == expected(5),
+        "{head}\n{body}"
+    );
+    let (head, body) = talk("POST /report HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\n{{{");
+    assert!(
+        head.starts_with("HTTP/1.1 422 ")
+            && head.to_lowercase().contains("content-length: 13")
+            && body == "not a filter\n",
+        "{head}\n{body}"
+    );
+
+    // 3. A response that cannot be finished is cut: what came is three
+    //    pieces, and not the chunk that ends a response.
+    let filter = r#"{"pieces":10,"fail_at":3}"#;
+    let (head, body) = talk(&format!(
+        "POST /report HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{filter}",
+        filter.len()
+    ));
+    let (rows, whole) = unchunked(&body);
+    assert!(
+        head.starts_with("HTTP/1.1 200 ") && !whole && rows == expected(3),
+        "{head}\n{body}"
+    );
+    assert!(!body.contains("database"), "{body}");
+
+    // 4. So is one whose time is over: 100 ms a piece, 350 ms for all.
+    let (head, body) = talk("GET /slow HTTP/1.1\r\nHost: x\r\n\r\n");
+    let (rows, whole) = unchunked(&body);
+    assert!(
+        head.starts_with("HTTP/1.1 200 ") && !whole,
+        "{head}\n{body}"
+    );
+    assert!(
+        rows.len() < expected(20).len() && expected(20).starts_with(&rows),
+        "{body}"
+    );
+
+    // 5. A HEAD is answered with the head alone.
+    let (head, body) = talk("HEAD /export/5 HTTP/1.1\r\nHost: x\r\n\r\n");
+    assert!(
+        head.starts_with("HTTP/1.1 200 ") && body.is_empty(),
+        "{head}\n{body}"
+    );
+
+    // 6. HTTP/1.0 has no chunks: the pieces as they are, without a length
+    //    or a coding, to where the connection ends (RFC 9112, 6.3).
+    let (head, body) = talk("GET /export/5 HTTP/1.0\r\n\r\n");
+    let lower = head.to_lowercase();
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}\n{body}");
+    assert!(
+        !lower.contains("transfer-encoding")
+            && !lower.contains("content-length")
+            && lower.contains("connection: close")
+            && lower.contains("x-content-type-options: nosniff"),
+        "{head}"
+    );
+    assert_eq!(body, expected(5));
+
+    // 7. One who stops reading does not hold the server: the next request
+    //    is answered.
+    {
+        let mut conn = connect(port);
+        conn.write_all(b"GET /export/3000 HTTP/1.1\r\nHost: x\r\n\r\n")
+            .unwrap();
+        let mut some = [0u8; 1000];
+        conn.read_exact(&mut some).unwrap();
+    }
+    let (head, body) = talk("GET /export/2 HTTP/1.1\r\nHost: x\r\n\r\n");
+    let (rows, whole) = unchunked(&body);
+    assert!(
+        head.starts_with("HTTP/1.1 200 ") && whole && rows == expected(2),
+        "{head}\n{body}"
+    );
+
+    let out = child.wait_with_output().unwrap();
+    let printed = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        printed.contains("stopped") && printed.contains("failed at 3"),
+        "{printed}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

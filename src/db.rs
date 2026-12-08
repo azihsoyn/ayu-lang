@@ -47,6 +47,12 @@ pub type Cancelled<'a> = Option<&'a (dyn Fn() -> bool + Sync)>;
 
 static DBS: LazyLock<Mutex<Dbs>> = LazyLock::new(Mutex::default);
 
+/// How many transactions are open, so that a task that ends with none
+/// (nearly every one) does not take the lock of [`DBS`], the whole
+/// process's. A task's own transaction was counted before it ends, by the
+/// task itself.
+static OPEN_TXS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// Connections to one database, at most `size` of them.
 struct Pool {
     config: postgres::Config,
@@ -643,6 +649,7 @@ pub fn begin(h: i64, cancelled: Cancelled, owner: u64) -> DbResult<i64> {
     let mut dbs = DBS.lock().unwrap();
     dbs.next += 1;
     let t = dbs.next;
+    OPEN_TXS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     dbs.txs.insert(
         t,
         Tx {
@@ -658,6 +665,9 @@ pub fn begin(h: i64, cancelled: Cancelled, owner: u64) -> DbResult<i64> {
 /// its connection goes back to the pool, and the handle is closed.
 pub fn end(h: i64, commit: bool) -> DbResult<i64> {
     let tx = DBS.lock().unwrap().txs.remove(&h);
+    if tx.is_some() {
+        OPEN_TXS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
     let Some(Tx {
         pool,
         client: Some(mut c),
@@ -674,6 +684,9 @@ pub fn end(h: i64, commit: bool) -> DbResult<i64> {
 /// Whether task `owner` has a transaction open, which [`end_task`] would
 /// roll back.
 pub fn has_transactions(owner: u64) -> bool {
+    if OPEN_TXS.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        return false;
+    }
     DBS.lock().unwrap().txs.values().any(|tx| tx.owner == owner)
 }
 
@@ -693,7 +706,9 @@ pub fn end_task(owner: u64) {
             .filter(|(_, tx)| tx.owner == me)
             .map(|(h, _)| *h)
             .collect();
-        mine.iter().filter_map(|h| dbs.txs.remove(h)).collect()
+        let left: Vec<Tx> = mine.iter().filter_map(|h| dbs.txs.remove(h)).collect();
+        OPEN_TXS.fetch_sub(left.len(), std::sync::atomic::Ordering::SeqCst);
+        left
     };
     for tx in left {
         if let Some(mut c) = tx.client {
@@ -718,10 +733,10 @@ pub fn close(h: i64) -> DbResult<i64> {
     }
     pool.freed.notify_all();
     // A transaction still open rolls back as its connection closes.
-    DBS.lock()
-        .unwrap()
-        .txs
-        .retain(|_, tx| !Arc::ptr_eq(&tx.pool, &pool));
+    let mut dbs = DBS.lock().unwrap();
+    let before = dbs.txs.len();
+    dbs.txs.retain(|_, tx| !Arc::ptr_eq(&tx.pool, &pool));
+    OPEN_TXS.fetch_sub(before - dbs.txs.len(), std::sync::atomic::Ordering::SeqCst);
     Ok(0)
 }
 

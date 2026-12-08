@@ -1937,6 +1937,11 @@ struct Held {
 /// The connections held, by handle.
 static HELD: LazyLock<Mutex<HashMap<i64, Held>>> = LazyLock::new(Mutex::default);
 
+/// How many connections [`HELD`] holds, so that a task that ends holding
+/// none (nearly every one) does not take its lock, the whole process's
+/// (see `fs::WRITING`).
+static HOLDING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// A new handle, unique in the process.
 fn new_handle() -> i64 {
     use std::sync::atomic::{AtomicI64, Ordering};
@@ -1947,11 +1952,17 @@ fn new_handle() -> i64 {
 /// Closes the connection of `handle`.
 fn drop_held(handle: i64) {
     let held = HELD.lock().unwrap().remove(&handle);
+    if held.is_some() {
+        HOLDING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
     drop(held);
 }
 
 /// The task `task` has ended: the connections it held are closed.
 pub(crate) fn end_task(task: u64) {
+    if HOLDING.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        return;
+    }
     let handles: Vec<i64> = HELD
         .lock()
         .unwrap()
@@ -1987,6 +1998,7 @@ fn put_back(handle: i64, conn: Parked, doing: Doing) {
 /// Holds `io` for `task`: its handle.
 fn hold(io: Io, task: u64, host: &str, doing: Doing) -> i64 {
     let handle = new_handle();
+    HOLDING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     HELD.lock().unwrap().insert(
         handle,
         Held {

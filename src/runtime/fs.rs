@@ -334,6 +334,12 @@ struct Writer {
 /// The files being written, by handle.
 static WRITERS: LazyLock<Mutex<HashMap<i64, Writer>>> = LazyLock::new(Mutex::default);
 
+/// How many files [`WRITERS`] holds, so that a task that ends with none
+/// open (nearly every one) does not take its lock: it is the whole
+/// process's, and a task ends on every worker at once (`spawn`). A task's
+/// own file was counted before it ends, by the task itself.
+static WRITING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 /// `fs_create`: a new file beside `path`, named after it, which [`commit`]
 /// renames onto it; its handle. Under `[fs]`, `path` is checked for
 /// writing, and the new file goes beside its canonical path: in the same
@@ -363,6 +369,7 @@ fn create(path: &str, task: u64, fs: Option<&Resolved>) -> Result<i64, String> {
     if let Ok(meta) = std::fs::metadata(&target) {
         let _ = file.set_permissions(meta.permissions());
     }
+    WRITING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     WRITERS.lock().unwrap().insert(
         handle,
         Writer {
@@ -380,6 +387,7 @@ fn create(path: &str, task: u64, fs: Option<&Resolved>) -> Result<i64, String> {
 fn abandon(handle: i64) {
     let w = WRITERS.lock().unwrap().remove(&handle);
     if let Some(w) = w {
+        WRITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         drop(w.file);
         let _ = std::fs::remove_file(&w.new);
     }
@@ -428,6 +436,7 @@ fn commit(handle: i64, task: u64, interrupt: &Interrupt) -> Result<i64, String> 
     let Some(w) = WRITERS.lock().unwrap().remove(&handle) else {
         return Err("the file is not being written".to_string());
     };
+    WRITING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     let done =
         done.and_then(|()| std::fs::rename(&w.new, &w.target).map_err(|e| format!("{path}: {e}")));
     if done.is_err() {
@@ -439,6 +448,9 @@ fn commit(handle: i64, task: u64, interrupt: &Interrupt) -> Result<i64, String> 
 /// The task `task` has ended: the new files it was writing and did not
 /// finish are removed (SPEC §6.1, `write_chunks`).
 pub(crate) fn end_task(task: u64) {
+    if WRITING.load(std::sync::atomic::Ordering::SeqCst) == 0 {
+        return;
+    }
     let handles: Vec<i64> = WRITERS
         .lock()
         .unwrap()

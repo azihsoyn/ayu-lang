@@ -12512,7 +12512,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   }})
   let only: db.Sql = if id > 0 {{ t" and plan = ${{plan}}" }} else {{ t"" }}
   let ids = [id, 99].to_list()
-  let page: List[Customer] = pool.rows(t"select id, email, plan, tags, note from ayu_std_db where id = any(${{ids}})${{only}} order by ${{db.ident("id")}} limit ${{10}}")?
+  let page: Array[Customer] = pool.rows(t"select id, email, plan, tags, note from ayu_std_db where id = any(${{ids}})${{only}} order by ${{db.ident("id")}} limit ${{10}}")?
   print("${{page.len()}}")
   let rolled: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
     let _ = tx.run(t"update ayu_std_db set plan = 'pro'")?
@@ -12527,11 +12527,11 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   print("${{kept}} ${{after.plan == plan}} ${{after.note}}")
   let cast: Result[Int, db.Error] = pool.one(t"select ${{"secret-value"}}::int")
   print(why(cast))
-  let shape: Result[List[Customer], db.Error] = pool.rows(t"select id, plan, tags from ayu_std_db")
+  let shape: Result[Array[Customer], db.Error] = pool.rows(t"select id, plan, tags from ayu_std_db")
   print(why(shape))
   let no_row: Result[Int, db.Error] = pool.one(t"select id from ayu_std_db where id = 0")
   print(why(no_row))
-  let many: Result[List[Int], db.Error] = pool.rows(t"select generate_series(1, 5)")
+  let many: Result[Array[Int], db.Error] = pool.rows(t"select generate_series(1, 5)")
   print(why(many))
   let slow: Result[Int, db.Error] = pool.run(t"select pg_sleep(2)")
   print(why(slow))
@@ -12680,18 +12680,18 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   print("${{as_pattern}} ${{as_text}} ${{under}}")
   // More parameters than the protocol counts are refused before they are
   // sent, and many are made in time.
-  var many: List[Int] = Nil
+  var many: Array[Int] = []
   for i in 0..70000 {{
-    many = Cons(i, many)
+    many = many.push(i)
   }}
   let over: Result[Int, db.Error] = match db.values(many, fn(i: Int) -> db.Sql {{ t"(${{i}})" }}) {{
     Some(rows) => pool.one(t"select count(*) from (values ${{rows}}) v")
     None => Ok(0)
   }}
   print(why(over))
-  var some: List[Int] = Nil
+  var some: Array[Int] = []
   for i in 0..60000 {{
-    some = Cons(i, some)
+    some = some.push(i)
   }}
   let under_it: Result[Int, db.Error] = match db.values(some, fn(i: Int) -> db.Sql {{ t"(${{i}})" }}) {{
     Some(rows) => pool.one(t"select count(*) from (values ${{rows}}) v")
@@ -12699,9 +12699,9 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   }}
   print("${{under_it.ok()}}")
   // A table that changes under a statement that was run before.
-  let before: List[Tagged] = pool.rows(t"select * from ayu_db_wrong where id = 2")?
+  let before: Array[Tagged] = pool.rows(t"select * from ayu_db_wrong where id = 2")?
   let _ = pool.run(t"alter table ayu_db_wrong add column more text")?
-  let after: List[Tagged] = pool.rows(t"select * from ayu_db_wrong where id = 2")?
+  let after: Array[Tagged] = pool.rows(t"select * from ayu_db_wrong where id = 2")?
   print("${{before.len()}} ${{after.len()}}")
   // A statement that fails in a transaction fails the transaction, and
   // the pool goes on.
@@ -12803,7 +12803,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   let over: Result[Int, db.Error] = pool.run(t"update ayu_db_exact set small = ${{dec("12345.678")}}")
   print(why(over))
   // In a list, and as a bigint.
-  let found: List[Decimal] = pool.rows(t"select price from ayu_db_exact where price = any(${{[price, dec("1")].to_list()}})")?
+  let found: Array[Decimal] = pool.rows(t"select price from ayu_db_exact where price = any(${{[price, dec("1")].to_list()}})")?
   let id: BigInt = pool.one(t"select id from ayu_db_exact where id = ${{BigInt.from(1)}}")?
   print("${{found}} ${{id}}")
   let _ = pool.run(t"drop table ayu_db_exact")?
@@ -13005,15 +13005,15 @@ fn check_db_compares_statements_with_the_database() {
     let (ok, out, err) = check(
         "fits.ayu",
         "  let a: Option[Customer] = pool.maybe(t\"select id, email, plan, note from ayu_check_db where id = ${id}\")?\n\
-         \x20 let b: List[Customer] = pool.rows(t\"select * from ayu_check_db where id = any(${ids}) and plan = ${plan}\")?\n\
+         \x20 let b: Array[Customer] = pool.rows(t\"select * from ayu_check_db where id = any(${ids}) and plan = ${plan}\")?\n\
          \x20 let c: Int = pool.one(t\"select count(*) from ayu_check_db\")?\n\
          \x20 let d: Int = pool.one(t\"insert into ayu_check_db (email, plan) values (${PII.new(\"a\")}, ${plan}) returning id\")?\n\
          \x20 let e: String = pool.one(t\"select coalesce(note, '') from ayu_check_db where ref = ${\"0000\"}\")?\n\
-         \x20 let f: List[Renamed] = pool.rows(t\"select active as \\\"isActive\\\" from ayu_check_db\")?\n\
+         \x20 let f: Array[Renamed] = pool.rows(t\"select active as \\\"isActive\\\" from ayu_check_db\")?\n\
          \x20 let g = pool.run(t\"update ayu_check_db set balance = ${10}, active = ${true} where id = ${id}\")?\n\
          \x20 let only: db.Sql = t\" where active\"\n\
-         \x20 let h: List[Int] = pool.rows(t\"select id from ayu_check_db${only}\")?\n\
-         \x20 let i: List[Int] = pool.rows(t\"select id from ayu_check_db order by ${db.ident(plan)}\")?\n",
+         \x20 let h: Array[Int] = pool.rows(t\"select id from ayu_check_db${only}\")?\n\
+         \x20 let i: Array[Int] = pool.rows(t\"select id from ayu_check_db order by ${db.ident(plan)}\")?\n",
     );
     assert!(ok, "{out}{err}");
     assert!(
@@ -13023,27 +13023,27 @@ fn check_db_compares_statements_with_the_database() {
     // What does not: each is reported at its literal.
     let (ok, _, err) = check(
         "refused.ayu",
-        "  let a: List[Customer] = pool.rows(t\"select id, email, plan, note from ayu_check_dbs\")?\n\
-         \x20 let b: List[Customer] = pool.rows(t\"select id, emial, plan, note from ayu_check_db\")?\n\
-         \x20 let c: List[Wrong] = pool.rows(t\"select id, note, balance from ayu_check_db\")?\n\
+        "  let a: Array[Customer] = pool.rows(t\"select id, email, plan, note from ayu_check_dbs\")?\n\
+         \x20 let b: Array[Customer] = pool.rows(t\"select id, emial, plan, note from ayu_check_db\")?\n\
+         \x20 let c: Array[Wrong] = pool.rows(t\"select id, note, balance from ayu_check_db\")?\n\
          \x20 let d: Int = pool.one(t\"select id, plan from ayu_check_db\")?\n\
          \x20 let e = pool.run(t\"update ayu_check_db set active = ${id} where tags = ${plan}\")?\n\
          \x20 let f = pool.run(t\"selec 1\")?\n\
-         \x20 let g: List[Customer] = pool.rows(t\"select c.id, d.id, c.email, c.plan, c.note from ayu_check_db c join ayu_check_db d on true\")?\n",
+         \x20 let g: Array[Customer] = pool.rows(t\"select c.id, d.id, c.email, c.plan, c.note from ayu_check_db c join ayu_check_db d on true\")?\n",
     );
     assert!(!ok, "{err}");
     for expected in [
-        ":24:37: relation \"ayu_check_dbs\" does not exist",
-        ":25:37: column \"emial\" does not exist",
-        ":26:34: the column `id` is `int8`, which a row gives as an Int, and it is read as a String",
-        ":26:34: the column `note` may be null, and what reads it is not an `Option`",
-        ":26:34: the column `balance` is `numeric`, which a row gives as text, and it is read as a Float",
-        ":26:34: no column is named `missing`, which the rows are read with: the statement gives id, note, balance",
+        ":24:38: relation \"ayu_check_dbs\" does not exist",
+        ":25:38: column \"emial\" does not exist",
+        ":26:35: the column `id` is `int8`, which a row gives as an Int, and it is read as a String",
+        ":26:35: the column `note` may be null, and what reads it is not an `Option`",
+        ":26:35: the column `balance` is `numeric`, which a row gives as text, and it is read as a Float",
+        ":26:35: no column is named `missing`, which the rows are read with: the statement gives id, note, balance",
         ":27:25: the statement gives 2 columns, and the rows are read as one value",
         ":28:20: parameter $1 is `bool` in the database, and its hole gives an Int",
         ":28:20: parameter $2 is `text[]` in the database, and its hole gives a String",
         ":29:20: syntax error at or near \"selec\"",
-        ":30:37: two columns are named `id`",
+        ":30:38: two columns are named `id`",
         "11 problem(s) between the statements and the database",
     ] {
         assert!(err.contains(expected), "missing `{expected}` in:\n{err}");
@@ -13056,25 +13056,25 @@ fn check_db_compares_statements_with_the_database() {
         \x20 let active: db.Sql = if only { t\" and actve\" } else { t\"\" }\n\
         \x20 t\"select id, email, plan, note from ayu_check_db where true${of_plan}${active}\"\n}\n\n\
         fn paged(inner: db.Sql, most: Int) -> db.Sql = t\"${inner} limit ${most}\"\n\n\
-        fn looped(ids: List[Int]) -> db.Sql {\n  var q: db.Sql = t\"select id from ayu_check_db where false\"\n\
+        fn looped(ids: Array[Int]) -> db.Sql {\n  var q: db.Sql = t\"select id from ayu_check_db where false\"\n\
         \x20 for id in ids {\n    q = t\"${q} or id = ${id}\"\n  }\n  q\n}\n\n";
     let file = dir.join("parts.ayu");
     std::fs::write(
         &file,
         format!(
-            "{types}{parts}fn go(pool: db.Pool, id: Int, ids: List[Int], plan: String) -> Result[(), db.Error] with Db {{\n\
+            "{types}{parts}fn go(pool: db.Pool, id: Int, ids: Array[Int], plan: String) -> Result[(), db.Error] with Db {{\n\
              \x20 let a: Customer = pool.one(by_id(id))?\n\
-             \x20 let b: List[Customer] = pool.rows(paged(by_id(id), 10))?\n\
-             \x20 let c: List[Customer] = pool.rows(search(Some(plan), true))?\n\
-             \x20 let d: List[Int] = pool.rows(looped(ids))?\n\
-             \x20 let e: List[Customer] = pool.rows(db.join([by_id(1), by_id(2)].to_list(), between: t\" union \"))?\n\
+             \x20 let b: Array[Customer] = pool.rows(paged(by_id(id), 10))?\n\
+             \x20 let c: Array[Customer] = pool.rows(search(Some(plan), true))?\n\
+             \x20 let d: Array[Int] = pool.rows(looped(ids))?\n\
+             \x20 let e: Array[Customer] = pool.rows(db.join([by_id(1), by_id(2)], between: t\" union \"))?\n\
              \x20 let of_plan: db.Sql = if id > 0 {{ t\"plan = ${{plan}}\" }} else {{ t\"\" }}\n\
-             \x20 let f: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"id = any(${{ids}})\", db.any_of([t\"active\", t\"note is null\"].to_list())].to_list())}}\")?\n\
-             \x20 let g: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"ref = ${{id}}\"].to_list())}}\")?\n\
+             \x20 let f: Array[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"id = any(${{ids}})\", db.any_of([t\"active\", t\"note is null\"])])}}\")?\n\
+             \x20 let g: Array[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"ref = ${{id}}\"])}}\")?\n\
              \x20 let h = match db.values(ids, fn(n: Int) -> db.Sql {{ t\"(${{n}}, ${{plan}})\" }}) {{\n    Some(rows) => pool.run(t\"insert into ayu_check_db (email, plan) values ${{rows}}\")?\n    None => 0\n  }}\n\
-             \x20 let i = match db.set([of_plan, t\"nope = ${{id}}\"].to_list()) {{\n    Some(to) => pool.run(t\"update ayu_check_db set ${{to}} where id = ${{id}}\")?\n    None => 0\n  }}\n\
-             \x20 let j = pool.run(t\"delete from ayu_check_db where ${{db.all_of([of_plan].to_list())}}\")?\n\
-             \x20 let k = pool.run(t\"delete from ayu_check_db where id = ${{id}} and ${{db.all_of([of_plan].to_list())}}\")?\n\
+             \x20 let i = match db.set([of_plan, t\"nope = ${{id}}\"]) {{\n    Some(to) => pool.run(t\"update ayu_check_db set ${{to}} where id = ${{id}}\")?\n    None => 0\n  }}\n\
+             \x20 let j = pool.run(t\"delete from ayu_check_db where ${{db.all_of([of_plan])}}\")?\n\
+             \x20 let k = pool.run(t\"delete from ayu_check_db where id = ${{id}} and ${{db.all_of([of_plan])}}\")?\n\
              \x20 Ok(())\n}}\n\npub fn main() {{}}\n"
         ),
     )
@@ -13821,7 +13821,7 @@ fn std_db_reads_a_join_into_a_derived_struct_of_several_parts() {
         struct OrderRow = Order pick(id, total) + User pick(id as buyer, email) derives FromJson, Show\n\n";
     let join = "select o.id, o.total, u.id as buyer, u.email from ayu_join_orders o join ayu_join_users u on u.id = o.user_id";
     let src = format!(
-        "{types}fn go() -> Result[List[OrderRow], db.Error] with Db {{\n\
+        "{types}fn go() -> Result[Array[OrderRow], db.Error] with Db {{\n\
          \x20 let pool = db.pool(Secret.new(\"{url}\")).open()?\n\
          \x20 let _ = pool.run(t\"drop table if exists ayu_join_orders\")?\n\
          \x20 let _ = pool.run(t\"drop table if exists ayu_join_users\")?\n\
@@ -13829,7 +13829,7 @@ fn std_db_reads_a_join_into_a_derived_struct_of_several_parts() {
          \x20 let _ = pool.run(t\"create table ayu_join_orders (id bigint primary key, total bigint not null, user_id bigint not null references ayu_join_users)\")?\n\
          \x20 let _ = pool.run(t\"insert into ayu_join_users values (7, 'a@x.example', 'pro')\")?\n\
          \x20 let _ = pool.run(t\"insert into ayu_join_orders values (1, 30, 7), (2, 45, 7)\")?\n\
-         \x20 let rows: List[OrderRow] = pool.rows(t\"{join} order by o.id\")?\n\
+         \x20 let rows: Array[OrderRow] = pool.rows(t\"{join} order by o.id\")?\n\
          \x20 Ok(rows)\n}}\n\n\
          pub fn main() with Db, Stdio {{\n  print(\"${{go()}}\")\n}}\n"
     );
@@ -13855,7 +13855,7 @@ fn std_db_reads_a_join_into_a_derived_struct_of_several_parts() {
     };
     let (ok, out, err) = check(
         "fits.ayu",
-        &format!("  let a: List[OrderRow] = pool.rows(t\"{join}\")?\n"),
+        &format!("  let a: Array[OrderRow] = pool.rows(t\"{join}\")?\n"),
     );
     assert!(ok, "{out}{err}");
     assert!(
@@ -13864,7 +13864,7 @@ fn std_db_reads_a_join_into_a_derived_struct_of_several_parts() {
     );
     let (ok, _, err) = check(
         "refused.ayu",
-        "  let a: List[OrderRow] = pool.rows(t\"select o.id, o.total, u.id, u.email from ayu_join_orders o join ayu_join_users u on u.id = o.user_id\")?\n",
+        "  let a: Array[OrderRow] = pool.rows(t\"select o.id, o.total, u.id, u.email from ayu_join_orders o join ayu_join_users u on u.id = o.user_id\")?\n",
     );
     assert!(!ok && err.contains("two columns are named `id`"), "{err}");
     let _ = std::fs::remove_dir_all(&dir);

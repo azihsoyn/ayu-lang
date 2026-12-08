@@ -39,7 +39,7 @@ test "json: an object of n keys" {
 }
 
 test "db: a statement of n rows" {
-  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> List[Int] { (0..n).to_list() }, run: fn(rows: List[Int]) -> String {
+  assert_scales(GrowsLinear, from: 1000, make: fn(n: Int) -> Array[Int] { (0..n).to_list().to_array() }, run: fn(rows: Array[Int]) -> String {
     match db.values(rows, fn(r: Int) -> db.Sql { t"(${r}, ${r + 1})" }) {
       Some(q) => q.text()
       None => ""

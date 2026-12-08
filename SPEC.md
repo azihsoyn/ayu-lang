@@ -6648,7 +6648,7 @@ pub fn main() with Env, Stdio {
     `DB__URL`, not knowing it.
 - **What a type is made of** is `json.shape_of(fn(x: Settings) -> () {})`, a
   `json.Shape`: `Plain`, `Items(shape)`, `Maybe(shape)`, `Hidden(shape)` (a `Secret` of
-  it) or `Fields(fn() -> List[(String, Shape)])` (a function, so that a type that holds
+  it) or `Fields(fn() -> Array[(String, Shape)])` (a function, so that a type that holds
   itself can say so). It is
   `FromJson`'s second method, `shape`, which `derives` writes for a struct and which
   is `Plain` where it is not written; the function given to `shape_of` is not called,
@@ -6684,7 +6684,7 @@ struct Customer derives FromJson { id: Int, email: PII[String], plan: String }
 
 let pool = db.open(settings.database_url)?                    // a Secret[String]
 let found: Option[Customer] = pool.maybe(t"select id, email, plan from customers where id = ${id}")?
-let page: List[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
+let page: Array[Customer] = pool.rows(t"select id, email, plan from customers order by id limit ${n}")?
 let total: Int = pool.one(t"select count(*) from customers")?
 let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
 ```
@@ -6694,7 +6694,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   value cannot be read as SQL. Text is not SQL: `pool.rows("select ...")` does not
   compile, and neither does putting a `db.Sql` together by hand.
   - A hole takes an `Int`, `Float`, `Bool`, `String` or `Bytes`; an `Option` of one
-    (`None` is null); a `List` of one, which is one parameter, an array
+    (`None` is null); an `Array` or a `List` of one, which is one parameter, an array
     (`where id = any(${ids})`); a `PII` of one, stored as what it is. A `Secret` is
     not a parameter until `expose()` says so, and the error says that.
   - **SQL goes in SQL**: a hole takes a `db.Sql`, so a statement with a part that is
@@ -6802,7 +6802,7 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
   | --- | --- | --- | --- |
   | `pool.one(q)` | `T` | `Err(db.NoRow)` | `Err(db.ManyRows)` |
   | `pool.maybe(q)` | `Option[T]` | `None` | `Err(db.ManyRows)` |
-  | `pool.rows(q)` | `List[T]` | an empty list | all of them |
+  | `pool.rows(q)` | `Array[T]` | an empty array | all of them |
   | `pool.run(q)` | how many rows it changed | `0` | (rows it returns are dropped) |
 
 - **A row is read as a type by the names of its columns**, as JSON is by its fields:

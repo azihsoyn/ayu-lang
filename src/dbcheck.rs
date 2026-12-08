@@ -817,6 +817,9 @@ impl<'a> Cx<'a> {
         }
         let (j, args) = match &e.kind {
             TExprKind::Call(Callee::Func(j), args) => (*j, args),
+            // A call with an array written out as its argument: the array
+            // is set to a local first, which `written` finds.
+            TExprKind::Block(_, Some(call)) => return self.made(fi, call, env, depth + 1),
             TExprKind::Local(local) | TExprKind::Move(local) => {
                 let mut times = 0;
                 let mut alts = None;
@@ -1023,7 +1026,7 @@ impl<'a> Cx<'a> {
             _ => match self.adt(ty)? {
                 ("Bytes", _) => Some(Hole::Bytes),
                 ("Option" | "PII", [of]) => self.hole(*of),
-                ("List", [of]) => Some(Hole::List(Box::new(self.hole(*of)?))),
+                ("List" | "Array", [of]) => Some(Hole::List(Box::new(self.hole(*of)?))),
                 _ => None,
             },
         }
@@ -1039,7 +1042,7 @@ impl<'a> Cx<'a> {
                 let adt = &self.prog.adts[*i];
                 match (adt.name.as_str(), args.as_slice()) {
                     ("Option" | "PII" | "Secret", [of]) => self.reads(*of),
-                    ("List", [of]) => Reads::List(Box::new(self.reads(*of))),
+                    ("List" | "Array", [of]) => Reads::List(Box::new(self.reads(*of))),
                     // (Bytes come as base64, which is text.)
                     ("Bytes", _) => Reads::Unknown,
                     _ => self.of_struct(adt, args).unwrap_or(Reads::Unknown),

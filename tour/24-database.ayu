@@ -64,7 +64,7 @@ fn row(New { email, plan }: New) -> db.Sql = t"(${email}, ${plan})"
 
 // Many rows in one statement. With no rows there is nothing to write, and
 // the program says what then.
-fn insert(customers: List[New]) -> Option[db.Sql] = match db.values(customers, row) {
+fn insert(customers: Array[New]) -> Option[db.Sql] = match db.values(customers, row) {
   Some(rows) => Some(t"insert into customers (email, plan) values ${rows}")
   None => None
 }
@@ -80,7 +80,7 @@ fn update(id: Int, patch: Patch) -> Option[db.Sql] {
     Some(p) => t"plan = ${p}"
     None => t""
   }
-  match db.set([of_email, of_plan].to_list()) {
+  match db.set([of_email, of_plan]) {
     Some(changes) => Some(t"update customers set ${changes} where id = ${id}")
     None => None
   }
@@ -92,7 +92,7 @@ fn update(id: Int, patch: Patch) -> Option[db.Sql] {
 fn find(pool: db.Pool, id: Int) -> Result[Option[Customer], db.Error] with Db =
   pool.maybe(t"select id, email, plan from customers where id = ${id}")
 
-fn signup_all(pool: db.Pool, customers: List[New]) -> Result[Int, db.Error] with Db = match insert(customers) {
+fn signup_all(pool: db.Pool, customers: Array[New]) -> Result[Int, db.Error] with Db = match insert(customers) {
   Some(statement) => match pool.run(statement) {
     // The address is taken: the constraint's name says which.
     Err(db.Unique(_)) => Ok(0)
@@ -123,8 +123,8 @@ pub fn main() with Stdio {
   print(search(Some("pro"), "id").text())
   print(search(None, "plan").text())
   print(starting("50%").text())
-  print(shown(insert([New { email: PII.new("ayu@river.example"), plan: "free" }, New { email: PII.new("koi@pond.example"), plan: "pro" }].to_list())))
-  print(shown(insert(Nil)))
+  print(shown(insert([New { email: PII.new("ayu@river.example"), plan: "free" }, New { email: PII.new("koi@pond.example"), plan: "pro" }])))
+  print(shown(insert([])))
   print(shown(update(7, Patch { email: None, plan: Some("pro") })))
   print(shown(update(7, Patch { email: None, plan: None })))
 }
@@ -145,6 +145,6 @@ test "only the fields that were given are changed" {
 }
 
 test "many rows are one statement" {
-  let two = [New { email: PII.new("a@b.example"), plan: "free" }, New { email: PII.new("c@d.example"), plan: "pro" }].to_list()
+  let two = [New { email: PII.new("a@b.example"), plan: "free" }, New { email: PII.new("c@d.example"), plan: "pro" }]
   assert_eq(shown(insert(two)), "insert into customers (email, plan) values ($1, $2), ($3, $4)")
 }

@@ -1,4 +1,5 @@
-// std/gzip: writing gzip, and reading what gzip wrote.
+// std/gzip: writing gzip, and reading what gzip wrote, all at once or a
+// piece at a time.
 //
 //   ayu run examples/gzip.ayu
 //   ayu test examples/gzip.ayu
@@ -7,6 +8,7 @@
 // so what is read is what another program wrote.
 
 import "std/base64"
+import "std/csv"
 import "std/gzip"
 import "std/hash"
 
@@ -33,7 +35,7 @@ fn upload(body: Bytes, most: Int) -> Result[String, String] = match gzip.decompr
   Err(why) => Err("the upload is refused: ${why}")
 }
 
-pub fn main() with Stdio {
+pub fn main() with Stdio, Fs, Env {
   print(text(gzip.decompress(hello(), limit: 1024)).trim())
   // A hundred thousand bytes from a hundred and thirty: the limit is what
   // keeps a small upload small.
@@ -43,6 +45,131 @@ pub fn main() with Stdio {
   let export = rows(1000)
   let packed = gzip.compress(export.to_bytes())
   print("${export.len()} bytes as ${packed.len()}, and back: ${text(gzip.decompress(packed, limit: 1000000)) == export}")
+  match files() {
+    Ok(_) => {}
+    Err(why) => print("files: ${why}")
+  }
+}
+
+// The file `name` of the temporary directory, holding `data`.
+fn file(name: String, data: Bytes) -> Result[String, String] with Fs, Env {
+  let path = env_var("TMPDIR").unwrap_or("/tmp") + "/ayu-gzip-" + name
+  write_chunks(path, Some(data), fn(left: Option[Bytes]) -> Option[(Bytes, Option[Bytes])] {
+    match left {
+      Some(all) => Some((all, None))
+      None => None
+    }
+  })?
+  Ok(path)
+}
+
+// How many rows there are, and how many are of the plan "free".
+struct Count {
+  rows: Int
+  free: Int
+}
+
+// A file of gzip, read a piece at a time: neither the file nor what it
+// stands for is ever whole in memory. Each piece goes on to a reader of CSV,
+// which takes pieces too. (A test block has no capabilities, so these are
+// run by `main`, and `tests/end_to_end.rs` holds what they print.)
+fn files() -> Result[(), String] with Fs, Env, Stdio {
+  // 30,000 rows of an export, some 800 KB.
+  let path = file("export.csv.gz", gzip.compress(rows(30000).to_bytes()))?
+  let counted = gzip.fold_file(path, (csv.reader(), Count { rows: 0, free: 0 }), fn(at: (csv.Reader, Count), piece: Bytes) -> Step[(csv.Reader, Count)] {
+    match at.0.feed(piece) {
+      Ok((next, rows)) => Continue((next, Count { rows: at.1.rows + rows.len(), free: at.1.free + rows.filter(fn(row: Array[String]) -> Bool { row.get(2) == Some("free") }).len() }))
+      Err(_) => Stop(at)
+    }
+  }, limit: 10000000)
+  match counted {
+    Ok((_, count)) => print("rows: ${count.rows}, free: ${count.free}")
+    Err(why) => print("rows: ${why}")
+  }
+  // `Stop` ends the fold there: the rest of the file is not read.
+  let first = gzip.fold_file(path, 0, fn(n: Int, piece: Bytes) -> Step[Int] { Stop(n + 1) }, limit: 10000000)
+  print("pieces before the stop: ${first.unwrap_or(-1)}")
+  // The limit is of all the pieces together.
+  let small = gzip.fold_file(path, 0, fn(n: Int, piece: Bytes) -> Step[Int] { Continue(n + piece.len()) }, limit: 100000)
+  print("with a limit: ${small}")
+  // A file whose checksum is not that of its data: every piece was given,
+  // and the fold's answer is the error.
+  let packed = gzip.compress(rows(30000).to_bytes())
+  let changed = file("changed.csv.gz", packed.set(packed.len() - 8, packed.at(packed.len() - 8).bit_xor(1)))?
+  let read = gzip.fold_file(changed, 0, fn(n: Int, piece: Bytes) -> Step[Int] { Continue(n + piece.len()) }, limit: 10000000)
+  print("changed: ${read}")
+  let missing = gzip.fold_file(path + ".none", 0, fn(n: Int, piece: Bytes) -> Step[Int] { Continue(n + 1) }, limit: 100)
+  print("no file: ${match missing {
+    Err(gzip.File(_)) => "the file's error"
+    _ => "read"
+  }}")
+  Ok(())
+}
+
+// `data` fed to a reader `size` bytes at a time.
+fn in_pieces(data: Bytes, size: Int, limit: Int) -> Result[Bytes, gzip.Error] {
+  var r = gzip.reader(limit: limit)
+  var out = Bytes.new()
+  var at = 0
+  while at < data.len() {
+    let (next, got) = r.feed(data.subbytes(at, at + size))?
+    r = next
+    out = out.concat(got)
+    at = at + size
+  }
+  Ok(out.concat(r.finish()?))
+}
+
+// A piece may end anywhere: in the header, in a block's codes, in a symbol,
+// between the bits of a copy, in a block of plain bytes, in the checksum,
+// between members. Whatever the pieces, what is read is what is read all at
+// once, and so is an error.
+test "the pieces may end anywhere" {
+  let two = bytes("H4sIAAAAAAAAE8vPS9VRAAAc1fpKBQAAAB+LCAAAAAAAABMrKc8HAGaKyhEDAAAA")
+  let header = bytes("H4sIHgECAwQA/wMACQkJYS50eHQAYSBjb21tZW50AE8Wy0vMTU0BAIfM4HEFAAAA")
+  let plain = bytes("H4sIAAAAAAAEEwEXAOj/cGxhaW4gYnl0ZXMgYXMgdGhleSBhcmWiajyfFwAAAA==")
+  for data in [hello(), zeros(), many_blocks(), two, header, plain] {
+    let whole = gzip.decompress(data, limit: 100000)
+    assert_eq(whole.is_ok(), true)
+    for size in [1, 2, 3, 5, 8, 13, 64, 1000] {
+      assert_eq(in_pieces(data, size, 100000), whole)
+    }
+    // Cut short: the pieces read until then are given, and the end says so.
+    assert_eq(in_pieces(data.subbytes(0, data.len() - 1), 3, 100000), Err(gzip.Truncated))
+  }
+  // An error is the same in pieces.
+  assert_eq(in_pieces(hello().set(2, 9), 1, 100), Err(gzip.Damaged("the compression method is not DEFLATE")))
+  assert_eq(in_pieces(two.push(0), 2, 100), Err(gzip.Damaged("what follows a member is not gzip")))
+  assert_eq(in_pieces(zeros(), 7, 99999), Err(gzip.TooLarge(99999)))
+  assert_eq(in_pieces("PK".to_bytes(), 1, 100), Err(gzip.NotGzip))
+  assert_eq(in_pieces(Bytes.new(), 1, 100), Err(gzip.Truncated))
+}
+
+// What is given comes as it is read: the 100,000 zeros, fed 10 bytes at a
+// time, are given before the end, and at most the limit at once.
+test "a reader gives what it has read" {
+  var r = gzip.reader(limit: 100000)
+  var given = 0
+  var most = 0
+  var at = 0
+  let data = zeros()
+  while at + 10 < data.len() {
+    match r.feed(data.subbytes(at, at + 10)) {
+      Ok((next, got)) => {
+        r = next
+        given = given + got.len()
+        if got.len() > most {
+          most = got.len()
+        }
+      }
+      Err(why) => assert_eq("${why}", "")
+    }
+    at = at + 10
+  }
+  assert_eq(given, 100000)
+  assert(most < 100000)
+  // (What is left is the checksum and the length.)
+  assert_eq(r.finish(), Err(gzip.Truncated))
 }
 
 // `n` rows of an export.
@@ -115,8 +242,10 @@ test "what zlib wrote is read" {
 }
 
 // Text in many blocks, each with codes of its own.
+fn many_blocks() -> Bytes = bytes("H4sIAAAAAAACE0RPSwrDIBDde4qH6yxMyCq3GYjWIamCiYHSy5eZQbp7vu8YkGs9kPjKmIB1MXi3HpHovCKOyqKcXCIaP7HJS0gCfboiSanXF3pHv8EpPYPKbkHtE244eqEXa4GDM3lI/xKR7zxm1wVk1349735TSZPBRmQtoCYzjZoZBIcAGjY5I9g3JaFmAcL/2KaSHAZCGHbvK3jAHADxIaQp4lT+f6uwnUxQe5mNxHbsjJBRR4kgKKloQifqqWxFwZYCvVGgbmukTj4cHurwksENplZ3OQGPGicWKN1fQzKvZFCZQC//FCSrF1o4z++Xbgi7ZVuseHChMEY635BA/lZdLk4zuc0Zsy+Y2KparQ9xzj8HSr0oYGKsYXuYd4cRaZ7g6G5aw8FUwHoONrkTvhxnetmMNgTPJ2QP26N2IHs0fMAU+l/WwD7rB3p8tEW8Utj8x+/P/WWripEYBmHYnlfwgAzQy4ey9Lp1YuD3PVmysXMdAjnAjpElJaQKTnP7D+U8zSEpqqiPsBeeanRSPN54dogTGJT0bOR8oCbCgCdYOptWdi4KXGawJo5gekq9UNkCrX1e7vf9uJ4z1eN3qUzRdxLKe03vuEjmKNrcCzs5dtXNMAPe1tU1Lteqjiz4NYPmbPdI0JuxVYu9rSx3ts2eZEWAPpXu6c8WnenJ9XLnEjT2fbBLHQvGXq/YG7qe8EBwuS/KtyfL3pEfOYC2E/5tH+DBKnELCSPYyMQPZ6cDBJQ3nhAjr3L9yixjJYZhEIbufI3TP2Lp2v/feiCE5MtdOrRxHcDSUz6WPLhBOeN3Qva8x6tIqs8xQ9Z3r6dKWG/bTAwSWOhjLOkL38+uRNXL5nmqzGQcReu9mjZUR7X5GIiAVJ2OCOp7Ydk35VlXL0ysgCf0U1knvMTV9VkmbyvB1MQVElJviTcRNW0wSTFe4Ampbf6cBIyIobMrFv6+o4OljcZ25fJr9psOgSPAWXThnUo5rFtB5qpVdSfDdM5LvaCEy2WHrKHRDRCPp+0fkaHDFcQJAAA=")
+
 test "blocks with their own codes" {
-  let read = gzip.decompress(bytes("H4sIAAAAAAACE0RPSwrDIBDde4qH6yxMyCq3GYjWIamCiYHSy5eZQbp7vu8YkGs9kPjKmIB1MXi3HpHovCKOyqKcXCIaP7HJS0gCfboiSanXF3pHv8EpPYPKbkHtE244eqEXa4GDM3lI/xKR7zxm1wVk1349735TSZPBRmQtoCYzjZoZBIcAGjY5I9g3JaFmAcL/2KaSHAZCGHbvK3jAHADxIaQp4lT+f6uwnUxQe5mNxHbsjJBRR4kgKKloQifqqWxFwZYCvVGgbmukTj4cHurwksENplZ3OQGPGicWKN1fQzKvZFCZQC//FCSrF1o4z++Xbgi7ZVuseHChMEY635BA/lZdLk4zuc0Zsy+Y2KparQ9xzj8HSr0oYGKsYXuYd4cRaZ7g6G5aw8FUwHoONrkTvhxnetmMNgTPJ2QP26N2IHs0fMAU+l/WwD7rB3p8tEW8Utj8x+/P/WWripEYBmHYnlfwgAzQy4ey9Lp1YuD3PVmysXMdAjnAjpElJaQKTnP7D+U8zSEpqqiPsBeeanRSPN54dogTGJT0bOR8oCbCgCdYOptWdi4KXGawJo5gekq9UNkCrX1e7vf9uJ4z1eN3qUzRdxLKe03vuEjmKNrcCzs5dtXNMAPe1tU1Lteqjiz4NYPmbPdI0JuxVYu9rSx3ts2eZEWAPpXu6c8WnenJ9XLnEjT2fbBLHQvGXq/YG7qe8EBwuS/KtyfL3pEfOYC2E/5tH+DBKnELCSPYyMQPZ6cDBJQ3nhAjr3L9yixjJYZhEIbufI3TP2Lp2v/feiCE5MtdOrRxHcDSUz6WPLhBOeN3Qva8x6tIqs8xQ9Z3r6dKWG/bTAwSWOhjLOkL38+uRNXL5nmqzGQcReu9mjZUR7X5GIiAVJ2OCOp7Ydk35VlXL0ysgCf0U1knvMTV9VkmbyvB1MQVElJviTcRNW0wSTFe4Ampbf6cBIyIobMrFv6+o4OljcZ25fJr9psOgSPAWXThnUo5rFtB5qpVdSfDdM5LvaCEy2WHrKHRDRCPp+0fkaHDFcQJAAA="), limit: 4096)
+  let read = gzip.decompress(many_blocks(), limit: 4096)
   match read {
     Ok(data) => {
       assert_eq(data.len(), 2500)

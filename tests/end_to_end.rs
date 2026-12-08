@@ -15219,6 +15219,25 @@ fn std_csv_folds_over_a_file() {
     }
 }
 
+/// `std/gzip` folds over a file a piece at a time (SPEC §13.6), each piece
+/// going on to a reader of CSV: all the rows, a `Stop`, the limit of all
+/// the pieces together, a checksum that is wrong, and a file that is not
+/// there.
+#[test]
+fn std_gzip_folds_over_a_file() {
+    let (ok, out, err) = ayu_cli(&["run", "examples/gzip.ayu"]);
+    assert!(ok, "{err}");
+    for line in [
+        "rows: 30001, free: 10000",
+        "pieces before the stop: 1",
+        "with a limit: Err(the gzip stands for more than 100000 bytes)",
+        "changed: Err(the gzip's checksum or length is not that of its data)",
+        "no file: the file's error",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{line}: {out}");
+    }
+}
+
 /// A limit of the HTTP server or of a database pool is more than 0: there
 /// is no "0 is without limit", so a setting that is missing or misread as
 /// 0 fails where it is set instead of taking the limit away (SPEC §13.6).

@@ -6458,7 +6458,8 @@ Err(the gzip ends before its end)
   those of what was read (`Checksum`); a header's own checksum is checked where there is
   one. A file that was cut short is `Truncated` at every length, never data.
 - `gzip.Error` is `NotGzip`, `Truncated`, `Damaged(what)`, `TooLarge(limit)` or
-  `Checksum`. Its text says what is wrong and never has the data in it.
+  `Checksum`, and of `fold_file`, `File(why)`. Its text says what is wrong and never has
+  the data in it.
 - It takes time in proportion to what is read (`tests/scales.rs`): 100 MB of CSV, 24 MB
   as gzip, was read in 0.55 s, where zlib read it in 0.48 s, on an arm64 Mac in a release
   build.
@@ -6468,8 +6469,24 @@ Err(the gzip ends before its end)
   from as far back as one may be), and reads what zlib wrote (every kind of block, a header with
   everything it may have, members one after another), and tests each of the above: every
   length of a file cut short, and every byte of one changed.
-- *(later)*: reading and writing a piece at a time, for a file that is never whole in
-  memory; and a compressed body in `std/http`.
+- **A piece at a time**, for a file that is never whole in memory: `gzip.reader(limit:
+  n)`, then `r.feed(piece) -> Result[(gzip.Reader, Bytes), gzip.Error]` for each piece,
+  which gives what could be read of it, and `r.finish() -> Result[Bytes, gzip.Error]`
+  after the last, an error unless the last piece ended a member. A piece may end
+  anywhere, and whatever the pieces, what is read is what `decompress` reads, errors
+  too (`decompress` is a reader fed all of it). What a reader holds is the last 32 KiB
+  it gave and the part of a piece it could not read yet: 100 MB of CSV, 24 MB as gzip,
+  was read in 0.74 s in 33 MB of memory for the whole process, where `decompress`
+  held 311 MB. `gzip.fold_file(path, init, f, limit: n)` is a reader over a file's
+  chunks (`fold_chunks`, §6.1), as `csv.fold_file` is, and a piece it gives can go on
+  to `csv.reader().feed`; its own error is `gzip.File(why)`.
+  - **A member's checksum is checked at its end**, after what it stands for was given:
+    a fold that acts on each piece has acted when the error comes, and what it keeps
+    is good only when the fold's answer is `Ok`. (A piece in which an error is found gives
+    nothing of itself.)
+  - A header is at most 1 MiB (its name and comment are text for people), so a reader
+    that waits for the end of one does not wait without end.
+- *(later)*: writing a piece at a time; and a compressed body in `std/http`.
 
 **`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
 message with a key. It is pure.

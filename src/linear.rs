@@ -15,8 +15,10 @@
 //! - A variable from outside a loop cannot be used inside it, and a closure
 //!   cannot capture one.
 //! - A linear value cannot be dropped as a statement's result or by `_` in
-//!   a pattern, cannot be a generic function's type argument (the function
-//!   might copy or drop it), and only a linear type can hold one in a field.
+//!   a pattern, cannot be a generic prelude function's type argument (the
+//!   function might copy or drop it), and only a linear type can hold one in
+//!   a field. A generic function of the program or the standard library is
+//!   checked instance by instance, with the linear type in place.
 
 use std::collections::{HashMap, HashSet};
 
@@ -72,11 +74,18 @@ pub fn check(program: &ast::Program, typed: &TProgram) -> Result<(), CompileErro
         }
     }
     for f in &typed.funcs {
-        // A generic function's instances are refused at their calls.
+        // A generic prelude function's instances are refused at their calls.
         if f.prelude && f.name.contains('[') {
             continue;
         }
-        lin.function(f)?;
+        // Any other instance is checked here with its type arguments filled
+        // in, so its own body holds the rules; an error names the instance.
+        lin.function(f).map_err(|mut e| {
+            if f.name.contains('[') {
+                e.message = format!("in `{}`: {}", f.name, e.message);
+            }
+            e
+        })?;
     }
     Ok(())
 }
@@ -480,7 +489,11 @@ impl Walk<'_> {
             }
             TExprKind::Call(Callee::Func(g), args) => {
                 let callee = &self.lin.typed.funcs[*g];
-                if callee.name.contains('[')
+                // Only the prelude's generic functions: their instances are
+                // not checked, and some are built in. Another generic
+                // function's instance is checked as a function of its own.
+                if callee.prelude
+                    && callee.name.contains('[')
                     && (args.iter().any(|a| self.lin.is_linear(a.ty))
                         || self.lin.is_linear(callee.ret))
                 {

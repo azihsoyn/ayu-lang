@@ -6254,7 +6254,7 @@ not a URL: the URL has a user before its host (`user@host`): what proves who cal
 - `examples/url.ayu` tests each of the above.
 
 **`std/csv`** reads and writes rows of text with commas between (RFC 4180). It is
-pure.
+pure, but for its folds over a file.
 
 ```ayu run
 import "std/csv"
@@ -6300,16 +6300,45 @@ name,seats,note | "'=HYPERLINK(""http://evil.example"")",-5, |
   text. A name that is in the first row twice is an error, as one of the two would not
   be read. `csv.parse(text)` gives every row, the first too, as its texts, and
   `csv.row_as(names, row, line: n)` reads one of them as a type.
-- **A file is read a piece at a time.** `csv.reader()` is given bytes as they come:
-  `r.feed(chunk)` gives the reader to go on with and the rows that ended in the chunk,
-  and `r.finish()` the last row, if the text did not end with a line end. A piece may
-  end anywhere (in a field, between a quote and its pair, between CR and LF, in a
-  character, in the byte order mark), and the rows are the same whatever the pieces
-  are. The reader keeps the row it is in and nothing of the file, so a file of some
-  hundreds of MB is read in the memory of its longest row; it read 88 MB a second on an
-  arm64 Mac (rows of 50 bytes, as texts, in a release build). `parse` and `read` are
-  that reader given the whole text. *(later)* `csv.each` over a file or a request's
-  body, when those are read in pieces (§16).
+- **A file is folded over, a chunk at a time.** `csv.fold_file(path, init, f)` gives
+  `f` the state so far and each row after the first as a `T` (the type of `f`'s
+  parameter, read as `csv.read` reads it), and `f` says `Continue(state)` or
+  `Stop(state)`, as with `fold_chunks` (§6.1), which it is made of. It is `with Fs`,
+  and with what `f` does (a row put in a database is `with Db`).
+
+  ```ayu
+  import "std/csv"
+  import "std/json"
+
+  struct Customer derives FromJson {
+    name: String
+    seats: Int
+  }
+
+  fn seats(path: String) -> Result[Int, csv.Error] with Fs =
+    csv.fold_file(path, 0, fn(sum: Int, c: Customer) -> Step[Int] { Continue(sum + c.seats) })
+  ```
+
+  What is held is a chunk (64 KiB) and the row being read, whatever the file's size: a
+  file of 328 MB (6,000,000 rows of five fields) was read in 2.0 s as texts and in 7.2
+  s as a type, in 53 MB of memory for the whole process, on an arm64 Mac in a release
+  build. A row that is not a `T`, or text that is not CSV, ends the fold with its
+  error and the line it is on; what `f` did for the rows before it is done. What
+  becomes of those rows is not the reader's to say, and is said where they are kept:
+  an import that must be all or nothing is folded inside one transaction, and one that
+  keeps what was read is given a transaction for each so many rows. The file's own error (it is
+  not there, it changed while it was read) is an `Error` of line 0.
+  `csv.fold_file_rows(path, init, f)` gives `f` every row, the first too, as its
+  texts: for a file without a first row of names, and for an import that goes on past a
+  row it cannot read (`csv.row_as`, and count the ones refused). Both are methods of a
+  reader too (`csv.reader().separator(";").fold_file(path, init, f)`). *(later)* The
+  same over a request's body, when it is read in pieces (§16).
+- **Bytes from elsewhere are fed a piece at a time.** `csv.reader()` is given bytes as
+  they come: `r.feed(chunk)` gives the reader to go on with and the rows that ended in
+  the chunk, and `r.finish()` the last row, if the text did not end with a line end. A
+  piece may end anywhere (in a field, between a quote and its pair, between CR and LF,
+  in a character, in the byte order mark), and the rows are the same whatever the
+  pieces are. `parse`, `read` and the folds are that reader.
   - `.separator(";")` reads another separator (`"\t"`), and `.max_field_bytes(n)` sets
     the longest field that is read: 1 MiB if not said, and a longer one is an error,
     not a program out of memory.
@@ -6339,7 +6368,8 @@ name,seats,note | "'=HYPERLINK(""http://evil.example"")",-5, |
   encodings to a converter before them, as here. Go leaves the byte order mark in the
   first field, where it is found as a first column that is not there. Neither guards
   against formulas; OWASP's advice is the `'` written here.
-- `examples/csv.ayu` tests each of the above, and that the pieces may end anywhere.
+- `examples/csv.ayu` tests each of the above, and that the pieces may end anywhere; it
+  folds over files it writes, and `tests/end_to_end.rs` holds what that prints.
 
 **`std/config`** reads a program's settings from the environment, as a type
 (`examples/config.ayu`).

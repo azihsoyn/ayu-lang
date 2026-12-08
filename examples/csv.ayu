@@ -42,7 +42,7 @@ fn why[T](r: Result[T, csv.Error]) -> String = match r {
   Err(e) => "${e}"
 }
 
-pub fn main() with Stdio {
+pub fn main() with Stdio, Fs, Env {
   let customers: Result[List[Customer], csv.Error] = csv.read(export())
   match customers {
     Ok(list) => {
@@ -57,6 +57,10 @@ pub fn main() with Stdio {
   }
   let wrong: Result[List[Customer], csv.Error] = csv.read("name,seats,note\nAda,many,\n")
   print(why(wrong))
+  match files() {
+    Ok(_) => {}
+    Err(e) => print("files: ${e}")
+  }
 }
 
 test "rows are read as a type, by the names of the first row" {
@@ -125,6 +129,61 @@ test "the pieces may end anywhere" {
     assert_eq(in_pieces(text, size), whole)
     size = size + 1
   }
+}
+
+// A file of `n` customers, written a row at a time, and where it is. The
+// seats of the customer `wrong` are not a number.
+fn customers_file(name: String, n: Int, wrong: Int) -> Result[String, String] with Fs, Env {
+  let path = env_var("TMPDIR").unwrap_or("/tmp") + "/ayu-csv-" + name + ".csv"
+  write_chunks(path, -1, fn(i: Int) -> Option[(Bytes, Int)] {
+    if i >= n {
+      None
+    } else if i < 0 {
+      Some((csv.record(["name", "seats", "note"]).to_bytes(), 0))
+    } else {
+      // (Some names are of two lines, so a row's line is not its number.)
+      let name = if i % 1000 == 0 { "two\nlines" } else { "customer ${i}" }
+      Some((csv.record([name, if i == wrong { "many" } else { "${i % 7}" }, ""]).to_bytes(), i + 1))
+    }
+  })?
+  Ok(path)
+}
+
+// What folds over files of customers say: a file is read a chunk at a time,
+// so it may be of any size. (A test block has no capabilities, so these are
+// run by `main`, and `tests/end_to_end.rs` holds what they print.)
+fn files() -> Result[(), String] with Fs, Env, Stdio {
+  // 20,000 rows are some 400 KiB: several chunks, each ending in a row.
+  let path = customers_file("fold", 20000, -1)?
+  let seats = csv.fold_file(path, 0, fn(sum: Int, c: Customer) -> Step[Int] { Continue(sum + c.seats) })
+  print("seats: ${why(seats)} ${seats.unwrap_or(-1)}")
+  // As texts, the first row is a row too.
+  let rows = csv.fold_file_rows(path, 0, fn(n: Int, row: List[String]) -> Step[Int] { Continue(n + 1) })
+  print("rows: ${rows.unwrap_or(-1)}")
+  // `Stop` ends the fold there: the rest of the file is not read.
+  let third = csv.fold_file(path, "", fn(last: String, c: Customer) -> Step[String] {
+    if c.name == "customer 3" { Stop(c.name) } else { Continue(c.name) }
+  })
+  print("stopped at: ${third.unwrap_or("")}")
+  // A row that is not the type ends the fold, with the line it is on: three
+  // names before the customer 2500 are of two lines, so it is on line 2505.
+  let bad = customers_file("wrong", 3000, 2500)?
+  let wrong = csv.fold_file(bad, 0, fn(n: Int, c: Customer) -> Step[Int] { Continue(n + 1) })
+  print("not the type: ${why(wrong)}")
+  let missing = csv.fold_file_rows(path + ".none", 0, fn(n: Int, row: List[String]) -> Step[Int] { Continue(n + 1) })
+  print("no file: ${match missing {
+    Ok(_) => "read"
+    Err(e) => "line ${e.line}"
+  }}")
+  write_file(path, "")?
+  let none: Result[Int, csv.Error] = csv.fold_file(path, 0, fn(n: Int, c: Customer) -> Step[Int] { Continue(n + 1) })
+  print("empty: ${why(none)}")
+  Ok(())
+}
+
+test "a row's line counts the lines inside quotes" {
+  let wrong: Result[List[Customer], csv.Error] = csv.read("name,seats,note\n\"two\nlines\",1,\nAda,many,\n")
+  assert_eq(why(wrong), "line 4, field 2: seats: expected an Int, found a String")
 }
 
 test "another separator" {

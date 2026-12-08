@@ -14429,3 +14429,22 @@ fn mask_repeats(text: &str) -> String {
     out.push_str(rest);
     out
 }
+
+/// `std/csv` folds over a file's rows a chunk at a time (SPEC §13.6): as a
+/// type and as texts, a `Stop`, a row that is not the type with the line it
+/// is on, a file that is not there, and an empty one.
+#[test]
+fn std_csv_folds_over_a_file() {
+    let (ok, out, err) = ayu_cli(&["run", "examples/csv.ayu"]);
+    assert!(ok, "{err}");
+    for line in [
+        "seats: ok 59997",
+        "rows: 20001",
+        "stopped at: customer 3",
+        "not the type: line 2505, field 2: seats: expected an Int, found a String",
+        "no file: line 0",
+        "empty: line 1: there is no first row to name the fields",
+    ] {
+        assert!(out.lines().any(|l| l == line), "{line}: {out}");
+    }
+}

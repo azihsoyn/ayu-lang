@@ -5571,7 +5571,7 @@ test "recv" with Spawn {
     let cases = [
         (
             "fn f(xs: Int) with Spawn { for x in xs { } }",
-            "`for` iterates over a list, an array, a map, a range (`0..n`) or a channel, found Int",
+            "`for` iterates over a list, an array, a slice, a map, a range (`0..n`) or a channel, found Int",
         ),
         (
             "fn f(c: Chan[Int]) { for x in c { } }",
@@ -9721,6 +9721,119 @@ pub fn chain(n: Int) -> Int {
     );
     assert_eq!(call(src, "chain", &[1000]), Some(500));
     assert_linear(&wasm(src), "chain", 4_000);
+}
+
+/// A `Slice` is a part of an array that is not copied: it reads what the
+/// array has there, is equal to a slice of the same elements wherever they
+/// are, and stays what it was when the array is changed after.
+#[test]
+fn a_slice_is_a_part_of_an_array_that_is_not_copied() {
+    let src = r#"
+// Taking the rest again and again copies nothing.
+fn sum(xs: Slice[Int]) -> Int {
+  var rest = xs
+  var total = 0
+  while !rest.is_empty() {
+    total = total + rest.at(0)
+    rest = rest.slice(1, rest.len())
+  }
+  total
+}
+
+fn numbers(n: Int) -> Array[Int] {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n { a = a.push(i * 7 % 13); i = i + 1 }
+  a
+}
+
+pub fn summed(n: Int) -> Int = sum(numbers(n).as_slice())
+
+// Every part of an array, next to the same elements copied out.
+pub fn parts(n: Int) -> Int {
+  let a = numbers(n)
+  var ok = 0
+  var from = 0
+  while from <= n {
+    var to = from
+    while to <= n {
+      let s = a.slice(from, to)
+      var copy: Array[Int] = Array.new()
+      var i = from
+      while i < to { copy = copy.push(a.at(i)); i = i + 1 }
+      var walked: Array[Int] = Array.new()
+      for x in s { walked = walked.push(x) }
+      let same = s.len() == to - from && s.to_array() == copy && walked == copy && s == copy.as_slice()
+      let made = s.reverse() == copy.reverse() && s.map(fn(x: Int) -> Int { x + 1 }) == copy.map(fn(x: Int) -> Int { x + 1 }) && s.filter(fn(x: Int) -> Bool { x % 2 == 0 }) == copy.filter(fn(x: Int) -> Bool { x % 2 == 0 })
+      let read = s.fold(0, fn(acc: Int, x: Int) -> Int { acc * 3 + x }) == copy.fold(0, fn(acc: Int, x: Int) -> Int { acc * 3 + x }) && s.contains(5) == copy.contains(5) && s.find(fn(x: Int) -> Bool { x > 9 }) == copy.find(fn(x: Int) -> Bool { x > 9 })
+      let ends = s.get(0) == copy.get(0) && s.get(to - from) == None && s.last() == copy.last() && s.is_empty() == (from == to) && "${s}" == "${copy}"
+      if same && made && read && ends {
+        ok = ok + 1
+      }
+      to = to + 1
+    }
+    from = from + 1
+  }
+  ok
+}
+
+pub fn main() with Stdio {
+  let a = [10, 20, 30, 40, 50].to_array()
+  let mid = a.slice(1, 4)
+  print("${a.as_slice()} ${mid} ${mid.len()} ${mid.at(0)} ${mid.get(3)} ${mid.last()} ${mid.slice(1, 3)} ${mid.slice(3, 3)}")
+  // A slice of a slice counts from the slice's start.
+  print("${mid.slice(1, 3).at(0)} ${mid.slice(1, 3).slice(1, 2)} ${a.slice(0, 0).is_empty()} ${a.slice(5, 5).len()}")
+  // The array changed after: the slice has what it had.
+  var b = [1, 2, 3].to_array()
+  let held = b.slice(0, 2)
+  b = b.set(0, 9).push(4)
+  print("${held} ${b} ${held == [1, 2].to_array().as_slice()} ${held == b.slice(0, 2)}")
+}
+
+pub fn before() -> Int = numbers(4).slice(3, 2).len()
+pub fn beyond() -> Int = numbers(4).slice(1, 5).len()
+pub fn at_end() -> Int = numbers(4).slice(1, 3).at(2)
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "[10, 20, 30, 40, 50] [20, 30, 40] 3 20 None Some(40) [30, 40] []",
+            "30 [40] true 0",
+            "[1, 2] [9, 2, 3, 4] true false",
+        ]
+    );
+    // n + 1 starts, each with every end from it: (n + 1)(n + 2) / 2 parts.
+    assert_eq!(call(src, "parts", &[12]), Some(13 * 14 / 2));
+    let expected: i64 = (0..1000i64).map(|i| i * 7 % 13).sum();
+    assert_eq!(call(src, "summed", &[1000]), Some(expected));
+    let wasm = wasm(src);
+    assert_linear(&wasm, "summed", 4_000);
+    // The indexes are checked, not clamped.
+    for (func, what) in [
+        (
+            "before",
+            "'Array.slice' requires 0 <= from && from <= to && to <= self.len()",
+        ),
+        (
+            "beyond",
+            "'Array.slice' requires 0 <= from && from <= to && to <= self.len()",
+        ),
+        (
+            "at_end",
+            "'Slice.at' requires 0 <= index && index < self.len()",
+        ),
+    ] {
+        let err = run(&wasm, func, &[], false).unwrap_err().to_string();
+        assert!(err.contains(what), "{func}: {err}");
+    }
+    // A linear value cannot be in a slice, which could give it out twice.
+    let err = compile_err(
+        "pub linear struct Tx { id: Int }\npub fn f(a: Array[Tx]) -> Slice[Tx] = a.as_slice()",
+    );
+    assert!(
+        err.contains("a linear value cannot go through 'Array.as_slice'"),
+        "{err}"
+    );
 }
 
 #[test]

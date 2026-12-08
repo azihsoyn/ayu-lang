@@ -4413,6 +4413,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 "Array" if *a == ARRAY => Some(("array", ty)),
                 "Bytes" if *a == BYTES => Some(("array", ty)),
                 "Map" | "SortedMap" => Some(("map", ty)),
+                "Slice" => Some(("slice", ty)),
                 "Range" => Some(("range", ty)),
                 _ => None,
             },
@@ -4423,7 +4424,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             return self.err(
                 iter.span,
                 format!(
-                    "`for` iterates over a list, an array, a map, a range (`0..n`) or a channel, found {n}"
+                    "`for` iterates over a list, an array, a slice, a map, a range (`0..n`) or a channel, found {n}"
                 ),
             );
         };
@@ -4496,7 +4497,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             tail: Some(Box::new(tail)),
             span,
         };
-        let looped = if kind == "range" || kind == "array" {
+        let looped = if kind == "range" || kind == "array" || kind == "slice" {
             let field = |f: &str| ex(ExprKind::Field(Box::new(var("?for")), f.to_string()));
             let method = |m: &str, args: Vec<Expr>| {
                 ex(ExprKind::Method(Box::new(var("?for")), m.to_string(), args))
@@ -4505,6 +4506,13 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             // length, and each element is `?get(?i)`.
             let (start, end, at) = if kind == "range" {
                 (field("start"), field("end"), var("?i"))
+            } else if kind == "slice" {
+                // A slice's own `len()` and `at(i)`: the index is in range.
+                (
+                    ex(ExprKind::Int(0)),
+                    method("len", Vec::new()),
+                    method("at", vec![var("?i")]),
+                )
             } else {
                 (
                     ex(ExprKind::Int(0)),

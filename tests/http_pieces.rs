@@ -549,6 +549,17 @@ pub fn main() with Net, Stdio, Env {
     Ok(res) => print("${res.status}")
     Err(e) => print("error: ${e}")
   }
+  // A 200 is read up to the range's end, which max_body bounds: not the
+  // whole body.
+  let small = http.client().max_body(10)
+  print(match small.get_range("${base}/whole", from: 0, len: 4) {
+    Ok(res) => "${res.status} ${res.text().unwrap_or("?")}"
+    Err(e) => "error: ${e}"
+  })
+  print(match small.get_range("${base}/whole", from: 8, len: 4) {
+    Ok(res) => "${res.status} ${res.text().unwrap_or("?")}"
+    Err(e) => "error: ${e}"
+  })
 }
 "#,
     );
@@ -563,7 +574,9 @@ pub fn main() with Net, Stdio, Env {
          error: the response is not HTTP/1.1: 127.0.0.1 answered 206 with bytes 0 to 3, not the range asked, 3 to 6\n\
          404 none\n\n\
          true\n\
-         error: the range of 4 bytes is larger than the client's max_body, 3\n"
+         error: the range of 4 bytes is larger than the client's max_body, 3\n\
+         200 0123\n\
+         error: 127.0.0.1 answered 200 without the range, and the range ends past the client's max_body, 10\n"
     );
     let ranges: Vec<String> = server
         .requests()
@@ -621,6 +634,103 @@ pub fn main() with Net, Spawn, Clock, Stdio, Env {
             "{runtime}"
         );
     }
+}
+
+/// A program that folds over the bodies of `/ok`, `/missing` and `/down`,
+/// printing each piece `f` is given.
+const STATUSES: &str = r#"
+import "std/http"
+
+fn fold(url: String) -> String with Net, Stdio {
+  let r = http.client().get_fold(url, -1, fn(n: Int, piece: Bytes) -> Step[Int] with Stdio {
+    print("folded ${piece.decode_utf8().unwrap_or("?")}")
+    Continue(n + piece.len())
+  }, limit: 100)
+  match r {
+    Ok((res, n)) => "${res.status} ${n} ${res.text().unwrap_or("?")}"
+    Err(e) => "error: ${e}"
+  }
+}
+
+pub fn main() with Net, Stdio, Env {
+  let base = args().get(0).unwrap_or("")
+  print(fold("${base}/ok"))
+  print(fold("${base}/missing"))
+  print(fold("${base}/down"))
+}
+"#;
+
+fn statuses_server() -> Server {
+    Server::new(|req, conn, _| {
+        let out = match req.path() {
+            "/ok" => reply("200 OK", &[], b"data"),
+            "/missing" => reply("404 Not Found", &[], b"no such export"),
+            _ => chunked(b"try again later", &[4]),
+        };
+        let out = if req.path() == "/down" {
+            String::from_utf8(out)
+                .unwrap()
+                .replacen("200 OK", "503 Service Unavailable", 1)
+                .into_bytes()
+        } else {
+            out
+        };
+        let _ = conn.write_all(&out);
+    })
+}
+
+/// Only a success is folded: another status's body is read whole into the
+/// response, `f` is never called, and the state is `init`; and so it is
+/// recorded and replayed.
+#[test]
+fn only_a_success_is_folded() {
+    let dir = Dir::new("statuses");
+    dir.write("main.ayu", STATUSES);
+    let server = statuses_server();
+    let base = server.url("");
+    let want = "folded da\nfolded ta\n200 3 \n404 -1 no such export\n503 -1 try again later\n";
+    assert_eq!(dir.run(&base, 2, &[]), want);
+    let (ok, out, err) = dir.ayu(
+        &["run", "main.ayu", "--record=run.ayurec", "--", &base],
+        &[("AYU_TEST_HTTP_CHUNK", "2")],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, want);
+    drop(server);
+    let text = std::fs::read_to_string(dir.path("run.ayurec")).unwrap();
+    // Three opened, and pieces read of the success alone: two and its end.
+    assert_eq!(calls(&text, "http.open").len(), 3, "{text}");
+    assert_eq!(calls(&text, "http.chunk").len(), 3, "{text}");
+    assert!(text.contains(&hex(b"no such export")), "{text}");
+    let (ok, out, err) = dir.ayu(&["replay", "run.ayurec"], &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, want);
+    // An error's body is held to max_body, as `send` holds it.
+    let server = statuses_server();
+    dir.write(
+        "main.ayu",
+        &STATUSES.replace("http.client()", "http.client().max_body(5)"),
+    );
+    let too_large =
+        "error: the body of the response from 127.0.0.1 is larger than 5 bytes (max_body)";
+    assert_eq!(
+        dir.run(&server.url(""), 2, &[]),
+        format!("folded da\nfolded ta\n200 3 \n{too_large}\n{too_large}\n")
+    );
+}
+
+/// A limit of 0 means nothing, and is refused by the contract.
+#[test]
+fn a_limit_of_0_is_refused() {
+    let server = Server::new(|_, conn, _| {
+        let _ = conn.write_all(&reply("200 OK", &[], b"data"));
+    });
+    let dir = Dir::new("limit-0");
+    dir.write("main.ayu", &FOLD.replace("1000", "0"));
+    let (ok, _, err) = dir.ayu(&["run", "main.ayu", "--", &server.url("")], &[]);
+    assert!(!ok);
+    assert!(err.contains("requires limit > 0"), "{err}");
+    assert!(server.requests().is_empty());
 }
 
 #[test]

@@ -7558,17 +7558,27 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
 
   - **A fold.** `send_fold(req, init, f, limit: n)`, and `get_fold(url, init, f, limit:
     n)` for a GET, with `f: fn(S, Bytes) -> Step[S]` as for `fold_chunks`: the request is
-    sent as `send` sends it, redirects followed as the client says, and `f` is called
-    with each piece of the last response's body, in order, 64 KiB each but the last,
-    until its end or a `Stop`. A piece may end anywhere: inside a chunk of a chunked
-    body, a UTF-8 character or a row. The answer is `Ok((res, state))`, `res` the
-    status and the headers with an empty `body`; a status is not an error, so a 404's
-    body is folded too, and the program reads `res.status`. `limit` (`limit >= 0`) is
-    the most bytes of body taken, in place of `max_body`: a larger one is
-    `TooLarge`, before anything of it is read when its `Content-Length` says so, and
-    at the piece that passes it otherwise (`f` has then seen the pieces before it).
-    The client's timeout covers the whole call, the fold included, so a client that
-    reads large bodies says a longer one.
+    sent as `send` sends it, redirects followed as the client says (within
+    `max_redirects`; only the last response is folded, and the ones before it are
+    dropped unread), and `f` is called with each piece of the last response's body, in
+    order, 64 KiB each but the last, until its end or a `Stop`. A piece may end
+    anywhere: inside a chunk of a chunked body, a UTF-8 character or a row. The answer
+    is `Ok((res, state))`, `res` the status and the headers with an empty `body`.
+  - **Only a success is folded.** A status other than 2xx gives the response with its
+    body read whole, as `send` reads it (within `max_body`, `TooLarge` past it), and
+    `init` untouched: `f` is never called. So a `(res, state)` whose `res.status` is
+    not 2xx folded nothing, by construction, and an error page (a 404's, a 503's) never
+    reaches a fold that expects the data, as `curl -f` fails rather than write one
+    into the output. A status is still not an error: the program reads `res.status`,
+    and the error's body in `res.body`.
+  - **The limit.** `limit` is the most bytes of body folded, in place of `max_body`: a
+    larger one is `TooLarge`, before anything of it is read when its `Content-Length`
+    says so, and at the piece that passes it otherwise (`f` has then seen the pieces
+    before it). It is more than 0 (`requires limit > 0`): 0 would be neither "no
+    limit" (as a timeout of 0 is for a server, above) nor "no bytes", so it cannot be
+    written, and there is no form without a limit; a program that takes anything
+    writes a large number. The client's timeout covers the whole call, the fold
+    included, so a client that reads large bodies says a longer one.
   - **An unfold.** `send_unfold(req, init, next)`, with `next: fn(S) -> Option[(Bytes,
     S)]` as for `write_chunks`: the request's head is sent with `Transfer-Encoding:
     chunked` in place of a length, then each chunk `next` gives (an empty one is
@@ -7578,12 +7588,16 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
     reading (it answered early, a 413) makes the next chunk `Io`.
   - **A range.** `get_range(url, from: a, len: n)` (`a >= 0 && n > 0`, and `n` at most
     `max_body`) sends `Range: bytes=a-(a+n-1)`. A `206` must say in its
-    `Content-Range` that it holds bytes from `a`, and none past `a+n-1` (it may end
-    early, at the resource's end); its body is them. A server without ranges answers
-    `200` with the whole body: the `n` bytes from `a` are cut out of it, the rest is not
-    read, and the body is shorter, or empty, when the resource is. Any other status is
-    the response as `send` gives it (a `416` for a range past the end). A request
-    that has its own `Range` is `Invalid`.
+    `Content-Range` that it starts at `a` and ends no later than `a+n-1` (it may end
+    early, at the resource's end), or the call is `Protocol`; its body is those bytes. A
+    server without ranges answers `200` with the whole body: it is read up to the
+    range's end and no further, the `n` bytes from `a` are cut out of it, and the
+    body is shorter, or empty, when the resource is. Those bytes read count against
+    `max_body`: a range that ends past it is `TooLarge`, before anything is read. Any
+    other status is the response as `send` gives it (a `416` for a range past the
+    end). A request that has its own `Range` is `Invalid`. Two calls see one version
+    of the resource only if it does not change between them: *(later)* `If-Range`
+    with its `ETag` (§16).
   - **The connection is held between calls**: the one place where the host keeps
     something open while the program runs. A file is opened again for each piece
     (§6.1), but a response cannot be asked for again from where it was, so the loop's
@@ -7842,6 +7856,11 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
     `[fs]` too when it exists.
   - **Record and replay**: a request's body kept beside the recording in pieces as the
     client's are (§12.8), under the same `max_blob`.
+  - *(later)* **One version across ranges.** A resource that changes between two
+    `get_range` calls gives pieces of two versions. `read_range` refuses that for a
+    file by its `FileVersion` (§6.1); the HTTP form is `If-Range` with the resource's
+    `ETag`, so that a changed resource answers 200 with its new whole, which
+    `get_range` does not send yet.
   - **Handles are for dialogues**, and come with the database drivers written in Ayu
     (§13.6, "Drivers"): a socket that sends and receives in turn is a linear handle
     (`Conn`), once a linear value may be replaced inside a loop (`conn = conn.write(q)?`)

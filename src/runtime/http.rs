@@ -2001,9 +2001,12 @@ fn hold(io: Io, task: u64, host: &str, doing: Doing) -> i64 {
 
 impl Call {
     /// `http_open`: sends the request, follows redirects as the client
-    /// says, and reads the last response's head; the handle of the
-    /// connection its body is read from, and the head, as `<handle>:` and
-    /// [`Answer::encode`] without a body.
+    /// says (the responses before the last are dropped unread), and reads
+    /// the last response's head; the handle of the connection its body is
+    /// read from, and the head, as `<handle>:` and [`Answer::encode`]
+    /// without a body. Only a success (2xx) is folded: another status's
+    /// body is read whole, as `http_send` reads it (within `max_body`), and
+    /// left after the head, with the handle 0, which has no pieces.
     fn open(
         &self,
         limit: u64,
@@ -2021,20 +2024,26 @@ impl Call {
             traceparent,
             peers,
             &[],
-            |io, method, status, headers, host| {
-                let framing = framing(status, headers, method == "HEAD", bound, host)?;
+            |mut io, method, status, headers, host| {
+                let head_only = method == "HEAD";
+                if !(200..300).contains(&status) {
+                    let body = read_body(&mut io, status, headers, head_only, self.max_body, host)?;
+                    return Ok((0, body));
+                }
+                let framing = framing(status, headers, head_only, bound, host)?;
                 let doing = Doing::Reading {
                     framing,
                     read: 0,
                     limit,
                 };
-                Ok(hold(io, task, host, doing))
+                Ok((hold(io, task, host, doing), Vec::new()))
             },
         )?;
+        let (handle, body) = handle;
         let head = Answer {
             status,
             headers,
-            body: Vec::new(),
+            body,
         };
         let mut out = format!("{handle}:").into_bytes();
         out.extend_from_slice(&head.encode());
@@ -2042,10 +2051,12 @@ impl Call {
     }
 
     /// `http_range`: the `len` bytes of the body from `from`, by `Range`. A
-    /// 206 must say it holds them (`Content-Range`), and may end early at
-    /// the resource's end; a 200 is the whole body, from which they are cut
-    /// out, and the rest is not read. Any other status is read as
-    /// `http_send` reads it.
+    /// 206 must say it holds them (`Content-Range` starting at `from`, and
+    /// ending no later than the range asked), and may end early at the
+    /// resource's end; a 200 is the whole body, read up to the range's end
+    /// and no further, which must be within `max_body` (`TooLarge`
+    /// otherwise, before it is read), and the range is cut out of it. Any
+    /// other status is read as `http_send` reads it.
     fn range(
         &self,
         from: u64,
@@ -2105,6 +2116,12 @@ impl Call {
                     Ok(body)
                 }
                 200 => {
+                    if from.saturating_add(len) > self.max_body as u64 {
+                        return Err(Fail::TooLarge(format!(
+                            "{host} answered 200 without the range, and the range ends past the client's max_body, {}",
+                            self.max_body
+                        )));
+                    }
                     let bound = Bound {
                         max: u64::MAX,
                         name: "",
@@ -2477,7 +2494,9 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     });
                 let note = match handle {
                     Some((h, i)) => {
-                        caller.data_mut().host().http_bodies.insert(h, name);
+                        if h > 0 {
+                            caller.data_mut().host().http_bodies.insert(h, name);
+                        }
                         Outcome {
                             ret: o.ret,
                             bytes: o.bytes[i + 1..].to_vec(),

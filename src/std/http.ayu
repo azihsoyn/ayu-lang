@@ -1325,12 +1325,22 @@ impl Client {
 
   // Sends the request, and folds `f` over the response's body as it comes,
   // in pieces of up to 64 KiB, as `fold_chunks` folds over a file: the
-  // response, without its body, and the last state. `limit` is the most
-  // bytes of body taken, in place of `max_body`; a larger one is
-  // `TooLarge`, before it is read when its length is said. The client's
-  // timeout covers the whole call, the fold included.
+  // response, without its body, and the last state.
+  //
+  // Only a success (2xx) is folded, as `curl -f` fails on an error, so
+  // an error page never reaches `f`: another status gives the response
+  // with its body read whole, as `send` reads it (within `max_body`, and
+  // `TooLarge` past it), and `init` untouched. With redirects followed
+  // (`max_redirects`), only the last response is folded; the ones before
+  // it are dropped unread.
+  //
+  // `limit` is the most bytes of body folded, in place of `max_body`; a
+  // larger body is `TooLarge`, before it is read when its length is said.
+  // It is more than 0: there is no "no limit", so a program that takes
+  // anything writes a large number. The client's timeout covers the whole
+  // call, the fold included.
   pub fn send_fold[S, e](self, req: Request, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(Response, S), ClientError] with Net, e
-    requires limit >= 0
+    requires limit > 0
   {
     match http_fold_body(encoded(self, req), limit, init, f) {
       Ok((head, state)) => Ok((response_of(head), state))
@@ -1338,27 +1348,32 @@ impl Client {
     }
   }
 
-  // GET `url`, folding over the body: `self.send_fold(http.request("GET",
-  // url), init, f, limit: limit)`.
+  // GET `url`, folding over the body of a success: `self.send_fold(
+  // http.request("GET", url), init, f, limit: limit)`.
   pub fn get_fold[S, e](self, url: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(Response, S), ClientError] with Net, e
-    requires limit >= 0
+    requires limit > 0
     = self.send_fold(request("GET", url), init, f, limit: limit)
 
   // Sends the request with the body `next` gives, a chunk at a time until
   // `None` (chunked transfer encoding), in place of its own: an upload
-  // that is never whole. A redirect is the response: the body cannot be
-  // sent again.
+  // that is never whole. A redirect is the response, whatever
+  // `max_redirects` says: the body cannot be sent again.
   pub fn send_unfold[S, e](self, req: Request, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[Response, ClientError] with Net, e =
     match http_send_unfold(encoded(self, req.with_bytes(Bytes.new())), init, next) {
       Ok(got) => Ok(response_of(got))
       Err(why) => Err(client_error(why.decode_utf8().unwrap_or("")))
     }
 
-  // GET the `len` bytes of `url` from `from` (`Range: bytes=...`): a 206
-  // whose body is those bytes, or fewer at the end of the resource; or,
-  // from a server that does not serve ranges, a 200 whose body is the same
-  // bytes, cut out of the whole. Any other status is the response as it
-  // came. `len` is at most `max_body`.
+  // GET the `len` bytes of `url` from `from` (`Range: bytes=...`). A 206
+  // must say in its `Content-Range` that it starts at `from` and ends no
+  // later than the range asked (it may end early, at the resource's end),
+  // or the call is `Protocol`; its body is those bytes. A server that does
+  // not serve ranges answers 200 with the whole body: it is read up to the
+  // range's end and no further, the range is cut out of it, and a range
+  // that ends past `max_body` is `TooLarge`, before anything is read. Any
+  // other status is the response as `send` gives it. `len` is at most
+  // `max_body`. Two calls to a resource that changes between them may see
+  // two versions of it (`If-Range` is not sent yet).
   pub fn get_range(self, url: String, *, from: Int, len: Int) -> Result[Response, ClientError] with Net
     requires from >= 0 && len > 0
   {

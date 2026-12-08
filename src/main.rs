@@ -1177,6 +1177,7 @@ fn real_main() -> Result<()> {
                 path: None,
                 replay: replay.clone(),
                 args: std::sync::Arc::new(program_args),
+                listening: None,
                 why: None,
                 virtual_time: false,
                 skip_scales: false,

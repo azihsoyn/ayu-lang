@@ -226,6 +226,7 @@ impl Embedder for Ayu {
             echo: parent.echo,
             tid: tid as u32,
             args: parent.args.clone(),
+            listening: parent.listening.clone(),
             greent: parent.greent.clone(),
             name,
             ..Host::default()
@@ -443,6 +444,7 @@ fn run_program(
     let main = Host {
         echo: options.echo,
         args: options.args.clone(),
+        listening: options.listening.clone(),
         greent: Some(run.clone()),
         ..Host::default()
     };

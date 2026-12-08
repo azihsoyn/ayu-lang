@@ -2620,12 +2620,7 @@ fn cancel_interrupts_accept() {
 #[test]
 fn cancel_interrupts_reads_and_writes() {
     let wasm = wasm(CANCEL_NET);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let server = std::thread::spawn(move || run(&wasm, "reading", &[port as i64], false));
+    let (port, server) = serving(wasm, "reading", vec![0]);
     let connect = || loop {
         match std::net::TcpStream::connect(("127.0.0.1", port)) {
             Ok(c) => break c,
@@ -3823,45 +3818,41 @@ fn option_is_built_in() {
 
 // ------------------------------------------------------------------ net
 
+/// The thread a program serves in, which [`serving`] starts.
+type Serving = std::thread::JoinHandle<anyhow::Result<(Option<i64>, ayu::runtime::Host)>>;
+
+/// Runs `name` of `wasm` with `args` in a thread of its own, and returns
+/// the port its first listener got, with the thread. The program is given
+/// port 0 and the system chooses: a port found free here and then handed to
+/// the program could be taken in between by another test's server (several
+/// suites run at once on one machine), and the client would reach that one.
+fn serving(wasm: Vec<u8>, name: &'static str, args: Vec<i64>) -> (u16, Serving) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let options = ayu::runtime::RunOptions {
+        listening: Some(ayu::runtime::Listening(std::sync::Arc::new(move |port| {
+            let _ = tx.send(port);
+        }))),
+        ..Default::default()
+    };
+    let server = std::thread::spawn(move || ayu::runtime::run_with(&wasm, name, &args, options));
+    match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+        Ok(port) => (port, server),
+        Err(_) if server.is_finished() => {
+            panic!(
+                "the program ended before it listened: {:?}",
+                server.join().unwrap().map(|(r, _)| r)
+            )
+        }
+        Err(e) => panic!("the program did not listen: {e}"),
+    }
+}
+
 #[test]
 fn echo_server_handles_clients_concurrently() {
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    // The program listens on a port the system chooses (`listen(0)`) and
-    // writes it to a file. A port found free here and then handed to the
-    // program could be taken in between by another test's server, on a
-    // machine where several suites run at once: the client would reach that
-    // server, which closes, and its write fail with a broken pipe.
-    let note = std::env::temp_dir().join(format!("ayu-echo-port-{}", std::process::id()));
-    let _ = std::fs::remove_file(&note);
-    let src = format!(
-        r#"{}
-pub fn serve_any(n: Int) -> Int with Net, Spawn, Fs {{
-  match listen(0) {{
-    Ok(server) => match write_file("{}", "${{server.port()}}") {{
-      Ok(_) => match serve_on(server, n) {{ Ok(k) => k, Err(_) => -1 }}
-      Err(_) => -2
-    }}
-    Err(_) => -1
-  }}
-}}
-"#,
-        std::fs::read_to_string("examples/echo.ayu").unwrap(),
-        note.display()
-    );
-    let wasm = wasm(&src);
-    let server = std::thread::spawn(move || run(&wasm, "serve_any", &[3], false));
-    let port: u16 = loop {
-        if let Some(port) = std::fs::read_to_string(&note)
-            .ok()
-            .and_then(|p| p.parse().ok())
-        {
-            break port;
-        }
-        assert!(!server.is_finished(), "the server ended before it listened");
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    };
-    let _ = std::fs::remove_file(&note);
+    let wasm = wasm(&std::fs::read_to_string("examples/echo.ayu").unwrap());
+    let (port, server) = serving(wasm, "serve", vec![0, 3]);
     let connect = || TcpStream::connect(("127.0.0.1", port)).unwrap();
     // Three clients at once: each is served by its own task, so the first
     // one staying open does not block the others.
@@ -3904,12 +3895,7 @@ pub fn serve(port: Int) -> Result[Int, String] with Net, Clock {
 pub fn main_serve(port: Int) -> Int with Net, Clock = serve(port).unwrap_or(-1)
 "#;
     let wasm = wasm(src);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let server = std::thread::spawn(move || run(&wasm, "main_serve", &[port as i64], false));
+    let (port, server) = serving(wasm, "main_serve", vec![0]);
     let mut client = loop {
         match std::net::TcpStream::connect(("127.0.0.1", port)) {
             Ok(c) => break c,
@@ -4061,12 +4047,7 @@ pub fn serve(port: Int) -> Int with Net {
 }
 "#;
     let wasm = wasm(src);
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64], false));
+    let (port, server) = serving(wasm, "serve", vec![0]);
     let mut c = loop {
         match std::net::TcpStream::connect(("127.0.0.1", port)) {
             Ok(c) => break c,
@@ -4101,11 +4082,6 @@ pub fn serve(port: Int) -> Int with Net {
 fn http_example_serves_requests() {
     use std::io::{Read, Write};
     let wasm = wasm(&std::fs::read_to_string("examples/http.ayu").unwrap());
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let requests = [
         (
             "GET /square/12 HTTP/1.1\r\nHost: x\r\n\r\n",
@@ -4130,7 +4106,7 @@ fn http_example_serves_requests() {
         ("nonsense\r\n\r\n", "400 Bad Request", "bad request\n"),
     ];
     let n = requests.len() as i64;
-    let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64, n], false));
+    let (port, server) = serving(wasm, "serve", vec![0, n]);
     let clients: Vec<_> = requests
         .into_iter()
         .map(|(req, status, body)| {
@@ -4172,11 +4148,6 @@ fn http_example_serves_requests() {
 fn http_package_serves_requests() {
     use std::io::{Read, Write};
     let wasm = wasm(&std::fs::read_to_string("examples/server.ayu").unwrap());
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
     let big = "a".repeat(200_000);
     let requests: Vec<(String, &str, String)> = vec![
         (
@@ -4303,7 +4274,7 @@ fn http_package_serves_requests() {
     // is the same whether or not the others came first (a server that is
     // stopping closes after each response).
     let n = requests.len() as i64 + 1;
-    let server = std::thread::spawn(move || run(&wasm, "serve", &[port as i64, n], false));
+    let (port, server) = serving(wasm, "serve", vec![0, n]);
     let binary = std::thread::spawn(move || {
         let body: Vec<u8> = (0..10_000u32).map(|i| (i % 256) as u8).collect();
         let mut req = format!(

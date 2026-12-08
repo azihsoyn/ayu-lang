@@ -154,6 +154,16 @@ impl Value {
     }
 }
 
+/// What [`RunOptions::listening`] calls with each port the program listens on.
+#[derive(Clone)]
+pub struct Listening(pub Arc<dyn Fn(u16) + Send + Sync>);
+
+impl std::fmt::Debug for Listening {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Listening")
+    }
+}
+
 /// Host state: everything the program printed, in order, and the trace.
 #[derive(Debug, Default)]
 pub struct Host {
@@ -179,6 +189,8 @@ pub struct Host {
     chans_made: u32,
     /// The program's arguments, for `Env`.
     args: Arc<Vec<String>>,
+    /// Told each port the program listens on (see [`RunOptions::listening`]).
+    listening: Option<Listening>,
     /// The string the last `Env` or `Fs` call left for `take` (see
     /// `Builtin::takes`).
     pending: Vec<u8>,
@@ -341,6 +353,10 @@ pub struct RunOptions {
     pub replay: Option<Arc<Replay>>,
     /// The program's arguments, which `args()` returns.
     pub args: Arc<Vec<String>>,
+    /// Told the port of each listener the program opens, as it opens it:
+    /// how whoever runs it learns the port of a `listen(0)`, the one way to
+    /// listen on a port that nothing else can take first. Not in a replay.
+    pub listening: Option<Listening>,
     /// The log the `ayu:why` hooks of a module built for `ayu why` write.
     pub why: Option<Arc<crate::why::Log>>,
     /// Time is virtual, as `ayu test` has it (SPEC §8.5): `now_ms` and
@@ -957,6 +973,7 @@ impl Runner {
                 trace: options.trace.then(Recording::start),
                 replay: options.replay.clone(),
                 args: options.args.clone(),
+                listening: options.listening.clone(),
                 why: options.why.clone(),
                 bench: Measured {
                     rounds,
@@ -1000,6 +1017,7 @@ impl Runner {
                     }),
                     replay: options.replay.clone(),
                     args: options.args.clone(),
+                    listening: options.listening.clone(),
                     why: options.why.clone(),
                     max_work: options.max_work,
                     switches: Switches::of(&options),

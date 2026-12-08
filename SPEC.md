@@ -4636,7 +4636,9 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 ayu run app.ayu   # send to a 
   a call. A check that returns a `Result` or an `Option` is expanded the same way when
   each way through it ends in a constructor or a call (`if d >= 0 && d <= 9 { Ok(d) }
   else { Err("not a digit") }`): the caller then tests a tag it can see being set
-  (§9). What makes the `Err` stays a call, so an error's provenance (§5) is the same. So is a
+  (§9), and where the caller takes the result apart with a `match` or a `?`, a way
+  through the body that ends in a constructor goes straight to that variant's arm,
+  with no tag made and then tested. What makes the `Err` stays a call, so an error's provenance (§5) is the same. So is a
   small function that returns one from a body of variables, `?`, arithmetic, calls and
   constructors (`let x = digit(a)?; let y = digit(b)?; Ok(x * 10 + y)`, up to 64 nodes
   of the typed program), and the calls of such functions inside it, three deep at most;

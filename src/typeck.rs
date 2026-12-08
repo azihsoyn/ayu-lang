@@ -125,6 +125,12 @@ pub enum Builtin {
     /// `conn.set_deadline(ms)`: reads and writes after `ms` milliseconds from
     /// now fail; 0 clears it.
     SetDeadline,
+    /// `conn_mark(conn)`: counts the bytes read on the connection from now
+    /// (as `std/http` counts a body's).
+    ConnMark,
+    /// `conn_unmark(conn)`: the bytes read since the mark, or -1 without
+    /// one; the count ends.
+    ConnUnmark,
     /// Whether this thread's last `Net` call failed (for building `Err`).
     NetFailed,
     /// That call's error message, at most `ERROR_CAP` bytes.
@@ -289,7 +295,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 69] = [
+    pub const ALL: [Builtin; 71] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -305,6 +311,8 @@ impl Builtin {
         Builtin::Write,
         Builtin::Close,
         Builtin::SetDeadline,
+        Builtin::ConnMark,
+        Builtin::ConnUnmark,
         Builtin::NetFailed,
         Builtin::NetError,
         Builtin::DomOpen,
@@ -379,6 +387,8 @@ impl Builtin {
             Builtin::ListenOn => "listen_on",
             Builtin::Close => "close",
             Builtin::SetDeadline => "set_deadline",
+            Builtin::ConnMark => "conn_mark",
+            Builtin::ConnUnmark => "conn_unmark",
             Builtin::NetFailed => "failed",
             Builtin::NetError => "error",
             Builtin::DomOpen => "open",
@@ -607,7 +617,9 @@ impl Builtin {
             Builtin::Accept | Builtin::Port | Builtin::IsOpen | Builtin::CloseListener => {
                 vec![Types::LISTENER]
             }
-            Builtin::Read | Builtin::Close => vec![Types::CONN],
+            Builtin::Read | Builtin::Close | Builtin::ConnMark | Builtin::ConnUnmark => {
+                vec![Types::CONN]
+            }
             Builtin::Write => vec![Types::CONN, Types::STRING],
             Builtin::SetDeadline => vec![Types::CONN, Types::INT],
             Builtin::NetFailed | Builtin::NetError => Vec::new(),
@@ -667,11 +679,12 @@ impl Builtin {
             | Builtin::Write
             | Builtin::WriteBytes
             | Builtin::SetDeadline
+            | Builtin::ConnMark
             | Builtin::Close => Types::UNIT,
             Builtin::Listen | Builtin::ListenOn => Types::LISTENER,
             Builtin::ReadBytes => Types::BYTES,
             Builtin::Accept => Types::CONN,
-            Builtin::Port => Types::INT,
+            Builtin::Port | Builtin::ConnUnmark => Types::INT,
             Builtin::Read | Builtin::NetError | Builtin::DomValue => Types::STRING,
             Builtin::NetFailed | Builtin::IsOpen => Types::BOOL,
             Builtin::DomOpen

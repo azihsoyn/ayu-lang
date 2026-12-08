@@ -118,6 +118,11 @@ pub struct Asked {
     /// it, so a counterfactual replay that writes something else keeps the
     /// recorded answer and reports the difference.
     pub payload: Option<String>,
+    /// The body a read of a connection is a piece of (a request's body the
+    /// server reads in pieces, SPEC §12.8), which `[record] max_blob`
+    /// counts it against: the read is kept beside the recording. Not
+    /// written in the recording: a replay finds the piece by its line.
+    pub body: Option<String>,
 }
 
 /// One argument of a call, for [`Asked::new`].
@@ -145,6 +150,7 @@ impl Asked {
         Asked {
             args: args.join(", "),
             payload: None,
+            body: None,
         }
     }
 
@@ -620,9 +626,15 @@ impl Out {
         };
         // A piece of a file is kept beside the recording, by its hash:
         // `@<sha256>:<length>`, or `#<sha256>:<length>` when only the hash
-        // is kept (past `[record] max_blob`).
-        let piece = (is_piece(call) && o.error.is_none() && o.ret >= 0 && !o.bytes.is_empty())
-            .then(|| self.blobs.keep(piece_of(call, asked), &o.bytes));
+        // is kept (past `[record] max_blob`). So is a read of a body that
+        // a server reads in pieces.
+        let body = asked
+            .body
+            .clone()
+            .or_else(|| is_piece(call).then(|| piece_of(call, asked)));
+        let piece = body
+            .filter(|_| o.error.is_none() && o.ret >= 0 && !o.bytes.is_empty())
+            .map(|body| self.blobs.keep(body, &o.bytes));
         let file = &mut self.file;
         let _ = write!(file, "N {thread} {call} {} ", o.ret);
         let _ = match &piece {
@@ -855,7 +867,7 @@ impl Replay {
                     let outcome = Outcome { ret, bytes, error };
                     let asked = text_field(f.next(), n)?.map(|args| Asked {
                         args,
-                        payload: None,
+                        ..Asked::default()
                     });
                     let payload = text_field(f.next(), n)?;
                     let asked = asked.map(|a| Asked { payload, ..a });

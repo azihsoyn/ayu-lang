@@ -1653,7 +1653,7 @@ impl[T: FromJson] FromJson for Option[T] {
 
 // An object with the map's keys as its field names, in their order.
 impl[T: ToJson] ToJson for Map[String, T] {
-  fn to_json(self) -> Value = Object(self.entries().to_array().map(fn(e: (String, T)) -> (String, Value) { (e.0, e.1.to_json()) }))
+  fn to_json(self) -> Value = Object(self.entries().map(fn(e: (String, T)) -> (String, Value) { (e.0, e.1.to_json()) }))
 }
 
 impl[T: FromJson] FromJson for Map[String, T] {

@@ -88,8 +88,8 @@ fn is_remote(path: String) -> Bool = path.split("/").get(0).unwrap_or("").contai
 
 // The `.ayu` files in `dir`, sorted by name; an error at `at` if there are
 // none.
-fn ayu_files(dir: String, names: List[String], at: parser.Span) -> Result[List[String], LoadError] {
-  let files = names.filter(fn(n: String) -> Bool { n.ends_with(".ayu") }).map(fn(n: String) -> String { join(dir, n) })
+fn ayu_files(dir: String, names: Array[String], at: parser.Span) -> Result[List[String], LoadError] {
+  let files = names.filter(fn(n: String) -> Bool { n.ends_with(".ayu") }).map(fn(n: String) -> String { join(dir, n) }).to_list()
   if files.len() == 0 {
     load_fail(at, "${dir} has no .ayu files")
   } else {

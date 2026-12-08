@@ -351,7 +351,7 @@ outside 0..=0x10FFFF or for a surrogate). `to_string()`, interpolation and `prin
 its UTF-8 text. ASCII-only helpers: `is_digit()`, `is_alpha()`, `is_whitespace()`,
 `to_upper()`, `to_lower()` (other characters answer `false` / stay as they are; Unicode
 tables would make every program that uses them larger). Character patterns in `match`
-(`'a' => ...`). `s.chars()` decodes a string into a `List[Char]`; it is prelude code over
+(`'a' => ...`). `s.chars()` decodes a string into an `Array[Char]`; it is prelude code over
 an internal byte accessor, so a string cut inside a character by `slice` decodes its
 stray bytes as single characters rather than failing.
 
@@ -882,7 +882,7 @@ pub fn main() with Stdio {
   `contains(k)`, `len()`, `is_empty()`: a constant number of steps on average, and in
   the worst case (keys that collide) as many as the map has keys.
 - **What a program sees depends on the keys and values alone**, never on their hashes or
-  on the order they were put in. `keys()`, `values()`, `entries()` (`List[(K, V)]`),
+  on the order they were put in. `keys()`, `values()`, `entries()` (arrays: `Array[(K, V)]`),
   `fold(init, f)` (`f(acc, k, v)`, generic over capabilities like `List.fold`), `for (k,
   v) in m` and `"${m}"` (`{a: 1, b: 2}`) go in key order: the entries are sorted for the
   walk (n log n steps), unless the keys were inserted in ascending order and none was
@@ -997,7 +997,7 @@ pub fn main() with Stdio {
   heap objects like any other enum value, and matching on them is matching on a variant.
   `t.0` reads an element (`t.0.1` the element of an element).
 - They derive `Eq` and `Ord` (element by element) and show as `(1, a)`.
-- `xs.zip(ys)` and `xs.enumerate()` give lists of pairs, `m.entries()` a map's pairs, and
+- `xs.zip(ys)` and `xs.enumerate()` give lists of pairs, `m.entries()` a map's pairs (an array), and
   `Map.from_list(pairs)` builds a map.
 
 **Linear types (implemented, a first version).** A value of a `linear struct` or
@@ -1618,7 +1618,7 @@ Rules:
     the functions whose signatures say `Log`.
   - `Fs`: `read_file(path) -> Result[String, String]` (UTF-8 text),
     `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
-    `read_dir(path) -> Result[List[String], String]`: the names in a directory, files and
+    `read_dir(path) -> Result[Array[String], String]`: the names in a directory, files and
     directories alike, sorted by their bytes (what a compiler written in Ayu needs to read
     a package). And a file of any size in pieces, below. With `[fs]` in `ayu.toml`
     (§12.5), each of them is checked against its directories right before it touches the

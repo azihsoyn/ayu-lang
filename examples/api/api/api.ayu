@@ -32,7 +32,7 @@ pub struct TodoAt derives Json {
 // what comes back. What is sent says where it is read from: the path's
 // `:name` parts, the query, the body; or all of them, as a tuple. (There are
 // no top-level values, so an endpoint is a function.)
-pub fn list_todos() -> http.Endpoint[http.Query[Filter], List[Todo]] = http.get("/todos")
+pub fn list_todos() -> http.Endpoint[http.Query[Filter], Array[Todo]] = http.get("/todos")
 
 pub fn one_todo() -> http.Endpoint[http.Path[TodoAt], Todo] = http.get("/todos/:id")
 

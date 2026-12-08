@@ -863,7 +863,7 @@ of steps on average; one that something else holds too is copied first, whole.
 
 ```ayu run
 pub fn main() with Stdio {
-  let words = ["the", "a", "the", "a", "the", "the"].to_list()
+  let words = ["the", "a", "the", "a", "the", "the"]
   let counts = words.fold(Map.new(), fn(m: Map[String, Int], w: String) -> Map[String, Int] {
     m.insert(w, m.get_or(w, 0) + 1)
   })

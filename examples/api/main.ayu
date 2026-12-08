@@ -16,12 +16,12 @@ import "std/json"
 
 // (A real server would keep them in a file or a database. That is not what
 // this example is about.)
-fn todos() -> List[api.Todo] = [
+fn todos() -> Array[api.Todo] = [
   api.Todo { id: 1, text: "mend the net", done: true },
   api.Todo { id: 2, text: "wade upstream", done: false },
-].to_list()
+]
 
-fn list(http.Query(only): http.Query[api.Filter]) -> Result[List[api.Todo], http.Error] = match only.done {
+fn list(http.Query(only): http.Query[api.Filter]) -> Result[Array[api.Todo], http.Error] = match only.done {
   Some(done) => Ok(todos().filter(fn(t: api.Todo) -> Bool { t.done == done }))
   None => Ok(todos())
 }
@@ -77,8 +77,8 @@ fn post(target: String, body: String) -> http.Response = app(http.request("POST"
 test "what comes back is the endpoint's type, as JSON" {
   let res = get("/todos")
   assert_eq(res.status, 200)
-  let back: Result[List[api.Todo], json.Error] = res.json()
-  assert_eq(back.unwrap_or(Nil), todos())
+  let back: Result[Array[api.Todo], json.Error] = res.json()
+  assert_eq(back.unwrap_or([]), todos())
   assert_eq(get("/todos/2").text(), Some("{\"id\":2,\"text\":\"wade upstream\",\"done\":false}"))
 }
 
@@ -111,8 +111,8 @@ test "what is sent is read from where the endpoint says" {
 struct Search derives Eq, Show, Json {
   q: String
   limit: Int
-  tags: List[String]
-  ids: List[Int]
+  tags: Array[String]
+  ids: Array[Int]
 }
 
 fn search(target: String) -> Result[Search, String] {
@@ -121,8 +121,8 @@ fn search(target: String) -> Result[Search, String] {
 }
 
 test "a query's values are read as what the fields take" {
-  assert_eq(search("/?q=10&limit=10&tags=1&ids=1"), Ok(Search { q: "10", limit: 10, tags: ["1"].to_list(), ids: [1].to_list() }))
-  assert_eq(search("/?q=a+b%21&limit=2&tags=x&tags=true&ids=3&ids=4"), Ok(Search { q: "a b!", limit: 2, tags: ["x", "true"].to_list(), ids: [3, 4].to_list() }))
+  assert_eq(search("/?q=10&limit=10&tags=1&ids=1"), Ok(Search { q: "10", limit: 10, tags: ["1"], ids: [1] }))
+  assert_eq(search("/?q=a+b%21&limit=2&tags=x&tags=true&ids=3&ids=4"), Ok(Search { q: "a b!", limit: 2, tags: ["x", "true"], ids: [3, 4] }))
   assert_eq(search("/?q=&limit=ten&tags=x&ids=1"), Err("limit: expected an Int, found a String"))
   assert_eq(search("/?q=&limit=1&tags=x&ids=one"), Err("ids[0]: expected an Int, found a String"))
   assert_eq(search("/?q=&limit=1&limit=2&tags=x&ids=1"), Err("limit: expected an Int, found an array"))

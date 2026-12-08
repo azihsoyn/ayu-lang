@@ -38,7 +38,7 @@ pub fn main() with Stdio {
   print("${share} + ${share} + ${last} == ${total}: ${share + share + last == total}")
 
   // Ties: 2.5 and -2.5 under three of the modes.
-  for text in ["2.5", "-2.5"].to_list() {
+  for text in ["2.5", "-2.5"] {
     let d = money(text)
     print("${d}: half even ${d.round(scale: 0, round: RoundHalfEven)}, half up ${d.round(scale: 0, round: RoundHalfUp)}, floor ${d.round(scale: 0, round: RoundFloor)}")
   }

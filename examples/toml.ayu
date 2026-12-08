@@ -9,9 +9,9 @@ import "std/toml"
 struct Package derives Eq, Show, Json {
   name: String
   version: String
-  keywords: List[String]
+  keywords: Array[String]
   license: Option[String]
-  authors: List[Author]
+  authors: Array[Author]
   build: Build
 }
 
@@ -48,7 +48,7 @@ fn manifest() -> String =
     "[[authors]]",
     "name = \"Koi\"",
     "since = 2027-01-01",
-  ].to_list().join("\n")
+  ].join("\n")
 
 pub fn main() with Stdio {
   let read: Result[Package, json.Error] = toml.read(manifest())
@@ -64,10 +64,10 @@ test "a type is read from TOML as from JSON" {
     name: "reel",
     // A version is text because its field is: `1.10` in quotes stays `1.10`.
     version: "1.10",
-    keywords: ["fishing", "line"].to_list(),
+    keywords: ["fishing", "line"],
     license: None,
     // A date is the text it is written as.
-    authors: [Author { name: "Ayu", since: "2026-12-06" }, Author { name: "Koi", since: "2027-01-01" }].to_list(),
+    authors: [Author { name: "Ayu", since: "2026-12-06" }, Author { name: "Koi", since: "2027-01-01" }],
     build: Build { jobs: 4, release: true, ratio: 0.5 },
   }))
 }
@@ -95,9 +95,9 @@ test "a type is written as TOML, and read back as itself" {
   let p = Package {
     name: "reel",
     version: "1.10",
-    keywords: ["fishing", "line"].to_list(),
+    keywords: ["fishing", "line"],
     license: None,
-    authors: [Author { name: "Ayu", since: "2026-12-06" }, Author { name: "Koi", since: "2027-01-01" }].to_list(),
+    authors: [Author { name: "Ayu", since: "2026-12-06" }, Author { name: "Koi", since: "2027-01-01" }],
     build: Build { jobs: 4, release: true, ratio: 0.5 },
   }
   let text = written(p)
@@ -121,7 +121,7 @@ test "a type is written as TOML, and read back as itself" {
     "release = true",
     "ratio = 0.5",
     "",
-  ].to_list().join("\n"))
+  ].join("\n"))
   assert_eq(toml.read(text), Ok(p))
 }
 
@@ -138,7 +138,7 @@ fn there_and_back(v: json.Value) -> Bool = match toml.write(v) {
 test "what writing TOML did to other readers" {
   // A text is always in quotes, so none is read as a number, a Bool or a
   // date; a key is as it is only if it is letters, digits, `_` and `-`.
-  for s in ["", " ", "no", "true", "1", "1.10", "007", "inf", "nan", "2026-12-06", "12:30:00", "a = b", "[a]", "[[a]]", "#a", "a.b", "\"a\"", "'a'", "\"\"\"", "'''", "a\\", "\\u0041"].to_list() {
+  for s in ["", " ", "no", "true", "1", "1.10", "007", "inf", "nan", "2026-12-06", "12:30:00", "a = b", "[a]", "[[a]]", "#a", "a.b", "\"a\"", "'a'", "\"\"\"", "'''", "a\\", "\\u0041"] {
     assert(there_and_back(json.Object([
       ("k", json.String(s)),
       (s, json.Int(1)),
@@ -170,15 +170,15 @@ test "what writing TOML did to other readers" {
   // What TOML cannot say is an error that says where, not something else:
   // no null in a list, and not a list or a number at the top.
   assert_eq(written(json.Object([("a", json.Object([("b", json.Array([json.Int(1), json.Null]))]))])), "a.b[1]: TOML has no null: a `None` is written only as a field that is left out")
-  assert_eq(written([1, 2].to_list()), "TOML is a table at the top: a struct is written, and this is not one")
+  assert_eq(written([1, 2]), "TOML is a table at the top: a struct is written, and this is not one")
   // The largest numbers, and those that are not numbers.
   assert_eq(written(json.Object([("a", json.Int(9223372036854775807)), ("b", json.Int(-9223372036854775807 - 1)), ("c", json.Float(1.0e21)), ("d", json.Float(1.0 / 0.0)), ("e", json.Float(-1.0 / 0.0)), ("f", json.Float(0.0 / 0.0))])), "a = 9223372036854775807\nb = -9223372036854775808\nc = 1.0e21\nd = inf\ne = -inf\nf = nan\n")
 }
 
 fn times(s: String, n: Int) -> String {
-  var parts: List[String] = Nil
+  var parts: Array[String] = []
   for _i in 0..n {
-    parts = Cons(s, parts)
+    parts = parts.push(s)
   }
   parts.join("")
 }
@@ -193,17 +193,17 @@ test "what TOML did to other readers" {
   assert(as_json(times("a.", 150) + "a = 1").starts_with("{\"a\":{\"a\":"))
   // A file of many keys, tables or tables of an array took time in the
   // square of them: 20000 of each are read at once here.
-  var keys: List[String] = Nil
-  var tables: List[String] = Nil
-  var each: List[String] = Nil
+  var keys: Array[String] = []
+  var tables: Array[String] = []
+  var each: Array[String] = []
   for i in 0..20000 {
-    keys = Cons("k${i} = ${i}", keys)
-    tables = Cons("[t${i}]\nx = ${i}", tables)
-    each = Cons("[[t]]\nx = ${i}", each)
+    keys = keys.push("k${i} = ${i}")
+    tables = tables.push("[t${i}]\nx = ${i}")
+    each = each.push("[[t]]\nx = ${i}")
   }
-  assert(as_json(keys.join("\n")).starts_with("{\"k19999\":19999,"))
-  assert(as_json(tables.join("\n")).starts_with("{\"t19999\":{\"x\":19999},"))
-  assert(as_json(each.join("\n")).starts_with("{\"t\":[{\"x\":19999},"))
+  assert(as_json(keys.join("\n")).starts_with("{\"k0\":0,"))
+  assert(as_json(tables.join("\n")).starts_with("{\"t0\":{\"x\":0},"))
+  assert(as_json(each.join("\n")).starts_with("{\"t\":[{\"x\":0},"))
   // A whole number that an Int does not hold became another number: it
   // wrapped around, or was rounded to a float.
   assert_eq(as_json("a = 9223372036854775807"), "{\"a\":9223372036854775807}")

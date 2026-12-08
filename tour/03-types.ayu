@@ -39,7 +39,7 @@ fn name(s: Shape) -> String =
 
 pub fn main() with Stdio {
   let origin = Point { x: 0, y: 0 }
-  let shapes = [Circle(origin, 10), Rect(Point { x: 1, y: 2 }, 3, 4), Empty].to_list()
+  let shapes = [Circle(origin, 10), Rect(Point { x: 1, y: 2 }, 3, 4), Empty]
   for s in shapes {
     print("${name(s)} with area ${area(s)}")
   }

@@ -20,9 +20,9 @@
 
 fn double(n: Int) -> Int = n * 2
 
-fn sum(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + double(x) })
+fn sum(xs: Array[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + double(x) })
 
-fn each[e](xs: List[Int], f: fn(Int) with e) with e {
+fn each[e](xs: Array[Int], f: fn(Int) with e) with e {
   for x in xs {
     f(x)
   }
@@ -31,7 +31,7 @@ fn each[e](xs: List[Int], f: fn(Int) with e) with e {
 fn roll() -> Int with Random = random_int(1, 7)
 
 pub fn main() with Stdio, Random {
-  print(sum([1, 2, 3].to_list()))
-  each([1, 2, 3].to_list(), fn(x) { print("item ${x}") })
+  print(sum([1, 2, 3]))
+  each([1, 2, 3], fn(x) { print("item ${x}") })
   print("a die shows ${roll()}")
 }

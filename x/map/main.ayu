@@ -46,13 +46,13 @@ struct Package derives FromJson {
 
 // `[net]`: a list that is not written allows nothing.
 struct Net derives FromJson {
-  listen: Option[List[String]]
-  connect: Option[List[String]]
+  listen: Option[Array[String]]
+  connect: Option[Array[String]]
 }
 
 struct Peers {
-  listen: List[String]
-  connect: List[String]
+  listen: Array[String]
+  connect: Array[String]
 }
 
 struct Service {
@@ -69,17 +69,17 @@ pub fn main() with Env, Fs, Stdio {
     print("usage: ayu run x/map/main.ayu -- <a service's ayu.toml>[@<host>] ...")
     return
   }
-  var services: List[Service] = Nil
+  var services: Array[Service] = []
   for arg in given {
     match service(arg) {
-      Ok(s) => services = Cons(s, services)
+      Ok(s) => services = services.push(s)
       Err(why) => {
         print("map: ${arg}: ${why}")
         return
       }
     }
   }
-  print(chart(services.reverse()))
+  print(chart(services))
 }
 
 // The service an argument names: a project's `ayu.toml` (or its directory),
@@ -96,7 +96,7 @@ fn service(arg: String) -> Result[Service, String] with Fs {
     return Err("no host after @")
   }
   let net = match project.net {
-    Some(n) => Some(Peers { listen: n.listen.unwrap_or(Nil), connect: n.connect.unwrap_or(Nil) })
+    Some(n) => Some(Peers { listen: n.listen.unwrap_or([]), connect: n.connect.unwrap_or([]) })
     None => None
   }
   Ok(Service { name: name, host: host, net: net })
@@ -114,74 +114,74 @@ fn read_project(text: String) -> Result[Project, String] {
 }
 
 // The flowchart of `services`.
-fn chart(services: List[Service]) -> String {
-  var lines: List[String] = ["flowchart LR"].to_list()
+fn chart(services: Array[Service]) -> String {
+  var lines: Array[String] = ["flowchart LR"]
   for s in services {
-    lines = Cons("  ${id("svc", s.name)}[\"${label(s)}\"]", lines)
+    lines = lines.push("  ${id("svc", s.name)}[\"${label(s)}\"]")
   }
   // The peers outside the map, each drawn once, in the order they are met.
-  var outside: List[String] = Nil
+  var outside: Array[String] = []
   var seen: Map[String, Bool] = Map.new()
-  var arrows: List[String] = Nil
+  var arrows: Array[String] = []
   for s in services {
     let peers = match s.net {
       Some(net) => net.connect
-      None => Nil
+      None => []
     }
     for peer in peers {
       let (host, port) = split_peer(peer)
       let to = targets(services, s.name, host, port)
-      if to == Nil {
+      if to == [] {
         if seen.get(peer).is_none() {
-          outside = Cons(peer, outside)
+          outside = outside.push(peer)
           seen = seen.insert(peer, true)
         }
-        arrows = Cons("  ${id("svc", s.name)} --> ${id("out", peer)}", arrows)
+        arrows = arrows.push("  ${id("svc", s.name)} --> ${id("out", peer)}")
       }
       for t in to {
         let arrow = if host.starts_with("*") { "-.->" } else { "-->" }
-        arrows = Cons("  ${id("svc", s.name)} ${arrow}|\"${quoted(peer)}\"| ${id("svc", t)}", arrows)
+        arrows = arrows.push("  ${id("svc", s.name)} ${arrow}|\"${quoted(peer)}\"| ${id("svc", t)}")
       }
     }
   }
-  for peer in outside.reverse() {
+  for peer in outside {
     let (_, port) = split_peer(peer)
     let shape = if port == "5432" || port == "3306" { "[(\"${quoted(peer)}\")]" } else { "([\"${quoted(peer)}\"])" }
-    lines = Cons("  ${id("out", peer)}${shape}", lines)
+    lines = lines.push("  ${id("out", peer)}${shape}")
   }
-  for a in arrows.reverse() {
-    lines = Cons(a, lines)
+  for a in arrows {
+    lines = lines.push(a)
   }
-  lines.reverse().join("\n")
+  lines.join("\n")
 }
 
 // What a service's box says.
 fn label(s: Service) -> String {
-  var parts: List[String] = [quoted(s.name)].to_list()
+  var parts: Array[String] = [quoted(s.name)]
   match s.net {
     Some(net) => {
-      if net.listen != Nil {
-        parts = Cons("listens on " + net.listen.map(quoted).join(", "), parts)
+      if net.listen != [] {
+        parts = parts.push("listens on " + net.listen.map(quoted).join(", "))
       }
     }
-    None => parts = Cons("no [net]: not limited", parts)
+    None => parts = parts.push("no [net]: not limited")
   }
-  parts.reverse().join("<br/>")
+  parts.join("<br/>")
 }
 
 // The services of the map, other than `from`, that a peer of `host` and
 // `port` is: those that listen on the port and whose host it is, or begins
 // with before a dot, or every one that listens on the port if the host is
 // `*.` and a name.
-fn targets(services: List[Service], from: String, host: String, port: String) -> List[String] {
-  var found: List[String] = Nil
+fn targets(services: Array[Service], from: String, host: String, port: String) -> Array[String] {
+  var found: Array[String] = []
   for s in services {
     let named = host.starts_with("*") || host == s.host || host.starts_with(s.host + ".")
     if s.name != from && named && listens_on(s, port) {
-      found = Cons(s.name, found)
+      found = found.push(s.name)
     }
   }
-  found.reverse()
+  found
 }
 
 fn listens_on(s: Service, port: String) -> Bool = match s.net {
@@ -217,20 +217,20 @@ test "peers are split at the last colon" {
 }
 
 test "a peer is a service of the map by its name and its port" {
-  let todos = Service { name: "todos", host: "todos", net: Some(Peers { listen: [":8080"].to_list(), connect: Nil }) }
-  let web = Service { name: "web", host: "web", net: Some(Peers { listen: ["0.0.0.0:443"].to_list(), connect: ["todos.internal:8080", "db.internal:5432", "*.internal:8080", "api.example.com:443"].to_list() }) }
+  let todos = Service { name: "todos", host: "todos", net: Some(Peers { listen: [":8080"], connect: [] }) }
+  let web = Service { name: "web", host: "web", net: Some(Peers { listen: ["0.0.0.0:443"], connect: ["todos.internal:8080", "db.internal:5432", "*.internal:8080", "api.example.com:443"] }) }
   let free = Service { name: "jobs", host: "10.0.0.9", net: None }
-  let services = [web, todos, free].to_list()
-  assert_eq(targets(services, "web", "todos.internal", "8080"), ["todos"].to_list())
-  assert_eq(targets(services, "web", "todos", "8080"), ["todos"].to_list())
+  let services = [web, todos, free]
+  assert_eq(targets(services, "web", "todos.internal", "8080"), ["todos"])
+  assert_eq(targets(services, "web", "todos", "8080"), ["todos"])
   // Another port, another name, and a name that only begins alike.
-  assert_eq(targets(services, "web", "todos.internal", "9090"), Nil)
-  assert_eq(targets(services, "web", "db.internal", "5432"), Nil)
-  assert_eq(targets(services, "web", "todosx.internal", "8080"), Nil)
+  assert_eq(targets(services, "web", "todos.internal", "9090"), [])
+  assert_eq(targets(services, "web", "db.internal", "5432"), [])
+  assert_eq(targets(services, "web", "todosx.internal", "8080"), [])
   // A host that is not the name.
-  assert_eq(targets(services, "web", "10.0.0.9", "8080"), Nil)
+  assert_eq(targets(services, "web", "10.0.0.9", "8080"), [])
   // A service is not its own peer.
-  assert_eq(targets(services, "todos", "*.internal", "8080"), Nil)
+  assert_eq(targets(services, "todos", "*.internal", "8080"), [])
   assert_eq(chart(services), "flowchart LR\n  svc_web[\"web<br/>listens on 0.0.0.0:443\"]\n  svc_todos[\"todos<br/>listens on :8080\"]\n  svc_jobs[\"jobs<br/>no [net]: not limited\"]\n  out_db_internal_5432[(\"db.internal:5432\")]\n  out_api_example_com_443([\"api.example.com:443\"])\n  svc_web -->|\"todos.internal:8080\"| svc_todos\n  svc_web --> out_db_internal_5432\n  svc_web -.->|\"*.internal:8080\"| svc_todos\n  svc_web --> out_api_example_com_443")
 }
 

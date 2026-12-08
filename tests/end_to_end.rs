@@ -7201,6 +7201,48 @@ pub fn build(rounds: Int) -> Int {
     assert_eq!(pages(20), pages(20_000));
 }
 
+/// A short text is copied in the module, 8 or 4 bytes at a time or one by
+/// one, and a long one by `memory.copy`: every length gives the same bytes,
+/// in a part of a string, in a string added to where it is, and in a new one.
+#[test]
+fn texts_of_every_length_are_copied_whole() {
+    let base = "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let src = format!(
+        r#"
+pub fn main() with Stdio {{
+  let base = "{base}"
+  var n = 0
+  while n <= 40 {{
+    // A part, from an odd offset.
+    print(base.substring(3, 3 + n))
+    // A new string: neither side has room.
+    print(base.substring(0, 5) + base.substring(7, 7 + n))
+    n = n + 1
+  }}
+  // Added to where it is: `acc` has room after it has grown once.
+  var acc = base.substring(0, 40)
+  n = 0
+  while n <= 40 {{
+    acc = acc + base.substring(1, 1 + n)
+    n = n + 1
+  }}
+  print(acc)
+}}
+"#
+    );
+    let mut expected = Vec::new();
+    for n in 0..=40 {
+        expected.push(base[3..3 + n].to_string());
+        expected.push(format!("{}{}", &base[..5], &base[7..7 + n]));
+    }
+    let mut acc = base[..40].to_string();
+    for n in 0..=40 {
+        acc.push_str(&base[1..1 + n]);
+    }
+    expected.push(acc);
+    assert_eq!(lines(&src), expected);
+}
+
 #[test]
 fn constructors_take_freed_objects_off_their_lists() {
     // Objects of several sizes, built and freed in turn: each constructor

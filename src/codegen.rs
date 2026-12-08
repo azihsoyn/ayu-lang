@@ -7752,6 +7752,84 @@ impl Strings {
     }
 }
 
+/// The length from which [`copy_bytes`] leaves a copy to `memory.copy`.
+const COPY_SMALL: i32 = 32;
+
+/// Copies the bytes on the stack (to, from, how many), as `memory.copy` does
+/// for two ranges that do not overlap, with `tmp` for those three and an
+/// index. `memory.copy` is a call into the engine, which costs more than
+/// the few bytes a part of a text is: below [`COPY_SMALL`] they are moved
+/// here, 8 at a time and then the last 8 (which may overlap those before),
+/// or the same with 4, or one by one below 4.
+fn copy_bytes(s: &mut InstructionSink<'_>, tmp: [u32; 4]) {
+    let [to, from, len, i] = tmp;
+    let wide = |s: &mut InstructionSink<'_>, eight: bool| {
+        // The first whole words, then the last one.
+        let size = if eight { 8 } else { 4 };
+        let mov = |s: &mut InstructionSink<'_>| {
+            if eight {
+                s.i64_load(mem(0, 0)).i64_store(mem(0, 0));
+            } else {
+                s.i32_load(mem(0, 0)).i32_store(mem(0, 0));
+            }
+        };
+        s.i32_const(0).local_set(i);
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(i)
+            .i32_const(size)
+            .i32_add()
+            .local_get(len)
+            .i32_ge_u()
+            .br_if(1);
+        s.local_get(to).local_get(i).i32_add();
+        s.local_get(from).local_get(i).i32_add();
+        mov(s);
+        s.local_get(i).i32_const(size).i32_add().local_set(i);
+        s.br(0).end().end();
+        s.local_get(to)
+            .local_get(len)
+            .i32_add()
+            .i32_const(size)
+            .i32_sub();
+        s.local_get(from)
+            .local_get(len)
+            .i32_add()
+            .i32_const(size)
+            .i32_sub();
+        mov(s);
+    };
+    s.local_set(len).local_set(from).local_set(to);
+    s.local_get(len).i32_const(COPY_SMALL).i32_ge_u();
+    s.if_(BlockType::Empty);
+    s.local_get(to)
+        .local_get(from)
+        .local_get(len)
+        .memory_copy(0, 0);
+    s.else_();
+    s.local_get(len).i32_const(8).i32_ge_u();
+    s.if_(BlockType::Empty);
+    wide(s, true);
+    s.else_();
+    s.local_get(len).i32_const(4).i32_ge_u();
+    s.if_(BlockType::Empty);
+    wide(s, false);
+    s.else_();
+    s.i32_const(0).local_set(i);
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(i).local_get(len).i32_ge_u().br_if(1);
+    s.local_get(to).local_get(i).i32_add();
+    s.local_get(from)
+        .local_get(i)
+        .i32_add()
+        .i32_load8_u(mem(0, 0));
+    s.i32_store8(mem(0, 0));
+    s.local_get(i).i32_const(1).i32_add().local_set(i);
+    s.br(0).end().end();
+    s.end();
+    s.end();
+    s.end();
+}
+
 /// `ayu.str_concat(a, b) -> string`: `a` and then `b`. It owns both.
 ///
 /// When `a` has no other owner and its memory has room for `b` too, `b` is
@@ -7767,6 +7845,7 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Funct
     let result = l.i32();
     let size = l.i32();
     let own = l.i32();
+    let copy = [l.i32(), l.i32(), l.i32(), l.i32()];
     let mut f = l.function();
     let mut s = f.instructions();
     s.local_get(a).i32_load(mem(STR_LEN, 2)).local_set(len_a);
@@ -7807,8 +7886,8 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Funct
         .local_get(b)
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .local_get(len_b)
-        .memory_copy(0, 0);
+        .local_get(len_b);
+    copy_bytes(&mut s, copy);
     s.local_get(a)
         .local_get(len_a)
         .local_get(len_b)
@@ -7854,8 +7933,8 @@ fn str_concat_function(alloc: u32, drop_str: Option<u32>, atomic: bool) -> Funct
         .local_get(b)
         .i32_const(STR_BYTES as i32)
         .i32_add()
-        .local_get(len_b)
-        .memory_copy(0, 0);
+        .local_get(len_b);
+    copy_bytes(&mut s, copy);
     // The arguments are owned references (SPEC §9).
     if let Some(d) = drop_str {
         s.local_get(a).call(d).local_get(b).call(d);
@@ -8136,6 +8215,7 @@ fn str_slice_function(alloc: u32, drop_str: Option<u32>) -> Function {
     let ([text, from, to], mut l) = Locals::params();
     let len = l.i64();
     let result = l.i32();
+    let copy = [l.i32(), l.i32(), l.i32(), l.i32()];
     let mut f = l.function();
     let mut s = f.instructions();
     s.local_get(text)
@@ -8187,8 +8267,8 @@ fn str_slice_function(alloc: u32, drop_str: Option<u32>) -> Function {
         .local_get(to)
         .local_get(from)
         .i64_sub()
-        .i32_wrap_i64()
-        .memory_copy(0, 0);
+        .i32_wrap_i64();
+    copy_bytes(&mut s, copy);
     drop_str_params(&mut s, 1, drop_str);
     s.local_get(result).end();
     f

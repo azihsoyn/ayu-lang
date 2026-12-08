@@ -63,8 +63,8 @@ language. Every missing piece is a reason to go back to Go.
 | Cryptography: authenticated encryption, password hashing, signatures, secure random bytes | todo (see below) |
 | base64 (`std/base64`) and hex (`hash.hex`, `hash.from_hex`) (§13.6) | done (#278, #282) |
 | UUID | todo: it needs secure random bytes |
-| gzip, read (`std/gzip`, §13.6): `gzip.decompress(data, limit: n)`, in Ayu | done |
-| gzip: written (`gzip.compress`), a large export or import read and written a piece at a time, and a response compressed | todo |
+| gzip (`std/gzip`, §13.6): `gzip.compress(data)` and `gzip.decompress(data, limit: n)`, in Ayu | done |
+| gzip: a large export or import read and written a piece at a time, and a response compressed | todo |
 | Regular expressions that take time in proportion to the text, whatever the pattern (as Go's and Rust's do): one that a user's input can make take minutes is not offered | todo |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
 | Database migrations | todo, as a tool under [x/](x) and not a standard package: there are many ways to migrate (files of SQL run in order, a schema compared with the database, at start or as a step of its own), and the standard library does not choose one |

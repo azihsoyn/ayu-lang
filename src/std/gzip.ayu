@@ -1,8 +1,9 @@
-// std/gzip: reading what gzip wrote (RFC 1952, and DEFLATE, RFC 1951;
-// SPEC §13.6).
+// std/gzip: writing gzip, and reading what gzip wrote (RFC 1952, and
+// DEFLATE, RFC 1951; SPEC §13.6).
 //
 //   import "std/gzip"
 //
+//   gzip.compress(data)                      // Bytes
 //   gzip.decompress(data, limit: 10485760)   // Result[Bytes, gzip.Error]
 //
 // It is pure, and written in Ayu: the same bytes give the same answer on
@@ -20,6 +21,20 @@
 // those of what was read: a file that was cut short, or changed, is an
 // error and never data. Bytes after the last member that are not gzip are
 // an error too.
+//
+// **What is written is the same every time.** The header has no time, no
+// name and no system, so the same data is the same gzip, from the same
+// version of Ayu: a file can be compared with the one written before, and a
+// recording of a run replays. (A version that compresses better writes other
+// bytes, which read back to the same data.)
+// There is one way of compressing and no level to choose: about as small as
+// `gzip -3` makes it.
+//
+// **Not for a secret beside what someone else chose.** How small data
+// becomes tells what repeats in it: a response that holds a secret and text
+// its reader sent, compressed together, gives the secret away a byte at a
+// time to who can see its size (CRIME, BREACH). Compress them apart, or not
+// at all.
 
 // Why bytes are not read as gzip. Its text never has the data in it.
 pub enum Error derives Eq {
@@ -558,4 +573,561 @@ fn block_codes(data: Bytes, at: Int, bits: Int, held: Int) -> Result[Own, Error]
     (Some(lit), Some(dist)) => Ok(Own { lit: lit, dist: dist, pos: pos, buf: buf, have: have })
     _ => Err(Damaged("code lengths that are those of no code"))
   }
+}
+
+// ----------------------------------------------------------------- writing
+
+// `data` as gzip: one member, which `decompress` and every other reader of
+// gzip reads back to `data`. The same bytes are always written for the same
+// data: the header has no time, name or system in it.
+pub fn compress(data: Bytes) -> Bytes {
+  let crcs = crc_table()
+  let n = data.len()
+  // The header: gzip's two bytes, DEFLATE, no flags, no time, and a system
+  // that is not said.
+  let start = Bytes.filled(10, 0).set(0, 31).set(1, 139).set(2, 8).set(9, 255)
+  var out = deflate(data, start, writing())
+  let sum = crc32(crcs, data, 0, n)
+  out = out.push(sum.bit_and(255)).push(sum.shift_right(8).bit_and(255)).push(sum.shift_right(16).bit_and(255)).push(sum.shift_right(24).bit_and(255))
+  out.push(n.bit_and(255)).push(n.shift_right(8).bit_and(255)).push(n.shift_right(16).bit_and(255)).push(n.shift_right(24).bit_and(255))
+}
+
+// What every block is written with: `Fixed`, the symbol of each length (3 to
+// 258) and of each distance (of `back - 1` under 256, and of its bits from
+// the 8th up for one further), and the codes of a block that brings none,
+// each written backwards as the bits go into the bytes.
+struct Writing {
+  fixed: Fixed
+  length_symbol: Array[Int]
+  near: Array[Int]
+  far: Array[Int]
+  lit_codes: Array[Int]
+  lit_lengths: Array[Int]
+  dist_codes: Array[Int]
+  dist_lengths: Array[Int]
+}
+
+fn writing() -> Writing {
+  let fixed = fixed()
+  var length_symbol = Array.filled(259, 0)
+  var s = 0
+  while s < 29 {
+    var l = fixed.length_from.at(s)
+    let stop = if s == 28 { 259 } else { l + 1.shift_left(fixed.length_bits.at(s)) }
+    while l < stop && l < 259 {
+      length_symbol = length_symbol.set(l, s)
+      l = l + 1
+    }
+    s = s + 1
+  }
+  var near = Array.filled(256, 0)
+  var far = Array.filled(256, 0)
+  s = 0
+  while s < 30 {
+    var d = fixed.dist_from.at(s) - 1
+    let stop = d + 1.shift_left(fixed.dist_bits.at(s))
+    while d < stop {
+      if d < 256 {
+        near = near.set(d, s)
+        d = d + 1
+      } else {
+        far = far.set(d.shift_right(7), s)
+        d = d + 128
+      }
+    }
+    s = s + 1
+  }
+  var lit_lengths = Array.filled(288, 8)
+  var i = 144
+  while i < 256 {
+    lit_lengths = lit_lengths.set(i, 9)
+    i = i + 1
+  }
+  while i < 280 {
+    lit_lengths = lit_lengths.set(i, 7)
+    i = i + 1
+  }
+  let dist_lengths = Array.filled(30, 5)
+  Writing {
+    fixed: fixed,
+    length_symbol: length_symbol,
+    near: near,
+    far: far,
+    lit_codes: written_codes(lit_lengths, 288),
+    lit_lengths: lit_lengths,
+    dist_codes: written_codes(dist_lengths, 30),
+    dist_lengths: dist_lengths,
+  }
+}
+
+// How far back a copy is looked for among the places that begin as this one
+// does, and the length at which the looking stops.
+fn tries() -> Int = 8
+
+fn long_enough() -> Int = 32
+
+// How many literals and copies a block holds before it is written.
+fn block_symbols() -> Int = 16384
+
+// `data` as DEFLATE, after `start`.
+//
+// What was read is kept by the three bytes it begins with: `head` is the
+// last place that began with them (and 1, so that 0 is none), and `prev`,
+// for each place of the last 32768, the one before it that began so. A
+// literal is kept as its byte, a copy as `back * 512 + length`.
+fn deflate(data: Bytes, start: Bytes, w: Writing) -> Bytes {
+  let n = data.len()
+  var bits = Bits { out: start, buf: 0, have: 0 }
+  var head = Array.filled(32768, 0)
+  var prev = Array.filled(32768, 0)
+  var symbols: Array[Int] = []
+  var lit_counts = Array.filled(286, 0)
+  var dist_counts = Array.filled(30, 0)
+  var from = 0
+  var i = 0
+  while i < n {
+    var length = 0
+    var back = 0
+    if i + 3 <= n {
+      let h = data.at(i).shift_left(10).bit_xor(data.at(i + 1).shift_left(5)).bit_xor(data.at(i + 2)).bit_and(32767)
+      var seen = head.at(h)
+      head = head.set(h, i + 1)
+      prev = prev.set(i.bit_and(32767), seen)
+      let most = if n - i < 258 { n - i } else { 258 }
+      var left = tries()
+      while seen > 0 && left > 0 {
+        let p = seen - 1
+        if i - p > 32768 {
+          break
+        }
+        if data.at(p + length) == data.at(i + length) {
+          var l = 0
+          while l < most && data.at(p + l) == data.at(i + l) {
+            l = l + 1
+          }
+          if l > length {
+            length = l
+            back = i - p
+            if l >= long_enough() || l == most {
+              break
+            }
+          }
+        }
+        let before = prev.at(p.bit_and(32767))
+        // (A place written over by a later one is not before this one.)
+        if before > p {
+          break
+        }
+        seen = before
+        left = left - 1
+      }
+    }
+    if length >= 3 && !(length == 3 && back > 4096) {
+      symbols = symbols.push(back * 512 + length)
+      let ls = 257 + w.length_symbol.at(length)
+      lit_counts = lit_counts.set(ls, lit_counts.at(ls) + 1)
+      let ds = if back <= 256 { w.near.at(back - 1) } else { w.far.at((back - 1).shift_right(7)) }
+      dist_counts = dist_counts.set(ds, dist_counts.at(ds) + 1)
+      // The places the copy covers begin something too.
+      let stop = i + length
+      i = i + 1
+      while i < stop {
+        if i + 3 <= n {
+          let h = data.at(i).shift_left(10).bit_xor(data.at(i + 1).shift_left(5)).bit_xor(data.at(i + 2)).bit_and(32767)
+          prev = prev.set(i.bit_and(32767), head.at(h))
+          head = head.set(h, i + 1)
+        }
+        i = i + 1
+      }
+    } else {
+      let b = data.at(i)
+      symbols = symbols.push(b)
+      lit_counts = lit_counts.set(b, lit_counts.at(b) + 1)
+      i = i + 1
+    }
+    if symbols.len() >= block_symbols() && i < n {
+      bits = block(data, from, i, symbols, lit_counts, dist_counts, false, bits, w)
+      symbols = []
+      lit_counts = Array.filled(286, 0)
+      dist_counts = Array.filled(30, 0)
+      from = i
+    }
+  }
+  bits = block(data, from, n, symbols, lit_counts, dist_counts, true, bits, w)
+  if bits.have > 0 { bits.out.push(bits.buf) } else { bits.out }
+}
+
+// What is written so far: whole bytes in `out`, and the `have` bits (fewer
+// than 8) of the next one in `buf`.
+struct Bits {
+  out: Bytes
+  buf: Int
+  have: Int
+}
+
+// A block of the bytes of `data` from `from` up to `to`, which are `symbols`,
+// in whichever of the three ways takes the fewest bits: with codes made for
+// it, with the codes every reader has, or as the bytes they are.
+fn block(data: Bytes, from: Int, to: Int, symbols: Array[Int], lit_seen: Array[Int], dist_counts: Array[Int], last: Bool, into: Bits, w: Writing) -> Bits {
+  let f = w.fixed
+  // (The end of the block is a symbol too.)
+  let lit_counts = lit_seen.set(256, 1)
+  let lit_lengths = code_lengths(lit_counts, 286, 15)
+  let dist_lengths = code_lengths(dist_counts, 30, 15)
+  var lits = 286
+  while lits > 257 && lit_lengths.at(lits - 1) == 0 {
+    lits = lits - 1
+  }
+  var dists = 30
+  while dists > 1 && dist_lengths.at(dists - 1) == 0 {
+    dists = dists - 1
+  }
+  // The code lengths of both codes, one after the other, with a run said
+  // once: a symbol under 16 is a length, and `more * 32 + 16`, 17 or 18 a
+  // run (the length before again, or zeros).
+  let total = lits + dists
+  var said: Array[Int] = []
+  var said_counts = Array.filled(19, 0)
+  var i = 0
+  while i < total {
+    let v = if i < lits { lit_lengths.at(i) } else { dist_lengths.at(i - lits) }
+    var run = 1
+    while i + run < total && (if i + run < lits { lit_lengths.at(i + run) } else { dist_lengths.at(i + run - lits) }) == v {
+      run = run + 1
+    }
+    i = i + run
+    if v == 0 {
+      while run >= 11 {
+        let times = if run > 138 { 138 } else { run }
+        said = said.push((times - 11) * 32 + 18)
+        said_counts = said_counts.set(18, said_counts.at(18) + 1)
+        run = run - times
+      }
+      if run >= 3 {
+        said = said.push((run - 3) * 32 + 17)
+        said_counts = said_counts.set(17, said_counts.at(17) + 1)
+        run = 0
+      }
+    } else {
+      said = said.push(v)
+      said_counts = said_counts.set(v, said_counts.at(v) + 1)
+      run = run - 1
+      while run >= 3 {
+        let times = if run > 6 { 6 } else { run }
+        said = said.push((times - 3) * 32 + 16)
+        said_counts = said_counts.set(16, said_counts.at(16) + 1)
+        run = run - times
+      }
+    }
+    while run > 0 {
+      said = said.push(v)
+      said_counts = said_counts.set(v, said_counts.at(v) + 1)
+      run = run - 1
+    }
+  }
+  let said_lengths = code_lengths(said_counts, 19, 7)
+  let order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+  var firsts = 19
+  while firsts > 4 && said_lengths.at(order.at(firsts - 1)) == 0 {
+    firsts = firsts - 1
+  }
+  // How many bits each way takes.
+  var own = 17 + 3 * firsts + 2 * said_counts.at(16) + 3 * said_counts.at(17) + 7 * said_counts.at(18)
+  var s = 0
+  while s < 19 {
+    own = own + said_counts.at(s) * said_lengths.at(s)
+    s = s + 1
+  }
+  var common = 3
+  s = 0
+  while s < 286 {
+    let more = if s > 256 { f.length_bits.at(s - 257) } else { 0 }
+    own = own + lit_counts.at(s) * (lit_lengths.at(s) + more)
+    common = common + lit_counts.at(s) * (w.lit_lengths.at(s) + more)
+    s = s + 1
+  }
+  s = 0
+  while s < 30 {
+    own = own + dist_counts.at(s) * (dist_lengths.at(s) + f.dist_bits.at(s))
+    common = common + dist_counts.at(s) * (5 + f.dist_bits.at(s))
+    s = s + 1
+  }
+  let plain = (to - from + 5 * ((to - from + 65534) / 65535) + 5) * 8
+  var out = into.out
+  var buf = into.buf
+  var have = into.have
+  let end = if last { 1 } else { 0 }
+  if plain <= own && plain <= common {
+    // The bytes as they are, at most 65535 to a block.
+    var at = from
+    var going = true
+    while going {
+      let count = if to - at > 65535 { 65535 } else { to - at }
+      let closes = if at + count == to { end } else { 0 }
+      buf = buf.bit_or(closes.shift_left(have))
+      have = have + 3
+      while have > 0 {
+        out = out.push(buf.bit_and(255))
+        buf = buf.shift_right(8)
+        have = have - 8
+      }
+      have = 0
+      out = out.push(count.bit_and(255)).push(count.shift_right(8)).push(255 - count.bit_and(255)).push(255 - count.shift_right(8))
+      let stop = at + count
+      while at < stop {
+        out = out.push(data.at(at))
+        at = at + 1
+      }
+      going = at < to
+    }
+    return Bits { out: out, buf: 0, have: 0 }
+  }
+  var lit_codes = w.lit_codes
+  var lit_sizes = w.lit_lengths
+  var dist_codes = w.dist_codes
+  var dist_sizes = w.dist_lengths
+  if own < common {
+    // The block's kind (2), how many codes there are, and their lengths.
+    buf = buf.bit_or((end + 4 + (lits - 257) * 8 + (dists - 1) * 256 + (firsts - 4) * 8192).shift_left(have))
+    have = have + 17
+    while have >= 8 {
+      out = out.push(buf.bit_and(255))
+      buf = buf.shift_right(8)
+      have = have - 8
+    }
+    s = 0
+    while s < firsts {
+      buf = buf.bit_or(said_lengths.at(order.at(s)).shift_left(have))
+      have = have + 3
+      while have >= 8 {
+        out = out.push(buf.bit_and(255))
+        buf = buf.shift_right(8)
+        have = have - 8
+      }
+      s = s + 1
+    }
+    let said_codes = written_codes(said_lengths, 19)
+    for one in said {
+      let symbol = one.bit_and(31)
+      let size = said_lengths.at(symbol)
+      buf = buf.bit_or(said_codes.at(symbol).shift_left(have))
+      have = have + size
+      if symbol >= 16 {
+        buf = buf.bit_or(one.shift_right(5).shift_left(have))
+        have = have + (if symbol == 16 { 2 } else if symbol == 17 { 3 } else { 7 })
+      }
+      while have >= 8 {
+        out = out.push(buf.bit_and(255))
+        buf = buf.shift_right(8)
+        have = have - 8
+      }
+    }
+    lit_codes = written_codes(lit_lengths, 286)
+    lit_sizes = lit_lengths
+    dist_codes = written_codes(dist_lengths, 30)
+    dist_sizes = dist_lengths
+  } else {
+    buf = buf.bit_or((end + 2).shift_left(have))
+    have = have + 3
+  }
+  // (A copy is at most 48 bits, after fewer than 8 that are held.)
+  for one in symbols {
+    if one < 512 {
+      buf = buf.bit_or(lit_codes.at(one).shift_left(have))
+      have = have + lit_sizes.at(one)
+    } else {
+      let length = one.bit_and(511)
+      let back = one.shift_right(9)
+      let ls = w.length_symbol.at(length)
+      buf = buf.bit_or(lit_codes.at(257 + ls).shift_left(have))
+      have = have + lit_sizes.at(257 + ls)
+      buf = buf.bit_or((length - f.length_from.at(ls)).shift_left(have))
+      have = have + f.length_bits.at(ls)
+      let ds = if back <= 256 { w.near.at(back - 1) } else { w.far.at((back - 1).shift_right(7)) }
+      buf = buf.bit_or(dist_codes.at(ds).shift_left(have))
+      have = have + dist_sizes.at(ds)
+      buf = buf.bit_or((back - f.dist_from.at(ds)).shift_left(have))
+      have = have + f.dist_bits.at(ds)
+    }
+    while have >= 8 {
+      out = out.push(buf.bit_and(255))
+      buf = buf.shift_right(8)
+      have = have - 8
+    }
+  }
+  buf = buf.bit_or(lit_codes.at(256).shift_left(have))
+  have = have + lit_sizes.at(256)
+  while have >= 8 {
+    out = out.push(buf.bit_and(255))
+    buf = buf.shift_right(8)
+    have = have - 8
+  }
+  Bits { out: out, buf: buf, have: have }
+}
+
+// The code lengths of a code for the first `count` symbols, which are seen
+// `counts` times each: the shortest whole code for them (Huffman's), with no
+// length over `limit`. A symbol that is not seen has no code (0), but two
+// symbols always have one, as a reader may ask.
+fn code_lengths(counts: Array[Int], count: Int, limit: Int) -> Array[Int] {
+  // The symbols that are seen, the least seen first: `times * 512 + symbol`.
+  var keys: Array[Int] = []
+  var s = 0
+  while s < count {
+    if counts.at(s) > 0 {
+      keys = keys.push(counts.at(s) * 512 + s)
+    }
+    s = s + 1
+  }
+  s = 0
+  while keys.len() < 2 {
+    if counts.at(s) == 0 {
+      keys = keys.push(512 + s)
+    }
+    s = s + 1
+  }
+  keys = sorted(keys)
+  let n = keys.len()
+  // The depth of each in Huffman's tree, worked out in place (Moffat and
+  // Katajainen): the weights of the nodes, then their parents, then depths.
+  var a = keys.map(fn(k: Int) -> Int { k.shift_right(9) })
+  a = a.set(0, a.at(0) + a.at(1))
+  var root = 0
+  var leaf = 2
+  var next = 1
+  while next < n - 1 {
+    if leaf >= n || a.at(root) < a.at(leaf) {
+      a = a.set(next, a.at(root))
+      a = a.set(root, next)
+      root = root + 1
+    } else {
+      a = a.set(next, a.at(leaf))
+      leaf = leaf + 1
+    }
+    if leaf >= n || root < next && a.at(root) < a.at(leaf) {
+      a = a.set(next, a.at(next) + a.at(root))
+      a = a.set(root, next)
+      root = root + 1
+    } else {
+      a = a.set(next, a.at(next) + a.at(leaf))
+      leaf = leaf + 1
+    }
+    next = next + 1
+  }
+  a = a.set(n - 2, 0)
+  next = n - 3
+  while next >= 0 {
+    a = a.set(next, a.at(a.at(next)) + 1)
+    next = next - 1
+  }
+  var open = 1
+  var used = 0
+  var depth = 0
+  root = n - 2
+  next = n - 1
+  while open > 0 {
+    while root >= 0 && a.at(root) == depth {
+      used = used + 1
+      root = root - 1
+    }
+    while open > used {
+      a = a.set(next, depth)
+      next = next - 1
+      open = open - 1
+    }
+    open = 2 * used
+    depth = depth + 1
+    used = 0
+  }
+  // How many codes there are of each length, with those over the limit at
+  // it; then, while that is more codes than the limit has room for, one of
+  // the longest is taken and a shorter one is made two longer ones.
+  var of_length = Array.filled(limit + 1, 0)
+  var i = 0
+  while i < n {
+    let l = if a.at(i) > limit { limit } else { a.at(i) }
+    of_length = of_length.set(l, of_length.at(l) + 1)
+    i = i + 1
+  }
+  var room = 0
+  var l = 1
+  while l <= limit {
+    room = room + of_length.at(l).shift_left(limit - l)
+    l = l + 1
+  }
+  while room > 1.shift_left(limit) {
+    of_length = of_length.set(limit, of_length.at(limit) - 1)
+    l = limit - 1
+    while l > 0 {
+      if of_length.at(l) > 0 {
+        of_length = of_length.set(l, of_length.at(l) - 1)
+        of_length = of_length.set(l + 1, of_length.at(l + 1) + 2)
+        break
+      }
+      l = l - 1
+    }
+    room = room - 1
+  }
+  // The most seen have the shortest.
+  var lengths = Array.filled(count, 0)
+  var j = n
+  l = 1
+  while l <= limit {
+    var k = of_length.at(l)
+    while k > 0 {
+      j = j - 1
+      lengths = lengths.set(keys.at(j).bit_and(511), l)
+      k = k - 1
+    }
+    l = l + 1
+  }
+  lengths
+}
+
+// `keys`, the least first. (A few hundred at most: each is put in its place
+// among those before it.)
+fn sorted(keys: Array[Int]) -> Array[Int] {
+  var a = keys
+  var i = 1
+  while i < a.len() {
+    let k = a.at(i)
+    var j = i
+    while j > 0 && a.at(j - 1) > k {
+      a = a.set(j, a.at(j - 1))
+      j = j - 1
+    }
+    a = a.set(j, k)
+    i = i + 1
+  }
+  a
+}
+
+// The codes of the lengths `lengths`, numbered as `codes` numbers them, each
+// backwards: as its bits go into the bytes.
+fn written_codes(lengths: Array[Int], count: Int) -> Array[Int] {
+  var of_length = Array.filled(16, 0)
+  var i = 0
+  while i < count {
+    of_length = of_length.set(lengths.at(i), of_length.at(lengths.at(i)) + 1)
+    i = i + 1
+  }
+  var first = Array.filled(16, 0)
+  var code = 0
+  var l = 1
+  while l < 16 {
+    first = first.set(l, code)
+    code = (code + of_length.at(l)) * 2
+    l = l + 1
+  }
+  var out = Array.filled(count, 0)
+  i = 0
+  while i < count {
+    let len = lengths.at(i)
+    if len > 0 {
+      out = out.set(i, backwards(first.at(len), len))
+      first = first.set(len, first.at(len) + 1)
+    }
+    i = i + 1
+  }
+  out
 }

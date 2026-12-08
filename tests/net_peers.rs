@@ -266,5 +266,5 @@ fn caps_shows_the_direction_and_the_peers() {
     let (_, out, _) = p.ayu(&["caps"]);
     assert!(out.contains("\nnet: no [net] in ayu.toml"), "{out}");
     let (_, json, _) = p.ayu(&["caps", "--json"]);
-    assert!(json.trim_end().ends_with(",\"net\":null}"), "{json}");
+    assert!(json.contains(",\"net\":null,"), "{json}");
 }

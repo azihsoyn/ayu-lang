@@ -206,6 +206,9 @@ pub struct Host {
     /// thread that made the call when the run has no threads; the others
     /// find it in what their run shares ([`Host::peers`]).
     peers: Option<Arc<crate::peers::Peers>>,
+    /// The program's `[fs]` (SPEC §12.5), made canonical as the run
+    /// started, found as [`Host::peers`] finds `[net]`.
+    fs: Option<Arc<crate::dirs::Resolved>>,
 }
 
 impl Host {
@@ -219,6 +222,19 @@ impl Host {
             return t.core.peers.clone();
         }
         self.greent.as_ref().and_then(|g| g.peers.clone())
+    }
+
+    /// The directories the program may read and write: `None` when it has
+    /// no `[fs]`, and may touch any file (or when it replays, and touches
+    /// none).
+    fn fs(&self) -> Option<Arc<crate::dirs::Resolved>> {
+        if let Some(d) = &self.fs {
+            return Some(d.clone());
+        }
+        if let Some(t) = &self.threads {
+            return t.fs.clone();
+        }
+        self.greent.as_ref().and_then(|g| g.fs.clone())
     }
 
     fn thread(&self) -> &str {
@@ -556,6 +572,25 @@ struct Core {
     sched: bool,
     /// The program's `[net]`, which its module carries (see [`crate::peers`]).
     peers: Option<Arc<crate::peers::Peers>>,
+    /// The program's `[fs]`, which its module carries (see [`crate::dirs`]),
+    /// as written: each run makes it canonical as it starts ([`fs_limits`]).
+    fs: Option<Arc<crate::dirs::Dirs>>,
+}
+
+/// The program's `[fs]` as the host holds it for a run that starts now
+/// (SPEC §12.5): each directory absolute, from the current directory, and
+/// canonical; a directory that is not there stops the start. A replay
+/// touches no file, so it neither needs the directories nor checks them.
+fn fs_limits(
+    dirs: Option<&crate::dirs::Dirs>,
+    replay: Option<&Arc<Replay>>,
+) -> Result<Option<Arc<crate::dirs::Resolved>>> {
+    match dirs {
+        Some(d) if !replay.is_some_and(|r| r.is_replay()) => {
+            Ok(Some(Arc::new(d.resolve().map_err(|e| anyhow!("{e}"))?)))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The imports of the program's `extern` functions: those of a module that
@@ -836,6 +871,9 @@ impl Runner {
         let peers = crate::peers::in_module(&wasm)
             .map_err(|e| anyhow!("{e}"))?
             .map(Arc::new);
+        let fs = crate::dirs::in_module(&wasm)
+            .map_err(|e| anyhow!("{e}"))?
+            .map(Arc::new);
         Ok(Runner {
             core: Arc::new(Core {
                 engine,
@@ -845,6 +883,7 @@ impl Runner {
                 shared_memory,
                 sched,
                 peers,
+                fs,
             }),
         })
     }
@@ -872,6 +911,7 @@ impl Runner {
         rounds: i64,
     ) -> Result<(Option<i64>, Host)> {
         let core = &self.core;
+        let fs = fs_limits(core.fs.as_deref(), options.replay.as_ref())?;
         let mut store = Store::new(
             &core.engine,
             Host {
@@ -886,6 +926,7 @@ impl Runner {
                 },
                 virtual_clock: options.virtual_time.then(Default::default),
                 peers: core.peers.clone(),
+                fs: fs.clone(),
                 ..Host::default()
             },
         );
@@ -924,6 +965,7 @@ impl Runner {
                     why: options.why.clone(),
                     max_work: options.max_work,
                     switches: Switches::of(&options),
+                    fs,
                 }))
             }
         };

@@ -222,6 +222,11 @@ pub fn unpack(exe: &[u8]) -> Result<Option<(Kind, &[u8])>, String> {
 /// them. A runner from before flag 4, which would run the program without
 /// its limits, refuses the payload as one a newer `ayu` made; a payload
 /// with the flag whose `sites` has no peers it can read is damaged.
+///
+/// Flag 8 says the same of `[fs]` (SPEC §12.5): `sites` holds its
+/// directories, the custom section `ayu:fs`. A runner from before flag 8
+/// refuses the payload, and one with the flag and no directories it can
+/// read is damaged.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Precompiled<'a> {
     pub threaded: bool,
@@ -231,11 +236,14 @@ pub struct Precompiled<'a> {
     pub code: &'a [u8],
     /// `sites` carries the program's `[net]`.
     pub net: bool,
+    /// `sites` carries the program's `[fs]`.
+    pub fs: bool,
 }
 
 const THREADED: u32 = 1;
 const GREENT: u32 = 2;
 const NET: u32 = 4;
+const FS: u32 = 8;
 
 impl<'a> Precompiled<'a> {
     pub fn encode(&self) -> Vec<u8> {
@@ -245,6 +253,9 @@ impl<'a> Precompiled<'a> {
         }
         if self.net {
             flags |= NET;
+        }
+        if self.fs {
+            flags |= FS;
         }
         let greent = self.greent.map_or(0, |g| 8 + g.len());
         let mut out = Vec::with_capacity(8 + self.sites.len() + greent + self.code.len());
@@ -271,7 +282,7 @@ impl<'a> Precompiled<'a> {
             ))
         };
         let flags = word(0)?;
-        if flags & !(THREADED | GREENT | NET) != 0 {
+        if flags & !(THREADED | GREENT | NET | FS) != 0 {
             return Err(
                 "the precompiled program needs settings this runner does not know; \
                  a newer ayu made it"
@@ -282,6 +293,10 @@ impl<'a> Precompiled<'a> {
         let sites = payload.get(8..8 + sites_len).ok_or_else(damaged)?;
         let net = flags & NET != 0;
         if net && !matches!(crate::peers::in_module(sites), Ok(Some(_))) {
+            return Err(damaged());
+        }
+        let fs = flags & FS != 0;
+        if fs && !matches!(crate::dirs::in_module(sites), Ok(Some(_))) {
             return Err(damaged());
         }
         let mut at = 8 + sites_len;
@@ -303,6 +318,7 @@ impl<'a> Precompiled<'a> {
             greent,
             code: &payload[at..],
             net,
+            fs,
         })
     }
 }
@@ -342,6 +358,9 @@ pub struct RunnerInfo {
     /// goes"). A runner from before that does not say so, and would run
     /// the program without its limits.
     pub net: bool,
+    /// It holds a program to its `[fs]` (SPEC §12.5), as `net` says of
+    /// `[net]`.
+    pub fs: bool,
 }
 
 /// The first bytes of [`RUNNER_INFO`]. Built at run time, so that this
@@ -376,6 +395,7 @@ pub const RUNNER_INFO: &str = concat!(
     ";jit=",
     jit_flag!(),
     ";net=1",
+    ";fs=1",
     ";\n"
 );
 
@@ -390,6 +410,7 @@ impl RunnerInfo {
             wasmtime: String::new(),
             jit: false,
             net: false,
+            fs: false,
         };
         for field in text.split(';').filter(|f| !f.is_empty()) {
             let (k, v) = field.split_once('=')?;
@@ -399,6 +420,7 @@ impl RunnerInfo {
                 "wasmtime" => info.wasmtime = v.into(),
                 "jit" => info.jit = v == "1",
                 "net" => info.net = v == "1",
+                "fs" => info.fs = v == "1",
                 // Fields of later versions.
                 _ => {}
             }
@@ -630,6 +652,7 @@ mod tests {
             greent: None,
             code: b"code",
             net: false,
+            fs: false,
         };
         assert_eq!(Precompiled::decode(&p.encode()), Ok(p.clone()));
         let g = Precompiled {
@@ -664,8 +687,30 @@ mod tests {
                 .unwrap_err()
                 .contains("damaged")
         );
+        // Directories, the same way.
+        let dirs = crate::dirs::Dirs::decode("read data\nwrite out\n").unwrap();
+        let sites = crate::dirs::embed(
+            custom_sections(&wasm_encoder::Module::new().finish()),
+            &dirs,
+        );
+        let f = Precompiled {
+            sites: &sites,
+            fs: true,
+            ..p.clone()
+        };
+        assert_eq!(Precompiled::decode(&f.encode()), Ok(f.clone()));
+        assert_eq!(crate::dirs::in_module(f.sites), Ok(Some(dirs)));
+        let lying = Precompiled {
+            fs: true,
+            ..p.clone()
+        };
+        assert!(
+            Precompiled::decode(&lying.encode())
+                .unwrap_err()
+                .contains("damaged")
+        );
         // A flag this version does not know.
-        assert!(Precompiled::decode(b"\x08\0\0\0\0\0\0\0").is_err());
+        assert!(Precompiled::decode(b"\x10\0\0\0\0\0\0\0").is_err());
         assert!(Precompiled::decode(b"\0\0\0\0\x09\0\0\0").is_err());
     }
 

@@ -1547,7 +1547,9 @@ Rules:
     `write_file(path, text) -> Result[(), String]`, `file_exists(path)`, and
     `read_dir(path) -> Result[List[String], String]`: the names in a directory, files and
     directories alike, sorted by their bytes (what a compiler written in Ayu needs to read
-    a package). And a file of any size in pieces, below.
+    a package). And a file of any size in pieces, below. With `[fs]` in `ayu.toml`
+    (§12.5), each of them is checked against its directories right before it touches the
+    file, and a path outside is the call's `Err` (`file_exists` is `false`).
   - **Files in pieces**: files of hundreds of megabytes (a CSV import or export), read and
     written without holding them whole. The host opens and closes the file; the program
     writes only what to do with each piece, so nothing can be left open, and the language
@@ -1627,7 +1629,10 @@ Rules:
       write's new file is removed. A deadline covers the whole fold, not one chunk. Each
       read and write runs on greent's blocking pool (§8.4), as every host call that may
       wait does, and on the task's own thread under `AYU_RUNTIME=threads`.
-    - **Capabilities**: all of them need `Fs`. A fold is one call in `ayu caps`.
+    - **Capabilities**: all of them need `Fs`. A fold is one call in `ayu caps`. Under
+      `[fs]` (§12.5), `file_size`, every chunk of a fold and `read_range` are checked
+      for reading, and `write_chunks` for writing, its new file going beside the target
+      in the same directory.
     - **Record and replay** (§12.8): each piece read is kept beside the recording by its
       content, up to `[record] max_blob` (§12.5) of each file; a write is kept by its hash.
     - The HTTP client reads and sends bodies the same way (§13.6, "Bodies in pieces").
@@ -3884,7 +3889,7 @@ command and flag there has a row, and a row that `ayu` does not have yet says *(
 | `ayu replay <file.ayurec> [--trace] [--profile]` | Replay a recorded run, without the network (§12.8); `--list [--json]` lists the calls a counterfactual replay can change, and `--override` / `--inject` change them, with `--record` to keep the new run |
 | `ayu why <file.ayurec> <file.ayu>:<line> <variable> [--nth N] [--depth D] [--json] [--program P]` | Why a variable had its value in a recorded run, or with `--output N` a printed line (§12.8) |
 | `ayu check [--verify] [--coverage] [--json] [--db [<url>]]` | Type check and report typed holes (§7.3). `--verify` runs the contract verifier (§7.1); `--coverage` finds contracts that leave a result open; `--db` checks the statements of `std/db` against the database at the URL, or at `DATABASE_URL`, without running them (§13.6) |
-| `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), and the peers `[net]` allows (§12.5) |
+| `ayu caps [--json]` | Capabilities of every function, which way the connections of each function with `Net` go, the module's host imports (§6.1), the peers `[net]` allows and the directories `[fs]` allows (§12.5) |
 | `ayu endpoints` | A program's typed endpoints and the shape of their types, as JSON (§13.6, `std/http`) |
 | `ayu diff <old-rev> [<new-rev>] [--json] [--all]` | How each function's behavior changed, proved with Z3 (§7.1) |
 | `ayu compat [<old-rev> [<new-rev>]] [--as vX.Y.Z] [--strict] [--json]` | Whether the public API still serves callers of the old version, and the semver bump it needs (§7.1) |
@@ -3930,12 +3935,13 @@ Commands that report problems give them as JSON with `--json`. The shapes so far
   `rule`, `severity`, `file`, `line`, `col`, `message` and `fixes`, each fix a message and
   a list of text edits (§12.3).
 - `test --json`: one line per test (§12.2).
-- `caps --json`: `{"functions", "imports", "net"}`. Each compiled function has `name`,
+- `caps --json`: `{"functions", "imports", "net", "fs"}`. Each compiled function has `name`,
   `caps` (its capabilities), `exported`, and with `Net` also `net`, the directions it
   reaches (`["listen", "connect"]`, or `[]` for one that only reads and writes
   connections it was given); `imports` are the module's capability imports
-  (`ayu:net.http_send`), and `net` is the program's `[net]`, `{"listen", "connect"}`, or
-  `null` without one (§12.5).
+  (`ayu:net.http_send`), `net` is the program's `[net]`, `{"listen", "connect"}`, or
+  `null` without one, and `fs` its `[fs]`, `{"read", "write"}` as written, or `null`
+  (§12.5).
 - *(later)* One schema for the diagnostics of `check`, `lint` and `test`, with stable codes
   for compile errors too (`E0042`), so that an agent reads all three the same way.
 ### 12.1 `fmt`
@@ -4333,6 +4339,72 @@ n_plus_one = "allow"
     admin server of §12.9, the export of a trace to `OTEL_EXPORTER_OTLP_ENDPOINT`).
     The HTTP client has no proxy setting, so there is no other way out to check. Plugins
     (§10.7) keep their own grants. *(later)* The rest of §16, "Where the network goes".
+- `[fs]` says where the files are: the directories the program may read and write
+  (`src/dirs.rs`). It is to `Fs` what `[net]` is to `Net`: `Fs` (§6.1) says that a
+  function may touch files, and `[fs]` says which, which a type cannot, since a path
+  usually comes from settings or arguments at run time:
+
+  ```toml
+  [fs]
+  read  = ["data", "/etc/ssl/certs"]
+  write = ["out", "/tmp/app"]      # write implies read
+  ```
+
+  - **A directory** is absolute, or relative to the directory the program starts in
+    (the current directory when it starts, as Deno's `--allow-read=./data` is; not the
+    project's root, which an executable does not have). The host makes each one
+    absolute and canonical once, as the run starts. A listed directory that is not
+    there stops the start, naming it: `[fs] in ayu.toml lists "data" under read, but
+    there is no such directory in /srv/app, the directory the program starts in: No
+    such file or directory (os error 2)`. A directory under `write` may be read too. A
+    mistake (a key other than `read` and `write`, an empty string, a list that is not
+    one of strings) fails `ayu check`, `ayu build` and `ayu run`, with its line.
+  - **Every `Fs` builtin is checked** right before it touches the file: for reading,
+    `fs_read` (`read_file`), `file_exists`, `fs_list` (`read_dir`), `fs_stat`
+    (`file_size`, and the start of `fold_chunks` and `fold_range`), `fs_chunk` (each
+    piece of a fold) and `fs_range` (`read_range`); for writing, `fs_write`
+    (`write_file`) and `fs_create` (`write_chunks`), whose new file goes beside the
+    target's canonical path, in the same directory. `fs_append` and `fs_commit` write
+    only to the new file of a checked `fs_create`, by its handle. There is no removing
+    or renaming builtin. A refusal is the call's ordinary error, an `Err` the program
+    handles, never a trap, and the same on greent, on OS threads and in an executable:
+    `data/../secret.txt is outside [fs] read (data, /etc/ssl/certs) and write (out,
+    /tmp/app)`, or for a write `data/new.txt is outside [fs] write (out, /tmp/app)`.
+    `file_exists`, which has no error to give, is `false` for a path outside.
+  - **What is checked** is where the path leads, not how it is written: the host makes
+    it canonical, with `..` and every symbolic link resolved (for a file that is not
+    there yet, the nearest directory above it that is, with the names below it), and it
+    is inside a listed directory only by whole components, so `/data2` is not inside
+    `/data`. A link inside a listed directory that points outside is refused, and so is
+    a link that leads nowhere, which a write would follow out. The call then opens the
+    canonical path, and on Unix without following a link at its end (`O_NOFOLLOW`), so a
+    link put there after the check fails the open. *What is not caught*: a directory on
+    the way swapped for a link between the check and the open (a race against another
+    process that can write inside the listed directory); closing it needs opening
+    beneath a directory (`openat2` with `RESOLVE_BENEATH` on Linux), which is not
+    portable. `read_dir` of a directory swapped the same way is not caught either.
+  - **`ayu test` is not held to `[fs]`**: tests make and read files of their own.
+    `run`, replays and executables are.
+  - **A program without `[fs]` is not limited**, as before. With it, a key left out is
+    an empty list, and an empty list allows nothing: `[fs]` with `read = []` alone
+    reads and writes no file (`secret.txt is outside [fs] read (none)`).
+  - **The limits travel in the module**, as `[net]`'s do: the custom section `ayu:fs`,
+    a line `read <dir>` or `write <dir>` for each, as written, so an executable holds
+    them with no `ayu.toml` beside it (flag 8 of its payload and `fs=1` of the runner,
+    §12.9), its relative directories being those of where it starts. A plain `.wasm`
+    carries the section, but only Ayu's host reads it; the page runtime of `--target
+    web` has no files.
+  - **Record and replay** (§12.8). The check is part of the call, so a refusal is
+    recorded as the error it gave, and a replay gives it back. A replay touches no file,
+    so it neither makes the directories canonical nor checks them again: it replays
+    where they are not.
+  - **Capabilities.** `[fs]` narrows `Fs`, and does not replace it: a function still
+    needs `Fs` to call any of these.
+  - **Dependencies** (§13.2) get `read` and `write` in their entry; their lists are
+    checked against the program's when it is built.
+  - **`ayu caps`** ends with the program's lists (§12).
+  - This is not `ayu run --allow` (§16, "Decided against"): the directories are part of
+    the project, reviewed in its diff, and say what the types cannot.
 - `[record]` sets what `ayu run --record` keeps (§12.8). `max_blob` is how many bytes of
   each file read in pieces (§6.1), and of each HTTP body (§13.6, "Bodies in pieces"), a
   recording keeps beside it; past them a piece is kept
@@ -5019,7 +5091,9 @@ the file to put in a container image, with nothing else to install.
   and no peers it can read is damaged. A runner says that it holds programs to `[net]`
   in its info (`net=1`, below), and `ayu build --exe` refuses a runner that does not,
   for either kind of payload: a whole `ayu` of before then would run a Wasm module
-  without reading the section.
+  without reading the section. Flag 8 and `fs=1` say the same of `[fs]` (§12.5) and
+  its `ayu:fs` section. Its relative directories are those of the directory the
+  executable starts in.
 - **What is refused.** A payload whose SHA-256 does not match (a damaged file) is refused
   before anything runs. Wasmtime then checks that the code was compiled by its own
   version, for this architecture and operating system, with these settings and CPU
@@ -5033,7 +5107,7 @@ the file to put in a container image, with nothing else to install.
   another platform serves as it is: `--runner <file>` names it, and `ayu build --exe`
   reads its target triple and Wasmtime version from the file, without running it. Each
   runner carries a line saying them (`ayu-runner --runner-info` prints it:
-  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+ccb23819;jit=0;net=1;`:
+  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+ccb23819;jit=0;net=1;fs=1;`:
   greent's Wasmtime is a version in development, so the first 8 digits of greent's commit
   are part of it).
   `ayu` has Cranelift's x86-64 and arm64 backends, so on an arm64 Mac an `ayu-runner`
@@ -5569,6 +5643,18 @@ Implemented (`src/module.rs`), as `go get` does it but without a proxy:
     under [net], or take it out of the dependency's entry`. At run time the host holds
     every call to the program's lists; holding a call to its own module's list is
     *(later)* (§16, "Where the network goes").
+  - **Directories.** A module granted `Fs` may also be given the directories it reads
+    and writes, with the keys of `[fs]` (§12.5): `{ version = "v1.0.0", caps = ["Fs"],
+    read = ["data/in"], write = ["out/csv"] }`; either key without `Fs` is an error.
+    When the program has `[fs]`, each directory a dependency may read must be within one
+    the program may read or write, and each it may write within one the program may
+    write. They are compared as written, both relative to where the program starts (or
+    both absolute), by whole components after `.` and `..` are taken out, so
+    `data/../secret` is not within `data`. Otherwise the build fails naming both:
+    `ayu.toml: github.com/example/csv is given read "secrets", which is not within a
+    directory the program's [fs] lists under read or write: add "secrets" to read under
+    [fs], or take it out of the dependency's entry`. At run time the host holds every
+    call to the program's lists, as for `[net]`.
   - **`ayu get`** grants a module new to the project what its public items declare. The
     grant shows up in the diff of `ayu.toml`. Updating a module keeps its grant, so a
     dependency that starts using `Net` in a patch release is stopped, and `ayu get` warns
@@ -7971,7 +8057,7 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   - **The server's responses, the same shape.** A response can be an unfold
     (`Response.stream(state, next)`), sent with chunked transfer encoding by std/http.
   - **Capabilities and limits**: bodies under the `Net` call they belong to; files under
-    `[fs]` too when it exists.
+    `[fs]` too (§12.5, built).
   - **Record and replay**: a server's request body read in pieces kept beside the
     recording as the client's are (§12.8), under the same `max_blob`; today its reads
     are recorded as a connection's are.
@@ -8003,10 +8089,11 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
     the routes it listens with (`ayu endpoints`), the functions that connect
     (`ayu caps`) and the peers they may reach (`[net]`), drawn across services by a
     tool in `x/`.
-  - `Fs` the same way: directories to read and to write in `[fs]`.
+  - `Fs` the same way is built: directories to read and to write in `[fs]` (§12.5).
+    Left, as for `[net]`: each module held to its own `read` and `write` at run time.
   - This is not `ayu run --allow` (Decided against, below): that flag would repeat what
-    the types already say, while a peer list says what they cannot, and it is part of
-    the project, reviewed in its diff, not a flag at run time.
+    the types already say, while a peer list (or a list of directories) says what they
+    cannot, and it is part of the project, reviewed in its diff, not a flag at run time.
 - **Test doubles for capabilities**: `test "..." with Clock = fixed(...), Net = fake(routes)`.
   For now record and replay (§12.8) and capabilities cover this.
 

@@ -4,7 +4,9 @@
 //! "Where the network goes"): whether it reaches a `listen` (`listen`,
 //! `listen_on`), a connect (`http_send`), or both, through the calls,
 //! spawns and closures that decide what is compiled ([`net_directions`]).
+//! The reports end with the program's `[net]` and `[fs]` (SPEC §12.5).
 
+use crate::dirs::{Access, Dirs};
 use crate::effects::{Effect, Effects};
 use crate::peers::{Direction, Peers};
 use crate::typeck::{Builtin, Callee, TExpr, TExprKind, TProgram};
@@ -14,7 +16,7 @@ use std::fmt::Write;
 /// A human-readable report: each function with its capabilities, then the
 /// host imports the compiled module will have.
 pub fn report(program: &TProgram) -> String {
-    report_with(program, None)
+    report_with(program, None, None)
 }
 
 /// The directions a builtin's connection goes, if it makes one.
@@ -109,10 +111,30 @@ fn peers_text(peers: Option<&Peers>) -> String {
     out
 }
 
+/// The program's `[fs]`, as the reports end with it.
+fn dirs_text(dirs: Option<&Dirs>) -> String {
+    let Some(dirs) = dirs else {
+        return "\nfs: no [fs] in ayu.toml, so the host does not limit which files the program reads and writes\n".to_string();
+    };
+    let mut out = String::from(
+        "\nfs ([fs] in ayu.toml: the host refuses any other file; write implies read):\n",
+    );
+    for access in [Access::Read, Access::Write] {
+        let list: Vec<String> = dirs.list(access).iter().map(|d| format!("{d:?}")).collect();
+        let list = if list.is_empty() {
+            "none".to_string()
+        } else {
+            list.join(", ")
+        };
+        writeln!(out, "  {:5}  {list}", access.key()).unwrap();
+    }
+    out
+}
+
 /// `ayu caps --json`: each compiled function with its capabilities (and
 /// `net`, the directions of a function with `Net`), the module's imports,
-/// and the program's `[net]` (`null` without one).
-pub fn report_json(program: &TProgram, peers: Option<&Peers>) -> String {
+/// and the program's `[net]` and `[fs]` (`null` without one).
+pub fn report_json(program: &TProgram, peers: Option<&Peers>, files: Option<&Dirs>) -> String {
     use crate::json::quote;
     let live = crate::codegen::reachable(program);
     let dirs = net_directions(program);
@@ -153,15 +175,30 @@ pub fn report_json(program: &TProgram, peers: Option<&Peers>) -> String {
             )
         }
     };
+    let fs = match files {
+        None => "null".to_string(),
+        Some(d) => {
+            let list = |access| {
+                let l: Vec<String> = d.list(access).iter().map(|p| quote(p)).collect();
+                format!("[{}]", l.join(","))
+            };
+            format!(
+                "{{\"read\":{},\"write\":{}}}",
+                list(Access::Read),
+                list(Access::Write)
+            )
+        }
+    };
     format!(
-        "{{\"functions\":[{}],\"imports\":[{}],\"net\":{net}}}\n",
+        "{{\"functions\":[{}],\"imports\":[{}],\"net\":{net},\"fs\":{fs}}}\n",
         funcs.join(","),
         imports.join(",")
     )
 }
 
-/// [`report`], ending with the program's `[net]`, if it has one.
-pub fn report_with(program: &TProgram, peers: Option<&Peers>) -> String {
+/// [`report`], ending with the program's `[net]` and `[fs]`: each if the
+/// program has it, or if the module imports what it would limit.
+pub fn report_with(program: &TProgram, peers: Option<&Peers>, files: Option<&Dirs>) -> String {
     // What makes an `Err` with its provenance is pure, and the program
     // does not call it by name (SPEC §5).
     let shown = |f: &crate::typeck::TFunc| crate::typeck::provenance_helper(f).is_none();
@@ -230,6 +267,7 @@ pub fn report_with(program: &TProgram, peers: Option<&Peers>) -> String {
         threaded |= f.ready || crate::codegen::uses_threads(&f.body);
     }
     let imports_net = imports.iter().any(|b| b.effect() == Effect::Net);
+    let imports_fs = imports.iter().any(|b| b.effect() == Effect::Fs);
     if imports.is_empty() && externs.is_empty() && !threaded {
         out.push_str("\nimports: none (the module cannot touch the outside world)\n");
     } else {
@@ -264,6 +302,9 @@ pub fn report_with(program: &TProgram, peers: Option<&Peers>) -> String {
     }
     if peers.is_some() || imports_net {
         out.push_str(&peers_text(peers));
+    }
+    if files.is_some() || imports_fs {
+        out.push_str(&dirs_text(files));
     }
     out
 }

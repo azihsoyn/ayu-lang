@@ -191,6 +191,7 @@ fn a_damaged_or_mismatched_payload_is_refused() {
         greent: None,
         code: &code,
         net: false,
+        fs: false,
     };
     let path = dir.join("foreign");
     write_exe(
@@ -409,6 +410,107 @@ fn an_executable_holds_its_net_limits_without_ayu_toml() {
         stderr(&out)
     );
     assert!(!away.join("refused").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&away);
+}
+
+/// An executable holds the program to the `[fs]` it was built with (SPEC
+/// §12.5), with no `ayu.toml` beside it: its relative directories are
+/// those of the directory it starts in, on greent and on OS threads. A
+/// listed directory that is not there stops it as it starts, and a runner
+/// from before `[fs]` is refused when building.
+#[test]
+fn an_executable_holds_its_fs_limits_without_ayu_toml() {
+    let dir = scratch("dirs");
+    std::fs::write(
+        dir.join("ayu.toml"),
+        "[package]\nname = \"p\"\nayu = \"0.1\"\n\n[fs]\nread = [\"data\"]\nwrite = [\"out\"]\n",
+    )
+    .unwrap();
+    let src = "fn show(r: Result[String, String]) -> String = match r {\n  Ok(s) => \"ok ${s}\",\n  Err(e) => e,\n}\n\
+         fn secret() -> String with Fs = show(read_file(\"data/../secret.txt\"))\n\
+         pub fn main() with Fs, Stdio, Spawn {\n  print(show(read_file(\"data/a.txt\")))\n  \
+           let t = spawn secret()\n  print(t.join().unwrap_or(\"?\"))\n  \
+           match write_file(\"data/b.txt\", \"b\") {\n    Ok(_) => print(\"wrote\")\n    Err(e) => print(e)\n  }\n}\n";
+    let (exe, _) = build(&dir, src);
+    let bytes = std::fs::read(&exe).unwrap();
+    if let Some((Kind::Precompiled, payload)) = exe::unpack(&bytes).unwrap() {
+        assert!(Precompiled::decode(payload).unwrap().fs);
+    }
+    // Elsewhere, with no ayu.toml beside it, and directories of its own.
+    let away = scratch("dirs-away");
+    std::fs::create_dir_all(away.join("data")).unwrap();
+    std::fs::create_dir_all(away.join("out")).unwrap();
+    std::fs::write(away.join("data/a.txt"), "a").unwrap();
+    std::fs::write(away.join("secret.txt"), "s").unwrap();
+    let moved = away.join("main");
+    std::fs::copy(&exe, &moved).unwrap();
+    let start = |at: &Path, env: &[(&str, &str)]| {
+        let mut cmd = Command::new(&moved);
+        cmd.current_dir(at)
+            .env_remove("AYU_ADMIN_PORT")
+            .env_remove("AYU_RUNTIME");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        output(&mut cmd)
+    };
+    for env in [&[][..], &[("AYU_RUNTIME", "threads")][..]] {
+        let out = start(&away, env);
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "ok a\n\
+             data/../secret.txt is outside [fs] read (data) and write (out)\n\
+             data/b.txt is outside [fs] write (out)\n",
+            "{env:?}: {}",
+            stderr(&out)
+        );
+    }
+    assert!(!away.join("data/b.txt").exists());
+    // Started where there is no `data`.
+    let out = start(&dir, &[]);
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains(
+            "[fs] in ayu.toml lists \"data\" under read, but there is no such directory in "
+        ),
+        "{}",
+        stderr(&out)
+    );
+    // A runner that does not say it holds programs to [fs].
+    let mut old = std::fs::read(runner()).unwrap();
+    let said: Vec<usize> = old
+        .windows(6)
+        .enumerate()
+        .filter(|(_, w)| *w == b";fs=1;")
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!said.is_empty(), "the runner says fs=1");
+    for at in said {
+        old[at + 4] = b'0';
+    }
+    assert!(!exe::RunnerInfo::find(&old).unwrap().fs);
+    let old_runner = away.join("old-runner");
+    write_exe(&old_runner, &old);
+    drop(old);
+    let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+        .arg("build")
+        .arg(dir.join("main.ayu"))
+        .args(["--exe", "--runner"])
+        .arg(&old_runner)
+        .arg("-o")
+        .arg(away.join("refused"))
+        .env("AYU_NO_CACHE", "1")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        stderr(&out).contains(
+            "is from before [fs] in ayu.toml: it would run the program without the limits"
+        ),
+        "{}",
+        stderr(&out)
+    );
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&away);
 }
@@ -705,6 +807,7 @@ pub fn main() with Stdio, Spawn {
         greent: Some(&greent),
         code: &code,
         net: false,
+        fs: false,
     }
     .encode();
     let path = dir.join("seed");

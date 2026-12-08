@@ -314,6 +314,8 @@ a `Bytes` is `substring(from, to)` or `subbytes(from, to)`.
 - The elements of a slice are not of a linear type (below): a slice could give one out
   twice.
 - It is written in Ayu, in the prelude: a struct of the array, the start and the count.
+- A `match` takes one apart by its length, as it does an array (§5, "Array patterns"):
+  `[] => ...`, `[first, ..rest] => ...`, where `rest` is a slice.
 
 **`Bytes` implemented:** binary data, an array of bytes. It is an `Array` whose elements
 take one byte each: the same primitives (`len`, `at`, `set`, `push`, `pop`), updated in
@@ -1119,6 +1121,47 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     usefulness algorithm): an arm with a guard does not count, and the error names values
     no arm matches, such as `not covered: Some(false)`, `(true, false)` or
     `Patch { plan: None, email: _ }`.
+- **Array patterns (implemented).** An arm of a `match` on an `Array` or a `Slice` (§4)
+  takes it apart by its length:
+
+  ```ayu run
+  fn sum(xs: Slice[Int]) -> Int = match xs {
+    [] => 0,
+    [first, ..rest] => first + sum(rest),
+  }
+
+  fn ends(a: Array[Int]) -> String = match a {
+    [] => "none",
+    [only] => "one: ${only}",
+    [first, .., last] => "${first} to ${last}",
+  }
+
+  pub fn main() with Stdio {
+    let a = [3, 4, 5].to_array()
+    print("${sum(a.as_slice())} ${ends(a)}")
+  }
+  ```
+
+  ```output
+  12 3 to 5
+  ```
+
+  - `[]` is the empty one and `[a, b]` one of exactly two elements. `..` stands once for
+    the elements not named, at the start, the end or between: `[first, ..]`,
+    `[.., last]`, `[first, .., last]`. `..rest` binds them, as a `Slice`: a part that
+    is not copied, whether an array or a slice is matched. An arm that is a name or `_`
+    takes the whole.
+  - An element is any pattern (`[0, ..]`, `[(key, _), ..]`), and an arm may have a guard.
+  - The arms must take every length, and the error names those left: `not covered: [_,
+    _, ..]`. An arm counts when its elements match anything and it has no guard, so
+    `[]` with `[x, ..rest]` is all of them, and so is `[]`, `[x]`, `[x, y, ..]`. An arm
+    after those that take every length is an error: it is never reached.
+  - It is a `match` on the length, as written by hand with `len()` and `at(i)`: the
+    elements are read where they are, without a check, since the length was tested.
+    `--verify`, `ayu diff` and the linear check see that code.
+  - A `List` is not matched this way: it is `Cons(first, rest)` and `Nil`.
+  - *(later)* An array pattern inside another pattern (`Some([x, ..])`, `([], [])`), in
+    `let`, in a parameter and in `for`; on `Bytes`.
 - **Struct patterns (implemented).** `Point { x, y: 0 }` takes a struct apart. A field
   written alone (`x`) binds a variable of its name; `f: pattern` matches the field
   against a pattern of its own, as `plan: Some(p)` or `email: _`.

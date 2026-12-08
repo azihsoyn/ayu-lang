@@ -2703,6 +2703,48 @@ fn pattern(c0: Cx, i: Int) -> Result[(Pattern, Int), ParseError] {
       }
       let name = tuple_name(items.len(), s)?
       done(PCtor(name, items.to_list()), j)
+    } else if p == "[" {
+      // `[]`, `[a, b]`, `[first, ..rest]`, `[..init, last]`.
+      var front: Array[Pattern] = Array.new()
+      var rest: Option[Option[String]] = None
+      var back: Array[Pattern] = Array.new()
+      var j = i + 1
+      while !punct(c, j, "]") {
+        if punct(c, j, "..") {
+          if rest.is_some() {
+            return fail(span(c, j), "an array pattern has one `..` part")
+          }
+          // `..rest` binds the part; `..` alone leaves it.
+          match tok(c, j + 1) {
+            lexer.Lower(name) => {
+              let (_, k) = binding(c, j + 1, "a variable name")?
+              rest = Some(Some(name))
+              j = k
+            },
+            _ => {
+              if !punct(c, j + 1, ",") && !punct(c, j + 1, "]") {
+                return unexpected(c, j + 1, "a name for the part, as in `..rest`, or `..` alone")
+              }
+              rest = Some(None)
+              j = j + 1
+            },
+          }
+        } else {
+          let (p2, k) = pattern(c, j)?
+          if rest.is_some() {
+            back = back.push(p2)
+          } else {
+            front = front.push(p2)
+          }
+          j = k
+        }
+        if !punct(c, j, ",") {
+          break
+        }
+        j = j + 1
+      }
+      j = expect(c, j, "]", "']'")?
+      done(PSeq(front.to_list(), rest, back.to_list()), j)
     } else {
       unexpected(c, i, "a pattern")
     },

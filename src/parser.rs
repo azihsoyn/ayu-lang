@@ -2549,6 +2549,47 @@ impl Parser<'_> {
                 }
                 PatternKind::Ctor(tuple_name(items.len(), span)?, items)
             }
+            // `[]`, `[a, b]`, `[first, ..rest]`, `[..init, last]`.
+            Tok::LBracket => {
+                self.bump();
+                let mut front = Vec::new();
+                let mut rest = None;
+                let mut back = Vec::new();
+                while self.peek() != &Tok::RBracket {
+                    if self.peek() == &Tok::DotDot {
+                        let at = self.span();
+                        self.bump();
+                        if rest.is_some() {
+                            return Err(CompileError::new(
+                                at,
+                                "an array pattern has one `..` part".to_string(),
+                            ));
+                        }
+                        // `..rest` binds the part; `..` alone leaves it.
+                        rest = Some(match self.peek().clone() {
+                            Tok::Lower(name) => {
+                                self.binding("a variable name")?;
+                                Some(name)
+                            }
+                            Tok::Comma | Tok::RBracket => None,
+                            _ => {
+                                return Err(self.unexpected(
+                                    "a name for the part, as in `..rest`, or `..` alone",
+                                ));
+                            }
+                        });
+                    } else if rest.is_some() {
+                        back.push(self.pattern()?);
+                    } else {
+                        front.push(self.pattern()?);
+                    }
+                    if !self.eat(&Tok::Comma) {
+                        break;
+                    }
+                }
+                self.expect(Tok::RBracket, "']'")?;
+                PatternKind::Seq(Box::new(SeqPattern { front, rest, back }))
+            }
             _ => return Err(self.unexpected("a pattern")),
         };
         Ok(Pattern { kind, span })
@@ -2616,7 +2657,7 @@ pub const MAX_TUPLE: usize = 6;
 
 /// The prelude enum behind tuples of `n` elements: `(A, B)` is `Tuple2[A, B]`,
 /// and `(a, b)` is `Tuple2(a, b)`.
-fn tuple_name(n: usize, span: Span) -> PResult<String> {
+pub(crate) fn tuple_name(n: usize, span: Span) -> PResult<String> {
     if n > MAX_TUPLE {
         return Err(CompileError::new(
             span,

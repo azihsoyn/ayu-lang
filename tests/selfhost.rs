@@ -532,6 +532,19 @@ fn dump_pattern(p: &Pattern) -> String {
             });
             format!("(struct{a} {n} {shown})")
         }
+        PatternKind::Seq(seq) => {
+            let (front, rest, back) = (&seq.front, &seq.rest, &seq.back);
+            let part = match rest {
+                None => "_".to_string(),
+                Some(None) => "..".to_string(),
+                Some(Some(n)) => format!("..{n}"),
+            };
+            format!(
+                "(seq{a} {} {part} {})",
+                list(front, dump_pattern),
+                list(back, dump_pattern)
+            )
+        }
     }
 }
 

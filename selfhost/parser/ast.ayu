@@ -276,6 +276,10 @@ pub enum PatternKind {
   PCtor(String, List[Pattern])
   // `Point { x, y: p }`: a struct taken apart, naming every field.
   PStruct(String, List[FieldPat])
+  // `[]`, `[a, b]`, `[first, ..rest]`, `[..init, last]`: an array or a slice
+  // taken apart: the patterns before `..`, what `..` binds (`Some(None)` for
+  // `..` alone, `None` without one), and those after it.
+  PSeq(List[Pattern], Option[Option[String]], List[Pattern])
 }
 
 // A field of a struct pattern; `x` alone is `x: x`.

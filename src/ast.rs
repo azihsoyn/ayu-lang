@@ -544,6 +544,19 @@ pub enum PatternKind {
     /// `Point { x, y: 0 }`: a struct taken apart, naming every field. A
     /// field written alone (`x`) is `x: x`.
     Struct(String, Vec<(String, Pattern, Span)>),
+    /// `[]`, `[a, b]`, `[first, ..rest]`, `[..init, last]`: an array or a
+    /// slice taken apart. `rest` is what `..name` binds (`None` inside for
+    /// `..` alone), a slice of the elements between `front` and `back`; without
+    /// it the pattern is of exactly `front.len()` elements.
+    /// In a box, so that a pattern, and what holds one, is no larger for it.
+    Seq(Box<SeqPattern>),
+}
+
+#[derive(Debug, Clone)]
+pub struct SeqPattern {
+    pub front: Vec<Pattern>,
+    pub rest: Option<Option<String>>,
+    pub back: Vec<Pattern>,
 }
 
 impl Expr {

@@ -466,6 +466,10 @@ fn rename_types(item: &mut ast::Item, to: &std::collections::HashMap<String, Str
                 name(n, to);
                 fields.iter_mut().for_each(|(_, s, _)| pattern(s, to));
             }
+            PatternKind::Seq(seq) => {
+                seq.front.iter_mut().for_each(|s| pattern(s, to));
+                seq.back.iter_mut().for_each(|s| pattern(s, to));
+            }
             _ => {}
         }
     }
@@ -564,6 +568,10 @@ fn item_refs(item: &ast::Item, names: &mut std::collections::HashSet<String>) {
             ast::PatternKind::Struct(n, fields) => {
                 names.insert(n.clone());
                 fields.iter().for_each(|(_, a, _)| pattern(a, names));
+            }
+            ast::PatternKind::Seq(seq) => {
+                seq.front.iter().for_each(|a| pattern(a, names));
+                seq.back.iter().for_each(|a| pattern(a, names));
             }
             _ => {}
         }

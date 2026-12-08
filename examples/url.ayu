@@ -64,7 +64,7 @@ test "a value is written for where it stands" {
 
 test "a value in the path is one segment that is there" {
   assert_eq(show(file_at("../../admin")), "https://api.example.com/v1/files/..%2F..%2Fadmin")
-  for gone in ["", ".", ".."].to_list() {
+  for gone in ["", ".", ".."] {
     assert_eq(file_at(gone).is_err(), true)
   }
   // In a query, an empty value and dots are values.
@@ -183,18 +183,18 @@ test "a URL that readers take differently is not read" {
     "https://bank.example/<a>",
     "https://bank.example/a#b#c",
     "https://bank.example/{id}",
-  ].to_list()
+  ]
   for text in refused {
     assert_eq(url.parse(text).is_err(), true)
   }
   // A name may begin with a digit, and an address is four numbers.
-  for text in ["https://1password.example/", "https://3com.example/", "https://example.x123/", "https://a.0a/", "https://127.0.0.1/", "https://0.0.0.0/", "https://255.255.255.255:8080/", "https://10.example/"].to_list() {
+  for text in ["https://1password.example/", "https://3com.example/", "https://example.x123/", "https://a.0a/", "https://127.0.0.1/", "https://0.0.0.0/", "https://255.255.255.255:8080/", "https://10.example/"] {
     assert_eq(url.parse(text).is_ok(), true)
   }
 }
 
 test "an error does not say what the URL holds" {
-  for text in ["https://user:hunter2@h.example/", "https://h.example/?token=hunter2 x", "https://h.example/hunter2%zz"].to_list() {
+  for text in ["https://user:hunter2@h.example/", "https://h.example/?token=hunter2 x", "https://h.example/hunter2%zz"] {
     match url.parse(text) {
       Ok(_) => assert_eq(text, "is refused")
       Err(e) => assert_eq("${e}".find("hunter2"), None)
@@ -207,7 +207,7 @@ test "an error does not say what the URL holds" {
 }
 
 test "what is written is read back" {
-  for text in ["", "a b", "a+b", "100%", "é/&=?#", "\u{0}\n"].to_list() {
+  for text in ["", "a b", "a+b", "100%", "é/&=?#", "\u{0}\n"] {
     assert_eq(url.decode(url.encode(text), false), Some(text))
     assert_eq(url.decode(url.encode(text), true), Some(text))
   }

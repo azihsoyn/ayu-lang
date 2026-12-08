@@ -13,7 +13,7 @@ struct Release derives Eq, Show, Json {
   replicas: Int
   ratio: Float
   canary: Bool
-  regions: List[String]
+  regions: Array[String]
   owner: Option[String]
   notes: String
   database: Database
@@ -40,7 +40,7 @@ fn release() -> String =
     "database:",
     "  host: db.internal",
     "  port: 5432",
-  ].to_list().join("\n")
+  ].join("\n")
 
 pub fn main() with Stdio {
   let read: Result[Release, json.Error] = yaml.read(release())
@@ -60,7 +60,7 @@ test "the type says what a value without quotes is" {
     replicas: 3,
     ratio: 1.0,
     canary: true,
-    regions: ["tokyo", "0451", "osaka"].to_list(),
+    regions: ["tokyo", "0451", "osaka"],
     owner: None,
     notes: "Cast further.\nReel slower.\n",
     database: Database { host: "db.internal", port: 5432 },
@@ -125,7 +125,7 @@ test "a value with a name is written once: anchors, aliases and merge keys" {
     "  <<: *defaults",
     "  replicas: 5",
     "  debug: yes",
-  ].to_list().join("\n"))
+  ].join("\n"))
   assert_eq(stack, Ok(Stack {
     web: Service { image: "api", version: "1.10", replicas: 2, debug: false },
     worker: Service { image: "api", version: "1.10", replicas: 5, debug: true },
@@ -141,12 +141,12 @@ test "aliases cannot make a value larger than the text allows" {
   assert_eq(as_json("<<: {b: 1}\n<<: {c: 1}"), "2:1: the key is written twice in its mapping")
   // Each line is ten of the line before: twelve lines would be a
   // million million values.
-  var lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"].to_list()
+  var lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x, x]"]
   for i in 1..12 {
     let one = "*a${i - 1}"
-    lines = Cons("a${i}: &a${i} [${[one, one, one, one, one, one, one, one, one, one].to_list().join(", ")}]", lines)
+    lines = lines.push("a${i}: &a${i} [${[one, one, one, one, one, one, one, one, one, one].join(", ")}]")
   }
-  let laughs = lines.reverse().join("\n")
+  let laughs = lines.join("\n")
   assert_eq(as_json(laughs), "6:50: the aliases stand for more than 4000000 bytes of YAML")
 }
 
@@ -165,30 +165,30 @@ test "what anchors did to other readers" {
   assert_eq(as_json("a: &a\n  b: *a"), "2:6: the alias names no anchor ('&') written before it")
   // Many aliases to one large value (the laughs without the nesting): the
   // same count stops it. 300 aliases to 22 kB.
-  var big: List[String] = Nil
+  var big: Array[String] = []
   for _i in 0..2000 {
-    big = Cons("xxxxxxxxxx", big)
+    big = big.push("xxxxxxxxxx")
   }
-  var lines = ["big: &big [${big.join(", ")}]"].to_list()
+  var lines = ["big: &big [${big.join(", ")}]"]
   for i in 0..300 {
-    lines = Cons("k${i}: *big", lines)
+    lines = lines.push("k${i}: *big")
   }
-  assert_eq(as_json(lines.reverse().join("\n")), "168:7: the aliases stand for more than 4000000 bytes of YAML")
+  assert_eq(as_json(lines.join("\n")), "168:7: the aliases stand for more than 4000000 bytes of YAML")
   // ...and settings that only use aliases a lot are read (a reader that
   // counts aliases, as SnakeYAML's 50, refuses these).
-  var small = ["s: &s {a: 1}"].to_list()
+  var small = ["s: &s {a: 1}"]
   for i in 0..2000 {
-    small = Cons("k${i}: *s", small)
+    small = small.push("k${i}: *s")
   }
-  assert(as_json(small.reverse().join("\n")).starts_with("{\"s\":{\"a\":1},\"k0\":{\"a\":1},"))
+  assert(as_json(small.join("\n")).starts_with("{\"s\":{\"a\":1},\"k0\":{\"a\":1},"))
   // Nesting made of aliases, one level a line, which the limit on what is
   // written does not see, and which overflows the stack of what reads the
   // value: the limit is on the value.
-  var deep = ["a0: &a0 [x]"].to_list()
+  var deep = ["a0: &a0 [x]"]
   for i in 1..400 {
-    deep = Cons("a${i}: &a${i} [*a${i - 1}]", deep)
+    deep = deep.push("a${i}: &a${i} [*a${i - 1}]")
   }
-  assert_eq(as_json(deep.reverse().join("\n")), "200:14: nested deeper than 200 levels")
+  assert_eq(as_json(deep.join("\n")), "200:14: nested deeper than 200 levels")
   // What a merge key gives never replaces what the mapping writes, before
   // the key or after it (readers have differed), and a mapping that was
   // merged into is merged whole.
@@ -219,7 +219,7 @@ test "a type is written as YAML, and read back as itself" {
     replicas: 3,
     ratio: 0.5,
     canary: true,
-    regions: ["tokyo", "osaka north"].to_list(),
+    regions: ["tokyo", "osaka north"],
     owner: None,
     notes: "one line\nand another",
     database: Database { host: "db.internal", port: 5432 },
@@ -241,7 +241,7 @@ test "a type is written as YAML, and read back as itself" {
     "  host: db.internal",
     "  port: 5432",
     "",
-  ].to_list().join("\n"))
+  ].join("\n"))
   assert_eq(yaml.read(text), Ok(r))
 }
 
@@ -250,13 +250,13 @@ test "what writing YAML did to other readers" {
   // as false, a version as a number, a postcode without its zeros, a time
   // as a count of seconds, a date as a date, nothing as null. Each is in
   // quotes, as a key too.
-  for s in ["no", "No", "NO", "yes", "on", "Off", "y", "N", "true", "null", "~", "", "1.10", "007", "1e3", "0x1F", "0o17", "1_000", "1:30", "12:30:00", "2026-12-06", ".inf", ".nan", "-1", "+1"].to_list() {
+  for s in ["no", "No", "NO", "yes", "on", "Off", "y", "N", "true", "null", "~", "", "1.10", "007", "1e3", "0x1F", "0o17", "1_000", "1:30", "12:30:00", "2026-12-06", ".inf", ".nan", "-1", "+1"] {
     assert(yaml.write(s).starts_with("\""))
     assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1)), ("l", json.Array([json.String(s)]))])))
   }
   // A text that is YAML itself: a key, a comment, an item, a sequence, an
   // anchor, a tag, a block, the end of the document.
-  for s in ["a: b", "a #b", "#a", "- a", "-", "[a]", "{a}", "a,b", "&a", "*a", "!a", "|", ">", "? a", "<<", "---", "...", "%a", "@a", "'a'", "\"a\"", " a", "a ", "a  b"].to_list() {
+  for s in ["a: b", "a #b", "#a", "- a", "-", "[a]", "{a}", "a,b", "&a", "*a", "!a", "|", ">", "? a", "<<", "---", "...", "%a", "@a", "'a'", "\"a\"", " a", "a ", "a  b"] {
     assert(yaml.write(s).starts_with("\""))
     assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1)), ("l", json.Array([json.String(s), json.Array([json.String(s)])]))])))
   }
@@ -266,15 +266,15 @@ test "what writing YAML did to other readers" {
     assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1))])))
   }
   // What is plain is plain: not every text is in quotes.
-  assert_eq(yaml.write(["reel", "a.b-c/d_e 1", "/usr/bin", "_x"].to_list()), "- reel\n- a.b-c/d_e 1\n- \"/usr/bin\"\n- _x\n")
+  assert_eq(yaml.write(["reel", "a.b-c/d_e 1", "/usr/bin", "_x"]), "- reel\n- a.b-c/d_e 1\n- \"/usr/bin\"\n- _x\n")
   // What has nothing in it, and what is in what: an empty list is not
   // null, and a list in a list is not one list.
-  let nothing: List[Int] = Nil
+  let nothing: Array[Int] = []
   assert_eq(yaml.write(nothing), "[]\n")
-  assert_eq(yaml.write([[1, 2].to_list(), [3, 4].to_list()].to_list()), "- [1, 2]\n- [3, 4]\n")
+  assert_eq(yaml.write([[1, 2], [3, 4]]), "- [1, 2]\n- [3, 4]\n")
   assert(there_and_back(json.Array([json.Array([]), json.Object([]), json.Null, json.Array([json.Array([json.Object([("a", json.Array([json.Int(1)]))])])])])))
   // A number that is not one, and the largest ones.
-  assert_eq(yaml.write([0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.0e21].to_list()), "- .nan\n- .inf\n- -.inf\n- 1.0e21\n")
+  assert_eq(yaml.write([0.0 / 0.0, 1.0 / 0.0, -1.0 / 0.0, 1.0e21]), "- .nan\n- .inf\n- -.inf\n- 1.0e21\n")
   assert(there_and_back(json.Array([json.Int(9223372036854775807), json.Int(-9223372036854775807 - 1), json.Float(1.5e-7), json.Float(1.0)])))
 }
 
@@ -282,19 +282,19 @@ test "a long document is read in time in proportion to its length" {
   // A mapping of many keys, a string of many lines and a merge of many
   // fields each took time in the square of them in a reader that looked
   // through what it had read so far: 20000 of each are read at once here.
-  var keys: List[String] = Nil
-  var lines: List[String] = Nil
+  var keys: Array[String] = []
+  var lines: Array[String] = []
   for i in 0..20000 {
-    keys = Cons("k${i}: ${i}", keys)
-    lines = Cons("  line ${i}  ", lines)
+    keys = keys.push("k${i}: ${i}")
+    lines = lines.push("  line ${i}  ")
   }
-  assert(as_json(keys.join("\n")).starts_with("{\"k19999\":19999,"))
-  assert(as_json("{" + keys.join(", ") + "}").starts_with("{\"k19999\":19999,"))
-  assert(as_json("a: \"" + lines.join("\n") + "\"").starts_with("{\"a\":\"  line 19999 line 19998 "))
-  assert(as_json("a: '" + lines.join("\n") + "'").starts_with("{\"a\":\"  line 19999 line 19998 "))
-  assert(as_json("a: >\n" + lines.join("\n")).starts_with("{\"a\":\"line 19999   line 19998 "))
-  assert(as_json("a: text\n" + lines.join("\n")).starts_with("{\"a\":\"text line 19999 line 19998 "))
-  assert(as_json("base: &b\n  " + keys.join("\n  ") + "\nuse:\n  <<: *b\n  own: 1").ends_with(",\"k0\":0}}"))
+  assert(as_json(keys.join("\n")).starts_with("{\"k0\":0,"))
+  assert(as_json("{" + keys.join(", ") + "}").starts_with("{\"k0\":0,"))
+  assert(as_json("a: \"" + lines.join("\n") + "\"").starts_with("{\"a\":\"  line 0 line 1 "))
+  assert(as_json("a: '" + lines.join("\n") + "'").starts_with("{\"a\":\"  line 0 line 1 "))
+  assert(as_json("a: >\n" + lines.join("\n")).starts_with("{\"a\":\"line 0   line 1 "))
+  assert(as_json("a: text\n" + lines.join("\n")).starts_with("{\"a\":\"text line 0 line 1 "))
+  assert(as_json("base: &b\n  " + keys.join("\n  ") + "\nuse:\n  <<: *b\n  own: 1").ends_with(",\"k19999\":19999}}"))
   // A key that is there twice is still found, among many.
   assert_eq(as_json(keys.join("\n") + "\nk7: again"), "20001:1: the key is written twice in its mapping")
 }

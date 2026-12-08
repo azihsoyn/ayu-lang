@@ -27,7 +27,7 @@ impl Score for Card {
   fn points(self) -> Int = if self.is_face() { 10 } else { self.rank }
 }
 
-fn total[T: Score](xs: List[T]) -> Int =
+fn total[T: Score](xs: Array[T]) -> Int =
   xs.fold(0, fn(n: Int, x: T) -> Int { n + x.points() })
 
 pub fn main() with Stdio {
@@ -35,6 +35,6 @@ pub fn main() with Stdio {
   let three = Card.new(3, "♥")
   print("${queen}")
   print("the queen beats the three: ${queen.beats(three)}")
-  print("points: ${total([queen, three, Card.new(10, "♠")].to_list())}")
+  print("points: ${total([queen, three, Card.new(10, "♠")])}")
   print("the same card: ${three == Card.new(3, "♥")}")
 }

@@ -70,7 +70,7 @@ test "for a URL: the other two digits, and no padding" {
 }
 
 test "every byte comes back, in every place of three" {
-  for step in [1, 3, 5, 7, 17, 255].to_list() {
+  for step in [1, 3, 5, 7, 17, 255] {
     let data = bytes(step)
     assert_eq(base64.decode(base64.encode(data)), Ok(data))
     assert_eq(base64.decode_url(base64.encode_url(data)), Ok(data))

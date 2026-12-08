@@ -2984,7 +2984,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     list, a closure, a task) is never changed: adding to it makes a new one, as before.
     In `s = s + "w${n},"` (or `s = s + a + (b + c)`), each part of what is added goes
     after `s` in turn, in the order written, so the parts are not first put together in
-    a string of their own.
+    a string of their own. An `Int` written out (`${n}`, `n.to_string()`) is a part
+    like the others, and its digits are written straight after `s` when `s` has the
+    room, with no string made for them.
   - **A `Result` or an `Option` is returned without its cell.** A function that returns
     one returns its tag and its fields (an `Err`'s provenance too, §5) as Wasm values,
     so `Ok(x)` at the end of a function allocates nothing, and what another such

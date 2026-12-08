@@ -18,6 +18,7 @@
 //!   defaults to `~/.ayu`). `AYU_GIT_MIRROR`, if set, replaces `https://` in
 //!   front of module paths when cloning (for mirrors and tests).
 
+use crate::dirs::Access;
 use crate::effects::{Effect, Effects};
 use crate::peers::{Direction, Peer, parse_list};
 use sha2::{Digest, Sha256};
@@ -327,6 +328,10 @@ pub struct Dependency {
     /// if it gives any (SPEC §16, "Where the network goes").
     pub connect: Option<Vec<Peer>>,
     pub listen: Option<Vec<Peer>>,
+    /// The directories its entry gives it (`read = [...]`, `write =
+    /// [...]`), if it gives any (SPEC §12.5, `[fs]`).
+    pub read: Option<Vec<String>>,
+    pub write: Option<Vec<String>>,
 }
 
 impl Dependency {
@@ -338,14 +343,21 @@ impl Dependency {
             caps,
             connect: None,
             listen: None,
+            read: None,
+            write: None,
         }
     }
 
     /// The line for `ayu.toml`: `"path" = "v1.2.3"` when the module may use
     /// no capabilities, else `"path" = { version = "v1.2.3", caps = ["Net"] }`,
-    /// with its `connect` and `listen` if it has them.
+    /// with its `connect`, `listen`, `read` and `write` if it has them.
     pub fn entry(&self) -> String {
-        if self.caps.is_empty() && self.connect.is_none() && self.listen.is_none() {
+        if self.caps.is_empty()
+            && self.connect.is_none()
+            && self.listen.is_none()
+            && self.read.is_none()
+            && self.write.is_none()
+        {
             return format!("\"{}\" = \"{}\"", self.path, self.version);
         }
         let quoted = |items: Vec<String>| -> String {
@@ -367,6 +379,11 @@ impl Dependency {
                 ));
             }
         }
+        for (key, list) in [("read", &self.read), ("write", &self.write)] {
+            if let Some(list) = list {
+                fields.push(format!("{key} = [{}]", quoted(list.clone())));
+            }
+        }
         format!("\"{}\" = {{ {} }}", self.path, fields.join(", "))
     }
 
@@ -382,6 +399,15 @@ impl Dependency {
                 .or_else(|| self.caps.contains(Effect::Net).then(Vec::new)),
         }
     }
+
+    /// The directories it may have for `access`: its entry's list. `None`
+    /// is no list of its own: the program's holds it.
+    pub fn dirs(&self, access: Access) -> Option<&[String]> {
+        match access {
+            Access::Read => self.read.as_deref(),
+            Access::Write => self.write.as_deref(),
+        }
+    }
 }
 
 /// `key = value` -> (key, value as written).
@@ -395,13 +421,15 @@ fn raw_key_value(line: &str) -> Option<(String, &str)> {
     Some((k.to_string(), v.trim()))
 }
 
-/// A dependency's value as written: its version (not read yet), its grant
-/// and its peers.
+/// A dependency's value as written: its version (not read yet), its grant,
+/// its peers and its directories.
 struct Entry {
     version: String,
     caps: Effects,
     connect: Option<Vec<Peer>>,
     listen: Option<Vec<Peer>>,
+    read: Option<Vec<String>>,
+    write: Option<Vec<String>>,
 }
 
 /// A dependency's value: `"v1.2.3"`, or `{ version = "v1.2.3", caps = [...] }`
@@ -413,6 +441,8 @@ fn dependency_value(v: &str) -> Result<Entry, String> {
             caps: Effects::NONE,
             connect: None,
             listen: None,
+            read: None,
+            write: None,
         });
     }
     let inner = v
@@ -421,6 +451,7 @@ fn dependency_value(v: &str) -> Result<Entry, String> {
         .ok_or("expected \"v1.2.3\" or { version = \"v1.2.3\", caps = [...] }")?;
     let (mut version, mut caps) = (None, Effects::NONE);
     let (mut connect, mut listen) = (None, None);
+    let (mut read, mut write) = (None, None);
     // Split at the commas outside the caps list.
     let mut fields = Vec::new();
     let (mut depth, mut start) = (0, 0);
@@ -463,9 +494,11 @@ fn dependency_value(v: &str) -> Result<Entry, String> {
             }
             "connect" => connect = Some(parse_list(v, Direction::Connect, "connect")?),
             "listen" => listen = Some(parse_list(v, Direction::Listen, "listen")?),
+            "read" => read = Some(crate::dirs::parse_list(v, "read")?),
+            "write" => write = Some(crate::dirs::parse_list(v, "write")?),
             _ => {
                 return Err(format!(
-                    "unknown key {k:?} (a dependency has version, caps, connect and listen)"
+                    "unknown key {k:?} (a dependency has version, caps, connect, listen, read and write)"
                 ));
             }
         }
@@ -477,11 +510,20 @@ fn dependency_value(v: &str) -> Result<Entry, String> {
             ));
         }
     }
+    for (key, list) in [("read", &read), ("write", &write)] {
+        if list.is_some() && !caps.contains(Effect::Fs) {
+            return Err(format!(
+                "{key} gives directories to a module that is not granted Fs: add \"Fs\" to its caps, or leave {key} out"
+            ));
+        }
+    }
     Ok(Entry {
         version: version.ok_or("a dependency needs a version")?,
         caps,
         connect,
         listen,
+        read,
+        write,
     })
 }
 
@@ -526,6 +568,8 @@ pub fn dependencies(toml: &str) -> Result<Vec<Dependency>, String> {
             caps: entry.caps,
             connect: entry.connect,
             listen: entry.listen,
+            read: entry.read,
+            write: entry.write,
         });
     }
     Ok(out)
@@ -781,6 +825,34 @@ mod tests {
         );
         let err = dependencies("[dependencies]\n\"github.com/a/b\" = { version = \"v1.0.0\", caps = [\"Net\"], connect = [\"api\"] }").unwrap_err();
         assert!(err.contains("connect: \"api\" has no port"), "{err}");
+    }
+
+    #[test]
+    fn dependencies_keep_their_directories() {
+        let line = "\"github.com/a/csv\" = { version = \"v1.0.0\", caps = [\"Fs\"], read = [\"data\", \"/etc/ssl/certs\"], write = [\"out\"] }";
+        let toml = format!("[dependencies]\n{line}\n");
+        let deps = dependencies(&toml).unwrap();
+        assert_eq!(deps[0].entry(), line);
+        assert_eq!(
+            deps[0].dirs(Access::Read),
+            Some(&["data".to_string(), "/etc/ssl/certs".to_string()][..])
+        );
+        let updated = Dependency {
+            version: Version(1, 1, 0),
+            ..deps[0].clone()
+        };
+        assert_eq!(
+            dependencies(&set_dependency(&toml, &updated)).unwrap(),
+            [updated]
+        );
+        let err = dependencies(
+            "[dependencies]\n\"github.com/a/b\" = { version = \"v1.0.0\", caps = [\"Net\"], read = [\"data\"] }",
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("read gives directories to a module that is not granted Fs"),
+            "{err}"
+        );
     }
 
     #[test]

@@ -25,6 +25,7 @@ pub mod dbcheck;
 pub mod derive;
 pub mod derived;
 pub mod diff;
+pub mod dirs;
 pub mod effects;
 pub mod endpoints;
 pub mod error;

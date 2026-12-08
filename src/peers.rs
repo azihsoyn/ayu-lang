@@ -326,19 +326,18 @@ impl Peers {
 }
 
 /// A list of strings, `["a", "b"]`, as TOML writes it; `what` names it in
-/// errors.
-fn string_list(value: &str, what: &str) -> Result<Vec<String>, String> {
+/// errors, and `example` is one for them (`["api.example.com:443"]`).
+pub(crate) fn string_list(value: &str, what: &str, example: &str) -> Result<Vec<String>, String> {
+    let not_list = || format!("{what} must be a list of strings, as {example}");
     let inner = value
         .trim()
         .strip_prefix('[')
         .and_then(|v| v.strip_suffix(']'))
-        .ok_or_else(|| format!("{what} must be a list of strings, as [\"api.example.com:443\"]"))?;
+        .ok_or_else(not_list)?;
     let mut out = Vec::new();
     let mut rest = inner.trim_start();
     while !rest.is_empty() {
-        let after = rest.strip_prefix('"').ok_or_else(|| {
-            format!("{what} must be a list of strings, as [\"api.example.com:443\"]")
-        })?;
+        let after = rest.strip_prefix('"').ok_or_else(not_list)?;
         let end = after
             .find('"')
             .ok_or_else(|| format!("{what}: a string has no closing quote"))?;
@@ -355,15 +354,25 @@ fn string_list(value: &str, what: &str) -> Result<Vec<String>, String> {
 
 /// The peers of a list of strings, for `dir`.
 pub fn parse_list(value: &str, dir: Direction, what: &str) -> Result<Vec<Peer>, String> {
-    string_list(value, what)?
+    string_list(value, what, "[\"api.example.com:443\"]")?
         .iter()
         .map(|s| Peer::parse(s, dir).map_err(|e| format!("{what}: {e}")))
         .collect()
 }
 
-/// The `[net]` of an `ayu.toml`, if it has one. A list may span lines.
-pub fn read(toml: &str) -> Result<Option<Peers>, String> {
-    let mut found = None;
+/// The lists of a table: for each, its line, its key and its value.
+pub(crate) type Lists = Vec<(usize, &'static str, String)>;
+
+/// The lists of the table `[name]` of an `ayu.toml`, if it has one: for
+/// each, its line, which of `keys` it is, and its value as written (a list
+/// may span lines). `[net]` and `[fs]` are read with it. A key not in
+/// `keys`, a key given twice and a table given twice are errors.
+pub(crate) fn table_lists(
+    toml: &str,
+    name: &str,
+    keys: [&'static str; 2],
+) -> Result<Option<Lists>, String> {
+    let mut found: Option<Lists> = None;
     let mut section = String::new();
     let mut lines = toml.lines().enumerate();
     while let Some((n, line)) = lines.next() {
@@ -371,38 +380,35 @@ pub fn read(toml: &str) -> Result<Option<Peers>, String> {
         if line.is_empty() {
             continue;
         }
-        if line.starts_with('[') && section != "net-value" {
+        if line.starts_with('[') {
             section = line
                 .trim_matches(|c| c == '[' || c == ']')
                 .trim()
                 .to_string();
-            if section == "net" {
+            if section == name {
                 if found.is_some() {
-                    return Err(format!("line {}: [net] is given twice", n + 1));
+                    return Err(format!("line {}: [{name}] is given twice", n + 1));
                 }
-                found = Some(Peers::default());
+                found = Some(Vec::new());
             }
             continue;
         }
-        if section != "net" {
+        if section != name {
             continue;
         }
+        let [a, b] = keys;
         let Some((key, value)) = line.split_once('=') else {
             return Err(format!(
-                "line {}: expected `listen = [...]` or `connect = [...]`",
+                "line {}: expected `{a} = [...]` or `{b} = [...]`",
                 n + 1
             ));
         };
         let key = key.trim();
-        let dir = match key {
-            "listen" => Direction::Listen,
-            "connect" => Direction::Connect,
-            _ => {
-                return Err(format!(
-                    "line {}: [net] has listen and connect, not {key:?}",
-                    n + 1
-                ));
-            }
+        let Some(key) = keys.into_iter().find(|k| *k == key) else {
+            return Err(format!(
+                "line {}: [{name}] has {a} and {b}, not {key:?}",
+                n + 1
+            ));
         };
         // The list, up to its closing bracket.
         let mut value = value.trim().to_string();
@@ -413,17 +419,30 @@ pub fn read(toml: &str) -> Result<Option<Peers>, String> {
             value.push(' ');
             value.push_str(crate::module::strip_comment(more));
         }
-        let peers = found.as_mut().expect("in [net]");
-        let list = match dir {
-            Direction::Listen => &mut peers.listen,
-            Direction::Connect => &mut peers.connect,
-        };
-        if !list.is_empty() {
-            return Err(format!("line {}: [net] gives {key} twice", n + 1));
+        let lists = found.as_mut().expect("in the table");
+        if lists.iter().any(|(_, k, _)| *k == key) {
+            return Err(format!("line {}: [{name}] gives {key} twice", n + 1));
         }
-        *list = parse_list(&value, dir, &format!("line {}: {key}", n + 1))?;
+        lists.push((n + 1, key, value));
     }
     Ok(found)
+}
+
+/// The `[net]` of an `ayu.toml`, if it has one. A list may span lines.
+pub fn read(toml: &str) -> Result<Option<Peers>, String> {
+    let Some(lists) = table_lists(toml, "net", ["listen", "connect"])? else {
+        return Ok(None);
+    };
+    let mut peers = Peers::default();
+    for (line, key, value) in lists {
+        let what = format!("line {line}: {key}");
+        if key == "listen" {
+            peers.listen = parse_list(&value, Direction::Listen, &what)?;
+        } else {
+            peers.connect = parse_list(&value, Direction::Connect, &what)?;
+        }
+    }
+    Ok(Some(peers))
 }
 
 /// Whether a list's text has its closing bracket, outside its strings.
@@ -439,17 +458,23 @@ fn closed(value: &str) -> bool {
     false
 }
 
-/// The `[net]` of the project `program` (a file or a directory) belongs to.
-pub fn of_program(program: &Path) -> Result<Option<Peers>, String> {
+/// The `ayu.toml` of the project `program` (a file or a directory) belongs
+/// to, if it has one.
+pub(crate) fn manifest_of(program: &Path) -> Option<String> {
     let dir = if program.is_dir() {
         program
     } else {
         program.parent().unwrap_or(Path::new(""))
     };
     let root = crate::package::project_root(dir);
-    match std::fs::read_to_string(root.join("ayu.toml")) {
-        Ok(toml) => read(&toml).map_err(|e| format!("ayu.toml: [net]: {e}")),
-        Err(_) => Ok(None),
+    std::fs::read_to_string(root.join("ayu.toml")).ok()
+}
+
+/// The `[net]` of the project `program` (a file or a directory) belongs to.
+pub fn of_program(program: &Path) -> Result<Option<Peers>, String> {
+    match manifest_of(program) {
+        Some(toml) => read(&toml).map_err(|e| format!("ayu.toml: [net]: {e}")),
+        None => Ok(None),
     }
 }
 
@@ -484,8 +509,8 @@ pub fn check_dependencies(program: Option<&Peers>, deps: &[Dependency]) -> Resul
     Ok(())
 }
 
-/// `wasm` with `peers` as its [`SECTION`], at its end.
-pub fn embed(mut wasm: Vec<u8>, peers: &Peers) -> Vec<u8> {
+/// `wasm` with the custom section `name` holding `text`, at its end.
+pub(crate) fn embed_text(mut wasm: Vec<u8>, name: &str, text: &str) -> Vec<u8> {
     fn leb(mut n: usize, out: &mut Vec<u8>) {
         loop {
             let byte = (n & 0x7f) as u8;
@@ -499,31 +524,46 @@ pub fn embed(mut wasm: Vec<u8>, peers: &Peers) -> Vec<u8> {
     }
     // A custom section: id 0, its size, then its name and its contents.
     let mut body = Vec::new();
-    leb(SECTION.len(), &mut body);
-    body.extend_from_slice(SECTION.as_bytes());
-    body.extend_from_slice(peers.encode().as_bytes());
+    leb(name.len(), &mut body);
+    body.extend_from_slice(name.as_bytes());
+    body.extend_from_slice(text.as_bytes());
     wasm.push(0);
     leb(body.len(), &mut wasm);
     wasm.extend_from_slice(&body);
     wasm
 }
 
+/// The text of the custom section `name` of `wasm`, if it has one; `Err`
+/// if it is not text.
+pub(crate) fn section_text(wasm: &[u8], name: &str) -> Result<Option<String>, ()> {
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let Ok(wasmparser::Payload::CustomSection(c)) = payload
+            && c.name() == name
+        {
+            return std::str::from_utf8(c.data())
+                .map(|t| Some(t.to_string()))
+                .map_err(|_| ());
+        }
+    }
+    Ok(None)
+}
+
+/// `wasm` with `peers` as its [`SECTION`], at its end.
+pub fn embed(wasm: Vec<u8>, peers: &Peers) -> Vec<u8> {
+    embed_text(wasm, SECTION, &peers.encode())
+}
+
 /// The peers a module carries (see [`embed`]): `None` for a program
 /// without `[net]`. A section that does not read is an error, not no
 /// limits.
 pub fn in_module(wasm: &[u8]) -> Result<Option<Peers>, String> {
-    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
-        if let Ok(wasmparser::Payload::CustomSection(c)) = payload
-            && c.name() == SECTION
-        {
-            let text = std::str::from_utf8(c.data())
-                .map_err(|_| "the program's [net] (its ayu:net section) is not text".to_string())?;
-            return Peers::decode(text)
-                .map(Some)
-                .map_err(|e| format!("the program's [net] (its ayu:net section): {e}"));
-        }
+    match section_text(wasm, SECTION) {
+        Ok(None) => Ok(None),
+        Err(()) => Err("the program's [net] (its ayu:net section) is not text".to_string()),
+        Ok(Some(text)) => Peers::decode(&text)
+            .map(Some)
+            .map_err(|e| format!("the program's [net] (its ayu:net section): {e}")),
     }
-    Ok(None)
 }
 
 #[cfg(test)]

@@ -1,18 +1,100 @@
 //! The `Fs` imports. Every result is recorded, and a replay answers from the
 //! recording: it reads no file, and writes none.
+//!
+//! With `[fs]` in `ayu.toml` (SPEC §12.5), every call that names a path is
+//! checked against its directories right before the file is touched
+//! ([`allowed`]), inside the call's `real` closure: a refusal is the call's
+//! error, recorded like any other, and a replay gives it back without
+//! checking again.
 
 use super::Data;
 use super::cancel::Interrupt;
 use super::memory::{link_take, read_object, string_arg, write_bytes};
 use super::record::{blocking_leaving_call, host_call, leaving_call, left, value};
+use crate::dirs::{Access, Resolved};
 use crate::replay::{Arg, Asked};
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
 use std::collections::HashMap;
+use std::fs::OpenOptions;
 use std::io::{Read, Seek, Write};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use wasmtime::{Caller, Linker};
+
+/// The file a call goes to: the path the program gave, or under `[fs]`
+/// its canonical path ([`Resolved::check`]).
+struct Target {
+    path: PathBuf,
+    /// Under `[fs]`: the path was checked, and is opened without following
+    /// a link at its end.
+    limited: bool,
+}
+
+/// Where a call that does `access` to `path` goes: the path itself without
+/// `[fs]`; with it, the canonical path if it is inside a directory listed
+/// for that, else the error the call gives (SPEC §12.5).
+fn allowed(fs: Option<&Resolved>, path: &str, access: Access) -> Result<Target, String> {
+    match fs {
+        None => Ok(Target {
+            path: PathBuf::from(path),
+            limited: false,
+        }),
+        Some(dirs) => dirs.check(path, access).map(|path| Target {
+            path,
+            limited: true,
+        }),
+    }
+}
+
+impl Target {
+    /// Opens the file. Under `[fs]`, on Unix, a link at the end of the path
+    /// is not followed (`O_NOFOLLOW`): one put there after the check fails
+    /// the open instead of leading outside. A directory on the way swapped
+    /// for a link between the check and the open is not caught (SPEC
+    /// §12.5).
+    fn open(&self, options: &mut OpenOptions) -> std::io::Result<std::fs::File> {
+        #[cfg(unix)]
+        if self.limited {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        options.open(&self.path)
+    }
+
+    /// Its metadata; under `[fs]`, of a link at the end rather than of
+    /// what it points to.
+    fn metadata(&self) -> std::io::Result<std::fs::Metadata> {
+        if self.limited {
+            std::fs::symlink_metadata(&self.path)
+        } else {
+            std::fs::metadata(&self.path)
+        }
+    }
+}
+
+/// `read_file`: the text of the file at `path`.
+fn read_text(path: &str, fs: Option<&Resolved>) -> Result<Vec<u8>, String> {
+    let target = allowed(fs, path, Access::Read)?;
+    let mut bytes = Vec::new();
+    target
+        .open(OpenOptions::new().read(true))
+        .and_then(|mut f| f.read_to_end(&mut bytes))
+        .map_err(|e| format!("{path}: {e}"))?;
+    match String::from_utf8(bytes) {
+        Ok(s) => Ok(s.into_bytes()),
+        Err(_) => Err(format!("{path}: not UTF-8 text")),
+    }
+}
+
+/// `write_file`: the file at `path` holds `text`.
+fn write_text(path: &str, text: &str, fs: Option<&Resolved>) -> Result<(), String> {
+    let target = allowed(fs, path, Access::Write)?;
+    target
+        .open(OpenOptions::new().write(true).create(true).truncate(true))
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .map_err(|e| format!("{path}: {e}"))
+}
 
 /// Links the `ayu:fs` imports.
 pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
@@ -23,20 +105,12 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "read",
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
+                let fs = caller.data_mut().host().fs();
                 leaving_call(
                     &mut caller,
                     "fs.read",
                     || Asked::new(&[Arg::Text(&path)]),
-                    || {
-                        left(
-                            std::fs::read(&path)
-                                .map_err(|e| format!("{path}: {e}"))
-                                .and_then(|b| match String::from_utf8(b) {
-                                    Ok(s) => Ok(s.into_bytes()),
-                                    Err(_) => Err(format!("{path}: not UTF-8 text")),
-                                }),
-                        )
-                    },
+                    || left(read_text(&path, fs.as_deref())),
                 )
             },
         )
@@ -48,13 +122,14 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             |mut caller: Caller<'_, T>, path: i32, text: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
                 let text = string_arg(&mut caller, text);
+                let fs = caller.data_mut().host().fs();
                 leaving_call(
                     &mut caller,
                     "fs.write",
                     || Asked::new(&[Arg::Text(&path)]).wrote(text.as_bytes()),
-                    || match std::fs::write(&path, &text) {
+                    || match write_text(&path, &text, fs.as_deref()) {
                         Ok(()) => value(0),
-                        Err(e) => left(Err(format!("{path}: {e}"))),
+                        Err(e) => left(Err(e)),
                     },
                 )
             },
@@ -66,11 +141,19 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "exists",
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i32> {
                 let path = string_arg(&mut caller, path);
+                let fs = caller.data_mut().host().fs();
+                // A path outside `[fs]` is not there, as far as the program
+                // can tell: `file_exists` has no error to give.
                 let o = host_call(
                     &mut caller,
                     "fs.exists",
                     || Asked::new(&[Arg::Text(&path)]),
-                    || value(std::path::Path::new(&path).exists() as i64),
+                    || {
+                        value(
+                            allowed(fs.as_deref(), &path, Access::Read)
+                                .is_ok_and(|t| t.path.exists()) as i64,
+                        )
+                    },
                 )?;
                 Ok(o.ret as i32)
             },
@@ -82,11 +165,17 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "list",
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
+                let fs = caller.data_mut().host().fs();
                 leaving_call(
                     &mut caller,
                     "fs.list",
                     || Asked::new(&[Arg::Text(&path)]),
-                    || left(list_dir(&path)),
+                    || {
+                        left(
+                            allowed(fs.as_deref(), &path, Access::Read)
+                                .and_then(|t| list_dir(&path, &t.path)),
+                        )
+                    },
                 )
             },
         )
@@ -95,9 +184,10 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     link_take(linker, "ayu:fs")
 }
 
-/// The names in the directory at `path`, sorted, one a line.
-fn list_dir(path: &str) -> Result<Vec<u8>, String> {
-    let entries = std::fs::read_dir(path).map_err(|e| format!("{path}: {e}"))?;
+/// The names in the directory at `dir` (`path` as the program gave it),
+/// sorted, one a line.
+fn list_dir(path: &str, dir: &std::path::Path) -> Result<Vec<u8>, String> {
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{path}: {e}"))?;
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| format!("{path}: {e}"))?;
@@ -162,8 +252,9 @@ fn stamp(meta: &std::fs::Metadata) -> String {
 }
 
 /// `file_size`: the file's size and version, as [`stamp`] writes them.
-fn stat(path: &str) -> Result<Vec<u8>, String> {
-    let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+fn stat(path: &str, fs: Option<&Resolved>) -> Result<Vec<u8>, String> {
+    let target = allowed(fs, path, Access::Read)?;
+    let meta = target.metadata().map_err(|e| format!("{path}: {e}"))?;
     if !meta.is_file() {
         return Err(format!("{path}: not a file"));
     }
@@ -189,16 +280,20 @@ fn read_piece(
     version: &str,
     piece: Piece,
     interrupt: &Interrupt,
+    fs: Option<&Resolved>,
 ) -> Result<Vec<u8>, String> {
     if let Some(why) = interrupt.why() {
         return Err(why);
     }
+    let target = allowed(fs, path, Access::Read)?;
     let (Ok(from), Ok(len)) = (u64::try_from(from), u64::try_from(len)) else {
         return Err(format!(
             "{path}: a range starts at 0 or after and has 0 bytes or more, not {from} and {len}"
         ));
     };
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let mut file = target
+        .open(OpenOptions::new().read(true))
+        .map_err(|e| format!("{path}: {e}"))?;
     let meta = file.metadata().map_err(|e| format!("{path}: {e}"))?;
     if stamp(&meta) != version {
         return Err(format!(
@@ -228,6 +323,8 @@ fn read_piece(
 /// open, and the task it belongs to.
 struct Writer {
     task: u64,
+    /// The path as the program gave it, for errors.
+    name: String,
     target: PathBuf,
     new: PathBuf,
     /// Out while a write of it runs (on a thread of its own on greent).
@@ -238,11 +335,13 @@ struct Writer {
 static WRITERS: LazyLock<Mutex<HashMap<i64, Writer>>> = LazyLock::new(Mutex::default);
 
 /// `fs_create`: a new file beside `path`, named after it, which [`commit`]
-/// renames onto it; its handle.
-fn create(path: &str, task: u64) -> Result<i64, String> {
+/// renames onto it; its handle. Under `[fs]`, `path` is checked for
+/// writing, and the new file goes beside its canonical path: in the same
+/// directory, so inside the same listed one.
+fn create(path: &str, task: u64, fs: Option<&Resolved>) -> Result<i64, String> {
     use std::sync::atomic::{AtomicI64, Ordering};
     static NEXT: AtomicI64 = AtomicI64::new(1);
-    let target = PathBuf::from(path);
+    let target = allowed(fs, path, Access::Write)?.path;
     let Some(name) = target.file_name().and_then(|n| n.to_str()) else {
         return Err(format!("{path}: not a file's path"));
     };
@@ -268,6 +367,7 @@ fn create(path: &str, task: u64) -> Result<i64, String> {
         handle,
         Writer {
             task,
+            name: path.to_string(),
             target,
             new,
             file: Some(file),
@@ -290,7 +390,7 @@ fn take_file(handle: i64, task: u64) -> Result<(std::fs::File, String), String> 
     let mut writers = WRITERS.lock().unwrap();
     match writers.get_mut(&handle) {
         Some(w) if w.task == task => match w.file.take() {
-            Some(f) => Ok((f, w.target.display().to_string())),
+            Some(f) => Ok((f, w.name.clone())),
             None => Err("the file is being written already".to_string()),
         },
         _ => Err("the file is not being written".to_string()),
@@ -374,12 +474,13 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             "stat",
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
+                let fs = caller.data_mut().host().fs();
                 blocking_leaving_call(
                     &mut caller,
                     "fs.stat",
-                    path,
-                    |path| Asked::new(&[Arg::Text(path)]),
-                    |path| left(stat(path)),
+                    (path, fs),
+                    |(path, _)| Asked::new(&[Arg::Text(path)]),
+                    |(path, fs)| left(stat(path, fs.as_deref())),
                 )
             },
         )
@@ -401,16 +502,25 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     let path = string_arg(&mut caller, path);
                     let version = string_arg(&mut caller, version);
                     let interrupt = Interrupt::of(&mut caller);
+                    let fs = caller.data_mut().host().fs();
                     blocking_leaving_call(
                         &mut caller,
                         call,
-                        (path, version, interrupt),
+                        (path, version, interrupt, fs),
                         // The version is the one the recorded `fs.stat`
                         // gave, so a replay asks with the same: it is left
                         // out of what the call was asked.
                         |(path, ..)| Asked::new(&[Arg::Text(path), Arg::Int(from), Arg::Int(len)]),
-                        move |(path, version, interrupt)| {
-                            left(read_piece(path, from, len, version, piece, interrupt))
+                        move |(path, version, interrupt, fs)| {
+                            left(read_piece(
+                                path,
+                                from,
+                                len,
+                                version,
+                                piece,
+                                interrupt,
+                                fs.as_deref(),
+                            ))
                         },
                     )
                 },
@@ -436,12 +546,13 @@ fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             |mut caller: Caller<'_, T>, path: i32| -> wasmtime::Result<i64> {
                 let path = string_arg(&mut caller, path);
                 let task = caller.data_mut().host().task.0;
+                let fs = caller.data_mut().host().fs();
                 blocking_leaving_call(
                     &mut caller,
                     "fs.create",
-                    path,
-                    |path| Asked::new(&[Arg::Text(path)]),
-                    move |path| number(create(path, task)),
+                    (path, fs),
+                    |(path, _)| Asked::new(&[Arg::Text(path)]),
+                    move |(path, fs)| number(create(path, task, fs.as_deref())),
                 )
             },
         )

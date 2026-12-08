@@ -123,6 +123,9 @@ pub(super) struct Run {
     memory: OnceLock<SharedMemory>,
     /// The program's `[net]`, which its module carries (see [`crate::peers`]).
     pub(super) peers: Option<Arc<crate::peers::Peers>>,
+    /// The program's `[fs]`, made canonical as the run started (see
+    /// [`super::fs_limits`]).
+    pub(super) fs: Option<Arc<crate::dirs::Resolved>>,
 }
 
 impl Run {
@@ -411,10 +414,13 @@ fn run_program(
     let peers = crate::peers::in_module(&wasm)
         .map_err(|e| anyhow!("{e}"))?
         .map(Arc::new);
+    let dirs = crate::dirs::in_module(&wasm).map_err(|e| anyhow!("{e}"))?;
+    let fs = super::fs_limits(dirs.as_ref(), options.replay.as_ref())?;
     let run = Arc::new(Run {
         echo: options.echo,
         wasm,
         peers,
+        fs,
         ..Run::default()
     });
     let ready = super::ready::take_permission()

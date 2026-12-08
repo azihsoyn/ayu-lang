@@ -241,6 +241,17 @@ spec = "16"
 readme = "not enforced per module"
 
 [[feature]]
+id = "fs-dirs"
+status = "implemented"
+spec = "12.5"
+
+[[feature]]
+id = "fs-dirs-per-module"
+status = "later"
+spec = "16"
+readme = "dependency's `read` and `write`"
+
+[[feature]]
 id = "hash-seed"
 status = "implemented"
 spec = "4"

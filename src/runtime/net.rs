@@ -389,6 +389,28 @@ fn wait_readable(_l: &TcpListener, slice: std::time::Duration) {
 /// handle. The listener does not block, so that `accept` can stop waiting.
 /// With `[net]`, an address it does not list is refused before anything is
 /// bound (SPEC §16, "Where the network goes").
+/// Tells [`super::RunOptions::listening`], if the run has it, the port of
+/// the listener a `listen` call just opened (not in a replay, which opens
+/// none).
+fn tell_listening<T: Data>(caller: &mut Caller<'_, T>, o: &Outcome) {
+    if o.error.is_some() || replaying(caller) {
+        return;
+    }
+    let Some(listening) = caller.data_mut().host().listening.clone() else {
+        return;
+    };
+    let port = SOCKETS
+        .lock()
+        .unwrap()
+        .listeners
+        .get(&(o.ret as i32))
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port());
+    if let Some(port) = port {
+        (listening.0)(port);
+    }
+}
+
 fn listen_at(host: &str, port: i64, peers: Option<&Peers>) -> Outcome {
     outcome((|| {
         let port = u16::try_from(port).map_err(|_| format!("bad port {port}"))?;
@@ -466,6 +488,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     || Asked::new(&[Arg::Int(port)]),
                     || listen_at("127.0.0.1", port, peers.as_deref()),
                 )?;
+                tell_listening(&mut caller, &o);
                 Ok(o.ret as i32)
             },
         )
@@ -484,6 +507,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                     || Asked::new(&[Arg::Text(&host), Arg::Int(port)]),
                     || listen_at(&host, port, peers.as_deref()),
                 )?;
+                tell_listening(&mut caller, &o);
                 Ok(o.ret as i32)
             },
         )

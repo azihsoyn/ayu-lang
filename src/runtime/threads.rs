@@ -39,6 +39,7 @@ pub(super) struct Threads {
     pub(super) sched: Option<Arc<Sched>>,
     pub(super) replay: Option<Arc<Replay>>,
     pub(super) args: Arc<Vec<String>>,
+    pub(super) listening: Option<super::Listening>,
     pub(super) why: Option<Arc<crate::why::Log>>,
     /// The most instructions each thread may run (see [`super::RunOptions::max_work`]).
     pub(super) max_work: Option<u64>,
@@ -66,6 +67,7 @@ impl Threads {
                 tid: tid as u32,
                 replay: self.replay.clone(),
                 args: self.args.clone(),
+                listening: self.listening.clone(),
                 why: self.why.clone(),
                 name,
                 ..Host::default()

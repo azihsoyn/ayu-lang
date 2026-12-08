@@ -342,18 +342,9 @@ const MOST: usize = 64;
 /// The elements of a list written out in the program.
 fn list<'a>(prog: &TProgram, e: &'a TExpr) -> Option<Vec<&'a TExpr>> {
     // A literal is an array, one node: the capacity, then its elements in
-    // order. `[a, b].to_list()` is the list of them.
+    // order. The parts of a template literal are one too. `[a, b].to_list()`
+    // is the list of them.
     match &e.kind {
-        // The parts of a template literal are a list in one node: its
-        // `items` are in the order they are evaluated, which is last first
-        // unless they go through Wasm's stack.
-        TExprKind::List { items, stack, .. } => {
-            let mut items: Vec<&TExpr> = items.iter().collect();
-            if stack.is_none() {
-                items.reverse();
-            }
-            return Some(items);
-        }
         TExprKind::ArrayOp(crate::typeck::ArrayOp::New, args, _) if !args.is_empty() => {
             return Some(args[1..].iter().collect());
         }

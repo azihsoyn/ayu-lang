@@ -275,8 +275,8 @@ fn rows(n: Int, fail_at: Int) -> Result[(), String] with Fs {
 
 pub fn main() with Stdio, Fs, Env {
   let fail_at = match args() {
-    Cons(a, _) => a.to_int().unwrap_or(-1),
-    Nil => -1,
+    [a, ..] => a.to_int().unwrap_or(-1),
+    [] => -1,
   }
   print("${rows(3, fail_at).is_ok()}")
   let nowhere = write_chunks("no/such/dir/out.txt", 0, fn(i: Int) -> Option[(Bytes, Int)] { None }).is_err()

@@ -48,9 +48,9 @@ fn last_row(path: String) -> Result[String, String] with Fs {
   let from = if size > 40 { size - 40 } else { 0 }
   let tail = read_range(path, from, size - from, version: version)?
   let text = tail.decode_utf8().unwrap_or("")
-  match text.trim().split("\n").reverse() {
-    Cons(last, _) => Ok(last),
-    Nil => Err("${path} is empty"),
+  match text.trim().split("\n") {
+    [.., last] => Ok(last),
+    [] => Err("${path} is empty"),
   }
 }
 

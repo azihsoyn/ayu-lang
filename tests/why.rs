@@ -397,7 +397,7 @@ pub fn main() with Stdio, Spawn, Env {
         "v = 10  [thread 0.1]",
         "base = 5  (parameter of produce)  [thread 0.1]",
         "start = 5",
-        ".len(…)  (standard library)",
+        // (An array's `len()` is the compiler's, not a call.)
         "args(…)  (capability call: Env)",
     ] {
         assert!(lines.iter().any(|x| x == l), "no line {l:?} in\n{out}");

@@ -1877,7 +1877,7 @@ fn forms(g: Given) -> Array[Value] {
   } else if text.trim() == "" {
     []
   } else {
-    text.split(g.separator).to_array().map(fn(item: String) -> String { item.trim() })
+    text.split(g.separator).map(fn(item: String) -> String { item.trim() })
   }
   let as_read = items.map(fn(t: String) -> Value { scalar(t) })
   let as_text = items.map(fn(t: String) -> Value { String(t) })

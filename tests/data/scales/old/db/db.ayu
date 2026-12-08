@@ -66,7 +66,7 @@ impl Sql {
 }
 
 impl Template[Part] for Sql {
-  fn from_template(pieces: List[String], parts: List[Part]) -> Sql = Sql { pieces: pieces, parts: parts }
+  fn from_template(pieces: Array[String], parts: Array[Part]) -> Sql = Sql { pieces: pieces.to_list(), parts: parts.to_list() }
 }
 
 fn param(p: Param) -> Part = Part { kind: Value(p) }

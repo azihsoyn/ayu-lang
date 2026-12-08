@@ -4,10 +4,10 @@
 // one as it was. Its keys may be of any type that implements `Ord`, and walks
 // (`keys`, `values`, `fold`, printing) go in key order.
 
-fn words(text: String) -> List[String] =
+fn words(text: String) -> Array[String] =
   text.split(" ").filter(fn(w: String) -> Bool { w != "" })
 
-fn count(ws: List[String]) -> Map[String, Int] =
+fn count(ws: Array[String]) -> Map[String, Int] =
   ws.fold(Map.new(), fn(m: Map[String, Int], w: String) -> Map[String, Int] {
     m.insert(w, m.get_or(w, 0) + 1)
   })

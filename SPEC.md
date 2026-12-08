@@ -256,7 +256,7 @@ value; `print(String)`; and `assert_eq` on strings, which shows both sides
 as quoted text. Methods for parsing text: `find(p) -> Option[Int]`, `contains(p)`,
 `starts_with(p)`, `ends_with(p)`, `substring(from, to)` (byte offsets, clamped to the string,
 so it never fails; a new string, as `subbytes(from, to)` on a `Bytes` is new bytes: the word `slice` is kept for a part that is not copied), `trim()` (ASCII whitespace) and `to_int() -> Option[Int]` (an optional
-sign and decimal digits, within `Int`), and `split(sep) -> List[String]`. Byte offsets can split a UTF-8 character; `Char`
+sign and decimal digits, within `Int`), and `split(sep) -> Array[String]`. Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
 header of §9. Literals sit in a data segment below the heap with a negative count, so they
 are never freed.
@@ -487,8 +487,8 @@ on a `List` calls `list_m(xs, args)`, and `s.m(args)` on a `String` calls `strin
 args)` (likewise `int_`, `float_`, `char_`, `array_` and `bytes_`). The prelude's helpers
 that are not methods have other names, and an error for a method that does not exist lists
 the type's methods from both sources. So far: `xs.len()`, `reverse()`, `get(i) ->
-Option[T]`, `find(f) -> Option[T]`, `contains(x)` (when `T` is `Eq`), `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)`, `enumerate()` and
-`s.split(sep)`. The functions use loops, not recursion, so long lists do not overflow the
+Option[T]`, `find(f) -> Option[T]`, `contains(x)` (when `T` is `Eq`), `append(x)`, `map(f)`, `filter(f)`, `fold(init, f)`, `join(sep)` (on `List[String]`), `zip(ys)` and
+`enumerate()`; and `s.split(sep)`, an `Array[String]`. The functions use loops, not recursion, so long lists do not overflow the
 stack. Other functions of the prelude include `Map`, `BigInt`, `Decimal` and
 `assert_scales` (§12.2).
 - Prelude functions are instantiated only when called, so a program pays only for what it
@@ -589,14 +589,14 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
 
   ```ayu fragment
   trait Hole[P] { fn hole(self) -> P }            // the prelude's (template literals, below)
-  trait Make[P] { fn make(pieces: List[String], parts: List[P]) -> Self }
+  trait Make[P] { fn make(pieces: Array[String], parts: Array[P]) -> Self }
 
   impl Hole[Part] for Int { fn hole(self) -> Part = ... }
   impl Hole[Html] for Int { fn hole(self) -> Html = ... }   // the same type again
   impl[T: Show] Hole[Text] for List[T] { ... }
 
   fn part[H: Hole[Part]](x: H) -> Part = x.hole()
-  fn render[T: Make[P], P, H: Hole[P]](pieces: List[String], xs: List[H]) -> T =
+  fn render[T: Make[P], P, H: Hole[P]](pieces: Array[String], xs: Array[H]) -> T =
     T.make(pieces, xs.map(fn(x: H) -> P { x.hole() }))
   ```
 
@@ -623,10 +623,10 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   expected where it stands, through two traits of the prelude:
 
   ```ayu fragment
-  trait Template[P] { fn from_template(pieces: List[String], parts: List[P]) -> Self }
+  trait Template[P] { fn from_template(pieces: Array[String], parts: Array[P]) -> Self }
   trait Hole[P] { fn hole(self) -> P }
 
-  impl Template[Part] for Sql { fn from_template(pieces: List[String], parts: List[Part]) -> Sql = ... }
+  impl Template[Part] for Sql { fn from_template(pieces: Array[String], parts: Array[Part]) -> Sql = ... }
   impl Hole[Part] for Int { fn hole(self) -> Part = Value(self) }
   impl Hole[Part] for Sql { fn hole(self) -> Part = Text(self.text) }   // nested
 
@@ -637,8 +637,9 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
   ```
 
   - `t"a ${x} b ${y} c"` where a type `R` is expected is checked and compiled as
-    `R.from_template(["a ", " b ", " c"], [x.hole(), y.hole()])`. The pieces are always
-    one more than the holes (`t""` is `from_template([""], Nil)`), and the holes are
+    `R.from_template(["a ", " b ", " c"], [x.hole(), y.hole()])`: both are arrays,
+    built as the literals `[...]` are, in one allocation each. The pieces are always
+    one more than the holes (`t""` is `from_template([""], [])`), and the holes are
     evaluated left to right. An ordinary function takes the value: `conn.one(t"...")`.
   - `R` must implement `Template[P]` for exactly one `P`, which decides what the holes
     become: each hole's type must implement `Hole[P]` for that `P`, so one type can be a
@@ -662,14 +663,14 @@ fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n 
     String gives an escape hatch of its own, named so that a reviewer sees it (such as
     `db.unsafe_sql`).
   - **Hole names.** With the prelude's `Template`, a literal is
-    `R.from_template_named(pieces, parts, names)`: `names` holds each hole's expression
+    `R.from_template_named(pieces, parts, names)`: `names`, an `Array[String]`, holds each hole's expression
     when it is a variable or a field of one (`"user.id"` for `${user.id}`), else `""`.
     Its default is `R.from_template(pieces, parts)`, so a template that does not need
     them implements only `from_template`; logs name their attributes with them (§12.7,
     structured logs). It too is called only by a literal.
   - **Holes that are errors.** When a hole is a variable that has an error's provenance
     (§5), or a `Result`, the literal is `R.from_template_errors(pieces, parts, names,
-    errors)`: `errors` holds each hole's provenance, `Nil` for the others. Its default is
+    errors)`: `errors`, an array, holds each hole's provenance, `Nil` for the others. Its default is
     `from_template_named`, and only the prelude's impls define it (an impl of the
     program's own that does is a compile error), so only logs see them.
   - The typed program keeps each literal as written beside the call it becomes: its
@@ -1664,8 +1665,8 @@ Rules:
     - The HTTP client reads and sends bodies the same way (§13.6, "Bodies in pieces"),
       and the server reads a request's body and sends a response so on the routes that
       say so. See §16, "Data in pieces", for what is still to come: handles.
-  - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
-    `env_var(name) -> Option[String]`, and `env_vars() -> List[(String, String)]`: every
+  - `Env`: `args() -> Array[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
+    `env_var(name) -> Option[String]`, and `env_vars() -> Array[(String, String)]`: every
     variable, sorted by name (one that is not UTF-8 text is left out).
   - `Clock`: `now_ms()` (Unix time), `monotonic_ns()` and `sleep_ms(ms)`, a
     `Result[(), String]` that is `Err("cancelled")` in a cancelled task (§8.2).
@@ -8077,7 +8078,10 @@ ayu = "0.1"
   gate, when the maintainers decide. Integer overflow turning from wrapping into a trap
   is such a change: every version traps, and no version keeps wrapping. So is the
   prelude.s `Decimal` taking its scale and rounding mode by label (`a.div(b, scale: 2,
-  round: RoundHalfEven)`, §6): every version writes the labels. The field exists
+  round: RoundHalfEven)`, §6): every version writes the labels. So is `Array` becoming
+  the sequence the language gives: `[1, 2, 3]` is an `Array` (§4), and so are what
+  `args()`, `env_vars()` and `s.split(sep)` return and the pieces and parts a template
+  literal gives `from_template` (§4, template literals), in every version. The field exists
   so that, from now on, a change *can* be gated, and so that tools know what each
   package was written for.
 - **Not yet:** `ayu fix --to <version>`, which would rewrite a package for a newer

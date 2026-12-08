@@ -38,13 +38,13 @@ import "std/toml"
 import "std/yaml"
 
 // The environment as a `T`.
-pub fn read[T: json.FromJson]() -> Result[T, json.Error] with Env = from(env_vars())
+pub fn read[T: json.FromJson]() -> Result[T, json.Error] with Env = from(env_vars().to_list())
 
 // As `read`, of the variables whose names start with `prefix`, without it:
 // with `"APP_"`, the field `port` is `APP_PORT`. A type that refuses the
 // fields it does not know (`@json(strict)`) then refuses a misspelled
 // variable too, which it cannot among all of the environment's.
-pub fn read_prefixed[T: json.FromJson](prefix: String) -> Result[T, json.Error] with Env = from_prefixed(env_vars(), prefix: prefix)
+pub fn read_prefixed[T: json.FromJson](prefix: String) -> Result[T, json.Error] with Env = from_prefixed(env_vars().to_list(), prefix: prefix)
 
 // Variables, each a name and its value, as a `T`: what `read` does with the
 // environment's.
@@ -62,7 +62,7 @@ pub fn load[T: json.FromJson](path: String) -> Result[T, json.Error] with Fs, En
 
 // As `load`, of the variables whose names start with `prefix`.
 pub fn load_prefixed[T: json.FromJson](path: String, *, prefix: String) -> Result[T, json.Error] with Fs, Env = match read_file(path) {
-  Ok(text) => from_file_prefixed(path, text: text, vars: env_vars(), prefix: prefix)
+  Ok(text) => from_file_prefixed(path, text: text, vars: env_vars().to_list(), prefix: prefix)
   // (The reason starts with the file's name.)
   Err(why) => Err(json.Error { path: "", message: why, found: None })
 }

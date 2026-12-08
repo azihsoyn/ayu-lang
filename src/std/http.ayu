@@ -197,14 +197,14 @@ impl Request {
   //     _ => at.unmatched()
   //   }
   pub fn route(self, patterns: Array[String]) -> Route {
-    let parts = self.path.split("/").to_array()
+    let parts = self.path.split("/")
     var allowed: Array[String] = []
     for pattern in patterns {
       let (method, path) = match pattern.find(" ") {
         Some(i) => (pattern.substring(0, i), pattern.substring(i + 1, pattern.len()).trim())
         None => ("", pattern)
       }
-      match matched(path.split("/").to_array(), parts) {
+      match matched(path.split("/"), parts) {
         Some(params) => {
           if method == self.method {
             return Route { pattern: pattern, params: params, allowed: [] }
@@ -437,7 +437,7 @@ impl Router {
     if !self.answer.is_none() {
       return Err(self)
     }
-    match matched(path.split("/").to_array(), self.req.path.split("/").to_array()) {
+    match matched(path.split("/"), self.req.path.split("/")) {
       None => Err(self)
       Some(params) =>
         if method == self.req.method {
@@ -634,10 +634,10 @@ pub fn parse(source: String) -> Result[Request, Response] {
   }
   let first = match lines.get(0) {
     Some(line) => line.split(" ")
-    None => Nil
+    None => []
   }
   let (method, target, version) = match first {
-    Cons(m, Cons(t, Cons(v, Nil))) => (m, t, v)
+    [m, t, v] => (m, t, v)
     _ => return Err(text(400, "bad request: the first line is not `METHOD /path HTTP/1.1`\n"))
   }
   if !is_token(method) || !target.starts_with("/") || !(version == "HTTP/1.1" || version == "HTTP/1.0") {

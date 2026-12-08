@@ -197,8 +197,7 @@ fn dec(s: String) -> Decimal = match Decimal.parse(s) {
 }
 "#;
 
-/// The strings as one Ayu list: a literal split at `|`, as a long list
-/// literal would nest as deep as it is long.
+/// The strings as one Ayu array: a string literal split at `|`.
 fn ayu_list(xs: &[String]) -> String {
     format!("{:?}.split(\"|\")", xs.join("|"))
 }
@@ -249,8 +248,8 @@ fn line(a: BigInt, b: BigInt) -> String {{
 }}
 
 pub fn main() with Stdio {{
-  let xs = {}.to_array()
-  let ys = {}.to_array()
+  let xs = {}
+  let ys = {}
   var i = 0
   while i < xs.len() {{
     print(line(big(xs.at(i)), big(ys.at(i))))
@@ -321,8 +320,8 @@ fn bigint_agrees_with_i128() {
     let src = format!(
         r#"{HELPERS}
 pub fn main() with Stdio {{
-  let xs = {}.to_array()
-  let ys = {}.to_array()
+  let xs = {}
+  let ys = {}
   var i = 0
   while i < xs.len() {{
     let (a, b) = (big(xs.at(i)), big(ys.at(i)))

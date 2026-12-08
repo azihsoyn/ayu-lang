@@ -174,6 +174,33 @@ test "gzip: n bytes read" {
   assert_scales(GrowsLinear, from: 20000, make: run, run: fn(b: Bytes) -> Bool { gzip.decompress(b, limit: 100000000).is_ok() })
 }
 
+// A reader fed n bytes of gzip 4 KiB at a time: what it holds between
+// pieces does not grow with what came before. (The checksum of `stored` is
+// not its data's: that is found in the last piece, which is not given.)
+fn fed(b: Bytes) -> Int {
+  var r = gzip.reader(limit: 100000000)
+  var given = 0
+  var at = 0
+  while at < b.len() {
+    match r.feed(b.subbytes(at, at + 4096)) {
+      Ok((next, got)) => {
+        r = next
+        given = given + got.len()
+      }
+      Err(gzip.Checksum) => return given
+      Err(_) => return -1
+    }
+    at = at + 4096
+  }
+  given
+}
+
+test "gzip: n bytes read a piece at a time" {
+  assert(fed(stored(10000)) > 0)
+  assert_scales(GrowsLinear, from: 20000, make: stored, run: fed)
+  assert_scales(GrowsLinear, from: 20000, make: fn(n: Int) -> Bytes { gzip.compress(lines(n / 20, fn(i: Int) -> String { "row ${i}, a field, another" }).to_bytes()) }, run: fed)
+}
+
 // What a compressor that looks back without a bound is slow on: one byte
 // said n times, where every place begins as every other does; and bytes
 // with nothing to find.

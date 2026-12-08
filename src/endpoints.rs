@@ -350,7 +350,7 @@ impl<'a> Lister<'a> {
             "Float" => kind("float"),
             "Bool" => kind("bool"),
             "String" => kind("string"),
-            "List" => format!("{{\"kind\": \"list\", \"items\": {}}}", of(0, self)?),
+            "List" | "Array" => format!("{{\"kind\": \"list\", \"items\": {}}}", of(0, self)?),
             "Option" => format!("{{\"kind\": \"option\", \"of\": {}}}", of(0, self)?),
             "Map" => format!("{{\"kind\": \"map\", \"values\": {}}}", of(1, self)?),
             // Read and written as what they hold; a secret is only read.

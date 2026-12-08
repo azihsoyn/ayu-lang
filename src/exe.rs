@@ -343,11 +343,17 @@ impl<'a> Precompiled<'a> {
 
 /// A Wasm module of `wasm`'s `ayu:` custom sections alone (the sites a
 /// failure is explained with): what a precompiled payload keeps of the module.
+/// With owners (`ayu:owners`), its name section too, which the runner checks
+/// them against (`crate::owners::Owners::in_module`).
 pub fn custom_sections(wasm: &[u8]) -> Vec<u8> {
+    let owned = matches!(
+        crate::peers::section_text(wasm, crate::owners::SECTION),
+        Ok(Some(_))
+    );
     let mut module = wasm_encoder::Module::new();
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
         if let Ok(wasmparser::Payload::CustomSection(c)) = payload
-            && c.name().starts_with("ayu:")
+            && (c.name().starts_with("ayu:") || owned && c.name() == "name")
         {
             module.section(&wasm_encoder::CustomSection {
                 name: c.name().into(),
@@ -736,10 +742,12 @@ mod tests {
         );
         // Modules' own lists, with the owners of the functions.
         let sites = crate::peers::embed_text(
-            custom_sections(&wasm_encoder::Module::new().finish()),
+            crate::owners::naming(&["main"]),
             crate::owners::SECTION,
             ". main\n",
         );
+        // What a payload keeps of a module with owners: its names too.
+        assert_eq!(custom_sections(&sites), sites);
         let m = Precompiled {
             sites: &sites,
             modules: true,

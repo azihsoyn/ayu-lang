@@ -112,6 +112,30 @@ pub fn fold(path: String, other: String) -> String with Fs {
   }
 }
 
+// A body small enough for any inliner: a builtin's call and nothing else.
+pub fn peek(path: String) -> Bool with Fs = file_exists(path)
+
+// A small `Result` from a call, of a scalar: a body the compiler would
+// expand in its caller's and return without its cell (`inlinable`), were
+// the caller this module's.
+pub fn try_read(k: Int) -> Result[Int, Int] with Fs = read_nth(k)
+
+fn read_nth(k: Int) -> Result[Int, Int] with Fs {
+  let path = if k == 0 { "a/x.txt" } else { "b/y.txt" }
+  match read_file(path) {
+    Ok(s) => Ok(s.len()),
+    Err(_) => Err(k),
+  }
+}
+
+// A closure of this module, for its caller to run in a task.
+pub fn reader(path: String) -> fn() -> String with Fs = fn() -> String with Fs {
+  match read_file(path) {
+    Ok(s) => "ok ${s}",
+    Err(e) => e,
+  }
+}
+
 // Runs what its caller gives it: the caller's closure is the caller's code.
 pub fn call[e](f: fn() -> String with e) -> String with e = f()
 "#;
@@ -126,6 +150,14 @@ fn mine(url: String) -> String with Net = match http.fetch(url) {
   Ok(res) => "ok ${res.status}",
   Err(e) => "error: ${e}",
 }
+
+// A task of the program's that runs a closure it is given, on a fresh fiber.
+fn run_it(f: fn() -> String with Fs) -> String with Fs = f()
+
+// Small callers too: Wasmtime inlines a small callee only into a caller
+// whose size and its own stay under a bound, and main is over it.
+fn peek_a() -> Bool with Fs = alpha.peek("a/x.txt")
+fn peek_b() -> Bool with Fs = alpha.peek("b/y.txt")
 
 fn mine_read(path: String) -> String with Fs = match read_file(path) {
   Ok(s) => "ok ${s}",
@@ -156,6 +188,19 @@ pub fn main() with Stdio, Net, Fs, Spawn, Env {
   print(alpha.fold("b/y.txt", "a/x.txt"))
   print(alpha.call(fn() -> String with Fs { mine_read("p/z.txt") }))
   print(alpha.call(fn() -> String with Net { mine(p) }))
+  print("${peek_a()} ${peek_b()} ${file_exists("b/y.txt")}")
+  match alpha.try_read(1) {
+    Ok(n) => print("read ${n}"),
+    Err(k) => print("refused ${k}"),
+  }
+  match alpha.try_read(0) {
+    Ok(n) => print("read ${n}"),
+    Err(k) => print("refused ${k}"),
+  }
+  let v = spawn run_it(alpha.reader("b/y.txt"))
+  print(v.join().unwrap_or("?"))
+  let w = spawn run_it(alpha.reader("a/x.txt"))
+  print(w.join().unwrap_or("?"))
   let t = spawn alpha.get(b)
   print(t.join().unwrap_or("?"))
   let u = spawn beta.get(b)
@@ -354,6 +399,10 @@ impl Project {
             outside("b/y.txt", alpha, "a"),
             "ok z\n".to_string(),
             "ok 200\n".to_string(),
+            "true false true\n".to_string(),
+            "refused 1\nread 1\n".to_string(),
+            outside("b/y.txt", alpha, "a"),
+            "ok x\n".to_string(),
             refused(alpha, b, a),
             "ok 200\n".to_string(),
         ]

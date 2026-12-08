@@ -19,7 +19,14 @@ fn each_module_is_held_to_its_own_lists() {
     let urls = p.urls();
     let mut args = vec!["run", "main.ayu", "--"];
     args.extend(urls.iter().map(String::as_str));
-    for env in [&[][..], &[("AYU_RUNTIME", "threads")][..]] {
+    // `GREENT_INLINING` lets Cranelift inline Wasm functions into each other,
+    // and an inlined frame is not in a backtrace: a module with owners is
+    // compiled without it.
+    for env in [
+        &[][..],
+        &[("AYU_RUNTIME", "threads")][..],
+        &[("GREENT_INLINING", "true")][..],
+    ] {
         let (ok, out, err) = p.ayu(&args, env);
         assert!(ok, "{env:?}: {err}");
         assert_eq!(out, p.held(), "{env:?}: {err}");
@@ -29,7 +36,7 @@ fn each_module_is_held_to_its_own_lists() {
     // task; the program's, two from the program.
     assert_eq!(
         p.servers.iter().map(|s| s.served()).collect::<Vec<_>>(),
-        [4, 6, 4]
+        [6, 9, 6]
     );
 }
 
@@ -165,6 +172,51 @@ pub fn main() with Stdio, Net, Env {
         0
     );
     assert_eq!(run(&old), ["ok 200", "ok 200", "ok 200"]);
+    // The host knows whose a frame is by its function's name: a module whose
+    // name section was stripped is refused, not run with the program's lists.
+    let stripped = without(&wasm, &["name"]);
+    let err = ayu::peers::limits_in_module(&stripped).unwrap_err();
+    assert!(err.contains("were its names stripped?"), "{err}");
+    let options = ayu::runtime::RunOptions {
+        args: std::sync::Arc::new(urls.clone()),
+        ..ayu::runtime::RunOptions::default()
+    };
+    let err = ayu::runtime::run_with(&stripped, "main", &[], options).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("were its names stripped?"),
+        "{err:#}"
+    );
+    // Every build keeps the names: without the trace too.
+    let (ok, _, err) = p.ayu(&["build", "--no-trace", "net.ayu", "-o", "bare.wasm"], &[]);
+    assert!(ok, "{err}");
+    let bare = std::fs::read(p.app.join("bare.wasm")).unwrap();
+    assert!(ayu::owners::Owners::in_module(&bare).unwrap().is_some());
+    assert_eq!(
+        ayu::peers::limits_in_module(&bare)
+            .unwrap()
+            .unwrap()
+            .modules
+            .len(),
+        2
+    );
+    // No tail calls: a `return_call` would end its caller's frame early.
+    for payload in wasmparser::Parser::new(0).parse_all(&bare) {
+        if let wasmparser::Payload::CodeSectionEntry(body) = payload.unwrap() {
+            let mut ops = body.get_operators_reader().unwrap();
+            while !ops.eof() {
+                let op = ops.read().unwrap();
+                assert!(
+                    !matches!(
+                        op,
+                        wasmparser::Operator::ReturnCall { .. }
+                            | wasmparser::Operator::ReturnCallIndirect { .. }
+                            | wasmparser::Operator::ReturnCallRef { .. }
+                    ),
+                    "{op:?}"
+                );
+            }
+        }
+    }
 }
 
 /// `ayu caps` shows each module's own lists under the program's, and

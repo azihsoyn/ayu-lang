@@ -19,9 +19,14 @@
 //!   has lists of its own does a `Net` or `Fs` call look at its stack
 //!   ([`Owners::caller`]), so code that does not touch them pays nothing,
 //!   and the calls themselves only a walk over their frames.
-//! - **What keeps the frames honest.** The compiler does not expand one
-//!   owner's function in place inside another's ([`unit`]), and nothing in
-//!   the code it makes ends a frame early (no tail calls).
+//! - **What keeps the frames honest.** A lost frame would make a module's
+//!   call the program's. The compiler does not expand one owner's function
+//!   in place inside another's ([`unit`]), and nothing in the code it makes
+//!   ends a frame early (no `return_call`; should one come, never across
+//!   owners). The host compiles a module with owners without Cranelift's
+//!   inlining (`GREENT_INLINING`), whose inlined frames are not in a
+//!   backtrace, and refuses one whose name section does not name each owned
+//!   function exactly once ([`Owners::in_module`]).
 
 use crate::module::{Dependency, module_of};
 use crate::typeck::{TFunc, TProgram};
@@ -178,15 +183,42 @@ impl Owners {
         Ok(owners)
     }
 
-    /// The owners a module carries, if it carries them.
+    /// The owners a module carries, if it carries them. The host knows a
+    /// frame's function by the name in the module's name section, so each
+    /// owned function must be there under exactly one index: a module
+    /// whose names were stripped or changed is refused, not run with every
+    /// call taken for the program's.
     pub fn in_module(wasm: &[u8]) -> Result<Option<Owners>, String> {
-        match crate::peers::section_text(wasm, SECTION) {
-            Ok(None) => Ok(None),
-            Err(()) => Err("the module's ayu:owners section is not text".to_string()),
+        let owners = match crate::peers::section_text(wasm, SECTION) {
+            Ok(None) => return Ok(None),
+            Err(()) => return Err("the module's ayu:owners section is not text".to_string()),
             Ok(Some(text)) => Owners::decode(&text)
-                .map(Some)
-                .map_err(|e| format!("the module's ayu:owners section: {e}")),
+                .map_err(|e| format!("the module's ayu:owners section: {e}"))?,
+        };
+        let named = function_names(wasm)
+            .map_err(|e| format!("the module's name section does not read: {e}"))?;
+        let mut count: HashMap<&str, usize> = HashMap::new();
+        for n in &named {
+            *count.entry(n.as_str()).or_default() += 1;
         }
+        for name in owners.by_name.keys() {
+            match count.get(name.as_str()) {
+                Some(1) => {}
+                None => {
+                    return Err(format!(
+                        "the module's ayu:owners names {name:?}, and its name section does not \
+                         (were its names stripped?): the host could not tell whose its calls are"
+                    ));
+                }
+                Some(_) => {
+                    return Err(format!(
+                        "the module's name section gives {name:?} to more than one function: \
+                         the host could not tell whose its calls are"
+                    ));
+                }
+            }
+        }
+        Ok(Some(owners))
     }
 
     /// Whose code made a call whose stack holds the functions named
@@ -260,8 +292,107 @@ impl<T: Owned> Limits<T> {
     }
 }
 
+/// A module of a name section alone, naming functions `0..` `names`.
+#[cfg(test)]
+pub(crate) fn naming(names: &[&str]) -> Vec<u8> {
+    let mut map = wasm_encoder::NameMap::new();
+    for (k, n) in names.iter().enumerate() {
+        map.append(k as u32, n);
+    }
+    let mut section = wasm_encoder::NameSection::new();
+    section.functions(&map);
+    let mut m = wasm_encoder::Module::new();
+    m.section(&section);
+    m.finish()
+}
+
+/// The function names of `wasm`'s name section, one per entry.
+fn function_names(wasm: &[u8]) -> Result<Vec<String>, wasmparser::BinaryReaderError> {
+    let mut names = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let wasmparser::Payload::CustomSection(c) = payload?
+            && let wasmparser::KnownCustom::Name(reader) = c.as_known()
+        {
+            for sub in reader {
+                if let wasmparser::Name::Function(map) = sub? {
+                    for n in map {
+                        names.push(n?.name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    Ok(names)
+}
+
 #[cfg(test)]
 mod tests {
+    /// A module of the functions `names` (bodies empty) and owners `owners`.
+    fn module(names: &[&str], owners: Option<&str>) -> Vec<u8> {
+        use wasm_encoder::*;
+        let mut m = Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], []);
+        m.section(&types);
+        let mut funcs = FunctionSection::new();
+        let mut code = CodeSection::new();
+        let mut map = NameMap::new();
+        for (k, n) in names.iter().enumerate() {
+            funcs.function(0);
+            let mut f = Function::new([]);
+            f.instructions().end();
+            code.function(&f);
+            map.append(k as u32, n);
+        }
+        m.section(&funcs);
+        m.section(&code);
+        let mut section = NameSection::new();
+        section.functions(&map);
+        m.section(&section);
+        if let Some(o) = owners {
+            m.section(&CustomSection {
+                name: SECTION.into(),
+                data: o.as_bytes().into(),
+            });
+        }
+        m.finish()
+    }
+
+    #[test]
+    fn owners_need_each_owned_name_once_in_the_name_section() {
+        let ok = module(&["main", "alpha.get"], Some(". main\nm alpha.get\n"));
+        assert!(Owners::in_module(&ok).unwrap().is_some());
+        assert_eq!(Owners::in_module(&module(&["main"], None)).unwrap(), None);
+        let missing = module(&["main"], Some(". main\nm alpha.get\n"));
+        assert!(
+            Owners::in_module(&missing)
+                .unwrap_err()
+                .contains("stripped")
+        );
+        let twice = module(
+            &["main", "alpha.get", "alpha.get"],
+            Some(". main\nm alpha.get\n"),
+        );
+        assert!(
+            Owners::in_module(&twice)
+                .unwrap_err()
+                .contains("more than one")
+        );
+        // Names no one owns (std's, the prelude's, the compiler's helpers)
+        // may repeat, as copies of one function under its name do, and a
+        // frame of one is skipped like any no one's.
+        let copies = module(
+            &["main", "std.copy", "alpha.get", "std.copy"],
+            Some(". main\nm alpha.get\n"),
+        );
+        let owners = Owners::in_module(&copies).unwrap().unwrap();
+        assert_eq!(
+            owners.caller([Some("std.copy"), Some("alpha.get"), Some("main")]),
+            Some("m")
+        );
+        assert_eq!(owners.caller([Some("std.copy"), None, Some("main")]), None);
+    }
+
     use super::*;
 
     #[test]

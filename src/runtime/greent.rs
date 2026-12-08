@@ -331,7 +331,14 @@ pub(super) fn run(
     args: &[i64],
     options: RunOptions,
 ) -> Result<(Option<i64>, Host)> {
-    let greent = run_options()?;
+    let mut greent = run_options()?;
+    // Cranelift's inlining (`GREENT_INLINING`) drops an inlined function's
+    // frame from backtraces, and the host tells whose a call is by its
+    // frames (`crate::owners`): never with a module's own lists. Ahead of
+    // time (`precompile`) it is off already.
+    if crate::peers::section_text(wasm, crate::owners::SECTION) != Ok(None) {
+        greent.inlining = false;
+    }
     let program =
         crate::phase("wasm compile", || Program::new(&greent, wasm)).map_err(|e| anyhow!("{e}"))?;
     run_program(&program, wasm.to_vec(), name, args, options)

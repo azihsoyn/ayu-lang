@@ -4389,9 +4389,19 @@ n_plus_one = "allow"
       the host's). The modules' lists follow the
       program's in `ayu:net` (and `ayu:fs`), each after a line `module <path>`. Only
       when a module has lists of its own does the host read a call's stack, and only in
-      a `Net` or `Fs` call: code that does not make one pays nothing. The compiler does
-      not expand one owner's function in place inside another's, so each frame is one
-      owner's code.
+      a `Net` or `Fs` call: code that does not make one pays nothing.
+    - **What keeps the frames honest.** A frame the stack lost would make a module's
+      call the program's, so: the compiler does not expand one owner's function in
+      place inside another's; it emits no tail calls (`return_call`), and should it
+      ever, none from one owner's function to another's; the host compiles a module
+      with owners without the engine's own inlining (greent's `GREENT_INLINING` is
+      off for it, and ahead of time for an executable it is off anyway), since an
+      inlined function's frame is not in a backtrace; and it refuses to run a module
+      whose `ayu:owners` names a function its name section does not name exactly once
+      (its names stripped or changed), rather than take every call for the
+      program's. Every build keeps the name section, `--no-trace` and `--exe` too.
+      A task's first frame is what it runs, so a module's closure that a program's
+      task runs on a fresh fiber, or that the host calls back, still shows.
     - **Old modules.** A module built before modules had lists of their own carries the
       program's alone, and its host holds every call to them, as before. A runner from
       before them refuses a module that has them: its `ayu:net` has a `module` line it

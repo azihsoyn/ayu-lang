@@ -908,6 +908,7 @@ mod tests {
                 .unwrap_err()
                 .contains("which function is whose")
         );
+        let wasm = embed_all(crate::owners::naming(&["main"]), &limits);
         let wasm = embed_text(wasm, crate::owners::SECTION, ". main\n");
         let read = limits_in_module(&wasm).unwrap().unwrap();
         assert!(read.per_module().is_some());

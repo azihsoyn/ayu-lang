@@ -12,17 +12,17 @@ sections below say how they were measured.
 
 | | benchmark | ayu | rust | go | next to rust | next to go |
 | --- | --- | ---: | ---: | ---: | --- | --- |
-| **Faster** | `trees`: allocate and free | 81.2 ms | 238.2 ms | 127.3 ms | 2.9x faster | 1.6x faster |
-| **The same** | `pingpong`: unbuffered channels | 2.5 ms | | 2.7 ms | | the same |
-| | `pipeline`: a channel shared by 4 workers | 9.9 ms | | 9.4 ms | | the same |
-| **Within about 2x** | `collatz`: a loop | 165.5 ms | 93.3 ms | 144.2 ms | 1.8x slower | 1.1x slower |
-| | `fib`: calls | 98.5 ms | 56.5 ms | 85.0 ms | 1.7x slower | 1.2x slower |
-| | `parallel`: `fib` in 8 tasks | 28.1 ms | | 22.6 ms | | 1.2x slower |
-| | `sha256`: bit operations | 22.1 ms | 10.0 ms | | 2.2x slower | |
-| | `maps`: a map of numbers | 6.1 ms | 3.1 ms | 3.0 ms | 2.0x slower | 2.0x slower |
-| **About 3x** | `strings`: building and splitting text | 8.5 ms | 3.4 ms | 3.5 ms | 2.5x slower | 2.4x slower |
-| | `sieve`: an array changed in place | 12.3 ms | 4.3 ms | 3.6 ms | 2.9x slower | 3.4x slower |
-| | `arrays`: `push`, `map`, a loop | 11.1 ms | 3.2 ms | | 3.5x slower | |
+| **Faster** | `trees`: allocate and free | 88.0 ms | 241.6 ms | 127.3 ms | 2.7x faster | 1.4x faster |
+| **The same** | `pingpong`: unbuffered channels | 2.6 ms | | 3.0 ms | | the same |
+| | `pipeline`: a channel shared by 4 workers | 9.7 ms | | 9.0 ms | | the same |
+| **Within about 2x** | `collatz`: a loop | 167.1 ms | 96.0 ms | 144.2 ms | 1.7x slower | 1.2x slower |
+| | `fib`: calls | 92.8 ms | 56.9 ms | 85.0 ms | 1.6x slower | 1.1x slower |
+| | `parallel`: `fib` in 8 tasks | 26.2 ms | | 20.0 ms | | 1.3x slower |
+| | `sha256`: bit operations | 22.1 ms | 9.8 ms | | 2.3x slower | |
+| | `maps`: a map of numbers | 5.9 ms | 3.1 ms | 3.0 ms | 1.9x slower | 2.0x slower |
+| **Within about 3x** | `strings`: building and splitting text | 8.2 ms | 3.6 ms | 3.5 ms | 2.3x slower | 2.3x slower |
+| | `sieve`: an array changed in place | 9.3 ms | 4.4 ms | 3.6 ms | 2.1x slower | 2.6x slower |
+| | `arrays`: `push`, `map`, a loop | 8.6 ms | 3.1 ms | | 2.7x slower | |
 | | `words`: text and a map | 7.4 ms | 2.9 ms | 2.9 ms | 2.6x slower | 2.6x slower |
 | | `spawn`: start and join 10,000 tasks | 8.1 ms | | 2.7 ms | | 3.0x slower |
 | | `results`: `?` through small functions | 5.7 ms | 1.2 ms | 3.5 ms | 4.8x slower | 1.6x slower |
@@ -79,20 +79,20 @@ On an arm64 laptop (`--runs 15`):
 
 ```
 benchmark     compile   wasmtime    ayu run       rust  ayu next to rust
-fib            7.6 ms     3.8 ms    98.3 ms    56.5 ms  1.7x slower
-collatz        5.4 ms     0.7 ms   164.1 ms    95.5 ms  1.7x slower
-lists          5.0 ms     1.6 ms    74.0 ms     1.1 ms  67.3x slower
-arrays         5.0 ms     1.0 ms    11.0 ms     3.3 ms  3.4x slower
-sieve          4.9 ms     0.9 ms    12.2 ms     4.1 ms  2.9x slower
-trees          4.9 ms     0.7 ms    82.2 ms   241.4 ms  2.9x faster
-maps           8.2 ms     1.6 ms     6.0 ms     3.0 ms  2.0x slower
-strings        5.3 ms     1.5 ms     8.6 ms     3.4 ms  2.5x slower
-words          6.4 ms     2.4 ms     7.6 ms     2.9 ms  2.6x slower
-results        5.2 ms     1.8 ms     5.7 ms     1.2 ms  4.6x slower
-sha256         6.2 ms     2.0 ms    22.4 ms     9.9 ms  2.3x slower
+fib            7.6 ms     3.8 ms    92.8 ms    56.9 ms  1.6x slower
+collatz        5.6 ms     0.6 ms   167.1 ms    96.0 ms  1.7x slower
+lists          5.3 ms     1.6 ms    76.1 ms     1.2 ms  65.4x slower
+arrays         5.2 ms     1.2 ms     8.6 ms     3.1 ms  2.7x slower
+sieve          5.1 ms     0.9 ms     9.3 ms     4.4 ms  2.1x slower
+trees          5.1 ms     0.9 ms    88.0 ms   241.6 ms  2.7x faster
+maps          10.1 ms     1.8 ms     5.9 ms     3.1 ms  1.9x slower
+strings        5.2 ms     1.4 ms     8.2 ms     3.6 ms  2.3x slower
+words          6.4 ms     2.4 ms     7.4 ms     2.9 ms  2.5x slower
+results        5.3 ms     1.6 ms     5.5 ms     1.2 ms  4.5x slower
+sha256         6.1 ms     2.5 ms    22.1 ms     9.8 ms  2.3x slower
 ```
 
-These are with the Wasmtime that greent is built on (53.0.0-dev, greent-wasmtime at `86228f3`,
+These are with the Wasmtime that greent is built on (53.0.0-dev, greent-wasmtime at `e4a3ee9`,
 SPEC §8.4), which is the one `ayu` uses. A sequential program does not run on greent:
 its `main` is called in one instance, on one thread. Measured against Wasmtime 51 in
 turn (at greent's `c4d34d2`), the programs were within 4%, except `strings`, about 9%
@@ -218,22 +218,22 @@ python3 bench/concurrent/compare.py   # `ayu run` on greent and on OS threads, a
 ```
 
 On the same laptop (18 cores), the medians of 15 timings (three runs of each program,
-which times each workload five times itself), `ayu run` with greent-wasmtime at `86228f3` next to
+which times each workload five times itself), `ayu run` with greent-wasmtime at `e4a3ee9` next to
 Go 1.26:
 
 | workload | `ayu run` (greent) | go | ayu next to go |
 | --- | ---: | ---: | --- |
-| `pingpong` | 2.5 ms | 2.7 ms | the same |
-| `spawn` | 8.1 ms | 2.7 ms | 3.0x slower |
-| `pipeline` | 9.9 ms | 9.4 ms | the same |
-| `parallel` | 28.1 ms | 22.6 ms | 1.2x slower |
+| `pingpong` | 2.6 ms | 3.0 ms | the same |
+| `spawn` | 7.6 ms | 2.8 ms | 2.7x slower |
+| `pipeline` | 9.7 ms | 9.0 ms | the same |
+| `parallel` | 26.2 ms | 20.0 ms | 1.3x slower |
 
 - A channel is where Go is: a send writes nothing that other sends wait for unless a
   `select` is asleep, what `send` and `recv` give is taken apart without a cell (SPEC
   §9), and greent leaves a woken task to the worker that woke it for a moment.
 - `spawn` is the host's: a task is a guest thread, with an instance of the module of
   its own, where a goroutine is a few kilobytes of the program's own.
-- `parallel` is `fib` again (1.7x slower than Rust above, where Go is 1.5x).
+- `parallel` is `fib` again (1.6x slower than Rust above, where Go is 1.5x).
 
 What each step gave when it was made is under [History](#history-of-the-task-workloads).
 

@@ -6461,7 +6461,7 @@ struct Customer derives FromJson, ToJson {
 }
 
 pub fn main() with Stdio {
-  let read: Result[List[Customer], csv.Error] = csv.read("name,seats,note\r\nAda,36,\r\n\"Lovelace, Inc.\",2,vip\r\n")
+  let read: Result[Array[Customer], csv.Error] = csv.read("name,seats,note\r\nAda,36,\r\n\"Lovelace, Inc.\",2,vip\r\n")
   match read {
     Ok(customers) => {
       for c in customers {
@@ -6470,13 +6470,13 @@ pub fn main() with Stdio {
     }
     Err(e) => print("${e}")
   }
-  let wrong: Result[List[Customer], csv.Error] = csv.read("name,seats,note\nAda,many,\n")
+  let wrong: Result[Array[Customer], csv.Error] = csv.read("name,seats,note\nAda,many,\n")
   match wrong {
     Ok(_) => print("read")
     Err(e) => print("${e}")
   }
   let typed = Customer { name: "=HYPERLINK(\"http://evil.example\")", seats: -5, note: None }
-  print(csv.write([typed].to_list()).unwrap_or("").split("\r\n").join(" | "))
+  print(csv.write([typed]).unwrap_or("").split("\r\n").join(" | "))
 }
 ```
 
@@ -6487,7 +6487,7 @@ line 2, field 2: seats: expected an Int, found a String
 name,seats,note | "'=HYPERLINK(""http://evil.example"")",-5, | 
 ```
 
-- **Rows are read as a type.** `csv.read(text)` gives a `List[T]` for a struct that
+- **Rows are read as a type.** `csv.read(text)` gives an `Array[T]` for a struct that
   `derives FromJson`: the first row names the fields, in any order, and each row after
   it is a `T`. A field's text is a number or a Bool where the type takes one. An empty
   field is `None` where the type takes an `Option`, and the empty text where it takes
@@ -7239,7 +7239,7 @@ pub fn main() with Net, Spawn, Stdio {
 
     // A page of the export, or its end. (With `with Db`, a page is a query.)
     fn page(i: Int) -> http.Piece[Int] =
-      if i >= 1000 { http.End } else { http.More(csv.record(["${i}", "a customer"].to_list()).to_bytes(), i + 1) }
+      if i >= 1000 { http.End } else { http.More(csv.record(["${i}", "a customer"]).to_bytes(), i + 1) }
 
     fn export(req: http.Request, body: http.Incoming) -> http.Response with Net {
       let out = body.reply()

@@ -15225,7 +15225,7 @@ struct Filter derives FromJson {
 fn piece(i: Int) -> Bytes {
   var out = Bytes.new()
   for k in 0..10 {
-    out = out.concat(csv.record(["${i * 10 + k}", "customer, ${i}"].to_list()).to_bytes())
+    out = out.concat(csv.record(["${i * 10 + k}", "customer, ${i}"]).to_bytes())
   }
   out
 }

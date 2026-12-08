@@ -3,7 +3,7 @@
 //
 //   import "std/csv"
 //
-//   let people: List[Person] = csv.read(text)?     // by the names of the first row
+//   let people: Array[Person] = csv.read(text)?     // by the names of the first row
 //   let rows = csv.parse(text)?                    // or every row, as texts
 //   csv.write(people)?                             // a header and a row for each
 //   csv.fold_file(path, 0, fn(n: Int, p: Person) -> Step[Int] { Continue(n + 1) })?
@@ -61,7 +61,7 @@ pub opaque struct Reader {
   width: Int
   // The row so far: its fields, the last first, how many they are, and the
   // field being read.
-  fields: List[String]
+  fields: Array[String]
   count: Int
   field: Bytes
   // Where in a field the reader is: `at_start`, `plain`, `quoted`,
@@ -81,7 +81,7 @@ fn after_quote() -> Int = 3
 fn after_cr() -> Int = 4
 
 // A reader of fields with commas between, each of 1 MiB at most.
-pub fn reader() -> Reader = Reader { separator: 44, max_field: 1048576, started: false, held: Bytes.new(), now: 1, line: 1, width: 0, fields: Nil, count: 0, field: Bytes.new(), mode: 0 }
+pub fn reader() -> Reader = Reader { separator: 44, max_field: 1048576, started: false, held: Bytes.new(), now: 1, line: 1, width: 0, fields: [], count: 0, field: Bytes.new(), mode: 0 }
 
 impl Reader {
   // With another separator: `";"`, or `"\t"`. It is one ASCII character
@@ -98,24 +98,24 @@ impl Reader {
 
   // The reader after `chunk`, and the rows that ended in it. A piece may
   // end anywhere: in a field, between a quote and its pair, in a character.
-  pub fn feed(self, chunk: Bytes) -> Result[(Reader, List[List[String]]), Error] {
+  pub fn feed(self, chunk: Bytes) -> Result[(Reader, Array[Array[String]]), Error] {
     let (next, rows) = advance(self, chunk, false)?
     Ok((next, unlined(rows)))
   }
 
   // The last row, if the text did not end with a line end. A quote that is
   // still open is an error.
-  pub fn finish(self) -> Result[List[List[String]], Error] {
+  pub fn finish(self) -> Result[Array[Array[String]], Error] {
     let (_, rows) = advance(self, Bytes.new(), true)?
     Ok(unlined(rows))
   }
 }
 
-fn unlined(rows: List[(Int, List[String])]) -> List[List[String]] = rows.map(fn(row: (Int, List[String])) -> List[String] { row.1 })
+fn unlined(rows: Array[(Int, Array[String])]) -> Array[Array[String]] = rows.map(fn(row: (Int, Array[String])) -> Array[String] { row.1 })
 
 // `r` after `chunk`, with the rows that ended, each with the line it
 // began on; `last` says nothing follows.
-fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[(Int, List[String])]), Error] {
+fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, Array[(Int, Array[String])]), Error] {
   var data = chunk
   var started = r.started
   var held = r.held
@@ -128,7 +128,7 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[(Int, Li
     let mark = n >= 3 && data.at(0) == 239 && data.at(1) == 187 && data.at(2) == 191
     let may_be = n < 3 && (n == 0 || data.at(0) == 239) && (n < 2 || data.at(1) == 187)
     if may_be && !last {
-      return Ok((Reader { separator: r.separator, max_field: r.max_field, started: false, held: data, now: r.now, line: r.line, width: r.width, fields: r.fields, count: r.count, field: r.field, mode: r.mode }, Nil))
+      return Ok((Reader { separator: r.separator, max_field: r.max_field, started: false, held: data, now: r.now, line: r.line, width: r.width, fields: r.fields, count: r.count, field: r.field, mode: r.mode }, []))
     }
     if mark {
       data = data.subbytes(3, n)
@@ -142,7 +142,7 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[(Int, Li
   var count = r.count
   var field = r.field
   var mode = r.mode
-  var rows: List[(Int, List[String])] = Nil
+  var rows: Array[(Int, Array[String])] = []
   let n = data.len()
   var i = 0
   // One more turn after the last byte, if nothing follows: the end of the
@@ -204,7 +204,7 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[(Int, Li
     } else if does == 1 || does == 2 {
       if mode != after_cr() || does == 1 {
         match field.decode_utf8() {
-          Some(text) => fields = Cons(text, fields)
+          Some(text) => fields = fields.push(text)
           None => return Err(Error { line: line, field: count + 1, message: "a field is not UTF-8: text in another encoding is converted before it is read" })
         }
         field = Bytes.new()
@@ -216,8 +216,8 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[(Int, Li
         } else if count != width {
           return Err(Error { line: line, field: 0, message: "the row's fields are ${count}, and the first row's are ${width}" })
         }
-        rows = Cons((line, fields.reverse()), rows)
-        fields = Nil
+        rows = rows.push((line, fields))
+        fields = []
         count = 0
         if !end {
           now = now + 1
@@ -229,15 +229,15 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, List[(Int, Li
       }
     }
   }
-  Ok((Reader { separator: r.separator, max_field: r.max_field, started: started, held: held, now: now, line: line, width: width, fields: fields, count: count, field: field, mode: mode }, rows.reverse()))
+  Ok((Reader { separator: r.separator, max_field: r.max_field, started: started, held: held, now: now, line: line, width: width, fields: fields, count: count, field: field, mode: mode }, rows))
 }
 
 // Every row of `text`, the first one too, as its fields.
-pub fn parse(text: String) -> Result[List[List[String]], Error] = reader().finish_with(text.to_bytes())
+pub fn parse(text: String) -> Result[Array[Array[String]], Error] = reader().finish_with(text.to_bytes())
 
 impl Reader {
   // The rows of `data`, which is all there is.
-  pub fn finish_with(self, data: Bytes) -> Result[List[List[String]], Error] {
+  pub fn finish_with(self, data: Bytes) -> Result[Array[Array[String]], Error] {
     let (_, rows) = advance(self, data, true)?
     Ok(unlined(rows))
   }
@@ -247,26 +247,26 @@ impl Reader {
 // first row gives its fields (`derives FromJson`): a field's text is a
 // number if the type takes one, and an empty field is `None` where the type
 // takes an `Option` (and the empty text where it takes text).
-pub fn read[T: json.FromJson](text: String) -> Result[List[T], Error] {
+pub fn read[T: json.FromJson](text: String) -> Result[Array[T], Error] {
   let (_, rows) = advance(reader(), text.to_bytes(), true)?
   match rows {
-    Nil => Err(Error { line: 1, field: 0, message: "there is no first row to name the fields" })
-    Cons(first, rest) => {
+    [] => Err(Error { line: 1, field: 0, message: "there is no first row to name the fields" })
+    [first, ..rest] => {
       let names = first.1
       header(names)?
       let may_be_none = optional(json.shape_of(fn(x: T) -> () {}))
-      var out: List[T] = Nil
+      var out: Array[T] = []
       for row in rest {
-        out = Cons(row_with(names, row.1, may_be_none, row.0)?, out)
+        out = out.push(row_with(names, row.1, may_be_none, row.0)?)
       }
-      Ok(out.reverse())
+      Ok(out)
     }
   }
 }
 
 // `names` as a first row: it is an error if a name is there twice, since
 // one of the two fields would not be read.
-pub fn header(names: List[String]) -> Result[(), Error] {
+pub fn header(names: Array[String]) -> Result[(), Error] {
   var seen: Map[String, Bool] = Map.new()
   var at = 1
   for name in names {
@@ -281,33 +281,33 @@ pub fn header(names: List[String]) -> Result[(), Error] {
 
 // A row as a `T`, by the names of the first row. `line` is where the row is,
 // for an error.
-pub fn row_as[T: json.FromJson](names: List[String], row: List[String], *, line: Int) -> Result[T, Error] =
+pub fn row_as[T: json.FromJson](names: Array[String], row: Array[String], *, line: Int) -> Result[T, Error] =
   row_with(names, row, optional(json.shape_of(fn(x: T) -> () {})), line)
 
 // The names of the fields of a type that may be `None`.
-fn optional(shape: json.Shape) -> List[String] = match shape {
-  json.Fields(fields) => fields().to_list().filter(fn(f: (String, json.Shape)) -> Bool {
+fn optional(shape: json.Shape) -> Array[String] = match shape {
+  json.Fields(fields) => fields().filter(fn(f: (String, json.Shape)) -> Bool {
     match f.1 {
       json.Maybe(_) => true
       _ => false
     }
   }).map(fn(f: (String, json.Shape)) -> String { f.0 })
-  _ => Nil
+  _ => []
 }
 
-fn row_with[T: json.FromJson](names: List[String], row: List[String], may_be_none: List[String], line: Int) -> Result[T, Error] {
+fn row_with[T: json.FromJson](names: Array[String], row: Array[String], may_be_none: Array[String], line: Int) -> Result[T, Error] {
   // An empty field of an `Option` is not given: it is then `None`.
   let given = names.zip(row).filter(fn(pair: (String, String)) -> Bool { pair.1 != "" || !may_be_none.contains(pair.0) })
   // Most rows are read at once: each text as the number or the Bool it
   // writes, or as the text it is. That is the first thing `json.from_texts`
   // tries; the row it does not read (digits in a field of text, say) is
   // given to it, for the other forms and for the error.
-  let at_once: Result[T, json.Error] = T.from_json(json.Object(given.to_array().map(fn(pair: (String, String)) -> (String, json.Value) { (pair.0, scalar(pair.1)) })))
+  let at_once: Result[T, json.Error] = T.from_json(json.Object(given.map(fn(pair: (String, String)) -> (String, json.Value) { (pair.0, scalar(pair.1)) })))
   match at_once {
     Ok(x) => return Ok(x)
     Err(_) => {}
   }
-  let read: Result[T, json.Error] = json.from_texts(given.to_array().map(fn(pair: (String, String)) -> (String, Array[String]) { (pair.0, [pair.1]) }))
+  let read: Result[T, json.Error] = json.from_texts(given.map(fn(pair: (String, String)) -> (String, Array[String]) { (pair.0, [pair.1]) }))
   match read {
     Ok(x) => Ok(x)
     // (What was found is the row's, and is not said.)
@@ -324,7 +324,7 @@ fn scalar(text: String) -> json.Value = match json.parse(text) {
 }
 
 // Which field of the row a path names, from 1; 0 if none.
-fn place(names: List[String], path: String) -> Int {
+fn place(names: Array[String], path: String) -> Int {
   var at = 1
   for name in names {
     if path == name || path.starts_with(name + ".") || path.starts_with(name + "[") {
@@ -346,7 +346,7 @@ struct Folding[S] {
   stopped: Bool
 }
 
-fn step_rows[S, e](at: Folding[S], rows: List[(Int, List[String])], f: fn(S, Int, List[String]) -> Result[Step[S], Error] with e) -> Folding[S] with e {
+fn step_rows[S, e](at: Folding[S], rows: Array[(Int, Array[String])], f: fn(S, Int, Array[String]) -> Result[Step[S], Error] with e) -> Folding[S] with e {
   var state = at.state
   for row in rows {
     match f(state, row.0, row.1) {
@@ -360,7 +360,7 @@ fn step_rows[S, e](at: Folding[S], rows: List[(Int, List[String])], f: fn(S, Int
 
 // Folds `f` over the rows of the file at `path`, each with its line, a
 // chunk of the file at a time.
-fn fold_lined[S, e](reader: Reader, path: String, init: S, f: fn(S, Int, List[String]) -> Result[Step[S], Error] with e) -> Result[S, Error] with Fs, e {
+fn fold_lined[S, e](reader: Reader, path: String, init: S, f: fn(S, Int, Array[String]) -> Result[Step[S], Error] with e) -> Result[S, Error] with Fs, e {
   let folded = fold_chunks(path, Folding { reader: reader, state: init, failed: None, stopped: false }, fn(at: Folding[S], chunk: Bytes) -> Step[Folding[S]] with e {
     match advance(at.reader, chunk, false) {
       Err(why) => Stop(Folding { reader: at.reader, state: at.state, failed: Some(why), stopped: true })
@@ -396,8 +396,8 @@ impl Reader {
   // `Continue(state)` or `Stop(state)`. The file is read a chunk at a time
   // (`fold_chunks`, SPEC §6.1), so what is held is a chunk and the row being
   // read, whatever the file's size.
-  pub fn fold_file_rows[S, e](self, path: String, init: S, f: fn(S, List[String]) -> Step[S] with e) -> Result[S, Error] with Fs, e =
-    fold_lined(self, path, init, fn(state: S, line: Int, row: List[String]) -> Result[Step[S], Error] with e { Ok(f(state, row)) })
+  pub fn fold_file_rows[S, e](self, path: String, init: S, f: fn(S, Array[String]) -> Step[S] with e) -> Result[S, Error] with Fs, e =
+    fold_lined(self, path, init, fn(state: S, line: Int, row: Array[String]) -> Result[Step[S], Error] with e { Ok(f(state, row)) })
 
   // As `fold_file_rows`, over the rows after the first, each read as a `T`
   // by the names the first row gives (as `csv.read`). A row that is not a
@@ -405,8 +405,8 @@ impl Reader {
   // is done.
   pub fn fold_file[T: json.FromJson, S, e](self, path: String, init: S, f: fn(S, T) -> Step[S] with e) -> Result[S, Error] with Fs, e {
     let may_be_none = optional(json.shape_of(fn(x: T) -> () {}))
-    let none: Option[List[String]] = None
-    let (names, state) = fold_lined(self, path, (none, init), fn(at: (Option[List[String]], S), line: Int, row: List[String]) -> Result[Step[(Option[List[String]], S)], Error] with e {
+    let none: Option[Array[String]] = None
+    let (names, state) = fold_lined(self, path, (none, init), fn(at: (Option[Array[String]], S), line: Int, row: Array[String]) -> Result[Step[(Option[Array[String]], S)], Error] with e {
       match at.0 {
         None => {
           header(row)?
@@ -432,7 +432,7 @@ impl Reader {
 pub fn fold_file[T: json.FromJson, S, e](path: String, init: S, f: fn(S, T) -> Step[S] with e) -> Result[S, Error] with Fs, e = reader().fold_file(path, init, f)
 
 // `csv.reader().fold_file_rows(path, init, f)`.
-pub fn fold_file_rows[S, e](path: String, init: S, f: fn(S, List[String]) -> Step[S] with e) -> Result[S, Error] with Fs, e = reader().fold_file_rows(path, init, f)
+pub fn fold_file_rows[S, e](path: String, init: S, f: fn(S, Array[String]) -> Step[S] with e) -> Result[S, Error] with Fs, e = reader().fold_file_rows(path, init, f)
 
 // --------------------------------------------------------------- writing
 
@@ -440,28 +440,28 @@ pub fn fold_file_rows[S, e](path: String, init: S, f: fn(S, List[String]) -> Ste
 // comma, a quote, a line end, or a space at either end. Text that a
 // spreadsheet would run as a formula (it begins with `=`, `+`, `-`, `@`, a
 // tab or a CR) has a `'` put before it.
-pub fn record(fields: List[String]) -> String = fields.map(fn(f: String) -> String { cell(f, true) }).join(",") + "\r\n"
+pub fn record(fields: Array[String]) -> String = fields.map(fn(f: String) -> String { cell(f, true) }).join(",") + "\r\n"
 
 // As `record`, with every field as it is: for text that is meant to be a
 // formula, and for one that is known to be a number.
-pub fn record_as_is(fields: List[String]) -> String = fields.map(fn(f: String) -> String { cell(f, false) }).join(",") + "\r\n"
+pub fn record_as_is(fields: Array[String]) -> String = fields.map(fn(f: String) -> String { cell(f, false) }).join(",") + "\r\n"
 
 // A header and a row for each of `rows`, by the fields of `T` (`derives
 // ToJson`): text is written as `record` writes it, a number and a Bool as
 // they are, and `None` as nothing. No rows are no text: the names are not
 // known. A field that is a list or a struct is an error.
-pub fn write[T: json.ToJson](rows: List[T]) -> Result[String, Error] {
-  var out: List[String] = Nil
+pub fn write[T: json.ToJson](rows: Array[T]) -> Result[String, Error] {
+  var out: Array[String] = []
   var line = 2
   for row in rows {
     let fields = match row.to_json() {
-      json.Object(fields) => fields.to_list()
+      json.Object(fields) => fields
       _ => return Err(Error { line: line, field: 0, message: "a row is written from a struct, by its fields" })
     }
     if line == 2 {
-      out = Cons(record(fields.map(fn(f: (String, json.Value)) -> String { f.0 })), out)
+      out = out.push(record(fields.map(fn(f: (String, json.Value)) -> String { f.0 })))
     }
-    var cells: List[String] = Nil
+    var cells: Array[String] = []
     for f in fields {
       let text = match f.1 {
         json.Null => ""
@@ -471,12 +471,12 @@ pub fn write[T: json.ToJson](rows: List[T]) -> Result[String, Error] {
         json.String(s) => cell(s, true)
         _ => return Err(Error { line: line, field: cells.len() + 1, message: "${f.0}: a list or a struct has no one field to be written in" })
       }
-      cells = Cons(text, cells)
+      cells = cells.push(text)
     }
-    out = Cons(cells.reverse().join(",") + "\r\n", out)
+    out = out.push(cells.join(",") + "\r\n")
     line = line + 1
   }
-  Ok(out.reverse().join(""))
+  Ok(out.join(""))
 }
 
 // The byte order mark a spreadsheet looks for to read a file as UTF-8:

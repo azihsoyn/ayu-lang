@@ -1587,7 +1587,9 @@ Rules:
     - **Capabilities**: all of them need `Fs`. A fold is one call in `ayu caps`.
     - **Record and replay** (§12.8): each piece read is kept beside the recording by its
       content, up to `[record] max_blob` (§12.5) of each file; a write is kept by its hash.
-    - See §16, "Data in pieces", for what is still to come: HTTP bodies, and handles.
+    - The HTTP client reads and sends bodies the same way (§13.6, "Bodies in pieces").
+      See §16, "Data in pieces", for what is still to come: the server's bodies, and
+      handles.
   - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
     `env_var(name) -> Option[String]`, and `env_vars() -> List[(String, String)]`: every
     variable, sorted by name (one that is not UTF-8 text is left out).
@@ -1597,7 +1599,9 @@ Rules:
     `random_float()`.
   - `Net`: TCP (`listen` on localhost, `listen_on` on any address, `accept`, `is_open`,
     `read`, `write`, `read_bytes`, `write_bytes`), and calling other servers over HTTP
-    (`std/http`'s client, §13.6, on the builtins `http_send` and `http_take`).
+    (`std/http`'s client, §13.6, on the builtins `http_send` and `http_take`, and
+    for bodies in pieces `http_range` and the prelude's `http_open`, `http_chunk`,
+    `http_close`, `http_begin`, `http_write` and `http_finish`).
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
   - `Ffi`: calling `extern` functions (§10.1).
@@ -1713,7 +1717,8 @@ accept arg_count assert assert_eq cancelled chan close db_begin db_close db_comm
 db_open db_query db_rollback db_take dom_attr dom_close dom_commit dom_on dom_open
 dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file_exists
 fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
-fs_take_bytes fs_write hash_seed http_send http_take is_open listen listen_on log_write
+fs_take_bytes fs_write hash_seed http_begin http_chunk http_close http_finish http_open
+http_range http_send http_take http_write is_open listen listen_on log_write
 monotonic_ns now_ms port print random_bits read read_bytes set_deadline sleep_ms
 trace_enable trace_flags trace_ratio trace_sample write write_bytes
 ```
@@ -4283,7 +4288,8 @@ n_plus_one = "allow"
     The HTTP client has no proxy setting, so there is no other way out to check. Plugins
     (§10.7) keep their own grants. *(later)* The rest of §16, "Where the network goes".
 - `[record]` sets what `ayu run --record` keeps (§12.8). `max_blob` is how many bytes of
-  each file read in pieces (§6.1) a recording keeps beside it; past them a piece is kept
+  each file read in pieces (§6.1), and of each HTTP body (§13.6, "Bodies in pieces"), a
+  recording keeps beside it; past them a piece is kept
   by its hash and length only, and a replay that reaches it asks for the bytes. A size in
   bytes, or a string with `B`, `KiB`, `MiB` or `GiB`; `0` keeps only hashes, and
   `"none"` keeps everything. Without it, 16 MiB. A mistake fails `ayu run --record`, with
@@ -4716,6 +4722,17 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
   that one. `fs.stat` (`file_size`, and the start of a fold) is recorded as other
   answers are, the version with it, so a replay holds the pieces to the recorded
   version without reading the file.
+- **HTTP bodies read in pieces** (§13.6, "Bodies in pieces") are kept the same way: each
+  piece of a fold (`http.chunk`) and the answer of `get_range` (`http.range`) is a blob,
+  and `max_blob` counts each body (a fold's, named by its request and handle; a range,
+  by what it asked). The call that opens a fold (`http.open`) is recorded as
+  `http.send` is, with the response's head as its answer, and its pieces are named by
+  the request, so a replay that misses one says which body it was:
+  `the replay stopped: http.chunk("GET http://data.internal/export.csv", 3) in task 0
+  (http.chunk#2) read 65536 bytes, sha256 3f2a…, which the recording keeps only by its
+  hash ...`. A body sent as an unfold (`http.write`) is recorded by the hash and length
+  of each chunk, as `fs.append` is, and the response it gets (`http.finish`) as
+  `http.send`'s. A replay connects to nothing.
 - **What a run writes in pieces** (`write_chunks`) is recorded as hashes and lengths
   (`fs.append(1)` wrote `sha256 9b1c… (6 bytes)`), not as the bytes: a replay compares
   what the program writes against them, and a write of other bytes is a divergence, as
@@ -7266,6 +7283,9 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   | `.client_cert(cert, key)` | for `https://` only: the client's certificate (PEM, its chain) and its private key (PEM, a `Secret[String]`), shown to a server that asks for one (mutual TLS); an empty or unreadable one makes each `https://` call `Invalid` |
   | `.get(url)` | `.send(http.request("GET", url))` |
   | `.send(req)` | sends the request; the response, whatever its status |
+  | `.send_fold(req, init, f, limit: n)`, `.get_fold(url, init, f, limit: n)` | the same, folding `f` over the response's body as it comes: the response without its body, and the last state (below, "Bodies in pieces") |
+  | `.send_unfold(req, init, next)` | sends the request with the body `next` gives, a chunk at a time (below) |
+  | `.get_range(url, from: a, len: n)` | GET the `n` bytes from `a` of the body, with `Range` (below) |
 
   `Client` is opaque: a program sets one up through these methods, whose contracts say
   what a setting may be. The settings that differ in type (`secret_header`'s name and
@@ -7355,7 +7375,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   | a header's value that is not UTF-8 | refused (a `String` is UTF-8) |
 
 - **Limits.** Every call has a timeout, the client's or 30 seconds, and is bounded in
-  what it reads: 64 KiB of head, `max_body` of body (10 MiB). Each call opens a
+  what it reads: 64 KiB of head, `max_body` of body (10 MiB), or a fold's `limit` in
+  its place. Each call opens a
   connection and closes it after the response (`Connection: close`); a pool of
   connections kept alive for each host is *(later)*.
 - **Deadlines and cancellation** (§8.2). A call in a task stops when its task is
@@ -7407,7 +7428,8 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   again at every redirect, so a name that resolves to an inner address (DNS rebinding)
   is refused too. Not checked: the port, the path, and which public host it is; the
   hosts a program calls are listed in `[net]` (§12.5).
-- **Record and replay** (§12.8). A call is one recorded call, `http.send`, asked the
+- **Record and replay** (§12.8). A call is one recorded call, `http.send` (a body in
+  pieces is recorded piece by piece, below), asked the
   method, the URL, the headers (sensitive values as `***`), the settings, and the body
   as what it wrote; its answer is the whole response, or the error. A replay connects
   to nothing and gives the recorded answer, and a call that asks something else is a
@@ -7493,11 +7515,117 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
 - **Built on two builtins** (§6.2): `http_send(request)`, which sends a request encoded
   as `Bytes` and leaves the response or the error with the host, and `http_take(n)`,
   which takes it. Only `std/http` calls them. The client is written in the host, in
-  Rust: a small, strict HTTP/1.1 client of its own, with rustls for TLS.
+  Rust: a small, strict HTTP/1.1 client of its own, with rustls for TLS. Bodies in
+  pieces have builtins of their own (below).
+- **Bodies in pieces.** A body of hundreds of megabytes is never held whole: the client
+  folds over a response's body as it comes, and sends a request's body as an unfold, in
+  the shapes files have (§6.1, "Files in pieces"); `get_range` reads a part of one.
+
+  ```ayu
+  import "std/http"
+
+  fn newlines(piece: Bytes) -> Int = piece.fold(0, fn(n: Int, b: Int) -> Int { if b == 10 { n + 1 } else { n } })
+
+  // The rows of an export of any size, counted without holding it.
+  fn rows(url: String) -> Result[Int, String] with Net {
+    let api = http.client().timeout_ms(600000)
+    match api.get_fold(url, 0, fn(n: Int, piece: Bytes) -> Step[Int] { Continue(n + newlines(piece)) }, limit: 10737418240) {
+      Ok((res, n)) => if res.status == 200 { Ok(n) } else { Err("the export answered ${res.status}") }
+      Err(e) => Err("the export could not be read: ${e}")
+    }
+  }
+
+  // Rows sent as they are made, never all of them at once.
+  fn upload(url: String, count: Int) -> Result[Int, String] with Net {
+    let req = http.request("PUT", url).with_header("Content-Type", "text/csv")
+    let sent = http.client().send_unfold(req, 0, fn(i: Int) -> Option[(Bytes, Int)] {
+      if i < count { Some(("${i},row\n".to_bytes(), i + 1)) } else { None }
+    })
+    match sent {
+      Ok(res) => Ok(res.status)
+      Err(e) => Err("the import could not be sent: ${e}")
+    }
+  }
+
+  // The last 22 bytes of a ZIP file, which say where its directory is.
+  fn zip_end(url: String, size: Int) -> Result[Bytes, String] with Net {
+    if size < 22 {
+      return Err("not a ZIP file")
+    }
+    match http.client().get_range(url, from: size - 22, len: 22) {
+      Ok(res) => if res.status == 206 || res.status == 200 { Ok(res.body) } else { Err("answered ${res.status}") }
+      Err(e) => Err("${e}")
+    }
+  }
+  ```
+
+  - **A fold.** `send_fold(req, init, f, limit: n)`, and `get_fold(url, init, f, limit:
+    n)` for a GET, with `f: fn(S, Bytes) -> Step[S]` as for `fold_chunks`: the request is
+    sent as `send` sends it, redirects followed as the client says (within
+    `max_redirects`; only the last response is folded, and the ones before it are
+    dropped unread), and `f` is called with each piece of the last response's body, in
+    order, 64 KiB each but the last, until its end or a `Stop`. A piece may end
+    anywhere: inside a chunk of a chunked body, a UTF-8 character or a row. The answer
+    is `Ok((res, state))`, `res` the status and the headers with an empty `body`.
+  - **Only a success is folded.** A status other than 2xx gives the response with its
+    body read whole, as `send` reads it (within `max_body`, `TooLarge` past it), and
+    `init` untouched: `f` is never called. So a `(res, state)` whose `res.status` is
+    not 2xx folded nothing, by construction, and an error page (a 404's, a 503's) never
+    reaches a fold that expects the data, as `curl -f` fails rather than write one
+    into the output. A status is still not an error: the program reads `res.status`,
+    and the error's body in `res.body`.
+  - **The limit.** `limit` is the most bytes of body folded, in place of `max_body`: a
+    larger one is `TooLarge`, before anything of it is read when its `Content-Length`
+    says so, and at the piece that passes it otherwise (`f` has then seen the pieces
+    before it). It is more than 0 (`requires limit > 0`): 0 would be neither "no
+    limit" (as a timeout of 0 is for a server, above) nor "no bytes", so it cannot be
+    written, and there is no form without a limit; a program that takes anything
+    writes a large number. The client's timeout covers the whole call, the fold
+    included, so a client that reads large bodies says a longer one.
+  - **An unfold.** `send_unfold(req, init, next)`, with `next: fn(S) -> Option[(Bytes,
+    S)]` as for `write_chunks`: the request's head is sent with `Transfer-Encoding:
+    chunked` in place of a length, then each chunk `next` gives (an empty one is
+    skipped: it would end the body), then the end, and the response is read as
+    `send` reads it. The request's own body is not sent. A redirect is the response,
+    whatever `max_redirects` says: the body cannot be sent again. A server that stops
+    reading (it answered early, a 413) makes the next chunk `Io`.
+  - **A range.** `get_range(url, from: a, len: n)` (`a >= 0 && n > 0`, and `n` at most
+    `max_body`) sends `Range: bytes=a-(a+n-1)`. A `206` must say in its
+    `Content-Range` that it starts at `a` and ends no later than `a+n-1` (it may end
+    early, at the resource's end), or the call is `Protocol`; its body is those bytes. A
+    server without ranges answers `200` with the whole body: it is read up to the
+    range's end and no further, the `n` bytes from `a` are cut out of it, and the
+    body is shorter, or empty, when the resource is. Those bytes read count against
+    `max_body`: a range that ends past it is `TooLarge`, before anything is read. Any
+    other status is the response as `send` gives it (a `416` for a range past the
+    end). A request that has its own `Range` is `Invalid`. Two calls see one version
+    of the resource only if it does not change between them: *(later)* `If-Range`
+    with its `ETag` (§16).
+  - **The connection is held between calls**: the one place where the host keeps
+    something open while the program runs. A file is opened again for each piece
+    (§6.1), but a response cannot be asked for again from where it was, so the loop's
+    calls (`http_open`, then `http_chunk` for each piece, or `http_begin`, then
+    `http_write` for each chunk and `http_finish`) share one connection, by a handle
+    the host keeps for the task that opened it. It is closed at the body's end, on an
+    error, a cancellation or a deadline (checked before each piece and in every wait,
+    `Cancelled`), by `http_close` after a `Stop`, and by the host when the task ends,
+    a trap in `f` or `next` included. The loop is the prelude's, in Ayu, so the host
+    never calls into the program; those six builtins are the prelude's alone (`'http_open'
+    is the prelude's: the host holds the connection between calls; call a client's
+    send_fold, get_fold or send_unfold (std/http)`). `get_range` is one call,
+    `http_range`, as `http_send` is.
+  - **The same rules as every call**: `[net]` (§12.5) is checked before connecting,
+    `public_only` on each address, a call under `ayu test` is `Unsupported`, each read
+    and write runs on greent's blocking pool (§8.4), or on the task's own thread under
+    `AYU_RUNTIME=threads`, and a traced call is a `CLIENT` span.
+  - **Record and replay** (§12.8): each piece read, and the answer of a range, is kept
+    beside the recording by its content, up to `[record] max_blob` (§12.5) of each
+    body; each chunk sent is kept by its hash, and a replay that sends other bytes
+    diverges.
 - *(later)*: TLS for a server (until then, behind a proxy or the mesh's sidecar); the
   machine's own trust store, as a setting that names it; a pool of connections kept
-  alive for each host, which would also save TLS handshakes; a body streamed as it
-  comes, and a request's body sent in pieces; a proxy (`HTTP_PROXY` is not read);
+  alive for each host, which would also save TLS handshakes; a proxy (`HTTP_PROXY` is
+  not read);
   `Expect: 100-continue`; compressed bodies; cookies; changing an `http.send` answer in a
   counterfactual replay (§12.8); calling an `Endpoint` with its types; and retries, only
   for what is marked idempotent (§16, "Cloud native, 2"). The page calls its own server
@@ -7587,7 +7715,8 @@ shows what makes the language different. The features are then deepened afterwar
 2. **Capabilities.** `with` clauses, checking them at call sites, import modules named after
    capabilities, and `ayu caps` (done). Capabilities in function types (done). What `Fs`,
    `Env`, `Clock` and `Random` offer, recorded for replay (done). Files read and written
-   in pieces, their pieces kept beside a recording (done, §6.1). Capability
+   in pieces, their pieces kept beside a recording (done, §6.1); the HTTP client's bodies
+   too (done, §13.6), the server's later (§16). Capability
    polymorphism, capability variables `[e]` (done, §5). Later: `restrict` (§6.1), and
    capability variables inside other types.
 3. **Contracts and holes.**
@@ -7714,21 +7843,27 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   used once (a bound).
 - **Typestate**, with phantom type parameters and linear types (`Conn[Open]`,
   `Conn[Closed]`): no new syntax.
-- **Data in pieces** *(planned)* for HTTP bodies. Files are built (§6.1, "Files in
-  pieces": `fold_chunks`, `fold_range`, `write_chunks`, `file_size` and
-  `read_range`, with their recording in §12.8 and `[record] max_blob` in §12.5); bodies
-  of hundreds of megabytes get the same shapes, so that nothing is held whole and the
-  host opens and closes:
-  - **HTTP, the same shapes.** A handler folds over the request body
+- **Data in pieces** *(planned)* for the server's HTTP bodies. Files are built (§6.1,
+  "Files in pieces": `fold_chunks`, `fold_range`, `write_chunks`, `file_size` and
+  `read_range`, with their recording in §12.8 and `[record] max_blob` in §12.5), and so
+  is the client's half of HTTP (§13.6, "Bodies in pieces": `send_fold`, `get_fold`,
+  `send_unfold` and `get_range`); the server's bodies of hundreds of megabytes get the
+  same shapes, so that nothing is held whole:
+  - **The server, the same shapes.** A handler folds over the request body
     (`req.fold_body(limit:, init, f)`), with a limit the route gives instead of today's 1
     MiB for every body; a response can be an unfold (`Response.stream(state, next)`),
-    sent with chunked transfer encoding by std/http. The client gets the same pair, and
-    `Range` requests for random access.
+    sent with chunked transfer encoding by std/http. Not decided: whether the server
+    still reads a small body before the handler asks (so that `req.body` stays a
+    field), or a route says that it folds.
   - **Capabilities and limits**: bodies under the `Net` call they belong to; files under
     `[fs]` too when it exists.
-  - **Record and replay**: a body's pieces kept beside the recording as a file's are, under
-    the same `max_blob`, and a replay that needs one stops and names it (`the body of
-    POST /import, 412 MB, sha256 3f2a...: put it in <dir>`).
+  - **Record and replay**: a request's body kept beside the recording in pieces as the
+    client's are (§12.8), under the same `max_blob`.
+  - *(later)* **One version across ranges.** A resource that changes between two
+    `get_range` calls gives pieces of two versions. `read_range` refuses that for a
+    file by its `FileVersion` (§6.1); the HTTP form is `If-Range` with the resource's
+    `ETag`, so that a changed resource answers 200 with its new whole, which
+    `get_range` does not send yet.
   - **Handles are for dialogues**, and come with the database drivers written in Ayu
     (§13.6, "Drivers"): a socket that sends and receives in turn is a linear handle
     (`Conn`), once a linear value may be replaced inside a loop (`conn = conn.write(q)?`)

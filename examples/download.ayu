@@ -1,0 +1,54 @@
+// A body of any size, in pieces (SPEC §13.6, "Bodies in pieces"): GET the
+// URL given as the argument and count its bytes and lines as they come,
+// without holding the body; then read its first bytes again with a range,
+// and send the lines it counted as an upload made a chunk at a time.
+//
+//   ayu run examples/server.ayu &
+//   ayu run examples/download.ayu -- http://localhost:8080/square/12
+
+import "std/http"
+
+struct Count {
+  bytes: Int
+  lines: Int
+}
+
+fn newlines(piece: Bytes) -> Int = piece.fold(0, fn(n: Int, b: Int) -> Int { if b == 10 { n + 1 } else { n } })
+
+pub fn main() with Net, Env, Stdio {
+  let url = match args().get(0) {
+    Some(url) => url
+    None => {
+      eprint("usage: ayu run examples/download.ayu -- <url>")
+      return
+    }
+  }
+  // A large body takes long: the timeout covers the whole fold.
+  let client = http.client().timeout_ms(600000)
+  let counted = client.get_fold(url, Count { bytes: 0, lines: 0 }, fn(c: Count, piece: Bytes) -> Step[Count] {
+    Continue(Count { bytes: c.bytes + piece.len(), lines: c.lines + newlines(piece) })
+  }, limit: 1073741824)
+  let count = match counted {
+    Ok((res, c)) => {
+      print("${res.status}: ${c.bytes} bytes, ${c.lines} lines")
+      c
+    }
+    Err(e) => {
+      eprint("cannot GET it: ${e}")
+      return
+    }
+  }
+  // A 206 from a server that serves ranges, a 200 from one that does not:
+  // the same bytes either way.
+  match client.get_range(url, from: 0, len: 8) {
+    Ok(res) => print("${res.status}: it begins with ${res.text().unwrap_or("bytes that are not text")}")
+    Err(e) => eprint("cannot GET a range of it: ${e}")
+  }
+  let sent = client.send_unfold(http.request("POST", url), 0, fn(i: Int) -> Option[(Bytes, Int)] {
+    if i < count.lines { Some(("line ${i}\n".to_bytes(), i + 1)) } else { None }
+  })
+  match sent {
+    Ok(res) => print("${res.status}: ${count.lines} lines sent back")
+    Err(e) => eprint("cannot POST to it: ${e}")
+  }
+}

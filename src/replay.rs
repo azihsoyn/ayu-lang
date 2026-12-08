@@ -121,6 +121,7 @@ pub struct Asked {
 }
 
 /// One argument of a call, for [`Asked::new`].
+#[derive(Clone, Copy)]
 pub enum Arg<'a> {
     Int(i64),
     Text(&'a str),
@@ -175,10 +176,27 @@ pub fn sha256(bytes: &[u8]) -> String {
 }
 
 /// Whether the answers of the calls named `call` are pieces of a file
-/// (`fold_chunks`, `read_range`), which a recording keeps beside it, one
-/// file per content hash, rather than in its lines.
+/// (`fold_chunks`, `read_range`) or of an HTTP body (`send_fold`,
+/// `get_range`), which a recording keeps beside it, one file per content
+/// hash, rather than in its lines.
 fn is_piece(call: &str) -> bool {
-    matches!(call, "fs.chunk" | "fs.range")
+    matches!(call, "fs.chunk" | "fs.range" | "http.chunk" | "http.range")
+}
+
+/// What `[record] max_blob` counts the pieces of a call (asked `asked`)
+/// against: a file, as its first argument names it; a body, as all of
+/// them do (the request and its handle, or the range asked).
+fn piece_of(call: &str, asked: &Asked) -> String {
+    if call.starts_with("http.") {
+        asked.args.clone()
+    } else {
+        asked
+            .args
+            .split(", ")
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    }
 }
 
 /// Where the pieces of the recording at `path` are kept: `run.ayurec`'s in
@@ -219,16 +237,11 @@ impl Blobs {
         }
     }
 
-    /// Keeps `bytes`, a piece of the file the call (asked `asked`) names,
-    /// if the pieces of that file kept so far leave room: its reference.
-    fn keep(&mut self, asked: &Asked, bytes: &[u8]) -> PieceRef {
+    /// Keeps `bytes`, a piece of the file or body `file` names (see
+    /// [`piece_of`]), if the pieces of it kept so far leave room: its
+    /// reference.
+    fn keep(&mut self, file: String, bytes: &[u8]) -> PieceRef {
         let sha = sha256(bytes);
-        let file = asked
-            .args
-            .split(", ")
-            .next()
-            .unwrap_or_default()
-            .to_string();
         let so_far = self.kept.get(&file).copied().unwrap_or(0);
         let room = self
             .max
@@ -609,7 +622,7 @@ impl Out {
         // `@<sha256>:<length>`, or `#<sha256>:<length>` when only the hash
         // is kept (past `[record] max_blob`).
         let piece = (is_piece(call) && o.error.is_none() && o.ret >= 0 && !o.bytes.is_empty())
-            .then(|| self.blobs.keep(asked, &o.bytes));
+            .then(|| self.blobs.keep(piece_of(call, asked), &o.bytes));
         let file = &mut self.file;
         let _ = write!(file, "N {thread} {call} {} ", o.ret);
         let _ = match &piece {

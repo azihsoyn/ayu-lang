@@ -1063,6 +1063,83 @@ fn write_chunks[S, e](path: String, init: S, next: fn(S) -> Option[(Bytes, S)] w
   if r < 0 { Err(fs_take(-1 - r)) } else { Ok(()) }
 }
 
+// ---------------------------------------------------------- bodies in pieces
+//
+// Beneath std/http's client (SPEC §13.6, "Bodies in pieces"): a response's
+// body folded as it comes, and a request's body sent as an unfold. The
+// request is encoded as std/http encodes it for `http_send`. Unlike a file,
+// the connection cannot be opened again for each piece, so the host holds
+// it between the calls, by a handle of this task: it is closed at the
+// body's end, on an error or a cancellation, by `http_close` after a
+// `Stop`, and by the host when the task ends (a trap too).
+
+// Sends `request`, and folds `f` over the response's body, at most `limit`
+// bytes of it: the response's head as the host leaves it (the status and
+// the headers), and the last state; or the host's error. The host folds
+// only a success (2xx): another status comes with its body whole after the
+// head, and the handle 0, and `f` is not called.
+fn http_fold_body[S, e](request: Bytes, limit: Int, init: S, f: fn(S, Bytes) -> Step[S] with e) -> Result[(Bytes, S), Bytes] with Net, e {
+  let n = http_open(request, limit)
+  if n < 0 {
+    return Err(http_take(-1 - n))
+  }
+  // `<handle>:<head>`
+  let opened = http_take(n)
+  var h = 0
+  var i = 0
+  while opened.get(i).unwrap_or(58) != 58 {
+    h = h * 10 + (opened.get(i).unwrap_or(48) - 48)
+    i = i + 1
+  }
+  let head = opened.subbytes(i + 1, opened.len())
+  var state = init
+  var going = h > 0
+  while going {
+    let got = http_chunk(h)
+    if got < 0 {
+      return Err(http_take(-1 - got))
+    }
+    if got == 0 {
+      going = false
+    } else {
+      match f(state, http_take(got)) {
+        Continue(s) => { state = s }
+        Stop(s) => {
+          state = s
+          going = false
+          let _ = http_close(h)
+        }
+      }
+    }
+  }
+  Ok((head, state))
+}
+
+// Sends `request` with the body `next` gives, a chunk at a time until
+// `None`: the response as the host leaves it, or the host's error.
+fn http_send_unfold[S, e](request: Bytes, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[Bytes, Bytes] with Net, e {
+  let h = http_begin(request)
+  if h < 0 {
+    return Err(http_take(-1 - h))
+  }
+  var state = init
+  var going = true
+  while going {
+    match next(state) {
+      Some((chunk, rest)) => {
+        let r = http_write(h, chunk)
+        if r < 0 {
+          return Err(http_take(-1 - r))
+        }
+        state = rest
+      }
+      None => { going = false }
+    }
+  }
+  let n = http_finish(h)
+  if n < 0 { Err(http_take(-1 - n)) } else { Ok(http_take(n)) }
+}
+
 // The program's arguments: `ayu run prog.ayu -- a b` gives `["a", "b"]`.
 fn args() -> List[String] with Env {
   var out: List[String] = Nil

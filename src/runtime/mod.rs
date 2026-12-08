@@ -182,6 +182,9 @@ pub struct Host {
     /// The string the last `Env` or `Fs` call left for `take` (see
     /// `Builtin::takes`).
     pending: Vec<u8>,
+    /// What a recording names each HTTP body this task reads or sends in
+    /// pieces by: the request that opened it, by its handle.
+    http_bodies: std::collections::HashMap<i64, String>,
     /// The log of an `ayu why` build, and this thread's calls in it.
     pub why: Option<Arc<crate::why::Log>>,
     why_thread: crate::why::Thread,
@@ -964,6 +967,7 @@ impl Runner {
         // The main task has ended: a transaction it left open rolls back.
         crate::db::end_task(store.data().task.0);
         fs::end_task(store.data().task.0);
+        http::end_task(store.data().task.0);
         if ready {
             ready::unregister();
         }

@@ -253,6 +253,33 @@ pub enum Builtin {
     HttpSend,
     /// `http_take(n)`: the bytes the last `http_send` left, `n` of them.
     HttpTake,
+    /// `http_range(request, from, len)`: as `http_send`, asking for the
+    /// `len` bytes from `from` of the body (`Range`), whether the server
+    /// answers 206 or 200 (beneath `Client.get_range`).
+    HttpRange,
+    // A body in pieces (SPEC §13.6, "Bodies in pieces"), beneath the
+    // prelude's `http_fold_body` and `http_send_unfold`; prelude only. The
+    // host holds the connection between calls, by a handle of the task that
+    // opened it, and closes it at the body's end, on an error, on
+    // `http_close`, and when the task ends.
+    /// `http_open(request, limit)`: sends the request and reads the
+    /// response's head; leaves `<handle>:<head>`, and gives its length, or
+    /// `-1 - length` of an error.
+    HttpOpen,
+    /// `http_chunk(handle)`: leaves the next piece of the body; its length,
+    /// 0 at the end, or `-1 - length` of an error.
+    HttpChunk,
+    /// `http_close(handle)`: closes the connection before the body's end; 0.
+    HttpClose,
+    /// `http_begin(request)`: sends the request's head, its body to follow
+    /// in chunks; a handle, or `-1 - length` of an error.
+    HttpBegin,
+    /// `http_write(handle, bytes)`: sends one chunk of the body; 0, or `-1 -
+    /// length` of an error.
+    HttpWrite,
+    /// `http_finish(handle)`: ends the body and reads the response, as
+    /// `http_send` leaves it; its length, or `-1 - length` of an error.
+    HttpFinish,
 }
 
 /// The most bytes of an error message from the host.
@@ -262,7 +289,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 62] = [
+    pub const ALL: [Builtin; 69] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -325,6 +352,13 @@ impl Builtin {
         Builtin::TraceRatio,
         Builtin::HttpSend,
         Builtin::HttpTake,
+        Builtin::HttpRange,
+        Builtin::HttpOpen,
+        Builtin::HttpChunk,
+        Builtin::HttpClose,
+        Builtin::HttpBegin,
+        Builtin::HttpWrite,
+        Builtin::HttpFinish,
     ];
 
     /// The name of the Wasm import.
@@ -390,6 +424,13 @@ impl Builtin {
             Builtin::TraceRatio => "trace_ratio",
             Builtin::HttpSend => "http_send",
             Builtin::HttpTake => "take",
+            Builtin::HttpRange => "http_range",
+            Builtin::HttpOpen => "http_open",
+            Builtin::HttpChunk => "http_chunk",
+            Builtin::HttpClose => "http_close",
+            Builtin::HttpBegin => "http_begin",
+            Builtin::HttpWrite => "http_write",
+            Builtin::HttpFinish => "http_finish",
         }
     }
 
@@ -408,6 +449,21 @@ impl Builtin {
         )
     }
 
+    /// Whether the builtin is one of those beneath an HTTP body in pieces,
+    /// which only the prelude calls: the host holds the connection between
+    /// them.
+    pub fn in_http_pieces(self) -> bool {
+        matches!(
+            self,
+            Builtin::HttpOpen
+                | Builtin::HttpChunk
+                | Builtin::HttpClose
+                | Builtin::HttpBegin
+                | Builtin::HttpWrite
+                | Builtin::HttpFinish
+        )
+    }
+
     /// Whether the builtin makes a string the host left: `env_take(n)`.
     pub fn takes(self) -> bool {
         matches!(self, Builtin::EnvTake | Builtin::FsTake | Builtin::DbTake)
@@ -421,7 +477,13 @@ impl Builtin {
             Effect::Dom | Effect::Env | Effect::Fs | Effect::Db | Effect::Log
         ) || matches!(
             self,
-            Builtin::WriteBytes | Builtin::ListenOn | Builtin::HttpSend
+            Builtin::WriteBytes
+                | Builtin::ListenOn
+                | Builtin::HttpSend
+                | Builtin::HttpRange
+                | Builtin::HttpOpen
+                | Builtin::HttpBegin
+                | Builtin::HttpWrite
         )
     }
 
@@ -580,8 +642,13 @@ impl Builtin {
             Builtin::TraceEnable => vec![Types::BOOL],
             Builtin::TraceSample => vec![Types::FLOAT],
             Builtin::TraceFlags | Builtin::TraceRatio => Vec::new(),
-            Builtin::HttpSend => vec![Types::BYTES],
-            Builtin::HttpTake => vec![Types::INT],
+            Builtin::HttpSend | Builtin::HttpBegin => vec![Types::BYTES],
+            Builtin::HttpTake | Builtin::HttpChunk | Builtin::HttpClose | Builtin::HttpFinish => {
+                vec![Types::INT]
+            }
+            Builtin::HttpRange => vec![Types::BYTES, Types::INT, Types::INT],
+            Builtin::HttpOpen => vec![Types::BYTES, Types::INT],
+            Builtin::HttpWrite => vec![Types::INT, Types::BYTES],
             Builtin::FsStat | Builtin::FsCreate => vec![Types::STRING],
             Builtin::FsChunk | Builtin::FsRange => {
                 vec![Types::STRING, Types::INT, Types::INT, Types::STRING]
@@ -638,7 +705,14 @@ impl Builtin {
             Builtin::LogWrite | Builtin::TraceEnable | Builtin::TraceSample => Types::UNIT,
             Builtin::TraceFlags => Types::INT,
             Builtin::TraceRatio => Types::FLOAT,
-            Builtin::HttpSend => Types::INT,
+            Builtin::HttpSend
+            | Builtin::HttpRange
+            | Builtin::HttpOpen
+            | Builtin::HttpChunk
+            | Builtin::HttpClose
+            | Builtin::HttpBegin
+            | Builtin::HttpWrite
+            | Builtin::HttpFinish => Types::INT,
             Builtin::HttpTake | Builtin::FsTakeBytes => Types::BYTES,
             Builtin::FsStat
             | Builtin::FsChunk
@@ -7088,6 +7162,15 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             span,
                             format!(
                                 "'{}' is the prelude's: the host opens and closes the file; call fold_chunks, fold_range, write_chunks, file_size or read_range",
+                                b.source_name()
+                            ),
+                        );
+                    }
+                    if b.in_http_pieces() && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            format!(
+                                "'{}' is the prelude's: the host holds the connection between calls; call a client's send_fold, get_fold or send_unfold (std/http)",
                                 b.source_name()
                             ),
                         );

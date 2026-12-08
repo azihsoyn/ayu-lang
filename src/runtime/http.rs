@@ -21,17 +21,23 @@
 //! One call is one recorded call (`http.send`, SPEC §12.8): what it asked,
 //! with the values of secret headers left out, and the whole response. A
 //! replay connects to nothing.
+//!
+//! A body in pieces (`send_fold`, `send_unfold`, `get_range`) has calls of
+//! its own, at the end of this file: the connection is held between them,
+//! and each piece is recorded beside the recording, by its content.
 
 use super::Data;
 use super::cancel::Interrupt;
 use super::memory::{link_take, read_object};
-use super::record::{blocking_call, left};
+use super::record::{blocking_call, left, value};
 use crate::peers::Peers;
 use crate::replay::{Arg, Asked, Outcome};
 use anyhow::{Result, anyhow};
 use greent_wasmtime::wasmtime;
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use wasmtime::{Caller, Linker};
 
@@ -83,7 +89,8 @@ const SINGLE: &[&str] = &[
 /// Headers whose values are never recorded, whoever set them.
 const SENSITIVE: &[&str] = &["authorization", "proxy-authorization", "cookie"];
 
-/// Links `ayu:net.http_send` and `ayu:net.take`.
+/// Links `ayu:net.http_send`, the calls of bodies in pieces, and
+/// `ayu:net.take`.
 pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
     linker
         .func_wrap(
@@ -143,6 +150,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             },
         )
         .map_err(|e| anyhow!("{e}"))?;
+    link_pieces(linker)?;
     link_take(linker, "ayu:net")
 }
 
@@ -832,6 +840,11 @@ impl Call {
     /// values of sensitive headers as `***`, the certificates by their hash
     /// (they are public, and long), and never the client's key.
     fn asked(&self) -> Asked {
+        self.asked_with(&[])
+    }
+
+    /// The same, with `more` after what the request asked.
+    fn asked_with(&self, more: &[Arg]) -> Asked {
         let headers: Vec<String> = self
             .headers
             .iter()
@@ -857,13 +870,15 @@ impl Call {
             ));
         }
         let url = self.url.full();
-        Asked::new(&[
+        let headers = headers.join("\n");
+        let mut args = vec![
             Arg::Text(&self.method),
             Arg::Text(&url),
-            Arg::Text(&headers.join("\n")),
+            Arg::Text(&headers),
             Arg::Text(&settings),
-        ])
-        .wrote(&self.body)
+        ];
+        args.extend_from_slice(more);
+        Asked::new(&args).wrote(&self.body)
     }
 
     /// Sends the request, following redirects as the client says. With
@@ -876,49 +891,88 @@ impl Call {
         traceparent: Option<&str>,
         peers: Option<&Peers>,
     ) -> Result<Answer, Fail> {
+        let (status, headers, body) = self.follow(
+            interrupt,
+            traceparent,
+            peers,
+            &[],
+            |mut io, method, status, headers, host| {
+                read_body(
+                    &mut io,
+                    status,
+                    headers,
+                    method == "HEAD",
+                    self.max_body,
+                    host,
+                )
+            },
+        )?;
+        Ok(Answer {
+            status,
+            headers,
+            body,
+        })
+    }
+
+    /// The call's deadline: its timeout from now. (A timeout too large to
+    /// add is a year: the host does not trust the guest's contract to have
+    /// kept it small.)
+    fn deadline(&self) -> Instant {
+        let now = Instant::now();
+        now.checked_add(self.timeout)
+            .unwrap_or(now + Duration::from_secs(365 * 24 * 3600))
+    }
+
+    /// Sends the request with `extra` headers, following redirects as the
+    /// client says, and reads the last response's head: its status and
+    /// headers, and what `read` makes of the rest of the connection.
+    fn follow<R>(
+        &self,
+        interrupt: &Interrupt,
+        traceparent: Option<&str>,
+        peers: Option<&Peers>,
+        extra: &[Header],
+        mut read: impl FnMut(Io<'_>, &str, u16, &[(String, String)], &str) -> Result<R, Fail>,
+    ) -> Result<(u16, Headers, R), Fail> {
         if let Some(peers) = peers {
             peers
                 .check_connect(&self.url.host, self.url.port)
                 .map_err(Fail::Connect)?;
         }
-        // (A timeout too large to add is a year: the host does not trust the
-        // guest's contract to have kept it small.)
-        let now = Instant::now();
-        let deadline = now
-            .checked_add(self.timeout)
-            .unwrap_or(now + Duration::from_secs(365 * 24 * 3600));
+        let deadline = self.deadline();
         let mut url = self.url.clone();
         let mut method = self.method.clone();
         let mut headers = self.headers.clone();
+        headers.extend_from_slice(extra);
         let mut body = self.body.clone();
         let mut hop = 0;
         loop {
-            let answer = self.exchange(
+            let mut io = self.start(
                 &url,
                 &method,
                 &headers,
-                &body,
+                Outgoing::Whole(&body),
                 deadline,
                 interrupt,
                 traceparent,
             )?;
-            let redirect = matches!(answer.status, 301 | 302 | 303 | 307 | 308);
-            if self.redirects == 0 || !redirect {
-                return Ok(answer);
-            }
-            let locations: Vec<&String> = answer
-                .headers
+            let (status, got) = read_head(&mut io, &url.host)?;
+            let redirect = matches!(status, 301 | 302 | 303 | 307 | 308);
+            let locations: Vec<&String> = got
                 .iter()
                 .filter(|(n, _)| n.eq_ignore_ascii_case("location"))
                 .map(|(_, v)| v)
                 .collect();
+            if self.redirects == 0 || !redirect || locations.is_empty() {
+                let r = read(io, &method, status, &got, &url.host)?;
+                return Ok((status, got, r));
+            }
             let location = match locations.as_slice() {
-                [] => return Ok(answer),
                 [one] => one.as_str(),
                 _ => {
                     return Err(Fail::Redirect(format!(
-                        "a {} from {} has more than one Location",
-                        answer.status, url.host
+                        "a {status} from {} has more than one Location",
+                        url.host
                     )));
                 }
             };
@@ -933,21 +987,21 @@ impl Call {
                 Ok(next) => next,
                 Err(_) => {
                     return Err(Fail::Redirect(format!(
-                        "a {} from {} has a Location that is not an http:// or https:// URL",
-                        answer.status, url.host
+                        "a {status} from {} has a Location that is not an http:// or https:// URL",
+                        url.host
                     )));
                 }
             };
             if let Some(peers) = peers {
-                peers.check_redirect(&next.host, next.port).map_err(|e| {
-                    Fail::Redirect(format!("a {} from {} {e}", answer.status, url.host))
-                })?;
+                peers
+                    .check_redirect(&next.host, next.port)
+                    .map_err(|e| Fail::Redirect(format!("a {status} from {} {e}", url.host)))?;
             }
             // What was asked inside TLS is not sent on in the clear.
             if url.tls && !next.tls {
                 return Err(Fail::Redirect(format!(
-                    "a {} from {} is to an http:// URL, and the client does not follow https to http",
-                    answer.status, url.host
+                    "a {status} from {} is to an http:// URL, and the client does not follow https to http",
+                    url.host
                 )));
             }
             if !url.same_origin(&next) {
@@ -955,8 +1009,8 @@ impl Call {
             }
             // A 303 is fetched with GET, and a 301 or 302 after a POST too,
             // as browsers do; a 307 or 308 repeats the request as it was.
-            if (answer.status == 303 && method != "HEAD")
-                || (matches!(answer.status, 301 | 302) && method == "POST")
+            if (status == 303 && method != "HEAD")
+                || (matches!(status, 301 | 302) && method == "POST")
             {
                 method = "GET".to_string();
                 body.clear();
@@ -966,18 +1020,19 @@ impl Call {
         }
     }
 
-    /// One request on a connection of its own, and its response.
+    /// Connects for one request, and sends its head, and its body if it is
+    /// whole: the connection, for the response to be read from it.
     #[allow(clippy::too_many_arguments)]
-    fn exchange(
+    fn start<'a>(
         &self,
         url: &Url,
         method: &str,
         headers: &[Header],
-        body: &[u8],
+        body: Outgoing<'_>,
         deadline: Instant,
-        interrupt: &Interrupt,
+        interrupt: &'a Interrupt,
         traceparent: Option<&str>,
-    ) -> Result<Answer, Fail> {
+    ) -> Result<Io<'a>, Fail> {
         let stream = connect(url, self.public_only, deadline, interrupt)?;
         let tls = if url.tls {
             let settings = crate::tls::Settings {
@@ -1012,8 +1067,13 @@ impl Call {
         {
             head.push_str(&format!("traceparent: {tp}\r\n"));
         }
-        if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
-            head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        match body {
+            Outgoing::Whole(body) => {
+                if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+                    head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+                }
+            }
+            Outgoing::Chunked => head.push_str("Transfer-Encoding: chunked\r\n"),
         }
         head.push_str("Connection: close\r\n\r\n");
         let mut io = Io {
@@ -1030,10 +1090,23 @@ impl Call {
             io.handshake(&url.host)?;
         }
         let mut out = head.into_bytes();
-        out.extend_from_slice(body);
+        if let Outgoing::Whole(body) = body {
+            out.extend_from_slice(body);
+        }
         io.write_all(&out, &url.host)?;
-        read_response(&mut io, method == "HEAD", self.max_body, &url.host)
+        Ok(io)
     }
+}
+
+/// A response's headers, in the order they came.
+type Headers = Vec<(String, String)>;
+
+/// A request's body as it is sent: whole, with its length, or in chunks
+/// that follow the head (`send_unfold`).
+#[derive(Clone, Copy)]
+enum Outgoing<'b> {
+    Whole(&'b [u8]),
+    Chunked,
 }
 
 fn is_token(b: &[u8]) -> bool {
@@ -1457,6 +1530,18 @@ fn read_response(
     max_body: usize,
     host: &str,
 ) -> Result<Answer, Fail> {
+    let (status, headers) = read_head(io, host)?;
+    let body = read_body(io, status, &headers, head_only, max_body, host)?;
+    Ok(Answer {
+        status,
+        headers,
+        body,
+    })
+}
+
+/// Reads a response's head, strictly: its status and headers. An interim
+/// response (1xx) is passed over.
+fn read_head(io: &mut Io, host: &str) -> Result<(u16, Vec<(String, String)>), Fail> {
     loop {
         let mut used = 0;
         let status_line = io.line(&mut used, host)?;
@@ -1467,20 +1552,9 @@ fn read_response(
                 "{host} answered 101 (switching protocols), which was not asked for"
             )));
         }
-        if status < 200 {
-            continue;
+        if status >= 200 {
+            return Ok((status, headers));
         }
-        let no_body = head_only || status == 204 || status == 304;
-        let body = if no_body {
-            Vec::new()
-        } else {
-            read_body(io, &headers, max_body, host)?
-        };
-        return Ok(Answer {
-            status,
-            headers,
-            body,
-        });
     }
 }
 
@@ -1572,21 +1646,51 @@ fn values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-fn too_large(host: &str, max: usize) -> Fail {
-    Fail::TooLarge(format!(
-        "the body of the response from {host} is larger than {max} bytes (max_body)"
-    ))
+/// What bounds a body that is read: `max_body` for a whole one, or a
+/// fold's `limit`.
+#[derive(Clone, Copy)]
+struct Bound {
+    max: u64,
+    /// What the limit is called in the error.
+    name: &'static str,
 }
 
-/// The body: by `Content-Length`, in chunks, or to the end. A response
-/// with both, more than one length, or another coding, is refused: two
-/// readers could take it for different bodies.
-fn read_body(
-    io: &mut Io,
+impl Bound {
+    fn too_large(self, host: &str) -> Fail {
+        Fail::TooLarge(format!(
+            "the body of the response from {host} is larger than {} bytes ({})",
+            self.max, self.name
+        ))
+    }
+}
+
+/// How a response's body ends, and how much of it is still to come.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Framing {
+    /// It has none, or it ended.
+    Done,
+    /// By its `Content-Length`: the bytes still to come.
+    Length(u64),
+    /// In chunks: the bytes still to come of the current one.
+    Chunked(u64),
+    /// At the end of the connection.
+    ToEnd,
+}
+
+/// How the body of a response with `status` and `headers` ends. A response
+/// with both a length and chunks, more than one length, or another coding,
+/// is refused: two readers could take it for different bodies. A length
+/// larger than `bound` is refused before the body is read.
+fn framing(
+    status: u16,
     headers: &[(String, String)],
-    max: usize,
+    head_only: bool,
+    bound: Bound,
     host: &str,
-) -> Result<Vec<u8>, Fail> {
+) -> Result<Framing, Fail> {
+    if head_only || status == 204 || status == 304 {
+        return Ok(Framing::Done);
+    }
     let lengths = values(headers, "content-length");
     let codings = values(headers, "transfer-encoding");
     if !lengths.is_empty() && !codings.is_empty() {
@@ -1600,29 +1704,10 @@ fn read_body(
                 "the response from {host} has a Transfer-Encoding other than chunked"
             )));
         }
-        return read_chunked(io, max, host);
+        return Ok(Framing::Chunked(0));
     }
     match lengths.as_slice() {
-        [] => {
-            let mut out = io.buf[io.pos..].to_vec();
-            io.pos = io.buf.len();
-            while io.fill(host)? {
-                out.extend_from_slice(&io.buf[io.pos..]);
-                io.pos = io.buf.len();
-                if out.len() > max {
-                    return Err(too_large(host, max));
-                }
-            }
-            if out.len() > max {
-                return Err(too_large(host, max));
-            }
-            if io.unclean {
-                return Err(Fail::Io(format!(
-                    "{host} ended the TLS connection without close_notify, so the body, read to the end, may have been cut short"
-                )));
-            }
-            Ok(out)
-        }
+        [] => Ok(Framing::ToEnd),
         [one] => {
             if one.is_empty() || one.len() > 19 || !one.bytes().all(|c| c.is_ascii_digit()) {
                 return Err(protocol(format!(
@@ -1630,10 +1715,10 @@ fn read_body(
                 )));
             }
             let n: u64 = one.parse().unwrap_or(u64::MAX);
-            if n > max as u64 {
-                return Err(too_large(host, max));
+            if n > bound.max {
+                return Err(bound.too_large(host));
             }
-            io.take(n as usize, host)
+            Ok(Framing::Length(n))
         }
         _ => Err(protocol(format!(
             "the response from {host} has more than one Content-Length"
@@ -1641,47 +1726,908 @@ fn read_body(
     }
 }
 
-fn read_chunked(io: &mut Io, max: usize, host: &str) -> Result<Vec<u8>, Fail> {
+/// The whole body, at most `max` bytes.
+fn read_body(
+    io: &mut Io,
+    status: u16,
+    headers: &[(String, String)],
+    head_only: bool,
+    max: usize,
+    host: &str,
+) -> Result<Vec<u8>, Fail> {
+    let bound = Bound {
+        max: max as u64,
+        name: "max_body",
+    };
+    let mut framing = framing(status, headers, head_only, bound, host)?;
     let mut out = Vec::new();
-    let mut used = 0;
+    let mut read = 0;
     loop {
-        let line = io.line(&mut used, host)?;
-        let size_text = match line.iter().position(|c| *c == b';') {
-            Some(i) => &line[..i],
-            None => &line[..],
-        };
-        if size_text.is_empty()
-            || size_text.len() > 15
-            || !size_text.iter().all(u8::is_ascii_hexdigit)
-        {
-            return Err(protocol(format!(
-                "a chunk's size from {host} is not a hexadecimal number"
-            )));
+        let piece = next_piece(io, &mut framing, 1 << 20, &mut read, bound, host)?;
+        if piece.is_empty() {
+            return Ok(out);
         }
-        let size = usize::from_str_radix(std::str::from_utf8(size_text).unwrap(), 16)
-            .map_err(|_| protocol("a chunk's size is too large"))?;
-        if size == 0 {
-            // Trailers, which are not kept, up to the blank line.
-            loop {
-                let t = io.line(&mut used, host)?;
-                if t.is_empty() {
-                    return Ok(out);
+        out.extend_from_slice(&piece);
+    }
+}
+
+/// The next piece of a body, `want` bytes of it unless it ends first:
+/// empty at its end. A chunked body's pieces run across its chunks, and its
+/// trailers are passed over. `read` counts the body's bytes so far, which
+/// may not pass `bound`.
+fn next_piece(
+    io: &mut Io,
+    framing: &mut Framing,
+    want: usize,
+    read: &mut u64,
+    bound: Bound,
+    host: &str,
+) -> Result<Vec<u8>, Fail> {
+    let mut out = Vec::new();
+    while out.len() < want {
+        let room = (want - out.len()) as u64;
+        match *framing {
+            Framing::Done => break,
+            Framing::Length(0) => *framing = Framing::Done,
+            Framing::Length(left) => {
+                let k = left.min(room);
+                out.extend_from_slice(&io.take(k as usize, host)?);
+                *framing = Framing::Length(left - k);
+            }
+            Framing::Chunked(0) => {
+                let mut used = 0;
+                let line = io.line(&mut used, host)?;
+                let size_text = match line.iter().position(|c| *c == b';') {
+                    Some(i) => &line[..i],
+                    None => &line[..],
+                };
+                if size_text.is_empty()
+                    || size_text.len() > 15
+                    || !size_text.iter().all(u8::is_ascii_hexdigit)
+                {
+                    return Err(protocol(format!(
+                        "a chunk's size from {host} is not a hexadecimal number"
+                    )));
                 }
-                header_of(&t, host)?;
+                let size = u64::from_str_radix(std::str::from_utf8(size_text).unwrap(), 16)
+                    .map_err(|_| protocol("a chunk's size is too large"))?;
+                if size == 0 {
+                    // Trailers, which are not kept, up to the blank line.
+                    loop {
+                        let t = io.line(&mut used, host)?;
+                        if t.is_empty() {
+                            break;
+                        }
+                        header_of(&t, host)?;
+                    }
+                    *framing = Framing::Done;
+                    continue;
+                }
+                if *read + out.len() as u64 + size > bound.max {
+                    return Err(bound.too_large(host));
+                }
+                *framing = Framing::Chunked(size);
+            }
+            Framing::Chunked(left) => {
+                let k = left.min(room);
+                out.extend_from_slice(&io.take(k as usize, host)?);
+                if left == k && io.take(2, host)? != b"\r\n" {
+                    return Err(protocol(format!(
+                        "a chunk from {host} is not followed by CR LF"
+                    )));
+                }
+                *framing = Framing::Chunked(left - k);
+            }
+            Framing::ToEnd => {
+                if io.pos == io.buf.len() && !io.fill(host)? {
+                    *framing = Framing::Done;
+                    if io.unclean {
+                        return Err(Fail::Io(format!(
+                            "{host} ended the TLS connection without close_notify, so the body, read to the end, may have been cut short"
+                        )));
+                    }
+                    break;
+                }
+                let k = (io.buf.len() - io.pos).min(room as usize);
+                out.extend_from_slice(&io.buf[io.pos..io.pos + k]);
+                io.pos += k;
+                if *read + out.len() as u64 > bound.max {
+                    return Err(bound.too_large(host));
+                }
             }
         }
-        if out.len() + size > max {
-            return Err(too_large(host, max));
+    }
+    *read += out.len() as u64;
+    Ok(out)
+}
+
+// ------------------------------------------------------- bodies in pieces
+//
+// Beneath the prelude's `http_fold_body` and `http_send_unfold`, which
+// `std/http`'s `send_fold`, `get_fold` and `send_unfold` call (SPEC §13.6,
+// "Bodies in pieces"); and `get_range`, one call. The loop that calls the
+// program's function is the prelude's, so the host never calls into the
+// program. A file is opened again for each piece; a connection cannot be,
+// so the host holds it between the calls, by a handle of the task that
+// opened it. It is closed at the body's end, on an error or a cancellation,
+// by `http_close` after a `Stop`, and when the task ends (a trap too).
+
+/// How many bytes a piece of a body is: 64 KiB, the last one less.
+pub const CHUNK: usize = 64 * 1024;
+
+/// The piece size: [`CHUNK`], or a test's (`AYU_TEST_HTTP_CHUNK`, which
+/// only the tests set: a small body read in many pieces).
+#[doc(hidden)]
+pub fn chunk_size() -> usize {
+    static SIZE: LazyLock<usize> = LazyLock::new(|| {
+        std::env::var("AYU_TEST_HTTP_CHUNK")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n| *n > 0)
+            .unwrap_or(CHUNK)
+    });
+    *SIZE
+}
+
+/// A connection between two calls: an [`Io`] without the call's interrupt.
+struct Parked {
+    stream: TcpStream,
+    tls: Option<Box<rustls::ClientConnection>>,
+    deadline: Instant,
+    buf: Vec<u8>,
+    pos: usize,
+    eof: bool,
+    unclean: bool,
+}
+
+impl Io<'_> {
+    fn park(self) -> Parked {
+        Parked {
+            stream: self.stream,
+            tls: self.tls,
+            deadline: self.deadline,
+            buf: self.buf,
+            pos: self.pos,
+            eof: self.eof,
+            unclean: self.unclean,
         }
-        out.extend_from_slice(&io.take(size, host)?);
-        if io.take(2, host)? != b"\r\n" {
-            return Err(protocol(format!(
-                "a chunk from {host} is not followed by CR LF"
+    }
+}
+
+impl Parked {
+    /// The connection, for a call that `interrupt` may end.
+    fn io(self, interrupt: &Interrupt) -> Io<'_> {
+        Io {
+            stream: self.stream,
+            tls: self.tls,
+            deadline: self.deadline,
+            interrupt,
+            buf: self.buf,
+            pos: self.pos,
+            eof: self.eof,
+            unclean: self.unclean,
+        }
+    }
+}
+
+/// What a held connection is doing.
+#[derive(Clone, Copy)]
+enum Doing {
+    /// Reading a response's body for a fold: how it ends, how much of it
+    /// was read, and the fold's limit.
+    Reading {
+        framing: Framing,
+        read: u64,
+        limit: u64,
+    },
+    /// Sending a request's body in chunks: then the response is read whole,
+    /// at most `max_body` of it.
+    Sending { max_body: usize, head_only: bool },
+}
+
+/// A connection the host holds between calls.
+struct Held {
+    task: u64,
+    host: String,
+    /// Out while a call of it runs (on a thread of its own on greent).
+    conn: Option<Parked>,
+    doing: Doing,
+}
+
+/// The connections held, by handle.
+static HELD: LazyLock<Mutex<HashMap<i64, Held>>> = LazyLock::new(Mutex::default);
+
+/// A new handle, unique in the process.
+fn new_handle() -> i64 {
+    use std::sync::atomic::{AtomicI64, Ordering};
+    static NEXT: AtomicI64 = AtomicI64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Closes the connection of `handle`.
+fn drop_held(handle: i64) {
+    let held = HELD.lock().unwrap().remove(&handle);
+    drop(held);
+}
+
+/// The task `task` has ended: the connections it held are closed.
+pub(crate) fn end_task(task: u64) {
+    let handles: Vec<i64> = HELD
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, h)| h.task == task)
+        .map(|(h, _)| *h)
+        .collect();
+    handles.into_iter().for_each(drop_held);
+}
+
+/// Takes the connection of `handle`, which `task` holds, for a call: it,
+/// its host, and what it is doing.
+fn take_held(handle: i64, task: u64) -> Result<(Parked, String, Doing), Fail> {
+    let mut held = HELD.lock().unwrap();
+    match held.get_mut(&handle) {
+        Some(h) if h.task == task => match h.conn.take() {
+            Some(c) => Ok((c, h.host.clone(), h.doing)),
+            None => Err(invalid("the body is in use by another call")),
+        },
+        _ => Err(invalid("the body is not open (a bug in the prelude)")),
+    }
+}
+
+/// Puts the connection of `handle` back after a call; if the task ended
+/// meanwhile, it is closed.
+fn put_back(handle: i64, conn: Parked, doing: Doing) {
+    if let Some(h) = HELD.lock().unwrap().get_mut(&handle) {
+        h.conn = Some(conn);
+        h.doing = doing;
+    }
+}
+
+/// Holds `io` for `task`: its handle.
+fn hold(io: Io, task: u64, host: &str, doing: Doing) -> i64 {
+    let handle = new_handle();
+    HELD.lock().unwrap().insert(
+        handle,
+        Held {
+            task,
+            host: host.to_string(),
+            conn: Some(io.park()),
+            doing,
+        },
+    );
+    handle
+}
+
+impl Call {
+    /// `http_open`: sends the request, follows redirects as the client
+    /// says, and reads the last response's head; the handle of the
+    /// connection its body is read from, and the head, as `<handle>:` and
+    /// [`Answer::encode`] without a body.
+    fn open(
+        &self,
+        limit: u64,
+        task: u64,
+        interrupt: &Interrupt,
+        traceparent: Option<&str>,
+        peers: Option<&Peers>,
+    ) -> Result<Vec<u8>, Fail> {
+        let bound = Bound {
+            max: limit,
+            name: "the fold's limit",
+        };
+        let (status, headers, handle) = self.follow(
+            interrupt,
+            traceparent,
+            peers,
+            &[],
+            |io, method, status, headers, host| {
+                let framing = framing(status, headers, method == "HEAD", bound, host)?;
+                let doing = Doing::Reading {
+                    framing,
+                    read: 0,
+                    limit,
+                };
+                Ok(hold(io, task, host, doing))
+            },
+        )?;
+        let head = Answer {
+            status,
+            headers,
+            body: Vec::new(),
+        };
+        let mut out = format!("{handle}:").into_bytes();
+        out.extend_from_slice(&head.encode());
+        Ok(out)
+    }
+
+    /// `http_range`: the `len` bytes of the body from `from`, by `Range`. A
+    /// 206 must say it holds them (`Content-Range`), and may end early at
+    /// the resource's end; a 200 is the whole body, from which they are cut
+    /// out, and the rest is not read. Any other status is read as
+    /// `http_send` reads it.
+    fn range(
+        &self,
+        from: u64,
+        len: u64,
+        interrupt: &Interrupt,
+        traceparent: Option<&str>,
+        peers: Option<&Peers>,
+    ) -> Result<Answer, Fail> {
+        if self
+            .headers
+            .iter()
+            .any(|h| h.name.eq_ignore_ascii_case("range"))
+        {
+            return Err(invalid(
+                "the request has a Range, and get_range writes its own",
+            ));
+        }
+        if len > self.max_body as u64 {
+            return Err(Fail::TooLarge(format!(
+                "the range of {len} bytes is larger than the client's max_body, {}",
+                self.max_body
             )));
         }
-        // A chunk's size line counts towards nothing but itself.
-        used = 0;
+        let last = from.saturating_add(len - 1);
+        let range = Header {
+            name: "Range".to_string(),
+            value: format!("bytes={from}-{last}"),
+            secret: false,
+        };
+        let (status, headers, body) = self.follow(
+            interrupt,
+            traceparent,
+            peers,
+            &[range],
+            |mut io, method, status, headers, host| match status {
+                206 => {
+                    let (first, end) = content_range(headers, host)?;
+                    if first != from || end < first || end > last {
+                        return Err(protocol(format!(
+                            "{host} answered 206 with bytes {first} to {end}, not the range asked, {from} to {last}"
+                        )));
+                    }
+                    let body = read_body(
+                        &mut io,
+                        status,
+                        headers,
+                        false,
+                        (end - first + 1) as usize,
+                        host,
+                    )?;
+                    if body.len() as u64 != end - first + 1 {
+                        return Err(protocol(format!(
+                            "the body of the 206 from {host} is not the {} bytes its Content-Range says",
+                            end - first + 1
+                        )));
+                    }
+                    Ok(body)
+                }
+                200 => {
+                    let bound = Bound {
+                        max: u64::MAX,
+                        name: "",
+                    };
+                    let mut framing = framing(status, headers, false, bound, host)?;
+                    let mut read = 0;
+                    // What comes before the range is read and dropped.
+                    while read < from {
+                        let want = (from - read).min(1 << 20) as usize;
+                        if next_piece(&mut io, &mut framing, want, &mut read, bound, host)?
+                            .is_empty()
+                        {
+                            return Ok(Vec::new());
+                        }
+                    }
+                    let mut out = Vec::new();
+                    while (out.len() as u64) < len {
+                        let want = (len - out.len() as u64) as usize;
+                        let piece = next_piece(&mut io, &mut framing, want, &mut read, bound, host)?;
+                        if piece.is_empty() {
+                            break;
+                        }
+                        out.extend_from_slice(&piece);
+                    }
+                    Ok(out)
+                }
+                _ => read_body(
+                    &mut io,
+                    status,
+                    headers,
+                    method == "HEAD",
+                    self.max_body,
+                    host,
+                ),
+            },
+        )?;
+        Ok(Answer {
+            status,
+            headers,
+            body,
+        })
     }
+
+    /// `http_begin`: connects, and sends the request's head, its body to
+    /// follow in chunks; the connection's handle. A redirect is not
+    /// followed: the body cannot be sent again.
+    fn begin(
+        &self,
+        task: u64,
+        interrupt: &Interrupt,
+        traceparent: Option<&str>,
+        peers: Option<&Peers>,
+    ) -> Result<i64, Fail> {
+        if let Some(peers) = peers {
+            peers
+                .check_connect(&self.url.host, self.url.port)
+                .map_err(Fail::Connect)?;
+        }
+        let io = self.start(
+            &self.url,
+            &self.method,
+            &self.headers,
+            Outgoing::Chunked,
+            self.deadline(),
+            interrupt,
+            traceparent,
+        )?;
+        let doing = Doing::Sending {
+            max_body: self.max_body,
+            head_only: self.method == "HEAD",
+        };
+        Ok(hold(io, task, &self.url.host, doing))
+    }
+}
+
+/// `Content-Range: bytes <first>-<last>/<size or *>`: the first and last.
+fn content_range(headers: &[(String, String)], host: &str) -> Result<(u64, u64), Fail> {
+    let bad = || {
+        protocol(format!(
+            "the 206 from {host} has no Content-Range of one range (bytes first-last/size)"
+        ))
+    };
+    let ranges = values(headers, "content-range");
+    let [value] = ranges.as_slice() else {
+        return Err(bad());
+    };
+    let rest = value.strip_prefix("bytes ").ok_or_else(bad)?;
+    let (span, _) = rest.split_once('/').ok_or_else(bad)?;
+    let (a, b) = span.split_once('-').ok_or_else(bad)?;
+    let number = |s: &str| {
+        if s.is_empty() || s.len() > 19 || !s.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(bad());
+        }
+        s.parse::<u64>().map_err(|_| bad())
+    };
+    Ok((number(a)?, number(b)?))
+}
+
+/// `http_chunk`: the next piece of the body `handle` reads; empty at its
+/// end, when the connection is closed, as it is on an error.
+fn chunk(handle: i64, task: u64, interrupt: &Interrupt) -> Result<Vec<u8>, Fail> {
+    if interrupt.why().is_some() {
+        drop_held(handle);
+        return Err(Fail::Cancelled);
+    }
+    let (conn, host, doing) = take_held(handle, task)?;
+    let Doing::Reading {
+        mut framing,
+        mut read,
+        limit,
+    } = doing
+    else {
+        drop_held(handle);
+        return Err(invalid("the body is not being read (a bug in the prelude)"));
+    };
+    let mut io = conn.io(interrupt);
+    let bound = Bound {
+        max: limit,
+        name: "the fold's limit",
+    };
+    match next_piece(&mut io, &mut framing, chunk_size(), &mut read, bound, &host) {
+        Ok(piece) if !piece.is_empty() => {
+            put_back(
+                handle,
+                io.park(),
+                Doing::Reading {
+                    framing,
+                    read,
+                    limit,
+                },
+            );
+            Ok(piece)
+        }
+        r => {
+            drop(io);
+            drop_held(handle);
+            r
+        }
+    }
+}
+
+/// `http_write`: one chunk of the body `handle` sends.
+fn write_chunk(handle: i64, task: u64, bytes: &[u8], interrupt: &Interrupt) -> Result<(), Fail> {
+    if interrupt.why().is_some() {
+        drop_held(handle);
+        return Err(Fail::Cancelled);
+    }
+    let (conn, host, doing) = take_held(handle, task)?;
+    if bytes.is_empty() {
+        // An empty chunk would end the body.
+        put_back(handle, conn, doing);
+        return Ok(());
+    }
+    let mut io = conn.io(interrupt);
+    let mut out = format!("{:x}\r\n", bytes.len()).into_bytes();
+    out.extend_from_slice(bytes);
+    out.extend_from_slice(b"\r\n");
+    match io.write_all(&out, &host) {
+        Ok(()) => {
+            put_back(handle, io.park(), doing);
+            Ok(())
+        }
+        Err(e) => {
+            drop(io);
+            drop_held(handle);
+            Err(e)
+        }
+    }
+}
+
+/// `http_finish`: ends the body `handle` sends, and reads the response.
+/// The connection is closed after, whatever happens.
+fn finish(handle: i64, task: u64, interrupt: &Interrupt) -> Result<Answer, Fail> {
+    if interrupt.why().is_some() {
+        drop_held(handle);
+        return Err(Fail::Cancelled);
+    }
+    let (conn, host, doing) = take_held(handle, task)?;
+    drop_held(handle);
+    let Doing::Sending {
+        max_body,
+        head_only,
+    } = doing
+    else {
+        return Err(invalid("the body is not being sent (a bug in the prelude)"));
+    };
+    let mut io = conn.io(interrupt);
+    io.write_all(b"0\r\n\r\n", &host)?;
+    read_response(&mut io, head_only, max_body, &host)
+}
+
+/// The outcome of a call whose answer is bytes, or a [`Fail`] as the guest
+/// reads it.
+fn answered(r: Result<Vec<u8>, Fail>) -> Outcome {
+    left(r.map_err(|e| e.text()))
+}
+
+/// Under `ayu test` no call is made (see `http_send`).
+fn unsupported() -> Fail {
+    Fail::Unsupported(
+        "ayu test makes no HTTP calls: its time and its schedule are the test's own (SPEC §8.5); test the code around the call, or record a run and replay it".to_string(),
+    )
+}
+
+/// What every call that starts a request needs from the caller: the
+/// request, read; whether the run is a test; what may end its waits; the
+/// trace's `traceparent`; the program's `[net]`; and the task.
+struct Starting {
+    call: Result<Call, Fail>,
+    testing: bool,
+    interrupt: Interrupt,
+    parent: Option<String>,
+    peers: Option<Arc<Peers>>,
+    task: u64,
+}
+
+fn starting<T: Data>(caller: &mut Caller<'_, T>, request: i32) -> (Starting, Vec<u8>) {
+    let memory = caller.get_export("memory");
+    let raw = read_object(caller, memory, request as u32 as i64, 8).unwrap_or_default();
+    let call = Call::decode(&raw);
+    let testing = super::sched::sched_of(caller).is_some()
+        || caller.data_mut().host().virtual_clock.is_some();
+    let interrupt = Interrupt::of(caller);
+    let parent = caller
+        .data_mut()
+        .host()
+        .trace
+        .as_ref()
+        .and_then(|r| r.current_ids(0))
+        .map(|(trace, span)| format!("00-{trace}-{span}-01"));
+    let peers = caller.data_mut().host().peers();
+    let task = caller.data_mut().host().task.0;
+    (
+        Starting {
+            call,
+            testing,
+            interrupt,
+            parent,
+            peers,
+            task,
+        },
+        raw,
+    )
+}
+
+impl Starting {
+    /// What a recording keeps of the call, with `more` after it.
+    fn asked(&self, more: &[Arg]) -> Asked {
+        match &self.call {
+            Ok(call) => call.asked_with(more),
+            Err(e) => Asked::new(&[Arg::Text(&e.text())]),
+        }
+    }
+
+    /// Runs `f` on the call, unless it could not be read or the run is a
+    /// test.
+    fn run<R>(
+        &self,
+        f: impl FnOnce(&Call, &Interrupt, Option<&str>, Option<&Peers>) -> Result<R, Fail>,
+    ) -> Result<R, Fail> {
+        match &self.call {
+            Err(e) => Err(e.clone()),
+            Ok(_) if self.testing => Err(unsupported()),
+            Ok(call) => f(
+                call,
+                &self.interrupt,
+                self.parent.as_deref(),
+                self.peers.as_deref(),
+            ),
+        }
+    }
+
+    /// `METHOD url`: what a recording names a body by.
+    fn name(&self) -> String {
+        match &self.call {
+            Ok(call) => format!("{} {}", call.method, call.url.full()),
+            Err(_) => "an unread request".to_string(),
+        }
+    }
+}
+
+/// What a recording names the body of `handle` by: the request that
+/// opened it (`GET http://...`), which this task's host keeps.
+fn body_name<T: Data>(caller: &mut Caller<'_, T>, handle: i64) -> String {
+    caller
+        .data_mut()
+        .host()
+        .http_bodies
+        .get(&handle)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Annotates the client span open now, as `http_send` does.
+fn annotate<T: Data>(caller: &mut Caller<'_, T>, raw: &[u8], o: &Outcome) {
+    if let Some(rec) = caller.data_mut().host().trace.as_mut() {
+        rec.annotate_client(client_note(raw, o));
+    }
+}
+
+/// Links `http_range`, `http_open`, `http_chunk`, `http_close`,
+/// `http_begin`, `http_write` and `http_finish` of `ayu:net`. Each runs on
+/// greent's blocking pool, as `http_send` does.
+fn link_pieces<T: Data>(linker: &mut Linker<T>) -> Result<()> {
+    let e = |e: wasmtime::Error| anyhow!("{e}");
+    linker
+        .func_wrap(
+            "ayu:net",
+            "http_range",
+            |mut caller: Caller<'_, T>,
+             request: i32,
+             from: i64,
+             len: i64|
+             -> wasmtime::Result<i64> {
+                let (start, raw) = starting(&mut caller, request);
+                let o = blocking_call(
+                    &mut caller,
+                    "http.range",
+                    start,
+                    |s| s.asked(&[Arg::Int(from), Arg::Int(len)]),
+                    move |s| {
+                        let (Ok(from), Ok(len)) = (u64::try_from(from), u64::try_from(len)) else {
+                            return answered(Err(invalid(
+                                "a range starts at 0 or after, and has a byte or more",
+                            )));
+                        };
+                        if len == 0 {
+                            return answered(Err(invalid("a range has a byte or more")));
+                        }
+                        answered(s.run(|call, i, p, peers| {
+                            call.range(from, len, i, p, peers).map(|a| a.encode())
+                        }))
+                    },
+                )?;
+                annotate(&mut caller, &raw, &o);
+                caller.data_mut().host().pending = o.bytes;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:net",
+            "http_open",
+            |mut caller: Caller<'_, T>, request: i32, limit: i64| -> wasmtime::Result<i64> {
+                let (start, raw) = starting(&mut caller, request);
+                let name = start.name();
+                let o = blocking_call(
+                    &mut caller,
+                    "http.open",
+                    start,
+                    |s| s.asked(&[Arg::Int(limit)]),
+                    move |s| {
+                        let limit = u64::try_from(limit).unwrap_or(0);
+                        answered(s.run(|call, i, p, peers| call.open(limit, s.task, i, p, peers)))
+                    },
+                )?;
+                // The head, after the handle, is what the span notes.
+                let handle = o
+                    .bytes
+                    .iter()
+                    .position(|c| *c == b':')
+                    .filter(|_| o.ret >= 0)
+                    .and_then(|i| {
+                        let h = std::str::from_utf8(&o.bytes[..i])
+                            .ok()?
+                            .parse::<i64>()
+                            .ok()?;
+                        Some((h, i))
+                    });
+                let note = match handle {
+                    Some((h, i)) => {
+                        caller.data_mut().host().http_bodies.insert(h, name);
+                        Outcome {
+                            ret: o.ret,
+                            bytes: o.bytes[i + 1..].to_vec(),
+                            error: None,
+                        }
+                    }
+                    None => o.clone(),
+                };
+                annotate(&mut caller, &raw, &note);
+                caller.data_mut().host().pending = o.bytes;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:net",
+            "http_chunk",
+            |mut caller: Caller<'_, T>, handle: i64| -> wasmtime::Result<i64> {
+                let name = body_name(&mut caller, handle);
+                let task = caller.data_mut().host().task.0;
+                let interrupt = Interrupt::of(&mut caller);
+                let o = blocking_call(
+                    &mut caller,
+                    "http.chunk",
+                    (name, interrupt),
+                    // Named by the request, so that a replay missing the
+                    // piece says which body it was (SPEC §12.8).
+                    |(name, _)| Asked::new(&[Arg::Text(name), Arg::Int(handle)]),
+                    move |(_, interrupt)| answered(chunk(handle, task, interrupt)),
+                )?;
+                if o.ret <= 0 {
+                    caller.data_mut().host().http_bodies.remove(&handle);
+                }
+                caller.data_mut().host().pending = o.bytes;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:net",
+            "http_close",
+            |mut caller: Caller<'_, T>, handle: i64| -> wasmtime::Result<i64> {
+                let name = body_name(&mut caller, handle);
+                let task = caller.data_mut().host().task.0;
+                let o = blocking_call(
+                    &mut caller,
+                    "http.close",
+                    name,
+                    |name| Asked::new(&[Arg::Text(name), Arg::Int(handle)]),
+                    move |_| {
+                        if HELD
+                            .lock()
+                            .unwrap()
+                            .get(&handle)
+                            .is_some_and(|h| h.task == task)
+                        {
+                            drop_held(handle);
+                        }
+                        value(0)
+                    },
+                )?;
+                caller.data_mut().host().http_bodies.remove(&handle);
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:net",
+            "http_begin",
+            |mut caller: Caller<'_, T>, request: i32| -> wasmtime::Result<i64> {
+                let (start, _) = starting(&mut caller, request);
+                let name = start.name();
+                let o = blocking_call(
+                    &mut caller,
+                    "http.begin",
+                    start,
+                    |s| s.asked(&[]),
+                    move |s| match s.run(|call, i, p, peers| call.begin(s.task, i, p, peers)) {
+                        Ok(h) => value(h),
+                        Err(e) => left(Err(e.text())),
+                    },
+                )?;
+                if o.ret >= 0 {
+                    caller.data_mut().host().http_bodies.insert(o.ret, name);
+                }
+                caller.data_mut().host().pending = o.bytes;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:net",
+            "http_write",
+            |mut caller: Caller<'_, T>, handle: i64, bytes: i32| -> wasmtime::Result<i64> {
+                let memory = caller.get_export("memory");
+                let bytes =
+                    read_object(&mut caller, memory, bytes as u32 as i64, 8).unwrap_or_default();
+                let name = body_name(&mut caller, handle);
+                let task = caller.data_mut().host().task.0;
+                let interrupt = Interrupt::of(&mut caller);
+                let o = blocking_call(
+                    &mut caller,
+                    "http.write",
+                    (name, bytes, interrupt),
+                    // What it sent is kept by its hash and length (SPEC
+                    // §12.8): a replay compares what the program sends.
+                    |(name, bytes, _)| {
+                        Asked::new(&[Arg::Text(name), Arg::Int(handle)]).wrote_hash(bytes)
+                    },
+                    move |(_, bytes, interrupt)| match write_chunk(handle, task, bytes, interrupt) {
+                        Ok(()) => value(0),
+                        Err(e) => left(Err(e.text())),
+                    },
+                )?;
+                if o.ret < 0 {
+                    caller.data_mut().host().http_bodies.remove(&handle);
+                }
+                caller.data_mut().host().pending = o.bytes;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            "ayu:net",
+            "http_finish",
+            |mut caller: Caller<'_, T>, handle: i64| -> wasmtime::Result<i64> {
+                let name = body_name(&mut caller, handle);
+                let task = caller.data_mut().host().task.0;
+                let interrupt = Interrupt::of(&mut caller);
+                let o = blocking_call(
+                    &mut caller,
+                    "http.finish",
+                    (name, interrupt),
+                    |(name, _)| Asked::new(&[Arg::Text(name), Arg::Int(handle)]),
+                    move |(_, interrupt)| {
+                        answered(finish(handle, task, interrupt).map(|a| a.encode()))
+                    },
+                )?;
+                caller.data_mut().host().http_bodies.remove(&handle);
+                caller.data_mut().host().pending = o.bytes;
+                Ok(o.ret)
+            },
+        )
+        .map_err(e)?;
+    Ok(())
 }
 
 #[cfg(test)]

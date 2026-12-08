@@ -515,6 +515,86 @@ pub fn main() with Stdio, Env, Fs, Spawn {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An executable folds over an HTTP body and sends one as an unfold (SPEC
+/// §13.6, "Bodies in pieces") on the runner, in a task on each runtime,
+/// against a server of the test's on port 0.
+#[test]
+fn an_executable_sends_and_reads_http_bodies_in_pieces() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    // Two runtimes, two calls each.
+    let server = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let (mut conn, _) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0u8; 1024];
+            // A GET ends at its head; the upload at its last chunk.
+            while !(got.ends_with(b"\r\n\r\n")
+                && (got.starts_with(b"GET") || got.ends_with(b"\r\n0\r\n\r\n")))
+            {
+                let n = conn.read(&mut buf).unwrap();
+                assert!(n > 0, "{}", String::from_utf8_lossy(&got));
+                got.extend_from_slice(&buf[..n]);
+            }
+            let answer: &[u8] = if got.starts_with(b"GET") {
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\none\nt\r\n7\r\nwo\nthre\r\n2\r\ne\n\r\n0\r\n\r\n"
+            } else {
+                b"HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok"
+            };
+            conn.write_all(answer).unwrap();
+        }
+    });
+    let dir = scratch("http-pieces");
+    let src = r#"
+import "std/http"
+
+fn lines(url: String) -> Int with Net {
+  match http.client().get_fold(url, 0, fn(n: Int, piece: Bytes) -> Step[Int] {
+    Continue(piece.fold(n, fn(k: Int, b: Int) -> Int { if b == 10 { k + 1 } else { k } }))
+  }, limit: 1000) {
+    Ok((_, n)) => n
+    Err(_) => -1
+  }
+}
+
+fn upload(url: String) -> Int with Net {
+  match http.client().send_unfold(http.request("POST", url), 0, fn(i: Int) -> Option[(Bytes, Int)] {
+    if i < 2 { Some(("${i}\n".to_bytes(), i + 1)) } else { None }
+  }) {
+    Ok(res) => res.status
+    Err(_) => -1
+  }
+}
+
+pub fn main() with Stdio, Env, Net, Spawn {
+  let base = args().get(0).unwrap_or("")
+  let t = spawn lines("${base}/data")
+  print(t.join().unwrap_or(-2))
+  print(upload("${base}/up"))
+}
+"#;
+    let (exe, _) = build(&dir, src);
+    let base = format!("http://127.0.0.1:{port}");
+    for runtime in ["greent", "threads"] {
+        let out = run_env(
+            &exe,
+            &[&base],
+            &[("AYU_RUNTIME", runtime), ("AYU_TEST_HTTP_CHUNK", "3")],
+        );
+        assert!(out.status.success(), "{runtime}: {}", stderr(&out));
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "3\n201\n",
+            "{runtime}"
+        );
+    }
+    server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A module with threads runs its tasks on greent in an executable, as
 /// under `ayu run` (SPEC §8.4, §12.9): the payload carries greent's code
 /// and Wasmtime's, and `AYU_RUNTIME=threads` runs the second. Only greent

@@ -21,7 +21,9 @@ pub fn report(program: &TProgram) -> String {
 fn direction(b: Builtin) -> Option<Direction> {
     match b {
         Builtin::Listen | Builtin::ListenOn => Some(Direction::Listen),
-        Builtin::HttpSend => Some(Direction::Connect),
+        Builtin::HttpSend | Builtin::HttpRange | Builtin::HttpOpen | Builtin::HttpBegin => {
+            Some(Direction::Connect)
+        }
         _ => None,
     }
 }

@@ -1322,6 +1322,52 @@ impl Client {
   // a whole `http://` or `https://` URL, and its `with_header`, `with_body`, `with_bytes`
   // or `with_json`; the response, whatever its status.
   pub fn send(self, req: Request) -> Result[Response, ClientError] with Net = exchange(self, req)
+
+  // Sends the request, and folds `f` over the response's body as it comes,
+  // in pieces of up to 64 KiB, as `fold_chunks` folds over a file: the
+  // response, without its body, and the last state. `limit` is the most
+  // bytes of body taken, in place of `max_body`; a larger one is
+  // `TooLarge`, before it is read when its length is said. The client's
+  // timeout covers the whole call, the fold included.
+  pub fn send_fold[S, e](self, req: Request, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(Response, S), ClientError] with Net, e
+    requires limit >= 0
+  {
+    match http_fold_body(encoded(self, req), limit, init, f) {
+      Ok((head, state)) => Ok((response_of(head), state))
+      Err(why) => Err(client_error(why.decode_utf8().unwrap_or("")))
+    }
+  }
+
+  // GET `url`, folding over the body: `self.send_fold(http.request("GET",
+  // url), init, f, limit: limit)`.
+  pub fn get_fold[S, e](self, url: String, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(Response, S), ClientError] with Net, e
+    requires limit >= 0
+    = self.send_fold(request("GET", url), init, f, limit: limit)
+
+  // Sends the request with the body `next` gives, a chunk at a time until
+  // `None` (chunked transfer encoding), in place of its own: an upload
+  // that is never whole. A redirect is the response: the body cannot be
+  // sent again.
+  pub fn send_unfold[S, e](self, req: Request, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[Response, ClientError] with Net, e =
+    match http_send_unfold(encoded(self, req.with_bytes(Bytes.new())), init, next) {
+      Ok(got) => Ok(response_of(got))
+      Err(why) => Err(client_error(why.decode_utf8().unwrap_or("")))
+    }
+
+  // GET the `len` bytes of `url` from `from` (`Range: bytes=...`): a 206
+  // whose body is those bytes, or fewer at the end of the resource; or,
+  // from a server that does not serve ranges, a 200 whose body is the same
+  // bytes, cut out of the whole. Any other status is the response as it
+  // came. `len` is at most `max_body`.
+  pub fn get_range(self, url: String, *, from: Int, len: Int) -> Result[Response, ClientError] with Net
+    requires from >= 0 && len > 0
+  {
+    let got = http_range(encoded(self, request("GET", url)), from, len)
+    if got < 0 {
+      return Err(client_error(http_take(-1 - got).decode_utf8().unwrap_or("")))
+    }
+    Ok(response_of(http_take(got)))
+  }
 }
 
 // Why a call got no response. Its text names the host at most: never the
@@ -1378,6 +1424,15 @@ impl Show for ClientError {
 // traced run its span is the call's (kind CLIENT, named by the method), and
 // the request's `traceparent` names it.
 fn exchange(c: Client, req: Request) -> Result[Response, ClientError] with Net {
+  let got = http_send(encoded(c, req))
+  if got < 0 {
+    return Err(client_error(http_take(-1 - got).decode_utf8().unwrap_or("")))
+  }
+  Ok(response_of(http_take(got)))
+}
+
+// The request as the host reads it: the settings, the headers, the body.
+fn encoded(c: Client, req: Request) -> Bytes {
   let url = if req.query == "" { req.path } else { "${req.path}?${req.query}" }
   var parts: List[String] = Nil
   for h in req.headers {
@@ -1387,12 +1442,7 @@ fn exchange(c: Client, req: Request) -> Result[Response, ClientError] with Net {
     parts = Cons(netstring("s") + netstring(s.0) + netstring(s.1.expose()), parts)
   }
   let settings = netstring(req.method) + netstring(url) + netstring("${c.timeout_ms}") + netstring("${c.max_body}") + netstring("${c.redirects}") + netstring(if c.public_only { "1" } else { "0" }) + netstring(c.tls.trust) + netstring(if c.tls.client { "1" } else { "0" }) + netstring(c.tls.cert) + netstring(c.tls.key.expose()) + netstring("${req.headers.len() + c.secrets.len()}")
-  let encoded = (settings + parts.reverse().join("")).to_bytes().concat(req.body)
-  let got = http_send(encoded)
-  if got < 0 {
-    return Err(client_error(http_take(-1 - got).decode_utf8().unwrap_or("")))
-  }
-  Ok(response_of(http_take(got)))
+  (settings + parts.reverse().join("")).to_bytes().concat(req.body)
 }
 
 // `s` as a netstring: its length in bytes, a colon, and itself.

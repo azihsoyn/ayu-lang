@@ -257,6 +257,7 @@ spec = "6.1"
 
 [[feature]]
 id = "http-bodies-in-pieces"
-status = "planned"
-spec = "16"
+# The client's half is built (§13.6, "Bodies in pieces"); the server's is planned (§16).
+status = "partial"
+spec = "13.6"
 readme = "bodies in pieces"

@@ -901,6 +901,36 @@ impl Server {
     self,
     handle: fn(Request) -> Response with e,
     on_failure: fn(Request, String) -> Response with e,
+  ) -> Result[(), String] with Net, Spawn, e =
+    self.run_streaming_with(handle, on_failure, Nil, fn(req: Request, body: Incoming) -> Response { body.refuse(failure()) })
+
+  // As `run`, where the requests that match one of `streams` (patterns as
+  // `Request.route` takes them, `"POST /imports/:name"`) are given to
+  // `stream` with their body not read yet: a body too large to hold, read
+  // in pieces (`Incoming.fold`). Every other request is `handle`'s, read whole
+  // as with `run`.
+  //
+  //   fn import(req: http.Request, body: http.Incoming) -> http.Response with Net { ... }
+  //   http.server().run_streaming(app, ["POST /imports"], import)
+  //
+  // Which requests are read so is decided from the head, before any handler
+  // runs. A connection that carried one is closed after its response.
+  pub fn run_streaming[e](
+    self,
+    handle: fn(Request) -> Response with e,
+    streams: List[String],
+    stream: fn(Request, Incoming) -> Response with Net, e,
+  ) -> Result[(), String] with Net, Spawn, e =
+    self.run_streaming_with(handle, fn(req: Request, why: String) -> Response { failure() }, streams, stream)
+
+  // As `run_streaming`, with what to answer when a handler fails (as
+  // `run_with`).
+  pub fn run_streaming_with[e](
+    self,
+    handle: fn(Request) -> Response with e,
+    on_failure: fn(Request, String) -> Response with e,
+    streams: List[String],
+    stream: fn(Request, Incoming) -> Response with Net, e,
   ) -> Result[(), String] with Net, Spawn, e {
     let listener = listen_on(self.host, self.port)?
     var taken = 0
@@ -922,7 +952,7 @@ impl Server {
           if place < 0 {
             turn_away(conn)
           } else {
-            spawn answer(conn, listener, self.limits, places, handle, on_failure)
+            spawn answer(conn, listener, self.limits, places, handle, on_failure, streams, stream)
             ()
           }
           taken = taken + 1
@@ -954,13 +984,15 @@ fn answer[e](
   places: Chan[Int],
   handle: fn(Request) -> Response with e,
   on_failure: fn(Request, String) -> Response with e,
+  streams: List[String],
+  stream: fn(Request, Incoming) -> Response with Net, e,
 ) with Net, Spawn, e {
   // What was read past the end of the last request: the start of the next.
   var carried = Bytes.new()
   var first = true
   var open = true
   while open {
-    match receive(conn, listener, limits, carried, first) {
+    match receive(conn, listener, limits, carried, first, streams) {
       Asked(req, rest, kept) => {
         let res = guarded(req, handle, on_failure)
         // (A response whose length the head does not say ends with the
@@ -976,6 +1008,17 @@ fn answer[e](
         }
         carried = rest
         first = false
+      }
+      // A body read in pieces: how much of it was read is the handler's
+      // alone to know, so what follows on the connection cannot be told
+      // from it, and the connection ends with the response.
+      Unread(req, early, length) => {
+        let body = Incoming { conn: Some(conn), early: early, length: length, expects: expects_continue(req) }
+        let res = guarded_stream(req, body, stream, on_failure)
+        conn.set_deadline(limits.write_ms)
+        let _ = conn.write_bytes(rendered(res, true, false))
+        lingered(conn)
+        open = false
       }
       Refused(res) => {
         conn.set_deadline(limits.write_ms)
@@ -1015,6 +1058,9 @@ fn lingered(conn: Conn) with Net {
 // or nothing more.
 enum Next {
   Asked(Request, Bytes, Bool)
+  // A request whose body is read in pieces: its head, what came after the
+  // head, and the body's length (-1 for one sent in chunks).
+  Unread(Request, Bytes, Int)
   Refused(Response)
   Gone
 }
@@ -1059,13 +1105,36 @@ fn guarded[e](
 // (`spawn` runs a function of the program, so the two are called from one.)
 fn handled[e](req: Request, handle: fn(Request) -> Response with e) -> Response with e = handle(req)
 
+// As `guarded`, for a handler given a body that is not read yet.
+fn guarded_stream[e](
+  req: Request,
+  body: Incoming,
+  stream: fn(Request, Incoming) -> Response with Net, e,
+  on_failure: fn(Request, String) -> Response with e,
+) -> Response with Net, Spawn, e {
+  let first = spawn handled_stream(req, body, stream)
+  match first.try_join() {
+    Ok(res) => res
+    Err(_) if cancelled() => text(503, "the server is stopping\n")
+    Err(why) => {
+      let second = spawn handled_failure(req, why, on_failure)
+      match second.try_join() {
+        Ok(res) => res
+        Err(_) => failure()
+      }
+    }
+  }
+}
+
+fn handled_stream[e](req: Request, body: Incoming, stream: fn(Request, Incoming) -> Response with Net, e) -> Response with Net, e = stream(req, body)
+
 fn handled_failure[e](req: Request, why: String, on_failure: fn(Request, String) -> Response with e) -> Response with e =
   on_failure(req, why)
 
 // Reads one request: its head, then as much body as `Content-Length` says.
 // `carried` is what the connection gave before, past the last request's end;
 // `first` is whether this is the connection's first request.
-fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first: Bool) -> Next with Net {
+fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first: Bool, streams: List[String]) -> Next with Net {
   var all = carried
   // A connection that has answered waits for its next request no longer than
   // the idle time; and not at all once the server is stopping.
@@ -1107,12 +1176,26 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
     Ok(req) => req
     Err(why) => return Refused(why)
   }
-  if !req.header("Transfer-Encoding").is_none() {
-    return Refused(text(411, "a request's body needs a Content-Length\n"))
-  }
+  // Whether its body is read in pieces: by its method and path alone.
+  let streamed = streams != Nil && req.route(streams).pattern != ""
+  let http11 = head.substring(0, head.find("\r\n").unwrap_or(head.len())).ends_with(" HTTP/1.1")
+  let codings = all_of(req, "Transfer-Encoding")
   // Two lengths: which one is meant differs between readers, and the body
   // of one is the next request of the other.
   let lengths = all_of(req, "Content-Length")
+  if codings != Nil {
+    if !streamed {
+      return Refused(text(411, "a request's body needs a Content-Length\n"))
+    }
+    // A length and a coding are two lengths too (RFC 9112, 6.3), and a
+    // coding other than `chunked` alone is not read.
+    if lengths != Nil {
+      return Refused(text(400, "bad request: a Transfer-Encoding and a Content-Length\n"))
+    }
+    if !http11 || codings.map(fn(c: String) -> String { lower(c.trim()) }) != ["chunked"] {
+      return Refused(text(501, "a request's Transfer-Encoding is chunked, or it has none\n"))
+    }
+  }
   let length = match lengths {
     Nil => 0
     Cons(written, Nil) => length_of(written)
@@ -1124,8 +1207,12 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   // HTTP/1.1 names the host it asks, once (RFC 9112, 3.2): what routes by
   // the first of two and what routes by the last would disagree.
   let hosts = all_of(req, "Host").len()
-  if hosts > 1 || (hosts == 0 && head.substring(0, head.find("\r\n").unwrap_or(head.len())).ends_with(" HTTP/1.1")) {
+  if hosts > 1 || (hosts == 0 && http11) {
     return Refused(text(400, if hosts == 0 { "bad request: no Host\n" } else { "bad request: more than one Host\n" }))
+  }
+  if streamed {
+    // What it may be, and within what time, is said where it is read.
+    return Unread(req, all.subbytes(head_end + 4, all.len()), if codings == Nil { length } else { -1 })
   }
   if length > max_body() {
     return Refused(text(413, "the request's body is too large\n"))
@@ -1198,6 +1285,221 @@ fn blank_line(b: Bytes, from: Int) -> Int {
     i = i + 1
   }
   - 1
+}
+
+// ------------------------------------------------- a body read in pieces
+
+// The body of a request that is not read yet (`Server.run_streaming`). It
+// is linear: a handler ends it once, by reading it (`fold`) or by refusing
+// it (`refuse`), and the compiler says so if it does neither, or both, or
+// keeps it for after the response.
+pub opaque linear struct Incoming {
+  // The connection it comes on; none for one made of bytes (`incoming_of`).
+  conn: Option[Conn]
+  // What came with the head.
+  early: Bytes
+  // Its length, or -1 for one sent in chunks.
+  length: Int
+  // Whether the one who sends waits to be told to (`Expect: 100-continue`).
+  expects: Bool
+}
+
+// Why a body was not read to its end.
+pub enum BodyError derives Eq {
+  // It is larger than the `limit`.
+  BodyTooLarge
+  // It did not come within the time.
+  BodyTooSlow
+  // The connection ended first, or what came is not a body in chunks.
+  BodyBroken(String)
+}
+
+impl Show for BodyError {
+  fn to_string(self) -> String = match self {
+    BodyTooLarge => "the request's body is too large"
+    BodyTooSlow => "the request's body took too long"
+    BodyBroken(why) => "bad request: " + why
+  }
+}
+
+impl BodyError {
+  // The response that says so: 413, 408 or 400.
+  pub fn response(self) -> Response = match self {
+    BodyTooLarge => text(413, "the request's body is too large\n")
+    BodyTooSlow => text(408, "the request's body took too long\n")
+    BodyBroken(why) => text(400, "bad request: ${why}\n")
+  }
+}
+
+// A body that is `bytes`, for a handler's test: `fold` gives them as one
+// piece.
+pub fn incoming_of(bytes: Bytes) -> Incoming = Incoming { conn: None, early: bytes, length: bytes.len(), expects: false }
+
+impl Incoming {
+  // Reads the body: folds `f` over its pieces as they come, as `fold_chunks`
+  // folds over a file's, and gives the last state. A piece may end anywhere.
+  // `limit` is the most bytes it may be, and `within_ms` the time all of it
+  // may take: both are said for each body, and neither has a "none". A
+  // larger one is `BodyTooLarge`, before any of it is read when its length is
+  // said; one that takes longer is `BodyTooSlow`.
+  //
+  // One who asked first (`Expect: 100-continue`) is told to send only now.
+  // After a `Stop`, or an error, the rest is not read.
+  pub fn fold[S, e](self, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int, within_ms: Int) -> Result[S, BodyError] with Net, e
+    requires limit > 0 && within_ms > 0
+  {
+    let conn = self.conn
+    let early = self.early
+    let length = self.length
+    if length > limit {
+      return Err(BodyTooLarge)
+    }
+    match conn {
+      Some(c) => {
+        c.set_deadline(within_ms)
+        if self.expects && early.len() == 0 {
+          match c.write_bytes("HTTP/1.1 100 Continue\r\n\r\n".to_bytes()) {
+            Ok(_) => {}
+            Err(_) => return Err(BodyBroken("the connection closed before the body came"))
+          }
+        }
+      }
+      None => {}
+    }
+    if length >= 0 { fold_sized(conn, early, length, init, f) } else { fold_chunked(conn, early, limit, init, f) }
+  }
+
+  // Answers without reading the body: `res`, as it is. One who asked first
+  // (`Expect: 100-continue`) then sends none of it.
+  pub fn refuse(self, res: Response) -> Response = res
+}
+
+// Whether a request waits to be told to send its body.
+fn expects_continue(req: Request) -> Bool = match req.header("Expect") {
+  Some(value) => lower(value.trim()) == "100-continue"
+  None => false
+}
+
+// What a body's connection gives next; it is `BodyBroken` if it gives no more.
+fn more(conn: Option[Conn]) -> Result[Bytes, BodyError] with Net {
+  let c = match conn {
+    Some(c) => c
+    None => return Err(BodyBroken("the body ended before its length"))
+  }
+  match c.read_bytes() {
+    Ok(piece) => if piece.len() == 0 { Err(BodyBroken("the connection closed before the body ended")) } else { Ok(piece) }
+    Err(why) => if too_late(why) { Err(BodyTooSlow) } else { Err(BodyBroken("the connection closed before the body ended")) }
+  }
+}
+
+// A body of `length` bytes: what came with the head, then what comes.
+fn fold_sized[S, e](conn: Option[Conn], early: Bytes, length: Int, init: S, f: fn(S, Bytes) -> Step[S] with e) -> Result[S, BodyError] with Net, e {
+  var state = init
+  var left = length
+  var piece = early
+  while left > 0 {
+    if piece.len() == 0 {
+      piece = more(conn)?
+    }
+    // (What comes after the body is not the body's.)
+    let part = if piece.len() > left { piece.subbytes(0, left) } else { piece }
+    left = left - part.len()
+    piece = Bytes.new()
+    match f(state, part) {
+      Continue(s) => state = s
+      Stop(s) => return Ok(s)
+    }
+  }
+  Ok(state)
+}
+
+// A body in chunks (RFC 9112, 7.1): each is its size in hex and a line end,
+// that many bytes, and a line end; a chunk of size 0 ends it, and the lines
+// that may follow it (trailers) are read and not kept. A chunk's size is
+// hex digits alone: what some readers take after them (an extension, a
+// space) and some do not is refused.
+fn fold_chunked[S, e](conn: Option[Conn], early: Bytes, limit: Int, init: S, f: fn(S, Bytes) -> Step[S] with e) -> Result[S, BodyError] with Net, e {
+  var state = init
+  var buf = early
+  var total = 0
+  while true {
+    var line_end = line_end_in(buf)
+    while line_end < 0 {
+      if buf.len() > 18 {
+        return Err(BodyBroken("a chunk's size is not a number in hex"))
+      }
+      buf = buf.concat(more(conn)?)
+      line_end = line_end_in(buf)
+    }
+    let size = chunk_size(buf.subbytes(0, line_end))
+    if size < 0 {
+      return Err(BodyBroken("a chunk's size is not a number in hex"))
+    }
+    buf = buf.subbytes(line_end + 2, buf.len())
+    if size == 0 {
+      // The trailers end with an empty line.
+      while !(byte(buf, 0) == 13 && byte(buf, 1) == 10) && blank_line(buf, 0) < 0 {
+        if buf.len() > 8192 {
+          return Err(BodyBroken("what follows the last chunk is too large"))
+        }
+        buf = buf.concat(more(conn)?)
+      }
+      return Ok(state)
+    }
+    total = total + size
+    if total > limit {
+      return Err(BodyTooLarge)
+    }
+    var left = size
+    while left > 0 {
+      if buf.len() == 0 {
+        buf = more(conn)?
+      }
+      let part = if buf.len() > left { buf.subbytes(0, left) } else { buf }
+      buf = buf.subbytes(part.len(), buf.len())
+      left = left - part.len()
+      match f(state, part) {
+        Continue(s) => state = s
+        Stop(s) => return Ok(s)
+      }
+    }
+    while buf.len() < 2 {
+      buf = buf.concat(more(conn)?)
+    }
+    if !(byte(buf, 0) == 13 && byte(buf, 1) == 10) {
+      return Err(BodyBroken("a chunk does not end with CR LF"))
+    }
+    buf = buf.subbytes(2, buf.len())
+  }
+  Ok(state)
+}
+
+// Where the first CR LF of `b` begins, or -1.
+fn line_end_in(b: Bytes) -> Int {
+  var i = 0
+  while i + 1 < b.len() {
+    if byte(b, i) == 13 && byte(b, i + 1) == 10 {
+      return i
+    }
+    i = i + 1
+  }
+  - 1
+}
+
+// A chunk's size: one to eight hex digits, or -1.
+fn chunk_size(line: Bytes) -> Int {
+  if line.len() < 1 || line.len() > 8 {
+    return -1
+  }
+  var n = 0
+  for c in line {
+    let d = hex(if c >= 65 && c <= 70 { c + 32 } else { c })
+    if d < 0 {
+      return -1
+    }
+    n = n * 16 + d
+  }
+  n
 }
 
 // ----------------------------------------------------------- the client

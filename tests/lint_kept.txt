@@ -18,7 +18,10 @@ src/std/csv.ayu: L0003 unused-function: function 'std/csv:place' is never called
 src/std/csv.ayu: L0003 unused-function: function 'std/csv:scalar' is never called
 src/std/csv.ayu: L0007 quadratic-loop: `reverse` goes through all of 'fields', which this loop makes longer, so the loop takes quadratic time; do it once after the loop, or keep what is needed in a Map
 src/std/db.ayu: L0003 unused-function: function 'std/db:is_struct' is never called
+src/std/http.ayu: L0003 unused-function: function 'std/http:chunk_size' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:is_json' is never called
+src/std/http.ayu: L0003 unused-function: function 'std/http:line_end_in' is never called
+src/std/http.ayu: L0003 unused-function: function 'std/http:more' is never called
 src/std/http.ayu: L0003 unused-function: function 'std/http:names_of' is never called
 src/std/http.ayu: L0007 quadratic-loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array
 src/std/http.ayu: L0007 quadratic-loop: `append` copies the whole List, so appending in a loop takes quadratic time; add to the front with `Cons` and `reverse()` once at the end, or `push` to an Array

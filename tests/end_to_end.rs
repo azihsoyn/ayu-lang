@@ -14754,3 +14754,254 @@ pub fn main() with Stdio, Env {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A route given to `run_streaming` takes its body not read yet, as a
+/// linear `http.Incoming` that the handler folds over or refuses (SPEC
+/// §13.6): a body larger than an ordinary request may be, one sent in
+/// chunks, `Expect: 100-continue`, the limit and the time said at the fold,
+/// and what other servers' bugs are made of (a length and a coding, a
+/// chunk's size that is not hex digits alone).
+#[test]
+fn a_server_reads_a_body_in_pieces() {
+    use std::io::{Read, Write};
+    let dir = std::env::temp_dir().join(format!("ayu-streamed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let server = dir.join("server.ayu");
+    std::fs::write(
+        &server,
+        r#"import "std/http"
+import "std/csv"
+
+fn app(req: http.Request) -> http.Response = http.text(200, "whole ${req.body.len()}\n")
+
+struct Count {
+  reader: csv.Reader
+  rows: Int
+  bytes: Int
+  bad: Bool
+}
+
+fn import(req: http.Request, body: http.Incoming) -> http.Response with Net {
+  if req.header("Authorization").is_none() {
+    return body.refuse(http.text(401, "no\n"))
+  }
+  let read = body.fold(Count { reader: csv.reader(), rows: 0, bytes: 0, bad: false }, fn(c: Count, piece: Bytes) -> Step[Count] {
+    match c.reader.feed(piece) {
+      Ok(fed) => Continue(Count { reader: fed.0, rows: c.rows + fed.1.len(), bytes: c.bytes + piece.len(), bad: false })
+      Err(_) => Stop(Count { reader: c.reader, rows: c.rows, bytes: c.bytes, bad: true })
+    }
+  }, limit: 4000000, within_ms: 1500)
+  match read {
+    Ok(c) => if c.bad { http.text(422, "not CSV\n") } else { http.text(200, "rows ${c.rows} bytes ${c.bytes} for ${req.route(["POST /imports/:name"]).param("name")}\n") }
+    Err(why) => why.response()
+  }
+}
+
+pub fn main() with Net, Spawn, Stdio {
+  match http.server().on("127.0.0.1", port: 0).stop_after(16).run_streaming(app, ["POST /imports/:name"], import) {
+    Ok(_) => print("stopped")
+    Err(e) => print("error: " + e)
+  }
+}
+"#,
+    )
+    .unwrap();
+    let mut child = Spawned::new(&mut ayu_run(&server));
+    let port = child.port();
+    // What the server answers to these pieces, each sent a little after the
+    // one before; then the sending side is closed if `end` says so.
+    let talk = |pieces: &[&[u8]], end: bool| {
+        let mut conn = connect(port);
+        for (i, piece) in pieces.iter().enumerate() {
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            // (The server may have answered and closed: a refused body.)
+            let _ = conn.write_all(piece);
+        }
+        if end {
+            let _ = conn.shutdown(std::net::Shutdown::Write);
+        }
+        let mut response = Vec::new();
+        let _ = conn.read_to_end(&mut response);
+        String::from_utf8_lossy(&response).into_owned()
+    };
+    let head = |more: &str| {
+        format!("POST /imports/march HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\r\n{more}\r\n")
+    };
+    // 60,000 rows are 2.1 MB: twice what an ordinary request may be.
+    let mut rows = String::from("id,name\r\n");
+    for i in 0..60000 {
+        rows.push_str(&format!("{},\"customer, {:>20}\"\r\n", 100000 + i, i));
+    }
+    let csv = rows.as_bytes();
+    assert!(csv.len() > 2_000_000 && csv.len() < 4_000_000);
+    let counted = format!("rows 60001 bytes {} for march\n", csv.len());
+
+    // 1. A body with its length, in two pieces.
+    let sized = talk(
+        &[
+            head(&format!("Content-Length: {}\r\n", csv.len())).as_bytes(),
+            &csv[..1000],
+            &csv[1000..],
+        ],
+        false,
+    );
+    assert!(
+        sized.starts_with("HTTP/1.1 200 OK\r\n") && sized.ends_with(&counted),
+        "{sized}"
+    );
+    // The connection ends with it.
+    assert!(
+        sized.to_lowercase().contains("connection: close"),
+        "{sized}"
+    );
+
+    // 2. The same in chunks of odd sizes, cut inside rows and inside a
+    //    chunk's own lines, with a trailer.
+    let mut chunked = Vec::new();
+    let mut at = 0;
+    let mut size = 1;
+    while at < csv.len() {
+        let to = (at + size).min(csv.len());
+        chunked.extend_from_slice(format!("{:X}\r\n", to - at).as_bytes());
+        chunked.extend_from_slice(&csv[at..to]);
+        chunked.extend_from_slice(b"\r\n");
+        at = to;
+        size = size * 7 % 70001 + 1;
+    }
+    chunked.extend_from_slice(b"0\r\nChecked: yes\r\n\r\n");
+    let mid = chunked.len() / 2 + 1;
+    let in_chunks = talk(
+        &[
+            head("Transfer-Encoding: chunked\r\n").as_bytes(),
+            &chunked[..3],
+            &chunked[3..mid],
+            &chunked[mid..],
+        ],
+        false,
+    );
+    assert!(
+        in_chunks.starts_with("HTTP/1.1 200 OK\r\n") && in_chunks.ends_with(&counted),
+        "{in_chunks}"
+    );
+
+    // 3. One who asks first is told to send only when the handler reads.
+    {
+        let mut conn = connect(port);
+        conn.write_all(head("Content-Length: 10\r\nExpect: 100-continue\r\n").as_bytes())
+            .unwrap();
+        let mut told = [0u8; 25];
+        conn.read_exact(&mut told).unwrap();
+        assert_eq!(&told, b"HTTP/1.1 100 Continue\r\n\r\n");
+        conn.write_all(b"id\r\n1\r\n2\r\n").unwrap();
+        let mut response = String::new();
+        conn.read_to_string(&mut response).unwrap();
+        assert!(
+            response.ends_with("rows 3 bytes 10 for march\n"),
+            "{response}"
+        );
+    }
+    // 4. And is refused without being told to: none of the body is sent.
+    let refused = talk(
+        &[b"POST /imports/march HTTP/1.1\r\nHost: x\r\nContent-Length: 300000000\r\nExpect: 100-continue\r\n\r\n"],
+        false,
+    );
+    assert!(
+        refused.starts_with("HTTP/1.1 401 ") && !refused.contains("100 Continue"),
+        "{refused}"
+    );
+
+    // 5. A length over the limit is refused before any of it is read.
+    let too_large = talk(&[head("Content-Length: 4000001\r\n").as_bytes()], false);
+    assert!(too_large.starts_with("HTTP/1.1 413 "), "{too_large}");
+    // 6. And one in chunks when the chunks pass it.
+    let big_chunks = talk(
+        &[
+            head("Transfer-Encoding: chunked\r\n").as_bytes(),
+            b"3D0901\r\n",
+            &vec![b'a'; 1000],
+            b"\r\n3\r\n",
+        ],
+        false,
+    );
+    assert!(big_chunks.starts_with("HTTP/1.1 413 "), "{big_chunks}");
+
+    // 7. A body that does not come within its time, and one that ends early.
+    let started = std::time::Instant::now();
+    let slow = talk(
+        &[head("Content-Length: 100\r\n").as_bytes(), b"id\r\n"],
+        false,
+    );
+    assert!(slow.starts_with("HTTP/1.1 408 "), "{slow}");
+    assert!(
+        started.elapsed() >= std::time::Duration::from_millis(1400),
+        "{:?}",
+        started.elapsed()
+    );
+    let cut = talk(
+        &[head("Content-Length: 100\r\n").as_bytes(), b"id\r\n"],
+        true,
+    );
+    assert!(
+        cut.starts_with("HTTP/1.1 400 ") && cut.contains("closed before the body ended"),
+        "{cut}"
+    );
+
+    // 8. What readers take differently is refused: a length and a coding, a
+    //    coding that is not chunked alone, a chunk's size with more than hex
+    //    digits, a chunk without its line end.
+    let both = talk(
+        &[
+            head("Content-Length: 5\r\nTransfer-Encoding: chunked\r\n").as_bytes(),
+            b"0\r\n\r\n",
+        ],
+        false,
+    );
+    assert!(
+        both.starts_with("HTTP/1.1 400 ")
+            && both.contains("a Transfer-Encoding and a Content-Length"),
+        "{both}"
+    );
+    let coded = talk(
+        &[head("Transfer-Encoding: gzip, chunked\r\n").as_bytes()],
+        false,
+    );
+    assert!(coded.starts_with("HTTP/1.1 501 "), "{coded}");
+    for bad in [
+        "2;x=1\r\nid\r\n0\r\n\r\n",
+        "2 \r\nid\r\n0\r\n\r\n",
+        "+2\r\nid\r\n0\r\n\r\n",
+        "2\r\nidX\r\n0\r\n\r\n",
+    ] {
+        let got = talk(
+            &[
+                head("Transfer-Encoding: chunked\r\n").as_bytes(),
+                bad.as_bytes(),
+            ],
+            false,
+        );
+        assert!(got.starts_with("HTTP/1.1 400 "), "{bad}: {got}");
+    }
+
+    // 9. Every other request is read whole, as before: a body in chunks
+    //    there still needs a length.
+    let whole = talk(
+        &[b"POST /other HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabc"],
+        false,
+    );
+    assert!(whole.ends_with("whole 3\n"), "{whole}");
+    let no_length = talk(
+        &[b"POST /other HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"],
+        false,
+    );
+    assert!(no_length.starts_with("HTTP/1.1 411 "), "{no_length}");
+
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("stopped"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

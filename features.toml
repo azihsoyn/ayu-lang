@@ -257,7 +257,8 @@ spec = "6.1"
 
 [[feature]]
 id = "http-bodies-in-pieces"
-# The client's half is built (§13.6, "Bodies in pieces"); the server's is planned (§16).
+# The client's half (§13.6, "Bodies in pieces") and the server's request bodies (§13.6,
+# `run_streaming`) are built; a response sent in pieces is planned (§16).
 status = "partial"
 spec = "13.6"
 readme = "bodies in pieces"

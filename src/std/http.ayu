@@ -37,7 +37,7 @@ pub struct Request {
   method: String
   path: String
   query: String
-  headers: List[(String, String)]
+  headers: Array[(String, String)]
   // As it came: `req.text()` and `req.json()` read it.
   body: Bytes
 }
@@ -46,7 +46,7 @@ pub struct Request {
 // last one of a connection.
 pub struct Response {
   status: Int
-  headers: List[(String, String)]
+  headers: Array[(String, String)]
   body: Bytes
   // Whether it is sent as it is given, even against HTTP: see `as_is`.
   as_is: Bool
@@ -60,37 +60,37 @@ pub struct Route {
   // The pattern that matched, or "" if none did.
   pattern: String
   // What the pattern's `:name` parts stood for.
-  params: List[(String, String)]
+  params: Array[(String, String)]
   // If none matched: the methods of the patterns whose path did.
-  allowed: List[String]
+  allowed: Array[String]
 }
 
 // ------------------------------------------------------------ responses
 
 // A response with a body of plain text.
 pub fn text(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")].to_list(), body: body.to_bytes(), as_is: false, sent: false }
+  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")], body: body.to_bytes(), as_is: false, sent: false }
 
 // A response with a body of HTML.
 pub fn html(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")].to_list(), body: body.to_bytes(), as_is: false, sent: false }
+  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")], body: body.to_bytes(), as_is: false, sent: false }
 
 // A response whose body is `x` as JSON.
 pub fn json[T: json.ToJson](status: Int, x: T) -> Response =
-  Response { status: status, headers: [("Content-Type", "application/json")].to_list(), body: json.write_bytes(x), as_is: false, sent: false }
+  Response { status: status, headers: [("Content-Type", "application/json")], body: json.write_bytes(x), as_is: false, sent: false }
 
 // A response whose body is those bytes, of that type: `http.bytes(200,
 // "image/png", picture)`.
 pub fn bytes(status: Int, content_type: String, body: Bytes) -> Response =
-  Response { status: status, headers: [("Content-Type", content_type)].to_list(), body: body, as_is: false, sent: false }
+  Response { status: status, headers: [("Content-Type", content_type)], body: body, as_is: false, sent: false }
 
 // A response without a body: `http.empty(204)`.
-pub fn empty(status: Int) -> Response = Response { status: status, headers: Nil, body: Bytes.new(), as_is: false, sent: false }
+pub fn empty(status: Int) -> Response = Response { status: status, headers: [], body: Bytes.new(), as_is: false, sent: false }
 
 impl Response {
   // The response with one more header, as `Request.with_header`.
   pub fn with_header(self, name: String, value: String) -> Response =
-    Response { status: self.status, headers: self.headers.append((name, value)), body: self.body, as_is: self.as_is, sent: false }
+    Response { status: self.status, headers: self.headers.push((name, value)), body: self.body, as_is: self.as_is, sent: false }
 
   // The response, to be sent as it is given even where HTTP says otherwise:
   // with its body, though its status has none (a 204, say). It is for a
@@ -121,7 +121,7 @@ impl Response {
 // A request as a test makes it: `http.request("GET", "/todos?done=true")`.
 pub fn request(method: String, target: String) -> Request {
   let (path, query) = split_target(target)
-  Request { method: method, path: path, query: query, headers: Nil, body: Bytes.new() }
+  Request { method: method, path: path, query: query, headers: [], body: Bytes.new() }
 }
 
 impl Request {
@@ -145,7 +145,7 @@ impl Request {
 
   // The request with one more header, for a test.
   pub fn with_header(self, name: String, value: String) -> Request =
-    Request { method: self.method, path: self.path, query: self.query, headers: self.headers.append((name, value)), body: self.body }
+    Request { method: self.method, path: self.path, query: self.query, headers: self.headers.push((name, value)), body: self.body }
 
   // The first header of that name, whatever its letters' case.
   pub fn header(self, name: String) -> Option[String] {
@@ -196,25 +196,25 @@ impl Request {
   //     "GET /todos/:id" => show(at.param("id"))
   //     _ => at.unmatched()
   //   }
-  pub fn route(self, patterns: List[String]) -> Route {
-    let parts = self.path.split("/")
-    var allowed: List[String] = Nil
+  pub fn route(self, patterns: Array[String]) -> Route {
+    let parts = self.path.split("/").to_array()
+    var allowed: Array[String] = []
     for pattern in patterns {
       let (method, path) = match pattern.find(" ") {
         Some(i) => (pattern.substring(0, i), pattern.substring(i + 1, pattern.len()).trim())
         None => ("", pattern)
       }
-      match matched(path.split("/"), parts) {
+      match matched(path.split("/").to_array(), parts) {
         Some(params) => {
           if method == self.method {
-            return Route { pattern: pattern, params: params, allowed: Nil }
+            return Route { pattern: pattern, params: params, allowed: [] }
           }
-          allowed = allowed.append(method)
+          allowed = allowed.push(method)
         }
         None => {}
       }
     }
-    Route { pattern: "", params: Nil, allowed: allowed }
+    Route { pattern: "", params: [], allowed: allowed }
   }
 }
 
@@ -233,7 +233,7 @@ impl Route {
   // The response for a request that matched no pattern: 404, or 405 with the
   // methods there are if the path is one of the patterns'.
   pub fn unmatched(self) -> Response =
-    if self.allowed == Nil {
+    if self.allowed.is_empty() {
       text(404, "not found\n")
     } else {
       text(405, "method not allowed\n").with_header("Allow", self.allowed.join(", "))
@@ -324,7 +324,7 @@ impl Sent for () {
 
 impl[T: json.FromJson] Sent for Path[T] {
   fn read(_req: Request, at: Route) -> Result[Path[T], Error] {
-    let read: Result[T, json.Error] = json.from_texts(at.params.to_array().map(fn(p: (String, String)) -> (String, Array[String]) { (p.0, [p.1]) }))
+    let read: Result[T, json.Error] = json.from_texts(at.params.map(fn(p: (String, String)) -> (String, Array[String]) { (p.0, [p.1]) }))
     match read {
       Ok(x) => Ok(Path(x))
       Err(why) => Err(error(422, "in the path, ${why}"))
@@ -401,10 +401,10 @@ pub opaque struct Router {
   req: Request
   answer: Option[Response]
   // The methods of the endpoints whose path matched under another method.
-  allowed: List[String]
+  allowed: Array[String]
 }
 
-pub fn router(req: Request) -> Router = Router { req: req, answer: None, allowed: Nil }
+pub fn router(req: Request) -> Router = Router { req: req, answer: None, allowed: [] }
 
 impl Router {
   // Answers the request with `f` if it is this endpoint's: what is sent is
@@ -424,7 +424,7 @@ impl Router {
   pub fn response(self) -> Response = match self.answer {
     Some(res) => res
     None =>
-      if self.allowed == Nil {
+      if self.allowed.is_empty() {
         failure_of(error(404, "not found"))
       } else {
         failure_of(error(405, "method not allowed")).with_header("Allow", self.allowed.join(", "))
@@ -437,18 +437,18 @@ impl Router {
     if !self.answer.is_none() {
       return Err(self)
     }
-    match matched(path.split("/"), self.req.path.split("/")) {
+    match matched(path.split("/").to_array(), self.req.path.split("/").to_array()) {
       None => Err(self)
       Some(params) =>
         if method == self.req.method {
-          Ok(Route { pattern: "${method} ${path}", params: params, allowed: Nil })
+          Ok(Route { pattern: "${method} ${path}", params: params, allowed: [] })
         } else {
-          Err(Router { req: self.req, answer: None, allowed: self.allowed.append(method) })
+          Err(Router { req: self.req, answer: None, allowed: self.allowed.push(method) })
         }
     }
   }
 
-  fn answered(self, res: Response) -> Router = Router { req: self.req, answer: Some(res), allowed: Nil }
+  fn answered(self, res: Response) -> Router = Router { req: self.req, answer: Some(res), allowed: [] }
 }
 
 fn called[Req: Sent, Res: json.ToJson, e](
@@ -481,7 +481,7 @@ struct Problem derives Json {
 fn failure_of(e: Error) -> Response =
   Response {
     status: e.status,
-    headers: [("Content-Type", "application/problem+json")].to_list(),
+    headers: [("Content-Type", "application/problem+json")],
     body: json.write_bytes(Problem { title: reason(e.status), status: e.status, detail: e.message }),
     as_is: false,
     sent: false,
@@ -497,8 +497,7 @@ fn asked[T: json.FromJson](query: String) -> Result[T, json.Error] = json.from_t
 // The names of a query, in the order they are first written, each with its
 // values in theirs.
 fn names_of(query: String) -> Result[Array[(String, Array[String])], json.Error] {
-  // (A name's values are kept the last first while they are gathered.)
-  var names: List[(String, List[String])] = Nil
+  var names: Array[(String, Array[String])] = []
   for pair in query.split("&") {
     if pair != "" {
       let (key, written) = match pair.find("=") {
@@ -507,35 +506,35 @@ fn names_of(query: String) -> Result[Array[(String, Array[String])], json.Error]
       }
       let name = decoded(key, true)
       let value = decoded(written, true)
-      if names.find(fn(n: (String, List[String])) -> Bool { n.0 == name }).is_none() {
+      if names.find(fn(n: (String, Array[String])) -> Bool { n.0 == name }).is_none() {
         if names.len() >= max_names() {
           return json.error("the query has more than ${max_names()} names")
         }
-        names = names.append((name, [value].to_list()))
+        names = names.push((name, [value]))
       } else {
-        names = names.map(fn(n: (String, List[String])) -> (String, List[String]) {
-          if n.0 == name { (n.0, Cons(value, n.1)) } else { n }
+        names = names.map(fn(n: (String, Array[String])) -> (String, Array[String]) {
+          if n.0 == name { (n.0, n.1.push(value)) } else { n }
         })
       }
     }
   }
-  Ok(names.to_array().map(fn(n: (String, List[String])) -> (String, Array[String]) { (n.0, n.1.reverse().to_array()) }))
+  Ok(names)
 }
 
 // The parts of a pattern's path against a path's: what each `:name` stands
 // for, if they match.
-fn matched(pattern: List[String], path: List[String]) -> Option[List[(String, String)]] {
+fn matched(pattern: Array[String], path: Array[String]) -> Option[Array[(String, String)]] {
   if pattern.len() != path.len() {
     return None
   }
-  var params: List[(String, String)] = Nil
+  var params: Array[(String, String)] = []
   for pair in pattern.zip(path) {
     let (want, part) = pair
     if want.starts_with(":") {
       if part == "" {
         return None
       }
-      params = params.append((want.substring(1, want.len()), decoded(part, false)))
+      params = params.push((want.substring(1, want.len()), decoded(part, false)))
     } else if want != part {
       return None
     }
@@ -639,7 +638,7 @@ pub fn parse(source: String) -> Result[Request, Response] {
   if !is_token(method) || !target.starts_with("/") || !(version == "HTTP/1.1" || version == "HTTP/1.0") {
     return Err(text(400, "bad request: the first line is not `METHOD /path HTTP/1.1`\n"))
   }
-  var headers: List[(String, String)] = Nil
+  var headers: Array[(String, String)] = []
   for entry in lines.enumerate() {
     let (n, line) = entry
     if n > 0 {
@@ -650,7 +649,7 @@ pub fn parse(source: String) -> Result[Request, Response] {
           if !is_token(name) {
             return Err(text(400, "bad request: a header's name is not a word\n"))
           }
-          headers = headers.append((name, line.substring(i + 1, line.len()).trim()))
+          headers = headers.push((name, line.substring(i + 1, line.len()).trim()))
         }
         None => return Err(text(400, "bad request: a header has no colon\n"))
       }
@@ -692,7 +691,7 @@ fn has_control(s: String) -> Bool {
 }
 
 // The values of the headers of that name, whatever its letters' case.
-fn all_of(req: Request, name: String) -> List[String] {
+fn all_of(req: Request, name: String) -> Array[String] {
   let wanted = lower(name)
   req.headers.filter(fn(h: (String, String)) -> Bool { lower(h.0) == wanted }).map(fn(h: (String, String)) -> String { h.1 })
 }
@@ -727,13 +726,13 @@ pub fn render(res: Response) -> Bytes = rendered(res, true, false)
 // (`Connection: close`), or that goes on. `head_only` is for the answer to a
 // HEAD: the head as a GET's would be, `Content-Length` and all, and no body.
 fn rendered(res: Response, closing: Bool, head_only: Bool) -> Bytes {
-  var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"].to_list()
+  var lines: Array[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"]
   var sniffing_said = false
   for h in res.headers {
     let (name, value) = h
     let sent = lower(name)
     if is_token(name) && !has_control(value) && sent != "content-length" && sent != "connection" {
-      lines = lines.append("${name}: ${value}")
+      lines = lines.push("${name}: ${value}")
       sniffing_said = sniffing_said || sent == "x-content-type-options"
     }
   }
@@ -741,17 +740,17 @@ fn rendered(res: Response, closing: Bool, head_only: Bool) -> Bytes {
   // guess otherwise (text that a user wrote, read as a page). A response
   // that says something else of it keeps what it says.
   if !sniffing_said && (!has_no_body(res.status) || res.as_is) {
-    lines = lines.append("X-Content-Type-Options: nosniff")
+    lines = lines.push("X-Content-Type-Options: nosniff")
   }
   if has_no_body(res.status) && !res.as_is {
     if closing {
-      lines = lines.append("Connection: close")
+      lines = lines.push("Connection: close")
     }
     return (lines.join("\r\n") + "\r\n\r\n").to_bytes()
   }
-  lines = lines.append("Content-Length: ${res.body.len()}")
+  lines = lines.push("Content-Length: ${res.body.len()}")
   if closing {
-    lines = lines.append("Connection: close")
+    lines = lines.push("Connection: close")
   }
   let head = (lines.join("\r\n") + "\r\n\r\n").to_bytes()
   if head_only { head } else { head.concat(res.body) }
@@ -906,7 +905,7 @@ impl Server {
     handle: fn(Request) -> Response with e,
     on_failure: fn(Request, String) -> Response with e,
   ) -> Result[(), String] with Net, Spawn, e =
-    self.run_streaming_with(handle, on_failure, Nil, fn(req: Request, body: Incoming) -> Response { body.refuse(failure()) })
+    self.run_streaming_with(handle, on_failure, [], fn(req: Request, body: Incoming) -> Response { body.refuse(failure()) })
 
   // As `run`, where the requests that match one of `streams` (patterns as
   // `Request.route` takes them, `"POST /imports/:name"`) are given to
@@ -923,7 +922,7 @@ impl Server {
   pub fn run_streaming[e](
     self,
     handle: fn(Request) -> Response with e,
-    streams: List[String],
+    streams: Array[String],
     stream: fn(Request, Incoming) -> Response with Net, e,
   ) -> Result[(), String] with Net, Spawn, e =
     self.run_streaming_with(handle, fn(req: Request, why: String) -> Response { failure() }, streams, stream)
@@ -934,7 +933,7 @@ impl Server {
     self,
     handle: fn(Request) -> Response with e,
     on_failure: fn(Request, String) -> Response with e,
-    streams: List[String],
+    streams: Array[String],
     stream: fn(Request, Incoming) -> Response with Net, e,
   ) -> Result[(), String] with Net, Spawn, e {
     let listener = listen_on(self.host, self.port)?
@@ -989,7 +988,7 @@ fn answer[e](
   places: Chan[Int],
   handle: fn(Request) -> Response with e,
   on_failure: fn(Request, String) -> Response with e,
-  streams: List[String],
+  streams: Array[String],
   stream: fn(Request, Incoming) -> Response with Net, e,
 ) with Net, Spawn, e {
   // What was read past the end of the last request: the start of the next.
@@ -1153,7 +1152,7 @@ fn handled_failure[e](req: Request, why: String, on_failure: fn(Request, String)
 // Reads one request: its head, then as much body as `Content-Length` says.
 // `carried` is what the connection gave before, past the last request's end;
 // `first` is whether this is the connection's first request.
-fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first: Bool, streams: List[String]) -> Next with Net {
+fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first: Bool, streams: Array[String]) -> Next with Net {
   var all = carried
   // A connection that has answered waits for its next request no longer than
   // the idle time; and not at all once the server is stopping.
@@ -1196,28 +1195,28 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
     Err(why) => return Refused(why)
   }
   // Whether its body is read in pieces: by its method and path alone.
-  let streamed = streams != Nil && req.route(streams).pattern != ""
+  let streamed = !streams.is_empty() && req.route(streams).pattern != ""
   let http11 = head.substring(0, head.find("\r\n").unwrap_or(head.len())).ends_with(" HTTP/1.1")
   let codings = all_of(req, "Transfer-Encoding")
   // Two lengths: which one is meant differs between readers, and the body
   // of one is the next request of the other.
   let lengths = all_of(req, "Content-Length")
-  if codings != Nil {
+  if !codings.is_empty() {
     if !streamed {
       return Refused(text(411, "a request's body needs a Content-Length\n"))
     }
     // A length and a coding are two lengths too (RFC 9112, 6.3), and a
     // coding other than `chunked` alone is not read.
-    if lengths != Nil {
+    if !lengths.is_empty() {
       return Refused(text(400, "bad request: a Transfer-Encoding and a Content-Length\n"))
     }
-    if !http11 || codings.map(fn(c: String) -> String { lower(c.trim()) }) != ["chunked"].to_list() {
+    if !http11 || codings.map(fn(c: String) -> String { lower(c.trim()) }) != ["chunked"] {
       return Refused(text(501, "a request's Transfer-Encoding is chunked, or it has none\n"))
     }
   }
   let length = match lengths {
-    Nil => 0
-    Cons(written, Nil) => length_of(written)
+    [] => 0
+    [written] => length_of(written)
     _ => return Refused(text(400, "bad request: more than one Content-Length\n"))
   }
   if length < 0 {
@@ -1231,7 +1230,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   }
   if streamed {
     // What it may be, and within what time, is said where it is read.
-    return Unread(req, all.subbytes(head_end + 4, all.len()), if codings == Nil { length } else { -1 }, limits.keep_alive && goes_on(req, head), http11)
+    return Unread(req, all.subbytes(head_end + 4, all.len()), if codings.is_empty() { length } else { -1 }, limits.keep_alive && goes_on(req, head), http11)
   }
   if length > max_body() {
     return Refused(text(413, "the request's body is too large\n"))
@@ -1439,7 +1438,7 @@ impl Outgoing {
       // (One made of bytes, in a test: the pieces are the response's body.)
       None => return gathered(head, init, next)
     }
-    let sent = Response { status: head.status, headers: Nil, body: Bytes.new(), as_is: false, sent: true }
+    let sent = Response { status: head.status, headers: [], body: Bytes.new(), as_is: false, sent: true }
     conn.set_deadline(within_ms)
     let bodiless = has_no_body(head.status) || self.head_only
     match conn.write_bytes(stream_head(head, !has_no_body(head.status), self.modern)) {
@@ -1497,25 +1496,25 @@ fn gathered[S, e](head: Response, init: S, next: fn(S) -> Piece[S] with e) -> Re
 // the coding in place of a length, or neither for HTTP/1.0 (`chunked` is
 // false). The connection ends with it.
 fn stream_head(res: Response, has_body: Bool, chunked: Bool) -> Bytes {
-  var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"].to_list()
+  var lines: Array[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"]
   var sniffing_said = false
   for h in res.headers {
     let (name, value) = h
     let said = lower(name)
     if is_token(name) && !has_control(value) && said != "content-length" && said != "connection" && said != "transfer-encoding" {
-      lines = lines.append("${name}: ${value}")
+      lines = lines.push("${name}: ${value}")
       sniffing_said = sniffing_said || said == "x-content-type-options"
     }
   }
   if has_body {
     if !sniffing_said {
-      lines = lines.append("X-Content-Type-Options: nosniff")
+      lines = lines.push("X-Content-Type-Options: nosniff")
     }
     if chunked {
-      lines = lines.append("Transfer-Encoding: chunked")
+      lines = lines.push("Transfer-Encoding: chunked")
     }
   }
-  lines = lines.append("Connection: close")
+  lines = lines.push("Connection: close")
   (lines.join("\r\n") + "\r\n\r\n").to_bytes()
 }
 
@@ -1715,7 +1714,7 @@ pub opaque struct Client {
   public_only: Bool
   // Headers every request has, whose values are kept out of recordings and
   // do not follow a redirect to another host.
-  secrets: List[(String, Secret[String])]
+  secrets: Array[(String, Secret[String])]
   tls: TlsSettings
 }
 
@@ -1730,7 +1729,7 @@ struct TlsSettings {
 }
 
 // A client with the careful settings.
-pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: Nil, tls: TlsSettings { trust: "", client: false, cert: "", key: Secret.new("") } }
+pub fn client() -> Client = Client { timeout_ms: 30000, max_body: 10485760, redirects: 0, public_only: false, secrets: [], tls: TlsSettings { trust: "", client: false, cert: "", key: Secret.new("") } }
 
 // GET `url`, with the careful settings: `http.client().get(url)`.
 pub fn fetch(url: String) -> Result[Response, ClientError] with Net = client().get(url)
@@ -1769,7 +1768,7 @@ impl Client {
   // gives one value (`Authorization`, say) is given once: set twice, here or
   // in the request, the call is `Invalid`.
   pub fn secret_header(self, name: String, value: Secret[String]) -> Client =
-    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets.append((name, value)), tls: self.tls }
+    Client { timeout_ms: self.timeout_ms, max_body: self.max_body, redirects: self.redirects, public_only: self.public_only, secrets: self.secrets.push((name, value)), tls: self.tls }
 
   // `Authorization: Bearer <token>` on every request.
   pub fn bearer(self, token: Secret[String]) -> Client =
@@ -1932,15 +1931,15 @@ fn exchange(c: Client, req: Request) -> Result[Response, ClientError] with Net {
 // The request as the host reads it: the settings, the headers, the body.
 fn encoded(c: Client, req: Request) -> Bytes {
   let url = if req.query == "" { req.path } else { "${req.path}?${req.query}" }
-  var parts: List[String] = Nil
+  var parts: Array[String] = []
   for h in req.headers {
-    parts = Cons(netstring("h") + netstring(h.0) + netstring(h.1), parts)
+    parts = parts.push(netstring("h") + netstring(h.0) + netstring(h.1))
   }
   for s in c.secrets {
-    parts = Cons(netstring("s") + netstring(s.0) + netstring(s.1.expose()), parts)
+    parts = parts.push(netstring("s") + netstring(s.0) + netstring(s.1.expose()))
   }
   let settings = netstring(req.method) + netstring(url) + netstring("${c.timeout_ms}") + netstring("${c.max_body}") + netstring("${c.redirects}") + netstring(if c.public_only { "1" } else { "0" }) + netstring(c.tls.trust) + netstring(if c.tls.client { "1" } else { "0" }) + netstring(c.tls.cert) + netstring(c.tls.key.expose()) + netstring("${req.headers.len() + c.secrets.len()}")
-  (settings + parts.reverse().join("")).to_bytes().concat(req.body)
+  (settings + parts.join("")).to_bytes().concat(req.body)
 }
 
 // `s` as a netstring: its length in bytes, a colon, and itself.
@@ -1966,16 +1965,16 @@ fn response_of(b: Bytes) -> Response {
   let (status, after_status) = field(b, 0)
   let (count, after_count) = field(b, after_status)
   var at = after_count
-  var headers: List[(String, String)] = Nil
+  var headers: Array[(String, String)] = []
   var left = number(count)
   while left > 0 {
     let (name, after_name) = field(b, at)
     let (value, after_value) = field(b, after_name)
-    headers = Cons((name, value), headers)
+    headers = headers.push((name, value))
     at = after_value
     left = left - 1
   }
-  Response { status: number(status), headers: headers.reverse(), body: b.subbytes(at, b.len()), as_is: false, sent: false }
+  Response { status: number(status), headers: headers, body: b.subbytes(at, b.len()), as_is: false, sent: false }
 }
 
 // The host's error, its kind and a line break before its text.

@@ -14981,13 +14981,13 @@ fn import(req: http.Request, body: http.Incoming) -> http.Response with Net {
     }
   }, limit: 4000000, within_ms: 1500)
   match read {
-    Ok(c) => if c.bad { http.text(422, "not CSV\n") } else { http.text(200, "rows ${c.rows} bytes ${c.bytes} for ${req.route(["POST /imports/:name"].to_list()).param("name")}\n") }
+    Ok(c) => if c.bad { http.text(422, "not CSV\n") } else { http.text(200, "rows ${c.rows} bytes ${c.bytes} for ${req.route(["POST /imports/:name"]).param("name")}\n") }
     Err(why) => why.response()
   }
 }
 
 pub fn main() with Net, Spawn, Stdio {
-  match http.server().on("127.0.0.1", port: 0).stop_after(16).run_streaming(app, ["POST /imports/:name"].to_list(), import) {
+  match http.server().on("127.0.0.1", port: 0).stop_after(16).run_streaming(app, ["POST /imports/:name"], import) {
     Ok(_) => print("stopped")
     Err(e) => print("error: " + e)
   }
@@ -15252,7 +15252,7 @@ fn number(text: String) -> Int = match json.parse(text) {
 }
 
 fn export(req: http.Request, body: http.Incoming) -> http.Response with Net, Stdio, Clock {
-  let at = req.route(["GET /export/:pieces", "HEAD /export/:pieces", "GET /slow", "POST /report"].to_list())
+  let at = req.route(["GET /export/:pieces", "HEAD /export/:pieces", "GET /slow", "POST /report"])
   if at.pattern == "POST /report" {
     let (read, out) = body.fold_to_reply(Bytes.new(), fn(all: Bytes, part: Bytes) -> Step[Bytes] { Continue(all.concat(part)) }, limit: 1000, within_ms: 1000)
     let all = match read {
@@ -15272,7 +15272,7 @@ fn export(req: http.Request, body: http.Incoming) -> http.Response with Net, Std
 }
 
 pub fn main() with Net, Spawn, Stdio, Clock {
-  match http.server().on("127.0.0.1", port: 0).stop_after(9).run_streaming(app, ["GET /export/:pieces", "HEAD /export/:pieces", "GET /slow", "POST /report"].to_list(), export) {
+  match http.server().on("127.0.0.1", port: 0).stop_after(9).run_streaming(app, ["GET /export/:pieces", "HEAD /export/:pieces", "GET /slow", "POST /report"], export) {
     Ok(_) => print("stopped")
     Err(e) => print("error: " + e)
   }

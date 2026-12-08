@@ -159,7 +159,7 @@ test "what does not fit is refused, and the answer says why" {
   assert_eq(misspelled.status, 422)
   assert_eq(misspelled.text(), Some("{\"title\":\"Unprocessable Content\",\"status\":422,\"detail\":\"txt: not a field of NewTodo\"}"))
   assert_eq(post("/todos", "").status, 422)
-  assert_eq(misspelled.headers, [("Content-Type", "application/problem+json")].to_list())
+  assert_eq(misspelled.headers, [("Content-Type", "application/problem+json")])
   assert_eq(post("/todos", "{\"text\": \" \"}").status, 422)
   assert_eq(get("/todos/9").status, 404)
   assert_eq(get("/todos/9").text(), Some("{\"title\":\"Not Found\",\"status\":404,\"detail\":\"there is no todo 9\"}"))

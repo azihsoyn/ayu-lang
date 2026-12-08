@@ -64,7 +64,7 @@ language. Every missing piece is a reason to go back to Go.
 | base64 (`std/base64`) and hex (`hash.hex`, `hash.from_hex`) (§13.6) | done (#278, #282) |
 | UUID | todo: it needs secure random bytes |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
-| Database migrations | todo |
+| Database migrations | todo, as a tool under [x/](x) and not a standard package: there are many ways to migrate (files of SQL run in order, a schema compared with the database, at start or as a step of its own), and the standard library does not choose one |
 | From #242: `List.contains`, writing to stderr (`eprint`), `with` in a lambda's header, generic functions as values, the builtins' names in SPEC §6.2 | done |
 | The other gaps found in #242 (`http.Error` deriving `Eq`; base64 is above) | done |
 | A database driver as a value (`db.pool_with`), so that a package can give one; the host's Postgres is the built-in one (§13.6) | done (#316): the interface. todo: a driver written in Ayu, which needs to connect out (`[net]`, #314) |

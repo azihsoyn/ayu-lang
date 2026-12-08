@@ -5903,6 +5903,96 @@ fn cells_are_reused_in_place() {
     }
 }
 
+/// A struct taken apart is reused for a value of its size, as a
+/// constructor's cell is: a struct of as many fields, or a constructor's
+/// value with one field fewer (its tag takes a slot). One that something
+/// else holds is left as it was.
+#[test]
+fn a_struct_taken_apart_is_reused_in_place() {
+    let src = r#"
+struct Part { of: Array[Int], from: Int, count: Int }
+struct Pair { a: Int, b: Int }
+
+fn walk(p: Part, acc: Int) -> Int = match p {
+  Part { of, from, count } => if count <= 0 { acc } else {
+    walk(Part { of: of, from: from + 1, count: count - 1 }, acc + of.at(from))
+  },
+}
+
+fn numbers(n: Int) -> Array[Int] {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n { a = a.push(i * 7 % 13); i = i + 1 }
+  a
+}
+
+pub fn walked(n: Int) -> Int {
+  let a = numbers(n)
+  walk(Part { of: a, from: 0, count: a.len() }, 0)
+}
+
+fn step(p: Pair) -> Pair = match p {
+  Pair { a, b } => Pair { a: b, b: a + b },
+}
+
+// A struct of two fields becomes `Some`, of one field and its tag.
+fn total(p: Pair) -> Option[Int] = match p {
+  Pair { a, b } => Some(a + b),
+}
+
+// And `Some` of one field becomes a struct of two.
+fn pair(o: Option[Int]) -> Pair = match o {
+  Some(x) => Pair { a: x, b: x + 1 },
+  None => Pair { a: 0, b: 0 },
+}
+
+// Stepped many times in a loop: the same object each time.
+pub fn churn(n: Int) -> Int {
+  var p = Pair { a: 0, b: 1 }
+  var i = 0
+  while i < n {
+    p = step(p)
+    p = pair(total(p))
+    p = Pair { a: p.a % 1000, b: p.b % 1000 }
+    i = i + 1
+  }
+  p.a + p.b
+}
+
+pub fn main() with Stdio {
+  // Held twice: the first is as it was after the second is stepped.
+  let p = Pair { a: 2, b: 3 }
+  let q = step(p)
+  print("${p.a} ${p.b} ${q.a} ${q.b}")
+  let kept = Some(5)
+  let made = pair(kept)
+  print("${kept} ${made.a} ${made.b} ${total(made)} ${total(p)} ${p.a}")
+  print("${walked(10)} ${churn(50)}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        ["2 3 3 5", "Some(5) 5 6 Some(11) Some(5) 2", "55 497"]
+    );
+    let wasm = wasm(src);
+    // No more memory for more rounds.
+    let pages = |n: i64| run(&wasm, "churn", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(10), pages(100_000));
+    let typed = ayu::check(src).unwrap();
+    for name in ["walk", "step", "total", "pair"] {
+        let f = typed.funcs.iter().find(|f| f.name == name).unwrap();
+        let mut found = false;
+        fn reuses(e: &ayu::typeck::TExpr, found: &mut bool) {
+            if let ayu::typeck::TExprKind::Match { reuse: Some(_), .. } = e.kind {
+                *found = true;
+            }
+            ayu::typeck::for_each_child_ref(e, &mut |c| reuses(c, found));
+        }
+        reuses(&f.body, &mut found);
+        assert!(found, "{name} reuses what it takes apart");
+    }
+}
+
 #[test]
 fn a_matched_variable_moves_when_some_arms_drop_it() {
     let src = std::fs::read_to_string("tests/data/match_moves.ayu").unwrap();

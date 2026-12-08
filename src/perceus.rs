@@ -11,8 +11,8 @@
 //! the slot is cleared when the object is unique, and the reader gets the
 //! field's only reference, which can then be updated in place.
 //!
-//! Then, a `match` with an arm that takes a constructor apart and builds a
-//! value of the same size gets a reuse local: when the scrutinee is uniquely
+//! Then, a `match` with an arm that takes a constructor or a struct apart and
+//! builds a value of the same size gets a reuse local: when the scrutinee is uniquely
 //! owned, codegen keeps its memory for the new value instead of freeing it
 //! and allocating again (functional but in place).
 //!
@@ -733,35 +733,33 @@ fn add_reuse(e: &mut TExpr, next: &mut u32, added: &mut usize) {
     crate::typeck::for_each_child(e, &mut |c| add_reuse(c, next, added));
 }
 
-/// The number of fields of the constructor an arm takes apart, if its body
-/// builds a constructor value with as many (the same size of object). A
-/// constructor without fields is a static object, which nothing reuses, and
-/// a struct's object has no tag, so it is not the size of a constructor's.
-pub fn reuse_size(arm: &crate::typeck::TArm) -> Option<usize> {
-    let TPat::Ctor {
-        tag: Some(_),
-        fields,
-    } = &arm.pat
-    else {
+/// The size in bytes of the object an arm takes apart (a constructor's, or
+/// a struct's), if its body builds a value of that size. A value without
+/// fields is a static object, which nothing reuses.
+pub fn reuse_size(arm: &crate::typeck::TArm) -> Option<u32> {
+    let TPat::Ctor { tag, fields } = &arm.pat else {
         return None;
     };
-    let n = fields.len();
-    (n > 0 && allocates(&arm.body, n)).then_some(n)
+    let size = object_size(*tag, fields.len());
+    (!fields.is_empty() && allocates(&arm.body, size)).then_some(size)
 }
 
-/// Whether `e` builds a constructor value with `n` fields.
-pub fn allocates(e: &TExpr, n: usize) -> bool {
-    if let TExprKind::Alloc {
-        tag: Some(_),
-        fields,
-        ..
-    } = &e.kind
-        && fields.len() == n
+/// The size of a constructor's object (after its tag) or a struct's, with
+/// `fields` fields.
+pub fn object_size(tag: Option<i32>, fields: usize) -> u32 {
+    TPat::field_base(tag) + crate::typeck::SLOT * fields as u32
+}
+
+/// Whether `e` builds a value whose object is `size` bytes.
+pub fn allocates(e: &TExpr, size: u32) -> bool {
+    if let TExprKind::Alloc { tag, fields, .. } = &e.kind
+        && !fields.is_empty()
+        && object_size(*tag, fields.len()) == size
     {
         return true;
     }
     let mut found = false;
-    for_each_child_ref(e, &mut |c| found |= allocates(c, n));
+    for_each_child_ref(e, &mut |c| found |= allocates(c, size));
     found
 }
 

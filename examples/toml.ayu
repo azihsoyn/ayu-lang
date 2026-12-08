@@ -142,37 +142,37 @@ test "what writing TOML did to other readers" {
     assert(there_and_back(json.Object([
       ("k", json.String(s)),
       (s, json.Int(1)),
-      ("l", json.Array([json.String(s)].to_list())),
-      ("t", json.Object([(s, json.Object([("x", json.String(s))].to_list()))].to_list())),
-      ("each", json.Array([json.Object([(s, json.Int(1))].to_list())].to_list())),
-    ].to_list())))
+      ("l", json.Array([json.String(s)])),
+      ("t", json.Object([(s, json.Object([("x", json.String(s))]))])),
+      ("each", json.Array([json.Object([(s, json.Int(1))])])),
+    ])))
   }
   // A dot in a key is in the key, not a table in a table.
-  assert_eq(written(json.Object([("a.b", json.Object([("c d", json.Int(1))].to_list()))].to_list())), "[\"a.b\"]\n\"c d\" = 1\n")
+  assert_eq(written(json.Object([("a.b", json.Object([("c d", json.Int(1))]))])), "[\"a.b\"]\n\"c d\" = 1\n")
   // A line's end, a tab and what is not seen are in the text, and a text
   // is on one line.
   for s in ["a\nb", "a\r\nb", "a\tb", "a\u{0}b", "a\u{1f}b", "a\u{7f}b", "\u{feff}a", "a\u{2028}b", "鮎", "😀"] {
-    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1))].to_list())))
+    assert(there_and_back(json.Object([("k", json.String(s)), (s, json.Int(1))])))
   }
-  assert_eq(written(json.Object([("k", json.String("a\nb\u{0}\u{7f}"))].to_list())), "k = \"a\\nb\\u0000\\u007f\"\n")
+  assert_eq(written(json.Object([("k", json.String("a\nb\u{0}\u{7f}"))])), "k = \"a\\nb\\u0000\\u007f\"\n")
   // A key after a header is the header's: the values of a table are
   // written before the tables in it, wherever its fields are.
-  assert_eq(written(json.Object([("db", json.Object([("port", json.Int(1))].to_list())), ("name", json.String("x"))].to_list())), "name = \"x\"\n\n[db]\nport = 1\n")
+  assert_eq(written(json.Object([("db", json.Object([("port", json.Int(1))])), ("name", json.String("x"))])), "name = \"x\"\n\n[db]\nport = 1\n")
   assert(there_and_back(json.Object([
     ("each", json.Array([
-      json.Object([("in", json.Object([("x", json.Int(1))].to_list())), ("n", json.Int(1)), ("more", json.Array([json.Object(Nil), json.Object(Nil)].to_list()))].to_list()),
-      json.Object([("n", json.Int(2))].to_list()),
-    ].to_list())),
-    ("mixed", json.Array([json.Int(1), json.Object([("a", json.Array(Nil)), ("b", json.Object(Nil))].to_list())].to_list())),
-    ("empty", json.Object(Nil)),
-    ("deep", json.Object([("er", json.Object([("x", json.Int(1))].to_list()))].to_list())),
-  ].to_list())))
+      json.Object([("in", json.Object([("x", json.Int(1))])), ("n", json.Int(1)), ("more", json.Array([json.Object([]), json.Object([])]))]),
+      json.Object([("n", json.Int(2))]),
+    ])),
+    ("mixed", json.Array([json.Int(1), json.Object([("a", json.Array([])), ("b", json.Object([]))])])),
+    ("empty", json.Object([])),
+    ("deep", json.Object([("er", json.Object([("x", json.Int(1))]))])),
+  ])))
   // What TOML cannot say is an error that says where, not something else:
   // no null in a list, and not a list or a number at the top.
-  assert_eq(written(json.Object([("a", json.Object([("b", json.Array([json.Int(1), json.Null].to_list()))].to_list()))].to_list())), "a.b[1]: TOML has no null: a `None` is written only as a field that is left out")
+  assert_eq(written(json.Object([("a", json.Object([("b", json.Array([json.Int(1), json.Null]))]))])), "a.b[1]: TOML has no null: a `None` is written only as a field that is left out")
   assert_eq(written([1, 2].to_list()), "TOML is a table at the top: a struct is written, and this is not one")
   // The largest numbers, and those that are not numbers.
-  assert_eq(written(json.Object([("a", json.Int(9223372036854775807)), ("b", json.Int(-9223372036854775807 - 1)), ("c", json.Float(1.0e21)), ("d", json.Float(1.0 / 0.0)), ("e", json.Float(-1.0 / 0.0)), ("f", json.Float(0.0 / 0.0))].to_list())), "a = 9223372036854775807\nb = -9223372036854775808\nc = 1.0e21\nd = inf\ne = -inf\nf = nan\n")
+  assert_eq(written(json.Object([("a", json.Int(9223372036854775807)), ("b", json.Int(-9223372036854775807 - 1)), ("c", json.Float(1.0e21)), ("d", json.Float(1.0 / 0.0)), ("e", json.Float(-1.0 / 0.0)), ("f", json.Float(0.0 / 0.0))])), "a = 9223372036854775807\nb = -9223372036854775808\nc = 1.0e21\nd = inf\ne = -inf\nf = nan\n")
 }
 
 fn times(s: String, n: Int) -> String {

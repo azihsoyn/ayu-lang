@@ -470,9 +470,9 @@ fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[St
   }
   // The fields left out when `None` are the ones written as null.
   let object = if omitted == Nil {
-    "json.Object([${written.join(", ")}].to_list())"
+    "json.Object([${written.join(", ")}])"
   } else {
-    "json.Object(json.omit_nulls([${written.join(", ")}].to_list(), [${omitted.join(", ")}].to_list()))"
+    "json.Object(json.omit_nulls([${written.join(", ")}], [${omitted.join(", ")}]))"
   }
   // What the type is made of, for what reads it from something that is not
   // JSON: each field's name, and the shape of its type (which the function
@@ -481,14 +481,14 @@ fn struct_json(d: StructDecl, keys: List[String], strict: Bool, omitted: List[St
     let (f, k) = p
     "(\"${k}\", json.field_shape(fn(x: ${t}) { x.${f.name} }))"
   })
-  let listed = if shapes.len() == 0 { "Nil" } else { "[${shapes.join(", ")}].to_list()" }
-  let shape = "\n  fn shape(of: Option[${t}]) -> json.Shape = json.Fields(fn() -> List[(String, json.Shape)] { ${listed} })"
+  let listed = if shapes.len() == 0 { "[]" } else { "[${shapes.join(", ")}]" }
+  let shape = "\n  fn shape(of: Option[${t}]) -> json.Shape = json.Fields(fn() -> Array[(String, json.Shape)] { ${listed} })"
   if !strict {
     return "fn to_json(self) -> json.Value = ${object}\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] = ${from}${shape}"
   }
   // A strict type first refuses the keys that are not its fields.
   let known = keys.map(fn(k: String) -> String { "\"${k}\"" })
-  "fn to_json(self) -> json.Value = ${object}\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] {\n    let v: json.Value = v.only([${known.join(", ")}].to_list(), of: \"${d.name}\")?\n    ${from}\n  }${shape}"
+  "fn to_json(self) -> json.Value = ${object}\n  fn from_json(v: json.Value) -> Result[${t}, json.Error] {\n    let v: json.Value = v.only([${known.join(", ")}], of: \"${d.name}\")?\n    ${from}\n  }${shape}"
 }
 
 // `to_json` and `from_json` for an enum.
@@ -512,7 +512,7 @@ fn enum_json(d: EnumDecl, names: List[String], t: String) -> String {
       let written = if plain {
         "json.String(\"${key}\")"
       } else {
-        "json.Object([(\"type\", json.String(\"${key}\"))].to_list())"
+        "json.Object([(\"type\", json.String(\"${key}\"))])"
       }
       write = write + "    ${name} => ${written}\n"
       read = read + "    if name == \"${key}\" { return Ok(${name}) }\n"
@@ -536,7 +536,7 @@ fn enum_json(d: EnumDecl, names: List[String], t: String) -> String {
           let (label, ty) = f
           "json.inside(\"value\", ${read_field("value", label.unwrap_or(""), ty)})?"
         })
-        held = "json.Object([${pairs.join(", ")}].to_list())"
+        held = "json.Object([${pairs.join(", ")}])"
         before = "let value: json.Value = v.field(\"value\")?"
       } else if n == 1 {
         values = v.fields.map(fn(f: (Option[String], TypeExpr)) -> String {
@@ -547,10 +547,10 @@ fn enum_json(d: EnumDecl, names: List[String], t: String) -> String {
       } else {
         let items = vars.map(fn(a: String) -> String { "json.value(${a})" })
         values = numbered("", n).map(fn(i: String) -> String { "json.inside(\"value\", value.nth(${i}))?" })
-        held = "json.Array([${items.join(", ")}].to_list())"
+        held = "json.Array([${items.join(", ")}])"
         before = "let all: json.Value = v.field(\"value\")?\n      let value: json.Value = json.inside(\"value\", all.tuple(${n}))?"
       }
-      write = write + "    ${name}(${vars.join(", ")}) => json.Object([(\"type\", json.String(\"${key}\")), (\"value\", ${held})].to_list())\n"
+      write = write + "    ${name}(${vars.join(", ")}) => json.Object([(\"type\", json.String(\"${key}\")), (\"value\", ${held})])\n"
       read = read + "    if name == \"${key}\" {\n      ${before}\n      return Ok(${name}(${values.join(", ")}))\n    }\n"
     }
   }

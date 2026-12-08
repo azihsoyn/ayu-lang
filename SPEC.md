@@ -5801,9 +5801,9 @@ import "std/json"
 
 struct Todo derives Json { id: Int, text: String }
 
-fn round_trip(todos: List[Todo]) -> Result[List[Todo], json.Error] {
+fn round_trip(todos: Array[Todo]) -> Result[Array[Todo], json.Error] {
   let text = json.write(todos)                // any value whose type has `ToJson`
-  let back: List[Todo] = json.read(text)?     // the type asked for says what to read
+  let back: Array[Todo] = json.read(text)?    // the type asked for says what to read
   Ok(back)
 }
 ```
@@ -5914,7 +5914,7 @@ impl json.ToJson for Todo {
     ("text", json.value(self.text)),
     ("done", json.value(self.done)),
     ("note", json.value(self.note)),
-  ].to_list())
+  ])
 }
 
 impl json.FromJson for Todo {
@@ -5924,8 +5924,8 @@ impl json.FromJson for Todo {
 ```
 
 - **`trait ToJson`** has `to_json(self) -> Value`, and **`trait FromJson`**
-  `from_json(v: Value) -> Result[Self, Error]`. `Bool`, `Int`, `Float`, `String`, `Value`, `List[T]`, `Option[T]` (`None` is
-  `null`), `Map[String, T]` (an object, in the order of the keys) and `()` (`null`: what
+  `from_json(v: Value) -> Result[Self, Error]`. `Bool`, `Int`, `Float`, `String`, `Value`, `Array[T]` and `List[T]` (both a JSON
+  array), `Option[T]` (`None` is `null`), `Map[String, T]` (an object, in the order of the keys) and `()` (`null`: what
   an endpoint that takes nothing is sent, §13.6 `std/http`) implement both. So does
   `PII[T]`, as `T`; `Secret[T]` implements `FromJson` only (§4, Secrets). An error of
   reading either leaves out what was found.
@@ -5937,8 +5937,8 @@ impl json.FromJson for Todo {
   - `json.read_bytes(b)` and `json.write_bytes(x)` are `read` and `write` for text that is
     `Bytes`, as it comes from and goes to a file or the network (and `json.parse_bytes`).
 - **`json.Value`** is JSON whose shape is not known, or not yet read: `Null`, `Bool(Bool)`,
-  `Int(Int)`, `Float(Float)`, `String(String)`, `Array(List[Value])` or
-  `Object(List[(String, Value)])`. An object keeps its fields in the order they were
+  `Int(Int)`, `Float(Float)`, `String(String)`, `Array(Array[Value])` or
+  `Object(Array[(String, Value)])`. An object keeps its fields in the order they were
   written. It derives `Eq`, and its `Show` is the JSON text.
   - `json.parse(text) -> Result[Value, Error]`.
   - `v.field(name) -> Result[T, Error]` reads a field of an object as a `T`, and a missing
@@ -6027,7 +6027,7 @@ hundred thousand brackets, or digits).
   - Two ways to read must refuse the same texts, so they come with a test that runs both
     over the same inputs and compares.
 - **`json.from_texts(names) -> Result[T, json.Error]`** reads what is not JSON as a
-  type: names, each with one text or more (`List[(String, List[String])]`), as an
+  type: names, each with one text or more (`Array[(String, Array[String])]`), as an
   object with a field for each name. A query, the parts of a path (`std/http`) and the
   environment (`std/config`) are read with it.
   - A text does not say whether `10` is a number or text, and the type does: each is

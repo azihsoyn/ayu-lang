@@ -109,7 +109,7 @@ fn swapped(v: json.Value, steps: List[Step], new: json.Value) -> json.Value = ma
           out = Cons(if i == index { swapped(item, rest, new) } else { item }, out)
           i = i + 1
         }
-        json.Array(out.reverse())
+        json.Array(out.reverse().to_array())
       }
       _ => v
     }
@@ -472,14 +472,14 @@ struct Part {
 }
 
 fn parts(v: json.Value, at: Here) -> Option[List[Part]] = match v {
-  json.Object(fields) => Some([Part { fields: fields, at: at }].to_list())
+  json.Object(fields) => Some([Part { fields: fields.to_list(), at: at }].to_list())
   json.Array(items) => {
     var out: List[Part] = Nil
     var i = 0
     for item in items {
       match item {
         json.Object(fields) => {
-          out = Cons(Part { fields: fields, at: item_of(at, i) }, out)
+          out = Cons(Part { fields: fields.to_list(), at: item_of(at, i) }, out)
         }
         _ => return None
       }
@@ -535,7 +535,7 @@ fn merged_into(fields: List[(String, json.Value)], merged: List[Merged], next: I
       count = count + m.plain.len()
     }
   }
-  Parsed { value: json.Object(all.reverse()), next: next, plain: Notes { plain: plain, count: count, anchors: notes.anchors, spent: notes.spent, deepest: notes.deepest } }
+  Parsed { value: json.Object(all.reverse().to_array()), next: next, plain: Notes { plain: plain, count: count, anchors: notes.anchors, spent: notes.spent, deepest: notes.deepest } }
 }
 
 // `notes` without the last `n` values noted, and those.
@@ -806,7 +806,7 @@ fn sequence(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Pa
     noted = v.plain
     let m = content(b, v.next)?
     if m >= b.len() || marker(b, m, 45) || marker(b, m, 46) || col(b, m) < n || (col(b, m) == n && !is_dash(b, m)) {
-      return Ok(Parsed { value: json.Array(items.reverse()), next: m, plain: noted })
+      return Ok(Parsed { value: json.Array(items.reverse().to_array()), next: m, plain: noted })
     }
     if col(b, m) > n {
       return syntax(b, m, "expected a line that is indented as the items before it")
@@ -1301,7 +1301,7 @@ fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error
     var count = 0
     while true {
       if byte(b, i) == 93 {
-        return Ok(Parsed { value: json.Array(items.reverse()), next: i + 1, plain: noted })
+        return Ok(Parsed { value: json.Array(items.reverse().to_array()), next: i + 1, plain: noted })
       }
       let v = flow_item(b, i, item_of(here, count), noted)?
       items = Cons(v.value, items)

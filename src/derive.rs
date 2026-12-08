@@ -387,10 +387,10 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                 };
                 // The fields left out when `None` are the ones written as null.
                 let object = if omitted.is_empty() {
-                    format!("json.Object([{}].to_list())", written.join(", "))
+                    format!("json.Object([{}])", written.join(", "))
                 } else {
                     format!(
-                        "json.Object(json.omit_nulls([{}].to_list(), [{}].to_list()))",
+                        "json.Object(json.omit_nulls([{}], [{}]))",
                         written.join(", "),
                         omitted.join(", ")
                     )
@@ -404,11 +404,11 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                     .map(|(f, k)| format!("(\"{k}\", json.field_shape(fn(x: {ty}) {{ x.{f} }}))"))
                     .collect();
                 let shape = format!(
-                    "\n  fn shape(of: Option[{ty}]) -> json.Shape = json.Fields(fn() -> List[(String, json.Shape)] {{ {} }})",
+                    "\n  fn shape(of: Option[{ty}]) -> json.Shape = json.Fields(fn() -> Array[(String, json.Shape)] {{ {} }})",
                     if shapes.is_empty() {
-                        "Nil".to_string()
+                        "[]".to_string()
                     } else {
-                        format!("[{}].to_list()", shapes.join(", "))
+                        format!("[{}]", shapes.join(", "))
                     }
                 );
                 if !strict {
@@ -419,7 +419,7 @@ pub fn for_struct(s: &StructDecl, packages: &Packages) -> Result<Vec<Item>, Comp
                 // A strict type first refuses the keys that are not its fields.
                 let known: Vec<String> = keys.iter().map(|k| format!("\"{k}\"")).collect();
                 format!(
-                    "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}].to_list(), of: \"{}\")?\n    {from}\n  }}{shape}",
+                    "fn to_json(self) -> json.Value = {object}\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] {{\n    let v: json.Value = v.only([{}], of: \"{}\")?\n    {from}\n  }}{shape}",
                     known.join(", "),
                     s.name
                 )
@@ -601,7 +601,7 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
             let written = if plain {
                 format!("json.String(\"{key}\")")
             } else {
-                format!("json.Object([(\"type\", json.String(\"{key}\"))].to_list())")
+                format!("json.Object([(\"type\", json.String(\"{key}\"))])")
             };
             write += &format!("    {name} => {written}\n");
             read += &format!("    if name == \"{key}\" {{ return Ok({name}) }}\n");
@@ -623,7 +623,7 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
                 })
                 .collect();
             (
-                format!("json.Object([{}].to_list())", pairs.join(", ")),
+                format!("json.Object([{}])", pairs.join(", ")),
                 "let value: json.Value = v.field(\"value\")?".to_string(),
                 values,
             )
@@ -639,7 +639,7 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
                 .map(|i| format!("json.inside(\"value\", value.nth({i}))?"))
                 .collect();
             (
-                format!("json.Array([{}].to_list())", items.join(", ")),
+                format!("json.Array([{}])", items.join(", ")),
                 format!(
                     "let all: json.Value = v.field(\"value\")?\n      let value: json.Value = json.inside(\"value\", all.tuple({n}))?"
                 ),
@@ -647,7 +647,7 @@ fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
             )
         };
         write += &format!(
-            "    {name}({}) => json.Object([(\"type\", json.String(\"{key}\")), (\"value\", {held})].to_list())\n",
+            "    {name}({}) => json.Object([(\"type\", json.String(\"{key}\")), (\"value\", {held})])\n",
             vars.join(", ")
         );
         read += &format!(

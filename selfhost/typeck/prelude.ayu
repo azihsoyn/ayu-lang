@@ -174,7 +174,7 @@ fn item_refs(item: parser.Item, acc: Map[String, Bool]) -> Map[String, Bool] {
   }
   // A type's own name and `Self` are not dependencies.
   let own = item_names(item).fold(names, fn(a: Map[String, Bool], n: String) -> Map[String, Bool] { a.remove(n) })
-  add_all(acc, own.remove("Self").keys())
+  add_all(acc, own.remove("Self").keys().to_list())
 }
 
 fn bounds_refs(bounds: List[List[parser.TraitRef]], acc: Map[String, Bool]) -> Map[String, Bool] =

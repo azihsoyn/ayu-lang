@@ -4572,10 +4572,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             tail: Some(Box::new(tail)),
             span,
         };
-        let looped = if kind == "range" || kind == "array" || kind == "slice" {
+        let looped = if kind != "list" {
+            // A map's entries are an array, in key order.
+            let over = if kind == "map" { "?entries" } else { "?for" };
             let field = |f: &str| ex(ExprKind::Field(Box::new(var("?for")), f.to_string()));
             let method = |m: &str, args: Vec<Expr>| {
-                ex(ExprKind::Method(Box::new(var("?for")), m.to_string(), args))
+                ex(ExprKind::Method(Box::new(var(over)), m.to_string(), args))
             };
             // A range counts from `start` to `end`; an array from 0 to its
             // length, and each element is `?get(?i)`.
@@ -4622,25 +4624,30 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 Box::new(var("?i")),
                 Box::new(end),
             ));
+            let entries = (kind == "map").then(|| {
+                let_(
+                    "?entries",
+                    false,
+                    ex(ExprKind::Method(
+                        Box::new(var("?for")),
+                        "entries".into(),
+                        Vec::new(),
+                    )),
+                )
+            });
             block(
-                vec![let_("?i", true, start)],
+                entries
+                    .into_iter()
+                    .chain([let_("?i", true, start)])
+                    .collect(),
                 ex(ExprKind::While(Box::new(cond), Vec::new(), each)),
             )
         } else {
             // The list's own constructors: `Cons` and `Nil`, or the
             // prelude's under their prefixed names.
-            let list_adt = if kind == "map" {
-                let prelude = format!("{}List", crate::PRELUDE_PREFIX);
-                self.g
-                    .type_names
-                    .get(&prelude)
-                    .or(self.g.type_names.get("List"))
-                    .copied()
-            } else {
-                match self.types.kind(ty) {
-                    TyKind::Adt(a, _) => Some(*a),
-                    _ => None,
-                }
+            let list_adt = match self.types.kind(ty) {
+                TyKind::Adt(a, _) => Some(*a),
+                _ => None,
             };
             let ctor = |short: &str| -> String {
                 let variants = match list_adt.map(|a| &self.g.adts[a].kind) {
@@ -4653,15 +4660,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     .find(|n| prelude_name(n) == short)
                     .unwrap_or_else(|| short.to_string())
             };
-            let list = if kind == "map" {
-                ex(ExprKind::Method(
-                    Box::new(var("?for")),
-                    "entries".into(),
-                    Vec::new(),
-                ))
-            } else {
-                var("?for")
-            };
+            let list = var("?for");
             let cons = Arm {
                 pat: mk(PatternKind::Ctor(
                     ctor("Cons"),

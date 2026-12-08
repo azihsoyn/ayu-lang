@@ -885,10 +885,10 @@ fn char_to_lower(c: Char) -> Char {
 }
 
 // The characters of `s`, decoded from UTF-8.
-fn string_chars(s: String) -> List[Char]
+fn string_chars(s: String) -> Array[Char]
   ensures result.len() <= s.len()
 {
-  var out = Nil
+  var out: Array[Char] = Array.new()
   var i = 0
   let n = s.len()
   while i < n {
@@ -910,10 +910,10 @@ fn string_chars(s: String) -> List[Char]
       c = c * 64 + (s.byte_at(i + k) - 128)
       k = k + 1
     }
-    out = Cons(c.to_char_unchecked(), out)
+    out = out.raw_push(c.to_char_unchecked())
     i = i + 1 + extra
   }
-  out.reverse()
+  out
 }
 
 // ---------------------------------------------------------------- capabilities
@@ -936,14 +936,14 @@ fn write_file(path: String, text: String) -> Result[(), String] with Fs {
 
 // The names in the directory at `path`, files and directories alike, sorted
 // by their bytes.
-fn read_dir(path: String) -> Result[List[String], String] with Fs {
+fn read_dir(path: String) -> Result[Array[String], String] with Fs {
   let n = fs_list(path)
   if n < 0 {
     Err(fs_take(-1 - n))
   } else if n == 0 {
-    Ok(Nil)
+    Ok(Array.new())
   } else {
-    Ok(fs_take(n).split("\n").to_list())
+    Ok(fs_take(n).split("\n"))
   }
 }
 
@@ -2177,38 +2177,44 @@ impl[K: Hash + Eq + Ord, V] Map[K, V] {
   }
 
   // The keys, in order.
-  fn keys(self) -> List[K] {
+  fn keys(self) -> Array[K]
+    ensures result.len() == self.len()
+  {
     let order = map_order(self.keys, self.ordered)
-    var out: List[K] = Nil
-    var i = order.len() - 1
-    while i >= 0 {
-      out = Cons(self.keys.raw_get(order.raw_get(i)), out)
-      i = i - 1
+    var out: Array[K] = Array.with_capacity(order.len())
+    var i = 0
+    while i < order.len() {
+      out = out.raw_push(self.keys.raw_get(order.raw_get(i)))
+      i = i + 1
     }
     out
   }
 
   // The values, in the order of their keys.
-  fn values(self) -> List[V] {
+  fn values(self) -> Array[V]
+    ensures result.len() == self.len()
+  {
     let order = map_order(self.keys, self.ordered)
-    var out: List[V] = Nil
-    var i = order.len() - 1
-    while i >= 0 {
-      out = Cons(self.vals.raw_get(order.raw_get(i)), out)
-      i = i - 1
+    var out: Array[V] = Array.with_capacity(order.len())
+    var i = 0
+    while i < order.len() {
+      out = out.raw_push(self.vals.raw_get(order.raw_get(i)))
+      i = i + 1
     }
     out
   }
 
   // The keys with their values, in key order.
-  fn entries(self) -> List[(K, V)] {
+  fn entries(self) -> Array[(K, V)]
+    ensures result.len() == self.len()
+  {
     let order = map_order(self.keys, self.ordered)
-    var out: List[(K, V)] = Nil
-    var i = order.len() - 1
-    while i >= 0 {
+    var out: Array[(K, V)] = Array.with_capacity(order.len())
+    var i = 0
+    while i < order.len() {
       let at = order.raw_get(i)
-      out = Cons((self.keys.raw_get(at), self.vals.raw_get(at)), out)
-      i = i - 1
+      out = out.raw_push((self.keys.raw_get(at), self.vals.raw_get(at)))
+      i = i + 1
     }
     out
   }
@@ -2577,13 +2583,13 @@ impl[K: Ord, V] SortedMap[K, V] {
     }
 
   // The keys, in order.
-  fn keys(self) -> List[K] = sorted_keys(self.tree, Nil)
+  fn keys(self) -> Array[K] = sorted_keys(self.tree, Array.with_capacity(self.size))
 
   // The values, in the order of their keys.
-  fn values(self) -> List[V] = sorted_values(self.tree, Nil)
+  fn values(self) -> Array[V] = sorted_values(self.tree, Array.with_capacity(self.size))
 
   // The keys with their values, in key order.
-  fn entries(self) -> List[(K, V)] = sorted_entries(self.tree, Nil)
+  fn entries(self) -> Array[(K, V)] = sorted_entries(self.tree, Array.with_capacity(self.size))
 
   // The map with `key` set to `f` of the value it had, if any.
   fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> SortedMap[K, V] with e =
@@ -2705,19 +2711,20 @@ fn sorted_drop_first[K, V](t: SortedTree[K, V]) -> SortedTree[K, V] = match t {
 }
 
 // The keys of `t`, in order, before `rest`.
-fn sorted_keys[K, V](t: SortedTree[K, V], rest: List[K]) -> List[K] = match t {
-  SortedLeaf => rest
-  SortedNode(l, k, _, r, _) => sorted_keys(l, Cons(k, sorted_keys(r, rest)))
+// `out` with the keys of `t` pushed, in order.
+fn sorted_keys[K, V](t: SortedTree[K, V], out: Array[K]) -> Array[K] = match t {
+  SortedLeaf => out
+  SortedNode(l, k, _, r, _) => sorted_keys(r, sorted_keys(l, out).raw_push(k))
 }
 
-fn sorted_values[K, V](t: SortedTree[K, V], rest: List[V]) -> List[V] = match t {
-  SortedLeaf => rest
-  SortedNode(l, _, v, r, _) => sorted_values(l, Cons(v, sorted_values(r, rest)))
+fn sorted_values[K, V](t: SortedTree[K, V], out: Array[V]) -> Array[V] = match t {
+  SortedLeaf => out
+  SortedNode(l, _, v, r, _) => sorted_values(r, sorted_values(l, out).raw_push(v))
 }
 
-fn sorted_entries[K, V](t: SortedTree[K, V], rest: List[(K, V)]) -> List[(K, V)] = match t {
-  SortedLeaf => rest
-  SortedNode(l, k, v, r, _) => sorted_entries(l, Cons((k, v), sorted_entries(r, rest)))
+fn sorted_entries[K, V](t: SortedTree[K, V], out: Array[(K, V)]) -> Array[(K, V)] = match t {
+  SortedLeaf => out
+  SortedNode(l, k, v, r, _) => sorted_entries(r, sorted_entries(l, out).raw_push((k, v)))
 }
 
 fn sorted_fold[K, V, A, e](t: SortedTree[K, V], acc: A, f: fn(A, K, V) -> A with e) -> A with e = match t {
@@ -2729,8 +2736,21 @@ fn sorted_fold[K, V, A, e](t: SortedTree[K, V], acc: A, f: fn(A, K, V) -> A with
 impl[K: Eq, V: Eq] Eq for SortedMap[K, V] {
   fn eq(self, other: SortedMap[K, V]) -> Bool =
     self.size == other.size &&
-      sorted_keys(self.tree, Nil) == sorted_keys(other.tree, Nil) &&
-      sorted_values(self.tree, Nil) == sorted_values(other.tree, Nil)
+      same_elements(sorted_keys(self.tree, Array.new()), sorted_keys(other.tree, Array.new())) &&
+      same_elements(sorted_values(self.tree, Array.new()), sorted_values(other.tree, Array.new()))
+}
+
+// Whether two arrays of the same length hold equal elements. The element
+// type's own `==`: a program may name a trait of its own `Eq`.
+fn same_elements[T: Eq](a: Array[T], b: Array[T]) -> Bool {
+  var i = 0
+  while i < a.len() {
+    if !(a.raw_get(i) == b.raw_get(i)) {
+      return false
+    }
+    i = i + 1
+  }
+  true
 }
 
 // `{a: 1, b: 2}`

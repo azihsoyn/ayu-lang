@@ -1,0 +1,54 @@
+// An array is searched and gone through as a list is: what a loop makes
+// longer is not walked on each of its turns.
+
+fn keys(lines: Array[String]) -> Result[Array[String], String] {
+  var fields: Array[String] = []
+  for name in lines {
+    if fields.contains(name) {
+      return Err("twice")
+    }
+    fields = fields.push(name)
+  }
+  Ok(fields)
+}
+
+fn firsts(xs: Array[Int]) -> Array[Int] {
+  var seen: Array[Int] = []
+  for x in xs {
+    if seen.find(fn(s: Int) -> Bool { s == x }).is_none() {
+      seen = seen.push(x)
+    }
+  }
+  seen
+}
+
+fn shown(xs: Array[Int]) -> Array[String] {
+  var seen: Array[Int] = []
+  var out: Array[String] = []
+  for x in xs {
+    seen = seen.push(x)
+    out = out.push(seen.map(fn(n: Int) -> String { "${n}" }).join(","))
+  }
+  out
+}
+
+// Nothing here: `row` starts again on each turn of the outer loop, so what
+// goes through it after the inner loop does not grow with the outer one;
+// and the array that is searched is not the one that grows.
+fn fine(table: Array[Array[Int]], known: Array[Int]) -> Array[String] {
+  var out: Array[String] = []
+  for line in table {
+    var row: Array[String] = []
+    for x in line {
+      if known.contains(x) {
+        row = row.push("${x}")
+      }
+    }
+    out = out.push(row.reverse().join(","))
+  }
+  out
+}
+
+pub fn main() with Stdio {
+  print("${keys(["a", "b"]).is_ok()} ${firsts([1, 1, 2]).len()} ${shown([1, 2]).len()} ${fine([[1, 2], [3]], [2]).len()}")
+}

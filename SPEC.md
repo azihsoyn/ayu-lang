@@ -4174,7 +4174,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0004 | `needless-var` | a `var` that is never assigned after its declaration | `var` → `let` |
   | L0005 | `unused-capability` | a capability in `with` that the body never uses | drop it from `with` |
   | L0006 | `n-plus-one` | a call that uses `Net`, made for each element of a collection | |
-  | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or going through a `List` or `Bytes` that the loop itself makes longer (`find`, `filter`, `map`, `reverse`, `join`, `slice`) | |
+  | L0007 | `quadratic-loop` | linear work repeated in a loop: `get(i)`, `len()` or `append` on a `List`, or going through a `List`, an `Array` or `Bytes` that the loop itself makes longer (`find`, `contains`, `filter`, `map`, `reverse`, `join`, `subbytes`); one the loop's body starts again on each turn does not grow with it, and is not reported | |
   | L0008 | `http-no-body` | a body for a status that HTTP gives none (`std/http`, §13.6): `http.text(204, ...)`, whose body is not sent, and `as_is()`, which sends one anyway | |
   | L0009 | `unsafe-sql` | SQL made from text (`std/db`, §13.6): each call of `db.unsafe_sql`, which stays only with an `@allow(unsafe_sql)` that says where the text comes from | |
   | L0010 | `unread-field` | a field of a struct that nothing reads: the value put in it goes nowhere | |

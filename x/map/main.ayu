@@ -121,6 +121,7 @@ fn chart(services: List[Service]) -> String {
   }
   // The peers outside the map, each drawn once, in the order they are met.
   var outside: List[String] = Nil
+  var seen: Map[String, Bool] = Map.new()
   var arrows: List[String] = Nil
   for s in services {
     let peers = match s.net {
@@ -131,8 +132,9 @@ fn chart(services: List[Service]) -> String {
       let (host, port) = split_peer(peer)
       let to = targets(services, s.name, host, port)
       if to == Nil {
-        if !outside.contains(peer) {
+        if seen.get(peer).is_none() {
           outside = Cons(peer, outside)
+          seen = seen.insert(peer, true)
         }
         arrows = Cons("  ${id("svc", s.name)} --> ${id("out", peer)}", arrows)
       }

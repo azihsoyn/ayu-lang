@@ -2897,6 +2897,12 @@ Ordinary builds do not include the shim and pay nothing for it.
     => Point { x: x + 1, y: y } }`); what counts is the size of the object, a
     constructor's being its tag and its fields, so a struct taken apart may become a
     constructor's value of that size, and the other way.
+  - **Leaving in the middle of an expression.** In `Pair(f()?, g()?)` or `x + g()?`,
+    `g()?` may return when the first operand is already made. So where a later operand
+    of a constructor, a literal, a call or an operator holds a `?`, a `return`, a
+    `break` or a `continue`, the operands up to it are kept in variables of the
+    compiler's own, in the order written, and the function drops them on its way out as
+    it does any other variable. An expression that cannot leave is compiled as before.
   - **Drop specialization.** An arm that takes the owned scrutinee apart (with no guard)
     releases it at once, specialized to the pattern. If its count is 1, the variables
     bound to its fields take over the object's references, the other fields are dropped,

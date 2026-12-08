@@ -307,7 +307,7 @@ fn row_with[T: json.FromJson](names: List[String], row: List[String], may_be_non
     Ok(x) => return Ok(x)
     Err(_) => {}
   }
-  let read: Result[T, json.Error] = json.from_texts(given.map(fn(pair: (String, String)) -> (String, List[String]) { (pair.0, [pair.1]) }))
+  let read: Result[T, json.Error] = json.from_texts(given.map(fn(pair: (String, String)) -> (String, List[String]) { (pair.0, [pair.1].to_list()) }))
   match read {
     Ok(x) => Ok(x)
     // (What was found is the row's, and is not said.)

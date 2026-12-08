@@ -20,7 +20,7 @@
 import "std/http"
 
 fn routes(req: http.Request) -> http.Response {
-  let at = req.route(["GET /", "GET /hello/:name", "POST /echo"])
+  let at = req.route(["GET /", "GET /hello/:name", "POST /echo"].to_list())
   match at.pattern {
     "GET /" => http.text(200, "Ayu!")
     "GET /hello/:name" => http.text(200, "Hello, ${at.param("name")}!")

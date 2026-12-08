@@ -1,4 +1,4 @@
-//! A list literal is one level of the tree however many elements it has
+//! An array literal is one level of the tree however many elements it has
 //! (SPEC §3): a long one compiles and runs, in a test's own thread too, in
 //! time linear in its length.
 
@@ -52,7 +52,7 @@ fn ten_thousand_nested_lists() {
     let inner = |i: usize| format!("[{i}, {}, -{i}]", i + 1);
     let src = program(
         &list(N, inner),
-        "List[Int]",
+        "Array[Int]",
         "x.fold(0, fn(b: Int, y: Int) -> Int { b + y })",
     );
     assert_eq!(
@@ -62,7 +62,7 @@ fn ten_thousand_nested_lists() {
 }
 
 /// Elements that do more than make a value run in order, first to last,
-/// though the list is built from its end.
+/// and are written to their places in that order.
 #[test]
 fn elements_run_in_order() {
     let src = format!(
@@ -92,7 +92,7 @@ fn long_templates_and_arrays() {
     let holes: String = (0..N).map(|i| format!("${{{i}}},")).collect();
     let text: String = (0..N).map(|i| format!("{i},")).collect();
     let src = format!(
-        "pub fn main() with Stdio {{\n  let s = \"{holes}\"\n  print(s.len())\n  let a = {}.to_array()\n  print(a.len())\n  print(a.at(9999))\n}}\n",
+        "pub fn main() with Stdio {{\n  let s = \"{holes}\"\n  print(s.len())\n  let a = {}\n  print(a.len())\n  print(a.at(9999))\n}}\n",
         list(N, |i| i.to_string())
     );
     assert_eq!(

@@ -54,20 +54,20 @@ fn concat[T](xs: List[T], ys: List[T]) -> List[T] = xs.reverse().fold(ys, fn(acc
 fn total[T: Score](xs: List[T]) -> Int = xs.fold(0, fn(n: Int, x: T) -> Int { n + x.points() })
 
 pub fn main() with Stdio {
-  let hand = [Card.new(12, "♦"), Card.new(3, "♥"), Card.new(10, "♠")]
+  let hand = [Card.new(12, "♦"), Card.new(3, "♥"), Card.new(10, "♠")].to_list()
   print("hand:   ${hand}")        // [Q♦, 3♥, 10♠]
   print("sorted: ${sort(hand)}")  // [3♥, 10♠, Q♦]
   print("points: ${total(hand)}") // 23
   print("Q♦ beats 3♥: ${Card.new(12, "♦").beats(Card.new(3, "♥"))}")
-  print("${sort(["pear", "fig", "apple"])} ${[1, 2] == [1, 2]} ${Some(3)}")
-  print("${sort([Flush, HighCard(13), Pair(2), Pair(9)])}") // [HighCard(13), Pair(2), Pair(9), Flush]
+  print("${sort(["pear", "fig", "apple"].to_list())} ${[1, 2].to_list() == [1, 2].to_list()} ${Some(3)}")
+  print("${sort([Flush, HighCard(13), Pair(2), Pair(9)].to_list())}") // [HighCard(13), Pair(2), Pair(9), Flush]
 }
 
 test "cards" {
   assert(Card.new(3, "♥") == Card.new(3, "♥"))
   assert(Card.new(3, "♥") < Card.new(4, "♠"))
-  assert_eq(sort([3, 1, 2]), [1, 2, 3])
+  assert_eq(sort([3, 1, 2].to_list()), [1, 2, 3].to_list())
   assert_eq("${sort(hand())}", "[3♥, 10♠, Q♦]")
 }
 
-fn hand() -> List[Card] = [Card.new(12, "♦"), Card.new(3, "♥"), Card.new(10, "♠")]
+fn hand() -> List[Card] = [Card.new(12, "♦"), Card.new(3, "♥"), Card.new(10, "♠")].to_list()

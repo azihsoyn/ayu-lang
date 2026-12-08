@@ -227,7 +227,7 @@ fn open_list(doc: Doc, names: List[String]) -> Result[Doc, String] {
     return Err("`${named(names)}` is a table, not an array of tables")
   }
   let root = match lookup(doc.root, names) {
-    None => placed(doc.root, names, json.Array([json.Object(Nil)]))
+    None => placed(doc.root, names, json.Array([json.Object(Nil)].to_list()))
     Some(json.Array(items)) => placed(doc.root, names, json.Array(items.append(json.Object(Nil))))
     Some(_) => return Err("`${named(names)}` is not an array of tables")
   }

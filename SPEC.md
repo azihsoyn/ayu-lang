@@ -114,8 +114,8 @@ down even when it is convenient.
   leading `||` or `&&` is an open question, §15.)
 - **Nesting.** Brackets, blocks, types, patterns and prefix operators nest at most 128
   levels deep, and one expression is at most 256 levels deep, counting each binary
-  operator, call or field after a value, `|>` and `else if` of a chain as a level. A
-  list literal is one level however many elements it has: `[1, 2, ..., 10000]` is no
+  operator, call or field after a value, `|>` and `else if` of a chain as a level. An
+  array literal is one level however many elements it has: `[1, 2, ..., 10000]` is no
   deeper than `[1]`, though an element nested deeply still counts. The same holds for
   the arguments of a call, the fields of a struct literal and the holes of a string
   template. Past either, the program is a compile error (`nested too deeply`), not a
@@ -269,8 +269,20 @@ the usual `a = a.set(i, x)` (its last use moves it there, §9), they change it i
 instead of copying it, so a loop of updates costs what it would with a mutable array.
 Only a shared array is copied (once: the copy is then unique), and an array that must
 grow doubles its capacity, so `push` is amortized constant time.
-- Making one: `Array.new()`, `Array.with_capacity(n)`, `Array.filled(n, x)` and
-  `xs.to_array()` on a `List`.
+- **`[1, 2, 3]` is an `Array`**: the sequence a program gets when it writes one, as in
+  Rust, Go, Swift and Kotlin, since it is the one that is fast to index, to walk and to
+  build (`bench/`: the same work is several times faster on an array than on a list).
+  `[]` is the empty array, of the element type its use gives it. The literal is built in
+  one allocation, each element written to its place in the order written, and is one
+  level of the tree however many elements it has (§3).
+- **A `List`** (`Cons(first, rest)` and `Nil`, an enum of the prelude) stays for what a
+  linked list is good at, a sequence that shares its rest with others (a syntax tree, a
+  stack with many tops). One is written `[1, 2, 3].to_list()`, or with `Cons` and `Nil`.
+  There is no literal of its own, and a literal does not become a list where one is
+  expected: `fn f(xs: List[Int])` called as `f([1, 2])` is an error that names both
+  types (no implicit conversions, §2).
+- Making an array otherwise: `Array.new()`, `Array.with_capacity(n)`, `Array.filled(n, x)`
+  and `xs.to_array()` on a `List`.
 - Reading: `a.len()`, `a.get(i) -> Option[T]`, `a.at(i)` with `requires 0 <= index <
   len()`, `last() -> Option[T]`, `is_empty()`, `for x in a`, `map(f)`, `filter(keep)`,
   `fold(init, f)`, `reverse()`, `zip(b)`, `enumerate()`, `find(f) -> Option[T]`,
@@ -850,7 +862,7 @@ of steps on average; one that something else holds too is copied first, whole.
 
 ```ayu run
 pub fn main() with Stdio {
-  let words = ["the", "a", "the", "a", "the", "the"]
+  let words = ["the", "a", "the", "a", "the", "the"].to_list()
   let counts = words.fold(Map.new(), fn(m: Map[String, Int], w: String) -> Map[String, Int] {
     m.insert(w, m.get_or(w, 0) + 1)
   })
@@ -1105,7 +1117,7 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
   }
 
   let evens = xs.filter(fn(x) { x % 2 == 0 }).map(fn(x) { x * x })
-  let primes = [2, 3, 5, 7]         // a List: Cons(2, Cons(3, Cons(5, Cons(7, Nil))))
+  let primes = [2, 3, 5, 7]                   // an Array[Int]
 
   for p in primes { print("${p} ${kind} ${evens}") }
   while count < 10 { count = count + 1 }
@@ -1140,7 +1152,7 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
   }
 
   pub fn main() with Stdio {
-    let a = [3, 4, 5].to_array()
+    let a = [3, 4, 5]
     print("${sum(a.as_slice())} ${ends(a)}")
   }
   ```
@@ -3097,11 +3109,11 @@ enum Msg { Inc, Dec }
 fn update(n: Int, msg: Msg) -> Int = match msg { Inc => n + 1, Dec => n - 1 }
 
 fn view(n: Int) -> html.Html[Msg] =
-  html.div([], [
-    html.button([html.on_click(Dec)], [html.text("-")]),
+  html.div([].to_list(), [
+    html.button([html.on_click(Dec)].to_list(), [html.text("-")].to_list()),
     html.text("${n}"),
-    html.button([html.on_click(Inc)], [html.text("+")]),
-  ])
+    html.button([html.on_click(Inc)].to_list(), [html.text("+")].to_list()),
+  ].to_list())
 
 pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 ```
@@ -5878,7 +5890,7 @@ impl json.ToJson for Todo {
     ("text", json.value(self.text)),
     ("done", json.value(self.done)),
     ("note", json.value(self.note)),
-  ])
+  ].to_list())
 }
 
 impl json.FromJson for Todo {
@@ -6440,7 +6452,7 @@ pub fn main() with Stdio {
     Err(e) => print("${e}")
   }
   let typed = Customer { name: "=HYPERLINK(\"http://evil.example\")", seats: -5, note: None }
-  print(csv.write([typed]).unwrap_or("").split("\r\n").join(" | "))
+  print(csv.write([typed].to_list()).unwrap_or("").split("\r\n").join(" | "))
 }
 ```
 
@@ -7039,7 +7051,7 @@ from a request to a response.
 import "std/http"
 
 fn app(req: http.Request) -> http.Response {
-  let at = req.route(["GET /", "GET /square/:n", "POST /sum"])
+  let at = req.route(["GET /", "GET /square/:n", "POST /sum"].to_list())
   match at.pattern {
     "GET /" => http.text(200, "hello\n")
     "GET /square/:n" => square(at.param("n"))
@@ -7126,13 +7138,13 @@ pub fn main() with Net, Spawn, Stdio {
         return body.refuse(http.text(401, "no\n"))
       }
       match body.fold(0, count, limit: 500000000, within_ms: 120000) {
-        Ok(bytes) => http.text(200, "took ${bytes} bytes for ${req.route(["PUT /files/:name"]).param("name")}\n")
+        Ok(bytes) => http.text(200, "took ${bytes} bytes for ${req.route(["PUT /files/:name"].to_list()).param("name")}\n")
         Err(why) => why.response()
       }
     }
 
     pub fn main() with Net, Spawn {
-      let _ = http.server().run_streaming(app, ["PUT /files/:name"], upload)
+      let _ = http.server().run_streaming(app, ["PUT /files/:name"].to_list(), upload)
     }
     ```
 

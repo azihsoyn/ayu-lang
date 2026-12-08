@@ -117,15 +117,15 @@ pub fn main() with Stdio {
   }
   print("${in_order} ${walked == s.fold(0, fn(a: Int, k: Int, v: Int) -> Int { a + v % 2 })}")
   // The order the keys went in does not show, and equal maps are equal.
-  let a = Map.from_list([(3, "c"), (1, "a"), (2, "b"), (1, "A")])
-  let b = Map.from_list([(2, "b"), (1, "A"), (3, "c")])
+  let a = Map.from_list([(3, "c"), (1, "a"), (2, "b"), (1, "A")].to_list())
+  let b = Map.from_list([(2, "b"), (1, "A"), (3, "c")].to_list())
   print("${a} ${b} ${a == b} ${a.keys()} ${a.values()}")
   // An older map stays as it was.
   let newer = a.insert(4, "d").remove(1).update(2, fn(old: Option[String]) -> String { old.unwrap_or("") + "!" })
   print("${a} ${newer} ${a == newer} ${a.len()} ${newer.len()}")
   // Keys of other types: text, a decimal written two ways, a type of the program's.
   var words: Map[String, Int] = Map.new()
-  for w in ["pear", "", "apple", "a longer word than eight bytes", "apple", "pear", "apple"] {
+  for w in ["pear", "", "apple", "a longer word than eight bytes", "apple", "pear", "apple"].to_list() {
     words = words.update(w, bump)
   }
   print("${words} ${words.get("apple")} ${words.get("appl")} ${words.contains("")}")
@@ -134,7 +134,7 @@ pub fn main() with Stdio {
   prices = prices.insert(Decimal.parse("1.00").unwrap_or(Decimal.from(0)), "one again")
   print("${prices.len()} ${prices.values()}")
   var keys: Map[Key, Int] = Map.new()
-  for k in [Id(2), Name("b"), At(Point { x: 1, y: 2 }), Nothing, Name("a"), Id(1), At(Point { x: 1, y: 2 })] {
+  for k in [Id(2), Name("b"), At(Point { x: 1, y: 2 }), Nothing, Name("a"), Id(1), At(Point { x: 1, y: 2 })].to_list() {
     keys = keys.update(k, bump)
   }
   print("${keys} ${keys.get(At(Point { x: 1, y: 2 }))} ${keys.get(At(Point { x: 2, y: 1 }))}")

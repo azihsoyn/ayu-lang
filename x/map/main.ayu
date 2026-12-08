@@ -115,7 +115,7 @@ fn read_project(text: String) -> Result[Project, String] {
 
 // The flowchart of `services`.
 fn chart(services: List[Service]) -> String {
-  var lines: List[String] = ["flowchart LR"]
+  var lines: List[String] = ["flowchart LR"].to_list()
   for s in services {
     lines = Cons("  ${id("svc", s.name)}[\"${label(s)}\"]", lines)
   }
@@ -155,7 +155,7 @@ fn chart(services: List[Service]) -> String {
 
 // What a service's box says.
 fn label(s: Service) -> String {
-  var parts: List[String] = [quoted(s.name)]
+  var parts: List[String] = [quoted(s.name)].to_list()
   match s.net {
     Some(net) => {
       if net.listen != Nil {
@@ -216,12 +216,12 @@ test "peers are split at the last colon" {
 }
 
 test "a peer is a service of the map by its name and its port" {
-  let todos = Service { name: "todos", host: "todos", net: Some(Peers { listen: [":8080"], connect: Nil }) }
-  let web = Service { name: "web", host: "web", net: Some(Peers { listen: ["0.0.0.0:443"], connect: ["todos.internal:8080", "db.internal:5432", "*.internal:8080", "api.example.com:443"] }) }
+  let todos = Service { name: "todos", host: "todos", net: Some(Peers { listen: [":8080"].to_list(), connect: Nil }) }
+  let web = Service { name: "web", host: "web", net: Some(Peers { listen: ["0.0.0.0:443"].to_list(), connect: ["todos.internal:8080", "db.internal:5432", "*.internal:8080", "api.example.com:443"].to_list() }) }
   let free = Service { name: "jobs", host: "10.0.0.9", net: None }
-  let services = [web, todos, free]
-  assert_eq(targets(services, "web", "todos.internal", "8080"), ["todos"])
-  assert_eq(targets(services, "web", "todos", "8080"), ["todos"])
+  let services = [web, todos, free].to_list()
+  assert_eq(targets(services, "web", "todos.internal", "8080"), ["todos"].to_list())
+  assert_eq(targets(services, "web", "todos", "8080"), ["todos"].to_list())
   // Another port, another name, and a name that only begins alike.
   assert_eq(targets(services, "web", "todos.internal", "9090"), Nil)
   assert_eq(targets(services, "web", "db.internal", "5432"), Nil)

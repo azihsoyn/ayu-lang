@@ -340,15 +340,38 @@ impl Alt {
 const MOST: usize = 64;
 
 /// The elements of a list written out in the program.
-fn list(e: &TExpr) -> Option<Vec<&TExpr>> {
-    // A literal is one node; its `items` are in the order they are
-    // evaluated, which is last first unless they go through Wasm's stack.
-    if let TExprKind::List { items, stack, .. } = &e.kind {
-        let mut items: Vec<&TExpr> = items.iter().collect();
-        if stack.is_none() {
-            items.reverse();
+fn list<'a>(prog: &TProgram, e: &'a TExpr) -> Option<Vec<&'a TExpr>> {
+    // A literal is an array, one node: the capacity, then its elements in
+    // order. `[a, b].to_list()` is the list of them.
+    match &e.kind {
+        // The parts of a template literal are a list in one node: its
+        // `items` are in the order they are evaluated, which is last first
+        // unless they go through Wasm's stack.
+        TExprKind::List { items, stack, .. } => {
+            let mut items: Vec<&TExpr> = items.iter().collect();
+            if stack.is_none() {
+                items.reverse();
+            }
+            return Some(items);
         }
-        return Some(items);
+        TExprKind::ArrayOp(crate::typeck::ArrayOp::New, args, _) if !args.is_empty() => {
+            return Some(args[1..].iter().collect());
+        }
+        // `[a, b].to_list()`: the array is set to a local that the prelude's
+        // `array_to_list` is called with.
+        TExprKind::Block(set, Some(call)) if set.len() == 1 => {
+            if let TExprKind::SetLocal(to, array) = &set[0].kind
+                && let TExprKind::Call(Callee::Func(j), args) = &call.kind
+                && let [arg] = args.as_slice()
+                && matches!(&arg.kind, TExprKind::Local(l) | TExprKind::Move(l) if l == to)
+                && prog.funcs[*j].prelude
+                && prog.funcs[*j].name.split('[').next() == Some("array_to_list")
+            {
+                return list(prog, array);
+            }
+            return None;
+        }
+        _ => {}
     }
     let mut items = Vec::new();
     let mut at = e;
@@ -625,7 +648,7 @@ impl<'a> Cx<'a> {
                     .get(&key(e.span))
                     .filter(|_| callee.name.contains("from_template"));
                 if let Some(info) = literal {
-                    let parts = list(self.value_of(fi, args.get(1)?, 0)?)?;
+                    let parts = list(self.prog, self.value_of(fi, args.get(1)?, 0)?)?;
                     if parts.len() != info.holes.len() {
                         return None;
                     }
@@ -965,7 +988,7 @@ impl<'a> Cx<'a> {
                 });
                 if times == 1 { known } else { None }
             }
-            _ => then(list(e)?),
+            _ => then(list(self.prog, e)?),
         }
     }
 

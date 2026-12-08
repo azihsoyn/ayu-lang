@@ -4377,6 +4377,28 @@ impl Ctx<'_> {
             ArrayOp::New => {
                 self.expr(s, &args[0]);
                 s.i32_const(shift(info(ty).1)).call(rc.array_alloc_index());
+                // A literal: each element written to its slot, then the
+                // length. Two or three instructions an element, so that a
+                // literal of 100,000 is a function the format allows.
+                if let [_, items @ ..] = args
+                    && !items.is_empty()
+                {
+                    let t = self.local(tmps[0]);
+                    s.local_set(t);
+                    for (i, x) in items.iter().enumerate() {
+                        if self.vt(x.ty).is_some() {
+                            s.local_get(t);
+                            self.expr(s, x);
+                            self.store(s, x.ty, ARR_SLOTS + SLOT * i as u32);
+                        } else {
+                            self.expr(s, x);
+                        }
+                    }
+                    s.local_get(t)
+                        .i32_const(items.len() as i32)
+                        .i32_store(mem(ARR_LEN, 2));
+                    s.local_get(t);
+                }
             }
             ArrayOp::Len => {
                 let release = self.borrow(s, &args[0]);

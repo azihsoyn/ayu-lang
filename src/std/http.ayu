@@ -66,20 +66,20 @@ pub struct Route {
 
 // A response with a body of plain text.
 pub fn text(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")], body: body.to_bytes(), as_is: false }
+  Response { status: status, headers: [("Content-Type", "text/plain; charset=utf-8")].to_list(), body: body.to_bytes(), as_is: false }
 
 // A response with a body of HTML.
 pub fn html(status: Int, body: String) -> Response =
-  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")], body: body.to_bytes(), as_is: false }
+  Response { status: status, headers: [("Content-Type", "text/html; charset=utf-8")].to_list(), body: body.to_bytes(), as_is: false }
 
 // A response whose body is `x` as JSON.
 pub fn json[T: json.ToJson](status: Int, x: T) -> Response =
-  Response { status: status, headers: [("Content-Type", "application/json")], body: json.write_bytes(x), as_is: false }
+  Response { status: status, headers: [("Content-Type", "application/json")].to_list(), body: json.write_bytes(x), as_is: false }
 
 // A response whose body is those bytes, of that type: `http.bytes(200,
 // "image/png", picture)`.
 pub fn bytes(status: Int, content_type: String, body: Bytes) -> Response =
-  Response { status: status, headers: [("Content-Type", content_type)], body: body, as_is: false }
+  Response { status: status, headers: [("Content-Type", content_type)].to_list(), body: body, as_is: false }
 
 // A response without a body: `http.empty(204)`.
 pub fn empty(status: Int) -> Response = Response { status: status, headers: Nil, body: Bytes.new(), as_is: false }
@@ -321,7 +321,7 @@ impl Sent for () {
 
 impl[T: json.FromJson] Sent for Path[T] {
   fn read(_req: Request, at: Route) -> Result[Path[T], Error] {
-    let read: Result[T, json.Error] = json.from_texts(at.params.map(fn(p: (String, String)) -> (String, List[String]) { (p.0, [p.1]) }))
+    let read: Result[T, json.Error] = json.from_texts(at.params.map(fn(p: (String, String)) -> (String, List[String]) { (p.0, [p.1].to_list()) }))
     match read {
       Ok(x) => Ok(Path(x))
       Err(why) => Err(error(422, "in the path, ${why}"))
@@ -478,7 +478,7 @@ struct Problem derives Json {
 fn failure_of(e: Error) -> Response =
   Response {
     status: e.status,
-    headers: [("Content-Type", "application/problem+json")],
+    headers: [("Content-Type", "application/problem+json")].to_list(),
     body: json.write_bytes(Problem { title: reason(e.status), status: e.status, detail: e.message }),
     as_is: false,
   }
@@ -507,7 +507,7 @@ fn names_of(query: String) -> Result[List[(String, List[String])], json.Error] {
         if names.len() >= max_names() {
           return json.error("the query has more than ${max_names()} names")
         }
-        names = names.append((name, [value]))
+        names = names.append((name, [value].to_list()))
       } else {
         names = names.map(fn(n: (String, List[String])) -> (String, List[String]) {
           if n.0 == name { (n.0, Cons(value, n.1)) } else { n }
@@ -723,7 +723,7 @@ pub fn render(res: Response) -> Bytes = rendered(res, true, false)
 // (`Connection: close`), or that goes on. `head_only` is for the answer to a
 // HEAD: the head as a GET's would be, `Content-Length` and all, and no body.
 fn rendered(res: Response, closing: Bool, head_only: Bool) -> Bytes {
-  var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"]
+  var lines: List[String] = ["HTTP/1.1 ${res.status} ${reason(res.status)}"].to_list()
   var sniffing_said = false
   for h in res.headers {
     let (name, value) = h
@@ -1192,7 +1192,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
     if lengths != Nil {
       return Refused(text(400, "bad request: a Transfer-Encoding and a Content-Length\n"))
     }
-    if !http11 || codings.map(fn(c: String) -> String { lower(c.trim()) }) != ["chunked"] {
+    if !http11 || codings.map(fn(c: String) -> String { lower(c.trim()) }) != ["chunked"].to_list() {
       return Refused(text(501, "a request's Transfer-Encoding is chunked, or it has none\n"))
     }
   }

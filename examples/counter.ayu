@@ -18,12 +18,12 @@ fn update(n: Int, msg: Msg) -> Int = match msg {
 }
 
 fn view(n: Int) -> html.Html[Msg] =
-  html.div([html.class("counter")], [
-    html.button([html.on_click(Dec)], [html.text("-")]),
-    html.span([], [html.text(" ${n} ")]),
-    html.button([html.on_click(Inc)], [html.text("+")]),
-    html.button([html.on_click(Reset)], [html.text("reset")]),
-  ])
+  html.div([html.class("counter")].to_list(), [
+    html.button([html.on_click(Dec)].to_list(), [html.text("-")].to_list()),
+    html.span([].to_list(), [html.text(" ${n} ")].to_list()),
+    html.button([html.on_click(Inc)].to_list(), [html.text("+")].to_list()),
+    html.button([html.on_click(Reset)].to_list(), [html.text("reset")].to_list()),
+  ].to_list())
 
 pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 

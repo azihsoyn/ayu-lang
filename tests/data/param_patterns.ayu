@@ -6,7 +6,7 @@ fn add((a, b): (Int, Int)) -> Int = a + b
 fn double(Meters(m): Meters, _: Bool) -> Meters = Meters(m * 2)
 
 pub fn main() -> Int {
-  let pairs = [("a", 1), ("b", 2), ("c", 3)]
+  let pairs = [("a", 1), ("b", 2), ("c", 3)].to_list()
   let total = pairs.map(fn((_, n): (String, Int)) -> Int { n }).fold(0, fn(x: Int, y: Int) -> Int { x + y })
   let b = match pairs.find(fn((name, _): (String, Int)) -> Bool { name == "b" }) {
     Some((_, n)) => n

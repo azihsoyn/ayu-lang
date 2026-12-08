@@ -304,7 +304,7 @@ fn open_in(t: Table, path: List[String], names: List[String], many: Bool) -> Res
     let whole = named(here)
     let node = match t.at.get(name) {
       Some(Value(found)) if is_inline(found) => return inline_error(here)
-      None => if many { Each([no_table()]) } else { Under(no_table(), ByHeader) }
+      None => if many { Each([no_table()].to_list()) } else { Under(no_table(), ByHeader) }
       Some(Each(tables)) => if many { Each(Cons(no_table(), tables)) } else {
         return Err("`${whole}` is an array of tables: its header is `[[${whole}]]`")
       }

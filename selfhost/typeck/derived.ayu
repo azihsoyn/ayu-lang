@@ -339,7 +339,7 @@ fn copy(r: Resolver, index: Int, part: parser.DerivedPart, from: Int, target: Ta
     let t = substitute(written, src.generics, args)
     let wrap = target.partial && !is_option(t)
     let ty = if wrap {
-      parser.TNamed("Option", [t], parser.type_span(t))
+      parser.TNamed("Option", [t].to_list(), parser.type_span(t))
     } else {
       t
     }

@@ -52,7 +52,7 @@ fn admin(req: http.Request, token: Secret[String]) -> http.Response with Log {
     "POST /admin/tracing/on",
     "POST /admin/tracing/off",
     "POST /admin/tracing/sampling",
-  ])
+  ].to_list())
   match at.pattern {
     "GET /admin/tracing" => state()
     "POST /admin/tracing/on" => {

@@ -68,5 +68,5 @@ pub fn main() with Stdio {
 test "a value is a parameter, never text" {
   let q = users(18, false)
   assert_eq(q.text, "select name from users where age >= ?")
-  assert_eq(q.values, [18])
+  assert_eq(q.values, [18].to_list())
 }

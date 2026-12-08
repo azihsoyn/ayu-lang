@@ -24,7 +24,7 @@ pub fn churn(rounds: Int) -> Int {
     a = a.pop().pop()
     // Nested arrays, and arrays in lists.
     let grid = Array.filled(3, a)
-    let rows = [a, shared].to_array()
+    let rows = [a, shared]
     sum = sum + total(a) + total(shared) + grid.len() + rows.at(1).len()
     sum = sum + a.to_list().len() + shared.map(fn(w: String) -> Int { w.len() }).len()
     r = r + 1

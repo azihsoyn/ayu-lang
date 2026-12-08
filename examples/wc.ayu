@@ -30,7 +30,7 @@ fn report(path: String) with Stdio, Fs {
 
 pub fn main() with Stdio, Fs, Env {
   let files = match args() {
-    Nil => ["examples/wc.ayu"]
+    Nil => ["examples/wc.ayu"].to_list()
     given => given
   }
   report_all(files)

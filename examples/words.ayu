@@ -21,7 +21,7 @@ fn top(counts: Map[String, Int]) -> (String, Int) =
 // The words that occur `n` times, for each `n`.
 fn by_count(counts: Map[String, Int]) -> Map[Int, List[String]] =
   counts.fold(Map.new(), fn(m: Map[Int, List[String]], w: String, n: Int) -> Map[Int, List[String]] {
-    m.insert(n, m.get_or(n, []).append(w))
+    m.insert(n, m.get_or(n, [].to_list()).append(w))
   })
 
 pub fn main() with Stdio {

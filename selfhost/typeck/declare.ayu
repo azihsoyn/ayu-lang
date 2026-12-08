@@ -108,7 +108,7 @@ fn result_index() -> Int = 5
 
 // A set of capabilities is a sorted list: capability `i` of these, and
 // after them the function's capability variables (`with e`).
-fn capabilities() -> List[String] = ["Stdio", "Fs", "Net", "Clock", "Random", "Env", "Spawn", "Ffi", "Dom", "Db", "Log"]
+fn capabilities() -> List[String] = ["Stdio", "Fs", "Net", "Clock", "Random", "Env", "Spawn", "Ffi", "Dom", "Db", "Log"].to_list()
 
 // What follows the last `.` or `:` of `name`: the item of `path.item`.
 fn last_part(name: String) -> String {
@@ -194,22 +194,22 @@ fn position(xs: List[String], x: String) -> Option[Int] {
 // of the function's capability variables.
 fn resolve_effect(type_names: Map[String, Int], pkg: String, name: String, effect_params: List[String], s: parser.Span) -> Result[List[Int], TypeError] {
   match position(effect_params, name) {
-    Some(i) => return Ok([variables_from() + i]),
+    Some(i) => return Ok([variables_from() + i].to_list()),
     None => {},
   }
   let keys = if pkg != "" && !name.contains(".") {
-    ["${pkg}.${name}", "${pkg}:${name}", name]
+    ["${pkg}.${name}", "${pkg}:${name}", name].to_list()
   } else {
-    [name]
+    [name].to_list()
   }
   for key in keys {
     match type_names.get(cap_key(key)) {
-      Some(i) => return Ok([declared_from() + i]),
+      Some(i) => return Ok([declared_from() + i].to_list()),
       None => {},
     }
   }
   match position(capabilities(), name) {
-    Some(i) => Ok([i]),
+    Some(i) => Ok([i].to_list()),
     None => if name.contains(".") {
       err(s, "unknown capability '${name}'${hidden(name, fn(x: String) -> Bool { type_names.contains(cap_key(x)) })}")
     } else {
@@ -335,7 +335,7 @@ fn hidden(name: String, exists: fn(String) -> Bool) -> String {
 // an item of an imported package, already qualified by the parser.
 fn find[V](m: Map[String, V], pkg: String, name: String) -> Option[V] {
   if pkg != "" && !name.contains(".") {
-    for key in ["${pkg}.${name}", "${pkg}:${name}", "prelude:${name}"] {
+    for key in ["${pkg}.${name}", "${pkg}:${name}", "prelude:${name}"].to_list() {
       match m.get(key) {
         Some(v) => return Some(v),
         None => {},
@@ -428,23 +428,23 @@ fn type_span(t: parser.TypeExpr) -> parser.Span = match t {
 fn builtin_adts() -> Array[AdtDef] {
   let t = TyParam(0)
   [
-    AdtDef { name: "Task", params: ["T"], kind: KTask },
-    AdtDef { name: "Chan", params: ["T"], kind: KChan },
+    AdtDef { name: "Task", params: ["T"].to_list(), kind: KTask },
+    AdtDef { name: "Chan", params: ["T"].to_list(), kind: KChan },
     AdtDef {
       name: "Option",
-      params: ["T"],
-      kind: KEnum([VariantDef { name: "None", fields: Nil }, VariantDef { name: "Some", fields: [t] }]),
+      params: ["T"].to_list(),
+      kind: KEnum([VariantDef { name: "None", fields: Nil }, VariantDef { name: "Some", fields: [t].to_list() }].to_list()),
     },
     AdtDef { name: "Listener", params: Nil, kind: KHandle },
     AdtDef { name: "Conn", params: Nil, kind: KHandle },
     AdtDef {
       name: "Result",
-      params: ["T", "E"],
-      kind: KEnum([VariantDef { name: "Ok", fields: [t] }, VariantDef { name: "Err", fields: [TyParam(1)] }]),
+      params: ["T", "E"].to_list(),
+      kind: KEnum([VariantDef { name: "Ok", fields: [t].to_list() }, VariantDef { name: "Err", fields: [TyParam(1)].to_list() }].to_list()),
     },
-    AdtDef { name: "Array", params: ["T"], kind: KArray },
+    AdtDef { name: "Array", params: ["T"].to_list(), kind: KArray },
     AdtDef { name: "Bytes", params: Nil, kind: KArray },
-  ].to_array()
+  ]
 }
 
 // The names a program cannot give its own function.
@@ -457,7 +457,7 @@ fn builtin_fns() -> List[String] = [
   "db_close", "db_take", "log_write", "trace_enable", "trace_sample", "trace_flags", "trace_ratio", "http_send", "http_take",
   "http_range", "http_open", "http_chunk", "http_close", "http_begin", "http_write", "http_finish",
   "assert", "assert_eq", "chan", "cancelled", "hash_seed",
-]
+].to_list()
 
 // The types a program cannot define.
 fn built_in_type(name: String) -> Bool =
@@ -745,7 +745,7 @@ fn sorted(xs: List[String]) -> List[String] =
   xs.fold(Nil, fn(acc: List[String], x: String) -> List[String] { insert_sorted(acc, x) })
 
 fn insert_sorted(xs: List[String], x: String) -> List[String] = match xs {
-  Nil => [x],
+  Nil => [x].to_list(),
   Cons(y, rest) => if x < y {
     Cons(x, xs)
   } else {
@@ -886,13 +886,13 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       Some(fns) => {
         // Another impl of the same generic trait.
         if tfi != None && via.get(key) == tfi {
-          methods = methods.insert(key, concat_ints(fns, [index]))
+          methods = methods.insert(key, concat_ints(fns, [index].to_list()))
         } else {
           return err(decl.span, "method '${owner.method}' is defined twice for type ${tname}")
         }
       },
       None => {
-        methods = methods.insert(key, [index])
+        methods = methods.insert(key, [index].to_list())
         match tfi {
           Some(t) => via = via.insert(key, t),
           None => {},
@@ -975,10 +975,10 @@ fn link_impls(g: Globals, p: parser.Program) -> Result[Globals, TypeError] {
       let key = "${block.head} ${name}"
       match methods.get(key) {
         Some(fns) => if via.get(key) == Some(tfi) && !has_int(fns, tfi) {
-          methods = methods.insert(key, concat_ints(fns, [tfi]))
+          methods = methods.insert(key, concat_ints(fns, [tfi].to_list()))
         },
         None => {
-          methods = methods.insert(key, [tfi])
+          methods = methods.insert(key, [tfi].to_list())
           via = via.insert(key, tfi)
         },
       }

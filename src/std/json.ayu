@@ -294,9 +294,9 @@ fn word(b: Bytes, i: Int, name: String, v: Value) -> Result[Parsed, Error] =
 fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
   var i = skip(b, start)
   if byte(b, i) == 93 {
-    return Ok(Parsed { value: Array([]), next: i + 1 })
+    return Ok(Parsed { value: Array([].to_list()), next: i + 1 })
   }
-  var items: List[Value] = []
+  var items: List[Value] = [].to_list()
   while true {
     let p = element(b, i, depth)?
     items = Cons(p.value, items)
@@ -317,9 +317,9 @@ fn array(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
 fn object(b: Bytes, start: Int, depth: Int) -> Result[Parsed, Error] {
   var i = skip(b, start)
   if byte(b, i) == 125 {
-    return Ok(Parsed { value: Object([]), next: i + 1 })
+    return Ok(Parsed { value: Object([].to_list()), next: i + 1 })
   }
-  var fields: List[(String, Value)] = []
+  var fields: List[(String, Value)] = [].to_list()
   var seen: Map[String, Bool] = Map.new()
   while true {
     if byte(b, i) != 34 {
@@ -1594,7 +1594,7 @@ impl[T: FromJson] FromJson for List[T] {
 }
 
 fn read_items[T: FromJson](items: List[Value]) -> Result[List[T], Error] {
-  var done: List[T] = []
+  var done: List[T] = [].to_list()
   var i = 0
   for x in items {
     match T.from_json(x) {
@@ -1679,7 +1679,7 @@ pub fn from_texts[T: FromJson](names: List[(String, List[String])]) -> Result[T,
 // empty text is then a list of none. (The environment has one text for each
 // name, so `std/config` reads it so.)
 pub fn from_texts_split[T: FromJson](names: List[(String, List[String])], *, separator: String) -> Result[T, Error] =
-  from_texts_placed(names.map(fn(n: (String, List[String])) -> (List[String], List[String]) { ([n.0], n.1) }), Nil, separator)
+  from_texts_placed(names.map(fn(n: (String, List[String])) -> (List[String], List[String]) { ([n.0].to_list(), n.1) }), Nil, separator)
 
 // As `from_texts_split`, where a name is a place in the object: `["db",
 // "url"]` is the field `url` of the object in the field `db`. `objects` are
@@ -1847,7 +1847,7 @@ fn forms(g: Given) -> List[Value] {
     (Cons(r, Nil), Cons(p, Nil), Cons(text, Nil)) => {
       // As a list, one text is its items, if it may hold several.
       let items = if g.separator == "" {
-        [text]
+        [text].to_list()
       } else if text.trim() == "" {
         Nil
       } else {
@@ -1855,10 +1855,10 @@ fn forms(g: Given) -> List[Value] {
       }
       let as_read = items.map(fn(t: String) -> Value { scalar(t) })
       let as_text = items.map(fn(t: String) -> Value { String(t) })
-      let one = if r == p { [p] } else { [r, p] }
+      let one = if r == p { [p].to_list() } else { [r, p].to_list() }
       if as_read == as_text { one.append(Array(as_text)) } else { one.append(Array(as_read)).append(Array(as_text)) }
     }
-    _ => if read == plain { [Array(plain)] } else { [Array(read), Array(plain)] }
+    _ => if read == plain { [Array(plain)].to_list() } else { [Array(read), Array(plain)].to_list() }
   }
 }
 

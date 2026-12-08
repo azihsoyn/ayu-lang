@@ -3539,7 +3539,7 @@ pub fn main() with Stdio {
   // In a field, in a list, and in a closure.
   let k = Kept { text: long("c") }
   let more = k.text + "+"
-  let list = [long("d"), long("e")]
+  let list = [long("d"), long("e")].to_list()
   let first = list.get(0).unwrap_or("") + "+"
   let held = long("f")
   let show = fn() -> String { held }
@@ -4927,7 +4927,7 @@ fn slow(a: String, b: String) -> Int {
 }
 
 fn samples() -> List[String] =
-  ["", "a", "b", "ab", "abc", "abd", "abcd", "B", "é", "e", "鮎", "魚", "鮎の塩焼き", "a b", "a,b", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzy"]
+  ["", "a", "b", "ab", "abc", "abd", "abcd", "B", "é", "e", "鮎", "魚", "鮎の塩焼き", "a b", "a,b", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzy"].to_list()
 
 pub fn agree() -> Int {
   var same = 0
@@ -5073,7 +5073,7 @@ pub fn main() with Stdio {
     let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
     assert_eq!(out, ["true false false", "true false"]);
     let err = compile_err(
-        "struct P {\n  x: Int\n}\npub fn f() -> Bool = [P { x: 1 }].contains(P { x: 1 })",
+        "struct P {\n  x: Int\n}\npub fn f() -> Bool = [P { x: 1 }].to_list().contains(P { x: 1 })",
     );
     assert!(err.contains("Eq"), "{err}");
 }
@@ -5850,9 +5850,9 @@ fn inspected_parameters_are_borrowed() {
 fn a_borrowed_argument_outlives_the_later_arguments() {
     // `f` and `g` borrow their lists. `b` is read last inside `g(b)`, but
     // `f` reads it after that, so it must not be dropped when `g` returns.
-    let src = "fn f(a: List[Int], x: Int) -> Int = match a { Nil => x, Cons(h, _) => h + x }\nfn g(a: List[Int]) -> Int = match a { Nil => 0, Cons(_, _) => 1 }\npub fn h() -> Int {\n  let b = [7, 8]\n  f(b, g(b) + 1)\n}";
+    let src = "fn f(a: List[Int], x: Int) -> Int = match a { Nil => x, Cons(h, _) => h + x }\nfn g(a: List[Int]) -> Int = match a { Nil => 0, Cons(_, _) => 1 }\npub fn h() -> Int {\n  let b = [7, 8].to_list()\n  f(b, g(b) + 1)\n}";
     assert_eq!(call(src, "h", &[]), Some(9));
-    let src = "struct Bx { t: List[Int], n: Int }\nfn peek(b: Bx) -> Int = b.n\nfn put(b: Bx, v: Int) -> Bx = Bx { t: Cons(v, b.t), n: v }\npub fn h() -> Int {\n  let b = Bx { t: [1, 2], n: 2 }\n  let c = put(b, peek(b) + 1)\n  c.n * 10 + c.t.len()\n}";
+    let src = "struct Bx { t: List[Int], n: Int }\nfn peek(b: Bx) -> Int = b.n\nfn put(b: Bx, v: Int) -> Bx = Bx { t: Cons(v, b.t), n: v }\npub fn h() -> Int {\n  let b = Bx { t: [1, 2].to_list(), n: 2 }\n  let c = put(b, peek(b) + 1)\n  c.n * 10 + c.t.len()\n}";
     assert_eq!(call(src, "h", &[]), Some(33));
 }
 
@@ -6451,19 +6451,19 @@ fn add_some(b: Bag, x: Int) -> Bag {
 }
 
 pub fn lent(n: Int) -> Int {
-  var b = Bag { items: Array.new(), names: ["a", "b"], n: 0 }
+  var b = Bag { items: Array.new(), names: ["a", "b"].to_list(), n: 0 }
   var i = 0
   while i < n { b = add(b, i); i = i + 1 }
   b.items.len() + b.n
 }
 pub fn lent_two(n: Int) -> Int {
-  var b = Bag { items: Array.new(), names: ["a", "b"], n: 0 }
+  var b = Bag { items: Array.new(), names: ["a", "b"].to_list(), n: 0 }
   var i = 0
   while i < n { b = add_two(b, i); i = i + 1 }
   b.items.len() + b.n + b.names.len()
 }
 pub fn lent_some(n: Int) -> Int {
-  var b = Bag { items: Array.new(), names: ["a", "b"], n: 0 }
+  var b = Bag { items: Array.new(), names: ["a", "b"].to_list(), n: 0 }
   var i = 0
   while i < n { b = add_some(b, i); i = i + 1 }
   b.items.len() + b.n
@@ -6472,7 +6472,7 @@ pub fn lent_some(n: Int) -> Int {
 // What was lent is still whole after the call, and an object that
 // something else holds is not changed.
 pub fn kept(n: Int) -> Int {
-  var b = Bag { items: Array.new(), names: ["a"], n: 0 }
+  var b = Bag { items: Array.new(), names: ["a"].to_list(), n: 0 }
   var i = 0
   while i < n { b = add(b, i); i = i + 1 }
   let older = b
@@ -6564,7 +6564,7 @@ pub fn shared(n: Int) -> Int {
   var sum = 0
   var i = 0
   while i < n {
-    let xs = [i, i + 1, i + 2]
+    let xs = [i, i + 1, i + 2].to_list()
     let ys = Cons(i, xs)
     sum = sum + longer(xs, xs) + longer(ys, Cons(1, ys)) + longer(xs, ys)
     let held = Some(Array.filled(3, i))
@@ -6780,7 +6780,7 @@ pub fn main() with Stdio {
   print(total)
   let pick = fn(a: Int, b: Int) -> Int { larger(a, b) * 2 }
   print(pick(3, 4) + half(9, 2) + twice(5) + text(7).len() + checked(2, 6))
-  print([3, 1, 2].fold(0, fn(m: Int, x: Int) -> Int { larger(m, x) }))
+  print([3, 1, 2].to_list().fold(0, fn(m: Int, x: Int) -> Int { larger(m, x) }))
   print(5.compare(3) + 3.compare(5) * 10 + 'a'.compare('a') * 100)
   print(rotate(1, 1) + mix(noisy(2), 3) + root(17.0))
   // Taken apart at once, kept, and passed on.
@@ -7880,13 +7880,13 @@ console.log(lines.join("\n"));
 fn list_literals_build_lists() {
     let src = r#"
 pub fn main() with Stdio {
-  let xs = [1, 2, 3]
-  let none: List[Int] = []
+  let xs = [1, 2, 3].to_list()
+  let none: List[Int] = [].to_list()
   let nested = [
-    [1],
-    [],
-    [2, 3],
-  ]
+    [1].to_list(),
+    [].to_list(),
+    [2, 3].to_list(),
+  ].to_list()
   print(xs.fold(0, fn(a: Int, x: Int) -> Int { a + x }))
   print(none.len())
   print(nested.len())
@@ -7917,7 +7917,7 @@ fn web_apps_draw_pages_and_handle_events() {
         );
     }
     assert!(
-        caps.contains("main                         with Dom  (exported)"),
+        caps.contains("main                               with Dom  (exported)"),
         "{caps}"
     );
     // An `update` with another capability does not fit the app.
@@ -8131,10 +8131,10 @@ fn programs_may_replace_prelude_functions() {
     // Its own `args` replaces the prelude's, and the rest of the prelude
     // (`List`, `join`) stays.
     let src = r#"
-fn args() -> List[String] = ["mine"]
+fn args() -> List[String] = ["mine"].to_list()
 pub fn main() with Stdio {
   print(args().join(","))
-  print([1, 2].len())
+  print([1, 2].to_list().len())
 }
 "#;
     let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
@@ -8188,8 +8188,8 @@ pub fn main() with Stdio {
   print(p.shout())
   print(Circle(3).shout())
   print(Box { item: Square(2) }.shout())
-  print(all([Point { x: 1, y: 1 }, p]))
-  print(all([Box { item: p }]))
+  print(all([Point { x: 1, y: 1 }, p].to_list()))
+  print(all([Box { item: p }].to_list()))
 }
 "#;
     assert_eq!(
@@ -8227,16 +8227,16 @@ fn append_all[T](xs: List[T], ys: List[T]) -> List[T] = match xs {
 }
 
 pub fn main() with Stdio {
-  let hand = [Card { rank: 10, suit: "♠" }, Card { rank: 3, suit: "♥" }, Card { rank: 12, suit: "♦" }]
+  let hand = [Card { rank: 10, suit: "♠" }, Card { rank: 3, suit: "♥" }, Card { rank: 12, suit: "♦" }].to_list()
   print("${hand}")
   print("${sort(hand)}")
   print("max ${largest(hand, Card { rank: 0, suit: "" })}")
   print("${hand.get(1)} ${hand.get(9)}")
-  print("${[1, 2] == [1, 2]} ${[1, 2] != [1, 3]} ${Some("a") == Some("a")} ${[[1], [2, 3]]}")
-  print("${"apple" < "banana"} ${"b" < "a"} ${[1, 2] < [1, 3]} ${"é" > "e"}")
+  print("${[1, 2].to_list() == [1, 2].to_list()} ${[1, 2].to_list() != [1, 3].to_list()} ${Some("a") == Some("a")} ${[[1].to_list(), [2, 3].to_list()].to_list()}")
+  print("${"apple" < "banana"} ${"b" < "a"} ${[1, 2].to_list() < [1, 3].to_list()} ${"é" > "e"}")
   print("${Card { rank: 3, suit: "♥" } == Card { rank: 3, suit: "♥" }} ${3.min(5)} ${"x".max("y")}")
   let r: Result[Int, String] = Err("bad")
-  print("${r} ${sort(["pear", "fig", "apple"])}")
+  print("${r} ${sort(["pear", "fig", "apple"].to_list())}")
 }
 "#;
     assert_eq!(
@@ -8398,8 +8398,8 @@ fn show_all[T: shapes.Area + Show](xs: List[T]) -> String = xs.map(fn(x: T) -> S
 pub fn main() with Stdio {
   let sq = shapes.Sq { side: 2.0 }
   print("${sq} ${sq.area()} ${sq.bigger(3.0)} ${shapes.Sq.unit()}")
-  print(shapes.total([Disc { r: 1.0 }, Disc { r: 2.0 }]))
-  print(show_all([sq, shapes.Sq.unit()]))
+  print(shapes.total([Disc { r: 1.0 }, Disc { r: 2.0 }].to_list()))
+  print(show_all([sq, shapes.Sq.unit()].to_list()))
 }
 "#,
     )
@@ -8421,7 +8421,7 @@ struct Html { tag: String }
 
 trait Hole[P] {
   fn hole(self) -> P
-  fn twice(self) -> List[P] = [self.hole(), self.hole()]
+  fn twice(self) -> List[P] = [self.hole(), self.hole()].to_list()
 }
 
 impl Hole[Part] for Int { fn hole(self) -> Part = Part { text: "p${self}" } }
@@ -8445,7 +8445,7 @@ pub fn main() with Stdio {{
   print(as_part(1).text)
   print(as_html(2).tag)
   print(both(3, 4))
-  print(as_part([1, 2]).text)
+  print(as_part([1, 2].to_list()).text)
   print(labelled(5))
   let p: Part = 6.hole()
   print(p.text)
@@ -8487,13 +8487,13 @@ fn render[T: Make[P], P, H: Hole[P]](pieces: List[String], holes: List[H]) -> T 
   T.make(pieces, holes.map(fn(h: H) -> P { h.hole() }))
 
 pub fn main() with Stdio {
-  let q: Sql = render(["a", "b"], [1, 2])
+  let q: Sql = render(["a", "b"].to_list(), [1, 2].to_list())
   print(q.text)
-  let h: Html = render(["x"], [3])
+  let h: Html = render(["x"].to_list(), [3].to_list())
   print(h.s)
-  let nested: Sql = render(["n"], [q])
+  let nested: Sql = render(["n"].to_list(), [q].to_list())
   print(nested.text)
-  print(Sql.make(["z"], [Part { text: "w" }]).text)
+  print(Sql.make(["z"].to_list(), [Part { text: "w" }].to_list()).text)
 }
 "#;
     assert_eq!(lines(src), ["a?b 1,2", "x<3>", "n (a?b 1,2)", "z w"]);
@@ -8521,7 +8521,7 @@ fn generic_trait_errors() {
     ));
     assert!(
         err("pub fn main() { let _ = as_html([1]) }")
-            .contains("type List[Int] does not implement trait 'Hole[Html]'")
+            .contains("type Array[Int] does not implement trait 'Hole[Html]'")
     );
     assert!(
         err("fn f[T](x: T) -> Part = as_part(x)")
@@ -8774,10 +8774,13 @@ fn template_literal_errors() {
     // `from_template` by hand
     let by_hand = "a Template value is made only by a t\"...\" literal, so that its text is what the program wrote; to build one from a String, use the package's own escape hatch (such as `db.unsafe_sql`)";
     assert!(err("let q = Sql.from_template([\"a\"], Nil)").contains(by_hand));
-    assert!(err("let f = fn(s: String) -> Sql { Sql.from_template([s], Nil) }").contains(by_hand));
+    assert!(
+        err("let f = fn(s: String) -> Sql { Sql.from_template([s].to_list(), Nil) }")
+            .contains(by_hand)
+    );
     assert!(
         compile_err(&format!(
-            "{TEMPLATES}\nfn make[T: Template[Part]](s: String) -> T = T.from_template([s], Nil)"
+            "{TEMPLATES}\nfn make[T: Template[Part]](s: String) -> T = T.from_template([s].to_list(), Nil)"
         ))
         .contains(by_hand)
     );
@@ -8800,7 +8803,7 @@ struct User { id: Int, email: PII[String] }
 
 fn sign_in(user: User, ip: String) with Log {
   log_debug(t"checking ${user.id}")
-  log_info(t"user ${user.id} <${user.email}> signed in from ${ip} {not a hole} ${user.id + 1} ${[1, 2]}")
+  log_info(t"user ${user.id} <${user.email}> signed in from ${ip} {not a hole} ${user.id + 1} ${[1, 2].to_list()}")
   log_warn(t"slow: ${1.5} ${Some(true)} ${'x'} \"q\"")
   log_error(t"failed for ${ip}${ip}")
 }
@@ -9067,8 +9070,8 @@ fn assert_eq_compares_by_eq_and_shows_by_show() {
         r#"
 struct P { x: Int }
 impl Eq for P { fn eq(self, o: P) -> Bool = self.x == o.x }
-test "same" { assert_eq([Some(1)], [Some(1)]) }
-test "lists" { assert_eq([1, 2], [1, 3]) }
+test "same" { assert_eq([Some(1)].to_list(), [Some(1)].to_list()) }
+test "lists" { assert_eq([1, 2].to_list(), [1, 3].to_list()) }
 test "unshown" { assert_eq(P { x: 1 }, P { x: 2 }) }
 "#,
     )
@@ -9116,8 +9119,8 @@ struct Empty derives Eq, Ord, Show {}
 pub fn main() with Stdio {
   let c = Card { rank: 3, suit: "♥" }
   print("${c} ${c == Card { rank: 3, suit: "♥" }} ${c < Card { rank: 3, suit: "♠" }} ${c != c}")
-  print("${[Dot, Circle(1.5), Rect(2.0, 3.0)]} ${Circle(1.0) < Rect(0.0, 0.0)} ${Rect(1.0, 2.0) < Rect(1.0, 1.0)} ${Dot == Dot}")
-  print("${Pair { a: 1, b: Some("x") }} ${Pair { a: [1], b: 'c' } == Pair { a: [1], b: 'c' }}")
+  print("${[Dot, Circle(1.5), Rect(2.0, 3.0)].to_list()} ${Circle(1.0) < Rect(0.0, 0.0)} ${Rect(1.0, 2.0) < Rect(1.0, 1.0)} ${Dot == Dot}")
+  print("${Pair { a: 1, b: Some("x") }} ${Pair { a: [1].to_list(), b: 'c' } == Pair { a: [1].to_list(), b: 'c' }}")
   let t = Node(Leaf, 2, Node(Leaf, 3, Leaf))
   print("${t} ${t == t} ${t < Node(Leaf, 2, Leaf)} ${Only(1) < Only(2)} ${Empty {}} ${Empty {} == Empty {}}")
 }
@@ -9160,7 +9163,7 @@ fn derived_json() {
          enum Kind derives Eq, Show, Json { Plain, Sized(Int), Named(name: String, value: Option[Int]) }\n\
          struct Box[T] derives Eq, Show, Json { json: T, value: List[Kind], name: Option[String] }\n\
          pub fn main() with Stdio {\n\
-           let b = Box { json: 1, value: [Plain, Sized(2), Named(\"n\", None)], name: None }\n\
+           let b = Box { json: 1, value: [Plain, Sized(2), Named(\"n\", None)].to_list(), name: None }\n\
            print(j.write(b))\n\
            let back: Result[Box[Int], j.Error] = j.read(j.write(b))\n\
            print(\"${back == Ok(b)}\")\n\
@@ -9300,12 +9303,12 @@ pub fn main() with Stdio {
   print(out(loose))
   let missing: Result[Loose, json.Error] = json.read("{\"id\": 2}")
   print(out(missing))
-  print(json.write([InProgress, Done]))
+  print(json.write([InProgress, Done].to_list()))
   let all: Result[List[Status], json.Error] = json.read("[\"in_progress\", \"Done\"]")
-  print("${all == Ok([InProgress, Done])}")
+  print("${all == Ok([InProgress, Done].to_list())}")
   let own: Result[List[Status], json.Error] = json.read("[\"InProgress\"]")
   print(out(own))
-  let shapes = [Dot, Circle(1.5), Rect(1.0, 2.0)]
+  let shapes = [Dot, Circle(1.5), Rect(1.0, 2.0)].to_list()
   print(json.write(shapes))
   let same: Result[List[Shape], json.Error] = json.read(json.write(shapes))
   print("${same == Ok(shapes)}")
@@ -9421,12 +9424,12 @@ struct B derives Eq, Show, Json {
 }
 
 pub fn main() with Stdio {
-  print(json.write([A { id: 1, note: None, count: None }, A { id: 2, note: Some("x"), count: Some(0) }]))
+  print(json.write([A { id: 1, note: None, count: None }, A { id: 2, note: Some("x"), count: Some(0) }].to_list()))
   let b = B { a: None, b: None, c: None }
   print(json.write(b))
   let back: Result[B, json.Error] = json.read(json.write(b))
   print("${back == Ok(b)}")
-  print(json.write(B { a: Some(1), b: Some(2), c: Some([]) }))
+  print(json.write(B { a: Some(1), b: Some(2), c: Some([].to_list()) }))
 }
 "##;
     assert_eq!(
@@ -9522,16 +9525,16 @@ pub fn main() with Stdio {
   print(json.write(B { created_at: 1, x: 2 }))
   print(json.write(C { created_at: 1, x9y: 2 }))
   print(json.write(D { created_at: 1 }))
-  let es = [InProgress, HTTPServer, Sha256Sum, Done, X]
+  let es = [InProgress, HTTPServer, Sha256Sum, Done, X].to_list()
   print(json.write(es))
   let eb: Result[List[E], json.Error] = json.read(json.write(es))
   print("${eb == Ok(es)}")
   let bad: Result[E, json.Error] = json.read("\"InProgress\"")
   print("${bad}")
-  print(json.write([InFlight(1), ABTest]))
-  let g: List[G] = [GoingOn, ABTest2, HTTPServer2Go]
+  print(json.write([InFlight(1), ABTest].to_list()))
+  let g: List[G] = [GoingOn, ABTest2, HTTPServer2Go].to_list()
   print(json.write(g))
-  let h: List[H] = [StillOn, Ok2]
+  let h: List[H] = [StillOn, Ok2].to_list()
   print(json.write(h))
 }
 "##;
@@ -9679,7 +9682,7 @@ fn a_hash_is_siphash_1_3() {
     let src = r#"
 pub fn main() with Stdio {
   let k = 81985529216486895
-  for s in ["", "a", "apple", "12345678", "a longer word than eight bytes"] {
+  for s in ["", "a", "apple", "12345678", "a longer word than eight bytes"].to_list() {
     print(s.hash(k))
   }
   print(42.hash(k))
@@ -9780,10 +9783,10 @@ pub fn same(n: Int) -> Int {
 }
 
 pub fn main() with Stdio {
-  let a = [5, 2, 8, 3].to_array()
-  let b = ["x", "y", "z"].to_array()
+  let a = [5, 2, 8, 3]
+  let b = ["x", "y", "z"]
   let none: Array[String] = Array.new()
-  let solo = ["solo"].to_array()
+  let solo = ["solo"]
   print("${a.filter(even)} ${a.reverse()} ${a.zip(b)} ${b.enumerate()}")
   print("${a.find(even)} ${a.find(big)} ${a.contains(8)} ${a.contains(9)} ${b.join(", ")}")
   print("[${none.join("-")}] ${none.reverse()} ${none.zip(a)} ${b.zip(none).len()} ${none.enumerate()} ${none.find(fn(s: String) -> Bool { true })} ${solo.join("-")}")
@@ -9811,6 +9814,85 @@ pub fn chain(n: Int) -> Int {
     );
     assert_eq!(call(src, "chain", &[1000]), Some(500));
     assert_linear(&wasm(src), "chain", 4_000);
+}
+
+/// `[1, 2, 3]` is an `Array`: built in one allocation, its elements in the
+/// order written; a `List` is asked for by name, and a literal does not
+/// become one where one is expected.
+#[test]
+fn a_literal_is_an_array() {
+    let src = r#"
+fn say(n: Int) -> Int with Stdio {
+  print("say ${n}")
+  n
+}
+
+fn half(n: Int) -> Result[Int, String] = if n % 2 == 0 { Ok(n / 2) } else { Err("odd ${n}") }
+
+// An element that fails leaves the function before the array is made.
+fn halves(a: Int, b: Int, c: Int) -> Result[Array[Int], String] = Ok([half(a)?, half(b)?, half(c)?])
+
+fn total(xs: List[Int]) -> Int = xs.fold(0, fn(a: Int, x: Int) -> Int { a + x })
+
+// Made and let go many times: the memory is given back, the strings too.
+pub fn churn(n: Int) -> Int {
+  var i = 0
+  var t = 0
+  while i < n {
+    let words = ["a${i}", "b${i}", "c${i}"]
+    let nested = [[i, i + 1], [], [i + 2]]
+    t = t + words.at(2).len() + nested.at(0).at(1) + nested.len()
+    i = i + 1
+  }
+  t % 1000
+}
+
+pub fn main() with Stdio {
+  let a = [1, 2, 3]
+  let b = a.push(4)
+  let none: Array[String] = []
+  print("${a} ${b} ${a.len()} ${a.at(1)} ${none.len()} ${[[1], [], [2, 3]]} ${[(1, "a")]}")
+  var v = 7
+  let order = [say(1), v, { v = 2; 3 }, v, say(5)]
+  print("${order} ${[print("x"), (), print("y")].len()}")
+  print("${halves(2, 4, 6)} ${halves(2, 3, 6)}")
+  print("${total([1, 2, 3].to_list())} ${[1, 2, 3].to_list() == Cons(1, Cons(2, Cons(3, Nil)))} ${[1, 2] == [1, 2]}")
+  for x in ["p", "q"] { print(x) }
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "[1, 2, 3] [1, 2, 3, 4] 3 2 0 [[1], [], [2, 3]] [(1, a)]",
+            "say 1",
+            "say 5",
+            "x",
+            "y",
+            "[1, 7, 3, 2, 5] 3",
+            "Ok([1, 2, 3]) Err(odd 3)",
+            "6 true true",
+            "p",
+            "q",
+        ]
+    );
+    let wasm = wasm(src);
+    let pages = |n: i64| run(&wasm, "churn", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(10), pages(100_000));
+    for (src, error) in [
+        (
+            "fn f(xs: List[Int]) -> Int = xs.len()\npub fn g() -> Int = f([1, 2])",
+            "2:23: type mismatch: expected List[Int], found Array[Int]",
+        ),
+        (
+            "pub fn g() -> List[Int] = [1, 2]",
+            "expected List[Int], found Array[Int]",
+        ),
+        ("pub fn g() -> Int = [1, \"a\"].len()", "expected Int"),
+        ("pub fn g() -> Int = [].len()", "cannot infer the type"),
+    ] {
+        let e = compile_err(src);
+        assert!(e.contains(error), "{src}: {e}");
+    }
 }
 
 /// A `Slice` is a part of an array that is not copied: it reads what the
@@ -9868,16 +9950,16 @@ pub fn parts(n: Int) -> Int {
 }
 
 pub fn main() with Stdio {
-  let a = [10, 20, 30, 40, 50].to_array()
+  let a = [10, 20, 30, 40, 50]
   let mid = a.slice(1, 4)
   print("${a.as_slice()} ${mid} ${mid.len()} ${mid.at(0)} ${mid.get(3)} ${mid.last()} ${mid.slice(1, 3)} ${mid.slice(3, 3)}")
   // A slice of a slice counts from the slice's start.
   print("${mid.slice(1, 3).at(0)} ${mid.slice(1, 3).slice(1, 2)} ${a.slice(0, 0).is_empty()} ${a.slice(5, 5).len()}")
   // The array changed after: the slice has what it had.
-  var b = [1, 2, 3].to_array()
+  var b = [1, 2, 3]
   let held = b.slice(0, 2)
   b = b.set(0, 9).push(4)
-  print("${held} ${b} ${held == [1, 2].to_array().as_slice()} ${held == b.slice(0, 2)}")
+  print("${held} ${b} ${held == [1, 2].as_slice()} ${held == b.slice(0, 2)}")
 }
 
 pub fn before() -> Int = numbers(4).slice(3, 2).len()
@@ -10014,7 +10096,7 @@ fn sum(t: Tree) -> Int = match t { Leaf => 0, Node(l, x, r) => sum(l) + x + sum(
 pub fn main() with Stdio {
   print(sum(Node(Leaf, 2, Node(Leaf, 3, Leaf))))
   print(Map { w: 4 }.w)
-  print("${[1, 2, 3].len()} ${[1, 2]}")
+  print("${[1, 2, 3].to_list().len()} ${[1, 2].to_list()}")
 }
 "#;
     assert_eq!(lines(src), ["5", "4", "3 [1, 2]"]);
@@ -10050,9 +10132,9 @@ pub fn main() with Stdio {
     (true, _) => "b"
     (false, _) => "c"
   })
-  let m = Map.from_list([("b", 2), ("a", 1), ("b", 3)])
+  let m = Map.from_list([("b", 2), ("a", 1), ("b", 3)].to_list())
   print("${m} ${m.entries()}")
-  print("${[1, 2, 3].zip(["x", "y"])} ${["p", "q"].enumerate()}")
+  print("${[1, 2, 3].to_list().zip(["x", "y"].to_list())} ${["p", "q"].to_list().enumerate()}")
   let ((a, b), c) = ((1, 2), 3)
   print(a + b + c)
 }
@@ -10111,7 +10193,7 @@ pub fn main() with Stdio {
     }
   }
   print(pairs)
-  for (i, w) in ["a", "b"].enumerate() {
+  for (i, w) in ["a", "b"].to_list().enumerate() {
     print("${i}: ${w}")
   }
   for (k, v) in Map.new().insert("y", 2).insert("x", 1) {
@@ -10120,10 +10202,10 @@ pub fn main() with Stdio {
   for _ in 0..2 {
     print("hi")
   }
-  for ((a, b), c) in [((1, 2), 3)] {
+  for ((a, b), c) in [((1, 2), 3)].to_list() {
     print(a + b + c)
   }
-  print("${first_big([1, 5, 3])} ${first_big([1])}")
+  print("${first_big([1, 5, 3].to_list())} ${first_big([1].to_list())}")
   let r = 2..5
   print("${r} ${r.len()} ${r.contains(4)} ${r.contains(5)} ${r.to_list()} ${(5..2).len()} ${(5..2).is_empty()}")
 }
@@ -10196,7 +10278,7 @@ fn for_errors() {
         err.contains("a `for` pattern must match every element"),
         "{err}"
     );
-    let err = compile_err("fn f() { for (a, b) in [1] { } }");
+    let err = compile_err("fn f() { for (a, b) in [1].to_list() { } }");
     assert!(
         err.contains("a pattern for a tuple of 2 elements, but the value has type Int"),
         "{err}"
@@ -10224,7 +10306,7 @@ pub fn main() with Stdio {
     s = s + i
   }
   print(s)
-  print("${first_neg([3, -2, -5])} ${first_neg([1])}")
+  print("${first_neg([3, -2, -5].to_list())} ${first_neg([1].to_list())}")
   var n = 0
   while true {
     n = n + 1
@@ -10234,7 +10316,7 @@ pub fn main() with Stdio {
     }
   }
   print(n)
-  let words = ["a", "bb", "ccc", "dd"]
+  let words = ["a", "bb", "ccc", "dd"].to_list()
   var out = ""
   for (i, w) in words.enumerate() {
     for c in w.chars() {
@@ -10270,7 +10352,7 @@ fn bump(xs: List[Int]) -> List[Int] = match xs {
   Cons(h, t) => Cons(h + 1, t)
 }
 pub fn main() with Stdio {
-  let xs = [1, 2, 3]
+  let xs = [1, 2, 3].to_list()
   var i = 0
   while i < 3 {
     i = i + 1
@@ -10282,7 +10364,7 @@ pub fn main() with Stdio {
   }
   print(total(xs))
   // A break inside an arm that could reuse the scrutinee's memory.
-  var zs = [5, 6]
+  var zs = [5, 6].to_list()
   var k = 0
   while k < 4 {
     k = k + 1
@@ -10371,18 +10453,18 @@ fn fits(o: Option[Int]) -> Int = match o {
 
 pub fn main() -> Int {
   let none: List[Int] = Nil
-  let xs = [3, 1, 2]
+  let xs = [3, 1, 2].to_list()
   var n = 0
   n = n + xs.reverse().len() + none.reverse().len()
   n = n + get(xs, 0) + get(xs, 2) + get(xs, 3) + get(xs, -1) + get(none, 0)
   n = n + xs.map(fn(x: Int) -> Int { x * 2 }).len() + none.map(fn(x: Int) -> Int { x }).len()
   n = n + xs.append(4).len() + none.append(1).len()
   n = n + xs.filter(fn(x: Int) -> Bool { x > 1 }).len() + none.filter(fn(x: Int) -> Bool { true }).len()
-  n = n + xs.zip([true]).len() + [1].zip(xs).len() + xs.zip(none).len()
+  n = n + xs.zip([true].to_list()).len() + [1].to_list().zip(xs).len() + xs.zip(none).len()
   n = n + xs.enumerate().len() + none.enumerate().len()
   n = n + "a,b,,c".split(",").len() + "".split(",").len() + "ab".split("").len()
   n = n + "añ🐟".chars().len() + "".chars().len()
-  let a = [5, 6].to_array()
+  let a = [5, 6]
   let empty: Array[Int] = Array.new()
   n = n + a.len() + at(a, 1) + at(a, 2) + at(a, -1)
   n = n + a.set(0, 9).len() + a.push(7).len() + a.pop().len() + empty.pop().len()
@@ -10425,8 +10507,8 @@ pub fn main() with Stdio {
     sum = sum + x
   }
   print(sum)
-  let words = [\"a\", \"bb\"].to_array()
-  print(\"${words.map(fn(w: String) -> Int { w.len() })} ${words.push(\"c\").to_list()} ${words == [\"a\", \"bb\"].to_array()}\")
+  let words = [\"a\", \"bb\"]
+  print(\"${words.map(fn(w: String) -> Int { w.len() })} ${words.push(\"c\").to_list()} ${words == [\"a\", \"bb\"]}\")
 }";
     let out: Vec<String> = printed(src).iter().map(|v| v.to_string()).collect();
     assert_eq!(
@@ -10574,7 +10656,7 @@ pub fn main() with Stdio {
   print("${c.get(5)} ${c.get(1)} ${c.at(2)} ${Bytes.filled(2, 255)} ${c.to_list().len()}")
   print("${show(c.concat("!".to_bytes()).pop().decode_utf8())} ${c.fold(0, fn(a: Int, x: Int) -> Int { a + x })}")
   // Not UTF-8: overlong, a surrogate, a lone continuation, cut short, too large.
-  let bad = [[192, 128], [237, 160, 128], [128], [226, 130], [244, 144, 128, 128]]
+  let bad = [[192, 128].to_list(), [237, 160, 128].to_list(), [128].to_list(), [226, 130].to_list(), [244, 144, 128, 128].to_list()].to_list()
   for xs in bad {
     var e = Bytes.new()
     for x in xs {
@@ -10688,7 +10770,7 @@ fn method_errors_list_every_method() {
             "pop(), get(i), is_empty(), subbytes(from, to), concat(other), fold(init, f), to_list() and decode_utf8()",
         ),
         (
-            "[1].foo()",
+            "[1].to_list().foo()",
             "to_array(), find(f), contains(x) and join(sep)",
         ),
         // The names these two had: `slice` is kept for a part of an array
@@ -10741,7 +10823,7 @@ impl Make for Int {
 
 fn build[T: Make](n: Int) -> T = T.make(n)
 
-fn both[T: Make](n: Int) -> List[T] = [T.make(n), T.twice(n)]
+fn both[T: Make](n: Int) -> List[T] = [T.make(n), T.twice(n)].to_list()
 
 pub fn main() with Stdio {
   let b: Box = build(1)
@@ -10770,7 +10852,7 @@ fn parse(s: String) -> Result[Int, String] = match s.to_int() {
 }
 
 pub fn main() with Stdio {
-  let xs = [3, 8, 5, 12]
+  let xs = [3, 8, 5, 12].to_list()
   print("${xs.find(fn(x: Int) -> Bool { x > 4 })} ${xs.find(fn(x: Int) -> Bool { x > 99 })}")
   let o: Option[Int] = None
   print("${Some(1).unwrap_or(9)} ${o.unwrap_or(9)} ${o.is_none()} ${Some(2).is_some()} ${Some(2).map(fn(x: Int) -> Int { x * 10 })}")
@@ -10810,7 +10892,7 @@ pub fn f() -> Int {
   for (_, v) in m {
     t = t + v
   }
-  t + [1, 2, 3].to_array().len() + size(B)
+  t + [1, 2, 3].len() + size(B)
 }
 "#;
     assert_eq!(call(src, "f", &[]), Some(15));
@@ -10835,7 +10917,7 @@ pub fn total(n: Int) -> Int {
     t = t + x
   }
   let r: Range = 0..3
-  t + r.len() + [1, 2, 3].to_array().len()
+  t + r.len() + [1, 2, 3].len()
 }
 "#,
     )
@@ -11775,10 +11857,10 @@ fn array_patterns_take_an_array_or_a_slice_apart() {
         assert!(e.contains(error), "{src}: {e}");
     }
     // A comma may follow the last element, and `[..]` is any array.
-    let commas = "fn f(a: Array[Int]) -> Int = match a { [x, y,] => x + y, [x, ..rest,] => x + rest.len(), [..] => 0 - 1 }\npub fn main() -> Int = f([3, 4].to_array()) * 100 + f([5, 6, 7].to_array()) * 10 + f(Array.new())\n";
+    let commas = "fn f(a: Array[Int]) -> Int = match a { [x, y,] => x + y, [x, ..rest,] => x + rest.len(), [..] => 0 - 1 }\npub fn main() -> Int = f([3, 4]) * 100 + f([5, 6, 7]) * 10 + f(Array.new())\n";
     assert_eq!(call(commas, "main", &[]), Some(700 + 70 - 1));
     // A program's own `Slice` is not the prelude's.
-    let own = "struct Slice { grams: Int }\nfn first(a: Array[Int]) -> Int = match a { [] => 0, [x, ..rest] => x + rest.len() }\npub fn main() -> Int = first([5, 6, 7].to_array()) + Slice { grams: 40 }.grams\n";
+    let own = "struct Slice { grams: Int }\nfn first(a: Array[Int]) -> Int = match a { [] => 0, [x, ..rest] => x + rest.len() }\npub fn main() -> Int = first([5, 6, 7]) + Slice { grams: 40 }.grams\n";
     assert_eq!(call(own, "main", &[]), Some(47));
 }
 
@@ -11854,7 +11936,7 @@ fn a_channel_cannot_carry_a_linear_value() {
     for main in [
         "let ch: Chan[Tx] = chan(1)\nlet _ = ch.send(Tx { id: 1 })\n0",
         "let ch: Chan[Option[Tx]] = chan(1)\nlet _ = ch.send(None)\n0",
-        "let chs: List[Chan[Tx]] = []\nchs.len()",
+        "let chs: List[Chan[Tx]] = [].to_list()\nchs.len()",
     ] {
         let e = compile_err(&format!(
             "{head}pub fn main() -> Int with Spawn {{\n{main}\n}}\n"
@@ -12329,7 +12411,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   let _ = pool.run(t"create table ayu_std_db (id bigserial primary key, email text unique not null, plan text not null, tags text[] not null, note text, data bytea)")?
   let email = PII.new("a@x.example")
   let plan = "free'; drop table ayu_std_db; --"
-  let tags = ["a", "b \"q\" \\ c", ""]
+  let tags = ["a", "b \"q\" \\ c", ""].to_list()
   let note: Option[String] = None
   let id: Int = pool.one(t"insert into ayu_std_db (email, plan, tags, note, data) values (${{email}}, ${{plan}}, ${{tags}}, ${{note}}, ${{"hi".to_bytes()}}) returning id")?
   let found: Option[Customer] = pool.maybe(t"select id, email, plan, tags, note from ayu_std_db where id = ${{id}}")?
@@ -12349,7 +12431,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
     _ => "not a not-null error"
   }})
   let only: db.Sql = if id > 0 {{ t" and plan = ${{plan}}" }} else {{ t"" }}
-  let ids = [id, 99]
+  let ids = [id, 99].to_list()
   let page: List[Customer] = pool.rows(t"select id, email, plan, tags, note from ayu_std_db where id = any(${{ids}})${{only}} order by ${{db.ident("id")}} limit ${{10}}")?
   print("${{page.len()}}")
   let rolled: Result[Int, db.Error] = pool.transaction(fn(tx: db.Tx) -> Result[Int, db.Error] {{
@@ -12486,10 +12568,10 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   let two: Result[Int, db.Error] = pool.run(db.unsafe_sql("select 1; drop table ayu_db_wrong"))
   print(why(two))
   // An array's items are items, whatever they hold.
-  let items = ["a,b", "{{x}}", "NULL", "", "q\"q", "b\\s", "new\nline", " sp "]
+  let items = ["a,b", "{{x}}", "NULL", "", "q\"q", "b\\s", "new\nline", " sp "].to_list()
   let _ = pool.run(t"insert into ayu_db_wrong (id, tags) values (2, ${{items}})")?
   let back: Tagged = pool.one(t"select id, tags from ayu_db_wrong where id = 2")?
-  let none: List[Int] = []
+  let none: List[Int] = [].to_list()
   let of_none: Int = pool.one(t"select count(*) from ayu_db_wrong where id = any(${{none}})")?
   print("${{back.tags == items}} ${{of_none}}")
   // What the database says of a value that does not fit does not hold the
@@ -12641,7 +12723,7 @@ fn go() -> Result[(), db.Error] with Db, Stdio {{
   let over: Result[Int, db.Error] = pool.run(t"update ayu_db_exact set small = ${{dec("12345.678")}}")
   print(why(over))
   // In a list, and as a bigint.
-  let found: List[Decimal] = pool.rows(t"select price from ayu_db_exact where price = any(${{[price, dec("1")]}})")?
+  let found: List[Decimal] = pool.rows(t"select price from ayu_db_exact where price = any(${{[price, dec("1")].to_list()}})")?
   let id: BigInt = pool.one(t"select id from ayu_db_exact where id = ${{BigInt.from(1)}}")?
   print("${{found}} ${{id}}")
   let _ = pool.run(t"drop table ayu_db_exact")?
@@ -12905,14 +12987,14 @@ fn check_db_compares_statements_with_the_database() {
              \x20 let b: List[Customer] = pool.rows(paged(by_id(id), 10))?\n\
              \x20 let c: List[Customer] = pool.rows(search(Some(plan), true))?\n\
              \x20 let d: List[Int] = pool.rows(looped(ids))?\n\
-             \x20 let e: List[Customer] = pool.rows(db.join([by_id(1), by_id(2)], between: t\" union \"))?\n\
+             \x20 let e: List[Customer] = pool.rows(db.join([by_id(1), by_id(2)].to_list(), between: t\" union \"))?\n\
              \x20 let of_plan: db.Sql = if id > 0 {{ t\"plan = ${{plan}}\" }} else {{ t\"\" }}\n\
-             \x20 let f: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"id = any(${{ids}})\", db.any_of([t\"active\", t\"note is null\"])])}}\")?\n\
-             \x20 let g: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"ref = ${{id}}\"])}}\")?\n\
+             \x20 let f: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"id = any(${{ids}})\", db.any_of([t\"active\", t\"note is null\"].to_list())].to_list())}}\")?\n\
+             \x20 let g: List[Int] = pool.rows(t\"select id from ayu_check_db where ${{db.all_of([of_plan, t\"ref = ${{id}}\"].to_list())}}\")?\n\
              \x20 let h = match db.values(ids, fn(n: Int) -> db.Sql {{ t\"(${{n}}, ${{plan}})\" }}) {{\n    Some(rows) => pool.run(t\"insert into ayu_check_db (email, plan) values ${{rows}}\")?\n    None => 0\n  }}\n\
-             \x20 let i = match db.set([of_plan, t\"nope = ${{id}}\"]) {{\n    Some(to) => pool.run(t\"update ayu_check_db set ${{to}} where id = ${{id}}\")?\n    None => 0\n  }}\n\
-             \x20 let j = pool.run(t\"delete from ayu_check_db where ${{db.all_of([of_plan])}}\")?\n\
-             \x20 let k = pool.run(t\"delete from ayu_check_db where id = ${{id}} and ${{db.all_of([of_plan])}}\")?\n\
+             \x20 let i = match db.set([of_plan, t\"nope = ${{id}}\"].to_list()) {{\n    Some(to) => pool.run(t\"update ayu_check_db set ${{to}} where id = ${{id}}\")?\n    None => 0\n  }}\n\
+             \x20 let j = pool.run(t\"delete from ayu_check_db where ${{db.all_of([of_plan].to_list())}}\")?\n\
+             \x20 let k = pool.run(t\"delete from ayu_check_db where id = ${{id}} and ${{db.all_of([of_plan].to_list())}}\")?\n\
              \x20 Ok(())\n}}\n\npub fn main() {{}}\n"
         ),
     )
@@ -13041,9 +13123,9 @@ pub fn main() with Stdio {
   print("${p}")
   let q: Result[Change, json.Error] = json.read("{}")
   print("${q}")
-  let page: Page[String] = Page.from(Paged { items: ["a", "b"], total: 2, cursor: "c" })
-  print("${page} ${page == Page { items: ["a", "b"], total: 2 }}")
-  print("${Counts.from(Paged { items: [1], total: 1, cursor: "" })}")
+  let page: Page[String] = Page.from(Paged { items: ["a", "b"].to_list(), total: 2, cursor: "c" })
+  print("${page} ${page == Page { items: ["a", "b"].to_list(), total: 2 }}")
+  print("${Counts.from(Paged { items: [1].to_list(), total: 1, cursor: "" })}")
   // Back to a `User` is a struct literal.
   let n = NewUser.from(u)
   let again = User { id: 2, email: n.email, plan: n.plan, note: n.note, created_at: "now" }
@@ -13429,7 +13511,7 @@ pub fn main() with Stdio {
   print("${p}")
   print("${Twice.from(o, o)}")
   print(json.write(Cased.from(o, u)))
-  print("${Page.from(Paged { items: [1, 2], total: 2 }, u)}")
+  print("${Page.from(Paged { items: [1, 2].to_list(), total: 2 }, u)}")
 }
 "#;
     assert_eq!(
@@ -13742,20 +13824,20 @@ pub fn main() with Stdio {
   print("${x} ${why} ${norm(p)}")
   let Line { from: Point { x: x1, y: y1 }, to, label } = Line { from: p, to: Point { x: 1, y: 2 }, label: "l" }
   print("${x1} ${y1} ${to.x} ${label}")
-  for Point { x, y } in [Point { x: 1, y: 2 }, Point { x: 5, y: 6 }] {
+  for Point { x, y } in [Point { x: 1, y: 2 }, Point { x: 5, y: 6 }].to_list() {
     print("${x + y}")
   }
-  for (n, Point { x, y: _ }) in [(10, Point { x: 1, y: 2 })] {
+  for (n, Point { x, y: _ }) in [(10, Point { x: 1, y: 2 })].to_list() {
     print("${n + x}")
   }
   let f = fn(Point { x, y }: Point) -> Int { x - y }
   print("${f(Point { x: 9, y: 2 })}")
-  for q in [Some(Point { x: 0, y: 0 }), Some(Point { x: 0, y: 7 }), Some(Point { x: 2, y: 0 }), Some(p), None] {
+  for q in [Some(Point { x: 0, y: 0 }), Some(Point { x: 0, y: 7 }), Some(Point { x: 2, y: 0 }), Some(p), None].to_list() {
     print(axis(q))
   }
-  let Page { items, total } = Page { items: ["a", "b"], total: 2 }
+  let Page { items, total } = Page { items: ["a", "b"].to_list(), total: 2 }
   print("${items} ${total}")
-  let Page { items: nums, total: _ } = Page { items: [1], total: 1 }
+  let Page { items: nums, total: _ } = Page { items: [1].to_list(), total: 1 }
   print("${nums}")
 }
 "#;
@@ -13953,7 +14035,7 @@ fn struct_patterns_free_what_they_take_apart() {
 struct Person { name: String, tags: List[String], age: Int }
 struct Wrap { inner: Person, note: String }
 
-fn make(i: Int) -> Wrap = Wrap { inner: Person { name: "p${i}", tags: ["t${i}"], age: i }, note: "n${i}" }
+fn make(i: Int) -> Wrap = Wrap { inner: Person { name: "p${i}", tags: ["t${i}"].to_list(), age: i }, note: "n${i}" }
 
 // The scrutinee is a temporary: the arm owns it.
 fn owned(i: Int) -> Int = match make(i) {
@@ -14009,8 +14091,8 @@ struct Customer {{
 struct Patch = Customer omit(id) partial
 
 fn set(column: String, value: Option[String]) -> List[String] = match value {{
-  Some(v) => ["${{column}} = ${{v}}"],
-  None => [],
+  Some(v) => ["${{column}} = ${{v}}"].to_list(),
+  None => [].to_list(),
 }}
 
 fn changes(patch: Patch) -> List[String] {{
@@ -14816,13 +14898,13 @@ fn import(req: http.Request, body: http.Incoming) -> http.Response with Net {
     }
   }, limit: 4000000, within_ms: 1500)
   match read {
-    Ok(c) => if c.bad { http.text(422, "not CSV\n") } else { http.text(200, "rows ${c.rows} bytes ${c.bytes} for ${req.route(["POST /imports/:name"]).param("name")}\n") }
+    Ok(c) => if c.bad { http.text(422, "not CSV\n") } else { http.text(200, "rows ${c.rows} bytes ${c.bytes} for ${req.route(["POST /imports/:name"].to_list()).param("name")}\n") }
     Err(why) => why.response()
   }
 }
 
 pub fn main() with Net, Spawn, Stdio {
-  match http.server().on("127.0.0.1", port: 0).stop_after(16).run_streaming(app, ["POST /imports/:name"], import) {
+  match http.server().on("127.0.0.1", port: 0).stop_after(16).run_streaming(app, ["POST /imports/:name"].to_list(), import) {
     Ok(_) => print("stopped")
     Err(e) => print("error: " + e)
   }

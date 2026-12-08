@@ -814,8 +814,8 @@ pub opaque struct Server {
   limits: Limits
 }
 
-// How long a server waits, in milliseconds, and how much it takes on; 0 is
-// without limit.
+// How long a server waits, in milliseconds, and how much it takes on. Each
+// is more than 0: there is no server without limits.
 struct Limits {
   // The connections it has at one time.
   connections: Int
@@ -853,27 +853,27 @@ impl Server {
     = Server { host: self.host, port: self.port, stop_after: connections, limits: self.limits }
 
   // How long a request's head may take to come, from the connection's start:
-  // one that takes longer is answered 408 and closed. 0 is without limit.
+  // one that takes longer is answered 408 and closed.
   pub fn head_timeout_ms(self, ms: Int) -> Server
-    requires ms >= 0
+    requires ms > 0
     = self.limited(Limits { connections: self.limits.connections, head_ms: ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   // How long a request's body may take to come, from its head's end: one
-  // that takes longer is answered 408 and closed. 0 is without limit.
+  // that takes longer is answered 408 and closed.
   pub fn body_timeout_ms(self, ms: Int) -> Server
-    requires ms >= 0
+    requires ms > 0
     = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   // How long the response may take to be taken: the connection of one who
-  // does not read is closed then. 0 is without limit.
+  // does not read is closed then.
   pub fn write_timeout_ms(self, ms: Int) -> Server
-    requires ms >= 0
+    requires ms > 0
     = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   // How long a connection may wait for its next request, after a response:
-  // it is closed then. 0 is without limit.
+  // it is closed then.
   pub fn idle_timeout_ms(self, ms: Int) -> Server
-    requires ms >= 0
+    requires ms > 0
     = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: ms, keep_alive: self.limits.keep_alive })
 
   // Whether a connection carries more than one request, one after another
@@ -882,10 +882,9 @@ impl Server {
   pub fn keep_alive(self, kept: Bool) -> Server = self.limited(Limits { connections: self.limits.connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: kept })
 
   // How many connections it has at one time: one that comes when it has that
-  // many is answered 503 and closed, without a task of its own. 0 is without
-  // limit.
+  // many is answered 503 and closed, without a task of its own.
   pub fn max_connections(self, connections: Int) -> Server
-    requires connections >= 0
+    requires connections > 0
     = self.limited(Limits { connections: connections, head_ms: self.limits.head_ms, body_ms: self.limits.body_ms, write_ms: self.limits.write_ms, idle_ms: self.limits.idle_ms, keep_alive: self.limits.keep_alive })
 
   fn limited(self, limits: Limits) -> Server = Server { host: self.host, port: self.port, stop_after: self.stop_after, limits: limits }
@@ -911,24 +910,19 @@ impl Server {
     for i in 0..self.limits.connections {
       let _ = places.send(i) // never waits: there is room for each
     }
-    let limited = self.limits.connections > 0
     // A shutdown (SIGTERM, ^C) closes the listener: the loop ends, and the
     // function returns once the requests in flight are answered.
     while listener.is_open() {
       match listener.accept() {
         Ok(conn) => {
-          let place = if limited {
-            select {
-              p = places.recv() => p
-              else => -1
-            }
-          } else {
-            0
+          let place = select {
+            p = places.recv() => p
+            else => -1
           }
           if place < 0 {
             turn_away(conn)
           } else {
-            spawn answer(conn, listener, self.limits, if limited { Some(places) } else { None }, handle, on_failure)
+            spawn answer(conn, listener, self.limits, places, handle, on_failure)
             ()
           }
           taken = taken + 1
@@ -957,7 +951,7 @@ fn answer[e](
   conn: Conn,
   listener: Listener,
   limits: Limits,
-  places: Option[Chan[Int]],
+  places: Chan[Int],
   handle: fn(Request) -> Response with e,
   on_failure: fn(Request, String) -> Response with e,
 ) with Net, Spawn, e {
@@ -993,14 +987,9 @@ fn answer[e](
     }
   }
   conn.close()
-  match places {
-    // A send that need not wait happens even in a cancelled task, so the
-    // place always comes back.
-    Some(places) => {
-      let _ = places.send(0)
-    }
-    None => {}
-  }
+  // A send that need not wait happens even in a cancelled task, so the
+  // place always comes back.
+  let _ = places.send(0)
 }
 
 // Reads what a connection still sends, for a second and 256 KiB at most,
@@ -1180,12 +1169,12 @@ fn goes_on(req: Request, head: String) -> Bool {
 }
 
 // The first bytes of a connection's next request, or `None` if none came
-// within `idle_ms` (0 is without limit), the connection ended, or the server
+// within `idle_ms`, the connection ended, or the server
 // is stopping. It waits a second at a time, to see that the server goes on.
 fn awaited(conn: Conn, listener: Listener, idle_ms: Int) -> Option[Bytes] with Net {
   var waited = 0
-  while listener.is_open() && (idle_ms == 0 || waited < idle_ms) {
-    let step = if idle_ms == 0 || idle_ms - waited > 1000 { 1000 } else { idle_ms - waited }
+  while listener.is_open() && waited < idle_ms {
+    let step = if idle_ms - waited > 1000 { 1000 } else { idle_ms - waited }
     conn.set_deadline(step)
     match conn.read_bytes() {
       Ok(began) => return if began.len() == 0 { None } else { Some(began) }

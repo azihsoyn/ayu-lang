@@ -6,9 +6,9 @@
 //! spawns and closures that decide what is compiled ([`net_directions`]).
 //! The reports end with the program's `[net]` and `[fs]` (SPEC §12.5).
 
-use crate::dirs::{Access, Dirs};
+use crate::dirs::{Access, Dirs, FsLimits};
 use crate::effects::{Effect, Effects};
-use crate::peers::{Direction, Peers};
+use crate::peers::{Direction, NetLimits, Peers};
 use crate::typeck::{Builtin, Callee, TExpr, TExprKind, TProgram};
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -92,49 +92,105 @@ fn shown_caps(effects: Effects, dirs: &BTreeSet<Direction>) -> String {
     names.join(", ")
 }
 
-/// The program's `[net]`, as the reports end with it.
-fn peers_text(peers: Option<&Peers>) -> String {
-    let Some(peers) = peers else {
+/// The heading of a module's own lists in the reports.
+const MODULE_LISTS: &str = "its entry in ayu.toml: the host holds the calls of its code to these";
+
+/// The program's `[net]`, and each module's own lists, as the reports end
+/// with them.
+fn peers_text(peers: Option<&NetLimits>) -> String {
+    let Some(limits) = peers else {
         return "\nnet: no [net] in ayu.toml, so the host does not limit where the program listens or connects\n".to_string();
+    };
+    let lists = |peers: &Peers, indent: &str, out: &mut String| {
+        for dir in [Direction::Listen, Direction::Connect] {
+            let list: Vec<String> = peers.list(dir).iter().map(|p| format!("\"{p}\"")).collect();
+            let list = if list.is_empty() {
+                "none".to_string()
+            } else {
+                list.join(", ")
+            };
+            writeln!(out, "{indent}{:7}  {list}", dir.key()).unwrap();
+        }
     };
     let mut out =
         String::from("\nnet ([net] in ayu.toml: the host refuses any other listen or connect):\n");
-    for dir in [Direction::Listen, Direction::Connect] {
-        let list: Vec<String> = peers.list(dir).iter().map(|p| format!("\"{p}\"")).collect();
-        let list = if list.is_empty() {
-            "none".to_string()
-        } else {
-            list.join(", ")
-        };
-        writeln!(out, "  {:7}  {list}", dir.key()).unwrap();
+    lists(&limits.program, "  ", &mut out);
+    for m in &limits.modules {
+        writeln!(
+            out,
+            "  {} ({MODULE_LISTS}):",
+            m.module.as_deref().unwrap_or_default()
+        )
+        .unwrap();
+        lists(m, "    ", &mut out);
     }
     out
 }
 
-/// The program's `[fs]`, as the reports end with it.
-fn dirs_text(dirs: Option<&Dirs>) -> String {
-    let Some(dirs) = dirs else {
+/// The program's `[fs]`, and each module's own lists, as the reports end
+/// with them.
+fn dirs_text(dirs: Option<&FsLimits>) -> String {
+    let Some(limits) = dirs else {
         return "\nfs: no [fs] in ayu.toml, so the host does not limit which files the program reads and writes\n".to_string();
+    };
+    let lists = |dirs: &Dirs, indent: &str, out: &mut String| {
+        for access in [Access::Read, Access::Write] {
+            let list: Vec<String> = dirs.list(access).iter().map(|d| format!("{d:?}")).collect();
+            let list = if list.is_empty() {
+                "none".to_string()
+            } else {
+                list.join(", ")
+            };
+            writeln!(out, "{indent}{:5}  {list}", access.key()).unwrap();
+        }
     };
     let mut out = String::from(
         "\nfs ([fs] in ayu.toml: the host refuses any other file; write implies read):\n",
     );
-    for access in [Access::Read, Access::Write] {
-        let list: Vec<String> = dirs.list(access).iter().map(|d| format!("{d:?}")).collect();
-        let list = if list.is_empty() {
-            "none".to_string()
-        } else {
-            list.join(", ")
-        };
-        writeln!(out, "  {:5}  {list}", access.key()).unwrap();
+    lists(&limits.program, "  ", &mut out);
+    for m in &limits.modules {
+        writeln!(
+            out,
+            "  {} ({MODULE_LISTS}):",
+            m.module.as_deref().unwrap_or_default()
+        )
+        .unwrap();
+        lists(m, "    ", &mut out);
     }
     out
 }
 
+/// The JSON of a module's own lists, keyed by its path: `""` when there
+/// are none.
+fn modules_json<T>(modules: &[std::sync::Arc<T>], one: impl Fn(&T) -> String) -> String
+where
+    T: crate::owners::Owned,
+{
+    if modules.is_empty() {
+        return String::new();
+    }
+    let each: Vec<String> = modules
+        .iter()
+        .map(|m| {
+            format!(
+                "{}:{}",
+                crate::json::quote(m.module().unwrap_or_default()),
+                one(m)
+            )
+        })
+        .collect();
+    format!(",\"modules\":{{{}}}", each.join(","))
+}
+
 /// `ayu caps --json`: each compiled function with its capabilities (and
 /// `net`, the directions of a function with `Net`), the module's imports,
-/// and the program's `[net]` and `[fs]` (`null` without one).
-pub fn report_json(program: &TProgram, peers: Option<&Peers>, files: Option<&Dirs>) -> String {
+/// and the program's `[net]` and `[fs]` (`null` without one), each with
+/// `modules`, the listed modules' own lists by path, when they have any.
+pub fn report_json(
+    program: &TProgram,
+    peers: Option<&NetLimits>,
+    files: Option<&FsLimits>,
+) -> String {
     use crate::json::quote;
     let live = crate::codegen::reachable(program);
     let dirs = net_directions(program);
@@ -161,33 +217,43 @@ pub fn report_json(program: &TProgram, peers: Option<&Peers>, files: Option<&Dir
         .iter()
         .map(|b| quote(&format!("{}.{}", b.effect().import_module(), b.name())))
         .collect();
+    let net_lists = |p: &Peers| {
+        let list = |dir| {
+            let l: Vec<String> = p.list(dir).iter().map(|p| quote(&p.to_string())).collect();
+            format!("[{}]", l.join(","))
+        };
+        format!(
+            "\"listen\":{},\"connect\":{}",
+            list(Direction::Listen),
+            list(Direction::Connect)
+        )
+    };
     let net = match peers {
         None => "null".to_string(),
-        Some(p) => {
-            let list = |dir| {
-                let l: Vec<String> = p.list(dir).iter().map(|p| quote(&p.to_string())).collect();
-                format!("[{}]", l.join(","))
-            };
-            format!(
-                "{{\"listen\":{},\"connect\":{}}}",
-                list(Direction::Listen),
-                list(Direction::Connect)
-            )
-        }
+        Some(limits) => format!(
+            "{{{}{}}}",
+            net_lists(&limits.program),
+            modules_json(&limits.modules, |m| format!("{{{}}}", net_lists(m)))
+        ),
+    };
+    let fs_lists = |d: &Dirs| {
+        let list = |access| {
+            let l: Vec<String> = d.list(access).iter().map(|p| quote(p)).collect();
+            format!("[{}]", l.join(","))
+        };
+        format!(
+            "\"read\":{},\"write\":{}",
+            list(Access::Read),
+            list(Access::Write)
+        )
     };
     let fs = match files {
         None => "null".to_string(),
-        Some(d) => {
-            let list = |access| {
-                let l: Vec<String> = d.list(access).iter().map(|p| quote(p)).collect();
-                format!("[{}]", l.join(","))
-            };
-            format!(
-                "{{\"read\":{},\"write\":{}}}",
-                list(Access::Read),
-                list(Access::Write)
-            )
-        }
+        Some(limits) => format!(
+            "{{{}{}}}",
+            fs_lists(&limits.program),
+            modules_json(&limits.modules, |m| format!("{{{}}}", fs_lists(m)))
+        ),
     };
     format!(
         "{{\"functions\":[{}],\"imports\":[{}],\"net\":{net},\"fs\":{fs}}}\n",
@@ -196,9 +262,14 @@ pub fn report_json(program: &TProgram, peers: Option<&Peers>, files: Option<&Dir
     )
 }
 
-/// [`report`], ending with the program's `[net]` and `[fs]`: each if the
-/// program has it, or if the module imports what it would limit.
-pub fn report_with(program: &TProgram, peers: Option<&Peers>, files: Option<&Dirs>) -> String {
+/// [`report`], ending with the program's `[net]` and `[fs]`, each with the
+/// listed modules' own lists: each if the program has it, or if the module
+/// imports what it would limit.
+pub fn report_with(
+    program: &TProgram,
+    peers: Option<&NetLimits>,
+    files: Option<&FsLimits>,
+) -> String {
     // What makes an `Err` with its provenance is pure, and the program
     // does not call it by name (SPEC §5).
     let shown = |f: &crate::typeck::TFunc| crate::typeck::provenance_helper(f).is_none();

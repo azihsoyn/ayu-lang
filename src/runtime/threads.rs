@@ -17,7 +17,7 @@ use wasmtime::{Caller, Linker, SharedMemory, Store, Val};
 pub(super) struct Threads {
     pub(super) core: Arc<Core>,
     /// The program's `[fs]`, made canonical as the run started.
-    pub(super) fs: Option<Arc<crate::dirs::Resolved>>,
+    pub(super) fs: Option<Arc<super::FsResolved>>,
     /// The core linker plus this call's shared memory.
     pub(super) linker: Linker<Host>,
     pub(super) echo: bool,

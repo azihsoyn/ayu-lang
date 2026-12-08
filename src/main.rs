@@ -145,6 +145,19 @@ fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -
             runner.display()
         );
     }
+    // And one whose dependencies have lists of their own only to a runner
+    // that holds each module's calls to them (SPEC §13.2).
+    let modules = ayu::owners::Owners::in_module(wasm)
+        .map_err(|e| anyhow::anyhow!(e))?
+        .is_some();
+    if modules && !RunnerInfo::find(base).is_some_and(|i| i.modules) {
+        bail!(
+            "the runner {} is from before dependencies' own [net] and [fs] lists: it would hold \
+             their calls only to the program's lists; use a runner built from the same Ayu as \
+             this ayu",
+            runner.display()
+        );
+    }
     let (packed, how) = match RunnerInfo::find(base) {
         None => {
             eprintln!(
@@ -192,6 +205,7 @@ fn build_exe(wasm: &[u8], runner: Option<PathBuf>, output: &Path, debug: bool) -
                         code: &code,
                         net,
                         fs,
+                        modules,
                     }
                     .encode();
                     let on = if greent.is_some() {
@@ -978,8 +992,8 @@ fn real_main() -> Result<()> {
             let rest: Vec<&String> = args[1..].iter().filter(|a| *a != "--json").collect();
             let [input] = rest[..] else { bail!("{USAGE}") };
             let program = load(input, ayu::Mode::Build)?;
-            let peers = ayu::peers::of_program(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
-            let dirs = ayu::dirs::of_program(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
+            let (peers, dirs, _) =
+                ayu::owners::of_program(Path::new(input)).map_err(|e| anyhow::anyhow!(e))?;
             if json {
                 print!(
                     "{}",
@@ -1406,7 +1420,7 @@ fn why(args: &[String]) -> Result<()> {
         let Ok(typed) = ayu::check_path(Path::new(candidate), ayu::Mode::Build, &mut files) else {
             continue;
         };
-        let Ok(built) = with_limits(candidate, ayu::generate_with(&typed, recorded)) else {
+        let Ok(built) = with_limits(candidate, &typed, ayu::generate_with(&typed, recorded)) else {
             continue;
         };
         if built == header.wasm {
@@ -1588,21 +1602,15 @@ fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<V
             h.span.line, h.span.col, h.name
         );
     }
-    with_limits(path, ayu::generate_with(&program, options))
+    with_limits(path, &program, ayu::generate_with(&program, options))
 }
 
 /// The module with the `[net]` and the `[fs]` of the program's `ayu.toml`
-/// in it, if it has them: what carries the limits to `ayu run`, an
-/// executable and a replay (SPEC §12.5).
-fn with_limits(path: &str, wasm: Vec<u8>) -> Result<Vec<u8>> {
-    let wasm = match ayu::peers::of_program(Path::new(path)).map_err(|e| anyhow::anyhow!(e))? {
-        Some(peers) => ayu::peers::embed(wasm, &peers),
-        None => wasm,
-    };
-    match ayu::dirs::of_program(Path::new(path)).map_err(|e| anyhow::anyhow!(e))? {
-        Some(dirs) => Ok(ayu::dirs::embed(wasm, &dirs)),
-        None => Ok(wasm),
-    }
+/// in it, if it has them, with each listed module's own lists: what
+/// carries the limits to `ayu run`, an executable and a replay (SPEC
+/// §12.5).
+fn with_limits(path: &str, program: &ayu::typeck::TProgram, wasm: Vec<u8>) -> Result<Vec<u8>> {
+    ayu::owners::embed_limits(Path::new(path), program, wasm).map_err(|e| anyhow::anyhow!(e))
 }
 
 /// The .ayu files at `path`: the file itself, or those in the directory and

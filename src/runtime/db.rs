@@ -30,7 +30,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
                 let url = string_arg(&mut caller, url);
                 let options = string_arg(&mut caller, options);
                 // Checked in the call, so that a refusal is recorded (SPEC §16).
-                let peers = caller.data_mut().host().peers();
+                let peers = super::peers_for(&mut caller);
                 blocking_leaving_call(
                     &mut caller,
                     "db.open",

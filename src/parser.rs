@@ -217,7 +217,9 @@ pub fn parse_versioned(
     let mut imports = Vec::new();
     while matches!(p.peek(), Tok::Lower(w) if w == "import") {
         let mut import = p.import()?;
-        if !module.is_empty() && !is_remote(&import.path) {
+        // A module's own packages by their directory; the standard ones are
+        // everyone's.
+        if !module.is_empty() && !is_remote(&import.path) && !import.path.starts_with("std/") {
             import.path = format!("{module}/{}", import.path);
         }
         p.packages.insert(import.alias.clone(), import.path.clone());

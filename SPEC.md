@@ -4355,11 +4355,56 @@ n_plus_one = "allow"
     recorded as the error it gave, and a replay gives that error back without the
     network and without checking again: a replay does what the recorded run did.
   - **Dependencies** (§13.2) get the same keys in their entry; their lists are checked
-    against the program's when it is built.
+    against the program's when it is built, and each call is held to the lists of the
+    module whose code makes it.
+  - **Each module held to its own lists.** A module the project lists whose entry gives
+    it `connect` or `listen`, or grants it `Net` (whose `listen` is then none), has
+    lists of its own; a key its entry leaves out is the program's. With `[net]`, the
+    host holds every listen and connect to the lists of the code that makes the call:
+    - **Whose code a call is**: that of the innermost frame on its task's stack that is
+      the program's (any of its own packages) or a listed module's (any package of the
+      module). The standard packages, the prelude and the modules the project does not
+      list itself are no one's: they run for whoever called them, as a module the
+      project does not list runs inside the budget of the one that uses it (§13.2).
+      So a module's function that calls `std/http` makes a call of the module's. A
+      closure is the code of the package that wrote it, wherever it runs: a module's
+      closure that the prelude's `fold_chunks` runs is the module's, and the program's
+      closure that a module calls is the program's. A task's stack starts with what it
+      runs, so `spawn dep.get(url)` is the module's. A std function passed as a value
+      is std's code, and counts for whoever calls it. A stack with none of these frames
+      is the program's.
+    - **The refusal names the module** and its list:
+      `github.com/example/pay may not connect to db.internal:5432: its connect in
+      ayu.toml is ("api.stripe.com:443"); add "db.internal:5432" to the connect list
+      of its entry (and of [net]) to allow it`; a redirect, `a 302 from
+      api.stripe.com is to evil.example:443, where github.com/example/pay may not
+      connect: ...`; a listen, `github.com/example/srv may not listen on
+      0.0.0.0:9000: its listen in ayu.toml is (none); ...`. It is the call's error, as
+      the program's refusal is, and recorded and replayed the same way.
+    - **How the host tells.** The compiler knows each function's package, and writes
+      into the module which function is whose: the custom section `ayu:owners`, a line
+      `<owner> <function name>` for each function of the program (`.`) or of a listed
+      module (its path), by the name the module's name section gives it, which every
+      runtime's frames carry (an index is the layout of the module that runs, which is
+      the host's). The modules' lists follow the
+      program's in `ayu:net` (and `ayu:fs`), each after a line `module <path>`. Only
+      when a module has lists of its own does the host read a call's stack, and only in
+      a `Net` or `Fs` call: code that does not make one pays nothing. The compiler does
+      not expand one owner's function in place inside another's, so each frame is one
+      owner's code.
+    - **Old modules.** A module built before modules had lists of their own carries the
+      program's alone, and its host holds every call to them, as before. A runner from
+      before them refuses a module that has them: its `ayu:net` has a `module` line it
+      does not read, and an executable's payload a flag it does not know (§12.9, flag
+      16).
+    - **Without `[net]`** nothing is limited, a module's entry included: its lists are
+      checked against the program's when it is built, and held when it runs, only under
+      the program's `[net]`.
   - **`ayu caps`** shows, for each function with `Net`, whether it reaches a listen, a
     connect or both (`with Net (connect)`; `"net": ["connect"]` with `--json`), from
     the imports it can reach through its calls, spawns and closures, and ends with the
-    program's lists (§12).
+    program's lists, each listed module's own under them (`"modules"`, by path, with
+    `--json`) (§12).
   - Not held to it: what the host does for itself, outside the program's calls (the
     admin server of §12.9, the export of a trace to `OTEL_EXPORTER_OTLP_ENDPOINT`).
     The HTTP client has no proxy setting, so there is no other way out to check. Plugins
@@ -4426,8 +4471,17 @@ n_plus_one = "allow"
   - **Capabilities.** `[fs]` narrows `Fs`, and does not replace it: a function still
     needs `Fs` to call any of these.
   - **Dependencies** (§13.2) get `read` and `write` in their entry; their lists are
-    checked against the program's when it is built.
-  - **`ayu caps`** ends with the program's lists (§12).
+    checked against the program's when it is built, and each call is held to the lists
+    of the module whose code makes it, by the rule of `[net]` above ("Each module held
+    to its own lists"): a module whose entry gives it `read` or `write` has lists of its
+    own, a key it leaves out being the program's. The refusal names the module:
+    `data/x.csv is outside github.com/example/csv's read (data/in) and write (out) in
+    ayu.toml`. A module's directories are made canonical as the run starts, as the
+    program's are, and one that is not there stops the start: `ayu.toml gives
+    github.com/example/csv read "data/in", but there is no such directory in /srv/app,
+    the directory the program starts in: ...`. Without `[fs]` nothing is limited.
+  - **`ayu caps`** ends with the program's lists, and each listed module's own under
+    them (§12).
   - This is not `ayu run --allow` (§16, "Decided against"): the directories are part of
     the project, reviewed in its diff, and say what the types cannot.
 - `[record]` sets what `ayu run --record` keeps (§12.8). `max_blob` is how many bytes of
@@ -5133,7 +5187,10 @@ the file to put in a container image, with nothing else to install.
   for either kind of payload: a whole `ayu` of before then would run a Wasm module
   without reading the section. Flag 8 and `fs=1` say the same of `[fs]` (§12.5) and
   its `ayu:fs` section. Its relative directories are those of the directory the
-  executable starts in.
+  executable starts in. Flag 16 and `modules=1` say the same of dependencies' own
+  lists (§12.5, "Each module held to its own lists") and the `ayu:owners` section that
+  says which function is whose: a runner from before them would hold every call to the
+  program's lists.
 - **What is refused.** A payload whose SHA-256 does not match (a damaged file) is refused
   before anything runs. Wasmtime then checks that the code was compiled by its own
   version, for this architecture and operating system, with these settings and CPU
@@ -5147,7 +5204,7 @@ the file to put in a container image, with nothing else to install.
   another platform serves as it is: `--runner <file>` names it, and `ayu build --exe`
   reads its target triple and Wasmtime version from the file, without running it. Each
   runner carries a line saying them (`ayu-runner --runner-info` prints it:
-  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+ccb23819;jit=0;net=1;fs=1;`:
+  `AYU-RUNNER-INFO:version=0.1.0;target=x86_64-unknown-linux-gnu;wasmtime=53.0.0-dev+ccb23819;jit=0;net=1;fs=1;modules=1;`:
   greent's Wasmtime is a version in development, so the first 8 digits of greent's commit
   are part of it).
   `ayu` has Cranelift's x86-64 and arm64 backends, so on an arm64 Mac an `ayu-runner`
@@ -5623,7 +5680,8 @@ Implemented (`src/module.rs`), as `go get` does it but without a proxy:
 - **A module is a git repository**, named by its path without a scheme:
   `host/owner/repo`. Its versions are its tags `vMAJOR.MINOR.PATCH`. An import path that
   starts with a module path names a directory in it. Inside a module, its own packages are
-  imported by their directory, as in a project.
+  imported by their directory, as in a project, and the standard packages by their names
+  (`import "std/http"`), as anywhere.
 - **`ayu get path[@version]...`** records each module in `ayu.toml`, at the given version or
   its latest tag (`git ls-remote`). It then computes the build list, fetches every module in
   it, and writes `ayu.lock`. Without arguments, it recomputes the lock from `ayu.toml`.
@@ -5681,8 +5739,8 @@ Implemented (`src/module.rs`), as `go get` does it but without a proxy:
     github.com/example/pay is given connect "evil.example.com:443", which the
     program's [net] does not list under connect: add "evil.example.com:443" to connect
     under [net], or take it out of the dependency's entry`. At run time the host holds
-    every call to the program's lists; holding a call to its own module's list is
-    *(later)* (§16, "Where the network goes").
+    each call to the lists of the module whose code makes it (§12.5, "Each module held
+    to its own lists").
   - **Directories.** A module granted `Fs` may also be given the directories it reads
     and writes, with the keys of `[fs]` (§12.5): `{ version = "v1.0.0", caps = ["Fs"],
     read = ["data/in"], write = ["out/csv"] }`; either key without `Fs` is an error.
@@ -5693,8 +5751,8 @@ Implemented (`src/module.rs`), as `go get` does it but without a proxy:
     `data/../secret` is not within `data`. Otherwise the build fails naming both:
     `ayu.toml: github.com/example/csv is given read "secrets", which is not within a
     directory the program's [fs] lists under read or write: add "secrets" to read under
-    [fs], or take it out of the dependency's entry`. At run time the host holds every
-    call to the program's lists, as for `[net]`.
+    [fs], or take it out of the dependency's entry`. At run time the host holds each
+    call to its module's own lists, as for `[net]`.
   - **`ayu get`** grants a module new to the project what its public items declare. The
     grant shows up in the diff of `ayu.toml`. Updating a module keeps its grant, so a
     dependency that starts using `Net` in a patch release is stopped, and `ayu get` warns
@@ -8144,7 +8202,8 @@ covers part of one, it is named.
 What was built from this list is described in its own section, and only what is left of
 it stays here: cancellation and school deadlines (§8.2), health and readiness probes
 (§12.9), structured logs (§12.7), `ayu compat` (§7.1), counterfactual replay and
-`ayu why` (§12.8), and peers in `ayu.toml` with the direction `ayu caps` shows (§12.5).
+`ayu why` (§12.8), peers in `ayu.toml` with the direction `ayu caps` shows (§12.5), and
+each module held to its own `[net]` and `[fs]` lists at run time (§12.5).
 
 **Language**
 
@@ -8183,19 +8242,13 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
   directory (`Fs` under `./data`) or to hosts (`Net` to `api.example.com`).
 - **Where the network goes, the rest.** `Net` stays one capability; which way a
   connection goes is in the module's imports and shown by `ayu caps`, and to whom is
-  `[net]` in `ayu.toml` (§12.5), which the host enforces for the whole program. Left:
-  - **Each module held to its own list** at run time: a dependency's `connect` and
-    `listen` (§13.2) are now checked against the program's when it is built, and its
-    calls are held to the program's lists. Holding them to the module's own needs the
-    host to know which module a call comes from; the compiler knows each call site's
-    package, so it can pass it, or emit an import per module. Needed before Ayu code
-    opens sockets of its own (a database driver written in Ayu, a socket's `connect`).
+  `[net]` in `ayu.toml` (§12.5), which the host enforces for each module. Left:
   - **An architecture map** from these outputs without running anything: per service,
     the routes it listens with (`ayu endpoints`), the functions that connect
     (`ayu caps`) and the peers they may reach (`[net]`), drawn across services by a
     tool in `x/`.
-  - `Fs` the same way is built: directories to read and to write in `[fs]` (§12.5).
-    Left, as for `[net]`: each module held to its own `read` and `write` at run time.
+  - `Fs` the same way is built: directories to read and to write in `[fs]` (§12.5),
+    each module held to its own.
   - This is not `ayu run --allow` (Decided against, below): that flag would repeat what
     the types already say, while a peer list (or a list of directories) says what they
     cannot, and it is part of the project, reviewed in its diff, not a flag at run time.

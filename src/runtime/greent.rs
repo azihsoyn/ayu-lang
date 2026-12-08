@@ -122,10 +122,10 @@ pub(super) struct Run {
     /// The run's shared memory, from the same moment.
     memory: OnceLock<SharedMemory>,
     /// The program's `[net]`, which its module carries (see [`crate::peers`]).
-    pub(super) peers: Option<Arc<crate::peers::Peers>>,
+    pub(super) peers: Option<Arc<crate::peers::NetLimits>>,
     /// The program's `[fs]`, made canonical as the run started (see
     /// [`super::fs_limits`]).
-    pub(super) fs: Option<Arc<crate::dirs::Resolved>>,
+    pub(super) fs: Option<Arc<super::FsResolved>>,
 }
 
 impl Run {
@@ -411,10 +411,10 @@ fn run_program(
         })
         .collect();
     // A program with limits it cannot read does not run without them.
-    let peers = crate::peers::in_module(&wasm)
+    let peers = crate::peers::limits_in_module(&wasm)
         .map_err(|e| anyhow!("{e}"))?
         .map(Arc::new);
-    let dirs = crate::dirs::in_module(&wasm).map_err(|e| anyhow!("{e}"))?;
+    let dirs = crate::dirs::limits_in_module(&wasm).map_err(|e| anyhow!("{e}"))?;
     let fs = super::fs_limits(dirs.as_ref(), options.replay.as_ref())?;
     let run = Arc::new(Run {
         echo: options.echo,

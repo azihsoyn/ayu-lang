@@ -1012,6 +1012,10 @@ pub struct TFunc {
     pub ready: bool,
     /// Defined in the prelude.
     pub prelude: bool,
+    /// The package it is written in: `""` for the main package, an import
+    /// path for another (a closure's is its function's). Which code it is
+    /// decides the limits a `Net` or `Fs` call is held to (`owners`).
+    pub package: String,
     pub ret: Ty,
     /// Capabilities declared with `with`.
     pub effects: Effects,
@@ -3755,6 +3759,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 params,
                 param_names: Vec::new(),
                 prelude: self.decl.prelude,
+                package: self.decl.package.clone(),
                 ret: self.zonk(c.ret),
                 effects: c.effects,
                 body: c.body,
@@ -3881,6 +3886,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             allow: self.decl.allowed().map(String::from).collect(),
             ready: self.decl.attrs.iter().any(|a| a.name == "health"),
             prelude: self.decl.prelude,
+            package: self.decl.package.clone(),
             ret: self.cur.ret,
             effects: self.effects,
             locals,

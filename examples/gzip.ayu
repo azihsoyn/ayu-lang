@@ -98,6 +98,15 @@ fn files() -> Result[(), String] with Fs, Env, Stdio {
   let changed = file("changed.csv.gz", packed.set(packed.len() - 8, packed.at(packed.len() - 8).bit_xor(1)))?
   let read = gzip.fold_file(changed, 0, fn(n: Int, piece: Bytes) -> Step[Int] { Continue(n + piece.len()) }, limit: 10000000)
   print("changed: ${read}")
+  // An export written a piece at a time: a thousand rows at once, as they
+  // are made, and never all of it in memory. The file is what `compress`
+  // writes for all of it.
+  let export = env_var("TMPDIR").unwrap_or("/tmp") + "/ayu-gzip-written.csv.gz"
+  gzip.write_file(export, 0, fn(from: Int) -> Option[(Bytes, Int)] {
+    if from >= 30000 { None } else { Some((rows_from(from, from + 1000).to_bytes(), from + 1000)) }
+  })?
+  let file_bytes = fold_chunks(export, Bytes.new(), fn(all: Bytes, chunk: Bytes) -> Step[Bytes] { Continue(all.concat(chunk)) })?
+  print("written a piece at a time: ${file_bytes == gzip.compress(rows_from(0, 30000).to_bytes())}")
   let missing = gzip.fold_file(path + ".none", 0, fn(n: Int, piece: Bytes) -> Step[Int] { Continue(n + 1) }, limit: 100)
   print("no file: ${match missing {
     Err(gzip.File(_)) => "the file's error"
@@ -118,6 +127,42 @@ fn in_pieces(data: Bytes, size: Int, limit: Int) -> Result[Bytes, gzip.Error] {
     at = at + size
   }
   Ok(out.concat(r.finish()?))
+}
+
+// `data` written `size` bytes at a time.
+fn written_in_pieces(data: Bytes, size: Int) -> Bytes {
+  var w = gzip.writer()
+  var out = Bytes.new()
+  var at = 0
+  while at < data.len() {
+    let (next, got) = w.write(data.subbytes(at, at + size))
+    w = next
+    out = out.concat(got)
+    at = at + size
+  }
+  out.concat(w.finish())
+}
+
+// A writer looks at a place only when the 262 bytes after it are there, so
+// what it writes does not depend on the pieces: it is what `compress`
+// writes, byte for byte.
+test "the same gzip whatever the pieces" {
+  let small = rows(100).to_bytes()
+  for size in [1, 2, 7, 100] {
+    assert_eq(written_in_pieces(small, size), gzip.compress(small))
+  }
+  let far = noise(32768)
+  for data in [rows(3000).to_bytes(), noise(70000), far.concat(far.subbytes(0, 300)), Bytes.filled(100000, 7)] {
+    let whole = gzip.compress(data)
+    for size in [261, 262, 263, 4096, 65536] {
+      assert_eq(written_in_pieces(data, size), whole)
+    }
+  }
+  // Nothing written, and pieces of nothing.
+  assert_eq(gzip.writer().finish(), gzip.compress(Bytes.new()))
+  assert_eq(written_in_pieces(Bytes.new(), 1), gzip.compress(Bytes.new()))
+  let (w, first) = gzip.writer().write(Bytes.new())
+  assert_eq(first.concat(w.finish()), gzip.compress(Bytes.new()))
 }
 
 // A piece may end anywhere: in the header, in a block's codes, in a symbol,
@@ -173,9 +218,12 @@ test "a reader gives what it has read" {
 }
 
 // `n` rows of an export.
-fn rows(n: Int) -> String {
-  var out = "id,name,plan\r\n"
-  for i in 0..n {
+fn rows(n: Int) -> String = "id,name,plan\r\n" + rows_from(0, n)
+
+// The rows of an export from `from` up to `to`.
+fn rows_from(from: Int, to: Int) -> String {
+  var out = ""
+  for i in from..to {
     out = out + "${i},Customer ${i * 7919 % 1000},${if i % 3 == 0 { "free" } else { "standard" }}\r\n"
   }
   out

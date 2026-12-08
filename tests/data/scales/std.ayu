@@ -195,6 +195,27 @@ fn fed(b: Bytes) -> Int {
   given
 }
 
+// `b` written 4 KiB at a time: what a writer keeps between pieces does not
+// grow with what came before.
+fn written_fed(b: Bytes) -> Int {
+  var w = gzip.writer()
+  var n = 0
+  var at = 0
+  while at < b.len() {
+    let (next, got) = w.write(b.subbytes(at, at + 4096))
+    w = next
+    n = n + got.len()
+    at = at + 4096
+  }
+  n + w.finish().len()
+}
+
+test "gzip: n bytes written a piece at a time" {
+  assert_scales(GrowsLinear, from: 4000, make: fn(n: Int) -> Bytes { Bytes.filled(n, 65) }, run: written_fed)
+  assert_scales(GrowsLinear, from: 4000, make: filled, run: written_fed)
+  assert_scales(GrowsLinear, from: 4000, make: fn(n: Int) -> Bytes { lines(n / 20, fn(i: Int) -> String { "row ${i}, a field, another" }).to_bytes() }, run: written_fed)
+}
+
 test "gzip: n bytes read a piece at a time" {
   assert(fed(stored(10000)) > 0)
   assert_scales(GrowsLinear, from: 20000, make: stored, run: fed)

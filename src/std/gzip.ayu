@@ -6,6 +6,9 @@
 //   gzip.compress(data)                      // Bytes
 //   gzip.decompress(data, limit: 10485760)   // Result[Bytes, gzip.Error]
 //
+// and a piece at a time, for a file that is never whole in memory:
+// `gzip.reader`, `gzip.fold_file`, `gzip.writer`, `gzip.write_file`.
+//
 // It is pure, and written in Ayu: the same bytes give the same answer on
 // every machine and in a page.
 //
@@ -802,15 +805,8 @@ fn read(r: Reader, chunk: Bytes) -> Result[(Reader, Bytes), Error] {
 // gzip reads back to `data`. The same bytes are always written for the same
 // data: the header has no time, name or system in it.
 pub fn compress(data: Bytes) -> Bytes {
-  let crcs = crc_table()
-  let n = data.len()
-  // The header: gzip's two bytes, DEFLATE, no flags, no time, and a system
-  // that is not said.
-  let start = Bytes.filled(10, 0).set(0, 31).set(1, 139).set(2, 8).set(9, 255)
-  var out = deflate(data, start, writing())
-  let sum = crc32(crcs, data, 0, n)
-  out = out.push(sum.bit_and(255)).push(sum.shift_right(8).bit_and(255)).push(sum.shift_right(16).bit_and(255)).push(sum.shift_right(24).bit_and(255))
-  out.push(n.bit_and(255)).push(n.shift_right(8).bit_and(255)).push(n.shift_right(16).bit_and(255)).push(n.shift_right(24).bit_and(255))
+  let (w, out) = writer().write(data)
+  out.concat(w.finish())
 }
 
 // What every block is written with: `Fixed`, the symbol of each length (3 to
@@ -890,40 +886,115 @@ fn long_enough() -> Int = 32
 // How many literals and copies a block holds before it is written.
 fn block_symbols() -> Int = 16384
 
-// `data` as DEFLATE, after `start`.
+// `data` as DEFLATE, a piece at a time.
 //
 // What was read is kept by the three bytes it begins with: `head` is the
 // last place that began with them (and 1, so that 0 is none), and `prev`,
 // for each place of the last 32768, the one before it that began so. A
-// literal is kept as its byte, a copy as `back * 512 + length`.
-fn deflate(data: Bytes, start: Bytes, w: Writing) -> Bytes {
-  let n = data.len()
-  var bits = Bits { out: start, buf: 0, have: 0 }
-  var head = Array.filled(32768, 0)
-  var prev = Array.filled(32768, 0)
-  var symbols: Array[Int] = []
-  var lit_counts = Array.filled(286, 0)
-  var dist_counts = Array.filled(30, 0)
-  var from = 0
-  var i = 0
-  while i < n {
+// literal is kept as its byte, a copy as `back * 512 + length`. Places are
+// counted from the start of the data; `data` holds the bytes from `base`.
+//
+// A place is looked at only when the 262 bytes after it are known, or all of
+// them are (the longest copy, and the three bytes after its last place): so
+// what is written does not depend on where the pieces end.
+pub opaque struct Writer {
+  w: Writing
+  crcs: Array[Int]
+  started: Bool
+  data: Bytes
+  base: Int
+  // The next place to look at, and where the block being made begins.
+  i: Int
+  from: Int
+  head: Array[Int]
+  prev: Array[Int]
+  symbols: Array[Int]
+  lit_counts: Array[Int]
+  dist_counts: Array[Int]
+  // The bits written that are not a whole byte yet, and the CRC-32 of the
+  // data so far, as it is before its last step.
+  buf: Int
+  have: Int
+  crc: Int
+}
+
+// A writer of gzip: `write` for each piece of the data, and `finish` after
+// the last. Whatever the pieces, what it writes is what `compress` writes
+// for all of them together.
+pub fn writer() -> Writer = Writer {
+  w: writing(),
+  crcs: crc_table(),
+  started: false,
+  data: Bytes.new(),
+  base: 0,
+  i: 0,
+  from: 0,
+  head: Array.filled(32768, 0),
+  prev: Array.filled(32768, 0),
+  symbols: [],
+  lit_counts: Array.filled(286, 0),
+  dist_counts: Array.filled(30, 0),
+  buf: 0,
+  have: 0,
+  crc: 4294967295,
+}
+
+impl Writer {
+  // The writer after `data`, and the bytes of gzip that can be written so
+  // far: a few hundred bytes of the data at least are held until more
+  // comes, and a block is written when it is whole.
+  pub fn write(self, data: Bytes) -> (Writer, Bytes) = deflate(self, data, false).0
+
+  // The rest of the gzip: the last block, its checksum and its length.
+  pub fn finish(self) -> Bytes = deflate(self, Bytes.new(), true).1
+}
+
+// The longest a block may be, in bytes of the data, and still be written as
+// the bytes as they are. Its symbols are 16384 at most, each of 48 bits at
+// most (a code of 15, 5 more, a distance's code of 15 and 13 more), and its
+// codes are written in fewer than 5,000 bits: under 100,000 bytes in all.
+// The bytes as they are take more than that when they are more, so a block
+// that is longer is not written so, and its bytes are not kept for it.
+fn stored_most() -> Int = 131072
+
+// The writer after `chunk`, and what it writes; with `ended`, the last of it.
+fn deflate(s: Writer, chunk: Bytes, ended: Bool) -> ((Writer, Bytes), Bytes) {
+  let w = s.w
+  let data = if s.data.is_empty() { chunk } else if chunk.is_empty() { s.data } else { s.data.concat(chunk) }
+  let base = s.base
+  let known = base + data.len()
+  let crc = crc_update(s.crcs, s.crc, chunk, 0, chunk.len())
+  // The header first: gzip's two bytes, DEFLATE, no flags, no time, and a
+  // system that is not said.
+  let start = if s.started { Bytes.new() } else { Bytes.filled(10, 0).set(0, 31).set(1, 139).set(2, 8).set(9, 255) }
+  var bits = Bits { out: start, buf: s.buf, have: s.have }
+  var head = s.head
+  var prev = s.prev
+  var symbols = s.symbols
+  var lit_counts = s.lit_counts
+  var dist_counts = s.dist_counts
+  var from = s.from
+  var i = s.i
+  while i < known && (ended || i + 262 <= known) {
     var length = 0
     var back = 0
-    if i + 3 <= n {
-      let h = data.at(i).shift_left(10).bit_xor(data.at(i + 1).shift_left(5)).bit_xor(data.at(i + 2)).bit_and(32767)
+    let k = i - base
+    if i + 3 <= known {
+      let h = data.at(k).shift_left(10).bit_xor(data.at(k + 1).shift_left(5)).bit_xor(data.at(k + 2)).bit_and(32767)
       var seen = head.at(h)
       head = head.set(h, i + 1)
       prev = prev.set(i.bit_and(32767), seen)
-      let most = if n - i < 258 { n - i } else { 258 }
+      let most = if known - i < 258 { known - i } else { 258 }
       var left = tries()
       while seen > 0 && left > 0 {
         let p = seen - 1
         if i - p > 32768 {
           break
         }
-        if data.at(p + length) == data.at(i + length) {
+        let q = p - base
+        if data.at(q + length) == data.at(k + length) {
           var l = 0
-          while l < most && data.at(p + l) == data.at(i + l) {
+          while l < most && data.at(q + l) == data.at(k + l) {
             l = l + 1
           }
           if l > length {
@@ -953,29 +1024,79 @@ fn deflate(data: Bytes, start: Bytes, w: Writing) -> Bytes {
       let stop = i + length
       i = i + 1
       while i < stop {
-        if i + 3 <= n {
-          let h = data.at(i).shift_left(10).bit_xor(data.at(i + 1).shift_left(5)).bit_xor(data.at(i + 2)).bit_and(32767)
+        if i + 3 <= known {
+          let j = i - base
+          let h = data.at(j).shift_left(10).bit_xor(data.at(j + 1).shift_left(5)).bit_xor(data.at(j + 2)).bit_and(32767)
           prev = prev.set(i.bit_and(32767), head.at(h))
           head = head.set(h, i + 1)
         }
         i = i + 1
       }
     } else {
-      let b = data.at(i)
+      let b = data.at(k)
       symbols = symbols.push(b)
       lit_counts = lit_counts.set(b, lit_counts.at(b) + 1)
       i = i + 1
     }
-    if symbols.len() >= block_symbols() && i < n {
-      bits = block(data, from, i, symbols, lit_counts, dist_counts, false, bits, w)
+    if symbols.len() >= block_symbols() && i < known {
+      bits = block(data, from - base, i - base, symbols, lit_counts, dist_counts, false, bits, w)
       symbols = []
       lit_counts = Array.filled(286, 0)
       dist_counts = Array.filled(30, 0)
       from = i
     }
   }
-  bits = block(data, from, n, symbols, lit_counts, dist_counts, true, bits, w)
-  if bits.have > 0 { bits.out.push(bits.buf) } else { bits.out }
+  if ended {
+    bits = block(data, from - base, known - base, symbols, lit_counts, dist_counts, true, bits, w)
+    let out = if bits.have > 0 { bits.out.push(bits.buf) } else { bits.out }
+    let sum = crc.bit_xor(4294967295)
+    let tail = out.push(sum.bit_and(255)).push(sum.shift_right(8).bit_and(255)).push(sum.shift_right(16).bit_and(255)).push(sum.shift_right(24).bit_and(255))
+    return ((s, Bytes.new()), tail.push(known.bit_and(255)).push(known.shift_right(8).bit_and(255)).push(known.shift_right(16).bit_and(255)).push(known.shift_right(24).bit_and(255)))
+  }
+  // What is kept of the data: the last 32 KiB that a copy may come from, and
+  // the block's bytes while it may be written as they are.
+  let window = i - 32768
+  let keep = if i - from <= stored_most() && from < window { from } else { window }
+  let (kept, kept_from) = if keep - base > 65536 { (data.subbytes(keep - base, data.len()), keep) } else { (data, base) }
+  let next = Writer {
+    w: w,
+    crcs: s.crcs,
+    started: true,
+    data: kept,
+    base: kept_from,
+    i: i,
+    from: from,
+    head: head,
+    prev: prev,
+    symbols: symbols,
+    lit_counts: lit_counts,
+    dist_counts: dist_counts,
+    buf: bits.buf,
+    have: bits.have,
+    crc: crc,
+  }
+  ((next, bits.out), Bytes.new())
+}
+
+// Writes the gzip of the data `next` gives, a piece at a time until `None`,
+// to the file at `path` (`write_chunks`, SPEC §6.1): what is held is a
+// piece, what the writer keeps (some 200 KiB), and what it writes of it,
+// whatever the size of the whole. The file is what `compress` writes for
+// all the pieces together.
+pub fn write_file[S, e](path: String, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[(), String] with Fs, e {
+  let start: Option[(Writer, S)] = Some((writer(), init))
+  write_chunks(path, start, fn(at: Option[(Writer, S)]) -> Option[(Bytes, Option[(Writer, S)])] with e {
+    match at {
+      None => None
+      Some((w, s)) => match next(s) {
+        Some((piece, more)) => {
+          let (after, out) = w.write(piece)
+          Some((out, Some((after, more))))
+        }
+        None => Some((w.finish(), None))
+      }
+    }
+  })
 }
 
 // What is written so far: whole bytes in `out`, and the `have` bits (fewer

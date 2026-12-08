@@ -6648,7 +6648,8 @@ let changed = pool.run(t"update customers set plan = ${plan} where id = ${id}")?
     of range for type integer` is `value is out of range for type integer (22003)`.
 - **Limits are on from the start**: `db.open(url)` is
   `db.pool(url).open()`, with `.max_connections(10)`, `.connect_timeout_ms(5000)`,
-  `.statement_timeout_ms(30000)` and `.max_rows(10000)` to change them. More rows
+  `.statement_timeout_ms(30000)` and `.max_rows(10000)` to change them, each to more
+  than 0 (a contract: there is no pool without limits). More rows
   than that is `TooManyRows`, not a program out of memory. The URL is a
   `Secret[String]`, as `std/config` reads one. A database on another machine is
   connected to inside TLS, verified, unless the URL says `sslmode=disable`;
@@ -6936,8 +6937,10 @@ pub fn main() with Net, Spawn, Stdio {
 
   - **The limits are on unless the program says otherwise**, `http.serve`'s too: a
     server without them is held by whoever sends slowly, one task for each such
-    connection, and by whoever opens many. `0` is without limit, which a program has
-    to write.
+    connection, and by whoever opens many. Each is more than 0 (a contract), and there
+    is no way to write a server without them: a `0` would be read as "at once" by
+    some and "never" by others, and a setting that is missing would take the limit
+    away. One that should wait long says how long.
   - **A connection that comes when the server has all it may have is answered 503**
     (with `Retry-After: 1`) and closed, by the task that accepts: it gets no task of its
     own, so the tasks, and the memory they hold, stay within what was said. A place is

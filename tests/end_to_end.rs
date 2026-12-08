@@ -14489,3 +14489,71 @@ fn std_csv_folds_over_a_file() {
         assert!(out.lines().any(|l| l == line), "{line}: {out}");
     }
 }
+
+/// A limit of the HTTP server or of a database pool is more than 0: there
+/// is no "0 is without limit", so a setting that is missing or misread as
+/// 0 fails where it is set instead of taking the limit away (SPEC §13.6).
+#[test]
+fn std_limits_are_more_than_zero() {
+    let dir = std::env::temp_dir().join(format!("ayu-limits-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("limits.ayu");
+    // (The number is not written in the program, so the contract is checked
+    // when it runs: it is how many arguments follow the setting's name.)
+    std::fs::write(
+        &file,
+        r#"import "std/http"
+import "std/db"
+
+pub fn main() with Stdio, Env {
+  let given = args()
+  let n = given.len() - 1
+  let which = given.get(0).unwrap_or("")
+  let server = http.server()
+  let pool = db.pool(Secret.new("postgres://127.0.0.1/none"))
+  if which == "head" {
+    let _ = server.head_timeout_ms(n)
+  } else if which == "body" {
+    let _ = server.body_timeout_ms(n)
+  } else if which == "write" {
+    let _ = server.write_timeout_ms(n)
+  } else if which == "idle" {
+    let _ = server.idle_timeout_ms(n)
+  } else if which == "connections" {
+    let _ = server.max_connections(n)
+  } else if which == "pool" {
+    let _ = pool.max_connections(n)
+  } else if which == "connect" {
+    let _ = pool.connect_timeout_ms(n)
+  } else if which == "statement" {
+    let _ = pool.statement_timeout_ms(n)
+  } else if which == "rows" {
+    let _ = pool.max_rows(n)
+  }
+  print("set")
+}
+"#,
+    )
+    .unwrap();
+    let path = file.to_str().unwrap();
+    for which in [
+        "head",
+        "body",
+        "write",
+        "idle",
+        "connections",
+        "pool",
+        "connect",
+        "statement",
+        "rows",
+    ] {
+        let (ok, out, err) = ayu_cli(&["run", path, "--", which]);
+        assert!(
+            !ok && err.contains("precondition failed") && err.contains("> 0"),
+            "{which}: {out}{err}"
+        );
+        let (ok, out, err) = ayu_cli(&["run", path, "--", which, "one"]);
+        assert!(ok && out.trim() == "set", "{which}: {out}{err}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

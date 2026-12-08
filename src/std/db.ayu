@@ -542,17 +542,26 @@ pub fn ping(url: Secret[String]) -> Result[(), Error] with Db = pool(url).connec
 
 impl Options {
   // How many connections the pool may hold at once: 10.
-  pub fn max_connections(self, n: Int) -> Options = Options { driver: self.driver, url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
+  pub fn max_connections(self, n: Int) -> Options
+    requires n > 0
+    = Options { driver: self.driver, url: self.url, connections: n, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
   // How long connecting may take: 5 seconds.
-  pub fn connect_timeout_ms(self, ms: Int) -> Options = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
+  pub fn connect_timeout_ms(self, ms: Int) -> Options
+    requires ms > 0
+    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: ms, statement_ms: self.statement_ms, rows: self.rows, trust: self.trust }
 
-  // How long a statement may take: 30 seconds. 0 is no limit.
-  pub fn statement_timeout_ms(self, ms: Int) -> Options = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: ms, rows: self.rows, trust: self.trust }
+  // How long a statement may take: 30 seconds. There is no statement
+  // without a limit.
+  pub fn statement_timeout_ms(self, ms: Int) -> Options
+    requires ms > 0
+    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: ms, rows: self.rows, trust: self.trust }
 
   // How many rows a statement may give: 10000. More is an error, not a
   // program out of memory.
-  pub fn max_rows(self, n: Int) -> Options = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n, trust: self.trust }
+  pub fn max_rows(self, n: Int) -> Options
+    requires n > 0
+    = Options { driver: self.driver, url: self.url, connections: self.connections, connect_ms: self.connect_ms, statement_ms: self.statement_ms, rows: n, trust: self.trust }
 
   // For a connection inside TLS (SPEC §6.1, `sslmode`): trusts the
   // certificate authorities in `pem` (PEM certificates) instead of the
@@ -601,7 +610,6 @@ impl Options {
 pub struct Settings {
   max_connections: Int
   connect_timeout_ms: Int
-  // 0 is no limit.
   statement_timeout_ms: Int
   max_rows: Int
   // PEM: the authorities TLS trusts instead of the public ones (`.trust`);

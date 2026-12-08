@@ -12,8 +12,15 @@
 //! - Each variable is used **exactly once** on every path: not left unused
 //!   when its scope ends or the function returns, not used twice, and used
 //!   in every branch of an `if` or `match` or in none.
-//! - A variable from outside a loop cannot be used inside it, and a closure
-//!   cannot capture one.
+//! - A `var` from outside a loop may be used inside it if it is given a new
+//!   value before the next round: on every path to the end of the body and
+//!   to each `continue`, it holds a value exactly when it did as the round
+//!   began. Every way out of the loop (its normal end, at the top of a
+//!   round, and each `break`) leaves it the same. A `let` from outside a
+//!   loop cannot be used inside it, since it cannot be given a new value.
+//! - Assigning to a variable that still holds a value is an error: it would
+//!   drop that one.
+//! - A closure cannot capture a linear variable.
 //! - A linear value cannot be dropped as a statement's result or by `_` in
 //!   a pattern, cannot be a generic prelude function's type argument (the
 //!   function might copy or drop it), and only a linear type can hold one in
@@ -203,8 +210,27 @@ struct Walk<'a> {
     used: HashMap<u32, Span>,
     /// The code here never runs: a `return` or `break` came before.
     dead: bool,
-    /// For each loop around: the variables defined before it.
-    loops: Vec<HashSet<u32>>,
+    /// The loops around, innermost last.
+    loops: Vec<LoopFrame>,
+}
+
+/// A loop being walked.
+struct LoopFrame {
+    /// The tracked variables defined before the loop.
+    outer: HashSet<u32>,
+    /// Those of them that hold a value as each round begins.
+    held: HashSet<u32>,
+    /// Each live `break`, with what was used there.
+    breaks: Vec<(Span, HashMap<u32, Span>)>,
+}
+
+/// A loop's condition is `true`: it ends only by `break` (or `return`).
+fn always_true(c: &TExpr) -> bool {
+    match &c.kind {
+        TExprKind::Bool(true) => true,
+        TExprKind::Block(_, Some(t)) => always_true(t),
+        _ => false,
+    }
 }
 
 impl Walk<'_> {
@@ -286,13 +312,16 @@ impl Walk<'_> {
                 ),
             ));
         }
-        if let Some(outer) = self.loops.last()
-            && outer.contains(&i)
+        // A `var` from outside the loop is checked as each round ends; a
+        // `let` cannot be given a new value for the next round.
+        if let Some(l) = self.loops.last()
+            && l.outer.contains(&i)
+            && !self.f.local_names.get(i as usize).is_some_and(|n| n.2)
         {
             return Err(CompileError::new(
                 span,
                 format!(
-                    "{} is used in a loop, but it is linear and comes from outside it: it would be used once each round",
+                    "{} is used in a loop, but it is linear and comes from outside it: it would be used once each round; declare it with `var` and give it a new value before the next round",
                     self.name(i)
                 ),
             ));
@@ -319,6 +348,137 @@ impl Walk<'_> {
         )
     }
 
+    /// The next round begins here (at the end of the body, or at a
+    /// `continue`): each variable from outside the loop must hold a value
+    /// exactly when it did as this round began.
+    fn next_round(&self, cont: Option<Span>, loop_span: Span) -> Result<(), CompileError> {
+        let Some(l) = self.loops.last() else {
+            return Ok(());
+        };
+        let mut outer: Vec<u32> = l.outer.iter().copied().collect();
+        outer.sort();
+        for i in outer {
+            let was = l.held.contains(&i);
+            let now = !self.used.contains_key(&i);
+            if was && !now {
+                let at = self.used[&i];
+                return Err(match cont {
+                    Some(c) => CompileError::new(
+                        c,
+                        format!(
+                            "{} is used in this loop (at {}:{}) but not given a new value before this `continue`, which starts the next round: assign it (`{} = ...`) first, or declare it inside the loop",
+                            self.name(i),
+                            at.line,
+                            at.col,
+                            self.tracked[&i]
+                        ),
+                    ),
+                    None => self.not_refilled(i, at),
+                });
+            }
+            if !was && now {
+                return Err(CompileError::new(
+                    cont.unwrap_or(loop_span),
+                    format!(
+                        "{} holds a linear value when the next round of this loop begins, but held none when the loop began: the next round would replace it; use it in the round that gives it",
+                        self.name(i)
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `i`, from outside the loop, is used at `at` and not given a new
+    /// value before the next round.
+    fn not_refilled(&self, i: u32, at: Span) -> CompileError {
+        CompileError::new(
+            at,
+            format!(
+                "{} is used in this loop but not given a new value before the next round: assign it (`{} = ...`) on every path to the next round, or declare it inside the loop",
+                self.name(i),
+                self.tracked[&i]
+            ),
+        )
+    }
+
+    /// Walks a loop: `cond` (none for `for v in ch`, which ends when the
+    /// channel does) and `body`. The loop ends normally at the top of a
+    /// round, unless its condition is `true`; every way out (that end and
+    /// each `break`) must leave the variables from outside it the same.
+    fn walk_loop(
+        &mut self,
+        span: Span,
+        cond: Option<&TExpr>,
+        body: &TExpr,
+    ) -> Result<(), CompileError> {
+        let outer = self.defined.clone();
+        let held = outer
+            .iter()
+            .filter(|i| !self.used.contains_key(i))
+            .copied()
+            .collect();
+        self.loops.push(LoopFrame {
+            outer,
+            held,
+            breaks: Vec::new(),
+        });
+        let start_dead = self.dead;
+        let mut ends = true;
+        if let Some(c) = cond {
+            self.expr(c)?;
+            ends = !always_true(c);
+        }
+        // What holds a value when the condition is false.
+        let at_end = self.used.clone();
+        let end_dead = self.dead;
+        self.expr(body)?;
+        if !self.dead {
+            self.next_round(None, span)?;
+        }
+        let frame = self.loops.pop().unwrap();
+        let mut exits: Vec<(Option<Span>, HashMap<u32, Span>)> = Vec::new();
+        if ends && !end_dead {
+            exits.push((None, at_end));
+        }
+        exits.extend(frame.breaks.into_iter().map(|(s, u)| (Some(s), u)));
+        let Some((first_at, first)) = exits.first() else {
+            // No way out: what follows never runs.
+            self.dead = true;
+            return Ok(());
+        };
+        let mut outer: Vec<u32> = frame.outer.into_iter().collect();
+        outer.sort();
+        for (at, used) in &exits[1..] {
+            let at = at.expect("only the first way out is the normal end");
+            for &i in &outer {
+                let first_holds = !first.contains_key(&i);
+                if first_holds == !used.contains_key(&i) {
+                    continue;
+                }
+                let other = match first_at {
+                    None => "when the loop ends normally".to_string(),
+                    Some(s) => format!("after the `break` at {}:{}", s.line, s.col),
+                };
+                let message = if first_holds {
+                    format!(
+                        "{} holds no value after this `break` but holds one {other}: every way out of a loop must leave it the same; give it a new value before the `break`",
+                        self.name(i)
+                    )
+                } else {
+                    format!(
+                        "{} holds a value after this `break` but not {other}: every way out of a loop must leave it the same; use it before the `break`",
+                        self.name(i)
+                    )
+                };
+                return Err(CompileError::new(at, message));
+            }
+        }
+        self.used = first.clone();
+        self.dead = start_dead;
+        Ok(())
+    }
+
     /// Branches of an `if` or `match` must agree on what they use.
     fn join(
         &mut self,
@@ -335,6 +495,21 @@ impl Walk<'_> {
         for (used, _) in &live[1..] {
             for &i in self.defined.iter() {
                 if first.contains_key(&i) != used.contains_key(&i) {
+                    // A variable from outside the loop, used in it: the
+                    // branch that leaves it used does not refill it.
+                    if self.loops.last().is_some_and(|l| l.held.contains(&i)) {
+                        let at = first.get(&i).or(used.get(&i)).copied().unwrap_or(span);
+                        return Err(self.not_refilled(i, at));
+                    }
+                    if self.used.contains_key(&i) {
+                        return Err(CompileError::new(
+                            span,
+                            format!(
+                                "{} is given a new value in one branch of this {what} but not in another: a linear variable must hold a value on every path or on none",
+                                self.name(i)
+                            ),
+                        ));
+                    }
                     return Err(CompileError::new(
                         span,
                         format!(
@@ -387,7 +562,13 @@ impl Walk<'_> {
                         return Err(self.dropped_err(v));
                     }
                     if self.defined.contains(i) && !self.used.contains_key(i) {
-                        return Err(self.unused(*i, e.span, "it is replaced"));
+                        return Err(CompileError::new(
+                            e.span,
+                            format!(
+                                "{} still holds a linear value here: assigning to it would drop that one; use it first",
+                                self.name(*i)
+                            ),
+                        ));
                     }
                     self.defined.insert(*i);
                     self.used.remove(i);
@@ -457,23 +638,10 @@ impl Walk<'_> {
                 self.used = before.clone();
                 self.join(e.span, "`match`", outcomes)
             }
-            TExprKind::While(c, body) => {
-                self.loops.push(self.defined.clone());
-                self.expr(c)?;
-                let dead = self.dead;
-                self.expr(body)?;
-                self.dead = dead;
-                self.loops.pop();
-                Ok(())
-            }
+            TExprKind::While(c, body) => self.walk_loop(e.span, Some(c), body),
             TExprKind::ForChan { chan, body, .. } => {
                 self.expr(chan)?;
-                self.loops.push(self.defined.clone());
-                let dead = self.dead;
-                self.expr(body)?;
-                self.dead = dead;
-                self.loops.pop();
-                Ok(())
+                self.walk_loop(e.span, None, body)
             }
             TExprKind::Return(v) => {
                 if let Some(v) = v {
@@ -487,10 +655,16 @@ impl Walk<'_> {
             }
             TExprKind::Break | TExprKind::Continue => {
                 if !self.dead
-                    && let Some(outer) = self.loops.last()
+                    && let Some(l) = self.loops.last()
                 {
-                    let inner: Vec<u32> = self.defined.difference(outer).copied().collect();
+                    let inner: Vec<u32> = self.defined.difference(&l.outer).copied().collect();
                     self.unused_of(inner.into_iter(), e.span, "the loop is left here")?;
+                    if matches!(e.kind, TExprKind::Break) {
+                        let used = self.used.clone();
+                        self.loops.last_mut().unwrap().breaks.push((e.span, used));
+                    } else {
+                        self.next_round(Some(e.span), e.span)?;
+                    }
                 }
                 self.dead = true;
                 Ok(())
@@ -514,10 +688,18 @@ impl Walk<'_> {
             }
             TExprKind::Call(Callee::Func(g), args) => {
                 let callee = &self.lin.typed.funcs[*g];
+                // `Err(e)` of a `Result[Tx, E]` with its provenance is made
+                // by one of these: it holds no `Tx`, so it neither copies
+                // nor drops one.
+                let makes_err = ["error_made[", "error_passed["]
+                    .iter()
+                    .any(|p| callee.name.starts_with(p))
+                    && !args.iter().any(|a| self.lin.is_linear(a.ty));
                 // Only the prelude's generic functions: their instances are
                 // not checked, and some are built in. Another generic
                 // function's instance is checked as a function of its own.
                 if callee.prelude
+                    && !makes_err
                     && callee.name.contains('[')
                     && (args.iter().any(|a| self.lin.is_linear(a.ty))
                         || self.lin.is_linear(callee.ret))

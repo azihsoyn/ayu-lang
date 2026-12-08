@@ -825,6 +825,30 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         .then(|| program.funcs.iter().map(crate::owners::unit).collect());
     let no_slots = HashMap::new();
     let all_owners: Vec<Vec<bool>> = program.funcs.iter().map(owners).collect();
+    // With trace points or `ayu why`, each function is compiled once: its
+    // sites are its own.
+    let known = if options.trace || options.why {
+        Known::default()
+    } else {
+        Known::find(program, &live, &unboxed, &inline, |g| {
+            extern_imports.contains_key(&g)
+        })
+    };
+    // The bodies of functions with `ensures` come before those compiled for
+    // a closure.
+    let first_known = first_inner
+        + program
+            .funcs
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| {
+                live[*i] && !extern_imports.contains_key(i) && !unboxed[*i] && !f.ensures.is_empty()
+            })
+            .count() as u32;
+    let known = Known {
+        first: first_known,
+        ..known
+    };
     let base_labels = Labels::default();
     let base = Ctx {
         funcs: &program.funcs,
@@ -832,6 +856,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         inline_base: None,
         labels: &base_labels,
         first_closure,
+        known: &known,
+        closures: None,
+        called: None,
         closure_types: &closure_types,
         rc: rc.as_ref(),
         owners: &[],
@@ -880,7 +907,18 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
     // (type, code, name).
     let mut inner_bodies: Vec<(u32, Function, String)> = Vec::new();
 
-    for (i, f) in program.funcs.iter().enumerate() {
+    // Every function, then those compiled again for a closure.
+    let jobs: Vec<(usize, Option<(u32, usize)>)> = (0..program.funcs.len())
+        .map(|i| (i, None))
+        .chain(
+            known
+                .order
+                .iter()
+                .map(|&(g, c)| (g, Some((known.param[g].expect("a parameter"), c)))),
+        )
+        .collect();
+    for (i, called) in jobs {
+        let f = &program.funcs[i];
         let ty = if unboxed[i] {
             // The tag, then each field as an i64.
             let variants = unboxed_variants(tys, &program.adts, program.provenance, f.ret);
@@ -894,7 +932,9 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         } else {
             add_type(&mut types, &f.params, f.ret)
         };
-        functions.function(ty);
+        if called.is_none() {
+            functions.function(ty);
+        }
         if f.export {
             exports.export(&f.name, ExportKind::Func, import_count + i as u32);
         }
@@ -1017,6 +1057,8 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             why,
             ub,
             ret_unboxed: unboxed[i],
+            closures: known.closures.get(i),
+            called: called.map(|(k, c)| (k, import_count + c as u32)),
             ..base
         };
         let mut func = Function::new(locals.clone());
@@ -1104,7 +1146,18 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             }
             sink.end();
         }
-        codes.function(&func);
+        match called {
+            None => {
+                codes.function(&func);
+            }
+            Some((_, c)) => {
+                debug_assert_eq!(
+                    known.index(i, c),
+                    Some(first_inner + inner_bodies.len() as u32)
+                );
+                inner_bodies.push((ty, func, f.name.clone()));
+            }
+        }
     }
 
     // fn alloc(size: i32) -> i32
@@ -3177,6 +3230,15 @@ struct Ctx<'a> {
     ranges: &'a Ranges,
     /// Index in `funcs` of the first closure body; table slots count from it.
     first_closure: usize,
+    /// The functions compiled again for a closure they are called with
+    /// (see [`Known`]).
+    known: &'a Known,
+    /// The variables of this function that hold a closure with a known
+    /// body. `None` in a body expanded in place, whose variables are others.
+    closures: Option<&'a HashMap<u32, usize>>,
+    /// In a function compiled for a closure: the parameter that holds it,
+    /// and the Wasm index of its body.
+    called: Option<(u32, u32)>,
     /// The `call_indirect` type of each closure type that is called.
     closure_types: &'a HashMap<Ty, u32>,
     strings: &'a Strings,
@@ -3289,6 +3351,20 @@ impl Labels {
 }
 
 impl Ctx<'_> {
+    /// The function a call runs: the one compiled for the closure it is
+    /// called with, when there is one.
+    fn call_target(&self, callee: Callee, args: &[TExpr]) -> u32 {
+        if let Callee::Func(g) = callee
+            && let Some(k) = self.known.param.get(g).copied().flatten()
+            && let Some(closures) = self.closures
+            && let Some(c) = closure_of(&args[k as usize], closures)
+            && let Some(index) = self.known.index(g, c)
+        {
+            return index;
+        }
+        self.func_index(callee)
+    }
+
     fn func_index(&self, callee: Callee) -> u32 {
         match callee {
             Callee::Func(i) => self.import_count + i as u32,
@@ -5062,6 +5138,8 @@ impl Ctx<'_> {
                     reuse: None,
                     inline_base: Some(base),
                     why: None,
+                    closures: None,
+                    called: None,
                     ..*self
                 };
                 body.expr(s, &callee.body);
@@ -5236,8 +5314,17 @@ impl Ctx<'_> {
                 for a in args {
                     self.expr(s, a);
                 }
-                s.local_get(self.local(*tmp)).i32_load(mem(0, 2));
-                s.call_indirect(0, self.closure_types[&callee.ty]);
+                match (self.called, &callee.kind) {
+                    // The closure this function was compiled for: its body
+                    // is called by name.
+                    (Some((k, body)), TExprKind::Local(v) | TExprKind::Move(v)) if *v == k => {
+                        s.call(body);
+                    }
+                    _ => {
+                        s.local_get(self.local(*tmp)).i32_load(mem(0, 2));
+                        s.call_indirect(0, self.closure_types[&callee.ty]);
+                    }
+                }
                 if !held && self.managed(callee.ty) {
                     s.local_get(self.local(*tmp));
                     self.drop_value(s, callee.ty);
@@ -6504,6 +6591,8 @@ impl Ctx<'_> {
                 ret: f.ret,
                 ret_unboxed: true,
                 inline_ret: Some(depth),
+                closures: None,
+                called: None,
                 ..*self
             };
             body.tail(s, &f.body);
@@ -6540,7 +6629,7 @@ impl Ctx<'_> {
         {
             self.why_out(s, a, e.span);
         }
-        s.call(self.func_index(callee));
+        s.call(self.call_target(callee, args));
         for (i, ty) in after {
             s.local_get(self.local(i));
             self.drop_value(s, ty);
@@ -8554,6 +8643,174 @@ fn has_school(types: &Types, e: &TExpr) -> bool {
     let mut found = false;
     for_each_child_ref(e, &mut |c| found = found || has_school(types, c));
     found
+}
+
+/// Functions compiled once more for a closure they are called with.
+///
+/// `xs.map(fn(x) { x * 3 })` calls the prelude's `array_map` with a closure
+/// whose body is known where the call is written. `array_map` itself calls
+/// its `f` through the function table, which costs a load, a check of the
+/// type and a call the processor must guess. So such a function is compiled
+/// a second time for that closure, with the call of `f` a call of the
+/// closure's body by name, and the call site calls that one. The closure is
+/// still made and passed, since its body reads what it captured from it; and
+/// what the function does is the same, instruction for instruction, but for
+/// that call.
+///
+/// A function gets this when it is the prelude's or a standard package's,
+/// it is small, and a parameter of a function type is called in it and never
+/// assigned. The argument is a closure literal, or a variable set once in
+/// the calling function, to a closure literal.
+#[derive(Default)]
+struct Known {
+    /// For each function, the parameter it may be compiled for.
+    param: Vec<Option<u32>>,
+    /// For each function, its variables that hold a closure whose body is
+    /// known: set once, to a closure literal.
+    closures: Vec<HashMap<u32, usize>>,
+    /// The (function, closure body) pairs, in the order they are compiled.
+    order: Vec<(usize, usize)>,
+    at: HashMap<(usize, usize), u32>,
+    /// The Wasm index of the first of them.
+    first: u32,
+}
+
+/// The most nodes a function compiled again may have: the program grows by
+/// a copy of it for each closure.
+const KNOWN_MAX: usize = 200;
+
+impl Known {
+    fn find(
+        program: &TProgram,
+        live: &[bool],
+        unboxed: &[bool],
+        inline: &[bool],
+        imported: impl Fn(usize) -> bool,
+    ) -> Known {
+        let param: Vec<Option<u32>> = program
+            .funcs
+            .iter()
+            .enumerate()
+            .map(|(g, f)| {
+                // The prelude's and the standard packages': code that runs
+                // for its caller (`owners::unit`). A package's own function
+                // is named once in the module, which is how the host tells
+                // whose code a frame is (SPEC §12.5).
+                let shared = crate::owners::unit(f).is_none();
+                let plain = shared
+                    && live[g]
+                    && !f.export
+                    && !f.ready
+                    && !f.closure
+                    && f.test.is_none()
+                    && f.import.is_none()
+                    && !imported(g)
+                    && f.ensures.is_empty()
+                    && !unboxed[g]
+                    && !inline[g];
+                if !plain {
+                    return None;
+                }
+                let mut size = 0;
+                let mut assigned = HashSet::new();
+                let mut called = HashSet::new();
+                fn walk(
+                    e: &TExpr,
+                    size: &mut usize,
+                    assigned: &mut HashSet<u32>,
+                    called: &mut HashSet<u32>,
+                ) {
+                    *size += 1;
+                    match &e.kind {
+                        TExprKind::SetLocal(i, _) => {
+                            assigned.insert(*i);
+                        }
+                        TExprKind::CallClosure { callee, .. } => {
+                            if let TExprKind::Local(v) | TExprKind::Move(v) = callee.kind {
+                                called.insert(v);
+                            }
+                        }
+                        _ => {}
+                    }
+                    for_each_child_ref(e, &mut |c| walk(c, size, assigned, called));
+                }
+                walk(&f.body, &mut size, &mut assigned, &mut called);
+                for (_, c) in &f.requires {
+                    walk(c, &mut size, &mut assigned, &mut called);
+                }
+                if size > KNOWN_MAX {
+                    return None;
+                }
+                (0..f.params.len() as u32).find(|k| called.contains(k) && !assigned.contains(k))
+            })
+            .collect();
+        let closures: Vec<HashMap<u32, usize>> = program
+            .funcs
+            .iter()
+            .map(|f| {
+                let mut sets: HashMap<u32, (usize, Option<usize>)> = HashMap::new();
+                fn walk(e: &TExpr, sets: &mut HashMap<u32, (usize, Option<usize>)>) {
+                    if let TExprKind::SetLocal(i, v) = &e.kind {
+                        let entry = sets.entry(*i).or_insert((0, None));
+                        entry.0 += 1;
+                        if let TExprKind::MakeClosure { func, .. } = v.kind {
+                            entry.1 = Some(func);
+                        }
+                    }
+                    for_each_child_ref(e, &mut |c| walk(c, sets));
+                }
+                walk(&f.body, &mut sets);
+                for (_, c) in f.requires.iter().chain(&f.ensures) {
+                    walk(c, &mut sets);
+                }
+                sets.into_iter()
+                    .filter(|(i, (times, _))| *times == 1 && *i >= f.params.len() as u32)
+                    .filter_map(|(i, (_, func))| Some((i, func?)))
+                    .collect()
+            })
+            .collect();
+        let mut known = Known {
+            param,
+            closures,
+            ..Known::default()
+        };
+        fn calls(e: &TExpr, known: &mut Known, caller: usize) {
+            if let TExprKind::Call(Callee::Func(g), args) = &e.kind
+                && let Some(k) = known.param[*g]
+                && let Some(c) = closure_of(&args[k as usize], &known.closures[caller])
+                && !known.at.contains_key(&(*g, c))
+            {
+                known.at.insert((*g, c), known.order.len() as u32);
+                known.order.push((*g, c));
+            }
+            for_each_child_ref(e, &mut |x| calls(x, known, caller));
+        }
+        for (i, f) in program.funcs.iter().enumerate() {
+            if !live[i] {
+                continue;
+            }
+            calls(&f.body, &mut known, i);
+            for (_, c) in f.requires.iter().chain(&f.ensures) {
+                calls(c, &mut known, i);
+            }
+        }
+        known
+    }
+
+    /// The Wasm index of function `g` compiled for closure body `c`.
+    fn index(&self, g: usize, c: usize) -> Option<u32> {
+        self.at.get(&(g, c)).map(|j| self.first + j)
+    }
+}
+
+/// The body of the closure that `e` is, if that is known where it is
+/// written: a closure literal, or one of `closures`.
+fn closure_of(e: &TExpr, closures: &HashMap<u32, usize>) -> Option<usize> {
+    match &e.kind {
+        TExprKind::MakeClosure { func, .. } => Some(*func),
+        TExprKind::Local(v) | TExprKind::Move(v) => closures.get(v).copied(),
+        _ => None,
+    }
 }
 
 fn reuse_locals(e: &TExpr) -> Vec<u32> {

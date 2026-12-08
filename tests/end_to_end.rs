@@ -9819,6 +9819,118 @@ pub fn chain(n: Int) -> Int {
     assert_linear(&wasm(src), "chain", 4_000);
 }
 
+/// How many functions of the module are named `name`.
+fn functions_named(wasm: &[u8], name: &str) -> usize {
+    let mut count = 0;
+    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+        if let Ok(wasmparser::Payload::CustomSection(section)) = payload
+            && let wasmparser::KnownCustom::Name(names) = section.as_known()
+        {
+            for part in names.into_iter().flatten() {
+                if let wasmparser::Name::Function(map) = part {
+                    count += map.into_iter().flatten().filter(|n| n.name == name).count();
+                }
+            }
+        }
+    }
+    count
+}
+
+/// A function called with a closure that is known where the call is written
+/// is compiled once more for it, with the closure's body called by name.
+/// What the program does is the same.
+#[test]
+fn a_function_is_compiled_again_for_a_known_closure() {
+    let src = r#"
+fn twice(x: Int, f: fn(Int) -> Int) -> Int = f(f(x))
+
+// The program's own functions are compiled once, whatever they are called
+// with.
+fn thrice(x: Int, f: fn(Int) -> Int) -> Int = f(twice(x, f))
+
+// Assigned: it is not the closure it was called with any more.
+fn other(x: Int, f: fn(Int) -> Int) -> Int {
+  var g = f
+  if x > 0 { g = fn(n: Int) -> Int { n - 1 } }
+  g(x)
+}
+
+fn half(n: Int) -> Result[Int, String] = if n % 2 == 0 { Ok(n / 2) } else { Err("odd ${n}") }
+
+fn choose(n: Int) -> fn(Int) -> Int = if n > 0 { fn(x: Int) -> Int { x + n } } else { fn(x: Int) -> Int { x } }
+
+pub fn churn(times: Int) -> Int {
+  var i = 0
+  var n = 0
+  while i < times {
+    let label = "k${i}"
+    let words = ["a", "bb", "ccc"].map(fn(w: String) -> String { w + label })
+    n = (n + words.fold(0, fn(a: Int, w: String) -> Int { a + w.len() })) % 1000
+    i = i + 1
+  }
+  n
+}
+
+pub fn main() with Stdio {
+  let xs = [1, 2, 3, 4]
+  let k = 10
+  // Two closures for one function, one of them twice.
+  let a = xs.map(fn(x: Int) -> Int { x * 3 + k })
+  let b = xs.map(fn(x: Int) -> String { "<${x}>" })
+  let triple = fn(x: Int) -> Int { x * 3 }
+  let c = xs.map(triple).map(triple)
+  // A closure that is not known where the call is written.
+  let d = xs.map(choose(k))
+  print("${a} ${b} ${c} ${d}")
+  print("${xs.filter(fn(x: Int) -> Bool { x % 2 == 0 })} ${xs.fold(0, fn(s: Int, x: Int) -> Int { s + x * k })}")
+  print("${xs.to_list().map(fn(x: Int) -> Int { x + k }).filter(fn(x: Int) -> Bool { x != 12 })}")
+  print("${twice(1, fn(x: Int) -> Int { x + k })} ${thrice(1, fn(x: Int) -> Int { x * 2 })} ${other(5, triple)} ${other(-5, triple)}")
+  // A closure with a capability, and one that fails.
+  let said = xs.map(fn(x: Int) -> Bool { print("say ${x}"); x > 2 })
+  let halves = xs.map(fn(x: Int) -> Result[Int, String] { half(x) })
+  print("${said.len()} ${halves}")
+  print(churn(10))
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "[13, 16, 19, 22] [<1>, <2>, <3>, <4>] [9, 18, 27, 36] [11, 12, 13, 14]",
+            "[2, 4] 100",
+            "[11, 13, 14]",
+            "21 8 4 -15",
+            "say 1",
+            "say 2",
+            "say 3",
+            "say 4",
+            "4 [Err(odd 1), Ok(1), Err(odd 3), Ok(2)]",
+            "120",
+        ]
+    );
+    // With trace points (above) each function is compiled once. Without
+    // them, as `ayu run` compiles, it prints the same.
+    assert_eq!(functions_named(&wasm(src), "array_map[Int, Int]"), 1);
+    let wasm = wasm_no_trace(src);
+    let out = run(&wasm, "main", &[], false).unwrap().1.output;
+    let out: Vec<String> = out.iter().map(|v| v.to_string()).collect();
+    assert_eq!(out, lines(src));
+    // The general `array_map[Int, Int]`, and one for each of two closures
+    // (`triple` is one closure, however often it is passed).
+    assert_eq!(functions_named(&wasm, "array_map[Int, Int]"), 3);
+    assert_eq!(functions_named(&wasm, "array_filter[Int]"), 2);
+    assert_eq!(functions_named(&wasm, "twice"), 1);
+    assert_eq!(functions_named(&wasm, "thrice"), 1);
+    let pages = |n: i64| run(&wasm, "churn", &[n], false).unwrap().1.memory_pages;
+    assert_eq!(pages(10), pages(50_000));
+    // A failure inside the closure is reported as before.
+    let failing = "pub fn main() with Stdio {\n  let xs = [1, 0]\n  print(\"${xs.map(fn(x: Int) -> Int { 10 / x })}\")\n}\n";
+    let e = run(&wasm_no_trace(failing), "main", &[], false)
+        .expect_err("a failure")
+        .to_string();
+    assert_eq!(e, run_err(failing, "main", &[]));
+    assert!(e.contains("division by zero"), "{e}");
+}
+
 /// A `?`, a `return` or a `break` in the middle of an expression drops what
 /// the expression had made before it: nothing is left on Wasm's stack.
 #[test]

@@ -4487,7 +4487,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 "Array" if *a == ARRAY => Some(("array", ty)),
                 "Bytes" if *a == BYTES => Some(("array", ty)),
                 "Map" | "SortedMap" => Some(("map", ty)),
-                "Slice" => Some(("slice", ty)),
+                "Slice" if self.g.adts[*a].name == self.slice_name() => Some(("slice", ty)),
                 "Range" => Some(("range", ty)),
                 _ => None,
             },
@@ -8029,6 +8029,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
         // A parameter written as a pattern (see `parser::match_params`).
         let param =
             matches!(&scrut.kind, ExprKind::Var(n) if n.starts_with(crate::parser::PARAM_PREFIX));
+        if arms
+            .iter()
+            .any(|a| matches!(a.pat.kind, PatternKind::Seq(_)))
+        {
+            return self.seq_match(scrut, arms, span, param);
+        }
         let scrut = self.expr(scrut)?;
         let st = self.shallow(scrut.ty);
         if st == Types::UNIT || st == Types::NEVER {
@@ -8057,6 +8063,407 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ty,
             span,
         })
+    }
+
+    /// A `match` with array patterns (`[]`, `[a, b]`, `[first, ..rest]`,
+    /// `[..init, last]`) on an array or a slice, as tests of the length:
+    ///
+    /// ```text
+    /// ?seq = scrut
+    /// { let ?n = ?seq.len()
+    ///   if ?n <= 0 { a }                                  // [] => a
+    ///   else { let x = ?seq.at(0); let rest = ?seq.slice(1, ?n); b } }
+    ///                                                     // [x, ..rest] => b
+    /// ```
+    ///
+    /// The arms cover every length when one of them takes `n` elements or
+    /// more and others take each length below `n`; only arms whose elements
+    /// match anything and that have no guard count. The last such arm is
+    /// not tested: it is what is left. An arm whose elements may not match,
+    /// or with a guard, goes on to the next:
+    ///
+    /// ```text
+    /// match if ?n >= 1 { Some(?seq.at(0)) } else { None } {
+    ///   Some(0) => a                                      // [0, ..] => a
+    ///   _ => the arms after it
+    /// }
+    /// ```
+    fn seq_match(
+        &mut self,
+        scrut: &Expr,
+        arms: &[Arm],
+        span: Span,
+        param: bool,
+    ) -> Result<TExpr, CompileError> {
+        let value = self.expr(scrut)?;
+        let ty = self.known(value.ty, scrut.span)?;
+        let array = match self.types.kind(ty) {
+            TyKind::Adt(a, _) if *a == ARRAY => Some(true),
+            TyKind::Adt(a, _) if self.g.adts[*a].name == self.slice_name() => Some(false),
+            _ => None,
+        };
+        let Some(array) = array else {
+            let n = self.name(ty);
+            let at = arms
+                .iter()
+                .find(|a| matches!(a.pat.kind, PatternKind::Seq(_)))
+                .map_or(span, |a| a.pat.span);
+            let hint = match self.types.kind(ty) {
+                TyKind::Adt(a, _) if prelude_name(&self.g.adts[*a].name) == "List" => {
+                    "; a List is taken apart with `Cons(first, rest)` and `Nil`"
+                }
+                TyKind::Adt(a, _) if *a == BYTES => "; (later) for Bytes",
+                _ => "",
+            };
+            return self.err(
+                at,
+                format!("an array pattern matches an Array or a Slice, found {n}{hint}"),
+            );
+        };
+        fn irrefutable(p: &Pattern) -> bool {
+            match &p.kind {
+                PatternKind::Wild | PatternKind::Bind(_) => true,
+                PatternKind::Ctor(name, subs) => is_tuple(name) && subs.iter().all(irrefutable),
+                PatternKind::Struct(_, fields) => fields.iter().all(|(_, p, _)| irrefutable(p)),
+                _ => false,
+            }
+        }
+        // What each arm takes: the least length, whether more is taken, and
+        // whether it then always matches.
+        struct Shape<'a> {
+            front: &'a [Pattern],
+            rest: Option<&'a Option<String>>,
+            back: &'a [Pattern],
+            whole: Option<&'a str>,
+            sure: bool,
+        }
+        let mut shapes = Vec::new();
+        for arm in arms {
+            let shape = match &arm.pat.kind {
+                PatternKind::Seq(seq) => Shape {
+                    front: &seq.front,
+                    rest: seq.rest.as_ref(),
+                    back: &seq.back,
+                    whole: None,
+                    sure: arm.guard.is_none() && seq.front.iter().chain(&seq.back).all(irrefutable),
+                },
+                PatternKind::Wild => Shape {
+                    front: &[],
+                    rest: Some(&None),
+                    back: &[],
+                    whole: None,
+                    sure: arm.guard.is_none(),
+                },
+                PatternKind::Bind(name) => Shape {
+                    front: &[],
+                    rest: Some(&None),
+                    back: &[],
+                    whole: Some(name),
+                    sure: arm.guard.is_none(),
+                },
+                _ => {
+                    return self.err(
+                        arm.pat.span,
+                        "expected an array pattern, as the other arms are: `[]`, `[a, b]`, `[first, ..rest]`, a name or `_`".to_string(),
+                    );
+                }
+            };
+            shapes.push(shape);
+        }
+        // The lengths the sure arms take, in order; `open` is the least
+        // length from which every one is taken.
+        let mut exact = std::collections::BTreeSet::new();
+        let mut open: Option<usize> = None;
+        let mut last = None;
+        for (i, (shape, arm)) in shapes.iter().zip(arms).enumerate() {
+            let covered = |exact: &std::collections::BTreeSet<usize>, open: Option<usize>| {
+                open.is_some_and(|m| (0..m).all(|k| exact.contains(&k)))
+            };
+            if covered(&exact, open) {
+                return self.err(
+                    arm.pat.span,
+                    "this arm is never reached: the arms before it match an array of every length"
+                        .to_string(),
+                );
+            }
+            if !shape.sure {
+                continue;
+            }
+            let least = shape.front.len() + shape.back.len();
+            if shape.rest.is_some() {
+                open = Some(open.map_or(least, |m| m.min(least)));
+            } else {
+                exact.insert(least);
+            }
+            if covered(&exact, open) {
+                last = Some(i);
+            }
+        }
+        let Some(last) = last else {
+            let shown = |n: usize, more: bool| {
+                let mut parts = vec!["_"; n];
+                if more {
+                    parts.push("..");
+                }
+                format!("[{}]", parts.join(", "))
+            };
+            // Each length below the open one that no arm takes, or, with no
+            // open arm, each up to the longest and all above it.
+            let top = open.unwrap_or_else(|| exact.last().map_or(0, |m| m + 1));
+            let mut missing: Vec<String> = (0..top)
+                .filter(|k| !exact.contains(k))
+                .map(|k| shown(k, false))
+                .collect();
+            if open.is_none() {
+                missing.push(shown(top, true));
+            }
+            missing.truncate(4);
+            if param {
+                return self.err(
+                    span,
+                    format!("a parameter's pattern must match every value, and this one does not match {}; take the value and `match` it in the body", missing.join(", ")),
+                );
+            }
+            return self.err(
+                span,
+                format!("non-exhaustive match: not covered: {}", missing.join(", ")),
+            );
+        };
+        // The prelude's `Slice`, under the name it has in this program.
+        let slice_name = self.slice_name();
+        let ex = |kind| Expr { kind, span };
+        let var = |n: &str| ex(ExprKind::Var(n.to_string()));
+        let int = |n: usize| ex(ExprKind::Int(n as i64));
+        let method = |m: &str, args: Vec<Expr>| {
+            ex(ExprKind::Method(Box::new(var("?seq")), m.to_string(), args))
+        };
+        let binary = |op, l: Expr, r: Expr| ex(ExprKind::Binary(op, Box::new(l), Box::new(r)));
+        let let_ = |name: &str, value: Expr| Stmt::Let {
+            name: name.to_string(),
+            mutable: false,
+            ty: None,
+            value,
+            span,
+        };
+        let block = |stmts: Vec<Stmt>, tail: Expr| Block {
+            stmts,
+            tail: Some(Box::new(tail)),
+            span,
+        };
+        // The elements are read without a check, as the length was tested:
+        // an array's by `?get`, a slice's from its array (`?of`, counted
+        // from `?from`: the slice is taken apart first, so that the part
+        // made of its fields can be made in its place).
+        let at = |index: Expr| {
+            if array {
+                method("?get", vec![index])
+            } else {
+                let index = binary(BinOp::Add, var("?from"), index);
+                ex(ExprKind::Method(
+                    Box::new(var("?of")),
+                    "?get".to_string(),
+                    vec![index],
+                ))
+            }
+        };
+        let slice = |of: Expr, from: Expr, count: Expr| {
+            ex(ExprKind::StructLit(
+                slice_name.clone(),
+                vec![
+                    ("of".to_string(), of, span),
+                    ("from".to_string(), from, span),
+                    ("count".to_string(), count, span),
+                ],
+            ))
+        };
+        // The elements an arm reads, the front's from the start and the
+        // back's from the end, with their patterns.
+        let elements = |shape: &Shape| -> Vec<(Expr, Pattern)> {
+            let front = shape
+                .front
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (at(int(i)), p.clone()));
+            let back = shape.back.iter().enumerate().map(|(i, p)| {
+                let index = binary(BinOp::Sub, var("?n"), int(shape.back.len() - i));
+                (at(index), p.clone())
+            });
+            front.chain(back).collect()
+        };
+        // `let rest = ?seq.slice(front, ?n - back)`, and `let name = ?seq`.
+        let bound = |shape: &Shape| -> Vec<Stmt> {
+            let mut stmts = Vec::new();
+            if let Some(Some(name)) = shape.rest {
+                let taken = shape.front.len() + shape.back.len();
+                let count = binary(BinOp::Sub, var("?n"), int(taken));
+                let (of, from) = if array {
+                    (var("?seq"), int(shape.front.len()))
+                } else {
+                    (
+                        var("?of"),
+                        binary(BinOp::Add, var("?from"), int(shape.front.len())),
+                    )
+                };
+                stmts.push(let_(name, slice(of, from, count)));
+            }
+            if let Some(name) = shape.whole {
+                let all = if array {
+                    var("?seq")
+                } else {
+                    slice(var("?of"), var("?from"), var("?n"))
+                };
+                stmts.push(let_(name, all));
+            }
+            stmts
+        };
+        // The test of the length. `[]` is `?n <= 0`, so that what is left
+        // after it is known to be 1 or more without knowing that a length
+        // is not negative.
+        let long_enough = |shape: &Shape| -> Option<Expr> {
+            let least = shape.front.len() + shape.back.len();
+            match (shape.rest.is_some(), least) {
+                (true, 0) => None,
+                (true, _) => Some(binary(BinOp::Ge, var("?n"), int(least))),
+                (false, 0) => Some(binary(BinOp::Le, var("?n"), int(0))),
+                (false, _) => Some(binary(BinOp::Eq, var("?n"), int(least))),
+            }
+        };
+        let mut chain: Option<Expr> = None;
+        for (i, (shape, arm)) in shapes.iter().zip(arms).enumerate().rev() {
+            if i > last {
+                // Refused above.
+                continue;
+            }
+            let parts = elements(shape);
+            let lets = bound(shape);
+            let here = if shape.sure {
+                // `{ let rest = ...; match ?seq.at(0) { x => body } }`.
+                let mut body = arm.body.clone();
+                for (value, pat) in parts.into_iter().rev() {
+                    if matches!(pat.kind, PatternKind::Wild) {
+                        continue;
+                    }
+                    let one = Arm {
+                        pat,
+                        guard: None,
+                        body,
+                        span: arm.span,
+                    };
+                    body = ex(ExprKind::Match(Box::new(value), vec![one]));
+                }
+                let body = block(lets, body);
+                match (long_enough(shape), chain.take()) {
+                    (Some(cond), Some(next)) if i < last => {
+                        ex(ExprKind::If(Box::new(cond), body, Some(Box::new(next))))
+                    }
+                    _ => ex(ExprKind::Block(body)),
+                }
+            } else {
+                let next = chain
+                    .take()
+                    .expect("an arm that may not match is not the last");
+                // `match if long { Some((a, b)) } else { None } { Some((p, q)) if g => body, _ => next }`
+                let (values, pats): (Vec<Expr>, Vec<Pattern>) = parts.into_iter().unzip();
+                let mk = |kind| Pattern {
+                    kind,
+                    span: arm.pat.span,
+                };
+                let (packed, pat) = match values.len() {
+                    0 => (ex(ExprKind::Unit), mk(PatternKind::Wild)),
+                    1 => (
+                        values.into_iter().next().expect("one"),
+                        pats.into_iter().next().expect("one"),
+                    ),
+                    n => {
+                        let name = crate::parser::tuple_name(n, arm.pat.span)?;
+                        (
+                            ex(ExprKind::Ctor(name.clone(), values)),
+                            mk(PatternKind::Ctor(name, pats)),
+                        )
+                    }
+                };
+                let some = ex(ExprKind::Ctor("Some".into(), vec![packed]));
+                let tried = match long_enough(shape) {
+                    Some(cond) => ex(ExprKind::If(
+                        Box::new(cond),
+                        block(Vec::new(), some),
+                        Some(Box::new(ex(ExprKind::Ctor("None".into(), Vec::new())))),
+                    )),
+                    None => some,
+                };
+                let guard = arm
+                    .guard
+                    .as_ref()
+                    .map(|g| ex(ExprKind::Block(block(lets.clone(), g.clone()))));
+                let matched = Arm {
+                    pat: mk(PatternKind::Ctor("Some".into(), vec![pat])),
+                    guard,
+                    body: ex(ExprKind::Block(block(lets, arm.body.clone()))),
+                    span: arm.span,
+                };
+                let other = Arm {
+                    pat: mk(PatternKind::Wild),
+                    guard: None,
+                    body: next,
+                    span: arm.span,
+                };
+                ex(ExprKind::Match(Box::new(tried), vec![matched, other]))
+            };
+            chain = Some(here);
+        }
+        let chain = chain.expect("a match has an arm");
+        let whole = if array {
+            block(vec![let_("?n", method("len", Vec::new()))], chain)
+        } else {
+            // `match ?seq { Slice { of: ?of, from: ?from, count: ?n } => ... }`
+            let mk = |kind| Pattern { kind, span };
+            let bind =
+                |f: &str, to: &str| (f.to_string(), mk(PatternKind::Bind(to.to_string())), span);
+            let apart = Arm {
+                pat: mk(PatternKind::Struct(
+                    slice_name.clone(),
+                    vec![
+                        bind("of", "?of"),
+                        bind("from", "?from"),
+                        bind("count", "?n"),
+                    ],
+                )),
+                guard: None,
+                body: chain,
+                span,
+            };
+            block(
+                Vec::new(),
+                ex(ExprKind::Match(Box::new(var("?seq")), vec![apart])),
+            )
+        };
+        self.cur.scopes.push(HashMap::new());
+        let tmp = self.declare("?seq", ty, false, span);
+        let set = TExpr {
+            kind: TExprKind::SetLocal(tmp, Box::new(value)),
+            ty: Types::UNIT,
+            span,
+        };
+        let body = self.block(&whole);
+        self.cur.scopes.pop();
+        let body = body?;
+        let ty = body.ty;
+        Ok(TExpr {
+            kind: TExprKind::Block(vec![set], Some(Box::new(body))),
+            ty,
+            span,
+        })
+    }
+
+    /// The prelude's `Slice`, under the name it has in this program: a
+    /// program with a `Slice` of its own has the prelude's renamed.
+    fn slice_name(&self) -> String {
+        let renamed = format!("{}Slice", crate::PRELUDE_PREFIX);
+        if self.g.adts.iter().any(|a| a.name == renamed) {
+            renamed
+        } else {
+            "Slice".to_string()
+        }
     }
 
     fn arm(&mut self, arm: &Arm, scrut_ty: Ty) -> Result<TArm, CompileError> {
@@ -8182,6 +8589,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                 }
             }
             PatternKind::Struct(name, pats) => self.struct_pattern(name, pats, ty, span)?,
+            PatternKind::Seq(_) => {
+                return self.err(
+                    span,
+                    "an array pattern is an arm of a `match` on an array or a slice; inside another pattern, in `let` and in `for` it is not read (later)".to_string(),
+                );
+            }
         })
     }
 

@@ -11675,6 +11675,113 @@ fn parameters_and_lets_take_patterns() {
     assert!(e.contains("a pattern for a tuple of 2 elements"), "{e}");
 }
 
+/// An array pattern takes an array or a slice apart by its length: it
+/// matches what the same test written with `len` and `at` matches, binds a
+/// part without copying it, and the arms must take every length.
+#[test]
+fn array_patterns_take_an_array_or_a_slice_apart() {
+    let src = std::fs::read_to_string("tests/data/array_patterns.ayu").unwrap();
+    assert_eq!(
+        lines(&src),
+        [
+            "1 2 [3] 4 5",
+            "1a",
+            "second 2",
+            "1 left",
+            "-1 7",
+            "1 [2, 3] [99, 2, 3]",
+        ]
+    );
+    // Every array of up to 6 elements out of three values (1 + 3 + ... + 3^6),
+    // and each of its parts that end where it ends (len + 1 of them).
+    let arrays: i64 = (0..=6).map(|len| 3i64.pow(len)).sum();
+    let parts: i64 = (0..=6)
+        .map(|len| 3i64.pow(len) * (i64::from(len) + 1))
+        .sum();
+    assert_eq!(call(&src, "agree", &[]), Some(arrays + parts));
+    let expected: i64 = (0..2000i64).map(|i| i * 7 % 13).sum();
+    assert_eq!(call(&src, "summed", &[2000]), Some(expected));
+    // Taking the rest does not copy it.
+    assert_linear(&wasm(&src), "summed", 500);
+    let f = |arms: &str| {
+        compile_err(&format!(
+            "fn f(a: Array[Int]) -> Int = match a {{ {arms} }}\n"
+        ))
+    };
+    for (arms, error) in [
+        // The lengths no arm takes.
+        (
+            "[] => 0, [x] => x",
+            "non-exhaustive match: not covered: [_, _, ..]",
+        ),
+        (
+            "[x, y, ..] => x + y, [] => 0",
+            "non-exhaustive match: not covered: [_]",
+        ),
+        ("[_, _, _, ..] => 0", "not covered: [], [_], [_, _]"),
+        (
+            "[x] => x, [_, _, _] => 3",
+            "not covered: [], [_, _], [_, _, _, _, ..]",
+        ),
+        // An arm that may not match, or has a guard, takes no length.
+        ("[] => 0, [0, ..] => 1", "not covered: [_, ..]"),
+        ("[] => 0, [x, ..] if x > 0 => 1", "not covered: [_, ..]"),
+        ("[.., 0] => 0, [] => 1", "not covered: [_, ..]"),
+        // An arm after those that take every length.
+        (
+            "[] => 0, [x, ..] => x, [y] => y",
+            "1:63: this arm is never reached",
+        ),
+        ("all => all.len(), [] => 0", "this arm is never reached"),
+        // `[..]` takes every length, as `_` does.
+        ("[] => 0, [..] => 1, [x] => x", "this arm is never reached"),
+        ("[..] => 1, _ => 2", "this arm is never reached"),
+        ("[..a, x, ..b] => x", "an array pattern has one `..` part"),
+        (
+            "[x, .._] => x, [] => 0",
+            "expected a name for the part, as in `..rest`, or `..` alone",
+        ),
+        (
+            "[] => 0, Some(x) => 1, _ => 2",
+            "expected an array pattern, as the other arms are",
+        ),
+        (
+            "[\"a\", ..] => 0, _ => 1",
+            "1:41: expected a pattern of type Int, found a string",
+        ),
+    ] {
+        let e = f(arms);
+        assert!(e.contains(error), "{arms}: {e}");
+    }
+    for (src, error) in [
+        (
+            "fn f(a: List[Int]) -> Int = match a { [] => 0, [x, ..] => x }",
+            "an array pattern matches an Array or a Slice, found List[Int]; a List is taken apart with `Cons(first, rest)` and `Nil`",
+        ),
+        (
+            "fn f(a: Option[Array[Int]]) -> Int = match a { Some([]) => 0, _ => 1 }",
+            "an array pattern is an arm of a `match` on an array or a slice",
+        ),
+        (
+            "fn f(a: Array[Int]) -> Int { let [x] = a\n x }",
+            "expected a variable name, found LBracket",
+        ),
+        (
+            "fn f([x, ..]: Array[Int]) -> Int = x",
+            "expected a parameter name, found LBracket",
+        ),
+    ] {
+        let e = compile_err(src);
+        assert!(e.contains(error), "{src}: {e}");
+    }
+    // A comma may follow the last element, and `[..]` is any array.
+    let commas = "fn f(a: Array[Int]) -> Int = match a { [x, y,] => x + y, [x, ..rest,] => x + rest.len(), [..] => 0 - 1 }\npub fn main() -> Int = f([3, 4].to_array()) * 100 + f([5, 6, 7].to_array()) * 10 + f(Array.new())\n";
+    assert_eq!(call(commas, "main", &[]), Some(700 + 70 - 1));
+    // A program's own `Slice` is not the prelude's.
+    let own = "struct Slice { grams: Int }\nfn first(a: Array[Int]) -> Int = match a { [] => 0, [x, ..rest] => x + rest.len() }\npub fn main() -> Int = first([5, 6, 7].to_array()) + Slice { grams: 40 }.grams\n";
+    assert_eq!(call(own, "main", &[]), Some(47));
+}
+
 /// A linear value is used exactly once: not dropped, not used twice, the
 /// same in every branch; only its type's own methods end it.
 #[test]

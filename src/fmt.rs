@@ -410,6 +410,10 @@ impl Formatter {
         if self.prev_unary {
             return false;
         }
+        // `[first, ..rest]`: the `..` of a pattern follows a comma.
+        if matches!((prev, &u.tok), (Comma, DotDot)) {
+            return true;
+        }
         !matches!(
             (prev, &u.tok),
             (

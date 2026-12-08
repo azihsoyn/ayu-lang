@@ -1,0 +1,137 @@
+// Array patterns, each next to the same test written with `len` and `at`.
+
+fn sum(xs: Slice[Int], acc: Int) -> Int = match xs {
+  [] => acc,
+  [x, ..rest] => sum(rest, acc + x),
+}
+
+fn numbers(n: Int) -> Array[Int] {
+  var a: Array[Int] = Array.new()
+  var i = 0
+  while i < n {
+    a = a.push(i * 7 % 13)
+    i = i + 1
+  }
+  a
+}
+
+pub fn summed(n: Int) -> Int = sum(numbers(n).as_slice(), 0)
+
+// Every kind of arm: an exact length, a literal element, a guard, elements
+// from the end, a part in the middle, the whole under a name.
+fn shape(a: Array[Int]) -> String = match a {
+  [] => "none",
+  [x] => "one ${x}",
+  [0, ..rest] => "zero then ${rest}",
+  [x, y] if x == y => "twins ${x}",
+  [first, .., last] if first == last => "ends ${first}",
+  [a0, a1, ..mid, z1, z0] => "${a0} ${a1} ${mid} ${z1} ${z0}",
+  [..init, last] => "${init} then ${last}",
+}
+
+fn shape_by_index(a: Array[Int]) -> String {
+  let n = a.len()
+  if n == 0 {
+    "none"
+  } else if n == 1 {
+    "one ${a.at(0)}"
+  } else if a.at(0) == 0 {
+    "zero then ${a.slice(1, n)}"
+  } else if n == 2 && a.at(0) == a.at(1) {
+    "twins ${a.at(0)}"
+  } else if a.at(0) == a.at(n - 1) {
+    "ends ${a.at(0)}"
+  } else if n >= 4 {
+    "${a.at(0)} ${a.at(1)} ${a.slice(2, n - 2)} ${a.at(n - 2)} ${a.at(n - 1)}"
+  } else {
+    "${a.slice(0, n - 1)} then ${a.at(n - 1)}"
+  }
+}
+
+// The same arms on a slice, which starts anywhere in its array.
+fn slice_shape(s: Slice[Int]) -> String = match s {
+  [] => "none",
+  [x] => "one ${x}",
+  [0, ..rest] => "zero then ${rest}",
+  [x, y] if x == y => "twins ${x}",
+  [first, .., last] if first == last => "ends ${first}",
+  [a0, a1, ..mid, z1, z0] => "${a0} ${a1} ${mid} ${z1} ${z0}",
+  [..init, last] => "${init} then ${last}",
+}
+
+// The array of `len` digits of `code` in base 3.
+fn digits(code: Int, len: Int) -> Array[Int] {
+  var a: Array[Int] = Array.new()
+  var c = code
+  var i = 0
+  while i < len {
+    a = a.push(c % 3)
+    c = c / 3
+    i = i + 1
+  }
+  a
+}
+
+// Every array of up to 6 elements out of 0, 1 and 2, and every part of it:
+// how many the pattern and the indexes agree on.
+pub fn agree() -> Int {
+  var same = 0
+  var len = 0
+  while len <= 6 {
+    var count = 1
+    var k = 0
+    while k < len {
+      count = count * 3
+      k = k + 1
+    }
+    var code = 0
+    while code < count {
+      let a = digits(code, len)
+      if shape(a) == shape_by_index(a) {
+        same = same + 1
+      }
+      var from = 0
+      while from <= len {
+        let part = a.slice(from, len)
+        if slice_shape(part) == shape_by_index(part.to_array()) {
+          same = same + 1
+        }
+        from = from + 1
+      }
+      code = code + 1
+    }
+    len = len + 1
+  }
+  same
+}
+
+// Elements that are taken apart themselves, and the whole under a name.
+fn label(a: Array[(Int, String)]) -> String = match a {
+  [(n, s), ..] if n > 0 => "${n}${s}",
+  [_, (n, _)] => "second ${n}",
+  all => "${all.len()} left",
+}
+
+// The arms in another order: what is left for the last is the empty array.
+fn head(a: Array[Int]) -> Int = match a {
+  [x, ..] => x,
+  [] => 0 - 1,
+}
+
+// A part taken more than once, and held while the array is changed.
+fn halves(a: Array[Int]) -> String = match a {
+  [x, ..rest] => {
+    let b = a.set(0, 99)
+    "${x} ${rest} ${b}"
+  },
+  [] => "",
+}
+
+pub fn main() with Stdio {
+  print(shape([1, 2, 3, 4, 5].to_array()))
+  print(label([(1, "a"), (2, "b")].to_array()))
+  print(label([(0, "a"), (2, "b")].to_array()))
+  print(label([(0, "a")].to_array()))
+  print("${head(Array.new())} ${head([7, 8].to_array())}")
+  print(halves([1, 2, 3].to_array()))
+}

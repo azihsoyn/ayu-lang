@@ -186,3 +186,14 @@ fn formats_struct_patterns() {
     assert_eq!(format(src).unwrap(), want);
     assert_eq!(format(want).unwrap(), want);
 }
+
+/// Array patterns: a space after each comma, none inside `..rest`; what is
+/// formatted formats to itself.
+#[test]
+fn formats_array_patterns() {
+    let src = "fn f(a: Array[Int]) -> Int = match a {\n  []=>0,\n  [ x ]=>x,\n  [x,y,]=>x+y,\n  [first,..rest]=>first+rest.len(),\n  [..init,last] if last>0=>init.len(),\n  [first,..,last]=>first+last,\n  [ .. ]=>1,\n}\n";
+    let expected = "fn f(a: Array[Int]) -> Int = match a {\n  [] => 0,\n  [x] => x,\n  [x, y,] => x + y,\n  [first, ..rest] => first + rest.len(),\n  [..init, last] if last > 0 => init.len(),\n  [first, .., last] => first + last,\n  [..] => 1,\n}\n";
+    let once = format(src).unwrap();
+    assert_eq!(once, expected);
+    assert_eq!(format(&once).unwrap(), once);
+}

@@ -145,6 +145,14 @@ fn dump_pattern(p: Pattern) -> String {
       let shown = list(fields, fn(f: FieldPat) -> String { "(${f.name}${at(f.span)} ${dump_pattern(f.pat)})" })
       "(struct${a} ${n} ${shown})"
     },
+    PSeq(front, rest, back) => {
+      let part = match rest {
+        None => "_",
+        Some(None) => "..",
+        Some(Some(n)) => "..${n}",
+      }
+      "(seq${a} ${list(front, dump_pattern)} ${part} ${list(back, dump_pattern)})"
+    },
   }
 }
 

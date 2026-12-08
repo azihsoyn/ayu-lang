@@ -646,9 +646,9 @@ fn merge(so_far: List[Merged], v: json.Value, noted: List[Plain], at: Here, here
   Some(out)
 }
 
-// A mapping of the fields written in it, the last first, and of those its
+// A mapping of the fields written in it, and of those its
 // merge keys gave that are not written in it.
-fn merged_into(fields: List[(String, json.Value)], merged: List[Merged], next: Int, notes: Notes) -> Parsed {
+fn merged_into(fields: Array[(String, json.Value)], merged: List[Merged], next: Int, notes: Notes) -> Parsed {
   var all = fields
   var plain = notes.plain
   var count = notes.count
@@ -664,12 +664,12 @@ fn merged_into(fields: List[(String, json.Value)], merged: List[Merged], next: I
   for m in merged.reverse() {
     let name = m.name
     if written.get(name).is_none() {
-      all = Cons((name, m.value), all)
+      all = all.push((name, m.value))
       plain = before(m.plain, plain)
       count = count + m.plain.len()
     }
   }
-  Parsed { value: json.Object(all.reverse().to_array()), next: next, plain: Notes { plain: plain, count: count, anchors: notes.anchors, spent: notes.spent, deepest: notes.deepest } }
+  Parsed { value: json.Object(all), next: next, plain: Notes { plain: plain, count: count, anchors: notes.anchors, spent: notes.spent, deepest: notes.deepest } }
 }
 
 // `notes` without the last `n` values noted, and those.
@@ -864,7 +864,7 @@ fn key_at(b: Bytes, p: Int) -> Result[Key, json.Error] {
 // A mapping in a block: its keys are at column `n`, the first at `start`.
 fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error] {
   var i = start
-  var fields: List[(String, json.Value)] = Nil
+  var fields: Array[(String, json.Value)] = []
   var merged: List[Merged] = Nil
   var merges = false
   var noted = plain
@@ -905,7 +905,7 @@ fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Par
       merges = true
       noted = rest
     } else {
-      fields = Cons((name, v.value), fields)
+      fields = fields.push((name, v.value))
       seen = seen.insert(name, true)
       noted = v.plain
     }
@@ -924,7 +924,7 @@ fn mapping(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Par
 // A sequence in a block: its `-` are at column `n`, the first at `start`.
 fn sequence(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error] {
   var i = start
-  var items: List[json.Value] = Nil
+  var items: Array[json.Value] = []
   var count = 0
   var noted = plain
   while true {
@@ -939,12 +939,12 @@ fn sequence(b: Bytes, start: Int, n: Int, here: Here, plain: Notes) -> Result[Pa
     } else {
       v = node(b, after, n, inside, noted, false)?
     }
-    items = Cons(v.value, items)
+    items = items.push(v.value)
     count = count + 1
     noted = v.plain
     let m = content(b, v.next)?
     if m >= b.len() || marker(b, m, 45) || marker(b, m, 46) || col(b, m) < n || (col(b, m) == n && !is_dash(b, m)) {
-      return Ok(Parsed { value: json.Array(items.reverse().to_array()), next: m, plain: noted })
+      return Ok(Parsed { value: json.Array(items), next: m, plain: noted })
     }
     if col(b, m) > n {
       return syntax(b, m, "expected a line that is indented as the items before it")
@@ -979,12 +979,12 @@ fn plain_end(b: Bytes, p: Int) -> Int {
 // line a line's end.
 fn scalar(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
   var end = plain_end(b, p)
-  // (The pieces, the last first: joined once.)
-  var pieces: List[String] = [b.subbytes(p, end).decode_utf8().unwrap_or("")].to_list()
+  // (The pieces: joined once.)
+  var pieces: Array[String] = [b.subbytes(p, end).decode_utf8().unwrap_or("")]
   while true {
     // (A comment ends it.)
     if !is_break(byte(b, gap(b, end))) {
-      return Ok(Text { text: pieces.reverse().join(""), next: end })
+      return Ok(Text { text: pieces.join(""), next: end })
     }
     // The next line that is not empty, and how many empty ones are before it.
     var first = gap(b, end)
@@ -994,16 +994,16 @@ fn scalar(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
       empty = empty + 1
     }
     if first >= b.len() || col(b, first) <= n || byte(b, first) == 35 || marker(b, first, 45) || marker(b, first, 46) {
-      return Ok(Text { text: pieces.reverse().join(""), next: end })
+      return Ok(Text { text: pieces.join(""), next: end })
     }
     if key_end(b, first) >= 0 {
       return syntax(b, first, "a key in the lines of a value: a mapping starts on a line of its own")
     }
     let stop = plain_end(b, first)
-    pieces = Cons(b.subbytes(first, stop).decode_utf8().unwrap_or(""), Cons(if empty <= 0 { " " } else { newlines(empty) }, pieces))
+    pieces = pieces.push(if empty <= 0 { " " } else { newlines(empty) }).push(b.subbytes(first, stop).decode_utf8().unwrap_or(""))
     end = stop
   }
-  Ok(Text { text: pieces.reverse().join(""), next: end })
+  Ok(Text { text: pieces.join(""), next: end })
 }
 
 // What a value written without quotes is by YAML 1.2: `null` and `~`,
@@ -1374,8 +1374,8 @@ fn block(b: Bytes, p: Int, n: Int) -> Result[Text, json.Error] {
 // space, and stays a line's end next to an empty line or to a line that is
 // indented more.
 fn fold(lines: List[String]) -> String {
-  // (The pieces, the last first: joined once, in time in proportion to them.)
-  var out: List[String] = Nil
+  // (The pieces: joined once, in time in proportion to them.)
+  var out: Array[String] = []
   var before = ""
   var empty = 0
   var first = true
@@ -1384,7 +1384,7 @@ fn fold(lines: List[String]) -> String {
       empty = empty + 1
     } else {
       let apart = before.starts_with(" ") || before.starts_with("\t") || line.starts_with(" ") || line.starts_with("\t")
-      out = Cons(line, Cons(if first {
+      out = out.push(if first {
         newlines(empty)
       } else if apart {
         newlines(empty + 1)
@@ -1392,13 +1392,13 @@ fn fold(lines: List[String]) -> String {
         " "
       } else {
         newlines(empty)
-      }, out))
+      }).push(line)
       before = line
       empty = 0
       first = false
     }
   }
-  out.reverse().join("")
+  out.join("")
 }
 
 // ---------------------------------------------------------------- flow
@@ -1444,14 +1444,14 @@ fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error
   var noted = plain
   var i = between(b, p + 1)?
   if byte(b, p) == 91 {
-    var items: List[json.Value] = Nil
+    var items: Array[json.Value] = []
     var count = 0
     while true {
       if byte(b, i) == 93 {
-        return Ok(Parsed { value: json.Array(items.reverse().to_array()), next: i + 1, plain: noted })
+        return Ok(Parsed { value: json.Array(items), next: i + 1, plain: noted })
       }
       let v = flow_item(b, i, item_of(here, count), noted)?
-      items = Cons(v.value, items)
+      items = items.push(v.value)
       count = count + 1
       noted = v.plain
       i = between(b, v.next)?
@@ -1462,7 +1462,7 @@ fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error
       }
     }
   }
-  var fields: List[(String, json.Value)] = Nil
+  var fields: Array[(String, json.Value)] = []
   var merged: List[Merged] = Nil
   var merges = false
   var seen: Map[String, Bool] = Map.new()
@@ -1503,7 +1503,7 @@ fn flow(b: Bytes, p: Int, here: Here, plain: Notes) -> Result[Parsed, json.Error
       merges = true
       noted = rest
     } else {
-      fields = Cons((name, value), fields)
+      fields = fields.push((name, value))
       seen = seen.insert(name, true)
     }
     if byte(b, i) == 44 {

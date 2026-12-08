@@ -1021,6 +1021,9 @@ fn transfer(tx: Tx) -> Int {
   one. A linear value cannot be dropped by a statement, by `let _ =` or by `_` in a
   pattern, and cannot go through a generic prelude function such as `is_some` or `map`,
   which could copy or drop it.
+- No channel carries a linear value (`Chan[Tx]`, or `Chan[Option[Tx]]`): one left in the
+  channel when it goes, or one whose `send` fails, would be dropped. A task takes one by
+  `spawn work(tx)`, which hands it over exactly once.
 - A generic function of the program or the standard library is checked once for each
   set of type arguments it is used with, with the linear type in place: `fn keep[T](x:
   T) -> T = x` takes a linear value, `fn dup[T](x: T) -> (T, T) = (x, x)` is refused

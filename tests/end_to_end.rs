@@ -11842,6 +11842,30 @@ fn linear_values_are_used_exactly_once() {
     );
 }
 
+/// No channel carries a linear value: one left in the channel, or one whose
+/// send fails, would be dropped. A task takes one by `spawn` instead.
+#[test]
+fn a_channel_cannot_carry_a_linear_value() {
+    let head = "linear struct Tx { id: Int }\nimpl Tx { fn commit(self) -> Int = self.id }\nfn work(tx: Tx) -> Int = tx.commit()\n";
+    let src = format!(
+        "{head}pub fn main() -> Int with Spawn {{\n  let t = spawn work(Tx {{ id: 3 }})\n  match t.join() {{ Ok(n) => n, Err(_) => 0 }}\n}}\n"
+    );
+    assert_eq!(call(&src, "main", &[]), Some(3));
+    for main in [
+        "let ch: Chan[Tx] = chan(1)\nlet _ = ch.send(Tx { id: 1 })\n0",
+        "let ch: Chan[Option[Tx]] = chan(1)\nlet _ = ch.send(None)\n0",
+        "let chs: List[Chan[Tx]] = []\nchs.len()",
+    ] {
+        let e = compile_err(&format!(
+            "{head}pub fn main() -> Int with Spawn {{\n{main}\n}}\n"
+        ));
+        assert!(
+            e.contains("a channel cannot carry a linear value: `Chan["),
+            "{main}: {e}"
+        );
+    }
+}
+
 /// A generic function of the program goes through the linear check with
 /// the linear type in place: a linear type's own generic method may end it,
 /// a generic function that passes it on is fine, and one that copies or

@@ -17,7 +17,9 @@
 //! - A linear value cannot be dropped as a statement's result or by `_` in
 //!   a pattern, cannot be a generic prelude function's type argument (the
 //!   function might copy or drop it), and only a linear type can hold one in
-//!   a field. A generic function of the program or the standard library is
+//!   a field. No channel carries one (`Chan[Tx]`): a value left in it, or
+//!   one whose send fails, would be dropped. A generic function of the
+//!   program or the standard library is
 //!   checked instance by instance, with the linear type in place.
 
 use std::collections::{HashMap, HashSet};
@@ -103,6 +105,20 @@ impl Linear<'_> {
                 self.adts.contains(i) || args.iter().any(|a| self.is_linear(*a))
             }
             _ => false,
+        }
+    }
+
+    /// A channel of a linear type within `t`: a value left in a channel,
+    /// or one whose send fails, would be dropped with it.
+    fn linear_chan(&self, t: Ty) -> Option<Ty> {
+        match self.types.kind(t) {
+            TyKind::Adt(i, args) => {
+                if *i == crate::typeck::CHAN && args.iter().any(|a| self.is_linear(*a)) {
+                    return Some(t);
+                }
+                args.iter().find_map(|a| self.linear_chan(*a))
+            }
+            _ => None,
         }
     }
 
@@ -335,6 +351,15 @@ impl Walk<'_> {
     }
 
     fn expr(&mut self, e: &TExpr) -> Result<(), CompileError> {
+        if let Some(c) = self.lin.linear_chan(e.ty) {
+            return Err(CompileError::new(
+                e.span,
+                format!(
+                    "a channel cannot carry a linear value: `{}` would drop one left in it, or one whose send fails; pass it to the task that uses it instead (`spawn f(value)`)",
+                    self.lin.show(c)
+                ),
+            ));
+        }
         match &e.kind {
             TExprKind::Local(i) | TExprKind::Move(i) => self.use_var(*i, e.span),
             // Reading a field leaves the value where it is.

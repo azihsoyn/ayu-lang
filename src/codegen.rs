@@ -4475,11 +4475,36 @@ impl Ctx<'_> {
                 if bytes {
                     self.byte_check(s, tx, site);
                 }
-                self.array_own(s, ta, t, true, bytes);
+                // The length is read once: owning the array, by a copy or
+                // not, leaves it as it is.
+                let n = self.rc_scratch + 1;
+                s.local_get(ta).i32_load(mem(ARR_LEN, 2)).local_set(n);
+                s.local_get(ta).i32_const(HEADER as i32).i32_sub();
+                if self.threaded {
+                    s.i32_atomic_load(mem(HDR_RC, 2));
+                } else {
+                    s.i32_load(mem(HDR_RC, 2));
+                }
+                s.i32_const(1)
+                    .i32_ne()
+                    .local_get(n)
+                    .local_get(ta)
+                    .i32_load(mem(ARR_CAP, 2))
+                    .i32_ge_u()
+                    .i32_or()
+                    .if_(BlockType::Empty)
+                    .local_get(ta)
+                    .local_get(n)
+                    .i32_const(1)
+                    .i32_add()
+                    .i32_const(self.managed(t) as i32)
+                    .i32_const(shift(bytes))
+                    .call(rc.array_own_index())
+                    .local_set(ta)
+                    .end();
                 if self.vt(t).is_some() {
                     s.local_get(ta)
-                        .local_get(ta)
-                        .i32_load(mem(ARR_LEN, 2))
+                        .local_get(n)
                         .i32_const(shift(bytes))
                         .i32_shl()
                         .i32_add()
@@ -4487,8 +4512,7 @@ impl Ctx<'_> {
                     self.elem_store(s, t, bytes);
                 }
                 s.local_get(ta)
-                    .local_get(ta)
-                    .i32_load(mem(ARR_LEN, 2))
+                    .local_get(n)
                     .i32_const(1)
                     .i32_add()
                     .i32_store(mem(ARR_LEN, 2));

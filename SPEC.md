@@ -3118,11 +3118,11 @@ enum Msg { Inc, Dec }
 fn update(n: Int, msg: Msg) -> Int = match msg { Inc => n + 1, Dec => n - 1 }
 
 fn view(n: Int) -> html.Html[Msg] =
-  html.div([].to_list(), [
-    html.button([html.on_click(Dec)].to_list(), [html.text("-")].to_list()),
+  html.div([], [
+    html.button([html.on_click(Dec)], [html.text("-")]),
     html.text("${n}"),
-    html.button([html.on_click(Inc)].to_list(), [html.text("+")].to_list()),
-  ].to_list())
+    html.button([html.on_click(Inc)], [html.text("+")]),
+  ])
 
 pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 ```
@@ -3133,7 +3133,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   functions are also what makes the logic easy to test: `ayu test` runs it without a
   browser (the command-line runner's `ayu:dom` draws nothing), and
   `html.dispatch(app, handler)` sends a handler's message as a click would.
-- `Html[M]` is `Element(tag, attrs, children)` or `Text(s)`. An `Attr[M]` is a property
+- `Html[M]` is `Element(tag, attrs, children)` or `Text(s)`, with the attributes and the
+  children each an `Array`. An `Attr[M]` is a property
   (`class`, `value`, ...), `On(event, msg)`, or `OnInput(fn(String) -> M)`, whose message
   is made from the input's value. There are helpers for common elements and attributes:
   `div`, `button`, `input`, `class`, `on_click`, `on_input` and so on.

@@ -16,7 +16,7 @@
 // document is updated to match it, changing only what differs.
 
 pub enum Html[M] {
-  Element(String, List[Attr[M]], List[Html[M]])
+  Element(String, Array[Attr[M]], Array[Html[M]])
   Text(String)
 }
 
@@ -90,27 +90,30 @@ fn draw[M](h: Html[M], next: Int) -> Int with Dom = match h {
   }
 }
 
-fn draw_attrs[M](attrs: List[Attr[M]], next: Int) -> Int with Dom = match attrs {
-  Nil => next
-  Cons(a, rest) => match a {
-    Prop(name, value) => {
-      dom_attr(name, value)
-      draw_attrs(rest, next)
-    }
-    On(event, _) => {
-      dom_on(event, next)
-      draw_attrs(rest, next + 1)
-    }
-    OnInput(_) => {
-      dom_on("input", next)
-      draw_attrs(rest, next + 1)
+fn draw_attrs[M](attrs: Array[Attr[M]], next: Int) -> Int with Dom {
+  var after = next
+  for a in attrs {
+    match a {
+      Prop(name, value) => dom_attr(name, value)
+      On(event, _) => {
+        dom_on(event, after)
+        after = after + 1
+      }
+      OnInput(_) => {
+        dom_on("input", after)
+        after = after + 1
+      }
     }
   }
+  after
 }
 
-fn draw_children[M](children: List[Html[M]], next: Int) -> Int with Dom = match children {
-  Nil => next
-  Cons(c, rest) => draw_children(rest, draw(c, next))
+fn draw_children[M](children: Array[Html[M]], next: Int) -> Int with Dom {
+  var after = next
+  for c in children {
+    after = draw(c, after)
+  }
+  after
 }
 
 // The handler numbered `k` in `h`, or `Err` with what is left of `k`.
@@ -122,39 +125,50 @@ fn find[M](h: Html[M], k: Int) -> Result[Attr[M], Int] = match h {
   }
 }
 
-fn find_attr[M](attrs: List[Attr[M]], k: Int) -> Result[Attr[M], Int] = match attrs {
-  Nil => Err(k)
-  Cons(a, rest) => match a {
-    Prop(_, _) => find_attr(rest, k)
-    _ => if k == 0 { Ok(a) } else { find_attr(rest, k - 1) }
+fn find_attr[M](attrs: Array[Attr[M]], k: Int) -> Result[Attr[M], Int] {
+  var left = k
+  for a in attrs {
+    match a {
+      Prop(_, _) => {}
+      _ => {
+        if left == 0 {
+          return Ok(a)
+        }
+        left = left - 1
+      }
+    }
   }
+  Err(left)
 }
 
-fn find_child[M](children: List[Html[M]], k: Int) -> Result[Attr[M], Int] = match children {
-  Nil => Err(k)
-  Cons(c, rest) => match find(c, k) {
-    Ok(a) => Ok(a)
-    Err(left) => find_child(rest, left)
+fn find_child[M](children: Array[Html[M]], k: Int) -> Result[Attr[M], Int] {
+  var left = k
+  for c in children {
+    match find(c, left) {
+      Ok(a) => return Ok(a)
+      Err(rest) => left = rest
+    }
   }
+  Err(left)
 }
 
 // ------------------------------------------------------------ elements
 
-pub fn el[M](tag: String, attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] =
+pub fn el[M](tag: String, attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] =
   Element(tag, attrs, children)
 
 pub fn text[M](s: String) -> Html[M] = Text(s)
 
-pub fn div[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("div", attrs, children)
-pub fn span[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("span", attrs, children)
-pub fn p[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("p", attrs, children)
-pub fn h1[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("h1", attrs, children)
-pub fn h2[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("h2", attrs, children)
-pub fn ul[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("ul", attrs, children)
-pub fn li[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("li", attrs, children)
-pub fn button[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("button", attrs, children)
-pub fn label[M](attrs: List[Attr[M]], children: List[Html[M]]) -> Html[M] = Element("label", attrs, children)
-pub fn input[M](attrs: List[Attr[M]]) -> Html[M] = Element("input", attrs, Nil)
+pub fn div[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("div", attrs, children)
+pub fn span[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("span", attrs, children)
+pub fn p[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("p", attrs, children)
+pub fn h1[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("h1", attrs, children)
+pub fn h2[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("h2", attrs, children)
+pub fn ul[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("ul", attrs, children)
+pub fn li[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("li", attrs, children)
+pub fn button[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("button", attrs, children)
+pub fn label[M](attrs: Array[Attr[M]], children: Array[Html[M]]) -> Html[M] = Element("label", attrs, children)
+pub fn input[M](attrs: Array[Attr[M]]) -> Html[M] = Element("input", attrs, [])
 
 // ------------------------------------------------------------ attributes
 

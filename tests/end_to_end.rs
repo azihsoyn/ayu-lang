@@ -7916,8 +7916,11 @@ fn web_apps_draw_pages_and_handle_events() {
             "{caps}"
         );
     }
+    // (The columns are as wide as the longest name, which is std's to change.)
     assert!(
-        caps.contains("main                               with Dom  (exported)"),
+        caps.lines().any(|l| {
+            l.split_whitespace().collect::<Vec<_>>() == ["main", "with", "Dom", "(exported)"]
+        }),
         "{caps}"
     );
     // An `update` with another capability does not fit the app.

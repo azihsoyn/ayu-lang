@@ -7076,7 +7076,7 @@ from a request to a response.
 import "std/http"
 
 fn app(req: http.Request) -> http.Response {
-  let at = req.route(["GET /", "GET /square/:n", "POST /sum"].to_list())
+  let at = req.route(["GET /", "GET /square/:n", "POST /sum"])
   match at.pattern {
     "GET /" => http.text(200, "hello\n")
     "GET /square/:n" => square(at.param("n"))
@@ -7163,13 +7163,13 @@ pub fn main() with Net, Spawn, Stdio {
         return body.refuse(http.text(401, "no\n"))
       }
       match body.fold(0, count, limit: 500000000, within_ms: 120000) {
-        Ok(bytes) => http.text(200, "took ${bytes} bytes for ${req.route(["PUT /files/:name"].to_list()).param("name")}\n")
+        Ok(bytes) => http.text(200, "took ${bytes} bytes for ${req.route(["PUT /files/:name"]).param("name")}\n")
         Err(why) => why.response()
       }
     }
 
     pub fn main() with Net, Spawn {
-      let _ = http.server().run_streaming(app, ["PUT /files/:name"].to_list(), upload)
+      let _ = http.server().run_streaming(app, ["PUT /files/:name"], upload)
     }
     ```
 
@@ -7251,7 +7251,7 @@ pub fn main() with Net, Spawn, Stdio {
     }
 
     pub fn main() with Net, Spawn {
-      let _ = http.server().run_streaming(app, ["GET /export"].to_list(), export)
+      let _ = http.server().run_streaming(app, ["GET /export"], export)
     }
     ```
 

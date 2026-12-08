@@ -45,7 +45,7 @@ fn share(part: String, whole: String) -> http.Response = match (part.to_int(), w
 
 // Pure: it has no capabilities, so `main` needs only what serving does.
 fn app(req: http.Request) -> http.Response {
-  let at = req.route(["GET /", "GET /square/:n", "GET /greet", "POST /sum", "GET /percent/:part/:whole", "POST /echo"].to_list())
+  let at = req.route(["GET /", "GET /square/:n", "GET /greet", "POST /sum", "GET /percent/:part/:whole", "POST /echo"])
   match at.pattern {
     "GET /" => http.text(200, "hello from Ayu\n")
     "GET /square/:n" => square(at.param("n"))
@@ -106,7 +106,7 @@ test "a body of JSON, and one that does not fit" {
   let ok = post("{\"numbers\": [1, 2, 3]}")
   assert_eq(ok.status, 200)
   assert_eq(ok.text(), Some("{\"count\":3,\"total\":6}"))
-  assert_eq(ok.headers, [("Content-Type", "application/json")].to_list())
+  assert_eq(ok.headers, [("Content-Type", "application/json")])
   let bad = post("{\"numbers\": [1, \"two\"]}")
   assert_eq(bad.status, 422)
   assert_eq(bad.text(), Some("numbers[1]: expected an Int, found a String\n"))
@@ -118,7 +118,7 @@ test "a body that is not text" {
   assert_eq(req.text(), None)
   let res = app(req)
   assert_eq(res.body, picture)
-  assert_eq(res.headers, [("Content-Type", "image/png")].to_list())
+  assert_eq(res.headers, [("Content-Type", "image/png")])
   let sent = http.render(res)
   assert_eq(sent.subbytes(sent.len() - 4, sent.len()), picture)
   // Read as JSON, it is an error and not a failure.

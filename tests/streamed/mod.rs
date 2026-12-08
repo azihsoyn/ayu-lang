@@ -39,7 +39,7 @@ fn upload(req: http.Request, body: http.Incoming) -> http.Response with Net {
 }
 
 pub fn main() with Net, Spawn, Stdio {
-  match http.server().on("127.0.0.1", port: 0).stop_after(4).run_streaming(app, ["PUT /files/:name"].to_list(), upload) {
+  match http.server().on("127.0.0.1", port: 0).stop_after(4).run_streaming(app, ["PUT /files/:name"], upload) {
     Ok(_) => print("stopped")
     Err(e) => print("error: " + e)
   }

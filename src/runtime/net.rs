@@ -282,6 +282,86 @@ impl Sockets {
     }
 }
 
+/// The marks on connections (`conn_mark`): of each, how many it has had,
+/// and the bytes read on it since the last one, while it counts. They are
+/// kept by the run's recording too, since a replay's connections are the
+/// recorded handles; a run that neither records nor replays has `0`.
+///
+/// A count is made of what the reads gave the program, recorded or
+/// replayed, so a replay counts what the run counted.
+static MARKS: LazyLock<Mutex<HashMap<(usize, i32), Mark>>> = LazyLock::new(Mutex::default);
+
+#[derive(Default)]
+struct Mark {
+    /// The marks the connection has had: the body a read belongs to.
+    marks: u64,
+    /// The bytes read since the last mark; `None` once the count ended.
+    since: Option<i64>,
+}
+
+/// Which run's marks: the recording's address, or 0.
+fn run_of<T: Data>(caller: &mut Caller<'_, T>) -> usize {
+    caller
+        .data_mut()
+        .host()
+        .replay
+        .as_ref()
+        .map_or(0, |r| std::sync::Arc::as_ptr(r) as usize)
+}
+
+/// What a read of connection `c` is a piece of, if the connection counts:
+/// a body, numbered by the connection's marks (SPEC §12.8).
+fn counted_body(run: usize, c: i32) -> Option<String> {
+    let marks = MARKS.lock().unwrap();
+    let m = marks.get(&(run, c))?;
+    m.since.map(|_| format!("conn {c} body {}", m.marks))
+}
+
+/// Adds `n` bytes read to connection `c`'s count, if it counts.
+fn count(run: usize, c: i32, n: usize) {
+    if let Some(since) = MARKS
+        .lock()
+        .unwrap()
+        .get_mut(&(run, c))
+        .and_then(|m| m.since.as_mut())
+    {
+        *since += n as i64;
+    }
+}
+
+/// A read of `c` (`read` or `read_bytes`): recorded as a piece of a body
+/// while the connection counts, and counted.
+fn counted_read<T: Data>(
+    caller: &mut Caller<'_, T>,
+    call: &str,
+    c: i32,
+    cap: i32,
+    read: fn(i32, usize, &Interrupt) -> Result<Vec<u8>, String>,
+) -> wasmtime::Result<Outcome> {
+    let interrupt = Interrupt::of(caller);
+    let run = run_of(caller);
+    let body = counted_body(run, c);
+    let o = blocking_net_call(
+        caller,
+        call,
+        interrupt,
+        |_| Asked {
+            body,
+            ..Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())])
+        },
+        move |interrupt| {
+            let r = read(c, cap.max(0) as usize, interrupt);
+            Outcome {
+                ret: r.as_ref().map_or(0, |b| b.len() as i64),
+                bytes: r.as_ref().cloned().unwrap_or_default(),
+                error: r.err(),
+            }
+        },
+    )?;
+    count(run, c, o.bytes.len().min(cap.max(0) as usize));
+    Ok(o)
+}
+
 /// The error of a read or write (`what`) that hit its connection's deadline.
 fn deadline_passed(what: &str) -> String {
     format!("{what}: the connection's deadline passed")
@@ -477,21 +557,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             m,
             "read",
             |mut caller: Caller<'_, T>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
-                let interrupt = Interrupt::of(&mut caller);
-                let o = blocking_net_call(
-                    &mut caller,
-                    "read",
-                    interrupt,
-                    |_| Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())]),
-                    move |interrupt| {
-                        let r = Sockets::read_text(c, cap.max(0) as usize, interrupt);
-                        Outcome {
-                            ret: r.as_ref().map_or(0, |b| b.len() as i64),
-                            bytes: r.as_ref().cloned().unwrap_or_default(),
-                            error: r.err(),
-                        }
-                    },
-                )?;
+                let o = counted_read(&mut caller, "read", c, cap, Sockets::read_text)?;
                 let n = o.bytes.len().min(cap.max(0) as usize);
                 let memory = caller.get_export("memory");
                 write_bytes(&mut caller, memory, buf as u32 as usize, &o.bytes[..n])?;
@@ -504,21 +570,7 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             m,
             "read_bytes",
             |mut caller: Caller<'_, T>, c: i32, buf: i32, cap: i32| -> wasmtime::Result<i32> {
-                let interrupt = Interrupt::of(&mut caller);
-                let o = blocking_net_call(
-                    &mut caller,
-                    "read_bytes",
-                    interrupt,
-                    |_| Asked::new(&[Arg::Int(c.into()), Arg::Int(cap.into())]),
-                    move |interrupt| {
-                        let r = Sockets::read_bytes(c, cap.max(0) as usize, interrupt);
-                        Outcome {
-                            ret: r.as_ref().map_or(0, |b| b.len() as i64),
-                            bytes: r.as_ref().cloned().unwrap_or_default(),
-                            error: r.err(),
-                        }
-                    },
-                )?;
+                let o = counted_read(&mut caller, "read_bytes", c, cap, Sockets::read_bytes)?;
                 let n = o.bytes.len().min(cap.max(0) as usize);
                 let memory = caller.get_export("memory");
                 write_bytes(&mut caller, memory, buf as u32 as usize, &o.bytes[..n])?;
@@ -587,6 +639,34 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
             },
         )
         .map_err(e)?;
+    // `conn_mark(conn)` and `conn_unmark(conn)`: the bytes read on a
+    // connection from a point on (SPEC §13.6, the server's bodies in
+    // pieces). Not calls of their own in a recording: a count is made of
+    // the reads, which are.
+    linker
+        .func_wrap(m, "conn_mark", |mut caller: Caller<'_, T>, c: i32| {
+            let run = run_of(&mut caller);
+            let mut marks = MARKS.lock().unwrap();
+            let m = marks.entry((run, c)).or_default();
+            m.marks += 1;
+            m.since = Some(0);
+        })
+        .map_err(e)?;
+    linker
+        .func_wrap(
+            m,
+            "conn_unmark",
+            |mut caller: Caller<'_, T>, c: i32| -> i64 {
+                let run = run_of(&mut caller);
+                MARKS
+                    .lock()
+                    .unwrap()
+                    .get_mut(&(run, c))
+                    .and_then(|m| m.since.take())
+                    .unwrap_or(-1)
+            },
+        )
+        .map_err(e)?;
     linker
         .func_wrap(m, "failed", |mut caller: Caller<'_, T>| -> i32 {
             caller.data_mut().host().net_error.is_some() as i32
@@ -621,6 +701,8 @@ pub(super) fn link<T: Data>(linker: &mut Linker<T>) -> Result<()> {
         .map_err(e)?;
     linker
         .func_wrap(m, "close", |mut caller: Caller<'_, T>, c: i32| {
+            let run = run_of(&mut caller);
+            MARKS.lock().unwrap().remove(&(run, c));
             if replaying(&mut caller) {
                 return;
             }

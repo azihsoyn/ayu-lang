@@ -914,7 +914,8 @@ impl Server {
   //   http.server().run_streaming(app, ["POST /imports"], import)
   //
   // Which requests are read so is decided from the head, before any handler
-  // runs. A connection that carried one is closed after its response.
+  // runs. A connection that carried one goes on after its response only if
+  // the handler read the body to its end.
   pub fn run_streaming[e](
     self,
     handle: fn(Request) -> Response with e,
@@ -1009,16 +1010,24 @@ fn answer[e](
         carried = rest
         first = false
       }
-      // A body read in pieces: how much of it was read is the handler's
-      // alone to know, so what follows on the connection cannot be told
-      // from it, and the connection ends with the response.
-      Unread(req, early, length) => {
+      // A body read in pieces goes on to the next request only if it was
+      // read to its end and no further, as the host counts from here: with
+      // its length, what came with the head and what was read since; in
+      // chunks, the fold ends the count at its last chunk (`fold_chunked`).
+      Unread(req, early, length, kept) => {
         let body = Incoming { conn: Some(conn), early: early, length: length, expects: expects_continue(req) }
+        conn_mark(conn)
         let res = guarded_stream(req, body, stream, on_failure)
+        let read = conn_unmark(conn)
+        let whole = if length >= 0 { early.len() + read == length } else { read < 0 }
+        let stays = kept && whole && listener.is_open() && !(res.as_is && has_no_body(res.status))
         conn.set_deadline(limits.write_ms)
-        let _ = conn.write_bytes(rendered(res, true, false))
-        lingered(conn)
-        open = false
+        open = conn.write_bytes(rendered(res, !stays, false)).is_ok() && stays
+        if !stays {
+          lingered(conn)
+        }
+        carried = Bytes.new()
+        first = false
       }
       Refused(res) => {
         conn.set_deadline(limits.write_ms)
@@ -1059,8 +1068,9 @@ fn lingered(conn: Conn) with Net {
 enum Next {
   Asked(Request, Bytes, Bool)
   // A request whose body is read in pieces: its head, what came after the
-  // head, and the body's length (-1 for one sent in chunks).
-  Unread(Request, Bytes, Int)
+  // head, the body's length (-1 for one sent in chunks), and whether the
+  // connection may go on after it.
+  Unread(Request, Bytes, Int, Bool)
   Refused(Response)
   Gone
 }
@@ -1212,7 +1222,7 @@ fn receive(conn: Conn, listener: Listener, limits: Limits, carried: Bytes, first
   }
   if streamed {
     // What it may be, and within what time, is said where it is read.
-    return Unread(req, all.subbytes(head_end + 4, all.len()), if codings == Nil { length } else { -1 })
+    return Unread(req, all.subbytes(head_end + 4, all.len()), if codings == Nil { length } else { -1 }, limits.keep_alive && goes_on(req, head))
   }
   if length > max_body() {
     return Refused(text(413, "the request's body is too large\n"))
@@ -1443,6 +1453,12 @@ fn fold_chunked[S, e](conn: Option[Conn], early: Bytes, limit: Int, init: S, f: 
           return Err(BodyBroken("what follows the last chunk is too large"))
         }
         buf = buf.concat(more(conn)?)
+      }
+      // Read to its end and no further: the connection may go on (`answer`).
+      let end = if byte(buf, 0) == 13 && byte(buf, 1) == 10 { 2 } else { blank_line(buf, 0) + 4 }
+      match conn {
+        Some(c) => if buf.len() == end { let _ = conn_unmark(c) }
+        None => {}
       }
       return Ok(state)
     }

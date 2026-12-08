@@ -6,6 +6,7 @@
 //! an `ayu-runner` built without Cranelift (CI builds one and runs these
 //! tests with it).
 
+mod streamed;
 mod tls_util;
 
 use ayu::exe::{self, Kind, Precompiled};
@@ -1276,6 +1277,25 @@ pub fn main() with Net, Spawn, Stdio {{
             "{runtime}: {}",
             stderr(&out)
         );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A server executable whose route reads its body in pieces (SPEC §13.6)
+/// keeps a connection whose body was read to its end, and closes one whose
+/// body was refused or not read to its end, on greent and on OS threads.
+#[test]
+fn a_server_executable_goes_on_after_a_body_read_in_pieces() {
+    let dir = scratch("streamed");
+    let (exe, _) = build(&dir, streamed::SERVER);
+    for runtime in ["greent", "threads"] {
+        let mut cmd = Command::new(&exe);
+        cmd.current_dir(&dir)
+            .env_remove("AYU_ADMIN_PORT")
+            .env_remove("AYU_DRAIN_MS")
+            .env_remove("AYU_GRACE_MS")
+            .env("AYU_RUNTIME", runtime);
+        streamed::serve(cmd);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

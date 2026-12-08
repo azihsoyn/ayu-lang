@@ -1650,9 +1650,9 @@ Rules:
       in the same directory.
     - **Record and replay** (§12.8): each piece read is kept beside the recording by its
       content, up to `[record] max_blob` (§12.5) of each file; a write is kept by its hash.
-    - The HTTP client reads and sends bodies the same way (§13.6, "Bodies in pieces").
-      See §16, "Data in pieces", for what is still to come: the server's bodies, and
-      handles.
+    - The HTTP client reads and sends bodies the same way (§13.6, "Bodies in pieces"),
+      and the server reads a request's body so on the routes that say so. See §16,
+      "Data in pieces", for what is still to come: the server's responses, and handles.
   - `Env`: `args() -> List[String]` (what follows `--` in `ayu run prog.ayu -- a b`),
     `env_var(name) -> Option[String]`, and `env_vars() -> List[(String, String)]`: every
     variable, sorted by name (one that is not UTF-8 text is left out).
@@ -1664,7 +1664,9 @@ Rules:
     `read`, `write`, `read_bytes`, `write_bytes`), and calling other servers over HTTP
     (`std/http`'s client, §13.6, on the builtins `http_send` and `http_take`, and
     for bodies in pieces `http_range` and the prelude's `http_open`, `http_chunk`,
-    `http_close`, `http_begin`, `http_write` and `http_finish`).
+    `http_close`, `http_begin`, `http_write` and `http_finish`); and `conn_mark` and
+    `conn_unmark`, the bytes a connection read from a point on (§13.6, how `std/http`
+    knows a body was read to its end).
   - `Spawn`: `spawn` and channels (§8).
   - `Dom`: drawing pages (§10.4).
   - `Ffi`: calling `extern` functions (§10.1).
@@ -1777,7 +1779,8 @@ their names (`'read' is a builtin function`), though a method may. The names, wh
 `cargo test --test docs` checks against the compiler:
 
 ```text
-accept arg_count assert assert_eq cancelled chan close db_begin db_close db_commit db_exec
+accept arg_count assert assert_eq cancelled chan close conn_mark conn_unmark db_begin
+db_close db_commit db_exec
 db_open db_query db_rollback db_take dom_attr dom_close dom_commit dom_on dom_open
 dom_text dom_value env_arg env_list env_lookup env_take eprint error failed file_exists
 fs_append fs_chunk fs_commit fs_create fs_list fs_range fs_read fs_stat fs_take
@@ -4427,8 +4430,8 @@ n_plus_one = "allow"
   - This is not `ayu run --allow` (§16, "Decided against"): the directories are part of
     the project, reviewed in its diff, and say what the types cannot.
 - `[record]` sets what `ayu run --record` keeps (§12.8). `max_blob` is how many bytes of
-  each file read in pieces (§6.1), and of each HTTP body (§13.6, "Bodies in pieces"), a
-  recording keeps beside it; past them a piece is kept
+  each file read in pieces (§6.1), and of each HTTP body (§13.6, "Bodies in pieces", the
+  client's and the server's), a recording keeps beside it; past them a piece is kept
   by its hash and length only, and a replay that reaches it asks for the bytes. A size in
   bytes, or a string with `B`, `KiB`, `MiB` or `GiB`; `0` keeps only hashes, and
   `"none"` keeps everything. Without it, 16 MiB. A mistake fails `ayu run --record`, with
@@ -4872,6 +4875,21 @@ threads are not serialized, and it is portable, because it is taken at the Wasm 
   hash ...`. A body sent as an unfold (`http.write`) is recorded by the hash and length
   of each chunk, as `fs.append` is, and the response it gets (`http.finish`) as
   `http.send`'s. A replay connects to nothing.
+- **A server's request bodies read in pieces** (§13.6, `run_streaming`) are kept the
+  same way. The server marks the connection where the body begins (`conn_mark`, below)
+  and ends the mark after the handler; each `read_bytes` of the connection in between
+  is a blob, as it was read: for a body in chunks, the chunks' sizes and line ends
+  with the data. `max_blob` counts each body, named by the connection and its mark, so
+  a 300 MB upload leaves its first 16 MiB beside the recording and the rest as a line
+  of hash and length for each read. The `100 Continue` and the response are written
+  as any write is. Reads outside a mark (a head, a body read whole within its 1 MiB,
+  what the server reads past a body it did not read to its end before it closes) are
+  in the recording, as they were. A replay that misses a piece names the read:
+  `the replay stopped: read_bytes(7, 4096) in task 0.1.2 (read_bytes#9) read 4096
+  bytes, sha256 3f2a…, which the recording keeps only by its hash ...`. A mark is not
+  a call of its own: what it counts is made of the reads, so a replay counts what the
+  run counted. A recording made before this, with each read's bytes in its line,
+  replays as it did.
 - **What a run writes in pieces** (`write_chunks`) is recorded as hashes and lengths
   (`fs.append(1)` wrote `sha256 9b1c… (6 bytes)`), not as the bytes: a replay compares
   what the program writes against them, and a write of other bytes is a divergence, as
@@ -7171,9 +7189,8 @@ pub fn main() with Net, Spawn, Stdio {
       ```
 
       Nor can it be read after the response in place of the next request: a task
-      the handler spawns is finished before the handler returns (§8), and the
-      connection is closed with the response, so a body handed to another task
-      through a channel fails there as a closed connection does.
+      the handler spawns is finished before the handler returns (§8), and a
+      channel cannot carry a linear value.
     - **`fold`** gives `f` the state and each piece as it comes, as `fold_chunks` does
       for a file (§6.1); a piece may end anywhere. `limit` is the most bytes the body
       may be and `within_ms` the time all of it may take, a deadline for the whole
@@ -7192,9 +7209,17 @@ pub fn main() with Net, Spawn, Stdio {
       coding together (400), a coding that is not `chunked` alone (501), and a
       chunk's size that is not hex digits alone, so an extension, a space or a sign
       (400). Trailers are read and not kept.
-    - **The connection is closed after the response**, whatever was read: how much
-      of the body was read is the handler's to know. *(later)* It goes on when the
-      body was read to its end.
+    - **The connection goes on after the response only if the body was read to its
+      end**, and no further, as keep-alive allows (the table below): for a body with
+      its length, what came with the head and what was read after it make up the
+      length; for one in chunks, the fold reached the last chunk and the line that
+      ends what follows it, and nothing past it was read. The host counts the bytes a
+      connection reads from a mark: `conn_mark(conn)` begins the count, and
+      `conn_unmark(conn) -> Int` ends it and gives it, -1 when there is none (as the
+      fold of a body in chunks ends it at its end). Otherwise, after a refusal, a
+      `Stop`, an error or a body read past its end (the next request sent with it),
+      the connection is closed, after the response and a second of reading what
+      still comes, as for a refused body.
     - It is `with Net`, since it reads a connection; `http.incoming_of(bytes)` is a
       body made of bytes, for a handler's test.
     - *(later)* A response sent in pieces (§16).
@@ -8079,9 +8104,6 @@ it stays here: cancellation and school deadlines (§8.2), health and readiness p
     (`Response.stream(state, next)`), sent with chunked transfer encoding by std/http.
   - **Capabilities and limits**: bodies under the `Net` call they belong to; files under
     `[fs]` too (§12.5, built).
-  - **Record and replay**: a server's request body read in pieces kept beside the
-    recording as the client's are (§12.8), under the same `max_blob`; today its reads
-    are recorded as a connection's are.
   - *(later)* **One version across ranges.** A resource that changes between two
     `get_range` calls gives pieces of two versions. `read_range` refuses that for a
     file by its `FileVersion` (§6.1); the HTTP form is `If-Range` with the resource's

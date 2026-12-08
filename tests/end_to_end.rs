@@ -15012,8 +15012,12 @@ pub fn main() with Net, Spawn, Stdio {
         let _ = conn.read_to_end(&mut response);
         String::from_utf8_lossy(&response).into_owned()
     };
+    // (Each asks for its connection to be closed: one whose body is read to
+    // its end goes on otherwise, `tests/server_pieces.rs`.)
     let head = |more: &str| {
-        format!("POST /imports/march HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\r\n{more}\r\n")
+        format!(
+            "POST /imports/march HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer t\r\nConnection: close\r\n{more}\r\n"
+        )
     };
     // 60,000 rows are 2.1 MB: twice what an ordinary request may be.
     let mut rows = String::from("id,name\r\n");
@@ -15037,7 +15041,7 @@ pub fn main() with Net, Spawn, Stdio {
         sized.starts_with("HTTP/1.1 200 OK\r\n") && sized.ends_with(&counted),
         "{sized}"
     );
-    // The connection ends with it.
+    // The connection ends with it, as asked.
     assert!(
         sized.to_lowercase().contains("connection: close"),
         "{sized}"

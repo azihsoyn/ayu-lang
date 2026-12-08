@@ -15320,6 +15320,7 @@ fn std_gzip_folds_over_a_file() {
         "pieces before the stop: 1",
         "with a limit: Err(the gzip stands for more than 100000 bytes)",
         "changed: Err(the gzip's checksum or length is not that of its data)",
+        "written a piece at a time: true",
         "no file: the file's error",
     ] {
         assert!(out.lines().any(|l| l == line), "{line}: {out}");

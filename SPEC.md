@@ -6488,7 +6488,18 @@ Err(the gzip ends before its end)
     nothing of itself.)
   - A header is at most 1 MiB (its name and comment are text for people), so a reader
     that waits for the end of one does not wait without end.
-- *(later)*: writing a piece at a time; and a compressed body in `std/http`.
+- **Writing a piece at a time**: `gzip.writer()`, then `w.write(piece) -> (gzip.Writer,
+  Bytes)` for each piece of the data, which gives the gzip that can be written so far,
+  and `w.finish() -> Bytes` after the last. **Whatever the pieces, what is written is
+  what `compress` writes** for all of them, byte for byte: a place is looked at only
+  when the 262 bytes after it are there (the longest copy, and the three bytes after its
+  last place), and `compress` is a writer given all of it. A writer keeps the last 32
+  KiB, and a block's bytes while it may be written as they are (128 KiB at most: a
+  longer block's own codes are always smaller). `gzip.write_file(path, init, next)` is a
+  writer over `write_chunks` (§6.1): 100 MB of CSV rows, made a thousand at a time, were
+  written in 1.6 s in 53 MB of memory for the whole process, where `compress` held 336
+  MB. A piece may be of any size: of one byte, 200 KB were written in 0.25 s.
+- *(later)*: a compressed body in `std/http`.
 
 **`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
 message with a key. It is pure.

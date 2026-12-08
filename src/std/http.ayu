@@ -1911,6 +1911,14 @@ impl Client {
   // Sends a request made with `http.request(method, url)`, whose target is
   // a whole `http://` or `https://` URL, and its `with_header`, `with_body`, `with_bytes`
   // or `with_json`; the response, whatever its status.
+  //
+  // **A body in gzip is read for the program**, as Go's client reads it: a
+  // request that does not say `Accept-Encoding` itself (nor `Range`, and is
+  // not a `HEAD`) is sent with `Accept-Encoding: gzip`, and a response in
+  // gzip comes back read, its `Content-Encoding` and `Content-Length` gone.
+  // `max_body` is of the body as it is read, so a few bytes of gzip that
+  // stand for gigabytes are `TooLarge`. A request that says
+  // `Accept-Encoding` (`identity`, to have none) gets the body as it came.
   pub fn send(self, req: Request) -> Result[Response, ClientError] with Net = exchange(self, req)
 
   // Sends the request, and folds `f` over the response's body as it comes,
@@ -1928,7 +1936,8 @@ impl Client {
   // larger body is `TooLarge`, before it is read when its length is said.
   // It is more than 0: there is no "no limit", so a program that takes
   // anything writes a large number. The client's timeout covers the whole
-  // call, the fold included.
+  // call, the fold included. It does not ask for gzip (`send` does): what
+  // is folded is the body as it came.
   pub fn send_fold[S, e](self, req: Request, init: S, f: fn(S, Bytes) -> Step[S] with e, *, limit: Int) -> Result[(Response, S), ClientError] with Net, e
     requires limit > 0
   {
@@ -1949,8 +1958,8 @@ impl Client {
   // that is never whole. A redirect is the response, whatever
   // `max_redirects` says: the body cannot be sent again.
   pub fn send_unfold[S, e](self, req: Request, init: S, next: fn(S) -> Option[(Bytes, S)] with e) -> Result[Response, ClientError] with Net, e =
-    match http_send_unfold(encoded(self, req.with_bytes(Bytes.new())), init, next) {
-      Ok(got) => Ok(response_of(got))
+    match http_send_unfold(encoded(self, if asks_gzip(req) { req.with_bytes(Bytes.new()).with_header("Accept-Encoding", "gzip") } else { req.with_bytes(Bytes.new()) }), init, next) {
+      Ok(got) => read_gzip(response_of(got), asks_gzip(req), self.max_body)
       Err(why) => Err(client_error(why.decode_utf8().unwrap_or("")))
     }
 
@@ -1998,7 +2007,8 @@ pub enum ClientError derives Eq {
   Cancelled
   // The response's head or body is larger than the client takes.
   TooLarge(String)
-  // The response is not HTTP/1.1 as RFC 9112 writes it.
+  // The response is not HTTP/1.1 as RFC 9112 writes it, or its body is not
+  // the gzip its `Content-Encoding` says it is.
   Protocol(String)
   // A redirect that was not followed: one more than the client follows, or
   // one that does not say where to, or one to a host and port `[net]` in
@@ -2029,11 +2039,44 @@ impl Show for ClientError {
 // traced run its span is the call's (kind CLIENT, named by the method), and
 // the request's `traceparent` names it.
 fn exchange(c: Client, req: Request) -> Result[Response, ClientError] with Net {
-  let got = http_send(encoded(c, req))
+  let asked = asks_gzip(req)
+  let got = http_send(encoded(c, if asked { req.with_header("Accept-Encoding", "gzip") } else { req }))
   if got < 0 {
     return Err(client_error(http_take(-1 - got).decode_utf8().unwrap_or("")))
   }
-  Ok(response_of(http_take(got)))
+  read_gzip(response_of(http_take(got)), asked, c.max_body)
+}
+
+// Whether the client asks for gzip with `req`: when it does not say
+// `Accept-Encoding` itself, nor ask for a range (whose bytes are of the
+// body as it is sent), and is not a `HEAD` (which has no body), as Go's
+// client does.
+fn asks_gzip(req: Request) -> Bool = req.method != "HEAD" && req.header("Accept-Encoding").is_none() && req.header("Range").is_none()
+
+// `res` with its body read, if it is in gzip and the client asked for gzip;
+// at most `limit` bytes of it.
+fn read_gzip(res: Response, asked: Bool, limit: Int) -> Result[Response, ClientError] {
+  if !asked || res.body.is_empty() {
+    return Ok(res)
+  }
+  let coding = lower(res.header("Content-Encoding").unwrap_or("").trim())
+  if coding != "gzip" && coding != "x-gzip" {
+    return Ok(res)
+  }
+  match gzip.decompress(res.body, limit: limit) {
+    Ok(body) => Ok(Response {
+      status: res.status,
+      headers: res.headers.filter(fn(h: (String, String)) -> Bool {
+        let name = lower(h.0)
+        name != "content-encoding" && name != "content-length"
+      }),
+      body: body,
+      as_is: false,
+      sent: false,
+    })
+    Err(gzip.TooLarge(n)) => Err(TooLarge("the response's body, in gzip, stands for more than ${n} bytes"))
+    Err(why) => Err(Protocol("the body is not the gzip its Content-Encoding says: ${why}"))
+  }
 }
 
 // The request as the host reads it: the settings, the headers, the body.

@@ -7685,7 +7685,7 @@ pub fn main() with Net, Spawn, Stdio {
     bytes each time, which a replay (§12.8) could not compare; it is not done.
   - *(later)*: a response in pieces (`Outgoing.stream`) in gzip, with `gzip.writer`;
     compression said for a group of routes, with what else a router says of a group (a
-    middleware, how it is authenticated); the client asking for gzip and reading it.
+    middleware, how it is authenticated).
 - **An `Endpoint[Req, Res]`** is a method and a path, with the type of what is sent and
   of what comes back (§10.6). It is a value in a package that the server and what calls
   it share (`examples/api`):
@@ -7910,7 +7910,7 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   | `Timeout` | the client's timeout passed |
   | `Cancelled` | the task was cancelled, or its deadline or the shutdown's grace period passed (§8.2) |
   | `TooLarge(why)` | the response's head is over 64 KiB, or its body over `max_body` |
-  | `Protocol(why)` | the response is not HTTP/1.1 as RFC 9112 writes it (below) |
+  | `Protocol(why)` | the response is not HTTP/1.1 as RFC 9112 writes it, or its body not the gzip its `Content-Encoding` says (below) |
   | `Redirect(why)` | one redirect more than `max_redirects`, a redirect with more than one `Location`, one that is not to an `http://` or `https://` URL, one from `https` to `http`, or one to a peer `[net]` does not list (§12.5) |
   | `Io(why)` | the connection failed after the request began to be sent: the server may have acted on it, which a retry must consider |
 
@@ -7953,9 +7953,23 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
     headers (`Accept`, say) may be given more than once, as lists.
 - **What is sent**: the request line with the URL's path and query, `Host`,
   `User-Agent: ayu` unless the request has one, the request's headers in order, the
-  client's secret headers, `traceparent` in a traced run (below), `Content-Length` when
-  there is a body (and for a `POST`, `PUT` or `PATCH` without one), and `Connection:
-  close`.
+  client's secret headers, `traceparent` in a traced run (below), `Accept-Encoding: gzip`
+  when the client asks for gzip (below), `Content-Length` when there is a body (and for
+  a `POST`, `PUT` or `PATCH` without one), and `Connection: close`.
+- **A body in gzip is read for the program**, as Go's client reads it, so that a
+  program need not know RFC 9110's codings to call a server that compresses.
+  - `send` (and `get`, `fetch`, `send_unfold`) asks for gzip when the request does
+    not say `Accept-Encoding` itself, is not a `HEAD` and asks for no `Range` (whose
+    bytes are of the body as sent). A response that says `Content-Encoding: gzip` (or
+    `x-gzip`) comes back read (`std/gzip`), without its `Content-Encoding` and
+    `Content-Length`, which were of the gzip.
+  - `max_body` is of the body as it is read, not of the gzip: a few kilobytes that
+    stand for gigabytes (a "zip bomb") are `TooLarge`, and no more than `max_body` is
+    ever held. A body that is not the gzip it says it is (damaged, cut short, a wrong
+    checksum) is `Protocol`, never bytes that are not the body.
+  - A request that says `Accept-Encoding` gets the body as it came, for the program to
+    read: `identity` asks for none. `send_fold`, `get_fold` and `get_range` do not ask
+    for gzip: what they fold or cut is the body as sent.
 - **What is read, strictly** (`Protocol`, unless it says `TooLarge`): what is not read
   one way is refused, so that the client and a proxy before it cannot take one response
   for two.

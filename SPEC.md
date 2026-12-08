@@ -1311,6 +1311,17 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     captured values`. Its body is a Wasm function taking the object first, called with
     `call_indirect` through a function table. `[4]` holds the table slot of a function
     that drops the captured values.
+  - **A closure that is known where it is passed is called by name** (implemented). In
+    `xs.map(fn(x) { x * 3 })` the closure's body is known where `map` is called. The
+    prelude's `map` calls its `f` through the table, so it is compiled once more for
+    that closure, with the call of `f` a call of the closure's body, and the call
+    site calls that copy (`arrays` in `bench/` is 8% faster for it). The closure is still made and passed:
+    its body reads what it captured from it. This is done for a function of the prelude
+    or of a standard package that is small and calls a parameter it never assigns, given
+    a closure literal or a variable set once to one; a program's own function is
+    compiled once (its name is in the module once, which is how the host tells whose
+    code a frame is, §12.5). With trace points (`ayu build`) every function is compiled
+    once too, so its spans are its own.
   - Capability variables (implemented): `fn map[T, U, e](xs: List[T], f: fn(T) -> U with e)
     -> List[U] with e` needs whatever `f` needs. Lower-case names among a function's type
     parameters are capability variables (at most 7). At a call, each variable is bound to

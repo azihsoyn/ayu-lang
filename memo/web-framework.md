@@ -59,6 +59,74 @@ takes the right one (contracts proved by SMT, no run-time signals, errors that n
 fix). The experiment in 4.1 is this loop: code written the obvious way, stopped by a
 counterexample, fixed with a guard, proved.
 
+**What people want from programming.** Performance, few bugs and fast delivery; and,
+over time, code that is easy to change and easy to run. Languages used to trade these
+against each other: strict types and proofs cost time to write, so correctness slowed
+delivery. When models write the code, writing is cheap and **checking is what takes
+time**, so what makes a program known before it runs is also what makes it ship sooner.
+Fast delivery is therefore not a third aim beside SPEC §1's two: it follows from the
+first, and as an aim of its own it would be the usual argument for the conveniences §1
+turns down.
+
+**The shape: four layers.**
+
+| Layer | Who | What |
+| --- | --- | --- |
+| intent | people decide | the data's types, endpoints, contracts, permissions, budgets (speed, capabilities) |
+| code | models write | `update`, `view`, handlers |
+| checks | the machine runs | types, proofs, exploring screens, accessibility, derived invalidation, budgets |
+| evidence | people look at | the catalog of screens and its diff, the contracts and whether they are proved, the capabilities and their diff, performance against the last build, replays |
+
+People work at the top and the bottom; the middle runs between models and the machine.
+This is §7.3's "a model writes, the compiler proves", for a whole app. Other directions
+for web apps with models are writing faster on existing frameworks (where review becomes
+the bottleneck) and generating screens at run time (where what appears is not known
+beforehand). This one competes on the time it takes to **trust** what was written.
+
+| Wanted | How this shape gives it |
+| --- | --- |
+| performance | nothing is done at run time that was known at compile time: no virtual DOM, no signals, static parts kept as data, fetch only what the view reads and in one round, budgets checked |
+| few bugs | checks instead of conventions: contracts on `update`, loading and failure as types a `match` must cover, derived invalidation, typed HTML, explored orders of answers |
+| fast delivery | less to write (no API layer, client, invalidation or second validation), less to check (evidence instead of reading diffs), nothing to choose between (one way, no versions to mix) |
+| easy to change | nothing written twice: changes break the copies kept in sync by hand (API types and their client, validation on two sides, cache keys); derive them from one place and they cannot drift. `ayu diff` reports a change by screens, contracts and endpoints |
+| easy to run | production can be replayed: a session is a list of messages, a failure replays and becomes a test, one trace runs from the page through the server to the database, and the framework's own decisions (why it fetched again) are visible |
+
+**Principles**, for any framework of this time:
+
+1. What can be derived is not written.
+2. Facts, not conventions: whatever a convention would say, a checker enforces.
+3. People are shown evidence, not only code.
+4. A closed vocabulary, one way, and no churn.
+5. Explicit and local: no hidden reactivity, no distant dependencies.
+6. Where analysis cannot follow, fall back to the safe choice, and show that it did.
+7. What happened in production can be replayed.
+
+So in Ayu the framework is not one library to import. It is what the compiler knows about
+an app, and the standard packages and tools grown until the four layers are there:
+types, `Endpoint` and contracts for intent; `std/html`, `std/http` and `std/db` for code;
+`ayu check --verify` and its successors for checks; `ayu preview`, `ayu diff`, `ayu caps`
+and replay for evidence.
+
+**Facts that compound.** None of what makes this possible was built for the web:
+
+| Decided for another reason | What it gives a framework |
+| --- | --- |
+| capabilities in types (§6) | `view` and `update` are known to be pure, so nothing tracks reads at run time; where code may run follows from its type |
+| SQL made only by `t"..."` (§13.6) | the tables a handler reads and writes are known from static text |
+| `Endpoint` an opaque typed value (§10.6) | what a page calls is known |
+| no implicit conversions, no struct spread (§2, §16) | which fields `update` changes can be read from the source |
+| contracts proved by SMT (§7.1) | edge cases of an app are proved, not tested |
+| the whole program compiled at once (§9) | no file boundary for analysis to stop at |
+| a deterministic scheduler, record and replay (§8.5, §12.8) | orders of answers are explored, sessions replayed |
+
+The other side of this is a rule for Ayu's own features: ask whether a fact stays known at
+compile time. `db.unsafe_sql`, trait objects *(later)* and reflection each lose one; they
+can exist, but where they are used the framework falls back to the safe choice (fetch
+again, assume anything), and the tools say so. Writes the compiler cannot see (another
+service, a batch job, an admin editing the database) need a notice from the server: the
+claim is not that everything is known, but that **what is known is visible, and the rest
+is handled safely**.
+
 ## 3. What it should do
 
 Three pillars. Each says what is new.
@@ -89,6 +157,16 @@ Three pillars. Each says what is new.
   people to write this down as fragments; here it is derived. With `std/db` the query
   itself can follow: a list that reads `t.author.name` gets the join, and N+1 queries,
   over-fetching and missing fields cannot happen.
+- **What to fetch again is derived.** Most of a page's state is a copy of the server's
+  data, and keeping it current is written by hand today (in TanStack Query,
+  `invalidateQueries({ queryKey: ['todos'] })` after a change; forgotten, the list is
+  stale; and no one checks the key). The compiler knows the tables each handler writes
+  (from its `std/db` templates) and each endpoint reads, and which screens use each
+  endpoint's answer, so after `add_todo` it fetches `list_todos` again without being told.
+  Loading, failure and success as a type that a `match` must cover make a screen that
+  forgets its error state a compile error, and an optimistic update (shown at once,
+  undone on failure) can carry a contract that it is undone. A candidate for the one
+  problem this framework solves first (section 10).
 
 ### 3.3 What happened can be replayed
 
@@ -293,6 +371,39 @@ reach an `href` from a `String`), and a condition is a `Bool` (no `{n && <x/>}` 
   (section 6). Tests compare rendered text (`app.html()`) instead of matching its
   constructors. This breaks code that matches on `Html`.
 
+### 5.5 HTML, styles and components
+
+HTML is the right thing to write: the most stable API there is (nothing to mix versions
+of), the markup models know best, and what the page is in the end. Three things are
+missing from plain HTML.
+
+- **Meaning and accessibility, as types.** Models often write `<div onclick=...>`, which a
+  keyboard cannot press and a screen reader does not announce as a button. Today's
+  defenses each leave a gap: lint rules (eslint-plugin-jsx-a11y, and the same rules in
+  Biome and oxlint; Svelte's compiler warns) are warnings a comment silences, and look at
+  tag names, so `<Box onClick>` passes whatever `Box` draws; TypeScript's JSX types give
+  every element `onClick`; axe-core checks the rendered page but cannot see event
+  listeners, and only the states a test happened to render. Here the attributes are
+  typed per element, so the clear cases are type errors that nothing silences: an event
+  only on what can be pressed, `alt` on `img` (`alt=""` said outright for decoration), a
+  name for every input, `type` on a `button` in a `form`. An error inside a component
+  shows where the component is defined, not where it is used. Judgments (the order of
+  headings, a link that says only "here") are lint findings (§12.3), and what needs a
+  rendered page (contrast, computed names) is checked on every reachable screen (3.1).
+- **Styles from a closed vocabulary.** `class="..."` is text nobody checks, and a model
+  picks colors and spacing on the spot, so pages drift from the design system. Of the
+  options (stylesheets and class names; utility classes; typed style values), utility
+  classes checked against a list made from the design tokens fit best: the look is
+  local, the vocabulary is closed, and models know the style well.
+- **Two layers.** Dialogs, menus and comboboxes are hard to get right in plain HTML
+  (focus, keys, ARIA), which is why React has Radix and React Aria. A design system
+  package writes HTML and classes; an app composes its components, and may be kept from
+  writing plain HTML itself, as capabilities keep a package from what it may not touch.
+  Previews (section 7) show the lower layer.
+
+Whether to look past the web (a terminal, native apps) is open; it would make abstract
+components, not HTML, the base. The web alone is the current lean.
+
 ## 6. Rendering: without a virtual DOM, without run-time signals
 
 Two stages, the second built on the first.
@@ -393,6 +504,25 @@ last row, then delete it").
 - **Run-time signals** (section 6).
 
 ## 10. Not decided
+
+- **The one problem it solves first.** React's was keeping a page in step with its data;
+  Svelte's, the weight of the runtime. Candidates: edge cases in a page's logic
+  (contracts), keeping a page in step with the server's data (derived fetching and
+  invalidation, 3.2), consistency with a design system and accessibility, and checking
+  what a model wrote. The second is where most time goes in business apps, and where
+  knowing both server and page helps most.
+- **Where it stands beside JavaScript's tools** (Vite, oxc, TypeScript, Storybook, axe).
+  Remaking the view layer to arrive where Svelte already is would not be worth it; what
+  those tools cannot reach (proofs over every state, capabilities, replay) is the reason
+  to build. Options: the whole framework; only an app's logic in Ayu (state, rules,
+  contracts, compiled to Wasm and called from an existing page, with generated
+  TypeScript types); server rendering only; research with today's `std/html`. The bugs
+  found in 4.1 were all in `update`, none in the view, so the contracts need no new
+  syntax to be tried.
+- **The first user: Ayu's own site.** It is mostly static markup (today `site/gen` in Rust
+  and mdBook), so it needs the template syntax and static output first, and a Markdown
+  reader in Ayu; the playground's controls could be a `std/html` app. Writing it first
+  with today's function calls would show what the template syntax must fix, on real code.
 
 - How large apps divide one state value (the problem signals also solve: state shared
   across distant parts of a page).

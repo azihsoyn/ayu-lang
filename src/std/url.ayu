@@ -104,8 +104,8 @@ impl Url {
 
 // A URL as a template writes it, before it is checked: `url.from` takes one.
 pub opaque struct Draft {
-  pieces: List[String]
-  parts: List[Part]
+  pieces: Array[String]
+  parts: Array[Part]
 }
 
 // What a `${...}` of a URL holds.
@@ -121,7 +121,7 @@ enum Kind {
 }
 
 impl Template[Part] for Draft {
-  fn from_template(pieces: Array[String], parts: Array[Part]) -> Draft = Draft { pieces: pieces.to_list(), parts: parts.to_list() }
+  fn from_template(pieces: Array[String], parts: Array[Part]) -> Draft = Draft { pieces: pieces, parts: parts }
 }
 
 impl Hole[Part] for String {
@@ -147,12 +147,12 @@ impl Hole[Part] for Url {
 // is not there, or that goes up); if a base is not the first thing, or has a
 // query or a fragment; or if what is written is not a URL (`parse`).
 pub fn from(draft: Draft) -> Result[Url, Error] {
-  var text: List[String] = Nil
+  var text: Array[String] = []
   // Whether the path has begun: before it, a value would be where the URL
   // goes.
   var past_host = false
   var in_path = true
-  var parts = draft.parts
+  var at = 0
   var first = true
   for piece in draft.pieces {
     if piece.find("?").is_some() || piece.find("#").is_some() {
@@ -161,10 +161,10 @@ pub fn from(draft: Draft) -> Result[Url, Error] {
     } else if after_authority(piece, first) {
       past_host = true
     }
-    text = Cons(piece, text)
-    match parts {
-      Cons(part, rest) => {
-        parts = rest
+    text = text.push(piece)
+    match draft.parts.get(at) {
+      Some(part) => {
+        at = at + 1
         match part.kind {
           Base(base) => {
             if !first || piece != "" {
@@ -173,7 +173,7 @@ pub fn from(draft: Draft) -> Result[Url, Error] {
             if base.query != "" || base.fragment != "" {
               return bad("the base has a query or a fragment, and a path cannot be added after one")
             }
-            text = Cons(without_last_slash(base.text()), text)
+            text = text.push(without_last_slash(base.text()))
             past_host = true
           }
           Value(v) => {
@@ -183,15 +183,15 @@ pub fn from(draft: Draft) -> Result[Url, Error] {
             if in_path && (v == "" || v == "." || v == "..") {
               return bad("a value in the path is empty, `.` or `..`: it would be a segment that is not there, or one that goes up")
             }
-            text = Cons(encode(v), text)
+            text = text.push(encode(v))
           }
         }
       }
-      Nil => {}
+      None => {}
     }
     first = false
   }
-  parse(text.reverse().join(""))
+  parse(text.join(""))
 }
 
 // Whether the path begins in `piece`: a `/` after the `//` of the

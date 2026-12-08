@@ -31,8 +31,8 @@ import "std/json"
 // A statement, or a part of one: SQL with its parameters beside it. It is
 // made by a template (`t"select ..."`), and one goes in another's `${...}`.
 pub opaque struct Sql {
-  pieces: List[String]
-  parts: List[Part]
+  pieces: Array[String]
+  parts: Array[Part]
 }
 
 // What a `${...}` of SQL holds.
@@ -57,7 +57,7 @@ pub enum Param {
   Float(Float)
   Text(String)
   Bytes(Bytes)
-  Array(List[Param])
+  Array(Array[Param])
 }
 
 impl Sql {
@@ -67,7 +67,7 @@ impl Sql {
 }
 
 impl Template[Part] for Sql {
-  fn from_template(pieces: Array[String], parts: Array[Part]) -> Sql = Sql { pieces: pieces.to_list(), parts: parts.to_list() }
+  fn from_template(pieces: Array[String], parts: Array[Part]) -> Sql = Sql { pieces: pieces, parts: parts }
 }
 
 fn param(p: Param) -> Part = Part { kind: Value(p) }
@@ -120,17 +120,17 @@ impl[T: Hole[Part]] Hole[Part] for PII[T] {
 // An array is one parameter, an array of the database's: `where id =
 // any(${ids})`. A list is too.
 impl[T: Hole[Part]] Hole[Part] for Array[T] {
-  fn hole(self) -> Part = self.to_list().hole()
-}
-
-impl[T: Hole[Part]] Hole[Part] for List[T] {
   fn hole(self) -> Part = param(Array(self.map(fn(x: T) -> Param {
     match x.hole().kind {
       Value(p) => p
-      // (A name or SQL in a list is not a value: it is sent as null.)
+      // (A name or SQL in an array is not a value: it is sent as null.)
       _ => Null
     }
   })))
+}
+
+impl[T: Hole[Part]] Hole[Part] for List[T] {
+  fn hole(self) -> Part = self.to_array().hole()
 }
 
 // SQL in SQL: `t"select * from t ${filter}"`.
@@ -160,19 +160,19 @@ impl Hole[Part] for Ident {
 // part keeps its own parameters. No part is no SQL: the caller says what a
 // statement is then.
 pub fn join(parts: Array[Sql], *, between: Sql) -> Sql {
-  var pieces: List[String] = [""].to_list()
-  var holes: List[Part] = Nil
+  var pieces: Array[String] = [""]
+  var holes: Array[Part] = []
   var first = true
   for part in parts {
     if !first {
-      holes = Cons(Part { kind: Piece(between) }, holes)
-      pieces = Cons("", pieces)
+      holes = holes.push(Part { kind: Piece(between) })
+      pieces = pieces.push("")
     }
-    holes = Cons(Part { kind: Piece(part) }, holes)
-    pieces = Cons("", pieces)
+    holes = holes.push(Part { kind: Piece(part) })
+    pieces = pieces.push("")
     first = false
   }
-  Sql { pieces: pieces, parts: holes.reverse() }
+  Sql { pieces: pieces, parts: holes }
 }
 
 // The conditions that are there, all of which must hold: `(a) and (b)`. A
@@ -247,14 +247,14 @@ pub fn like_exact(text: String) -> String = text.split("\\").join("\\\\").split(
 // SQL from text, as it is: nothing in it is a parameter. It is the one way
 // around the template, for SQL that is made elsewhere (a migration's file);
 // text that a request gave must not come here.
-pub fn unsafe_sql(text: String) -> Sql = Sql { pieces: [text].to_list(), parts: Nil }
+pub fn unsafe_sql(text: String) -> Sql = Sql { pieces: [text], parts: [] }
 
 // A statement as a driver sends it: its text, with what the database
 // writes where a parameter is (`$1`, `$2` for Postgres), and the
 // parameters in that order.
 pub struct Statement {
   text: String
-  params: List[Param]
+  params: Array[Param]
 }
 
 // How many parameters a statement may have: the protocol counts them in
@@ -279,21 +279,20 @@ fn statement(q: Sql) -> Statement = statement_as(q, numbered, in_quotes)
 // `name` writes a name (`db.ident`) as the database quotes one. A value is
 // never in the text: it is in `params`.
 pub fn statement_as(q: Sql, placeholder: fn(Int) -> String, name: fn(String) -> String) -> Statement {
-  let d = written(q, Draft { text: Nil, params: Nil, count: 0 }, placeholder, name)
-  Statement { text: d.text.reverse().join(""), params: d.params.reverse() }
+  let d = written(q, Draft { text: [], params: [], count: 0 }, placeholder, name)
+  Statement { text: d.text.join(""), params: d.params }
 }
 
 fn numbered(n: Int) -> String = "$${n}"
 
 fn in_quotes(name: String) -> String = "\"" + name.split("\"").join("\"\"") + "\""
 
-// A statement as it is being written: its text so far, its parameters (the
-// last first) and how many they are. The text is its pieces, the last first,
-// joined once at the end, so a statement of many parts (the rows of
+// A statement as it is being written: its text so far, its parameters and
+// how many they are. The text is its pieces, joined once at the end, so a statement of many parts (the rows of
 // `db.values`) takes time in proportion to its length.
 struct Draft {
-  text: List[String]
-  params: List[Param]
+  text: Array[String]
+  params: Array[Param]
   count: Int
 }
 
@@ -302,20 +301,20 @@ fn written(q: Sql, so_far: Draft, placeholder: fn(Int) -> String, name: fn(Strin
   var text = so_far.text
   var params = so_far.params
   var count = so_far.count
-  var parts = q.parts
+  var at = 0
   for piece in q.pieces {
-    text = Cons(piece, text)
-    match parts {
-      Cons(part, rest) => {
-        parts = rest
+    text = text.push(piece)
+    match q.parts.get(at) {
+      Some(part) => {
+        at = at + 1
         match part.kind {
           Value(p) => {
             count = count + 1
-            text = Cons(placeholder(count), text)
-            params = Cons(p, params)
+            text = text.push(placeholder(count))
+            params = params.push(p)
           }
           Name(named) => {
-            text = Cons(name(named), text)
+            text = text.push(name(named))
           }
           Piece(inner) => {
             let d = written(inner, Draft { text: text, params: params, count: count }, placeholder, name)
@@ -325,14 +324,14 @@ fn written(q: Sql, so_far: Draft, placeholder: fn(Int) -> String, name: fn(Strin
           }
         }
       }
-      Nil => {}
+      None => {}
     }
   }
   Draft { text: text, params: params, count: count }
 }
 
 // The parameters as the driver reads them: a JSON array of tagged values.
-fn tagged(params: List[Param]) -> String = "[" + params.map(tag).join(",") + "]"
+fn tagged(params: Array[Param]) -> String = "[" + params.map(tag).join(",") + "]"
 
 fn tag(p: Param) -> String = match p {
   Null => "{\"null\":true}"
@@ -348,7 +347,7 @@ fn tag(p: Param) -> String = match p {
 fn spelled(x: Float) -> String = if x != x { "NaN" } else if x > 0.0 { "Infinity" } else { "-Infinity" }
 
 // An array as SQL writes one: `{1,2}`, `{"a","b"}`.
-fn array(items: List[Param]) -> String = "{" + items.map(element).join(",") + "}"
+fn array(items: Array[Param]) -> String = "{" + items.map(element).join(",") + "}"
 
 fn element(p: Param) -> String = match p {
   Null => "NULL"
@@ -475,15 +474,15 @@ fn unsaid(code: String, message: String) -> String {
     None => message
   }
   // Every second part between quotes is one that was in them.
-  var out: List[String] = Nil
+  var out: Array[String] = []
   var inside = false
   for part in kept.split("\"") {
     if !inside {
-      out = Cons(part.trim(), out)
+      out = out.push(part.trim())
     }
     inside = !inside
   }
-  out.reverse().filter(fn(part: String) -> Bool { part != "" }).join(" ")
+  out.filter(fn(part: String) -> Bool { part != "" }).join(" ")
 }
 
 // The text in the field `name` of the driver's error, or none.

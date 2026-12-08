@@ -290,6 +290,31 @@ grow doubles its capacity, so `push` is amortized constant time.
   header of §9. Dropping an array drops its elements.
 - Not yet: slices and sorting.
 
+**`Slice[T]` implemented:** a part of an array, from one index up to another, that is
+not copied: it holds the array and where the part is. It is a value like any other, and
+read only. `slice` means this, a part that is shared; a copy of a part of a `String` or
+a `Bytes` is `substring(from, to)` or `subbytes(from, to)`.
+- Making one: `a.as_slice()` (all of `a`) and `a.slice(from, to)`, with `requires 0 <=
+  from && from <= to && to <= len()`: the indexes are checked, not clamped as
+  `substring`'s are, so a part that is not there is found by `--verify` or fails where it
+  is asked for. `s.slice(from, to)` is a part of a slice, counted from the slice's start.
+- Reading: `len()`, `is_empty()`, `at(i)` (with `requires 0 <= index && index < len()`),
+  `get(i) -> Option[T]`, `last()`, `for x in s`, `fold(init, f)`, `find(f)`, `contains(x)`.
+  `map(f)`, `filter(keep)`, `reverse()` and `to_array()` give an `Array`. There is no
+  `push` or `set`: to change the elements, make an array of them.
+- `==` (when `T` is `Eq`) is the same elements in the same order, wherever they are;
+  `"${s}"` is as an array's, `[1, 2]`. A slice and an array are not compared: there is no
+  implicit conversion (§2), so it is `s == a.as_slice()`.
+- **Which to take.** A function that others call takes an `Array`. A `Slice` is for a
+  function that goes through a sequence a part at a time, calling itself with the rest;
+  it is called with `a.as_slice()`.
+- While a slice is held, its array has a reference more: a change to the array then
+  copies it once, and the slice keeps what it had. A small slice of a large array keeps
+  the whole array; `to_array()` lets go of it.
+- The elements of a slice are not of a linear type (below): a slice could give one out
+  twice.
+- It is written in Ayu, in the prelude: a struct of the array, the start and the count.
+
 **`Bytes` implemented:** binary data, an array of bytes. It is an `Array` whose elements
 take one byte each: the same primitives (`len`, `at`, `set`, `push`, `pop`), updated in
 place in the same way, and the elements are `Int`s from 0 to 255.

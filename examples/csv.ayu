@@ -16,25 +16,24 @@ struct Customer derives FromJson, ToJson, Eq, Show {
 fn export() -> String = "name,seats,note\r\nAda,36,\r\n\"Lovelace, Inc.\",-5,\"said \"\"hi\"\"\r\nand left\"\r\n"
 
 // The rows of `text`, given to a reader `size` bytes at a time.
-fn in_pieces(text: String, size: Int) -> Result[List[List[String]], csv.Error] {
+fn in_pieces(text: String, size: Int) -> Result[Array[Array[String]], csv.Error] {
   let data = text.to_bytes()
   var r = csv.reader()
-  // (The rows so far, the last first.)
-  var rows: List[List[String]] = Nil
+  var rows: Array[Array[String]] = []
   var at = 0
   while at < data.len() {
     let to = if at + size < data.len() { at + size } else { data.len() }
     let (next, whole) = r.feed(data.subbytes(at, to))?
     r = next
     for row in whole {
-      rows = Cons(row, rows)
+      rows = rows.push(row)
     }
     at = to
   }
   for row in r.finish()? {
-    rows = Cons(row, rows)
+    rows = rows.push(row)
   }
-  Ok(rows.reverse())
+  Ok(rows)
 }
 
 fn why[T](r: Result[T, csv.Error]) -> String = match r {
@@ -43,7 +42,7 @@ fn why[T](r: Result[T, csv.Error]) -> String = match r {
 }
 
 pub fn main() with Stdio, Fs, Env {
-  let customers: Result[List[Customer], csv.Error] = csv.read(export())
+  let customers: Result[Array[Customer], csv.Error] = csv.read(export())
   match customers {
     Ok(list) => {
       for c in list {
@@ -51,11 +50,11 @@ pub fn main() with Stdio, Fs, Env {
       }
       // What a user typed as a name is text in the export, not a formula.
       let typed = Customer { name: "=HYPERLINK(\"http://evil.example\")", seats: -5, note: None }
-      print(csv.write([typed].to_list()).unwrap_or(""))
+      print(csv.write([typed]).unwrap_or(""))
     }
     Err(e) => print("${e}")
   }
-  let wrong: Result[List[Customer], csv.Error] = csv.read("name,seats,note\nAda,many,\n")
+  let wrong: Result[Array[Customer], csv.Error] = csv.read("name,seats,note\nAda,many,\n")
   print(why(wrong))
   match files() {
     Ok(_) => {}
@@ -64,40 +63,40 @@ pub fn main() with Stdio, Fs, Env {
 }
 
 test "rows are read as a type, by the names of the first row" {
-  let customers: Result[List[Customer], csv.Error] = csv.read(export())
+  let customers: Result[Array[Customer], csv.Error] = csv.read(export())
   assert_eq(customers, Ok([
     Customer { name: "Ada", seats: 36, note: None },
     Customer { name: "Lovelace, Inc.", seats: -5, note: Some("said \"hi\"\r\nand left") },
-  ].to_list()))
+  ]))
   // The order of the columns is the file's, and the names say which is which.
-  let turned: Result[List[Customer], csv.Error] = csv.read("seats,note,name\n1,x,Ada\n")
-  assert_eq(turned, Ok([Customer { name: "Ada", seats: 1, note: Some("x") }].to_list()))
+  let turned: Result[Array[Customer], csv.Error] = csv.read("seats,note,name\n1,x,Ada\n")
+  assert_eq(turned, Ok([Customer { name: "Ada", seats: 1, note: Some("x") }]))
 }
 
 test "an error says where, and not what the field holds" {
-  let wrong: Result[List[Customer], csv.Error] = csv.read("name,seats,note\nAda,36,\nGrace,hunter2,\n")
+  let wrong: Result[Array[Customer], csv.Error] = csv.read("name,seats,note\nAda,36,\nGrace,hunter2,\n")
   assert_eq(why(wrong), "line 3, field 2: seats: expected an Int, found a String")
-  let missing: Result[List[Customer], csv.Error] = csv.read("name,note\nAda,\n")
+  let missing: Result[Array[Customer], csv.Error] = csv.read("name,note\nAda,\n")
   assert_eq(why(missing).contains("seats"), true)
-  let twice: Result[List[Customer], csv.Error] = csv.read("name,seats,name\nAda,1,Bob\n")
+  let twice: Result[Array[Customer], csv.Error] = csv.read("name,seats,name\nAda,1,Bob\n")
   assert_eq(why(twice), "line 1, field 3: a name of the first row is there twice")
-  let none: Result[List[Customer], csv.Error] = csv.read("")
+  let none: Result[Array[Customer], csv.Error] = csv.read("")
   assert_eq(why(none), "line 1: there is no first row to name the fields")
-  for text in ["a\n\"hunter2\n", "a\nhunter2\"x\n", "a\n\"hunter2\"x\n", "a,b\nhunter2\n"].to_list() {
+  for text in ["a\n\"hunter2\n", "a\nhunter2\"x\n", "a\n\"hunter2\"x\n", "a,b\nhunter2\n"] {
     assert_eq(why(csv.parse(text)).contains("hunter2"), false)
     assert_eq(csv.parse(text).is_err(), true)
   }
 }
 
 test "a row is read one way" {
-  assert_eq(csv.parse("a,b\r\n1,2\r\n"), Ok([["a", "b"].to_list(), ["1", "2"].to_list()].to_list()))
+  assert_eq(csv.parse("a,b\r\n1,2\r\n"), Ok([["a", "b"], ["1", "2"]]))
   // LF alone ends a line too, and the last line need not end.
-  assert_eq(csv.parse("a,b\n1,2"), Ok([["a", "b"].to_list(), ["1", "2"].to_list()].to_list()))
-  assert_eq(csv.parse(""), Ok(Nil))
+  assert_eq(csv.parse("a,b\n1,2"), Ok([["a", "b"], ["1", "2"]]))
+  assert_eq(csv.parse(""), Ok([]))
   // Empty fields, at the end of a row too; an empty line is one empty field.
-  assert_eq(csv.parse("a,,\n,,c\n"), Ok([["a", "", ""].to_list(), ["", "", "c"].to_list()].to_list()))
-  assert_eq(csv.parse("a\n\nb\n"), Ok([["a"].to_list(), [""].to_list(), ["b"].to_list()].to_list()))
-  assert_eq(csv.parse("\"\",\" a \"\n"), Ok([["", " a "].to_list()].to_list()))
+  assert_eq(csv.parse("a,,\n,,c\n"), Ok([["a", "", ""], ["", "", "c"]]))
+  assert_eq(csv.parse("a\n\nb\n"), Ok([["a"], [""], ["b"]]))
+  assert_eq(csv.parse("\"\",\" a \"\n"), Ok([["", " a "]]))
   // A line's number counts the line ends inside quotes.
   assert_eq(why(csv.parse("a,b\n\"x\ny\",2\n3\n")), "line 4: the row's fields are 1, and the first row's are 2")
   assert_eq(why(csv.parse("a\n\"x")), "line 2, field 1: a quote is opened and not closed")
@@ -110,11 +109,11 @@ test "a row is read one way" {
 }
 
 test "a byte order mark is not part of the first name" {
-  assert_eq(csv.parse("\u{FEFF}name,seats\nAda,1\n"), Ok([["name", "seats"].to_list(), ["Ada", "1"].to_list()].to_list()))
-  let customers: Result[List[Customer], csv.Error] = csv.read("\u{FEFF}name,seats,note\nAda,1,\n")
+  assert_eq(csv.parse("\u{FEFF}name,seats\nAda,1\n"), Ok([["name", "seats"], ["Ada", "1"]]))
+  let customers: Result[Array[Customer], csv.Error] = csv.read("\u{FEFF}name,seats,note\nAda,1,\n")
   assert_eq(customers.is_ok(), true)
   // Only at the start, and only whole.
-  assert_eq(csv.parse("a\n\u{FEFF}b\n"), Ok([["a"].to_list(), ["\u{FEFF}b"].to_list()].to_list()))
+  assert_eq(csv.parse("a\n\u{FEFF}b\n"), Ok([["a"], ["\u{FEFF}b"]]))
   assert_eq(csv.reader().finish_with(Bytes.new().push(239).push(187)).is_err(), true)
 }
 
@@ -139,11 +138,11 @@ fn customers_file(name: String, n: Int, wrong: Int) -> Result[String, String] wi
     if i >= n {
       None
     } else if i < 0 {
-      Some((csv.record(["name", "seats", "note"].to_list()).to_bytes(), 0))
+      Some((csv.record(["name", "seats", "note"]).to_bytes(), 0))
     } else {
       // (Some names are of two lines, so a row's line is not its number.)
       let name = if i % 1000 == 0 { "two\nlines" } else { "customer ${i}" }
-      Some((csv.record([name, if i == wrong { "many" } else { "${i % 7}" }, ""].to_list()).to_bytes(), i + 1))
+      Some((csv.record([name, if i == wrong { "many" } else { "${i % 7}" }, ""]).to_bytes(), i + 1))
     }
   })?
   Ok(path)
@@ -158,7 +157,7 @@ fn files() -> Result[(), String] with Fs, Env, Stdio {
   let seats = csv.fold_file(path, 0, fn(sum: Int, c: Customer) -> Step[Int] { Continue(sum + c.seats) })
   print("seats: ${why(seats)} ${seats.unwrap_or(-1)}")
   // As texts, the first row is a row too.
-  let rows = csv.fold_file_rows(path, 0, fn(n: Int, row: List[String]) -> Step[Int] { Continue(n + 1) })
+  let rows = csv.fold_file_rows(path, 0, fn(n: Int, row: Array[String]) -> Step[Int] { Continue(n + 1) })
   print("rows: ${rows.unwrap_or(-1)}")
   // `Stop` ends the fold there: the rest of the file is not read.
   let third = csv.fold_file(path, "", fn(last: String, c: Customer) -> Step[String] {
@@ -170,7 +169,7 @@ fn files() -> Result[(), String] with Fs, Env, Stdio {
   let bad = customers_file("wrong", 3000, 2500)?
   let wrong = csv.fold_file(bad, 0, fn(n: Int, c: Customer) -> Step[Int] { Continue(n + 1) })
   print("not the type: ${why(wrong)}")
-  let missing = csv.fold_file_rows(path + ".none", 0, fn(n: Int, row: List[String]) -> Step[Int] { Continue(n + 1) })
+  let missing = csv.fold_file_rows(path + ".none", 0, fn(n: Int, row: Array[String]) -> Step[Int] { Continue(n + 1) })
   print("no file: ${match missing {
     Ok(_) => "read"
     Err(e) => "line ${e.line}"
@@ -182,25 +181,25 @@ fn files() -> Result[(), String] with Fs, Env, Stdio {
 }
 
 test "a row's line counts the lines inside quotes" {
-  let wrong: Result[List[Customer], csv.Error] = csv.read("name,seats,note\n\"two\nlines\",1,\nAda,many,\n")
+  let wrong: Result[Array[Customer], csv.Error] = csv.read("name,seats,note\n\"two\nlines\",1,\nAda,many,\n")
   assert_eq(why(wrong), "line 4, field 2: seats: expected an Int, found a String")
 }
 
 test "another separator" {
-  assert_eq(csv.reader().separator(";").finish_with("a;b,c\n\"x;y\";2\n".to_bytes()), Ok([["a", "b,c"].to_list(), ["x;y", "2"].to_list()].to_list()))
-  assert_eq(csv.reader().separator("\t").finish_with("a\tb\n".to_bytes()), Ok([["a", "b"].to_list()].to_list()))
+  assert_eq(csv.reader().separator(";").finish_with("a;b,c\n\"x;y\";2\n".to_bytes()), Ok([["a", "b,c"], ["x;y", "2"]]))
+  assert_eq(csv.reader().separator("\t").finish_with("a\tb\n".to_bytes()), Ok([["a", "b"]]))
 }
 
 test "text is not written as a formula" {
-  assert_eq(csv.record(["=1+1", "+1", "-1", "@x", "\tx", "plain", "a=b"].to_list()), "'=1+1,'+1,'-1,'@x,'\tx,plain,a=b\r\n")
-  assert_eq(csv.record_as_is(["=1+1", "-1"].to_list()), "=1+1,-1\r\n")
+  assert_eq(csv.record(["=1+1", "+1", "-1", "@x", "\tx", "plain", "a=b"]), "'=1+1,'+1,'-1,'@x,'\tx,plain,a=b\r\n")
+  assert_eq(csv.record_as_is(["=1+1", "-1"]), "=1+1,-1\r\n")
   // A number is a number: the type says so.
-  let rows = [Customer { name: "=cmd|' /C calc'!A0", seats: -5, note: Some("-5") }].to_list()
+  let rows = [Customer { name: "=cmd|' /C calc'!A0", seats: -5, note: Some("-5") }]
   assert_eq(csv.write(rows), Ok("name,seats,note\r\n'=cmd|' /C calc'!A0,-5,'-5\r\n"))
   // Quotes where a field needs them, and what is written is read back.
-  assert_eq(csv.record(["a,b", "say \"hi\"", "two\nlines", " space ", ""].to_list()), "\"a,b\",\"say \"\"hi\"\"\",\"two\nlines\",\" space \",\r\n")
-  let back: Result[List[Customer], csv.Error] = csv.read(csv.write([Customer { name: "a,\"b\"\r\nc", seats: 0, note: None }].to_list()).unwrap_or(""))
-  assert_eq(back, Ok([Customer { name: "a,\"b\"\r\nc", seats: 0, note: None }].to_list()))
-  let none: List[Customer] = Nil
+  assert_eq(csv.record(["a,b", "say \"hi\"", "two\nlines", " space ", ""]), "\"a,b\",\"say \"\"hi\"\"\",\"two\nlines\",\" space \",\r\n")
+  let back: Result[Array[Customer], csv.Error] = csv.read(csv.write([Customer { name: "a,\"b\"\r\nc", seats: 0, note: None }]).unwrap_or(""))
+  assert_eq(back, Ok([Customer { name: "a,\"b\"\r\nc", seats: 0, note: None }]))
+  let none: Array[Customer] = []
   assert_eq(csv.write(none), Ok(""))
 }

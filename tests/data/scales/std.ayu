@@ -154,11 +154,11 @@ struct CsvRow derives FromJson, ToJson {
 
 test "csv: n rows read, read as a type, and written" {
   assert_scales(GrowsLinear, from: 500, make: csv_rows, run: csv.parse)
-  assert_scales(GrowsLinear, from: 500, make: csv_rows, run: fn(text: String) -> Result[List[CsvRow], csv.Error] { csv.read(text) })
-  assert_scales(GrowsLinear, from: 500, make: fn(n: Int) -> List[CsvRow] {
-    let read: Result[List[CsvRow], csv.Error] = csv.read(csv_rows(n))
-    read.unwrap_or(Nil)
-  }, run: fn(rows: List[CsvRow]) -> Result[String, csv.Error] { csv.write(rows) })
+  assert_scales(GrowsLinear, from: 500, make: csv_rows, run: fn(text: String) -> Result[Array[CsvRow], csv.Error] { csv.read(text) })
+  assert_scales(GrowsLinear, from: 500, make: fn(n: Int) -> Array[CsvRow] {
+    let read: Result[Array[CsvRow], csv.Error] = csv.read(csv_rows(n))
+    read.unwrap_or([])
+  }, run: fn(rows: Array[CsvRow]) -> Result[String, csv.Error] { csv.write(rows) })
   // One field of n bytes, and one row of n fields.
   assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { "\"" + letters(n, 97) + "\"\n" }, run: csv.parse)
   assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { letters(n, 44) + "\n" }, run: csv.parse)

@@ -374,6 +374,7 @@ const STD: &[(&str, &[(&str, &str)])] = &[
     ),
     ("std/csv", &[("csv.ayu", include_str!("std/csv.ayu"))]),
     ("std/db", &[("db.ayu", include_str!("std/db.ayu"))]),
+    ("std/gzip", &[("gzip.ayu", include_str!("std/gzip.ayu"))]),
     ("std/hash", &[("hash.ayu", include_str!("std/hash.ayu"))]),
     ("std/html", &[("html.ayu", include_str!("std/html.ayu"))]),
     ("std/http", &[("http.ayu", include_str!("std/http.ayu"))]),

@@ -1,0 +1,143 @@
+// std/gzip: reading what gzip wrote.
+//
+//   ayu run examples/gzip.ayu
+//   ayu test examples/gzip.ayu
+//
+// The gzip here was written by zlib (its bytes are in base64), so what is
+// read is what another program wrote.
+
+import "std/base64"
+import "std/gzip"
+import "std/hash"
+
+fn bytes(text: String) -> Bytes = base64.decode(text).unwrap_or(Bytes.new())
+
+fn text(read: Result[Bytes, gzip.Error]) -> String = match read {
+  Ok(data) => data.decode_utf8().unwrap_or("not UTF-8")
+  Err(why) => "${why}"
+}
+
+// "hello, gzip" and a new line.
+fn hello() -> Bytes = bytes("H4sIAAAAAAAAE8tIzcnJ11FIr8os4AIAhh+CpAwAAAA=")
+
+// 100,000 zero bytes, in 132 bytes of gzip.
+fn zeros() -> Bytes = bytes("H4sIAAAAAAACE+3BMQEAAADCoPVPbQ0PoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIBXA32VEdSghgEA")
+
+// An upload that says it is gzip: what it holds, if that is at most `most`
+// bytes of text.
+fn upload(body: Bytes, most: Int) -> Result[String, String] = match gzip.decompress(body, limit: most) {
+  Ok(data) => match data.decode_utf8() {
+    Some(text) => Ok(text)
+    None => Err("the upload is not text")
+  }
+  Err(why) => Err("the upload is refused: ${why}")
+}
+
+pub fn main() with Stdio {
+  print(text(gzip.decompress(hello(), limit: 1024)).trim())
+  // A hundred thousand bytes from a hundred and thirty: the limit is what
+  // keeps a small upload small.
+  print("${upload(zeros(), 65536)}")
+  print("${upload(hello().subbytes(0, 20), 65536)}")
+}
+
+test "what zlib wrote is read" {
+  assert_eq(text(gzip.decompress(hello(), limit: 1024)), "hello, gzip\n")
+  // Nothing, as gzip.
+  assert_eq(gzip.decompress(bytes("H4sIAAAAAAAAEwMAAAAAAAAAAAA="), limit: 0), Ok(Bytes.new()))
+  // A block of bytes as they are, which is how what does not compress is
+  // written.
+  assert_eq(text(gzip.decompress(bytes("H4sIAAAAAAAEEwEXAOj/cGxhaW4gYnl0ZXMgYXMgdGhleSBhcmWiajyfFwAAAA=="), limit: 1024)), "plain bytes as they are")
+  // Runs: a copy that runs into what it writes.
+  assert_eq(gzip.decompress(zeros(), limit: 100000), Ok(Bytes.filled(100000, 0)))
+}
+
+// Text in many blocks, each with codes of its own.
+test "blocks with their own codes" {
+  let read = gzip.decompress(bytes("H4sIAAAAAAACE0RPSwrDIBDde4qH6yxMyCq3GYjWIamCiYHSy5eZQbp7vu8YkGs9kPjKmIB1MXi3HpHovCKOyqKcXCIaP7HJS0gCfboiSanXF3pHv8EpPYPKbkHtE244eqEXa4GDM3lI/xKR7zxm1wVk1349735TSZPBRmQtoCYzjZoZBIcAGjY5I9g3JaFmAcL/2KaSHAZCGHbvK3jAHADxIaQp4lT+f6uwnUxQe5mNxHbsjJBRR4kgKKloQifqqWxFwZYCvVGgbmukTj4cHurwksENplZ3OQGPGicWKN1fQzKvZFCZQC//FCSrF1o4z++Xbgi7ZVuseHChMEY635BA/lZdLk4zuc0Zsy+Y2KparQ9xzj8HSr0oYGKsYXuYd4cRaZ7g6G5aw8FUwHoONrkTvhxnetmMNgTPJ2QP26N2IHs0fMAU+l/WwD7rB3p8tEW8Utj8x+/P/WWripEYBmHYnlfwgAzQy4ey9Lp1YuD3PVmysXMdAjnAjpElJaQKTnP7D+U8zSEpqqiPsBeeanRSPN54dogTGJT0bOR8oCbCgCdYOptWdi4KXGawJo5gekq9UNkCrX1e7vf9uJ4z1eN3qUzRdxLKe03vuEjmKNrcCzs5dtXNMAPe1tU1Lteqjiz4NYPmbPdI0JuxVYu9rSx3ts2eZEWAPpXu6c8WnenJ9XLnEjT2fbBLHQvGXq/YG7qe8EBwuS/KtyfL3pEfOYC2E/5tH+DBKnELCSPYyMQPZ6cDBJQ3nhAjr3L9yixjJYZhEIbufI3TP2Lp2v/feiCE5MtdOrRxHcDSUz6WPLhBOeN3Qva8x6tIqs8xQ9Z3r6dKWG/bTAwSWOhjLOkL38+uRNXL5nmqzGQcReu9mjZUR7X5GIiAVJ2OCOp7Ydk35VlXL0ysgCf0U1knvMTV9VkmbyvB1MQVElJviTcRNW0wSTFe4Ampbf6cBIyIobMrFv6+o4OljcZ25fJr9psOgSPAWXThnUo5rFtB5qpVdSfDdM5LvaCEy2WHrKHRDRCPp+0fkaHDFcQJAAA="), limit: 4096)
+  match read {
+    Ok(data) => {
+      assert_eq(data.len(), 2500)
+      assert_eq(hash.hex(hash.sha256(data)), "b58e6666028df74f75accb282449773278771e44b6985caa9c283c33467f0bac")
+    }
+    Err(why) => assert_eq("${why}", "")
+  }
+}
+
+// A header may have a name, a comment, a field of its writer's and a checksum
+// of itself before the data.
+test "a header with everything it may have" {
+  let all = bytes("H4sIHgECAwQA/wMACQkJYS50eHQAYSBjb21tZW50AE8Wy0vMTU0BAIfM4HEFAAAA")
+  assert_eq(text(gzip.decompress(all, limit: 16)), "named")
+  // The header's checksum is checked: here the name is changed.
+  assert_eq(gzip.decompress(all.set(15, 98), limit: 16), Err(gzip.Checksum))
+}
+
+// What other readers got wrong.
+
+// A reader that stops after the first member gives "one, " as if it were
+// all of the file.
+test "members one after another are all read" {
+  let one = bytes("H4sIAAAAAAAAE8vPS9VRAAAc1fpKBQAAAA==")
+  let two = bytes("H4sIAAAAAAAAEyspzwcAZorKEQMAAAA=")
+  assert_eq(text(gzip.decompress(one.concat(two), limit: 16)), "one, two")
+  // The limit is of all of them together.
+  assert_eq(gzip.decompress(one.concat(two), limit: 7), Err(gzip.TooLarge(7)))
+  // What follows a member is a member, or it is an error: not ignored.
+  assert_eq(gzip.decompress(one.concat("more".to_bytes()), limit: 16), Err(gzip.Damaged("what follows a member is not gzip")))
+  assert_eq(gzip.decompress(one.push(0), limit: 16), Err(gzip.Damaged("what follows a member is not gzip")))
+}
+
+// A few bytes that stand for very many.
+test "no more than the limit is taken" {
+  assert_eq(gzip.decompress(zeros(), limit: 99999), Err(gzip.TooLarge(99999)))
+  assert_eq(gzip.decompress(zeros(), limit: 0), Err(gzip.TooLarge(0)))
+  assert_eq(gzip.decompress(hello(), limit: 11), Err(gzip.TooLarge(11)))
+  assert_eq(gzip.decompress(hello(), limit: 12).is_ok(), true)
+  assert_eq(upload(zeros(), 65536), Err("the upload is refused: the gzip stands for more than 65536 bytes"))
+}
+
+// A file that was cut short is never data, wherever it was cut: every
+// length of it but the whole is an error.
+test "a file cut short is an error at every length" {
+  for whole in [hello(), zeros()] {
+    var n = 0
+    while n < whole.len() {
+      assert_eq(gzip.decompress(whole.subbytes(0, n), limit: 100000).is_err(), true)
+      n = n + 1
+    }
+  }
+  assert_eq(gzip.decompress(Bytes.new(), limit: 16), Err(gzip.Truncated))
+  assert_eq(gzip.decompress(hello().subbytes(0, 20), limit: 16), Err(gzip.Truncated))
+}
+
+// Any byte changed: an error, or (a byte of the header that says nothing of
+// the data, such as the time) the same data. Never other data, and never a
+// program that stops.
+test "a changed byte is an error, or changes nothing" {
+  let whole = hello()
+  let want = "hello, gzip\n".to_bytes()
+  var at = 0
+  while at < whole.len() {
+    for flip in [1, 16, 128, 255] {
+      match gzip.decompress(whole.set(at, whole.at(at).bit_xor(flip)), limit: 1024) {
+        Ok(data) => assert_eq(data, want)
+        Err(_) => {}
+      }
+    }
+    at = at + 1
+  }
+  // The checksum, and the length after it.
+  assert_eq(gzip.decompress(whole.set(whole.len() - 8, 0), limit: 1024), Err(gzip.Checksum))
+  assert_eq(gzip.decompress(whole.set(whole.len() - 4, 13), limit: 1024), Err(gzip.Checksum))
+}
+
+test "what is not gzip" {
+  assert_eq(gzip.decompress("hello".to_bytes(), limit: 16), Err(gzip.NotGzip))
+  assert_eq(gzip.decompress("PK".to_bytes(), limit: 16), Err(gzip.NotGzip))
+  assert_eq("${gzip.NotGzip}", "not gzip: it does not start with gzip's two bytes")
+  // An error says what is wrong, and never has the data in it.
+  assert_eq("${gzip.Damaged("a reserved flag is set")}", "damaged gzip: a reserved flag is set")
+  assert_eq(gzip.decompress(hello().set(3, 32), limit: 16), Err(gzip.Damaged("a reserved flag is set")))
+  assert_eq(gzip.decompress(hello().set(2, 9), limit: 16), Err(gzip.Damaged("the compression method is not DEFLATE")))
+}

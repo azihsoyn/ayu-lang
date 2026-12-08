@@ -11645,6 +11645,47 @@ fn linear_values_are_used_exactly_once() {
     );
 }
 
+/// A generic function of the program goes through the linear check with
+/// the linear type in place: a linear type's own generic method may end it,
+/// a generic function that passes it on is fine, and one that copies or
+/// drops it is refused inside the instance. The prelude's generic functions
+/// stay refused at the call.
+#[test]
+fn linear_values_go_through_checked_generic_functions() {
+    let head = "linear struct Body { n: Int }\nimpl Body {\n  pub fn fold[S](self, init: S, f: fn(S, Int) -> S) -> S = f(init, self.n)\n}\n";
+    let src = format!(
+        "{head}fn keep[T](x: T) -> T = x\npub fn main() -> Int {{\n  let b = keep(Body {{ n: 41 }})\n  b.fold(1, fn(s: Int, n: Int) -> Int {{ s + n }})\n}}\n"
+    );
+    assert_eq!(call(&src, "main", &[]), Some(42));
+    for (item, main, error) in [
+        (
+            "fn dup[T](x: T) -> (T, T) = (x, x)",
+            "let (a, b) = dup(Body { n: 1 })\na.fold(0, fn(s: Int, n: Int) -> Int { s + n }) + b.fold(0, fn(s: Int, n: Int) -> Int { s + n })",
+            "in `dup[Body]`: `x` is used again",
+        ),
+        (
+            "fn drop_it[T](x: T) -> Int = 0",
+            "drop_it(Body { n: 1 })",
+            "in `drop_it[Body]`: `x` (a linear `Body`) is not used when the function ends",
+        ),
+        (
+            "fn twice[T](x: T, f: fn(T) -> Int) -> Int = f(x) + f(x)",
+            "twice(Body { n: 1 }, fn(b: Body) -> Int { b.fold(0, fn(s: Int, n: Int) -> Int { s + n }) })",
+            "in `twice[Body]`: `x` is used again",
+        ),
+        (
+            "fn none() -> Int = 0",
+            "let o = Some(Body { n: 1 })\nif o.is_some() { 1 } else { 0 }",
+            "a linear value cannot go through 'is_some'",
+        ),
+    ] {
+        let e = compile_err(&format!(
+            "{head}{item}\npub fn main() -> Int {{\n{main}\n}}\n"
+        ));
+        assert!(e.contains(error), "{item}: {e}");
+    }
+}
+
 /// `Secret[T]` has no `Show` and no `Json`: showing one is a type error,
 /// and `expose()` takes the value out.
 #[test]

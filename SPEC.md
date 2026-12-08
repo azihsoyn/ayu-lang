@@ -1017,10 +1017,16 @@ fn transfer(tx: Tx) -> Int {
   passing it on: they are where it is committed or closed.
 - A variable from outside a loop cannot be used inside it, and a closure cannot capture
   one. A linear value cannot be dropped by a statement, by `let _ =` or by `_` in a
-  pattern, and cannot go through a generic function such as `is_some` or `map`, which
-  could copy or drop it.
+  pattern, and cannot go through a generic prelude function such as `is_some` or `map`,
+  which could copy or drop it.
+- A generic function of the program or the standard library is checked once for each
+  set of type arguments it is used with, with the linear type in place: `fn keep[T](x:
+  T) -> T = x` takes a linear value, `fn dup[T](x: T) -> (T, T) = (x, x)` is refused
+  for one ("in `dup[Tx]`: `x` is used again"), and a linear type's own generic method
+  (`fn fold[S](self, init: S, ...)`) ends it like any other of its methods.
 - The check runs after the type checker, on each function. *(later)* Linear values in
-  generic code (a bound that says a type parameter is used once), a function that only
+  generic code declared once for every type (a bound that says a type parameter is
+  used once, so the prelude's generic functions could take them), a function that only
   borrows one, and the standard library's resources (files, connections) as linear
   types.
 

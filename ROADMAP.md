@@ -75,7 +75,7 @@ language. Every missing piece is a reason to go back to Go.
 | Shift_JIS (`std/sjis`, §13.6): Windows' code page 932 as the Encoding Standard has it, a character it does not have an error unless the program says what to write | done |
 | Regular expressions: two DFAs find where a match is (§13.6) | done |
 | Regular expressions: the bytes every match starts with looked for first (§13.6) | done |
-| Regular expressions: DFAs with assertions | todo |
+| Regular expressions: DFAs with assertions (§13.6) | done |
 | Regular expressions that take time in proportion to the text, whatever the pattern (as Go's and Rust's do): one that a user's input can make take minutes is not offered | todo |
 | Bitwise operations on `Int`, as methods (`a.bit_and(b)`, `x.shift_left(n)`) rather than operators | done |
 | Database migrations | todo, as a tool under [x/](x) and not a standard package: there are many ways to migrate (files of SQL run in order, a schema compared with the database, at start or as a step of its own), and the standard library does not choose one |

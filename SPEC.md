@@ -5658,6 +5658,53 @@ env: [{ name: AYU_ADMIN_PORT, value: "9000" }]
   the listener alone): calling it would run Ayu code outside the recording, which a
   replay could not repeat. `ayu replay` serves no probes.
 
+**Swapping the program of a running server** *(planned)*. A fix reaches a running
+server without restarting its process: the listeners stay open, no connection is
+dropped, and nothing starts cold. The host keeps running and puts a new version of the
+program in place of the old, as a plugin's slot does for one value (§10.7), but for the
+whole program.
+
+- **The unit is the whole program**, not a function. The new version is a payload like
+  the one in an executable: the module compiled for the running runner, with its `ayu:`
+  sections. `ayu build app.ayu --swap -o app.swap` makes it; the runner must be the
+  same (version, Wasmtime, target), or the swap is refused and a restart is what is
+  needed: the host itself is never swapped.
+- **What carries over: nothing in memory.** Ayu has no global state, so what a server
+  keeps between requests is outside it (a database, a cache server) or in a value its
+  `main` made, which the new version makes again. The new version runs its own `main`;
+  when it listens on an address the old version listens on, the host hands it that
+  listener rather than binding again. Its readiness check must pass before it is given
+  a request.
+- **The switch is per request.** A request or connection accepted after the switch goes
+  to the new version; those in flight finish on the old, as in a drain. A long
+  connection (a WebSocket, a stream) stays with the version that accepted it until it
+  ends or `AYU_GRACE_MS` passes, when its task is cancelled (§8.2). Then the old
+  version's instances and memory are dropped.
+- **Known before it runs.** Building the payload with `--from <revision>` (the source of
+  the running version) writes a report into it, and the host shows it before switching:
+  the functions `ayu diff` finds different, with an input that shows each (§7.1); the
+  capabilities, `[net]` and `[fs]` that changed. A swap whose capabilities or lists grow
+  is refused unless it was built with `--allow-more`, which the report then says: a
+  fix should not be able to start talking to a new host unnoticed.
+- **A canary, and the way back.** `AYU_SWAP_CANARY` (a share, such as `0.1`) gives the
+  new version that share of new requests first. It takes all of them after
+  `AYU_SWAP_PROMOTE` (a duration) with no trap and no more server errors than the old
+  version had; a trap, or more errors, sends every request back to the old one, which
+  stays loaded until the new one takes all. Each span and log line carries the version
+  (`service.version`), so a trace says which version served it.
+- **How it is asked for.** `SIGUSR2` makes the host read the payload at
+  `AYU_SWAP_FILE`, check its hash and its fit, show the report and switch, writing each
+  step to stderr; a payload that does not fit changes nothing. The admin port answers
+  `/version` with the version serving and the swaps so far. No endpoint loads a
+  payload: whoever can send the signal and write the file can already run the server.
+- **A restart runs the executable's own program**, not the last swap. A swap is a fix
+  until the next release: in Kubernetes the image is still the source of truth, and a
+  rolling update remains the way to release. Swapping is for one server, for long
+  connections, and for a fix that cannot wait for a rollout.
+- Not decided: signing a payload (as a plugin's, §10.7, phase 2); swapping a program
+  whose state lives in its own tasks (a server that keeps sessions in memory), which
+  would need a value handed from the old version to the new one, typed on both sides.
+
 ### 12.10 `ayu mcp`: the toolchain for AI agents
 
 `ayu mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server: an agent
@@ -9273,6 +9320,12 @@ an experimental flag first (§13.9), which is designed but not built either.
     loaded, with plugins.
 
 **Decided against, and why**
+
+- Patching single functions of a running program (Erlang's hot code loading): a patch
+  of one function cannot be checked against the rest of the program it lands in, so what
+  `--verify`, `ayu diff` and a recording know of the program would no longer hold for
+  what runs. The whole program is swapped instead, checked as a whole before it takes a
+  request (§12.9, "Swapping the program of a running server").
 
 - A program that knows whether it is a debug or a release run (`is_debug()`,
   conditional compilation, `cfg!(debug_assertions)`): a program that computes something

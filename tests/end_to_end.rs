@@ -17756,3 +17756,105 @@ pub fn past(n: Int) -> Int {
     assert_eq!(calls_in_loops(&wasm, "past", "ayu.array_own"), 0);
     assert!(calls_in_loops(&wasm, "main", "ayu.array_own") > 0);
 }
+
+/// A loop that sets elements of an array and does not push to it keeps the
+/// array's length in a local, read once where the loop begins (SPEC §9):
+/// the bounds checks of its `at` and `set` see the length they would read
+/// from the array, with an array something else holds, loops in loops, an
+/// array that grows or shrinks between two loops, and more arrays than have
+/// a local.
+#[test]
+fn a_loop_that_sets_reads_the_length_once() {
+    let src = r#"
+// The last index is in range and the next is not, whatever the length.
+pub fn edge(n: Int, at: Int) -> Int {
+  var xs = Array.filled(n, 1)
+  var sum = 0
+  for round in 0..3 {
+    for i in 0..n {
+      xs = xs.set(i, xs.at(i) + round)
+    }
+    xs = xs.set(at, 50)
+    sum = sum + xs.at(at) + xs.len()
+  }
+  sum
+}
+
+pub fn read_past(n: Int) -> Int {
+  var xs = Array.filled(n, 1)
+  var sum = 0
+  for i in 0..n {
+    xs = xs.set(i, i)
+    sum = sum + xs.at(i + 1)
+  }
+  sum
+}
+
+pub fn main() with Stdio {
+  // The length changes between two loops, and inside an outer one.
+  var xs = [1, 2, 3]
+  for i in 0..xs.len() {
+    xs = xs.set(i, xs.at(i) * 2)
+  }
+  xs = xs.push(7).push(8)
+  for i in 0..xs.len() {
+    xs = xs.set(i, xs.at(i) + xs.len())
+  }
+  xs = xs.pop()
+  for i in 0..xs.len() {
+    xs = xs.set(i, xs.at(i) + xs.len())
+  }
+  print("${xs}")
+  var grown = [0]
+  for round in 0..4 {
+    for i in 0..grown.len() {
+      grown = grown.set(i, grown.at(i) + round)
+    }
+    grown = grown.push(grown.len())
+  }
+  print("${grown}")
+  // An array something else holds, copied where the loop begins.
+  var ys = [4, 5, 6]
+  let before = ys
+  for i in 0..3 {
+    ys = ys.set(2 - i, ys.at(i) + ys.len())
+  }
+  print("${before} ${ys}")
+  // More arrays in one loop than have a local each, one of them pushed to.
+  var a = [1, 1]
+  var b = [2, 2]
+  var c = [3, 3]
+  var d = [4, 4]
+  var e = [5, 5]
+  var f: Array[Int] = []
+  for i in 0..2 {
+    a = a.set(i, a.len() + i)
+    b = b.set(i, b.at(i) + a.at(i))
+    c = c.set(i, c.at(i) + b.at(i))
+    d = d.set(i, d.at(i) + c.at(i))
+    e = e.set(i, e.at(i) + d.at(i))
+    f = f.push(e.at(i) + f.len())
+  }
+  print("${a} ${b} ${c} ${d} ${e} ${f}")
+}
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "[11, 13, 15, 16]",
+            "[6, 7, 7, 6, 4]",
+            "[4, 5, 6] [10, 8, 7]",
+            "[2, 3] [4, 5] [7, 8] [11, 12] [16, 17] [16, 18]",
+        ]
+    );
+    assert_eq!(call(src, "edge", &[5, 4]), Some(165));
+    assert_eq!(call(src, "edge", &[1, 0]), Some(153));
+    for (name, args) in [
+        ("edge", &[5, 5][..]),
+        ("edge", &[0, 0]),
+        ("read_past", &[3]),
+    ] {
+        let err = run_err(src, name, args);
+        assert!(err.contains("0 <= index < len()"), "{name}: {err}");
+    }
+}

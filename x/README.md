@@ -13,6 +13,7 @@ Tools that are built on Ayu and are not part of it, in the way of Go's `golang.o
 | --- | --- |
 | [openapi](openapi) | An OpenAPI 3.1 document from the list of `ayu endpoints` |
 | [map](map) | A map of services, as a Mermaid flowchart, from the `[net]` of each one's `ayu.toml` |
+| [ulid](ulid) | ULIDs: a package to make, read and order them, and a tool that does it from the command line |
 
 ## openapi
 
@@ -81,3 +82,26 @@ flowchart LR
 The arrows are what a service may do, not what it did. Which service a peer is, is read
 from names and ports alone, so a peer reached through a load balancer or by another name
 is drawn outside.
+
+## ulid
+
+```sh
+ayu run x/ulid/main.ayu -- -n 3                        # three new ULIDs, each after the one before
+ayu run x/ulid/main.ayu -- 01ARZ3NDEKTSV4RRFFQ69G5FAV  # its time, and the UUID of its bits
+```
+
+The package is [ulid/ulid.ayu](ulid/ulid.ayu), imported as
+`"github.com/azihsoyn/ayu-lang/x/ulid/ulid"`. ULIDs are not an RFC, so they are not a
+standard package: `std/uuid`'s `uuid.v7()` is the RFC's way to an ID that sorts by time.
+
+| | |
+| --- | --- |
+| `ulid.new()` | a ULID of now, `with Random, Clock`: every one a process makes is after the ones before, from any task (the rest of the millisecond is in the first 20 of the 80 random bits, from `Time.now_unique()`, as `uuid.v7()` does) |
+| `ulid.parse(text)` | 26 characters of Crockford's base32 in either case, the first `0` to `7`; `I`, `L`, `O` and `U` are errors, not read as digits, so one ULID has one text |
+| `"${id}"`, `id.time()`, `id.to_bytes()` | in capitals; its milliseconds as a `Time`; its 16 bytes |
+| `id.to_uuid()`, `ulid.from_uuid(u)` | the same 128 bits as a `uuid.Uuid`, for a `uuid` column of Postgres, which orders them the same |
+| `==`, `<`, JSON | by the bits, which is the order of the text and the times; read and written as text |
+
+Every text of 302 values (random ones, all zeros, all ones) is what a reference
+encoder in JavaScript writes, and reads back to the same bits.
+

@@ -66,6 +66,7 @@ language. Every missing piece is a reason to go back to Go.
 | base64 (`std/base64`) and hex (`hash.hex`, `hash.from_hex`) (§13.6) | done (#278, #282) |
 | UUID (`std/uuid`, §13.6): read, written, ordered, in JSON and `std/db` | done |
 | UUID v4 and v7 made (`uuid.v4()`, `uuid.v7()`) | done |
+| ULID, a package under [x/](x) (`x/ulid`): made in order within a process, read one way, the same bits as a UUID | done |
 | IP addresses and ranges (`std/ip`, §13.6) | done |
 | A request's peer and client address (`req.peer`, `req.client_ip(proxies: set)`, §13.6) | done |
 | gzip (`std/gzip`, §13.6): `gzip.compress(data)` and `gzip.decompress(data, limit: n)`, in Ayu | done |

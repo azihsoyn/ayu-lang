@@ -8837,10 +8837,6 @@ pub fn main() with Stdio {
             "newtype Ids[T] = Array[T]\npub fn f(a: Ids[Int]) -> Ids[String] = a\n",
             "expected Ids[String], found Ids[Int]",
         ),
-        (
-            "newtype J = Int derives Json\n",
-            "a newtype cannot derive Json yet",
-        ),
     ] {
         let e = compile_err(src);
         assert!(e.contains(error), "{src}: {e}");

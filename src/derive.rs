@@ -496,12 +496,17 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
         json_rule(&e.attrs)?,
     )?;
     json_of_type(&e.attrs, false)?;
+    let newtype = e
+        .attrs
+        .iter()
+        .any(|a| a.name == crate::parser::NEWTYPE_ATTR);
     expand(
         &e.name,
         &e.generics,
         &e.derives,
         packages,
         |name, ty| match name {
+            "Json" if newtype => newtype_json(&e.variants[0].name, ty),
             "Json" => enum_json(e, &names, ty),
             "Eq" => {
                 let mut arms = String::new();
@@ -586,6 +591,13 @@ pub fn for_enum(e: &EnumDecl, packages: &Packages) -> Result<Vec<Item>, CompileE
 /// constructor's name. Any other is an object with the name in `"type"` and
 /// what the constructor holds in `"value"`: the value itself if it holds
 /// one, an object if its values are named, and an array otherwise.
+/// A newtype's JSON is the JSON of the value it wraps, and so is its shape.
+fn newtype_json(name: &str, ty: &str) -> String {
+    format!(
+        "fn to_json(self) -> json.Value = self.0.to_json()\n  fn from_json(v: json.Value) -> Result[{ty}, json.Error] = Ok({name}(json.from(v)?))\n  fn shape(of: Option[{ty}]) -> json.Shape = json.field_shape(fn(x: {ty}) {{ x.0 }})"
+    )
+}
+
 fn enum_json(e: &EnumDecl, names: &[String], ty: &str) -> String {
     let plain = e.variants.iter().all(|v| v.fields.is_empty());
     let mut write = String::new();

@@ -7,6 +7,7 @@ import "std/base64"
 import "std/db"
 import "std/csv"
 import "std/gzip"
+import "std/regex"
 import "std/hash"
 import "std/url"
 import "std/json"
@@ -281,4 +282,29 @@ test "csv: n rows read, read as a type, and written" {
   // One field of n bytes, and one row of n fields.
   assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { "\"" + letters(n, 97) + "\"\n" }, run: csv.parse)
   assert_scales(GrowsLinear, from: 2000, make: fn(n: Int) -> String { letters(n, 44) + "\n" }, run: csv.parse)
+}
+
+fn pattern(p: String) -> regex.Regex = match regex.compile(p) {
+  Ok(r) => r
+  Err(_) => pattern("")
+}
+
+fn a_then_bang(n: Int) -> String {
+  var s = ""
+  for _ in 0..n {
+    s = s + "a"
+  }
+  s + "!"
+}
+
+// What takes 2^n steps in an engine that goes back (ReDoS): here n.
+test "regex: (a+)+$ against n a's and a !" {
+  let evil = pattern("(a+)+$")
+  assert(!evil.is_match(a_then_bang(10)))
+  assert_scales(GrowsLinear, from: 2000, make: a_then_bang, run: fn(s: String) -> Bool { evil.is_match(s) })
+}
+
+test "regex: the words of n lines" {
+  let word = pattern("\\b(\\w+)@(\\w+)\\b")
+  assert_scales(GrowsLinear, from: 200, make: fn(n: Int) -> String { lines(n, fn(i: Int) -> String { "fish${i}@river and more" }) }, run: fn(s: String) -> Bool { word.find_all(s).len() > 0 })
 }

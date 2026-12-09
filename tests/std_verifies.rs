@@ -36,3 +36,12 @@ fn csv_refutes_nothing() {
     }
     assert_eq!(refuted("csv"), Vec::<String>::new());
 }
+
+#[test]
+fn db_refutes_nothing() {
+    if !has_z3() {
+        eprintln!("z3 is not installed; skipping");
+        return;
+    }
+    assert_eq!(refuted("db"), Vec::<String>::new());
+}

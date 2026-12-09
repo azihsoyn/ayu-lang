@@ -370,10 +370,18 @@ fn hex(b: Bytes) -> String {
   let digits = "0123456789abcdef".to_bytes()
   var out = Bytes.new()
   for c in b {
-    out = out.push(digits.get(c / 16).unwrap_or(48)).push(digits.get(c % 16).unwrap_or(48))
+    out = out.push(byte_at(digits, c / 16)).push(byte_at(digits, c % 16))
   }
   out.decode_utf8().unwrap_or("")
 }
+
+// The byte of `b` at `i`, or `0` (48) past its end.
+fn byte_at(b: Bytes, i: Int) -> Int
+  ensures 0 <= result && result <= 255
+  = match b.get(i) {
+    Some(d) => d
+    None => 48
+  }
 
 // ---------------------------------------------------------------- errors
 

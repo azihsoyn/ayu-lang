@@ -95,7 +95,7 @@ pub fn format(src: &str) -> Result<String, CompileError> {
             || u.tok == Tok::Minus
                 && (starts_line || f.prev.as_ref().is_none_or(|p| !ends_operand(p)));
         if let Tok::MarkupOpen(_) = u.tok {
-            f.line.push_str(&markup(src, u, f.line_indent));
+            f.line.push_str(&markup(src, u, f.line_indent, &tokens));
         } else {
             f.line.push_str(&src[u.start..u.end]);
         }
@@ -224,31 +224,112 @@ fn units(tokens: &[Token]) -> Vec<Unit> {
     out
 }
 
-/// An element's text as written, its lines after the first moved as far as
-/// the line it starts on moves to `indent`. Not in an element whose text keeps
-/// its spaces (`<pre>`, `<textarea>`): there they are content.
-fn markup(src: &str, u: &Unit, indent: usize) -> String {
+/// An element laid out: its lines as written, each after the first indented
+/// by how deep it is in the element (two spaces a level, from `indent`), a
+/// line that starts with a closer (`</p>`, `}`, `>`, `/>`) one level less.
+/// Not in an element whose text keeps its spaces (`<pre>`, `<textarea>`):
+/// there they are content, and its lines only move with its first.
+fn markup(src: &str, u: &Unit, indent: usize, tokens: &[Token]) -> String {
     let text = &src[u.start..u.end];
-    if !text.contains('\n') || text.contains("<pre") || text.contains("<textarea") {
+    if !text.contains('\n') {
         return text.to_string();
     }
-    let line_start = src[..u.start].rfind('\n').map_or(0, |n| n + 1);
-    let was = src[line_start..u.start].len() - src[line_start..u.start].trim_start().len();
     let now = 2 * indent;
+    let inside: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| t.start >= u.start && t.end <= u.end && t.start < t.end)
+        .collect();
+    // Where spaces are content: from `<pre` (or `<textarea`) to its end tag.
+    let mut kept: Vec<(usize, usize)> = Vec::new();
+    let mut open: Vec<(String, usize)> = Vec::new();
+    for t in &inside {
+        match &t.tok {
+            Tok::MarkupOpen(tag) => open.push((tag.clone(), t.start)),
+            Tok::SelfClose => {
+                open.pop();
+            }
+            Tok::MarkupClose(_) => {
+                if let Some((tag, start)) = open.pop()
+                    && (tag == "pre" || tag == "textarea")
+                {
+                    kept.push((start, t.end));
+                }
+            }
+            _ => {}
+        }
+    }
+    // How deep `at` is: what opened before it and is not closed.
+    let depth = |at: usize| -> i64 {
+        let mut d = 0i64;
+        for t in inside.iter().take_while(|t| t.start < at) {
+            d += match t.tok {
+                Tok::MarkupOpen(_)
+                | Tok::BodyOpen
+                | Tok::HoleOpen
+                | Tok::LBrace
+                | Tok::LParen
+                | Tok::LBracket => 1,
+                Tok::MarkupClose(_)
+                | Tok::SelfClose
+                | Tok::BodyClose
+                | Tok::HoleClose
+                | Tok::RBrace
+                | Tok::RParen
+                | Tok::RBracket => -1,
+                _ => 0,
+            };
+        }
+        d
+    };
+    let mut offset = u.start;
     let mut out = String::new();
     for (k, line) in text.split('\n').enumerate() {
-        if k > 0 {
-            out.push('\n');
-            let spaces = line.len() - line.trim_start_matches(' ').len();
-            if line.trim().is_empty() {
-                continue;
-            }
-            let moved = (spaces + now).saturating_sub(was);
-            out.push_str(&" ".repeat(moved));
-            out.push_str(&line[spaces..]);
-        } else {
+        let at = offset;
+        offset += line.len() + 1;
+        if k == 0 {
             out.push_str(line);
+            continue;
         }
+        out.push('\n');
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        if line.trim().is_empty() {
+            continue;
+        }
+        let first = at + spaces;
+        if kept.iter().any(|(a, b)| *a < first && first < *b) {
+            out.push_str(line);
+            continue;
+        }
+        // A line inside a token stays as written: a string over lines, or
+        // text after its first line, where the spaces are content. (Spaces
+        // before text that starts a line are not: the line break drops them.)
+        let within = inside.iter().find(|t| t.start < first && first < t.end);
+        let content = within.is_some_and(|t| {
+            !matches!(t.tok, Tok::Text(_)) || !src[t.start..first].trim().is_empty()
+        });
+        if content {
+            out.push_str(line);
+            continue;
+        }
+        let within = within.map(|t| &t.tok);
+        let closer = within.is_none()
+            && inside.iter().find(|t| t.start >= first).is_some_and(|t| {
+                t.start == first
+                    && matches!(
+                        t.tok,
+                        Tok::MarkupClose(_)
+                            | Tok::SelfClose
+                            | Tok::TagEnd
+                            | Tok::BodyClose
+                            | Tok::HoleClose
+                            | Tok::RBrace
+                            | Tok::RParen
+                            | Tok::RBracket
+                    )
+            });
+        let level = depth(first) - i64::from(closer);
+        out.push_str(&" ".repeat(now + 2 * level.max(0) as usize));
+        out.push_str(&line[spaces..]);
     }
     out
 }

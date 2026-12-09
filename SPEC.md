@@ -2148,6 +2148,9 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
 - **Implemented:** `ayu check --verify` with Z3 (the `z3` command, or `$AYU_SMT`), fed
   SMT-LIB 2. It reports each goal as proved, as *might fail* with values of the
   parameters that break it, or as not checked, and exits non-zero if any might fail.
+  Each query has a 5-second timeout, and each run of Z3 is given at most 60 seconds and
+  2 GB of memory (`-T:`, `-memory:`), so verifications run side by side cannot exhaust
+  the machine; past a limit the goal is not checked.
   - Goals:
     - every `ensures` clause
     - every `assert` / `assert_eq` outside tests

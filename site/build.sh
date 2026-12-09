@@ -8,6 +8,9 @@ cd "$(dirname "$0")"
 # The compiler as a WebAssembly module, for the playground
 # (`rustup target add wasm32-unknown-unknown`, once).
 cargo build --quiet --locked --release -p ayu-playground --target wasm32-unknown-unknown
+# The bar under each editor is an Ayu app (site/controls).
+cargo run --quiet --locked -p ayu-lang --bin ayu -- build controls --target web \
+  -o "${CARGO_TARGET_DIR:-../target}/site-controls"
 cargo run --quiet --locked -p ayu-site-gen
 command=${1:-build}
 [ $# -gt 0 ] && shift

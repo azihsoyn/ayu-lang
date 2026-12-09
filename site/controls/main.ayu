@@ -1,0 +1,175 @@
+// The bar under each editor on the site: Run, Test, Reset, the examples,
+// and what the last run did.
+//
+// The editor, the worker that compiles and runs a program, and what it
+// prints stay in the page's JavaScript (site/theme/playground.js). This app
+// decides what the bar offers and says, and asks the JavaScript to act
+// (SPEC §10.4, "An app and the page's JavaScript"):
+//
+//   it emits            the JavaScript
+//   run  "run"|"test"   compiles the editor's program and runs it, or its tests
+//   reset               puts the editor's first program back
+//   example  "<i>"      puts example i in the editor
+//
+//   the JavaScript sends   when
+//   edited  <source>       the editor's program changed
+//   run                    Ctrl+Enter was pressed in the editor
+//   examples  <names>      the examples a page offers, a line each
+//   done  <status> <ms> <app>   a run ended (`<app>`: it is a web app, still running)
+//   stopped                the web app being shown failed
+
+import "std/html"
+
+pub enum Mode derives Eq, Show {
+  Running
+  Testing
+}
+
+pub struct Bar {
+  has_tests: Bool
+  // What is running, if anything.
+  running: Option[Mode]
+  // What the last run did: "ran in 12 ms", "did not compile", ...
+  status: String
+  examples: Array[String]
+}
+
+pub enum Msg derives Eq, Show {
+  Edited(String)
+  Start(Mode)
+  Reset
+  Examples(String)
+  Pick(String)
+  Done(String)
+  Stopped
+}
+
+pub fn start() -> Bar = Bar { has_tests: false, running: None, status: "", examples: [] }
+
+pub fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd]) = match msg {
+  Edited(source) => (Bar { has_tests: has_tests(source), running: b.running, status: b.status, examples: b.examples }, [])
+  Start(_) if b.running.is_some() => (b, [])
+  Start(mode) => {
+    let what = if mode == Testing { "test" } else { "run" }
+    (Bar { has_tests: b.has_tests, running: Some(mode), status: "running…", examples: b.examples }, [html.Emit("run", what)])
+  }
+  Reset => (Bar { has_tests: b.has_tests, running: None, status: "", examples: b.examples }, [html.Emit("reset", "")])
+  Examples(names) => {
+    let named = names.split("\n").filter(fn(n: String) -> Bool { n != "" })
+    (Bar { has_tests: b.has_tests, running: b.running, status: b.status, examples: named }, [])
+  }
+  // The first option, "Examples…", is no example.
+  Pick(i) => (b, match i.to_int() {
+    Some(n) if n >= 0 && n < b.examples.len() => [html.Emit("example", "${n}")]
+    _ => []
+  })
+  Done(how) => (Bar { has_tests: b.has_tests, running: None, status: status(b.running, how), examples: b.examples }, [])
+  Stopped => (Bar { has_tests: b.has_tests, running: b.running, status: "stopped", examples: b.examples }, [])
+}
+
+// What a run's end says, from the worker's `<status> <ms> <app>`.
+pub fn status(mode: Option[Mode], how: String) -> String {
+  let words = how.split(" ")
+  let what = words.get(0).unwrap_or("")
+  let ms = words.get(1).unwrap_or("0")
+  let testing = mode == Some(Testing)
+  if what == "stopped" {
+    ""
+  } else if words.get(2) == Some("true") {
+    "started in ${ms} ms"
+  } else if what == "ok" {
+    if testing { "tested in ${ms} ms" } else { "ran in ${ms} ms" }
+  } else if what == "error" {
+    "did not compile"
+  } else if what == "unsupported" {
+    "not in this browser"
+  } else if testing && what == "failure" {
+    "tests failed"
+  } else {
+    "stopped"
+  }
+}
+
+// Whether `source` has a test block to run: a line that starts `test "`.
+pub fn has_tests(source: String) -> Bool =
+  source.split("\n").find(fn(line: String) -> Bool { is_test(line.trim()) }).is_some()
+
+// `test`, a space or a tab, then a name in quotes.
+fn is_test(line: String) -> Bool {
+  let after = line.substring(4, line.len())
+  line.starts_with("test") && (after.starts_with(" ") || after.starts_with("\t")) && after.trim().starts_with("\"")
+}
+
+pub fn view(b: Bar) -> html.Html[Msg] {
+  let busy = b.running.is_some()
+  <div class="ayu-bar">
+    <button type="button" class="ayu-run" title="Run (Ctrl+Enter)" disabled=${busy} onclick=${Start(Running)}>Run</button>
+    $if b.has_tests {
+      <button type="button" class="ayu-test" title="Run the test blocks" disabled=${busy} onclick=${Start(Testing)}>Test</button>
+    }
+    <button type="button" class="ayu-reset" onclick=${Reset}>Reset</button>
+    $if !b.examples.is_empty() {
+      <select aria-label="Load an example" value="" oninput=${fn(i: String) -> Msg { Pick(i) }}>
+        <option value="">Examples…</option>
+        $for (i, name) in b.examples.enumerate() {
+          <option value=${"${i}"}>${name}</option>
+        }
+      </select>
+    }
+    <span class="ayu-status" role="status">${b.status}</span>
+  </div>
+}
+
+pub fn from_js(name: String, value: String) -> Option[Msg] = match name {
+  "edited" => Some(Edited(value))
+  "run" => Some(Start(Running))
+  "examples" => Some(Examples(value))
+  "done" => Some(Done(value))
+  "stopped" => Some(Stopped)
+  _ => None
+}
+
+pub fn main() -> html.App[Bar, Msg] with Dom = html.app_with_js(start(), update, view, from_js)
+
+test "Test is offered when there is a test block" {
+  assert(has_tests("fn f() {}\n\ntest \"adds\" {\n}\n"))
+  assert(has_tests("  test   \"indented\" {}"))
+  assert(!has_tests("fn test_it() {}\n// test \"in a comment\"\n"))
+  assert(!has_tests("let tested = \"x\""))
+}
+
+test "a run says how it ended" {
+  assert_eq(status(Some(Running), "ok 12 false"), "ran in 12 ms")
+  assert_eq(status(Some(Testing), "ok 30 false"), "tested in 30 ms")
+  assert_eq(status(Some(Running), "ok 5 true"), "started in 5 ms")
+  assert_eq(status(Some(Running), "error 3 false"), "did not compile")
+  assert_eq(status(Some(Testing), "failure 9 false"), "tests failed")
+  assert_eq(status(Some(Running), "failure 9 false"), "stopped")
+  assert_eq(status(Some(Running), "trap 5000 false"), "stopped")
+  assert_eq(status(Some(Running), "unsupported 1 false"), "not in this browser")
+  assert_eq(status(Some(Running), "stopped 0 false"), "")
+}
+
+test "one run at a time, and the JavaScript is asked to do it" {
+  let (b, cmds) = update(start(), Start(Testing))
+  assert_eq(b.status, "running…")
+  assert_eq(cmds.len(), 1)
+  let (_, again) = update(b, Start(Running))
+  assert(again.is_empty())
+  let (done, _) = update(b, Done("ok 4 false"))
+  assert_eq(done.status, "tested in 4 ms")
+  assert(done.running.is_none())
+}
+
+test "only an example is picked" {
+  let (b, _) = update(start(), Examples("counter\nfib"))
+  assert_eq(update(b, Pick("1")).1, [html.Emit("example", "1")])
+  assert(update(b, Pick("Examples…")).1.is_empty())
+  assert(update(b, Pick("2")).1.is_empty())
+}
+
+test "what the JavaScript sends, and nothing else, reaches the bar" {
+  assert_eq(from_js("done", "ok 1 false"), Some(Done("ok 1 false")))
+  assert_eq(from_js("run", ""), Some(Start(Running)))
+  assert_eq(from_js("click", ""), None)
+}

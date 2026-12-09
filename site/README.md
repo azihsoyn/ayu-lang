@@ -72,9 +72,18 @@ Programs on the site run in the reader's browser, with the real compiler:
 - `theme/playground.js` turns a code block marked `ayu,run`, and the playground page, into
   an editor with a Run button, and a Test button when the program has `test` blocks. The generator marks the examples whose capabilities a page
   has (`Stdio`, `Random`, `Clock`, `Spawn`).
+- The bar under each editor (Run, Test, Reset, the examples, what the last run did) is an
+  Ayu app, [`controls/`](controls), made with `html.app_with_js` (SPEC §10.4).
+  - It decides what the bar offers and says. It emits what the page is to do (`run`,
+    `reset`, `example`), and `theme/playground.js` tells it what happened (`edited`,
+    `done`, ...). Its comment lists both.
+  - `site/build.sh` builds it with `ayu build --target web`.
+  - CI runs its tests and lints it.
+  - The editor, the worker and the output stay in JavaScript.
 
-`node site/playground/test.mjs` checks, after a build, that every example offered runs and
-that errors, failed contracts, holes and deadlocks are reported. It needs Node 25 or later
+`node site/playground/test.mjs` checks, after a build, that every example offered runs,
+that errors, failed contracts, holes and deadlocks are reported, and that the bar asks for
+and shows what it should. It needs Node 25 or later
 (for JavaScript Promise Integration).
 
 ## Publishing
@@ -94,7 +103,8 @@ It needs one setting, once: in the repository's settings, Pages, set the source 
 | `book.toml` | mdBook's configuration. |
 | `theme/ayu-highlight.js` | Highlighting for Ayu code blocks. mdBook's highlight.js does not know Ayu. Its keywords come from `gen/`. |
 | `playground/` | The compiler as a WebAssembly module (`ayu-playground`), its loader and the worker. |
-| `theme/playground.js`, `theme/playground.css` | The editor and its Run button. |
+| `controls/` | The bar under each editor, an Ayu app. |
+| `theme/playground.js`, `theme/playground.css` | The editor, and what the bar asks for. |
 | `theme/ayu.css` | The logo follows the light or dark theme; wide tables scroll. |
 
 The highlighted keywords are generated too: `gen/` reads them from `src/lexer.rs` and

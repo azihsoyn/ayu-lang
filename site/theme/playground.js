@@ -8,6 +8,11 @@
 //
 // A web app (`std/html`) keeps running in the worker. Its page is drawn
 // under the editor, and the page's events are sent back to it.
+//
+// The bar under an editor (Run, Test, Reset, the examples, what the last run
+// did) is itself an Ayu app, site/controls, made with `html.app_with_js`:
+// it decides what the bar offers and says, and emits what this script is to
+// do; this script tells it what happened.
 (function () {
   "use strict";
 
@@ -116,6 +121,24 @@
     });
   }
 
+  // ------------------------------------------------------------ the bar
+
+  var controls = null; // The bar's module, fetched once for every editor.
+
+  /** Starts the bar's app in `mount`; resolves with it. */
+  function startBar(mount, onEmit) {
+    runtime = runtime || import(new URL("playground/ayu.js", root));
+    controls =
+      controls ||
+      fetch(new URL("playground/controls.wasm", root)).then(function (response) {
+        if (!response.ok) throw new Error("no controls.wasm");
+        return response.arrayBuffer();
+      });
+    return Promise.all([runtime, controls]).then(function (loaded) {
+      return loaded[0].start(loaded[1], mount, { onEmit: onEmit });
+    });
+  }
+
   // ------------------------------------------------------------ an editor
 
   function highlight(text) {
@@ -151,18 +174,8 @@
     area.appendChild(pre);
     area.appendChild(input);
 
-    var bar = element("div", "ayu-bar");
-    var runButton = element("button", "ayu-run", "Run");
-    var testButton = element("button", "ayu-test", "Test");
-    var resetButton = element("button", "ayu-reset", "Reset");
-    var status = element("span", "ayu-status");
-    runButton.type = testButton.type = resetButton.type = "button";
-    testButton.title = "Run the test blocks";
-    runButton.title = "Run (Ctrl+Enter)";
-    bar.appendChild(runButton);
-    bar.appendChild(testButton);
-    bar.appendChild(resetButton);
-    bar.appendChild(status);
+    // The bar's app draws into this.
+    var bar = element("div");
 
     var preview = element("div", "ayu-preview");
     preview.hidden = true;
@@ -173,7 +186,22 @@
     box.appendChild(preview);
     box.appendChild(output);
 
-    var self = { box: box, bar: bar, onChange: null };
+    var self = { box: box, onChange: null, onExample: null };
+    var controlsApp = null; // The bar, once it has started.
+    var pending = []; // What to tell the bar once it has.
+
+    /** Tells the bar `name` (`edited`, `done`, ...), as site/controls lists. */
+    function tell(name, value) {
+      if (controlsApp) controlsApp.send(name, value || "");
+      else pending.push([name, value || ""]);
+    }
+
+    /** What the bar asks for. */
+    function onEmit(name, value) {
+      if (name === "run") execute(value);
+      else if (name === "reset") reset();
+      else if (name === "example" && self.onExample) self.onExample(Number(value));
+    }
     var tree = []; // The page the preview shows.
     var events = Promise.resolve(); // The app handles one event at a time.
 
@@ -197,7 +225,7 @@
         return ask({ event: { handler: handler, value: value } }, print, draw).then(
           function (done) {
             if (done.status === "ok" || done.status === "stopped") return;
-            status.textContent = "stopped";
+            tell("stopped");
             show(done.message + "\n", true);
             if (appOwner === self) dropApp();
           },
@@ -227,8 +255,8 @@
       var html = highlight(shown);
       if (html === null) code.textContent = shown;
       else code.innerHTML = html;
-      // Test is offered when there is a test to run.
-      testButton.hidden = !/^\s*test\s+"/m.test(text);
+      // The bar offers Test when there is a test to run.
+      tell("edited", text);
     }
 
     // The textarea lies over the code, so its text must be set the same way.
@@ -246,37 +274,30 @@
       output.scrollTop = output.scrollHeight;
     }
 
+    /** Runs the editor's program (`mode` "run") or its tests ("test"). */
     function execute(mode) {
       output.textContent = "";
       output.hidden = true;
-      status.textContent = "running…";
-      runButton.disabled = testButton.disabled = true;
       var started = performance.now();
       events = events.then(clearPreview);
       run(input.value, mode, print, draw).then(function (done) {
-        runButton.disabled = testButton.disabled = false;
         var ms = Math.round(performance.now() - started);
-        if (done.status === "stopped") {
-          status.textContent = "";
-        } else if (done.app) {
-          appOwner = self;
-          status.textContent = "started in " + ms + " ms";
-        } else if (done.status === "ok") {
-          status.textContent = (mode === "test" ? "tested in " : "ran in ") + ms + " ms";
-          if (output.hidden) show("(the program printed nothing)\n", false);
-        } else {
-          var tested = mode === "test" && done.status === "failure";
-          status.textContent =
-            done.status === "error"
-              ? "did not compile"
-              : done.status === "unsupported"
-                ? "not in this browser"
-                : tested
-                  ? "tests failed"
-                  : "stopped";
-          show(done.message + "\n", true);
-        }
+        if (done.app) appOwner = self;
+        else if (done.status === "ok" && output.hidden) show("(the program printed nothing)\n", false);
+        else if (done.status !== "ok" && done.status !== "stopped") show(done.message + "\n", true);
+        // The bar says how it ended.
+        tell("done", done.status + " " + ms + " " + Boolean(done.app));
       });
+    }
+
+    /** Puts the first program back. */
+    function reset() {
+      self.set(source);
+      output.textContent = "";
+      output.hidden = true;
+      if (appOwner === self) appOwner = null;
+      events = events.then(clearPreview);
+      if (self.onChange) self.onChange(source);
     }
 
     self.set = function (text) {
@@ -298,7 +319,7 @@
     input.addEventListener("keydown", function (event) {
       if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
-        execute("run");
+        tell("run");
       } else if (event.key === "Tab" && !event.shiftKey && !event.altKey) {
         // Two spaces, as `ayu fmt` indents. Escape leaves the editor first,
         // so the keyboard can still move past it.
@@ -308,26 +329,26 @@
         input.blur();
       }
     });
-    runButton.addEventListener("click", function () {
-      execute("run");
-    });
-    testButton.addEventListener("click", function () {
-      execute("test");
-    });
-    resetButton.addEventListener("click", function () {
-      self.set(source);
-      output.textContent = "";
-      output.hidden = true;
-      status.textContent = "";
-      if (appOwner === self) appOwner = null;
-      events = events.then(clearPreview);
-      if (self.onChange) self.onChange(source);
-    });
+    /** Tells the bar what it missed while it started. */
+    function started(app) {
+      controlsApp = app;
+      pending.forEach(function (told) {
+        app.send(told[0], told[1]);
+      });
+      pending = [];
+    }
 
     self.attach = function (place) {
       place.replaceWith(box);
       matchFont();
       self.set(source);
+      startBar(bar, onEmit).then(started, function (e) {
+        show("the editor's controls could not start: " + e.message + "\n", true);
+      });
+    };
+    /** The examples the bar offers. */
+    self.offer = function (names) {
+      tell("examples", names.join("\n"));
     };
     return self;
   }
@@ -385,20 +406,16 @@
       })
       .then(function (examples) {
         if (examples.length === 0) return;
-        var select = element("select");
-        select.setAttribute("aria-label", "Load an example");
-        select.appendChild(new Option("Examples…", ""));
-        examples.forEach(function (example, i) {
-          select.appendChild(new Option(example.name, String(i)));
-        });
-        select.addEventListener("change", function () {
-          if (select.value === "") return;
-          var source = examples[Number(select.value)].source;
+        play.onExample = function (i) {
+          var source = examples[i].source;
           play.set(source);
           play.onChange(source);
-          select.value = "";
-        });
-        play.bar.insertBefore(select, play.bar.querySelector(".ayu-status"));
+        };
+        play.offer(
+          examples.map(function (example) {
+            return example.name;
+          }),
+        );
       })
       .catch(function () {});
   }

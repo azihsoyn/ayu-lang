@@ -13,7 +13,7 @@
 //! | `prelude.md` | `src/prelude.ayu` |
 //! | `assets/`, the favicon | `assets/logo/` |
 //!
-//! | `playground.md`, `playground/` | `site/playground/`, `src/web/ayu.js` and the examples a page can run |
+//! | `playground.md`, `playground/` | `site/playground/`, `src/web/ayu.js`, `site/controls` (built) and the examples a page can run |
 //!
 //! It also writes `site/theme/ayu-keywords.js`, the words to highlight in Ayu
 //! code, from `src/lexer.rs` and `src/parser.rs`.
@@ -473,6 +473,19 @@ impl Site {
                 "site/src: no compiler for the playground at {} (site/build.sh builds it); \
                  the Run buttons will not work",
                 compiler.display()
+            );
+        }
+
+        // The bar under each editor, an Ayu app built by `site/build.sh`:
+        // `ayu build site/controls --target web`.
+        let controls = target.join("site-controls").join("controls.wasm");
+        if controls.is_file() {
+            fs::copy(&controls, dir.join("controls.wasm"))?;
+        } else {
+            println!(
+                "site/src: no controls for the editors at {} (site/build.sh builds them); \
+                 the editors will have no Run button",
+                controls.display()
             );
         }
 

@@ -293,3 +293,29 @@ assert.equal(global.value, -2n);
 ayu.setHashSeed({ exports: {} }, 1n);
 assert.notEqual(ayu.randomHashSeed(), ayu.randomHashSeed());
 console.log("ok  the hash seed is set where a module has it");
+
+// The bar under each editor is an Ayu app (site/controls): pressing its
+// buttons asks this page to act, and what the page says back is shown.
+const emitted = [];
+const bar = await ayu.start(readFileSync(join(built, "controls.wasm")), null, {
+  onEmit: (name, value) => emitted.push(`${name} ${value}`),
+});
+assert.doesNotMatch(bar.html(), /ayu-test/, "Test is offered without a test");
+bar.send("edited", 'pub fn main() {}\n\ntest "adds" {\n}\n');
+assert.match(bar.html(), /class="ayu-test"/, "Test is offered with a test");
+bar.dispatch(0); // Run
+assert.deepEqual(emitted, ["run run"]);
+assert.match(bar.html(), /running…/);
+bar.send("run"); // Ctrl+Enter, while it runs: nothing.
+assert.deepEqual(emitted, ["run run"]);
+bar.send("done", "ok 12 false");
+assert.match(bar.html(), /<span class="ayu-status" role="status">ran in 12 ms<\/span>/);
+bar.dispatch(1); // Test
+bar.send("done", "failure 3 false");
+assert.match(bar.html(), /tests failed/);
+bar.send("examples", "counter\nfib\n");
+assert.match(bar.html(), /<option value="1">fib<\/option>/);
+bar.dispatch(3, "1"); // The examples' select: Run, Test, Reset, then it.
+bar.dispatch(2); // Reset
+assert.deepEqual(emitted, ["run run", "run test", "example 1", "reset "]);
+console.log("ok  the editors' bar, an Ayu app");

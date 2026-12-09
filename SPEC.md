@@ -3149,8 +3149,9 @@ Ordinary builds do not include the shim and pay nothing for it.
     place a part its pattern binds: both need ownership), a field read (unless the field goes straight to a function that owns
     it, as `self.tree` above, or to `set`, `push` or `pop`, or into a variable that is
     assigned again: then the object is owned, so that the field can move out of it),
-    `len()`, a comparison of strings (`compare`, `<`), or passing it on to
-    another borrowed parameter;
+    `len()`, a comparison of strings (`compare`, `<`, `==`, `!=`), a read of a byte of
+    one (as the prelude's hash of a string does: so hashing a key of a `Map` and looking for it count nothing), or
+    passing it on to another borrowed parameter;
     the variables a pattern binds in a borrowed value are borrowed too, under the same
     rule, and so is a variable that is only ever assigned borrowed values: a borrowed
     parameter or variable, or a field of one (`var rest = xs`, then `rest = tail` in a

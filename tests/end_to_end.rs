@@ -5029,16 +5029,19 @@ fn slow(a: String, b: String) -> Int {
 fn samples() -> List[String] =
   ["", "a", "b", "ab", "abc", "abd", "abcd", "B", "é", "e", "鮎", "魚", "鮎の塩焼き", "a b", "a,b", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzy"].to_list()
 
+fn same(a: String, b: String) -> Bool = a == b && !(a != b)
+
 pub fn agree() -> Int {
-  var same = 0
+  var count = 0
   for a in samples() {
     for b in samples() {
-      if a.compare(b) == slow(a, b) && (a < b) == (slow(a, b) < 0) && (a == b) == (slow(a, b) == 0) {
-        same = same + 1
+      let also = same(a, b) == (a == b)
+      if also && a.compare(b) == slow(a, b) && (a < b) == (slow(a, b) < 0) && (a == b) == (slow(a, b) == 0) {
+        count = count + 1
       }
     }
   }
-  same
+  count
 }
 
 pub fn main() with Stdio {
@@ -5080,6 +5083,17 @@ pub fn main() with Stdio {
         .find(|f| f.name == "String.compare")
         .unwrap();
     assert_eq!(compare.borrowed, [true, true]);
+    // So do a read of a byte (the prelude's `byte_at`) and `==`: hashing a key and finding it in a
+    // map borrow the key, and so does every lookup (`get`, `get_or`,
+    // `contains`), which does nothing else with it.
+    let borrows = |name: &str, param: usize| {
+        let f = typed.funcs.iter().find(|f| f.name == name);
+        let f = f.unwrap_or_else(|| panic!("no function {name}"));
+        assert_eq!(f.borrowed.get(param), Some(&true), "{name}");
+    };
+    borrows("String.hash", 0);
+    borrows("same", 0);
+    borrows("same", 1);
     // Strings that are compared and then dropped, and ones that are kept:
     // memory does not grow with the number of rounds.
     let churn = r#"
@@ -6338,8 +6352,10 @@ fn a_field_moves_out_at_the_last_use_of_its_object() {
         "Map.insert[String, Int]",
         "Map.remove[String, Int]",
     ] {
-        assert_eq!(func(name).borrowed.first(), None, "{name}");
+        assert_ne!(func(name).borrowed.first(), Some(&true), "{name}");
     }
+    // The key `remove` looks for is only hashed and compared: borrowed.
+    assert_eq!(func("Map.remove[String, Int]").borrowed.get(1), Some(&true));
     // (A `Map`'s arrays go into variables that are assigned again, each
     // taken out of the map when nothing else holds it: SPEC §9.)
 }

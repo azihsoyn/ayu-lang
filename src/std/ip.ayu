@@ -1,0 +1,464 @@
+// std/ip: IP addresses and ranges of them, as values (SPEC §13.6).
+//
+//   import "std/ip"
+//
+//   let a = ip.parse("203.0.113.7")?           // an ip.Addr, IPv4 or IPv6
+//   let office = ip.prefix("203.0.113.0/24")?  // an ip.Prefix
+//   office.contains(a)                         // true
+//   let allowed = ip.set(["203.0.113.0/24", "2001:db8::/32", "198.51.100.9"])?
+//   allowed.contains(a)                        // true
+//
+// It is pure.
+//
+// **An address is read one way.** IPv4 is four numbers from 0 to 255 with
+// a `.` between them, and none with a 0 before it: `010.0.0.1` is an
+// error, since some readers take it as octal (8.0.0.1) and others as
+// decimal, which is how a check on one let a request through to another
+// (Go's `net.ParseIP` before 1.17). `1.2.3`, `0x7f.0.0.1` and a number
+// alone are errors too. IPv6 is as RFC 4291 writes it, in either case,
+// with one `::` at most, and an IPv4 address at its end if it is one; a
+// zone (`fe80::1%eth0`) is an error.
+//
+// **An IPv4 address is one value however it is written**: `::ffff:1.2.3.4`
+// (as a listener for IPv4 and IPv6 gives an IPv4 peer) is `1.2.3.4`, so a
+// range of IPv4 addresses contains it. A reader that keeps them apart lets
+// an address that a list refuses through in its other form.
+//
+// An `Addr` is written as RFC 5952 says (`2001:db8::1`, in lower case, the
+// longest run of zeros as `::`), ordered (IPv4 before IPv6, then by its
+// bits), a key of a `Map`, and a field of a struct that `derives Json`, as
+// its text. So are a `Prefix` and a `Set`'s items.
+
+import "std/json"
+
+// An address: 128 bits, the first 64 in `hi`. An IPv4 address is held as
+// `::ffff:a.b.c.d`, and `v4` says it is one.
+pub opaque struct Addr derives Eq, Hash {
+  hi: Int
+  lo: Int
+  v4: Bool
+}
+
+// A range of addresses: an address whose bits after the first `bits` are
+// 0, and those bits.
+pub opaque struct Prefix derives Eq, Hash {
+  addr: Addr
+  bits: Int
+}
+
+// Ranges and addresses, as a list of those a program allows or refuses.
+pub opaque struct Set derives Eq {
+  prefixes: Array[Prefix]
+}
+
+// Why text is not an address or a range.
+pub struct Error derives Eq {
+  message: String
+}
+
+impl Show for Error {
+  fn to_string(self) -> String = self.message
+}
+
+fn bad[T](why: String) -> Result[T, Error] = Err(Error { message: why })
+
+fn byte(b: Bytes, i: Int) -> Int = b.get(i).unwrap_or(-1)
+
+fn mapped() -> Int = 281470681743360
+
+// ------------------------------------------------------------ reading
+
+// The address `text` is, or why it is not one.
+pub fn parse(text: String) -> Result[Addr, Error] {
+  let b = text.to_bytes()
+  if b.len() == 0 {
+    return bad("not an IP address: it is empty")
+  }
+  if text.contains(":") { v6(b) } else { v4(b) }
+}
+
+// IPv4: `a.b.c.d`.
+fn v4(b: Bytes) -> Result[Addr, Error] {
+  match v4_bits(b, 0, b.len()) {
+    Ok(n) => Ok(Addr { hi: 0, lo: mapped().bit_or(n), v4: true })
+    Err(why) => bad(why)
+  }
+}
+
+// The 32 bits of the IPv4 address in `b` from `from` to `to`.
+fn v4_bits(b: Bytes, from: Int, to: Int) -> Result[Int, String] {
+  var n = 0
+  var parts = 0
+  var i = from
+  while i <= to {
+    let start = i
+    var value = 0
+    while i < to && byte(b, i) >= 48 && byte(b, i) <= 57 {
+      value = value * 10 + byte(b, i) - 48
+      if i - start >= 3 || value > 255 {
+        return Err("not an IP address: a part of an IPv4 address is more than 255")
+      }
+      i = i + 1
+    }
+    if i == start {
+      return Err("not an IP address: expected a number from 0 to 255 at character ${i + 1}")
+    }
+    if i - start > 1 && byte(b, start) == 48 {
+      return Err("not an IP address: a part of an IPv4 address starts with 0, which some read as octal")
+    }
+    n = n.shift_left(8).bit_or(value)
+    parts = parts + 1
+    if i == to {
+      break
+    }
+    if byte(b, i) != 46 || parts == 4 {
+      return Err("not an IP address: unexpected character at character ${i + 1}")
+    }
+    i = i + 1
+  }
+  if parts != 4 {
+    return Err("not an IP address: an IPv4 address has four parts")
+  }
+  Ok(n)
+}
+
+fn hex_digit(c: Int) -> Int = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { -1 }
+
+// IPv6, as RFC 4291 writes it.
+fn v6(b: Bytes) -> Result[Addr, Error] {
+  if b.to_list().contains(37) {
+    return bad("not an IP address: a zone (`%`) is not taken")
+  }
+  // The groups before the `::` and after it.
+  var before: Array[Int] = []
+  var after: Array[Int] = []
+  var gap = false
+  var i = 0
+  let n = b.len()
+  if byte(b, 0) == 58 {
+    if byte(b, 1) != 58 {
+      return bad("not an IP address: it starts with one ':'")
+    }
+    gap = true
+    i = 2
+  }
+  while i < n {
+    // An IPv4 address at the end.
+    var j = i
+    while j < n && hex_digit(byte(b, j)) >= 0 {
+      j = j + 1
+    }
+    if byte(b, j) == 46 {
+      let bits = match v4_bits(b, i, n) {
+        Ok(x) => x
+        Err(why) => return bad(why)
+      }
+      let groups = [bits.shift_right_unsigned(16), bits.bit_and(65535)]
+      if gap { after = after.push(groups.get(0).unwrap_or(0)).push(groups.get(1).unwrap_or(0)) } else { before = before.push(groups.get(0).unwrap_or(0)).push(groups.get(1).unwrap_or(0)) }
+      i = n
+      break
+    }
+    if j == i || j - i > 4 {
+      return bad("not an IP address: a group of IPv6 is 1 to 4 hex digits, at character ${i + 1}")
+    }
+    var g = 0
+    for k in i..j {
+      g = g * 16 + hex_digit(byte(b, k))
+    }
+    if gap { after = after.push(g) } else { before = before.push(g) }
+    i = j
+    if i == n {
+      break
+    }
+    if byte(b, i) != 58 {
+      return bad("not an IP address: unexpected character at character ${i + 1}")
+    }
+    if byte(b, i + 1) == 58 {
+      if gap {
+        return bad("not an IP address: `::` is written once at most")
+      }
+      gap = true
+      i = i + 2
+    } else {
+      i = i + 1
+      if i == n {
+        return bad("not an IP address: it ends with one ':'")
+      }
+    }
+  }
+  let count = before.len() + after.len()
+  if (gap && count > 7) || (!gap && count != 8) {
+    return bad("not an IP address: IPv6 has eight groups")
+  }
+  var groups = before
+  for _ in 0..(8 - count) {
+    groups = groups.push(0)
+  }
+  for g in after {
+    groups = groups.push(g)
+  }
+  var hi = 0
+  var lo = 0
+  for k in 0..4 {
+    hi = hi.shift_left(16).bit_or(groups.get(k).unwrap_or(0))
+    lo = lo.shift_left(16).bit_or(groups.get(k + 4).unwrap_or(0))
+  }
+  // `::ffff:a.b.c.d` is the IPv4 address.
+  Ok(Addr { hi: hi, lo: lo, v4: hi == 0 && lo.shift_right_unsigned(32) == 65535 })
+}
+
+// The range `text` is (`10.0.0.0/8`, `2001:db8::/32`), or why it is not
+// one. An address with bits set after the prefix's (`10.0.0.1/8`) is an
+// error: it is a range written as an address, or an address written with
+// the wrong length, and either is a list that does not say what was meant.
+pub fn prefix(text: String) -> Result[Prefix, Error] {
+  let slash = match text.find("/") {
+    Some(k) => k
+    None => return bad("not an IP range: expected an address, '/' and a length (10.0.0.0/8)")
+  }
+  let written = text.substring(0, slash)
+  let a = parse(written)?
+  let digits = text.substring(slash + 1, text.len())
+  // An IPv4 range written as IPv6 (`::ffff:10.0.0.0/104`) is the IPv4 one.
+  let as_v6 = a.v4 && written.contains(":")
+  let most = if a.v4 && !as_v6 { 32 } else { 128 }
+  let given = match digits.to_int() {
+    Some(n) => n
+    None => return bad("not an IP range: the length after '/' is not a number")
+  }
+  if given < 0 || given > most || (digits.len() > 1 && digits.starts_with("0")) || digits.starts_with("+") {
+    return bad("not an IP range: the length after '/' is from 0 to ${most}")
+  }
+  if as_v6 && given < 96 {
+    return bad("not an IP range: a range of IPv4 written as IPv6 is from /96 to /128")
+  }
+  let bits = if as_v6 { given - 96 } else { given }
+  let p = Prefix { addr: a, bits: bits }
+  if masked(a, p.full_bits()) != a {
+    return bad("not an IP range: the address has bits set after the first ${bits}; the range is ${masked(a, p.full_bits()).to_string()}/${bits}")
+  }
+  Ok(p)
+}
+
+// `a` with its bits after the first `n` (of 128) set to 0.
+fn masked(a: Addr, n: Int) -> Addr {
+  let hi = if n >= 64 { a.hi } else if n == 0 { 0 } else { a.hi.bit_and((-1).shift_left(64 - n)) }
+  let lo = if n >= 128 { a.lo } else if n <= 64 { 0 } else { a.lo.bit_and((-1).shift_left(128 - n)) }
+  Addr { hi: hi, lo: lo, v4: a.v4 }
+}
+
+// The ranges and addresses in `items` (`10.0.0.0/8`, `203.0.113.7`), or
+// the first that is neither, with its place in the list.
+pub fn set(items: Array[String]) -> Result[Set, Error] {
+  var prefixes: Array[Prefix] = []
+  var i = 0
+  for item in items {
+    let p = if item.contains("/") { prefix(item) } else { parse(item).map(fn(a: Addr) -> Prefix { a.as_prefix() }) }
+    match p {
+      Ok(x) => prefixes = prefixes.push(x)
+      Err(e) => return bad("item ${i}: ${e.message}")
+    }
+    i = i + 1
+  }
+  Ok(Set { prefixes: prefixes })
+}
+
+// ------------------------------------------------------------ addresses
+
+impl Addr {
+  // Whether it is IPv4 (`::ffff:a.b.c.d` included).
+  pub fn is_v4(self) -> Bool = self.v4
+
+  // The range of it alone: `/32` or `/128`.
+  pub fn as_prefix(self) -> Prefix = Prefix { addr: self, bits: if self.v4 { 32 } else { 128 } }
+
+  // `127.0.0.0/8`, `::1`.
+  pub fn is_loopback(self) -> Bool = if self.v4 { self.lo.shift_right_unsigned(24).bit_and(255) == 127 } else { self.hi == 0 && self.lo == 1 }
+
+  // Addresses for a network of one's own: `10.0.0.0/8`, `172.16.0.0/12`,
+  // `192.168.0.0/16` (RFC 1918) and `fc00::/7` (RFC 4193).
+  pub fn is_private(self) -> Bool {
+    if self.v4 {
+      let a = self.lo.shift_right_unsigned(24).bit_and(255)
+      let b = self.lo.shift_right_unsigned(16).bit_and(255)
+      a == 10 || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168)
+    } else {
+      self.hi.shift_right_unsigned(57) == 126
+    }
+  }
+
+  // `169.254.0.0/16`, `fe80::/10`.
+  pub fn is_link_local(self) -> Bool = if self.v4 { self.lo.shift_right_unsigned(16).bit_and(65535) == 43518 } else { self.hi.shift_right_unsigned(54) == 1018 }
+
+  // `0.0.0.0`, `::`.
+  pub fn is_unspecified(self) -> Bool = if self.v4 { self.lo == mapped() } else { self.hi == 0 && self.lo == 0 }
+}
+
+impl Show for Addr {
+  fn to_string(self) -> String {
+    if self.v4 {
+      let n = self.lo
+      return "${n.shift_right_unsigned(24).bit_and(255)}.${n.shift_right_unsigned(16).bit_and(255)}.${n.shift_right_unsigned(8).bit_and(255)}.${n.bit_and(255)}"
+    }
+    var groups: Array[Int] = []
+    for k in 0..4 {
+      groups = groups.push(self.hi.shift_right_unsigned(48 - 16 * k).bit_and(65535))
+    }
+    for k in 0..4 {
+      groups = groups.push(self.lo.shift_right_unsigned(48 - 16 * k).bit_and(65535))
+    }
+    // The longest run of two zero groups or more, the first of the longest.
+    var best = -1
+    var best_len = 1
+    var k = 0
+    while k < 8 {
+      if groups.get(k) == Some(0) {
+        var e = k
+        while e < 8 && groups.get(e) == Some(0) {
+          e = e + 1
+        }
+        if e - k > best_len {
+          best = k
+          best_len = e - k
+        }
+        k = e
+      } else {
+        k = k + 1
+      }
+    }
+    var out = ""
+    var g = 0
+    while g < 8 {
+      if g == best {
+        out = out + "::"
+        g = g + best_len
+      } else {
+        if out != "" && !out.ends_with(":") {
+          out = out + ":"
+        }
+        out = out + hex(groups.get(g).unwrap_or(0))
+        g = g + 1
+      }
+    }
+    out
+  }
+}
+
+fn hex(n: Int) -> String {
+  let digits = "0123456789abcdef"
+  if n == 0 {
+    return "0"
+  }
+  var s = ""
+  var x = n
+  while x > 0 {
+    s = digits.substring(x % 16, x % 16 + 1) + s
+    x = x / 16
+  }
+  s
+}
+
+// IPv4 before IPv6, then by the bits.
+impl Ord for Addr {
+  fn compare(self, other: Addr) -> Int {
+    if self.v4 != other.v4 {
+      return if self.v4 { -1 } else { 1 }
+    }
+    let c = unsigned(self.hi, other.hi)
+    if c != 0 { c } else { unsigned(self.lo, other.lo) }
+  }
+}
+
+fn unsigned(a: Int, b: Int) -> Int {
+  let x = a.bit_xor(1.shift_left(63))
+  let y = b.bit_xor(1.shift_left(63))
+  if x < y { -1 } else if x > y { 1 } else { 0 }
+}
+
+// ------------------------------------------------------------ ranges
+
+impl Prefix {
+  // Its first address.
+  pub fn addr(self) -> Addr = self.addr
+
+  // How many of the first bits are the range's: 0 to 32 for IPv4, 0 to
+  // 128 for IPv6.
+  pub fn bits(self) -> Int = self.bits
+
+  // Of the 128 bits that an IPv4 address is held in.
+  fn full_bits(self) -> Int = if self.addr.v4 { self.bits + 96 } else { self.bits }
+
+  // Whether `a` is in it. An IPv4 range has no IPv6 address in it, and an
+  // IPv6 range no IPv4 one (`::ffff:0:0/96` written as IPv6 is IPv4).
+  pub fn contains(self, a: Addr) -> Bool = a.v4 == self.addr.v4 && masked(a, self.full_bits()) == self.addr
+}
+
+impl Show for Prefix {
+  fn to_string(self) -> String = "${self.addr}/${self.bits}"
+}
+
+impl Set {
+  // Whether `a` is in one of its ranges.
+  pub fn contains(self, a: Addr) -> Bool = self.prefixes.find(fn(p: Prefix) -> Bool { p.contains(a) }).is_some()
+
+  // Its ranges, in the order they were given (an address as `/32` or
+  // `/128`).
+  pub fn prefixes(self) -> Array[Prefix] = self.prefixes
+}
+
+// ------------------------------------------------------------ JSON
+
+impl json.ToJson for Addr {
+  fn to_json(self) -> json.Value = json.String(self.to_string())
+}
+
+impl json.FromJson for Addr {
+  fn from_json(v: json.Value) -> Result[Addr, json.Error] = match v {
+    json.String(s) => match parse(s) {
+      Ok(a) => Ok(a)
+      Err(e) => json.error(e.message)
+    }
+    _ => json.error("expected an IP address as text")
+  }
+}
+
+impl json.ToJson for Prefix {
+  fn to_json(self) -> json.Value = json.String(self.to_string())
+}
+
+impl json.FromJson for Prefix {
+  fn from_json(v: json.Value) -> Result[Prefix, json.Error] = match v {
+    json.String(s) => match prefix(s) {
+      Ok(p) => Ok(p)
+      Err(e) => json.error(e.message)
+    }
+    _ => json.error("expected an IP range as text")
+  }
+}
+
+// A list of ranges and addresses, as settings write one: `["10.0.0.0/8",
+// "203.0.113.7"]`.
+impl json.FromJson for Set {
+  fn from_json(v: json.Value) -> Result[Set, json.Error] = match v {
+    json.Array(items) => {
+      var texts: Array[String] = []
+      for item in items {
+        match item {
+          json.String(s) => texts = texts.push(s)
+          _ => return json.error("expected IP ranges and addresses as text")
+        }
+      }
+      match set(texts) {
+        Ok(s) => Ok(s)
+        Err(e) => json.error(e.message)
+      }
+    }
+    _ => json.error("expected a list of IP ranges and addresses")
+  }
+}
+
+impl json.ToJson for Set {
+  fn to_json(self) -> json.Value = json.Array(self.prefixes.map(fn(p: Prefix) -> json.Value {
+    if p.bits == (if p.addr.v4 { 32 } else { 128 }) { json.String(p.addr.to_string()) } else { json.String(p.to_string()) }
+  }))
+}

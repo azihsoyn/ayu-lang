@@ -336,8 +336,9 @@ pub fn prepare(program: &mut ast::Program) -> Result<(), CompileError> {
     Ok(())
 }
 
-/// The prelude, written in Ayu (`List` and the methods of built-in types).
-pub const PRELUDE: &str = include_str!("prelude.ayu");
+/// The prelude, written in Ayu (`List` and the methods of built-in types):
+/// `src/prelude/*.ayu` one after another, in the order of their names (`build.rs`).
+pub const PRELUDE: &str = include_str!(concat!(env!("OUT_DIR"), "/prelude.ayu"));
 
 /// The names an item defines: its own, and its constructors.
 fn item_names(item: &ast::Item) -> Vec<&str> {

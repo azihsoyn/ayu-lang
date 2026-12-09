@@ -1,0 +1,58 @@
+// The parts of `s` between occurrences of `sep`: "a,b,,c" gives "a", "b",
+// "" and "c". An empty `sep` gives `s` alone.
+fn string_split(s: String, sep: String) -> Array[String]
+  ensures result.len() >= 1
+{
+  if sep == "" {
+    return [s]
+  }
+  // Each part is copied out of `s` once: slicing off what is left after
+  // every part would copy the rest of the string again for each of them.
+  var parts: Array[String] = []
+  var from = 0
+  var going = true
+  while going {
+    let at = s.find_from(sep, from)
+    if at < 0 {
+      parts = parts.raw_push(s.substring(from, s.len()))
+      going = false
+    } else {
+      parts = parts.raw_push(s.substring(from, at))
+      from = at + sep.len()
+    }
+  }
+  parts
+}
+
+// `s` at the first `sep`: what is before it and what is after, or `None`
+// where `sep` is not in `s`. "k=v=w" at "=" gives "k" and "v=w".
+fn string_split_once(s: String, sep: String) -> Option[(String, String)] {
+  let at = s.find_from(sep, 0)
+  if at < 0 {
+    None
+  } else {
+    Some((s.substring(0, at), s.substring(at + sep.len(), s.len())))
+  }
+}
+
+// The lines of `s`, without their line breaks (`\n` or `\r\n`). A line
+// break ends a line rather than starting one: "a\nb\n" gives "a" and "b",
+// "a\n\nb" gives "a", "" and "b", and "" gives none.
+fn string_lines(s: String) -> Array[String] {
+  var lines: Array[String] = []
+  var from = 0
+  while from < s.len() {
+    var at = s.find_from("\n", from)
+    if at < 0 {
+      at = s.len()
+    }
+    var end = at
+    if end > from && s.substring(end - 1, end) == "\r" {
+      end = end - 1
+    }
+    lines = lines.raw_push(s.substring(from, end))
+    from = at + 1
+  }
+  lines
+}
+

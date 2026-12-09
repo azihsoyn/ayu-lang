@@ -1,0 +1,158 @@
+// ------------------------------------------------------------------ Slice
+//
+// `Slice[T]`: a part of an array, from one index up to another, that is
+// not copied: it holds the array. It is a value like any other, and read
+// only: `map`, `filter`, `reverse` and `to_array` give an `Array`. While a
+// slice is held its array has one reference more, so a change to the array
+// copies it (the slice keeps what it had), and a small slice of a large
+// array keeps the whole array: `to_array()` lets go of it.
+
+pub struct Slice[T] {
+  of: Array[T],
+  from: Int,
+  count: Int,
+}
+
+impl[T] Array[T] {
+  // All of the array.
+  fn as_slice(self) -> Slice[T]
+    ensures result.len() == self.len()
+    = Slice { of: self, from: 0, count: self.len() }
+
+  // The elements from `from` up to `to`. The indexes are checked, not
+  // clamped: a part that is not there is a mistake.
+  fn slice(self, from: Int, to: Int) -> Slice[T]
+    requires 0 <= from && from <= to && to <= self.len()
+    ensures result.len() == to - from
+    = Slice { of: self, from: from, count: to - from }
+}
+
+impl[T] Slice[T] {
+  fn len(self) -> Int = self.count
+
+  fn is_empty(self) -> Bool = self.count == 0
+
+  fn at(self, index: Int) -> T
+    requires 0 <= index && index < self.len()
+    = self.of.raw_get(self.from + index)
+
+  fn get(self, i: Int) -> Option[T] =
+    if i >= 0 && i < self.count { Some(self.of.raw_get(self.from + i)) } else { None }
+
+  fn last(self) -> Option[T] = self.get(self.count - 1)
+
+  // The elements from `from` up to `to` of this slice: no copy either.
+  fn slice(self, from: Int, to: Int) -> Slice[T]
+    requires 0 <= from && from <= to && to <= self.len()
+    ensures result.len() == to - from
+    = Slice { of: self.of, from: self.from + from, count: to - from }
+
+  fn to_array(self) -> Array[T]
+    ensures result.len() == self.len()
+  {
+    var out: Array[T] = Array.with_capacity(self.count)
+    var i = 0
+    while i < self.count {
+      out = out.raw_push(self.of.raw_get(self.from + i))
+      i = i + 1
+    }
+    out
+  }
+
+  fn map[U, e](self, f: fn(T) -> U with e) -> Array[U] with e
+    ensures result.len() == self.len()
+  {
+    var out: Array[U] = Array.with_capacity(self.count)
+    var i = 0
+    while i < self.count {
+      out = out.raw_push(f(self.of.raw_get(self.from + i)))
+      i = i + 1
+    }
+    out
+  }
+
+  fn filter[e](self, keep: fn(T) -> Bool with e) -> Array[T] with e
+    ensures result.len() <= self.len()
+  {
+    var out: Array[T] = Array.new()
+    var i = 0
+    while i < self.count {
+      let x = self.of.raw_get(self.from + i)
+      if keep(x) {
+        out = out.raw_push(x)
+      }
+      i = i + 1
+    }
+    out
+  }
+
+  fn reverse(self) -> Array[T]
+    ensures result.len() == self.len()
+  {
+    var out: Array[T] = Array.with_capacity(self.count)
+    var i = self.count - 1
+    while i >= 0 {
+      out = out.raw_push(self.of.raw_get(self.from + i))
+      i = i - 1
+    }
+    out
+  }
+
+  fn fold[A, e](self, init: A, f: fn(A, T) -> A with e) -> A with e {
+    var acc = init
+    var i = 0
+    while i < self.count {
+      acc = f(acc, self.of.raw_get(self.from + i))
+      i = i + 1
+    }
+    acc
+  }
+
+  fn find[e](self, f: fn(T) -> Bool with e) -> Option[T] with e {
+    var i = 0
+    while i < self.count {
+      let x = self.of.raw_get(self.from + i)
+      if f(x) {
+        return Some(x)
+      }
+      i = i + 1
+    }
+    None
+  }
+}
+
+impl[T: Eq] Slice[T] {
+  fn contains(self, x: T) -> Bool {
+    var i = 0
+    while i < self.count {
+      if self.of.raw_get(self.from + i) == x {
+        return true
+      }
+      i = i + 1
+    }
+    false
+  }
+}
+
+// The same elements in the same order, wherever in whichever array.
+impl[T: Eq] Eq for Slice[T] {
+  fn eq(self, other: Slice[T]) -> Bool {
+    if self.count != other.count {
+      return false
+    }
+    var i = 0
+    while i < self.count {
+      if self.of.raw_get(self.from + i) != other.of.raw_get(other.from + i) {
+        return false
+      }
+      i = i + 1
+    }
+    true
+  }
+}
+
+// As an array is shown: `[1, 2]`.
+impl[T: Show] Show for Slice[T] {
+  fn to_string(self) -> String = self.to_array().to_string()
+}
+

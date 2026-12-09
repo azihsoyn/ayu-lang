@@ -1,0 +1,50 @@
+// -------------------------------------------------------------------- Int
+
+// The distance from zero. Fails for the smallest Int, as `-n` does: its
+// distance does not fit.
+fn int_abs(n: Int) -> Int = if n < 0 { -n } else { n }
+
+// `+`, `-` and `*` fail when the result does not fit in an Int. These give
+// `None` instead (and `wrapping_add` and the like wrap around on purpose).
+fn int_checked_add(a: Int, b: Int) -> Option[Int]
+  ensures match result {
+    Some(r) => r == a + b,
+    None => b > 0 && a > 9223372036854775807 - b || b < 0 && a < -9223372036854775807 - 1 - b,
+  }
+{
+  if b > 0 && a > 9223372036854775807 - b || b < 0 && a < -9223372036854775807 - 1 - b {
+    None
+  } else {
+    Some(a + b)
+  }
+}
+
+fn int_checked_sub(a: Int, b: Int) -> Option[Int]
+  ensures match result {
+    Some(r) => r == a - b,
+    None => b < 0 && a > 9223372036854775807 + b || b > 0 && a < -9223372036854775807 - 1 + b,
+  }
+{
+  if b < 0 && a > 9223372036854775807 + b || b > 0 && a < -9223372036854775807 - 1 + b {
+    None
+  } else {
+    Some(a - b)
+  }
+}
+
+fn int_checked_mul(a: Int, b: Int) -> Option[Int]
+  ensures match result {
+    Some(r) => r == a * b,
+    None => a != 0 && b != 0,
+  }
+{
+  if a == 0 {
+    Some(0)
+  } else if a == -1 {
+    if b == -9223372036854775807 - 1 { None } else { Some(-b) }
+  } else {
+    let r = a.wrapping_mul(b)
+    if r / a == b { Some(r) } else { None }
+  }
+}
+

@@ -1,0 +1,121 @@
+// Option and Result: `o.unwrap_or(d)` calls `option_unwrap_or(o, d)`.
+
+fn option_is_some[T](o: Option[T]) -> Bool = match o {
+  Some(_) => true,
+  None => false,
+}
+
+fn option_is_none[T](o: Option[T]) -> Bool = !option_is_some(o)
+
+// The value, or `default` for `None`.
+fn option_unwrap_or[T](o: Option[T], default: T) -> T = match o {
+  Some(x) => x,
+  None => default,
+}
+
+fn option_map[T, U, e](o: Option[T], f: fn(T) -> U with e) -> Option[U] with e = match o {
+  Some(x) => Some(f(x)),
+  None => None,
+}
+
+// What `f` gives for the value, which may be `None` itself; `None` stays.
+fn option_and_then[T, U, e](o: Option[T], f: fn(T) -> Option[U] with e) -> Option[U] with e = match o {
+  Some(x) => f(x),
+  None => None,
+}
+
+// This Option if it is `Some`, else `other`.
+fn option_or[T](o: Option[T], other: Option[T]) -> Option[T] = match o {
+  Some(x) => Some(x),
+  None => other,
+}
+
+// The value, or what `f` gives for `None`: `f` runs only then.
+fn option_unwrap_or_else[T, e](o: Option[T], f: fn() -> T with e) -> T with e = match o {
+  Some(x) => x,
+  None => f(),
+}
+
+// `Ok` with the value, or `Err(e)` for `None`.
+fn option_ok_or[T, E](o: Option[T], e: E) -> Result[T, E] = match o {
+  Some(x) => Ok(x),
+  None => Err(e),
+}
+
+fn result_is_ok[T, E](r: Result[T, E]) -> Bool = match r {
+  Ok(_) => true,
+  Err(_) => false,
+}
+
+fn result_is_err[T, E](r: Result[T, E]) -> Bool = !result_is_ok(r)
+
+// The value of `Ok`, as an Option.
+fn result_ok[T, E](r: Result[T, E]) -> Option[T] = match r {
+  Ok(x) => Some(x),
+  Err(_) => None,
+}
+
+// The error of `Err`, as an Option.
+fn result_err[T, E](r: Result[T, E]) -> Option[E] = match r {
+  Ok(_) => None,
+  Err(e) => Some(e),
+}
+
+// The value, or `default` for an error.
+fn result_unwrap_or[T, E](r: Result[T, E], default: T) -> T = match r {
+  Ok(x) => x,
+  Err(_) => default,
+}
+
+fn result_map[T, U, E, e](r: Result[T, E], f: fn(T) -> U with e) -> Result[U, E] with e = match r {
+  Ok(x) => Ok(f(x)),
+  Err(e) => Err(e),
+}
+
+// What `f` gives for the value, which may be an error itself; an error
+// stays, with its provenance (SPEC §5).
+fn result_and_then[T, U, E, e](r: Result[T, E], f: fn(T) -> Result[U, E] with e) -> Result[U, E] with e = match r {
+  Ok(x) => f(x),
+  Err(e) => Err(e),
+}
+
+// The value, or what `f` gives for the error: `f` runs only then.
+fn result_unwrap_or_else[T, E, e](r: Result[T, E], f: fn(E) -> T with e) -> T with e = match r {
+  Ok(x) => x,
+  Err(e) => f(e),
+}
+
+// The error changes, its provenance (SPEC §5) stays: where it was made,
+// the `?`s it passed and its notes are those of the error it came from.
+fn result_map_err[T, E, F, e](r: Result[T, E], f: fn(E) -> F with e) -> Result[T, F] with e = match r {
+  Ok(x) => Ok(x),
+  Err(e) => {
+    let steps = error_provenance(e)
+    error_with(f(e), steps)
+  }
+}
+
+// The strings of `xs`, with `sep` between them. Each is added to the
+// result where it is (SPEC §9: a string nothing else holds grows in place,
+// with room to spare), so joining takes time in proportion to the result.
+fn list_join(xs: List[String], sep: String) -> String {
+  var out = ""
+  // A loop, not `for`, as elsewhere in the prelude: see `list_len`.
+  var rest = xs
+  var going = true
+  while going {
+    match rest {
+      Cons(x, tail) => {
+        out = out + x
+        match tail {
+          Cons(_, _) => out = out + sep,
+          Nil => {}
+        }
+        rest = tail
+      }
+      Nil => going = false
+    }
+  }
+  out
+}
+

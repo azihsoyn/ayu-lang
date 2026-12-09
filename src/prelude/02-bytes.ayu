@@ -1,0 +1,167 @@
+// Bytes. `Bytes` is built in: an array of bytes, one byte each, with the
+// same primitives as `Array` (`len()`, `at(i)`, `set(i, b)`, `push(b)`,
+// `pop()`, and here `raw_get(i)` and the like). Its elements are `Int`s from
+// 0 to 255: `set` and `push` check the byte with a `requires` of their own.
+// `s.to_bytes()` gives a string's UTF-8 bytes; `raw_string()`, here only,
+// the bytes as a string unchecked.
+
+// The byte at `i`, or `None` outside.
+fn bytes_get(b: Bytes, i: Int) -> Option[Int]
+  ensures match result {
+    Some(v) => 0 <= v && v <= 255,
+    None => i < 0 || i >= b.len(),
+  }
+  = if i >= 0 && i < b.len() { Some(b.raw_get(i)) } else { None }
+
+fn bytes_is_empty(b: Bytes) -> Bool = b.len() == 0
+
+// `Bytes.filled(n, x)`: `n` copies of the byte `x` (which must be one).
+fn filled_bytes(n: Int, x: Int) -> Bytes
+  requires 0 <= x && x <= 255
+  ensures result.len() == if n > 0 { n } else { 0 }
+{
+  var out = Bytes.with_capacity(n)
+  var i = 0
+  while i < n {
+    out = out.raw_push(x)
+    i = i + 1
+  }
+  out
+}
+
+// The bytes from `from` up to `to`, clamped to the bytes, as `substring` on
+// a string is.
+fn bytes_subbytes(b: Bytes, from: Int, to: Int) -> Bytes
+  ensures result.len() <= b.len()
+  ensures !(0 <= from && from <= to && to <= b.len()) || result.len() == to - from
+{
+  let start = if from < 0 { 0 } else if from > b.len() { b.len() } else { from }
+  let end = if to < start { start } else if to > b.len() { b.len() } else { to }
+  var out = Bytes.with_capacity(end - start)
+  var i = start
+  while i < end {
+    out = out.raw_push(b.raw_get(i))
+    i = i + 1
+  }
+  out
+}
+
+// These bytes, then `other`'s.
+fn bytes_concat(b: Bytes, other: Bytes) -> Bytes
+  ensures result.len() == b.len() + other.len()
+{
+  var out = b
+  var i = 0
+  while i < other.len() {
+    out = out.raw_push(other.raw_get(i))
+    i = i + 1
+  }
+  out
+}
+
+fn bytes_fold[A, e](b: Bytes, init: A, f: fn(A, Int) -> A with e) -> A with e {
+  var acc = init
+  var i = 0
+  while i < b.len() {
+    acc = f(acc, b.raw_get(i))
+    i = i + 1
+  }
+  acc
+}
+
+fn bytes_to_list(b: Bytes) -> List[Int]
+  ensures result.len() == b.len()
+{
+  var out: List[Int] = Nil
+  var i = b.len() - 1
+  while i >= 0 {
+    out = Cons(b.raw_get(i), out)
+    i = i - 1
+  }
+  out
+}
+
+// The text these bytes encode, or `None` if they are not UTF-8: a byte that
+// cannot start a character, a character cut short, one encoded longer than
+// it needs, a surrogate, or a code point beyond U+10FFFF.
+fn bytes_decode_utf8(b: Bytes) -> Option[String] {
+  let n = b.len()
+  var i = 0
+  while i < n {
+    let c = b.raw_get(i)
+    // How many bytes follow, the bits the first one holds, and the
+    // smallest code point that needs that many.
+    var more = 0
+    var cp = c
+    var least = 0
+    if c < 128 {
+      more = 0
+    } else if c >= 194 && c <= 223 {
+      more = 1
+      cp = c - 192
+      least = 128
+    } else if c >= 224 && c <= 239 {
+      more = 2
+      cp = c - 224
+      least = 2048
+    } else if c >= 240 && c <= 244 {
+      more = 3
+      cp = c - 240
+      least = 65536
+    } else {
+      return None
+    }
+    if i + more >= n && more > 0 {
+      return None
+    }
+    var k = 1
+    while k <= more {
+      let d = b.raw_get(i + k)
+      if d < 128 || d > 191 {
+        return None
+      }
+      cp = cp * 64 + (d - 128)
+      k = k + 1
+    }
+    if cp < least || (cp >= 55296 && cp <= 57343) || cp > 1114111 {
+      return None
+    }
+    i = i + 1 + more
+  }
+  Some(b.raw_string())
+}
+
+// The first element for which `f` is true, or `None`.
+fn list_find[T, e](xs: List[T], f: fn(T) -> Bool with e) -> Option[T] with e {
+  var rest = xs
+  while true {
+    match rest {
+      Cons(x, tail) => {
+        if f(x) {
+          return Some(x)
+        }
+        rest = tail
+      }
+      Nil => return None,
+    }
+  }
+  None
+}
+
+// Whether some element equals `x`.
+fn list_contains[T: Eq](xs: List[T], x: T) -> Bool {
+  var rest = xs
+  while true {
+    match rest {
+      Cons(y, tail) => {
+        if y == x {
+          return true
+        }
+        rest = tail
+      }
+      Nil => return false,
+    }
+  }
+  false
+}
+

@@ -1,0 +1,162 @@
+// Arrays. `Array[T]` is built in: the compiler implements `len()`, `push(x)`,
+// `pop()` (an empty array stays empty), and `at(i)` and `set(i, x)`, which
+// check the index against a `requires` of their own. Here only, `raw_get(i)`, `raw_set(i, x)`, `raw_push(x)` and
+// `raw_pop()` are the primitives the methods below are built from (an index
+// out of range traps). An array is a value like any other:
+// `set`, `push` and `pop` give a new array, but when the caller holds the
+// only reference to the old one, they change it in place instead of copying.
+
+// The element at `i`, or `None` outside the array.
+fn array_get[T](a: Array[T], i: Int) -> Option[T]
+  ensures match result {
+    Some(_) => 0 <= i && i < a.len(),
+    None => i < 0 || i >= a.len(),
+  }
+  = if i >= 0 && i < a.len() { Some(a.raw_get(i)) } else { None }
+
+fn array_last[T](a: Array[T]) -> Option[T] = a.get(a.len() - 1)
+
+fn array_is_empty[T](a: Array[T]) -> Bool = a.len() == 0
+
+// `Array.filled(n, x)`: `n` copies of `x`.
+fn filled_array[T](n: Int, x: T) -> Array[T]
+  ensures result.len() == if n > 0 { n } else { 0 }
+{
+  var out: Array[T] = Array.with_capacity(n)
+  var i = 0
+  while i < n {
+    out = out.raw_push(x)
+    i = i + 1
+  }
+  out
+}
+
+fn array_map[T, U, e](a: Array[T], f: fn(T) -> U with e) -> Array[U] with e
+  ensures result.len() == a.len()
+{
+  var out: Array[U] = Array.with_capacity(a.len())
+  var i = 0
+  while i < a.len() {
+    out = out.raw_push(f(a.raw_get(i)))
+    i = i + 1
+  }
+  out
+}
+
+fn array_fold[T, A, e](a: Array[T], init: A, f: fn(A, T) -> A with e) -> A with e {
+  var acc = init
+  var i = 0
+  while i < a.len() {
+    acc = f(acc, a.raw_get(i))
+    i = i + 1
+  }
+  acc
+}
+
+// The elements `keep` is true of, in order.
+fn array_filter[T, e](a: Array[T], keep: fn(T) -> Bool with e) -> Array[T] with e
+  ensures result.len() <= a.len()
+{
+  var out: Array[T] = Array.new()
+  var i = 0
+  while i < a.len() {
+    let x = a.raw_get(i)
+    if keep(x) {
+      out = out.raw_push(x)
+    }
+    i = i + 1
+  }
+  out
+}
+
+// The elements from the last to the first.
+fn array_reverse[T](a: Array[T]) -> Array[T]
+  ensures result.len() == a.len()
+{
+  var out: Array[T] = Array.with_capacity(a.len())
+  var i = a.len() - 1
+  while i >= 0 {
+    out = out.raw_push(a.raw_get(i))
+    i = i - 1
+  }
+  out
+}
+
+// Pairs of the elements at the same place, as many as the shorter has.
+fn array_zip[T, U](a: Array[T], b: Array[U]) -> Array[(T, U)]
+  ensures result.len() == if a.len() < b.len() { a.len() } else { b.len() }
+{
+  let n = if a.len() < b.len() { a.len() } else { b.len() }
+  var out: Array[(T, U)] = Array.with_capacity(n)
+  var i = 0
+  while i < n {
+    out = out.raw_push((a.raw_get(i), b.raw_get(i)))
+    i = i + 1
+  }
+  out
+}
+
+// Each element with its index, from 0.
+fn array_enumerate[T](a: Array[T]) -> Array[(Int, T)]
+  ensures result.len() == a.len()
+{
+  var out: Array[(Int, T)] = Array.with_capacity(a.len())
+  var i = 0
+  while i < a.len() {
+    out = out.raw_push((i, a.raw_get(i)))
+    i = i + 1
+  }
+  out
+}
+
+// The first element `f` is true of.
+fn array_find[T, e](a: Array[T], f: fn(T) -> Bool with e) -> Option[T] with e {
+  var i = 0
+  while i < a.len() {
+    let x = a.raw_get(i)
+    if f(x) {
+      return Some(x)
+    }
+    i = i + 1
+  }
+  None
+}
+
+fn array_contains[T: Eq](a: Array[T], x: T) -> Bool {
+  var i = 0
+  while i < a.len() {
+    if a.raw_get(i) == x {
+      return true
+    }
+    i = i + 1
+  }
+  false
+}
+
+// The strings of `a`, with `sep` between them, in time in proportion to
+// the result (see `list_join`).
+fn array_join(a: Array[String], sep: String) -> String {
+  var out = ""
+  var i = 0
+  while i < a.len() {
+    if i > 0 {
+      out = out + sep
+    }
+    out = out + a.raw_get(i)
+    i = i + 1
+  }
+  out
+}
+
+fn array_to_list[T](a: Array[T]) -> List[T]
+  ensures result.len() == a.len()
+{
+  var out: List[T] = Nil
+  var i = a.len() - 1
+  while i >= 0 {
+    out = Cons(a.raw_get(i), out)
+    i = i - 1
+  }
+  out
+}
+

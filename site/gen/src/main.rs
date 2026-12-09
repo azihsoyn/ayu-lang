@@ -10,7 +10,7 @@
 //! | `examples/*.md`, one per program | `examples/` |
 //! | `cli.md` | the usage text in `src/main.rs` |
 //! | `std/*.md` | the `pub` items of `src/std/*.ayu` |
-//! | `prelude.md` | `src/prelude.ayu` |
+//! | `prelude.md` | `src/prelude/*.ayu` |
 //! | `assets/`, the favicon | `assets/logo/` |
 //!
 //! | `playground.md`, `playground/` | `site/playground/`, `src/web/ayu.js`, `site/controls` (built) and the examples a page can run |
@@ -413,12 +413,21 @@ impl Site {
     }
 
     fn prelude(&mut self) -> io::Result<()> {
-        let source = self.read("src/prelude.ayu")?;
+        // Its pieces, one after another, as the compiler reads them.
+        let mut names: Vec<String> = fs::read_dir(self.root.join("src/prelude"))?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter(|n| n.ends_with(".ayu"))
+            .collect();
+        names.sort();
+        let mut source = String::new();
+        for name in names {
+            source += &self.read(&format!("src/prelude/{name}"))?;
+        }
         self.write(
             "prelude.md",
             &format!(
                 "# The prelude\n\nThe part of the standard library that is written in Ayu and \
-                 added to every program ([src/prelude.ayu]({REPO}/blob/main/src/prelude.ayu)). \
+                 added to every program ([src/prelude/]({REPO}/tree/main/src/prelude)). \
                  `xs.len()` on a `List` calls `list_len(xs)`: methods of built-in types are \
                  the functions named `<type>_<method>`.\n\n```ayu\n{}\n```",
                 source.trim_end()

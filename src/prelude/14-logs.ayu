@@ -1,0 +1,240 @@
+// ------------------------------------------------------------------- logs
+//
+// `log_info(t"user ${user.id} signed in from ${ip}")` writes one line of
+// JSON (SPEC §12.7, structured logs). The literal's text is the message's
+// template, the same at every call, so logs group by it; each hole is an
+// attribute, named after its expression when that is a variable or a field
+// of one (`user.id`, `ip`), else `arg0`, `arg1`, ... by its place. The host
+// adds the time, the level and the trace's ids, and filters by level.
+//
+// A hole becomes a `LogValue`: what it shows as in the message, and as JSON.
+// A `Secret` has no `Hole[LogValue]`, so logging one is a type error; a
+// `PII` is `***`. A type of the program's own becomes one through a value
+// that has it: `impl Hole[LogValue] for UserId { fn hole(self) -> LogValue
+// = self.id.hole() }`.
+
+pub struct LogValue { text: String, json: String }
+
+// A log message: its template (`user {user.id} signed in`), the message as
+// shown, and the attributes as the members of a JSON object.
+pub struct LogMessage { template: String, text: String, attrs: String }
+
+impl Template[LogValue] for LogMessage {
+  fn from_template(pieces: Array[String], parts: Array[LogValue]) -> LogMessage = log_message(pieces, parts, [])
+  fn from_template_named(pieces: Array[String], parts: Array[LogValue], names: Array[String]) -> LogMessage =
+    log_message(pieces, parts, names)
+  // A hole that is an error adds `err.trace` and `err.notes` (SPEC §12.7).
+  fn from_template_errors(pieces: Array[String], parts: Array[LogValue], names: Array[String], errors: Array[List[ErrorStep]]) -> LogMessage {
+    let m = log_message(pieces, parts, names)
+    match log_first_steps(errors) {
+      Nil => m,
+      steps => {
+        let fields = error_log_fields(steps)
+        LogMessage { template: m.template, text: m.text, attrs: if m.attrs == "" { fields } else { m.attrs + "," + fields } }
+      }
+    }
+  }
+}
+
+// The first provenance that has steps: the error a log line describes.
+fn log_first_steps(errors: Array[List[ErrorStep]]) -> List[ErrorStep] {
+  var i = 0
+  while i < errors.len() {
+    let steps = errors.raw_get(i)
+    match steps {
+      Cons(_, _) => return steps,
+      Nil => {}
+    }
+    i = i + 1
+  }
+  Nil
+}
+
+// A provenance as the members of a log line: `"err.trace":["main.ayu:3
+// load"],"err.notes":[{"msg":"...","template":"...","attrs":{...}}]`.
+fn error_log_fields(steps: List[ErrorStep]) -> String {
+  let trace = error_steps_trace(steps).map(fn(at: String) -> String { log_quote(at) }).join(",")
+  let notes = error_steps_notes(steps).map(fn(m: LogMessage) -> String {
+    "{\"msg\":" + log_quote(m.text) + ",\"template\":" + log_quote(m.template) + ",\"attrs\":{" + m.attrs + "}}"
+  }).join(",")
+  "\"err.trace\":[" + trace + "],\"err.notes\":[" + notes + "]"
+}
+
+impl Hole[LogValue] for String { fn hole(self) -> LogValue = LogValue { text: self, json: log_quote(self) } }
+impl Hole[LogValue] for Int { fn hole(self) -> LogValue = LogValue { text: "${self}", json: "${self}" } }
+impl Hole[LogValue] for Bool { fn hole(self) -> LogValue = LogValue { text: "${self}", json: "${self}" } }
+impl Hole[LogValue] for Char { fn hole(self) -> LogValue = LogValue { text: "${self}", json: log_quote("${self}") } }
+
+// NaN and the infinities are not JSON numbers, so they are text.
+impl Hole[LogValue] for Float {
+  fn hole(self) -> LogValue {
+    let shown = "${self}"
+    let finite = self == self && self - self == 0.0
+    LogValue { text: shown, json: if finite { shown } else { log_quote(shown) } }
+  }
+}
+
+impl[T: Hole[LogValue]] Hole[LogValue] for Option[T] {
+  fn hole(self) -> LogValue = match self {
+    Some(x) => x.hole()
+    None => LogValue { text: "None", json: "null" }
+  }
+}
+
+impl[T: Hole[LogValue]] Hole[LogValue] for List[T] {
+  fn hole(self) -> LogValue {
+    let vs = self.map(fn(x: T) -> LogValue { x.hole() })
+    LogValue {
+      text: "[" + vs.map(fn(v: LogValue) -> String { v.text }).join(", ") + "]",
+      json: "[" + vs.map(fn(v: LogValue) -> String { v.json }).join(",") + "]",
+    }
+  }
+}
+
+impl[T] Hole[LogValue] for PII[T] { fn hole(self) -> LogValue = LogValue { text: "***", json: "\"***\"" } }
+
+// `Ok(x)` and `Err(e)` as written, and `{"ok":x}` and `{"err":e}` as JSON.
+// A log line also gets the provenance of an `Err` (SPEC §12.7).
+impl[T: Hole[LogValue], E: Hole[LogValue]] Hole[LogValue] for Result[T, E] {
+  fn hole(self) -> LogValue = match self {
+    Ok(x) => {
+      let v = x.hole()
+      LogValue { text: "Ok(" + v.text + ")", json: "{\"ok\":" + v.json + "}" }
+    }
+    Err(e) => {
+      let v = e.hole()
+      LogValue { text: "Err(" + v.text + ")", json: "{\"err\":" + v.json + "}" }
+    }
+  }
+}
+
+// Writes a log line at each level, if the level is at least the host's
+// minimum (`AYU_LOG_LEVEL`, info by default).
+fn log_debug(message: LogMessage) with Log = log_write(0, message.template, message.text, message.attrs)
+fn log_info(message: LogMessage) with Log = log_write(1, message.template, message.text, message.attrs)
+fn log_warn(message: LogMessage) with Log = log_write(2, message.template, message.text, message.attrs)
+fn log_error(message: LogMessage) with Log = log_write(3, message.template, message.text, message.attrs)
+
+// The program's control of its trace (SPEC §12.7, "Turning tracing on and
+// off"). The runtime never changes it on its own: a program that wants a
+// switch at run time writes the route that calls these, with its own
+// authentication, or reads its configuration at start.
+
+// What `tracing()` gives: whether spans are kept now (the run exports them
+// and tracing was not turned off), the share of traces kept, and whether the
+// run exports spans at all (`--trace`, `--profile`, an OTLP endpoint).
+pub struct Tracing { on: Bool, ratio: Float, exporting: Bool }
+
+// Turns tracing on or off, for every thread of the run. Off, a trace point
+// costs a load and a branch, and the spans open end now; on, the next span
+// with none open around it starts a new trace. No value the program
+// computes changes.
+fn set_tracing(on: Bool) with Log = trace_enable(on)
+
+// Keeps `ratio` (0 to 1) of the traces that start from now on. The decision
+// is made when a trace starts, so a trace is kept whole or not at all.
+fn set_trace_sampling(*, ratio: Float) -> Result[(), String] with Log {
+  if ratio >= 0.0 && ratio <= 1.0 {
+    trace_sample(ratio)
+    Ok(())
+  } else {
+    Err("a sampling ratio is from 0 to 1, not ${ratio}")
+  }
+}
+
+fn tracing() -> Tracing with Log {
+  let flags = trace_flags()
+  Tracing { on: flags.bit_and(1) == 1, ratio: trace_ratio(), exporting: flags.bit_and(2) == 2 }
+}
+
+fn log_message(pieces: Array[String], parts: Array[LogValue], names: Array[String]) -> LogMessage {
+  // A piece, then a part, then the next piece: the pieces are one more
+  // than the parts.
+  var template: Array[String] = Array.with_capacity(pieces.len() + parts.len())
+  var text: Array[String] = Array.with_capacity(pieces.len() + parts.len())
+  var attrs: Array[String] = Array.with_capacity(parts.len())
+  var seen: Array[String] = Array.with_capacity(parts.len())
+  var i = 0
+  while i < pieces.len() || i < parts.len() {
+    if i < pieces.len() {
+      let p = pieces.raw_get(i)
+      template = template.raw_push(log_braces(p))
+      text = text.raw_push(p)
+    }
+    if i < parts.len() {
+      let v = parts.raw_get(i)
+      var name = if i < names.len() { names.raw_get(i) } else { "" }
+      if name == "" {
+        name = "arg${i}"
+      }
+      if log_reserved(name) {
+        name = "attr." + name
+      }
+      template = template.raw_push("{" + name + "}")
+      text = text.raw_push(v.text)
+      // `${x} and ${x}` is one attribute.
+      if !seen.contains(name) {
+        seen = seen.raw_push(name)
+        attrs = attrs.raw_push(log_quote(name) + ":" + v.json)
+      }
+    }
+    i = i + 1
+  }
+  LogMessage {
+    template: template.join(""),
+    text: text.join(""),
+    attrs: attrs.join(","),
+  }
+}
+
+// The fields the host writes: an attribute of one of these names is
+// written `attr.<name>`.
+fn log_reserved(name: String) -> Bool =
+  name == "time" || name == "level" || name == "msg" || name == "template" || name == "service" || name == "trace_id" || name == "span_id" || name == "err.trace" || name == "err.notes"
+
+// A template's text, with `{` and `}` doubled so that only placeholders are
+// single.
+fn log_braces(s: String) -> String {
+  if !s.contains("{") && !s.contains("}") {
+    return s
+  }
+  var out = Bytes.with_capacity(s.len() + 2)
+  var i = 0
+  while i < s.len() {
+    let c = s.byte_at(i)
+    out = out.raw_push(c)
+    if c == 123 || c == 125 {
+      out = out.raw_push(c)
+    }
+    i = i + 1
+  }
+  out.raw_string()
+}
+
+// `s` as a JSON string: quoted, with the quote, the backslash and the
+// characters below U+0020 escaped.
+fn log_quote(s: String) -> String {
+  var out = Bytes.with_capacity(s.len() + 2).raw_push(34)
+  var i = 0
+  while i < s.len() {
+    let c = s.byte_at(i)
+    if c == 34 || c == 92 {
+      out = out.raw_push(92).raw_push(c)
+    } else if c >= 32 {
+      out = out.raw_push(c)
+    } else if c == 10 {
+      out = out.raw_push(92).raw_push(110)
+    } else if c == 13 {
+      out = out.raw_push(92).raw_push(114)
+    } else if c == 9 {
+      out = out.raw_push(92).raw_push(116)
+    } else {
+      out = out.raw_push(92).raw_push(117).raw_push(48).raw_push(48).raw_push(log_hex(c / 16)).raw_push(log_hex(c % 16))
+    }
+    i = i + 1
+  }
+  out.raw_push(34).raw_string()
+}
+
+fn log_hex(n: Int) -> Int = if n < 10 { 48 + n } else { 87 + n }
+

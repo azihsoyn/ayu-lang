@@ -1,0 +1,49 @@
+// ---------------------------------------------------------- error provenance
+//
+// An `Err` carries its provenance (SPEC §5): where it was made, the `?`s
+// that passed it on, and the notes `.note(t"...")` added, newest first.
+// The compiler keeps it in a hidden field of the `Err`, and beside the
+// variable an `Err(e)` pattern binds. Only a log line shows it
+// (`from_template_errors`), so no program reads it as a value. Only the
+// prelude calls `error_provenance(e)`, which gives the steps, and
+// `error_with(e, steps)`, which makes an `Err` with them.
+
+pub enum ErrorStep {
+  // A place: `config.ayu:12 load`.
+  ErrorAt(String),
+  ErrorNote(LogMessage),
+}
+
+// What the compiler calls where an `Err` is made (`Err(x)` outside the
+// prelude, a failed network call), where `?` or `join` passes one on, and
+// for `.note`: an error's path is a call, which keeps the code of the
+// `Ok` path as it was.
+fn error_made[T, E](e: E, at: String) -> Result[T, E] = error_with(e, Cons(ErrorAt(at), Nil))
+fn error_passed[T, E](e: E, steps: List[ErrorStep], at: String) -> Result[T, E] = error_with(e, Cons(ErrorAt(at), steps))
+fn error_step_note(note: LogMessage, rest: List[ErrorStep]) -> List[ErrorStep] = Cons(ErrorNote(note), rest)
+
+// The places, oldest first, for a log line's `err.trace`.
+fn error_steps_trace(steps: List[ErrorStep]) -> List[String] =
+  steps.fold(Nil, fn(acc: List[String], s: ErrorStep) -> List[String] {
+    match s {
+      ErrorAt(at) => Cons(at, acc),
+      ErrorNote(_) => acc,
+    }
+  })
+
+// The notes, oldest first, for a log line's `err.notes`.
+fn error_steps_notes(steps: List[ErrorStep]) -> List[LogMessage] =
+  steps.fold(Nil, fn(acc: List[LogMessage], s: ErrorStep) -> List[LogMessage] {
+    match s {
+      ErrorAt(_) => acc,
+      ErrorNote(m) => Cons(m, acc),
+    }
+  })
+
+// The provenance of a `Result`'s error: what a log line writes for a hole
+// that is a `Result`.
+fn error_provenance_of[T, E](r: Result[T, E]) -> List[ErrorStep] = match r {
+  Ok(_) => Nil,
+  Err(e) => error_provenance(e),
+}
+

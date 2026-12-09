@@ -1,0 +1,363 @@
+// -------------------------------------------------------------------- Map
+//
+// `Map[K, V]`: keys, each with a value. It is a value like any other:
+// `m.insert(k, v)` returns a new map and leaves `m` as it was; a map that
+// nothing else holds is changed in place, as an `Array` is.
+//
+// It is a hash table: the entries are side by side in `keys`, `vals` and
+// `hashes`, in no order that means anything, and `index` (a power of two
+// long, `mask` one less) has for a hash the place of its entry plus one, or
+// 0, found by looking from the hash's slot onward. So a lookup, an insert
+// and a removal take a constant number of steps on average. What a program
+// sees depends on the keys and values alone, never on the hashes or on the
+// order they were put in: walks (`keys`, `entries`, `fold`, `for`, `Show`)
+// go in key order, sorting the entries first unless they are already in
+// order (`ordered`), as they are when the keys were inserted ascending.
+
+pub struct Map[K, V] {
+  index: Array[Int],
+  hashes: Array[Int],
+  keys: Array[K],
+  vals: Array[V],
+  mask: Int,
+  ordered: Bool,
+}
+
+impl[K: Hash + Eq + Ord, V] Map[K, V] {
+  fn new() -> Map[K, V] =
+    Map { index: Array.filled(8, 0), hashes: Array.new(), keys: Array.new(), vals: Array.new(), mask: 7, ordered: true }
+
+  fn len(self) -> Int = self.keys.len()
+
+  fn is_empty(self) -> Bool = self.keys.len() == 0
+
+  // The value for `key`, if it has one.
+  fn get(self, key: K) -> Option[V] {
+    let at = map_find(self, key, key.hash(hash_seed()))
+    if at < 0 { None } else { Some(self.vals.raw_get(at)) }
+  }
+
+  fn get_or(self, key: K, default: V) -> V {
+    let at = map_find(self, key, key.hash(hash_seed()))
+    if at < 0 { default } else { self.vals.raw_get(at) }
+  }
+
+  fn contains(self, key: K) -> Bool =
+    map_find(self, key, key.hash(hash_seed())) >= 0
+
+  // The map with `key` set to `value`, in place of any value it had.
+  fn insert(self, key: K, value: V) -> Map[K, V] {
+    let h = key.hash(hash_seed())
+    // Variables that are assigned again, so that the map is owned and its
+    // arrays move out of it: one that nothing else holds is changed in
+    // place.
+    var index = self.index
+    var hashes = self.hashes
+    var keys = self.keys
+    var vals = self.vals
+    var mask = self.mask
+    let ordered = self.ordered
+    var i = h.bit_and(mask)
+    while true {
+      let p = index.raw_get(i)
+      if p == 0 {
+        let n = keys.len()
+        let still = ordered && (n == 0 || keys.raw_get(n - 1).compare(key) < 0)
+        hashes = hashes.raw_push(h)
+        keys = keys.raw_push(key)
+        vals = vals.raw_push(value)
+        // Three quarters full at most.
+        if (n + 1) * 4 > (mask + 1) * 3 {
+          mask = mask * 2 + 1
+          index = map_index(hashes, mask)
+        } else {
+          index = index.raw_set(i, n + 1)
+        }
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: still }
+      }
+      if hashes.raw_get(p - 1) == h && keys.raw_get(p - 1) == key {
+        vals = vals.raw_set(p - 1, value)
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+      }
+      i = (i + 1).bit_and(mask)
+    }
+    Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+  }
+
+  // The map without `key`.
+  fn remove(self, key: K) -> Map[K, V] {
+    let h = key.hash(hash_seed())
+    var index = self.index
+    var hashes = self.hashes
+    var keys = self.keys
+    var vals = self.vals
+    let mask = self.mask
+    let ordered = self.ordered
+    // The slot of the key's entry.
+    var i = h.bit_and(mask)
+    var at = 0 - 1
+    while at < 0 {
+      let p = index.raw_get(i)
+      if p == 0 {
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+      }
+      if hashes.raw_get(p - 1) == h && keys.raw_get(p - 1) == key {
+        at = p - 1
+      } else {
+        i = (i + 1).bit_and(mask)
+      }
+    }
+    // The slots after it move back over the gap, each as far as its own
+    // hash allows, so every entry is still found from its hash's slot.
+    var j = i
+    var going = true
+    while going {
+      j = (j + 1).bit_and(mask)
+      let q = index.raw_get(j)
+      if q == 0 {
+        going = false
+      } else {
+        let home = hashes.raw_get(q - 1).bit_and(mask)
+        if (j - home).bit_and(mask) >= (j - i).bit_and(mask) {
+          index = index.raw_set(i, q)
+          i = j
+        }
+      }
+    }
+    index = index.raw_set(i, 0)
+    // The last entry takes the place of the one removed.
+    let last = keys.len() - 1
+    if at != last {
+      var s = hashes.raw_get(last).bit_and(mask)
+      while index.raw_get(s) != last + 1 {
+        s = (s + 1).bit_and(mask)
+      }
+      index = index.raw_set(s, at + 1)
+      let moved_hash = hashes.raw_get(last)
+      let moved_key = keys.raw_get(last)
+      let moved_val = vals.raw_get(last)
+      hashes = hashes.raw_set(at, moved_hash)
+      keys = keys.raw_set(at, moved_key)
+      vals = vals.raw_set(at, moved_val)
+    }
+    hashes = hashes.raw_pop()
+    keys = keys.raw_pop()
+    vals = vals.raw_pop()
+    Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered && at == last }
+  }
+
+  // The keys, in order.
+  fn keys(self) -> Array[K]
+    ensures result.len() == self.len()
+  {
+    let order = map_order(self.keys, self.ordered)
+    var out: Array[K] = Array.with_capacity(order.len())
+    var i = 0
+    while i < order.len() {
+      out = out.raw_push(self.keys.raw_get(order.raw_get(i)))
+      i = i + 1
+    }
+    out
+  }
+
+  // The values, in the order of their keys.
+  fn values(self) -> Array[V]
+    ensures result.len() == self.len()
+  {
+    let order = map_order(self.keys, self.ordered)
+    var out: Array[V] = Array.with_capacity(order.len())
+    var i = 0
+    while i < order.len() {
+      out = out.raw_push(self.vals.raw_get(order.raw_get(i)))
+      i = i + 1
+    }
+    out
+  }
+
+  // The keys with their values, in key order.
+  fn entries(self) -> Array[(K, V)]
+    ensures result.len() == self.len()
+  {
+    let order = map_order(self.keys, self.ordered)
+    var out: Array[(K, V)] = Array.with_capacity(order.len())
+    var i = 0
+    while i < order.len() {
+      let at = order.raw_get(i)
+      out = out.raw_push((self.keys.raw_get(at), self.vals.raw_get(at)))
+      i = i + 1
+    }
+    out
+  }
+
+  // The map with `key` set to `f` of the value it had, if any: one hash
+  // and one search, as an `insert`. The value is taken out of the map
+  // first, so `f` is given one that nothing else holds, and what it does to
+  // it (an `insert` into a map in this map, a `push`) happens in place. Its
+  // place holds another of the map's values meanwhile (an array has no
+  // empty slot), or the map is one entry shorter when it has no other.
+  fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> Map[K, V] with e {
+    let h = key.hash(hash_seed())
+    var index = self.index
+    var hashes = self.hashes
+    var keys = self.keys
+    var vals = self.vals
+    var mask = self.mask
+    let ordered = self.ordered
+    var i = h.bit_and(mask)
+    while true {
+      let p = index.raw_get(i)
+      if p == 0 {
+        let value = f(None)
+        let n = keys.len()
+        let still = ordered && (n == 0 || keys.raw_get(n - 1).compare(key) < 0)
+        hashes = hashes.raw_push(h)
+        keys = keys.raw_push(key)
+        vals = vals.raw_push(value)
+        // Three quarters full at most.
+        if (n + 1) * 4 > (mask + 1) * 3 {
+          mask = mask * 2 + 1
+          index = map_index(hashes, mask)
+        } else {
+          index = index.raw_set(i, n + 1)
+        }
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: still }
+      }
+      if hashes.raw_get(p - 1) == h && keys.raw_get(p - 1) == key {
+        let at = p - 1
+        let n = vals.len()
+        let old = vals.raw_get(at)
+        if n == 1 {
+          vals = vals.raw_pop()
+          vals = vals.raw_push(f(Some(old)))
+        } else {
+          let other = vals.raw_get(if at == 0 { n - 1 } else { 0 })
+          vals = vals.raw_set(at, other)
+          vals = vals.raw_set(at, f(Some(old)))
+        }
+        return Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+      }
+      i = (i + 1).bit_and(mask)
+    }
+    Map { index: index, hashes: hashes, keys: keys, vals: vals, mask: mask, ordered: ordered }
+  }
+
+  // The map of the pairs; a later pair's value wins over an earlier one's.
+  fn from_list(pairs: List[(K, V)]) -> Map[K, V] =
+    pairs.fold(Map.new(), fn(m: Map[K, V], p: (K, V)) -> Map[K, V] { m.insert(p.0, p.1) })
+
+  // `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
+  fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e {
+    let order = map_order(self.keys, self.ordered)
+    var acc = init
+    var i = 0
+    while i < order.len() {
+      let at = order.raw_get(i)
+      acc = f(acc, self.keys.raw_get(at), self.vals.raw_get(at))
+      i = i + 1
+    }
+    acc
+  }
+}
+
+// The place of `key`'s entry in `m`, or -1. (It is given the map, not its
+// arrays: the map is lent, and no reference to an array is taken that
+// would make the caller's next change copy it.)
+fn map_find[K: Eq, V](m: Map[K, V], key: K, h: Int) -> Int {
+  var i = h.bit_and(m.mask)
+  while true {
+    let p = m.index.raw_get(i)
+    if p == 0 {
+      return 0 - 1
+    }
+    if m.hashes.raw_get(p - 1) == h && m.keys.raw_get(p - 1) == key {
+      return p - 1
+    }
+    i = (i + 1).bit_and(m.mask)
+  }
+  0 - 1
+}
+
+// An index of `mask + 1` slots for the entries with these hashes.
+fn map_index(hashes: Array[Int], mask: Int) -> Array[Int] {
+  var index = Array.filled(mask + 1, 0)
+  var at = 0
+  let n = hashes.len()
+  while at < n {
+    var i = hashes.raw_get(at).bit_and(mask)
+    while index.raw_get(i) != 0 {
+      i = (i + 1).bit_and(mask)
+    }
+    index = index.raw_set(i, at + 1)
+    at = at + 1
+  }
+  index
+}
+
+// The places of the entries, in the order of their keys: a merge sort,
+// unless they are in order as they are.
+fn map_order[K: Ord](keys: Array[K], ordered: Bool) -> Array[Int] {
+  let n = keys.len()
+  var a: Array[Int] = Array.with_capacity(n)
+  var i = 0
+  while i < n {
+    a = a.raw_push(i)
+    i = i + 1
+  }
+  if ordered || n < 2 {
+    return a
+  }
+  var b = Array.filled(n, 0)
+  var width = 1
+  while width < n {
+    var lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + 2 * width < n { lo + 2 * width } else { n }
+      var l = lo
+      var r = mid
+      var o = lo
+      while o < hi {
+        if l < mid && (r >= hi || keys.raw_get(a.raw_get(l)).compare(keys.raw_get(a.raw_get(r))) <= 0) {
+          b = b.raw_set(o, a.raw_get(l))
+          l = l + 1
+        } else {
+          b = b.raw_set(o, a.raw_get(r))
+          r = r + 1
+        }
+        o = o + 1
+      }
+      lo = lo + 2 * width
+    }
+    let t = a
+    a = b
+    b = t
+    width = width * 2
+  }
+  a
+}
+
+// The same keys, each with an equal value.
+impl[K: Hash + Eq + Ord, V: Eq] Eq for Map[K, V] {
+  fn eq(self, other: Map[K, V]) -> Bool {
+    let n = self.keys.len()
+    if n != other.keys.len() {
+      return false
+    }
+    var i = 0
+    while i < n {
+      let at = map_find(other, self.keys.raw_get(i), self.hashes.raw_get(i))
+      if at < 0 || self.vals.raw_get(i) != other.vals.raw_get(at) {
+        return false
+      }
+      i = i + 1
+    }
+    true
+  }
+}
+
+// `{a: 1, b: 2}`
+impl[K: Hash + Eq + Ord + Show, V: Show] Show for Map[K, V] {
+  fn to_string(self) -> String =
+    "{" + self.entries().map(fn(e: (K, V)) -> String { "${e.0}: ${e.1}" }).join(", ") + "}"
+}
+

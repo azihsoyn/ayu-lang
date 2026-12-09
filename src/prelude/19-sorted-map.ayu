@@ -1,0 +1,252 @@
+// -------------------------------------------------------------- SortedMap
+//
+// `SortedMap[K, V]`: a `Map` that is a tree (an AVL tree), for keys of an
+// ordered type. Lookups, inserts and removals take O(log n) steps however
+// the map is held: a map that something else holds too shares all of its
+// tree but the path to the key, where a `Map` is copied whole. So it is the
+// one to keep older versions of, and to change a map inside a map without
+// `update`. Walks go in key order.
+
+pub struct SortedMap[K, V] { tree: SortedTree[K, V], size: Int }
+
+// The node's height is kept with it.
+enum SortedTree[K, V] { SortedLeaf, SortedNode(SortedTree[K, V], K, V, SortedTree[K, V], Int) }
+
+impl[K: Ord, V] SortedMap[K, V] {
+  fn new() -> SortedMap[K, V] = SortedMap { tree: SortedLeaf, size: 0 }
+
+  fn len(self) -> Int = self.size
+
+  fn is_empty(self) -> Bool = self.size == 0
+
+  // The value for `key`, if it has one.
+  fn get(self, key: K) -> Option[V] {
+    var t = self.tree
+    var going = true
+    while going {
+      match t {
+        SortedLeaf => going = false
+        SortedNode(l, k, v, r, _) => {
+          let c = key.compare(k)
+          if c < 0 {
+            t = l
+          } else if c > 0 {
+            t = r
+          } else {
+            return Some(v)
+          }
+        }
+      }
+    }
+    None
+  }
+
+  // The value for `key`, or `default` if it has none.
+  fn get_or(self, key: K, default: V) -> V = match self.get(key) {
+    Some(v) => v
+    None => default
+  }
+
+  fn contains(self, key: K) -> Bool = match self.get(key) {
+    Some(_) => true
+    None => false
+  }
+
+  // The map with `key` set to `value`, in place of any value it had.
+  fn insert(self, key: K, value: V) -> SortedMap[K, V] {
+    let size = if self.contains(key) { self.size } else { self.size + 1 }
+    SortedMap { tree: sorted_insert(self.tree, key, value), size: size }
+  }
+
+  // The map without `key`.
+  fn remove(self, key: K) -> SortedMap[K, V] =
+    if self.contains(key) {
+      // The size first: reading the tree is then the last use of `self`,
+      // and a map that is not shared is changed in place.
+      let size = self.size - 1
+      SortedMap { tree: sorted_remove(self.tree, key), size: size }
+    } else {
+      self
+    }
+
+  // The keys, in order.
+  fn keys(self) -> Array[K] = sorted_keys(self.tree, Array.with_capacity(self.size))
+
+  // The values, in the order of their keys.
+  fn values(self) -> Array[V] = sorted_values(self.tree, Array.with_capacity(self.size))
+
+  // The keys with their values, in key order.
+  fn entries(self) -> Array[(K, V)] = sorted_entries(self.tree, Array.with_capacity(self.size))
+
+  // The map with `key` set to `f` of the value it had, if any.
+  fn update[e](self, key: K, f: fn(Option[V]) -> V with e) -> SortedMap[K, V] with e =
+    self.insert(key, f(self.get(key)))
+
+  // The map of the pairs; a later pair's value wins over an earlier one's.
+  fn from_list(pairs: List[(K, V)]) -> SortedMap[K, V] =
+    pairs.fold(SortedMap.new(), fn(m: SortedMap[K, V], p: (K, V)) -> SortedMap[K, V] { m.insert(p.0, p.1) })
+
+  // `f(...f(f(init, k1, v1), k2, v2)..., kn, vn)`, in key order.
+  fn fold[A, e](self, init: A, f: fn(A, K, V) -> A with e) -> A with e = sorted_fold(self.tree, init, f)
+}
+
+fn sorted_height[K, V](t: SortedTree[K, V]) -> Int = match t {
+  SortedLeaf => 0
+  SortedNode(_, _, _, _, h) => h
+}
+
+// A node over `l` and `r`, whose heights differ by at most one.
+fn sorted_node[K, V](l: SortedTree[K, V], k: K, v: V, r: SortedTree[K, V]) -> SortedTree[K, V] {
+  let hl = sorted_height(l)
+  let hr = sorted_height(r)
+  SortedNode(l, k, v, r, if hl > hr { hl + 1 } else { hr + 1 })
+}
+
+// A node over `l` and `r`, whose heights differ by at most two, rotated so
+// that they differ by at most one.
+fn sorted_balance[K, V](l: SortedTree[K, V], k: K, v: V, r: SortedTree[K, V]) -> SortedTree[K, V] {
+  let hl = sorted_height(l)
+  let hr = sorted_height(r)
+  if hl > hr + 1 {
+    match l {
+      SortedNode(ll, lk, lv, lr, _) => if sorted_height(ll) >= sorted_height(lr) {
+        sorted_node(ll, lk, lv, sorted_node(lr, k, v, r))
+      } else {
+        match lr {
+          SortedNode(lrl, lrk, lrv, lrr, _) =>
+            sorted_node(sorted_node(ll, lk, lv, lrl), lrk, lrv, sorted_node(lrr, k, v, r))
+          SortedLeaf => sorted_node(l, k, v, r)
+        }
+      }
+      SortedLeaf => sorted_node(l, k, v, r)
+    }
+  } else if hr > hl + 1 {
+    match r {
+      SortedNode(rl, rk, rv, rr, _) => if sorted_height(rr) >= sorted_height(rl) {
+        sorted_node(sorted_node(l, k, v, rl), rk, rv, rr)
+      } else {
+        match rl {
+          SortedNode(rll, rlk, rlv, rlr, _) =>
+            sorted_node(sorted_node(l, k, v, rll), rlk, rlv, sorted_node(rlr, rk, rv, rr))
+          SortedLeaf => sorted_node(l, k, v, r)
+        }
+      }
+      SortedLeaf => sorted_node(l, k, v, r)
+    }
+  } else {
+    sorted_node(l, k, v, r)
+  }
+}
+
+// The tree's depth is O(log n), so recursion is safe here. A side that is
+// as high as it was leaves the node as high as it was, and balanced: the
+// node is made again as it is (in its own memory, when nothing else holds
+// it, §9), which is the case at all but the last few levels.
+fn sorted_insert[K: Ord, V](t: SortedTree[K, V], key: K, value: V) -> SortedTree[K, V] = match t {
+  SortedLeaf => SortedNode(SortedLeaf, key, value, SortedLeaf, 1)
+  SortedNode(l, k, v, r, h) => {
+    let c = key.compare(k)
+    if c < 0 {
+      let was = sorted_height(l)
+      let side = sorted_insert(l, key, value)
+      if sorted_height(side) == was { SortedNode(side, k, v, r, h) } else { sorted_balance(side, k, v, r) }
+    } else if c > 0 {
+      let was = sorted_height(r)
+      let side = sorted_insert(r, key, value)
+      if sorted_height(side) == was { SortedNode(l, k, v, side, h) } else { sorted_balance(l, k, v, side) }
+    } else {
+      SortedNode(l, key, value, r, h)
+    }
+  }
+}
+
+fn sorted_remove[K: Ord, V](t: SortedTree[K, V], key: K) -> SortedTree[K, V] = match t {
+  SortedLeaf => SortedLeaf
+  SortedNode(l, k, v, r, _) => {
+    let c = key.compare(k)
+    if c < 0 {
+      sorted_balance(sorted_remove(l, key), k, v, r)
+    } else if c > 0 {
+      sorted_balance(l, k, v, sorted_remove(r, key))
+    } else {
+      sorted_join(l, r)
+    }
+  }
+}
+
+// `l` and `r`, all of whose keys are below those of `r`, as one tree: the
+// smallest node of `r` becomes the root.
+fn sorted_join[K, V](l: SortedTree[K, V], r: SortedTree[K, V]) -> SortedTree[K, V] = match r {
+  SortedLeaf => l
+  SortedNode(_, _, _, _, _) => match sorted_first(r) {
+    SortedNode(_, k, v, _, _) => sorted_balance(l, k, v, sorted_drop_first(r))
+    SortedLeaf => l
+  }
+}
+
+// The node with the smallest key.
+fn sorted_first[K, V](t: SortedTree[K, V]) -> SortedTree[K, V] = match t {
+  SortedNode(SortedLeaf, _, _, _, _) => t
+  SortedNode(l, _, _, _, _) => sorted_first(l)
+  SortedLeaf => SortedLeaf
+}
+
+fn sorted_drop_first[K, V](t: SortedTree[K, V]) -> SortedTree[K, V] = match t {
+  SortedNode(SortedLeaf, _, _, r, _) => r
+  SortedNode(l, k, v, r, _) => sorted_balance(sorted_drop_first(l), k, v, r)
+  SortedLeaf => SortedLeaf
+}
+
+// The keys of `t`, in order, before `rest`.
+// `out` with the keys of `t` pushed, in order.
+fn sorted_keys[K, V](t: SortedTree[K, V], out: Array[K]) -> Array[K] = match t {
+  SortedLeaf => out
+  SortedNode(l, k, _, r, _) => sorted_keys(r, sorted_keys(l, out).raw_push(k))
+}
+
+fn sorted_values[K, V](t: SortedTree[K, V], out: Array[V]) -> Array[V] = match t {
+  SortedLeaf => out
+  SortedNode(l, _, v, r, _) => sorted_values(r, sorted_values(l, out).raw_push(v))
+}
+
+fn sorted_entries[K, V](t: SortedTree[K, V], out: Array[(K, V)]) -> Array[(K, V)] = match t {
+  SortedLeaf => out
+  SortedNode(l, k, v, r, _) => sorted_entries(r, sorted_entries(l, out).raw_push((k, v)))
+}
+
+fn sorted_fold[K, V, A, e](t: SortedTree[K, V], acc: A, f: fn(A, K, V) -> A with e) -> A with e = match t {
+  SortedLeaf => acc
+  SortedNode(l, k, v, r, _) => sorted_fold(r, f(sorted_fold(l, acc, f), k, v), f)
+}
+
+// The same keys with the same values.
+impl[K: Eq, V: Eq] Eq for SortedMap[K, V] {
+  fn eq(self, other: SortedMap[K, V]) -> Bool =
+    self.size == other.size &&
+      same_elements(sorted_keys(self.tree, Array.new()), sorted_keys(other.tree, Array.new())) &&
+      same_elements(sorted_values(self.tree, Array.new()), sorted_values(other.tree, Array.new()))
+}
+
+// Whether two arrays of the same length hold equal elements. The element
+// type's own `==`: a program may name a trait of its own `Eq`.
+fn same_elements[T: Eq](a: Array[T], b: Array[T]) -> Bool {
+  var i = 0
+  while i < a.len() {
+    if !(a.raw_get(i) == b.raw_get(i)) {
+      return false
+    }
+    i = i + 1
+  }
+  true
+}
+
+// `{a: 1, b: 2}`
+impl[K: Show, V: Show] Show for SortedMap[K, V] {
+  fn to_string(self) -> String = "{" + sorted_show(self.tree, Nil).join(", ") + "}"
+}
+
+fn sorted_show[K: Show, V: Show](t: SortedTree[K, V], rest: List[String]) -> List[String] = match t {
+  SortedLeaf => rest
+  SortedNode(l, k, v, r, _) => sorted_show(l, Cons("${k}: ${v}", sorted_show(r, rest)))
+}
+

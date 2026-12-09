@@ -1,0 +1,227 @@
+// ---------------------------------------------------------------- traits
+//
+// `a == b` on a type other than a number, Char, Bool or String calls `a.eq(b)`;
+// `a < b` (and `<=`, `>`, `>=`) on a type other than a number or Char calls
+// `a.compare(b) < 0`; and `"${x}"` calls `x.to_string()`.
+
+trait Eq {
+  fn eq(self, other: Self) -> Bool
+  fn ne(self, other: Self) -> Bool = !self.eq(other)
+}
+
+// A total order: `compare` is negative, zero or positive.
+trait Ord {
+  fn compare(self, other: Self) -> Int
+  fn min(self, other: Self) -> Self = if self.compare(other) <= 0 { self } else { other }
+  fn max(self, other: Self) -> Self = if self.compare(other) >= 0 { self } else { other }
+}
+
+trait Show {
+  fn to_string(self) -> String
+}
+
+// A value's text with what `Show` leaves out, such as the input an error
+// was about (SPEC §12.12). A program calls `x.detailed()` where it wants it;
+// the runtime calls it only in a debug run, where it writes a value for a
+// person: the sides of a failed `assert_eq` and an error in a log line. A
+// release run writes `Show`'s text there. The program cannot tell which:
+// what it computes is the same in both.
+trait Detailed {
+  fn detailed(self) -> String
+}
+
+// What a failed `assert_eq` shows in a debug run for an `Option` or a
+// `Result` whose value is `Detailed`, the rest as `Show` writes it.
+fn detailed_some[T: Detailed](o: Option[T]) -> String = match o {
+  Some(x) => "Some(${x.detailed()})"
+  None => "None"
+}
+
+fn detailed_err[T: Show, E: Detailed](r: Result[T, E]) -> String = match r {
+  Ok(x) => "Ok(${x.to_string()})"
+  Err(e) => "Err(${e.detailed()})"
+}
+
+// Arithmetic on a struct or an enum: `a + b` is `a.add(b)`, `a - b` is
+// `a.sub(b)`, `a * b` is `a.mul(b)` and `-a` is `a.neg()` (`BigInt` and
+// `Decimal` below). Both sides have one type: there is no conversion. `/` and
+// `%` are not among them, as a division of decimals needs a scale and a way
+// to round; those are methods. The prelude's own code calls the functions
+// behind these, never the operators on its types, so a program with traits
+// of these names keeps the rest of the prelude.
+trait Add {
+  fn add(self, other: Self) -> Self
+}
+
+trait Sub {
+  fn sub(self, other: Self) -> Self
+}
+
+trait Mul {
+  fn mul(self, other: Self) -> Self
+}
+
+trait Neg {
+  fn neg(self) -> Self
+}
+
+impl Add for Int { fn add(self, other: Int) -> Int = self + other }
+impl Sub for Int { fn sub(self, other: Int) -> Int = self - other }
+impl Mul for Int { fn mul(self, other: Int) -> Int = self * other }
+impl Neg for Int { fn neg(self) -> Int = -self }
+impl Add for Float { fn add(self, other: Float) -> Float = self + other }
+impl Sub for Float { fn sub(self, other: Float) -> Float = self - other }
+impl Mul for Float { fn mul(self, other: Float) -> Float = self * other }
+impl Neg for Float { fn neg(self) -> Float = -self }
+
+// A template literal, `t"a ${x} b"`, where a type `R` is expected, is
+// `R.from_template(["a ", " b"], [x.hole()])`: `R` implements `Template[P]`
+// for one `P`, and each hole's type implements `Hole[P]`. Only a literal (or
+// the impl itself) calls `from_template`, so a value of `R` is made from text
+// the program wrote, never from a `String` (SPEC §4, template literals).
+//
+// With this trait, the literal is `R.from_template_named(pieces, parts,
+// names)`: `names` holds each hole's expression when it is a variable or a
+// field of one (`user.id`), else "". Its default forgets them; logs name
+// their attributes with them.
+//
+// When a hole is an error with a provenance (SPEC §5: a variable an `Err(e)`
+// pattern bound, or a `Result`), the literal is `R.from_template_errors(
+// pieces, parts, names, errors)`: `errors` holds each hole's provenance
+// (`Nil` for the others). Its default forgets them; logs write them. Only
+// the prelude's impls define it: provenance is visible only in logs.
+trait Template[P] {
+  fn from_template(pieces: Array[String], parts: Array[P]) -> Self
+  fn from_template_named(pieces: Array[String], parts: Array[P], names: Array[String]) -> Self =
+    Self.from_template(pieces, parts)
+  fn from_template_errors(pieces: Array[String], parts: Array[P], names: Array[String], errors: Array[List[ErrorStep]]) -> Self =
+    Self.from_template_named(pieces, parts, names)
+}
+
+// What a value is, as a hole of a template literal whose parts are `P`.
+trait Hole[P] {
+  fn hole(self) -> P
+}
+
+impl Eq for Int { fn eq(self, other: Int) -> Bool = self == other }
+impl Eq for Float { fn eq(self, other: Float) -> Bool = self == other }
+impl Eq for Char { fn eq(self, other: Char) -> Bool = self == other }
+impl Eq for Bool { fn eq(self, other: Bool) -> Bool = self == other }
+impl Eq for String { fn eq(self, other: String) -> Bool = self == other }
+
+impl Ord for Int {
+  fn compare(self, other: Int) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+}
+impl Ord for Float {
+  fn compare(self, other: Float) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+}
+impl Ord for Char {
+  fn compare(self, other: Char) -> Int = if self < other { -1 } else if self > other { 1 } else { 0 }
+}
+// By bytes, which for UTF-8 is by code points: the difference of the first
+// bytes that differ, or of the lengths when one string starts the other.
+impl Ord for String {
+  fn compare(self, other: String) -> Int = self.raw_compare(other)
+}
+
+impl Show for Int { fn to_string(self) -> String = "${self}" }
+impl Show for Float { fn to_string(self) -> String = "${self}" }
+impl Show for Char { fn to_string(self) -> String = "${self}" }
+impl Show for Bool { fn to_string(self) -> String = "${self}" }
+impl Show for String { fn to_string(self) -> String = self }
+
+impl[T: Eq] Eq for Option[T] {
+  fn eq(self, other: Option[T]) -> Bool = match self {
+    Some(a) => match other { Some(b) => a.eq(b), None => false }
+    None => match other { Some(_) => false, None => true }
+  }
+}
+
+impl[T: Show] Show for Option[T] {
+  fn to_string(self) -> String = match self {
+    Some(x) => "Some(${x.to_string()})"
+    None => "None"
+  }
+}
+
+impl[T: Eq, E: Eq] Eq for Result[T, E] {
+  fn eq(self, other: Result[T, E]) -> Bool = match self {
+    Ok(a) => match other { Ok(b) => a.eq(b), Err(_) => false }
+    Err(a) => match other { Ok(_) => false, Err(b) => a.eq(b) }
+  }
+}
+
+impl[T: Show, E: Show] Show for Result[T, E] {
+  fn to_string(self) -> String = match self {
+    Ok(x) => "Ok(${x.to_string()})"
+    Err(e) => "Err(${e.to_string()})"
+  }
+}
+
+impl[T: Eq] Eq for List[T] {
+  fn eq(self, other: List[T]) -> Bool {
+    var a = self
+    var b = other
+    var same = true
+    var going = true
+    while going {
+      match a {
+        Nil => {
+          same = match b { Nil => true, Cons(_, _) => false }
+          going = false
+        }
+        Cons(x, xs) => match b {
+          Nil => {
+            same = false
+            going = false
+          }
+          Cons(y, ys) => if x.eq(y) {
+            a = xs
+            b = ys
+          } else {
+            same = false
+            going = false
+          }
+        }
+      }
+    }
+    same
+  }
+}
+
+// Lexicographic: by the first elements that differ, else by length.
+impl[T: Ord] Ord for List[T] {
+  fn compare(self, other: List[T]) -> Int {
+    var a = self
+    var b = other
+    var out = 0
+    var going = true
+    while going {
+      match a {
+        Nil => {
+          out = match b { Nil => 0, Cons(_, _) => -1 }
+          going = false
+        }
+        Cons(x, xs) => match b {
+          Nil => {
+            out = 1
+            going = false
+          }
+          Cons(y, ys) => {
+            out = x.compare(y)
+            going = out == 0
+            a = xs
+            b = ys
+          }
+        }
+      }
+    }
+    out
+  }
+}
+
+// `[1, 2, 3]`
+impl[T: Show] Show for List[T] {
+  fn to_string(self) -> String = "[" + self.map(fn(x: T) -> String { x.to_string() }).join(", ") + "]"
+}
+

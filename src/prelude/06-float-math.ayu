@@ -1,0 +1,1550 @@
+// ------------------------------------------------------------------ Float math
+//
+// sin, cos, tan, asin, acos, atan, atan2, exp, ln, log10, log2, pow and rem,
+// written in Ayu so that every host gives the same bits: no host's libm is
+// called. Ported from musl libc's src/math (MIT), line by line, which has
+// them from Sun's fdlibm (by way of FreeBSD) and, for exp, ln, log2 and pow,
+// from Arm's optimized-routines. Their notices:
+//
+// ====================================================
+// Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+//
+// Developed at SunPro, a Sun Microsystems, Inc. business.
+// Permission to use, copy, modify, and distribute this
+// software is freely granted, provided that this notice
+// is preserved.
+// ====================================================
+//
+// (k_tan.c: Copyright 2004 Sun Microsystems, Inc. All Rights Reserved.,
+// under the same permission notice.)
+//
+// Copyright (c) 2018, Arm Limited.
+// SPDX-License-Identifier: MIT
+//
+// The MIT License: Permission is hereby granted, free of charge, to any
+// person obtaining a copy of this software and associated documentation files
+// (the "Software"), to deal in the Software without restriction, including
+// without limitation the rights to use, copy, modify, merge, publish,
+// distribute, sublicense, and/or sell copies of the Software, and to permit
+// persons to whom the Software is furnished to do so, subject to the
+// following conditions: The above copyright notice and this permission notice
+// shall be included in all copies or substantial portions of the Software.
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+// FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+// DEALINGS IN THE SOFTWARE.
+//
+// How the C reads here: C's unsigned arithmetic becomes Int arithmetic with
+// the wrap-around and the unsigned comparisons written out (`libm_ult`).
+// Constants keep fdlibm's decimal spellings, which name the doubles in the
+// comments exactly; the Arm constants are written as the shortest decimals
+// that name the same doubles. The Arm tables are strings of hex digits, 16
+// to a double's bits, as literals sit in the data segment and cost nothing
+// to make (an array literal would be built on every call).
+
+// The high and low 32 bits of a double, as unsigned numbers.
+fn libm_high(x: Float) -> Int = x.raw_bits().shift_right_unsigned(32)
+fn libm_low(x: Float) -> Int = x.raw_bits().bit_and(4294967295)
+
+// SET_LOW_WORD(x, 0).
+fn libm_clear_low(x: Float) -> Float = x.raw_bits().bit_and(-4294967296).raw_float()
+
+// `a < b`, both read as unsigned 64-bit numbers.
+fn libm_ult(a: Int, b: Int) -> Bool {
+  let flip = -9223372036854775807 - 1
+  a.bit_xor(flip) < b.bit_xor(flip)
+}
+
+// The number that `digits` hex digits of `table` from byte `from` spell.
+fn libm_hex(table: String, from: Int, digits: Int) -> Int {
+  var v = 0
+  var k = from
+  let end = from + digits
+  while k < end {
+    let c = table.byte_at(k)
+    v = v.shift_left(4).bit_or(if c <= 57 { c - 48 } else { c - 87 })
+    k = k + 1
+  }
+  v
+}
+
+// Entry `i` of a table of 64-bit words.
+fn libm_word(table: String, i: Int) -> Int = libm_hex(table, i * 16, 16)
+fn libm_entry(table: String, i: Int) -> Float = libm_word(table, i).raw_float()
+
+// musl's __math_xflow, __math_uflow, __math_oflow and __math_invalid.
+fn libm_xflow(negative: Bool, x: Float) -> Float = (if negative { -x } else { x }) * x
+fn libm_uflow(negative: Bool) -> Float = libm_xflow(negative, 1.2882297539194267e-231)
+fn libm_oflow(negative: Bool) -> Float = libm_xflow(negative, 3.105036184601418e+231)
+fn libm_invalid(x: Float) -> Float = (x - x) / (x - x)
+
+// scalbn.c: x * 2^n.
+fn libm_scalbn(x: Float, n0: Int) -> Float {
+  var y = x
+  var n = n0
+  if n > 1023 {
+    y = y * 8.98846567431158e+307
+    n = n - 1023
+    if n > 1023 {
+      y = y * 8.98846567431158e+307
+      n = n - 1023
+      if n > 1023 { n = 1023 }
+    }
+  } else if n < -1022 {
+    // make sure final n < -53 to avoid double rounding in the subnormal range
+    y = y * (2.2250738585072014e-308 * 9007199254740992.0)
+    n = n + (1022 - 53)
+    if n < -1022 {
+      y = y * (2.2250738585072014e-308 * 9007199254740992.0)
+      n = n + (1022 - 53)
+      if n < -1022 { n = -1022 }
+    }
+  }
+  y * (1023 + n).shift_left(52).raw_float()
+}
+
+// ---- __sin.c, __cos.c, __tan.c: the kernels on [-pi/4, pi/4]
+
+// sin(x + y), y the tail of x; `iy` is 0 when y is.
+fn libm_k_sin(x: Float, y: Float, iy: Int) -> Float {
+  let s1 = -1.66666666666666324348e-01 // 0xBFC55555, 0x55555549
+  let s2 = 8.33333333332248946124e-03  // 0x3F811111, 0x1110F8A6
+  let s3 = -1.98412698298579493134e-04 // 0xBF2A01A0, 0x19C161D5
+  let s4 = 2.75573137070700676789e-06  // 0x3EC71DE3, 0x57B1FE7D
+  let s5 = -2.50507602534068634195e-08 // 0xBE5AE5E6, 0x8A2B9CEB
+  let s6 = 1.58969099521155010221e-10  // 0x3DE5D93A, 0x5ACFD57C
+  let z = x * x
+  let w = z * z
+  let r = s2 + z * (s3 + z * s4) + z * w * (s5 + z * s6)
+  let v = z * x
+  if iy == 0 {
+    x + v * (s1 + z * r)
+  } else {
+    x - ((z * (0.5 * y - v * r) - y) - v * s1)
+  }
+}
+
+// cos(x + y), y the tail of x.
+fn libm_k_cos(x: Float, y: Float) -> Float {
+  let c1 = 4.16666666666666019037e-02  // 0x3FA55555, 0x5555554C
+  let c2 = -1.38888888888741095749e-03 // 0xBF56C16C, 0x16C15177
+  let c3 = 2.48015872894767294178e-05  // 0x3EFA01A0, 0x19CB1590
+  let c4 = -2.75573143513906633035e-07 // 0xBE927E4F, 0x809C52AD
+  let c5 = 2.08757232129817482790e-09  // 0x3E21EE9E, 0xBDB4B1C4
+  let c6 = -1.13596475577881948265e-11 // 0xBDA8FAE9, 0xBE8838D4
+  let z = x * x
+  let w = z * z
+  let r = z * (c1 + z * (c2 + z * c3)) + w * w * (c4 + z * (c5 + z * c6))
+  let hz = 0.5 * z
+  let w1 = 1.0 - hz
+  w1 + (((1.0 - w1) - hz) + (z * r - x * y))
+}
+
+// tan(x + y) when `odd` is 0, -1/tan(x + y) when it is 1.
+fn libm_k_tan(x0: Float, y0: Float, odd: Int) -> Float {
+  let t0 = 3.33333333333334091986e-01     // 3FD55555, 55555563
+  let t1 = 1.33333333333201242699e-01     // 3FC11111, 1110FE7A
+  let t2 = 5.39682539762260521377e-02     // 3FABA1BA, 1BB341FE
+  let t3 = 2.18694882948595424599e-02     // 3F9664F4, 8406D637
+  let t4 = 8.86323982359930005737e-03     // 3F8226E3, E96E8493
+  let t5 = 3.59207910759131235356e-03     // 3F6D6D22, C9560328
+  let t6 = 1.45620945432529025516e-03     // 3F57DBC8, FEE08315
+  let t7 = 5.88041240820264096874e-04     // 3F4344D8, F2F26501
+  let t8 = 2.46463134818469906812e-04     // 3F3026F7, 1A8D1068
+  let t9 = 7.81794442939557092300e-05     // 3F147E88, A03792A6
+  let t10 = 7.14072491382608190305e-05    // 3F12B80F, 32F0A7E9
+  let t11 = -1.85586374855275456654e-05   // BEF375CB, DB605373
+  let t12 = 2.59073051863633712884e-05    // 3EFB2A70, 74BF7AD4
+  let pio4 = 7.85398163397448278999e-01   // 3FE921FB, 54442D18
+  let pio4lo = 3.06161699786838301793e-17 // 3C81A626, 33145C07
+  var x = x0
+  var y = y0
+  let hx = libm_high(x)
+  let big = hx.bit_and(2147483647) >= 1072010280 // |x| >= 0.6744 (0x3FE59428)
+  let negative = hx.shift_right_unsigned(31) == 1
+  if big {
+    if negative {
+      x = -x
+      y = -y
+    }
+    x = (pio4 - x) + (pio4lo - y)
+    y = 0.0
+  }
+  let z = x * x
+  var w = z * z
+  // Break x^5*(T[1]+x^2*T[2]+...) into
+  // x^5(T[1]+x^4*T[3]+...+x^20*T[11]) +
+  // x^5(x^2*(T[2]+x^4*T[4]+...+x^22*[T12]))
+  var r = t1 + w * (t3 + w * (t5 + w * (t7 + w * (t9 + w * t11))))
+  var v = z * (t2 + w * (t4 + w * (t6 + w * (t8 + w * (t10 + w * t12)))))
+  var s = z * x
+  r = y + z * (s * (r + v) + y) + s * t0
+  w = x + r
+  if big {
+    s = (1 - 2 * odd).to_float()
+    v = s - 2.0 * (x + (r - w * w / (w + s)))
+    return if negative { -v } else { v }
+  }
+  if odd == 0 {
+    return w
+  }
+  // -1.0/(x+r) has up to 2ulp error, so compute it accurately
+  let w0 = libm_clear_low(w)
+  v = r - (w0 - x) // w0+v = r+x
+  let a = -1.0 / w
+  let a0 = libm_clear_low(a)
+  a0 + a * (1.0 + a0 * w0 + a0 * v)
+}
+
+// ---- __rem_pio2.c, __rem_pio2_large.c: x - n*pi/2, in [-pi/4, pi/4]
+
+// The remainder hi + lo of x rem pi/2, and n.
+struct LibmRemPio2 { n: Int, hi: Float, lo: Float }
+
+// pio2_1 = 1.57079632673412561417e+00   first 33 bits of pi/2 (0x3FF921FB, 0x54400000)
+// pio2_1t = 6.07710050650619224932e-11  pi/2 - pio2_1 (0x3DD0B461, 0x1A626331)
+// For |x| near k*pi/2, k = 1 to 4.
+fn libm_rem_pio2_few(x: Float, negative: Bool, k: Int) -> LibmRemPio2 {
+  let pio2_1 = 1.57079632673412561417e+00
+  let pio2_1t = 6.07710050650619224932e-11
+  let kf = k.to_float()
+  if negative {
+    let z = x + kf * pio2_1
+    let hi = z + kf * pio2_1t
+    LibmRemPio2 { n: -k, hi, lo: (z - hi) + kf * pio2_1t }
+  } else {
+    let z = x - kf * pio2_1 // one round good to 85 bits
+    let hi = z - kf * pio2_1t
+    LibmRemPio2 { n: k, hi, lo: (z - hi) - kf * pio2_1t }
+  }
+}
+
+// |x| ~< 2^20*(pi/2), medium size.
+fn libm_rem_pio2_medium(x: Float, ix: Int) -> LibmRemPio2 {
+  let toint = 6755399441055744.0           // 1.5/DBL_EPSILON
+  let pio4 = 0.7853981633974483            // 0x1.921fb54442d18p-1
+  let invpio2 = 6.36619772367581382433e-01 // 0x3FE45F30, 0x6DC9C883
+  let pio2_1 = 1.57079632673412561417e+00  // 0x3FF921FB, 0x54400000
+  let pio2_1t = 6.07710050650619224932e-11 // 0x3DD0B461, 0x1A626331
+  let pio2_2 = 6.07710050630396597660e-11  // 0x3DD0B461, 0x1A600000
+  let pio2_2t = 2.02226624879595063154e-21 // 0x3BA3198A, 0x2E037073
+  let pio2_3 = 2.02226624871116645580e-21  // 0x3BA3198A, 0x2E000000
+  let pio2_3t = 8.47842766036889956997e-32 // 0x397B839A, 0x252049C1
+  // rint(x/(pi/2))
+  var fnum = x * invpio2 + toint - toint
+  var n = fnum.to_int()
+  var r = x - fnum * pio2_1
+  var w = fnum * pio2_1t // 1st round, good to 85 bits
+  // Matters with directed rounding.
+  if r - w < -pio4 {
+    n = n - 1
+    fnum = fnum - 1.0
+    r = x - fnum * pio2_1
+    w = fnum * pio2_1t
+  } else if r - w > pio4 {
+    n = n + 1
+    fnum = fnum + 1.0
+    r = x - fnum * pio2_1
+    w = fnum * pio2_1t
+  }
+  var hi = r - w
+  let ex = ix.shift_right(20)
+  var ey = hi.raw_bits().shift_right_unsigned(52).bit_and(2047)
+  if ex - ey > 16 {
+    // 2nd round, good to 118 bits
+    var t = r
+    w = fnum * pio2_2
+    r = t - w
+    w = fnum * pio2_2t - ((t - r) - w)
+    hi = r - w
+    ey = hi.raw_bits().shift_right_unsigned(52).bit_and(2047)
+    if ex - ey > 49 {
+      // 3rd round, good to 151 bits, covers all cases
+      t = r
+      w = fnum * pio2_3
+      r = t - w
+      w = fnum * pio2_3t - ((t - r) - w)
+      hi = r - w
+    }
+  }
+  LibmRemPio2 { n, hi, lo: (r - hi) - w }
+}
+
+// caller must handle the case when reduction is not needed: |x| ~<= pi/4
+fn libm_rem_pio2(x: Float) -> LibmRemPio2 {
+  let bits = x.raw_bits()
+  let negative = bits < 0
+  let ix = bits.shift_right_unsigned(32).bit_and(2147483647)
+  if ix <= 1074752122 {
+    // |x| ~<= 5pi/4 (0x400f6a7a); |x| ~= pi/2 or 2pi/2 has cancellation:
+    // the medium case
+    if ix.bit_and(1048575) != 598523 {
+      // |x| ~<= 3pi/4 (0x4002d97c)
+      return libm_rem_pio2_few(x, negative, if ix <= 1073928572 { 1 } else { 2 })
+    }
+  } else if ix <= 1075594811 {
+    // |x| ~<= 9pi/4 (0x401c463b)
+    if ix <= 1075183036 {
+      // |x| ~<= 7pi/4 (0x4015fdbc), but not ~= 3pi/2 (0x4012d97c)
+      if ix != 1074977148 {
+        return libm_rem_pio2_few(x, negative, 3)
+      }
+    } else if ix != 1075388923 {
+      // not ~= 4pi/2 (0x401921fb)
+      return libm_rem_pio2_few(x, negative, 4)
+    }
+  }
+  if ix < 1094263291 {
+    // |x| ~< 2^20*(pi/2) (0x413921fb), medium size
+    return libm_rem_pio2_medium(x, ix)
+  }
+  // all other (large) arguments
+  if ix >= 2146435072 {
+    // x is inf or NaN
+    return LibmRemPio2 { n: 0, hi: x - x, lo: x - x }
+  }
+  // set z = scalbn(|x|,-ilogb(x)+23)
+  var z = bits.bit_and(4503599627370495).bit_or((1023 + 23).shift_left(52)).raw_float()
+  var tx = Array.filled(3, 0.0)
+  var i = 0
+  while i < 2 {
+    tx = tx.raw_set(i, z.trunc())
+    z = (z - tx.raw_get(i)) * 16777216.0
+    i = i + 1
+  }
+  tx = tx.raw_set(i, z)
+  // skip zero terms, first term is non-zero
+  while tx.raw_get(i) == 0.0 {
+    i = i - 1
+  }
+  let t = libm_rem_pio2_large(tx, ix.shift_right(20) - (1023 + 23), i + 1)
+  if negative {
+    LibmRemPio2 { n: -t.n, hi: -t.hi, lo: -t.lo }
+  } else {
+    t
+  }
+}
+
+// Table of constants for 2/pi, 24 bits (6 hex digits) to an entry: entry
+// i is the (24*i)-th to (24*i+23)-th bit of 2/pi after the binary point.
+// The 66 entries that doubles need (musl's table goes on for long double).
+fn libm_ipio2(i: Int) -> Float =
+  libm_hex("a2f9836e4e441529fc2757d1f534ddc0db6295993c439041fe5163abdebbc561b7246e3a424dd2e006492eea09d1921cfe1deb1cb129a73ee88235f52ebb4484e99c7026b45f7e413991d639835339f49c845f8bbdf9283b1ff897ffde05980fef2f118b5a0a6d1f6d367ecf27cb09b74f463f669e5fea2d7527bac7ebe5f17b3d0739f78a5292ea6bfb5fb11f8d5d0856033046fc7b6babf0cfbc209af4361da9e391615ee61b086599855f14a068408dffd8804d73273106061556ca73a8c960e27bc08c6b", i * 6, 6).to_float()
+
+// pi/2 cut into 24-bit pieces.
+fn libm_pio2_part(k: Int) -> Float =
+  libm_entry("3ff921fb400000003e74442d000000003cf84698800000003b78cc516000000039f01b8380000000387a25204000000036e38222800000003569f31d00000000", k)
+
+// __rem_pio2_large(x, y, e0, nx, prec) for prec 1 (53 bits): x[] is the
+// input broken into nx 24-bit pieces, the first scaled by 2^e0. Returns
+// the last three bits of N and y = x - N*pi/2 as hi + lo. (See musl's
+// __rem_pio2_large.c for the method and the names.)
+fn libm_rem_pio2_large(x: Array[Float], e0: Int, nx: Int) -> LibmRemPio2 {
+  let jk = 4 // init_jk[prec]
+  let jp = jk
+  let two24 = 16777216.0             // 0x1p24
+  let twon24 = 5.960464477539063e-08 // 0x1p-24
+  // determine jx,jv,q0, note that 3>q0
+  let jx = nx - 1
+  var jv = (e0 - 3) / 24
+  if jv < 0 { jv = 0 }
+  var q0 = e0 - 24 * (jv + 1)
+  // set up f[0] to f[jx+jk] where f[jx+jk] = ipio2[jv+jk]
+  var f = Array.filled(20, 0.0)
+  var j = jv - jx
+  let m = jx + jk
+  var i = 0
+  while i <= m {
+    f = f.raw_set(i, if j < 0 { 0.0 } else { libm_ipio2(j) })
+    i = i + 1
+    j = j + 1
+  }
+  // compute q[0],q[1],...q[jk]
+  var q = Array.filled(20, 0.0)
+  i = 0
+  while i <= jk {
+    var fw = 0.0
+    j = 0
+    while j <= jx {
+      fw = fw + x.raw_get(j) * f.raw_get(jx + i - j)
+      j = j + 1
+    }
+    q = q.raw_set(i, fw)
+    i = i + 1
+  }
+  var jz = jk
+  var iq = Array.filled(20, 0)
+  var z = 0.0
+  var n = 0
+  var ih = 0
+  var recompute = true
+  while recompute {
+    recompute = false
+    // distill q[] into iq[] reversingly
+    i = 0
+    j = jz
+    z = q.raw_get(jz)
+    while j > 0 {
+      let fw = (twon24 * z).trunc()
+      iq = iq.raw_set(i, (z - two24 * fw).to_int())
+      z = q.raw_get(j - 1) + fw
+      i = i + 1
+      j = j - 1
+    }
+    // compute n
+    z = libm_scalbn(z, q0)            // actual value of z
+    z = z - 8.0 * (z * 0.125).floor() // trim off integer >= 8
+    n = z.to_int()
+    z = z - n.to_float()
+    ih = 0
+    if q0 > 0 {
+      // need iq[jz-1] to determine n
+      let top = iq.raw_get(jz - 1).shift_right(24 - q0)
+      n = n + top
+      iq = iq.raw_set(jz - 1, iq.raw_get(jz - 1) - top.shift_left(24 - q0))
+      ih = iq.raw_get(jz - 1).shift_right(23 - q0)
+    } else if q0 == 0 {
+      ih = iq.raw_get(jz - 1).shift_right(23)
+    } else if z >= 0.5 {
+      ih = 2
+    }
+    if ih > 0 {
+      // q > 0.5
+      n = n + 1
+      var carry = 0
+      i = 0
+      while i < jz {
+        // compute 1-q
+        let v = iq.raw_get(i)
+        if carry == 0 {
+          if v != 0 {
+            carry = 1
+            iq = iq.raw_set(i, 16777216 - v)
+          }
+        } else {
+          iq = iq.raw_set(i, 16777215 - v)
+        }
+        i = i + 1
+      }
+      // rare case: chance is 1 in 12
+      if q0 == 1 {
+        iq = iq.raw_set(jz - 1, iq.raw_get(jz - 1).bit_and(8388607))
+      } else if q0 == 2 {
+        iq = iq.raw_set(jz - 1, iq.raw_get(jz - 1).bit_and(4194303))
+      }
+      if ih == 2 {
+        z = 1.0 - z
+        if carry != 0 {
+          z = z - libm_scalbn(1.0, q0)
+        }
+      }
+    }
+    // check if recomputation is needed
+    if z == 0.0 {
+      j = 0
+      i = jz - 1
+      while i >= jk {
+        j = j.bit_or(iq.raw_get(i))
+        i = i - 1
+      }
+      if j == 0 {
+        // need recomputation; k = no. of terms needed
+        var k = 1
+        while iq.raw_get(jk - k) == 0 {
+          k = k + 1
+        }
+        i = jz + 1
+        while i <= jz + k {
+          // add q[jz+1] to q[jz+k]
+          f = f.raw_set(jx + i, libm_ipio2(jv + i))
+          var fw = 0.0
+          j = 0
+          while j <= jx {
+            fw = fw + x.raw_get(j) * f.raw_get(jx + i - j)
+            j = j + 1
+          }
+          q = q.raw_set(i, fw)
+          i = i + 1
+        }
+        jz = jz + k
+        recompute = true
+      }
+    }
+  }
+  // chop off zero terms
+  if z == 0.0 {
+    jz = jz - 1
+    q0 = q0 - 24
+    while iq.raw_get(jz) == 0 {
+      jz = jz - 1
+      q0 = q0 - 24
+    }
+  } else {
+    // break z into 24-bit if necessary
+    z = libm_scalbn(z, -q0)
+    if z >= two24 {
+      let fw = (twon24 * z).trunc()
+      iq = iq.raw_set(jz, (z - two24 * fw).to_int())
+      jz = jz + 1
+      q0 = q0 + 24
+      iq = iq.raw_set(jz, fw.to_int())
+    } else {
+      iq = iq.raw_set(jz, z.to_int())
+    }
+  }
+  // convert integer "bit" chunk to floating-point value
+  var fw = libm_scalbn(1.0, q0)
+  i = jz
+  while i >= 0 {
+    q = q.raw_set(i, fw * iq.raw_get(i).to_float())
+    fw = fw * twon24
+    i = i - 1
+  }
+  // compute PIo2[0,...,jp]*q[jz,...,0]
+  var fq = Array.filled(20, 0.0)
+  i = jz
+  while i >= 0 {
+    fw = 0.0
+    var k = 0
+    while k <= jp && k <= jz - i {
+      fw = fw + libm_pio2_part(k) * q.raw_get(i + k)
+      k = k + 1
+    }
+    fq = fq.raw_set(jz - i, fw)
+    i = i - 1
+  }
+  // compress fq[] into y[]
+  fw = 0.0
+  i = jz
+  while i >= 0 {
+    fw = fw + fq.raw_get(i)
+    i = i - 1
+  }
+  let hi = if ih == 0 { fw } else { -fw }
+  fw = fq.raw_get(0) - fw
+  i = 1
+  while i <= jz {
+    fw = fw + fq.raw_get(i)
+    i = i + 1
+  }
+  LibmRemPio2 { n: n.bit_and(7), hi, lo: if ih == 0 { fw } else { -fw } }
+}
+
+// ---- sin.c, cos.c, tan.c
+
+// The sine of `x` radians.
+fn float_sin(x: Float) -> Float {
+  let ix = libm_high(x).bit_and(2147483647)
+  // |x| ~< pi/4
+  if ix <= 1072243195 {
+    if ix < 1045430272 {
+      // |x| < 2**-26
+      return x
+    }
+    return libm_k_sin(x, 0.0, 0)
+  }
+  // sin(Inf or NaN) is NaN
+  if ix >= 2146435072 {
+    return x - x
+  }
+  // argument reduction needed
+  let r = libm_rem_pio2(x)
+  let n = r.n.bit_and(3)
+  if n == 0 {
+    libm_k_sin(r.hi, r.lo, 1)
+  } else if n == 1 {
+    libm_k_cos(r.hi, r.lo)
+  } else if n == 2 {
+    -libm_k_sin(r.hi, r.lo, 1)
+  } else {
+    -libm_k_cos(r.hi, r.lo)
+  }
+}
+
+// The cosine of `x` radians.
+fn float_cos(x: Float) -> Float {
+  let ix = libm_high(x).bit_and(2147483647)
+  // |x| ~< pi/4
+  if ix <= 1072243195 {
+    if ix < 1044816030 {
+      // |x| < 2**-27 * sqrt(2)
+      return 1.0
+    }
+    return libm_k_cos(x, 0.0)
+  }
+  // cos(Inf or NaN) is NaN
+  if ix >= 2146435072 {
+    return x - x
+  }
+  // argument reduction
+  let r = libm_rem_pio2(x)
+  let n = r.n.bit_and(3)
+  if n == 0 {
+    libm_k_cos(r.hi, r.lo)
+  } else if n == 1 {
+    -libm_k_sin(r.hi, r.lo, 1)
+  } else if n == 2 {
+    -libm_k_cos(r.hi, r.lo)
+  } else {
+    libm_k_sin(r.hi, r.lo, 1)
+  }
+}
+
+// The tangent of `x` radians.
+fn float_tan(x: Float) -> Float {
+  let ix = libm_high(x).bit_and(2147483647)
+  // |x| ~< pi/4
+  if ix <= 1072243195 {
+    if ix < 1044381696 {
+      // |x| < 2**-27
+      return x
+    }
+    return libm_k_tan(x, 0.0, 0)
+  }
+  // tan(Inf or NaN) is NaN
+  if ix >= 2146435072 {
+    return x - x
+  }
+  // argument reduction
+  let r = libm_rem_pio2(x)
+  libm_k_tan(r.hi, r.lo, r.n.bit_and(1))
+}
+
+// ---- asin.c, acos.c
+
+// The rational approximation of asin and acos, R(x^2).
+fn libm_asin_r(z: Float) -> Float {
+  let ps0 = 1.66666666666666657415e-01  // 0x3FC55555, 0x55555555
+  let ps1 = -3.25565818622400915405e-01 // 0xBFD4D612, 0x03EB6F7D
+  let ps2 = 2.01212532134862925881e-01  // 0x3FC9C155, 0x0E884455
+  let ps3 = -4.00555345006794114027e-02 // 0xBFA48228, 0xB5688F3B
+  let ps4 = 7.91534994289814532176e-04  // 0x3F49EFE0, 0x7501B288
+  let ps5 = 3.47933107596021167570e-05  // 0x3F023DE1, 0x0DFDF709
+  let qs1 = -2.40339491173441421878e+00 // 0xC0033A27, 0x1C8A2D4B
+  let qs2 = 2.02094576023350569471e+00  // 0x40002AE5, 0x9C598AC8
+  let qs3 = -6.88283971605453293030e-01 // 0xBFE6066C, 0x1B8D0159
+  let qs4 = 7.70381505559019352791e-02  // 0x3FB3B8C5, 0xB12E9282
+  let p = z * (ps0 + z * (ps1 + z * (ps2 + z * (ps3 + z * (ps4 + z * ps5)))))
+  let q = 1.0 + z * (qs1 + z * (qs2 + z * (qs3 + z * qs4)))
+  p / q
+}
+
+// The arcsine of `x`, in radians: NaN outside [-1, 1].
+fn float_asin(x: Float) -> Float {
+  let pio2_hi = 1.57079632679489655800e+00 // 0x3FF921FB, 0x54442D18
+  let pio2_lo = 6.12323399573676603587e-17 // 0x3C91A626, 0x33145C07
+  let hx = libm_high(x)
+  let ix = hx.bit_and(2147483647)
+  // |x| >= 1 or nan
+  if ix >= 1072693248 {
+    if ix == 1072693248 && libm_low(x) == 0 {
+      // asin(1) = +-pi/2 with inexact
+      return x * pio2_hi + 7.52316384526264e-37
+    }
+    return 0.0 / (x - x)
+  }
+  // |x| < 0.5
+  if ix < 1071644672 {
+    // if 0x1p-1022 <= |x| < 0x1p-26, avoid raising underflow
+    if ix < 1045430272 && ix >= 1048576 {
+      return x
+    }
+    return x + x * libm_asin_r(x * x)
+  }
+  // 1 > |x| >= 0.5
+  let z = (1.0 - x.abs()) * 0.5
+  let s = z.sqrt()
+  let r = libm_asin_r(z)
+  let y = if ix >= 1072640819 {
+    // if |x| > 0.975
+    pio2_hi - (2.0 * (s + s * r) - pio2_lo)
+  } else {
+    // f+c = sqrt(z)
+    let f = libm_clear_low(s)
+    let c = (z - f * f) / (s + f)
+    0.5 * pio2_hi - (2.0 * s * r - (pio2_lo - 2.0 * c) - (0.5 * pio2_hi - 2.0 * f))
+  }
+  if hx.shift_right_unsigned(31) == 1 { -y } else { y }
+}
+
+// The arccosine of `x`, in radians: NaN outside [-1, 1].
+fn float_acos(x: Float) -> Float {
+  let pio2_hi = 1.57079632679489655800e+00 // 0x3FF921FB, 0x54442D18
+  let pio2_lo = 6.12323399573676603587e-17 // 0x3C91A626, 0x33145C07
+  let hx = libm_high(x)
+  let ix = hx.bit_and(2147483647)
+  let negative = hx.shift_right_unsigned(31) == 1
+  // |x| >= 1 or nan
+  if ix >= 1072693248 {
+    if ix == 1072693248 && libm_low(x) == 0 {
+      // acos(1)=0, acos(-1)=pi
+      return if negative { 2.0 * pio2_hi + 7.52316384526264e-37 } else { 0.0 }
+    }
+    return 0.0 / (x - x)
+  }
+  // |x| < 0.5
+  if ix < 1071644672 {
+    if ix <= 1012924416 {
+      // |x| < 2**-57
+      return pio2_hi + 7.52316384526264e-37
+    }
+    return pio2_hi - (x - (pio2_lo - x * libm_asin_r(x * x)))
+  }
+  // x < -0.5
+  if negative {
+    let z = (1.0 + x) * 0.5
+    let s = z.sqrt()
+    let w = libm_asin_r(z) * s - pio2_lo
+    return 2.0 * (pio2_hi - (s + w))
+  }
+  // x > 0.5
+  let z = (1.0 - x) * 0.5
+  let s = z.sqrt()
+  let df = libm_clear_low(s)
+  let c = (z - df * df) / (s + df)
+  let w = libm_asin_r(z) * s + c
+  2.0 * (df + w)
+}
+
+// ---- atan.c, atan2.c
+
+// The arctangent of `x`, in radians.
+fn float_atan(x0: Float) -> Float {
+  // atanhi[id] and atanlo[id]: atan(0.5), atan(1.0), atan(1.5), atan(inf)
+  let atanhi = "3fddac670561bb4f3fe921fb54442d183fef730bd281f69b3ff921fb54442d18"
+  let atanlo = "3c7a2b7f222f65e23c81a62633145c073c7007887af0cbbd3c91a62633145c07"
+  let at0 = 3.33333333333329318027e-01  // 0x3FD55555, 0x5555550D
+  let at1 = -1.99999999998764832476e-01 // 0xBFC99999, 0x9998EBC4
+  let at2 = 1.42857142725034663711e-01  // 0x3FC24924, 0x920083FF
+  let at3 = -1.11111104054623557880e-01 // 0xBFBC71C6, 0xFE231671
+  let at4 = 9.09088713343650656196e-02  // 0x3FB745CD, 0xC54C206E
+  let at5 = -7.69187620504482999495e-02 // 0xBFB3B0F2, 0xAF749A6D
+  let at6 = 6.66107313738753120669e-02  // 0x3FB10D66, 0xA0D03D51
+  let at7 = -5.83357013379057348645e-02 // 0xBFADDE2D, 0x52DEFD9A
+  let at8 = 4.97687799461593236017e-02  // 0x3FA97B4B, 0x24760DEB
+  let at9 = -3.65315727442169155270e-02 // 0xBFA2B444, 0x2C6A6C2F
+  let at10 = 1.62858201153657823623e-02 // 0x3F90AD3A, 0xE322DA11
+  var x = x0
+  let hx = libm_high(x)
+  let negative = hx.shift_right_unsigned(31) == 1
+  let ix = hx.bit_and(2147483647)
+  if ix >= 1141899264 {
+    // if |x| >= 2^66 (0x44100000)
+    if x != x {
+      return x
+    }
+    let z = libm_entry(atanhi, 3) + 7.52316384526264e-37
+    return if negative { -z } else { z }
+  }
+  var id = 0
+  if ix < 1071382528 {
+    // |x| < 0.4375 (0x3fdc0000)
+    if ix < 1044381696 {
+      // |x| < 2^-27 (0x3e400000)
+      return x
+    }
+    id = -1
+  } else {
+    x = x.abs()
+    if ix < 1072889856 {
+      // |x| < 1.1875 (0x3ff30000)
+      if ix < 1072037888 {
+        // 7/16 <= |x| < 11/16 (0x3fe60000)
+        id = 0
+        x = (2.0 * x - 1.0) / (2.0 + x)
+      } else {
+        // 11/16 <= |x| < 19/16
+        id = 1
+        x = (x - 1.0) / (x + 1.0)
+      }
+    } else if ix < 1073971200 {
+      // |x| < 2.4375 (0x40038000)
+      id = 2
+      x = (x - 1.5) / (1.0 + 1.5 * x)
+    } else {
+      // 2.4375 <= |x| < 2^66
+      id = 3
+      x = -1.0 / x
+    }
+  }
+  // end of argument reduction
+  let z = x * x
+  let w = z * z
+  // break sum from i=0 to 10 aT[i]z**(i+1) into odd and even poly
+  let s1 = z * (at0 + w * (at2 + w * (at4 + w * (at6 + w * (at8 + w * at10)))))
+  let s2 = w * (at1 + w * (at3 + w * (at5 + w * (at7 + w * at9))))
+  if id < 0 {
+    return x - x * (s1 + s2)
+  }
+  let r = libm_entry(atanhi, id) - (x * (s1 + s2) - libm_entry(atanlo, id) - x)
+  if negative { -r } else { r }
+}
+
+// The angle of the point (x, y) from the x axis, in radians in [-pi, pi]:
+// `y.atan2(x)`, as C's atan2(y, x) and Go's math.Atan2(y, x).
+fn float_atan2(y: Float, x: Float) -> Float {
+  let pi = 3.1415926535897931160E+00    // 0x400921FB, 0x54442D18
+  let pi_lo = 1.2246467991473531772E-16 // 0x3CA1A626, 0x33145C07
+  if x != x || y != y {
+    return x + y
+  }
+  var ix = libm_high(x)
+  let lx = libm_low(x)
+  var iy = libm_high(y)
+  let ly = libm_low(y)
+  if ix == 1072693248 && lx == 0 {
+    // x = 1.0
+    return float_atan(y)
+  }
+  // 2*sign(x)+sign(y)
+  let m = iy.shift_right(31).bit_and(1).bit_or(ix.shift_right(30).bit_and(2))
+  ix = ix.bit_and(2147483647)
+  iy = iy.bit_and(2147483647)
+  // when y = 0
+  if iy.bit_or(ly) == 0 {
+    if m <= 1 {
+      return y // atan(+-0,+anything)=+-0
+    }
+    return if m == 2 { pi } else { -pi } // atan(+-0,-anything) = +-pi
+  }
+  // when x = 0
+  if ix.bit_or(lx) == 0 {
+    return if m.bit_and(1) == 1 { -pi / 2.0 } else { pi / 2.0 }
+  }
+  // when x is INF
+  if ix == 2146435072 {
+    if iy == 2146435072 {
+      return if m == 0 {
+        pi / 4.0 // atan(+INF,+INF)
+      } else if m == 1 {
+        -pi / 4.0 // atan(-INF,+INF)
+      } else if m == 2 {
+        3.0 * pi / 4.0 // atan(+INF,-INF)
+      } else {
+        -3.0 * pi / 4.0 // atan(-INF,-INF)
+      }
+    }
+    return if m == 0 {
+      0.0 // atan(+...,+INF)
+    } else if m == 1 {
+      -0.0 // atan(-...,+INF)
+    } else if m == 2 {
+      pi // atan(+...,-INF)
+    } else {
+      -pi // atan(-...,-INF)
+    }
+  }
+  // |y/x| > 0x1p64
+  if ix + 67108864 < iy || iy == 2146435072 {
+    return if m.bit_and(1) == 1 { -pi / 2.0 } else { pi / 2.0 }
+  }
+  // z = atan(|y/x|) without spurious underflow
+  let z = if m.bit_and(2) != 0 && iy + 67108864 < ix {
+    0.0 // |y/x| < 0x1p-64, x<0
+  } else {
+    float_atan((y / x).abs())
+  }
+  if m == 0 {
+    z // atan(+,+)
+  } else if m == 1 {
+    -z // atan(-,+)
+  } else if m == 2 {
+    pi - (z - pi_lo) // atan(+,-)
+  } else {
+    (z - pi_lo) - pi // atan(-,-)
+  }
+}
+
+// ---- exp.c, exp_data.c (Arm)
+
+// 2^(k/N) ~= H[k]*(1 + T[k]) for int k in [0,N), N = 128:
+// entry 2k is the bits of T[k], entry 2k+1 the bits of H[k] - (k << 52)/N.
+fn libm_exp_tab() -> String =
+  "00000000000000003ff00000000000003c9b3b4f1a88bf6e3feff63da9fb3335bc7160139cd8dc5d3fefec9a3e778061bc905e7a108766d13fefe315e86e7f853c8cd2523567f6133fefd9b0d3158574bc8bce8023f98efa3fefd06b29ddf6de3c60f74e61e6c8613fefc74518759bc83c90a3e45b33d3993fefbe3ecac6f3833c979aa65d837b6d3fefb5586cf9890f3c8eb51a92fdeffc3fefac922b7247f73c3ebe3d702f9cd13fefa3ec32d3d1a2bc6a033489906e0b3fef9b66affed31bbc9556522a2fbd0e3fef9301d0125b51bc5080ef8c4eea553fef8abdc06c31ccbc91c923b9d5f4163fef829aaea92de03c80d3e3e95c55af3fef7a98c8a58e51bc801b15eaa593483fef72b83c7d517bbc8f1ff055de323d3fef6af9388c8dea3c8b898c3f1353bf3fef635beb6fcb75bc96d99c7611eb263fef5be084045cd43c9aecf73e3a2f603fef54873168b9aabc8fe782cb86389d3fef4d5022fcd91d3c8a6f4144a6c38d3fef463b88628cd63c807a05b0e4047d3fef3f49917ddc963c968efde3a8a8943fef387a6e7562383c875e18f274487d3fef31ce4fb2a63f3c80472b981fe7f23fef2b4565e27cddbc96b87b3f71085e3fef24dfe1f563813c82f7e16d09ab313fef1e9df51fdee1bc3d219b1a6fbffa3fef187fd0dad9903c8b3782720c0ab43fef1285a6e4030b3c6e149289cecb8f3fef0cafa93e2f563c834d754db0abb63fef06fe0a31b7153c864201e2ac744c3fef0170fc4cd8313c8fdd395dd3f84a3feefc08b26416ffbc86a3803b8e5b043feef6c55f929ff1bc924aedcc4b50683feef1a7373aa9cbbc9907f81b512d8e3feeecae6d05d866bc71d1e83e9436d23feee7db34e59ff7bc991919b3ce1b153feee32dc313a8e53c859f48a72a4c6d3feedea64c123422bc9312607a28698a3feeda4504ac801cbc58a78f4817895b3feed60a21f72e2abc7c2c9b67499a1b3feed1f5d950a8973c4363ed60c2ac113feece086061892d3c9666093b0664ef3feeca41ed1d00573c6ecce1daa103793feec6a2b5c13cd03c93ff8e3f0f12303feec32af0d7d3de3c7690cebb7aafb03feebfdad5362a273c931dbdeb54e0773feebcb299fddd0dbc8f94340071a38e3feeb9b2769d2ca7bc87deccdc93a3493feeb6daa2cf6642bc78dec6bd0f385f3feeb42b569d4f82bc861246ec7b5cf63feeb1a4ca5d920f3c93350518fdd78e3feeaf4736b527da3c7b98b72f8a9b053feead12d497c7fd3c9063e1e21c54093feeab07dd4854293c34c7855019c6ea3feea9268a5946b73c9432e62b64c0353feea76f15ad2148bc8ce44a6199769f3feea5e1b976dc09bc8c33c53bef4da83feea47eb03a5585bc845378892be9ae3feea34634ccc320bc93cedd785658583feea238825522253c5710aa807e19643feea155d44ca973bc93b3efbf5e22283feea09e667f3bcdbc6a12ad8734b9823feea012750bdabfbc6367efb86da9ee3fee9fb23c651a2fbc80dc3d54e088513fee9f7df9519484bc781f647e5a3ecf3fee9f75e8ec5f74bc86ee4ac08b7db03fee9f9a48a58174bc8619321e55e68a3fee9feb564267c93c909ccb5e09d4d33feea0694fde5d3fbc7b32dcb94da51d3feea11473eb01873c94ecfd5467c06b3feea1ed0130c1323c65ebe1abd66c553feea2f336cf4e62bc88a1c52fb3cf423feea427543e1a12bc9369b6f13b37343feea589994cce13bc805e843a19ff1e3feea71a4623c7adbc94d450d872576e3feea8d99b4492ed3c90ad675b0e8a003feeaac7d98a66993c8db72fc1f0eab43feeace5422aa0dbbc65b6609cc5e7ff3feeaf3216b5448c3c7bf68359f35f443feeb1ae99157736bc93091fa71e3d833feeb45b0b91ffc6bc5da9b88b6c1e293feeb737b0cdc5e5bc6c23f97c90b9593feeba44cbc8520fbc92434322f4f9aa3feebd829fde4e50bc85ca6cd7668e4b3feec0f170ca07ba3c71affc2b91ce273feec49182a3f0903c6dd235e10a73bb3feec86319e32323bc87c504226222633feecc667b5de5653c8b1c86e3e231d53feed09bec4a2d33bc91bbd1d3bcbb153feed503b23e255d3c90cc319cee31d23feed99e1330b3583c8469846e735ab33feede6b5579fdbfbc82dfcd978e9db43feee36bbfd3f37a3c8c1a7792cb33873feee89f995ad3adbc907b8f4ad1d9fa3feeee07298db666bc55c3d956dcaeba3feef3a2b84f15fbbc90a40e3da6f6403feef9728de5593abc68d6f438ad93343feeff76f2fb5e47bc91eee26b588a353fef05b030a1064a3c74ffd70a5fddcd3fef0c1e904bc1d2bc91bdfbfa9298ac3fef12c25bd71e093c736eae30af0cb33fef199bdd85529c3c8ee3325c9ffd943fef20ab5fffd07a3c84e08fd10959ac3fef27f12e57d14b3c63cdaf384e1a673fef2f6d9406e7b53c676b2c6c9219683fef3720dcef9069bc808a1883ccb5d23fef3f0b555dc3fabc8fad5d3ffffa6f3fef472d4a07897cbc900dae3875a9493fef4f87080d89f23c74a385a63d07a73fef5818dcfba487bc82919e2040220f3fef60e316c983983c8e5a50d5c192ac3fef69e603db32853c843a59ac016b4b3fef7321f301b460bc82d52107b43e1f3fef7c97337b9b5fbc892ab93b470dc93fef864614f5a1293c74b604603a88d33fef902ee78b3ff63c83c5ec519d72713fef9a51fbc74c83bc8ff7128fd391f03fefa4afa2a490dabc8dae98e223747d3fefaf482d8e67f13c8ec3bc41aa20083fefba1bee615a273c842b94c3a9eb323fefc52b376bba973c8a64a931d185ee3fefd0765b6e4540bc8e37bae43be3ed3fefdbfdad9cbe143c77893b4d91cd9d3fefe7c1819e90d83c5305c14160cc893feff3c22b8f71f1"
+
+// Handle cases that may overflow or underflow when computing the result that
+// is scale*(1+TMP) without intermediate rounding. The bit representation of
+// scale is in SBITS, however it has a computed exponent that may have
+// overflown into the sign bit so that needs to be adjusted before using it as
+// a double. (int32_t)KI is the k used in the argument reduction and exponent
+// adjustment of scale, positive k here means the result may overflow and
+// negative k means the result may underflow.
+fn libm_exp_special(tmp: Float, sbits: Int, ki: Int) -> Float {
+  if ki.bit_and(2147483648) == 0 {
+    // k > 0, the exponent of scale might have overflowed by <= 460.
+    let scale = sbits.wrapping_sub(4544132024016830464).raw_float() // 1009 << 52
+    return 5.486124068793689e+303 * (scale + scale * tmp)           // 0x1p1009
+  }
+  // k < 0, need special care in the subnormal range.
+  let scale = sbits.wrapping_add(4602678819172646912).raw_float() // 1022 << 52
+  var y = scale + scale * tmp
+  if y < 1.0 {
+    // Round y to the right precision before scaling it into the subnormal
+    // range to avoid double rounding that can cause 0.5+E/2 ulp error where
+    // E is the worst-case ulp error outside the subnormal range.
+    var lo = scale - y + scale * tmp
+    let hi = 1.0 + y
+    lo = 1.0 - hi + y + lo
+    y = (hi + lo) - 1.0
+    // Avoid -0.0 with downward rounding.
+    if y == 0.0 {
+      y = 0.0
+    }
+  }
+  2.2250738585072014e-308 * y // 0x1p-1022
+}
+
+// e to the power `x`.
+fn float_exp(x: Float) -> Float {
+  let inv_ln2_n = 184.6649652337873          // 0x1.71547652b82fep0 * N
+  let neg_ln2_hi_n = -0.005415212348111709   // -0x1.62e42fefa0000p-8
+  let neg_ln2_lo_n = -1.2864023111638346e-14 // -0x1.cf79abc9e3b3ap-47
+  let shift = 6755399441055744.0             // 0x1.8p52
+  let c2 = 0.49999999999996786               // 0x1.ffffffffffdbdp-2
+  let c3 = 0.16666666666665886               // 0x1.555555555543cp-3
+  let c4 = 0.0416666808410674                // 0x1.55555cf172b91p-5
+  let c5 = 0.008333335853059549              // 0x1.1111167a4d017p-7
+  var abstop = x.raw_bits().shift_right_unsigned(52).bit_and(2047)
+  // abstop - top12(0x1p-54), unsigned in C: 0x3c9 is top12(0x1p-54),
+  // 0x408 top12(512.0)
+  let d = abstop - 969
+  if d < 0 || d >= 63 {
+    if d < 0 {
+      // Avoid spurious underflow for tiny x.
+      return 1.0 + x
+    }
+    if abstop >= 1033 {
+      // top12(1024.0)
+      if x.raw_bits() == -4503599627370496 {
+        return 0.0 // -inf
+      }
+      if abstop >= 2047 {
+        return 1.0 + x
+      }
+      return if x.raw_bits() < 0 { libm_uflow(false) } else { libm_oflow(false) }
+    }
+    // Large x is special cased below.
+    abstop = 0
+  }
+  // exp(x) = 2^(k/N) * exp(r), with exp(r) in [2^(-1/2N),2^(1/2N)].
+  // x = ln2/N*k + r, with int k and r in [-ln2/2N, ln2/2N].
+  let z = inv_ln2_n * x
+  // z - kd is in [-1, 1] in non-nearest rounding modes.
+  var kd = z + shift
+  let ki = kd.raw_bits()
+  kd = kd - shift
+  let r = x + kd * neg_ln2_hi_n + kd * neg_ln2_lo_n
+  // 2^(k/N) ~= scale * (1 + tail).
+  let idx = 2 * ki.bit_and(127)
+  let top = ki.shift_left(45) // 52 - EXP_TABLE_BITS
+  let tab = libm_exp_tab()
+  let tail = libm_entry(tab, idx)
+  // This is only a valid scale when -1023*N < k < 1024*N.
+  let sbits = libm_word(tab, idx + 1).wrapping_add(top)
+  // exp(x) = 2^(k/N) * exp(r) ~= scale + scale * (tail + exp(r) - 1).
+  let r2 = r * r
+  let tmp = tail + r + r2 * (c2 + r * c3) + r2 * r2 * (c4 + r * c5)
+  if abstop == 0 {
+    return libm_exp_special(tmp, sbits, ki)
+  }
+  let scale = sbits.raw_float()
+  scale + scale * tmp
+}
+
+// ---- log.c, log_data.c (Arm)
+
+// tab[i].invc, tab[i].logc as entries 2i and 2i+1 (1/c and log(c) for c
+// near the center of the ith of 128 subintervals of [0x1.6p-1, 0x1.6p0]).
+fn libm_log_tab() -> String =
+  "3ff734f0c3e0de9fbfd7cc7f79e690003ff713786a2ce91fbfd76feec20d00003ff6f26008fab5a0bfd713e31351e0003ff6d1a61f138c7dbfd6b85b382878003ff6b1490bc5b4d1bfd65d55908078003ff69147332f0cbabfd602d0761800003ff6719f18224223bfd5a8ca869090003ff6524f99a51ed9bfd54f43560350003ff63356aa8f24c4bfd4f637c36b40003ff614b36b9ddc14bfd49da7fda850003ff5f66452c65c4cbfd445923989a8003ff5d867b5912c4fbfd3edf439b0b8003ff5babccb5b90debfd396ce448f70003ff59d61f2d91a78bfd3401e17bda0003ff5805612465687bfd2e9e2ef4680003ff56397cee76bd3bfd2941b3830e0003ff54725e2a77f93bfd23ec58cda88003ff52aff42064583bfd1e9e1292790003ff50f22dbb2bddfbfd1956d2b48f8003ff4f38f4734ded7bfd141679ab9f8003ff4d843cfde2840bfd0edd094ef98003ff4bd3ec078a3c8bfd09aa518db10003ff4a27fc3e0258abfd047e65263b8003ff4880524d48434bfcfeb224586f0003ff46dce1b192d0bbfcf474a7517b0003ff453d9d3391854bfcea4443d1030003ff43a2744b4845abfce020d44e9b0003ff420b54115f8fbbfcd60a22977f0003ff40782da3ef4b1bfccc001049590003ff3ee8f5d57fe8fbfcc2029568910003ff3d5d9a00b4ce9bfcb81178d8110003ff3bd60c010c12bbfcae2c9ccd3d0003ff3a5242b75dab8bfca45402e1290003ff38d22cd9fd002bfc9a877681df0003ff3755bc5847a1cbfc90c6d694830003ff35dce49ad36e2bfc87120a645c0003ff34679984dd440bfc7d68fb41430003ff32f5cceffcb24bfc73cb83c6270003ff3187775a10d49bfc6a39a9b3760003ff301c8373e3990bfc60b3154b7a0003ff2eb4ebb95f841bfc5737d762430003ff2d50a0219a9d1bfc4dc7b8fc230003ff2bef9a8b7fd2abfc4462c51d200003ff2a91c7a0c1babbfc3b08abc8300003ff293726014b530bfc31b996b4900003ff27dfa5757a1f5bfc2875490a440003ff268b39b1d3bbfbfc1f3b9f879a0003ff2539d838ff5bdbfc160c8252ca0003ff23eb7aac9083bbfc0ce7f57f720003ff22a012ba940b6bfc03cdc49fea0003ff2157996cc4132bfbf57bdbc4b80003ff201201dd2fc9bbfbe3708964040003ff1ecf4494d480bbfbd17983ef940003ff1d8f5528f6569bfbbf9674ed8a0003ff1c52311577e7cbfbadc79202f60003ff1b17c74cb26e9bfb9c0c3e72880003ff19e010c2c1ab6bfb8a646b372c0003ff18ab07bb670bdbfb78d01b3ac00003ff1778a25efbcb6bfb674f1453800003ff1648d354c31dabfb55e0e6d8780003ff151b990275fddbfb4485cdea1e0003ff13f0ea432d24cbfb333d94d6aa0003ff12c8b7210f9dabfb22079f8c560003ff11a3028ecb531bfb10e46986220003ff107fbda8434afbfaffa6c6ad200003ff0f5ee0f4e6bb3bfadda8d4a7740003ff0e4065d2a9fcebfabbcece48500003ff0d244632ca521bfa9a1894012c0003ff0c0a77ce2981abfa788583302c0003ff0af2f83c636d1bfa5715e67d680003ff09ddb98a01339bfa35c8a496580003ff08cabaf52e7dfbfa149e3641540003ff07b9f2f4e28fbbf9e72c082eb80003ff06ab58c358f19bf9a55f1525280003ff059eea5ecf92cbf963d62cf8180003ff04949cdd12c90bf9228fb8caa00003ff038c6c6f0ada9bf8c317b20f900003ff02865137932a9bf8419355daa00003ff0182427ea7348bf781203c2ec00003ff008040614b195bf600409792400003fefe01ff726fa1a3f6feff3849000003fefa11cc261ea743f87dc41353d00003fef6310b081992e3f93cea3c4c280003fef25f63ceeadcd3f9b9fc1148900003feee9c8039113e73fa1b0d8ce1100003feeae8078cbb1ab3fa58a5bd001c0003fee741aa29d0c9b3fa95c8340d880003fee3a91830a99b53fad276aef5780003fee01e009609a563fb07598e598c0003fedca01e577bb983fb253f5e30d20003fed92f20b7c91033fb42edd8b3800003fed5cac66fb5cce3fb606598757c0003fed272caa5ede9d3fb7da76356a00003fecf26e3e6b2ccd3fb9ab434e1c60003fecbe6da2a779023fbb78c7bb0d60003fec8b266d37086d3fbd431332e720003fec5894bd5d58043fbf0a3171de60003fec26b533bb9f8c3fc067152b9140003febf583eeece73f3fc147858292b0003febc4fd75db96c13fc2266ecdca30003feb951e0c864a283fc303d7a6c550003feb65e2c5ef3e2c3fc3dfc33c3310003feb374867c9888b3fc4ba366b7a80003feb094b211d304a3fc5933928d1f0003feadbe885f2ef7e3fc66acd2418f0003feaaf1d31603da23fc740f8ec6690003fea82e63fd358a73fc815c0f51af0003fea5740ef09738b3fc8e92954f680003fea2c2a90ab4b273fc9bb3602f840003fea01a01393f2d13fca8bed1c2c00003fe9d79f24db3c1b3fcb5b515c01d0003fe9ae2505c7b1903fcc2967ccbcc0003fe9852ef297ce2f3fccf635d54860003fe95cbaeea44b753fcdc1bd3446c0003fe934c69de748383fce8c01b8cfe0003fe90d4f2f6752e63fcf5509c01790003fe8e6528effd79d3fd00e6c121fb8003fe8bfce9fcc007c3fd071b80e93d0003fe899c0dabec30e3fd0d46b9e8670003fe87427aa2317fb3fd13687334bd0003fe84f00acb39a083fd1980d672348003fe82a49e8653e553fd1f8ffe0cc80003fe8060195f402603fd2595fd76368003fe7e22563e0a3293fd2b9300914a8003fe7beb377dcb5ad3fd31872104360003fe79baa679725c23fd377266dec18003fe77907f21706573fd3d54ffbaf30003fe756cadbd6130c3fd432eee32fe000"
+
+// tab2[i].chi, tab2[i].clo as entries 2i and 2i+1 (c, and c - (double)c).
+fn libm_log_tab2() -> String =
+  "3fe61000014fb66b3c7e026c91425b3c3fe63000034db4953c8dbfea48005d413fe650000d94d4783c8e7fa786d6a5b73fe67000074e6fad3c61fcea6b54254c3fe68ffffedf0faebc7c7e274c590efd3fe6b0000763c5bcbc8ac16848dcda013fe6d0001e5cc1f63c833f1c9d4993113fe6efffeb05f63ebc7e80041ae22d533fe710000e8697803c7bff66710979523fe72ffffc67e9123c8c00e226bd87243fe74fffdf81116abc6e02916ef101d23fe770000f679c90bc67fc71cd549c743fe78ffffa7ec8353c81bec19ef504833fe7affffe20c2e6bc707e1729cc64653fe7cfffed3fc900bc808072087b8b1c3fe7efffe9261a763c8dc0286d9df9ae3fe81000049ca3e83c897fd251e54c333fe8300017932c8fbc8afee9b630f3813fe850000633739c3c89bfbf6b6535bc3fe87000204289c6bc8bbf65f3117b753fe88fffebf57904bc89006ea23dcb573fe8b00022bc04dfbc7d00df38e04b0a3fe8cfffe50c1b8abc88007146ff9f053fe8effffc918e433c83817bd07a70383fe910001efa5fc73c893e9176dfb4033fe9300013467bb93c7f804e4b9802763fe94fffe6ee076fbc8f7ef0d9ff622e3fe96fffde3c12d1bc7082aa962638ba3fe98ffff4458a0dbc87801b9164a8ef3fe9afffdd982e3ebc8740e08a5a93373fe9cfffed49fb663c3fce08c19be0003fe9f00020f19c51bc8a3faa27885b0a3fea10001145b0063c74ff489958da563fea300007bbf6fa3c8cbeab8a2b6d183fea500010971d793c88fecadd7879303fea70001df52e48bc8f41763dd8abdb3fea90001c593352bc8ebf0284c276123feab0002a4f3e4bbc69fd043cff3f5f3feacfffd7ae1ed1bc823ee7129070b43feaefffee5104783c6a063ee00edea33feb0fffdb650d5b3c5a06c8381f0ab93feb2ffffeaaca57bc79011e74233c1d3feb4fffd995badcbc79ff1068862a9f3feb7000249e659c3c8aff45d0864f3e3feb8ffff98716403c7cfe7796c2c3f93febafffd204cb4fbc63ff27eef22bc43febcfffd2415c45bc6cffb7ee3bea213febeffff86309dfbc814103972e0b5c3fec0fffe1b576533c8bc16494b76a193fec2ffff1fa57e3bc64feef8d30c6ed3fec4fffdcbfe424bc843f68bcec47753fec6fffed54b9f73c847ea3f053e0ec3fec8fffeb998fd53c7383068df992f13fecb0002125219abc68fd8e64180e043feccfffdd94469c3c8e7ebe1cc7ea723fecefffeafdc4763c8ebe39ad9f88fe3fed1000169af82b3c757d91a8b95a713fed30000d0ff71d3c89c1906970c7da3fed4fffea790fc4bc580e37c558fe0c3fed70002edc87e5bc7f80d64dc10f443fed900021dc82aabc747c8f94fd5c5c3fedafffd86b02833c8c7f1dc521617e3fedd000296c47393c88019eb2ffb1533fedefffe54490f53c6e00d2c652cc893fee0fffcdabf694bc7f8340202d69d23fee2fffdb52c8dd3c7b00c1ca1b08643fee4ffff24216ef3c72ffa8b094ab513fee6fffe88a5e11bc57f673b1efbe593fee9000119eff0dbc84808d5e0bc8013feeafffdfa517443c780006d54320b53feed0001a127fa1bc5002f860565c923feef00007babcc4bc8540445d35e6113fef0ffff57a8d02bc4ffb3139ef91053fef30001ee58ac73c8a81acf27311553fef4ffff58234943c8a3f41d4d7c7433fef6ffffca94c6bbc6202f41c9878753fef8fffe1f9c4413c777dd1f477e74b3fefafffd2e0e37ebc6f01199a7ca3313fefd0001c77e49e3c7181ee4bceacb13fefeffff7e0c331bc6e05370170875a3ff00ffff465606ebc8a7ead491c0ada3ff02ffff3867a58bc977f69c3fcb2e03ff04ffffdfc0d173c97bffe34cb945b3ff0700003cd4d823c820083c0e456cb3ff08ffff9f2cbe8bc6dffdfbe37751a3ff0b000010cda65bc913f7faee626eb3ff0d00001a4d3383c807dfa79489ff73ff0effffadafdfdbc77040570d66bc03ff110000bbafd963c8e80d4846d0b623ff12ffffae5f45d3c9dbffa64fd36ef3ff150000dd59ad93c9a0077701250ae3ff170000f21559a3c8dfdf9e2e3deee3ff18ffffc2754263c910030dc3b72733ff1b000123d3c593c997f79800301883ff1cffff8299eb7bc65f932ab9f8c673ff1effff48ad4003c937fbf9da75beb3ff210000c8b86a43c9f806b91fd5b223ff23000038543033c93ffc2eb9fbf333ff24fffffbcf6843c7601e77e2e2e723ff26ffff52921d93c7ffcbb767f0c613ff2900014933a3cbc7202ca3c02412b3ff2b00014556313bc92808233f21f023ff2cfffebfe523bbc88ff7e384fdcf23ff2f0000bb8ad96bc85ff51503041c53ff30ffffb7ae2afbc810071885e289d3ff32ffffeac5f7fbc91ff5d3fb7b7153ff350000ca667563c957f82228b82bd3ff3700011fbf7213c8000bac40dd5cc3ff38ffff9592fb9bc943f9d2db2a7513ff3b00004ddd2423c857f6b707638e13ff3cffff5b2c9573c7a023a10bf12313ff3efffeab0b4183c987f6d66b152b03ff410001532aff43c67f8375f1985243ff4300017478b293c8301e672dc51433ff44fffe795b4633c89ff69b8b2895a3ff46fffe80475e0bc95c0b19bc2f2543ff48fffef6fc1e73c9b4009f23a2a723ff4afffe5bea704bc94ffb7bf0d7d453ff4d000171027debc99c06471dc6a3d3ff4f0000ff03ee23c977f890b85531c3ff5100012dc4bd13c6004657166a4363ff530001605277abc96bfcece2332093ff54fffecdb704cbc8902720505a1d73ff56fffef5f54a93c9bbfe60ec964123ff5900017e610123c887ec581afef903ff5b00003c93e92bc9f41080abf0cc03ff5d0001d4919bcbc98812afb2547293ff5efffe7b87a89bc947eb780ed6904"
+
+// The natural logarithm of `x`: -inf at 0, NaN below.
+fn float_ln(x: Float) -> Float {
+  let ln2hi = 0.6931471805598903    // 0x1.62e42fefa3800p-1
+  let ln2lo = 5.497923018708371e-14 // 0x1.ef35793c76730p-45
+  var ix = x.raw_bits()
+  let top = ix.shift_right_unsigned(48)
+  // LO = asuint64(1.0 - 0x1p-4), HI = asuint64(1.0 + 0x1.09p-4)
+  if libm_ult(ix.wrapping_sub(4606619468846596096), 4607473789381378048 - 4606619468846596096) {
+    // Handle close to 1.0 inputs separately.
+    // Fix sign of zero with downward rounding when x==1.
+    if ix == 4607182418800017408 {
+      return 0.0
+    }
+    let b0 = -0.5                  // -0x1p-1
+    let b1 = 0.3333333333333352    // 0x1.5555555555577p-2
+    let b2 = -0.24999999999998432  // -0x1.ffffffffffdcbp-3
+    let b3 = 0.19999999999320328   // 0x1.999999995dd0cp-3
+    let b4 = -0.16666666669929706  // -0x1.55555556745a7p-3
+    let b5 = 0.14285715076560868   // 0x1.24924a344de3p-3
+    let b6 = -0.12499997863982555  // -0x1.fffffa4423d65p-4
+    let b7 = 0.11110712032936046   // 0x1.c7184282ad6cap-4
+    let b8 = -0.10000486757818193  // -0x1.999eb43b068ffp-4
+    let b9 = 0.09181994006195467   // 0x1.78182f7afd085p-4
+    let b10 = -0.08328363062289341 // -0x1.5521375d145cdp-4
+    let r = x - 1.0
+    let r2 = r * r
+    let r3 = r * r2
+    var y = r3 * (b1 + r * b2 + r2 * b3 + r3 * (b4 + r * b5 + r2 * b6 + r3 * (b7 + r * b8 + r2 * b9 + r3 * b10)))
+    // Worst-case error is around 0.507 ULP.
+    var w = r * 134217728.0 // 0x1p27
+    let rhi = r + w - w
+    let rlo = r - rhi
+    w = rhi * rhi * b0 // B[0] == -0.5.
+    let hi = r + w
+    var lo = r - hi + w
+    lo = lo + b0 * rlo * (rhi + r)
+    y = y + lo
+    y = y + hi
+    return y
+  }
+  // top - 0x0010 >= 0x7ff0 - 0x0010, unsigned in C
+  if top - 16 < 0 || top - 16 >= 32736 {
+    // x < 0x1p-1022 or inf or nan.
+    if ix.shift_left(1) == 0 {
+      return -1.0 / 0.0 // __math_divzero(1)
+    }
+    if ix == 9218868437227405312 {
+      return x // log(inf) == inf.
+    }
+    if top.bit_and(32768) != 0 || top.bit_and(32752) == 32752 {
+      return libm_invalid(x)
+    }
+    // x is subnormal, normalize it.
+    ix = (x * 4503599627370496.0).raw_bits() // 0x1p52
+    ix = ix - 234187180623265792             // 52 << 52
+  }
+  // x = 2^k z; where z is in range [OFF,2*OFF) and exact.
+  // The range is split into N subintervals.
+  // The ith subinterval contains z and c is near its center.
+  let tmp = ix.wrapping_sub(4604367669032910848) // OFF = 0x3fe6000000000000
+  let i = tmp.shift_right_unsigned(45).bit_and(127)
+  let k = tmp.shift_right(52)                  // arithmetic shift
+  let iz = ix - tmp.bit_and(-4503599627370496) // 0xfff << 52
+  let tab = libm_log_tab()
+  let tab2 = libm_log_tab2()
+  let invc = libm_entry(tab, 2 * i)
+  let logc = libm_entry(tab, 2 * i + 1)
+  let z = iz.raw_float()
+  // log(x) = log1p(z/c-1) + log(c) + k*Ln2.
+  // r ~= z/c - 1, |r| < 1/(2*N).
+  // rounding error: 0x1p-55/N + 0x1p-66.
+  let r = (z - libm_entry(tab2, 2 * i) - libm_entry(tab2, 2 * i + 1)) * invc
+  let kd = k.to_float()
+  // hi + lo = r + log(c) + k*Ln2.
+  let w = kd * ln2hi + logc
+  let hi = w + r
+  let lo = w - hi + r + kd * ln2lo
+  // log(x) = lo + (log1p(r) - r) + hi.
+  let a0 = -0.5000000000000001  // -0x1.0000000000001p-1
+  let a1 = 0.33333333331825593  // 0x1.555555551305bp-2
+  let a2 = -0.2499999999622955  // -0x1.fffffffeb459p-3
+  let a3 = 0.20000304511814496  // 0x1.999b324f10111p-3
+  let a4 = -0.16667054827627667 // -0x1.55575e506c89fp-3
+  let r2 = r * r                // rounding error: 0x1p-54/N^2.
+  lo + r2 * a0 + r * r2 * (a1 + r * a2 + r2 * (a3 + r * a4)) + hi
+}
+
+// ---- log10.c (fdlibm)
+
+// The base-10 logarithm of `x`: -inf at 0, NaN below.
+fn float_log10(x0: Float) -> Float {
+  let ivln10hi = 4.34294481878168880939e-01  // 0x3fdbcb7b, 0x15200000
+  let ivln10lo = 2.50829467116452752298e-11  // 0x3dbb9438, 0xca9aadd5
+  let log10_2hi = 3.01029995663611771306e-01 // 0x3FD34413, 0x509F6000
+  let log10_2lo = 3.69423907715893078616e-13 // 0x3D59FEF3, 0x11F12B36
+  let lg1 = 6.666666666666735130e-01         // 3FE55555 55555593
+  let lg2 = 3.999999999940941908e-01         // 3FD99999 9997FA04
+  let lg3 = 2.857142874366239149e-01         // 3FD24924 94229359
+  let lg4 = 2.222219843214978396e-01         // 3FCC71C5 1D8E78AF
+  let lg5 = 1.818357216161805012e-01         // 3FC74664 96CB03DE
+  let lg6 = 1.531383769920937332e-01         // 3FC39A09 D078C69F
+  let lg7 = 1.479819860511658591e-01         // 3FC2F112 DF3E5244
+  var x = x0
+  var bits = x.raw_bits()
+  var hx = bits.shift_right_unsigned(32)
+  var k = 0
+  if hx < 1048576 || hx.shift_right_unsigned(31) == 1 {
+    if bits.shift_left(1) == 0 {
+      return -1.0 / (x * x) // log(+-0)=-inf
+    }
+    if hx.shift_right_unsigned(31) == 1 {
+      return (x - x) / 0.0 // log(-#) = NaN
+    }
+    // subnormal number, scale x up
+    k = k - 54
+    x = x * 18014398509481984.0 // 0x1p54
+    bits = x.raw_bits()
+    hx = bits.shift_right_unsigned(32)
+  } else if hx >= 2146435072 {
+    return x
+  } else if hx == 1072693248 && bits.shift_left(32) == 0 {
+    return 0.0
+  }
+  // reduce x into [sqrt(2)/2, sqrt(2)]
+  hx = hx + (1072693248 - 1072079006) // 0x3ff00000 - 0x3fe6a09e
+  k = k + hx.shift_right_unsigned(20) - 1023
+  hx = hx.bit_and(1048575) + 1072079006
+  bits = hx.shift_left(32).bit_or(bits.bit_and(4294967295))
+  x = bits.raw_float()
+  let f = x - 1.0
+  let hfsq = 0.5 * f * f
+  let s = f / (2.0 + f)
+  let z = s * s
+  var w = z * z
+  let t1 = w * (lg2 + w * (lg4 + w * lg6))
+  let t2 = z * (lg1 + w * (lg3 + w * (lg5 + w * lg7)))
+  let r = t2 + t1
+  // hi+lo = f - hfsq + s*(hfsq+R) ~ log(1+f)
+  let hi = libm_clear_low(f - hfsq)
+  let lo = f - hi - hfsq + s * (hfsq + r)
+  // val_hi+val_lo ~ log10(1+f) + k*log10(2)
+  var val_hi = hi * ivln10hi
+  let dk = k.to_float()
+  let y = dk * log10_2hi
+  var val_lo = dk * log10_2lo + (lo + hi) * ivln10lo + lo * ivln10hi
+  // Extra precision in for adding y is not strictly needed since there is no
+  // very large cancellation near x = sqrt(2) or x = 1/sqrt(2), but we do it
+  // anyway since it costs little on CPUs with some parallelism and it
+  // reduces the error for many args.
+  w = y + val_hi
+  val_lo = val_lo + ((y - w) + val_hi)
+  val_hi = w
+  val_lo + val_hi
+}
+
+// ---- log2.c, log2_data.c (Arm)
+
+// tab[i].invc, tab[i].logc as entries 2i and 2i+1, for 64 subintervals.
+fn libm_log2_tab() -> String =
+  "3ff724286bb1acf8bfe1095feecdb0003ff6e1f766d2cca1bfe08494bd76d0003ff6a13d0e30d48abfe00143aee8f8003ff661ec32d06c85bfdefec5360b40003ff623fa951198f8bfddfdd91ab7e0003ff5e75ba4cf026cbfdcffae0cc790003ff5ac055a214fb8bfdc043811fda0003ff571ed0f166e1ebfdb0b67323ae0003ff53909590bf835bfda152f5a2db0003ff5014fed61adddbfd9217f5af860003ff4cab88e487bd0bfd8304db07190003ff49539b4334feebfd74189f9a9e0003ff460cbdfafd569bfd6552bb51990003ff42d664ee4b953bfd56b23a29b10003ff3fb01111dd8a6bfd483650f5fa0003ff3c995b70c5836bfd39de937f6a0003ff3991c4ab6fd4abfd2baa1538d60003ff3698e0ce099b5bfd1d98340ca40003ff33ae48213e7b2bfd0fa853a40e0003ff30d191985bdb1bfd01d9c32e730003ff2e025cab271d7bfce857da2fa60003ff2b404cf13cd82bfccd3c8633d80003ff288b02c7ccb50bfcb26034c14a0003ff25e2263944de5bfc97c1c2f4fe0003ff234563d8615b1bfc7d6023f8000003ff20b46e33eaf38bfc633a71a05e0003ff1e2eefdcda3ddbfc494f5e95700003ff1bb4a580b3930bfc2f9e424e0a0003ff19453847f2200bfc162595afdc0003ff16e06c0d5d73cbfbf9c9a75bd80003ff1485f47b7e4c2bfbc7b575bf9c0003ff12358ad0085d1bfb960c60ff480003ff0fef00f532227bfb64ce247b600003ff0db2077d03a8fbfb33f78b20140003ff0b7e6d65980d9bfb0387d1a42c0003ff0953efe7b408dbfaa6f9208b500003ff07325cac53b83bfa47a954f7700003ff05197e40d1b5cbf9d23a8c50c00003ff03091c1208ea2bf916a26297800003ff0101025b37e21bf7720f8d8e800003fefc07ef9caa76b3f86fe53b15000003fef4465d3f6f1843fa11ccce10f80003feecc079f84107f3fac4dfc8c8b80003fee573a99975ae83fb3aa321e5740003fede5d6f0bd3de63fb918a0d08b80003fed77b681ff38b33fbe72e9da0440003fed0cb5724de9433fc1dcd2507f60003feca4b2dc0e75633fc476ab03dea0003fec3f8ee8d6cb513fc7074377e220003febdd2b4f020c4c3fc98ede8ba940003feb7d6c006015ca3fcc0db86ad2e0003feb20366e2e338f3fce840aafcee0003feac570262950393fd0790ab46780003fea6d01bc2731dd3fd1ac056801c0003fea16d3bc3ff18b3fd2db11d4fee0003fe9c2d14967fead3fd406464ec580003fe970e4f47c99023fd52dbe093af0003fe920fb3982bcf23fd651902050d0003fe8d30187f759f13fd771d2cdeaf0003fe886e5ebb9f66d3fd88e9c857d90003fe83c97b658b9943fd9a80155e160003fe7f405ffc610223fdabe186ed3d0003fe7ad22181415ca3fdbd0f2aea0e0003fe767dcf99eff8c3fdce0a43dbf4000"
+
+// tab2[i].chi, tab2[i].clo as entries 2i and 2i+1.
+fn libm_log2_tab2() -> String =
+  "3fe6200012b90a8e3c8904ab0644b6053fe66000045734a63c61ff9bea62f7a93fe69fffc325f2c53c827ecfcb3c90ba3fe6e00038b95a043c88ff88567393263fe71fffe09994e33c8afd40275f82b13fe7600015590e10bc72fd75b42383413fe7a00012655bd53c7808e67c242b763fe7e0003259e9a6bc6208e426f622b73fe81fffedb4b2d2bc8402461ea5c92f3fe860002dfafcc33c6df7f4a2f29a1f3fe89ffff78c6b50bc8e0453094995fd3fe8e00039671566bc8a04f3bec77b453fe91fffe2bf1745bc77fa34400e203c3fe95fffcc5c9fd1bc76ff8005a0695d3fe9a0003bba47673c70f8c4c4ec7e033fe9dfffe7b92da53c8e7fd9478c46023fea1fffd72efdafbc6a0c554dcdae7e3fea5fffde04ff953c867da98ce9b26b3fea9fffca5e8d2bbc8284c9b54c13de3feadfffddad03ea3c5812c8ea602e3c3feb1ffff10d3d4dbc8efaddad27789c3feb5fffce21165a3c53cb1719c612373feb9fffd950e6743c73f7d94194ce003febe000139ca8af3c750ac4215d9bc03fec20005b46df993c6beea653e9c1c93fec600040b9f7aebc7c079f274a70d63feca0006255fd8abc7a0b4076e84c1f3fecdfffd94c095d3c88f933f99ab5d73fed1ffff975d6cfbc582c08665fe1be3fed5fffa2561c93bc7b04289bd295f33fed9fff9d228b0c3c870251340fa2363fede00065bc7e16bc75011e16a4d80c3fee200002f647913c89802f09ef62e03fee600057d7a6d8bc7e0b75580cf7fa3feea00027edc00cbc8c8483094598113feee0006cf5cb7cbc8f8027951576f43fef2000782b7dccbc8f81d97274538f3fef6000260c450abc4071002727ffdc3fef9fffe88cd533bc581bdce1fda8b03fefdfffd50f86893c87f91acb918e6e3ff02000042923673c9b7ff3653246813ff05fffe3e3d6683c86fa08ddae957b3ff0a0000a85a757bc57e2de80d3fb913ff0e0001a5f3fccbc91823305c5f0143ff11ffff8afbaf5bc8bfabb6680bac23ff15fffe54d91adbc9d7f121737e7ef3ff1a00011ac36e13c9c000a0516f5ff3ff1e00019c84248bc9082fbe4da5da03ff220000ffe5e6ebc88fdd04c9cfb433ff26000269fd8913c8cfe2a7994d1823ff2a00029a6e6dabc700273715e8bc53ff2dfffe0293e393c9b7c39dab2a6f93ff31ffff7dcf0823c7df1336edc52543ff35ffff05a8b60bc9e03564ccd31eb3ff3a0002e0eaecc3c75f0e74bd3a4773ff3e000043bb2363c9c7dcb149d88333ff4200002d187ff3c7e08afcf2d3d283ff460000d387cb13c820837856599a63ff4a00004569f89bc89fa5c904fbcd23ff4e000043543f3bc781125ed1753293ff51fffcc027f0f3c9883d8847754dc3ff55ffffd87b36fbc8709e731d028073ff59ffff21df7ba3c87f79f68727b023ff5dfffebfc3481bc9180902e30e93e"
+
+// The base-2 logarithm of `x`: -inf at 0, NaN below.
+fn float_log2(x: Float) -> Float {
+  let invln2hi = 1.4426950407214463     // 0x1.7154765200000p+0
+  let invln2lo = 1.6751713164886512e-10 // 0x1.705fc2eefa200p-33
+  var ix = x.raw_bits()
+  let top = ix.shift_right_unsigned(48)
+  // LO = asuint64(1.0 - 0x1.5b51p-5), HI = asuint64(1.0 + 0x1.6ab2p-5)
+  if libm_ult(ix.wrapping_sub(4606800540372828160), 4607381812656734208 - 4606800540372828160) {
+    // Handle close to 1.0 inputs separately.
+    // Fix sign of zero with downward rounding when x==1.
+    if ix == 4607182418800017408 {
+      return 0.0
+    }
+    let b0 = -0.7213475204444817  // -0x1.71547652b82fep-1
+    let b1 = 0.48089834696298744  // 0x1.ec709dc3a03f7p-2
+    let b2 = -0.360673760222145   // -0x1.71547652b7c3fp-2
+    let b3 = 0.2885390081805197   // 0x1.2776c50f05be4p-2
+    let b4 = -0.24044917405728863 // -0x1.ec709dd768fe5p-3
+    let b5 = 0.2060992861022954   // 0x1.a61761ec4e736p-3
+    let b6 = -0.18033596705327856 // -0x1.7153fbc64a79bp-3
+    let b7 = 0.1603032746063156   // 0x1.484d154f01b4ap-3
+    let b8 = -0.14483316576701266 // -0x1.289e4a72c383cp-3
+    let b9 = 0.13046826811283835  // 0x1.0b32f285aee66p-3
+    let r = x - 1.0
+    let rhi = libm_clear_low(r)
+    let rlo = r - rhi
+    let hi = rhi * invln2hi
+    var lo = rlo * invln2hi + r * invln2lo
+    let r2 = r * r // rounding error: 0x1p-62.
+    let r4 = r2 * r2
+    // Worst-case error is less than 0.54 ULP (0.55 ULP without fma).
+    let p = r2 * (b0 + r * b1)
+    let y = hi + p
+    lo = lo + (hi - y + p)
+    lo = lo + r4 * (b2 + r * b3 + r2 * (b4 + r * b5) + r4 * (b6 + r * b7 + r2 * (b8 + r * b9)))
+    return y + lo
+  }
+  // top - 0x0010 >= 0x7ff0 - 0x0010, unsigned in C
+  if top - 16 < 0 || top - 16 >= 32736 {
+    // x < 0x1p-1022 or inf or nan.
+    if ix.shift_left(1) == 0 {
+      return -1.0 / 0.0 // __math_divzero(1)
+    }
+    if ix == 9218868437227405312 {
+      return x // log(inf) == inf.
+    }
+    if top.bit_and(32768) != 0 || top.bit_and(32752) == 32752 {
+      return libm_invalid(x)
+    }
+    // x is subnormal, normalize it.
+    ix = (x * 4503599627370496.0).raw_bits() // 0x1p52
+    ix = ix - 234187180623265792             // 52 << 52
+  }
+  // x = 2^k z; where z is in range [OFF,2*OFF) and exact.
+  // The range is split into N subintervals.
+  // The ith subinterval contains z and c is near its center.
+  let tmp = ix.wrapping_sub(4604367669032910848) // OFF = 0x3fe6000000000000
+  let i = tmp.shift_right_unsigned(46).bit_and(63)
+  let k = tmp.shift_right(52)                  // arithmetic shift
+  let iz = ix - tmp.bit_and(-4503599627370496) // 0xfff << 52
+  let tab = libm_log2_tab()
+  let tab2 = libm_log2_tab2()
+  let invc = libm_entry(tab, 2 * i)
+  let logc = libm_entry(tab, 2 * i + 1)
+  let z = iz.raw_float()
+  let kd = k.to_float()
+  // log2(x) = log2(z/c) + log2(c) + k.
+  // r ~= z/c - 1, |r| < 1/(2*N).
+  // rounding error: 0x1p-55/N + 0x1p-65.
+  let r = (z - libm_entry(tab2, 2 * i) - libm_entry(tab2, 2 * i + 1)) * invc
+  let rhi = libm_clear_low(r)
+  let rlo = r - rhi
+  let t1 = rhi * invln2hi
+  let t2 = rlo * invln2hi + r * invln2lo
+  // hi + lo = r/ln2 + log2(c) + k.
+  let t3 = kd + logc
+  let hi = t3 + t1
+  let lo = t3 - hi + t1 + t2
+  // log2(r+1) = r/ln2 + r^2*poly(r).
+  let a0 = -0.7213475204444882  // -0x1.71547652b8339p-1
+  let a1 = 0.4808983469629985   // 0x1.ec709dc3a04bep-2
+  let a2 = -0.36067375954075914 // -0x1.7154764702ffbp-2
+  let a3 = 0.2885390073180969   // 0x1.2776c50034c48p-2
+  let a4 = -0.2404693555628422  // -0x1.ec7b328ea92bcp-3
+  let a5 = 0.2061202382173603   // 0x1.a6225e117f92ep-3
+  let r2 = r * r                // rounding error: 0x1p-54/N^2.
+  let r4 = r2 * r2
+  let p = a0 + r * a1 + r2 * (a2 + r * a3) + r4 * (a4 + r * a5)
+  lo + r2 * p + hi
+}
+
+// ---- pow.c, pow_data.c (Arm)
+
+// tab[i].invc, tab[i].logc, tab[i].logctail as entries 3i, 3i+1 and 3i+2
+// (musl's struct has an unused pad after invc, left out here).
+fn libm_pow_log_tab() -> String =
+  "3ff6a00000000000bfd62c82f2b9c8003cfab424283756803ff6800000000000bfd5d1bdbf580800bd1ca508d8e0f7203ff6600000000000bfd5767717455800bd2362a4d5b6506d3ff6400000000000bfd51aad872df800bce684e49eb067d53ff6200000000000bfd4be5f95777800bd041b6993293ee03ff6000000000000bfd4618bc21c60003d13d82f484c84cc3ff5e00000000000bfd404308686a8003cdc42f3ed820b3a3ff5c00000000000bfd3a64c556948003d20b1c6865194603ff5a00000000000bfd347dd9a9880003d25594dd4c580923ff5800000000000bfd2e8e2bae120003d267b1e99b72bd83ff5600000000000bfd2895a13de88003d15ca14b6cfb03f3ff5600000000000bfd2895a13de88003d15ca14b6cfb03f3ff5400000000000bfd22941fbcf7800bd165a242853da763ff5200000000000bfd1c898c1699800bd1fafbc68e754043ff5000000000000bfd1675cababa8003d1f1fc63382a8f03ff4e00000000000bfd1058bf9ae4800bd26a8c4fd055a663ff4c00000000000bfd0a324e2739000bd0c6bee7ef4030e3ff4a00000000000bfd0402594b4d000bcf036b89ef42d7f3ff4a00000000000bfd0402594b4d000bcf036b89ef42d7f3ff4800000000000bfcfb9186d5e40003d0d572aab993c873ff4600000000000bfcef0adcbdc60003d2b26b79c86af243ff4400000000000bfce27076e2af000bd172f4f543fff103ff4200000000000bfcd5c216b4fc0003d21ba91bbca681b3ff4000000000000bfcc8ff7c79aa0003d27794f689f84343ff4000000000000bfcc8ff7c79aa0003d27794f689f84343ff3e00000000000bfcbc286742d90003d194eb0318bb78f3ff3c00000000000bfcaf3c94e80c0003cba4e633fcd90663ff3a00000000000bfca23bc1fe2b000bd258c64dc46c1ea3ff3a00000000000bfca23bc1fe2b000bd258c64dc46c1ea3ff3800000000000bfc9525a9cf45000bd2ad1d904c1d4e33ff3600000000000bfc87fa06520d0003d2bbdbf7fdbfa093ff3400000000000bfc7ab890210e0003d2bdb9072534a583ff3400000000000bfc7ab890210e0003d2bdb9072534a583ff3200000000000bfc6d60fe719d000bd10e46aa3b2e2663ff3000000000000bfc5ff3070a79000bd1e9e439f1050393ff3000000000000bfc5ff3070a79000bd1e9e439f1050393ff2e00000000000bfc526e5e3a1b000bd20de8b90075b8f3ff2c00000000000bfc44d2b6ccb80003d170cc16135783c3ff2c00000000000bfc44d2b6ccb80003d170cc16135783c3ff2a00000000000bfc371fc201e90003cf178864d27543a3ff2800000000000bfc29552f81ff000bd248d301771c4083ff2600000000000bfc1b72ad52f6000bd2e80a41811a3963ff2600000000000bfc1b72ad52f6000bd2e80a41811a3963ff2400000000000bfc0d77e7cd090003d0a699688e85bf43ff2400000000000bfc0d77e7cd090003d0a699688e85bf43ff2200000000000bfbfec9131dbe000bd2575545ca333f23ff2000000000000bfbe27076e2b00003d2a342c2af0003c3ff2000000000000bfbe27076e2b00003d2a342c2af0003c3ff1e00000000000bfbc5e548f5bc000bd1d0c57585fbe063ff1c00000000000bfba926d3a4ae0003d253935e85baac83ff1c00000000000bfba926d3a4ae0003d253935e85baac83ff1a00000000000bfb8c345d631a0003d137c294d2f56683ff1a00000000000bfb8c345d631a0003d137c294d2f56683ff1800000000000bfb6f0d28ae56000bd269737c93373da3ff1600000000000bfb51b073f0620003d1f025b61c65e573ff1600000000000bfb51b073f0620003d1f025b61c65e573ff1400000000000bfb341d7961be0003d2c5edaccf913df3ff1400000000000bfb341d7961be0003d2c5edaccf913df3ff1200000000000bfb16536eea380003d147c5e768fa3093ff1000000000000bfaf0a30c01180003d2d599e83368e913ff1000000000000bfaf0a30c01180003d2d599e83368e913ff0e00000000000bfab42dd711980003d1c827ae5d6704c3ff0e00000000000bfab42dd711980003d1c827ae5d6704c3ff0c00000000000bfa77458f632c000bd2cfc4634f2a1ee3ff0c00000000000bfa77458f632c000bd2cfc4634f2a1ee3ff0a00000000000bfa39e87b9fec0003cf502b7f526feaa3ff0a00000000000bfa39e87b9fec0003cf502b7f526feaa3ff0800000000000bf9f829b0e780000bd2980267c7e09e43ff0800000000000bf9f829b0e780000bd2980267c7e09e43ff0600000000000bf97b91b07d58000bd288d5493faa6393ff0400000000000bf8fc0a8b0fc0000bcdf1e7cf6d3a69c3ff0400000000000bf8fc0a8b0fc0000bcdf1e7cf6d3a69c3ff0200000000000bf7fe02a6b100000bd19e23f0dda40e43ff0200000000000bf7fe02a6b100000bd19e23f0dda40e43ff0000000000000000000000000000000000000000000003ff0000000000000000000000000000000000000000000003fefc000000000003f80101575890000bd10c76b999d2be83fef8000000000003f90205658938000bd23dc5b06e2f7d23fef4000000000003f98492528c90000bd2aa0ba325a0c343fef0000000000003fa0415d89e740003d0111c05cf1d7533feec000000000003fa466aed42e0000bd2c167375bdfd283fee8000000000003fa894aa149fc000bd197995d05a267d3fee4000000000003faccb73cdddc000bd1a68f247d828073fee2000000000003faeea31c006c000bd0e113e4fc93b7b3fede000000000003fb1973bd1466000bd25325d560d9e9b3feda000000000003fb3bdf5a7d1e0003d2cc85ea5db4ed73fed6000000000003fb5e95a4d97a000bd2c69063c5d1d1e3fed4000000000003fb700d30aeac0003cec1e8da99ded323fed0000000000003fb9335e5d5940003d23115c3abd47da3fecc000000000003fbb6ac88dad6000bd1390802bf768e53feca000000000003fbc885801bc40003d2646d1c65aacd33fec6000000000003fbec739830a2000bd2dc068afe645e03fec4000000000003fbfe89139dbe000bd2534d64fa10afd3fec0000000000003fc1178e8227e0003d21ef78ce2d07f23febe000000000003fc1aa2b7e23f0003d2ca78e443899343feba000000000003fc2d1610c8680003d039d6ccb81b4a13feb8000000000003fc365fcb01590003cc62fa8234b72893feb4000000000003fc4913d8333b0003d25837954fdb6783feb2000000000003fc527e5e4a1b0003d2633e8e5697dc73feae000000000003fc6574ebe8c10003d19cf8b2c3c2e783feac000000000003fc6f0128b757000bd25118de59c21e13feaa000000000003fc7898d85445000bd1c6610709143053fea6000000000003fc8beafeb390000bd073d54aae92cd13fea4000000000003fc95a5adcf700003d07f22858a0ff6f3fea0000000000003fca93ed3c8ae000bd287243505621693fe9e000000000003fcb31d8575bd000bd0c358d4eace1aa3fe9c000000000003fcbd087383be000bd2d4bc4595412b63fe9a000000000003fcc6ffbc6f01000bcf1ec72c5962bd23fe96000000000003fcdb13db0d49000bd2aff2af715b0353fe94000000000003fce530effe710003cc212276041f4303fe92000000000003fcef5ade4dd0000bcca211565bb8e113fe90000000000003fcf991c6cb3b0003d1bcbecca0cdf303fe8c000000000003fd07138604d58003cf89cdb16ed4e913fe8a000000000003fd0c42d676160003d27188b163ceae93fe88000000000003fd1178e8227e800bd2c210e63a5f01c3fe86000000000003fd16b5ccbacf8003d2b9acdf7a516813fe84000000000003fd1bf99635a68003d2ca6ed5147bdb73fe82000000000003fd214456d0eb8003d0a87deba46baea3fe7e000000000003fd2bef07cdc90003d2a9cfa4a5004f43fe7c000000000003fd314f1e1d36000bd28e27ad3213cb83fe7a000000000003fd36b6776be10003d116ecdb0f177c83fe78000000000003fd3c252773330003d183b54b606bd5c3fe76000000000003fd419b423d5e8003d08e436ec90e09d3fe74000000000003fd4718dc271c800bd2f27ce0967d6753fe72000000000003fd4c9e09e173000bd2e20891b0ad8a43fe70000000000003fd522ae0738a0003d2ebe708164c7593fe6e000000000003fd57bf753c8d0003d1fadedee5d40ef3fe6c000000000003fd5d5bddf596000bd0a0b2a08a465dc"
+
+// Compute y+TAIL = log(x) where the rounded result is y and TAIL has about
+// additional 15 bits precision. IX is the bit representation of x, but
+// normalized in the subnormal range using the sign bit for the exponent.
+fn libm_pow_log(ix: Int) -> DoubleDouble {
+  let ln2hi = 0.6931471805598903    // 0x1.62e42fefa3800p-1
+  let ln2lo = 5.497923018708371e-14 // 0x1.ef35793c76730p-45
+  // Coefficients scaled as musl's pow_data.c scales them.
+  let a0 = -0.5                // -0x1p-1
+  let a1 = -0.6666666666666679 // 0x1.555555555556p-2 * -2
+  let a2 = 0.5000000000000007  // -0x1.0000000000006p-2 * -2
+  let a3 = 0.7999999995323976  // 0x1.999999959554ep-3 * 4
+  let a4 = -0.6666666663487739 // -0x1.555555529a47ap-3 * 4
+  let a5 = -1.142909628459501  // 0x1.2495b9b4845e9p-3 * -8
+  let a6 = 1.0000415263675542  // -0x1.0002b8b263fc3p-3 * -8
+  // x = 2^k z; where z is in range [OFF,2*OFF) and exact.
+  // The range is split into N subintervals.
+  // The ith subinterval contains z and c is near its center.
+  let tmp = ix.wrapping_sub(4604531861337669632) // OFF = 0x3fe6955500000000
+  let i = tmp.shift_right_unsigned(45).bit_and(127)
+  let k = tmp.shift_right(52)                  // arithmetic shift
+  let iz = ix - tmp.bit_and(-4503599627370496) // 0xfff << 52
+  let z = iz.raw_float()
+  let kd = k.to_float()
+  // log(x) = k*Ln2 + log(c) + log1p(z/c-1).
+  let tab = libm_pow_log_tab()
+  let invc = libm_entry(tab, 3 * i)
+  let logc = libm_entry(tab, 3 * i + 1)
+  let logctail = libm_entry(tab, 3 * i + 2)
+  // Note: 1/c is j/N or j/N/2 where j is an integer in [N,2N) and
+  // |z/c - 1| < 1/N, so r = z/c - 1 is exactly representible.
+  // Split z such that rhi, rlo and rhi*rhi are exact and |rlo| <= |r|.
+  let zhi = iz.wrapping_add(2147483648).bit_and(-4294967296).raw_float()
+  let zlo = z - zhi
+  let rhi = zhi * invc - 1.0
+  let rlo = zlo * invc
+  let r = rhi + rlo
+  // k*Ln2 + log(c) + r.
+  let t1 = kd * ln2hi + logc
+  let t2 = t1 + r
+  let lo1 = kd * ln2lo + logctail
+  let lo2 = t1 - t2 + r
+  // Evaluation is optimized assuming superscalar pipelined execution.
+  let ar = a0 * r // A[0] = -0.5.
+  let ar2 = r * ar
+  let ar3 = r * ar2
+  // k*Ln2 + log(c) + r + A[0]*r*r.
+  let arhi = a0 * rhi
+  let arhi2 = rhi * arhi
+  let hi = t2 + arhi2
+  let lo3 = rlo * (ar + arhi)
+  let lo4 = t2 - hi + arhi2
+  // p = log1p(r) - r - A[0]*r*r.
+  let p = ar3 * (a1 + r * a2 + ar2 * (a3 + r * a4 + ar2 * (a5 + r * a6)))
+  let lo = lo1 + lo2 + lo3 + lo4 + p
+  let y = hi + lo
+  DoubleDouble { hi: y, lo: hi - y + lo }
+}
+
+// pow's specialcase: as libm_exp_special, but scale may be negative.
+fn libm_pow_special(tmp: Float, sbits0: Int, ki: Int) -> Float {
+  if ki.bit_and(2147483648) == 0 {
+    // k > 0, the exponent of scale might have overflowed by <= 460.
+    let scale = sbits0.wrapping_sub(4544132024016830464).raw_float() // 1009 << 52
+    return 5.486124068793689e+303 * (scale + scale * tmp)            // 0x1p1009
+  }
+  // k < 0, need special care in the subnormal range.
+  let sbits = sbits0.wrapping_add(4602678819172646912) // 1022 << 52
+  // Note: sbits is signed scale.
+  let scale = sbits.raw_float()
+  var y = scale + scale * tmp
+  if y.abs() < 1.0 {
+    // Round y to the right precision before scaling it into the subnormal
+    // range to avoid double rounding that can cause 0.5+E/2 ulp error where
+    // E is the worst-case ulp error outside the subnormal range.
+    let one = if y < 0.0 { -1.0 } else { 1.0 }
+    var lo = scale - y + scale * tmp
+    let hi = one + y
+    lo = one - hi + y + lo
+    y = (hi + lo) - one
+    // Fix the sign of 0.
+    if y == 0.0 {
+      y = sbits.bit_and(-9223372036854775807 - 1).raw_float()
+    }
+  }
+  2.2250738585072014e-308 * y // 0x1p-1022
+}
+
+// Computes sign*exp(x+xtail) where |xtail| < 2^-8/N and |xtail| <= |x|.
+// The sign_bias argument is SIGN_BIAS or 0 and sets the sign to -1 or 1.
+fn libm_pow_exp(x: Float, xtail: Float, sign_bias: Int) -> Float {
+  let inv_ln2_n = 184.6649652337873          // 0x1.71547652b82fep0 * N
+  let neg_ln2_hi_n = -0.005415212348111709   // -0x1.62e42fefa0000p-8
+  let neg_ln2_lo_n = -1.2864023111638346e-14 // -0x1.cf79abc9e3b3ap-47
+  let shift = 6755399441055744.0             // 0x1.8p52
+  let c2 = 0.49999999999996786               // 0x1.ffffffffffdbdp-2
+  let c3 = 0.16666666666665886               // 0x1.555555555543cp-3
+  let c4 = 0.0416666808410674                // 0x1.55555cf172b91p-5
+  let c5 = 0.008333335853059549              // 0x1.1111167a4d017p-7
+  var abstop = x.raw_bits().shift_right_unsigned(52).bit_and(2047)
+  let d = abstop - 969 // as in float_exp
+  if d < 0 || d >= 63 {
+    if d < 0 {
+      // Avoid spurious underflow for tiny x.
+      let one = 1.0 + x
+      return if sign_bias != 0 { -one } else { one }
+    }
+    if abstop >= 1033 {
+      // Note: inf and nan are already handled.
+      return if x.raw_bits() < 0 { libm_uflow(sign_bias != 0) } else { libm_oflow(sign_bias != 0) }
+    }
+    // Large x is special cased below.
+    abstop = 0
+  }
+  // exp(x) = 2^(k/N) * exp(r), with exp(r) in [2^(-1/2N),2^(1/2N)].
+  // x = ln2/N*k + r, with int k and r in [-ln2/2N, ln2/2N].
+  let z = inv_ln2_n * x
+  // z - kd is in [-1, 1] in non-nearest rounding modes.
+  var kd = z + shift
+  let ki = kd.raw_bits()
+  kd = kd - shift
+  var r = x + kd * neg_ln2_hi_n + kd * neg_ln2_lo_n
+  // The code assumes 2^-200 < |xtail| < 2^-8/N.
+  r = r + xtail
+  // 2^(k/N) ~= scale * (1 + tail).
+  let idx = 2 * ki.bit_and(127)
+  let top = ki.wrapping_add(sign_bias).shift_left(45) // 52 - EXP_TABLE_BITS
+  let tab = libm_exp_tab()
+  let tail = libm_entry(tab, idx)
+  // This is only a valid scale when -1023*N < k < 1024*N.
+  let sbits = libm_word(tab, idx + 1).wrapping_add(top)
+  // exp(x) = 2^(k/N) * exp(r) ~= scale + scale * (tail + exp(r) - 1).
+  let r2 = r * r
+  let tmp = tail + r + r2 * (c2 + r * c3) + r2 * r2 * (c4 + r * c5)
+  if abstop == 0 {
+    return libm_pow_special(tmp, sbits, ki)
+  }
+  let scale = sbits.raw_float()
+  scale + scale * tmp
+}
+
+// Returns 0 if not int, 1 if odd int, 2 if even int. The argument is
+// the bit representation of a non-zero finite floating-point value.
+fn libm_checkint(iy: Int) -> Int {
+  let e = iy.shift_right_unsigned(52).bit_and(2047)
+  if e < 1023 {
+    return 0
+  }
+  if e > 1023 + 52 {
+    return 2
+  }
+  let bit = 1.shift_left(1023 + 52 - e)
+  if iy.bit_and(bit - 1) != 0 {
+    return 0
+  }
+  if iy.bit_and(bit) != 0 {
+    return 1
+  }
+  2
+}
+
+// Whether the input is the bit representation of 0, infinity or nan.
+fn libm_zeroinfnan(i: Int) -> Bool =
+  !libm_ult(i.shift_left(1).wrapping_sub(1), -9007199254740993) // 2*asuint64(INFINITY) - 1
+
+// `x` to the power `y`, as C's pow: `(-8.0).pow(1.0 / 3.0)` is NaN, and
+// `x.pow(0.0)` is 1.0 even for NaN.
+fn float_pow(x: Float, y: Float) -> Float {
+  let one = 4607182418800017408 // asuint64(1.0)
+  var sign_bias = 0
+  var ix = x.raw_bits()
+  let iy = y.raw_bits()
+  var topx = ix.shift_right_unsigned(52)
+  let topy = iy.shift_right_unsigned(52)
+  // (topy & 0x7ff) - 0x3be >= 0x43e - 0x3be, unsigned in C
+  let ty = topy.bit_and(2047) - 958
+  if topx - 1 < 0 || topx - 1 >= 2046 || ty < 0 || ty >= 128 {
+    // Note: if |y| > 1075 * ln2 * 2^53 ~= 0x1.749p62 then pow(x,y) = inf/0
+    // and if |y| < 2^-54 / 1075 ~= 0x1.e7b6p-65 then pow(x,y) = +-1.
+    // Special cases: (x < 0x1p-126 or inf or nan) or
+    // (|y| < 0x1p-65 or |y| >= 0x1p63 or nan).
+    if libm_zeroinfnan(iy) {
+      if iy.shift_left(1) == 0 {
+        return 1.0
+      }
+      if ix == one {
+        return 1.0
+      }
+      // 2 * asuint64(INFINITY), unsigned
+      if libm_ult(-9007199254740992, ix.shift_left(1)) || libm_ult(-9007199254740992, iy.shift_left(1)) {
+        return x + y
+      }
+      if ix.shift_left(1) == one.shift_left(1) {
+        return 1.0
+      }
+      if libm_ult(ix.shift_left(1), one.shift_left(1)) == (iy >= 0) {
+        return 0.0 // |x|<1 && y==inf or |x|>1 && y==-inf.
+      }
+      return y * y
+    }
+    if libm_zeroinfnan(ix) {
+      var x2 = x * x
+      if ix < 0 && libm_checkint(iy) == 1 {
+        x2 = -x2
+      }
+      return if iy < 0 { 1.0 / x2 } else { x2 }
+    }
+    // Here x and y are non-zero finite.
+    if ix < 0 {
+      // Finite x < 0.
+      let yint = libm_checkint(iy)
+      if yint == 0 {
+        return libm_invalid(x)
+      }
+      if yint == 1 {
+        sign_bias = 262144 // SIGN_BIAS = 0x800 << EXP_TABLE_BITS
+      }
+      ix = ix.bit_and(9223372036854775807)
+      topx = topx.bit_and(2047)
+    }
+    if ty < 0 || ty >= 128 {
+      // Note: sign_bias == 0 here because y is not odd.
+      if ix == one {
+        return 1.0
+      }
+      if topy.bit_and(2047) < 958 {
+        // |y| < 2^-65, x^y ~= 1 + y*log(x).
+        return if ix > one { 1.0 + y } else { 1.0 - y }
+      }
+      return if (ix > one) == (topy < 2048) { libm_oflow(false) } else { libm_uflow(false) }
+    }
+    if topx == 0 {
+      // Normalize subnormal x so exponent becomes negative.
+      ix = (x * 4503599627370496.0).raw_bits() // 0x1p52
+      ix = ix.bit_and(9223372036854775807)
+      ix = ix - 234187180623265792 // 52 << 52
+    }
+  }
+  let l = libm_pow_log(ix)
+  let yhi = iy.bit_and(-134217728).raw_float() // -1ULL << 27
+  let ylo = y - yhi
+  let lhi = l.hi.raw_bits().bit_and(-134217728).raw_float()
+  let llo = l.hi - lhi + l.lo
+  let ehi = yhi * lhi
+  let elo = ylo * lhi + y * llo // |elo| < |ehi| * 2^-25.
+  libm_pow_exp(ehi, elo, sign_bias)
+}
+
+// ---- fmod.c
+
+// The remainder of `x / y` that has the sign of `x`, as C's fmod and Go's
+// math.Mod: `(-7.0).rem(2.0)` is -1.0, and `x.rem(0.0)` is NaN.
+fn float_rem(x: Float, y: Float) -> Float {
+  var uxi = x.raw_bits()
+  var uyi = y.raw_bits()
+  var ex = uxi.shift_right_unsigned(52).bit_and(2047)
+  var ey = uyi.shift_right_unsigned(52).bit_and(2047)
+  let sx = uxi.shift_right_unsigned(63)
+  if uyi.shift_left(1) == 0 || y != y || ex == 2047 {
+    return (x * y) / (x * y)
+  }
+  if !libm_ult(uyi.shift_left(1), uxi.shift_left(1)) {
+    if uxi.shift_left(1) == uyi.shift_left(1) {
+      return 0.0 * x
+    }
+    return x
+  }
+  // normalize x and y
+  if ex == 0 {
+    var i = uxi.shift_left(12)
+    while i >= 0 {
+      ex = ex - 1
+      i = i.shift_left(1)
+    }
+    uxi = uxi.shift_left(-ex + 1)
+  } else {
+    uxi = uxi.bit_and(4503599627370495).bit_or(4503599627370496) // -1ULL >> 12, 1ULL << 52
+  }
+  if ey == 0 {
+    var i = uyi.shift_left(12)
+    while i >= 0 {
+      ey = ey - 1
+      i = i.shift_left(1)
+    }
+    uyi = uyi.shift_left(-ey + 1)
+  } else {
+    uyi = uyi.bit_and(4503599627370495).bit_or(4503599627370496)
+  }
+  // x mod y
+  while ex > ey {
+    let i = uxi - uyi
+    if i >= 0 {
+      if i == 0 {
+        return 0.0 * x
+      }
+      uxi = i
+    }
+    uxi = uxi.shift_left(1)
+    ex = ex - 1
+  }
+  let i = uxi - uyi
+  if i >= 0 {
+    if i == 0 {
+      return 0.0 * x
+    }
+    uxi = i
+  }
+  while uxi.shift_right_unsigned(52) == 0 {
+    uxi = uxi.shift_left(1)
+    ex = ex - 1
+  }
+  // scale result
+  if ex > 0 {
+    uxi = uxi - 4503599627370496 // 1ULL << 52
+    uxi = uxi.bit_or(ex.shift_left(52))
+  } else {
+    uxi = uxi.shift_right_unsigned(-ex + 1)
+  }
+  uxi.bit_or(sx.shift_left(63)).raw_float()
+}
+

@@ -10,7 +10,7 @@
 //   types, constructors, signatures, traits and impls (`declare.ayu`).
 //
 // `ayu run selfhost/typeck -- prepare|declare file.ayu...`, from the
-// repository root (it reads `src/prelude.ayu`), prints for each file what
+// repository root (it reads `src/prelude/*.ayu`), prints for each file what
 // that stage makes of it, or the error that stops it: the program one item
 // a line as `selfhost/parser` prints it, or the declarations as
 // `dump_globals` does. `tests/selfhost.rs` compares that with the Rust
@@ -19,7 +19,7 @@
 import "parser"
 
 pub fn main() with Stdio, Fs, Env {
-  let prelude = match read_file("src/prelude.ayu") {
+  let prelude = match prelude_text() {
     Ok(src) => match parser.parse(src) {
       Ok(p) => p,
       Err(e) => return print("error: the prelude: ${e.line}:${e.col}: ${e.message}"),
@@ -113,9 +113,21 @@ fn duplicate_test(p: parser.Program) -> Option[parser.ParseError] {
   None
 }
 
+// The prelude's text: `src/prelude/*.ayu` from the repository root, one
+// after another in the order of their names, as the compiler reads it.
+fn prelude_text() -> Result[String, String] with Fs {
+  var text = ""
+  for name in read_dir("src/prelude")? {
+    if name.ends_with(".ayu") {
+      text = text + read_file("src/prelude/${name}")?
+    }
+  }
+  Ok(text)
+}
+
 // The prelude, from the repository root.
 fn the_prelude() -> parser.Program with Fs {
-  let src = read_file("src/prelude.ayu").unwrap_or("")
+  let src = prelude_text().unwrap_or("")
   match parser.parse(src) {
     Ok(p) => p,
     Err(_) => parser.Program { imports: Nil, items: Nil },

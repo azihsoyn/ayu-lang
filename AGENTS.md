@@ -8,7 +8,7 @@ Ayu is a programming language that compiles to WebAssembly. The compiler is writ
 | --- | --- |
 | The language, its design and what is implemented | [SPEC.md](SPEC.md): one file, to search as a whole (`ayu mcp`'s `docs` tool); read the sections you need |
 | What works today, with commands to try | [README.md](README.md) |
-| Ayu code | [examples/](examples), [src/prelude.ayu](src/prelude.ayu) (the standard library written in Ayu), and [selfhost/](selfhost) (the compiler's stages written in Ayu) |
+| Ayu code | [examples/](examples), [src/prelude/](src/prelude) (the standard library written in Ayu, one file per topic), and [selfhost/](selfhost) (the compiler's stages written in Ayu) |
 | Tools built on Ayu that are not part of it | [x/](x): Ayu programs that read what the compiler writes out, such as an OpenAPI document from `ayu endpoints` |
 | How fast it is | [bench/](bench): `cargo run --release -p ayu-bench` compares each program with the same algorithm in Rust |
 | The compiler's stages | README.md, "How it works": lexer, parser, typeck, codegen |

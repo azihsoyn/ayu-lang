@@ -1,0 +1,528 @@
+// ---------------------------------------------------------------- BigInt
+//
+// `BigInt`: an integer of any size. `BigInt.from(n)`, `BigInt.parse(s)`;
+// `+`, `-`, `*` and unary `-` (the traits above), `div` and `rem` (toward
+// zero), `div_euclid` and `rem_euclid`, `==`, `<` (`Eq`, `Ord`) and `Show`.
+//
+// The magnitude is in base 10^9, its least significant limb first, with no
+// zero limb at the top (zero has no limbs, and is never negative). A product
+// of two limbs is below 10^18, so it fits an Int with room for a carry, and
+// no step relies on wrapping around; the decimal text is the limbs side by
+// side. The functions behind the methods are `big_*` (on BigInts) and
+// `mag_*` (on magnitudes), and the prelude calls them, never the operators.
+
+pub struct BigInt { negative: Bool, limbs: Array[Int] }
+
+impl BigInt {
+  // `n` as a BigInt. (The `ensures` lets `ayu check --verify` prove that
+  // `x.div(BigInt.from(2))` divides by something other than zero.)
+  fn from(n: Int) -> BigInt
+    ensures result.is_zero() == (n == 0)
+    = BigInt { negative: n < 0, limbs: mag_of_int(n) }
+
+  // Decimal digits with an optional sign: `-123`, `+7`, `007`. Nothing else,
+  // not even spaces: `None` otherwise.
+  fn parse(s: String) -> Option[BigInt] = big_parse(s)
+
+  fn is_zero(self) -> Bool = self.limbs.len() == 0
+
+  // -1, 0 or 1.
+  fn sign(self) -> Int = if self.limbs.len() == 0 { 0 } else if self.negative { -1 } else { 1 }
+
+  fn abs(self) -> BigInt = BigInt { negative: false, limbs: self.limbs }
+
+  // The quotient, rounded toward zero, as `Int`'s `/` is. Dividing by zero
+  // fails.
+  fn div(self, other: BigInt) -> BigInt
+    requires !other.is_zero()
+  {
+    let (q, _) = big_div_rem(self, other)
+    q
+  }
+
+  // The remainder of `div`: it has the sign of `self`, as `Int`'s `%` has.
+  fn rem(self, other: BigInt) -> BigInt
+    requires !other.is_zero()
+  {
+    let (_, r) = big_div_rem(self, other)
+    r
+  }
+
+  // Both at once: `(self.div(other), self.rem(other))`.
+  fn div_rem(self, other: BigInt) -> (BigInt, BigInt)
+    requires !other.is_zero()
+    = big_div_rem(self, other)
+
+  // The quotient whose remainder is never negative: -7 by 2 is -4, and
+  // -7 `rem_euclid` 2 is 1.
+  fn div_euclid(self, other: BigInt) -> BigInt
+    requires !other.is_zero()
+  {
+    let (q, _) = big_div_rem_euclid(self, other)
+    q
+  }
+
+  // The remainder of `div_euclid`: from 0 to `|other| - 1`.
+  fn rem_euclid(self, other: BigInt) -> BigInt
+    requires !other.is_zero()
+  {
+    let (_, r) = big_div_rem_euclid(self, other)
+    r
+  }
+
+  // `self` to the power `e`, by squaring: `BigInt.from(2).pow(100)`.
+  fn pow(self, e: Int) -> BigInt
+    requires e >= 0
+    = big_pow(self, e)
+
+  // The value as an Int, or `None` outside Int's range.
+  fn to_int(self) -> Option[Int] = big_to_int(self)
+}
+
+impl Add for BigInt { fn add(self, other: BigInt) -> BigInt = big_add(self, other) }
+impl Sub for BigInt { fn sub(self, other: BigInt) -> BigInt = big_add(self, big_neg(other)) }
+impl Mul for BigInt { fn mul(self, other: BigInt) -> BigInt = big_mul(self, other) }
+impl Neg for BigInt { fn neg(self) -> BigInt = big_neg(self) }
+impl Eq for BigInt { fn eq(self, other: BigInt) -> Bool = big_compare(self, other) == 0 }
+impl Hash for BigInt {
+  fn hash(self, state: Int) -> Int = self.limbs.hash(self.negative.hash(state))
+}
+impl Ord for BigInt { fn compare(self, other: BigInt) -> Int = big_compare(self, other) }
+impl Show for BigInt { fn to_string(self) -> String = big_to_string(self) }
+// In a log's JSON as a string, so that no digit is lost to a reader's Float.
+impl Hole[LogValue] for BigInt {
+  fn hole(self) -> LogValue {
+    let s = big_to_string(self)
+    LogValue { text: s, json: log_quote(s) }
+  }
+}
+
+// A BigInt from a sign and a magnitude that may have zero limbs at the top.
+fn big_make(negative: Bool, limbs: Array[Int]) -> BigInt {
+  let m = mag_trim(limbs)
+  BigInt { negative: negative && m.len() > 0, limbs: m }
+}
+
+fn big_neg(a: BigInt) -> BigInt =
+  BigInt { negative: !a.negative && a.limbs.len() > 0, limbs: a.limbs }
+
+fn big_add(a: BigInt, b: BigInt) -> BigInt {
+  if a.negative == b.negative {
+    return BigInt { negative: a.negative, limbs: mag_add(a.limbs, b.limbs) }
+  }
+  if mag_compare(a.limbs, b.limbs) > 0 {
+    big_make(a.negative, mag_sub(a.limbs, b.limbs))
+  } else {
+    big_make(b.negative, mag_sub(b.limbs, a.limbs))
+  }
+}
+
+fn big_mul(a: BigInt, b: BigInt) -> BigInt = big_make(a.negative != b.negative, mag_mul(a.limbs, b.limbs))
+
+fn big_compare(a: BigInt, b: BigInt) -> Int {
+  let sa = a.sign()
+  let sb = b.sign()
+  if sa != sb {
+    return if sa < sb { -1 } else { 1 }
+  }
+  let c = mag_compare(a.limbs, b.limbs)
+  if sa < 0 { 0 - c } else { c }
+}
+
+// Toward zero: the remainder has the sign of `a`. `b` is not zero.
+fn big_div_rem(a: BigInt, b: BigInt) -> (BigInt, BigInt) {
+  let (q, r) = mag_div_rem(a.limbs, b.limbs)
+  (big_make(a.negative != b.negative, q), big_make(a.negative, r))
+}
+
+fn big_div_rem_euclid(a: BigInt, b: BigInt) -> (BigInt, BigInt) {
+  let (q, r) = big_div_rem(a, b)
+  if !r.negative {
+    return (q, r)
+  }
+  if b.negative {
+    (big_add(q, BigInt.from(1)), big_add(r, big_neg(b)))
+  } else {
+    (big_add(q, BigInt.from(-1)), big_add(r, b))
+  }
+}
+
+fn big_pow(a: BigInt, e: Int) -> BigInt {
+  var result = BigInt.from(1)
+  var base = a
+  var k = e
+  while k > 0 {
+    if k % 2 == 1 {
+      result = big_mul(result, base)
+    }
+    k = k / 2
+    if k > 0 {
+      base = big_mul(base, base)
+    }
+  }
+  result
+}
+
+fn big_to_int(a: BigInt) -> Option[Int] {
+  // Built below zero, where an Int has room for its least value.
+  let least = -9223372036854775807 - 1
+  var acc = 0
+  var i = a.limbs.len() - 1
+  while i >= 0 {
+    let limb = a.limbs.raw_get(i)
+    if acc < (least + limb) / 1000000000 {
+      return None
+    }
+    acc = acc * 1000000000 - limb
+    i = i - 1
+  }
+  if a.negative {
+    Some(acc)
+  } else if acc == least {
+    None
+  } else {
+    Some(0 - acc)
+  }
+}
+
+fn big_to_string(a: BigInt) -> String {
+  let n = a.limbs.len()
+  if n == 0 {
+    return "0"
+  }
+  var out = Bytes.with_capacity(n * 9 + 1)
+  if a.negative {
+    out = out.raw_push(45)
+  }
+  out = out.concat("${a.limbs.raw_get(n - 1)}".to_bytes())
+  var i = n - 2
+  while i >= 0 {
+    out = digits9(out, a.limbs.raw_get(i))
+    i = i - 1
+  }
+  out.raw_string()
+}
+
+// The 9 digits of a limb, with its zeros in front.
+fn digits9(out: Bytes, limb: Int) -> Bytes {
+  var b = out
+  var p = 100000000
+  while p > 0 {
+    b = b.raw_push(48 + limb / p % 10)
+    p = p / 10
+  }
+  b
+}
+
+fn big_parse(s: String) -> Option[BigInt] {
+  let b = s.to_bytes()
+  var i = 0
+  var negative = false
+  if b.len() > 0 && (b.raw_get(0) == 45 || b.raw_get(0) == 43) {
+    negative = b.raw_get(0) == 45
+    i = 1
+  }
+  if i >= b.len() {
+    return None
+  }
+  var digits = Bytes.with_capacity(b.len() - i)
+  while i < b.len() {
+    let c = b.raw_get(i)
+    if c < 48 || c > 57 {
+      return None
+    }
+    digits = digits.raw_push(c)
+    i = i + 1
+  }
+  Some(big_make(negative, mag_of_digits(digits)))
+}
+
+// --- magnitudes: base 10^9, least significant limb first
+
+// |n| as a magnitude, taken from below zero so that the least Int has one.
+fn mag_of_int(n: Int) -> Array[Int] {
+  var x = if n > 0 { 0 - n } else { n }
+  var out: Array[Int] = Array.with_capacity(3)
+  while x != 0 {
+    out = out.raw_push(0 - x % 1000000000)
+    x = x / 1000000000
+  }
+  out
+}
+
+// ASCII digits (each 48 to 57) as a magnitude.
+fn mag_of_digits(d: Bytes) -> Array[Int] {
+  var out: Array[Int] = Array.with_capacity(d.len() / 9 + 1)
+  var end = d.len()
+  while end > 0 {
+    let start = if end > 9 { end - 9 } else { 0 }
+    var limb = 0
+    var k = start
+    while k < end {
+      limb = limb * 10 + d.raw_get(k) - 48
+      k = k + 1
+    }
+    out = out.raw_push(limb)
+    end = start
+  }
+  mag_trim(out)
+}
+
+fn mag_trim(a: Array[Int]) -> Array[Int] {
+  var out = a
+  while out.len() > 0 && out.raw_get(out.len() - 1) == 0 {
+    out = out.raw_pop()
+  }
+  out
+}
+
+fn mag_compare(a: Array[Int], b: Array[Int]) -> Int {
+  if a.len() != b.len() {
+    return if a.len() < b.len() { -1 } else { 1 }
+  }
+  var i = a.len() - 1
+  while i >= 0 {
+    let x = a.raw_get(i)
+    let y = b.raw_get(i)
+    if x != y {
+      return if x < y { -1 } else { 1 }
+    }
+    i = i - 1
+  }
+  0
+}
+
+fn mag_add(a: Array[Int], b: Array[Int]) -> Array[Int] {
+  let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) }
+  var out: Array[Int] = Array.with_capacity(long.len() + 1)
+  var carry = 0
+  var i = 0
+  while i < long.len() {
+    var s = long.raw_get(i) + carry
+    if i < short.len() {
+      s = s + short.raw_get(i)
+    }
+    if s >= 1000000000 {
+      out = out.raw_push(s - 1000000000)
+      carry = 1
+    } else {
+      out = out.raw_push(s)
+      carry = 0
+    }
+    i = i + 1
+  }
+  if carry > 0 {
+    out = out.raw_push(carry)
+  }
+  out
+}
+
+// `a - b`, where `a` is at least `b`.
+fn mag_sub(a: Array[Int], b: Array[Int]) -> Array[Int] {
+  var out: Array[Int] = Array.with_capacity(a.len())
+  var borrow = 0
+  var i = 0
+  while i < a.len() {
+    var s = a.raw_get(i) - borrow
+    if i < b.len() {
+      s = s - b.raw_get(i)
+    }
+    if s < 0 {
+      out = out.raw_push(s + 1000000000)
+      borrow = 1
+    } else {
+      out = out.raw_push(s)
+      borrow = 0
+    }
+    i = i + 1
+  }
+  mag_trim(out)
+}
+
+// Schoolbook multiplication, O(n * m). (Karatsuba would pay off from a few
+// dozen limbs; later.)
+fn mag_mul(a: Array[Int], b: Array[Int]) -> Array[Int] {
+  if a.len() == 0 || b.len() == 0 {
+    return Array.new()
+  }
+  var out = Array.filled(a.len() + b.len(), 0)
+  var i = 0
+  while i < a.len() {
+    let x = a.raw_get(i)
+    if x != 0 {
+      var carry = 0
+      var j = 0
+      while j < b.len() {
+        // At most (10^9 - 1) + (10^9 - 1)^2 + (10^9 - 1), below 10^18.
+        let t = out.raw_get(i + j) + x * b.raw_get(j) + carry
+        out = out.raw_set(i + j, t % 1000000000)
+        carry = t / 1000000000
+        j = j + 1
+      }
+      // No row before this one wrote here.
+      out = out.raw_set(i + b.len(), carry)
+    }
+    i = i + 1
+  }
+  mag_trim(out)
+}
+
+// `a * m`, for `m` from 0 to 10^9 - 1.
+fn mag_mul_small(a: Array[Int], m: Int) -> Array[Int] {
+  if m == 0 {
+    return Array.new()
+  }
+  var out: Array[Int] = Array.with_capacity(a.len() + 1)
+  var carry = 0
+  var i = 0
+  while i < a.len() {
+    let t = a.raw_get(i) * m + carry
+    out = out.raw_push(t % 1000000000)
+    carry = t / 1000000000
+    i = i + 1
+  }
+  if carry > 0 {
+    out = out.raw_push(carry)
+  }
+  out
+}
+
+// `a / d` and `a % d`, for `d` from 1 to 10^9 - 1.
+fn mag_div_small(a: Array[Int], d: Int) -> (Array[Int], Int) {
+  var q = Array.filled(a.len(), 0)
+  var r = 0
+  var i = a.len() - 1
+  while i >= 0 {
+    let t = r * 1000000000 + a.raw_get(i)
+    q = q.raw_set(i, t / d)
+    r = t % d
+    i = i - 1
+  }
+  (mag_trim(q), r)
+}
+
+// `a / b` and `a % b`, rounded toward zero, for `b` not zero: Knuth's
+// algorithm D (The Art of Computer Programming, vol. 2, 4.3.1).
+fn mag_div_rem(a: Array[Int], b: Array[Int]) -> (Array[Int], Array[Int]) {
+  if mag_compare(a, b) < 0 {
+    return (Array.new(), a)
+  }
+  let n = b.len()
+  if n == 1 {
+    let (q, r) = mag_div_small(a, b.raw_get(0))
+    return (q, mag_of_int(r))
+  }
+  // Scaled so that the divisor's top limb is at least 10^9 / 2; then the
+  // estimate of each digit of the quotient is at most 2 too large.
+  let d = 1000000000 / (b.raw_get(n - 1) + 1)
+  let v = mag_mul_small(b, d)
+  var u = mag_mul_small(a, d)
+  if u.len() == a.len() {
+    u = u.raw_push(0)
+  }
+  let m = a.len() - n
+  var q = Array.filled(m + 1, 0)
+  let vtop = v.raw_get(n - 1)
+  let vnext = v.raw_get(n - 2)
+  var j = m
+  while j >= 0 {
+    // u[j + n] is at most vtop, so `num` is below 10^18.
+    let num = u.raw_get(j + n) * 1000000000 + u.raw_get(j + n - 1)
+    var qhat = num / vtop
+    var rhat = num % vtop
+    var adjusting = true
+    while adjusting {
+      if qhat >= 1000000000 || qhat * vnext > rhat * 1000000000 + u.raw_get(j + n - 2) {
+        qhat = qhat - 1
+        rhat = rhat + vtop
+        adjusting = rhat < 1000000000
+      } else {
+        adjusting = false
+      }
+    }
+    // u[j .. j + n] -= qhat * v
+    var borrow = 0
+    var carry = 0
+    var i = 0
+    while i < n {
+      let p = qhat * v.raw_get(i) + carry
+      carry = p / 1000000000
+      var s = u.raw_get(i + j) - p % 1000000000 - borrow
+      if s < 0 {
+        s = s + 1000000000
+        borrow = 1
+      } else {
+        borrow = 0
+      }
+      u = u.raw_set(i + j, s)
+      i = i + 1
+    }
+    var top = u.raw_get(j + n) - carry - borrow
+    if top < 0 {
+      // One too many (rare): add v back.
+      qhat = qhat - 1
+      var c = 0
+      i = 0
+      while i < n {
+        var s = u.raw_get(i + j) + v.raw_get(i) + c
+        if s >= 1000000000 {
+          s = s - 1000000000
+          c = 1
+        } else {
+          c = 0
+        }
+        u = u.raw_set(i + j, s)
+        i = i + 1
+      }
+      top = top + c
+    }
+    u = u.raw_set(j + n, top)
+    q = q.raw_set(j, qhat)
+    j = j - 1
+  }
+  // The remainder is what is left of u, scaled back.
+  var r: Array[Int] = Array.with_capacity(n)
+  var k = 0
+  while k < n {
+    r = r.raw_push(u.raw_get(k))
+    k = k + 1
+  }
+  let (rest, _) = mag_div_small(mag_trim(r), d)
+  (mag_trim(q), rest)
+}
+
+// `a * 10^k`, for `k` at least 0.
+fn mag_shift10(a: Array[Int], k: Int) -> Array[Int] {
+  if a.len() == 0 || k == 0 {
+    return a
+  }
+  var small = 1
+  var r = 0
+  while r < k % 9 {
+    small = small * 10
+    r = r + 1
+  }
+  let t = mag_mul_small(a, small)
+  let zeros = k / 9
+  if zeros == 0 {
+    return t
+  }
+  var out: Array[Int] = Array.with_capacity(zeros + t.len())
+  var z = 0
+  while z < zeros {
+    out = out.raw_push(0)
+    z = z + 1
+  }
+  var i = 0
+  while i < t.len() {
+    out = out.raw_push(t.raw_get(i))
+    i = i + 1
+  }
+  out
+}
+
+fn big_shift10(a: BigInt, k: Int) -> BigInt = BigInt { negative: a.negative, limbs: mag_shift10(a.limbs, k) }
+
+// 10^k.
+fn big_ten_to(k: Int) -> BigInt = big_shift10(BigInt.from(1), k)
+

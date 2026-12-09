@@ -101,3 +101,11 @@ lto = true
 codegen-units = 1
 strip = true
 panic = "abort"
+
+# The tests compile Ayu programs with Cranelift and run them in Wasmtime, and both
+# are slow unoptimized: `cargo test --test end_to_end` took twice as long. So the
+# dependencies are optimized in debug builds too. They are built once and kept;
+# this crate's own code stays unoptimized, so a change to it compiles as fast as
+# before.
+[profile.dev.package."*"]
+opt-level = 2

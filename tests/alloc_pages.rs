@@ -1,0 +1,268 @@
+//! Small objects live in pages of one size each (SPEC §9, "Implemented so
+//! far"): what is freed is found again, by the page it is in, and no object
+//! is handed out twice or lost.
+mod common;
+use common::{run_and_measure, wasm_no_trace};
+
+fn call(src: &str, name: &str, args: &[i64]) -> Option<i64> {
+    ayu::runtime::run(&wasm_no_trace(src), name, args, false)
+        .unwrap()
+        .0
+}
+
+/// Lists of several element types (so cells of several sizes, in pages of
+/// their own) are built, kept in slots and replaced in an order a generator
+/// decides, so that pages fill, empty in part, come back from the stack of
+/// pages with freed objects and fill again. Each list holds a value derived
+/// from its seed: a cell handed out twice, or one put on a list while still
+/// in use, changes a sum.
+const CHURN: &str = r#"
+struct Pair { a: Int, b: Int }
+struct Wide { a: Int, b: Int, c: Int, d: Int, e: Int, f: Int, g: Int }
+
+enum Kept {
+  Ints(List[Int])
+  Pairs(List[Pair])
+  Wides(List[Wide])
+  Texts(List[String])
+  Empty
+}
+
+fn ints(seed: Int, n: Int) -> List[Int] {
+  var out: List[Int] = Nil
+  var i = 0
+  while i < n {
+    out = Cons(seed + i, out)
+    i = i + 1
+  }
+  out
+}
+
+fn pairs(seed: Int, n: Int) -> List[Pair] {
+  var out: List[Pair] = Nil
+  var i = 0
+  while i < n {
+    out = Cons(Pair { a: seed, b: i }, out)
+    i = i + 1
+  }
+  out
+}
+
+fn wides(seed: Int, n: Int) -> List[Wide] {
+  var out: List[Wide] = Nil
+  var i = 0
+  while i < n {
+    out = Cons(Wide { a: seed, b: i, c: 3, d: 4, e: 5, f: 6, g: seed - i }, out)
+    i = i + 1
+  }
+  out
+}
+
+fn texts(seed: Int, n: Int) -> List[String] {
+  var out: List[String] = Nil
+  var i = 0
+  while i < n {
+    out = Cons("t${seed}-${i}", out)
+    i = i + 1
+  }
+  out
+}
+
+fn sum(k: Kept) -> Int = match k {
+  Ints(xs) => xs.fold(0, fn(acc: Int, x: Int) -> Int { acc + x }),
+  Pairs(xs) => xs.fold(0, fn(acc: Int, p: Pair) -> Int { acc + p.a * 3 + p.b }),
+  Wides(xs) => xs.fold(0, fn(acc: Int, w: Wide) -> Int { acc + w.a + w.b + w.c + w.d + w.e + w.f + w.g }),
+  Texts(xs) => xs.fold(0, fn(acc: Int, t: String) -> Int { acc + t.len() }),
+  Empty => 0,
+}
+
+fn made(kind: Int, seed: Int, n: Int) -> Kept = match kind {
+  0 => Ints(ints(seed, n)),
+  1 => Pairs(pairs(seed, n)),
+  2 => Wides(wides(seed, n)),
+  3 => Texts(texts(seed, n)),
+  _ => Empty,
+}
+
+pub fn churn(steps: Int) -> Int = churned(steps, steps + 1)
+
+// The same steps over again every 500: what is live at a step is what was
+// live 500 steps before.
+pub fn cycle(steps: Int) -> Int = churned(steps, 500)
+
+fn churned(steps: Int, period: Int) -> Int {
+  var slots: Array[Kept] = Array.filled(16, Empty)
+  var state = 12345
+  var total = 0
+  var step = 0
+  while step < steps {
+    if step % period == 0 {
+      state = 12345
+    }
+    state = (state * 1103515245 + 12345) % 2147483648
+    let slot = (state / 65536) % 16
+    let kind = (state / 7) % 5
+    let n = (state / 1024) % 700
+    // What the slot held is read once more, then freed by its replacement.
+    total = (total + sum(slots.at(slot))) % 1000000007
+    slots = slots.set(slot, made(kind, step % period, n))
+    step = step + 1
+  }
+  var i = 0
+  while i < 16 {
+    total = (total + sum(slots.at(i))) % 1000000007
+    i = i + 1
+  }
+  total
+}
+"#;
+
+/// The same in Rust, with no allocator of ours.
+fn churn_model(steps: i64) -> i64 {
+    fn digits(n: i64) -> i64 {
+        n.to_string().len() as i64
+    }
+    // The sum of a slot made with (kind, seed, n).
+    fn sum(kind: i64, seed: i64, n: i64) -> i64 {
+        (0..n)
+            .map(|i| match kind {
+                0 => seed + i,
+                1 => seed * 3 + i,
+                2 => seed + i + 3 + 4 + 5 + 6 + (seed - i),
+                3 => 2 + digits(seed) + digits(i),
+                _ => 0,
+            })
+            .sum()
+    }
+    let mut slots = [(4i64, 0i64, 0i64); 16];
+    let (mut state, mut total) = (12345i64, 0i64);
+    for step in 0..steps {
+        state = (state * 1103515245 + 12345) % 2147483648;
+        let slot = ((state / 65536) % 16) as usize;
+        let (kind, n) = ((state / 7) % 5, (state / 1024) % 700);
+        let (k, s, m) = slots[slot];
+        total = (total + sum(k, s, m)) % 1_000_000_007;
+        slots[slot] = (kind, step, n);
+    }
+    for (k, s, m) in slots {
+        total = (total + sum(k, s, m)) % 1_000_000_007;
+    }
+    total
+}
+
+#[test]
+fn objects_freed_in_any_order_are_found_again_whole() {
+    for steps in [1, 40, 400, 3000] {
+        assert_eq!(
+            call(CHURN, "churn", &[steps]),
+            Some(churn_model(steps)),
+            "{steps} steps"
+        );
+    }
+}
+
+/// Freed objects are used again whichever page they are in: steps that
+/// repeat need no more memory the hundredth time than the second.
+#[test]
+fn memory_does_not_grow_with_the_churn() {
+    let wasm = wasm_no_trace(CHURN);
+    let (_, short) = run_and_measure(&wasm, "cycle", 1_000);
+    let (_, long) = run_and_measure(&wasm, "cycle", 50_000);
+    assert_eq!(short, long, "pages after 2 rounds and after 100");
+}
+
+/// A page that was used up and then freed entirely is used again, for
+/// objects of its size: lists far larger than a page, built and dropped in
+/// turn, and dropped from either end.
+#[test]
+fn whole_pages_come_back() {
+    let src = r#"
+fn build(n: Int, seed: Int) -> List[Int] {
+  var out: List[Int] = Nil
+  var i = 0
+  while i < n {
+    out = Cons(seed + i, out)
+    i = i + 1
+  }
+  out
+}
+
+pub fn rounds(n: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < n {
+    let xs = build(5000, round)
+    // `reverse` frees the cells from the head while it builds from them.
+    let ys = xs.reverse().map(fn(x: Int) -> Int { x + 1 }).filter(fn(x: Int) -> Bool { x % 3 != 0 })
+    total = (total + ys.fold(0, fn(acc: Int, x: Int) -> Int { acc + x }) + ys.len()) % 1000000007
+    round = round + 1
+  }
+  total
+}
+"#;
+    let model = |n: i64| {
+        let mut total = 0i64;
+        for round in 0..n {
+            let ys: Vec<i64> = (0..5000)
+                .map(|i| round + i + 1)
+                .filter(|x| x % 3 != 0)
+                .collect();
+            total = (total + ys.iter().sum::<i64>() + ys.len() as i64) % 1_000_000_007;
+        }
+        total
+    };
+    let wasm = wasm_no_trace(src);
+    let (few, pages_few) = run_and_measure(&wasm, "rounds", 5);
+    let (many, pages_many) = run_and_measure(&wasm, "rounds", 300);
+    assert_eq!((few, many), (model(5), model(300)));
+    assert_eq!(pages_few, pages_many);
+}
+
+/// Objects of every size up to the largest small one and past it, some in
+/// pages and some not, freed and made again: each is its own.
+#[test]
+fn every_size_is_freed_to_its_own_list() {
+    let src = r#"
+pub fn sizes(rounds: Int) -> Int {
+  var total = 0
+  var round = 0
+  while round < rounds {
+    var kept: Array[String] = []
+    var len = 0
+    while len < 1300 {
+      var s = ""
+      var i = 0
+      while i < len {
+        s = s + "x"
+        i = i + 37
+      }
+      kept = kept.push(s + "${len}")
+      len = len + 7
+    }
+    var i = 0
+    while i < kept.len() {
+      total = total + kept.at(i).len()
+      i = i + 1
+    }
+    round = round + 1
+  }
+  total
+}
+"#;
+    let model = |rounds: i64| {
+        let mut total = 0;
+        for _ in 0..rounds {
+            let mut len = 0i64;
+            while len < 1300 {
+                total += (len + 36) / 37 + len.to_string().len() as i64;
+                len += 7;
+            }
+        }
+        total
+    };
+    let wasm = wasm_no_trace(src);
+    let (few, pages_few) = run_and_measure(&wasm, "sizes", 3);
+    let (many, pages_many) = run_and_measure(&wasm, "sizes", 200);
+    assert_eq!((few, many), (model(3), model(200)));
+    assert_eq!(pages_few, pages_many);
+}

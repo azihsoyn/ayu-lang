@@ -407,8 +407,8 @@ maps            5.2 ms     3.0 ms     1.8x    a hash table written in Ayu agains
 words           4.8 ms     2.8 ms     1.7x    text counted in a Map with String keys
 ```
 
-Plain loops, calls, maps and text are within about 2x of Rust, arrays and linked lists a
-little over 2x behind, and allocating trees is faster.
+Plain loops, calls, maps and text are within about 2x of Rust, arrays a little over 2x
+behind, linked lists level, and allocating trees is faster.
 [bench/README.md](bench/README.md) has all the programs, what
 each column measures, and how to compare two versions of the compiler.
 

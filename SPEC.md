@@ -3273,6 +3273,25 @@ Ordinary builds do not include the shim and pay nothing for it.
     list. Reused memory still holds the freed object: whoever allocates writes
     every field it will read. Only tasks and channels, whose states and counters start
     at zero, are filled with zeros first.
+  - In a module without threads, objects of at most 128 bytes (a list's cells, a tree's
+    nodes, most structs and short strings) live in **pages** of 4 KiB, each of one size,
+    so that objects allocated one after another lie together however memory was freed
+    before. With one list a size, freed objects from all over the heap come back in the
+    order they were freed, and a program that builds and drops lists gets slower as it
+    runs, each new list being walked across more of memory: `lists` in `bench/` does the
+    same work 20 times, and took 1.3 ms the first time and 7 ms the last (now 1.4 ms and
+    2.0 ms; 79 ms to 36 ms in all). A size's list holds the freed objects of its
+    *current* page only. An object freed in another page goes on that page's own list,
+    and the page on a stack of pages with freed objects; allocation uses up the current
+    page, its freed objects and then the part never used, before it takes the next page
+    off the stack, or a new one. A page starts at a multiple of its size, so an object's
+    page is its address with the low bits cleared, and the page's first words say which
+    list a freed object goes on: freeing reads that, and does not ask which page it is
+    in. Memory needed is what is live at the worst moment, counted a size at a time: a
+    freed object of a size is used before a new page is made for that size
+    (`tests/alloc_pages.rs`). What it costs: 4 KiB for each size a program uses, and
+    one call of the allocator for each page of objects where there was none
+    (`trees`, which allocates the most, is 3% slower).
     Where a constructor builds a struct or an enum, the size is known, and the pop is
     written out in place of the call: load the head of that size's list, and if there
     is one, make its link the new head. Only an empty list calls the allocator.

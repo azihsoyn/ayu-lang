@@ -24,6 +24,16 @@ fn string_split(s: String, sep: String) -> Array[String]
   parts
 }
 
+// `s` with every occurrence of `from` replaced by `to`, left to right and
+// not overlapping: "a.b.c" with "." and "/" gives "a/b/c". An empty `from`
+// occurs nowhere, as with `split`.
+fn string_replace(s: String, from: String, to: String) -> String {
+  if from == "" || s.find_from(from, 0) < 0 {
+    return s
+  }
+  s.split(from).join(to)
+}
+
 // `s` at the first `sep`: what is before it and what is after, or `None`
 // where `sep` is not in `s`. "k=v=w" at "=" gives "k" and "v=w".
 fn string_split_once(s: String, sep: String) -> Option[(String, String)] {

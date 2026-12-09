@@ -286,7 +286,8 @@ or `inf`, `infinity` or `nan` in any case; the nearest Float, halfway to the eve
 infinity past the largest; the reader `std/json` uses), `split(sep) -> Array[String]`,
 `split_once(sep) -> Option[(String, String)]` (before and after the first `sep`),
 `to_upper()` and `to_lower()` (ASCII only, as `Char`'s: other characters stay as they
-are) and
+are), `replace(from, to)` (every occurrence, left to right and not overlapping; an empty
+`from` occurs nowhere, as with `split`) and
 `lines() -> Array[String]` (without `\n` or `\r\n`; a last line break starts no empty
 line). Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object
@@ -342,6 +343,10 @@ grow doubles its capacity, so `push` is amortized constant time.
   what a `List` has under the same names, with the same results. `==` and `"${a}"` (`[1, 2, 3]`) for elements with `Eq` and `Show`.
 - Changing: `set(i, x)` (same `requires` as `at`), `push(x)`, `pop()` (an empty array
   stays empty).
+- Ordering: `sort()` by `compare` (when `T` is `Ord`), and `sort_by(cmp)` by a function
+  that, as `compare` does, gives a negative `Int` when its first argument goes first, 0
+  when either may, and a positive one when the second does. Both are stable (equal
+  elements keep their order) merge sorts, and give a new array as `push` does.
 - The compiler implements `len`, `push`, `pop`, `at` and `set`; the index check of `at`
   and `set` is inline and fails with a `requires` site of its own (`'at' requires 0 <=
   index < len()`). Four more primitives that only the prelude can call (`raw_get`, `raw_set`, `raw_push`,

@@ -1289,6 +1289,14 @@ pub enum ArrayOp {
     /// `(b: Bytes) -> String`, its bytes as they are: the prelude checks
     /// that they are UTF-8 first (`decode_utf8`).
     RawString,
+    /// `(b: Bytes, from, x, y, lo, hi) -> Int`: the index of the first byte
+    /// at or after `from` that is `x` or `y`, or below `lo`, or `hi` or
+    /// above; the length where there is none. For the prelude and the
+    /// standard packages, whose scanners look for the end of a run of plain
+    /// bytes (ASCII in `decode_utf8`; up to a quote, a backslash or a
+    /// control character in a JSON string): the module looks at 16 bytes
+    /// at a time.
+    Scan,
 }
 
 /// The string helpers behind `String` methods. `find` and `to_int`, which
@@ -6667,6 +6675,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             "push" | "?push" => ArrayOp::Push(0),
             "pop" | "?pop" => ArrayOp::Pop,
             "string" if bytes => ArrayOp::RawString,
+            "scan" if bytes => ArrayOp::Scan,
             _ => unreachable!("not an array primitive: {primitive}"),
         };
         let (params, ret): (Vec<Ty>, Ty) = match op {
@@ -6676,6 +6685,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Push(_) => (vec![elem], ty),
             ArrayOp::Pop => (vec![], ty),
             ArrayOp::RawString => (vec![], Types::STRING),
+            ArrayOp::Scan => (vec![Types::INT; 5], Types::INT),
             ArrayOp::New | ArrayOp::FromString => unreachable!("not a method"),
         };
         let mut all = vec![obj];
@@ -6686,7 +6696,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
             ArrayOp::Set(_) => vec![ty, Types::INT, elem],
             ArrayOp::Push(_) => vec![ty, elem],
             ArrayOp::RawString => vec![ty, Types::STRING],
-            ArrayOp::Pop | ArrayOp::New | ArrayOp::FromString => vec![ty],
+            ArrayOp::Pop | ArrayOp::New | ArrayOp::FromString | ArrayOp::Scan => vec![ty],
         };
         let tmps = tmp_types
             .into_iter()

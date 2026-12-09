@@ -1181,6 +1181,16 @@ impl<'p> Cx<'p> {
                 let any = self.declare(&format!("(Array Int {elem_sort})"));
                 mk(byte_len(&a), any)
             }
+            // Where the scan stops: not before where it starts, nor past
+            // the end.
+            ArrayOp::Scan => {
+                let (r, from) = (self.new_const(INT), value(1));
+                self.facts.push(format!("(and (<= 0 {r}) (<= {r} {len}))"));
+                self.facts.push(format!(
+                    "(=> (and (<= 0 {from}) (<= {from} {len})) (<= {from} {r}))"
+                ));
+                r
+            }
             ArrayOp::RawString => {
                 let s = self.new_const(STRING);
                 self.facts.push(format!("(= {} {len})", byte_len(&s)));

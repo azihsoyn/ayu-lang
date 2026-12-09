@@ -156,84 +156,105 @@ fn advance(r: Reader, chunk: Bytes, last: Bool) -> Result[(Reader, Array[(Int, A
     invariant 0 <= i && i <= n + 1
     invariant now < 4611686018427387904 + i && count < 4611686018427387904 + i
   {
-    let end = i == n
-    let c = if end { 10 } else { data.at(i) }
-    i = i + 1
-    // What `c` does: 0 is a byte of the field, 1 ends the field, 2 ends the
-    // field and the row, 3 is nothing to keep.
-    var does = 0
-    if mode == quoted() {
-      if end {
-        return Err(Error { line: line, field: count + 1, message: "a quote is opened and not closed" })
-      }
-      if c == 34 {
-        mode = after_quote()
-        does = 3
-      } else if c == 10 {
-        now = now + 1
-      }
-    } else if mode == after_cr() {
-      if c != 10 || end {
-        return Err(Error { line: line, field: 0, message: "a line ends with CR and no LF after it" })
-      }
-      does = 2
-    } else if c == 34 {
-      if mode == at_start() {
-        mode = quoted()
-        does = 3
-      } else if mode == after_quote() {
-        // Two quotes in a quoted field are one quote of the text.
-        mode = quoted()
-      } else {
-        return Err(Error { line: line, field: count + 1, message: "a quote in a field that is not in quotes: a field with a quote is written in quotes, with the quote twice" })
-      }
-    } else if c == r.separator {
-      does = 1
-    } else if c == 10 {
-      if end && mode == at_start() && count == 0 {
-        // Nothing after the last line end: no row.
-        does = 3
-      } else {
-        does = 2
-      }
-    } else if c == 13 {
-      does = 1
-      mode = after_cr()
-    } else if mode == after_quote() {
-      return Err(Error { line: line, field: count + 1, message: "text after a closing quote: a quote inside a field in quotes is written twice" })
-    } else {
-      mode = plain()
+    // A run of bytes that only add to the field is found 16 at a time and
+    // added at once: outside quotes up to a separator, a quote or a line
+    // end (any byte below 14 stops it, and is looked at on its own), in
+    // quotes up to a quote or a line end, which is counted.
+    var run = i
+    if i < n && (mode == plain() || mode == at_start()) {
+      run = data.raw_scan(i, r.separator, 34, 14, 256)
+    } else if i < n && mode == quoted() {
+      run = data.raw_scan(i, 34, 10, 0, 256)
     }
-    if does == 0 {
-      if field.len() >= r.max_field {
+    if run > i {
+      if field.len() + (run - i) > r.max_field {
         return Err(Error { line: line, field: count + 1, message: "a field is longer than ${r.max_field} bytes" })
       }
-      field = field.push(c)
-    } else if does == 1 || does == 2 {
-      if mode != after_cr() || does == 1 {
-        match field.decode_utf8() {
-          Some(text) => fields = fields.push(text)
-          None => return Err(Error { line: line, field: count + 1, message: "a field is not UTF-8: text in another encoding is converted before it is read" })
-        }
-        field = Bytes.new()
-        count = count + 1
+      field = field.concat(data.subbytes(i, run))
+      if mode == at_start() {
+        mode = plain()
       }
-      if does == 2 {
-        if width == 0 {
-          width = count
-        } else if count != width {
-          return Err(Error { line: line, field: 0, message: "the row's fields are ${count}, and the first row's are ${width}" })
+      i = run
+    } else {
+      let end = i == n
+      let c = if end { 10 } else { data.at(i) }
+      i = i + 1
+      // What `c` does: 0 is a byte of the field, 1 ends the field, 2 ends the
+      // field and the row, 3 is nothing to keep.
+      var does = 0
+      if mode == quoted() {
+        if end {
+          return Err(Error { line: line, field: count + 1, message: "a quote is opened and not closed" })
         }
-        rows = rows.push((line, fields))
-        fields = []
-        count = 0
-        if !end {
+        if c == 34 {
+          mode = after_quote()
+          does = 3
+        } else if c == 10 {
           now = now + 1
         }
-        line = now
+      } else if mode == after_cr() {
+        if c != 10 || end {
+          return Err(Error { line: line, field: 0, message: "a line ends with CR and no LF after it" })
+        }
+        does = 2
+      } else if c == 34 {
+        if mode == at_start() {
+          mode = quoted()
+          does = 3
+        } else if mode == after_quote() {
+          // Two quotes in a quoted field are one quote of the text.
+          mode = quoted()
+        } else {
+          return Err(Error { line: line, field: count + 1, message: "a quote in a field that is not in quotes: a field with a quote is written in quotes, with the quote twice" })
+        }
+      } else if c == r.separator {
+        does = 1
+      } else if c == 10 {
+        if end && mode == at_start() && count == 0 {
+          // Nothing after the last line end: no row.
+          does = 3
+        } else {
+          does = 2
+        }
+      } else if c == 13 {
+        does = 1
+        mode = after_cr()
+      } else if mode == after_quote() {
+        return Err(Error { line: line, field: count + 1, message: "text after a closing quote: a quote inside a field in quotes is written twice" })
+      } else {
+        mode = plain()
       }
-      if mode != after_cr() || does == 2 {
-        mode = at_start()
+      if does == 0 {
+        if field.len() >= r.max_field {
+          return Err(Error { line: line, field: count + 1, message: "a field is longer than ${r.max_field} bytes" })
+        }
+        field = field.push(c)
+      } else if does == 1 || does == 2 {
+        if mode != after_cr() || does == 1 {
+          match field.decode_utf8() {
+            Some(text) => fields = fields.push(text)
+            None => return Err(Error { line: line, field: count + 1, message: "a field is not UTF-8: text in another encoding is converted before it is read" })
+          }
+          field = Bytes.new()
+          count = count + 1
+        }
+        if does == 2 {
+          if width == 0 {
+            width = count
+          } else if count != width {
+            return Err(Error { line: line, field: 0, message: "the row's fields are ${count}, and the first row's are ${width}" })
+          }
+          rows = rows.push((line, fields))
+          fields = []
+          count = 0
+          if !end {
+            now = now + 1
+          }
+          line = now
+        }
+        if mode != after_cr() || does == 2 {
+          mode = at_start()
+        }
       }
     }
   }

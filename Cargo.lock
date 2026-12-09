@@ -127,6 +127,7 @@ name = "ayu-lang"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aws-lc-rs",
  "cranelift-codegen",
  "getrandom 0.3.4",
  "greent-wasmtime",

@@ -215,7 +215,7 @@ pub fn report_json(
     }
     let imports: Vec<String> = imports
         .iter()
-        .map(|b| quote(&format!("{}.{}", b.effect().import_module(), b.name())))
+        .map(|b| quote(&format!("{}.{}", b.import_module(), b.name())))
         .collect();
     let net_lists = |p: &Peers| {
         let list = |dir| {
@@ -337,8 +337,8 @@ pub fn report_with(
         spawns |= uses_spawn(&f.body);
         threaded |= f.ready || crate::codegen::uses_threads(&f.body);
     }
-    let imports_net = imports.iter().any(|b| b.effect() == Effect::Net);
-    let imports_fs = imports.iter().any(|b| b.effect() == Effect::Fs);
+    let imports_net = imports.iter().any(|b| b.effect() == Some(Effect::Net));
+    let imports_fs = imports.iter().any(|b| b.effect() == Some(Effect::Fs));
     if imports.is_empty() && externs.is_empty() && !threaded {
         out.push_str("\nimports: none (the module cannot touch the outside world)\n");
     } else {
@@ -347,9 +347,10 @@ pub fn report_with(
             writeln!(
                 out,
                 "  {}.{}  ({})",
-                b.effect().import_module(),
+                b.import_module(),
                 b.name(),
-                b.effect().name()
+                b.effect()
+                    .map_or("pure: computed by the host, no capability", |e| e.name())
             )
             .unwrap();
         }

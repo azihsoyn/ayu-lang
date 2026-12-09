@@ -322,6 +322,19 @@ fn random_bytes(n: Int) -> Bytes with Random
   out
 }
 
+// `message` signed with RSASSA-PKCS1-v1_5 and SHA-256 (RS256) under an RSA
+// private key of 2048 bits or more, in PKCS#8 or PKCS#1 DER. A pure
+// function the host computes (`ayu:crypto`): no capability, and the key
+// stays out of recordings, traces and the error. Its pair is
+// `rsa_verify_sha256(public_key, message, signature) -> Bool`, a builtin.
+fn rsa_sign_sha256(private_key: Secret[Bytes], message: Bytes) -> Result[Bytes, String] {
+  let n = rsa_sign(private_key.expose(), message)
+  if n < 0 {
+    return Err(crypto_take(-1 - n).decode_utf8().unwrap_or("the message could not be signed"))
+  }
+  Ok(crypto_take(n))
+}
+
 // `n` random bytes for key material: a key, a session token, a password
 // reset link. The same source, but a recording leaves them out, and a
 // replay stops where they were drawn and asks for them.

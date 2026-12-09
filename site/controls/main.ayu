@@ -4,8 +4,9 @@
 // The editor, the worker that compiles and runs a program, and what it
 // prints stay in the page's JavaScript (site/theme/playground.js). This app
 // decides what the bar offers and says. What it asks the JavaScript to do is
-// a `ToPage`, and what the JavaScript tells it is a `FromPage`, each as JSON
-// (SPEC §10.4, "An app and the page's JavaScript").
+// a `ToPage`, handed on by the command `html.to_js`, and what the JavaScript
+// tells it is a `FromPage`, each as JSON (SPEC §10.4, "An app and the page's
+// JavaScript").
 
 import "std/html"
 import "std/json"
@@ -58,16 +59,19 @@ pub enum Msg derives Eq, Show {
 
 pub fn start() -> Bar = Bar { has_tests: false, running: None, status: "", examples: [] }
 
-pub fn update(b: Bar, msg: Msg) -> (Bar, Array[ToPage]) = match msg {
+// The command that asks the JavaScript to do `t`.
+fn ask(t: ToPage) -> html.Cmd[Msg] = html.to_js(t)
+
+pub fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd[Msg]]) = match msg {
   Start(_) if b.running.is_some() => (b, [])
-  Start(mode) => (b.with_running(Some(mode)).with_status("running…"), [Run(mode)])
+  Start(mode) => (b.with_running(Some(mode)).with_status("running…"), [ask(Run(mode))])
   // The first option, "Examples…", is no example.
   Pick(i) => (b, match i.to_int() {
-    Some(n) if n >= 0 && n < b.examples.len() => [Example(n)]
+    Some(n) if n >= 0 && n < b.examples.len() => [ask(Example(n))]
     _ => []
   })
-  Clicked(Reset) => (b.with_running(None).with_status(""), [Reset])
-  Clicked(other) => (b, [other])
+  Clicked(Reset) => (b.with_running(None).with_status(""), [ask(Reset)])
+  Clicked(other) => (b, [ask(other)])
   Heard(Edited(source)) => (b.with_has_tests(has_tests(source)), [])
   Heard(RunKey) => update(b, Start(Running))
   Heard(Examples(names)) => (b.with_examples(names), [])
@@ -147,7 +151,7 @@ test "a run says how it ended" {
 test "one run at a time, and the JavaScript is asked to do it" {
   let (b, asked) = update(start(), Start(Testing))
   assert_eq(b.status, "running…")
-  assert_eq(asked, [Run(Testing)])
+  assert_eq(asked, [ask(Run(Testing))])
   let (_, again) = update(b, Heard(RunKey))
   assert(again.is_empty())
   let (done, _) = update(b, Heard(Done("ok", 4, false)))
@@ -157,7 +161,7 @@ test "one run at a time, and the JavaScript is asked to do it" {
 
 test "only an example is picked" {
   let (b, _) = update(start(), Heard(Examples(["counter", "fib"])))
-  assert_eq(update(b, Pick("1")).1, [Example(1)])
+  assert_eq(update(b, Pick("1")).1, [ask(Example(1))])
   assert(update(b, Pick("Examples…")).1.is_empty())
   assert(update(b, Pick("2")).1.is_empty())
 }

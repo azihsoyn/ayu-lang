@@ -32,12 +32,12 @@
 // Its page is drawn into the element, and each event is handed back to the
 // program, which draws the next page; only what changed is updated.
 //
-// An app made with `html.app_with_js` works with the page's JavaScript, in
-// two types of its own, as JSON: what it returns for the JavaScript to do
-// reaches the `onEmit(message, app)` option once the event is handled (or
-// once it has started, for what `init` returns), and `app.send(message)`
-// hands it what the JavaScript has to say, which must read as its type:
-// `send` throws if it does not.
+// An app's commands are carried out once the event is handled (or once it
+// has started, for what `init` returns): `html.after` sets a timer, which
+// hands the app its message when it runs out, and `html.to_js` hands a value,
+// as JSON, to the `onEmit(message, app)` option. An app made with
+// `html.app_with_js` also hears from the page's JavaScript: `app.send(message)`
+// hands it a value that must read as its type, or `send` throws.
 
 /** A failure of the Ayu program, as opposed to a bug in the loader. */
 export class AyuFailure extends Error {
@@ -129,7 +129,12 @@ export async function start(source, mount, options = {}) {
     let refused = null;
     for (const [kind, text] of emitted) {
       if (kind === "out") onEmit(JSON.parse(text), app);
-      else refused = text;
+      else if (kind === "after") {
+        // A timer: its number, and its milliseconds. Handler -2 hands the
+        // number back when it runs out.
+        const [id, ms] = text.split(" ");
+        setTimeout(() => view.dispatch(-2, id), Number(ms));
+      } else refused = text;
     }
     if (refused !== null) throw new Error(`the app refused what was sent: ${refused}`);
   };
@@ -288,8 +293,8 @@ export function hostImports(print = console.log, view = null, eprint = console.e
           view.tree = tree;
         }
       },
-      // `kind` is "out", JSON for `onEmit`, or "refused", why what was sent
-      // is not a message.
+      // `kind` is "out", JSON for `onEmit`; "after", a timer's number and
+      // milliseconds; or "refused", why what was sent is not a message.
       emit: (kind, text) => {
         if (view) view.emitted?.push([str(kind), str(text)]);
       },

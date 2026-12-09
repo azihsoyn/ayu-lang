@@ -747,7 +747,8 @@ console.log(`${before} ${JSON.stringify(s1.childNodes[0].value)} ${form.childNod
         String::from_utf8_lossy(&node.stderr)
     );
     // An app made with `html.app_with_js` asks the page's JavaScript to do
-    // things, and hears back, each in a type of its own, as JSON.
+    // things (the command `html.to_js`), and hears back, each in a type of
+    // its own, as JSON.
     let js_app = dir.join("withjs.ayu");
     std::fs::write(
         &js_app,
@@ -763,8 +764,8 @@ enum FromPage derives Json { Done(text: String, ms: Int) }
 
 struct Bar { running: Bool, status: String }
 
-fn update(b: Bar, msg: Msg) -> (Bar, Array[ToPage]) = match msg {
-  Run => (Bar { running: true, status: "running" }, [Work("fast")])
+fn update(b: Bar, msg: Msg) -> (Bar, Array[html.Cmd[Msg]]) = match msg {
+  Run => (Bar { running: true, status: "running" }, [html.to_js(Work("fast"))])
   Finished(s, ms) => (Bar { running: false, status: "${s} in ${ms} ms" }, [])
 }
 
@@ -776,7 +777,7 @@ fn from_js(sent: FromPage) -> Msg = match sent {
 }
 
 pub fn main() -> html.App[Bar, Msg] with Dom =
-  html.app_with_js((Bar { running: false, status: "" }, [Hello]), update, view, from_js)
+  html.app_with_js((Bar { running: false, status: "" }, [html.to_js(Hello)]), update, view, from_js)
 
 test "it runs, then hears back" with Dom {
   let app = html.dispatch(main(), 0)

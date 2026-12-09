@@ -2217,7 +2217,17 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
     `ensures result > x` is proved of `x + 1`, and the goal left is that `+` might trap.
   - A loop is checked once for any pass: the locals it sets may hold any values that
     satisfy its invariants and its condition. Past the loop, the invariants hold and the
-    condition does not; without an invariant, nothing else is known of those locals.
+    condition does not.
+  - Where a function has a loop and a goal left unproved, a second pass looks for
+    invariants of a few shapes over the `Int` locals the loop sets: that each stays at
+    least or at most where it started, and at least 0; for each comparison `a < b` (and
+    `<=`, `>`, `>=`) in the condition outside `||`, that `a <= b` or `a <= b + 1`; for two
+    of them, that their difference stays on one side of where it started. The candidates
+    that hold on entry and that every pass keeps, given the others, are kept (Houdini):
+    `var i = 0; while i < n { i = i + 1 }` is known to end with `i == n`, and an index
+    that starts at 0 and goes up stays in range. Each answer is checked as an invariant
+    would be, so what is found is true; a goal proved by the first pass stays proved.
+    Other invariants (a sum, a property of an array's contents) are still written.
   - Structs, enums and tuples are SMT datatypes, one per instance of a generic type
     (`List[Int]`), so `match`, constructors and fields are exact. Counterexamples are
     written as Ayu values: `xs = Cons(0, Cons(7, Nil))`, `s = Span { lo: 0, hi: 5 }`.
@@ -3683,15 +3693,55 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
 - `ayu.js` exports `start(source, element, { print, onFailure, onEmit })`. Without an
   element (`null`), it keeps only the description, so `app.dispatch(handler, value)` and
   `app.html()` can drive and inspect an app under Node.
+- **Commands.** `update` stays pure, yet an app has more to do than draw: wait, ask the
+  page's JavaScript, call its server. So `update` may return, with the next state, what
+  is to happen, as values: `html.program(init, update, view)` takes an `update` that
+  returns `(S, Array[html.Cmd[M]])`, and an `init` that is the first state with what to
+  do once it is shown. `[]` is nothing to do, and `[a, b]` both, in that order. `std/html`
+  carries them out after the page is drawn.
+  - `html.after(ms, msg)` sends `msg` once `ms` milliseconds have passed (`setTimeout` in
+    `ayu.js`, which hands the timer's number back as handler `-2`).
+  - `html.to_js(value)` hands a value to the page's JavaScript, as JSON (below).
+  - *(planned)* `http.call(endpoint, request, Msg)`, a call to the page's own server
+    (§10.6).
+
+  `Cmd` is opaque (§13.1): only these functions make one, so what an app can ask for is
+  what they offer, whatever code computed it. Commands derive `Eq` and `Show`, so a test
+  of `update` checks them as values, with no page and no clock:
+
+  ```ayu
+  import "std/html"
+
+  enum Msg derives Eq, Show { Save, Hide }
+
+  fn update(toast: String, msg: Msg) -> (String, Array[html.Cmd[Msg]]) = match msg {
+    Save => ("saved", [html.after(3000, Hide)])
+    Hide => ("", [])
+  }
+
+  fn view(toast: String) -> html.Html[Msg] =
+    html.div([], [html.button([html.on_click(Save)], [html.text("Save")]), html.text(toast)])
+
+  pub fn main() -> html.App[String, Msg] with Dom = html.program(("", []), update, view)
+
+  test "a save shows a note, and hides it later" {
+    let (toast, cmds) = update("", Save)
+    assert_eq(toast, "saved")
+    assert_eq(cmds, [html.after(3000, Hide)])
+  }
+  ```
+
+  `html.app(state, update, view)` is a program whose `update` returns no commands.
+  Commands are a list and not one value (Elm's `Cmd.none` and `Cmd.batch`), so that
+  "nothing" and "both" read as any list does; F#'s Elmish is a list underneath too.
 - **An app and the page's JavaScript.** Some of a page is not the app's: an editor, a
-  worker, a library. `html.app_with_js(init, update, view, from_js)` makes an app that
+  worker, a library. `html.app_with_js(init, update, view, from_js)` makes a program that
   works with it, in both directions, each in a type of the program's own, which
   `derives Json` (§13.6):
-  - What the JavaScript is to do, an `Out`: `init` is `(state, Array[Out])` and
-    `update` returns `(S, Array[Out])`. `std/html` hands each to the page as JSON
-    after the page is drawn (the builtin `dom_emit`), and `start`'s `onEmit(message,
-    app)` gets it parsed, once the event is handled or the app has started, so it may
-    answer at once.
+  - What the JavaScript is to do: the command `html.to_js(value)`. `std/html` hands
+    the value to the page as JSON after the page is drawn (the builtin `dom_emit`), and
+    `start`'s `onEmit(message, app)` gets it parsed, once the event is handled or the app
+    has started, so it may answer at once.
   - What the JavaScript has to say, an `In`: `app.send(message)` sends it as JSON (read
     as an input's value is, handler `-1`, whatever its length), and `from_js: fn(In) ->
     M` makes the message. Nothing else reaches the app from outside, so `In` lists all
@@ -3700,10 +3750,10 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
     `send` throws with what `std/json` found wrong.
 
   `update` keeps no capabilities: it says what is to happen, and `std/html` does it after
-  drawing the page. `html.app(state, update, view)` is the same with nothing to ask and
-  nothing heard (`send` throws). `ayu screens` takes either; for this one it starts from
-  `init`'s state and leaves aside what is asked and what might be sent. *(later)* `ayu
-  build` writing the two types for the JavaScript (a `.d.ts`).
+  drawing the page. `html.app` and `html.program` hear nothing (`send` throws). `ayu
+  screens` takes all three; for a program it starts from `init`'s state and leaves aside
+  the commands and what might be sent. *(later)* `ayu build` writing the two types for
+  the JavaScript (a `.d.ts`).
 
   ```ayu
   import "std/html"
@@ -3715,8 +3765,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   enum ToPage derives Json { Work(how: String) }
   enum FromPage derives Json { Done(result: String) }
 
-  fn update(running: Bool, msg: Msg) -> (Bool, Array[ToPage]) = match msg {
-    Run => (true, [Work("fast")])
+  fn update(running: Bool, msg: Msg) -> (Bool, Array[html.Cmd[Msg]]) = match msg {
+    Run => (true, [html.to_js(Work("fast"))])
     Finished(_) => (false, [])
   }
 
@@ -3745,7 +3795,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   doing?", click button "add"`. An element is named as a person would name it: its
   `aria-label`, its text, or its `placeholder`. Pages are told apart by their HTML.
   `ayu screens examples/todo --text milk --depth 4` does it for an app whose `main` is
-  `html.app(state, update, view)` (or `html.app_with_js`, above: `html.screens_js`) and
+  `html.app(state, update, view)` (or `html.program` or `html.app_with_js`, above:
+  `html.screens_cmds`) and
   writes them out: `examples/todo-screens/index.html`
   draws every page with the steps to it, and `screens.txt` has a page in two lines (`screen
   3: type "milk" into input "What needs doing?", click button "add"`, then its HTML), so
@@ -3756,7 +3807,8 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   its node is moved rather than redrawn, so an input in a reordered list keeps what was
   typed in it. A child without a key is matched by its place, as before.
 - Not yet: more events and
-  their data (keys, checkboxes), commands (timers, HTTP) and subscriptions, a
+  their data (keys, checkboxes), the command that calls the page's server (§10.6) and
+  subscriptions, a
   constructor used as a function (`on_input(Typed)`), and threads, which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
@@ -3975,28 +4027,29 @@ logic (§10.4). A page that is mostly markup, or that is built on what exists fo
 JavaScript, is better served by stage 1.
 
 **The page** calls the same endpoint. `update` stays pure: it returns the next state and
-a *command*, a value that describes a call. `ayu.js` makes the call with `fetch` and sends
-the result back as a message. So the page's code never has `Net`: the rule "`Net`, `Fs`
-and `Spawn` are the server's, `Dom` is the page's" holds as it does today.
+a *command* (§10.4), a value that describes a call. `ayu.js` makes the call with `fetch`
+and sends the result back as a message. So the page's code never has `Net`: the rule
+"`Net`, `Fs` and `Spawn` are the server's, `Dom` is the page's" holds as it does today.
 
-**A page that calls its server says so, with `Fetch`** (the name is not settled). The
-commands are performed where the app is started, not in `update`:
+**No capability of its own.** A page that calls its server is `with Dom`, as any page
+is:
 
 ```ayu later
-pub fn main() -> html.App[Model, Msg] with Dom, Fetch = html.program(init, update, view)
+pub fn main() -> html.App[Model, Msg] with Dom = html.program(init, update, view)
 ```
 
-- `Fetch` is a narrow capability of pages: calling the endpoints of the page's own
-  server. It is one more effect (import module `ayu:fetch`), so `ayu caps` and the
-  capability budgets of dependencies (§13.2) see it with no more work. An app without
-  commands is `html.app`, `with Dom` alone, as now.
-- `std/html` performs a command in Ayu code that has `Fetch`, by calling `ayu:fetch`.
-  The answer comes back through an export the compiler generates, as it generates
-  `ayu_dispatch`. Answers are recorded for replay, as `Net` results are (§12.8).
+A capability (a `Fetch`, once planned here) would say little. `update` and the
+packages it uses stay pure, and a pure function may return a command, so the capability
+would sit on `main` alone, say only that something is called, and constrain no
+dependency. What bounds a page is what a command can be (below), and what `ayu caps`
+lists is better than a capability's name: the endpoints themselves.
+
+- `std/html` performs the command (import module `ayu:fetch`, which `ayu.js` implements
+  with `fetch`). The answer comes back as a message through handler numbers, as a
+  timer's does. Answers are recorded for replay, as `Net` results are (§12.8).
 - A failed call (the network, or a body that does not read as `Res`) reaches the app as
   the `Err` of a `Result[Res, http.Error]`, in a message like any other.
-- Capabilities do not include one another. A server that calls another service uses
-  `Net`; `Fetch` is not for servers.
+- A server that calls another service uses `Net`; commands are for pages.
 
 **A page can only call its own server's endpoints.** `update` is pure, yet it returns
 commands, so pure code (a dependency, or code a model wrote into a hole) decides what is
@@ -4005,12 +4058,13 @@ called. What it can decide is kept small:
 - A command is made only by `http.call`, from an `Endpoint`. For that, code outside
   `std/html` and `std/http` must not be able to build a `Cmd` or an `Endpoint` by hand.
   A public type's constructors and fields are public with it unless the type is `opaque`
-  (§13.1): `Endpoint` is opaque, and `Cmd` is to be. Besides, `ayu.js` is to refuse a
+  (§13.1): `Endpoint` and `Cmd` are opaque. Besides, `ayu.js` is to refuse a
   call that is not in the list of endpoints made when the page was built.
 - An endpoint's path is on the page's own server: it starts with `/`, does not start
   with `//` (which names another host) and has no `\`. This is checked where the endpoint
   is made.
-- Which endpoints a page calls can then be listed, by `ayu caps`.
+- Which endpoints a page calls can then be listed, by `ayu caps`: `GET /todos`, `POST
+  /todos`, rather than a capability that says only that something is called.
 - Calling any other address is a different feature, for later, that asks for a
   capability where the command is made, or lists the hosts in `ayu.toml`.
 
@@ -4018,22 +4072,22 @@ called. What it can decide is kept small:
 // web/main.ayu
 enum Msg { Add, Added(Result[Todo, http.Error]), ... }
 
-fn update(m: Model, msg: Msg) -> (Model, html.Cmd[Msg]) = match msg {
-  Add => (m, http.call(api.add_todo(), NewTodo { text: m.draft }, Added))
-  Added(Ok(todo)) => (Model { items: m.items.append(todo), draft: "" }, html.none())
+fn update(m: Model, msg: Msg) -> (Model, Array[html.Cmd[Msg]]) = match msg {
+  Add => (m, [http.call(api.add_todo(), NewTodo { text: m.draft }, Added)])
+  Added(Ok(todo)) => (Model { items: m.items.append(todo), draft: "" }, [])
   ...
 }
 ```
 
 What it is built from, after stage 1:
 
-1. **Commands in `std/html`** (§10.4 lists them as not done), and the `Fetch`
-   capability. An app whose `update` returns `(S, Cmd[M])`; `std/html` performs the
-   commands through `ayu:fetch`, which `ayu.js` implements with `fetch`.
+1. **Commands in `std/html`** *(done, §10.4)*: `html.program`, whose `update` returns
+   `(S, Array[Cmd[M]])`, with timers and `to_js`. The call to the server is to be
+   performed through `ayu:fetch`, which `ayu.js` implements with `fetch`.
 2. **A constructor used as a function** (also in §10.4's list), for `Added` above. Until
    then: `fn(r) { Added(r) }`.
 3. **A public type with private insides** (done: `opaque` and `private`, §13.1), so
-   that only `std/http` makes an `Endpoint` and a `Cmd`; `std/json` can use the same
+   that only `std/http` makes an `Endpoint` and only `std/html` and `std/http` a `Cmd`; `std/json` can use the same
    (§13.6, the plan for speed).
 4. **`http.call`**: a thin layer over 1 to 3.
 5. **Building both.** One command builds the server for the command line and the page
@@ -4073,7 +4127,6 @@ What it gives beyond types that agree:
 - Stage 2:
   - How `ayu caps` learns an endpoint's path: `http.post` takes only a literal (a
     function the compiler knows), or the list is made as the page runs.
-  - The name of `Fetch`.
   - The layout of a project with a server and a page, and how `ayu.toml` names the two.
   - Later: running both sides in the site's playground, the server as a function call in
     the page.
@@ -9962,7 +10015,7 @@ fn add(base: String, token: Secret[String], text: String) -> Result[Todo, String
   `Expect: 100-continue`; compressed bodies; cookies; changing an `http.send` answer in a
   counterfactual replay (§12.8); calling an `Endpoint` with its types; and retries, only
   for what is marked idempotent (§16, "Cloud native, 2"). The page calls its own server
-  through `Fetch`, not this client (§10.6).
+  with a command, not this client (§10.6).
 
 ### 13.7 Language versions
 
@@ -10193,13 +10246,14 @@ shows what makes the language different. The features are then deepened afterwar
        one executable for servers and containers (§12.9);
      - done: the `Dom` capability and `std/html`, an Elm-style framework whose `update`
        and `view` are pure by their types (§10.4);
-     - remaining: a `Js` capability, commands and subscriptions, keyed children, and a
-       model of waiting that suits the main thread.
+     - done: commands (§10.4: timers, `to_js`) and keyed children;
+     - remaining: a `Js` capability, subscriptions, and a model of waiting that suits
+       the main thread.
      - full-stack apps, with the types of an API shared between the server and what
        calls it (§10.6). Stage 1, the server (done): `std/json` and `derives Json`,
        `std/http`, `Endpoint[Req, Res]`, and the list of endpoints for other languages'
-       tools (`ayu endpoints`). Stage 2, the page in Ayu too (planned): commands, the
-       `Fetch` capability, and `ayu dev`.
+       tools (`ayu endpoints`). Stage 2, the page in Ayu too (planned): the command
+       that calls an endpoint, and `ayu dev`.
 14. **Proofs.** Theorems and tactics *(later)*.
 15. **Self-hosting.** The compiler, rewritten in Ayu one stage at a time, under `selfhost/`.
     Each stage is held to the Rust one it stands for: `tests/selfhost.rs` runs both over
@@ -10598,6 +10652,11 @@ an experimental flag first (§13.9), which is designed but not built either.
   conditional compilation, `cfg!(debug_assertions)`): a program that computes something
   else in one of them is two programs, and what was proved, tested or recorded of one
   would not hold for the other. The mode changes only what the runtime writes (§12.12).
+- A capability for a page that calls its own server (a `Fetch` beside `Dom`): the call
+  is a command, a value that pure code returns (§10.4), so the capability would sit on
+  `main` alone, say only that something is called, and constrain no dependency. What
+  bounds a page is that a command is made only from an `Endpoint` on its own server,
+  and `ayu caps` lists the endpoints a page calls (§10.6).
 - Splitting `Net` by direction in types (`Listen` and `Connect`, or `NetIn` and
   `NetOut`): listening happens in `main` or the one function that starts a server, so
   nearly every `with Net` below it would be the outgoing one, and every signature in std,

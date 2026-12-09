@@ -14,6 +14,7 @@ import "std/url"
 import "std/json"
 import "std/toml"
 import "std/yaml"
+import "std/zip"
 
 fn lines(n: Int, line: fn(Int) -> String) -> String {
   var out: List[String] = Nil
@@ -323,4 +324,19 @@ test "sjis: n rows written and read" {
       Err(_) => false
     }
   })
+}
+
+fn small_files(n: Int) -> Array[(String, Bytes)] {
+  var out: Array[(String, Bytes)] = []
+  var i = 0
+  while i < n {
+    out = out.push(("dir${i % 10}/file${i}.txt", "line ${i}\n".to_bytes()))
+    i = i + 1
+  }
+  out
+}
+
+test "zip: n files written, and read back" {
+  assert_scales(GrowsLinear, from: 100, make: small_files, run: fn(files: Array[(String, Bytes)]) -> Bool { zip.write(files).is_ok() })
+  assert_scales(GrowsLinear, from: 100, make: fn(n: Int) -> Bytes { zip.write(small_files(n)).unwrap_or(Bytes.new()) }, run: fn(b: Bytes) -> Bool { zip.read(b, limit: 100000000).is_ok() })
 }

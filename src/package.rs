@@ -420,6 +420,7 @@ const STD: &[(&str, &[(&str, &str)])] = &[
     ("std/url", &[("url.ayu", include_str!("std/url.ayu"))]),
     ("std/uuid", &[("uuid.ayu", include_str!("std/uuid.ayu"))]),
     ("std/yaml", &[("yaml.ayu", include_str!("std/yaml.ayu"))]),
+    ("std/zip", &[("zip.ayu", include_str!("std/zip.ayu"))]),
 ];
 
 /// The files of the standard package `path` (`std/yaml`), as built into the

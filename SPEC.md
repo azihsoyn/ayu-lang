@@ -6388,8 +6388,8 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/regex`, `std/sjis`, `std/toml`, `std/url`, `std/uuid` and
-  `std/yaml` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
+  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/ip`, `std/json`, `std/regex`, `std/sjis`, `std/toml`, `std/url`, `std/uuid`, `std/yaml` and
+  `std/zip` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
   - **A file** is a package of one file, as in `go run file.go`, so `examples/*.ayu` stay
@@ -7181,6 +7181,85 @@ Err(the gzip ends before its end)
   empty one that ends on a byte (5 bytes), so what is written is no longer what
   `compress` writes; a copy may still reach back past it.
 - A compressed body in `std/http`: `res.gzipped(req)` and `out.gzipped(req)` (§13.6).
+- **DEFLATE as it is**, for a format that holds it in a frame of its own (zip):
+  `gzip.deflate(data) -> Bytes` is what `compress` writes without gzip's header and
+  checksum, and `gzip.inflate(data, limit: n) -> Result[Bytes, gzip.Error]` reads it
+  back as `decompress` reads a member, within `limit`; bytes after its last block are
+  an error. `gzip.crc32(data) -> Int` is the CRC-32 gzip, zip and PNG check with.
+
+**`std/zip`** reads the files of a zip archive, and writes them (PKWARE's APPNOTE),
+for an export of several files as one download and an upload of many at once. It is
+pure, and written in Ayu; its DEFLATE is `std/gzip`'s.
+
+```ayu run
+import "std/zip"
+
+pub fn main() with Stdio {
+  let files = [("customers.csv", "name,seats\r\nAda,36\r\n".to_bytes()), ("notes/readme.txt", "hello".to_bytes())]
+  match zip.write(files) {
+    Ok(archive) => {
+      match zip.read(archive, limit: 1048576) {
+        Ok(read) => {
+          for f in read {
+            print("${f.name}: ${f.bytes.len()} bytes")
+          }
+        }
+        Err(e) => print("${e}")
+      }
+      print("${zip.read(archive, limit: 10)}")
+    }
+    Err(e) => print("${e}")
+  }
+  print("${zip.write([("../etc/passwd", Bytes.new())])}")
+}
+```
+
+```output
+customers.csv: 20 bytes
+notes/readme.txt: 5 bytes
+Err(the zip stands for more than 10 bytes)
+Err(refused: the name of file 1 has a part that is . or ..)
+```
+
+- `zip.read(data, limit: n) -> Result[Array[zip.File], zip.Error]` is the files of the
+  archive, in the order of its directory; a `zip.File` is a `name` (a path with `/`
+  between its parts) and its `bytes`. A folder is there by the files in it, and is not
+  given.
+- **`limit` is not optional**: a few kilobytes of zip can stand for gigabytes, so the
+  most all the files may be together is said, and more is `TooLarge(limit)`, found
+  before the file that would pass it is unpacked. Entries that share their bytes (the
+  bomb that is a zip of overlapping files) are `Damaged`.
+- **A name stays in the folder it is unpacked in** (the "zip slip" of a name such as
+  `../../etc/passwd`): a name from the root, with a part that is `..`, `.` or empty,
+  with a backslash, a colon (a drive, or a stream on Windows) or a control character,
+  the same name twice, a file and a folder of one name, and a file in what is a file,
+  are `Refused`. A symbolic link is refused, not read as a file.
+- **A zip is read one way.** What the directory at the end says of an entry and what
+  its own header says must agree, and its size and CRC-32 must be those of what it
+  holds: an archive that two readers would read differently is an error. The directory
+  is just before its end, so an archive with bytes before it (a self-extracting program)
+  is `Damaged`. An encrypted entry, a method other than DEFLATE or none, and an archive
+  in parts are `Refused`. Zip64 (past 4 GiB, or 65,535 entries) is read, and so is a
+  zip written as it was made (sizes after each entry).
+- **A name that is not UTF-8 is `Refused`.** A zip made on Japanese Windows may hold
+  its names in Shift_JIS, unmarked: reading them so is *(later)*, when a program that
+  does not use `std/sjis` no longer carries it.
+- `zip.write(files) -> Result[Bytes, zip.Error]` writes each `(name, bytes)` in that
+  order, a name refused as `read` refuses it (and one that ends with `/`). **The same
+  files are always the same zip**: names as UTF-8 (flag 11), every file at the format's
+  first time (1980-01-01), as a file of mode 0644, and DEFLATE where that is smaller,
+  the bytes as they are where not. Zip64 is not written: past 4 GiB, or of 65,535
+  files, is `Refused`.
+- `zip.Error` is `NotZip`, `Damaged(what)`, `TooLarge(limit)` or `Refused(why)`. It
+  names an entry by its number from 1, never by its name, and never has what it holds:
+  a name in an upload is someone's text.
+- Other languages: Go's `archive/zip` and Python's `zipfile` give the names as they
+  are, and leave a name such as `../x` to the program that writes the files (Go 1.20
+  added an error for it, under a setting); neither has a limit on what a zip stands for.
+- `examples/zip.ayu` tests each of the above. Zips written by Info-ZIP's `zip` (stored,
+  DEFLATE, zip64, written as made, with folders) and by macOS's `ditto` read the same
+  as `unzip -v` lists them, and what is written is unpacked by `unzip` and `ditto` to
+  the files given.
 
 **`std/hash`** is SHA-256 (FIPS 180-4), and HMAC-SHA-256 (RFC 2104) to sign a
 message with a key. It is pure.

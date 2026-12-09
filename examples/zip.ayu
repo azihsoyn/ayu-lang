@@ -1,0 +1,101 @@
+// std/zip: an export of several CSV files as one download, and an upload of
+// a zip read back with a limit.
+import "std/csv"
+import "std/json"
+import "std/zip"
+
+struct Customer derives ToJson, FromJson, Eq, Show {
+  name: String
+  seats: Int
+}
+
+// The export: a file for people to open in a spreadsheet, and one for a
+// program.
+fn export(customers: Array[Customer]) -> Result[Bytes, String] {
+  let sheet = match csv.write(customers, bom: true) {
+    Ok(text) => text
+    Err(e) => return Err("${e}")
+  }
+  let feed = match csv.write(customers, bom: false) {
+    Ok(text) => text
+    Err(e) => return Err("${e}")
+  }
+  match zip.write([("customers.csv", sheet.to_bytes()), ("feed/customers.csv", feed.to_bytes())]) {
+    Ok(b) => Ok(b)
+    Err(e) => Err("${e}")
+  }
+}
+
+pub fn main() with Stdio {
+  let customers = [Customer { name: "Ada", seats: 36 }, Customer { name: "鮎", seats: 2 }]
+  match export(customers) {
+    Ok(archive) => match zip.read(archive, limit: 1048576) {
+      Ok(files) => {
+        for f in files {
+          print("${f.name}: ${f.bytes.len()} bytes")
+        }
+      }
+      Err(e) => print("${e}")
+    }
+    Err(why) => print(why)
+  }
+}
+
+fn names(r: Result[Array[zip.File], zip.Error]) -> Array[String] = match r {
+  Ok(files) => files.map(fn(f: zip.File) -> String { f.name })
+  Err(_) => []
+}
+
+fn written(files: Array[(String, Bytes)]) -> Bytes = match zip.write(files) {
+  Ok(b) => b
+  Err(_) => Bytes.new()
+}
+
+test "what is written is read back, in its order" {
+  let files = [("a.txt", "hello, hello, hello, hello".to_bytes()), ("dir/b.bin", Bytes.filled(3, 7)), ("empty", Bytes.new())]
+  let back = zip.read(written(files), limit: 1000)
+  assert_eq(back, Ok(files.map(fn(f: (String, Bytes)) -> zip.File { zip.File { name: f.0, bytes: f.1 } })))
+  // The same files are the same zip.
+  assert_eq(written(files), written(files))
+  assert_eq(zip.read(written([]), limit: 0), Ok([]))
+}
+
+test "the limit is of all the files together" {
+  let archive = written([("a", Bytes.filled(600, 1)), ("b", Bytes.filled(600, 2))])
+  assert_eq(names(zip.read(archive, limit: 1200)), ["a", "b"])
+  assert_eq(zip.read(archive, limit: 1199), Err(zip.TooLarge(1199)))
+  assert_eq(zip.read(archive, limit: 599), Err(zip.TooLarge(599)))
+}
+
+test "a name stays in the folder it is unpacked in" {
+  let bad = ["../etc/passwd", "/etc/passwd", "a/../../b", "a\\b", "C:/x", "a//b", "./a", "a/", "", "a\nb"]
+  for name in bad {
+    assert_eq(zip.write([(name, Bytes.new())]).is_err(), true)
+  }
+  assert_eq(zip.write([("a/../b", Bytes.new())]), Err(zip.Refused("the name of file 1 has a part that is . or ..")))
+  assert_eq(zip.write([("a", Bytes.new()), ("a", Bytes.new())]), Err(zip.Refused("entry 2 has the name of an entry before it")))
+  assert_eq(zip.write([("a", Bytes.new()), ("a/b", Bytes.new())]), Err(zip.Refused("entry 2 is in a folder that is a file")))
+  assert_eq(zip.write([("日本語/名前.txt", Bytes.new())]).is_ok(), true)
+}
+
+test "what is not a zip, or is cut short, or was changed, is an error" {
+  assert_eq(zip.read("not a zip".to_bytes(), limit: 100), Err(zip.NotZip))
+  let archive = written([("a.txt", "some text that is compressed, compressed, compressed".to_bytes())])
+  assert_eq(zip.read(archive.subbytes(0, archive.len() - 1), limit: 100), Err(zip.NotZip))
+  assert_eq(zip.read(archive.subbytes(10, archive.len()), limit: 100).is_err(), true)
+  // A byte of the data turned: the checksum, or the DEFLATE, says so.
+  let changed = archive.set(40, archive.at(40).bit_xor(1))
+  assert_eq(zip.read(changed, limit: 100).is_err(), true)
+}
+
+test "an entry is read as its directory and its header both say, and a link is refused" {
+  // One file "a" of one byte, kept as it is: its header is 31 bytes and
+  // the byte, and the directory follows.
+  let archive = written([("a", "x".to_bytes())])
+  assert_eq(names(zip.read(archive, limit: 10)), ["a"])
+  // The header names another file than the directory does.
+  assert_eq(zip.read(archive.set(30, 98), limit: 10), Err(zip.Damaged("the header of entry 1 does not say what the directory says")))
+  // The directory says it is a symbolic link (Unix mode 0120777).
+  let link = archive.set(32 + 40, 255).set(32 + 41, 161)
+  assert_eq(zip.read(link, limit: 10), Err(zip.Refused("entry 1 is a symbolic link")))
+}

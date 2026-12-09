@@ -24,6 +24,11 @@ pub const LINEAR_ATTR: &str = " linear";
 pub const OPAQUE_ATTR: &str = " opaque";
 /// `private name: T`, a field hidden outside its package, kept the same way.
 pub const PRIVATE_ATTR: &str = " private";
+/// `newtype UserId = Int`, which the parser reads as `enum UserId {
+/// UserId(Int) }` with this attribute: a distinct type that
+/// `crate::typeck::erase_newtypes` turns back into its base type once the
+/// program is checked, so it costs nothing at run time (SPEC §4).
+pub const NEWTYPE_ATTR: &str = " newtype";
 
 /// How deeply the source may nest (SPEC §3): brackets, blocks, types,
 /// patterns and prefix operators, each level one. The parser and every stage
@@ -263,7 +268,7 @@ fn check_places(attrs: &[Attribute], place: Place) -> PResult<()> {
     for a in attrs {
         match (a.name.as_str(), &place) {
             ("allow" | "health", Place::Function) | ("json", Place::Type(_, true)) => {}
-            (n, Place::Type(..)) if n == LINEAR_ATTR || n == OPAQUE_ATTR => {}
+            (n, Place::Type(..)) if n == LINEAR_ATTR || n == OPAQUE_ATTR || n == NEWTYPE_ATTR => {}
             ("allow", _) => {
                 return Err(CompileError::new(a.span, "`@allow` goes before a function"));
             }
@@ -961,10 +966,11 @@ impl Parser<'_> {
 
     fn item(&mut self) -> PResult<Item> {
         let attrs = self.attributes()?;
+        let newtype = |i: usize| matches!(self.peek_at(i), Tok::Lower(w) if w == "newtype");
         let function = match self.peek() {
             Tok::Pub => {
                 !matches!(self.peek_at(1), Tok::Struct | Tok::Enum)
-                    && !matches!(self.peek_at(1), Tok::Lower(w) if w == "trait" || w == "capability")
+                    && !matches!(self.peek_at(1), Tok::Lower(w) if w == "trait" || w == "capability" || w == "newtype")
             }
             Tok::Fn => true,
             Tok::Lower(w) => {
@@ -976,6 +982,8 @@ impl Parser<'_> {
         match self.peek() {
             Tok::Struct | Tok::Enum => {}
             Tok::Pub if matches!(self.peek_at(1), Tok::Struct | Tok::Enum) => {}
+            Tok::Pub if newtype(1) => {}
+            _ if newtype(0) => {}
             _ if self.type_modifiers().is_some() => {}
             _ if function => check_places(&attrs, Place::Function)?,
             _ => check_places(&attrs, Place::Elsewhere)?,
@@ -1012,7 +1020,8 @@ impl Parser<'_> {
                 i += 1;
             }
         }
-        let typed = matches!(self.peek_at(i), Tok::Struct | Tok::Enum);
+        let typed = matches!(self.peek_at(i), Tok::Struct | Tok::Enum)
+            || matches!(self.peek_at(i), Tok::Lower(w) if w == "newtype");
         (typed && !mods.is_empty()).then_some((public, mods))
     }
 
@@ -1034,6 +1043,10 @@ impl Parser<'_> {
                 let mut s = self.struct_decl(attrs)?;
                 s.public = public;
                 Item::Struct(s)
+            } else if self.peek() != &Tok::Enum {
+                let mut e = self.newtype_decl(attrs)?;
+                e.public = public;
+                Item::Enum(e)
             } else {
                 let mut e = self.enum_decl(attrs)?;
                 e.public = public;
@@ -1052,6 +1065,18 @@ impl Parser<'_> {
             Tok::Pub if self.peek_at(1) == &Tok::Enum => {
                 self.bump();
                 let mut e = self.enum_decl(attrs)?;
+                e.public = true;
+                Ok(Item::Enum(e))
+            }
+            Tok::Lower(w) if w == "newtype" && matches!(self.peek_at(1), Tok::Upper(_)) => {
+                self.newtype_decl(attrs).map(Item::Enum)
+            }
+            Tok::Pub
+                if matches!(self.peek_at(1), Tok::Lower(w) if w == "newtype")
+                    && matches!(self.peek_at(2), Tok::Upper(_)) =>
+            {
+                self.bump();
+                let mut e = self.newtype_decl(attrs)?;
                 e.public = true;
                 Ok(Item::Enum(e))
             }
@@ -1093,7 +1118,9 @@ impl Parser<'_> {
                 let kind = if w == "test" { "test" } else { "bench" };
                 self.test_decl(kind).map(Item::Fn)
             }
-            _ => Err(self.unexpected("'fn', 'struct', 'enum', 'trait', 'impl', 'test' or 'bench'")),
+            _ => Err(self.unexpected(
+                "'fn', 'struct', 'enum', 'newtype', 'trait', 'impl', 'test' or 'bench'",
+            )),
         }
     }
 
@@ -1337,6 +1364,56 @@ impl Parser<'_> {
         Ok(DerivedPart {
             source: TypeExpr::Named(source, args, source_span),
             selection,
+        })
+    }
+
+    /// `newtype UserId = Int derives Eq, Show`: an enum with one
+    /// constructor, named as the type, holding the base type (see
+    /// [`NEWTYPE_ATTR`]).
+    fn newtype_decl(&mut self, mut attrs: Vec<Attribute>) -> PResult<EnumDecl> {
+        let span = self.bump().span;
+        let (name, name_span) = self.upper("the newtype's name")?;
+        if self.peek() == &Tok::LBracket {
+            return Err(CompileError::new(
+                self.span(),
+                "a newtype has no type parameters yet",
+            ));
+        }
+        self.expect(Tok::Assign, "'=' and the type it wraps")?;
+        let base = self.ty()?;
+        let derives = self.derives()?;
+        let json = derives
+            .iter()
+            .any(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()));
+        if let Some((_, span)) = derives
+            .iter()
+            .find(|(d, _)| crate::derive::JSON_DERIVES.contains(&d.as_str()))
+        {
+            return Err(CompileError::new(
+                *span,
+                "a newtype cannot derive Json yet; implement ToJson and FromJson for it",
+            ));
+        }
+        check_places(&attrs, Place::Type(&name, json))?;
+        attrs.push(Attribute {
+            name: NEWTYPE_ATTR.to_string(),
+            args: Vec::new(),
+            span,
+        });
+        Ok(EnumDecl {
+            name: name.clone(),
+            public: false,
+            package: String::new(),
+            generics: Vec::new(),
+            derives,
+            variants: vec![Variant {
+                name,
+                fields: vec![(None, base)],
+                attrs: Vec::new(),
+                span: name_span,
+            }],
+            attrs,
+            span,
         })
     }
 

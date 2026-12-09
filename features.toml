@@ -25,6 +25,11 @@ spec = "13.1"
 readme = "cannot be generic"
 
 [[feature]]
+id = "newtypes"
+status = "implemented"
+spec = "4"
+
+[[feature]]
 id = "traits"
 status = "implemented"
 spec = "4"

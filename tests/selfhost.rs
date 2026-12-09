@@ -1062,6 +1062,14 @@ fn parser_agrees_on_edge_cases() {
         "trait Hole[p] {}",
         "fn f[H: Hole[]](x: H) = 1",
         "fn f[H: Hole[Int](x: H) = 1",
+        // newtypes
+        "newtype UserId = Int derives Eq, Show\nfn f(u: UserId) -> Int = u.0",
+        "pub opaque newtype Token = String\n@json(name: \"t\") newtype N = Int",
+        "pub newtype P = (Int, List[String])",
+        "newtype P[T] = Int",
+        "newtype P Int",
+        "newtype J = Int derives Eq, Json",
+        "newtype = Int",
     ];
     let diffs = with_case_files("parser", &cases, |files| {
         differences("parser", rust_tree, files)

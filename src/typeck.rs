@@ -326,6 +326,17 @@ pub enum Builtin {
     /// `http_finish(handle)`: ends the body and reads the response, as
     /// `http_send` leaves it; its length, or `-1 - length` of an error.
     HttpFinish,
+    /// `rsa_verify_sha256(public_key, message, signature)`: whether the
+    /// signature is an RSASSA-PKCS1-v1_5 SHA-256 one of the message under the
+    /// PKCS#1 RSAPublicKey (DER, 2048 to 8192 bits). A pure function the host
+    /// computes (`ayu:crypto`): no capability.
+    RsaVerify,
+    /// `rsa_sign(private_key, message)`: the signature's length, left for
+    /// `crypto_take`, or `-1 - length` of an error (prelude only:
+    /// `rsa_sign_sha256` takes the key as a `Secret`).
+    RsaSign,
+    /// `crypto_take(n)`: the bytes `rsa_sign` left (prelude only).
+    CryptoTake,
 }
 
 /// The room first made for an error message from the host; a longer one
@@ -336,7 +347,7 @@ pub const ERROR_CAP: u32 = 512;
 pub const READ_CAP: u32 = 4096;
 
 impl Builtin {
-    pub const ALL: [Builtin; 84] = [
+    pub const ALL: [Builtin; 87] = [
         Builtin::Print,
         Builtin::PrintStr,
         Builtin::Eprint,
@@ -421,6 +432,9 @@ impl Builtin {
         Builtin::HttpBegin,
         Builtin::HttpWrite,
         Builtin::HttpFinish,
+        Builtin::RsaVerify,
+        Builtin::RsaSign,
+        Builtin::CryptoTake,
     ];
 
     /// The name of the Wasm import.
@@ -508,6 +522,9 @@ impl Builtin {
             Builtin::HttpBegin => "http_begin",
             Builtin::HttpWrite => "http_write",
             Builtin::HttpFinish => "http_finish",
+            Builtin::RsaVerify => "rsa_verify_sha256",
+            Builtin::RsaSign => "rsa_sign",
+            Builtin::CryptoTake => "crypto_take",
         }
     }
 
@@ -553,7 +570,7 @@ impl Builtin {
     pub fn takes_bytes(self) -> bool {
         matches!(
             self,
-            Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::ProcessTake
+            Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::ProcessTake | Builtin::CryptoTake
         )
     }
 
@@ -562,16 +579,20 @@ impl Builtin {
     pub fn borrows(self) -> bool {
         matches!(
             self.effect(),
-            Effect::Dom
-                | Effect::Env
-                | Effect::Fs
-                | Effect::Db
-                | Effect::Log
-                | Effect::Process
-                | Effect::Signal
+            Some(
+                Effect::Dom
+                    | Effect::Env
+                    | Effect::Fs
+                    | Effect::Db
+                    | Effect::Log
+                    | Effect::Process
+                    | Effect::Signal
+            )
         ) || matches!(
             self,
-            Builtin::WriteBytes
+            Builtin::RsaVerify
+                | Builtin::RsaSign
+                | Builtin::WriteBytes
                 | Builtin::ListenOn
                 | Builtin::HttpSend
                 | Builtin::HttpRange
@@ -638,7 +659,8 @@ impl Builtin {
             | Builtin::StdinTake
             | Builtin::ProcessTake
             | Builtin::HttpTake
-            | Builtin::FsTakeBytes => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
+            | Builtin::FsTakeBytes
+            | Builtin::CryptoTake => (vec![Types::BOOL, Types::BOOL], Types::UNIT),
             _ => (self.params(), self.ret()),
         }
     }
@@ -765,6 +787,9 @@ impl Builtin {
             Builtin::TraceSample => vec![Types::FLOAT],
             Builtin::TraceFlags | Builtin::TraceRatio => Vec::new(),
             Builtin::HttpSend | Builtin::HttpBegin => vec![Types::BYTES],
+            Builtin::RsaVerify => vec![Types::BYTES, Types::BYTES, Types::BYTES],
+            Builtin::RsaSign => vec![Types::BYTES, Types::BYTES],
+            Builtin::CryptoTake => vec![Types::INT],
             Builtin::HttpTake | Builtin::HttpChunk | Builtin::HttpClose | Builtin::HttpFinish => {
                 vec![Types::INT]
             }
@@ -848,8 +873,10 @@ impl Builtin {
             | Builtin::HttpClose
             | Builtin::HttpBegin
             | Builtin::HttpWrite
-            | Builtin::HttpFinish => Types::INT,
-            Builtin::HttpTake | Builtin::FsTakeBytes => Types::BYTES,
+            | Builtin::HttpFinish
+            | Builtin::RsaSign => Types::INT,
+            Builtin::RsaVerify => Types::BOOL,
+            Builtin::HttpTake | Builtin::FsTakeBytes | Builtin::CryptoTake => Types::BYTES,
             Builtin::FsStat
             | Builtin::FsChunk
             | Builtin::FsRange
@@ -860,7 +887,22 @@ impl Builtin {
     }
 
     /// The capability a call to this builtin needs. It also decides the Wasm import module.
-    pub fn effect(self) -> Effect {
+    /// The capability the builtin needs, or `None` for a pure function the
+    /// host computes (`ayu:crypto`): its result depends on its arguments
+    /// alone, so it needs no capability and a recording leaves it out.
+    pub fn effect(self) -> Option<Effect> {
+        match self {
+            Builtin::RsaVerify | Builtin::RsaSign | Builtin::CryptoTake => None,
+            _ => Some(self.capability()),
+        }
+    }
+
+    /// The Wasm import module the host function lives in.
+    pub fn import_module(self) -> &'static str {
+        self.effect().map_or(CRYPTO_MODULE, Effect::import_module)
+    }
+
+    fn capability(self) -> Effect {
         match self {
             Builtin::Print
             | Builtin::PrintStr
@@ -922,6 +964,9 @@ impl Builtin {
         }
     }
 }
+
+/// The import module of the pure functions the host computes.
+pub const CRYPTO_MODULE: &str = "ayu:crypto";
 
 // ---------------------------------------------------------------- typed IR
 
@@ -7618,7 +7663,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             b = Builtin::PrintStr;
                         }
                         self.expect(b.params()[0], &arg, span)?;
-                        self.require(Effects::one(b.effect()), name, span)?;
+                        self.require(b.effect().map_or(Effects::NONE, Effects::one), name, span)?;
                         return Ok(TExpr {
                             kind: TExprKind::Call(Callee::Builtin(b), vec![arg]),
                             ty: b.ret(),
@@ -7651,7 +7696,10 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             ),
                         );
                     }
-                    if b.effect() == Effect::Log && b != Builtin::LogWrite && !self.decl.prelude {
+                    if b.effect() == Some(Effect::Log)
+                        && b != Builtin::LogWrite
+                        && !self.decl.prelude
+                    {
                         return self.err(
                             span,
                             format!(
@@ -7707,6 +7755,12 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                             "'conn_peer' is the prelude's; call peer_address(conn)",
                         );
                     }
+                    if matches!(b, Builtin::RsaSign | Builtin::CryptoTake) && !self.decl.prelude {
+                        return self.err(
+                            span,
+                            "'rsa_sign' is the prelude's; call rsa_sign_sha256(key, message), which takes the key as a Secret[Bytes]",
+                        );
+                    }
                     if b == Builtin::RandomSecure && !self.decl.prelude {
                         return self.err(
                             span,
@@ -7734,7 +7788,7 @@ impl<'g, 'a> FnChecker<'g, 'a> {
                     }
                     let params = self.builtin_params(b);
                     let args = self.args(name, &params, args, span)?;
-                    self.require(Effects::one(b.effect()), name, span)?;
+                    self.require(b.effect().map_or(Effects::NONE, Effects::one), name, span)?;
                     let call = TExpr {
                         kind: TExprKind::Call(Callee::Builtin(b), args),
                         ty: b.ret(),

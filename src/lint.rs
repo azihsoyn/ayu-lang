@@ -745,7 +745,7 @@ impl Cx<'_> {
                     )
                 })
             }
-            Callee::Builtin(b) => (b.effect() == Effect::Net && in_loop == Loop::For).then(|| {
+            Callee::Builtin(b) => (b.effect() == Some(Effect::Net) && in_loop == Loop::For).then(|| {
                 (
                     N_PLUS_ONE,
                     format!(

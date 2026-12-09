@@ -190,6 +190,12 @@ Three pillars. Each says what is new.
   are not seen without one. A recording can be written out as a Playwright script, so
   behavior is checked in Ayu, quickly and deterministically, and only the look in a real
   browser.
+- **The standard is ARIA, not a tool** (the direction chosen in discussion). Roles and
+  names follow W3C's WAI-ARIA and Accessible Name Computation, which Playwright's
+  `getByRole` also uses. The message and screen levels run in Ayu alone (one binary, no
+  Node, no browser download), and Playwright is one way out, not a dependency: its
+  versions and its own formats (ARIA snapshots' YAML) do not move Ayu. Driving a browser
+  from Ayu itself, if ever, goes through WebDriver BiDi, the W3C protocol being written.
 
 ### 3.4 Across the pillars
 

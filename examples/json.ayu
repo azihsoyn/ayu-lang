@@ -561,3 +561,43 @@ test "names in the JSON, and a strict type" {
   let own: Result[Event, json.Error] = json.read("{\"id\": 1, \"created_at\": \"\", \"status\": \"InProgress\"}")
   assert_eq(why(own), "status: expected \"in_progress\" or \"Done\", found another String")
 }
+
+// A length of time, as ISO 8601 writes one: what JSON Schema calls a
+// `duration`, and Java and JavaScript read.
+struct Retry derives Eq, Show, Json {
+  after: Duration
+}
+
+fn retry(text: String) -> String {
+  let r: Result[Retry, json.Error] = json.read(text)
+  match r {
+    Ok(x) => json.write(x)
+    Err(e) => "error ${e}"
+  }
+}
+
+test "a Duration is ISO 8601's, and Go's is read too" {
+  assert_eq(json.write(Retry { after: Duration.min(90) }), "{\"after\":\"PT1H30M\"}")
+  assert_eq(json.write(Retry { after: Duration.ms(1500) }), "{\"after\":\"PT1.5S\"}")
+  assert_eq(json.write(Retry { after: Duration.zero() }), "{\"after\":\"PT0S\"}")
+  assert_eq(json.write(Retry { after: Duration.h(-50) }), "{\"after\":\"-PT50H\"}")
+  assert_eq(retry("{\"after\": \"PT1H30M\"}"), "{\"after\":\"PT1H30M\"}")
+  assert_eq(retry("{\"after\": \"1h30m\"}"), "{\"after\":\"PT1H30M\"}")
+  assert_eq(retry("{\"after\": \"p1dt0.25s\"}"), "{\"after\":\"PT24H0.25S\"}")
+  assert_eq(retry("{\"after\": \"P1W\"}"), "{\"after\":\"PT168H\"}")
+  let largest = Duration.ns(9223372036854775807)
+  assert_eq(json.read(json.write(Retry { after: largest })), Ok(Retry { after: largest }))
+}
+
+test "what a length of time did to other readers" {
+  // Go's Duration was written as nanoseconds, so a `30` meant to be
+  // seconds was 30 nanoseconds: a number does not say its unit, and is
+  // refused.
+  assert_eq(retry("{\"after\": 30}"), "error after: expected a Duration as a string (such as \"30s\" or \"PT30S\"): a number does not say its unit")
+  // A month or a year has no one length; a date's unit after the T, or a
+  // time's before it, is not ISO 8601; and one past the largest is not
+  // wrapped around.
+  for odd in ["P1M", "P1Y", "PT1D", "P1H", "P", "PT", "PT1.5M", "PT1S1M", "30", "", "PT99999999999999H"] {
+    assert_eq(retry("{\"after\": \"${odd}\"}").starts_with("error after: expected a Duration (such as \"30s\" or \"PT30S\")"), true)
+  }
+}

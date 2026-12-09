@@ -1572,6 +1572,172 @@ impl FromJson for Decimal {
   }
 }
 
+// A Duration is written as ISO 8601 writes one (`"PT1H30M"`, `"PT0.5S"`,
+// `"-PT30S"`, `"PT0S"`), the format JSON Schema and OpenAPI call `duration`
+// and what Java's `Duration.parse` and JavaScript's `Temporal.Duration` read:
+// in hours at most, as a day is not always 24 of them. It is read from that,
+// or from what `Duration.parse` reads (`"30s"`, `"1h30m"`, `"500ms"`), as
+// Go, Kubernetes and Prometheus write one. A number is refused: it does not
+// say its unit, and Go's `30` is 30 nanoseconds.
+impl ToJson for Duration {
+  fn to_json(self) -> Value = String(iso_duration(self.as_ns()))
+}
+
+impl FromJson for Duration {
+  fn from_json(v: Value) -> Result[Duration, Error] = match v {
+    String(s) => {
+      let read = if is_iso_duration(s) { read_iso_duration(s) } else { Duration.parse(s).ok() }
+      match read {
+        Some(d) => Ok(d)
+        None => other_name(duration_names(), name: s)
+      }
+    }
+    Int(_) => error("expected a Duration as a string (such as \"30s\" or \"PT30S\"): a number does not say its unit")
+    Float(_) => error("expected a Duration as a string (such as \"30s\" or \"PT30S\"): a number does not say its unit")
+    other => expected(duration_names(), other)
+  }
+}
+
+fn duration_names() -> String = "a Duration (such as \"30s\" or \"PT30S\")"
+
+// `ns` nanoseconds as ISO 8601 writes them.
+fn iso_duration(ns: Int) -> String {
+  // Each part by itself, so that the smallest Int, which has no positive
+  // twin, is not made positive.
+  let sign = if ns < 0 { "-" } else { "" }
+  let h = abs_int(ns / 3600000000000)
+  let m = abs_int(ns % 3600000000000 / 60000000000)
+  let s = abs_int(ns % 60000000000 / 1000000000)
+  let f = abs_int(ns % 1000000000)
+  var out = "${sign}PT"
+  if h > 0 {
+    out = out + "${h}H"
+  }
+  if m > 0 {
+    out = out + "${m}M"
+  }
+  if s > 0 || f > 0 || (h == 0 && m == 0) {
+    out = out + "${s}"
+    if f > 0 {
+      var digits = "${f}"
+      while digits.len() < 9 {
+        digits = "0" + digits
+      }
+      while digits.ends_with("0") {
+        digits = digits.substring(0, digits.len() - 1)
+      }
+      out = out + ".${digits}"
+    }
+    out = out + "S"
+  }
+  out
+}
+
+fn abs_int(n: Int) -> Int = if n < 0 { -n } else { n }
+
+// Whether `s` is in ISO 8601's form: a sign, then `P`.
+fn is_iso_duration(s: String) -> Bool {
+  let b = s.to_bytes()
+  let at = if b.len() > 0 && (b.at(0) == 45 || b.at(0) == 43) { 1 } else { 0 }
+  at < b.len() && (b.at(at) == 80 || b.at(at) == 112)
+}
+
+// An ISO 8601 duration, `[-+]P[nW][nD][T[nH][nM][n[.n]S]]`, letters in
+// either case: a week is 7 days and a day 24 hours, as Java and JavaScript
+// read them; a year or a month, which have no one length, is refused, and so
+// is a fraction but of seconds. `None` if it is not one, or is more than a
+// Duration holds.
+fn read_iso_duration(s: String) -> Option[Duration] {
+  let b = s.to_bytes()
+  let n = b.len()
+  var i = 0
+  var neg = false
+  if b.at(0) == 45 || b.at(0) == 43 {
+    neg = b.at(0) == 45
+    i = 1
+  }
+  i = i + 1
+  // The units in the order they come, each at most once: W D, then after
+  // the T, H M S.
+  let units = [604800000000000, 86400000000000, 3600000000000, 60000000000, 1000000000]
+  let letters = [87, 68, 72, 77, 83]
+  var next = 0
+  var timed = false
+  var parts = 0
+  var total = 0
+  while i < n {
+    let c = upper(b.at(i))
+    if c == 84 {
+      if timed || i + 1 == n {
+        return None
+      }
+      timed = true
+      next = 2
+      i = i + 1
+      continue
+    }
+    var whole = 0
+    let start = i
+    while i < n && b.at(i) >= 48 && b.at(i) <= 57 {
+      if whole > 922337203685 {
+        return None
+      }
+      whole = whole * 10 + b.at(i) - 48
+      i = i + 1
+    }
+    if i == start || i == n {
+      return None
+    }
+    var frac = 0
+    var scale = 1
+    if b.at(i) == 46 || b.at(i) == 44 {
+      i = i + 1
+      let first = i
+      while i < n && b.at(i) >= 48 && b.at(i) <= 57 {
+        if scale < 1000000000 {
+          frac = frac * 10 + b.at(i) - 48
+          scale = scale * 10
+        }
+        i = i + 1
+      }
+      if i == first || i == n || upper(b.at(i)) != 83 {
+        return None
+      }
+    }
+    let letter = upper(b.at(i))
+    var k = next
+    while k < 5 && letters.at(k) != letter {
+      k = k + 1
+    }
+    // A unit out of its place, or a date's after the T or a time's before.
+    if k == 5 || (k < 2) == timed {
+      return None
+    }
+    let unit = units.at(k)
+    if whole > (9223372036854775807 - total) / unit {
+      return None
+    }
+    total = total + whole * unit
+    let fraction = frac * (1000000000 / scale)
+    if fraction > 9223372036854775807 - total {
+      return None
+    }
+    total = total + fraction
+    next = k + 1
+    parts = parts + 1
+    i = i + 1
+  }
+  if parts == 0 {
+    None
+  } else if neg {
+    Some(Duration.ns(-total))
+  } else {
+    Some(Duration.ns(total))
+  }
+}
+
+fn upper(c: Int) -> Int = if c >= 97 && c <= 122 { c - 32 } else { c }
+
 impl[T: ToJson] ToJson for Array[T] {
   fn to_json(self) -> Value = Array(self.map(fn(x: T) -> Value { x.to_json() }))
 }

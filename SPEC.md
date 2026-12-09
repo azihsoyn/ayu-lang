@@ -580,6 +580,14 @@ fn timed(start: Instant) -> String with Clock {
   `Duration.parse` reads what Go's `time.ParseDuration` reads (a sign, then numbers with
   units `ns`, `us` or `µs`, `ms`, `s`, `m`, `h`, as in `-1.5h` or `2h45m`), exact to the
   nanosecond, with an `Err` that says what is wrong.
+- In JSON (`std/json`, §13.6) a `Duration` is written as ISO 8601 writes one
+  (`"PT1H30M"`, `"PT1.5S"`, `"-PT30S"`, in hours at most): the format JSON Schema and
+  OpenAPI call `duration`, which Java's `Duration.parse` and JavaScript's
+  `Temporal.Duration` read. It is read from that (a week as 7 days, a day as 24 hours;
+  a year or a month, which have no one length, is refused) or from what
+  `Duration.parse` reads, as Go, Kubernetes and Prometheus write one; so `std/config`
+  reads `TIMEOUT=30s`. **A number is refused**: it does not say its unit, and Go wrote
+  a `Duration` as nanoseconds, so a `30` meant as seconds was 30 nanoseconds.
 - `Instant`: `i.since(earlier)` and `i.elapsed()` give a `Duration`; `i.add(d)`,
   `i.sub(d)`; `Eq`, `Ord`, `Hash`. It does not show: its number means nothing outside the
   run.
@@ -6226,6 +6234,7 @@ understand one text differently, since what is accepted cannot be taken back lat
 | arrays and objects nested deeper than 200 | an error, not followed |
 | a number without a fraction or an exponent, that fits an `Int` | `Int`, exactly: every `Int` that is written is read back |
 | a whole number that no `Int` holds | an error, unless a `Float` is that number without rounding (`100000000000000000000`, as JavaScript writes 1e20). An id of twenty digits is not read as its neighbour: it is sent as text |
+| a string, read as a `Duration` | ISO 8601's (`"PT1H30M"`) or Go's (`"1h30m"`); a number is an error, as it does not say its unit. It is written as ISO 8601's (§4) |
 | a number or a string, read as a `BigInt` or a `Decimal` | a string of its digits (`"12.30"`), or a whole number that fits an `Int`; a number with a fraction or an exponent is an error, since it is a `Float` by then. They are written as strings (§4) |
 | any other number | the `Float` nearest to it, however many digits it has. One too large for a `Float` is an error |
 | `1.0` or `1e2`, read as an `Int` | an error. An `Int` is read as a `Float` (`20` is `20.0`) |
@@ -7045,6 +7054,9 @@ pub fn main() with Env, Stdio {
   end around it (a value from a file of secrets ends with one), and what is nearly one
   is not guessed at: `yes`, `1` and `TRUE` are not a `Bool`, nor `0x1F`, `08` and
   `1e3` an `Int`, and a variable set to nothing is not a number.
+- **A length of time says its unit**: `timeout: Duration` reads `TIMEOUT=30s`, `1h30m`
+  or `PT30S`, and `TIMEOUT=30` is an error, which seconds or milliseconds it would be
+  left unsaid (§4).
 - **A list is the items between commas**: `hosts: List[String]` reads `HOSTS=a, b` as
   two, and `HOSTS=` as none. The field says so, not the variable: `greeting: String`
   reads `GREETING=hello, world` as it is.

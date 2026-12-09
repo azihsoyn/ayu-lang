@@ -97,9 +97,10 @@ usage:
                                                  agents)
   ayu get [host/owner/repo[@vX.Y.Z]]...         (add or update dependencies in ayu.toml,
                                                  fetch them, and write ayu.lock)
-  ayu version [--changes]                       (the compiler's version and the language
+  ayu version [--changes | --experimental]      (the compiler's version and the language
                                                  versions it compiles; --changes lists the
-                                                 changes gated by language version)
+                                                 changes gated by language version,
+                                                 --experimental the experimental features)
 
 <program> is a .ayu file, or a directory: its .ayu files form one package.";
 
@@ -784,6 +785,10 @@ fn real_main() -> Result<()> {
                     }
                 }
                 [f] if f == "--changes" => print!("{}", describe_changes(CHANGES)),
+                [f] if f == "--experimental" => print!(
+                    "{}",
+                    ayu::experimental::describe(ayu::experimental::FEATURES)
+                ),
                 _ => bail!("{USAGE}"),
             }
             Ok(())

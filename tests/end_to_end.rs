@@ -1694,6 +1694,7 @@ fn otlp_exports_are_snapshots() {
             Otel {
                 version: Version::V1_26,
                 also: None,
+                development: false,
             },
         ),
         (
@@ -1701,6 +1702,7 @@ fn otlp_exports_are_snapshots() {
             Otel {
                 version: Version::V1_45,
                 also: None,
+                development: false,
             },
         ),
         (
@@ -1708,6 +1710,15 @@ fn otlp_exports_are_snapshots() {
             Otel {
                 version: Version::V1_45,
                 also: Some(Version::V1_26),
+                development: false,
+            },
+        ),
+        (
+            "1.45+development",
+            Otel {
+                version: Version::V1_45,
+                also: None,
+                development: true,
             },
         ),
     ];
@@ -16737,4 +16748,87 @@ test "in a thread" with Random, Spawn {
         String::from_utf8_lossy(&out.stderr)
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A dependency that turns on an experimental feature needs the project to
+/// turn it on too, and the error says which dependency uses which (SPEC
+/// §13.9); a name the compiler does not know is an error.
+#[test]
+fn a_project_turns_on_the_experimental_features_of_its_dependencies() {
+    use std::path::Path;
+    use std::process::Command;
+    let base = std::env::temp_dir().join(format!("ayu-experimental-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let mirror = base.join("mirror");
+    let write = |path: &Path, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let git = |dir: &Path, args: &[&str]| {
+        let ok = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    let dep = mirror.join("github.com/someone/ayu-exp");
+    std::fs::create_dir_all(&dep).unwrap();
+    git(&dep, &["init", "-q"]);
+    write(
+        &dep.join("ayu.toml"),
+        "[package]\nayu = \"0.1\"\n[experimental]\nfeatures = [\"otel-development\"]\n",
+    );
+    write(&dep.join("exp.ayu"), "pub fn one() -> Int = 1\n");
+    git(&dep, &["add", "-A"]);
+    git(&dep, &["commit", "-qm", "v1"]);
+    git(&dep, &["tag", "v1.0.0"]);
+
+    let app = base.join("app");
+    write(
+        &app.join("main.ayu"),
+        "import \"github.com/someone/ayu-exp\" as exp\npub fn main() with Stdio {\n  print(\"${exp.one()}\")\n}\n",
+    );
+    let ayu = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ayu"))
+            .current_dir(&app)
+            .env("AYU_HOME", base.join("home"))
+            .env("AYU_GIT_MIRROR", format!("file://{}", mirror.display()))
+            .args(args)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        (out.status.success(), text)
+    };
+    let (ok, out) = ayu(&["get", "github.com/someone/ayu-exp"]);
+    assert!(ok, "{out}");
+    let (ok, out) = ayu(&["run", "main.ayu"]);
+    assert!(!ok);
+    assert!(
+        out.contains("dependencies use experimental features that this project does not turn on: 'otel-development' (used by github.com/someone/ayu-exp); add them to [experimental] features in ayu.toml"),
+        "{out}"
+    );
+    let toml = std::fs::read_to_string(app.join("ayu.toml")).unwrap();
+    write(
+        &app.join("ayu.toml"),
+        &format!("{toml}\n[experimental]\nfeatures = [\"otel-development\"]\n"),
+    );
+    assert_eq!(ayu(&["run", "main.ayu"]), (true, "1\n".to_string()));
+    write(
+        &app.join("ayu.toml"),
+        &format!("{toml}\n[experimental]\nfeatures = [\"no-such-thing\"]\n"),
+    );
+    let (ok, out) = ayu(&["run", "main.ayu"]);
+    assert!(!ok);
+    assert!(
+        out.contains(
+            "'no-such-thing' is not an experimental feature; the compiler knows otel-development"
+        ),
+        "{out}"
+    );
+    let _ = std::fs::remove_dir_all(&base);
 }

@@ -30,6 +30,7 @@ pub mod effects;
 pub mod endpoints;
 pub mod error;
 pub mod exe;
+pub mod experimental;
 pub mod fill;
 pub mod fmt;
 pub mod holes;

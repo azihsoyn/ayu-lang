@@ -7554,9 +7554,16 @@ fn allowed(list: Array[String], peer: String) -> Result[Bool, ip.Error] {
   ranges and addresses, and reads from JSON as one (`allowed: ip.Set` in settings).
   `a.is_private()`, `is_loopback()`, `is_link_local()`, `is_unspecified()`.
 - An `Addr` and a `Prefix` are ordered, keys of a `Map`, and JSON as their text.
-- *(later)* The address of a request's peer (`req.peer`), and the client's address
-  through trusted proxies (`req.client_ip(proxies: set)`, reading `X-Forwarded-For` from
-  the right, and only as far as the proxies it names).
+- **A request knows who sent it**: `req.peer` is the address at the other end of the
+  connection, as the socket says (`peer_address`, §6.1), so a client cannot make it up;
+  an IPv4 peer of a listener for both is IPv4. `req.client_ip(proxies: lb)` is the
+  client's address through the proxies a program names: where the peer is one of them,
+  `X-Forwarded-For` is read from its right, past each proxy, to the first address that
+  is not one, and no further, since what is to its left the client wrote. Reading its
+  first address is how lists of who may come in were passed (a client sends
+  `X-Forwarded-For: 10.0.0.1`). Without proxies it is not read; an item that is not an
+  address gives `None`, which a list lets nowhere in. `req.with_peer(a)` is a test's.
+  *(later)* `Forwarded` (RFC 7239).
 - `examples/ip.ayu` tests each of the above. On 4,000 addresses it reads and writes
   what Go's `netip` does (after `Unmap`), and on 5,400 ranges and addresses it says
   what `Prefix.Contains` says.

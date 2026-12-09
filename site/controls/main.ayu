@@ -116,7 +116,7 @@ pub fn view(b: Bar) -> html.Html[Msg] {
     }
     <button type="button" class="ayu-reset" onclick=${Clicked(Reset)}>Reset</button>
     $if !b.examples.is_empty() {
-      <select aria-label="Load an example" value="" oninput=${fn(i: String) -> Msg { Pick(i) }}>
+      <select aria-label="Load an example" value="" oninput=${Pick}>
         <option value="">Examples…</option>
         $for (i, name) in b.examples.enumerate() {
           <option value=${"${i}"}>${name}</option>
@@ -127,7 +127,7 @@ pub fn view(b: Bar) -> html.Html[Msg] {
   </div>
 }
 
-pub fn main() -> html.App[Bar, Msg] with Dom = html.app_with_js((start(), []), update, view, fn(sent: FromPage) -> Msg { Heard(sent) })
+pub fn main() -> html.App[Bar, Msg] with Dom = html.app_with_js((start(), []), update, view, Heard)
 
 test "Test is offered when there is a test block" {
   assert(has_tests("fn f() {}\n\ntest \"adds\" {\n}\n"))

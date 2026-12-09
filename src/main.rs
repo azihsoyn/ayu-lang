@@ -492,9 +492,12 @@ fn real_main() -> Result<()> {
             let mut files = Vec::new();
             let result = ayu::check_path(Path::new(input), ayu::Mode::Test, &mut files);
             if json {
-                let goals = match (&result, verify) {
-                    (Ok(program), true) => Some(ayu::verify::verify(program)),
-                    _ => None,
+                let (goals, unreached) = match (&result, verify) {
+                    (Ok(program), true) => match ayu::verify::verify_program(program) {
+                        Ok((goals, left)) => (Some(Ok(goals)), left),
+                        Err(e) => (Some(Err(e)), Vec::new()),
+                    },
+                    _ => (None, Vec::new()),
                 };
                 let covered = match (&result, coverage) {
                     (Ok(program), true) => Some(ayu::verify::coverage(program)),
@@ -506,10 +509,17 @@ fn real_main() -> Result<()> {
                     (Ok(program), Some(url)) => Some(db_report(program, input, url.as_deref())),
                     _ => None,
                 };
-                let more = asked
+                let mut more = asked
                     .as_ref()
                     .map(|report| ayu::dbcheck::json(report, &files))
                     .unwrap_or_default();
+                if !unreached.is_empty() {
+                    let members: Vec<String> = unreached
+                        .iter()
+                        .map(|(package, n)| format!("{}:{n}", ayu::json::quote(package)))
+                        .collect();
+                    more += &format!(",\"unreached\":{{{}}}", members.join(","));
+                }
                 print!(
                     "{}",
                     ayu::holes::json_with_more(
@@ -541,8 +551,14 @@ fn real_main() -> Result<()> {
                 result.map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
             print!("{}", ayu::holes::report(&program, input));
             if verify {
-                let goals = ayu::verify::verify(&program).map_err(|e| anyhow::anyhow!(e))?;
+                let (goals, unreached) =
+                    ayu::verify::verify_program(&program).map_err(|e| anyhow::anyhow!(e))?;
                 let failed = report_goals(&files, &goals);
+                for (package, n) in &unreached {
+                    println!(
+                        "not reached: {n} function(s) of {package}, which this program does not call"
+                    );
+                }
                 if failed > 0 {
                     bail!("{failed} contract goal(s) might not hold");
                 }
@@ -1708,7 +1724,8 @@ fn compile_file(path: &str, options: codegen::Options, verify: bool) -> Result<V
         let mut files = Vec::new();
         let mut outcome = Ok((0, 0, 0));
         let program = ayu::check_path_with(Path::new(path), ayu::Mode::Build, &mut files, |p| {
-            outcome = ayu::verify::verify(p).map(|goals| ayu::verify::erase_proved(p, &goals));
+            outcome = ayu::verify::verify_program(p)
+                .map(|(goals, _)| ayu::verify::erase_proved(p, &goals));
         })
         .map_err(|e| anyhow::anyhow!("{}", ayu::package::describe(&files, &e)))?;
         let (erased, all, overflow) = outcome.map_err(|e| anyhow::anyhow!(e))?;

@@ -9,6 +9,9 @@
 // the page, and says which message each button sends. `main` returns
 // `html.app(state, update, view)`, and the page does the rest.
 //
+// `html.on_input(Typed)` makes the message from what was typed: a
+// constructor with a field is also a function, here `fn(String) -> Msg`.
+//
 // `update` and `view` have no `with`: they are pure, so they can be tested
 // without a browser. Only `main` needs `Dom`, the capability to draw.
 //
@@ -49,7 +52,7 @@ fn view(m: Model) -> html.Html[Msg] =
     html.input([
       html.value(m.name),
       html.placeholder("your name"),
-      html.on_input(fn(text: String) -> Msg { Typed(text) }),
+      html.on_input(Typed),
     ]),
   ])
 

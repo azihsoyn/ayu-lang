@@ -1343,6 +1343,19 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
             );
             functions.function(own);
             codes.function(&array_own_function(rc, threaded));
+            functions.function(add_type(
+                &mut types,
+                &[
+                    Types::BOOL,
+                    Types::INT,
+                    Types::INT,
+                    Types::INT,
+                    Types::INT,
+                    Types::INT,
+                ],
+                Types::INT,
+            ));
+            codes.function(&bytes_scan_function());
         }
     }
     for (ty, body, _) in &inner_bodies {
@@ -1445,6 +1458,7 @@ fn emit(program: &TProgram, options: Options, ranges: bool) -> Vec<u8> {
         if rc.arrays {
             name("ayu.array_alloc");
             name("ayu.array_own");
+            name("ayu.bytes_scan");
         }
     }
     for (_, _, n) in &inner_bodies {
@@ -2951,6 +2965,164 @@ fn alloc_function(bench: Option<BenchGen>) -> Function {
 }
 
 /// `ayu.free(object)`: puts it on the free list of its size.
+/// `ayu.bytes_scan(bytes, from, x, y, lo, hi) -> index`: the first byte at
+/// or after `from` that is `x` or `y`, or below `lo`, or `hi` or above; the
+/// length where there is none (and for a `from` past the end; a negative
+/// one starts at 0).
+fn bytes_scan_function() -> Function {
+    let ([bytes, from, x, y, lo, hi], mut l) = Locals::params();
+    let i = l.i32();
+    let len = l.i32();
+    let c = l.i32();
+    let bits = l.i32();
+    let [vx, vy, vlo, vhi] = [(); 4].map(|()| l.add(ValType::V128));
+    let mut f = l.function();
+    let mut s = f.instructions();
+    let is_byte = |s: &mut InstructionSink<'_>, v: u32| {
+        s.local_get(v).i64_const(256).i64_lt_u();
+    };
+    s.local_get(bytes).i32_load(mem(ARR_LEN, 2)).local_set(len);
+    // i = from, kept within 0..=len
+    s.local_get(from).i64_const(0).i64_lt_s();
+    s.if_(BlockType::Empty);
+    s.i64_const(0).local_set(from);
+    s.end();
+    s.local_get(from)
+        .local_get(len)
+        .i64_extend_i32_u()
+        .i64_ge_s();
+    s.if_(BlockType::Empty);
+    s.local_get(len).i64_extend_i32_u().return_();
+    s.end();
+    s.local_get(from).i32_wrap_i64().local_set(i);
+    // The bounds as far as a byte can tell them apart: lo in 0..=256 and
+    // hi in 0..=256.
+    for (v, bound, below) in [
+        (lo, 0, true),
+        (lo, 256, false),
+        (hi, 0, true),
+        (hi, 256, false),
+    ] {
+        s.local_get(v).i64_const(bound);
+        if below {
+            s.i64_lt_s();
+        } else {
+            s.i64_gt_s();
+        }
+        s.if_(BlockType::Empty);
+        s.i64_const(bound).local_set(v);
+        s.end();
+    }
+    // 16 bytes at a time, where the bounds leave a byte that is neither
+    // below `lo` nor `hi` or above (if none is, the first byte is found).
+    s.local_get(lo).i64_const(255).i64_le_s();
+    s.local_get(hi).i64_const(1).i64_ge_s().i32_and();
+    s.if_(BlockType::Empty);
+    {
+        // An `x` or a `y` that no byte is takes the other's place; if
+        // neither is a byte, a byte the bounds find anyway does, and if
+        // there is none of those either, nothing is found.
+        is_byte(&mut s, x);
+        s.i32_eqz();
+        s.if_(BlockType::Empty);
+        s.local_get(y).local_set(x);
+        is_byte(&mut s, x);
+        s.i32_eqz();
+        s.if_(BlockType::Empty);
+        s.local_get(hi).i64_const(255).i64_le_s();
+        s.if_(BlockType::Empty);
+        s.i64_const(255).local_set(x);
+        s.else_();
+        s.local_get(lo).i64_const(1).i64_ge_s();
+        s.if_(BlockType::Empty);
+        s.i64_const(0).local_set(x);
+        s.else_();
+        s.local_get(len).i64_extend_i32_u().return_();
+        s.end();
+        s.end();
+        s.end();
+        s.end();
+        is_byte(&mut s, y);
+        s.i32_eqz();
+        s.if_(BlockType::Empty);
+        s.local_get(x).local_set(y);
+        s.end();
+        for (v, from, less) in [(vx, x, 0), (vy, y, 0), (vlo, lo, 0), (vhi, hi, 1)] {
+            s.local_get(from)
+                .i32_wrap_i64()
+                .i32_const(less)
+                .i32_sub()
+                .i8x16_splat()
+                .local_set(v);
+        }
+        s.block(BlockType::Empty).loop_(BlockType::Empty);
+        s.local_get(i)
+            .i32_const(16)
+            .i32_add()
+            .local_get(len)
+            .i32_gt_u()
+            .br_if(1);
+        // The 16 bytes, twice: against x and y, then against the bounds.
+        for (n, v) in [vx, vy, vlo, vhi].into_iter().enumerate() {
+            s.local_get(bytes)
+                .local_get(i)
+                .i32_add()
+                .v128_load(mem(ARR_SLOTS, 0))
+                .local_get(v);
+            match n {
+                0 | 1 => s.i8x16_eq(),
+                2 => s.i8x16_lt_u(),
+                _ => s.i8x16_gt_u(),
+            };
+            if n > 0 {
+                s.v128_or();
+            }
+        }
+        s.i8x16_bitmask().local_tee(bits);
+        s.if_(BlockType::Empty);
+        s.local_get(i)
+            .local_get(bits)
+            .i32_ctz()
+            .i32_add()
+            .i64_extend_i32_u()
+            .return_();
+        s.end();
+        s.local_get(i).i32_const(16).i32_add().local_set(i);
+        s.br(0).end().end();
+    }
+    s.end();
+    // The bytes that are left, one at a time.
+    s.block(BlockType::Empty).loop_(BlockType::Empty);
+    s.local_get(i).local_get(len).i32_ge_u().br_if(1);
+    s.local_get(bytes)
+        .local_get(i)
+        .i32_add()
+        .i32_load8_u(mem(ARR_SLOTS, 0))
+        .local_set(c);
+    for v in [x, y] {
+        s.local_get(c)
+            .i64_extend_i32_u()
+            .local_get(v)
+            .i64_eq()
+            .br_if(1);
+    }
+    s.local_get(c)
+        .i64_extend_i32_u()
+        .local_get(lo)
+        .i64_lt_s()
+        .br_if(1);
+    s.local_get(c)
+        .i64_extend_i32_u()
+        .local_get(hi)
+        .i64_ge_s()
+        .br_if(1);
+    s.local_get(i).i32_const(1).i32_add().local_set(i);
+    s.br(0).end().end();
+    s.local_get(i).i64_extend_i32_u();
+    s.end();
+    f
+}
+
 /// `ayu.array_alloc(capacity: i64, shift: i32) -> array`: an empty array
 /// with `1 << shift` bytes a slot. A negative
 /// capacity is 0; one beyond [`ARR_MAX`] traps.
@@ -4728,6 +4900,18 @@ impl Ctx<'_> {
                 s.local_get(ts);
                 self.drop_value(s, args[0].ty);
                 s.local_get(tb);
+            }
+            ArrayOp::Scan => {
+                let tb = self.local(tmps[0]);
+                self.expr(s, &args[0]);
+                s.local_set(tb);
+                s.local_get(tb);
+                for a in &args[1..] {
+                    self.expr(s, a);
+                }
+                s.call(rc.array_own_index() + 1);
+                s.local_get(tb);
+                self.drop_value(s, args[0].ty);
             }
             // The bytes, copied into a new string as they are.
             ArrayOp::RawString => {
@@ -10579,7 +10763,7 @@ impl RcPlan {
         2 + self.order.len() as u32
             + self.tasks as u32
             + self.closures as u32
-            + 2 * self.arrays as u32
+            + 3 * self.arrays as u32
     }
 
     /// Index of `ayu.array_alloc(capacity: i64, shift: i32) -> array`.

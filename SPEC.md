@@ -399,6 +399,14 @@ place in the same way, and the elements are `Int`s from 0 to 255.
 - Text: `b.decode_utf8() -> Option[String]` is `None` unless the bytes are UTF-8 (no
   byte that cannot start a character, no character cut short or encoded longer than it
   needs, no surrogate, nothing beyond U+10FFFF), so a `String` stays valid UTF-8.
+  A run of ASCII is passed 16 bytes at a time: `raw_scan(from, x, y, lo, hi)`, which
+  only the prelude can call, gives the index of the first
+  byte at or after `from` that is `x` or `y`, or below `lo`, or `hi` or above (the
+  length where there is none), and the module compares 16 bytes with each in one
+  instruction of Wasm's 128-bit vectors, which Wasmtime and the browsers have; the
+  last bytes, fewer than 16, go one at a time. It never reads past the end, and gives
+  what a loop over single bytes gives (`tests/bytes_scan.rs`). A megabyte of ASCII is
+  checked in 0.07 ms where the loop in Ayu took 1.3 ms.
 - Layout: `[0] len | [4] capacity | [8..] bytes`, after the object header of §9.
 
 **`Char` implemented:** a Unicode scalar value (an `i32`). Literals `'a'`, `'鮎'`,
@@ -1573,6 +1581,31 @@ fn tour(n: Int, shape: Shape, xs: List[Int]) -> Float with Stdio {
     made from a function declared with labelled parameters (§6). One generic over
     capabilities is instantiated where it is used, from the function type expected there,
     as the lambda `fn(x) { name(x) }` would be: `under(add_one, double)` above.
+  - So can a constructor with fields: `Typed` is `fn(String) -> Msg`, as `fn(s) {
+    Typed(s) }` would be, its parameters the fields in order (by position, even where
+    the fields are named). A generic one takes its types from the function type expected
+    there, or from its uses; with neither, the compiler asks for an annotation. A
+    constructor without fields is still a value.
+
+    ```ayu run
+    enum Msg derives Show {
+      Typed(String)
+      Moved(x: Int, y: Int)
+    }
+
+    pub fn main() with Stdio {
+      print("${["a", "b"].map(Typed)}")
+      let move: fn(Int, Int) -> Msg = Moved
+      print("${move(1, 2)}")
+      print("${Some(3).map(Some)}")
+    }
+    ```
+
+    ```output
+    [Typed(a), Typed(b)]
+    Moved(1, 2)
+    Some(Some(3))
+    ```
   - **Implemented so far:** all of the above, including closures returned from functions,
     nested closures, and closures passed to spawned tasks. Parameter types come from
     annotations or from the function type a closure is passed as (`xs.map(fn(x) { ... })`),
@@ -2188,6 +2221,14 @@ fn clamp(x: Int, lo: Int, hi: Int) -> Int
   Each query has a 5-second timeout, and each run of Z3 is given at most 60 seconds and
   2 GB of memory (`-T:`, `-memory:`), so verifications run side by side cannot exhaust
   the machine; past a limit the goal is not checked.
+  - **What is checked.** Every function of the program's own packages, and of the
+    packages it imports (the standard ones, dependencies) those that its own can reach:
+    through calls, spawns, closures and contracts. A goal in a function the program never
+    reaches cannot fail in it, and std/http has far more functions than one server uses.
+    The report ends with how many functions of each package were left out ("not reached:
+    85 function(s) of std/http"; in `--json`, `"unreached": {"std/http": 85}`). A
+    package's own tests (`cargo test --test std_verifies`, `tests/verify/`) check all of
+    it.
   - Goals:
     - every `ensures` clause
     - every `assert` / `assert_eq` outside tests
@@ -3821,8 +3862,7 @@ pub fn main() -> html.App[Int, Msg] with Dom = html.app(0, update, view)
   typed in it. A child without a key is matched by its place, as before.
 - Not yet: more events and
   their data (keys, checkboxes), the command that calls the page's server (§10.6) and
-  subscriptions, a
-  constructor used as a function (`on_input(Typed)`), and threads, which need
+  subscriptions, and threads, which need
   `SharedArrayBuffer` and cross-origin isolation. Tracing to the browser's performance
   timeline is also not done yet.
 
@@ -4097,8 +4137,7 @@ What it is built from, after stage 1:
 1. **Commands in `std/html`** *(done, §10.4)*: `html.program`, whose `update` returns
    `(S, Array[Cmd[M]])`, with timers and `to_js`. The call to the server is to be
    performed through `ayu:fetch`, which `ayu.js` implements with `fetch`.
-2. **A constructor used as a function** (also in §10.4's list), for `Added` above. Until
-   then: `fn(r) { Added(r) }`.
+2. **A constructor used as a function** *(done, §5)*: `Added` for `fn(r) { Added(r) }`.
 3. **A public type with private insides** (done: `opaque` and `private`, §13.1), so
    that only `std/http` makes an `Endpoint` and only `std/html` and `std/http` a `Cmd`; `std/json` can use the same
    (§13.6, the plan for speed).

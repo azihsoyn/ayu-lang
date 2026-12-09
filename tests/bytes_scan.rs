@@ -1,0 +1,281 @@
+//! `Bytes.raw_scan`, the prelude's way past a run of plain bytes, looks at 16
+//! bytes at a time (SPEC §9): it finds what a loop over single bytes finds,
+//! for every start, every length around 16 and its multiples, and every
+//! bound, a byte can tell apart or not. And `decode_utf8`, which uses it,
+//! accepts what Rust's `str::from_utf8` accepts.
+
+/// The module of `src`, whose `scan` may call what only the prelude may.
+fn compile(src: &str) -> Vec<u8> {
+    let typed = ayu::check_with_prelude_fns(src, ayu::Mode::Build, &["scan"])
+        .unwrap_or_else(|e| panic!("compile error: {e}"));
+    ayu::generate_with(&typed, ayu::codegen::Options::default())
+}
+
+fn call(wasm: &[u8], name: &str, args: &[i64]) -> i64 {
+    ayu::runtime::run(wasm, name, args, false)
+        .unwrap_or_else(|e| panic!("{e:#}"))
+        .0
+        .expect("a result")
+}
+
+/// The generator both sides use.
+fn next(state: &mut i64) -> i64 {
+    *state = (*state * 1103515245 + 12345) % 2147483648;
+    *state / 65536
+}
+
+const SCAN: &str = r#"
+fn scan(b: Bytes, from: Int, x: Int, y: Int, lo: Int, hi: Int) -> Int = b.raw_scan(from, x, y, lo, hi)
+
+// What `scan` is to give, a byte at a time.
+fn slow(b: Bytes, from: Int, x: Int, y: Int, lo: Int, hi: Int) -> Int {
+  var i = if from < 0 { 0 } else { from }
+  while i < b.len() {
+    let c = b.at(i)
+    if c == x || c == y || c < lo || c >= hi {
+      return i
+    }
+    i = i + 1
+  }
+  b.len()
+}
+
+fn draw(state: Int) -> Int = (state * 1103515245 + 12345) % 2147483648
+
+// `rounds` arrays of bytes from a small alphabet, each scanned from every
+// start with bounds the generator picks: how many scans differ from the
+// loop (in the high part), and a sum of what they found.
+pub fn compare(seed: Int, rounds: Int) -> Int {
+  var state = seed
+  var differ = 0
+  var sum = 0
+  var round = 0
+  while round < rounds {
+    state = draw(state)
+    let len = (state / 65536) % 70
+    state = draw(state)
+    // Few different bytes, so that some are found late and some never.
+    let spread = 1 + (state / 65536) % 6
+    state = draw(state)
+    let base = (state / 65536) % 250
+    var b = Bytes.new()
+    var k = 0
+    while k < len {
+      state = draw(state)
+      b = b.push((base + (state / 65536) % spread) % 256)
+      k = k + 1
+    }
+    state = draw(state)
+    let x = (state / 65536) % 262 - 3
+    state = draw(state)
+    let y = (state / 65536) % 262 - 3
+    state = draw(state)
+    let lo = (state / 65536) % 264 - 4
+    state = draw(state)
+    let hi = (state / 65536) % 300 - 4
+    var from = -2
+    while from <= len + 2 {
+      let got = scan(b, from, x, y, lo, hi)
+      if got != slow(b, from, x, y, lo, hi) {
+        differ = differ + 1
+      }
+      sum = (sum + got * (from + 3)) % 1000003
+      from = from + 1
+    }
+    round = round + 1
+  }
+  differ * 10000000 + sum
+}
+
+// One byte to find, at every place of arrays of every length to 80, from
+// every start: the place is found, and nothing before it.
+pub fn places() -> Int {
+  var wrong = 0
+  var len = 0
+  while len <= 80 {
+    var at = 0
+    while at < len {
+      var b = Bytes.new()
+      var k = 0
+      while k < len {
+        b = b.push(if k == at { 200 } else { 65 })
+        k = k + 1
+      }
+      var from = 0
+      while from <= len {
+        let want = if from <= at { at } else { len }
+        // As `x`, as `y`, and by the upper bound.
+        if scan(b, from, 200, -1, 0, 256) != want { wrong = wrong + 1 }
+        if scan(b, from, 300, 200, 0, 256) != want { wrong = wrong + 1 }
+        if scan(b, from, 256, 256, 0, 128) != want { wrong = wrong + 1 }
+        // A byte below the lower bound.
+        if scan(b.set(at, 7), from, -1, -1, 32, 256) != want { wrong = wrong + 1 }
+        from = from + 1
+      }
+      at = at + 1
+    }
+    len = len + 1
+  }
+  wrong
+}
+"#;
+
+fn compare_model(seed: i64, rounds: i64) -> i64 {
+    let mut state = seed;
+    let mut sum = 0;
+    for _ in 0..rounds {
+        let len = next(&mut state) % 70;
+        let spread = 1 + next(&mut state) % 6;
+        let base = next(&mut state) % 250;
+        let b: Vec<i64> = (0..len)
+            .map(|_| (base + next(&mut state) % spread) % 256)
+            .collect();
+        let x = next(&mut state) % 262 - 3;
+        let y = next(&mut state) % 262 - 3;
+        let lo = next(&mut state) % 264 - 4;
+        let hi = next(&mut state) % 300 - 4;
+        for from in -2..=len + 2 {
+            let got = (from.max(0)..len)
+                .find(|i| {
+                    let c = b[*i as usize];
+                    c == x || c == y || c < lo || c >= hi
+                })
+                .unwrap_or(len);
+            sum = (sum + got * (from + 3)) % 1000003;
+        }
+    }
+    sum
+}
+
+#[test]
+fn sixteen_at_a_time_finds_what_one_at_a_time_finds() {
+    let wasm = compile(SCAN);
+    for seed in [1, 77, 4242, 99991] {
+        // No scan differs from the loop in Ayu, and the sum is Rust's.
+        assert_eq!(
+            call(&wasm, "compare", &[seed, 600]),
+            compare_model(seed, 600),
+            "seed {seed}"
+        );
+    }
+    assert_eq!(call(&wasm, "places", &[]), 0);
+}
+
+const UTF8: &str = r#"
+fn draw(state: Int) -> Int = (state * 1103515245 + 12345) % 2147483648
+
+// Texts put together from pieces: ASCII, characters of 2, 3 and 4 bytes,
+// and pieces that are not UTF-8, so that each kind falls at every place
+// around a multiple of 16. The sum says which were accepted, and how long.
+pub fn decode(seed: Int, rounds: Int) -> Int {
+  var state = seed
+  var sum = 0
+  var round = 0
+  while round < rounds {
+    state = draw(state)
+    let pieces = (state / 65536) % 40
+    var b = Bytes.new()
+    var k = 0
+    while k < pieces {
+      state = draw(state)
+      let kind = (state / 65536) % 24
+      state = draw(state)
+      let r = state / 65536
+      if kind < 14 {
+        b = b.push(32 + r % 95)
+      } else if kind < 17 {
+        b = b.push(194 + r % 30).push(128 + (r / 64) % 64)
+      } else if kind < 19 {
+        b = b.push(225 + r % 12).push(128 + (r / 16) % 64).push(128 + (r / 1024) % 64)
+      } else if kind < 21 {
+        b = b.push(241 + r % 3).push(128 + (r / 4) % 64).push(128 + (r / 256) % 64).push(128 + (r / 4096) % 8)
+      } else if kind == 21 {
+        // A byte that continues nothing, or starts nothing.
+        b = b.push(128 + r % 128)
+      } else if kind == 22 {
+        // A character cut short.
+        b = b.push(226).push(130)
+      } else if r % 9 == 0 {
+        // Longer than it needs to be, and a surrogate.
+        b = b.push(192 + r % 2).push(128 + (r / 2) % 64).push(237).push(160 + (r / 128) % 32).push(128)
+      }
+      k = k + 1
+    }
+    let n = match b.decode_utf8() {
+      Some(s) => s.len() + 1
+      None => 0
+    }
+    sum = (sum * 31 + n) % 1000000007
+    round = round + 1
+  }
+  sum
+}
+"#;
+
+fn decode_model(seed: i64, rounds: i64) -> i64 {
+    let mut state = seed;
+    let mut sum = 0i64;
+    for _ in 0..rounds {
+        let pieces = next(&mut state) % 40;
+        let mut b: Vec<u8> = Vec::new();
+        let mut push = |x: i64| b.push(u8::try_from(x).expect("a byte"));
+        for _ in 0..pieces {
+            let kind = next(&mut state) % 24;
+            let r = next(&mut state);
+            if kind < 14 {
+                push(32 + r % 95);
+            } else if kind < 17 {
+                push(194 + r % 30);
+                push(128 + (r / 64) % 64);
+            } else if kind < 19 {
+                push(225 + r % 12);
+                push(128 + (r / 16) % 64);
+                push(128 + (r / 1024) % 64);
+            } else if kind < 21 {
+                push(241 + r % 3);
+                push(128 + (r / 4) % 64);
+                push(128 + (r / 256) % 64);
+                push(128 + (r / 4096) % 8);
+            } else if kind == 21 {
+                push(128 + r % 128);
+            } else if kind == 22 {
+                push(226);
+                push(130);
+            } else if r % 9 == 0 {
+                push(192 + r % 2);
+                push(128 + (r / 2) % 64);
+                push(237);
+                push(160 + (r / 128) % 32);
+                push(128);
+            }
+        }
+        let n = match std::str::from_utf8(&b) {
+            Ok(s) => s.len() as i64 + 1,
+            Err(_) => 0,
+        };
+        sum = (sum * 31 + n) % 1_000_000_007;
+    }
+    sum
+}
+
+#[test]
+fn decode_utf8_accepts_what_rust_accepts() {
+    let wasm = compile(UTF8);
+    for seed in [3, 1234, 777777] {
+        assert_eq!(
+            call(&wasm, "decode", &[seed, 3000]),
+            decode_model(seed, 3000),
+            "seed {seed}"
+        );
+    }
+    // Some of both kinds were made: a model that accepts everything, or
+    // nothing, gives another sum.
+    let (mut state, mut ok, mut all) = (3i64, 0, 0);
+    for _ in 0..300 {
+        let before = decode_model(state, 1);
+        ok += i64::from(before != 0);
+        all += 1;
+        next(&mut state);
+    }
+    assert!(ok > 30 && ok < all - 30, "{ok} of {all} texts are UTF-8");
+}

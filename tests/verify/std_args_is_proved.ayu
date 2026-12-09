@@ -1,0 +1,6 @@
+// A program that imports std/args checks std/args's contracts too: none may
+// fail, or every program that reads its arguments would fail `ayu check
+// --verify` for a reason its author cannot fix.
+import "std/args"
+
+pub fn main() {}

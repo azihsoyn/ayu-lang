@@ -223,10 +223,7 @@ pub fn parse_bytes(b: Bytes) -> Result[Value, Error] {
 
 // An error in the text at byte `at`, with its line and column.
 fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error]
-  ensures match result {
-    Ok(_) => false,
-    Err(_) => true,
-  }
+  ensures result.is_err()
 {
   var line = 1
   var col = 1
@@ -251,7 +248,10 @@ fn syntax[T](b: Bytes, at: Int, what: String) -> Result[T, Error]
 fn byte(b: Bytes, i: Int) -> Int
   ensures -1 <= result && result <= 255
   ensures (0 <= i && i < b.len()) == (result >= 0)
-  = if 0 <= i && i < b.len() { b.at(i) } else { -1 }
+  = match b.get(i) {
+    Some(c) => c
+    None => -1
+  }
 
 fn skip(b: Bytes, from: Int) -> Int {
   var i = from

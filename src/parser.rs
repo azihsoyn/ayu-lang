@@ -2811,10 +2811,14 @@ impl Parser<'_> {
                     format!("{html}.On"),
                     vec![mk(ExprKind::Str(ev)), value],
                 ))),
-                None => mk(ExprKind::Call(
-                    format!("{html}.attr_of"),
-                    vec![mk(ExprKind::Str(name)), value],
-                )),
+                // At the value: a type error is about it.
+                None => Expr {
+                    span: value.span,
+                    kind: ExprKind::Call(
+                        format!("{html}.attr_of"),
+                        vec![mk(ExprKind::Str(name)), value],
+                    ),
+                },
             });
         }
         if event.is_some() {
@@ -2854,7 +2858,10 @@ impl Parser<'_> {
                     self.no_struct = saved;
                     let value = value?;
                     self.expect(Tok::HoleClose, "'}'")?;
-                    mk(ExprKind::Call(format!("{html}.nodes"), vec![value]))
+                    Expr {
+                        span: value.span,
+                        kind: ExprKind::Call(format!("{html}.nodes"), vec![value]),
+                    }
                 }
                 Tok::MarkupIf => {
                     self.bump();
@@ -3073,6 +3080,18 @@ fn describe(tok: &Tok) -> String {
         Tok::Lower(s) | Tok::Upper(s) => format!("'{s}'"),
         Tok::Semi => "end of line (or ';')".to_string(),
         Tok::Eof => "end of file".to_string(),
+        Tok::MarkupOpen(n) => format!("<{n}"),
+        Tok::AttrName(n) => format!("the attribute {n}"),
+        Tok::MarkupClose(n) => format!("</{n}>"),
+        Tok::Text(t) => format!("text {t:?}"),
+        Tok::TagEnd => "'>'".to_string(),
+        Tok::SelfClose => "'/>'".to_string(),
+        Tok::HoleOpen => "'${'".to_string(),
+        Tok::HoleClose | Tok::BodyClose => "'}'".to_string(),
+        Tok::BodyOpen => "'{'".to_string(),
+        Tok::MarkupIf => "$if".to_string(),
+        Tok::MarkupFor => "$for".to_string(),
+        Tok::MarkupMatch => "$match".to_string(),
         other => format!("{other:?}"),
     }
 }

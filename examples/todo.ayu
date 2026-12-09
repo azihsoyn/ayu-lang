@@ -38,26 +38,24 @@ fn toggle(items: Array[Item], i: Int) -> Array[Item] = match items.get(i) {
   None => items
 }
 
+// The page, in markup (SPEC §10.4): HTML's shape, with `${...}` for values
+// and `$for` for the rows.
 fn view(m: Model) -> html.Html[Msg] {
   let left = m.items.filter(fn(it: Item) -> Bool { !it.done }).len()
-  html.div([html.class("todo")], [
-    html.h1([], [html.text("To do")]),
-    html.input([html.value(m.draft), html.placeholder("What needs doing?"), html.on_input(fn(s: String) -> Msg { Typed(s) })]),
-    html.button([html.on_click(Add)], [html.text("add")]),
-    html.ul([], rows(m.items)),
-    html.p([], [
-      html.text("${left} left "),
-      html.button([html.on_click(ClearDone)], [html.text("clear done")]),
-    ]),
-  ])
+  <div class="todo">
+    <h1>To do</h1>
+    <input value=${m.draft} placeholder="What needs doing?" oninput=${fn(s: String) -> Msg { Typed(s) }} />
+    <button onclick=${Add}>add</button>
+    <ul>
+      $for (i, it) in m.items.enumerate() {
+        <li onclick=${Toggle(i)} class=${if it.done { "done" } else { "" }}>${row_text(it)}</li>
+      }
+    </ul>
+    <p>${"${left} left "}<button onclick=${ClearDone}>clear done</button></p>
+  </div>
 }
 
-fn rows(items: Array[Item]) -> Array[html.Html[Msg]] = items.enumerate().map(fn(at: (Int, Item)) -> html.Html[Msg] { row(at.1, at.0) })
-
-fn row(it: Item, i: Int) -> html.Html[Msg] {
-  let mark = if it.done { "[x] " } else { "[ ] " }
-  html.li([html.on_click(Toggle(i)), html.class(if it.done { "done" } else { "" })], [html.text(mark + it.text)])
-}
+fn row_text(it: Item) -> String = if it.done { "[x] " + it.text } else { "[ ] " + it.text }
 
 pub fn main() -> html.App[Model, Msg] with Dom = html.app(init(), update, view)
 

@@ -205,7 +205,81 @@ fn mistakes_are_errors() {
 }
 
 #[test]
-fn fmt_leaves_markup_alone() {
-    let src = "import \"std/html\"\n\nfn f() -> html.Html[()] =   <p>a</p>\n";
-    assert_eq!(ayu::fmt::format(src).unwrap(), src);
+fn fmt_lays_out_around_markup() {
+    // The code around markup is laid out; an element is kept as written,
+    // its lines moved with the line it starts on, except where spaces are
+    // content (`<pre>`).
+    let src = "import \"std/html\"
+
+fn f(xs:Array[String]) -> html.Html[()] =
+      <ul>
+        $for x in xs key x {
+          <li>${x}</li>
+        }
+      </ul>
+
+fn g() -> html.Html[()] {
+let a=[<p>a</p>,<p>b</p>]
+<pre>  one
+    two</pre>
+}
+";
+    let want = "import \"std/html\"
+
+fn f(xs: Array[String]) -> html.Html[()] =
+  <ul>
+    $for x in xs key x {
+      <li>${x}</li>
+    }
+  </ul>
+
+fn g() -> html.Html[()] {
+  let a = [<p>a</p>, <p>b</p>]
+  <pre>  one
+    two</pre>
+}
+";
+    assert_eq!(ayu::fmt::format(src).unwrap(), want);
+    assert_eq!(ayu::fmt::format(want).unwrap(), want);
+}
+
+#[test]
+fn type_errors_point_at_the_markup() {
+    // An error in a `${...}` is at the value, in the markup's words, not
+    // those of the calls of std/html the markup is read into. (The line is
+    // `fn f(s: S) -> html.Html[()] = ` and the markup: it starts at column 31.)
+    let cases = [
+        (
+            "content",
+            "<p>${s}</p>",
+            "4:36: markup cannot show a value of type S: `${...}` in content is a String, an Int, an Html or an Array of Html",
+        ),
+        (
+            "attribute",
+            "<p class=${1.5}>x</p>",
+            "4:42: an attribute cannot be a value of type Float",
+        ),
+        (
+            "field",
+            "<p>${s.b}</p>",
+            "4:37: struct 'S' has no field 'b'",
+        ),
+        (
+            "if",
+            "<div>$if 3 { <i>a</i> }</div>",
+            "4:40: type mismatch: expected Bool, found Int",
+        ),
+        (
+            "for",
+            "<div>$for x in 5 { <i>a</i> }</div>",
+            "4:46: type mismatch: expected Array[_], found Int",
+        ),
+    ];
+    for (name, markup, want) in cases {
+        let src = format!(
+            "import \"std/html\"\n\nstruct S {{ a: Int }}\nfn f(s: S) -> html.Html[()] = {markup}\n\npub fn main() {{}}\n"
+        );
+        let err = error(name, &src);
+        assert!(err.contains(want), "{name}: {err}");
+    }
 }

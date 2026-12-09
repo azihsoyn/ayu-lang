@@ -3413,12 +3413,17 @@ pub fn main() with Stdio {
 - **What it is.** The parser reads markup into calls of `std/html`: `<p class="x">${v}</p>`
   is `html.element("p", [Some(html.Prop("class", "x"))], [html.nodes(v)])`, so the file
   must `import "std/html"`, and the type checker and the code generator see ordinary
-  calls. `html.render(h)` writes a page as HTML text, with `<!DOCTYPE html>` before an
-  `<html>`.
-- Not yet: `ayu fmt` leaves a file with markup as it is; the selfhost lexer and parser
-  do not read it; `$for`'s `key` is read but not used; markup with no events must be
-  given its type (`Html[()]`), as nothing decides `M`. Static parts are not kept apart
-  from holes (each `view` builds the whole tree).
+  calls. An error is still about the markup: a value a `${...}` cannot hold is reported
+  at the value (`markup cannot show a value of type S: ...`), not as a call of
+  `html.nodes`. `html.render(h)` writes a page as HTML text, with `<!DOCTYPE html>`
+  before an `<html>`. `examples/todo.ayu` draws its page in markup.
+- **`ayu fmt`** lays out the code around markup and keeps an element as written, its
+  lines moved with the line it starts on (not where spaces are content, in `<pre>` and
+  `<textarea>`).
+- Not yet: laying out markup itself; `$for`'s `key` is read but not used; markup with no
+  events must be given its type (`Html[()]`), as nothing decides `M`; a message of the
+  wrong type in `onclick=${...}` is reported at the element, as `Html[...]` of another
+  type. Static parts are not kept apart from holes (each `view` builds the whole tree).
 
 ### 10.5 Component model *(later)*
 

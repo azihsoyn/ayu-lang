@@ -31,6 +31,18 @@ pub enum Tok {
   Keyword(String)
   // `(`, `->`, `..=`, ...; also `;`, written or put in at the end of a line
   Punct(String)
+  // Markup (SPEC §10.4, a prototype): `<p` starts an element, `class` is an
+  // attribute's name, `</p>` closes it, and text is its content, with the
+  // character references decoded. The rest are marks, named as
+  // `tests/selfhost.rs` prints them: `tag_end` (`>`), `self_close` (`/>`),
+  // `hole_open` and `hole_close` (`${` and its `}`), `markup if`,
+  // `markup for` and `markup match`, and `body_open` and `body_close` (the
+  // braces of a control's body).
+  TagOpen(String)
+  AttrName(String)
+  TagClose(String)
+  Content(String)
+  Mark(String)
   Eof
 }
 
@@ -93,6 +105,8 @@ fn ends_statement(t: Tok) -> Bool = match t {
   TextEnd(_) => true,
   Keyword(k) => k == "true" || k == "false" || k == "_" || k == "return" || k == "break" || k == "continue",
   Punct(p) => p == "?" || p == ")" || p == "]" || p == "}",
+  TagClose(_) => true,
+  Mark(m) => m == "self_close" || m == "body_close",
   _ => false,
 }
 
@@ -466,14 +480,21 @@ pub fn show(t: Tok) -> String = match t {
   TextEnd(s) => "str_end ${escape(s)}",
   Keyword(k) => "kw ${k}",
   Punct(p) => "punct ${p}",
+  TagOpen(n) => "tag_open ${n}",
+  AttrName(n) => "attr ${n}",
+  TagClose(n) => "tag_close ${n}",
+  Content(s) => "text ${escape(s)}",
+  Mark(m) => m,
   Eof => "eof",
 }
 
 pub fn lex(src: String) -> Result[Array[Token], LexError] {
   let b = src.to_bytes()
   var out: Array[Token] = Array.new()
-  // The open brackets: `(`, `[` or `{`, and `$` for `${`.
+  // The open brackets: `(`, `[` or `{`, and `$` for `${`; in markup, the
+  // marks below (`tag_mark()`, ...), with the open elements' names in `tags`.
   var brackets: Array[Int] = Array.new()
+  var tags: Array[String] = Array.new()
   var last = Eof
   var i = 0
   var line = 1
@@ -484,8 +505,24 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
       Some(t) => t,
       None => 0,
     }
-    if c == 10 {
-      let significant = top != code('(') && top != code('[') && top != code('$')
+    let in_markup = top == tag_mark() || top == content_mark() || top == if_body() || top == body_mark()
+    if in_markup {
+      let m = Mk { out: out, brackets: brackets, tags: tags, i: i, line: line, col: col }
+      let next = if top == tag_mark() {
+        markup_tag(src, b, m)?
+      } else {
+        markup_content(src, b, m)?
+      }
+      out = next.out
+      brackets = next.brackets
+      tags = next.tags
+      i = next.i
+      line = next.line
+      col = next.col
+      last = last_tok(out)
+    } else if c == 10 {
+      let heads = top == hole_mark() || top == if_head() || top == for_head() || top == match_head()
+      let significant = top != code('(') && top != code('[') && top != code('$') && !heads
       if significant && ends_statement(last) && !continues(b, i + 1) {
         out = out.push(Token { tok: Punct(";"), line: line, col: col, start: i, end: i })
         last = Punct(";")
@@ -599,19 +636,47 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
         tok = Hole(src.substring(start + 1, i))
         out = out.push(Token { tok: tok, line: line, col: col, start: start, end: i })
         col = col + (i - start)
+      } else if c == code('<') && is_alpha(at(b, i + 1)) && opens_markup(last) {
+        // `<` and a letter where an expression starts: an element.
+        let m = Mk { out: out, brackets: brackets, tags: tags, i: i, line: line, col: col }
+        let next = open_element(src, b, m)?
+        out = next.out
+        brackets = next.brackets
+        tags = next.tags
+        i = next.i
+        line = next.line
+        col = next.col
+        tok = last_tok(out)
       } else {
         let p = punct(b, i)
         if p == "" {
           let ch = src.substring(i, i + utf8_len(c))
           return fail(line, col, "unexpected character '${ch}'")
         }
-        if p == "(" || p == "[" || p == "{" {
+        tok = Punct(p)
+        // The braces markup gives a meaning of its own.
+        if p == "}" && top == hole_mark() {
+          brackets = brackets.pop()
+          tok = Mark("hole_close")
+        } else if p == "}" && top == arms_mark() {
+          brackets = brackets.pop()
+        } else if p == "{" && top == if_head() {
+          brackets = brackets.pop().push(if_body())
+          tok = Mark("body_open")
+        } else if p == "{" && top == for_head() {
+          brackets = brackets.pop().push(body_mark())
+          tok = Mark("body_open")
+        } else if p == "{" && top == match_head() {
+          brackets = brackets.pop().push(arms_mark())
+        } else if p == "{" && top == arms_mark() && is_punct(last, "=>") {
+          brackets = brackets.push(body_mark())
+          tok = Mark("body_open")
+        } else if p == "(" || p == "[" || p == "{" {
           brackets = brackets.push(c)
         } else if p == ")" || p == "]" || p == "}" {
           brackets = brackets.pop()
         }
         let n = p.len()
-        tok = Punct(p)
         out = out.push(Token { tok: tok, line: line, col: col, start: i, end: i + n })
         i = i + n
         col = col + n
@@ -623,6 +688,497 @@ pub fn lex(src: String) -> Result[Array[Token], LexError] {
     out = out.push(Token { tok: Punct(";"), line: line, col: col, start: b.len(), end: b.len() })
   }
   Ok(out.push(Token { tok: Eof, line: line, col: col, start: b.len(), end: b.len() }))
+}
+
+// ------------------------------------------------------------ markup
+
+// Markup (SPEC §10.4, a prototype), read as `src/lexer.rs` reads it. The
+// stack of open brackets holds these marks for it: inside a tag or content
+// the lexer reads markup, in the others Ayu code.
+
+// In an opening tag, among its attributes.
+fn tag_mark() -> Int = code('<')
+
+// In an element's content.
+fn content_mark() -> Int = code('c')
+
+// In a `${ ... }` of markup.
+fn hole_mark() -> Int = code('h')
+
+// In the head of `$if` or `else if`, up to its body's `{`.
+fn if_head() -> Int = code('i')
+
+// In the head of `$for`.
+fn for_head() -> Int = code('f')
+
+// In the head of `$match`, up to the `{` of its arms.
+fn match_head() -> Int = code('m')
+
+// Among the arms of a `$match`.
+fn arms_mark() -> Int = code('a')
+
+// In the body of an `$if` or an `else`, which an `else` may follow.
+fn if_body() -> Int = code('b')
+
+// In the body of a `$for` or of a `$match` arm.
+fn body_mark() -> Int = code('B')
+
+// Elements that have no content and no closing tag.
+fn void_element(tag: String) -> Bool =
+  ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"].contains(tag)
+
+// The lexer's state, for the markup functions.
+struct Mk {
+  out: Array[Token]
+  brackets: Array[Int]
+  tags: Array[String]
+  i: Int
+  line: Int
+  col: Int
+}
+
+fn last_tok(out: Array[Token]) -> Tok = match out.last() {
+  Some(t) => t.tok,
+  None => Eof,
+}
+
+fn is_punct(t: Tok, p: String) -> Bool = match t {
+  Punct(q) => q == p,
+  _ => false,
+}
+
+// After `last`, a `<` and a letter start an element: where an expression
+// starts, as after `=`, `(`, an operator or `return`, not after a value.
+fn opens_markup(last: Tok) -> Bool = match last {
+  Keyword(k) if k == "return" => true,
+  t => !ends_statement(t),
+}
+
+fn is_alpha(c: Int) -> Bool = is_lower(c) || is_upper(c)
+
+fn is_alnum(c: Int) -> Bool = is_alpha(c) || is_digit(c)
+
+// `m` moved `n` bytes on, counting lines and columns.
+fn advance(b: Bytes, m: Mk, n: Int) -> Mk {
+  var line = m.line
+  var col = m.col
+  var k = m.i
+  while k < m.i + n {
+    let c = b.at(k)
+    if c == 10 {
+      line = line + 1
+      col = 1
+    } else if c < 128 || c >= 192 {
+      col = col + 1
+    }
+    k = k + 1
+  }
+  Mk { out: m.out, brackets: m.brackets, tags: m.tags, i: m.i + n, line: line, col: col }
+}
+
+// `m` with the token `tok`, from `start` (at `line`:`col`) to where `m` is.
+fn emit(m: Mk, tok: Tok, line: Int, col: Int, start: Int) -> Mk {
+  let t = Token { tok: tok, line: line, col: col, start: start, end: m.i }
+  Mk { out: m.out.push(t), brackets: m.brackets, tags: m.tags, i: m.i, line: m.line, col: m.col }
+}
+
+fn marked(m: Mk, brackets: Array[Int], tags: Array[String]) -> Mk =
+  Mk { out: m.out, brackets: brackets, tags: tags, i: m.i, line: m.line, col: m.col }
+
+fn top_mark(m: Mk) -> Int = match m.brackets.last() {
+  Some(t) => t,
+  None => 0,
+}
+
+fn last_tag(m: Mk) -> String = match m.tags.last() {
+  Some(t) => t,
+  None => "",
+}
+
+// `m` past the whitespace at it.
+fn skip_space(b: Bytes, m: Mk) -> Mk {
+  var k = m.i
+  while is_space(at(b, k)) {
+    k = k + 1
+  }
+  advance(b, m, k - m.i)
+}
+
+// Whether the bytes of `s` are at `i`.
+fn starts(b: Bytes, i: Int, s: String) -> Bool {
+  let w = s.to_bytes()
+  var k = 0
+  while k < w.len() {
+    if at(b, i + k) != w.at(k) {
+      return false
+    }
+    k = k + 1
+  }
+  true
+}
+
+// Whether the keyword `word` is at `i`, not followed by a name's character.
+fn keyword_at(b: Bytes, i: Int, word: String) -> Bool {
+  let after = at(b, i + word.len())
+  starts(b, i, word) && !(is_alnum(after) || after == code('_'))
+}
+
+// Where `s` is first found from `i` on, or -1.
+fn find(b: Bytes, i: Int, s: String) -> Int {
+  var k = i
+  while k < b.len() {
+    if starts(b, k, s) {
+      return k
+    }
+    k = k + 1
+  }
+  -1
+}
+
+// The length of the markup name (a tag or an attribute) at `i`, 0 if none
+// starts there.
+fn name_len(b: Bytes, i: Int) -> Int {
+  if !is_alpha(at(b, i)) {
+    return 0
+  }
+  var k = i
+  while is_alnum(at(b, k)) || at(b, k) == code('-') {
+    k = k + 1
+  }
+  k - i
+}
+
+fn has_upper(s: String) -> Bool {
+  let b = s.to_bytes()
+  var k = 0
+  while k < b.len() {
+    if is_upper(b.at(k)) {
+      return true
+    }
+    k = k + 1
+  }
+  false
+}
+
+fn lowercase(s: String) -> String {
+  let b = s.to_bytes()
+  var out = Bytes.new()
+  var k = 0
+  while k < b.len() {
+    let c = b.at(k)
+    out = out.push(if is_upper(c) { c + 32 } else { c })
+    k = k + 1
+  }
+  text_of(out)
+}
+
+// `<name` at `m.i`: the element's start; its tag is entered.
+fn open_element(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
+  let line = m0.line
+  let col = m0.col
+  let start = m0.i
+  var m = advance(b, m0, 1)
+  let name = src.substring(m.i, m.i + name_len(b, m.i))
+  if has_upper(name) {
+    return fail(m.line, m.col, "<${name}>: a tag is an HTML element's name, in lowercase; a component is a function, called in a hole: \${${lowercase(name)}(...)}")
+  }
+  m = emit(advance(b, m, name.len()), TagOpen(name), line, col, start)
+  Ok(marked(m, m.brackets.push(tag_mark()), m.tags.push(name)))
+}
+
+// One step inside an opening tag: an attribute, its `=` and its value's
+// start, or the tag's end.
+fn markup_tag(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
+  var m = skip_space(b, m0)
+  let line = m.line
+  let col = m.col
+  let start = m.i
+  let tag = last_tag(m)
+  if starts(b, m.i, "/>") {
+    m = emit(advance(b, m, 2), Mark("self_close"), line, col, start)
+    return Ok(marked(m, m.brackets.pop(), m.tags.pop()))
+  }
+  if at(b, m.i) == code('>') {
+    if void_element(tag) {
+      return fail(m.line, m.col, "<${tag}> has no content: write it <${tag} ... />")
+    }
+    m = emit(advance(b, m, 1), Mark("tag_end"), line, col, start)
+    m = marked(m, m.brackets.pop().push(content_mark()), m.tags)
+    if tag == "script" || tag == "style" {
+      return raw_text(src, b, m, tag)
+    }
+    return Ok(m)
+  }
+  let n = name_len(b, m.i)
+  if n == 0 {
+    return if at(b, m.i) == -1 {
+      fail(m.line, m.col, "<${tag}> is not closed")
+    } else {
+      fail(m.line, m.col, "expected an attribute, '>' or '/>' in <${tag}>")
+    }
+  }
+  let name = src.substring(m.i, m.i + n)
+  if has_upper(name) {
+    let fix = if name == "className" {
+      "class"
+    } else if name == "htmlFor" {
+      "for"
+    } else {
+      lowercase(name)
+    }
+    return fail(m.line, m.col, "${name}: an attribute's name is HTML's, in lowercase: ${fix}")
+  }
+  m = emit(advance(b, m, n), AttrName(name), line, col, start)
+  let spaced = skip_space(b, m)
+  if at(b, spaced.i) != code('=') {
+    return Ok(m)
+  }
+  m = emit(advance(b, spaced, 1), Punct("="), spaced.line, spaced.col, spaced.i)
+  m = skip_space(b, m)
+  let vline = m.line
+  let vcol = m.col
+  let vstart = m.i
+  if at(b, m.i) == code('"') {
+    let (text, next, interp) = scan_string(src, b, m.i + 1, vline, vcol)?
+    m = advance(b, m, next - m.i)
+    if interp {
+      m = marked(m, m.brackets.push(code('$')), m.tags)
+      return Ok(emit(m, TextStart(text), vline, vcol, vstart))
+    }
+    return Ok(emit(m, Text(text), vline, vcol, vstart))
+  }
+  if starts(b, m.i, "\${") {
+    m = emit(advance(b, m, 2), Mark("hole_open"), vline, vcol, vstart)
+    return Ok(marked(m, m.brackets.push(hole_mark()), m.tags))
+  }
+  fail(m.line, m.col, "${name}= takes \"text\" or \${expression}")
+}
+
+// The text of a `<script>` or `<style>`, up to its closing tag, as it is.
+fn raw_text(src: String, b: Bytes, m: Mk, tag: String) -> Result[Mk, LexError] {
+  let close = find(b, m.i, "</${tag}>")
+  if close < 0 {
+    return fail(m.line, m.col, "<${tag}> is not closed")
+  }
+  if close == m.i {
+    return Ok(m)
+  }
+  let text = src.substring(m.i, close)
+  Ok(emit(advance(b, m, close - m.i), Content(text), m.line, m.col, m.i))
+}
+
+// The code point of the digits `s` (an optional `+` first, as Rust reads a
+// number), or -1.
+fn decimal(s: String) -> Int {
+  let b = s.to_bytes()
+  var k = if at(b, 0) == code('+') { 1 } else { 0 }
+  if k >= b.len() {
+    return -1
+  }
+  var n = 0
+  while k < b.len() {
+    if !is_digit(b.at(k)) || n > 1114111 {
+      return -1
+    }
+    n = n * 10 + (b.at(k) - 48)
+    k = k + 1
+  }
+  if scalar(n) { n } else { -1 }
+}
+
+// `&name;` or `&#digits;` at `m.i`: the code point it stands for, and `m`
+// after it.
+fn reference(src: String, b: Bytes, m: Mk) -> Result[(Int, Mk), LexError] {
+  let semi = find(b, m.i, ";")
+  if semi < 0 || semi - m.i > 10 {
+    return fail(m.line, m.col, "'&' in text: write &amp;")
+  }
+  let name = src.substring(m.i + 1, semi)
+  let cp = if name == "amp" {
+    38
+  } else if name == "lt" {
+    60
+  } else if name == "gt" {
+    62
+  } else if name == "quot" {
+    34
+  } else if name == "nbsp" {
+    160
+  } else if name.starts_with("#") {
+    decimal(src.substring(m.i + 2, semi))
+  } else {
+    -1
+  }
+  if cp < 0 {
+    return fail(m.line, m.col, "&${name}; is not a reference markup knows: use &amp; &lt; &gt; &quot; &nbsp; or &#digits;")
+  }
+  Ok((cp, advance(b, m, semi + 1 - m.i)))
+}
+
+// Whether text is kept exactly as written here: inside `<pre>` or `<textarea>`.
+fn preformatted(tags: Array[String]) -> Bool = tags.contains("pre") || tags.contains("textarea")
+
+// Text as markup shows it: whitespace that holds a line break at either end
+// is dropped, so indenting markup changes nothing.
+fn trim_text(t: Bytes, exact: Bool) -> Bytes {
+  if exact {
+    return t
+  }
+  var from = 0
+  var newline = false
+  while from < t.len() && is_space(t.at(from)) {
+    newline = newline || t.at(from) == 10
+    from = from + 1
+  }
+  if !newline {
+    from = 0
+  }
+  var to = t.len()
+  newline = false
+  while to > from && is_space(t.at(to - 1)) {
+    newline = newline || t.at(to - 1) == 10
+    to = to - 1
+  }
+  if !newline {
+    to = t.len()
+  }
+  var out = Bytes.new()
+  var k = from
+  while k < to {
+    out = out.push(t.at(k))
+    k = k + 1
+  }
+  out
+}
+
+// Whether text stops at `i`: at a tag, a hole, a control, or (in a body)
+// its `}`.
+fn text_stops(b: Bytes, i: Int, here: Int) -> Bool {
+  let c = at(b, i)
+  if c == -1 || c == code('<') {
+    true
+  } else if c == code('$') {
+    at(b, i + 1) == code('{') || keyword_at(b, i + 1, "if") || keyword_at(b, i + 1, "for") || keyword_at(b, i + 1, "match")
+  } else {
+    c == code('}') && here != content_mark()
+  }
+}
+
+// One step in content: a run of text, a tag, a hole, a control, or the end
+// of the element or body.
+fn markup_content(src: String, b: Bytes, m0: Mk) -> Result[Mk, LexError] {
+  var m = m0
+  let here = top_mark(m)
+  let line = m.line
+  let col = m.col
+  let start = m.i
+  var text = Bytes.new()
+  while !text_stops(b, m.i, here) {
+    if at(b, m.i) == code('&') {
+      let (cp, next) = reference(src, b, m)?
+      text = push_utf8(text, cp)
+      m = next
+    } else {
+      let n = utf8_len(b.at(m.i))
+      var k = 0
+      while k < n {
+        text = text.push(b.at(m.i + k))
+        k = k + 1
+      }
+      m = advance(b, m, n)
+    }
+  }
+  let shown = trim_text(text, preformatted(m.tags))
+  if shown.len() > 0 {
+    return Ok(emit(m, Content(text_of(shown)), line, col, start))
+  }
+  let sline = m.line
+  let scol = m.col
+  let sstart = m.i
+  let c = at(b, m.i)
+  if c == -1 {
+    return if here == content_mark() {
+      fail(m.line, m.col, "<${last_tag(m)}> is not closed")
+    } else {
+      fail(m.line, m.col, "a markup body's '{' is not closed")
+    }
+  }
+  if starts(b, m.i, "<!--") {
+    let end = find(b, m.i, "-->")
+    if end < 0 {
+      return fail(m.line, m.col, "a comment <!-- is not closed")
+    }
+    return Ok(advance(b, m, end + 3 - m.i))
+  }
+  if starts(b, m.i, "</") {
+    var n = 0
+    while is_alnum(at(b, m.i + 2 + n)) || at(b, m.i + 2 + n) == code('-') {
+      n = n + 1
+    }
+    let name = src.substring(m.i + 2, m.i + 2 + n)
+    var gt = 0
+    while is_space(at(b, m.i + 2 + n + gt)) {
+      gt = gt + 1
+    }
+    if at(b, m.i + 2 + n + gt) != code('>') {
+      return fail(m.line, m.col, "expected '>' after </${name}")
+    }
+    if here != content_mark() {
+      return fail(m.line, m.col, "</${name}> inside a body: its '}' comes first")
+    }
+    let open = last_tag(m)
+    if name != open {
+      return fail(m.line, m.col, "expected </${open}>, found </${name}>")
+    }
+    m = emit(advance(b, m, 2 + n + gt + 1), TagClose(name), sline, scol, sstart)
+    return Ok(marked(m, m.brackets.pop(), m.tags.pop()))
+  }
+  if c == code('<') && is_alpha(at(b, m.i + 1)) {
+    return open_element(src, b, m)
+  }
+  if c == code('<') {
+    return fail(m.line, m.col, "'<' in text: write &lt;")
+  }
+  if starts(b, m.i, "\${") {
+    m = emit(advance(b, m, 2), Mark("hole_open"), sline, scol, sstart)
+    return Ok(marked(m, m.brackets.push(hole_mark()), m.tags))
+  }
+  if c == code('$') {
+    m = advance(b, m, 1)
+    let (word, mark) = if keyword_at(b, m.i, "if") {
+      ("if", if_head())
+    } else if keyword_at(b, m.i, "for") {
+      ("for", for_head())
+    } else {
+      ("match", match_head())
+    }
+    m = emit(advance(b, m, word.len()), Mark("markup ${word}"), sline, scol, sstart)
+    return Ok(marked(m, m.brackets.push(mark), m.tags))
+  }
+  // `}`, the end of a body.
+  m = emit(advance(b, m, 1), Mark("body_close"), sline, scol, sstart)
+  m = marked(m, m.brackets.pop(), m.tags)
+  if here != if_body() {
+    return Ok(m)
+  }
+  let e = skip_space(b, m)
+  if !keyword_at(b, e.i, "else") {
+    return Ok(m)
+  }
+  m = emit(advance(b, e, 4), Keyword("else"), e.line, e.col, e.i)
+  m = skip_space(b, m)
+  let kline = m.line
+  let kcol = m.col
+  let kstart = m.i
+  if keyword_at(b, m.i, "if") {
+    m = emit(advance(b, m, 2), Keyword("if"), kline, kcol, kstart)
+    return Ok(marked(m, m.brackets.push(if_head()), m.tags))
+  }
+  if at(b, m.i) != code('{') {
+    return fail(m.line, m.col, "expected '{' or `if` after `else`")
+  }
+  m = emit(advance(b, m, 1), Mark("body_open"), kline, kcol, kstart)
+  Ok(marked(m, m.brackets.push(if_body()), m.tags))
 }
 
 // The punctuation at `i`, longest first, or "" if there is none.

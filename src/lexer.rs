@@ -426,12 +426,14 @@ fn trim_text(text: &str, exact: bool) -> &str {
     if exact {
         return text;
     }
+    // ASCII whitespace only: `&nbsp;` is content.
+    let space = |c: char| c.is_ascii_whitespace();
     let mut t = text;
-    let lead = t.len() - t.trim_start().len();
+    let lead = t.len() - t.trim_start_matches(space).len();
     if t[..lead].contains('\n') {
         t = &t[lead..];
     }
-    let trail = t.len() - t.trim_end().len();
+    let trail = t.len() - t.trim_end_matches(space).len();
     if t[t.len() - trail..].contains('\n') {
         t = &t[..t.len() - trail];
     }
@@ -508,7 +510,10 @@ fn markup_content(
                 .unwrap_or(after.len());
             let name = after[..n].to_string();
             let tail = &after[n..];
-            let gt = tail.len() - tail.trim_start().len();
+            let gt = tail.len()
+                - tail
+                    .trim_start_matches(|c: char| c.is_ascii_whitespace())
+                    .len();
             if !tail[gt..].starts_with('>') {
                 return Err(at.error(format!("expected '>' after </{name}")));
             }

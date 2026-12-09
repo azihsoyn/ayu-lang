@@ -285,6 +285,20 @@ fn describe(t: lexer.Tok) -> String = match t {
     b.set(0, b.at(0) - 32).decode_utf8().unwrap_or(k)
   },
   lexer.Punct(p) => punct_name(p),
+  lexer.TagOpen(n) => "<${n}",
+  lexer.AttrName(n) => "the attribute ${n}",
+  lexer.TagClose(n) => "</${n}>",
+  lexer.Content(t) => "text ${quote(t)}",
+  lexer.Mark(m) => match m {
+    "tag_end" => "'>'",
+    "self_close" => "'/>'",
+    "hole_open" => "'\${'",
+    "body_open" => "'{'",
+    "markup if" => "\$if",
+    "markup for" => "\$for",
+    "markup match" => "\$match",
+    _ => "'}'",
+  },
   lexer.Eof => "end of file",
 }
 
@@ -1996,6 +2010,7 @@ fn primary(c: Cx, i: Int, ns: Bool) -> Result[(Expr, Int), ParseError] {
     lexer.Real(x) => done(EFloat(x), i + 1),
     lexer.Ch(ch) => done(EChar(ch), i + 1),
     lexer.Text(text) => done(EStr(text), i + 1),
+    lexer.TagOpen(_) => markup_element(c, i),
     lexer.TextStart(text) => {
       let (kind, j) = template(c, i, text)?
       done(kind, j)
@@ -2674,6 +2689,223 @@ fn match_arms(c: Cx, i: Int) -> Result[(List[Arm], Int), ParseError] {
     j = skip_separators(c, j)
   }
   Ok((arms.to_list(), j + 1))
+}
+
+// ---------------------------------------------------------------- markup
+
+// Markup (SPEC §10.4, a prototype), read into calls of `std/html`: an
+// element is `html.element(tag, attributes, parts)`, where each part is an
+// `Array[Html[M]]`; `$if` and `$match` give a part, `$for` is `html.each`.
+
+fn mark(c: Cx, i: Int, m: String) -> Bool = match tok(c, i) {
+  lexer.Mark(x) => x == m,
+  _ => false,
+}
+
+fn expect_mark(c: Cx, i: Int, m: String, what: String) -> Result[Int, ParseError] =
+  if mark(c, i, m) {
+    Ok(i + 1)
+  } else {
+    unexpected(c, i, what)
+  }
+
+fn ex(kind: ExprKind, s: Span) -> Expr = Expr { kind: kind, span: s }
+
+fn block_of(e: Expr) -> Block = Block { stmts: Nil, tail: Some(e), span: e.span }
+
+// The element at `i`, one level deeper.
+fn markup_element(c0: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let c = deeper(c0, i)?
+  let s = span(c, i)
+  let tag = match tok(c, i) {
+    lexer.TagOpen(t) => t,
+    _ => "",
+  }
+  if !has(c.packages.values(), "std/html") {
+    return fail(s, "markup is made of `std/html`'s values: add `import \"std/html\"`")
+  }
+  var attrs: Array[Expr] = Array.new()
+  var parts: Array[Expr] = Array.new()
+  var j = i + 1
+  while true {
+    match tok(c, j) {
+      lexer.AttrName(name) => {
+        let (a, k) = markup_attr(c, j + 1, name, span(c, j))?
+        attrs = attrs.push(a)
+        j = k
+      },
+      lexer.Mark(m) if m == "self_close" => {
+        j = j + 1
+        break
+      },
+      lexer.Mark(m) if m == "tag_end" => {
+        let (ps, k) = markup_parts(c, j + 1)?
+        parts = ps
+        match tok(c, k) {
+          lexer.TagClose(_) => (),
+          _ => return fail(s, "<${tag}> is not closed"),
+        }
+        j = k + 1
+        break
+      },
+      _ => return unexpected(c, j, "an attribute, '>' or '/>'"),
+    }
+  }
+  let call = ECall("std/html.element", [ex(EStr(tag), s), ex(EList(attrs.to_list()), s), ex(EList(parts.to_list()), s)].to_list())
+  Ok((ex(call, s), j))
+}
+
+// An attribute, after its name (at `s`): an `Option[Attr[M]]`.
+fn markup_attr(c: Cx, i: Int, name: String, s: Span) -> Result[(Expr, Int), ParseError] {
+  let some = fn(e: Expr) -> Expr { ex(ECtor("Some", [e].to_list()), s) }
+  let event = name.starts_with("on")
+  let ev = if event { name.substring(2, name.len()) } else { "" }
+  if !punct(c, i, "=") {
+    if event {
+      return fail(s, "${name} takes a message: ${name}=\${...}")
+    }
+    return Ok((some(ex(ECtor("std/html.Prop", [ex(EStr(name), s), ex(EStr(""), s)].to_list()), s)), i))
+  }
+  if mark(c, i + 1, "hole_open") {
+    let (value, k) = expr(c, i + 2, false)?
+    let j = expect_mark(c, k, "hole_close", "'}'")?
+    let attr = if event && ev == "input" {
+      some(ex(ECtor("std/html.OnInput", [value].to_list()), s))
+    } else if event {
+      some(ex(ECtor("std/html.On", [ex(EStr(ev), s), value].to_list()), s))
+    } else {
+      // At the value: a type error is about it.
+      ex(ECall("std/html.attr_of", [ex(EStr(name), s), value].to_list()), value.span)
+    }
+    return Ok((attr, j))
+  }
+  if event {
+    return fail(s, "${name} takes a message: ${name}=\${...}")
+  }
+  let (text, j) = primary(c, i + 1, false)?
+  Ok((some(ex(ECtor("std/html.Prop", [ex(EStr(name), s), text].to_list()), s)), j))
+}
+
+// Content up to a closing tag or a body's `}`, which it leaves: the parts.
+fn markup_parts(c: Cx, i: Int) -> Result[(Array[Expr], Int), ParseError] {
+  var parts: Array[Expr] = Array.new()
+  var j = i
+  while true {
+    let s = span(c, j)
+    let (part, k) = match tok(c, j) {
+      lexer.TagClose(_) => return Ok((parts, j)),
+      lexer.Mark(m) if m == "body_close" => return Ok((parts, j)),
+      lexer.Content(text) => {
+        let node = ex(ECtor("std/html.Text", [ex(EStr(text), s)].to_list()), s)
+        (ex(EList([node].to_list()), s), j + 1)
+      },
+      lexer.TagOpen(_) => {
+        let (e, k) = markup_element(c, j)?
+        (ex(EList([e].to_list()), s), k)
+      },
+      lexer.Mark(m) if m == "hole_open" => {
+        let (value, k) = expr(c, j + 1, false)?
+        let after = expect_mark(c, k, "hole_close", "'}'")?
+        (ex(ECall("std/html.nodes", [value].to_list()), value.span), after)
+      },
+      lexer.Mark(m) if m == "markup if" => markup_if(deeper(c, j + 1)?, j + 1)?,
+      lexer.Mark(m) if m == "markup for" => markup_for(deeper(c, j + 1)?, j + 1)?,
+      lexer.Mark(m) if m == "markup match" => markup_match(deeper(c, j + 1)?, j + 1)?,
+      _ => return unexpected(c, j, "markup"),
+    }
+    parts = parts.push(part)
+    j = k
+  }
+  Ok((parts, j))
+}
+
+// `{ content }`: one part, `html.children([...])`.
+fn markup_body(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  let j = expect_mark(c, i, "body_open", "'{'")?
+  let (parts, k) = markup_parts(c, j)?
+  let after = expect_mark(c, k, "body_close", "'}'")?
+  Ok((ex(ECall("std/html.children", [ex(EList(parts.to_list()), s)].to_list()), s), after))
+}
+
+// After `$if` or `else if`: the condition, the body and any `else`.
+fn markup_if(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  let (cond, j) = expr(c, i, true)?
+  let (then, k) = markup_body(c, j)?
+  let (otherwise, after) = if kw(c, k, "else") {
+    if kw(c, k + 1, "if") {
+      markup_if(c, k + 2)?
+    } else {
+      let (body, m) = markup_body(c, k + 1)?
+      (ex(EBlock(block_of(body)), body.span), m)
+    }
+  } else {
+    (ex(EBlock(block_of(ex(EList(Nil), s))), s), k)
+  }
+  Ok((ex(EIf(cond, block_of(then), Some(otherwise)), s), after))
+}
+
+// After `$for`: `pattern in list [key expr] { content }`, as
+// `html.each(list, fn(pattern) { ... })`. The key is read, not used yet.
+fn markup_for(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  var patterns: Array[(String, Pattern)] = Array.new()
+  let (name, j) = if at_param_pattern(c, i) {
+    let (pat, k) = pattern(c, i)?
+    patterns = patterns.push((param_name(0), pat))
+    (param_name(0), k)
+  } else {
+    binding(c, i, "a name for each element")?
+  }
+  let j1 = expect_kw(c, j, "in", "`in`")?
+  let (list, j2) = expr(c, j1, true)?
+  let j3 = if word(c, j2, "key") {
+    let (_, k) = expr(c, j2 + 1, true)?
+    k
+  } else {
+    j2
+  }
+  let (body, after) = markup_body(c, j3)?
+  let block = ex(EBlock(block_of(body)), body.span)
+  let param = LambdaParam { name: name, ty: None, span: s }
+  let lambda = ex(ELambda([param].to_list(), None, Nil, match_params(block, patterns.to_list())?), s)
+  Ok((ex(ECall("std/html.each", [list, lambda].to_list()), s), after))
+}
+
+// After `$match`: the value and its arms, each an element or a body.
+fn markup_match(c: Cx, i: Int) -> Result[(Expr, Int), ParseError] {
+  let s = span(c, i)
+  let (value, j0) = expr(c, i, true)?
+  var j = skip_separators(c, expect(c, j0, "{", "'{'")?)
+  var arms: Array[Arm] = Array.new()
+  while !punct(c, j, "}") {
+    let a = span(c, j)
+    let (pat, k) = pattern(c, j)?
+    j = k
+    var guard: Option[Expr] = None
+    if kw(c, j, "if") {
+      let (g, k2) = expr(c, j + 1, false)?
+      guard = Some(g)
+      j = k2
+    }
+    j = expect(c, j, "=>", "'=>'")?
+    let (body, k3) = match tok(c, j) {
+      lexer.TagOpen(_) => {
+        let (e, k) = markup_element(c, j)?
+        (ex(EList([e].to_list()), e.span), k)
+      },
+      lexer.Mark(m) if m == "body_open" => markup_body(c, j)?,
+      _ => return unexpected(c, j, "an element or a '{' body"),
+    }
+    arms = arms.push(Arm { pat: pat, guard: guard, body: body, span: a })
+    j = k3
+    if !ends_element(c, j) {
+      return unexpected(c, j, "',' or a new line")
+    }
+    j = skip_separators(c, j)
+  }
+  Ok((ex(EMatch(value, arms.to_list()), s), j + 1))
 }
 
 // -------------------------------------------------------------- patterns

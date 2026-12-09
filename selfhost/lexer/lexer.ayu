@@ -270,7 +270,7 @@ fn find_close(b: Bytes, i: Int) -> Int {
     }
     j = j + 1
   }
-  - 1
+  -1
 }
 
 // `\\u{1F41F}` at byte `i` (its backslash), in a string or a character

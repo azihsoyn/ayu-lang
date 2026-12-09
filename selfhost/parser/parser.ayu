@@ -2542,7 +2542,7 @@ fn param_index(params: List[(String, Bool)], label: String) -> Int {
     }
     i = i + 1
   }
-  - 1
+  -1
 }
 
 fn label_required(name: String, callee: String, shape: String) -> String =

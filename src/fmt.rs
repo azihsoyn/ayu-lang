@@ -83,13 +83,17 @@ pub fn format(src: &str) -> Result<String, CompileError> {
             f.end_line();
             f.comments(&gap, u);
         }
-        if f.line.is_empty() {
+        // A `-` that starts a line is unary: a line goes on only after an
+        // operator, so it begins a statement (`}` then `-1`).
+        let starts_line = f.line.is_empty();
+        if starts_line {
             f.start_line(u, &units, k);
         } else if f.space_before(u) {
             f.line.push(' ');
         }
         f.prev_unary = matches!(u.tok, Tok::Bang)
-            || u.tok == Tok::Minus && f.prev.as_ref().is_none_or(|p| !ends_operand(p));
+            || u.tok == Tok::Minus
+                && (starts_line || f.prev.as_ref().is_none_or(|p| !ends_operand(p)));
         f.line.push_str(&src[u.start..u.end]);
         match u.tok {
             Tok::LParen | Tok::LBracket | Tok::LBrace => {

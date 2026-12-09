@@ -4690,12 +4690,7 @@ impl Ctx<'_> {
         ty: Ty,
     ) {
         let rc = self.rc.expect("arrays are reference counted");
-        // The element type, and whether elements are bytes (`Bytes`).
-        let info = |arr: Ty| match self.types.kind(arr) {
-            TyKind::Adt(a, _) if *a == BYTES => (Types::INT, true),
-            TyKind::Adt(_, xs) => (xs[0], false),
-            _ => unreachable!("an array"),
-        };
+        let info = |arr: Ty| self.array_info(arr);
         match op {
             ArrayOp::New => {
                 self.expr(s, &args[0]);
@@ -4712,7 +4707,11 @@ impl Ctx<'_> {
                         if self.vt(x.ty).is_some() {
                             s.local_get(t);
                             self.expr(s, x);
-                            self.store(s, x.ty, ARR_SLOTS + SLOT * i as u32);
+                            if info(ty).1 {
+                                s.i32_store8(mem(ARR_SLOTS + i as u32, 0));
+                            } else {
+                                self.store(s, x.ty, ARR_SLOTS + SLOT * i as u32);
+                            }
                         } else {
                             self.expr(s, x);
                         }
@@ -4752,7 +4751,7 @@ impl Ctx<'_> {
                     s.local_set(tx);
                 }
                 self.array_bounds(s, ta, ti, site, self.kept_len(&args[0]));
-                if bytes {
+                if bytes && t == Types::INT {
                     self.byte_check(s, tx, site);
                 }
                 // A loop around this that only reads and sets the array
@@ -4781,7 +4780,7 @@ impl Ctx<'_> {
                 if self.vt(t).is_some() {
                     s.local_set(tx);
                 }
-                if bytes {
+                if bytes && t == Types::INT {
                     self.byte_check(s, tx, site);
                 }
                 // The length is read once: owning the array, by a copy or
@@ -5008,9 +5007,22 @@ impl Ctx<'_> {
         }
     }
 
+    /// The element type of the array type `arr`, and whether an element
+    /// takes one byte: those of `Bytes`, which are `Int`s from 0 to 255, and
+    /// those of an `Array[Bool]`. Every other element takes a slot of 8.
+    fn array_info(&self, arr: Ty) -> (Ty, bool) {
+        match self.types.kind(arr) {
+            TyKind::Adt(a, _) if *a == BYTES => (Types::INT, true),
+            TyKind::Adt(_, xs) => (xs[0], xs[0] == Types::BOOL),
+            _ => unreachable!("an array"),
+        }
+    }
+
     /// Reads an element at the address on the stack (plus [`ARR_SLOTS`]).
     fn elem_load(&self, s: &mut InstructionSink<'_>, ty: Ty, bytes: bool) {
-        if bytes {
+        if bytes && ty == Types::BOOL {
+            s.i32_load8_u(mem(ARR_SLOTS, 0));
+        } else if bytes {
             s.i64_load8_u(mem(ARR_SLOTS, 0));
         } else {
             self.load(s, ty, ARR_SLOTS);
@@ -5020,7 +5032,9 @@ impl Ctx<'_> {
     /// Writes an element: the address (less [`ARR_SLOTS`]) and the value
     /// are on the stack.
     fn elem_store(&self, s: &mut InstructionSink<'_>, ty: Ty, bytes: bool) {
-        if bytes {
+        if bytes && ty == Types::BOOL {
+            s.i32_store8(mem(ARR_SLOTS, 0));
+        } else if bytes {
             s.i64_store8(mem(ARR_SLOTS, 0));
         } else {
             self.store(s, ty, ARR_SLOTS);
@@ -5088,7 +5102,7 @@ impl Ctx<'_> {
         ty: Ty,
         dup: bool,
     ) {
-        let bytes = matches!(self.types.kind(args[0].ty), TyKind::Adt(a, _) if *a == BYTES);
+        let bytes = self.array_info(args[0].ty).1;
         let (ta, ti) = (self.local(tmps[0]), self.local(tmps[1]));
         // A variable, or a field of one, is read without a reference.
         let owned = !self.lent_over(&args[0], &args[1]);
@@ -6166,11 +6180,7 @@ impl Ctx<'_> {
                     if inner.owned[..inner.owned_n].contains(&a) || inner.owned_n == OWNED_MAX {
                         continue;
                     }
-                    let (elem, bytes) = match self.types.kind(ty) {
-                        TyKind::Adt(a, _) if *a == BYTES => (Types::INT, true),
-                        TyKind::Adt(_, xs) => (xs[0], false),
-                        _ => unreachable!("an array"),
-                    };
+                    let (elem, bytes) = self.array_info(ty);
                     s.local_get(a).if_(BlockType::Empty);
                     self.array_own(s, a, elem, false, bytes);
                     s.end();

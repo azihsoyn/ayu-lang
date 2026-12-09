@@ -8613,7 +8613,8 @@ pub fn main() with Stdio {
 #[test]
 fn web_apps_draw_pages_and_handle_events() {
     // The logic of a web app runs under `ayu test`, without a page.
-    for example in ["examples/counter.ayu", "examples/todo"] {
+    // The site's editors' bar (site/controls) is one too.
+    for example in ["examples/counter.ayu", "examples/todo", "site/controls"] {
         let (ok, out, err) = ayu_cli(&["test", example]);
         assert!(ok, "{example}: {out}{err}");
     }

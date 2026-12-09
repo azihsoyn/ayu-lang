@@ -1,0 +1,13 @@
+# The controls of the site's editors (site/theme/playground.js), written in
+# Ayu: `ayu build site/controls --target web`, which site/build.sh runs.
+[package]
+name = "controls"
+version = "0.1.0"
+ayu = "0.1"
+
+[standards]
+otel = "1.45"
+
+# The bar is written in markup (SPEC §10.4), which is experimental (§13.9).
+[experimental]
+features = ["markup"]

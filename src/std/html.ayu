@@ -41,7 +41,8 @@ pub struct App[S, M] {
 }
 
 // What an app asks the page's JavaScript to do, as `update` returns it.
-pub enum Cmd {
+// A test can compare them.
+pub enum Cmd derives Eq, Show {
   // Hands the JavaScript `value` under `name`: `start`'s `onEmit(name, value)`
   // gets it once the event is handled.
   Emit(String, String)

@@ -3369,11 +3369,13 @@ Ordinary builds do not include the shim and pay nothing for it.
     is made in place, without a call: the length first, where most arms of a `match`
     on names end, then the bytes, which for a literal of up to eight are one or two
     loads compared with constants. A `match` on a string whose first arms are
-    literals with no guard (four or more) does not try them in turn: it finds the arm
+    literals with no guard (32 or more) does not try them in turn: it finds the arm
     by the string's length, then among the literals of that length by their first
     bytes, halving each time, and jumps to it, so it costs by the logarithm of the
-    number of arms (6 million lookups among 10 names take 32 ms and among 1,000 take
-    54). A `match` on an `Int` or a `Char` does the same: where the literals lie
+    number of arms (6 million lookups among 60 names take 36 ms and among 1,000 take
+    54). With fewer arms they are tried in turn, which is then as fast or faster:
+    the branches of the arms not taken are predicted, where a jump to an arm that
+    changes each time is not. A `match` on an `Int` or a `Char` does the same: where the literals lie
     close together (the days of a week, the letters) the value is the index of a
     jump table, and where they do not the arm is found by halving (6 million
     lookups among 1,000 numbers take 53 ms and 65, where trying each took 2,000 and

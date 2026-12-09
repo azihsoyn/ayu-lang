@@ -3355,7 +3355,10 @@ fn a_match_on_numbers_finds_the_arm_trying_them_in_turn_would() {
         .collect();
     // (The smallest `Int` of all has no literal.)
     apart.extend([i64::MAX, i64::MIN + 1, i64::MAX - 1, 0, -1, 1]);
-    let few_wide: Vec<i64> = vec![i64::MIN + 1, -1, 0, i64::MAX];
+    let mut few_wide: Vec<i64> = (0..40)
+        .map(|i| (i64::MIN + 1).wrapping_add(461_168_601_842_738_790_i64.wrapping_mul(i)))
+        .collect();
+    few_wide.extend([-1, 0, i64::MAX]);
     let chars_close: Vec<char> = ('!'..='~')
         .filter(|c| *c != 'q' && *c != '\\' && *c != '\'')
         .collect();
@@ -3373,7 +3376,18 @@ fn a_match_on_numbers_finds_the_arm_trying_them_in_turn_would() {
         '0',
     ]
     .into_iter()
+    .chain((0..30).map(|i| char::from_u32(0x4e00 + i * 997).unwrap()))
     .collect();
+    // Enough arms of each for the lookup (32).
+    for n in [
+        close.len(),
+        apart.len(),
+        few_wide.len(),
+        chars_close.len(),
+        chars_apart.len(),
+    ] {
+        assert!(n >= 32);
+    }
     let shuffled = |n: usize| {
         let step = [7, 11, 13]
             .into_iter()

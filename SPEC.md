@@ -4376,6 +4376,7 @@ test "reads config" with Fs {          // tests declare their capabilities too
   | L0012 | `empty-key` | a message signed with a key that is written as no bytes (`std/hash`, §13.6): `hash.hmac_sha256(Secret.new(Bytes.new()), ...)`, which anyone can sign as | |
   | L0013 | `secret-in-source` | a `Secret` made of text written in the program (`Secret.new("s3cret")`, outside a test): whoever reads the source, a build or its history has it. Read it from the settings (`std/config`) | |
   | L0014 | `regex-pattern` | a pattern written in the program as a string that `regex.compile` refuses (`std/regex`, §13.6), with what it would answer when the program runs: each is compiled by `std/regex` itself, so the two never differ. A pattern made at run time is not looked at | |
+  | L0015 | `sjis-encode` | a call of `sjis.encode` (`std/sjis`, §13.6), which fails on a character that Shift_JIS does not have, `〜` as a Mac types it among them: text that people typed is written with `sjis.encode_replacing(s, sjis.look_alikes())`, which says what to write in its place. Where the error is meant, `@allow(sjis_encode)` says so | |
 
   All warn by default. A name starting with `_` is never unused. Stubs whose body has a
   hole, methods (whose signature a trait may fix), tests, exported functions and code the
@@ -5852,7 +5853,7 @@ Implemented (`src/package.rs`):
     every field is hidden already.
 - A plain name means the package's own item if it has one, and otherwise the prelude's.
 - **Standard packages** are built into the compiler and imported by `std/...` paths:
-  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/regex`, `std/toml`, `std/url` and
+  `std/base64`, `std/config`, `std/csv`, `std/db`, `std/gzip`, `std/hash`, `std/html` (§10.4), `std/http`, `std/json`, `std/regex`, `std/sjis`, `std/toml`, `std/url` and
   `std/yaml` (§13.6). So a project's own directory `std` cannot be imported. An unknown `std/` path is an error that lists the
   standard packages.
 - `ayu run|test|check|build|caps` take a file or a directory:
@@ -6790,6 +6791,60 @@ the pattern is not one std/regex reads, at its byte 6: a back-reference, which c
 - *(later)*: DFAs that take assertions, a look ahead or behind matched in linear time,
   and a pattern refused by the compiler itself.
 
+**`std/sjis`** is text in Shift_JIS, as Excel in Japan writes and reads a CSV file and
+as many older systems there still send it: `sjis.encode(s) -> Result[Bytes, sjis.Error]`
+and `sjis.decode(bytes) -> Result[String, sjis.Error]`. It is pure.
+
+```ayu run
+import "std/csv"
+import "std/sjis"
+
+pub fn main() with Stdio {
+  let rows = [["会社", "売上"], ["株式会社①鮎川", "12345"]]
+  match sjis.encode_replacing(rows.map(fn(r: Array[String]) -> String { csv.record(r) }).join("\r\n"), sjis.look_alikes()) {
+    Ok(b) => print("${b.len()} bytes for Excel")
+    Err(why) => print("${why}")
+  }
+  print("${sjis.encode("10〜20")}")
+  match sjis.encode_replacing("10〜20", sjis.look_alikes()) {
+    Ok(b) => print("${sjis.decode(b)}")
+    Err(why) => print("${why}")
+  }
+}
+```
+
+```output
+35 bytes for Excel
+Err(line 1, column 3: a character that Shift_JIS does not have)
+Ok(10～20)
+```
+
+- **It is the Encoding Standard's `shift_jis`** (WHATWG), which is Windows' code page
+  932 (Windows-31J): with NEC's and IBM's characters (`①`, `Ⅲ`, `㈱`, `髙`), which
+  Excel writes and a Shift_JIS of JIS alone (Java's `Shift_JIS`) turns into `?`. Every
+  character of the BMP written, and every one and two bytes read, are what Rust's
+  `encoding_rs` (Firefox's) gives; Go's `golang.org/x/text` differs where it does not
+  follow the Standard (it writes IBM's characters at NEC's places, and does not read
+  the user's own characters).
+- **A character it does not have is an error, not a `?`**: an emoji, a character of JIS
+  X 0213 alone (`𠮷`), and `〜` as a Mac types it (U+301C), which is not Windows' `～`
+  (U+FF5E). `encode` says on which line and in which column, and writes none of it:
+  a `?` in place of a customer's name is found when the customer is (Java's `MS932`).
+  Bytes that are not Shift_JIS are an error the same way, at their place. No error has
+  the text in it.
+- **What to write in place of one is the program's to say**:
+  `sjis.encode_replacing(s, replacing)` writes a character that Shift_JIS does not have
+  as the text the map has for it (which may be `""`), and one that it does not have is
+  still an error. `sjis.look_alikes()` is the six that a Mac or Java writes where Windows
+  has another that looks the same (`〜 ‖ — ¢ £ ¬` for `～ ∥ ― ￠ ￡ ￢`); a program adds
+  its own with `.insert("é", "e")`. Read back, each is Windows' one. `ayu lint` reports
+  a plain `sjis.encode` (`sjis-encode`, §12.3): text that people typed has a Mac's `〜`
+  sooner or later, and the error is found then.
+- What the Standard says that is not a table: `¥` and `‾` are written as the bytes of
+  `\` and `~`, `−` (U+2212) as `－`, and the byte 0x80 is U+0080.
+- Only a program that imports it has its tables, some 80 KB of the module; 2 MB of
+  Japanese CSV is written in 45 ms and read in 6 ms.
+
 **`std/url`** makes a URL from parts and reads one into them (RFC 3986). It is pure.
 
 ```ayu run
@@ -7007,8 +7062,8 @@ name,seats,note | "'=HYPERLINK(""http://evil.example"")",-5, |
   bytes that are not UTF-8. A line ends with CR LF or with LF, the last line need not
   end, and an empty line is a row of one empty field. A byte order mark at the start
   (which a spreadsheet writes) is not part of the first name. Text in another encoding
-  (Shift_JIS, say) is converted before it is read; *(later)* a package that converts
-  it a piece at a time.
+  (Shift_JIS, say) is converted before it is read (`sjis.decode`, `std/sjis` above); *(later)*
+  converted a piece at a time.
 - **An error says where, and not what a field holds**: `line 3, field 2: seats:
   expected an Int, found a String`. A row may be a person's.
 - **Text is not written as a formula.** A spreadsheet runs a cell that begins with

@@ -1,0 +1,85 @@
+// Text in Shift_JIS, as Excel in Japan opens a CSV file (`std/sjis`).
+//
+//   ayu run examples/sjis.ayu
+import "std/csv"
+import "std/sjis"
+
+// A report for Excel: CSV rows, in Shift_JIS, with Windows' line ends. What
+// people typed is written with what Windows has for a Mac's `〜` and five
+// more (`ayu lint` reports a plain `sjis.encode`, `sjis-encode`).
+fn report(rows: Array[Array[String]]) -> Result[Bytes, sjis.Error] =
+  sjis.encode_replacing(rows.map(fn(r: Array[String]) -> String { csv.record(r) }).join("\r\n") + "\r\n", sjis.look_alikes())
+
+pub fn main() with Stdio {
+  match report([["会社", "売上"], ["株式会社①鮎川", "12345"]]) {
+    Ok(b) => print("${b.len()} bytes for Excel")
+    Err(why) => print("not written: ${why}")
+  }
+}
+
+fn decoded(b: Bytes) -> String = match sjis.decode(b) {
+  Ok(s) => s
+  Err(why) => "error: ${why}"
+}
+
+// The tests ask what `sjis.encode` itself does, an error included.
+@allow(sjis_encode)
+fn encoded(s: String) -> String = match sjis.encode(s) {
+  Ok(b) => decoded(b)
+  Err(why) => "error: ${why}"
+}
+
+@allow(sjis_encode)
+test "what is written is read back" {
+  for s in ["売上,株式会社", "ｶﾌﾞｼｷｶﾞｲｼｬ", "①②Ⅲ㈱№", "ABC abc 123", "", "髙﨑"] {
+    assert_eq(encoded(s), s)
+  }
+  assert_eq(sjis.encode("あ"), Ok(Bytes.new().push(130).push(160)))
+  assert_eq(sjis.encode("ｱ"), Ok(Bytes.new().push(177)))
+}
+
+// Java's `Shift_JIS` turned these into `?`: they are Windows' (NEC's and
+// IBM's), which Excel writes, and are here.
+@allow(sjis_encode)
+test "what other programs lost" {
+  assert_eq(sjis.encode("①"), Ok(Bytes.new().push(135).push(64)))
+  assert_eq(sjis.encode("ⅰ"), Ok(Bytes.new().push(250).push(64)))
+  assert_eq(encoded("～"), "～")
+}
+
+// Nothing is turned into a `?` without a word.
+test "a character that Shift_JIS does not have is an error" {
+  assert_eq(encoded("鮎🐟"), "error: line 1, column 2: a character that Shift_JIS does not have")
+  assert_eq(encoded("一行目\n二行目の𠮷"), "error: line 2, column 5: a character that Shift_JIS does not have")
+  // `〜` as a Mac types it is not Windows' `～`.
+  assert_eq(encoded("10〜20"), "error: line 1, column 3: a character that Shift_JIS does not have")
+}
+
+// What is written in its place is the program's to say.
+test "a character replaced as the program says" {
+  assert_eq(sjis.encode_replacing("10〜20 ‖ — ¢£¬", sjis.look_alikes()).map(fn(b: Bytes) -> String { decoded(b) }), Ok("10～20 ∥ ― ￠￡￢"))
+  let mine = sjis.look_alikes().insert("é", "e").insert("🐟", "")
+  assert_eq(sjis.encode_replacing("café🐟", mine).map(fn(b: Bytes) -> String { decoded(b) }), Ok("cafe"))
+  // What it is replaced by must be Shift_JIS too.
+  assert_eq(sjis.encode_replacing("x😀", Map.new().insert("😀", "🙂")), Err(sjis.Unencodable(1, 2)))
+  // A character that Shift_JIS has is not looked up.
+  assert_eq(sjis.encode_replacing("～", Map.new().insert("～", "?")).map(fn(b: Bytes) -> String { decoded(b) }), Ok("～"))
+}
+
+test "bytes that are not Shift_JIS are an error" {
+  // A lead byte at the end, a trail byte out of range, a byte that is not one.
+  assert_eq(sjis.decode(Bytes.new().push(65).push(130)), Err(sjis.Undecodable(1)))
+  assert_eq(sjis.decode(Bytes.new().push(130).push(32)), Err(sjis.Undecodable(0)))
+  assert_eq(sjis.decode(Bytes.new().push(253)), Err(sjis.Undecodable(0)))
+  // UTF-8 is not Shift_JIS.
+  assert(sjis.decode("売上".to_bytes()).is_err())
+}
+
+// What the Standard says that is not a table: `¥` and `‾` are the bytes of
+// `\` and `~`, `−` is written as `－`, and 0x80 is U+0080.
+@allow(sjis_encode)
+test "the Standard's own rules" {
+  assert_eq(sjis.encode("¥‾"), Ok("\\~".to_bytes()))
+  assert_eq(encoded("−"), "－")
+  assert_eq(decoded(Bytes.new().push(128)), "\u{80}")
+}

@@ -70,6 +70,7 @@ language. Every missing piece is a reason to go back to Go.
 | gzip: a response in pieces, each flushed as it is given (`out.gzipped(req)`, `w.flush()`, §13.6) | done |
 | gzip: the client asks for gzip and reads it, within `max_body` as read (§13.6) | done |
 | Regular expressions (`std/regex`, §13.6): linear time, in Ayu, with Go's matches | done |
+| Shift_JIS (`std/sjis`, §13.6): Windows' code page 932 as the Encoding Standard has it, a character it does not have an error unless the program says what to write | done |
 | Regular expressions: two DFAs find where a match is (§13.6) | done |
 | Regular expressions: the bytes every match starts with looked for first (§13.6) | done |
 | Regular expressions: DFAs with assertions | todo |

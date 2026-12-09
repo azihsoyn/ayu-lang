@@ -16,6 +16,7 @@
 //! | L0012 | empty-key         | a message signed with a key that is empty     |                     |
 //! | L0013 | secret-in-source  | a `Secret` made of text written in the program |                     |
 //! | L0014 | regex-pattern     | a pattern written in the program that `regex.compile` refuses |      |
+//! | L0015 | sjis-encode       | `sjis.encode`, which a Mac's `〜` makes fail, without a map of what to write in its place | |
 //!
 //! The last two read performance from the code: capabilities show which
 //! calls reach the network, and types show which operations walk a whole
@@ -113,7 +114,11 @@ pub const REGEX_PATTERN: Rule = Rule {
     code: "L0014",
     name: "regex_pattern",
 };
-pub const RULES: [Rule; 14] = [
+pub const SJIS_ENCODE: Rule = Rule {
+    code: "L0015",
+    name: "sjis_encode",
+};
+pub const RULES: [Rule; 15] = [
     UNUSED_VARIABLE,
     UNUSED_PARAMETER,
     UNUSED_FUNCTION,
@@ -128,6 +133,7 @@ pub const RULES: [Rule; 14] = [
     EMPTY_KEY,
     SECRET_IN_SOURCE,
     REGEX_PATTERN,
+    SJIS_ENCODE,
 ];
 
 /// A text edit: replace bytes `start..end` of `file` with `text`.
@@ -252,6 +258,7 @@ pub fn lint(path: &Path) -> Result<Vec<Finding>, String> {
         cx.http(f, &mut out);
         cx.unsafe_sql(f, &mut out);
         cx.signatures(f, &mut out);
+        cx.sjis_encodes(f, &mut out);
         if f.closure {
             continue;
         }
@@ -934,6 +941,23 @@ impl Cx<'_> {
                 _ => return,
             };
             out.extend(self.finding(f, HTTP_NO_BODY, e.span, message, None));
+        });
+    }
+
+    /// `sjis-encode`: a call of `sjis.encode`, which is an error for a
+    /// character that Shift_JIS does not have, and so for `〜` as a Mac
+    /// types it (U+301C) and five more that Windows has another of. A text
+    /// that people typed is written with `sjis.encode_replacing`, which says
+    /// what to write in their place (`sjis.look_alikes()`); where an error
+    /// is what is meant, `@allow(sjis_encode)` says so.
+    fn sjis_encodes(&self, f: &TFunc, out: &mut Vec<Finding>) {
+        each(&f.body, &mut |e| {
+            if let TExprKind::Call(Callee::Func(gi), _) = &e.kind
+                && base(&self.prog.funcs[*gi].name) == "std/sjis.encode"
+            {
+                let message = "`sjis.encode` fails on a character that Shift_JIS does not have, `〜` as a Mac types it among them: say what to write in its place with `sjis.encode_replacing(s, sjis.look_alikes())`, or `@allow(sjis_encode)` where the error is meant".to_string();
+                out.extend(self.finding(f, SJIS_ENCODE, e.span, message, None));
+            }
         });
     }
 

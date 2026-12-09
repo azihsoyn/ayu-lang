@@ -512,6 +512,24 @@ fn a_regex_pattern_that_does_not_compile() {
     );
 }
 
+/// `sjis.encode`, which fails on `〜` as a Mac types it: reported where
+/// it is called, and not `encode_replacing`, nor a call where the error is
+/// meant.
+#[test]
+fn sjis_encode_without_a_map() {
+    let dir = project(
+        "sjis-encode",
+        "import \"std/sjis\"\n\n\
+         fn plain(s: String) -> Bool = sjis.encode(s).is_ok()\n\n\
+         fn replaced(s: String) -> Bool = sjis.encode_replacing(s, sjis.look_alikes()).is_ok()\n\n\
+         @allow(sjis_encode)\n\
+         fn meant(s: String) -> Bool = sjis.encode(s).is_ok()\n\n\
+         pub fn main() with Stdio {\n  print(\"${plain(\"a\")} ${replaced(\"a\")} ${meant(\"a\")}\")\n}\n",
+        None,
+    );
+    assert_eq!(found(&dir), [(3, 31, "sjis_encode")]);
+}
+
 /// A `Secret` made of text that the program has in it.
 #[test]
 fn a_secret_written_in_the_program() {

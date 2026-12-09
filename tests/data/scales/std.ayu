@@ -8,6 +8,7 @@ import "std/db"
 import "std/csv"
 import "std/gzip"
 import "std/regex"
+import "std/sjis"
 import "std/hash"
 import "std/url"
 import "std/json"
@@ -313,4 +314,13 @@ test "regex: the words of n lines" {
 test "regex: the addresses of n lines, through the DFAs" {
   let address = pattern("(\\w+)@(\\w+)")
   assert_scales(GrowsLinear, from: 200, make: fn(n: Int) -> String { lines(n, fn(i: Int) -> String { "fish${i}@river and more" }) }, run: fn(s: String) -> Bool { address.find_all(s).len() > 0 && address.captures_all(s).len() > 0 })
+}
+
+test "sjis: n rows written and read" {
+  assert_scales(GrowsLinear, from: 200, make: fn(n: Int) -> String { lines(n, fn(i: Int) -> String { "${i},株式会社①鮎川,東京都千代田区" }) }, run: fn(s: String) -> Bool {
+    match sjis.encode(s) {
+      Ok(b) => sjis.decode(b).is_ok()
+      Err(_) => false
+    }
+  })
 }

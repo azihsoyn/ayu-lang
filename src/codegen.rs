@@ -7648,7 +7648,48 @@ impl Ctx<'_> {
         let owned = self.owners.get(*local as usize) == Some(&true) && self.managed(scrut.ty);
         s.block(block_type(self.types, e.ty)); // $done
         self.labels.open(1);
-        for arm in arms {
+        // The arms a string is looked up among, which the lookup jumps to
+        // (see [`Ctx::str_choose`]); the arms after them are tried in turn.
+        let chosen = self.chosen_arms(scrut.ty, arms);
+        if chosen > 0 {
+            let run = &arms[..chosen];
+            // $after, then a block for each arm that ends where the arm
+            // starts, the first innermost.
+            for _ in 0..=chosen {
+                s.block(BlockType::Empty);
+            }
+            let names: Vec<&str> = run
+                .iter()
+                .map(|a| match &a.pat {
+                    TPat::Str(text) => text.as_str(),
+                    _ => unreachable!("a string pattern"),
+                })
+                .collect();
+            self.str_choose(s, &names, &|s| {
+                s.local_get(self.local(*local));
+            });
+            let targets: Vec<u32> = (0..chosen as u32).collect();
+            s.br_table(targets, chosen as u32);
+            self.labels.open(chosen as u32 + 1);
+            for (i, arm) in run.iter().enumerate() {
+                s.end();
+                self.labels.close(1);
+                if let Some(v) = arm.restore {
+                    let ty = self.local_ty(v);
+                    s.local_get(self.local(v));
+                    self.drop_value(s, ty);
+                    s.local_get(self.local(*local));
+                    self.dup(s, ty);
+                    s.local_set(self.local(v));
+                }
+                body(self, s, &arm.body);
+                // Out of the blocks of the arms after this one, and $after.
+                s.br((chosen - 1 - i) as u32 + 1);
+            }
+            s.end(); // $after
+            self.labels.close(1);
+        }
+        for arm in &arms[chosen..] {
             s.block(BlockType::Empty); // $next
             self.labels.open(1);
             if !arm.pat.is_irrefutable() {
@@ -7740,6 +7781,182 @@ impl Ctx<'_> {
             }
             self.load(s, ty, *last);
         }
+    }
+
+    /// How many of the first arms of a `match` on a string are looked up
+    /// rather than tried in turn: those that are literals with no guard,
+    /// when there are enough of them for the lookup to be the shorter way.
+    fn chosen_arms(&self, scrut: Ty, arms: &[TArm]) -> usize {
+        if scrut != Types::STRING || self.why.is_some() {
+            return 0;
+        }
+        let run = arms
+            .iter()
+            .take_while(|a| matches!(a.pat, TPat::Str(_)) && a.guard.is_none())
+            .count();
+        if run >= 4 { run } else { 0 }
+    }
+
+    /// Pushes the index in `names` of the string that `push` pushes (each
+    /// time it is called), or `names.len()` if it is none of them; the first
+    /// of two equal names is the one found, as the first arm that matches
+    /// is the one taken.
+    ///
+    /// A search, not a try of each name: by the length, then among the
+    /// names of that length by a key, the number that a load of the first
+    /// eight bytes gives (of all of them, for a shorter name), each by
+    /// halving. Names longer than eight bytes with the same key are then
+    /// compared whole, in turn. So a `match` on names costs by the logarithm
+    /// of the number of its arms.
+    fn str_choose(
+        &self,
+        s: &mut InstructionSink<'_>,
+        names: &[&str],
+        push: &dyn Fn(&mut InstructionSink<'_>),
+    ) {
+        let none = names.len() as i32;
+        // For each length, for each key, the names with their indexes.
+        type Keyed<'n> = Vec<(u64, Vec<(usize, &'n str)>)>;
+        let mut by_len: Vec<(usize, Keyed<'_>)> = Vec::new();
+        let mut seen = HashSet::new();
+        for (i, name) in names.iter().enumerate() {
+            if !seen.insert(*name) {
+                continue;
+            }
+            let (len, key) = (name.len(), str_key(name.as_bytes()));
+            let at = match by_len.binary_search_by_key(&len, |g| g.0) {
+                Ok(at) => at,
+                Err(at) => {
+                    by_len.insert(at, (len, Vec::new()));
+                    at
+                }
+            };
+            let keys = &mut by_len[at].1;
+            match keys.binary_search_by_key(&key, |k| k.0) {
+                Ok(at) => keys[at].1.push((i, name)),
+                Err(at) => keys.insert(at, (key, vec![(i, name)])),
+            }
+        }
+        let result = BlockType::Result(ValType::I32);
+        // The key of the string, for a name of `len` bytes: an i32 up to
+        // four bytes, an i64 past them.
+        let key = |s: &mut InstructionSink<'_>, len: usize| {
+            let at = |off: usize| mem(STR_BYTES + off as u32, 0);
+            push(s);
+            match len {
+                1 => {
+                    s.i32_load8_u(at(0));
+                }
+                2 => {
+                    s.i32_load16_u(at(0));
+                }
+                3 => {
+                    s.i32_load16_u(at(0));
+                    push(s);
+                    s.i32_load8_u(at(2)).i32_const(16).i32_shl().i32_or();
+                }
+                4 => {
+                    s.i32_load(at(0));
+                }
+                5..=7 => {
+                    s.i64_load32_u(at(0));
+                    push(s);
+                    s.i64_load32_u(at(len - 4)).i64_const(32).i64_shl().i64_or();
+                }
+                _ => {
+                    s.i64_load(at(0));
+                }
+            }
+        };
+        let compare = |s: &mut InstructionSink<'_>, len: usize, with: u64, less: bool| {
+            key(s, len);
+            match (len <= 4, less) {
+                (true, false) => s.i32_const(with as i32).i32_eq(),
+                (true, true) => s.i32_const(with as i32).i32_lt_u(),
+                (false, false) => s.i64_const(with as i64).i64_eq(),
+                (false, true) => s.i64_const(with as i64).i64_lt_u(),
+            };
+        };
+        // The names with one key: the one there is, or for longer names
+        // each compared whole.
+        let leaf = |s: &mut InstructionSink<'_>, len: usize, same: &[(usize, &str)]| {
+            if len <= 8 {
+                s.i32_const(same[0].0 as i32);
+                return;
+            }
+            for (i, name) in same {
+                push(s);
+                s.i32_const(self.strings.addr(name) as i32)
+                    .call(self.str_base + STR_EQ)
+                    .if_(result)
+                    .i32_const(*i as i32)
+                    .else_();
+            }
+            s.i32_const(none);
+            for _ in same {
+                s.end();
+            }
+        };
+        fn search<T>(
+            s: &mut InstructionSink<'_>,
+            among: &[T],
+            none: i32,
+            equal: &dyn Fn(&mut InstructionSink<'_>, &T),
+            less: &dyn Fn(&mut InstructionSink<'_>, &T),
+            found: &dyn Fn(&mut InstructionSink<'_>, &T),
+        ) {
+            let result = BlockType::Result(ValType::I32);
+            if among.len() <= 3 {
+                for x in among {
+                    equal(s, x);
+                    s.if_(result);
+                    found(s, x);
+                    s.else_();
+                }
+                s.i32_const(none);
+                for _ in among {
+                    s.end();
+                }
+                return;
+            }
+            let mid = among.len() / 2;
+            less(s, &among[mid]);
+            s.if_(result);
+            search(s, &among[..mid], none, equal, less, found);
+            s.else_();
+            search(s, &among[mid..], none, equal, less, found);
+            s.end();
+        }
+        let length = |s: &mut InstructionSink<'_>| {
+            push(s);
+            s.i32_load(mem(STR_LEN, 2));
+        };
+        search(
+            s,
+            &by_len,
+            none,
+            &|s, (len, _)| {
+                length(s);
+                s.i32_const(*len as i32).i32_eq();
+            },
+            &|s, (len, _)| {
+                length(s);
+                s.i32_const(*len as i32).i32_lt_u();
+            },
+            &|s, (len, keys)| {
+                if *len == 0 {
+                    return leaf(s, 0, &keys[0].1);
+                }
+                search(
+                    s,
+                    keys,
+                    none,
+                    &|s, (k, _)| compare(s, *len, *k, false),
+                    &|s, (k, _)| compare(s, *len, *k, true),
+                    &|s, (_, same)| leaf(s, *len, same),
+                );
+            },
+        );
     }
 
     /// Pushes an i32 that is 1 if the string that `push` pushes (each time
@@ -9524,6 +9741,23 @@ fn closure_of(e: &TExpr, closures: &HashMap<u32, usize>) -> Option<usize> {
         TExprKind::MakeClosure { func, .. } => Some(*func),
         TExprKind::Local(v) | TExprKind::Move(v) => closures.get(v).copied(),
         _ => None,
+    }
+}
+
+/// The key of a name in [`Ctx::str_choose`]: its first eight bytes as a
+/// little-endian load gives them; for a name of five to seven, the first
+/// four and the last four, which overlap.
+fn str_key(bytes: &[u8]) -> u64 {
+    let word = |at: usize, n: usize| {
+        bytes[at..at + n]
+            .iter()
+            .rev()
+            .fold(0u64, |acc, b| acc << 8 | *b as u64)
+    };
+    match bytes.len() {
+        n @ 0..=4 => word(0, n),
+        n @ 5..=7 => word(0, 4) | word(n - 4, 4) << 32,
+        _ => word(0, 8),
     }
 }
 

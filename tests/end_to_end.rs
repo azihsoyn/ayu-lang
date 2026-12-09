@@ -18013,3 +18013,149 @@ pub fn main() with Stdio {
     );
     assert_eq!(out[1..], ["3 true false true", "7 20 30 -1 -1"]);
 }
+
+/// A `match` on a string whose first arms are literals looks the string up
+/// (by length, then by its first bytes, by halving) and jumps to the arm,
+/// so it does not cost by the number of arms (SPEC §9). It takes the arm
+/// that trying them in turn would: with many lengths, many names of one
+/// length, bytes past 127, long names that begin alike, the same name
+/// twice, and arms with a guard or a binding after the literals.
+#[test]
+fn a_match_on_names_finds_the_arm_trying_them_in_turn_would() {
+    // Names of every length up to 12, several of each, some beginning
+    // alike and some not ASCII.
+    let mut names: Vec<String> = vec![String::new()];
+    let letters = ["a", "b", "z", "é", "日", "~", "A", "\u{7f}", "ÿ"];
+    for len in 1..=12usize {
+        for (k, first) in letters.iter().enumerate() {
+            // The same beginning, and a difference at the last byte or at
+            // one in the middle.
+            let mut name = String::new();
+            while name.len() + first.len() <= len {
+                name.push_str(first);
+            }
+            while name.len() < len {
+                name.push('q');
+            }
+            names.push(name.clone());
+            if len >= 2 && name.is_char_boundary(len - 1) {
+                names.push(format!("{}{}", &name[..len - 1], k));
+            }
+            if len >= 4 && name.is_char_boundary(len / 2) && name.is_char_boundary(len / 2 + 1) {
+                names.push(format!("{}{}{}", &name[..len / 2], k, &name[len / 2 + 1..]));
+            }
+        }
+    }
+    // Long names with the same first eight bytes, and with the same last.
+    for tail in ["x", "y", "xx", "abcdefgh", "abcdefgi"] {
+        names.push(format!("commonly{tail}"));
+        names.push(format!("{tail}commonly"));
+    }
+    names.sort();
+    names.dedup();
+    // An order that is not the sorted one.
+    let n = names.len();
+    let names: Vec<String> = (0..n).map(|i| names[i * 7 % n].clone()).collect();
+    assert!(n > 250 && !n.is_multiple_of(7), "{n}");
+    // What is looked up: each name, and each with its last byte left out,
+    // a byte more, and its first character doubled.
+    let mut asked: Vec<String> = Vec::new();
+    for name in &names {
+        asked.push(name.clone());
+        asked.push(format!("{name}q"));
+        if let Some((at, c)) = name.char_indices().next_back() {
+            asked.push(name[..at].to_string());
+            asked.push(format!(
+                "{}{}",
+                &name[..at],
+                if c == 'q' { 'r' } else { 'q' }
+            ));
+        }
+        if let Some(c) = name.chars().next() {
+            asked.push(format!("{c}{name}"));
+        }
+    }
+    let quoted = |s: &String| format!("{s:?}").replace("\\u{7f}", "\u{7f}");
+    let arms: String = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| format!("  {} => {i}\n", quoted(name)))
+        .collect();
+    let list = |xs: &[String]| xs.iter().map(quoted).collect::<Vec<_>>().join(", ");
+    let src = format!(
+        r#"
+fn which(s: String) -> Int = match s {{
+{arms}  // The same names again never win, a guard and a binding come after.
+  {again} => -5
+  "guarded" if s.len() > 100 => -6
+  "guarded" => -2
+  other if other.len() == 30 => -3
+  _ => -1
+}}
+
+// Fewer literals than are worth looking up, one that reads `s` in its arm,
+// and a match that is the function's result through `return`.
+fn few(s: String) -> Int = match s {{
+  "one" => 1
+  "two" => 2
+  _ => 0
+}}
+
+fn echo(s: String) -> String {{
+  let out = match s {{
+    "alpha" => s + "!"
+    "beta" => s + s
+    "gamma" => return "g"
+    "delta" => "d"
+    "" => "empty"
+    _ => s + "?"
+  }}
+  out + "."
+}}
+
+fn slow(s: String, names: Array[String]) -> Int {{
+  for (i, name) in names.enumerate() {{
+    if s == name {{
+      return i
+    }}
+  }}
+  if s == "guarded" {{ -2 }} else if s.len() == 30 {{ -3 }} else {{ -1 }}
+}}
+
+pub fn main() with Stdio {{
+  let names = [{names}]
+  let asked = [{asked}, "guarded", "guardee", "123456789012345678901234567890"]
+  var wrong = 0
+  var found = 0
+  for s in asked {{
+    let want = slow(s, names)
+    // A string made here, not the literal's own.
+    let got = which("" + s)
+    if got != want || which(s) != want {{
+      wrong = wrong + 1
+      print("${{s}}: ${{got}} ${{want}}")
+    }}
+    if want >= 0 {{
+      found = found + 1
+    }}
+  }}
+  print("${{asked.len()}} ${{wrong}} ${{found}}")
+  print("${{few("one")}} ${{few("two")}} ${{few("three")}} ${{few("")}}")
+  print("${{echo("alpha")}} ${{echo("beta")}} ${{echo("gamma")}} ${{echo("delta")}} ${{echo("")}} ${{echo("alphb")}}")
+}}
+"#,
+        again = quoted(&names[3]),
+        names = list(&names),
+        asked = list(&asked),
+    );
+    let out = lines(&src);
+    let counts: Vec<usize> = out[0].split(' ').map(|n| n.parse().unwrap()).collect();
+    assert!(
+        counts[0] > 1000 && counts[1] == 0 && counts[2] >= n,
+        "{out:?}"
+    );
+    assert_eq!(
+        out[1..],
+        ["1 2 0 0", "alpha!. betabeta. g d. empty. alphb?."]
+    );
+}

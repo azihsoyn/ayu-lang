@@ -175,7 +175,21 @@ Three pillars. Each says what is new.
   exactly, and becomes a test.
 - **Orders of answers are explored.** "The second answer came back first" and "Save was
   pressed again while saving" are explored by the deterministic scheduler (§8.5), not
-  reproduced by hand.
+  reproduced by hand. One recording gives every order of its answers.
+- **Recorded at two levels, kept as tests.** What Playwright records (click this element,
+  fill that one) breaks when markup moves, and waits make it flaky. Here a recording has
+  two levels: the screen level names an element by its role and accessible name ("the
+  button Add", as Playwright's `getByRole` does), which checks that the element is there
+  and sends that message; the message level is the list of messages and answers
+  (`Typed("milk")`, `Submit`, the answer to `Save`, `Saved`), which replays in `ayu test`
+  without a browser (as `html.dispatch` does today), with nothing to wait for. A
+  recording is saved as Ayu code, so a change to `Msg` fails to compile a stale one.
+  Typed HTML gives every pressable element a name (5.5), so naming by role and name always
+  works.
+- **What still needs a browser.** Layout, differences between browsers and CSS animation
+  are not seen without one. A recording can be written out as a Playwright script, so
+  behavior is checked in Ayu, quickly and deterministically, and only the look in a real
+  browser.
 
 ### 3.4 Across the pillars
 
@@ -185,6 +199,16 @@ Three pillars. Each says what is new.
   without a label, a message missing in one language.
 - Generated UI: a model that produces a screen at run time produces `Html[M]` as data,
   checked by its type before it is drawn, never HTML or JavaScript as text.
+- **What can be done now, for agents.** For a state, the messages that can be sent and
+  their preconditions (`requires`), as JSON (a placeholder: `ayu web actions`). An agent
+  using the app reads what it can do as types instead of reading a screenshot, and goes
+  through `update` and the server's checks like a person, never around them.
+- **Why, and why not.** "Why is Save disabled?" answered by the chain the value came from
+  (`saving` is true, set by `Submit`), as `ayu why` (§12.8) answers for values. Why-not
+  ("why is no error shown?") needs more than data dependencies and is harder.
+- **Coverage of what a person can do.** Over the reachable screens: a dialog that cannot
+  be closed, a state with nothing to press, an error with no way back, something only a
+  mouse can reach, two controls with the same name.
 
 ## 4. Contracts on the app
 
@@ -271,9 +295,27 @@ written once is proved to agree on both sides, and forms cannot drift from the A
    keeps it, without `requires` and `ensures` on every function.
 2. **A way for a contract to name a part of a view**, by something the type checker knows
    rather than an id string. This ties the contracts to the template syntax (section 5).
+   A candidate: by role and accessible name, as recordings do (3.3) — "while saving, the
+   button Save is disabled", "in `Failed(_)`, there is an `alert`". A tag and a class
+   (`el.tag == "p" && el.class == "error"`) would break when the markup changes; a role
+   and a name are what the person sees.
 3. **Verifying functions with closures.** Today a function that uses closures is reported
    as not checked (§7.1), and `update` often maps and filters arrays. The prelude's
    higher-order array functions need contracts the verifier can use.
+
+### 4.4 Counterexamples as steps from the start
+
+An inductive proof refutes one step: a state and a message after which the invariant
+fails. That state may be one the app never reaches, and a person cannot tell. So, after Z3
+gives a step:
+
+1. Search for messages that lead from `init` to that state, within a bound.
+2. If found, report the sequence ("add one item, select it, delete the last") as a test
+   that replays (3.3), and as JSON for a model to fix it from.
+3. If not, say so: "not reached within N messages". Either the invariant needs
+   strengthening (it is true but not inductive), or the bug is real but far.
+
+The sequence reads as a bug report; the step alone reads as a puzzle.
 
 ## 5. The template syntax
 
@@ -390,6 +432,13 @@ missing from plain HTML.
   shows where the component is defined, not where it is used. Judgments (the order of
   headings, a link that says only "here") are lint findings (§12.3), and what needs a
   rendered page (contrast, computed names) is checked on every reachable screen (3.1).
+- **Operations by role, derived.** Each role has its operations, as in the ARIA Authoring
+  Practices: a button is activated, a textbox filled, a checkbox checked, a dialog
+  dismissed, a heading only read. Tests, recordings (3.3), contracts (4.3) and agents
+  (3.4) use this one vocabulary, and "fill the button Save" is a type error. The
+  operations come from the markup: `<button>` has a button's operations, because the
+  compiler knows what it draws. Writing them in a separate language of screens and
+  dialogs was proposed and is set aside (section 9).
 - **Styles from a closed vocabulary.** `class="..."` is text nobody checks, and a model
   picks colors and spacing on the spot, so pages drift from the design system. Of the
   options (stylesheets and class names; utility classes; typed style values), utility
@@ -432,6 +481,36 @@ The Elm Architecture (0.17, "A Farewell to FRP").
 On the server, the same split makes rendering cheap: the static parts are escaped bytes
 written as they are, and only the holes are escaped, by kind (as templ and sailfish do).
 
+### 6.1 Wasm and the page
+
+Wasm cannot touch the DOM: it calls functions it is given, so a page needs some
+JavaScript. Today `std/html` calls `ayu:dom.open/attr/on/text/close` and `ayu.js` (§10.4)
+turns the calls into a description and updates the document. That is the split to keep:
+the deciding (what changed) in Ayu, the hands (DOM calls) in a small JavaScript file, as
+in Leptos, Dioxus and Blazor.
+
+- **Wasm does not make the DOM faster.** The cost is in the browser (style, layout,
+  paint), whichever language calls it. Crossing the boundary costs a little, strings most
+  (UTF-8 to JavaScript strings). Two things remove most of it: write the edits to memory
+  as a list and apply them in one call (as Dioxus does), and send static parts ahead
+  (server HTML, or `<template>` elements to clone), so the page receives only "set hole 3
+  to ...".
+- **What Wasm gives is the pillars, not speed.** The same compiled program, types and
+  contracts on the server and the page (3.2); deterministic execution, so a recording
+  replays exactly (3.3); a module that can do only what its imports allow, as
+  capabilities (§6) say. And heavy work on the page (search, parsing, diffs) runs fast
+  and steadily.
+- **Static pages send no Wasm.** A page whose holes `update` never writes (stage 2's
+  analysis) is plain HTML, written at build time or by the server. Wasm goes only where
+  something changes: an island, as in Astro, but found by the compiler rather than
+  marked by hand. For Ayu's site: the docs and the tour are HTML; the playground gets
+  Wasm.
+- **Not drawing to a canvas.** Drawing everything to a canvas from Wasm (as Flutter's web
+  renderer and Figma do) loses what typed HTML gives: accessibility, IME, selecting text,
+  find in page. HTML-in-Canvas (a WICG proposal, in a Chrome origin trial in December
+  2026) lets real HTML be drawn into a canvas for effects; if it spreads, `std/html` could
+  offer it with the same typed markup.
+
 ## 7. Showing a design system: previews
 
 Opening a page without building it was considered (section 9: natural templates). What it
@@ -453,6 +532,55 @@ the output compared with the last one is a snapshot test. Section 3.1's list of 
 screens is where this leads: a catalog of what the app reaches, not only of what someone
 wrote down.
 
+### 7.1 Live, with the state kept
+
+`ayu build --target web examples/counter.ayu`, the whole program with the standard
+library, took about 10 ms with a release build in December 2026. At that speed every edit
+can show its page at once, and Ayu can do more than reload it:
+
+- **The state is kept.** The state is one value, so the new program takes the old one,
+  and the page changes look without losing where it was, as Flutter's hot reload does.
+  When `Model`'s type changes, the type says the old value no longer fits; then the
+  recorded messages (3.3) are run through the new `update` to rebuild it.
+- **Every state, not one page.** Beside the page, the reachable screens (3.1) and the
+  previews, all redrawn together, with the ones this edit changed marked, and the
+  contracts' results next to them ("this edit lets Submit send twice").
+- **Static edits need no compiling.** A change to text or a class in a static part
+  changes the static data and keeps every hole, so it is swapped without a build.
+
+As programs grow, whole-program compiling (§9) takes longer. Then: static edits without
+building, a changed `view` rebuilt alone, and no optimizing for previews. Not needed at
+the size of Ayu's site.
+
+This is the evidence layer (section 2) made live: a model edits the code, and the person
+sees every screen it changed.
+
+### 7.2 Editing the output, back to the source
+
+A person fixes the page itself (a label, a margin, the order of two buttons), and the
+change goes back to the Ayu source. This needs no decompiling: the output carries where
+each part came from. A static part (a tag, a fixed attribute, fixed text) comes from one
+place in a template, and a hole from one expression, so each node and attribute of the
+HTML can point to its source, as `ayu why` (§12.8) does for values.
+
+| Edited in the output | Goes back as |
+| --- | --- |
+| Fixed text, a fixed class or attribute | a change at one place in the source |
+| A CSS value set in the browser's tools (`margin: 13px`) | the nearest design token's class (`m-3`), keeping the vocabulary closed |
+| One row of a list | the shared template, after confirming "all 12 rows change" |
+| Elements moved, added or removed in one template | an edit of the template's structure |
+| Text from data (`Buy milk`) | the preview's sample value, which is Ayu code; on a live page, "this is data" |
+| A move across components, an element shown under a condition | handed to a model (below) |
+| Behavior | not taken back |
+
+What cannot go back mechanically goes to a model: it gets the edited page and where each
+part came from, changes the source, and the machine checks that the page in that state
+now matches the edit and that no other state's page changed (3.1). The edited page is
+the specification, so a person who does not write code (a designer) can make the change,
+and edits the evidence layer instead of only reading it.
+
+This is tooling, not the lenses §16 decided against as a language feature.
+
 ## 8. Prior art
 
 Checked in December 2026.
@@ -472,10 +600,26 @@ Checked in December 2026.
   gradebook proved in Coq; QUARK verified a browser kernel in Coq.
 - **Testing behavior.** Quickstrom tests web apps against properties in linear temporal
   logic, by driving a browser.
-- **Frameworks.** React (re-render and compare, now with a compiler that memoizes), Vue,
-  Svelte (compiled; from compile-time analysis in 4 to signals in 5), Solid (signals),
-  lit-html (static parts and holes), Elm (The Elm Architecture, after signals),
-  Thymeleaf and TAL (natural templates).
+- **Tasks and interactions.** iTasks (Clean) builds web UIs from typed tasks composed
+  together, with persistence and sync; ConcurTaskTrees and the W3C's task models describe
+  order, concurrency, interruption and resumption of what a user does. The closest prior
+  work to operations by role (5.5) and recordings (3.3); how Ayu differs from iTasks is
+  still to be written.
+- **Declarative UI frameworks.** React (re-render and compare, now with a compiler that
+  memoizes), Vue, Svelte (compiled; from compile-time analysis in 4 to signals in 5),
+  Solid (signals), lit-html (static parts and holes), Elm (The Elm Architecture, after
+  signals; its debugger exports and imports the history of messages), Thymeleaf and TAL
+  (natural templates). In Wasm: Leptos, Dioxus, Yew (Rust), Blazor (C#).
+- **Testing in a browser.** Playwright locates by role and name and compares ARIA
+  snapshots; the vocabulary of 3.3 follows it.
+- **Editing the output.** Sketch-n-Sketch (Chugh et al.: dragging an SVG's shapes changes
+  the program's numbers), the browser's DevTools Workspaces (saving CSS edits to the
+  source through source maps), click-to-component plugins (an element opens its source
+  line), and visual editors that write React code back (Onlook, Builder.io, Plasmic).
+- **Elsewhere.** Flutter's hot reload keeps state across edits; Astro sends script only to
+  islands; Adapton (incremental computation), Hazel (running programs with holes) and
+  Cambria (translating between versions of a schema) are behind the open questions in
+  section 10.
 
 **The gap.** Nothing found proves properties of an app's own behavior (its states, its
 commands, its requests) as part of building it. Lean can state any property, but someone
@@ -502,6 +646,20 @@ last row, then delete it").
   a module's boundary would be unclear, server and page code would mix in one file, and
   pure logic inside a page is harder to test.
 - **Run-time signals** (section 6).
+- **A separate language of screens and interactions** (`screen Users { button "Add user"
+  { activate => open CreateUser } }`, proposed with "Interaction-Oriented Programming"):
+  the vocabulary is right and kept (5.5), but written this way it is a second way beside
+  HTML, which people read and models know. Derived from the markup instead.
+- **Components with mutable `state` and `derived` blocks**: Ayu's state is one value
+  changed by `update`; a derived value is a function, and what to recompute is found by
+  the compiler (section 6).
+- **Appearance as a separate tree** from the meaning: the design tokens and utility
+  classes (5.5) do this inside the markup.
+- **User interaction as an effect** (`input("Name")` handled by a browser, a terminal or
+  a test): Ayu has capabilities, not effect handlers, and a form edited in any order does
+  not fit a sequence of inputs.
+- **Lenses in the language** for forms: §16.
+- **Drawing everything to a canvas** (6.1).
 
 ## 10. Not decided
 
@@ -533,3 +691,14 @@ last row, then delete it").
   reachable-screen catalog; stage 2; the split by capabilities and data derived from
   reads.
 - How this relates to §10.6's stage 2 (commands, `Fetch`), which it extends.
+- Held for later, each worth it only after the basics are measured:
+  - **Incremental computation** (Adapton): propagating one change through filters and
+    sums to the page, past stage 2.
+  - **Versions of types**: a `Model` whose type changed under live preview (7.1), and an
+    old page talking to a new server during a deploy, handled by declared migrations (as
+    Cambria does for schemas).
+  - **Running a program with holes** (Hazel): the finished parts of a page work while
+    others are `?`.
+  - **Journeys**: a user's path written as a program. Recordings and the reachable
+    screens may derive most of it; whether something is left to write is seen by
+    building.

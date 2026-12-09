@@ -4859,6 +4859,14 @@ and a run that reads one set says so on stderr as it starts, so that it is not l
 in a deployment by accident. `AYU_DEBUG_HASH_SEED` is the first: it fixes the hash seed,
 which leaves maps open to keys chosen to collide.
 
+**The command's own memory is capped.** A program's memory is its Wasm memory, 4 GiB at
+most, but the `ayu` command around it (the compiler, the verifier, the host of a run, a
+test's explorations) is bounded by nothing else, and several side by side can exhaust a
+machine. Each `ayu` command checks its memory ten times a second (the physical footprint
+on macOS, the resident set on Linux) and stops with an error past `AYU_MAX_MEMORY_MB`,
+8192 by default; `0` turns the cap off. An executable made by `ayu build --exe` (§12.9)
+has no cap: a service's memory is for its deployment to bound.
+
 Commands that report problems give them as JSON with `--json`. The shapes so far:
 
 - `check --json`: one object, `{"file", "ok", "error"}` when the program does not compile

@@ -80,3 +80,49 @@ test "the help is made from the declaration" {
     "  -h, --help           this help",
   ].join("\n"))
 }
+
+// A program of commands, as `git commit` and `git push` are: each
+// constructor is one, by its name, and holds what it reads.
+@arg(name: "notes", about: "Keeps notes.")
+enum Notes derives Args {
+  @arg(help: "adds a note")
+  Add(Add)
+  @arg(help: "lists the notes")
+  List(Listing)
+  Version
+}
+
+struct Add derives Args {
+  @arg(positional)
+  text: String
+  tag: Array[String]
+}
+
+struct Listing derives Args {
+  limit: Option[Int]
+}
+
+fn command(list: Array[String]) -> String {
+  let p: args.Parsed[Notes] = args.parse(list)
+  match p {
+    args.Run(Add(a)) => "add ${a.text} ${a.tag}"
+    args.Run(List(l)) => "list ${l.limit}"
+    args.Run(Version) => "version"
+    args.Help(text) => text.split("\n").at(0)
+    args.Wrong(why) => why
+  }
+}
+
+test "a command, then its own arguments" {
+  assert_eq(command(["add", "buy milk", "--tag", "home"]), "add buy milk [home]")
+  assert_eq(command(["list", "--limit", "5"]), "list Some(5)")
+  assert_eq(command(["version"]), "version")
+  assert_eq(command([]), "a command is needed: add, list or version")
+  assert_eq(command(["ad"]), "the first argument is not a command: add, list or version; did you mean add?")
+  assert_eq(command(["--limit", "5"]), "a command comes first: add, list or version")
+  assert_eq(command(["add"]), "<TEXT> is required")
+  assert_eq(command(["version", "now"]), "notes version takes no arguments")
+  // The program's help lists the commands; a command's is its own.
+  assert_eq(command(["--help"]), "Keeps notes.")
+  assert_eq(command(["add", "--help"]), "Usage: notes add [OPTIONS] <TEXT>")
+}

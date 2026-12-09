@@ -1096,7 +1096,10 @@ enum Status derives Json {
 table written in Ayu, and a value like any other: `insert`, `remove` and `update` return
 a new map and leave the old one as it was. A map that nothing else holds is changed in
 place, as an `Array` is (§9), so the usual `m = m.insert(k, v)` takes a constant number
-of steps on average; one that something else holds too is copied first, whole.
+of steps on average; one that something else holds too is copied first, whole. The
+table's index keeps the top half of each entry's hash beside the entry's place, so a
+search passes the entries of other hashes without reading them
+(`tests/map_slots.rs`).
 
 ```ayu run
 pub fn main() with Stdio {

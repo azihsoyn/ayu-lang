@@ -1,0 +1,28 @@
+// The ranges of bit operations' results, which the solver would otherwise
+// look for through the bits and often time out on (std/base64's sextets).
+
+fn sextet(a: Int, b: Int) -> Int
+  requires 0 <= a && a <= 255 && 0 <= b && b <= 255
+  ensures 0 <= result && result < 64
+= a.bit_and(3).shift_left(4).bit_or(b.shift_right(4))
+
+fn low(a: Int, n: Int) -> Int
+  requires 0 <= a && a <= 255 && 0 <= n && n <= 7
+  ensures 0 <= result && result <= 255
+= a.shift_right(n)
+
+fn mix(a: Int, b: Int) -> Int
+  requires 0 <= a && a < 16 && 0 <= b && b < 16
+  ensures 0 <= result && result < 32
+= a.bit_xor(b)
+
+fn masked(a: Int, m: Int) -> Int
+  requires m >= 0
+  ensures 0 <= result && result <= m
+= a.bit_and(m)
+
+// Wrong on purpose: `8.bit_or(0)` is 8.
+fn wrong(a: Int, b: Int) -> Int
+  requires a == 8 && b == 0
+  ensures result < 8
+= a.bit_or(b)

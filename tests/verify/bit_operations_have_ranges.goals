@@ -1,0 +1,6 @@
+6:3: proved: ensures 0 <= result && result < 64 (sextet)
+11:3: proved: ensures 0 <= result && result <= 255 (low)
+12:4: proved: `shift_right` shifts by 0 to 63 (low)
+16:3: proved: ensures 0 <= result && result < 32 (mix)
+21:3: proved: ensures 0 <= result && result <= m (masked)
+27:3: might fail: ensures result < 8 (wrong), e.g. when a = 8, b = 0

@@ -238,16 +238,21 @@ fn mistakes_are_errors() {
 
 #[test]
 fn fmt_lays_out_around_markup() {
-    // The code around markup is laid out; an element is kept as written,
-    // its lines moved with the line it starts on, except where spaces are
-    // content (`<pre>`).
+    // The code around markup is laid out, and so is markup: its lines as
+    // written, each indented by how deep it is (a closer one level less),
+    // except where spaces are content: in `<pre>`, and in text after its
+    // first line.
     let src = "import \"std/html\"
+
+enum Msg { Typed(String) }
 
 fn f(xs:Array[String]) -> html.Html[()] =
       <ul>
-        $for x in xs key x {
-          <li>${x}</li>
-        }
+    $for x in xs key x {
+          <li>
+       ${x}
+            </li>
+  }
       </ul>
 
 fn g() -> html.Html[()] {
@@ -255,13 +260,35 @@ let a=[<p>a</p>,<p>b</p>]
 <pre>  one
     two</pre>
 }
+
+fn h(on: Bool) -> html.Html[Msg] =
+  <div>
+        <input
+      value=${\"a\"}
+              oninput=${fn(s: String) -> Msg { Typed(s) }}
+  />
+  $if on {
+<p>
+    one line
+        and another
+</p>
+  } else {
+        <pre>
+  kept
+</pre>
+      }
+  </div>
 ";
     let want = "import \"std/html\"
+
+enum Msg { Typed(String) }
 
 fn f(xs: Array[String]) -> html.Html[()] =
   <ul>
     $for x in xs key x {
-      <li>${x}</li>
+      <li>
+        ${x}
+      </li>
     }
   </ul>
 
@@ -270,6 +297,24 @@ fn g() -> html.Html[()] {
   <pre>  one
     two</pre>
 }
+
+fn h(on: Bool) -> html.Html[Msg] =
+  <div>
+    <input
+      value=${\"a\"}
+      oninput=${fn(s: String) -> Msg { Typed(s) }}
+    />
+    $if on {
+      <p>
+        one line
+        and another
+      </p>
+    } else {
+      <pre>
+  kept
+</pre>
+    }
+  </div>
 ";
     assert_eq!(ayu::fmt::format(src).unwrap(), want);
     assert_eq!(ayu::fmt::format(want).unwrap(), want);

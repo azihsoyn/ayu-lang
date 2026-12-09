@@ -3483,9 +3483,12 @@ pub fn main() with Stdio {
   `html.nodes`, and so is a message of another type in `onclick=${...}` (`a message of
   type Other in markup whose messages are Msg`), not at the element. `html.render(h)` writes a page as HTML text, with `<!DOCTYPE html>`
   before an `<html>`. `examples/todo` draws its page in markup.
-- **`ayu fmt`** lays out the code around markup and keeps an element as written, its
-  lines moved with the line it starts on (not where spaces are content, in `<pre>` and
-  `<textarea>`).
+- **`ayu fmt`** lays out markup as it does code: an element keeps its line breaks as
+  written, and each of its lines is indented by how deep it is, two spaces a level (inside
+  an element, a body of `$if`, `$for` or `$match`, a `${...}`, or an attribute list over
+  lines); a line that starts with a closer (`</p>`, `}`, `/>`) is one level less. Where
+  spaces are content it keeps them: inside `<pre>` and `<textarea>`, and the lines of a
+  text after its first. It does not break or join lines.
 - **Markup without events.** Markup whose message type nothing decides (it has no event,
   and is not where an `Html[M]` is expected) is an `Html[()]`, so `let p = <p>hi</p>` needs
   no annotation. *(later)* An `Html` that can have no messages, so that an event on a
@@ -3494,8 +3497,7 @@ pub fn main() with Stdio {
   `String` or an `Int` (`html.keyed`): the first as `7`, the next ones as `7#1`, `7#2`.
   `ayu.js` matches a list's children by key when the page changes (above). A key of
   another type is an error at the key.
-- Not yet: laying out markup itself. Static parts are not kept apart from holes (each
-  `view` builds the whole tree).
+- Not yet: static parts are not kept apart from holes (each `view` builds the whole tree).
 
 ### 10.5 Component model *(later)*
 

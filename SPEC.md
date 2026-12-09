@@ -284,7 +284,9 @@ sign and decimal digits, within `Int`), `to_float() -> Option[Float]` (what Rust
 `f64::from_str` reads: a sign, digits with a point before, among or after them, an exponent,
 or `inf`, `infinity` or `nan` in any case; the nearest Float, halfway to the even one, and
 infinity past the largest; the reader `std/json` uses), `split(sep) -> Array[String]`,
-`split_once(sep) -> Option[(String, String)]` (before and after the first `sep`) and
+`split_once(sep) -> Option[(String, String)]` (before and after the first `sep`),
+`to_upper()` and `to_lower()` (ASCII only, as `Char`'s: other characters stay as they
+are) and
 `lines() -> Array[String]` (without `\n` or `\r\n`; a last line break starts no empty
 line). Byte offsets can split a UTF-8 character; `Char`
 iteration will give a safe way to walk text. A string is a pointer to `[0] len | [4..] UTF-8 bytes`, after the object

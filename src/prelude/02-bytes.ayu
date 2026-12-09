@@ -86,7 +86,9 @@ fn bytes_to_list(b: Bytes) -> List[Int]
 // it needs, a surrogate, or a code point beyond U+10FFFF.
 fn bytes_decode_utf8(b: Bytes) -> Option[String] {
   let n = b.len()
-  var i = 0
+  // A run of ASCII is passed 16 bytes at a time: `i` is at the next byte
+  // that is not ASCII, or at the end.
+  var i = b.raw_scan(0, 256, 256, 0, 128)
   while i < n {
     let c = b.raw_get(i)
     // How many bytes follow, the bits the first one holds, and the
@@ -126,7 +128,7 @@ fn bytes_decode_utf8(b: Bytes) -> Option[String] {
     if cp < least || (cp >= 55296 && cp <= 57343) || cp > 1114111 {
       return None
     }
-    i = i + 1 + more
+    i = b.raw_scan(i + 1 + more, 256, 256, 0, 128)
   }
   Some(b.raw_string())
 }

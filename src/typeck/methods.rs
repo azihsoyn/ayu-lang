@@ -343,6 +343,7 @@ const METHODS: &[Method] = &[
     private(R::Bytes, "raw_push", Access::Prelude, Op::Array("?push")),
     private(R::Bytes, "raw_pop", Access::Prelude, Op::Array("?pop")),
     private(R::Bytes, "raw_string", Access::Prelude, Op::Array("string")),
+    private(R::Bytes, "raw_scan", Access::Prelude, Op::Array("scan")),
     private(R::Bytes, "?get", Access::Compiler, Op::Array("?get")),
     private(R::Bytes, "?set", Access::Compiler, Op::Array("?set")),
     m(R::Listener, "accept", "accept()", Op::Net),

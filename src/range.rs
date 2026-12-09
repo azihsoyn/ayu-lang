@@ -14,6 +14,12 @@
 //! growing, a bound that grows going straight to `MIN` or `MAX` (so `i` of
 //! `for i in 0..n` is in `[0, MAX - 1]` inside, and `i + 1` cannot overflow).
 //!
+//! What a function returns has an interval too, found from its body and
+//! used where it is called. An object (`Ok(n)`, `Some(n)`, a struct, a
+//! tuple) has the interval that holds its `Int` fields, which a constructor
+//! pattern's `Int` bindings get: so `digit(d)?` is in 0 to 9 when `digit`
+//! returns `Ok` of nothing else.
+//!
 //! The analysis must be sound, as a check it drops wrongly would wrap around
 //! in silence: what it does not model (a channel's `select`, a `school`, a
 //! write it cannot order) forgets what it knew of every local written there,
@@ -54,35 +60,49 @@ impl Ranges {
     /// Proves what it can of the functions' bodies and contracts.
     /// `checked` says whether an `Int` `+`, `-`, `*` or unary `-` has an
     /// overflow check: one that has none wraps around.
-    pub fn analyze<'a>(
-        funcs: impl Iterator<Item = &'a TFunc>,
+    pub fn analyze(
+        types: &Types,
+        funcs: &[TFunc],
+        live: &[bool],
         checked: &dyn Fn(&TExpr) -> bool,
     ) -> Ranges {
+        // What each function returns (see `Analysis::returns`): anything, to
+        // start with, and then what following it finds, which the functions
+        // followed after it use. One that calls a function whose interval
+        // was found after itself is followed again, a few times at most:
+        // each was found from intervals that were true, so every one is.
+        let mut returns = vec![TOP; funcs.len()];
+        let mut found: Vec<Option<Found>> = funcs.iter().map(|_| None).collect();
+        // Last first: a program's functions come before the prelude's and
+        // the instances of generic ones, which they call.
+        let mut again: Vec<usize> = (0..funcs.len()).rev().filter(|i| live[*i]).collect();
+        for _ in 0..=RETURN_ROUNDS {
+            let mut changed = HashSet::new();
+            for &i in &again {
+                let f = &funcs[i];
+                let out = Analysis::run(types, f, checked, &returns);
+                let known = f.import.is_none() && (f.ret == Types::INT || carrier(types, f.ret));
+                if known && out.returned != returns[i] {
+                    returns[i] = out.returned;
+                    changed.insert(i);
+                }
+                found[i] = Some(out);
+            }
+            again = (0..funcs.len())
+                .rev()
+                .filter(|i| {
+                    found[*i]
+                        .as_ref()
+                        .is_some_and(|f| f.calls.iter().any(|g| changed.contains(g)))
+                })
+                .collect();
+            if again.is_empty() {
+                break;
+            }
+        }
         let mut proved = HashMap::new();
-        for f in funcs {
-            let mut a = Analysis {
-                untracked: untracked(f),
-                checked,
-                record: true,
-                proved: HashMap::new(),
-                loops: Vec::new(),
-                writes: HashMap::new(),
-                steps: 0,
-            };
-            // `requires` is checked before the body runs.
-            let mut st = State::top();
-            for (_, c) in &f.requires {
-                a.expr(c, &mut st);
-                st = a.refine(c, true, &st);
-            }
-            a.expr(&f.body, &mut st);
-            for (_, c) in &f.ensures {
-                a.expr(c, &mut State::top());
-            }
-            // A function too big to follow in time proves nothing.
-            if a.steps <= STEPS {
-                proved.extend(a.proved);
-            }
+        for f in found.into_iter().flatten() {
+            proved.extend(f.proved);
         }
         Ranges { proved }
     }
@@ -277,6 +297,15 @@ impl State {
 // ------------------------------------------------------------- analysis
 
 struct Analysis<'p> {
+    types: &'p Types,
+    /// What each function of the program returns: for an `Int`, its
+    /// interval; for an object (`Ok(n)`, a struct), one that holds every
+    /// `Int` field it may have, [`NONE`] when it has none (`Err("...")`).
+    /// The interval of an expression that is an object means the same.
+    returns: &'p [Iv],
+    /// What this function returns, so far.
+    returned: Iv,
+    calls: HashSet<usize>,
     /// Locals the compiler writes without a `SetLocal`: never known.
     untracked: HashSet<u32>,
     /// Whether an operation has an overflow check (see [`Ranges::analyze`]).
@@ -293,6 +322,31 @@ struct Analysis<'p> {
     steps: usize,
 }
 
+/// How many times a function is followed again because one it calls was
+/// found to return less than was known.
+const RETURN_ROUNDS: usize = 3;
+
+/// What following a function found.
+struct Found {
+    proved: HashMap<usize, Proof>,
+    returned: Iv,
+    /// The functions it calls whose interval it read.
+    calls: HashSet<usize>,
+}
+
+/// The interval of a value with no `Int` in it: the hull of it and another
+/// is the other.
+const NONE: Iv = Iv {
+    lo: i64::MAX,
+    hi: i64::MIN,
+};
+
+/// Whether a value of type `ty` is an object with fields, whose `Int`
+/// fields the analysis follows (`Ok(n)`, `Some(n)`, a struct, a tuple).
+fn carrier(types: &Types, ty: crate::types::Ty) -> bool {
+    matches!(types.kind(ty), crate::types::TyKind::Adt(..))
+}
+
 /// How many rounds a loop gets to settle before what it writes is forgotten.
 const ROUNDS: usize = 64;
 
@@ -300,7 +354,66 @@ const ROUNDS: usize = 64;
 /// a loop again) before it gives up on the function.
 const STEPS: usize = 1 << 21;
 
-impl Analysis<'_> {
+impl<'p> Analysis<'p> {
+    /// Follows `f`: what is proved of its operations, and what it returns.
+    fn run(
+        types: &'p Types,
+        f: &TFunc,
+        checked: &'p dyn Fn(&TExpr) -> bool,
+        returns: &'p [Iv],
+    ) -> Found {
+        let mut a = Analysis {
+            types,
+            returns,
+            returned: NONE,
+            calls: HashSet::new(),
+            untracked: untracked(f),
+            checked,
+            record: true,
+            proved: HashMap::new(),
+            loops: Vec::new(),
+            writes: HashMap::new(),
+            steps: 0,
+        };
+        // `requires` is checked before the body runs.
+        let mut st = State::top();
+        for (_, c) in &f.requires {
+            a.expr(c, &mut st);
+            st = a.refine(c, true, &st);
+        }
+        let value = a.expr(&f.body, &mut st);
+        if st.live {
+            a.returned = a.returned.hull(value);
+        }
+        for (_, c) in &f.ensures {
+            a.expr(c, &mut State::top());
+        }
+        // A function too big to follow in time proves nothing.
+        if a.steps > STEPS {
+            return Found {
+                proved: HashMap::new(),
+                returned: TOP,
+                calls: a.calls,
+            };
+        }
+        // One that never returns has no value to speak of.
+        let returned = if a.returned.lo > a.returned.hi && f.ret == Types::INT {
+            TOP
+        } else {
+            a.returned
+        };
+        Found {
+            proved: a.proved,
+            returned,
+            calls: a.calls,
+        }
+    }
+
+    /// The interval a local of type `ty` may be given, and read with.
+    fn follows(&self, l: u32, ty: crate::types::Ty) -> bool {
+        self.tracked(l) && (ty == Types::INT || carrier(self.types, ty))
+    }
+
     fn found(&mut self, e: &TExpr, overflow: bool, zero: bool) {
         if !self.record {
             return;
@@ -347,7 +460,7 @@ impl Analysis<'_> {
         }
         match &e.kind {
             TExprKind::Int(n) => Iv::exact(*n),
-            TExprKind::Local(l) if e.ty == Types::INT && self.tracked(*l) => st.get(*l),
+            TExprKind::Local(l) | TExprKind::Move(l) if self.follows(*l, e.ty) => st.get(*l),
             TExprKind::Local(_)
             | TExprKind::Move(_)
             | TExprKind::Float(_)
@@ -361,7 +474,7 @@ impl Analysis<'_> {
             TExprKind::SetLocal(l, v) => {
                 let iv = self.expr(v, st);
                 if st.live {
-                    if v.ty == Types::INT && self.tracked(*l) {
+                    if self.follows(*l, v.ty) {
                         st.set(*l, iv);
                     } else {
                         st.vars.remove(l);
@@ -478,11 +591,19 @@ impl Analysis<'_> {
                         TPat::Bind(l) => {
                             a.vars.remove(l);
                         }
-                        TPat::Wild
-                        | TPat::Char(_)
-                        | TPat::Bool(_)
-                        | TPat::Str(_)
-                        | TPat::Ctor { .. } => {}
+                        // An `Int` field of the object the scrutinee is.
+                        TPat::Ctor { fields, .. } => {
+                            for (p, ty) in fields {
+                                if let TPat::Bind(l) = p
+                                    && *ty == Types::INT
+                                    && self.tracked(*l)
+                                {
+                                    let known = carrier(self.types, scrut.ty) && s.lo <= s.hi;
+                                    a.set(*l, if known { s } else { TOP });
+                                }
+                            }
+                        }
+                        TPat::Wild | TPat::Char(_) | TPat::Bool(_) | TPat::Str(_) => {}
                     }
                     if let Some(g) = &arm.guard {
                         self.expr(g, &mut a);
@@ -501,7 +622,10 @@ impl Analysis<'_> {
             }
             TExprKind::Return(v) => {
                 if let Some(v) = v {
-                    self.expr(v, st);
+                    let iv = self.expr(v, st);
+                    if st.live {
+                        self.returned = self.returned.hull(iv);
+                    }
                 }
                 *st = State::dead();
                 TOP
@@ -562,6 +686,23 @@ impl Analysis<'_> {
                         }
                     }
                     TExprKind::Num(op, _) => wrapping(*op, &ivs),
+                    // An object's `Int` fields.
+                    TExprKind::Alloc { fields, .. } if carrier(self.types, e.ty) => fields
+                        .iter()
+                        .zip(&ivs)
+                        .filter(|(x, _)| x.ty == Types::INT)
+                        .fold(NONE, |all, (_, iv)| all.hull(*iv)),
+                    TExprKind::Call(crate::typeck::Callee::Func(g), _) => {
+                        let iv = self.returns[*g];
+                        self.calls.insert(*g);
+                        if e.ty == Types::INT && iv.lo > iv.hi {
+                            TOP
+                        } else if e.ty == Types::INT || carrier(self.types, e.ty) {
+                            iv
+                        } else {
+                            TOP
+                        }
+                    }
                     _ => TOP,
                 }
             }
@@ -1120,9 +1261,13 @@ fn untracked(f: &TFunc) -> HashSet<u32> {
                     out.extend(a.restore);
                     // A top-level binding is the scrutinee, which the
                     // analysis follows; those in fields are not.
+                    // (An `Int` field's own binding is given the
+                    // scrutinee's interval in `expr`.)
                     if let TPat::Ctor { fields, .. } = &a.pat {
-                        for (p, _) in fields {
-                            binds(p, out);
+                        for (p, ty) in fields {
+                            if !(matches!(p, TPat::Bind(_)) && *ty == Types::INT) {
+                                binds(p, out);
+                            }
                         }
                     }
                 }

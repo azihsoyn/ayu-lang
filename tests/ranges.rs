@@ -523,3 +523,157 @@ pub fn xor(a: Int, b: Int) -> Int = a.bit_xor(b) + 1
     }
     assert!(outcome(&on, "shift_wide", &[1, 64]).is_err());
 }
+
+/// What a function returns is known where it is called: an `Int`, and the
+/// `Int` in an object it returns (`Ok(n)`, `Some(n)`), which a `match` or a
+/// `?` takes out. So `digit(a)? * 10 + digit(b)?` has no check. What is not
+/// known stays checked: a field next to another that is anything, a
+/// function that calls itself, a variable given something else in a loop.
+#[test]
+fn what_a_function_returns_is_known() {
+    let src = "
+struct Two { a: Int, b: Int }
+
+fn digit(d: Int) -> Result[Int, String] =
+  if d >= 0 && d <= 9 { Ok(d) } else { Err(\"not a digit\") }
+fn pair(a: Int, b: Int) -> Result[Int, String] {
+  let x = digit(a)?
+  let y = digit(b)?
+  Ok(x * 10 + y)
+}
+pub fn quad(a: Int, b: Int) -> Int = match pair(a, b) {
+  Ok(n) => n * 92233720368547758 + 1
+  Err(_) => -1
+}
+pub fn quad_over(a: Int, b: Int) -> Int = match pair(a, b) {
+  Ok(n) => n * 93165374109644201
+  Err(_) => -1
+}
+fn small(n: Int) -> Int = if n >= 0 && n <= 3037000499 { n } else { 0 }
+fn wide(n: Int) -> Int = if n >= 0 && n <= 3037000500 { n } else { 0 }
+pub fn square(n: Int) -> Int = small(n) * small(n)
+pub fn square_wide(n: Int) -> Int = wide(n) * wide(n)
+fn find(n: Int) -> Option[Int] = if n > 0 && n < 100 { Some(n) } else { None }
+pub fn found(n: Int) -> Int = match find(n) {
+  Some(k) => k * 93165374109644200
+  None => -1
+}
+pub fn found_over(n: Int) -> Int = match find(n) {
+  Some(k) => k * 93165374109644201
+  None => -1
+}
+fn code(n: Int) -> Result[Int, Int] = if n >= 0 && n <= 9 { Ok(n) } else { Err(n) }
+pub fn either(n: Int) -> Int = match code(n) {
+  Ok(k) => k + 1
+  Err(e) => e + 1
+}
+fn two(n: Int) -> Two = Two { a: n % 10, b: n }
+pub fn first_of_two(n: Int) -> Int = match two(n) { Two { a, b } => a + 1 + b % 2 }
+fn count(n: Int) -> Int = if n <= 0 { 0 } else { 1 + count(n - 1) }
+pub fn counted(n: Int) -> Int = count(n % 50) * 2
+fn bounded(n: Int) -> Int
+  requires n >= 0 && n < 10
+= n
+pub fn required(n: Int) -> Int = bounded(n) + 9223372036854775798
+pub fn kept_in_a_variable(n: Int) -> Int {
+  var r = find(n)
+  if n == 50 { r = Some(n * 1000000) }
+  match r {
+    Some(k) => k * 100000000000000
+    None => -1
+  }
+}
+pub fn in_a_loop(n: Int) -> Int {
+  var acc = Some(9223372036854775800)
+  var i = 0
+  while i < n % 20 {
+    acc = match acc {
+      Some(k) => Some(k + 1)
+      None => None
+    }
+    i = i + 1
+  }
+  match acc {
+    Some(k) => k
+    None => -1
+  }
+}
+fn same[T](x: T) -> T = x
+fn either_of[T](a: Option[T], b: Option[T]) -> Option[T] = match a {
+  Some(_) => a
+  None => b
+}
+pub fn generic(n: Int) -> Int = match either_of(find(n), Some(same(n))) {
+  Some(k) => k + 1
+  None => 0
+}
+fn never(n: Int) -> Int {
+  assert(n != n)
+  n
+}
+pub fn after_never(n: Int) -> Int = never(n) + n
+";
+    let (on, off) = (build(src, true), build(src, false));
+    let mut kept = checked(&on);
+    kept.sort();
+    // Kept: a product one over what fits (`quad_over`, `found_over`,
+    // `square_wide`); `either`, whose `Err` holds any `Int`, and
+    // `first_of_two`, whose other field does; `count`, which calls itself;
+    // a variable given a larger value, or a new one each time round a loop;
+    // what came through a parameter (`generic`); a function that fails
+    // before it returns (`after_never`).
+    let expected = [
+        "after_never 81:46 +",
+        "count 39:52 +",
+        "counted 40:47 *",
+        "either 34:14 +",
+        "either 35:15 +",
+        "first_of_two 38:71 +",
+        "first_of_two 38:75 +",
+        "found_over 29:16 *",
+        "generic 74:16 +",
+        "in_a_loop 58:25 +",
+        "kept_in_a_variable 49:18 *",
+        "quad_over 16:14 *",
+        "square_wide 22:45 *",
+    ];
+    assert_eq!(kept, expected, "the checks kept");
+    let (on, off) = (Runner::new(&on).unwrap(), Runner::new(&off).unwrap());
+    let mut values: Vec<i64> = EDGES.to_vec();
+    values.extend(-3..=120);
+    values.extend([3037000499, 3037000500, 3037000501, 9223372036854775797]);
+    for name in ["quad", "quad_over"] {
+        for a in -1..=10 {
+            for b in -1..=10 {
+                let args = [a, b];
+                assert_eq!(
+                    outcome(&on, name, &args),
+                    outcome(&off, name, &args),
+                    "{name}{args:?}"
+                );
+            }
+        }
+    }
+    for name in [
+        "square",
+        "square_wide",
+        "found",
+        "found_over",
+        "either",
+        "first_of_two",
+        "counted",
+        "required",
+        "kept_in_a_variable",
+        "in_a_loop",
+        "generic",
+        "after_never",
+    ] {
+        for a in &values {
+            assert_eq!(
+                outcome(&on, name, &[*a]),
+                outcome(&off, name, &[*a]),
+                "{name}({a})"
+            );
+        }
+    }
+}
